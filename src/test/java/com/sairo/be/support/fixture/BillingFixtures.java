@@ -126,6 +126,21 @@ public final class BillingFixtures {
         "SUBSCRIPTION_PURCHASE", version, "구독 구매·정기결제 동의", "SEPARATE_CONSENT", true, "PURCHASE");
   }
 
+  /** 시행 시각과 재동의 필요 여부를 정한 구독 구매 약관 개정 버전이다. */
+  public void purchaseTermsRevision(
+      String version, Instant effectiveAt, boolean reconsentRequired) {
+    jdbc.update(
+        "INSERT INTO terms_catalog (terms_code, terms_version, title, category, required,"
+            + " document_url, content_hash, effective_at, display_context, reconsent_required)"
+            + " VALUES ('SUBSCRIPTION_PURCHASE', ?, '구독 구매·정기결제 동의', 'SEPARATE_CONSENT', true,"
+            + " ?, ?, ?, 'PURCHASE', ?)",
+        version,
+        "/legal/terms/SUBSCRIPTION_PURCHASE/" + version,
+        HASH,
+        Timestamp.from(effectiveAt),
+        reconsentRequired);
+  }
+
   public void cardNoticeTerms(String version) {
     insertTerms("CARD_NOTICE", version, "카드 등록 안내", "NOTICE", false, "CARD_REGISTRATION");
   }

@@ -76,11 +76,15 @@ public class TermsEffectiveNoticeService {
         yield text;
       }
       case "PRIVACY" -> date + "부터 개인정보처리방침이 바뀝니다. 바뀌는 내용 " + summary + ".";
-      default ->
-          date
-              + "부터 구독·결제 약관이 바뀝니다. 바뀌는 내용 "
-              + summary
-              + ". 시행일부터 구독 화면에서 새 약관으로 구독 구매 동의를 다시 해 주세요. 동의가 없으면 다음 갱신 결제가 진행되지 않습니다.";
+      default -> {
+        String text = date + "부터 구독·결제 약관이 바뀝니다. 바뀌는 내용 " + summary + ".";
+        if (terms.reconsentRequired()) {
+          text += " 시행일부터 구독 화면에서 새 약관으로 구독 구매 동의를 다시 해 주세요. 동의가 없으면 다음 갱신 결제가 진행되지 않습니다.";
+        } else {
+          text += " 이미 받은 구독 구매 동의는 그대로 유지되며 다음 갱신 결제도 그대로 진행됩니다. 바뀐 약관은 구독 화면에서 확인할 수 있습니다.";
+        }
+        yield text;
+      }
     };
   }
 
