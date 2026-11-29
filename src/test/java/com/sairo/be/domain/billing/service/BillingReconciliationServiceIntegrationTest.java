@@ -171,6 +171,74 @@ class BillingReconciliationServiceIntegrationTest extends AuthIntegrationTestBas
   }
 
   @Test
+  void 그날_승인된_결제가_PG에서_직접_취소됐으면_결제액이_같아도_차이로_남긴다() {
+    long invoiceId = invoice(33_000);
+    attempt(invoiceId, "SUCCESS", "ORDER-C1", DAY_START.plus(Duration.ofHours(2)));
+    gateway.recordApproval("ORDER-C1", "pk-c1", 33_000);
+    gateway.cancel(new CancelCommand("pk-c1", "PG 관리자 화면 취소", 33_000L, null));
+    long partialInvoice = invoice(33_000);
+    attempt(partialInvoice, "SUCCESS", "ORDER-C2", DAY_START.plus(Duration.ofHours(3)));
+    gateway.recordApproval("ORDER-C2", "pk-c2", 33_000);
+    gateway.cancel(new CancelCommand("pk-c2", "환불", 3_000L, null));
+    completedRefund(partialInvoice, 3_000, DAY_START.plus(Duration.ofHours(4)));
+    int cancelsBefore = gateway.cancels().size();
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    List<Map<String, Object>> charges =
+        entries(BUSINESS_DATE).stream()
+            .filter(row -> row.get("refund_request_id") == null)
+            .toList();
+    assertThat(charges)
+        .extracting(row -> row.get("pg_order_id"), row -> row.get("status"))
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("ORDER-C1", "AMOUNT_MISMATCH"),
+            org.assertj.core.groups.Tuple.tuple("ORDER-C2", "MATCHED"));
+    assertThat(charges.get(0).get("internal_amount")).isEqualTo(33_000L);
+    assertThat(charges.get(0).get("pg_amount")).isEqualTo(0L);
+    assertThat(charges.get(1).get("internal_amount")).isEqualTo(30_000L);
+    assertThat(charges.get(1).get("pg_amount")).isEqualTo(30_000L);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE id = "
+                    + invoiceId
+                    + " AND status = 'PAID'"))
+        .isEqualTo(1);
+    assertThat(gateway.cancels()).hasSize(cancelsBefore);
+    assertThat(gateway.charges()).isEmpty();
+  }
+
+  @Test
+  void 지난_영업일에_대사한_결제가_나중에_PG에서_직접_취소되면_다음_대사에서_한_번만_차이로_남긴다() {
+    long invoiceId = invoice(33_000);
+    attempt(invoiceId, "SUCCESS", "ORDER-L1", DAY_START.minus(Duration.ofDays(3)));
+    gateway.recordApproval("ORDER-L1", "pk-l1", 33_000);
+    long untouched = invoice(33_000);
+    attempt(untouched, "SUCCESS", "ORDER-L2", DAY_START.minus(Duration.ofDays(3)));
+    gateway.recordApproval("ORDER-L2", "pk-l2", 33_000);
+    long tooOld = invoice(33_000);
+    attempt(tooOld, "SUCCESS", "ORDER-L3", DAY_START.minus(Duration.ofDays(40)));
+    gateway.recordApproval("ORDER-L3", "pk-l3", 33_000);
+    gateway.cancel(new CancelCommand("pk-l1", "PG 관리자 화면 취소", 33_000L, null));
+    gateway.cancel(new CancelCommand("pk-l3", "PG 관리자 화면 취소", 33_000L, null));
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+    assertThat(reconciliationService.run(BUSINESS_DATE.plusDays(1))).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .singleElement()
+        .satisfies(
+            row -> {
+              assertThat(row.get("pg_order_id")).isEqualTo("ORDER-L1");
+              assertThat(row.get("status")).isEqualTo("AMOUNT_MISMATCH");
+              assertThat(row.get("invoice_id")).isEqualTo(invoiceId);
+              assertThat(row.get("internal_amount")).isEqualTo(33_000L);
+              assertThat(row.get("pg_amount")).isEqualTo(0L);
+            });
+    assertThat(entries(BUSINESS_DATE.plusDays(1))).isEmpty();
+  }
+
+  @Test
   void 전일_대사는_KST_영업일의_시작을_포함하고_끝을_제외하며_영업일마다_한_번만_실행한다() {
     long startInvoice = invoice(33_000);
     long lastSecondInvoice = invoice(33_000);
