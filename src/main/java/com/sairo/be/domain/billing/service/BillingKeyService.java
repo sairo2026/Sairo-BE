@@ -230,12 +230,20 @@ public class BillingKeyService {
     return customer;
   }
 
+  /**
+   * 토스 마스킹 번호의 끝 네 자리를 가림표까지 그대로 돌려준다. 토스는 40482552****159*처럼 끝 네 자리 가운데 일부도 가려서 준다. 가림표를 버리고 숫자만
+   * 모으면 다른 자리 숫자가 끝자리로 들어간다. 구분 기호만 빼고, 끝 네 자리에 확인할 수 있는 숫자가 하나도 없으면 비운다.
+   */
   static String lastFourDigits(String maskedCardNumber) {
     if (maskedCardNumber == null) {
       return null;
     }
-    String digits = maskedCardNumber.replaceAll("[^0-9]", "");
-    return digits.length() < 4 ? null : digits.substring(digits.length() - 4);
+    String positions = maskedCardNumber.replaceAll("[^0-9*]", "");
+    if (positions.length() < 4) {
+      return null;
+    }
+    String lastFour = positions.substring(positions.length() - 4);
+    return lastFour.chars().anyMatch(Character::isDigit) ? lastFour : null;
   }
 
   private static String lockKey(Long officeId) {

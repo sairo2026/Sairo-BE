@@ -16,6 +16,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class StubPaymentGateway implements PaymentGateway {
 
+  private static final String DEFAULT_MASKED_CARD_NUMBER = "1234-****-****-5678";
+
   private final List<ChargeCommand> charges = new CopyOnWriteArrayList<>();
   private final List<ConfirmCommand> confirms = new CopyOnWriteArrayList<>();
   private final AtomicReference<PaymentStatus> nextStatus =
@@ -36,6 +38,9 @@ public class StubPaymentGateway implements PaymentGateway {
   private final Map<String, Long> cancelledAmounts = new ConcurrentHashMap<>();
   private final Map<String, String> orderByPaymentKey = new ConcurrentHashMap<>();
 
+  private final AtomicReference<String> maskedCardNumber =
+      new AtomicReference<>(DEFAULT_MASKED_CARD_NUMBER);
+
   private final java.util.concurrent.atomic.AtomicLong chargeDelayMillis =
       new java.util.concurrent.atomic.AtomicLong();
 
@@ -54,6 +59,11 @@ public class StubPaymentGateway implements PaymentGateway {
 
   public void blockNextBillingKeyIssue() {
     blockNextIssue.set(true);
+  }
+
+  /** 시험용으로 빌링키 발급 응답의 마스킹 카드 번호를 바꾼다. */
+  public void maskCardNumberAs(String masked) {
+    maskedCardNumber.set(masked);
   }
 
   public void failWithCode(String code) {
@@ -125,6 +135,7 @@ public class StubPaymentGateway implements PaymentGateway {
     failureCode.set("STUB_DECLINED");
     failNextIssue.set(false);
     blockNextIssue.set(false);
+    maskedCardNumber.set(DEFAULT_MASKED_CARD_NUMBER);
     nextStatus.set(PaymentStatus.SUCCEEDED);
   }
 
@@ -137,7 +148,7 @@ public class StubPaymentGateway implements PaymentGateway {
       throw new BillingKeyIssueException("stub issue failure");
     }
     issuedCustomerKeys.add(customerKey);
-    return new BillingKeyResult("stub-billing-" + customerKey, "STUB", "1234-****-****-5678");
+    return new BillingKeyResult("stub-billing-" + customerKey, "STUB", maskedCardNumber.get());
   }
 
   @Override
