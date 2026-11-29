@@ -33,6 +33,9 @@ class PurchaseTermsRevisionIntegrationTest extends PaymentTestBase {
   /** KST 2026-12-16 00:00이다. */
   private static final Instant REVISION_EFFECTIVE_AT = Instant.parse("2026-12-15T15:00:00Z");
 
+  /** 개정 시행 전인 KST 2026-11-19이다. 실제 날짜와 상관없이 동의가 시행 전에 받은 것으로 둔다. */
+  private static final Instant CONSENT_AT = REVISION_EFFECTIVE_AT.minus(Duration.ofDays(27));
+
   private static final String RETRY = "/api/subscriptions/retry-payment";
   private static final String CURRENT = "/api/subscriptions/current";
 
@@ -55,7 +58,8 @@ class PurchaseTermsRevisionIntegrationTest extends PaymentTestBase {
             seed.status("ACTIVE")
                 .period(NOW.minus(Duration.ofDays(30)), NOW.minus(Duration.ofMinutes(6))),
         true,
-        true);
+        true,
+        CONSENT_AT);
   }
 
   private Cookie cookieAtClock(Ready ready) {
@@ -107,7 +111,8 @@ class PurchaseTermsRevisionIntegrationTest extends PaymentTestBase {
                     .period(NOW.minus(Duration.ofDays(31)), NOW.minus(Duration.ofDays(1)))
                     .pastDueSince(NOW.minus(Duration.ofDays(1))),
             true,
-            true);
+            true,
+            CONSENT_AT);
 
     mockMvc
         .perform(postRequest(RETRY, "").apply(cookieAtClock(ready)))
