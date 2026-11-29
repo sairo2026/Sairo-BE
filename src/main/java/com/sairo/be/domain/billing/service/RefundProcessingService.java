@@ -166,7 +166,14 @@ public class RefundProcessingService {
     PaymentResult result;
     try {
       result = paymentGateway.cancel(prepared.command());
+      if (result.status() == PaymentStatus.VERIFYING) {
+        log.warn("환불 취소 결과가 확정되지 않아 확인 중으로 둡니다. refundId={} reason=pg_undetermined", refundId);
+      }
     } catch (RuntimeException e) {
+      log.warn(
+          "환불 취소 응답을 받지 못해 확인 중으로 둡니다. refundId={} reason={}",
+          refundId,
+          e.getClass().getSimpleName());
       result = new PaymentResult(PaymentStatus.VERIFYING, null, null);
     }
     PaymentResult finalResult = result;

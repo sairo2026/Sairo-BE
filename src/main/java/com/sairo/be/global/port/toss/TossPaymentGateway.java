@@ -123,7 +123,7 @@ public class TossPaymentGateway implements PaymentGateway {
       }
       return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null);
     }
-    return failureOrVerifying(reply, null);
+    return failureOrVerifying("charge", reply, null);
   }
 
   @Override
@@ -145,7 +145,7 @@ public class TossPaymentGateway implements PaymentGateway {
     if ("ALREADY_PROCESSED_PAYMENT".equals(reply.code(""))) {
       return inquire(command.orderId());
     }
-    return failureOrVerifying(reply, command.paymentKey());
+    return failureOrVerifying("confirm", reply, command.paymentKey());
   }
 
   @Override
@@ -173,7 +173,7 @@ public class TossPaymentGateway implements PaymentGateway {
       return new PaymentResult(
           PaymentStatus.SUCCEEDED, cancelKey == null ? paymentKey : cancelKey, null);
     }
-    return failureOrVerifying(reply, command.paymentKey());
+    return failureOrVerifying("cancel", reply, command.paymentKey());
   }
 
   @Override
@@ -183,7 +183,7 @@ public class TossPaymentGateway implements PaymentGateway {
       return new PaymentResult(PaymentStatus.FAILED, null, ORDER_NOT_FOUND);
     }
     if (reply.status() != 200) {
-      return failureOrVerifying(reply, null);
+      return failureOrVerifying("inquire", reply, null);
     }
     String status = reply.body().path("status").asString("");
     String paymentKey = reply.body().path("paymentKey").asString(null);
@@ -203,6 +203,11 @@ public class TossPaymentGateway implements PaymentGateway {
       return new TransactionSnapshot(PaymentStatus.FAILED, null, null);
     }
     if (reply.status() != 200) {
+      if (reply.isAccessPolicyDenied()) {
+        logAccessPolicyDenied("lookup", reply);
+      } else {
+        logUndetermined("lookup", reply);
+      }
       return new TransactionSnapshot(PaymentStatus.VERIFYING, null, null);
     }
     String status = reply.body().path("status").asString("");
@@ -235,19 +240,29 @@ public class TossPaymentGateway implements PaymentGateway {
     return cancels;
   }
 
-  private PaymentResult failureOrVerifying(Reply reply, String paymentKey) {
+  private PaymentResult failureOrVerifying(String operation, Reply reply, String paymentKey) {
     if (reply.isAccessPolicyDenied()) {
-      logAccessPolicyDenied("payment", reply);
+      logAccessPolicyDenied(operation, reply);
+      return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null);
     }
     boolean undetermined =
-        reply.isAccessPolicyDenied()
-            || reply.status() >= 500
+        reply.status() >= 500
             || reply.status() == 429
             || UNDETERMINED_CODES.contains(reply.code(""));
     if (undetermined) {
+      logUndetermined(operation, reply);
       return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null);
     }
     return new PaymentResult(PaymentStatus.FAILED, paymentKey, reply.code("UNKNOWN"));
+  }
+
+  /** 서버 오류·요청 과다·처리 중 응답처럼 결과를 알 수 없는 응답이다. 결제 키·주문 번호·응답 본문은 남기지 않는다. */
+  private static void logUndetermined(String operation, Reply reply) {
+    log.warn(
+        "Toss API response undetermined: operation={}, status={}, reason={}",
+        operation,
+        reply.status(),
+        reply.code("UNKNOWN"));
   }
 
   private static void logAccessPolicyDenied(String operation, Reply reply) {

@@ -415,6 +415,7 @@ public class BillingJobService {
                           subscription, scheduled, BillingPeriods.boundary(scheduled, 1), scheduled)
                       : Optional.empty();
               if (invoice.isEmpty()) {
+                logInvoiceNotIssued("첫 청구", subscription);
                 subscription.enterPrePayment(now);
                 subscriptionRepository.save(subscription);
                 noticeDispatcher.prePaymentStarted(
@@ -487,6 +488,7 @@ public class BillingJobService {
                       ? invoiceIssuer.issue(subscription, periodStart, periodEnd, periodStart)
                       : Optional.empty();
               if (invoice.isEmpty()) {
+                logInvoiceNotIssued("갱신", subscription);
                 subscription.startPastDue(periodStart);
                 subscriptionRepository.save(subscription);
                 if (hasBillingKey(subscription)) {
@@ -515,10 +517,17 @@ public class BillingJobService {
                 status -> {
                   Subscription subscription = lockedSubscription(subscriptionId);
                   BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
-                  return invoice.getStatus() == InvoiceStatus.FAILED
-                      && (subscription.getStatus() == SubscriptionStatus.PAST_DUE_GRACE
-                          || subscription.getStatus() == SubscriptionStatus.PAST_DUE_RESTRICTED)
-                      && consentChecker.findValid(subscriptionId, invoice.getAmount()).isPresent();
+                  if (invoice.getStatus() != InvoiceStatus.FAILED
+                      || (subscription.getStatus() != SubscriptionStatus.PAST_DUE_GRACE
+                          && subscription.getStatus() != SubscriptionStatus.PAST_DUE_RESTRICTED)) {
+                    return false;
+                  }
+                  if (consentChecker.findValid(subscriptionId, invoice.getAmount()).isEmpty()) {
+                    log.warn(
+                        "재시도를 건너뜁니다. invoiceId={} reason=no_valid_purchase_consent", invoiceId);
+                    return false;
+                  }
+                  return true;
                 }));
     if (eligible) {
       try {
@@ -598,6 +607,21 @@ public class BillingJobService {
     return cancellationRepository
         .findFirstBySubscriptionIdAndRevokedAtIsNullOrderByIdDesc(subscription.getId())
         .filter(cancellation -> cancellation.isEffective(now));
+  }
+
+  /** 청구서를 만들지 못해 청구 없이 상태를 넘길 때 남긴다. 결제수단이 있으면 구매 동의가 없는 것이다. 사무소·카드 정보는 남기지 않는다. */
+  private void logInvoiceNotIssued(String stage, Subscription subscription) {
+    if (hasBillingKey(subscription)) {
+      log.warn(
+          "{} 청구서를 만들지 못해 청구 없이 넘깁니다. subscriptionId={} reason=no_valid_purchase_consent",
+          stage,
+          subscription.getId());
+    } else {
+      log.info(
+          "{} 청구서를 만들지 못해 청구 없이 넘깁니다. subscriptionId={} reason=no_billing_key",
+          stage,
+          subscription.getId());
+    }
   }
 
   private boolean hasBillingKey(Subscription subscription) {

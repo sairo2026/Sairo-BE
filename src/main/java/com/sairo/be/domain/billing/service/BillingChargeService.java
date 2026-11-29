@@ -26,11 +26,13 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+@Slf4j
 @Profile("!migrate")
 @Service
 public class BillingChargeService {
@@ -104,7 +106,14 @@ public class BillingChargeService {
     PaymentResult result;
     try {
       result = paymentGateway.charge(prepared.command());
+      if (result.status() == PaymentStatus.VERIFYING) {
+        log.warn("결제 승인 결과가 확정되지 않아 확인 중으로 둡니다. invoiceId={} reason=pg_undetermined", invoiceId);
+      }
     } catch (RuntimeException e) {
+      log.warn(
+          "결제 승인 응답을 받지 못해 확인 중으로 둡니다. invoiceId={} reason={}",
+          invoiceId,
+          e.getClass().getSimpleName());
       result = new PaymentResult(PaymentStatus.VERIFYING, null, null);
     }
     PaymentResult finalResult = result;
@@ -171,6 +180,10 @@ public class BillingChargeService {
     try {
       result = paymentGateway.inquire(inFlight.get().orderId());
     } catch (RuntimeException e) {
+      log.warn(
+          "확인 중 청구의 주문 조회에 실패했습니다. invoiceId={} reason={}",
+          invoiceId,
+          e.getClass().getSimpleName());
       return Optional.empty();
     }
     if (result.status() == PaymentStatus.VERIFYING) {
@@ -181,6 +194,8 @@ public class BillingChargeService {
         && clock
             .instant()
             .isBefore(inFlight.get().attemptedAt().plus(ORDER_NOT_FOUND_CONFIRM_AFTER))) {
+      log.warn(
+          "확인 중 청구의 주문이 아직 조회되지 않아 확인 중으로 둡니다. invoiceId={} reason=order_not_found", invoiceId);
       return Optional.empty();
     }
     return Optional.ofNullable(
