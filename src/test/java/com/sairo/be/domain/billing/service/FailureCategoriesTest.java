@@ -18,12 +18,26 @@ class FailureCategoriesTest {
     "NOT_SUPPORTED_CARD_TYPE, CARD_UNUSABLE",
     "EXCEED_MAX_AMOUNT, INSUFFICIENT_FUNDS",
     "NOT_ENOUGH_BALANCE, INSUFFICIENT_FUNDS",
+    "REJECT_CARD_PAYMENT, INSUFFICIENT_FUNDS",
+    "REJECT_ACCOUNT_PAYMENT, INSUFFICIENT_FUNDS",
+    "EXCEED_MAX_ONE_DAY_AMOUNT, INSUFFICIENT_FUNDS",
+    "INVALID_CARD_LOST_OR_STOLEN, CARD_UNUSABLE",
+    "INVALID_CARD_EXPIRATION, CARD_UNUSABLE",
+    "INVALID_CARD_NUMBER, CARD_UNUSABLE",
+    "INVALID_CARD_INFO_RE_REGISTER, CARD_UNUSABLE",
+    "REJECT_CARD_COMPANY, OTHER",
     "PROVIDER_TIMEOUT, TIMEOUT",
     "STUB_DECLINED, OTHER",
     "UNKNOWN_ERROR, OTHER"
   })
   void 결제대행사_오류_코드를_실패_분류로_바꾼다(String code, FailureCategory expected) {
     assertThat(FailureCategories.from(code)).isEqualTo(expected);
+  }
+
+  @Test
+  void 한도초과_잔액부족_거절은_안내_사유도_잔액_한도_부족이다() {
+    assertThat(FailureCategories.label(FailureCategories.from("REJECT_CARD_PAYMENT")))
+        .isEqualTo("잔액 또는 한도 부족");
   }
 
   @Test
