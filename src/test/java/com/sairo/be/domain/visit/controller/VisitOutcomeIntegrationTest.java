@@ -623,7 +623,7 @@ class VisitOutcomeIntegrationTest extends VisitOutcomeTestBase {
   }
 
   @Test
-  void 지난_방문의_결과가_있으면_미래_방문만_변경_확정되고_지난_방문의_일정과_결과와_확정_신청은_그대로다() throws Exception {
+  void 결과가_기록된_방문이_있으면_나머지_방문만_변경_확정되고_결과가_기록된_방문의_일정과_결과와_확정_신청은_그대로다() throws Exception {
     TwoVisits two = twoConfirmed();
     long coordination = two.base().coordinationId();
     long past = two.firstItemId();
@@ -676,7 +676,7 @@ class VisitOutcomeIntegrationTest extends VisitOutcomeTestBase {
   }
 
   @Test
-  void 결과가_기록된_지난_방문에는_변경_신청을_낼_수_없고_지난_방문과_미래_방문이_바뀌지_않는다() throws Exception {
+  void 결과가_기록된_방문에는_변경_신청을_낼_수_없고_결과가_기록된_방문과_나머지_방문이_바뀌지_않는다() throws Exception {
     TwoVisits two = twoConfirmed();
     long coordination = two.base().coordinationId();
     long past = two.firstItemId();

@@ -44,7 +44,7 @@ public class SystemJobRunService {
       finish(idempotencyKey, "SUCCESS", null);
       return true;
     } catch (SystemJobSkipped e) {
-      log.info("배치 작업을 건너뛰었습니다. job={} key={} code={}", jobName, idempotencyKey, e.code());
+      log.info("배치 작업을 건너뛰었습니다. job={} key={} reason={}", jobName, idempotencyKey, e.code());
       finish(idempotencyKey, "SUCCESS", e.code());
       return true;
     } catch (RuntimeException e) {
@@ -80,7 +80,7 @@ public class SystemJobRunService {
       finish(idempotencyKey, "SUCCESS", null);
       return RerunOutcome.SUCCESS;
     } catch (SystemJobSkipped e) {
-      log.info("재실행을 건너뛰었습니다. key={} code={}", idempotencyKey, e.code());
+      log.info("재실행을 건너뛰었습니다. key={} reason={}", idempotencyKey, e.code());
       finish(idempotencyKey, "SUCCESS", e.code());
       return RerunOutcome.SUCCESS;
     } catch (RuntimeException e) {

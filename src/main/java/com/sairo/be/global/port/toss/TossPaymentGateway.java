@@ -229,7 +229,7 @@ public class TossPaymentGateway implements PaymentGateway {
 
   private static void logAccessPolicyDenied(String operation, Reply reply) {
     log.error(
-        "Toss API key access policy denied: operation={}, status={}, code={}, message={}",
+        "Toss API key access policy denied: operation={}, status={}, reason={}, message={}",
         operation,
         reply.status(),
         reply.code("UNKNOWN"),

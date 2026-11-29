@@ -426,7 +426,7 @@ public class BillingJobService {
       if (e.getErrorCode() == ErrorCode.BILLING_AMOUNT_UNSUPPORTED) {
         throw e;
       }
-      log.warn("첫 청구를 건너뜁니다. subscriptionId={} code={}", subscriptionId, e.getErrorCode());
+      log.warn("첫 청구를 건너뜁니다. subscriptionId={} reason={}", subscriptionId, e.getErrorCode());
     }
   }
 
@@ -487,7 +487,7 @@ public class BillingJobService {
         if (e.getErrorCode() == ErrorCode.BILLING_AMOUNT_UNSUPPORTED) {
           throw e;
         }
-        log.warn("갱신 청구를 건너뜁니다. subscriptionId={} code={}", subscriptionId, e.getErrorCode());
+        log.warn("갱신 청구를 건너뜁니다. subscriptionId={} reason={}", subscriptionId, e.getErrorCode());
       }
     }
   }
@@ -511,7 +511,7 @@ public class BillingJobService {
         if (e.getErrorCode() == ErrorCode.BILLING_AMOUNT_UNSUPPORTED) {
           throw e;
         }
-        log.warn("재시도를 건너뜁니다. invoiceId={} code={}", invoiceId, e.getErrorCode());
+        log.warn("재시도를 건너뜁니다. invoiceId={} reason={}", invoiceId, e.getErrorCode());
       }
     }
   }
