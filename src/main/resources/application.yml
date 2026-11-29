@@ -98,5 +98,11 @@ management:
     web:
       exposure:
         include: health
+  metrics:
+    web:
+      server:
+        # 매칭되지 않는 경로는 "/**" 또는 UNKNOWN 하나로 묶이므로 uri 태그 수는 등록된 API 경로 수를 넘지 않는다.
+        # 기본 상한 100은 등록 경로보다 작아 먼저 들어온 경로가 상한을 채우면 나머지 API 지표가 버려진다.
+        max-uri-tags: 1000
 springdoc:
   remove-broken-reference-definitions: false

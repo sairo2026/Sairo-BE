@@ -175,7 +175,9 @@ public enum ErrorCode {
   INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "일시적인 오류가 발생했습니다."),
   SMS_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "문자 발송 수단이 구성되지 않아 휴대폰 인증번호를 보낼 수 없음"),
   PAYMENT_SYSTEM_UNAVAILABLE(
-      HttpStatus.SERVICE_UNAVAILABLE, "결제 시스템 점검 중이라 카드 등록을 처리할 수 없음. 잠시 뒤 다시 시도");
+      HttpStatus.SERVICE_UNAVAILABLE, "결제 시스템 점검 중이라 카드 등록을 처리할 수 없음. 잠시 뒤 다시 시도"),
+  SESSION_STORE_UNAVAILABLE(
+      HttpStatus.SERVICE_UNAVAILABLE, "로그인 상태를 잠시 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.");
 
   private final HttpStatus status;
   private final String message;
