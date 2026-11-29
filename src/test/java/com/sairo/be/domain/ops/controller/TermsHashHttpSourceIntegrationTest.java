@@ -16,6 +16,7 @@ import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
+import com.sairo.be.support.fixture.LegalCatalogFixtures;
 import com.sairo.be.support.fixture.LegalSourceFixtures;
 import com.sun.net.httpserver.HttpServer;
 import jakarta.servlet.http.Cookie;
@@ -27,6 +28,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
@@ -148,6 +150,39 @@ class TermsHashHttpSourceIntegrationTest extends OpsConsoleTestBase {
         .perform(get(JOBS).param("jobName", JOB).cookie(opsSession))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.items[0].outcome").value("SUCCESS"));
+  }
+
+  @Test
+  void 마이그레이션이_만든_카탈로그_전체를_게시_원문과_대조하면_모두_일치하고_실행은_성공이다() throws Exception {
+    jdbcTemplate.update("DELETE FROM terms_catalog");
+    Map<String, String> bodies = new HashMap<>();
+    for (LegalCatalogFixtures.CatalogRow row : LegalCatalogFixtures.migratedCatalog()) {
+      // 1.0은 시행 중, 1.1은 시행 예정으로 두어 모든 행이 매일 대조 대상이 되게 한다.
+      jdbcTemplate.update(
+          "INSERT INTO terms_catalog (terms_code, terms_version, title, category, required,"
+              + " document_url, content_hash, effective_at) VALUES (?, ?, '약관', 'TERMS', true, ?,"
+              + " ?, ?)",
+          row.termsCode(),
+          row.version(),
+          "/legal/" + row.termsCode().toLowerCase(),
+          row.contentHash(),
+          Timestamp.from(
+              row.version().equals("1.0")
+                  ? now.minus(10, ChronoUnit.DAYS)
+                  : now.plus(10, ChronoUnit.DAYS)));
+      bodies.put(
+          row.termsCode() + "/" + row.version(),
+          LegalCatalogFixtures.source(row.termsCode(), row.version()));
+    }
+
+    serviceReading(legalSource(bodies)).runScheduledTermsHashCheck(now);
+
+    assertThat(jobRun()).containsEntry("status", "SUCCESS").containsEntry("error_code", null);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT last_hash_check_result FROM terms_catalog", String.class))
+        .hasSize(10)
+        .containsOnly("MATCH");
   }
 
   @Test

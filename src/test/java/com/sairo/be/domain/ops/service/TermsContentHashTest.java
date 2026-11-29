@@ -3,6 +3,7 @@ package com.sairo.be.domain.ops.service;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.sairo.be.domain.ops.dto.response.OpsLegalOpsResponses.TermsHashCheckRunResponse;
+import com.sairo.be.support.fixture.LegalCatalogFixtures;
 import com.sairo.be.support.fixture.LegalSourceFixtures;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -13,6 +14,33 @@ class TermsContentHashTest {
   void 프런트엔드_본문_상수의_해시는_약관_카탈로그에_등록된_값과_같다() {
     assertThat(TermsContentHash.of(LegalSourceFixtures.MARKETING_1_0))
         .isEqualTo(LegalSourceFixtures.MARKETING_1_0_HASH);
+  }
+
+  @Test
+  void 마이그레이션이_만든_카탈로그의_모든_행은_게시_원문의_해시와_같다() {
+    List<LegalCatalogFixtures.CatalogRow> rows = LegalCatalogFixtures.migratedCatalog();
+
+    assertThat(rows)
+        .extracting(row -> row.termsCode() + ":" + row.version())
+        .containsExactlyInAnyOrder(
+            "TOS:1.0",
+            "TOS:1.1",
+            "PRIVACY:1.0",
+            "PRIVACY:1.1",
+            "MARKETING:1.0",
+            "CARD_REGISTRATION:1.0",
+            "SUBSCRIPTION_PURCHASE:1.0",
+            "SUBSCRIPTION_PURCHASE:1.1",
+            "GUEST_LINK_NOTICE_APPROVER:1.0",
+            "GUEST_LINK_NOTICE_CUSTOMER:1.0");
+    assertThat(rows)
+        .allSatisfy(
+            row ->
+                assertThat(
+                        TermsContentHash.of(
+                            LegalCatalogFixtures.source(row.termsCode(), row.version())))
+                    .as(row.termsCode() + ":" + row.version())
+                    .isEqualTo(row.contentHash()));
   }
 
   @Test
