@@ -62,9 +62,10 @@ class PurchaseTermsRevisionIntegrationTest extends PaymentTestBase {
         CONSENT_AT);
   }
 
+  /** 세션 저장소는 실제 시각으로 만료를 판정하므로 마지막 접근 시각은 지금으로 둔다. 발급 시각만 고정 시계에 맞춘다. */
   private Cookie cookieAtClock(Ready ready) {
     return sessions.cookie(
-        sessions.createMemberSession(ready.owner().principal(), clock.instant(), clock.instant()));
+        sessions.createMemberSession(ready.owner().principal(), clock.instant(), Instant.now()));
   }
 
   private String subscriptionStatus(long subscriptionId) {
