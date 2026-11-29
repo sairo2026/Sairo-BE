@@ -1,17 +1,18 @@
 package com.sairo.be.domain.office.service;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.support.KoreanParticles;
 
 final class MembershipNotices {
 
   private MembershipNotices() {}
 
   static String approvalNeeded(String applicantName, OfficeMembershipRole role) {
-    return applicantName + "님이 " + roleLabel(role) + "로 사무소 참여를 요청했습니다. 요청을 확인하고 승인 여부를 정해 주세요.";
+    return applicantName + "님이 " + roleWithEuro(role) + " 사무소 참여를 요청했습니다. 요청을 확인하고 승인 여부를 정해 주세요.";
   }
 
   static String invitation(String officeName, OfficeMembershipRole role) {
-    return officeName + " 사무소가 " + roleLabel(role) + "로 초대했습니다. 초대를 확인하고 수락해 주세요.";
+    return officeName + " 사무소가 " + roleWithEuro(role) + " 초대했습니다. 초대를 확인하고 수락해 주세요.";
   }
 
   static String suspended(String officeName) {
@@ -26,11 +27,15 @@ final class MembershipNotices {
   static String roleChanged(String officeName, OfficeMembershipRole role) {
     String handover =
         role == OfficeMembershipRole.DEPUTY ? " 담당하던 고객, 매물, 업무, 계약은 대표에게 인계되었습니다." : "";
-    return officeLabel(officeName) + "에서 회원님의 역할을 " + roleLabel(role) + "로 바꿨습니다." + handover;
+    return officeLabel(officeName) + "에서 회원님의 역할을 " + roleWithEuro(role) + " 바꿨습니다." + handover;
   }
 
   private static String officeLabel(String officeName) {
     return officeName.endsWith("사무소") ? officeName : officeName + " 사무소";
+  }
+
+  private static String roleWithEuro(OfficeMembershipRole role) {
+    return KoreanParticles.withEuro(roleLabel(role));
   }
 
   private static String roleLabel(OfficeMembershipRole role) {
