@@ -10,8 +10,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
@@ -166,7 +168,10 @@ public class TossPaymentGateway implements PaymentGateway {
             requestTimeout);
     if (reply.status() == 200) {
       String paymentKey = reply.body().path("paymentKey").asString(command.paymentKey());
-      return new PaymentResult(PaymentStatus.SUCCEEDED, paymentKey, null);
+      List<CancelRecord> cancels = cancels(reply.body());
+      String cancelKey = cancels.isEmpty() ? null : cancels.getLast().transactionKey();
+      return new PaymentResult(
+          PaymentStatus.SUCCEEDED, cancelKey == null ? paymentKey : cancelKey, null);
     }
     return failureOrVerifying(reply, command.paymentKey());
   }
@@ -204,12 +209,30 @@ public class TossPaymentGateway implements PaymentGateway {
     if (APPROVED_STATUSES.contains(status)) {
       long total = reply.body().path("totalAmount").asLong(0);
       long balance = reply.body().path("balanceAmount").asLong(total);
-      return new TransactionSnapshot(PaymentStatus.SUCCEEDED, total, total - balance);
+      return new TransactionSnapshot(
+          PaymentStatus.SUCCEEDED, total, total - balance, cancels(reply.body()));
     }
     if (FAILED_PAYMENT_STATUSES.contains(status)) {
       return new TransactionSnapshot(PaymentStatus.FAILED, null, null);
     }
     return new TransactionSnapshot(PaymentStatus.VERIFYING, null, null);
+  }
+
+  /** 결제 객체의 cancels 가운데 완료된 취소만 순서대로 돌려준다. 토스 문서의 cancelStatus는 DONE만 완료다. */
+  private static List<CancelRecord> cancels(JsonNode payment) {
+    List<CancelRecord> cancels = new ArrayList<>();
+    for (JsonNode cancel : payment.path("cancels")) {
+      String cancelStatus = cancel.path("cancelStatus").asString("DONE");
+      if (!"DONE".equals(cancelStatus)) {
+        continue;
+      }
+      String transactionKey = cancel.path("transactionKey").asString("");
+      cancels.add(
+          new CancelRecord(
+              cancel.path("cancelAmount").asLong(0),
+              transactionKey.isBlank() ? null : transactionKey));
+    }
+    return cancels;
   }
 
   private PaymentResult failureOrVerifying(Reply reply, String paymentKey) {

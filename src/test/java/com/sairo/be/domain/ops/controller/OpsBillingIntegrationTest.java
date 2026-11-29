@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.billing.service.BillingJobService;
 import com.sairo.be.domain.billing.service.BillingReconciliationService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
@@ -41,6 +42,7 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
 
   @Autowired private StubPaymentGateway paymentGateway;
   @Autowired private BillingReconciliationService reconciliationService;
+  @Autowired private BillingJobService billingJobService;
 
   private BillingFixtures fixtures;
   private Operator billing;
@@ -269,9 +271,10 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void 취소_실행은_재인증과_같은_멱등키를_쓰고_청구서_환불_상태를_바꾼다() throws Exception {
+  void 취소_응답이_유실된_환불은_다시_실행하면_취소를_다시_보내지_않고_PG_조회로_완료한다() throws Exception {
     long invoiceId = invoice("PAID", 30_000);
     attempt(invoiceId, 1, "SUCCESS", "ORDER-B1", Instant.now());
+    paymentGateway.recordApproval("ORDER-B1", "paykey-ORDER-B1", 30_000);
     long refundId = refund(invoiceId, "DUPLICATE_CHARGE", "INVOICE", invoiceId);
     String execute = REFUNDS + "/" + refundId + "/execute";
 
@@ -281,30 +284,80 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
     post(REFUNDS + "/" + refundId + "/review", "{\"decision\":\"APPROVE\"}", billingSession)
         .andExpect(status().isOk());
 
-    paymentGateway.throwOnNextCancel(new IllegalStateException("timeout"));
+    paymentGateway.loseNextCancelResponse();
     post(execute, "", billingSession)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("VERIFYING"))
         .andExpect(jsonPath("$.failureReason").value(Matchers.nullValue()));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT pg_refund_id FROM refund_request WHERE id = ?", String.class, refundId))
+        .isNull();
     post(execute, "", billingSession)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("COMPLETED"));
     List<CancelCommand> cancels = paymentGateway.cancels();
-    assertThat(cancels).hasSize(2);
-    assertThat(cancels.get(0).idempotencyKey()).isEqualTo(cancels.get(1).idempotencyKey());
+    assertThat(cancels).hasSize(1);
     assertThat(cancels.get(0).amount()).isEqualTo(30_000L);
     assertThat(cancels.get(0).paymentKey()).isEqualTo("paykey-ORDER-B1");
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT status FROM billing_invoice WHERE id = ?", String.class, invoiceId))
         .isEqualTo("FULLY_REFUNDED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT pg_refund_id FROM refund_request WHERE id = ?", String.class, refundId))
+        .startsWith("stub-cancel-");
     mockMvc
         .perform(get(REFUNDS + "/" + refundId).cookie(billingSession))
         .andExpect(jsonPath("$.status").value("COMPLETED"))
-        .andExpect(jsonPath("$.pgRefundId").value("payk" + "*".repeat(11)))
         .andExpect(jsonPath("$.resolvedAt").isNotEmpty());
     assertError(post(execute, "", billingSession), ErrorCode.INVALID_TRANSITION);
     assertThat(auditCount("REFUND_EXECUTED")).isEqualTo(2);
+  }
+
+  @Test
+  void 취소_요청이_PG_오류로_확인_중이면_같은_멱등키로_다시_보내지_않고_조회로_실패를_확정한_뒤_다시_열어_새_키로_환불한다() throws Exception {
+    long invoiceId = invoice("PAID", 30_000);
+    attempt(invoiceId, 1, "SUCCESS", "ORDER-B9", Instant.now());
+    paymentGateway.recordApproval("ORDER-B9", "paykey-ORDER-B9", 30_000);
+    long refundId = refund(invoiceId, "DUPLICATE_CHARGE", "INVOICE", invoiceId);
+    String execute = REFUNDS + "/" + refundId + "/execute";
+    stepUp(billingSession);
+    post(REFUNDS + "/" + refundId + "/review", "{\"decision\":\"APPROVE\"}", billingSession)
+        .andExpect(status().isOk());
+
+    paymentGateway.respondToCancelWith(PaymentStatus.VERIFYING);
+    post(execute, "", billingSession).andExpect(jsonPath("$.status").value("VERIFYING"));
+    paymentGateway.respondToCancelWith(PaymentStatus.SUCCEEDED);
+    String firstKey =
+        jdbcTemplate.queryForObject(
+            "SELECT pg_idempotency_key FROM refund_request WHERE id = ?", String.class, refundId);
+
+    // 취소 요청 직후에는 PG에 취소가 없어도 늦게 반영될 수 있어 확인 중으로 둔다.
+    post(execute, "", billingSession).andExpect(jsonPath("$.status").value("VERIFYING"));
+    assertThat(paymentGateway.cancels()).hasSize(1);
+
+    jdbcTemplate.update(
+        "UPDATE refund_request SET pg_requested_at = now() - interval '11 minutes' WHERE id = ?",
+        refundId);
+    // 확인 중 환불은 청구 배치도 같은 조회로 확정한다.
+    billingJobService.runRefundVerification();
+    assertThat(refundStatus(refundId)).isEqualTo("FAILED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT failure_reason FROM refund_request WHERE id = ?", String.class, refundId))
+        .contains("취소 내역이 없습니다");
+    assertThat(paymentGateway.cancels()).hasSize(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+
+    stepUp(billing2Session);
+    post(REFUNDS + "/" + refundId + "/reopen", reopenBody(true), billing2Session)
+        .andExpect(jsonPath("$.status").value("APPROVED"));
+    post(execute, "", billing2Session).andExpect(jsonPath("$.status").value("COMPLETED"));
+    assertThat(paymentGateway.cancels()).hasSize(2);
+    assertThat(paymentGateway.cancels().get(1).idempotencyKey()).isNotEqualTo(firstKey);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("FULLY_REFUNDED");
   }
 
   @Test

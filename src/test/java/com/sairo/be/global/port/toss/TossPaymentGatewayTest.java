@@ -6,11 +6,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.sairo.be.global.port.PaymentGateway.BillingKeyIssueException;
 import com.sairo.be.global.port.PaymentGateway.BillingKeyResult;
 import com.sairo.be.global.port.PaymentGateway.CancelCommand;
+import com.sairo.be.global.port.PaymentGateway.CancelRecord;
 import com.sairo.be.global.port.PaymentGateway.ChargeCommand;
 import com.sairo.be.global.port.PaymentGateway.ConfirmCommand;
 import com.sairo.be.global.port.PaymentGateway.PaymentGatewayUnavailableException;
 import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.port.PaymentGateway.TransactionSnapshot;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -270,6 +272,37 @@ class TossPaymentGatewayTest {
     assertThat(last().path()).isEqualTo("/v1/payments/pk_1/cancel");
     assertThat(last().idempotencyKey()).isEqualTo("idem-5");
     assertThat(last().body()).contains("\"cancelReason\":\"고객 요청\"").contains("10000");
+  }
+
+  @Test
+  void 결제_취소_성공은_마지막_취소_거래_키를_돌려준다() {
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"PARTIAL_CANCELED\",\"totalAmount\":39900,"
+            + "\"balanceAmount\":19900,\"cancels\":[{\"cancelAmount\":10000,\"transactionKey\":\"tx_1\","
+            + "\"cancelStatus\":\"DONE\"},{\"cancelAmount\":10000,\"transactionKey\":\"tx_2\","
+            + "\"cancelStatus\":\"DONE\"}]}");
+
+    PaymentResult result = gateway.cancel(new CancelCommand("pk_1", "사유", 10_000L, "idem-7"));
+
+    assertThat(result).isEqualTo(new PaymentResult(PaymentStatus.SUCCEEDED, "tx_2", null));
+  }
+
+  @Test
+  void 대사_조회는_취소_누계와_완료된_취소_거래를_돌려준다() {
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"CANCELED\",\"totalAmount\":39900,"
+            + "\"balanceAmount\":0,\"cancels\":[{\"cancelAmount\":39900,\"transactionKey\":\"tx_9\","
+            + "\"cancelStatus\":\"DONE\"}]}");
+
+    TransactionSnapshot snapshot = gateway.lookup("order-000001");
+
+    assertThat(snapshot.status()).isEqualTo(PaymentStatus.SUCCEEDED);
+    assertThat(snapshot.approvedAmount()).isEqualTo(39_900L);
+    assertThat(snapshot.cancelledAmount()).isEqualTo(39_900L);
+    assertThat(snapshot.cancels()).containsExactly(new CancelRecord(39_900L, "tx_9"));
+    assertThat(snapshot.lastCancelTransactionKey()).isEqualTo("tx_9");
   }
 
   @Test

@@ -37,6 +37,11 @@ public class StubPaymentGateway implements PaymentGateway {
   private final Map<String, Long> approvedAmounts = new ConcurrentHashMap<>();
   private final Map<String, Long> cancelledAmounts = new ConcurrentHashMap<>();
   private final Map<String, String> orderByPaymentKey = new ConcurrentHashMap<>();
+  private final Map<String, List<CancelRecord>> cancelRecords = new ConcurrentHashMap<>();
+  private final java.util.concurrent.atomic.AtomicLong cancelSequence =
+      new java.util.concurrent.atomic.AtomicLong();
+  private final AtomicBoolean loseNextCancelResponse = new AtomicBoolean();
+  private final Map<String, PaymentResult> cancelReplies = new ConcurrentHashMap<>();
 
   private final AtomicReference<String> maskedCardNumber =
       new AtomicReference<>(DEFAULT_MASKED_CARD_NUMBER);
@@ -86,6 +91,14 @@ public class StubPaymentGateway implements PaymentGateway {
         orderId,
         new PaymentResult(
             status, paymentKey, status == PaymentStatus.FAILED ? "STUB_DECLINED" : null));
+    if (status == PaymentStatus.SUCCEEDED) {
+      orderByPaymentKey.put(paymentKey, orderId);
+    }
+  }
+
+  /** 다음 취소는 결제대행사에서 처리되지만 응답이 유실된다. */
+  public void loseNextCancelResponse() {
+    loseNextCancelResponse.set(true);
   }
 
   /** 시험용 승인 거래를 남긴다. 대사 조회가 이 금액을 돌려준다. */
@@ -133,6 +146,9 @@ public class StubPaymentGateway implements PaymentGateway {
     approvedAmounts.clear();
     cancelledAmounts.clear();
     orderByPaymentKey.clear();
+    cancelRecords.clear();
+    cancelReplies.clear();
+    loseNextCancelResponse.set(false);
     cancelFailure.set(null);
     nextCancelStatus.set(PaymentStatus.SUCCEEDED);
     chargeFailure.set(null);
@@ -228,7 +244,8 @@ public class StubPaymentGateway implements PaymentGateway {
         approvedAmounts.get(orderId),
         found.status() == PaymentStatus.SUCCEEDED
             ? cancelledAmounts.getOrDefault(orderId, 0L)
-            : null);
+            : null,
+        cancelRecords.getOrDefault(orderId, List.of()));
   }
 
   @Override
@@ -239,6 +256,12 @@ public class StubPaymentGateway implements PaymentGateway {
   @Override
   public PaymentResult cancel(CancelCommand command) {
     cancels.add(command);
+    // 토스처럼 같은 멱등키로 다시 보내면 실제로 처리하지 않고 첫 응답을 그대로 돌려준다.
+    PaymentResult replay =
+        command.idempotencyKey() == null ? null : cancelReplies.get(command.idempotencyKey());
+    if (replay != null) {
+      return replay;
+    }
     RuntimeException failure = cancelFailure.getAndSet(null);
     if (failure != null) {
       throw failure;
@@ -248,9 +271,21 @@ public class StubPaymentGateway implements PaymentGateway {
       String orderId = orderByPaymentKey.get(command.paymentKey());
       if (orderId != null) {
         cancelledAmounts.merge(orderId, command.amount(), Long::sum);
+        cancelRecords
+            .computeIfAbsent(orderId, key -> new CopyOnWriteArrayList<>())
+            .add(
+                new CancelRecord(
+                    command.amount(), "stub-cancel-" + cancelSequence.incrementAndGet()));
       }
     }
     String code = status == PaymentStatus.FAILED ? "STUB_CANCEL_DECLINED" : null;
-    return new PaymentResult(status, command.paymentKey(), code);
+    PaymentResult result = new PaymentResult(status, command.paymentKey(), code);
+    if (command.idempotencyKey() != null) {
+      cancelReplies.put(command.idempotencyKey(), result);
+    }
+    if (status == PaymentStatus.SUCCEEDED && loseNextCancelResponse.getAndSet(false)) {
+      throw new IllegalStateException("stub cancel response lost");
+    }
+    return result;
   }
 }

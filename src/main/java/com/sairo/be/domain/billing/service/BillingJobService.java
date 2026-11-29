@@ -58,6 +58,7 @@ public class BillingJobService {
   private final LiveChargingGuard liveChargingGuard;
   private final LateApprovalRefunds lateApprovalRefunds;
   private final PromotionService promotions;
+  private final RefundProcessingService refundProcessing;
 
   public BillingJobService(
       SubscriptionRepository subscriptionRepository,
@@ -77,7 +78,8 @@ public class BillingJobService {
       BillingReconciliationService reconciliationService,
       LiveChargingGuard liveChargingGuard,
       LateApprovalRefunds lateApprovalRefunds,
-      PromotionService promotions) {
+      PromotionService promotions,
+      RefundProcessingService refundProcessing) {
     this.subscriptionRepository = subscriptionRepository;
     this.invoiceRepository = invoiceRepository;
     this.customerRepository = customerRepository;
@@ -96,6 +98,7 @@ public class BillingJobService {
     this.liveChargingGuard = liveChargingGuard;
     this.lateApprovalRefunds = lateApprovalRefunds;
     this.promotions = promotions;
+    this.refundProcessing = refundProcessing;
   }
 
   public void runAll(Instant now) {
@@ -108,6 +111,7 @@ public class BillingJobService {
     runDelinquency(now);
     runPrePaymentExpiry(now);
     runReconciliation();
+    runRefundVerification();
     runLateApprovalRefundSweep();
     authSuspensionService.expireSuspensions(now);
     runDailyReconciliation(now);
@@ -352,6 +356,18 @@ public class BillingJobService {
       } catch (RuntimeException e) {
         log.warn("결제 결과 확인에 실패했습니다. invoiceId={}", invoice.getId(), e);
       }
+    }
+  }
+
+  /** 확인 중인 환불을 PG 결제 조회로 완료·실패 확정한다. 취소를 다시 보내지 않는다. 실패해도 다음 주기에 다시 시도한다. */
+  public void runRefundVerification() {
+    try {
+      int resolved = refundProcessing.confirmAllVerifying();
+      if (resolved > 0) {
+        log.info("확인 중 환불을 확정했습니다. count={}", resolved);
+      }
+    } catch (RuntimeException e) {
+      log.warn("확인 중 환불 확정에 실패했습니다. reason={}", e.getClass().getSimpleName());
     }
   }
 

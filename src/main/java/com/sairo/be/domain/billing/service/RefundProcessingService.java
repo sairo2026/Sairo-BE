@@ -18,6 +18,7 @@ import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.CancelCommand;
 import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.port.PaymentGateway.TransactionSnapshot;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TokenGenerator;
 import java.math.BigInteger;
@@ -26,21 +27,29 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 운영자의 환불 검토와 PG 취소 실행이다. 청구서 단위 잠금으로 예약액과 PG 요청을 직렬화한다. PG 호출은 트랜잭션 밖에서 하고, 결과가 불확실하면 확인 중으로 두어 같은
- * 멱등키로만 다시 요청한다.
+ * 운영자의 환불 검토와 PG 취소 실행이다. 청구서 단위 잠금으로 예약액과 PG 요청을 직렬화한다. PG 호출은 트랜잭션 밖에서 하고, 결과가 불확실하면 확인 중으로 둔다.
+ * 확인 중 환불은 취소를 다시 보내지 않고 PG 결제 조회의 취소 내역으로 완료·실패를 확정한다. 같은 멱등키로 다시 보내면 PG가 첫 응답을 그대로 돌려주기 때문이다.
  */
+@Slf4j
 @Profile("!migrate")
 @Service
 public class RefundProcessingService {
 
   static final String CANCEL_REASON = "사이로 구독 이용료 환불";
   static final String ALREADY_CANCELED_CODE = "ALREADY_CANCELED";
+  static final String NOT_CANCELLED_REASON = "결제대행사 조회 결과 취소 내역이 없습니다. 다시 열면 취소를 새로 요청할 수 있습니다.";
+
+  /** 취소 요청 뒤 이 시간이 지나도 PG 조회에 취소가 없을 때만 취소되지 않았다고 확정한다. 늦게 반영되는 취소를 실패로 닫지 않기 위해서다. */
+  static final Duration NOT_CANCELLED_CONFIRM_AFTER = Duration.ofMinutes(10);
 
   private final RefundRequestRepository refundRepository;
   private final BillingInvoiceRepository invoiceRepository;
@@ -148,9 +157,12 @@ public class RefundProcessingService {
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
-  /** 승인됐거나 확인 중인 환불의 PG 취소를 요청한다. 정책 외 보상은 승인한 운영자가 실행할 수 없다. */
+  /** 승인된 환불의 PG 취소를 요청한다. 확인 중인 환불은 취소를 다시 보내지 않고 PG 조회로 확정한다. 정책 외 보상은 승인한 운영자가 실행할 수 없다. */
   public RefundRequest execute(long refundId, long operatorId) {
     Prepared prepared = transactionTemplate.execute(status -> prepare(refundId, operatorId));
+    if (prepared.command() == null) {
+      return confirmVerifying(refundId);
+    }
     PaymentResult result;
     try {
       result = paymentGateway.cancel(prepared.command());
@@ -173,6 +185,9 @@ public class RefundProcessingService {
         && Long.valueOf(operatorId).equals(refund.getReviewedByOperatorId())) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
+    if (status == RefundStatus.VERIFYING) {
+      return new Prepared(null);
+    }
     if (status == RefundStatus.APPROVED) {
       BillingInvoice invoice = invoiceRepository.findById(refund.getInvoiceId()).orElseThrow();
       if (!invoice.isRefundableStatus()
@@ -188,7 +203,7 @@ public class RefundProcessingService {
                 refund.getInvoiceId(), AttemptResult.SUCCESS)
             .map(BillingChargeAttempt::getPgTransactionId)
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
-    refund.beginProcessing(tokenGenerator.uuid());
+    refund.beginProcessing(tokenGenerator.uuid(), clock.instant().truncatedTo(ChronoUnit.MICROS));
     refundRepository.saveAndFlush(refund);
     return new Prepared(
         new CancelCommand(
@@ -213,10 +228,99 @@ public class RefundProcessingService {
         noticeDispatcher.refundFailed(refund.getOfficeId());
       }
       case VERIFYING -> {
-        refund.markVerifying(result.paymentKey());
+        refund.markVerifying();
         refundRepository.saveAndFlush(refund);
       }
     }
+    return refund;
+  }
+
+  /**
+   * 확인 중인 환불을 PG 결제 조회의 취소 내역으로 확정한다. PG 취소 누계에서 이미 완료된 환불을 뺀 금액이 이 환불 금액과 같으면 완료하고, 0원이고 요청 뒤
+   * {@link #NOT_CANCELLED_CONFIRM_AFTER}가 지났으면 취소되지 않은 것으로 보고 실패로 닫는다. 실패로 닫힌 환불은 운영자가 다시 열어 새 멱등키로
+   * 요청할 수 있다. 조회가 실패했거나 금액이 맞지 않으면 확인 중으로 두고 경고를 남긴다. 확인 중이 아니면 아무것도 바꾸지 않는다.
+   */
+  public RefundRequest confirmVerifying(long refundId) {
+    Optional<String> orderId =
+        transactionTemplate.execute(
+            status -> {
+              RefundRequest refund = lockedRefund(refundId);
+              if (refund.getStatus() != RefundStatus.VERIFYING) {
+                return Optional.<String>empty();
+              }
+              return attemptRepository
+                  .findFirstByInvoiceIdAndResultOrderByAttemptNoDesc(
+                      refund.getInvoiceId(), AttemptResult.SUCCESS)
+                  .map(BillingChargeAttempt::getPgOrderId);
+            });
+    if (orderId == null || orderId.isEmpty()) {
+      return find(refundId);
+    }
+    TransactionSnapshot snapshot;
+    try {
+      snapshot = paymentGateway.lookup(orderId.get());
+    } catch (RuntimeException e) {
+      log.warn(
+          "확인 중 환불의 결제 조회에 실패했습니다. refundId={} reason={}", refundId, e.getClass().getSimpleName());
+      return find(refundId);
+    }
+    return transactionTemplate.execute(status -> applyConfirmation(refundId, snapshot));
+  }
+
+  /** 확인 중인 환불을 모두 PG 조회로 확정해 본다. 한 건이 실패해도 나머지는 계속한다. 확정한 건수를 돌려준다. */
+  public int confirmAllVerifying() {
+    int resolved = 0;
+    for (Long refundId : refundRepository.findIdsByStatus(RefundStatus.VERIFYING)) {
+      try {
+        if (confirmVerifying(refundId).getStatus() != RefundStatus.VERIFYING) {
+          resolved++;
+        }
+      } catch (RuntimeException e) {
+        log.warn(
+            "확인 중 환불을 확정하지 못했습니다. refundId={} reason={}", refundId, e.getClass().getSimpleName());
+      }
+    }
+    return resolved;
+  }
+
+  private RefundRequest applyConfirmation(long refundId, TransactionSnapshot snapshot) {
+    RefundRequest refund = lockedRefund(refundId);
+    if (refund.getStatus() != RefundStatus.VERIFYING) {
+      return refund;
+    }
+    if (snapshot.status() != PaymentStatus.SUCCEEDED || snapshot.cancelledAmount() == null) {
+      log.warn(
+          "확인 중 환불의 결제 조회 결과가 확정되지 않았습니다. refundId={} reason=pg_lookup_{}",
+          refundId,
+          snapshot.status().name().toLowerCase(Locale.ROOT));
+      return refund;
+    }
+    long completed = refundRepository.sumCompleted(refund.getInvoiceId());
+    long uncovered = snapshot.cancelledAmount() - completed;
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    if (uncovered == refund.getRefundAmount()) {
+      refund.markCompleted(snapshot.lastCancelTransactionKey(), now);
+      refundRepository.saveAndFlush(refund);
+      BillingInvoice invoice = invoiceRepository.findById(refund.getInvoiceId()).orElseThrow();
+      invoice.applyRefunded(refundRepository.sumCompleted(invoice.getId()));
+      invoiceRepository.saveAndFlush(invoice);
+      noticeDispatcher.refundCompleted(refund.getOfficeId(), refund.getRefundAmount());
+      return refund;
+    }
+    if (uncovered == 0) {
+      Instant requestedAt = refund.getPgRequestedAt();
+      if (requestedAt != null && now.isBefore(requestedAt.plus(NOT_CANCELLED_CONFIRM_AFTER))) {
+        return refund;
+      }
+      refund.markFailed(NOT_CANCELLED_REASON, now);
+      refundRepository.saveAndFlush(refund);
+      noticeDispatcher.refundFailed(refund.getOfficeId());
+      return refund;
+    }
+    log.warn(
+        "확인 중 환불의 PG 취소 누계가 내부 기록과 맞지 않아 확정하지 않았습니다. refundId={}"
+            + " reason=pg_cancel_amount_mismatch",
+        refundId);
     return refund;
   }
 
