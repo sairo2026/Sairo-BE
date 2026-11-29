@@ -266,7 +266,7 @@ public class OpsBillingService {
         refund.getReservedAmount());
   }
 
-  /** 확인 중인 환불은 같은 멱등키로 다시 요청해 결과를 확정한다. PG 호출이 끼어 있어 트랜잭션을 나눈다. */
+  /** 확인 중인 환불은 취소를 다시 보내지 않고 PG 결제 조회로 결과를 확정한다. PG 호출이 끼어 있어 트랜잭션을 나눈다. */
   public RefundExecuteResponse execute(long operatorId, long refundId, HttpSession session) {
     refunds.find(refundId);
     stepUp.require(session);

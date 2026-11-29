@@ -182,6 +182,69 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
   }
 
   @Test
+  void 토스가_끝자리_일부를_가린_카드_번호는_끝_네_자리를_가림표까지_그대로_저장하고_보여준다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    paymentGateway.maskCardNumberAs("40482552****159*");
+    Cookie cookie = cookieWithStepUp(owner);
+    String customerKey = openSession(cookie);
+    mockMvc
+        .perform(postRequest(KEY_URL, registerBody(customerKey, "2026-12-01")).apply(cookie))
+        .andExpect(status().isOk());
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT card_last4 FROM billing_customer WHERE office_id = ?",
+                String.class,
+                owner.office().getId()))
+        .isEqualTo("159*");
+    mockMvc
+        .perform(getRequest("/api/subscriptions/current").apply(cookieOf(owner)))
+        .andExpect(jsonPath("$.paymentMethod.cardLast4").value("159*"));
+  }
+
+  @Test
+  void 카드를_교체하면_이전_빌링키를_결제대행사에서_지운다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    fixtures.billingCustomerWithKey(
+        owner.office().getId(), "stable-customer-key", billingKeyCipher.encrypt("old-billing-key"));
+    Cookie cookie = cookieWithStepUp(owner);
+    String customerKey = openSession(cookie);
+    mockMvc
+        .perform(postRequest(KEY_URL, registerBody(customerKey, "2026-12-01")).apply(cookie))
+        .andExpect(status().isOk());
+
+    assertThat(paymentGateway.deletedBillingKeys()).containsExactly("old-billing-key");
+    String current =
+        jdbcTemplate.queryForObject(
+            "SELECT billing_key_encrypted FROM billing_customer WHERE office_id = ?",
+            String.class,
+            owner.office().getId());
+    assertThat(billingKeyCipher.decrypt(current)).isEqualTo("stub-billing-" + customerKey);
+  }
+
+  @Test
+  void 이전_빌링키_삭제에_실패해도_카드_교체는_유지된다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    fixtures.billingCustomerWithKey(
+        owner.office().getId(), "stable-customer-key", billingKeyCipher.encrypt("old-billing-key"));
+    paymentGateway.failNextBillingKeyDelete();
+    Cookie cookie = cookieWithStepUp(owner);
+    String customerKey = openSession(cookie);
+    mockMvc
+        .perform(postRequest(KEY_URL, registerBody(customerKey, "2026-12-01")).apply(cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.registered").value(true));
+
+    assertThat(paymentGateway.deletedBillingKeys()).isEmpty();
+    String current =
+        jdbcTemplate.queryForObject(
+            "SELECT billing_key_encrypted FROM billing_customer WHERE office_id = ?",
+            String.class,
+            owner.office().getId());
+    assertThat(billingKeyCipher.decrypt(current)).isEqualTo("stub-billing-" + customerKey);
+  }
+
+  @Test
   void 카드_등록은_세션에서_발급한_고객_키와_다르면_400이고_fieldErrors에_customerKey를_담는다() throws Exception {
     TestData.Staff owner = ownerWithSubscription();
     Cookie cookie = cookieWithStepUp(owner);

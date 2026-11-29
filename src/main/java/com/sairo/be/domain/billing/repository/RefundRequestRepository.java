@@ -5,6 +5,7 @@ import com.sairo.be.domain.billing.entity.RefundReasonCode;
 import com.sairo.be.domain.billing.entity.RefundRequest;
 import com.sairo.be.domain.billing.entity.RefundStatus;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -15,6 +16,9 @@ import org.springframework.data.repository.query.Param;
 public interface RefundRequestRepository extends JpaRepository<RefundRequest, Long> {
 
   Optional<RefundRequest> findByIdAndOfficeId(Long id, Long officeId);
+
+  @Query("select r.id from RefundRequest r where r.status = :status order by r.id")
+  List<Long> findIdsByStatus(@Param("status") RefundStatus status);
 
   @Query("select r.invoiceId from RefundRequest r where r.id = :id")
   Optional<Long> findInvoiceIdById(@Param("id") Long id);

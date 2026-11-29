@@ -177,7 +177,6 @@ public final class BillingMapper {
                 attempt ->
                     new BillingInvoiceDetailResponse.Attempt(
                         attempt.getPgOrderId(),
-                        attempt.getPgTransactionId(),
                         attempt.getResult().name(),
                         attempt.getFailureCategory() == null
                             ? null

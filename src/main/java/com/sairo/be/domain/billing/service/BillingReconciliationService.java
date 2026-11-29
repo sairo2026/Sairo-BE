@@ -5,6 +5,7 @@ import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PaymentGateway.TransactionSnapshot;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -16,7 +17,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * KST 영업일 하루의 승인·취소 거래를 PG 조회와 대사해 billing_reconciliation_entry에 남긴다. 같은 영업일은 system_job_run 키로 한
- * 번만 만든다. 대사만으로 승인액을 만들거나 다시 청구하지 않는다.
+ * 번만 만든다. 대사만으로 승인액을 만들거나 다시 청구하지 않는다. 승인 항목은 결제액과 함께 취소액도 비교하고, 그 영업일 전 {@link #RECHECK_WINDOW} 안에
+ * 확정된 승인도 다시 조회해 PG에서 내부 기록 없이 취소된 결제를 차이로 남긴다.
  */
 @Slf4j
 @Profile("!migrate")
@@ -24,6 +26,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class BillingReconciliationService {
 
   static final String JOB_NAME = "billing-reconciliation";
+
+  /** 영업일 전 이 기간 안에 확정된 승인은 PG 밖 취소가 생겼는지 다시 조회한다. */
+  static final Duration RECHECK_WINDOW = Duration.ofDays(31);
 
   private final JdbcClient jdbcClient;
   private final PaymentGateway paymentGateway;
@@ -67,6 +72,15 @@ public class BillingReconciliationService {
         entries.add(entry);
       }
     }
+    for (ChargeRow charge : charges(from.minus(RECHECK_WINDOW), from)) {
+      if (!"SUCCESS".equals(charge.result())) {
+        continue;
+      }
+      Entry entry = externalCancelEntry(charge, lookup(charge.orderId()));
+      if (entry != null && !alreadyReported(entry)) {
+        entries.add(entry);
+      }
+    }
     for (RefundRow refund : refunds(from, to)) {
       TransactionSnapshot snapshot =
           refund.orderId() == null
@@ -78,20 +92,27 @@ public class BillingReconciliationService {
         status -> entries.forEach(entry -> insert(businessDate, entry)));
   }
 
-  /** 내부 성공은 PG 승인액과 비교하고, 내부 실패인데 PG에 승인이 있으면 PG에만 있는 거래다. 둘 다 승인이 없으면 남기지 않는다. */
+  /**
+   * 내부 성공은 PG 승인액과 취소 누계를 내부 결제액·완료 환불 누계와 비교하고, 내부 실패인데 PG에 승인이 있으면 PG에만 있는 거래다. 둘 다 승인이 없으면 남기지
+   * 않는다. 금액은 취소·환불을 뺀 잔액으로 남긴다. 토스에서 직접 취소된 결제는 결제액이 같아도 잔액이 달라 차이로 남는다.
+   */
   static Entry chargeEntry(ChargeRow charge, TransactionSnapshot snapshot) {
     boolean internalSuccess = "SUCCESS".equals(charge.result());
-    Long pgAmount = snapshot.approvedAmount();
+    Long pgBalance = pgBalance(snapshot);
     String status;
     if (snapshot.status() == PaymentStatus.VERIFYING) {
       status = "VERIFYING";
     } else if (snapshot.status() == PaymentStatus.SUCCEEDED) {
       if (!internalSuccess) {
         status = "PG_ONLY";
-      } else if (pgAmount == null) {
+      } else if (pgBalance == null) {
         status = "VERIFYING";
       } else {
-        status = pgAmount == charge.amount() ? "MATCHED" : "AMOUNT_MISMATCH";
+        status =
+            snapshot.approvedAmount() == charge.amount()
+                    && snapshot.cancelledAmount() == charge.refundedTotal()
+                ? "MATCHED"
+                : "AMOUNT_MISMATCH";
       }
     } else if (internalSuccess) {
       status = "INTERNAL_ONLY";
@@ -103,9 +124,51 @@ public class BillingReconciliationService {
         charge.invoiceId(),
         null,
         charge.officeId(),
-        internalSuccess ? charge.amount() : null,
-        pgAmount,
+        internalSuccess ? charge.amount() - charge.refundedTotal() : null,
+        pgBalance,
         status);
+  }
+
+  /**
+   * 이전 영업일에 확정된 승인을 다시 조회한 결과다. PG 취소 누계가 내부 완료 환불 누계보다 크면 SAIRO 밖에서 취소된 것이므로 차이로 남긴다. 그 밖에는 남기지
+   * 않는다. 내부 환불이 더 큰 경우는 환불 대사가 그 환불의 영업일에 잡는다.
+   */
+  static Entry externalCancelEntry(ChargeRow charge, TransactionSnapshot snapshot) {
+    if (snapshot.status() != PaymentStatus.SUCCEEDED
+        || snapshot.cancelledAmount() == null
+        || snapshot.cancelledAmount() <= charge.refundedTotal()) {
+      return null;
+    }
+    return new Entry(
+        charge.orderId(),
+        charge.invoiceId(),
+        null,
+        charge.officeId(),
+        charge.amount() - charge.refundedTotal(),
+        pgBalance(snapshot),
+        "AMOUNT_MISMATCH");
+  }
+
+  private static Long pgBalance(TransactionSnapshot snapshot) {
+    if (snapshot.approvedAmount() == null || snapshot.cancelledAmount() == null) {
+      return snapshot.status() == PaymentStatus.SUCCEEDED ? null : snapshot.approvedAmount();
+    }
+    return snapshot.approvedAmount() - snapshot.cancelledAmount();
+  }
+
+  /** 같은 주문의 같은 잔액 차이를 이미 남겼으면 다시 남기지 않는다. 운영자가 해결한 항목도 포함한다. */
+  private boolean alreadyReported(Entry entry) {
+    Long found =
+        jdbcClient
+            .sql(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE pg_order_id = :orderId"
+                    + " AND refund_request_id IS NULL AND status = 'AMOUNT_MISMATCH'"
+                    + " AND pg_amount = :pg")
+            .param("orderId", entry.orderId())
+            .param("pg", entry.pgAmount())
+            .query(Long.class)
+            .single();
+    return found != null && found > 0;
   }
 
   /** 환불은 청구서의 완료 환불 누계와 PG 취소 누계를 비교한다. */
@@ -143,7 +206,9 @@ public class BillingReconciliationService {
   private List<ChargeRow> charges(Instant from, Instant to) {
     return jdbcClient
         .sql(
-            "SELECT a.pg_order_id, a.result, i.id AS invoice_id, i.office_id, i.amount"
+            "SELECT a.pg_order_id, a.result, i.id AS invoice_id, i.office_id, i.amount,"
+                + " (SELECT coalesce(sum(r.refund_amount), 0) FROM refund_request r WHERE"
+                + " r.invoice_id = i.id AND r.status = 'COMPLETED') AS refunded_total"
                 + " FROM billing_charge_attempt a JOIN billing_invoice i ON i.id = a.invoice_id"
                 + " WHERE a.result IN ('SUCCESS','FAILED') AND a.resolved_at >= :from"
                 + " AND a.resolved_at < :to ORDER BY a.id")
@@ -156,7 +221,8 @@ public class BillingReconciliationService {
                     rs.getString("result"),
                     rs.getLong("invoice_id"),
                     rs.getLong("office_id"),
-                    rs.getLong("amount")))
+                    rs.getLong("amount"),
+                    rs.getLong("refunded_total")))
         .list();
   }
 
@@ -202,7 +268,13 @@ public class BillingReconciliationService {
         .update();
   }
 
-  record ChargeRow(String orderId, String result, long invoiceId, long officeId, long amount) {}
+  record ChargeRow(
+      String orderId,
+      String result,
+      long invoiceId,
+      long officeId,
+      long amount,
+      long refundedTotal) {}
 
   record RefundRow(
       long refundId, long invoiceId, long officeId, String orderId, long completedTotal) {}

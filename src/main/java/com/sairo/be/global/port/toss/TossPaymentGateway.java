@@ -10,8 +10,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
@@ -121,7 +123,7 @@ public class TossPaymentGateway implements PaymentGateway {
       }
       return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null);
     }
-    return failureOrVerifying(reply, null);
+    return failureOrVerifying("charge", reply, null);
   }
 
   @Override
@@ -143,7 +145,7 @@ public class TossPaymentGateway implements PaymentGateway {
     if ("ALREADY_PROCESSED_PAYMENT".equals(reply.code(""))) {
       return inquire(command.orderId());
     }
-    return failureOrVerifying(reply, command.paymentKey());
+    return failureOrVerifying("confirm", reply, command.paymentKey());
   }
 
   @Override
@@ -166,19 +168,22 @@ public class TossPaymentGateway implements PaymentGateway {
             requestTimeout);
     if (reply.status() == 200) {
       String paymentKey = reply.body().path("paymentKey").asString(command.paymentKey());
-      return new PaymentResult(PaymentStatus.SUCCEEDED, paymentKey, null);
+      List<CancelRecord> cancels = cancels(reply.body());
+      String cancelKey = cancels.isEmpty() ? null : cancels.getLast().transactionKey();
+      return new PaymentResult(
+          PaymentStatus.SUCCEEDED, cancelKey == null ? paymentKey : cancelKey, null);
     }
-    return failureOrVerifying(reply, command.paymentKey());
+    return failureOrVerifying("cancel", reply, command.paymentKey());
   }
 
   @Override
   public PaymentResult inquire(String orderId) {
     Reply reply = send(newRequest("/v1/payments/orders/" + encode(orderId), requestTimeout).GET());
     if (reply.status() == 404) {
-      return new PaymentResult(PaymentStatus.FAILED, null, "NOT_FOUND");
+      return new PaymentResult(PaymentStatus.FAILED, null, ORDER_NOT_FOUND);
     }
     if (reply.status() != 200) {
-      return failureOrVerifying(reply, null);
+      return failureOrVerifying("inquire", reply, null);
     }
     String status = reply.body().path("status").asString("");
     String paymentKey = reply.body().path("paymentKey").asString(null);
@@ -198,13 +203,19 @@ public class TossPaymentGateway implements PaymentGateway {
       return new TransactionSnapshot(PaymentStatus.FAILED, null, null);
     }
     if (reply.status() != 200) {
+      if (reply.isAccessPolicyDenied()) {
+        logAccessPolicyDenied("lookup", reply);
+      } else {
+        logUndetermined("lookup", reply);
+      }
       return new TransactionSnapshot(PaymentStatus.VERIFYING, null, null);
     }
     String status = reply.body().path("status").asString("");
     if (APPROVED_STATUSES.contains(status)) {
       long total = reply.body().path("totalAmount").asLong(0);
       long balance = reply.body().path("balanceAmount").asLong(total);
-      return new TransactionSnapshot(PaymentStatus.SUCCEEDED, total, total - balance);
+      return new TransactionSnapshot(
+          PaymentStatus.SUCCEEDED, total, total - balance, cancels(reply.body()));
     }
     if (FAILED_PAYMENT_STATUSES.contains(status)) {
       return new TransactionSnapshot(PaymentStatus.FAILED, null, null);
@@ -212,19 +223,46 @@ public class TossPaymentGateway implements PaymentGateway {
     return new TransactionSnapshot(PaymentStatus.VERIFYING, null, null);
   }
 
-  private PaymentResult failureOrVerifying(Reply reply, String paymentKey) {
+  /** 결제 객체의 cancels 가운데 완료된 취소만 순서대로 돌려준다. 토스 문서의 cancelStatus는 DONE만 완료다. */
+  private static List<CancelRecord> cancels(JsonNode payment) {
+    List<CancelRecord> cancels = new ArrayList<>();
+    for (JsonNode cancel : payment.path("cancels")) {
+      String cancelStatus = cancel.path("cancelStatus").asString("DONE");
+      if (!"DONE".equals(cancelStatus)) {
+        continue;
+      }
+      String transactionKey = cancel.path("transactionKey").asString("");
+      cancels.add(
+          new CancelRecord(
+              cancel.path("cancelAmount").asLong(0),
+              transactionKey.isBlank() ? null : transactionKey));
+    }
+    return cancels;
+  }
+
+  private PaymentResult failureOrVerifying(String operation, Reply reply, String paymentKey) {
     if (reply.isAccessPolicyDenied()) {
-      logAccessPolicyDenied("payment", reply);
+      logAccessPolicyDenied(operation, reply);
+      return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null);
     }
     boolean undetermined =
-        reply.isAccessPolicyDenied()
-            || reply.status() >= 500
+        reply.status() >= 500
             || reply.status() == 429
             || UNDETERMINED_CODES.contains(reply.code(""));
     if (undetermined) {
+      logUndetermined(operation, reply);
       return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null);
     }
     return new PaymentResult(PaymentStatus.FAILED, paymentKey, reply.code("UNKNOWN"));
+  }
+
+  /** 서버 오류·요청 과다·처리 중 응답처럼 결과를 알 수 없는 응답이다. 결제 키·주문 번호·응답 본문은 남기지 않는다. */
+  private static void logUndetermined(String operation, Reply reply) {
+    log.warn(
+        "Toss API response undetermined: operation={}, status={}, reason={}",
+        operation,
+        reply.status(),
+        reply.code("UNKNOWN"));
   }
 
   private static void logAccessPolicyDenied(String operation, Reply reply) {

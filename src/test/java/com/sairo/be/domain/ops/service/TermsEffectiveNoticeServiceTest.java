@@ -68,9 +68,9 @@ class TermsEffectiveNoticeServiceTest {
   }
 
   @Test
-  void 구독_구매_약관_새_버전은_끝나지_않은_구독의_대표에게_동의_다시_안내를_남긴다() {
+  void 재동의가_필요한_구독_구매_약관_새_버전은_끝나지_않은_구독의_대표에게_동의_다시_안내를_남긴다() {
     when(repository.upcomingTerms(NOW, EFFECTIVE))
-        .thenReturn(List.of(terms("SUBSCRIPTION_PURCHASE", false)));
+        .thenReturn(List.of(terms("SUBSCRIPTION_PURCHASE", true)));
     when(repository.officeIdsWithOpenSubscription()).thenReturn(List.of(3L));
 
     service.sendDue(NOW);
@@ -84,6 +84,23 @@ class TermsEffectiveNoticeServiceTest {
         .contains("구독 구매 동의를 다시 해 주세요")
         .contains("다음 갱신 결제가 진행되지 않습니다");
     verify(publisher, never()).publish(any());
+  }
+
+  @Test
+  void 재동의가_필요_없는_구독_구매_약관_새_버전은_기존_동의가_유지된다고_안내한다() {
+    when(repository.upcomingTerms(NOW, EFFECTIVE))
+        .thenReturn(List.of(terms("SUBSCRIPTION_PURCHASE", false)));
+    when(repository.officeIdsWithOpenSubscription()).thenReturn(List.of(3L));
+
+    service.sendDue(NOW);
+
+    ArgumentCaptor<Notice> captor = ArgumentCaptor.forClass(Notice.class);
+    verify(publisher).publishToOwners(eq(3L), captor.capture());
+    assertThat(captor.getValue().message())
+        .startsWith("2026년 12월 16일부터 구독·결제 약관이 바뀝니다. 바뀌는 내용 문구를 실제 처리에 맞게 고쳤습니다.")
+        .contains("이미 받은 구독 구매 동의는 그대로 유지되며 다음 갱신 결제도 그대로 진행됩니다")
+        .doesNotContain("동의를 다시 해 주세요")
+        .doesNotContain("진행되지 않습니다");
   }
 
   @Test
