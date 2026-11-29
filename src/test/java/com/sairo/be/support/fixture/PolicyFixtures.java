@@ -14,7 +14,7 @@ public final class PolicyFixtures {
         "INSERT INTO policy_document (doc_type, version, status, body, change_summary,"
             + " requires_consent, effective_at, published_at, created_by_operator_id,"
             + " reviewed_by_operator_id, published_by_operator_id) VALUES (?, 'LAUNCH-FIXTURE',"
-            + " 'PUBLISHED', '본문', '요약', false, now(), now(), ?, ?, ?)",
+            + " 'PUBLISHED', '본문', '요약', false, now() - interval '1 hour', now(), ?, ?, ?)",
         docType,
         operatorId,
         operatorId,

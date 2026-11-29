@@ -319,6 +319,15 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
             jsonPath("$.missingItems[?(@ == 'POLICY_DOCUMENTS_NOT_PUBLISHED')]").isNotEmpty());
     PolicyFixtures.publish(jdbcTemplate, "PRIVACY", ops.id());
     PolicyFixtures.publish(jdbcTemplate, "REFUND", ops.id());
+    // 약관은 시행 시각이 10일 뒤라 아직 시행 중인 게시본이 아니다.
+    mockMvc
+        .perform(get("/api/ops/company-service-info").cookie(ops.cookie()))
+        .andExpect(
+            jsonPath("$.missingItems[?(@ == 'POLICY_DOCUMENTS_NOT_PUBLISHED')]").isNotEmpty());
+    jdbcTemplate.update(
+        "UPDATE policy_document SET effective_at = ? WHERE id = ?",
+        java.sql.Timestamp.from(now.minus(Duration.ofMinutes(1))),
+        documentId);
     mockMvc
         .perform(get("/api/ops/company-service-info").cookie(ops.cookie()))
         .andExpect(jsonPath("$.missingItems[?(@ == 'POLICY_DOCUMENTS_NOT_PUBLISHED')]").isEmpty());
