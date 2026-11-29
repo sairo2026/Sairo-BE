@@ -4,6 +4,9 @@ import java.util.List;
 
 public interface PaymentGateway {
 
+  /** 주문 조회에서 결제대행사가 그 주문을 모른다고 답할 때의 실패 코드다. */
+  String ORDER_NOT_FOUND = "NOT_FOUND";
+
   BillingKeyResult issueBillingKey(String authKey, String customerKey);
 
   PaymentResult charge(ChargeCommand command);

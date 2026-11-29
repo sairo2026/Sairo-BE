@@ -96,6 +96,15 @@ public class StubPaymentGateway implements PaymentGateway {
     }
   }
 
+  /** 시험용으로 결제대행사가 주문을 모르는 상태를 만든다. 주문 조회가 404가 된다. */
+  public void forgetOrder(String orderId) {
+    PaymentResult removed = orders.remove(orderId);
+    approvedAmounts.remove(orderId);
+    if (removed != null && removed.paymentKey() != null) {
+      orderByPaymentKey.remove(removed.paymentKey());
+    }
+  }
+
   /** 다음 취소는 결제대행사에서 처리되지만 응답이 유실된다. */
   public void loseNextCancelResponse() {
     loseNextCancelResponse.set(true);
@@ -230,7 +239,7 @@ public class StubPaymentGateway implements PaymentGateway {
   @Override
   public PaymentResult inquire(String orderId) {
     PaymentResult found = orders.get(orderId);
-    return found == null ? new PaymentResult(PaymentStatus.FAILED, null, "NOT_FOUND") : found;
+    return found == null ? new PaymentResult(PaymentStatus.FAILED, null, ORDER_NOT_FOUND) : found;
   }
 
   @Override

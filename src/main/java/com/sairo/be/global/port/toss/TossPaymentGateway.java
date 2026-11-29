@@ -180,7 +180,7 @@ public class TossPaymentGateway implements PaymentGateway {
   public PaymentResult inquire(String orderId) {
     Reply reply = send(newRequest("/v1/payments/orders/" + encode(orderId), requestTimeout).GET());
     if (reply.status() == 404) {
-      return new PaymentResult(PaymentStatus.FAILED, null, "NOT_FOUND");
+      return new PaymentResult(PaymentStatus.FAILED, null, ORDER_NOT_FOUND);
     }
     if (reply.status() != 200) {
       return failureOrVerifying(reply, null);

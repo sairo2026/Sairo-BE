@@ -43,6 +43,12 @@ public class BillingChargeService {
   /** 토스 승인 요청 제한 시간(65초)을 넘겨도 결과를 반영하지 못한 시도는 프로세스가 중단된 것으로 본다. */
   static final Duration STALE_PROCESSING_AFTER = Duration.ofMinutes(15);
 
+  /**
+   * 결과를 모르는 승인 요청 뒤 주문 조회가 404여도 이 시간 동안은 실패로 확정하지 않는다. 토스가 늦게 승인하면 새 주문으로 다시 청구해 두 번 승인될 수 있기
+   * 때문이다. 첫 자동 재시도 간격과 같다.
+   */
+  static final Duration ORDER_NOT_FOUND_CONFIRM_AFTER = Duration.ofHours(1);
+
   private final BillingInvoiceRepository invoiceRepository;
   private final BillingChargeAttemptRepository attemptRepository;
   private final SubscriptionRepository subscriptionRepository;
@@ -145,24 +151,36 @@ public class BillingChargeService {
     return true;
   }
 
+  /**
+   * 확인 중인 청구의 결과를 주문 조회로 확정한다. 주문 조회가 404이면 시도 뒤 {@link #ORDER_NOT_FOUND_CONFIRM_AFTER}가 지날 때까지 확인
+   * 중으로 둔다. 확인 중인 청구서는 재시도·재결제 대상이 아니므로 늦은 승인과 새 주문이 겹치지 않는다.
+   */
   public Optional<ChargeOutcome> reconcile(Long invoiceId) {
-    Optional<String> orderId =
+    Optional<InFlight> inFlight =
         transactionTemplate.execute(
             status ->
                 attemptRepository
                     .findFirstByInvoiceIdOrderByAttemptNoDesc(invoiceId)
                     .filter(BillingChargeAttempt::isInFlight)
-                    .map(BillingChargeAttempt::getPgOrderId));
-    if (orderId == null || orderId.isEmpty()) {
+                    .map(
+                        attempt -> new InFlight(attempt.getPgOrderId(), attempt.getAttemptedAt())));
+    if (inFlight == null || inFlight.isEmpty()) {
       return Optional.empty();
     }
     PaymentResult result;
     try {
-      result = paymentGateway.inquire(orderId.get());
+      result = paymentGateway.inquire(inFlight.get().orderId());
     } catch (RuntimeException e) {
       return Optional.empty();
     }
     if (result.status() == PaymentStatus.VERIFYING) {
+      return Optional.empty();
+    }
+    if (result.status() == PaymentStatus.FAILED
+        && PaymentGateway.ORDER_NOT_FOUND.equals(result.failureCode())
+        && clock
+            .instant()
+            .isBefore(inFlight.get().attemptedAt().plus(ORDER_NOT_FOUND_CONFIRM_AFTER))) {
       return Optional.empty();
     }
     return Optional.ofNullable(
@@ -296,6 +314,8 @@ public class BillingChargeService {
   }
 
   private record Prepared(Long attemptId, ChargeCommand command) {}
+
+  private record InFlight(String orderId, Instant attemptedAt) {}
 
   public record ChargeOutcome(
       InvoiceStatus invoiceStatus, FailureCategory category, Long invoiceId) {
