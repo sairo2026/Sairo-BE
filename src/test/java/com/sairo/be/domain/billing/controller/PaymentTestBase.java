@@ -41,7 +41,13 @@ abstract class PaymentTestBase extends BillingIntegrationTestBase {
     if (consent) {
       consentId =
           fixtures.consent(
-              subscriptionId, owner.user().getId(), owner.office().getId(), 39_900, 3_627, 39_900, consentAt);
+              subscriptionId,
+              owner.user().getId(),
+              owner.office().getId(),
+              39_900,
+              3_627,
+              39_900,
+              consentAt);
     }
     if (key) {
       fixtures.billingCustomerWithKey(
