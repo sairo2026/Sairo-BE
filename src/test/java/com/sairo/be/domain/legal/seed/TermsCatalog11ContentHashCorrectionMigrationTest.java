@@ -26,6 +26,9 @@ class TermsCatalog11ContentHashCorrectionMigrationTest {
   private static final String CORRECTION =
       "db/migration/V32__correct_terms_catalog_1_1_content_hash.sql";
 
+  private static final String LAUNCH_EFFECTIVE =
+      "db/migration/V40__move_terms_1_1_effective_to_launch.sql";
+
   private static final String TOS_OLD =
       "97ddc8d8ae69212f858eaea8c47ffa803c9d52754404117a31c6fb2ddbad3176";
   private static final String PRIVACY_OLD =
@@ -48,6 +51,7 @@ class TermsCatalog11ContentHashCorrectionMigrationTest {
     run(SEED);
     run(TOS_PRIVACY);
     run(SUBSCRIPTION);
+    run(LAUNCH_EFFECTIVE);
   }
 
   private void run(String path) throws Exception {
@@ -85,7 +89,7 @@ class TermsCatalog11ContentHashCorrectionMigrationTest {
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM terms_catalog WHERE terms_version = '1.1'"
-                    + " AND effective_at = TIMESTAMPTZ '2026-12-16 00:00:00+09'",
+                    + " AND effective_at = TIMESTAMPTZ '2026-12-07 00:00:00+09'",
                 Integer.class))
         .isEqualTo(3);
   }
