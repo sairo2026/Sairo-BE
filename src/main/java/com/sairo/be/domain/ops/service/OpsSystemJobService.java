@@ -37,7 +37,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class OpsSystemJobService {
 
-  static final Set<String> STATUSES = Set.of("RUNNING", "SUCCESS", "FAILED");
+  static final Set<String> STATUSES =
+      Set.of("RUNNING", "SUCCESS", "FAILED", SystemJobRunService.SKIPPED);
   private static final Pattern JOB_NAME = Pattern.compile("^[a-z][a-z0-9-]{0,99}$");
 
   /** 재실행할 수 있는 작업 종류와 그 역할이다. 목록에 없는 작업은 재실행 대상이 아니다. */
@@ -158,6 +159,7 @@ public class OpsSystemJobService {
         after.id(),
         after.jobName(),
         after.status(),
+        SystemJobRunService.outcome(after.status(), after.errorCode()),
         toDisplayOffset(after.startedAt()),
         after.attemptCount(),
         after.nextRunAt() == null ? null : toDisplayOffset(after.nextRunAt()));
@@ -196,6 +198,7 @@ public class OpsSystemJobService {
         row.officeId(),
         row.officeName(),
         row.status(),
+        SystemJobRunService.outcome(row.status(), row.errorCode()),
         offset(row.scheduledAt()),
         offset(row.startedAt()),
         offset(row.finishedAt()),

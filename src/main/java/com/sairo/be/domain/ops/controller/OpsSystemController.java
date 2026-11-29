@@ -65,7 +65,9 @@ public class OpsSystemController {
 
   @Operation(
       summary = "시스템 작업 실행 이력",
-      description = "시작 최근 순이다. jobName·status·officeId로 거른다. 항목마다 작업 종류와 재실행할 수 있는 역할을 준다.")
+      description =
+          "시작 최근 순이다. jobName·status·officeId로 거른다. status는 RUNNING·SUCCESS·FAILED와 건너뛴 실행만 고르는"
+              + " SKIPPED를 받는다. 항목마다 작업 종류와 재실행할 수 있는 역할과 결과 구분을 준다.")
   @GetMapping("/system-jobs")
   @RequiresOperatorRole({
     OperatorRole.OPS,

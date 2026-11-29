@@ -21,6 +21,10 @@ public final class OpsSystemResponses {
       Long officeId,
       String officeName,
       String status,
+      @Schema(
+              description =
+                  "실행 결과 구분. RUNNING, SUCCESS, SKIPPED, FAILED. SKIPPED는 실행 수단이 없어 건너뛴 실행이며 status는 SUCCESS이고 errorCode에 사유가 남는다")
+          String outcome,
       OffsetDateTime scheduledAt,
       OffsetDateTime startedAt,
       OffsetDateTime finishedAt,
@@ -39,6 +43,10 @@ public final class OpsSystemResponses {
       Long runId,
       String jobName,
       String status,
+      @Schema(
+              description =
+                  "실행 결과 구분. RUNNING, SUCCESS, SKIPPED, FAILED. SKIPPED는 실행 수단이 없어 건너뛴 실행이며 status는 SUCCESS이고 errorCode에 사유가 남는다")
+          String outcome,
       OffsetDateTime startedAt,
       int attemptCount,
       OffsetDateTime nextRunAt) {}

@@ -43,6 +43,7 @@ class OpsLegalOpsIntegrationTest extends OpsConsoleTestBase {
   private static final String HASH = "/api/ops/terms-hash-checks";
   private static final String RULES = "/api/ops/retention-rules";
   private static final String UNLINK = "/api/ops/kakao-unlink-events";
+  private static final String JOBS = "/api/ops/system-jobs";
 
   @Autowired private StubTermsDocumentReader reader;
   @Autowired private StubKakaoUnlink kakaoUnlink;
@@ -396,7 +397,7 @@ class OpsLegalOpsIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void 약관_원문_읽기_수단이_없으면_매일_대조를_건너뛰고_실행은_성공과_NOT_CONFIGURED로_남는다() throws Exception {
+  void 약관_원문_읽기_수단이_없으면_매일_대조를_건너뛰고_실행은_건너뜀_결과와_NOT_CONFIGURED로_남는다() throws Exception {
     Instant now = Instant.now();
     insertTerms("TOS", "1.0", sha256("사이로 이용약관"), now.minus(10, ChronoUnit.DAYS));
     reader.configure(false);
@@ -419,5 +420,52 @@ class OpsLegalOpsIntegrationTest extends OpsConsoleTestBase {
     legalOpsService.runScheduledTermsHashCheck(now);
     assertThat(count("SELECT count(*) FROM system_job_run WHERE job_name = 'ops-terms-hash-check'"))
         .isEqualTo(1);
+
+    mockMvc
+        .perform(get(JOBS).param("jobName", "ops-terms-hash-check").cookie(opsSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].status").value("SUCCESS"))
+        .andExpect(jsonPath("$.items[0].outcome").value("SKIPPED"))
+        .andExpect(jsonPath("$.items[0].errorCode").value("NOT_CONFIGURED"));
+    mockMvc
+        .perform(
+            get(JOBS)
+                .param("jobName", "ops-terms-hash-check")
+                .param("status", "SKIPPED")
+                .cookie(opsSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1));
+  }
+
+  @Test
+  void 약관_원문을_실제로_대조해_모두_맞으면_결과_구분은_건너뜀이_아닌_성공이다() throws Exception {
+    Instant now = Instant.now();
+    for (String code : new String[] {"TOS", "PRIVACY", "MARKETING"}) {
+      insertTerms(code, "1.0", sha256(code + " 원문"), now.minus(10, ChronoUnit.DAYS));
+      reader.put(code, "1.0", code + " 원문");
+    }
+    reader.configure(true);
+
+    legalOpsService.runScheduledTermsHashCheck(now);
+
+    assertThat(
+            jdbcTemplate.queryForMap(
+                "SELECT status, error_code FROM system_job_run WHERE job_name ="
+                    + " 'ops-terms-hash-check'"))
+        .containsEntry("status", "SUCCESS")
+        .containsEntry("error_code", null);
+    mockMvc
+        .perform(get(JOBS).param("jobName", "ops-terms-hash-check").cookie(opsSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].status").value("SUCCESS"))
+        .andExpect(jsonPath("$.items[0].outcome").value("SUCCESS"));
+    mockMvc
+        .perform(
+            get(JOBS)
+                .param("jobName", "ops-terms-hash-check")
+                .param("status", "SKIPPED")
+                .cookie(opsSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(0));
   }
 }
