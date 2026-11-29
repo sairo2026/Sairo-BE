@@ -34,11 +34,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+@Slf4j
 @Profile("!migrate")
 @Service
 public class BillingKeyService {
@@ -132,7 +134,7 @@ public class BillingKeyService {
     String encrypted = billingKeyCipher.encrypt(issued.billingKey());
     String last4 = lastFourDigits(issued.maskedCardNumber());
 
-    BillingKeyRegisterResponse response =
+    Registered registered =
         transactionTemplate.execute(
             status -> {
               advisoryLock.lockForTransaction(lockKey(officeId));
@@ -141,6 +143,7 @@ public class BillingKeyService {
                   customerRepository
                       .findByOfficeId(officeId)
                       .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+              String replacedKey = locked.getBillingKeyEncrypted();
               locked.registerBillingKey(encrypted, issued.cardIssuer(), last4, now);
               customerRepository.saveAndFlush(locked);
               if (cardNotice != null) {
@@ -156,13 +159,18 @@ public class BillingKeyService {
               }
               Subscription subscription = context.requireSubscription(officeId);
               subscription.markEventRecorded(now);
-              return new BillingKeyRegisterResponse(
-                  true,
-                  toDisplayOffset(now),
-                  toDisplayOffset(subscription.getFirstBillingScheduledAt()));
+              return new Registered(
+                  new BillingKeyRegisterResponse(
+                      true,
+                      toDisplayOffset(now),
+                      toDisplayOffset(subscription.getFirstBillingScheduledAt())),
+                  replacedKey);
             });
     stepUpState.consume(session);
-    return response;
+    if (registered.replacedKey() != null) {
+      deleteAtGateway(registered.replacedKey(), issued.billingKey(), officeId, "card_replaced");
+    }
+    return registered.response();
   }
 
   public void delete(StaffPrincipal principal, HttpSession session) {
@@ -185,10 +193,28 @@ public class BillingKeyService {
             });
     stepUpState.consume(session);
     if (removedKey != null) {
-      try {
-        paymentGateway.deleteBillingKey(billingKeyCipher.decrypt(removedKey));
-      } catch (RuntimeException ignored) {
+      deleteAtGateway(removedKey, null, officeId, "card_removed");
+    }
+  }
+
+  /**
+   * 더 쓰지 않는 빌링키를 결제대행사에서도 지운다. 카드 교체·해제는 이미 저장됐으므로 삭제에 실패해도 되돌리지 않고 경고만 남긴다. 결제대행사가 같은 빌링키를 다시 돌려준
+   * 교체라면 지우지 않는다. 키 원문과 예외 메시지는 남기지 않는다.
+   */
+  private void deleteAtGateway(
+      String encryptedKey, String keyInUse, Long officeId, String trigger) {
+    try {
+      String billingKey = billingKeyCipher.decrypt(encryptedKey);
+      if (billingKey.equals(keyInUse)) {
+        return;
       }
+      paymentGateway.deleteBillingKey(billingKey);
+    } catch (RuntimeException e) {
+      log.warn(
+          "이전 빌링키를 결제대행사에서 지우지 못했습니다. officeId={} trigger={} reason={}",
+          officeId,
+          trigger,
+          e.getClass().getSimpleName());
     }
   }
 
@@ -245,6 +271,8 @@ public class BillingKeyService {
     String lastFour = positions.substring(positions.length() - 4);
     return lastFour.chars().anyMatch(Character::isDigit) ? lastFour : null;
   }
+
+  private record Registered(BillingKeyRegisterResponse response, String replacedKey) {}
 
   private static String lockKey(Long officeId) {
     return "billing:customer:" + officeId;

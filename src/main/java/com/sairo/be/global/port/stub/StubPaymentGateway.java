@@ -40,6 +40,7 @@ public class StubPaymentGateway implements PaymentGateway {
 
   private final AtomicReference<String> maskedCardNumber =
       new AtomicReference<>(DEFAULT_MASKED_CARD_NUMBER);
+  private final AtomicBoolean failNextDelete = new AtomicBoolean();
 
   private final java.util.concurrent.atomic.AtomicLong chargeDelayMillis =
       new java.util.concurrent.atomic.AtomicLong();
@@ -64,6 +65,10 @@ public class StubPaymentGateway implements PaymentGateway {
   /** 시험용으로 빌링키 발급 응답의 마스킹 카드 번호를 바꾼다. */
   public void maskCardNumberAs(String masked) {
     maskedCardNumber.set(masked);
+  }
+
+  public void failNextBillingKeyDelete() {
+    failNextDelete.set(true);
   }
 
   public void failWithCode(String code) {
@@ -135,6 +140,7 @@ public class StubPaymentGateway implements PaymentGateway {
     failureCode.set("STUB_DECLINED");
     failNextIssue.set(false);
     blockNextIssue.set(false);
+    failNextDelete.set(false);
     maskedCardNumber.set(DEFAULT_MASKED_CARD_NUMBER);
     nextStatus.set(PaymentStatus.SUCCEEDED);
   }
@@ -153,6 +159,9 @@ public class StubPaymentGateway implements PaymentGateway {
 
   @Override
   public void deleteBillingKey(String billingKey) {
+    if (failNextDelete.getAndSet(false)) {
+      throw new IllegalStateException("stub delete failure");
+    }
     deletedBillingKeys.add(billingKey);
   }
 

@@ -203,6 +203,48 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
   }
 
   @Test
+  void 카드를_교체하면_이전_빌링키를_결제대행사에서_지운다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    fixtures.billingCustomerWithKey(
+        owner.office().getId(), "stable-customer-key", billingKeyCipher.encrypt("old-billing-key"));
+    Cookie cookie = cookieWithStepUp(owner);
+    String customerKey = openSession(cookie);
+    mockMvc
+        .perform(postRequest(KEY_URL, registerBody(customerKey, "2026-12-01")).apply(cookie))
+        .andExpect(status().isOk());
+
+    assertThat(paymentGateway.deletedBillingKeys()).containsExactly("old-billing-key");
+    String current =
+        jdbcTemplate.queryForObject(
+            "SELECT billing_key_encrypted FROM billing_customer WHERE office_id = ?",
+            String.class,
+            owner.office().getId());
+    assertThat(billingKeyCipher.decrypt(current)).isEqualTo("stub-billing-" + customerKey);
+  }
+
+  @Test
+  void 이전_빌링키_삭제에_실패해도_카드_교체는_유지된다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    fixtures.billingCustomerWithKey(
+        owner.office().getId(), "stable-customer-key", billingKeyCipher.encrypt("old-billing-key"));
+    paymentGateway.failNextBillingKeyDelete();
+    Cookie cookie = cookieWithStepUp(owner);
+    String customerKey = openSession(cookie);
+    mockMvc
+        .perform(postRequest(KEY_URL, registerBody(customerKey, "2026-12-01")).apply(cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.registered").value(true));
+
+    assertThat(paymentGateway.deletedBillingKeys()).isEmpty();
+    String current =
+        jdbcTemplate.queryForObject(
+            "SELECT billing_key_encrypted FROM billing_customer WHERE office_id = ?",
+            String.class,
+            owner.office().getId());
+    assertThat(billingKeyCipher.decrypt(current)).isEqualTo("stub-billing-" + customerKey);
+  }
+
+  @Test
   void 카드_등록은_세션에서_발급한_고객_키와_다르면_400이고_fieldErrors에_customerKey를_담는다() throws Exception {
     TestData.Staff owner = ownerWithSubscription();
     Cookie cookie = cookieWithStepUp(owner);
