@@ -450,11 +450,11 @@ public class OpsContentService {
     return missing;
   }
 
-  /** 회사 제공 정보 밖의 출시 조건에서 빠진 항목이다. 필수 정책 문서의 게시본과 승인된 표준 요금표를 본다. */
+  /** 회사 제공 정보 밖의 출시 조건에서 빠진 항목이다. 필수 정책 문서의 시행 중인 게시본과 승인된 표준 요금표를 본다. */
   @Transactional(readOnly = true)
   public List<String> missingLaunchConditions() {
     List<String> missing = new ArrayList<>();
-    if (!repository.publishedPolicyTypes().containsAll(LAUNCH_POLICY_TYPES)) {
+    if (!repository.publishedPolicyTypes(now()).containsAll(LAUNCH_POLICY_TYPES)) {
       missing.add(MISSING_POLICY_DOCUMENTS);
     }
     if (!repository.approvedStandardPriceExists()) {
