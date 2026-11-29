@@ -10,14 +10,18 @@ import com.sairo.be.domain.visit.entity.VisitCustomerLink;
 import com.sairo.be.domain.visit.entity.VisitCustomerTimeSlot;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository.ItemRow;
 import com.sairo.be.domain.visit.repository.VisitCoordinationReadRepository.ListRow;
+import com.sairo.be.domain.visit.service.ApproverConditionEvaluator;
 import com.sairo.be.domain.visit.service.ScheduleStateService;
 import com.sairo.be.domain.visit.service.ScheduleStateService.ItemState;
+import com.sairo.be.domain.visit.service.VisitFeasibility;
+import com.sairo.be.domain.visit.service.VisitRequestChecker;
 import com.sairo.be.domain.visit.service.VisitRequestChecker.Slot;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.TimeRules;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public final class VisitCoordinationMapper {
 
@@ -25,6 +29,23 @@ public final class VisitCoordinationMapper {
   public record CandidateGrant(Long grantId, String state) {}
 
   private static final String PASSED = "PASSED";
+  private static final String FAILED = "FAILED";
+  private static final Set<String> CUSTOMER_RULES =
+      Set.of(VisitRequestChecker.CUSTOMER_TIME_MISMATCH, VisitRequestChecker.CUSTOMER_CONFLICT);
+  private static final Set<String> BROKER_RULES =
+      Set.of(VisitFeasibility.BROKER_CONFLICT, VisitFeasibility.DEPUTY_VISIT_LOCKED);
+  private static final Set<String> APPROVER_CONDITION_RULES =
+      Set.of(
+          ApproverConditionEvaluator.CONDITION_EXPIRED,
+          VisitRequestChecker.NO_PERMISSION,
+          ApproverConditionEvaluator.WINDOW_MISMATCH,
+          ApproverConditionEvaluator.MAX_VISITS_PER_DAY,
+          ApproverConditionEvaluator.MIN_GAP,
+          VisitRequestChecker.MIN_LEAD,
+          ApproverConditionEvaluator.SINGLE_VISIT_MAX);
+  private static final Set<String> CONFIRMED_VISIT_RULES =
+      Set.of(VisitRequestChecker.PROPERTY_CONFLICT);
+  private static final Set<String> TRAVEL_RULES = Set.of(VisitFeasibility.TRAVEL_CONFLICT);
 
   private VisitCoordinationMapper() {}
 
@@ -198,8 +219,6 @@ public final class VisitCoordinationMapper {
 
   public static List<VisitCoordinationDetailResponse.Alternative> alternatives(
       List<ScheduleStateService.Alternative> alternatives) {
-    VisitCoordinationDetailResponse.Checks passed =
-        new VisitCoordinationDetailResponse.Checks(PASSED, PASSED, PASSED, PASSED, PASSED);
     return alternatives.stream()
         .map(
             alternative ->
@@ -208,8 +227,22 @@ public final class VisitCoordinationMapper {
                     alternative.candidatePropertyId(),
                     TimeRules.toDisplayOffset(alternative.startAt()),
                     TimeRules.toDisplayOffset(alternative.endAt()),
-                    passed))
+                    checks(alternative.violatedRules())))
         .toList();
+  }
+
+  /** 대안 후보를 검사해 나온 위반 규칙을 다섯 검사 항목으로 나눠 표시한다. */
+  private static VisitCoordinationDetailResponse.Checks checks(List<String> violatedRules) {
+    return new VisitCoordinationDetailResponse.Checks(
+        checkOf(violatedRules, CUSTOMER_RULES),
+        checkOf(violatedRules, BROKER_RULES),
+        checkOf(violatedRules, APPROVER_CONDITION_RULES),
+        checkOf(violatedRules, CONFIRMED_VISIT_RULES),
+        checkOf(violatedRules, TRAVEL_RULES));
+  }
+
+  private static String checkOf(List<String> violatedRules, Set<String> rules) {
+    return violatedRules.stream().anyMatch(rules::contains) ? FAILED : PASSED;
   }
 
   private static List<VisitCoordinationDetailResponse.ScheduleItem> scheduleItems(

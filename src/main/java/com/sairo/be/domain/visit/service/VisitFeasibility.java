@@ -43,6 +43,20 @@ public final class VisitFeasibility {
 
   public record Hit(HitKind kind, String rule, BusyVisit busy) {}
 
+  /**
+   * 같은 조율 건에서 유지되는 앞뒤 방문이 정하는 범위다. 시작은 앞 방문의 이동 종료 이후여야 하고, 종료에 자기 이동시간을 더한 시각은 뒤 방문 시작 이전이어야 한다.
+   * 앞뒤 방문이 없으면 해당 값은 null이다.
+   */
+  public record OrderBounds(Instant earliestStart, Instant latestEnd) {
+
+    public static final OrderBounds NONE = new OrderBounds(null, null);
+
+    boolean violatedBy(Instant start, Instant end) {
+      return (earliestStart != null && start.isBefore(earliestStart))
+          || (latestEnd != null && end.isAfter(latestEnd));
+    }
+  }
+
   public record Context(
       ConditionSpec spec,
       Instant approvalFrom,
@@ -54,7 +68,8 @@ public final class VisitFeasibility {
       List<BusyVisit> propertyBusy,
       Long coordinationId,
       Long membershipId,
-      int travelMinutesAfter) {}
+      int travelMinutesAfter,
+      OrderBounds orderBounds) {}
 
   private VisitFeasibility() {}
 
@@ -87,6 +102,9 @@ public final class VisitFeasibility {
             context.propertyBusy())) {
       rules.add(hit.rule());
     }
+    if (context.orderBounds() != null && context.orderBounds().violatedBy(start, end)) {
+      rules.add(TRAVEL_CONFLICT);
+    }
     List<String> ordered = new ArrayList<>(rules);
     ordered.sort(Comparator.comparingInt(RULE_ORDER::indexOf));
     return ordered;
@@ -114,6 +132,9 @@ public final class VisitFeasibility {
       if (TimeRules.overlaps(start, end, busy.startAt(), busy.endAt())
           || overlapsTravel(start, end, busy)) {
         hits.add(new Hit(HitKind.CUSTOMER_OVERLAP, VisitRequestChecker.CUSTOMER_CONFLICT, busy));
+      } else if (travelMinutesAfter > 0
+          && TimeRules.overlaps(end, ownTravelEnd, busy.startAt(), busy.endAt())) {
+        hits.add(new Hit(HitKind.CUSTOMER_OVERLAP, TRAVEL_CONFLICT, busy));
       }
     }
     for (BusyVisit busy : propertyBusy) {

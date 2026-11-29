@@ -8,18 +8,21 @@ import com.sairo.be.domain.visit.dto.response.VisitRequestResponse;
 import com.sairo.be.domain.visit.entity.ConditionStatus;
 import com.sairo.be.domain.visit.entity.CoordinationStatus;
 import com.sairo.be.domain.visit.entity.PropertyAccessApproval;
+import com.sairo.be.domain.visit.entity.RequestNoticeType;
 import com.sairo.be.domain.visit.entity.RequestStatus;
 import com.sairo.be.domain.visit.entity.StatusChangeSource;
 import com.sairo.be.domain.visit.entity.VisitApproverCondition;
 import com.sairo.be.domain.visit.entity.VisitCandidateProperty;
 import com.sairo.be.domain.visit.entity.VisitCoordination;
 import com.sairo.be.domain.visit.entity.VisitRequest;
+import com.sairo.be.domain.visit.entity.VisitRequestNotice;
 import com.sairo.be.domain.visit.mapper.VisitRequestMapper;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository.ItemHead;
 import com.sairo.be.domain.visit.repository.VisitApproverConditionRepository;
 import com.sairo.be.domain.visit.repository.VisitCandidatePropertyRepository;
+import com.sairo.be.domain.visit.repository.VisitRequestNoticeRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestStatusHistoryRepository;
 import com.sairo.be.domain.visit.service.VisitFeasibility.Context;
@@ -77,6 +80,7 @@ public class VisitRequestSubmitService {
   private final FeasibilityContextFactory feasibility;
   private final VisitRequestRepository requestRepository;
   private final VisitRequestStatusHistoryRepository historyRepository;
+  private final VisitRequestNoticeRepository noticeRepository;
   private final ScheduleResultRepository resultRepository;
   private final CoordinationStatusService coordinationStatus;
   private final ApplyGrantPort applyGrants;
@@ -95,6 +99,7 @@ public class VisitRequestSubmitService {
       FeasibilityContextFactory feasibility,
       VisitRequestRepository requestRepository,
       VisitRequestStatusHistoryRepository historyRepository,
+      VisitRequestNoticeRepository noticeRepository,
       ScheduleResultRepository resultRepository,
       CoordinationStatusService coordinationStatus,
       ApplyGrantPort applyGrants,
@@ -111,6 +116,7 @@ public class VisitRequestSubmitService {
     this.feasibility = feasibility;
     this.requestRepository = requestRepository;
     this.historyRepository = historyRepository;
+    this.noticeRepository = noticeRepository;
     this.resultRepository = resultRepository;
     this.coordinationStatus = coordinationStatus;
     this.applyGrants = applyGrants;
@@ -285,6 +291,14 @@ public class VisitRequestSubmitService {
         requestRepository.saveAndFlush(
             replacedItemId == null ? draft : VisitRequest.submitChange(draft, replacedItemId));
     historyRepository.save(saved.openingHistory(principal.membershipId()));
+    if (replacedItemId != null) {
+      noticeRepository.save(
+          VisitRequestNotice.of(
+              saved.getId(),
+              principal.membershipId(),
+              RequestNoticeType.REAPPROVAL_REQUESTED,
+              now));
+    }
     if (replacedItemId == null
         && coordination.getStatus() == CoordinationStatus.FINAL_CONFIRMATION_REQUIRED) {
       coordinationStatus.move(
