@@ -200,18 +200,45 @@ public class BillingKeyService {
   /**
    * 더 쓰지 않는 빌링키를 결제대행사에서도 지운다. 카드 교체·해제는 이미 저장됐으므로 삭제에 실패해도 되돌리지 않고 경고만 남긴다. 결제대행사가 같은 빌링키를 다시 돌려준
    * 교체라면 지우지 않는다. 키 원문과 예외 메시지는 남기지 않는다.
+   *
+   * <p>삭제가 확인되면 이전 키 암호문을 비운다. 청구 대사는 주문 번호로, 취소는 결제 키로 조회하므로 이전 빌링키를 다시 읽는 곳이 없고, 지운 키는 결제대행사에서도 더
+   * 쓸 수 없다. 삭제에 실패하면 나중에 다시 지울 수 있도록 암호문을 남긴다.
    */
   private void deleteAtGateway(
       String encryptedKey, String keyInUse, Long officeId, String trigger) {
     try {
       String billingKey = billingKeyCipher.decrypt(encryptedKey);
-      if (billingKey.equals(keyInUse)) {
-        return;
+      if (!billingKey.equals(keyInUse)) {
+        paymentGateway.deleteBillingKey(billingKey);
       }
-      paymentGateway.deleteBillingKey(billingKey);
     } catch (RuntimeException e) {
       log.warn(
           "이전 빌링키를 결제대행사에서 지우지 못했습니다. officeId={} trigger={} reason={}",
+          officeId,
+          trigger,
+          e.getClass().getSimpleName());
+      return;
+    }
+    forgetPreviousKey(encryptedKey, officeId, trigger);
+  }
+
+  /** 카드 교체·해제와 같은 잠금 아래에서, 이전 키 자리가 방금 지운 키일 때만 비운다. 비우지 못해도 교체·해제 결과는 유지한다. */
+  private void forgetPreviousKey(String encryptedKey, Long officeId, String trigger) {
+    try {
+      transactionTemplate.executeWithoutResult(
+          status -> {
+            advisoryLock.lockForTransaction(lockKey(officeId));
+            customerRepository
+                .findByOfficeId(officeId)
+                .ifPresent(
+                    customer -> {
+                      customer.forgetPreviousBillingKey(encryptedKey);
+                      customerRepository.saveAndFlush(customer);
+                    });
+          });
+    } catch (RuntimeException e) {
+      log.warn(
+          "결제대행사에서 지운 이전 빌링키 암호문을 비우지 못했습니다. officeId={} trigger={} reason={}",
           officeId,
           trigger,
           e.getClass().getSimpleName());
