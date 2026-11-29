@@ -26,9 +26,6 @@ class TermsCatalog11ContentHashCorrectionMigrationTest {
   private static final String CORRECTION =
       "db/migration/V32__correct_terms_catalog_1_1_content_hash.sql";
 
-  private static final String LAUNCH_EFFECTIVE =
-      "db/migration/V40__move_terms_1_1_effective_to_launch.sql";
-
   private static final String TOS_OLD =
       "97ddc8d8ae69212f858eaea8c47ffa803c9d52754404117a31c6fb2ddbad3176";
   private static final String PRIVACY_OLD =
@@ -51,7 +48,16 @@ class TermsCatalog11ContentHashCorrectionMigrationTest {
     run(SEED);
     run(TOS_PRIVACY);
     run(SUBSCRIPTION);
-    run(LAUNCH_EFFECTIVE);
+    // 정정 마이그레이션은 아직 시행 전인 1.1 행만 고치므로 실제 날짜와 상관없이 시행 전 상태를 만든다.
+    jdbcTemplate.update(
+        "UPDATE terms_catalog SET effective_at = date_trunc('day', now()) + interval '30 days'"
+            + " WHERE terms_version = '1.1'");
+  }
+
+  private List<Object> effectiveTimesOf11() {
+    return jdbcTemplate.queryForList(
+        "SELECT effective_at FROM terms_catalog WHERE terms_version = '1.1' ORDER BY terms_code",
+        Object.class);
   }
 
   private void run(String path) throws Exception {
@@ -77,6 +83,8 @@ class TermsCatalog11ContentHashCorrectionMigrationTest {
         .containsEntry("PRIVACY:1.1", PRIVACY_OLD)
         .containsEntry("SUBSCRIPTION_PURCHASE:1.1", SUBSCRIPTION_OLD);
 
+    List<Object> effectiveBefore = effectiveTimesOf11();
+
     run(CORRECTION);
 
     Map<String, String> after = hashes();
@@ -86,12 +94,7 @@ class TermsCatalog11ContentHashCorrectionMigrationTest {
         .containsEntry("SUBSCRIPTION_PURCHASE:1.1", SUBSCRIPTION_NEW);
     assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM terms_catalog", Integer.class))
         .isEqualTo(before.size());
-    assertThat(
-            jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM terms_catalog WHERE terms_version = '1.1'"
-                    + " AND effective_at = TIMESTAMPTZ '2026-12-07 00:00:00+09'",
-                Integer.class))
-        .isEqualTo(3);
+    assertThat(effectiveTimesOf11()).hasSize(3).isEqualTo(effectiveBefore);
   }
 
   @Test
