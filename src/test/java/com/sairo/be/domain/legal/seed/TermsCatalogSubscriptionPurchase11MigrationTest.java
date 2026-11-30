@@ -64,8 +64,8 @@ class TermsCatalogSubscriptionPurchase11MigrationTest {
 
   @Test
   void 새_버전은_갱신_결제일_이후부터_시행된다() {
-    Instant renewalDay = Instant.parse("2026-12-06T14:59:59Z");
-    Instant effective = Instant.parse("2026-12-06T15:00:00Z");
+    Instant renewalDay = Instant.parse("2026-11-30T14:59:59Z");
+    Instant effective = Instant.parse("2026-11-30T15:00:00Z");
 
     assertThat(
             termsCatalogRepository
