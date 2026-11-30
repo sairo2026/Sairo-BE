@@ -267,7 +267,10 @@ public class OpsBillingService {
         refund.getReservedAmount());
   }
 
-  /** 확인 중인 환불은 취소를 다시 보내지 않고 PG 결제 조회로 결과를 확정한다. PG 호출이 끼어 있어 트랜잭션을 나눈다. */
+  /**
+   * 확인 중인 환불은 취소를 다시 보내지 않고 PG 결제 조회로 결과를 확정한다. 이 메서드는 트랜잭션을 열지 않고, 환불 서비스가 처리 중 전환과 PG 취소 전송·반영을
+   * 각각의 트랜잭션으로 나눠 처리한다. PG 취소는 청구서 잠금 안에서 보낸다.
+   */
   public RefundExecuteResponse execute(long operatorId, long refundId, HttpSession session) {
     refunds.find(refundId);
     stepUp.require(session);
