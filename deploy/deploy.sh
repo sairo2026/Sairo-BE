@@ -31,7 +31,7 @@ VERIFIED_GOOD_FILE="${COMPOSE_DIR}/last-good-verified"
 API_DISABLED_FILE="${COMPOSE_DIR}/api-deploy-disabled"
 
 # Purchase consent rule guard. The purchase terms 1.1 revision is in force from
-# 2026-12-07 00:00 KST (migration V40). Images built before the reconsent-aware
+# 2026-12-01 00:00 KST (migration V40). Images built before the reconsent-aware
 # consent check compare the consent version with the in-force version exactly,
 # so against that schema they treat every 1.0 purchase consent as invalid and
 # skip renewal charges. Images that carry CONSENT_RULE_LABEL have the newer
@@ -42,7 +42,9 @@ API_DISABLED_FILE="${COMPOSE_DIR}/api-deploy-disabled"
 CONSENT_RULE_LABEL="agency.sairo.purchase-consent-rule"
 CONSENT_RULE_VALUE="reconsent-aware"
 CONSENT_RULE_MARKER="${COMPOSE_DIR}/consent-rule-required"
-CONSENT_RULE_IN_FORCE_EPOCH=1796569200
+# 2026-12-01 00:00 KST. Must equal the terms 1.1 effective time that migration
+# V40 sets; change both together.
+CONSENT_RULE_IN_FORCE_EPOCH=1796050800
 DEPLOY_NOW_EPOCH="${SAIRO_DEPLOY_NOW_EPOCH:-$(date -u +%s)}"
 ALLOW_PRE_CONSENT_RULE_IMAGE="${ALLOW_PRE_CONSENT_RULE_IMAGE:-false}"
 if [[ ! "${DEPLOY_NOW_EPOCH}" =~ ^[0-9]+$ ]]; then

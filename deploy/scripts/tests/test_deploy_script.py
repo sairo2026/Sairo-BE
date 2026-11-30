@@ -16,8 +16,8 @@ DEPLOY_SCRIPT = Path(__file__).resolve().parents[2] / "deploy.sh"
 NEW_TAG = "a" * 40
 OLD_TAG = "b" * 40
 REPO = "632154834220.dkr.ecr.ap-northeast-2.amazonaws.com/sairo-be"
-# 2026-12-07 00:00 KST, when the purchase terms 1.1 revision is in force.
-CONSENT_RULE_IN_FORCE_EPOCH = 1796569200
+# 2026-12-01 00:00 KST, when the purchase terms 1.1 revision is in force (V40).
+CONSENT_RULE_IN_FORCE_EPOCH = 1796050800
 
 AWS_STUB = """#!/usr/bin/env bash
 case "$1" in
