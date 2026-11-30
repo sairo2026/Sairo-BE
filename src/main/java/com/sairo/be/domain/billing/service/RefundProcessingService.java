@@ -62,6 +62,12 @@ public class RefundProcessingService {
   /** 취소 요청 뒤 이 시간이 지나도 PG 조회에 취소가 없을 때만 취소되지 않았다고 확정한다. 늦게 반영되는 취소를 실패로 닫지 않기 위해서다. */
   static final Duration NOT_CANCELLED_CONFIRM_AFTER = Duration.ofMinutes(10);
 
+  /**
+   * 처리 중으로 이 시간이 지난 환불은 PG 응답을 받기 전에 서버가 멈춘 것으로 보고 확인 중으로 옮긴다. 같은 멱등키로 보낸 요청이므로 취소를 다시 보내지 않고 PG
+   * 조회로 확정한다.
+   */
+  static final Duration STALE_PROCESSING_AFTER = Duration.ofMinutes(10);
+
   private final RefundRequestRepository refundRepository;
   private final BillingInvoiceRepository invoiceRepository;
   private final BillingChargeAttemptRepository attemptRepository;
@@ -267,8 +273,11 @@ public class RefundProcessingService {
    *   <li>취소 사유의 환불 참조가 맞는 취소가 있으면 그 금액이 환불 금액과 같을 때 완료한다.
    *   <li>PG 취소 누계에서 완료된 환불을 뺀 미반영 금액이 0원이면, 참조가 맞는 취소가 없는 환불은 요청 뒤 {@link
    *       #NOT_CANCELLED_CONFIRM_AFTER}가 지났을 때 실패로 닫는다. 실패로 닫힌 환불은 운영자가 다시 열어 새 멱등키로 요청할 수 있다.
-   *   <li>참조로 가리지 못한 환불이 이 건 하나뿐이고 같은 청구서에 처리 중 환불이 없을 때만, 미반영 금액이 환불 금액과 같으면 완료한다. 조회에 취소 사유가 없거나
-   *       참조를 붙이기 전에 보낸 요청을 위한 규칙이다.
+   *   <li>조회의 취소 내역에 취소 사유가 하나라도 있으면 PG가 사유를 돌려주는 것이다. 이때 참조가 맞는 취소가 없는 환불은 PG에 닿지 않은 것이므로, 참조 없는
+   *       다른 취소(관리자 화면에서 직접 한 취소 등)가 있어도 그 금액을 가져가지 않고 요청 뒤 {@link #NOT_CANCELLED_CONFIRM_AFTER}가
+   *       지났을 때 실패로 닫는다.
+   *   <li>조회에 취소 사유가 전혀 없을 때만, 참조로 가리지 못한 환불이 이 건 하나뿐이고 같은 청구서에 처리 중 환불이 없으면 미반영 금액이 환불 금액과 같을 때
+   *       완료한다.
    * </ol>
    *
    * <p>그 밖에는 다른 환불의 취소액을 가져갈 수 있어 확인 중으로 두고 경고를 남긴다. 운영자는 PG 관리자 화면의 취소 내역을 근거로 수동 완료할 수 있다. 조회가
@@ -301,8 +310,21 @@ public class RefundProcessingService {
     return transactionTemplate.execute(status -> applyConfirmation(refundId, snapshot));
   }
 
-  /** 확인 중인 환불을 모두 PG 조회로 확정해 본다. 한 건이 실패해도 나머지는 계속한다. 확정한 건수를 돌려준다. */
+  /**
+   * 확인 중인 환불을 모두 PG 조회로 확정해 본다. 먼저 {@link #STALE_PROCESSING_AFTER}가 지난 처리 중 환불을 확인 중으로 옮긴다. 한 건이
+   * 실패해도 나머지는 계속한다. 확정한 건수를 돌려준다.
+   */
   public int confirmAllVerifying() {
+    for (Long refundId : refundRepository.findIdsByStatus(RefundStatus.PROCESSING)) {
+      try {
+        transactionTemplate.executeWithoutResult(status -> moveStaleProcessing(refundId));
+      } catch (RuntimeException e) {
+        log.warn(
+            "처리 중 환불을 확인 중으로 옮기지 못했습니다. refundId={} reason={}",
+            refundId,
+            e.getClass().getSimpleName());
+      }
+    }
     int resolved = 0;
     for (Long refundId : refundRepository.findIdsByStatus(RefundStatus.VERIFYING)) {
       try {
@@ -315,6 +337,19 @@ public class RefundProcessingService {
       }
     }
     return resolved;
+  }
+
+  private void moveStaleProcessing(long refundId) {
+    RefundRequest refund = lockedRefund(refundId);
+    Instant requestedAt = refund.getPgRequestedAt();
+    if (refund.getStatus() != RefundStatus.PROCESSING
+        || requestedAt == null
+        || clock.instant().isBefore(requestedAt.plus(STALE_PROCESSING_AFTER))) {
+      return;
+    }
+    refund.markVerifying();
+    refundRepository.saveAndFlush(refund);
+    log.warn("응답 없이 멈춘 처리 중 환불을 확인 중으로 옮깁니다. refundId={} reason=stale_processing", refundId);
   }
 
   private RefundRequest applyConfirmation(long refundId, TransactionSnapshot snapshot) {
@@ -350,7 +385,9 @@ public class RefundProcessingService {
       }
     }
     long uncovered = snapshot.cancelledAmount() - refundRepository.sumCompleted(invoiceId);
-    if (uncovered == 0) {
+    boolean pgReturnsReasons =
+        snapshot.cancels().stream().anyMatch(cancel -> cancel.reason() != null);
+    if (uncovered == 0 || pgReturnsReasons) {
       for (RefundRequest pending : unmatched) {
         Instant requestedAt = pending.getPgRequestedAt();
         if (requestedAt != null && now.isBefore(requestedAt.plus(NOT_CANCELLED_CONFIRM_AFTER))) {

@@ -39,6 +39,10 @@ API_DISABLED_FILE="${COMPOSE_DIR}/api-deploy-disabled"
 # deployed healthy (CONSENT_RULE_MARKER), an image without the label is refused
 # both as a deploy target and as an automatic rollback target.
 # ALLOW_PRE_CONSENT_RULE_IMAGE=true overrides the refusal for an emergency.
+# The SSM document refuses to install a deploy script that lacks the
+# CONSENT_RULE_LABEL line below and the consent_rule_allows check of IMAGE_TAG,
+# so re-running an old Deploy workflow cannot replace this guard. Keep both
+# lines verbatim or update deploy/ssm-document.yml together.
 CONSENT_RULE_LABEL="agency.sairo.purchase-consent-rule"
 CONSENT_RULE_VALUE="reconsent-aware"
 CONSENT_RULE_MARKER="${COMPOSE_DIR}/consent-rule-required"

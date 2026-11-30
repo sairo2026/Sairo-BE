@@ -128,26 +128,25 @@ class RefundVerificationAttributionIntegrationTest extends OpsConsoleTestBase {
     long refundB = unsettledRefund(invoiceId, 2L, "PROCESSING", 5_000, keyB, Instant.now());
     pgCancel(5_000, reasonOf(refundB, keyB), keyB);
 
+    // 조회가 취소 사유를 돌려주므로 A의 참조가 없는 것은 A의 취소가 PG에 닿지 않았다는 뜻이다. B의 취소액은 가져가지 않는다.
     refundProcessing.confirmVerifying(refundA);
-    assertThat(refundStatus(refundA)).isEqualTo("VERIFYING");
+    assertThat(refundStatus(refundA)).isEqualTo("FAILED");
 
     refundProcessing.execute(refundB, 999_999L);
     assertThat(refundStatus(refundB)).isEqualTo("COMPLETED");
-    refundProcessing.confirmVerifying(refundA);
-
-    assertThat(refundStatus(refundA)).isEqualTo("FAILED");
     assertThat(completedSum(invoiceId)).isEqualTo(5_000L).isEqualTo(pgCancelled());
   }
 
   @Test
-  void 환불_참조_없이_보낸_취소라_가릴_수_없으면_확인_중으로_두고_운영자가_한_건을_수동_완료하면_나머지는_조회로_완료된다() throws Exception {
+  void 조회가_취소_사유를_돌려주지_않아_가릴_수_없으면_확인_중으로_두고_운영자가_한_건을_수동_완료하면_나머지는_조회로_완료된다() throws Exception {
     long invoiceId = paidInvoice(30_000);
     String firstKey = UUID.randomUUID().toString();
     String secondKey = UUID.randomUUID().toString();
     long first = unsettledRefund(invoiceId, 1L, "VERIFYING", 3_000, firstKey, Instant.now());
     long second = unsettledRefund(invoiceId, 2L, "VERIFYING", 5_000, secondKey, Instant.now());
-    pgCancel(3_000, "사이로 구독 이용료 환불", firstKey);
-    pgCancel(5_000, "사이로 구독 이용료 환불", secondKey);
+    // 조회 결과에 취소 사유가 없는 경우다.
+    pgCancel(3_000, null, firstKey);
+    pgCancel(5_000, null, secondKey);
 
     assertThat(refundProcessing.confirmAllVerifying()).isZero();
     assertThat(refundStatus(first)).isEqualTo("VERIFYING");
@@ -173,6 +172,69 @@ class RefundVerificationAttributionIntegrationTest extends OpsConsoleTestBase {
     assertThat(refundStatus(second)).isEqualTo("COMPLETED");
     assertThat(completedSum(invoiceId)).isEqualTo(8_000L).isEqualTo(pgCancelled());
     assertThat(paymentGateway.cancels()).hasSize(2);
+  }
+
+  @Test
+  void 조회가_취소_사유를_돌려주면_참조_없는_다른_취소액을_PG에_닿지_않은_환불이_가져가지_않고_실패로_닫힌다() {
+    long invoiceId = paidInvoice(10_000);
+    // 운영자가 PG 관리자 화면에서 직접 한 취소다. 어느 환불의 참조도 없다.
+    pgCancel(5_000, "관리자 화면 직접 취소", UUID.randomUUID().toString());
+    String key = UUID.randomUUID().toString();
+    long pending =
+        unsettledRefund(
+            invoiceId, 2L, "VERIFYING", 5_000, key, Instant.now().minus(Duration.ofMinutes(11)));
+
+    refundProcessing.confirmVerifying(pending);
+
+    assertThat(refundStatus(pending)).isEqualTo("FAILED");
+    assertThat(completedSum(invoiceId)).isZero();
+    assertThat(paymentGateway.cancels()).hasSize(1);
+  }
+
+  @Test
+  void 조회가_취소_사유를_돌려줘도_요청_뒤_10분_전에는_실패로_닫지_않는다() {
+    long invoiceId = paidInvoice(10_000);
+    pgCancel(3_000, "관리자 화면 직접 취소", UUID.randomUUID().toString());
+    String key = UUID.randomUUID().toString();
+    long pending = unsettledRefund(invoiceId, 2L, "VERIFYING", 5_000, key, Instant.now());
+
+    refundProcessing.confirmVerifying(pending);
+
+    assertThat(refundStatus(pending)).isEqualTo("VERIFYING");
+  }
+
+  @Test
+  void 응답_없이_10분_넘게_멈춘_처리_중_환불은_확인_중으로_옮겨_PG_조회로_확정하고_취소를_다시_보내지_않는다() {
+    long invoiceId = paidInvoice(20_000);
+    String doneKey = UUID.randomUUID().toString();
+    long reached =
+        unsettledRefund(
+            invoiceId,
+            1L,
+            "PROCESSING",
+            3_000,
+            doneKey,
+            Instant.now().minus(Duration.ofMinutes(11)));
+    pgCancel(3_000, reasonOf(reached, doneKey), doneKey);
+    long notReached =
+        unsettledRefund(
+            invoiceId,
+            2L,
+            "PROCESSING",
+            5_000,
+            UUID.randomUUID().toString(),
+            Instant.now().minus(Duration.ofMinutes(11)));
+    long recent =
+        unsettledRefund(
+            invoiceId, 3L, "PROCESSING", 2_000, UUID.randomUUID().toString(), Instant.now());
+
+    assertThat(refundProcessing.confirmAllVerifying()).isEqualTo(2);
+
+    assertThat(refundStatus(reached)).isEqualTo("COMPLETED");
+    assertThat(refundStatus(notReached)).isEqualTo("FAILED");
+    assertThat(refundStatus(recent)).isEqualTo("PROCESSING");
+    assertThat(paymentGateway.cancels()).hasSize(1);
+    assertThat(completedSum(invoiceId)).isEqualTo(3_000L).isEqualTo(pgCancelled());
   }
 
   private long paidInvoice(long amount) {
