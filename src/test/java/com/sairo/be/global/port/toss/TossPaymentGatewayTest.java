@@ -263,6 +263,41 @@ class TossPaymentGatewayTest {
   }
 
   @Test
+  void 응답_본문이_중간에_멈추면_연결_제한과_요청_제한을_더한_시간_안에_예외로_끝난다() throws IOException {
+    HttpServer stalling = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    stalling.createContext(
+        "/",
+        exchange -> {
+          exchange.getRequestBody().readAllBytes();
+          exchange.getResponseHeaders().add("Content-Type", "application/json");
+          exchange.sendResponseHeaders(200, 1_000);
+          exchange.getResponseBody().write("{\"status\":".getBytes(StandardCharsets.UTF_8));
+          exchange.getResponseBody().flush();
+          try {
+            Thread.sleep(30_000);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+          exchange.close();
+        });
+    stalling.start();
+    try {
+      TossPaymentGateway stalled =
+          gatewayFor("http://127.0.0.1:" + stalling.getAddress().getPort() + "/");
+      long started = System.nanoTime();
+
+      assertThatThrownBy(
+              () -> stalled.cancel(new CancelCommand("pay-1", "사이로 구독 이용료 환불", 1_000L, "idem-1")))
+          .isInstanceOf(TossGatewayException.class);
+
+      // 연결 제한 기본 5초 + 요청 제한 1초를 넘기지 않는다. 상한이 없으면 서버가 30초 동안 붙잡는다.
+      assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(10));
+    } finally {
+      stalling.stop(0);
+    }
+  }
+
+  @Test
   void 결제_취소는_사유와_금액과_멱등키를_보낸다() {
     respond(200, "{\"paymentKey\":\"pk_1\",\"status\":\"CANCELED\"}");
 
