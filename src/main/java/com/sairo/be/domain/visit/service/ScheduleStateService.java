@@ -15,6 +15,7 @@ import com.sairo.be.domain.visit.repository.VisitApproverConditionRepository;
 import com.sairo.be.domain.visit.repository.VisitCandidatePropertyRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestRepository;
 import com.sairo.be.domain.visit.service.ApproverConditionEvaluator.Violation;
+import com.sairo.be.domain.visit.service.VisitFeasibility.Context;
 import com.sairo.be.domain.visit.service.VisitRequestChecker.Slot;
 import java.time.Clock;
 import java.time.Duration;
@@ -44,8 +45,13 @@ public class ScheduleStateService {
     }
   }
 
+  /** 대안 후보와 그 후보를 다시 검사해 나온 위반 규칙이다. 위반이 없는 후보만 대안으로 낸다. */
   public record Alternative(
-      Long scheduleItemId, Long candidatePropertyId, Instant startAt, Instant endAt) {}
+      Long scheduleItemId,
+      Long candidatePropertyId,
+      Instant startAt,
+      Instant endAt,
+      List<String> violatedRules) {}
 
   public record Plan(List<Alternative> alternatives, List<Long> noAlternativeItemIds) {}
 
@@ -160,25 +166,26 @@ public class ScheduleStateService {
     }
     int minutes = (int) Duration.between(item.startAt(), item.endAt()).toMinutes();
     Duration length = Duration.ofMinutes(minutes);
-    List<Slot> ranges =
-        slotCalculator.applicable(
-            contextFactory.build(
-                coordination,
-                usable.get().candidate(),
-                usable.get().approval(),
-                usable.get().condition(),
-                coordination.getManagerMembershipId(),
-                item.id()),
-            minutes,
-            now,
-            now);
+    Context context =
+        contextFactory.build(
+            coordination,
+            usable.get().candidate(),
+            usable.get().approval(),
+            usable.get().condition(),
+            coordination.getManagerMembershipId(),
+            item.id());
+    List<Slot> ranges = slotCalculator.applicable(context, minutes, now, now);
     List<Alternative> result = new ArrayList<>();
     for (Slot range : ranges) {
       Instant start = range.startsAt();
       while (!start.plus(length).isAfter(range.endsAt()) && result.size() < MAX_ALTERNATIVES) {
         if (!start.equals(item.startAt())) {
-          result.add(
-              new Alternative(item.id(), item.candidatePropertyId(), start, start.plus(length)));
+          Instant end = start.plus(length);
+          List<String> violated = VisitFeasibility.violated(context, start, end, now, true);
+          if (violated.isEmpty()) {
+            result.add(
+                new Alternative(item.id(), item.candidatePropertyId(), start, end, violated));
+          }
         }
         start = start.plus(length);
       }
