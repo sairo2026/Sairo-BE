@@ -776,16 +776,15 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     assertThat(approved.getRefundAmount()).isEqualTo(invoiceAmount());
     assertThat(gateway.cancels()).isEmpty();
 
-    gateway.throwOnNextCancel(new IllegalStateException("취소 응답 시간 초과"));
+    gateway.loseNextCancelResponse();
     assertThat(refundProcessingService.execute(refundId, operatorId).getStatus().name())
         .isEqualTo("VERIFYING");
     assertThat(refundProcessingService.execute(refundId, operatorId).getStatus().name())
         .isEqualTo("COMPLETED");
 
-    assertThat(gateway.cancels()).hasSize(2);
-    assertThat(gateway.cancels().get(0).idempotencyKey())
-        .isEqualTo(gateway.cancels().get(1).idempotencyKey());
-    assertThat(gateway.cancels().get(1).amount()).isEqualTo(invoiceAmount());
+    // 확인 중 환불은 취소를 다시 보내지 않고 PG 조회의 취소 내역으로 완료한다.
+    assertThat(gateway.cancels()).hasSize(1);
+    assertThat(gateway.cancels().get(0).amount()).isEqualTo(invoiceAmount());
     assertThat(invoiceStatus()).isEqualTo("FULLY_REFUNDED");
     assertThat(subscriptionStatus(due)).isEqualTo("ENDED");
     assertThat(lateRefunds()).isEqualTo(1);

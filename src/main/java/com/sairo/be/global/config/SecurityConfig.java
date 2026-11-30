@@ -38,6 +38,14 @@ public class SecurityConfig {
     return writer;
   }
 
+  // 화면이 document.cookie로 값을 읽어 헤더에 다시 보내는 이중 제출 방식이라 HttpOnly는 붙이지 않는다. 그 밖의 속성은 세션 쿠키와 같게 Secure,
+  // SameSite=Lax로 둔다.
+  static CookieCsrfTokenRepository csrfTokenRepository() {
+    CookieCsrfTokenRepository repository = CookieCsrfTokenRepository.withHttpOnlyFalse();
+    repository.setCookieCustomizer(cookie -> cookie.secure(true).sameSite("Lax"));
+    return repository;
+  }
+
   @Bean
   SecurityFilterChain securityFilterChain(
       HttpSecurity http,
@@ -59,7 +67,7 @@ public class SecurityConfig {
                     .authenticated())
         .csrf(
             csrf ->
-                csrf.csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
+                csrf.csrfTokenRepository(csrfTokenRepository())
                     .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
                     .ignoringRequestMatchers("/api/public/**", "/api/webhooks/**"))
         .headers(

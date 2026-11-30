@@ -1,5 +1,6 @@
 package com.sairo.be.domain.ops.repository;
 
+import com.sairo.be.domain.billing.service.SystemJobRunService;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -79,7 +80,9 @@ public class OpsSystemRepository {
       where.append(" AND j.job_name = :jobName");
       params.add(new Object[] {"jobName", filter.jobName()});
     }
-    if (filter.status() != null) {
+    if (SystemJobRunService.SKIPPED.equals(filter.status())) {
+      where.append(" AND j.status = 'SUCCESS' AND j.error_code IS NOT NULL");
+    } else if (filter.status() != null) {
       where.append(" AND j.status = :status");
       params.add(new Object[] {"status", filter.status()});
     }

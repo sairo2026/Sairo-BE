@@ -1,6 +1,11 @@
 package com.sairo.be.global.port;
 
+import java.util.List;
+
 public interface PaymentGateway {
+
+  /** 주문 조회에서 결제대행사가 그 주문을 모른다고 답할 때의 실패 코드다. */
+  String ORDER_NOT_FOUND = "NOT_FOUND";
 
   BillingKeyResult issueBillingKey(String authKey, String customerKey);
 
@@ -10,6 +15,7 @@ public interface PaymentGateway {
 
   PaymentResult cancel(String paymentKey, String reason);
 
+  /** 결제를 취소한다. 성공 결과의 paymentKey 자리에는 취소 거래 키를 담고, 결제대행사가 주지 않으면 결제 키를 담는다. */
   default PaymentResult cancel(CancelCommand command) {
     return cancel(command.paymentKey(), command.reason());
   }
@@ -18,7 +24,10 @@ public interface PaymentGateway {
 
   PaymentResult inquire(String orderId);
 
-  /** 대사용 거래 조회다. 승인 여부와 승인액·취소 누계를 돌려준다. 금액을 알 수 없는 구현은 금액을 null로 둔다. */
+  /**
+   * 대사용 거래 조회다. 승인 여부와 승인액·취소 누계, 완료된 취소 거래 목록을 돌려준다. 금액을 알 수 없는 구현은 금액을 null로 둔다. 전액 취소된 결제도 승인은
+   * 있었으므로 승인으로 돌려준다.
+   */
   default TransactionSnapshot lookup(String orderId) {
     PaymentResult result = inquire(orderId);
     return new TransactionSnapshot(result.status(), null, null);
@@ -66,5 +75,31 @@ public interface PaymentGateway {
     }
   }
 
-  record TransactionSnapshot(PaymentStatus status, Long approvedAmount, Long cancelledAmount) {}
+  /**
+   * 완료된 취소 한 건이다. transactionKey는 결제대행사의 취소 거래 키이고 reason은 취소 요청 때 보낸 취소 사유다. 빌링 결제의 취소 내역에는 요청을
+   * 가리키는 다른 식별값이 없어, 취소 사유에 넣은 환불 참조로 어느 환불의 취소인지 가린다.
+   */
+  record CancelRecord(long amount, String transactionKey, String reason) {
+
+    public CancelRecord(long amount, String transactionKey) {
+      this(amount, transactionKey, null);
+    }
+  }
+
+  record TransactionSnapshot(
+      PaymentStatus status, Long approvedAmount, Long cancelledAmount, List<CancelRecord> cancels) {
+
+    public TransactionSnapshot(PaymentStatus status, Long approvedAmount, Long cancelledAmount) {
+      this(status, approvedAmount, cancelledAmount, List.of());
+    }
+
+    public TransactionSnapshot {
+      cancels = cancels == null ? List.of() : List.copyOf(cancels);
+    }
+
+    /** 가장 나중에 완료된 취소 거래 키다. 없으면 null이다. */
+    public String lastCancelTransactionKey() {
+      return cancels.isEmpty() ? null : cancels.getLast().transactionKey();
+    }
+  }
 }

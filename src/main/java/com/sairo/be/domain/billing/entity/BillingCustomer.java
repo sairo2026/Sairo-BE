@@ -96,6 +96,16 @@ public class BillingCustomer {
     this.customerKeyExpiresAt = null;
   }
 
+  /**
+   * 결제대행사에서 지운 이전 빌링키 암호문을 비운다. 그사이 다른 교체가 끼어들어 이전 키 자리가 다른 키로 바뀌었으면 그 키는 아직 지우지 않았으므로 그대로 둔다. 교체
+   * 시각은 이력으로 남긴다.
+   */
+  public void forgetPreviousBillingKey(String deletedEncryptedKey) {
+    if (deletedEncryptedKey != null && deletedEncryptedKey.equals(previousBillingKeyEncrypted)) {
+      this.previousBillingKeyEncrypted = null;
+    }
+  }
+
   public void clearBillingKey(Instant now) {
     this.previousBillingKeyEncrypted = billingKeyEncrypted;
     this.replacedAt = now;

@@ -11,9 +11,11 @@ import java.util.Map;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 
+/**
+ * 요청 횟수를 DB 카운터로 센다. 기록은 업무 트랜잭션과 따로 전용 연결 풀에서 바로 확정되므로 업무 요청이 실패해도 횟수는 남고, 업무 트랜잭션이 연결을 쥔 채 업무 풀에서
+ * 두 번째 연결을 기다리지 않는다.
+ */
 @Profile("!migrate")
 @Component
 public class RequestRateLimiter {
@@ -30,12 +32,13 @@ public class RequestRateLimiter {
       RETURNING request_count, window_started_at
       """;
 
-  private final JdbcClient jdbcClient;
+  private final IndependentTransactions independent;
   private final SecurityProperties properties;
   private final Clock clock;
 
-  public RequestRateLimiter(JdbcClient jdbcClient, SecurityProperties properties, Clock clock) {
-    this.jdbcClient = jdbcClient;
+  public RequestRateLimiter(
+      IndependentTransactions independent, SecurityProperties properties, Clock clock) {
+    this.independent = independent;
     this.properties = properties;
     this.clock = clock;
   }
@@ -46,16 +49,22 @@ public class RequestRateLimiter {
         + HmacSupport.hmacHex(properties.rateLimitHmacSecret(), rule.name() + "|" + identifier);
   }
 
-  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  /** 한도를 넘은 요청은 429로 막는다. 막힌 요청의 증가분은 되돌려 카운터가 한도에 머문다. */
   public void hit(RateLimitRule rule, String identifier) {
-    Result result = increment(rule, identifier);
-    if (result.count() > rule.limit()) {
-      throw BusinessException.rateLimited(result.retryAfterSeconds());
-    }
+    independent.run(
+        jdbcClient -> {
+          Result result = increment(jdbcClient, rule, identifier);
+          if (result.count() > rule.limit()) {
+            throw BusinessException.rateLimited(result.retryAfterSeconds());
+          }
+        });
   }
 
-  @Transactional(propagation = Propagation.REQUIRES_NEW)
   public Result increment(RateLimitRule rule, String identifier) {
+    return independent.call(jdbcClient -> increment(jdbcClient, rule, identifier));
+  }
+
+  private Result increment(JdbcClient jdbcClient, RateLimitRule rule, String identifier) {
     Instant now = clock.instant();
     Map<String, Object> row =
         jdbcClient
@@ -71,17 +80,18 @@ public class RequestRateLimiter {
     return new Result(count, retryAfter);
   }
 
-  @Transactional(readOnly = true)
   public Result peek(RateLimitRule rule, String identifier) {
     Instant now = clock.instant();
     List<Map<String, Object>> rows =
-        jdbcClient
-            .sql(
-                "SELECT request_count, window_started_at FROM rate_limit_counter"
-                    + " WHERE bucket_key = :key")
-            .param("key", bucketKey(rule, identifier))
-            .query()
-            .listOfRows();
+        independent.call(
+            jdbcClient ->
+                jdbcClient
+                    .sql(
+                        "SELECT request_count, window_started_at FROM rate_limit_counter"
+                            + " WHERE bucket_key = :key")
+                    .param("key", bucketKey(rule, identifier))
+                    .query()
+                    .listOfRows());
     if (rows.isEmpty()) {
       return new Result(0, 0);
     }
@@ -94,12 +104,13 @@ public class RequestRateLimiter {
     return new Result(count, retryAfter);
   }
 
-  @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void reset(RateLimitRule rule, String identifier) {
-    jdbcClient
-        .sql("DELETE FROM rate_limit_counter WHERE bucket_key = :key")
-        .param("key", bucketKey(rule, identifier))
-        .update();
+    independent.run(
+        jdbcClient ->
+            jdbcClient
+                .sql("DELETE FROM rate_limit_counter WHERE bucket_key = :key")
+                .param("key", bucketKey(rule, identifier))
+                .update());
   }
 
   public record Result(int count, long retryAfterSeconds) {}

@@ -19,6 +19,14 @@ public final class FailureCategories {
           "STUB_UNUSABLE");
   private static final List<String> FUNDS_MARKERS =
       List.of("BALANCE", "LIMIT", "INSUFFICIENT", "EXCEED");
+
+  /**
+   * 표지어로 가릴 수 없는 토스 오류 코드다. 토스 오류 코드 문서에서 REJECT_CARD_PAYMENT는 "한도초과 혹은 잔액부족으로 결제에 실패했습니다.",
+   * REJECT_ACCOUNT_PAYMENT는 "잔액부족으로 결제에 실패했습니다."다.
+   */
+  private static final List<String> FUNDS_CODES =
+      List.of("REJECT_CARD_PAYMENT", "REJECT_ACCOUNT_PAYMENT");
+
   private static final List<Duration> RETRY_OFFSETS =
       List.of(Duration.ofHours(1), Duration.ofDays(3), Duration.ofDays(7));
 
@@ -35,7 +43,7 @@ public final class FailureCategories {
     if (UNUSABLE_MARKERS.stream().anyMatch(code::contains)) {
       return FailureCategory.CARD_UNUSABLE;
     }
-    if (FUNDS_MARKERS.stream().anyMatch(code::contains)) {
+    if (FUNDS_CODES.contains(code) || FUNDS_MARKERS.stream().anyMatch(code::contains)) {
       return FailureCategory.INSUFFICIENT_FUNDS;
     }
     return FailureCategory.OTHER;

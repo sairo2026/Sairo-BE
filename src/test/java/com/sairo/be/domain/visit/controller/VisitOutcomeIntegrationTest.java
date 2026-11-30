@@ -14,6 +14,7 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitOutcomeTestBase;
 import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
@@ -619,5 +620,91 @@ class VisitOutcomeIntegrationTest extends VisitOutcomeTestBase {
     var stranger = newStaff(OfficeMembershipRole.OWNER);
     assertError(
         mockMvc.perform(jsonPostAs(url, body, cookieOf(stranger))), ErrorCode.RESOURCE_NOT_FOUND);
+  }
+
+  @Test
+  void 결과가_기록된_방문이_있으면_나머지_방문만_변경_확정되고_결과가_기록된_방문의_일정과_결과와_확정_신청은_그대로다() throws Exception {
+    TwoVisits two = twoConfirmed();
+    long coordination = two.base().coordinationId();
+    long past = two.firstItemId();
+    long future = two.secondItemId();
+    patchResult(two.base().cookie(), past, completedBody(20), coordinationVersion(coordination))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.coordinationStatus").value("CONFIRMED"));
+    Map<String, Object> pastItem = itemSnapshot(past);
+    long pastRequestId = ((Number) pastItem.get("confirmed_request_id")).longValue();
+    Map<String, Object> pastRequest = requestSnapshot(pastRequestId);
+    String pastHistorySql =
+        "SELECT count(*) FROM visit_schedule_item_result_history WHERE schedule_item_id = ?";
+    long pastHistory = count(pastHistorySql, past);
+
+    long changeId = submitChange(two.base().cookie(), future, "14:00", "14:30");
+    assertThat(coordinationStatus(coordination)).isEqualTo("CONFIRMED");
+    selectNow(two.secondToken(), changeId)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.requestStatus").value("CONFIRMED"));
+
+    assertThat(itemSnapshot(past)).isEqualTo(pastItem);
+    assertThat(requestSnapshot(pastRequestId)).isEqualTo(pastRequest);
+    assertThat(count(pastHistorySql, past)).isEqualTo(pastHistory);
+    assertThat(itemResult(future)).isEqualTo("CANCELLED");
+    assertThat(
+            count(
+                "SELECT count(*) FROM visit_schedule_item_result_history WHERE schedule_item_id = ?"
+                    + " AND cancel_reason_code = 'CHANGE_REPLACED'",
+                future))
+        .isEqualTo(1L);
+    long replacement = scheduledItem(coordination);
+    assertThat(replacement).isNotIn(past, future);
+    Map<String, Object> replaced = itemSnapshot(replacement);
+    assertThat(((Number) replaced.get("confirmed_request_id")).longValue()).isEqualTo(changeId);
+    assertThat(((java.sql.Timestamp) replaced.get("scheduled_start_at")).toInstant())
+        .isEqualTo(at(visitDay(), "14:00"));
+    assertThat(coordinationStatus(coordination)).isEqualTo("CONFIRMED");
+
+    long requests =
+        count("SELECT count(*) FROM visit_request WHERE coordination_id = ?", coordination);
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                itemUrl(future) + "/change-requests",
+                changeBody("15:00", "15:30"),
+                two.base().cookie())),
+        ErrorCode.VISIT_REQUEST_INVALID_STATE);
+    assertThat(count("SELECT count(*) FROM visit_request WHERE coordination_id = ?", coordination))
+        .isEqualTo(requests);
+  }
+
+  @Test
+  void 결과가_기록된_방문에는_변경_신청을_낼_수_없고_결과가_기록된_방문과_나머지_방문이_바뀌지_않는다() throws Exception {
+    TwoVisits two = twoConfirmed();
+    long coordination = two.base().coordinationId();
+    long past = two.firstItemId();
+    long future = two.secondItemId();
+    patchResult(two.base().cookie(), past, completedBody(20), coordinationVersion(coordination))
+        .andExpect(status().isOk());
+    Map<String, Object> pastItem = itemSnapshot(past);
+    Map<String, Object> futureItem = itemSnapshot(future);
+    long version = coordinationVersion(coordination);
+    long requests =
+        count("SELECT count(*) FROM visit_request WHERE coordination_id = ?", coordination);
+
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                itemUrl(past) + "/change-requests",
+                changeBody("14:00", "14:30"),
+                two.base().cookie())),
+        ErrorCode.VISIT_REQUEST_INVALID_STATE);
+
+    assertThat(itemSnapshot(past)).isEqualTo(pastItem);
+    assertThat(itemSnapshot(future)).isEqualTo(futureItem);
+    assertThat(coordinationVersion(coordination)).isEqualTo(version);
+    assertThat(coordinationStatus(coordination)).isEqualTo("CONFIRMED");
+    assertThat(count("SELECT count(*) FROM visit_request WHERE coordination_id = ?", coordination))
+        .isEqualTo(requests);
+    assertThat(
+            count("SELECT count(*) FROM visit_request WHERE replaces_schedule_item_id = ?", past))
+        .isZero();
   }
 }

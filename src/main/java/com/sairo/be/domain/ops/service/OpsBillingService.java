@@ -4,6 +4,7 @@ import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
 import com.sairo.be.domain.billing.entity.RefundRequest;
 import com.sairo.be.domain.billing.service.RefundProcessingService;
+import com.sairo.be.domain.billing.service.RefundProcessingService.ManualResolution;
 import com.sairo.be.domain.billing.service.RefundProcessingService.Reopened;
 import com.sairo.be.domain.billing.service.RefundProcessingService.ReviewCommand;
 import com.sairo.be.domain.legal.service.RetentionRuleLookup;
@@ -266,7 +267,10 @@ public class OpsBillingService {
         refund.getReservedAmount());
   }
 
-  /** 확인 중인 환불은 같은 멱등키로 다시 요청해 결과를 확정한다. PG 호출이 끼어 있어 트랜잭션을 나눈다. */
+  /**
+   * 확인 중인 환불은 취소를 다시 보내지 않고 PG 결제 조회로 결과를 확정한다. 이 메서드는 트랜잭션을 열지 않고, 환불 서비스가 처리 중 전환과 PG 취소 전송·반영을
+   * 각각의 트랜잭션으로 나눠 처리한다. PG 취소는 청구서 잠금 안에서 보낸다.
+   */
   public RefundExecuteResponse execute(long operatorId, long refundId, HttpSession session) {
     refunds.find(refundId);
     stepUp.require(session);
@@ -317,7 +321,7 @@ public class OpsBillingService {
     return new RefundReprocessResponse(refundId, "APPROVED");
   }
 
-  /** 실패로 끝난 환불을 PG 관리자 화면에서 직접 취소했을 때 근거를 남기고 완료로 닫는다. 청구서 환불 상태도 함께 맞춘다. */
+  /** 실패로 끝났거나 PG 조회로 자동 확정하지 못한 확인 중 환불을, PG 관리자 화면의 취소 내역을 근거로 완료로 닫는다. 청구서 환불 상태도 함께 맞춘다. */
   @Transactional
   public RefundReprocessResponse resolveRefundManually(
       long operatorId, long refundId, RefundManualResolveRequest body, HttpSession session) {
@@ -335,13 +339,15 @@ public class OpsBillingService {
       throw OpsQueryParams.invalid(
           "pgCancelConfirmed", FieldErrorCode.REQUIRED, "PG에서 취소된 금액을 확인해야 합니다.");
     }
-    RefundRequest refund = refunds.resolveFailedManually(refundId, operatorId, reference);
+    ManualResolution resolution = refunds.resolveManually(refundId, operatorId, reference);
+    RefundRequest refund = resolution.refund();
     auditLog.insert(
         operatorId,
         "REFUND_RESOLVED_MANUALLY",
         "REFUND_REQUEST",
         refundId,
-        "FAILED -> COMPLETED "
+        resolution.previousStatus().name()
+            + " -> COMPLETED "
             + refund.getRefundAmount()
             + "원. 근거: "
             + reference

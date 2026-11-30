@@ -182,6 +182,67 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
   }
 
   @Test
+  void 토스가_끝자리_일부를_가린_카드_번호는_끝_네_자리를_가림표까지_그대로_저장하고_보여준다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    paymentGateway.maskCardNumberAs("40482552****159*");
+    Cookie cookie = cookieWithStepUp(owner);
+    String customerKey = openSession(cookie);
+    mockMvc
+        .perform(postRequest(KEY_URL, registerBody(customerKey, "2026-12-01")).apply(cookie))
+        .andExpect(status().isOk());
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT card_last4 FROM billing_customer WHERE office_id = ?",
+                String.class,
+                owner.office().getId()))
+        .isEqualTo("159*");
+    mockMvc
+        .perform(getRequest("/api/subscriptions/current").apply(cookieOf(owner)))
+        .andExpect(jsonPath("$.paymentMethod.cardLast4").value("159*"));
+  }
+
+  @Test
+  void 카드를_교체하면_이전_빌링키를_결제대행사에서_지운다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    fixtures.billingCustomerWithKey(
+        owner.office().getId(), "stable-customer-key", billingKeyCipher.encrypt("old-billing-key"));
+    Cookie cookie = cookieWithStepUp(owner);
+    String customerKey = openSession(cookie);
+    mockMvc
+        .perform(postRequest(KEY_URL, registerBody(customerKey, "2026-12-01")).apply(cookie))
+        .andExpect(status().isOk());
+
+    assertThat(paymentGateway.deletedBillingKeys()).containsExactly("old-billing-key");
+    Map<String, Object> row = keyColumns(owner);
+    assertThat(billingKeyCipher.decrypt((String) row.get("billing_key_encrypted")))
+        .isEqualTo("stub-billing-" + customerKey);
+    assertThat(row.get("previous_billing_key_encrypted")).isNull();
+    assertThat(row.get("replaced_at")).isNotNull();
+  }
+
+  @Test
+  void 이전_빌링키_삭제에_실패해도_카드_교체는_유지된다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    fixtures.billingCustomerWithKey(
+        owner.office().getId(), "stable-customer-key", billingKeyCipher.encrypt("old-billing-key"));
+    paymentGateway.failNextBillingKeyDelete();
+    Cookie cookie = cookieWithStepUp(owner);
+    String customerKey = openSession(cookie);
+    mockMvc
+        .perform(postRequest(KEY_URL, registerBody(customerKey, "2026-12-01")).apply(cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.registered").value(true));
+
+    assertThat(paymentGateway.deletedBillingKeys()).isEmpty();
+    Map<String, Object> row = keyColumns(owner);
+    assertThat(billingKeyCipher.decrypt((String) row.get("billing_key_encrypted")))
+        .isEqualTo("stub-billing-" + customerKey);
+    assertThat(billingKeyCipher.decrypt((String) row.get("previous_billing_key_encrypted")))
+        .isEqualTo("old-billing-key");
+  }
+
+  @Test
   void 카드_등록은_세션에서_발급한_고객_키와_다르면_400이고_fieldErrors에_customerKey를_담는다() throws Exception {
     TestData.Staff owner = ownerWithSubscription();
     Cookie cookie = cookieWithStepUp(owner);
@@ -328,6 +389,36 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
     mockMvc.perform(deleteRequest(KEY_URL).apply(cookie)).andExpect(status().isNoContent());
 
     assertThat(paymentGateway.deletedBillingKeys()).containsExactly("plain-billing-key");
+    Map<String, Object> row = keyColumns(owner);
+    assertThat(row.get("billing_key_encrypted")).isNull();
+    assertThat(row.get("previous_billing_key_encrypted")).isNull();
+    assertThat(row.get("replaced_at")).isNotNull();
+  }
+
+  @Test
+  void 카드_해제_때_결제대행사_삭제에_실패하면_이전_키_암호문을_남긴다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    fixtures.billingCustomerWithKey(
+        owner.office().getId(),
+        "stable-customer-key",
+        billingKeyCipher.encrypt("plain-billing-key"));
+    paymentGateway.failNextBillingKeyDelete();
+    Cookie cookie = cookieWithStepUp(owner);
+
+    mockMvc.perform(deleteRequest(KEY_URL).apply(cookie)).andExpect(status().isNoContent());
+
+    assertThat(paymentGateway.deletedBillingKeys()).isEmpty();
+    Map<String, Object> row = keyColumns(owner);
+    assertThat(row.get("billing_key_encrypted")).isNull();
+    assertThat(billingKeyCipher.decrypt((String) row.get("previous_billing_key_encrypted")))
+        .isEqualTo("plain-billing-key");
+  }
+
+  private Map<String, Object> keyColumns(TestData.Staff owner) {
+    return jdbcTemplate.queryForMap(
+        "SELECT billing_key_encrypted, previous_billing_key_encrypted, replaced_at"
+            + " FROM billing_customer WHERE office_id = ?",
+        owner.office().getId());
   }
 
   @Test

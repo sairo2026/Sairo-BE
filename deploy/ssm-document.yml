@@ -24,6 +24,7 @@ mainSteps:
         - printf '%s' '{{ deployScriptGzipBase64 }}' | base64 -d | gzip -dc > "${deploy_temp}"
         - printf '%s' '{{ composeGzipBase64 }}' | base64 -d | gzip -dc > "${compose_temp}"
         - bash -n "${deploy_temp}"
+        - grep -Fq 'CONSENT_RULE_LABEL="agency.sairo.purchase-consent-rule"' "${deploy_temp}" && grep -Fq 'consent_rule_allows "${IMAGE_TAG}"' "${deploy_temp}" || { echo "[ssm] refusing a deploy script without the purchase consent image guard; run /opt/sairo/deploy.sh on the host for an emergency override" >&2; exit 1; }
         - ECR_REPOSITORY_URI=validation.invalid/sairo-be IMAGE_TAG=validation docker compose -f "${compose_temp}" config --quiet
         - chmod 700 "${deploy_temp}"
         - chmod 600 "${compose_temp}"

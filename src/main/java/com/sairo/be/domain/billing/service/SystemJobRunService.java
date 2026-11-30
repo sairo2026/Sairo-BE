@@ -23,6 +23,9 @@ public class SystemJobRunService {
     FAILED
   }
 
+  /** 실행 수단이 없어 건너뛴 실행의 결과 구분이다. 저장 상태는 SUCCESS이고 사유 코드가 error_code에 남는다. */
+  public static final String SKIPPED = "SKIPPED";
+
   private static final int ERROR_CODE_MAX = 80;
 
   private final JdbcClient jdbcClient;
@@ -41,7 +44,7 @@ public class SystemJobRunService {
       finish(idempotencyKey, "SUCCESS", null);
       return true;
     } catch (SystemJobSkipped e) {
-      log.info("배치 작업을 건너뛰었습니다. job={} key={} code={}", jobName, idempotencyKey, e.code());
+      log.info("배치 작업을 건너뛰었습니다. job={} key={} reason={}", jobName, idempotencyKey, e.code());
       finish(idempotencyKey, "SUCCESS", e.code());
       return true;
     } catch (RuntimeException e) {
@@ -77,7 +80,7 @@ public class SystemJobRunService {
       finish(idempotencyKey, "SUCCESS", null);
       return RerunOutcome.SUCCESS;
     } catch (SystemJobSkipped e) {
-      log.info("재실행을 건너뛰었습니다. key={} code={}", idempotencyKey, e.code());
+      log.info("재실행을 건너뛰었습니다. key={} reason={}", idempotencyKey, e.code());
       finish(idempotencyKey, "SUCCESS", e.code());
       return RerunOutcome.SUCCESS;
     } catch (RuntimeException e) {
@@ -105,6 +108,13 @@ public class SystemJobRunService {
         .query(Long.class)
         .list()
         .size();
+  }
+
+  /**
+   * 저장 상태와 오류 코드로 실행 결과를 구분한다. 건너뛴 실행은 SUCCESS로 저장되지만 사유 코드가 남으므로 SKIPPED로 돌려준다. 정상 성공은 오류 코드가 없다.
+   */
+  public static String outcome(String status, String errorCode) {
+    return "SUCCESS".equals(status) && errorCode != null ? SKIPPED : status;
   }
 
   private static String errorCode(RuntimeException e) {

@@ -448,9 +448,13 @@ public class OpsContentRepository {
         .optional();
   }
 
-  public List<String> publishedPolicyTypes() {
+  /** 지금 시행 중인 게시본이 있는 정책 문서 종류다. 시행 시각이 아직 오지 않은 게시본은 세지 않는다. */
+  public List<String> publishedPolicyTypes(Instant now) {
     return jdbcClient
-        .sql("SELECT DISTINCT doc_type FROM policy_document WHERE status = 'PUBLISHED'")
+        .sql(
+            "SELECT DISTINCT doc_type FROM policy_document WHERE status = 'PUBLISHED'"
+                + " AND effective_at <= :now")
+        .param("now", Timestamp.from(now))
         .query(String.class)
         .list();
   }

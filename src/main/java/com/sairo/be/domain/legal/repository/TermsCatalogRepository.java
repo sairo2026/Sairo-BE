@@ -34,4 +34,6 @@ public interface TermsCatalogRepository extends JpaRepository<TermsCatalog, Term
       limit 1
       """)
   Optional<TermsCatalog> findInForceByCode(@Param("code") String code, @Param("now") Instant now);
+
+  List<TermsCatalog> findByTermsCodeOrderByEffectiveAtAsc(String termsCode);
 }

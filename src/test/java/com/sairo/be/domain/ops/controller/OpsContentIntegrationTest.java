@@ -660,4 +660,45 @@ class OpsContentIntegrationTest extends OpsConsoleTestBase {
         .andExpect(jsonPath("$.launchReady").value(true))
         .andExpect(jsonPath("$.missingItems").isEmpty());
   }
+
+  @Test
+  void 시행_시각이_오지_않았거나_필수_종류가_아닌_게시본은_출시_준비로_세지_않는다() throws Exception {
+    long first = createInfo("사이로");
+    post(INFO + "/" + first + "/inquiry-test", "{\"result\":\"SUCCESS\"}", reviewerSession)
+        .andExpect(status().isOk());
+    new BillingFixtures(jdbcTemplate)
+        .standardPrice("2026-LAUNCH-STD", now.minus(Duration.ofDays(1)));
+    PolicyFixtures.publish(jdbcTemplate, "TERMS", ops.id());
+    PolicyFixtures.publish(jdbcTemplate, "PRIVACY", ops.id());
+    // 환불 정책은 게시됐지만 시행 시각이 아직 오지 않았고, 다른 종류의 게시본은 필수 종류를 대신하지 못한다.
+    insertPublishedPolicy("REFUND", "2027-FUTURE", now.plus(Duration.ofDays(10)));
+    insertPublishedPolicy("PROCESSING_OUTSOURCING", "2027-OTHER", now.minus(Duration.ofDays(1)));
+    mockMvc
+        .perform(get(INFO).cookie(opsSession))
+        .andExpect(jsonPath("$.launchReady").value(false))
+        .andExpect(
+            jsonPath("$.missingItems").value(Matchers.contains("POLICY_DOCUMENTS_NOT_PUBLISHED")));
+
+    jdbcTemplate.update(
+        "UPDATE policy_document SET effective_at = ? WHERE doc_type = 'REFUND'",
+        java.sql.Timestamp.from(now.minus(Duration.ofMinutes(1))));
+    mockMvc
+        .perform(get(INFO).cookie(opsSession))
+        .andExpect(jsonPath("$.launchReady").value(true))
+        .andExpect(jsonPath("$.missingItems").isEmpty());
+  }
+
+  private void insertPublishedPolicy(String docType, String version, Instant effectiveAt) {
+    jdbcTemplate.update(
+        "INSERT INTO policy_document (doc_type, version, status, body, change_summary,"
+            + " requires_consent, effective_at, published_at, created_by_operator_id,"
+            + " reviewed_by_operator_id, published_by_operator_id) VALUES (?, ?, 'PUBLISHED',"
+            + " '본문', '요약', false, ?, now(), ?, ?, ?)",
+        docType,
+        version,
+        java.sql.Timestamp.from(effectiveAt),
+        ops.id(),
+        ops.id(),
+        ops.id());
+  }
 }

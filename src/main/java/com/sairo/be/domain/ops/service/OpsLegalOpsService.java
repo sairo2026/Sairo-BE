@@ -30,15 +30,11 @@ import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.TimeRules;
 import jakarta.servlet.http.HttpSession;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -118,13 +114,9 @@ public class OpsLegalOpsService {
 
   /** 운영자의 즉시 실행이다. 불일치나 읽기 오류가 있으면 감사 기록에 해당 약관을 남긴다. */
   public TermsHashCheckRunResponse runTermsHashCheck(long operatorId) {
-    TermsHashCheckRunResponse result = checkAll();
+    TermsHashCheckRunResponse result = checkAll().response();
     String detail = "불일치 " + result.mismatchCount() + ", 오류 " + result.errorCount();
-    List<String> failed =
-        result.items().stream()
-            .filter(item -> !item.result().equals("MATCH"))
-            .map(item -> item.termsCode() + ":" + item.version() + " " + item.result())
-            .toList();
+    List<String> failed = failedItems(result);
     if (!failed.isEmpty()) {
       detail = detail + " (" + String.join(", ", failed) + ")";
     }
@@ -135,7 +127,9 @@ public class OpsLegalOpsService {
 
   /**
    * 매일 KST 4시 배치다. 날짜마다 `terms-hash-check:{KST 날짜}` 키로 한 번만 돌고, 불일치나 읽기 오류가 있으면 실행을 실패로 남겨 시스템 작업
-   * 화면에 드러낸다.
+   * 화면에 드러낸다. 실패 코드는 불일치(TERMS_HASH_MISMATCH), 원문 주소 연결·응답 오류(TERMS_DOCUMENT_UNREACHABLE), 게시된 원문
+   * 없음 (TERMS_DOCUMENT_NOT_PUBLISHED) 순으로 하나를 남긴다. 약관별 결과는 terms_catalog의 마지막 대조 결과에 남는다. 실패한 날짜 키는
+   * 다시 실행할 수 있다.
    */
   public void runScheduledTermsHashCheck(Instant now) {
     LocalDate day = TimeRules.displayDate(now);
@@ -149,33 +143,54 @@ public class OpsLegalOpsService {
           if (port == null || !port.configured()) {
             throw new SystemJobSkipped(SystemJobSkipped.NOT_CONFIGURED);
           }
-          TermsHashCheckRunResponse result = checkAll();
+          HashCheck check = checkAll();
+          TermsHashCheckRunResponse result = check.response();
           if (result.mismatchCount() + result.errorCount() > 0) {
             log.warn(
-                "게시된 약관 원문이 등록 시점과 다릅니다. mismatch={} error={}",
+                "게시된 약관 원문이 등록 시점과 다르거나 읽지 못했습니다. mismatch={} error={} items={}",
                 result.mismatchCount(),
-                result.errorCount());
-            throw new SystemJobFailure("TERMS_HASH_MISMATCH");
+                result.errorCount(),
+                failedItems(result));
+            throw new SystemJobFailure(failureCode(result, check.unreachable()));
           }
         });
   }
 
-  private TermsHashCheckRunResponse checkAll() {
+  static String failureCode(TermsHashCheckRunResponse result, int unreachable) {
+    if (result.mismatchCount() > 0) {
+      return "TERMS_HASH_MISMATCH";
+    }
+    return unreachable > 0 ? "TERMS_DOCUMENT_UNREACHABLE" : "TERMS_DOCUMENT_NOT_PUBLISHED";
+  }
+
+  private static List<String> failedItems(TermsHashCheckRunResponse result) {
+    return result.items().stream()
+        .filter(item -> !item.result().equals("MATCH"))
+        .map(item -> item.termsCode() + ":" + item.version() + " " + item.result())
+        .toList();
+  }
+
+  /** 대조 결과와, 읽기 오류 가운데 원문 주소 연결이나 응답 자체가 실패한 건수다. */
+  private record HashCheck(TermsHashCheckRunResponse response, int unreachable) {}
+
+  private HashCheck checkAll() {
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     TermsDocumentReader port = reader.getIfAvailable();
     List<TermsHashCheckRunItem> items = new ArrayList<>();
     int mismatch = 0;
     int error = 0;
+    int unreachable = 0;
     for (TermsRow row : repository.liveTerms(now)) {
       Optional<String> body = Optional.empty();
       if (port != null) {
         try {
           body = port.read(row.termsCode(), row.version(), row.documentUrl());
         } catch (RuntimeException e) {
+          unreachable++;
           log.warn("약관 원문을 읽지 못했습니다. terms={}:{}", row.termsCode(), row.version(), e);
         }
       }
-      String actual = body.map(OpsLegalOpsService::sha256).orElse(null);
+      String actual = body.map(TermsContentHash::of).orElse(null);
       String result;
       if (actual == null) {
         result = "ERROR";
@@ -195,17 +210,8 @@ public class OpsLegalOpsService {
               prefix(row.contentHash()),
               actual == null ? null : prefix(actual)));
     }
-    return new TermsHashCheckRunResponse(offset(now), mismatch, error, items);
-  }
-
-  static String sha256(String body) {
-    try {
-      return HexFormat.of()
-          .formatHex(
-              MessageDigest.getInstance("SHA-256").digest(body.getBytes(StandardCharsets.UTF_8)));
-    } catch (NoSuchAlgorithmException e) {
-      throw new IllegalStateException(e);
-    }
+    return new HashCheck(
+        new TermsHashCheckRunResponse(offset(now), mismatch, error, items), unreachable);
   }
 
   private static String prefix(String hash) {
