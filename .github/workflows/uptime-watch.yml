@@ -1,0 +1,44 @@
+name: Uptime Watch
+
+# 운영 API 헬스와 웹 첫 화면을 10분마다 확인한다. 실패하면 이 워크플로가 실패해 저장소 관리자에게 알림이 간다.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uptime-watch
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Check API health and web entry
+        run: |
+          set -uo pipefail
+          check() {
+            local name="$1" url="$2" expect="$3"
+            for attempt in 1 2 3; do
+              body=$(curl --silent --show-error --max-time 15 --proto '=https' --tlsv1.2 \
+                --write-out '\n%{http_code}' "$url") || body=$'\n000'
+              code="${body##*$'\n'}"
+              if [ "$code" = "200" ] && { [ -z "$expect" ] || printf '%s' "$body" | grep -q "$expect"; }; then
+                echo "${name}: 정상 (${code})"
+                return 0
+              fi
+              echo "${name}: ${attempt}회차 실패 (${code})"
+              sleep 20
+            done
+            echo "::error::${name} 확인 실패 (${url})"
+            return 1
+          }
+          failed=0
+          check "API 헬스" "https://api.sairo.agency/actuator/health" '"status":"UP"' || failed=1
+          check "웹 첫 화면" "https://app.sairo.agency/" "" || failed=1
+          exit "$failed"
