@@ -68,13 +68,6 @@ public class RefundProcessingService {
    */
   static final Duration STALE_PROCESSING_AFTER = Duration.ofMinutes(10);
 
-  /**
-   * 처리 중으로 바꾼 뒤 이 시간 안에만 PG 취소를 보낸다. 그 뒤에 재개된 요청은 보내지 않는다. 토스 연결·응답 제한(5초·15초)을 더해도 {@link
-   * #STALE_PROCESSING_AFTER}보다 한참 앞서 끝나므로, 멈춘 처리 중 환불을 확인 중으로 옮겨 실패로 닫은 뒤 다시 열어 새 키로 보낸 취소와 겹치지
-   * 않는다.
-   */
-  static final Duration SEND_DEADLINE = Duration.ofMinutes(2);
-
   private final RefundRequestRepository refundRepository;
   private final BillingInvoiceRepository invoiceRepository;
   private final BillingChargeAttemptRepository attemptRepository;
@@ -181,21 +174,32 @@ public class RefundProcessingService {
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
-  /** 승인된 환불의 PG 취소를 요청한다. 확인 중인 환불은 취소를 다시 보내지 않고 PG 조회로 확정한다. 정책 외 보상은 승인한 운영자가 실행할 수 없다. */
+  /**
+   * 승인된 환불의 PG 취소를 요청한다. 확인 중인 환불은 취소를 다시 보내지 않고 PG 조회로 확정한다. 정책 외 보상은 승인한 운영자가 실행할 수 없다.
+   *
+   * <p>처리 중으로 바꾼 것을 먼저 커밋한 뒤, PG 취소는 청구서 잠금을 다시 잡은 트랜잭션 안에서 보내고 결과도 그 트랜잭션에서 반영한다. 멈춘 처리 중 환불을 확인
+   * 중으로 옮기는 배치, 확인 중 확정, 다시 열기, 수동 완료가 모두 같은 잠금을 쓰므로 보내는 동안에는 그 환불을 실패로 닫거나 다시 열 수 없다. 잠금을 잡았을 때 이미
+   * 처리 중이 아니거나 멱등키가 바뀌었으면 보내지 않는다. 그래서 멈췄다가 늦게 재개된 요청이 다시 열어 새 키로 보낸 취소와 겹쳐 두 번 취소되지 않는다. 잠금을 쥐는
+   * 시간은 토스 연결·응답 제한(5초·15초)으로 묶인다.
+   */
   public RefundRequest execute(long refundId, long operatorId) {
     Prepared prepared = transactionTemplate.execute(status -> prepare(refundId, operatorId));
     if (prepared.command() == null) {
       return confirmVerifying(refundId);
     }
-    if (clock.instant().isAfter(prepared.requestedAt().plus(SEND_DEADLINE))) {
-      log.warn(
-          "처리 중으로 바꾼 뒤 보내기 마감이 지나 PG 취소를 보내지 않습니다. refundId={} reason=send_deadline_passed",
-          refundId);
-      return find(refundId);
+    return transactionTemplate.execute(status -> sendAndApply(refundId, prepared.command()));
+  }
+
+  private RefundRequest sendAndApply(long refundId, CancelCommand command) {
+    RefundRequest refund = lockedRefund(refundId);
+    if (refund.getStatus() != RefundStatus.PROCESSING
+        || !command.idempotencyKey().equals(refund.getPgIdempotencyKey())) {
+      log.warn("처리 중이 아니게 된 환불이라 PG 취소를 보내지 않습니다. refundId={} reason=not_processing", refundId);
+      return refund;
     }
     PaymentResult result;
     try {
-      result = paymentGateway.cancel(prepared.command());
+      result = paymentGateway.cancel(command);
       if (result.status() == PaymentStatus.VERIFYING) {
         log.warn("환불 취소 결과가 확정되지 않아 확인 중으로 둡니다. refundId={} reason=pg_undetermined", refundId);
       }
@@ -206,9 +210,7 @@ public class RefundProcessingService {
           e.getClass().getSimpleName());
       result = new PaymentResult(PaymentStatus.VERIFYING, null, null);
     }
-    PaymentResult finalResult = result;
-    String sentKey = prepared.command().idempotencyKey();
-    return transactionTemplate.execute(status -> apply(refundId, sentKey, finalResult));
+    return apply(refund, result);
   }
 
   private Prepared prepare(long refundId, long operatorId) {
@@ -224,7 +226,7 @@ public class RefundProcessingService {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     if (status == RefundStatus.VERIFYING) {
-      return new Prepared(null, null);
+      return new Prepared(null);
     }
     if (status == RefundStatus.APPROVED) {
       if (refundRepository.existsByInvoiceIdAndStatusInAndIdNot(
@@ -248,7 +250,6 @@ public class RefundProcessingService {
     refund.beginProcessing(tokenGenerator.uuid(), clock.instant().truncatedTo(ChronoUnit.MICROS));
     refundRepository.saveAndFlush(refund);
     return new Prepared(
-        refund.getPgRequestedAt(),
         new CancelCommand(
             paymentKey,
             cancelReason(refund.getId(), refund.getPgIdempotencyKey()),
@@ -256,14 +257,7 @@ public class RefundProcessingService {
             refund.getPgIdempotencyKey()));
   }
 
-  private RefundRequest apply(long refundId, String sentKey, PaymentResult result) {
-    RefundRequest refund = lockedRefund(refundId);
-    if (refund.getStatus() != RefundStatus.PROCESSING
-        || !sentKey.equals(refund.getPgIdempotencyKey())) {
-      // 응답을 기다리는 사이 멈춘 요청으로 보고 확인 중으로 옮겼거나 이미 닫힌 환불이다. 늦게 온 결과로 덮어쓰지 않고 PG 조회 확정에 맡긴다.
-      log.warn("늦게 도착한 환불 취소 결과를 반영하지 않습니다. refundId={} reason=stale_cancel_result", refundId);
-      return refund;
-    }
+  private RefundRequest apply(RefundRequest refund, PaymentResult result) {
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     switch (result.status()) {
       case SUCCEEDED -> {
@@ -591,5 +585,5 @@ public class RefundProcessingService {
   /** 수동 완료한 환불과 닫기 전 상태다. 닫기 전 상태는 감사 기록에 쓴다. */
   public record ManualResolution(RefundRequest refund, RefundStatus previousStatus) {}
 
-  private record Prepared(Instant requestedAt, CancelCommand command) {}
+  private record Prepared(CancelCommand command) {}
 }
