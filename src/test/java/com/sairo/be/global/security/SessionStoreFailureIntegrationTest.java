@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.SessionTestSupport;
+import io.lettuce.core.RedisCommandTimeoutException;
 import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,7 +41,9 @@ class SessionStoreFailureIntegrationTest {
   @Test
   void 세션_조회가_시간_초과되면_인증이_필요한_요청을_503_JSON으로_막는다() throws Exception {
     String sessionId = sessions.createMemberSession(PRINCIPAL, Instant.now(), Instant.now());
-    doThrow(new QueryTimeoutException("Redis command timed out"))
+    doThrow(
+            new QueryTimeoutException(
+                "Redis command timed out", new RedisCommandTimeoutException("Command timed out")))
         .when(sessionRepository)
         .findById(sessionId);
 
