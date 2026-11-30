@@ -158,6 +158,13 @@ class VisitRescheduleOrderIntegrationTest extends ApproverAccountTestBase {
 
   /** P1 10:00, P2 11:00, P3 12:00(각 30분, 이동 15분)을 모두 확정한다. */
   private Trip confirmedTrip(LocalDate day) throws Exception {
+    return confirmedTrip(day, "10", "11", "12", "16:00");
+  }
+
+  /** P1·P2·P3를 주어진 시 정각부터 30분씩(이동 15분) 모두 확정한다. 고객 가능 시간은 09:00부터 customerUntil까지다. */
+  private Trip confirmedTrip(
+      LocalDate day, String firstHour, String middleHour, String lastHour, String customerUntil)
+      throws Exception {
     Desk desk = owner();
     long first = newProperty(desk.cookie());
     long middle = newProperty(desk.cookie());
@@ -172,14 +179,14 @@ class VisitRescheduleOrderIntegrationTest extends ApproverAccountTestBase {
     Approval firstApproval = approvalWithCondition(desk, first);
     Approval middleApproval = approvalWithCondition(desk, middle);
     Approval lastApproval = approvalWithCondition(desk, last);
-    customerTimes(desk, coordinationId, slot(day, "09:00", "16:00"));
+    customerTimes(desk, coordinationId, slot(day, "09:00", customerUntil));
     long c1 = candidateOf(coordinationId, first);
     long c2 = candidateOf(coordinationId, middle);
     long c3 = candidateOf(coordinationId, last);
     composeWithTravel(desk, coordinationId, 15, c1, c2, c3);
-    long r1 = submitRequest(desk, coordinationId, c1, day, "10:00", "10:30");
-    long r2 = submitRequest(desk, coordinationId, c2, day, "11:00", "11:30");
-    long r3 = submitRequest(desk, coordinationId, c3, day, "12:00", "12:30");
+    long r1 = submitRequest(desk, coordinationId, c1, day, firstHour + ":00", firstHour + ":30");
+    long r2 = submitRequest(desk, coordinationId, c2, day, middleHour + ":00", middleHour + ":30");
+    long r3 = submitRequest(desk, coordinationId, c3, day, lastHour + ":00", lastHour + ":30");
     selectNow(firstApproval.token(), r1).andExpect(status().isOk());
     selectNow(middleApproval.token(), r2).andExpect(status().isOk());
     selectNow(lastApproval.token(), r3).andExpect(status().isOk());
@@ -240,6 +247,73 @@ class VisitRescheduleOrderIntegrationTest extends ApproverAccountTestBase {
       }
     }
     assertThat(outOfOrder).as("P1 이동 종료와 P3 시작 사이를 벗어난 P2 대안").isEmpty();
+  }
+
+  @Test
+  void 재조율_중_일정_구성이_제안한_시각은_유지_방문의_순서와_이동시간을_지켜_그대로_변경_신청하면_접수된다() throws Exception {
+    LocalDate day = visitDay();
+    Trip trip = confirmedTrip(day, "13", "14", "16", "17:00");
+    // 가운데 매물의 그날 허용 시간을 앞 방문보다 이른 오전과, 앞뒤 방문 사이의 14:45~15:30으로 바꾼다.
+    String window =
+        "[{\"windowType\":\"DATE\",\"weekday\":null,\"windowDate\":\""
+            + day
+            + "\",\"startsTime\":\"09:00\",\"endsTime\":\"11:00\",\"isException\":false},"
+            + "{\"windowType\":\"DATE\",\"weekday\":null,\"windowDate\":\""
+            + day
+            + "\",\"startsTime\":\"14:45\",\"endsTime\":\"15:30\",\"isException\":false}]";
+    mockMvc
+        .perform(
+            jsonPutAs(
+                conditionsUrl(trip.middle().token()),
+                conditionJson(false, Map.of("windows", window, "impactAcknowledged", "true")),
+                null,
+                null))
+        .andExpect(status().isOk());
+    assertThat(coordinationStatus(trip.coordinationId())).isEqualTo("RESCHEDULE_REQUIRED");
+    long c1 = candidateOf(trip.coordinationId(), trip.first().propertyId());
+    long c2 = candidateOf(trip.coordinationId(), trip.middle().propertyId());
+
+    JsonNode composed =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    jsonPutAs(
+                        "/api/visit-coordinations/" + trip.coordinationId() + "/schedule",
+                        "{\"items\":[{\"candidatePropertyId\":"
+                            + c1
+                            + ",\"sortOrder\":1,\"visitDurationMinutes\":30,"
+                            + "\"travelDurationMinutes\":15},{\"candidatePropertyId\":"
+                            + c2
+                            + ",\"sortOrder\":2,\"visitDurationMinutes\":30,"
+                            + "\"travelDurationMinutes\":15}]}",
+                        trip.desk().cookie(),
+                        coordinationVersion(trip.coordinationId())))
+                .andExpect(status().isOk())
+                .andReturn());
+    String suggestedStart = null;
+    String suggestedEnd = null;
+    for (JsonNode item : composed.get("items")) {
+      if (item.get("candidatePropertyId").longValue() == c2) {
+        suggestedStart = item.get("suggestedStartAt").asString();
+        suggestedEnd = item.get("suggestedEndAt").asString();
+      }
+    }
+    assertThat(suggestedStart).isNotNull();
+    assertThat(OffsetDateTime.parse(suggestedStart).toInstant())
+        .as("P1 이동 종료보다 이른 P2 제안")
+        .isAfterOrEqualTo(column(trip.firstItem(), "travel_ends_at"));
+
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/visit-schedule-items/" + trip.middleItem() + "/change-requests",
+                "{\"requestedStartAt\":\""
+                    + suggestedStart
+                    + "\",\"requestedEndAt\":\""
+                    + suggestedEnd
+                    + "\",\"expectedDurationMinutes\":30}",
+                trip.desk().cookie()))
+        .andExpect(status().isCreated());
   }
 
   @Test

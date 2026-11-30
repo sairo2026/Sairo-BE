@@ -104,27 +104,6 @@ public class FeasibilityContextFactory {
       VisitApproverCondition condition,
       Long membershipId,
       Long excludedItemId) {
-    return build(coordination, candidate, approval, condition, membershipId, excludedItemId, true);
-  }
-
-  /** 일정 구성의 시작 시각 제안용이다. 방문 순서를 새로 정하는 단계라 기존 유지 방문의 순서 범위를 적용하지 않는다. */
-  public Context buildForCompose(
-      VisitCoordination coordination,
-      VisitCandidateProperty candidate,
-      PropertyAccessApproval approval,
-      VisitApproverCondition condition,
-      Long membershipId) {
-    return build(coordination, candidate, approval, condition, membershipId, null, false);
-  }
-
-  private Context build(
-      VisitCoordination coordination,
-      VisitCandidateProperty candidate,
-      PropertyAccessApproval approval,
-      VisitApproverCondition condition,
-      Long membershipId,
-      Long excludedItemId,
-      boolean withOrder) {
     List<VisitCandidateProperty> all =
         candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordination.getId());
     boolean last = all.isEmpty() || all.get(all.size() - 1).getId().equals(candidate.getId());
@@ -142,9 +121,7 @@ public class FeasibilityContextFactory {
         coordination.getId(),
         membershipId,
         last ? 0 : candidate.getTravelDurationMinutes(),
-        withOrder
-            ? orderBounds(coordination.getId(), all, candidate, excludedItemId)
-            : OrderBounds.NONE);
+        orderBounds(coordination.getId(), all, candidate, excludedItemId));
   }
 
   /**
