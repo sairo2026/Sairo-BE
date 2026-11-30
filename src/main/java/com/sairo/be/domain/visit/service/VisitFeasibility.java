@@ -44,8 +44,8 @@ public final class VisitFeasibility {
   public record Hit(HitKind kind, String rule, BusyVisit busy) {}
 
   /**
-   * 같은 조율 건에서 유지되는 앞뒤 방문이 정하는 범위다. 시작은 앞 방문의 이동 종료 이후여야 하고, 종료에 자기 이동시간을 더한 시각은 뒤 방문 시작 이전이어야 한다.
-   * 앞뒤 방문이 없으면 해당 값은 null이다.
+   * 같은 조율 건에서 일정 구성 순서상 앞뒤에 유지되는 방문이 정하는 범위다. 시작은 앞 방문의 이동 종료 이후여야 하고, 종료에 자기 이동시간을 더한 시각은 뒤 방문 시작
+   * 이전이어야 한다. 앞뒤 방문이 없으면 해당 값은 null이다.
    */
   public record OrderBounds(Instant earliestStart, Instant latestEnd) {
 

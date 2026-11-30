@@ -152,7 +152,7 @@ public class ScheduleComposeService {
       PropertyAccessApproval approval = approvals.get(candidate.getId());
       VisitApproverCondition condition = conditions.get(candidate.getId());
       Context context =
-          contextFactory.build(
+          contextFactory.buildForCompose(
               coordination, candidate, approval, condition, principal.membershipId());
       Instant start =
           calculator

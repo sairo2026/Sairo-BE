@@ -104,6 +104,27 @@ public class FeasibilityContextFactory {
       VisitApproverCondition condition,
       Long membershipId,
       Long excludedItemId) {
+    return build(coordination, candidate, approval, condition, membershipId, excludedItemId, true);
+  }
+
+  /** 일정 구성의 시작 시각 제안용이다. 방문 순서를 새로 정하는 단계라 기존 유지 방문의 순서 범위를 적용하지 않는다. */
+  public Context buildForCompose(
+      VisitCoordination coordination,
+      VisitCandidateProperty candidate,
+      PropertyAccessApproval approval,
+      VisitApproverCondition condition,
+      Long membershipId) {
+    return build(coordination, candidate, approval, condition, membershipId, null, false);
+  }
+
+  private Context build(
+      VisitCoordination coordination,
+      VisitCandidateProperty candidate,
+      PropertyAccessApproval approval,
+      VisitApproverCondition condition,
+      Long membershipId,
+      Long excludedItemId,
+      boolean withOrder) {
     List<VisitCandidateProperty> all =
         candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordination.getId());
     boolean last = all.isEmpty() || all.get(all.size() - 1).getId().equals(candidate.getId());
@@ -121,14 +142,15 @@ public class FeasibilityContextFactory {
         coordination.getId(),
         membershipId,
         last ? 0 : candidate.getTravelDurationMinutes(),
-        excludedItemId == null
-            ? OrderBounds.NONE
-            : orderBounds(coordination.getId(), all, candidate, excludedItemId));
+        withOrder
+            ? orderBounds(coordination.getId(), all, candidate, excludedItemId)
+            : OrderBounds.NONE);
   }
 
   /**
-   * 확정 방문을 옮길 때 같은 조율 건에서 유지되는 다른 방문의 순서와 이동시간을 지키는 범위를 구한다. 순서는 일정 구성의 방문 순서다. 앞 방문은 저장된 이동 구간
-   * 종료(없으면 방문 종료)까지 점유하고, 옮기는 방문은 자기 종료에 다음 방문까지의 이동시간을 더한 시각이 뒤 방문 시작을 넘지 않아야 한다.
+   * 같은 조율 건에서 유지되는 다른 방문의 순서와 이동시간을 지키는 범위를 구한다. 유지되는 방문이 없으면 범위가 없다. 확정 방문을 옮길 때는 옮기는
+   * 방문(excludedItemId)을 뺀다. 순서는 일정 구성의 방문 순서다. 앞 방문은 저장된 이동 구간 종료(없으면 방문 종료)까지 점유하고, 옮기는 방문은 자기 종료에
+   * 다음 방문까지의 이동시간을 더한 시각이 뒤 방문 시작을 넘지 않아야 한다.
    */
   private OrderBounds orderBounds(
       Long coordinationId,

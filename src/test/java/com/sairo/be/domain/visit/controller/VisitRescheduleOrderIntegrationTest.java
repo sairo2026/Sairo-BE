@@ -265,6 +265,64 @@ class VisitRescheduleOrderIntegrationTest extends ApproverAccountTestBase {
   }
 
   @Test
+  void 앞뒤_방문이_확정된_뒤_가운데_매물의_새_신청은_방문_순서와_이동시간_안에서만_접수된다() throws Exception {
+    LocalDate day = visitDay();
+    Desk desk = owner();
+    long first = newProperty(desk.cookie());
+    long middle = newProperty(desk.cookie());
+    long last = newProperty(desk.cookie());
+    long coordinationId =
+        coordination(
+            desk,
+            createCustomer(desk.cookie(), "순서신규QA", null, desk.membershipId()),
+            first,
+            middle,
+            last);
+    Approval firstApproval = approvalWithCondition(desk, first);
+    approvalWithCondition(desk, middle);
+    Approval lastApproval = approvalWithCondition(desk, last);
+    customerTimes(desk, coordinationId, slot(day, "09:00", "16:00"));
+    long c1 = candidateOf(coordinationId, first);
+    long c2 = candidateOf(coordinationId, middle);
+    long c3 = candidateOf(coordinationId, last);
+    composeWithTravel(desk, coordinationId, 15, c1, c2, c3);
+    long r1 = submitRequest(desk, coordinationId, c1, day, "10:00", "10:30");
+    long r3 = submitRequest(desk, coordinationId, c3, day, "12:00", "12:30");
+    selectNow(firstApproval.token(), r1).andExpect(status().isOk());
+    selectNow(lastApproval.token(), r3).andExpect(status().isOk());
+    Instant earliest = column(itemOfCandidate(coordinationId, c1), "travel_ends_at");
+    Instant lastStart = column(itemOfCandidate(coordinationId, c3), "scheduled_start_at");
+
+    JsonNode detail =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/visit-coordinations/" + coordinationId, desk.cookie()))
+                .andExpect(status().isOk())
+                .andReturn());
+    for (JsonNode candidate : detail.get("candidateProperties")) {
+      if (candidate.get("candidatePropertyId").longValue() != c2) {
+        continue;
+      }
+      for (JsonNode slot : candidate.get("applicableSlots")) {
+        Instant start = OffsetDateTime.parse(slot.get("startsAt").asString()).toInstant();
+        Instant end = OffsetDateTime.parse(slot.get("endsAt").asString()).toInstant();
+        assertThat(start).isAfterOrEqualTo(earliest);
+        assertThat(end.plus(15, ChronoUnit.MINUTES)).isBeforeOrEqualTo(lastStart);
+      }
+    }
+
+    mockMvc
+        .perform(
+            jsonPostAs(
+                requestUrl(coordinationId), requestBody(c2, day, "12:45", "13:15"), desk.cookie()))
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                "$.violatedRules", org.hamcrest.Matchers.hasItem("TRAVEL_CONFLICT")));
+    submitRequest(desk, coordinationId, c2, day, "11:00", "11:30");
+  }
+
+  @Test
   void 앞뒤_방문_사이에_맞는_대안은_검사_결과와_함께_나오고_변경_신청은_재승인_요청_알림을_남긴다() throws Exception {
     LocalDate day = visitDay();
     Trip trip = confirmedTrip(day);
