@@ -284,7 +284,9 @@ public class StubPaymentGateway implements PaymentGateway {
             .computeIfAbsent(orderId, key -> new CopyOnWriteArrayList<>())
             .add(
                 new CancelRecord(
-                    command.amount(), "stub-cancel-" + cancelSequence.incrementAndGet()));
+                    command.amount(),
+                    "stub-cancel-" + cancelSequence.incrementAndGet(),
+                    command.reason()));
       }
     }
     String code = status == PaymentStatus.FAILED ? "STUB_CANCEL_DECLINED" : null;

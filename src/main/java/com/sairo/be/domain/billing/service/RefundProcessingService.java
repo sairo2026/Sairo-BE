@@ -16,6 +16,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.CancelCommand;
+import com.sairo.be.global.port.PaymentGateway.CancelRecord;
 import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PaymentGateway.TransactionSnapshot;
@@ -26,6 +27,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -37,7 +39,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 운영자의 환불 검토와 PG 취소 실행이다. 청구서 단위 잠금으로 예약액과 PG 요청을 직렬화한다. PG 호출은 트랜잭션 밖에서 하고, 결과가 불확실하면 확인 중으로 둔다.
- * 확인 중 환불은 취소를 다시 보내지 않고 PG 결제 조회의 취소 내역으로 완료·실패를 확정한다. 같은 멱등키로 다시 보내면 PG가 첫 응답을 그대로 돌려주기 때문이다.
+ * 확인 중 환불은 취소를 다시 보내지 않고 PG 결제 조회의 취소 내역으로 완료·실패를 확정한다. 같은 멱등키로 다시 보내면 PG가 첫 응답을 그대로 돌려주기 때문이다. 취소
+ * 사유에는 환불마다 다른 참조를 넣어 조회한 취소 내역을 환불별로 가린다. 같은 청구서에 결과를 모르는 취소가 있으면 새 취소를 보내지 않는다.
  */
 @Slf4j
 @Profile("!migrate")
@@ -45,6 +48,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class RefundProcessingService {
 
   static final String CANCEL_REASON = "사이로 구독 이용료 환불";
+
+  /** 취소 사유 끝에 붙이는 환불 참조의 앞부분이다. 참조는 환불 ID와 이번 요청 멱등키 앞 8자로 만든다. */
+  static final String REFERENCE_PREFIX = "[환불 R";
+
+  /** 결과를 모르는 PG 취소가 남아 있는 상태다. 같은 청구서에 이 상태의 환불이 있으면 새 취소를 보내지 않는다. */
+  static final List<RefundStatus> UNSETTLED =
+      List.of(RefundStatus.PROCESSING, RefundStatus.VERIFYING);
+
   static final String ALREADY_CANCELED_CODE = "ALREADY_CANCELED";
   static final String NOT_CANCELLED_REASON = "결제대행사 조회 결과 취소 내역이 없습니다. 다시 열면 취소를 새로 요청할 수 있습니다.";
 
@@ -196,6 +207,10 @@ public class RefundProcessingService {
       return new Prepared(null);
     }
     if (status == RefundStatus.APPROVED) {
+      if (refundRepository.existsByInvoiceIdAndStatusInAndIdNot(
+          refund.getInvoiceId(), UNSETTLED, refund.getId())) {
+        throw new BusinessException(ErrorCode.REFUND_VERIFICATION_PENDING);
+      }
       BillingInvoice invoice = invoiceRepository.findById(refund.getInvoiceId()).orElseThrow();
       if (!invoice.isRefundableStatus()
           || refundRepository.sumCompleted(invoice.getId())
@@ -214,7 +229,10 @@ public class RefundProcessingService {
     refundRepository.saveAndFlush(refund);
     return new Prepared(
         new CancelCommand(
-            paymentKey, CANCEL_REASON, refund.getRefundAmount(), refund.getPgIdempotencyKey()));
+            paymentKey,
+            cancelReason(refund.getId(), refund.getPgIdempotencyKey()),
+            refund.getRefundAmount(),
+            refund.getPgIdempotencyKey()));
   }
 
   private RefundRequest apply(long refundId, PaymentResult result) {
@@ -243,9 +261,18 @@ public class RefundProcessingService {
   }
 
   /**
-   * 확인 중인 환불을 PG 결제 조회의 취소 내역으로 확정한다. PG 취소 누계에서 이미 완료된 환불을 뺀 금액이 이 환불 금액과 같으면 완료하고, 0원이고 요청 뒤
-   * {@link #NOT_CANCELLED_CONFIRM_AFTER}가 지났으면 취소되지 않은 것으로 보고 실패로 닫는다. 실패로 닫힌 환불은 운영자가 다시 열어 새 멱등키로
-   * 요청할 수 있다. 조회가 실패했거나 금액이 맞지 않으면 확인 중으로 두고 경고를 남긴다. 확인 중이 아니면 아무것도 바꾸지 않는다.
+   * 확인 중인 환불을 PG 결제 조회의 취소 내역으로 확정한다. 조회 한 번으로 같은 청구서의 확인 중 환불을 함께 본다.
+   *
+   * <ol>
+   *   <li>취소 사유의 환불 참조가 맞는 취소가 있으면 그 금액이 환불 금액과 같을 때 완료한다.
+   *   <li>PG 취소 누계에서 완료된 환불을 뺀 미반영 금액이 0원이면, 참조가 맞는 취소가 없는 환불은 요청 뒤 {@link
+   *       #NOT_CANCELLED_CONFIRM_AFTER}가 지났을 때 실패로 닫는다. 실패로 닫힌 환불은 운영자가 다시 열어 새 멱등키로 요청할 수 있다.
+   *   <li>참조로 가리지 못한 환불이 이 건 하나뿐이고 같은 청구서에 처리 중 환불이 없을 때만, 미반영 금액이 환불 금액과 같으면 완료한다. 조회에 취소 사유가 없거나
+   *       참조를 붙이기 전에 보낸 요청을 위한 규칙이다.
+   * </ol>
+   *
+   * <p>그 밖에는 다른 환불의 취소액을 가져갈 수 있어 확인 중으로 두고 경고를 남긴다. 운영자는 PG 관리자 화면의 취소 내역을 근거로 수동 완료할 수 있다. 조회가
+   * 실패했거나 확인 중이 아니면 아무것도 바꾸지 않는다.
    */
   public RefundRequest confirmVerifying(long refundId) {
     Optional<String> orderId =
@@ -302,33 +329,95 @@ public class RefundProcessingService {
           snapshot.status().name().toLowerCase(Locale.ROOT));
       return refund;
     }
-    long completed = refundRepository.sumCompleted(refund.getInvoiceId());
-    long uncovered = snapshot.cancelledAmount() - completed;
+    long invoiceId = refund.getInvoiceId();
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-    if (uncovered == refund.getRefundAmount()) {
-      refund.markCompleted(snapshot.lastCancelTransactionKey(), now);
-      refundRepository.saveAndFlush(refund);
-      BillingInvoice invoice = invoiceRepository.findById(refund.getInvoiceId()).orElseThrow();
-      invoice.applyRefunded(refundRepository.sumCompleted(invoice.getId()));
-      invoiceRepository.saveAndFlush(invoice);
-      noticeDispatcher.refundCompleted(refund.getOfficeId(), refund.getRefundAmount());
-      return refund;
-    }
-    if (uncovered == 0) {
-      Instant requestedAt = refund.getPgRequestedAt();
-      if (requestedAt != null && now.isBefore(requestedAt.plus(NOT_CANCELLED_CONFIRM_AFTER))) {
-        return refund;
+    List<RefundRequest> unmatched = new ArrayList<>();
+    for (RefundRequest pending :
+        refundRepository.findByInvoiceIdAndStatusOrderByIdAsc(invoiceId, RefundStatus.VERIFYING)) {
+      List<CancelRecord> own = ownCancels(pending, snapshot);
+      if (own.isEmpty()) {
+        unmatched.add(pending);
+        continue;
       }
-      refund.markFailed(NOT_CANCELLED_REASON, now);
-      refundRepository.saveAndFlush(refund);
-      noticeDispatcher.refundFailed(refund.getOfficeId());
-      return refund;
+      long amount = own.stream().mapToLong(CancelRecord::amount).sum();
+      if (amount == pending.getRefundAmount()) {
+        complete(pending, own.getLast().transactionKey(), now);
+      } else {
+        log.warn(
+            "확인 중 환불의 PG 취소 금액이 환불 금액과 달라 확정하지 않았습니다. refundId={}"
+                + " reason=pg_cancel_amount_mismatch",
+            pending.getId());
+      }
     }
-    log.warn(
-        "확인 중 환불의 PG 취소 누계가 내부 기록과 맞지 않아 확정하지 않았습니다. refundId={}"
-            + " reason=pg_cancel_amount_mismatch",
-        refundId);
-    return refund;
+    long uncovered = snapshot.cancelledAmount() - refundRepository.sumCompleted(invoiceId);
+    if (uncovered == 0) {
+      for (RefundRequest pending : unmatched) {
+        Instant requestedAt = pending.getPgRequestedAt();
+        if (requestedAt != null && now.isBefore(requestedAt.plus(NOT_CANCELLED_CONFIRM_AFTER))) {
+          continue;
+        }
+        pending.markFailed(NOT_CANCELLED_REASON, now);
+        refundRepository.saveAndFlush(pending);
+        noticeDispatcher.refundFailed(pending.getOfficeId());
+      }
+      return refundRepository.findById(refundId).orElseThrow();
+    }
+    boolean onlyUnsettled =
+        unmatched.size() == 1
+            && !refundRepository.existsByInvoiceIdAndStatusInAndIdNot(
+                invoiceId, UNSETTLED, unmatched.getFirst().getId());
+    if (onlyUnsettled && uncovered == unmatched.getFirst().getRefundAmount()) {
+      complete(unmatched.getFirst(), unreferencedCancelKey(snapshot), now);
+      return refundRepository.findById(refundId).orElseThrow();
+    }
+    for (RefundRequest pending : unmatched) {
+      log.warn(
+          "확인 중 환불의 PG 취소를 환불별로 가리지 못해 확정하지 않았습니다. refundId={}" + " reason=pg_cancel_unattributed",
+          pending.getId());
+    }
+    return refundRepository.findById(refundId).orElseThrow();
+  }
+
+  private void complete(RefundRequest refund, String transactionKey, Instant now) {
+    refund.markCompleted(transactionKey, now);
+    refundRepository.saveAndFlush(refund);
+    BillingInvoice invoice = invoiceRepository.findById(refund.getInvoiceId()).orElseThrow();
+    invoice.applyRefunded(refundRepository.sumCompleted(invoice.getId()));
+    invoiceRepository.saveAndFlush(invoice);
+    noticeDispatcher.refundCompleted(refund.getOfficeId(), refund.getRefundAmount());
+  }
+
+  /** 취소 사유에 이 환불의 이번 요청 참조가 들어 있는 완료 취소다. 멱등키가 없으면 보낸 취소가 없으므로 비어 있다. */
+  private static List<CancelRecord> ownCancels(RefundRequest refund, TransactionSnapshot snapshot) {
+    if (refund.getPgIdempotencyKey() == null) {
+      return List.of();
+    }
+    String reference = reference(refund.getId(), refund.getPgIdempotencyKey());
+    return snapshot.cancels().stream()
+        .filter(cancel -> cancel.reason() != null && cancel.reason().contains(reference))
+        .toList();
+  }
+
+  /** 환불 참조가 없는 취소 가운데 가장 나중 것의 거래 키다. 없으면 마지막 취소의 거래 키다. */
+  private static String unreferencedCancelKey(TransactionSnapshot snapshot) {
+    List<CancelRecord> cancels = snapshot.cancels();
+    for (int i = cancels.size() - 1; i >= 0; i--) {
+      String reason = cancels.get(i).reason();
+      if (reason == null || !reason.contains(REFERENCE_PREFIX)) {
+        return cancels.get(i).transactionKey();
+      }
+    }
+    return snapshot.lastCancelTransactionKey();
+  }
+
+  /** PG에 보내는 취소 사유다. 결제 조회의 취소 내역에서 이 환불의 이번 요청을 가리도록 환불 참조를 붙인다. */
+  public static String cancelReason(long refundId, String idempotencyKey) {
+    return CANCEL_REASON + " " + reference(refundId, idempotencyKey);
+  }
+
+  private static String reference(long refundId, String idempotencyKey) {
+    String token = idempotencyKey.length() > 8 ? idempotencyKey.substring(0, 8) : idempotencyKey;
+    return REFERENCE_PREFIX + refundId + "-" + token + "]";
   }
 
   /**
@@ -361,13 +450,15 @@ public class RefundProcessingService {
   }
 
   /**
-   * 실패로 끝난 환불을 운영자가 PG 관리자 화면에서 직접 취소했을 때 완료로 닫고 청구서 환불 상태를 맞춘다. 정책 외 보상은 승인한 운영자가 닫을 수 없다. 청구서 환불
-   * 합계가 결제액을 넘으면 거절한다.
+   * 실패로 끝났거나 PG 조회로 자동 확정하지 못한 확인 중 환불을, 운영자가 PG 관리자 화면에서 취소 내역을 확인했을 때 완료로 닫고 청구서 환불 상태를 맞춘다. 정책 외
+   * 보상은 승인한 운영자가 닫을 수 없다. 청구서 환불 합계가 결제액을 넘으면 거절한다. 닫기 전 상태를 함께 돌려준다.
    */
   @Transactional
-  public RefundRequest resolveFailedManually(long refundId, long operatorId, String reference) {
+  public ManualResolution resolveManually(long refundId, long operatorId, String reference) {
     RefundRequest refund = lockedRefund(refundId);
-    if (refund.getStatus() != RefundStatus.FAILED || refund.getRefundAmount() == null) {
+    RefundStatus previous = refund.getStatus();
+    if ((previous != RefundStatus.FAILED && previous != RefundStatus.VERIFYING)
+        || refund.getRefundAmount() == null) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     if (refund.getReasonCode() == RefundReasonCode.POLICY_COMPENSATION
@@ -385,7 +476,7 @@ public class RefundProcessingService {
     invoice.applyRefunded(refundRepository.sumCompleted(invoice.getId()));
     invoiceRepository.saveAndFlush(invoice);
     noticeDispatcher.refundCompleted(refund.getOfficeId(), refund.getRefundAmount());
-    return refund;
+    return new ManualResolution(refund, previous);
   }
 
   private static String calculationBasis(RefundRequest refund) {
@@ -458,6 +549,9 @@ public class RefundProcessingService {
 
   /** 되돌리기 전 값이다. 감사 기록에만 쓴다. */
   public record Reopened(String previousIdempotencyKey, String previousFailureReason) {}
+
+  /** 수동 완료한 환불과 닫기 전 상태다. 닫기 전 상태는 감사 기록에 쓴다. */
+  public record ManualResolution(RefundRequest refund, RefundStatus previousStatus) {}
 
   private record Prepared(CancelCommand command) {}
 }

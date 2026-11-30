@@ -75,8 +75,16 @@ public interface PaymentGateway {
     }
   }
 
-  /** 완료된 취소 한 건이다. transactionKey는 결제대행사의 취소 거래 키다. */
-  record CancelRecord(long amount, String transactionKey) {}
+  /**
+   * 완료된 취소 한 건이다. transactionKey는 결제대행사의 취소 거래 키이고 reason은 취소 요청 때 보낸 취소 사유다. 빌링 결제의 취소 내역에는 요청을
+   * 가리키는 다른 식별값이 없어, 취소 사유에 넣은 환불 참조로 어느 환불의 취소인지 가린다.
+   */
+  record CancelRecord(long amount, String transactionKey, String reason) {
+
+    public CancelRecord(long amount, String transactionKey) {
+      this(amount, transactionKey, null);
+    }
+  }
 
   record TransactionSnapshot(
       PaymentStatus status, Long approvedAmount, Long cancelledAmount, List<CancelRecord> cancels) {
