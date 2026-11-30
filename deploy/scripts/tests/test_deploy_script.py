@@ -4,6 +4,8 @@
 Runs with the stdlib only. Needs bash and jq on PATH. Invoke directly:
 `python3 deploy/scripts/tests/test_deploy_script.py -v`
 """
+import base64
+import gzip
 import json
 import os
 import shutil
@@ -1229,6 +1231,84 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.stopped(), [["api", "api-alt"]])
         self.assertNotIn("up -d", self.docker_log())
+
+
+SSM_DOCUMENT = DEPLOY_SCRIPT.parent / "ssm-document.yml"
+
+
+class SsmDocumentTests(unittest.TestCase):
+    """Runs the SSM document's install commands against a temp install dir.
+
+    docker is stubbed and the final exec is replaced by a line that records the
+    tag, so nothing is deployed.
+    """
+
+    def run_install(self, payload):
+        tmp = Path(tempfile.mkdtemp(prefix="ssm-install-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        installed = tmp / "deploy.sh"
+        installed.write_bytes(b"#!/usr/bin/env bash\necho installed-before\n")
+        compose = DEPLOY_SCRIPT.parent / "docker-compose.prod.yml"
+        commands = [
+            line[len("        - "):]
+            for line in SSM_DOCUMENT.read_text(encoding="utf-8").splitlines()
+            if line.startswith("        - ")
+        ]
+        self.assertTrue(commands[0].startswith("set -eu"))
+        self.assertTrue(commands[-1].startswith("exec "))
+        commands = [
+            f'install_dir="{tmp.as_posix()}"' if c.startswith("install_dir=") else c
+            for c in commands
+        ]
+        commands[-1] = 'echo "WOULD_EXEC ${install_dir}/deploy.sh {{ imageTag }}"'
+        script = "docker() { return 0; }\n" + "\n".join(commands) + "\n"
+        script = (
+            script.replace("{{ imageTag }}", NEW_TAG)
+            .replace("{{ deployScriptGzipBase64 }}", base64.b64encode(gzip.compress(payload)).decode())
+            .replace("{{ composeGzipBase64 }}", base64.b64encode(gzip.compress(compose.read_bytes())).decode())
+        )
+        script_file = tmp / "ssm-install.sh"
+        script_file.write_text(script, encoding="utf-8", newline="\n")
+        result = subprocess.run(
+            [shutil.which("bash") or "bash", script_file.as_posix()],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        return result, installed.read_bytes()
+
+    def test_current_deploy_script_is_installed_and_executed(self):
+        payload = DEPLOY_SCRIPT.read_bytes()
+
+        result, installed = self.run_install(payload)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(installed, payload)
+        self.assertIn("WOULD_EXEC", result.stdout)
+        self.assertIn(NEW_TAG, result.stdout)
+
+    def test_deploy_script_without_the_consent_guard_is_refused_and_not_installed(self):
+        old_style = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+        old_style = old_style.replace('CONSENT_RULE_LABEL="agency.sairo.purchase-consent-rule"', "")
+        old_style = old_style.replace('consent_rule_allows "${IMAGE_TAG}"', "true")
+
+        result, installed = self.run_install(old_style.encode("utf-8"))
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("purchase consent image guard", result.stderr)
+        self.assertNotIn("WOULD_EXEC", result.stdout)
+        self.assertEqual(installed, b"#!/usr/bin/env bash\necho installed-before\n")
+
+    def test_script_keeping_the_label_but_skipping_the_deploy_check_is_refused(self):
+        partial = DEPLOY_SCRIPT.read_text(encoding="utf-8").replace(
+            'consent_rule_allows "${IMAGE_TAG}"', "true"
+        )
+
+        result, _ = self.run_install(partial.encode("utf-8"))
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("WOULD_EXEC", result.stdout)
 
 
 COMPOSE_FILE = DEPLOY_SCRIPT.parent / "docker-compose.prod.yml"
