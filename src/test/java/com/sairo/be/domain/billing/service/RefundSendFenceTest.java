@@ -1,6 +1,5 @@
 package com.sairo.be.domain.billing.service;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -22,7 +21,6 @@ import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,10 +29,10 @@ import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 처리 중으로 바꾼 뒤 보내기 마감({@link RefundProcessingService#SEND_DEADLINE})이 지나 재개된 요청은 PG에 취소를 보내지 않는다. 멈춘
- * 처리 중 환불을 확인 중으로 옮겨 실패로 닫고 다시 열어 새 키로 보낸 취소와 겹쳐 두 번 취소되지 않게 하기 위해서다.
+ * PG 취소는 청구서 잠금을 다시 잡은 뒤 환불이 여전히 처리 중이고 멱등키가 같을 때만 보낸다. 멈췄다가 늦게 재개된 요청이 그 사이 확인 중으로 옮겨지거나 다시 열려 새
+ * 키를 받은 환불에 취소를 보내 두 번 취소되지 않게 하기 위해서다.
  */
-class RefundSendDeadlineTest {
+class RefundSendFenceTest {
 
   private static final long REFUND_ID = 7L;
   private static final long INVOICE_ID = 70L;
@@ -78,6 +76,7 @@ class RefundSendDeadlineTest {
             INVOICE_ID, AttemptResult.SUCCESS))
         .thenReturn(Optional.of(attempt));
     when(tokenGenerator.uuid()).thenReturn("key-12345678");
+    when(clock.instant()).thenReturn(REQUESTED_AT);
     when(paymentGateway.cancel(any()))
         .thenReturn(new PaymentResult(PaymentStatus.VERIFYING, null, null));
     service =
@@ -94,10 +93,8 @@ class RefundSendDeadlineTest {
   }
 
   @Test
-  void 처리_중으로_바꾼_뒤_보내기_마감이_지나_재개되면_PG에_취소를_보내지_않는다() {
-    when(clock.instant())
-        .thenReturn(
-            REQUESTED_AT, REQUESTED_AT.plus(RefundProcessingService.SEND_DEADLINE).plusSeconds(1));
+  void 잠금을_잡았을_때_이미_처리_중이_아니면_PG에_취소를_보내지_않는다() {
+    when(refund.getStatus()).thenReturn(RefundStatus.APPROVED, RefundStatus.VERIFYING);
 
     service.execute(REFUND_ID, 1L);
 
@@ -105,19 +102,21 @@ class RefundSendDeadlineTest {
   }
 
   @Test
-  void 보내기_마감_안이면_PG에_취소를_보낸다() {
-    when(clock.instant()).thenReturn(REQUESTED_AT, REQUESTED_AT.plusSeconds(1));
+  void 잠금을_잡았을_때_멱등키가_바뀌었으면_PG에_취소를_보내지_않는다() {
+    when(refund.getStatus()).thenReturn(RefundStatus.APPROVED, RefundStatus.PROCESSING);
+    when(refund.getPgIdempotencyKey()).thenReturn("key-12345678", "key-12345678", "key-reopened");
+
+    service.execute(REFUND_ID, 1L);
+
+    verify(paymentGateway, never()).cancel(any());
+  }
+
+  @Test
+  void 처리_중이고_멱등키가_같으면_PG에_취소를_보낸다() {
+    when(refund.getStatus()).thenReturn(RefundStatus.APPROVED, RefundStatus.PROCESSING);
 
     service.execute(REFUND_ID, 1L);
 
     verify(paymentGateway).cancel(any());
-  }
-
-  @Test
-  void 보내기_마감은_멈춘_처리_중_판정보다_토스_연결_응답_제한을_더해도_충분히_앞선다() {
-    Duration tossConnectAndRequest = Duration.ofSeconds(5 + 15);
-
-    assertThat(RefundProcessingService.SEND_DEADLINE.plus(tossConnectAndRequest))
-        .isLessThan(RefundProcessingService.STALE_PROCESSING_AFTER.dividedBy(2));
   }
 }

@@ -18,6 +18,11 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -259,6 +264,62 @@ class RefundVerificationAttributionIntegrationTest extends OpsConsoleTestBase {
     assertThat(refundStatus(recent)).isEqualTo("PROCESSING");
     assertThat(paymentGateway.cancels()).hasSize(1);
     assertThat(completedSum(invoiceId)).isEqualTo(3_000L).isEqualTo(pgCancelled());
+  }
+
+  @Test
+  void PG_취소를_보내는_동안에는_멈춘_처리_중_정리가_끼어들지_못해_취소는_한_번이고_환불은_완료된다() throws Exception {
+    long invoiceId = paidInvoice(10_000);
+    long refundId = approvedRefund(invoiceId, 1L, 5_000);
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    CountDownLatch moverStarted = new CountDownLatch(1);
+    AtomicReference<Future<Integer>> mover = new AtomicReference<>();
+    try {
+      paymentGateway.beforeNextCancel(
+          () -> {
+            // 보내는 도중에 10분이 지난 것처럼 만들고 정리 배치를 돌린다. 정리 배치는 청구서 잠금을 기다려야 한다.
+            try {
+              pool.submit(
+                      () ->
+                          jdbcTemplate.update(
+                              "UPDATE refund_request SET pg_requested_at = now() - interval '11"
+                                  + " minutes' WHERE id = ?",
+                              refundId))
+                  .get();
+              mover.set(
+                  pool.submit(
+                      () -> {
+                        moverStarted.countDown();
+                        return refundProcessing.confirmAllVerifying();
+                      }));
+              moverStarted.await();
+              Thread.sleep(1_000);
+              assertThat(mover.get().isDone()).isFalse();
+            } catch (Exception e) {
+              throw new IllegalStateException(e);
+            }
+          });
+
+      refundProcessing.execute(refundId, 999_999L);
+      mover.get().get();
+    } finally {
+      pool.shutdownNow();
+    }
+
+    assertThat(refundStatus(refundId)).isEqualTo("COMPLETED");
+    assertThat(paymentGateway.cancels()).hasSize(1);
+    assertThat(completedSum(invoiceId)).isEqualTo(5_000L).isEqualTo(pgCancelled());
+  }
+
+  private long approvedRefund(long invoiceId, long eventId, long amount) {
+    return jdbcTemplate.queryForObject(
+        "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
+            + " reason_event_id, status, refund_amount) VALUES (?, ?, 'SERVICE_FAILURE',"
+            + " 'SERVICE_INCIDENT', ?, 'APPROVED', ?) RETURNING id",
+        Long.class,
+        owner.office().getId(),
+        invoiceId,
+        eventId,
+        amount);
   }
 
   private long paidInvoice(long amount) {

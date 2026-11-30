@@ -42,6 +42,7 @@ public class StubPaymentGateway implements PaymentGateway {
       new java.util.concurrent.atomic.AtomicLong();
   private final AtomicBoolean loseNextCancelResponse = new AtomicBoolean();
   private final Map<String, PaymentResult> cancelReplies = new ConcurrentHashMap<>();
+  private final AtomicReference<Runnable> beforeNextCancel = new AtomicReference<>();
 
   private final AtomicReference<String> maskedCardNumber =
       new AtomicReference<>(DEFAULT_MASKED_CARD_NUMBER);
@@ -110,6 +111,11 @@ public class StubPaymentGateway implements PaymentGateway {
     loseNextCancelResponse.set(true);
   }
 
+  /** 다음 취소를 처리하기 직전에 한 번 실행할 일을 정한다. 보내는 도중에 다른 작업이 끼어드는 경우를 시험한다. */
+  public void beforeNextCancel(Runnable hook) {
+    beforeNextCancel.set(hook);
+  }
+
   /** 시험용 승인 거래를 남긴다. 대사 조회가 이 금액을 돌려준다. */
   public void recordApproval(String orderId, String paymentKey, long amount) {
     orders.put(orderId, new PaymentResult(PaymentStatus.SUCCEEDED, paymentKey, null));
@@ -158,6 +164,7 @@ public class StubPaymentGateway implements PaymentGateway {
     cancelRecords.clear();
     cancelReplies.clear();
     loseNextCancelResponse.set(false);
+    beforeNextCancel.set(null);
     cancelFailure.set(null);
     nextCancelStatus.set(PaymentStatus.SUCCEEDED);
     chargeFailure.set(null);
@@ -264,6 +271,10 @@ public class StubPaymentGateway implements PaymentGateway {
 
   @Override
   public PaymentResult cancel(CancelCommand command) {
+    Runnable hook = beforeNextCancel.getAndSet(null);
+    if (hook != null) {
+      hook.run();
+    }
     cancels.add(command);
     // 토스처럼 같은 멱등키로 다시 보내면 실제로 처리하지 않고 첫 응답을 그대로 돌려준다.
     PaymentResult replay =
