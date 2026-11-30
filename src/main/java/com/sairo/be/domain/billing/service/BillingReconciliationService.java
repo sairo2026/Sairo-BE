@@ -18,7 +18,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * KST 영업일 하루의 승인·취소 거래를 PG 조회와 대사해 billing_reconciliation_entry에 남긴다. 같은 영업일은 system_job_run 키로 한
  * 번만 만든다. 대사만으로 승인액을 만들거나 다시 청구하지 않는다. 승인 항목은 결제액과 함께 취소액도 비교하고, 그 영업일 전 {@link #RECHECK_WINDOW} 안에
- * 확정된 승인도 다시 조회해 PG에서 내부 기록 없이 취소된 결제를 차이로 남긴다.
+ * 확정된 승인도 다시 조회해 PG에서 내부 기록 없이 취소된 결제를 차이로 남긴다. 같은 청구서에 PG 취소 결과를 확인 중인 환불이 있고 취소 누계 차이가 그 금액 안이면
+ * 차이 대신 확인 중으로 둔다. 그 환불이 확정되면 환불 대사가 그 영업일에 다시 비교한다.
  */
 @Slf4j
 @Profile("!migrate")
@@ -73,7 +74,8 @@ public class BillingReconciliationService {
       }
     }
     for (ChargeRow charge : charges(from.minus(RECHECK_WINDOW), from)) {
-      if (!"SUCCESS".equals(charge.result())) {
+      // 전액 환불된 결제는 PG에서 더 취소될 금액이 없어 다시 조회하지 않는다.
+      if (!"SUCCESS".equals(charge.result()) || charge.refundedTotal() >= charge.amount()) {
         continue;
       }
       Entry entry = externalCancelEntry(charge, lookup(charge.orderId()));
@@ -107,11 +109,15 @@ public class BillingReconciliationService {
         status = "PG_ONLY";
       } else if (pgBalance == null) {
         status = "VERIFYING";
+      } else if (snapshot.approvedAmount() != charge.amount()) {
+        status = "AMOUNT_MISMATCH";
+      } else if (snapshot.cancelledAmount() == charge.refundedTotal()) {
+        status = "MATCHED";
       } else {
         status =
-            snapshot.approvedAmount() == charge.amount()
-                    && snapshot.cancelledAmount() == charge.refundedTotal()
-                ? "MATCHED"
+            withinUnsettled(
+                    snapshot.cancelledAmount(), charge.refundedTotal(), charge.unsettledTotal())
+                ? "VERIFYING"
                 : "AMOUNT_MISMATCH";
       }
     } else if (internalSuccess) {
@@ -130,13 +136,13 @@ public class BillingReconciliationService {
   }
 
   /**
-   * 이전 영업일에 확정된 승인을 다시 조회한 결과다. PG 취소 누계가 내부 완료 환불 누계보다 크면 SAIRO 밖에서 취소된 것이므로 차이로 남긴다. 그 밖에는 남기지
-   * 않는다. 내부 환불이 더 큰 경우는 환불 대사가 그 환불의 영업일에 잡는다.
+   * 이전 영업일에 확정된 승인을 다시 조회한 결과다. PG 취소 누계가 내부 완료 환불 누계에 확인 중 환불 금액까지 더한 것보다 크면 SAIRO 밖에서 취소된 것이므로
+   * 차이로 남긴다. 그 밖에는 남기지 않는다. 내부 환불이 더 큰 경우는 환불 대사가 그 환불의 영업일에 잡는다.
    */
   static Entry externalCancelEntry(ChargeRow charge, TransactionSnapshot snapshot) {
     if (snapshot.status() != PaymentStatus.SUCCEEDED
         || snapshot.cancelledAmount() == null
-        || snapshot.cancelledAmount() <= charge.refundedTotal()) {
+        || snapshot.cancelledAmount() <= charge.refundedTotal() + charge.unsettledTotal()) {
       return null;
     }
     return new Entry(
@@ -147,6 +153,11 @@ public class BillingReconciliationService {
         charge.amount() - charge.refundedTotal(),
         pgBalance(snapshot),
         "AMOUNT_MISMATCH");
+  }
+
+  /** PG 취소 누계가 완료 환불 누계보다 크고 그 차이가 확인 중 환불 금액 안이다. 확인 중 환불의 취소가 PG에 먼저 반영된 상태다. */
+  private static boolean withinUnsettled(long pgCancelled, long completed, long unsettled) {
+    return pgCancelled > completed && pgCancelled <= completed + unsettled;
   }
 
   private static Long pgBalance(TransactionSnapshot snapshot) {
@@ -171,7 +182,7 @@ public class BillingReconciliationService {
     return found != null && found > 0;
   }
 
-  /** 환불은 청구서의 완료 환불 누계와 PG 취소 누계를 비교한다. */
+  /** 환불은 청구서의 완료 환불 누계와 PG 취소 누계를 비교한다. 차이가 같은 청구서의 확인 중 환불 금액 안이면 확인 중으로 둔다. */
   static Entry refundEntry(RefundRow refund, TransactionSnapshot snapshot) {
     Long pgCancelled = snapshot.cancelledAmount();
     String status;
@@ -182,7 +193,12 @@ public class BillingReconciliationService {
     } else if (pgCancelled == null) {
       status = "VERIFYING";
     } else {
-      status = pgCancelled == refund.completedTotal() ? "MATCHED" : "AMOUNT_MISMATCH";
+      status =
+          pgCancelled == refund.completedTotal()
+              ? "MATCHED"
+              : withinUnsettled(pgCancelled, refund.completedTotal(), refund.unsettledTotal())
+                  ? "VERIFYING"
+                  : "AMOUNT_MISMATCH";
     }
     return new Entry(
         refund.orderId(),
@@ -208,7 +224,10 @@ public class BillingReconciliationService {
         .sql(
             "SELECT a.pg_order_id, a.result, i.id AS invoice_id, i.office_id, i.amount,"
                 + " (SELECT coalesce(sum(r.refund_amount), 0) FROM refund_request r WHERE"
-                + " r.invoice_id = i.id AND r.status = 'COMPLETED') AS refunded_total"
+                + " r.invoice_id = i.id AND r.status = 'COMPLETED') AS refunded_total,"
+                + " (SELECT coalesce(sum(r.refund_amount), 0) FROM refund_request r WHERE"
+                + " r.invoice_id = i.id AND r.status IN ('PROCESSING','VERIFYING'))"
+                + " AS unsettled_total"
                 + " FROM billing_charge_attempt a JOIN billing_invoice i ON i.id = a.invoice_id"
                 + " WHERE a.result IN ('SUCCESS','FAILED') AND a.resolved_at >= :from"
                 + " AND a.resolved_at < :to ORDER BY a.id")
@@ -222,7 +241,8 @@ public class BillingReconciliationService {
                     rs.getLong("invoice_id"),
                     rs.getLong("office_id"),
                     rs.getLong("amount"),
-                    rs.getLong("refunded_total")))
+                    rs.getLong("refunded_total"),
+                    rs.getLong("unsettled_total")))
         .list();
   }
 
@@ -234,7 +254,10 @@ public class BillingReconciliationService {
                 + " r.invoice_id AND a.result = 'SUCCESS' ORDER BY a.attempt_no DESC LIMIT 1)"
                 + " AS order_id,"
                 + " (SELECT coalesce(sum(c.refund_amount), 0) FROM refund_request c WHERE"
-                + " c.invoice_id = r.invoice_id AND c.status = 'COMPLETED') AS completed_total"
+                + " c.invoice_id = r.invoice_id AND c.status = 'COMPLETED') AS completed_total,"
+                + " (SELECT coalesce(sum(u.refund_amount), 0) FROM refund_request u WHERE"
+                + " u.invoice_id = r.invoice_id AND u.status IN ('PROCESSING','VERIFYING'))"
+                + " AS unsettled_total"
                 + " FROM refund_request r WHERE r.status = 'COMPLETED' AND r.resolved_at >= :from"
                 + " AND r.resolved_at < :to ORDER BY r.id")
         .param("from", Timestamp.from(from))
@@ -246,7 +269,8 @@ public class BillingReconciliationService {
                     rs.getLong("invoice_id"),
                     rs.getLong("office_id"),
                     rs.getString("order_id"),
-                    rs.getLong("completed_total")))
+                    rs.getLong("completed_total"),
+                    rs.getLong("unsettled_total")))
         .list();
   }
 
@@ -274,10 +298,16 @@ public class BillingReconciliationService {
       long invoiceId,
       long officeId,
       long amount,
-      long refundedTotal) {}
+      long refundedTotal,
+      long unsettledTotal) {}
 
   record RefundRow(
-      long refundId, long invoiceId, long officeId, String orderId, long completedTotal) {}
+      long refundId,
+      long invoiceId,
+      long officeId,
+      String orderId,
+      long completedTotal,
+      long unsettledTotal) {}
 
   record Entry(
       String orderId,

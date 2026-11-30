@@ -238,6 +238,65 @@ class BillingReconciliationServiceIntegrationTest extends AuthIntegrationTestBas
     assertThat(entries(BUSINESS_DATE.plusDays(1))).isEmpty();
   }
 
+  private void unsettledRefund(long invoiceId, long eventId, String status, long amount) {
+    jdbcTemplate.update(
+        "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
+            + " reason_event_id, status, pg_idempotency_key, refund_amount, pg_requested_at)"
+            + " VALUES (?, ?, 'SERVICE_FAILURE', 'SERVICE_INCIDENT', ?, ?, ?, ?, now())",
+        owner.office().getId(),
+        invoiceId,
+        eventId,
+        status,
+        UUID.randomUUID().toString(),
+        amount);
+  }
+
+  @Test
+  void PG_취소가_먼저_반영된_확인_중_환불은_대사에서_금액_차이가_아니라_확인_중으로_남는다() {
+    // 그날 승인된 결제에 확인 중 환불의 취소가 PG에 먼저 반영됐다.
+    long sameDay = invoice(33_000);
+    attempt(sameDay, "SUCCESS", "ORDER-U1", DAY_START.plus(Duration.ofHours(2)));
+    gateway.recordApproval("ORDER-U1", "pk-u1", 33_000);
+    gateway.cancel(new CancelCommand("pk-u1", "환불", 5_000L, null));
+    unsettledRefund(sameDay, 1L, "VERIFYING", 5_000);
+
+    // 지난 영업일 결제에 처리 중 환불의 취소가 PG에 먼저 반영됐다. 다시 조회해도 밖에서 취소된 것으로 보지 않는다.
+    long earlier = invoice(33_000);
+    attempt(earlier, "SUCCESS", "ORDER-U2", DAY_START.minus(Duration.ofDays(3)));
+    gateway.recordApproval("ORDER-U2", "pk-u2", 33_000);
+    gateway.cancel(new CancelCommand("pk-u2", "환불", 4_000L, null));
+    unsettledRefund(earlier, 1L, "PROCESSING", 4_000);
+
+    // 그날 완료된 환불이 있는 청구서에 확인 중 환불의 취소도 PG에 먼저 반영됐다.
+    long refunded = invoice(33_000);
+    attempt(refunded, "SUCCESS", "ORDER-U3", DAY_START.minus(Duration.ofDays(3)));
+    gateway.recordApproval("ORDER-U3", "pk-u3", 33_000);
+    gateway.cancel(new CancelCommand("pk-u3", "환불", 2_000L, null));
+    gateway.cancel(new CancelCommand("pk-u3", "환불", 1_000L, null));
+    long completed = completedRefund(refunded, 2_000, DAY_START.plus(Duration.ofHours(5)));
+    unsettledRefund(refunded, 1L, "VERIFYING", 1_000);
+
+    // 확인 중 환불 금액보다 PG 취소가 더 크면 그대로 차이다.
+    long exceeded = invoice(33_000);
+    attempt(exceeded, "SUCCESS", "ORDER-U4", DAY_START.plus(Duration.ofHours(3)));
+    gateway.recordApproval("ORDER-U4", "pk-u4", 33_000);
+    gateway.cancel(new CancelCommand("pk-u4", "PG 관리자 화면 취소", 9_000L, null));
+    unsettledRefund(exceeded, 1L, "VERIFYING", 5_000);
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    List<Map<String, Object>> rows = entries(BUSINESS_DATE);
+    assertThat(rows)
+        .extracting(
+            row -> row.get("pg_order_id"),
+            row -> row.get("refund_request_id"),
+            row -> row.get("status"))
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("ORDER-U1", null, "VERIFYING"),
+            org.assertj.core.groups.Tuple.tuple("ORDER-U4", null, "AMOUNT_MISMATCH"),
+            org.assertj.core.groups.Tuple.tuple("ORDER-U3", completed, "VERIFYING"));
+  }
+
   @Test
   void 전일_대사는_KST_영업일의_시작을_포함하고_끝을_제외하며_영업일마다_한_번만_실행한다() {
     long startInvoice = invoice(33_000);
