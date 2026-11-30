@@ -138,7 +138,7 @@ class RefundVerificationAttributionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void 조회가_취소_사유를_돌려주지_않아_가릴_수_없으면_확인_중으로_두고_운영자가_한_건을_수동_완료하면_나머지는_조회로_완료된다() throws Exception {
+  void 조회가_취소_사유를_돌려주지_않아_가릴_수_없으면_자동으로_완료하지_않고_운영자가_한_건씩_수동_완료로_닫는다() throws Exception {
     long invoiceId = paidInvoice(30_000);
     String firstKey = UUID.randomUUID().toString();
     String secondKey = UUID.randomUUID().toString();
@@ -168,10 +168,34 @@ class RefundVerificationAttributionIntegrationTest extends OpsConsoleTestBase {
                 first))
         .contains("VERIFYING -> COMPLETED");
 
-    assertThat(refundProcessing.confirmAllVerifying()).isEqualTo(1);
-    assertThat(refundStatus(second)).isEqualTo("COMPLETED");
+    // 사유가 없는 조회로는 남은 취소액이 어느 환불의 것인지 가릴 수 없으므로 하나만 남아도 자동으로 완료하지 않는다.
+    assertThat(refundProcessing.confirmAllVerifying()).isZero();
+    assertThat(refundStatus(second)).isEqualTo("VERIFYING");
+    post(
+            REFUNDS + "/" + second + "/resolve-manually",
+            "{\"reference\":\"stub-cancel-2\",\"reason\":\"PG 취소 내역 5,000원 확인\","
+                + "\"pgCancelConfirmed\":true}",
+            billing2Session)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("COMPLETED"));
     assertThat(completedSum(invoiceId)).isEqualTo(8_000L).isEqualTo(pgCancelled());
     assertThat(paymentGateway.cancels()).hasSize(2);
+  }
+
+  @Test
+  void 조회가_취소_사유를_돌려주지_않으면_참조_없는_다른_취소액을_하나_남은_확인_중_환불이_가져가지_않는다() {
+    long invoiceId = paidInvoice(10_000);
+    // 운영자가 PG 관리자 화면에서 직접 한 취소다. 조회는 취소 사유를 돌려주지 않는다.
+    pgCancel(5_000, null, UUID.randomUUID().toString());
+    String key = UUID.randomUUID().toString();
+    long pending =
+        unsettledRefund(
+            invoiceId, 2L, "VERIFYING", 5_000, key, Instant.now().minus(Duration.ofMinutes(11)));
+
+    refundProcessing.confirmVerifying(pending);
+
+    assertThat(refundStatus(pending)).isEqualTo("VERIFYING");
+    assertThat(completedSum(invoiceId)).isZero();
   }
 
   @Test
