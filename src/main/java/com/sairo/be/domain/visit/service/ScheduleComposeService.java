@@ -151,8 +151,9 @@ public class ScheduleComposeService {
       VisitCandidateProperty candidate = byId.get(entry.candidateId());
       PropertyAccessApproval approval = approvals.get(candidate.getId());
       VisitApproverCondition condition = conditions.get(candidate.getId());
+      // 방금 저장한 방문 순서로 유지 방문의 앞뒤 범위를 적용한다. 신청 접수·선택 재검증과 같은 범위라 제안한 시각을 그대로 신청할 수 있다.
       Context context =
-          contextFactory.buildForCompose(
+          contextFactory.build(
               coordination, candidate, approval, condition, principal.membershipId());
       Instant start =
           calculator

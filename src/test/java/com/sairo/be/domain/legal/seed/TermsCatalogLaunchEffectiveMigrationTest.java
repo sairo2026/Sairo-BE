@@ -26,7 +26,7 @@ class TermsCatalogLaunchEffectiveMigrationTest {
       "db/migration/V31__add_terms_catalog_subscription_purchase_1_1.sql";
   private static final String LAUNCH_EFFECTIVE =
       "db/migration/V40__move_terms_1_1_effective_to_launch.sql";
-  private static final Instant LAUNCH = Instant.parse("2026-12-06T15:00:00Z");
+  private static final Instant IMMEDIATE_EFFECTIVE = Instant.parse("2026-11-30T15:00:00Z");
 
   @Autowired private JdbcTemplate jdbcTemplate;
   @Autowired private StringRedisTemplate redisTemplate;
@@ -55,7 +55,7 @@ class TermsCatalogLaunchEffectiveMigrationTest {
   }
 
   @Test
-  void 세_1_1_행의_시행_시각이_출시일_0시로_바뀌고_다른_행은_그대로다() throws Exception {
+  void 세_1_1_행의_시행_시각이_2026년_12월_1일_0시로_바뀌고_다른_행은_그대로다() throws Exception {
     Map<String, Instant> before = effectiveAts();
 
     run(LAUNCH_EFFECTIVE);
@@ -63,8 +63,8 @@ class TermsCatalogLaunchEffectiveMigrationTest {
     Map<String, Instant> after = effectiveAts();
     assertThat(after.keySet()).isEqualTo(before.keySet());
     for (String key : List.of("TOS:1.1", "PRIVACY:1.1", "SUBSCRIPTION_PURCHASE:1.1")) {
-      assertThat(before.get(key)).isNotEqualTo(LAUNCH);
-      assertThat(after.get(key)).isEqualTo(LAUNCH);
+      assertThat(before.get(key)).isNotEqualTo(IMMEDIATE_EFFECTIVE);
+      assertThat(after.get(key)).isEqualTo(IMMEDIATE_EFFECTIVE);
     }
     after.keySet().stream()
         .filter(key -> !key.endsWith(":1.1"))

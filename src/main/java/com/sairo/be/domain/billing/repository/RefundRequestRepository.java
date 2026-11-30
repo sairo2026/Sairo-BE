@@ -20,6 +20,11 @@ public interface RefundRequestRepository extends JpaRepository<RefundRequest, Lo
   @Query("select r.id from RefundRequest r where r.status = :status order by r.id")
   List<Long> findIdsByStatus(@Param("status") RefundStatus status);
 
+  List<RefundRequest> findByInvoiceIdAndStatusOrderByIdAsc(Long invoiceId, RefundStatus status);
+
+  boolean existsByInvoiceIdAndStatusInAndIdNot(
+      Long invoiceId, Collection<RefundStatus> statuses, Long id);
+
   @Query("select r.invoiceId from RefundRequest r where r.id = :id")
   Optional<Long> findInvoiceIdById(@Param("id") Long id);
 

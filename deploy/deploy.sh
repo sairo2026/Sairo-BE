@@ -30,6 +30,28 @@ LAST_GOOD_FILE="${COMPOSE_DIR}/last-good-tag"
 VERIFIED_GOOD_FILE="${COMPOSE_DIR}/last-good-verified"
 API_DISABLED_FILE="${COMPOSE_DIR}/api-deploy-disabled"
 
+# Purchase consent rule guard. The purchase terms 1.1 revision is in force from
+# 2026-12-01 00:00 KST (migration V40). Images built before the reconsent-aware
+# consent check compare the consent version with the in-force version exactly,
+# so against that schema they treat every 1.0 purchase consent as invalid and
+# skip renewal charges. Images that carry CONSENT_RULE_LABEL have the newer
+# check. Once the revision is in force, or once a labelled image has been
+# deployed healthy (CONSENT_RULE_MARKER), an image without the label is refused
+# both as a deploy target and as an automatic rollback target.
+# ALLOW_PRE_CONSENT_RULE_IMAGE=true overrides the refusal for an emergency.
+CONSENT_RULE_LABEL="agency.sairo.purchase-consent-rule"
+CONSENT_RULE_VALUE="reconsent-aware"
+CONSENT_RULE_MARKER="${COMPOSE_DIR}/consent-rule-required"
+# 2026-12-01 00:00 KST. Must equal the terms 1.1 effective time that migration
+# V40 sets; change both together.
+CONSENT_RULE_IN_FORCE_EPOCH=1796050800
+DEPLOY_NOW_EPOCH="${SAIRO_DEPLOY_NOW_EPOCH:-$(date -u +%s)}"
+ALLOW_PRE_CONSENT_RULE_IMAGE="${ALLOW_PRE_CONSENT_RULE_IMAGE:-false}"
+if [[ ! "${DEPLOY_NOW_EPOCH}" =~ ^[0-9]+$ ]]; then
+  echo "[deploy] SAIRO_DEPLOY_NOW_EPOCH must be a non-negative integer" >&2
+  exit 1
+fi
+
 # Zero-downtime layout. The api runs in one of two compose slots with the same
 # image: `api` on host port 8080 and `api-alt` on 8081. nginx reaches the live
 # slot through the `sairo_api` upstream defined in NGINX_UPSTREAM_CONF; the
@@ -142,6 +164,19 @@ KAKAO_OPERATOR_INVITATION_REDIRECT_URI="https://app.sairo.agency/api/ops/auth/in
 SAIRO_MAIL_DOMAIN="sairo.agency"
 SAIRO_MAIL_FROM="noreply@${SAIRO_MAIL_DOMAIN}"
 SAIRO_STORAGE_BUCKET="sairo-prod-objects-$(aws sts get-caller-identity --query Account --output text)-${AWS_REGION}"
+
+# Base URL of the frontend that publishes the versioned terms sources the daily
+# terms hash check reads. Without it the check is skipped as NOT_CONFIGURED.
+# Precedence: the calling environment, then a value already in app.env (a
+# manual setting survives the rewrite below), then the production frontend.
+if [[ -z "${SAIRO_TERMS_SOURCE_BASE_URL:-}" && -f "${ENV_FILE}" ]]; then
+  SAIRO_TERMS_SOURCE_BASE_URL=$(sed -n 's/^SAIRO_TERMS_SOURCE_BASE_URL=//p' "${ENV_FILE}" | tail -n 1)
+fi
+SAIRO_TERMS_SOURCE_BASE_URL="${SAIRO_TERMS_SOURCE_BASE_URL:-https://app.sairo.agency}"
+if [[ ! "${SAIRO_TERMS_SOURCE_BASE_URL}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]]; then
+  echo "[deploy] SAIRO_TERMS_SOURCE_BASE_URL must be an https URL without query or fragment" >&2
+  exit 1
+fi
 
 echo "[deploy] fetching secrets from Secrets Manager"
 APP_SECRET_JSON=$(aws secretsmanager get-secret-value --region "${AWS_REGION}" \
@@ -326,6 +361,7 @@ umask 077
   echo "SAIRO_BILLING_CHARGING_STARTED=${SAIRO_BILLING_CHARGING_STARTED}"
   echo "SAIRO_MAIL_FROM=${SAIRO_MAIL_FROM}"
   echo "SAIRO_STORAGE_BUCKET=${SAIRO_STORAGE_BUCKET}"
+  echo "SAIRO_TERMS_SOURCE_BASE_URL=${SAIRO_TERMS_SOURCE_BASE_URL}"
   if [[ -n "${SAIRO_BATCH_ENABLED}" ]]; then
     echo "SAIRO_BATCH_ENABLED=${SAIRO_BATCH_ENABLED}"
   fi
@@ -398,11 +434,40 @@ if [ -n "${PREVIOUS_TAG}" ] && [ -f "${VERIFIED_GOOD_FILE}" ] \
   ROLLBACK_TAG="${PREVIOUS_TAG}"
 fi
 
-run_migration() {
+pull_migrate_image() {
   local tag="$1"
   echo "[deploy] pulling migrate image ${tag}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
     docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" pull migrate
+}
+
+image_has_consent_rule() {
+  local label
+  label="$(docker image inspect --format "{{index .Config.Labels \"${CONSENT_RULE_LABEL}\"}}" \
+    "${ECR_REPOSITORY_URI}:$1" 2>/dev/null || true)"
+  [ "${label}" = "${CONSENT_RULE_VALUE}" ]
+}
+
+# Succeeds when the image may run against the current schema and date. The
+# image must already be pulled.
+consent_rule_allows() {
+  local tag="$1"
+  if image_has_consent_rule "${tag}"; then
+    return 0
+  fi
+  if [ -f "${CONSENT_RULE_MARKER}" ] || [ "${DEPLOY_NOW_EPOCH}" -ge "${CONSENT_RULE_IN_FORCE_EPOCH}" ]; then
+    if [ "${ALLOW_PRE_CONSENT_RULE_IMAGE}" = "true" ]; then
+      echo "[deploy] WARNING: ${tag} predates the reconsent-aware purchase consent check, allowed by ALLOW_PRE_CONSENT_RULE_IMAGE" >&2
+      return 0
+    fi
+    echo "[deploy] ${tag} predates the reconsent-aware purchase consent check and would treat existing purchase consents as invalid" >&2
+    return 1
+  fi
+  return 0
+}
+
+run_migration() {
+  local tag="$1"
   echo "[deploy] running migration for ${tag}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
     docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" run --rm migrate
@@ -710,6 +775,15 @@ leave_maintenance() {
   return 0
 }
 
+if ! pull_migrate_image "${IMAGE_TAG}"; then
+  echo "[deploy] could not pull ${IMAGE_TAG}, leaving current api container untouched" >&2
+  exit 1
+fi
+if ! consent_rule_allows "${IMAGE_TAG}"; then
+  echo "[deploy] refusing ${IMAGE_TAG} before migration, current api container untouched" >&2
+  exit 1
+fi
+
 if ! run_migration "${IMAGE_TAG}"; then
   echo "[deploy] migration failed for ${IMAGE_TAG}, leaving current api container untouched" >&2
   exit 1
@@ -787,6 +861,9 @@ if wait_for_healthy "${TARGET_PORT}"; then
   echo "[deploy] healthy, recording ${IMAGE_TAG} as last-good"
   echo "${IMAGE_TAG}" > "${LAST_GOOD_FILE}"
   echo "${IMAGE_TAG}" > "${VERIFIED_GOOD_FILE}"
+  if image_has_consent_rule "${IMAGE_TAG}"; then
+    touch "${CONSENT_RULE_MARKER}"
+  fi
   report_runtime "${TARGET_SERVICE}"
   prune_old_images "${IMAGE_TAG}" "${PREVIOUS_TAG}" "${ROLLBACK_TAG}"
   exit 0
@@ -801,7 +878,12 @@ if [ "${USE_BLUE_GREEN}" = "true" ]; then
   stop_service "${TARGET_SERVICE}" || true
   exit 1
 fi
-if [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ]; then
+if [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ] \
+  && ! consent_rule_allows "${ROLLBACK_TAG}"; then
+  echo "[deploy] automatic rollback to ${ROLLBACK_TAG} refused, ${IMAGE_TAG} is left running for inspection" >&2
+  compose_run ps "${TARGET_SERVICE}" >&2 || true
+  compose_run logs --tail 80 "${TARGET_SERVICE}" >&2 || true
+elif [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ]; then
   echo "[deploy] rolling back to ${ROLLBACK_TAG}"
   deploy_tag "${ROLLBACK_TAG}" "${TARGET_SERVICE}"
 

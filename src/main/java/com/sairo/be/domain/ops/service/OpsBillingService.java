@@ -4,6 +4,7 @@ import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
 import com.sairo.be.domain.billing.entity.RefundRequest;
 import com.sairo.be.domain.billing.service.RefundProcessingService;
+import com.sairo.be.domain.billing.service.RefundProcessingService.ManualResolution;
 import com.sairo.be.domain.billing.service.RefundProcessingService.Reopened;
 import com.sairo.be.domain.billing.service.RefundProcessingService.ReviewCommand;
 import com.sairo.be.domain.legal.service.RetentionRuleLookup;
@@ -317,7 +318,7 @@ public class OpsBillingService {
     return new RefundReprocessResponse(refundId, "APPROVED");
   }
 
-  /** 실패로 끝난 환불을 PG 관리자 화면에서 직접 취소했을 때 근거를 남기고 완료로 닫는다. 청구서 환불 상태도 함께 맞춘다. */
+  /** 실패로 끝났거나 PG 조회로 자동 확정하지 못한 확인 중 환불을, PG 관리자 화면의 취소 내역을 근거로 완료로 닫는다. 청구서 환불 상태도 함께 맞춘다. */
   @Transactional
   public RefundReprocessResponse resolveRefundManually(
       long operatorId, long refundId, RefundManualResolveRequest body, HttpSession session) {
@@ -335,13 +336,15 @@ public class OpsBillingService {
       throw OpsQueryParams.invalid(
           "pgCancelConfirmed", FieldErrorCode.REQUIRED, "PG에서 취소된 금액을 확인해야 합니다.");
     }
-    RefundRequest refund = refunds.resolveFailedManually(refundId, operatorId, reference);
+    ManualResolution resolution = refunds.resolveManually(refundId, operatorId, reference);
+    RefundRequest refund = resolution.refund();
     auditLog.insert(
         operatorId,
         "REFUND_RESOLVED_MANUALLY",
         "REFUND_REQUEST",
         refundId,
-        "FAILED -> COMPLETED "
+        resolution.previousStatus().name()
+            + " -> COMPLETED "
             + refund.getRefundAmount()
             + "원. 근거: "
             + reference

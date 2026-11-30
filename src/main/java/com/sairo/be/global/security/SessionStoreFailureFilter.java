@@ -10,7 +10,6 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Map;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.QueryTimeoutException;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.RedisSystemException;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -56,12 +55,15 @@ public class SessionStoreFailureFilter extends OncePerRequestFilter {
     }
   }
 
-  /** Redis 연결 실패, 명령 시간 초과, Redis 명령 오류다. 컨트롤러 안의 예외는 공통 예외 처리기가 먼저 받으므로 여기에는 필터 단계 예외만 온다. */
+  /**
+   * Redis 연결 실패, 명령 시간 초과, Redis 명령 오류다. 컨트롤러 안의 예외는 공통 예외 처리기가 먼저 받으므로 여기에는 필터 단계 예외만 온다. Redis 명령
+   * 시간 초과는 Spring의 질의 시간 초과 예외로 바뀌어 오지만 원인에 Redis 클라이언트 예외가 남으므로 그 원인으로 가린다. 같은 예외를 쓰는 DB 질의 시간 초과는
+   * 세션 저장소 실패가 아니다.
+   */
   static boolean isSessionStoreFailure(Throwable error) {
     for (Throwable current = error; current != null; current = current.getCause()) {
       if (current instanceof RedisConnectionFailureException
           || current instanceof RedisSystemException
-          || current instanceof QueryTimeoutException
           || current.getClass().getName().startsWith("io.lettuce.core.")) {
         return true;
       }

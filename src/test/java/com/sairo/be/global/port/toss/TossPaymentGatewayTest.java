@@ -306,6 +306,23 @@ class TossPaymentGatewayTest {
   }
 
   @Test
+  void 대사_조회는_취소마다_요청_때_보낸_취소_사유를_함께_돌려준다() {
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"PARTIAL_CANCELED\",\"totalAmount\":30000,"
+            + "\"balanceAmount\":22000,\"cancels\":[{\"cancelAmount\":3000,\"transactionKey\":\"tx_1\","
+            + "\"cancelReason\":\"사이로 구독 이용료 환불 [환불 R1-aaaaaaaa]\",\"cancelStatus\":\"DONE\"},"
+            + "{\"cancelAmount\":5000,\"transactionKey\":\"tx_2\",\"cancelStatus\":\"DONE\"}]}");
+
+    TransactionSnapshot snapshot = gateway.lookup("order-000001");
+
+    assertThat(snapshot.cancels())
+        .containsExactly(
+            new CancelRecord(3_000L, "tx_1", "사이로 구독 이용료 환불 [환불 R1-aaaaaaaa]"),
+            new CancelRecord(5_000L, "tx_2", null));
+  }
+
+  @Test
   void 전액_취소는_취소_금액을_보내지_않는다() {
     respond(200, "{\"paymentKey\":\"pk_1\",\"status\":\"CANCELED\"}");
 

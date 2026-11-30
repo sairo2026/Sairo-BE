@@ -223,7 +223,10 @@ public class TossPaymentGateway implements PaymentGateway {
     return new TransactionSnapshot(PaymentStatus.VERIFYING, null, null);
   }
 
-  /** 결제 객체의 cancels 가운데 완료된 취소만 순서대로 돌려준다. 토스 문서의 cancelStatus는 DONE만 완료다. */
+  /**
+   * 결제 객체의 cancels 가운데 완료된 취소만 순서대로 돌려준다. 토스 문서의 cancelStatus는 DONE만 완료다. 빌링 결제는 cancelRequestId가 늘
+   * null이고 멱등키도 응답에 없으므로, 요청 때 보낸 cancelReason을 함께 담아 환불별로 가릴 수 있게 한다.
+   */
   private static List<CancelRecord> cancels(JsonNode payment) {
     List<CancelRecord> cancels = new ArrayList<>();
     for (JsonNode cancel : payment.path("cancels")) {
@@ -232,10 +235,12 @@ public class TossPaymentGateway implements PaymentGateway {
         continue;
       }
       String transactionKey = cancel.path("transactionKey").asString("");
+      String reason = cancel.path("cancelReason").asString("");
       cancels.add(
           new CancelRecord(
               cancel.path("cancelAmount").asLong(0),
-              transactionKey.isBlank() ? null : transactionKey));
+              transactionKey.isBlank() ? null : transactionKey,
+              reason.isBlank() ? null : reason));
     }
     return cancels;
   }
