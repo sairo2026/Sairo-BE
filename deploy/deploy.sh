@@ -880,6 +880,13 @@ if [ "${USE_BLUE_GREEN}" = "true" ]; then
   echo "[deploy] ${IMAGE_TAG} never became ready, ${ACTIVE_SERVICE} keeps serving the previous version" >&2
   compose_run logs --tail 80 "${TARGET_SERVICE}" >&2 || true
   stop_service "${TARGET_SERVICE}" || true
+  # Migrations already ran. Stopping the previous version would take the API
+  # down, so it keeps serving, but an image without the consent rule now treats
+  # existing purchase consents as invalid. Say so loudly so a labelled image is
+  # redeployed before the next renewal.
+  if [ -n "${PREVIOUS_TAG}" ] && ! consent_rule_allows "${PREVIOUS_TAG}"; then
+    echo "[deploy] ACTION REQUIRED: ${ACTIVE_SERVICE} serves ${PREVIOUS_TAG} without the purchase consent rule after migrations; redeploy a labelled image before the next renewal" >&2
+  fi
   exit 1
 fi
 if [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ] \

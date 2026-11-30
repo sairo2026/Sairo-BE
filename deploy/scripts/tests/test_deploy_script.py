@@ -1061,6 +1061,37 @@ class DeployScriptTests(unittest.TestCase):
         )
         self.assertIn("keeps serving the previous version", result.stderr)
 
+    def test_unready_new_slot_warns_when_the_live_slot_lacks_the_consent_rule_in_force(self):
+        self.prepare_managed_nginx(port="8080")
+        (self.deploy_dir / "last-good-tag").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.deploy_dir / "last-good-verified").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.stub / f"unlabelled-{OLD_TAG}").touch()
+        self.set_healthy(OLD_TAG)
+
+        result = self.run_deploy(
+            extra_env={"SAIRO_DEPLOY_NOW_EPOCH": str(CONSENT_RULE_IN_FORCE_EPOCH)}
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            (self.stub / "running-api").read_text(encoding="utf-8").strip(), OLD_TAG
+        )
+        self.assertIn("keeps serving the previous version", result.stderr)
+        self.assertIn("ACTION REQUIRED", result.stderr)
+
+    def test_unready_new_slot_does_not_warn_when_the_live_slot_has_the_consent_rule(self):
+        self.prepare_managed_nginx(port="8080")
+        (self.deploy_dir / "last-good-tag").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.deploy_dir / "last-good-verified").write_text(OLD_TAG + "\n", encoding="utf-8")
+        self.set_healthy(OLD_TAG)
+
+        result = self.run_deploy(
+            extra_env={"SAIRO_DEPLOY_NOW_EPOCH": str(CONSENT_RULE_IN_FORCE_EPOCH)}
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("ACTION REQUIRED", result.stderr)
+
     def test_unready_new_slot_does_not_prune(self):
         self.prepare_managed_nginx(port="8080")
         self.set_healthy(OLD_TAG)
