@@ -2,7 +2,6 @@ package com.sairo.be.global.port.toss;
 
 import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.PaymentGatewayUnavailableException;
-import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -16,6 +15,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -45,6 +48,7 @@ public class TossPaymentGateway implements PaymentGateway {
       Set.of("API_KEY_ACCESS_DENIED", "UNAUTHORIZED_KEY", "INVALID_API_KEY", "FORBIDDEN_REQUEST");
 
   private final HttpClient httpClient;
+  private final Duration connectTimeout;
   private final ObjectMapper objectMapper;
   private final String baseUrl;
   private final String authorization;
@@ -60,10 +64,8 @@ public class TossPaymentGateway implements PaymentGateway {
                 .encodeToString((properties.secretKey() + ":").getBytes(StandardCharsets.UTF_8));
     this.requestTimeout = orDefault(properties.requestTimeout(), Duration.ofSeconds(15));
     this.approvalTimeout = orDefault(properties.approvalTimeout(), Duration.ofSeconds(65));
-    this.httpClient =
-        HttpClient.newBuilder()
-            .connectTimeout(orDefault(properties.connectTimeout(), Duration.ofSeconds(5)))
-            .build();
+    this.connectTimeout = orDefault(properties.connectTimeout(), Duration.ofSeconds(5));
+    this.httpClient = HttpClient.newBuilder().connectTimeout(connectTimeout).build();
   }
 
   @Override
@@ -298,14 +300,26 @@ public class TossPaymentGateway implements PaymentGateway {
         .header("Accept", "application/json");
   }
 
+  /**
+   * 요청을 보내고 응답 본문까지 받는다. HttpRequest의 시간 제한은 응답 헤더까지만 걸리므로, 본문 수신까지 포함한 전체 대기를 연결 제한과 요청 제한을 더한
+   * 시간으로 묶는다. 넘기면 요청을 취소하고 결과를 모르는 실패로 던진다. 환불 취소는 이 호출을 청구서 잠금과 DB 트랜잭션 안에서 하므로 상한이 없으면 잠금과 연결이 계속
+   * 묶인다.
+   */
   private Reply send(HttpRequest.Builder builder) {
+    HttpRequest request = builder.build();
+    Duration total = connectTimeout.plus(request.timeout().orElse(requestTimeout));
+    CompletableFuture<HttpResponse<String>> pending =
+        httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString());
     try {
-      HttpResponse<String> response =
-          httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+      HttpResponse<String> response = pending.get(total.toMillis(), TimeUnit.MILLISECONDS);
       return new Reply(response.statusCode(), parse(response.body()));
-    } catch (IOException e) {
-      throw new TossGatewayException("payment gateway call failed", e);
+    } catch (TimeoutException e) {
+      pending.cancel(true);
+      throw new TossGatewayException("payment gateway call timed out", e);
+    } catch (ExecutionException e) {
+      throw new TossGatewayException("payment gateway call failed", e.getCause());
     } catch (InterruptedException e) {
+      pending.cancel(true);
       Thread.currentThread().interrupt();
       throw new TossGatewayException("payment gateway call interrupted", e);
     }
