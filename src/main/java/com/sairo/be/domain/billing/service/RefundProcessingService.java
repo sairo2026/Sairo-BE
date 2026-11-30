@@ -68,6 +68,13 @@ public class RefundProcessingService {
    */
   static final Duration STALE_PROCESSING_AFTER = Duration.ofMinutes(10);
 
+  /**
+   * 처리 중으로 바꾼 뒤 이 시간 안에만 PG 취소를 보낸다. 그 뒤에 재개된 요청은 보내지 않는다. 토스 연결·응답 제한(5초·15초)을 더해도 {@link
+   * #STALE_PROCESSING_AFTER}보다 한참 앞서 끝나므로, 멈춘 처리 중 환불을 확인 중으로 옮겨 실패로 닫은 뒤 다시 열어 새 키로 보낸 취소와 겹치지
+   * 않는다.
+   */
+  static final Duration SEND_DEADLINE = Duration.ofMinutes(2);
+
   private final RefundRequestRepository refundRepository;
   private final BillingInvoiceRepository invoiceRepository;
   private final BillingChargeAttemptRepository attemptRepository;
@@ -180,6 +187,12 @@ public class RefundProcessingService {
     if (prepared.command() == null) {
       return confirmVerifying(refundId);
     }
+    if (clock.instant().isAfter(prepared.requestedAt().plus(SEND_DEADLINE))) {
+      log.warn(
+          "처리 중으로 바꾼 뒤 보내기 마감이 지나 PG 취소를 보내지 않습니다. refundId={} reason=send_deadline_passed",
+          refundId);
+      return find(refundId);
+    }
     PaymentResult result;
     try {
       result = paymentGateway.cancel(prepared.command());
@@ -194,7 +207,8 @@ public class RefundProcessingService {
       result = new PaymentResult(PaymentStatus.VERIFYING, null, null);
     }
     PaymentResult finalResult = result;
-    return transactionTemplate.execute(status -> apply(refundId, finalResult));
+    String sentKey = prepared.command().idempotencyKey();
+    return transactionTemplate.execute(status -> apply(refundId, sentKey, finalResult));
   }
 
   private Prepared prepare(long refundId, long operatorId) {
@@ -210,7 +224,7 @@ public class RefundProcessingService {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     if (status == RefundStatus.VERIFYING) {
-      return new Prepared(null);
+      return new Prepared(null, null);
     }
     if (status == RefundStatus.APPROVED) {
       if (refundRepository.existsByInvoiceIdAndStatusInAndIdNot(
@@ -234,6 +248,7 @@ public class RefundProcessingService {
     refund.beginProcessing(tokenGenerator.uuid(), clock.instant().truncatedTo(ChronoUnit.MICROS));
     refundRepository.saveAndFlush(refund);
     return new Prepared(
+        refund.getPgRequestedAt(),
         new CancelCommand(
             paymentKey,
             cancelReason(refund.getId(), refund.getPgIdempotencyKey()),
@@ -241,8 +256,14 @@ public class RefundProcessingService {
             refund.getPgIdempotencyKey()));
   }
 
-  private RefundRequest apply(long refundId, PaymentResult result) {
+  private RefundRequest apply(long refundId, String sentKey, PaymentResult result) {
     RefundRequest refund = lockedRefund(refundId);
+    if (refund.getStatus() != RefundStatus.PROCESSING
+        || !sentKey.equals(refund.getPgIdempotencyKey())) {
+      // 응답을 기다리는 사이 멈춘 요청으로 보고 확인 중으로 옮겼거나 이미 닫힌 환불이다. 늦게 온 결과로 덮어쓰지 않고 PG 조회 확정에 맡긴다.
+      log.warn("늦게 도착한 환불 취소 결과를 반영하지 않습니다. refundId={} reason=stale_cancel_result", refundId);
+      return refund;
+    }
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     switch (result.status()) {
       case SUCCEEDED -> {
@@ -276,9 +297,9 @@ public class RefundProcessingService {
    *   <li>조회의 취소 내역에 취소 사유가 하나라도 있으면 PG가 사유를 돌려주는 것이다. 이때 참조가 맞는 취소가 없는 환불은 PG에 닿지 않은 것이므로, 참조 없는
    *       다른 취소(관리자 화면에서 직접 한 취소 등)가 있어도 그 금액을 가져가지 않고 요청 뒤 {@link #NOT_CANCELLED_CONFIRM_AFTER}가
    *       지났을 때 실패로 닫는다.
-   *   <li>조회에 취소 사유가 전혀 없을 때만, 참조로 가리지 못한 환불이 이 건 하나뿐이고 같은 청구서에 처리 중 환불이 없으면 미반영 금액이 환불 금액과 같을 때
-   *       완료한다.
    * </ol>
+   *
+   * <p>조회에 취소 사유가 전혀 없으면 미반영 금액이 어느 환불의 것인지 가릴 수 없으므로 자동으로 완료하지 않는다.
    *
    * <p>그 밖에는 다른 환불의 취소액을 가져갈 수 있어 확인 중으로 두고 경고를 남긴다. 운영자는 PG 관리자 화면의 취소 내역을 근거로 수동 완료할 수 있다. 조회가
    * 실패했거나 확인 중이 아니면 아무것도 바꾸지 않는다.
@@ -399,14 +420,6 @@ public class RefundProcessingService {
       }
       return refundRepository.findById(refundId).orElseThrow();
     }
-    boolean onlyUnsettled =
-        unmatched.size() == 1
-            && !refundRepository.existsByInvoiceIdAndStatusInAndIdNot(
-                invoiceId, UNSETTLED, unmatched.getFirst().getId());
-    if (onlyUnsettled && uncovered == unmatched.getFirst().getRefundAmount()) {
-      complete(unmatched.getFirst(), unreferencedCancelKey(snapshot), now);
-      return refundRepository.findById(refundId).orElseThrow();
-    }
     for (RefundRequest pending : unmatched) {
       log.warn(
           "확인 중 환불의 PG 취소를 환불별로 가리지 못해 확정하지 않았습니다. refundId={}" + " reason=pg_cancel_unattributed",
@@ -433,18 +446,6 @@ public class RefundProcessingService {
     return snapshot.cancels().stream()
         .filter(cancel -> cancel.reason() != null && cancel.reason().contains(reference))
         .toList();
-  }
-
-  /** 환불 참조가 없는 취소 가운데 가장 나중 것의 거래 키다. 없으면 마지막 취소의 거래 키다. */
-  private static String unreferencedCancelKey(TransactionSnapshot snapshot) {
-    List<CancelRecord> cancels = snapshot.cancels();
-    for (int i = cancels.size() - 1; i >= 0; i--) {
-      String reason = cancels.get(i).reason();
-      if (reason == null || !reason.contains(REFERENCE_PREFIX)) {
-        return cancels.get(i).transactionKey();
-      }
-    }
-    return snapshot.lastCancelTransactionKey();
   }
 
   /** PG에 보내는 취소 사유다. 결제 조회의 취소 내역에서 이 환불의 이번 요청을 가리도록 환불 참조를 붙인다. */
@@ -590,5 +591,5 @@ public class RefundProcessingService {
   /** 수동 완료한 환불과 닫기 전 상태다. 닫기 전 상태는 감사 기록에 쓴다. */
   public record ManualResolution(RefundRequest refund, RefundStatus previousStatus) {}
 
-  private record Prepared(CancelCommand command) {}
+  private record Prepared(Instant requestedAt, CancelCommand command) {}
 }
