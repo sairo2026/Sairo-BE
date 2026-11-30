@@ -4,7 +4,6 @@ import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
 import com.sairo.be.domain.billing.entity.SubscriptionPurchaseConsent;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
-import com.sairo.be.domain.legal.service.TermsVersionView;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -37,14 +36,18 @@ public class ConsentChecker {
         .filter(this::matchesCurrentTerms);
   }
 
+  /**
+   * 동의한 약관 버전이 지금 시행 버전과 같거나, 그 뒤 시행된 버전이 모두 재동의를 요구하지 않으면 기존 동의를 그대로 쓴다. 재동의가 필요한 버전이 끼어 있으면 새로
+   * 동의해야 한다.
+   */
   private boolean matchesCurrentTerms(SubscriptionPurchaseConsent consent) {
-    Optional<TermsVersionView> inForce =
-        termsCatalogService.findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE);
-    return inForce.isPresent()
-        && termsAgreementRepository
-            .findById(consent.getTermsAgreementId())
-            .map(agreement -> agreement.getTermsVersion().equals(inForce.get().version()))
-            .orElse(false);
+    return termsAgreementRepository
+        .findById(consent.getTermsAgreementId())
+        .map(
+            agreement ->
+                termsCatalogService.isAgreementCurrent(
+                    PurchaseConsentService.PURCHASE_TERMS_CODE, agreement.getTermsVersion()))
+        .orElse(false);
   }
 
   public Optional<String> consentVersion(SubscriptionPurchaseConsent consent) {

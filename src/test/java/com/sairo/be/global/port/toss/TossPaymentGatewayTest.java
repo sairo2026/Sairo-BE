@@ -6,11 +6,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.sairo.be.global.port.PaymentGateway.BillingKeyIssueException;
 import com.sairo.be.global.port.PaymentGateway.BillingKeyResult;
 import com.sairo.be.global.port.PaymentGateway.CancelCommand;
+import com.sairo.be.global.port.PaymentGateway.CancelRecord;
 import com.sairo.be.global.port.PaymentGateway.ChargeCommand;
 import com.sairo.be.global.port.PaymentGateway.ConfirmCommand;
 import com.sairo.be.global.port.PaymentGateway.PaymentGatewayUnavailableException;
 import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.port.PaymentGateway.TransactionSnapshot;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -261,6 +263,41 @@ class TossPaymentGatewayTest {
   }
 
   @Test
+  void 응답_본문이_중간에_멈추면_연결_제한과_요청_제한을_더한_시간_안에_예외로_끝난다() throws IOException {
+    HttpServer stalling = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    stalling.createContext(
+        "/",
+        exchange -> {
+          exchange.getRequestBody().readAllBytes();
+          exchange.getResponseHeaders().add("Content-Type", "application/json");
+          exchange.sendResponseHeaders(200, 1_000);
+          exchange.getResponseBody().write("{\"status\":".getBytes(StandardCharsets.UTF_8));
+          exchange.getResponseBody().flush();
+          try {
+            Thread.sleep(12_000);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+          exchange.close();
+        });
+    stalling.start();
+    try {
+      TossPaymentGateway stalled =
+          gatewayFor("http://127.0.0.1:" + stalling.getAddress().getPort() + "/");
+      long started = System.nanoTime();
+
+      assertThatThrownBy(
+              () -> stalled.cancel(new CancelCommand("pay-1", "사이로 구독 이용료 환불", 1_000L, "idem-1")))
+          .isInstanceOf(TossGatewayException.class);
+
+      // 이 시험 설정의 연결 제한 1초 + 요청 제한 2초 = 3초 안에 끝난다. 상한이 없으면 서버가 12초 동안 붙잡는다.
+      assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(8));
+    } finally {
+      stalling.stop(0);
+    }
+  }
+
+  @Test
   void 결제_취소는_사유와_금액과_멱등키를_보낸다() {
     respond(200, "{\"paymentKey\":\"pk_1\",\"status\":\"CANCELED\"}");
 
@@ -270,6 +307,54 @@ class TossPaymentGatewayTest {
     assertThat(last().path()).isEqualTo("/v1/payments/pk_1/cancel");
     assertThat(last().idempotencyKey()).isEqualTo("idem-5");
     assertThat(last().body()).contains("\"cancelReason\":\"고객 요청\"").contains("10000");
+  }
+
+  @Test
+  void 결제_취소_성공은_마지막_취소_거래_키를_돌려준다() {
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"PARTIAL_CANCELED\",\"totalAmount\":39900,"
+            + "\"balanceAmount\":19900,\"cancels\":[{\"cancelAmount\":10000,\"transactionKey\":\"tx_1\","
+            + "\"cancelStatus\":\"DONE\"},{\"cancelAmount\":10000,\"transactionKey\":\"tx_2\","
+            + "\"cancelStatus\":\"DONE\"}]}");
+
+    PaymentResult result = gateway.cancel(new CancelCommand("pk_1", "사유", 10_000L, "idem-7"));
+
+    assertThat(result).isEqualTo(new PaymentResult(PaymentStatus.SUCCEEDED, "tx_2", null));
+  }
+
+  @Test
+  void 대사_조회는_취소_누계와_완료된_취소_거래를_돌려준다() {
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"CANCELED\",\"totalAmount\":39900,"
+            + "\"balanceAmount\":0,\"cancels\":[{\"cancelAmount\":39900,\"transactionKey\":\"tx_9\","
+            + "\"cancelStatus\":\"DONE\"}]}");
+
+    TransactionSnapshot snapshot = gateway.lookup("order-000001");
+
+    assertThat(snapshot.status()).isEqualTo(PaymentStatus.SUCCEEDED);
+    assertThat(snapshot.approvedAmount()).isEqualTo(39_900L);
+    assertThat(snapshot.cancelledAmount()).isEqualTo(39_900L);
+    assertThat(snapshot.cancels()).containsExactly(new CancelRecord(39_900L, "tx_9"));
+    assertThat(snapshot.lastCancelTransactionKey()).isEqualTo("tx_9");
+  }
+
+  @Test
+  void 대사_조회는_취소마다_요청_때_보낸_취소_사유를_함께_돌려준다() {
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"PARTIAL_CANCELED\",\"totalAmount\":30000,"
+            + "\"balanceAmount\":22000,\"cancels\":[{\"cancelAmount\":3000,\"transactionKey\":\"tx_1\","
+            + "\"cancelReason\":\"사이로 구독 이용료 환불 [환불 R1-aaaaaaaa]\",\"cancelStatus\":\"DONE\"},"
+            + "{\"cancelAmount\":5000,\"transactionKey\":\"tx_2\",\"cancelStatus\":\"DONE\"}]}");
+
+    TransactionSnapshot snapshot = gateway.lookup("order-000001");
+
+    assertThat(snapshot.cancels())
+        .containsExactly(
+            new CancelRecord(3_000L, "tx_1", "사이로 구독 이용료 환불 [환불 R1-aaaaaaaa]"),
+            new CancelRecord(5_000L, "tx_2", null));
   }
 
   @Test

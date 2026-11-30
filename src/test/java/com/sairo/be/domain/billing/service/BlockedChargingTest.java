@@ -88,7 +88,8 @@ class BlockedChargingTest {
         mock(BillingReconciliationService.class),
         guard,
         mock(LateApprovalRefunds.class),
-        mock(PromotionService.class));
+        mock(PromotionService.class),
+        mock(RefundProcessingService.class));
   }
 
   private void assertNoRepositoryOrGatewayUse() {

@@ -23,6 +23,9 @@ class TermsCatalogTosPrivacy11MigrationTest {
       "db/migration/V15__seed_terms_catalog_and_legal_retention_rules.sql";
   private static final String MIGRATION = "db/migration/V30__add_terms_catalog_tos_privacy_1_1.sql";
 
+  private static final String LAUNCH_EFFECTIVE =
+      "db/migration/V40__move_terms_1_1_effective_to_launch.sql";
+
   @Autowired private JdbcTemplate jdbcTemplate;
   @Autowired private StringRedisTemplate redisTemplate;
   @Autowired private TermsCatalogRepository termsCatalogRepository;
@@ -33,6 +36,8 @@ class TermsCatalogTosPrivacy11MigrationTest {
     jdbcTemplate.execute(new ClassPathResource(SEED).getContentAsString(StandardCharsets.UTF_8));
     jdbcTemplate.execute(
         new ClassPathResource(MIGRATION).getContentAsString(StandardCharsets.UTF_8));
+    jdbcTemplate.execute(
+        new ClassPathResource(LAUNCH_EFFECTIVE).getContentAsString(StandardCharsets.UTF_8));
   }
 
   @Test
@@ -75,8 +80,8 @@ class TermsCatalogTosPrivacy11MigrationTest {
 
   @Test
   void 효력_시각_전에는_1_0이고_이후에는_1_1이_시행_중이다() {
-    Instant before = Instant.parse("2026-12-15T14:59:59Z");
-    Instant after = Instant.parse("2026-12-15T15:00:00Z");
+    Instant before = Instant.parse("2026-11-30T14:59:59Z");
+    Instant after = Instant.parse("2026-11-30T15:00:00Z");
 
     assertThat(
             termsCatalogRepository.findInForceByCode("TOS", before).orElseThrow().getTermsVersion())

@@ -162,9 +162,14 @@ class BillingCalculationTest {
   }
 
   @Test
-  void 카드_끝_네_자리는_마스킹된_번호의_마지막_숫자_네_개다() {
+  void 카드_끝_네_자리는_마스킹된_번호의_마지막_네_자리를_가림표까지_그대로_쓴다() {
     assertThat(BillingKeyService.lastFourDigits("1234-****-****-5678")).isEqualTo("5678");
     assertThat(BillingKeyService.lastFourDigits("43301234****1234")).isEqualTo("1234");
+    // 토스는 끝자리 일부도 가려서 준다. 가린 자리를 버리고 숫자만 모으면 다른 자리 숫자가 끝자리로 들어간다.
+    assertThat(BillingKeyService.lastFourDigits("40482552****159*")).isEqualTo("159*");
+    assertThat(BillingKeyService.lastFourDigits("45184278****328*")).isEqualTo("328*");
+    assertThat(BillingKeyService.lastFourDigits("40482541****685*")).isEqualTo("685*");
+    assertThat(BillingKeyService.lastFourDigits("1234********")).isNull();
     assertThat(BillingKeyService.lastFourDigits("***")).isNull();
     assertThat(BillingKeyService.lastFourDigits(null)).isNull();
   }

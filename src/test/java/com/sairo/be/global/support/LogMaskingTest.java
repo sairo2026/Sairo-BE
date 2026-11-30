@@ -41,10 +41,25 @@ class LogMaskingTest {
         "GET /api/public/customer-visit-links/abc.def-123?x=1|GET /api/public/customer-visit-links/***?x=1",
         "PUT /api/public/approver-property-links/abc.def-123/conditions|PUT /api/public/approver-property-links/***/conditions",
         "password=hunter2|password=***",
-        "code=123456 확인|code=*** 확인"
+        "code=123456 확인|code=*** 확인",
+        "promotionCode=SAIRO_OPEN_2026_VIP|promotionCode=***",
+        "code=SAIRO_OPEN_2026_VIP|code=***",
+        "Campaign[id=1, code=SAIRO_OPEN_2026_VIP, name=x]|Campaign[id=1, code=*** name=x]",
+        "Toss denied: status=403, code=API_KEY_ACCESS_DENIED, message=x|Toss denied: status=403, code=*** message=x"
       })
   void 로그_문장_안의_민감값을_가린다(String raw, String expected) {
     assertThat(LogMasking.maskSensitive(raw)).isEqualTo(expected);
+  }
+
+  @Test
+  void 공급자_오류_식별자는_비밀이_아닌_reason_키로_기록하면_그대로_남는다() {
+    assertThat(
+            LogMasking.maskSensitive(
+                "Toss denied: operation=charge, status=403, reason=API_KEY_ACCESS_DENIED, message=x"))
+        .isEqualTo(
+            "Toss denied: operation=charge, status=403, reason=API_KEY_ACCESS_DENIED, message=x");
+    assertThat(LogMasking.maskSensitive("배치 작업을 건너뛰었습니다. job=a key=k1 reason=NOT_CONFIGURED"))
+        .isEqualTo("배치 작업을 건너뛰었습니다. job=a key=k1 reason=NOT_CONFIGURED");
   }
 
   @Test

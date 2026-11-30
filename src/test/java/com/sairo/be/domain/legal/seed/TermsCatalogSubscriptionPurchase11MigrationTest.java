@@ -24,6 +24,9 @@ class TermsCatalogSubscriptionPurchase11MigrationTest {
   private static final String MIGRATION =
       "db/migration/V31__add_terms_catalog_subscription_purchase_1_1.sql";
 
+  private static final String LAUNCH_EFFECTIVE =
+      "db/migration/V40__move_terms_1_1_effective_to_launch.sql";
+
   @Autowired private JdbcTemplate jdbcTemplate;
   @Autowired private StringRedisTemplate redisTemplate;
   @Autowired private TermsCatalogRepository termsCatalogRepository;
@@ -34,6 +37,8 @@ class TermsCatalogSubscriptionPurchase11MigrationTest {
     jdbcTemplate.execute(new ClassPathResource(SEED).getContentAsString(StandardCharsets.UTF_8));
     jdbcTemplate.execute(
         new ClassPathResource(MIGRATION).getContentAsString(StandardCharsets.UTF_8));
+    jdbcTemplate.execute(
+        new ClassPathResource(LAUNCH_EFFECTIVE).getContentAsString(StandardCharsets.UTF_8));
   }
 
   @Test
@@ -59,8 +64,8 @@ class TermsCatalogSubscriptionPurchase11MigrationTest {
 
   @Test
   void 새_버전은_갱신_결제일_이후부터_시행된다() {
-    Instant renewalDay = Instant.parse("2026-12-15T14:59:59Z");
-    Instant effective = Instant.parse("2026-12-15T15:00:00Z");
+    Instant renewalDay = Instant.parse("2026-11-30T14:59:59Z");
+    Instant effective = Instant.parse("2026-11-30T15:00:00Z");
 
     assertThat(
             termsCatalogRepository

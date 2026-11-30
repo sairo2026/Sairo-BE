@@ -105,7 +105,7 @@ public class OpsBillingController {
   @Operation(
       summary = "PG 취소 실행",
       description =
-          "5분 안의 재인증이 필요하다. 결과가 불확실하면 확인 중으로 두고 다시 호출하면 같은 멱등키로 확인한다. 정책 외 보상은 승인한 운영자가 실행할 수 없다.")
+          "5분 안의 재인증이 필요하다. 결과가 불확실하면 확인 중으로 두고 다시 호출하면 같은 멱등키로 확인한다. 같은 청구서에 처리 중·확인 중 환불이 있으면 새 취소를 보내지 않고 409 REFUND_VERIFICATION_PENDING이다. 정책 외 보상은 승인한 운영자가 실행할 수 없다.")
   @PostMapping("/refund-requests/{refundId}/execute")
   public RefundExecuteResponse execute(
       @PathVariable Long refundId,
@@ -128,9 +128,9 @@ public class OpsBillingController {
   }
 
   @Operation(
-      summary = "실패한 환불을 직접 처리로 닫기",
+      summary = "실패·확인 중 환불을 직접 처리로 닫기",
       description =
-          "5분 안의 재인증이 필요하다. PG 관리자 화면에서 직접 취소한 실패 환불을 근거와 함께 완료로 닫고 청구서 환불 상태를 맞춘다. 정책 외 보상은 승인한 운영자가 닫을 수 없다.")
+          "5분 안의 재인증이 필요하다. PG 관리자 화면에서 직접 취소한 실패 환불이나, PG 조회로 자동 확정하지 못한 확인 중 환불을 취소 내역 근거와 함께 완료로 닫고 청구서 환불 상태를 맞춘다. 정책 외 보상은 승인한 운영자가 닫을 수 없다.")
   @PostMapping("/refund-requests/{refundId}/resolve-manually")
   public RefundReprocessResponse resolveManually(
       @PathVariable Long refundId,

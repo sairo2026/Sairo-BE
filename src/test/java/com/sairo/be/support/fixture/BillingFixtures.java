@@ -126,6 +126,21 @@ public final class BillingFixtures {
         "SUBSCRIPTION_PURCHASE", version, "구독 구매·정기결제 동의", "SEPARATE_CONSENT", true, "PURCHASE");
   }
 
+  /** 시행 시각과 재동의 필요 여부를 정한 구독 구매 약관 개정 버전이다. */
+  public void purchaseTermsRevision(
+      String version, Instant effectiveAt, boolean reconsentRequired) {
+    jdbc.update(
+        "INSERT INTO terms_catalog (terms_code, terms_version, title, category, required,"
+            + " document_url, content_hash, effective_at, display_context, reconsent_required)"
+            + " VALUES ('SUBSCRIPTION_PURCHASE', ?, '구독 구매·정기결제 동의', 'SEPARATE_CONSENT', true,"
+            + " ?, ?, ?, 'PURCHASE', ?)",
+        version,
+        "/legal/terms/SUBSCRIPTION_PURCHASE/" + version,
+        HASH,
+        Timestamp.from(effectiveAt),
+        reconsentRequired);
+  }
+
   public void cardNoticeTerms(String version) {
     insertTerms("CARD_NOTICE", version, "카드 등록 안내", "NOTICE", false, "CARD_REGISTRATION");
   }
@@ -158,21 +173,33 @@ public final class BillingFixtures {
 
   public long consent(
       long subscriptionId, long userId, long officeId, long total, long vat, long limit) {
+    return consent(subscriptionId, userId, officeId, total, vat, limit, Instant.now());
+  }
+
+  /** 동의 시각을 정해 기록한다. 고정 시계로 도는 시험이 실제 날짜와 상관없이 동의 시점을 맞추려 쓴다. */
+  public long consent(
+      long subscriptionId,
+      long userId,
+      long officeId,
+      long total,
+      long vat,
+      long limit,
+      Instant now) {
     long agreementId =
         jdbc.queryForObject(
             "INSERT INTO terms_agreement (user_id, terms_code, terms_version, agreed,"
-                + " consent_path, office_id) VALUES (?, 'SUBSCRIPTION_PURCHASE', ?, true,"
-                + " 'PURCHASE_CONSENT', ?) RETURNING id",
+                + " consent_path, office_id, recorded_at) VALUES (?, 'SUBSCRIPTION_PURCHASE', ?,"
+                + " true, 'PURCHASE_CONSENT', ?, ?) RETURNING id",
             Long.class,
             userId,
             PURCHASE_TERMS_VERSION,
-            officeId);
-    Instant now = Instant.now();
+            officeId,
+            Timestamp.from(now));
     return jdbc.queryForObject(
         "INSERT INTO subscription_purchase_consent (subscription_id, user_id,"
             + " terms_agreement_id, plan, member_count, total_amount_incl_vat, vat_amount,"
-            + " amount_limit, period_start, period_end, next_charge_at, agreed) VALUES (?, ?, ?,"
-            + " 'SOLO', 1, ?, ?, ?, ?, ?, ?, true) RETURNING id",
+            + " amount_limit, period_start, period_end, next_charge_at, agreed, recorded_at)"
+            + " VALUES (?, ?, ?, 'SOLO', 1, ?, ?, ?, ?, ?, ?, true, ?) RETURNING id",
         Long.class,
         subscriptionId,
         userId,
@@ -182,7 +209,8 @@ public final class BillingFixtures {
         limit,
         Timestamp.from(now),
         Timestamp.from(now.plusSeconds(86_400L * 30)),
-        Timestamp.from(now.plusSeconds(86_400L * 30)));
+        Timestamp.from(now.plusSeconds(86_400L * 30)),
+        Timestamp.from(now));
   }
 
   public NoticeSeed notice(long officeId, long subscriptionId, long fromPriceId, long toPriceId) {

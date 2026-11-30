@@ -5,7 +5,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 
-@Schema(description = "청구서 상세 응답. 결제 시도 이력과 증빙 발급 상태를 포함한다.")
+@Schema(description = "청구서 상세 응답. 결제 시도 이력과 증빙 발급 상태를 포함한다. 결제 키는 담지 않는다.")
 public record BillingInvoiceDetailResponse(
     Long invoiceId,
     OffsetDateTime periodStart,
@@ -26,7 +26,6 @@ public record BillingInvoiceDetailResponse(
 
   public record Attempt(
       String pgOrderId,
-      String pgTransactionId,
       String result,
       String failureCategory,
       OffsetDateTime attemptedAt,

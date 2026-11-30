@@ -17,7 +17,6 @@ import com.sairo.be.domain.billing.repository.PromotionRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
-import com.sairo.be.domain.legal.service.TermsVersionView;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -224,12 +223,11 @@ public class SubscriptionCurrentService {
         .isPresent()) {
       return false;
     }
-    Optional<TermsVersionView> inForce = termsCatalogService.findInForceByCode(PURCHASE_TERMS_CODE);
     Optional<TermsAgreement> agreement =
         termsAgreementRepository.findById(latest.get().getTermsAgreementId());
-    if (inForce.isEmpty()
-        || agreement.isEmpty()
-        || !agreement.get().getTermsVersion().equals(inForce.get().version())) {
+    if (agreement.isEmpty()
+        || !termsCatalogService.isAgreementCurrent(
+            PURCHASE_TERMS_CODE, agreement.get().getTermsVersion())) {
       return false;
     }
     return expectedAmount == null || expectedAmount <= latest.get().getAmountLimit();

@@ -61,6 +61,9 @@ public class RefundRequest {
   @Column(name = "pg_refund_id", length = 200)
   private String pgRefundId;
 
+  @Column(name = "pg_requested_at")
+  private Instant pgRequestedAt;
+
   @Column(name = "resolved_at")
   private Instant resolvedAt;
 
@@ -170,12 +173,13 @@ public class RefundRequest {
     this.rejectionReason = reason;
   }
 
-  /** PG 취소 요청 직전이다. 멱등키는 처음 한 번만 정하고 확인 중 재요청에도 같은 키를 쓴다. */
-  public void beginProcessing(String idempotencyKey) {
+  /** PG 취소 요청 직전이다. 멱등키는 처음 한 번만 정하고, 처리 중에 멈춘 요청을 다시 보낼 때도 같은 키를 쓴다. */
+  public void beginProcessing(String idempotencyKey, Instant now) {
     if (this.pgIdempotencyKey == null) {
       this.pgIdempotencyKey = idempotencyKey;
     }
     this.status = RefundStatus.PROCESSING;
+    this.pgRequestedAt = now;
   }
 
   public void markCompleted(String pgRefundId, Instant now) {
@@ -210,10 +214,8 @@ public class RefundRequest {
     this.failureReason = null;
   }
 
-  public void markVerifying(String pgRefundId) {
+  /** 취소 결과를 알 수 없어 PG 조회로 확정할 때까지 기다린다. 취소 거래 키를 받지 못했으므로 PG 환불 참조는 비워 둔다. */
+  public void markVerifying() {
     this.status = RefundStatus.VERIFYING;
-    if (pgRefundId != null) {
-      this.pgRefundId = pgRefundId;
-    }
   }
 }

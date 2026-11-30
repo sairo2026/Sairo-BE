@@ -1,0 +1,333 @@
+package com.sairo.be.domain.billing.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
+import com.sairo.be.domain.office.repository.OfficeRepository;
+import com.sairo.be.global.port.PaymentGateway.CancelCommand;
+import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.port.stub.StubPaymentGateway;
+import com.sairo.be.support.AuthIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.BillingFixtures;
+import com.sairo.be.support.fixture.TestData;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+
+/**
+ * PG 전일 거래자료 대사는 영업일마다 자동으로 도는 배치다. 거래자료 업로드나 수동 실행 API가 없으므로 배치 결과를 여기서 검증한다. 승인 대사 다섯 분류와 같은 영업일
+ * 한 번 실행은 운영 콘솔 통합 시험과 시나리오 시험이 다루고, 이 시험은 환불 대사 분류와 전일 KST 영업일 경계를 다룬다.
+ */
+@IntegrationTest
+class BillingReconciliationServiceIntegrationTest extends AuthIntegrationTestBase {
+
+  private static final LocalDate BUSINESS_DATE = LocalDate.of(2027, 1, 5);
+  // KST 2027-01-05 00:00:00 ~ 2027-01-06 00:00:00 (끝 제외)
+  private static final Instant DAY_START = Instant.parse("2027-01-04T15:00:00Z");
+  private static final Instant DAY_END = Instant.parse("2027-01-05T15:00:00Z");
+
+  @Autowired private BillingReconciliationService reconciliationService;
+  @Autowired private StubPaymentGateway gateway;
+  @Autowired private OfficeRepository officeRepository;
+  @Autowired private OfficeMembershipRepository officeMembershipRepository;
+
+  private BillingFixtures fixtures;
+  private TestData.Staff owner;
+  private long subscriptionId;
+  private long consentId;
+  private int sequence;
+
+  @BeforeEach
+  void seed() {
+    gateway.reset();
+    fixtures = new BillingFixtures(jdbcTemplate);
+    fixtures.purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
+    owner =
+        new TestData(appUserRepository, officeRepository, officeMembershipRepository)
+            .approvedStaff(OfficeMembershipRole.OWNER);
+    Instant now = Instant.now();
+    subscriptionId =
+        fixtures
+            .subscription(owner.office().getId())
+            .status("ACTIVE")
+            .period(now.minus(Duration.ofDays(10)), now.plus(Duration.ofDays(20)))
+            .insert();
+    consentId =
+        fixtures.consent(
+            subscriptionId, owner.user().getId(), owner.office().getId(), 33_000, 3_000, 33_000);
+  }
+
+  private long invoice(long amount) {
+    sequence++;
+    Instant start = Instant.parse("2026-06-01T00:00:00Z").plusSeconds(sequence);
+    return fixtures
+        .invoice(owner.office().getId(), subscriptionId, consentId)
+        .amount(amount)
+        .status("PAID")
+        .period(start, start.plus(Duration.ofDays(30)))
+        .insert();
+  }
+
+  private void attempt(long invoiceId, String result, String orderId, Instant resolvedAt) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, result, pg_transaction_id,"
+            + " pg_order_id, idempotency_key, resolved_at) VALUES (?, 1, ?, ?, ?, ?, ?)",
+        invoiceId,
+        result,
+        "paykey-" + orderId,
+        orderId,
+        UUID.randomUUID().toString(),
+        Timestamp.from(resolvedAt));
+  }
+
+  private long completedRefund(long invoiceId, long amount, Instant resolvedAt) {
+    return jdbcTemplate.queryForObject(
+        "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
+            + " reason_event_id, status, pg_idempotency_key, refund_amount, resolved_at) VALUES"
+            + " (?, ?, 'INCORRECT_CHARGE', 'INVOICE', ?, 'COMPLETED', ?, ?, ?) RETURNING id",
+        Long.class,
+        owner.office().getId(),
+        invoiceId,
+        invoiceId,
+        UUID.randomUUID().toString(),
+        amount,
+        Timestamp.from(resolvedAt));
+  }
+
+  private List<Map<String, Object>> entries(LocalDate date) {
+    return jdbcTemplate.queryForList(
+        "SELECT status, pg_order_id, internal_amount, pg_amount, refund_request_id, invoice_id"
+            + " FROM billing_reconciliation_entry WHERE business_date = ? ORDER BY id",
+        date);
+  }
+
+  private long count(String sql) {
+    return jdbcTemplate.queryForObject(sql, Long.class);
+  }
+
+  @Test
+  void 완료된_환불은_PG_취소_누계와_비교해_네_분류로_남기고_결제나_취소를_다시_보내지_않는다() {
+    Instant paidOn = DAY_START.minus(Duration.ofDays(3));
+    Instant refundedOn = DAY_START.plus(Duration.ofHours(10));
+
+    long matchedInvoice = invoice(33_000);
+    attempt(matchedInvoice, "SUCCESS", "ORDER-R1", paidOn);
+    gateway.recordApproval("ORDER-R1", "pk-r1", 33_000);
+    gateway.cancel(new CancelCommand("pk-r1", "환불", 5_000L, null));
+    long matched = completedRefund(matchedInvoice, 5_000, refundedOn);
+
+    long mismatchInvoice = invoice(33_000);
+    attempt(mismatchInvoice, "SUCCESS", "ORDER-R2", paidOn);
+    gateway.recordApproval("ORDER-R2", "pk-r2", 33_000);
+    gateway.cancel(new CancelCommand("pk-r2", "환불", 3_000L, null));
+    long mismatch = completedRefund(mismatchInvoice, 7_000, refundedOn);
+
+    long internalOnlyInvoice = invoice(33_000);
+    attempt(internalOnlyInvoice, "SUCCESS", "ORDER-R3", paidOn);
+    long internalOnly = completedRefund(internalOnlyInvoice, 4_000, refundedOn);
+
+    long verifyingInvoice = invoice(33_000);
+    attempt(verifyingInvoice, "SUCCESS", "ORDER-R4", paidOn);
+    gateway.resolve("ORDER-R4", PaymentStatus.VERIFYING);
+    long verifying = completedRefund(verifyingInvoice, 2_000, refundedOn);
+
+    // 영업일 밖에 완료된 환불은 이 영업일 대사에 들어가지 않는다.
+    long outsideInvoice = invoice(33_000);
+    attempt(outsideInvoice, "SUCCESS", "ORDER-R5", paidOn);
+    completedRefund(outsideInvoice, 1_000, DAY_END);
+
+    int cancelsBefore = gateway.cancels().size();
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isFalse();
+
+    List<Map<String, Object>> rows = entries(BUSINESS_DATE);
+    assertThat(rows).hasSize(4);
+    assertThat(rows)
+        .extracting(row -> row.get("refund_request_id"))
+        .containsExactly(matched, mismatch, internalOnly, verifying);
+    assertThat(rows)
+        .extracting(row -> row.get("status"))
+        .containsExactly("MATCHED", "AMOUNT_MISMATCH", "INTERNAL_ONLY", "VERIFYING");
+    assertThat(rows.get(0).get("internal_amount")).isEqualTo(5_000L);
+    assertThat(rows.get(0).get("pg_amount")).isEqualTo(5_000L);
+    assertThat(rows.get(1).get("internal_amount")).isEqualTo(7_000L);
+    assertThat(rows.get(1).get("pg_amount")).isEqualTo(3_000L);
+    assertThat(rows.get(2).get("pg_amount")).isNull();
+    assertThat(rows.get(3).get("pg_amount")).isNull();
+    assertThat(count("SELECT count(*) FROM refund_request WHERE status = 'COMPLETED'"))
+        .isEqualTo(5);
+    assertThat(gateway.cancels()).hasSize(cancelsBefore);
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(5);
+  }
+
+  @Test
+  void 그날_승인된_결제가_PG에서_직접_취소됐으면_결제액이_같아도_차이로_남긴다() {
+    long invoiceId = invoice(33_000);
+    attempt(invoiceId, "SUCCESS", "ORDER-C1", DAY_START.plus(Duration.ofHours(2)));
+    gateway.recordApproval("ORDER-C1", "pk-c1", 33_000);
+    gateway.cancel(new CancelCommand("pk-c1", "PG 관리자 화면 취소", 33_000L, null));
+    long partialInvoice = invoice(33_000);
+    attempt(partialInvoice, "SUCCESS", "ORDER-C2", DAY_START.plus(Duration.ofHours(3)));
+    gateway.recordApproval("ORDER-C2", "pk-c2", 33_000);
+    gateway.cancel(new CancelCommand("pk-c2", "환불", 3_000L, null));
+    completedRefund(partialInvoice, 3_000, DAY_START.plus(Duration.ofHours(4)));
+    int cancelsBefore = gateway.cancels().size();
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    List<Map<String, Object>> charges =
+        entries(BUSINESS_DATE).stream()
+            .filter(row -> row.get("refund_request_id") == null)
+            .toList();
+    assertThat(charges)
+        .extracting(row -> row.get("pg_order_id"), row -> row.get("status"))
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("ORDER-C1", "AMOUNT_MISMATCH"),
+            org.assertj.core.groups.Tuple.tuple("ORDER-C2", "MATCHED"));
+    assertThat(charges.get(0).get("internal_amount")).isEqualTo(33_000L);
+    assertThat(charges.get(0).get("pg_amount")).isEqualTo(0L);
+    assertThat(charges.get(1).get("internal_amount")).isEqualTo(30_000L);
+    assertThat(charges.get(1).get("pg_amount")).isEqualTo(30_000L);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE id = "
+                    + invoiceId
+                    + " AND status = 'PAID'"))
+        .isEqualTo(1);
+    assertThat(gateway.cancels()).hasSize(cancelsBefore);
+    assertThat(gateway.charges()).isEmpty();
+  }
+
+  @Test
+  void 지난_영업일에_대사한_결제가_나중에_PG에서_직접_취소되면_다음_대사에서_한_번만_차이로_남긴다() {
+    long invoiceId = invoice(33_000);
+    attempt(invoiceId, "SUCCESS", "ORDER-L1", DAY_START.minus(Duration.ofDays(3)));
+    gateway.recordApproval("ORDER-L1", "pk-l1", 33_000);
+    long untouched = invoice(33_000);
+    attempt(untouched, "SUCCESS", "ORDER-L2", DAY_START.minus(Duration.ofDays(3)));
+    gateway.recordApproval("ORDER-L2", "pk-l2", 33_000);
+    long tooOld = invoice(33_000);
+    attempt(tooOld, "SUCCESS", "ORDER-L3", DAY_START.minus(Duration.ofDays(40)));
+    gateway.recordApproval("ORDER-L3", "pk-l3", 33_000);
+    gateway.cancel(new CancelCommand("pk-l1", "PG 관리자 화면 취소", 33_000L, null));
+    gateway.cancel(new CancelCommand("pk-l3", "PG 관리자 화면 취소", 33_000L, null));
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+    assertThat(reconciliationService.run(BUSINESS_DATE.plusDays(1))).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .singleElement()
+        .satisfies(
+            row -> {
+              assertThat(row.get("pg_order_id")).isEqualTo("ORDER-L1");
+              assertThat(row.get("status")).isEqualTo("AMOUNT_MISMATCH");
+              assertThat(row.get("invoice_id")).isEqualTo(invoiceId);
+              assertThat(row.get("internal_amount")).isEqualTo(33_000L);
+              assertThat(row.get("pg_amount")).isEqualTo(0L);
+            });
+    assertThat(entries(BUSINESS_DATE.plusDays(1))).isEmpty();
+  }
+
+  private void unsettledRefund(long invoiceId, long eventId, String status, long amount) {
+    jdbcTemplate.update(
+        "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
+            + " reason_event_id, status, pg_idempotency_key, refund_amount, pg_requested_at)"
+            + " VALUES (?, ?, 'SERVICE_FAILURE', 'SERVICE_INCIDENT', ?, ?, ?, ?, now())",
+        owner.office().getId(),
+        invoiceId,
+        eventId,
+        status,
+        UUID.randomUUID().toString(),
+        amount);
+  }
+
+  @Test
+  void PG_취소가_먼저_반영된_확인_중_환불은_대사에서_금액_차이가_아니라_확인_중으로_남는다() {
+    // 그날 승인된 결제에 확인 중 환불의 취소가 PG에 먼저 반영됐다.
+    long sameDay = invoice(33_000);
+    attempt(sameDay, "SUCCESS", "ORDER-U1", DAY_START.plus(Duration.ofHours(2)));
+    gateway.recordApproval("ORDER-U1", "pk-u1", 33_000);
+    gateway.cancel(new CancelCommand("pk-u1", "환불", 5_000L, null));
+    unsettledRefund(sameDay, 1L, "VERIFYING", 5_000);
+
+    // 지난 영업일 결제에 처리 중 환불의 취소가 PG에 먼저 반영됐다. 다시 조회해도 밖에서 취소된 것으로 보지 않는다.
+    long earlier = invoice(33_000);
+    attempt(earlier, "SUCCESS", "ORDER-U2", DAY_START.minus(Duration.ofDays(3)));
+    gateway.recordApproval("ORDER-U2", "pk-u2", 33_000);
+    gateway.cancel(new CancelCommand("pk-u2", "환불", 4_000L, null));
+    unsettledRefund(earlier, 1L, "PROCESSING", 4_000);
+
+    // 그날 완료된 환불이 있는 청구서에 확인 중 환불의 취소도 PG에 먼저 반영됐다.
+    long refunded = invoice(33_000);
+    attempt(refunded, "SUCCESS", "ORDER-U3", DAY_START.minus(Duration.ofDays(3)));
+    gateway.recordApproval("ORDER-U3", "pk-u3", 33_000);
+    gateway.cancel(new CancelCommand("pk-u3", "환불", 2_000L, null));
+    gateway.cancel(new CancelCommand("pk-u3", "환불", 1_000L, null));
+    long completed = completedRefund(refunded, 2_000, DAY_START.plus(Duration.ofHours(5)));
+    unsettledRefund(refunded, 1L, "VERIFYING", 1_000);
+
+    // 확인 중 환불 금액보다 PG 취소가 더 크면 그대로 차이다.
+    long exceeded = invoice(33_000);
+    attempt(exceeded, "SUCCESS", "ORDER-U4", DAY_START.plus(Duration.ofHours(3)));
+    gateway.recordApproval("ORDER-U4", "pk-u4", 33_000);
+    gateway.cancel(new CancelCommand("pk-u4", "PG 관리자 화면 취소", 9_000L, null));
+    unsettledRefund(exceeded, 1L, "VERIFYING", 5_000);
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    List<Map<String, Object>> rows = entries(BUSINESS_DATE);
+    assertThat(rows)
+        .extracting(
+            row -> row.get("pg_order_id"),
+            row -> row.get("refund_request_id"),
+            row -> row.get("status"))
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("ORDER-U1", null, "VERIFYING"),
+            org.assertj.core.groups.Tuple.tuple("ORDER-U4", null, "AMOUNT_MISMATCH"),
+            org.assertj.core.groups.Tuple.tuple("ORDER-U3", completed, "VERIFYING"));
+  }
+
+  @Test
+  void 전일_대사는_KST_영업일의_시작을_포함하고_끝을_제외하며_영업일마다_한_번만_실행한다() {
+    long startInvoice = invoice(33_000);
+    long lastSecondInvoice = invoice(33_000);
+    long nextDayInvoice = invoice(33_000);
+    long previousDayInvoice = invoice(33_000);
+    attempt(startInvoice, "SUCCESS", "ORDER-B1", DAY_START);
+    attempt(lastSecondInvoice, "SUCCESS", "ORDER-B2", DAY_END.minusSeconds(1));
+    attempt(nextDayInvoice, "SUCCESS", "ORDER-B3", DAY_END);
+    attempt(previousDayInvoice, "SUCCESS", "ORDER-B4", DAY_START.minusSeconds(1));
+    for (String order : List.of("ORDER-B1", "ORDER-B2", "ORDER-B3", "ORDER-B4")) {
+      gateway.recordApproval(order, "pk-" + order, 33_000);
+    }
+
+    Instant kstNoonOnNextDay = Instant.parse("2027-01-06T03:00:00Z");
+    assertThat(reconciliationService.runForPreviousDay(kstNoonOnNextDay)).isTrue();
+    assertThat(reconciliationService.runForPreviousDay(kstNoonOnNextDay)).isFalse();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id"))
+        .containsExactly("ORDER-B1", "ORDER-B2");
+    assertThat(entries(BUSINESS_DATE))
+        .allSatisfy(row -> assertThat(row.get("status")).isEqualTo("MATCHED"));
+    assertThat(count("SELECT count(*) FROM billing_reconciliation_entry")).isEqualTo(2);
+
+    // 다음 날 실행은 다음 영업일(경계 직후 거래)만 대사한다.
+    assertThat(reconciliationService.runForPreviousDay(kstNoonOnNextDay.plus(Duration.ofDays(1))))
+        .isTrue();
+    assertThat(entries(BUSINESS_DATE.plusDays(1)))
+        .extracting(row -> row.get("pg_order_id"))
+        .containsExactly("ORDER-B3");
+    assertThat(gateway.charges()).isEmpty();
+  }
+}

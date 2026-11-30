@@ -515,4 +515,43 @@ class OpsPricingIntegrationTest extends OpsConsoleTestBase {
     assertThat(renewMessages).hasSize(1);
     assertThat(renewMessages.getFirst()).contains("39,900원이 결제됩니다");
   }
+
+  @Test
+  void 가격_보장_종료_안내는_종료_45일_전부터_승인된_합의에만_한_번_남긴다() {
+    fixtures.standardPrice("2026-12-STD", days(-100));
+    long event = startEvent();
+    long startPriceId =
+        fixtures.price("2027-START", "START_CUSTOMER", days(-300), "ACTIVE", 29_900);
+    TestData.Staff insideOwner = staff(OfficeMembershipRole.OWNER);
+    TestData.Staff outsideOwner = staff(OfficeMembershipRole.OWNER);
+    TestData.Staff revokedOwner = staff(OfficeMembershipRole.OWNER);
+    TestData.Staff endedOwner = staff(OfficeMembershipRole.OWNER);
+    for (TestData.Staff owner : List.of(insideOwner, outsideOwner, revokedOwner, endedOwner)) {
+      activeSubscription(owner);
+    }
+    Instant insideEnd = now.plus(Duration.ofDays(45)).minusSeconds(1);
+    Instant outsideEnd = now.plus(Duration.ofDays(45)).plusSeconds(1);
+    fixtures.startCustomerAgreement(
+        insideOwner.office().getId(), event, startPriceId, days(-300), insideEnd, "APPROVED");
+    fixtures.startCustomerAgreement(
+        outsideOwner.office().getId(), event, startPriceId, days(-300), outsideEnd, "APPROVED");
+    fixtures.startCustomerAgreement(
+        revokedOwner.office().getId(), event, startPriceId, days(-300), days(10), "REVOKED");
+    fixtures.startCustomerAgreement(
+        endedOwner.office().getId(), event, startPriceId, days(-300), days(-1), "APPROVED");
+
+    planNoticeJobs.runGuaranteeEndingNotices(now);
+    planNoticeJobs.runGuaranteeEndingNotices(now);
+
+    assertThat(planChanges(insideOwner)).isEqualTo(1);
+    assertThat(planChanges(outsideOwner)).isZero();
+    assertThat(planChanges(revokedOwner)).isZero();
+    assertThat(planChanges(endedOwner)).isZero();
+
+    // 시간이 지나 종료까지 45일 이내로 들어오면 그때 한 번 안내한다.
+    planNoticeJobs.runGuaranteeEndingNotices(now.plusSeconds(5));
+    planNoticeJobs.runGuaranteeEndingNotices(now.plusSeconds(5));
+    assertThat(planChanges(outsideOwner)).isEqualTo(1);
+    assertThat(planChanges(insideOwner)).isEqualTo(1);
+  }
 }

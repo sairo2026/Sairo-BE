@@ -13,10 +13,12 @@ import com.sairo.be.support.SessionTestSupport;
 import jakarta.servlet.http.Cookie;
 import java.time.Duration;
 import java.time.Instant;
+import org.apache.tomcat.util.http.Rfc6265CookieProcessor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.session.SessionRepository;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -165,6 +167,28 @@ class SessionSecurityIntegrationTest {
                 .cookie(sessions.cookie(sessionId), new Cookie("XSRF-TOKEN", csrfToken))
                 .header("X-XSRF-TOKEN", csrfToken))
         .andExpect(status().isOk());
+  }
+
+  @Test
+  void XSRF_TOKEN_쿠키는_세션_쿠키처럼_Secure_SameSite_Lax이고_화면이_읽도록_HttpOnly는_붙이지_않는다() throws Exception {
+    String sessionId = sessions.createMemberSession(PRINCIPAL, Instant.now(), Instant.now());
+
+    var response =
+        mockMvc
+            .perform(get("/api/probe/authenticated").cookie(sessions.cookie(sessionId)))
+            .andReturn()
+            .getResponse();
+
+    Cookie cookie = response.getCookie("XSRF-TOKEN");
+    assertThat(cookie).isNotNull();
+    assertThat(cookie.getSecure()).isTrue();
+    assertThat(cookie.isHttpOnly()).isFalse();
+    assertThat(cookie.getAttribute("SameSite")).isEqualTo("Lax");
+    // 실제 응답 헤더는 내장 Tomcat이 쿠키 속성으로 만든다. 같은 처리기로 만든 헤더를 확인한다.
+    String header =
+        new Rfc6265CookieProcessor().generateHeader(cookie, new MockHttpServletRequest());
+    assertThat(header).contains("; Path=/").contains("; Secure").contains("; SameSite=Lax");
+    assertThat(header).doesNotContainIgnoringCase("HttpOnly");
   }
 
   @Test

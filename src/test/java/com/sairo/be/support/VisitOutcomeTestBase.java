@@ -13,7 +13,11 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 public abstract class VisitOutcomeTestBase extends VisitSelectionTestBase {
 
   public record TwoVisits(
-      RequestFixture base, long firstItemId, long secondItemId, String firstToken) {}
+      RequestFixture base,
+      long firstItemId,
+      long secondItemId,
+      String firstToken,
+      String secondToken) {}
 
   protected static LocalDate visitDay() {
     return today().plusDays(3);
@@ -65,7 +69,8 @@ public abstract class VisitOutcomeTestBase extends VisitSelectionTestBase {
         f,
         itemOfCandidate(f.coordinationId(), f.candidateId()),
         itemOfCandidate(f.coordinationId(), extra.candidateId()),
-        firstToken);
+        firstToken,
+        secondToken);
   }
 
   protected long scheduledItem(long coordinationId) {
@@ -161,6 +166,47 @@ public abstract class VisitOutcomeTestBase extends VisitSelectionTestBase {
                 .andReturn())
         .get("token")
         .asString();
+  }
+
+  protected static String changeBody(String from, String to) {
+    return "{\"requestedStartAt\":\""
+        + visitDay()
+        + "T"
+        + from
+        + ":00+09:00\",\"requestedEndAt\":\""
+        + visitDay()
+        + "T"
+        + to
+        + ":00+09:00\",\"expectedDurationMinutes\":30}";
+  }
+
+  protected long submitChange(Cookie cookie, long itemId, String from, String to) throws Exception {
+    return AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    jsonPostAs(itemUrl(itemId) + "/change-requests", changeBody(from, to), cookie))
+                .andExpect(status().isCreated())
+                .andReturn())
+        .get("requestId")
+        .longValue();
+  }
+
+  /** 방문 일정 항목의 시각·결과·확정 근거를 한 번에 읽는다. 바뀌지 않아야 하는 방문을 비교할 때 쓴다. */
+  protected java.util.Map<String, Object> itemSnapshot(long itemId) {
+    return jdbcTemplate.queryForMap(
+        "SELECT id, coordination_id, candidate_property_id, scheduled_start_at, scheduled_end_at,"
+            + " sort_order, result, result_recorded_at, actual_visited_at,"
+            + " result_recorded_by_membership_id, correction_reason, previous_result,"
+            + " confirmed_request_id, travel_starts_at, travel_ends_at FROM visit_schedule_item"
+            + " WHERE id = ?",
+        itemId);
+  }
+
+  protected java.util.Map<String, Object> requestSnapshot(long requestId) {
+    return jdbcTemplate.queryForMap(
+        "SELECT id, status, version, requested_start_at, requested_end_at, request_kind,"
+            + " replaces_schedule_item_id FROM visit_request WHERE id = ?",
+        requestId);
   }
 
   protected long count(String sql, Object... args) {

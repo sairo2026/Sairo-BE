@@ -2,7 +2,6 @@ package com.sairo.be.global.port.toss;
 
 import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.PaymentGatewayUnavailableException;
-import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -10,10 +9,16 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -43,6 +48,7 @@ public class TossPaymentGateway implements PaymentGateway {
       Set.of("API_KEY_ACCESS_DENIED", "UNAUTHORIZED_KEY", "INVALID_API_KEY", "FORBIDDEN_REQUEST");
 
   private final HttpClient httpClient;
+  private final Duration connectTimeout;
   private final ObjectMapper objectMapper;
   private final String baseUrl;
   private final String authorization;
@@ -58,10 +64,8 @@ public class TossPaymentGateway implements PaymentGateway {
                 .encodeToString((properties.secretKey() + ":").getBytes(StandardCharsets.UTF_8));
     this.requestTimeout = orDefault(properties.requestTimeout(), Duration.ofSeconds(15));
     this.approvalTimeout = orDefault(properties.approvalTimeout(), Duration.ofSeconds(65));
-    this.httpClient =
-        HttpClient.newBuilder()
-            .connectTimeout(orDefault(properties.connectTimeout(), Duration.ofSeconds(5)))
-            .build();
+    this.connectTimeout = orDefault(properties.connectTimeout(), Duration.ofSeconds(5));
+    this.httpClient = HttpClient.newBuilder().connectTimeout(connectTimeout).build();
   }
 
   @Override
@@ -121,7 +125,7 @@ public class TossPaymentGateway implements PaymentGateway {
       }
       return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null);
     }
-    return failureOrVerifying(reply, null);
+    return failureOrVerifying("charge", reply, null);
   }
 
   @Override
@@ -143,7 +147,7 @@ public class TossPaymentGateway implements PaymentGateway {
     if ("ALREADY_PROCESSED_PAYMENT".equals(reply.code(""))) {
       return inquire(command.orderId());
     }
-    return failureOrVerifying(reply, command.paymentKey());
+    return failureOrVerifying("confirm", reply, command.paymentKey());
   }
 
   @Override
@@ -166,19 +170,22 @@ public class TossPaymentGateway implements PaymentGateway {
             requestTimeout);
     if (reply.status() == 200) {
       String paymentKey = reply.body().path("paymentKey").asString(command.paymentKey());
-      return new PaymentResult(PaymentStatus.SUCCEEDED, paymentKey, null);
+      List<CancelRecord> cancels = cancels(reply.body());
+      String cancelKey = cancels.isEmpty() ? null : cancels.getLast().transactionKey();
+      return new PaymentResult(
+          PaymentStatus.SUCCEEDED, cancelKey == null ? paymentKey : cancelKey, null);
     }
-    return failureOrVerifying(reply, command.paymentKey());
+    return failureOrVerifying("cancel", reply, command.paymentKey());
   }
 
   @Override
   public PaymentResult inquire(String orderId) {
     Reply reply = send(newRequest("/v1/payments/orders/" + encode(orderId), requestTimeout).GET());
     if (reply.status() == 404) {
-      return new PaymentResult(PaymentStatus.FAILED, null, "NOT_FOUND");
+      return new PaymentResult(PaymentStatus.FAILED, null, ORDER_NOT_FOUND);
     }
     if (reply.status() != 200) {
-      return failureOrVerifying(reply, null);
+      return failureOrVerifying("inquire", reply, null);
     }
     String status = reply.body().path("status").asString("");
     String paymentKey = reply.body().path("paymentKey").asString(null);
@@ -198,13 +205,19 @@ public class TossPaymentGateway implements PaymentGateway {
       return new TransactionSnapshot(PaymentStatus.FAILED, null, null);
     }
     if (reply.status() != 200) {
+      if (reply.isAccessPolicyDenied()) {
+        logAccessPolicyDenied("lookup", reply);
+      } else {
+        logUndetermined("lookup", reply);
+      }
       return new TransactionSnapshot(PaymentStatus.VERIFYING, null, null);
     }
     String status = reply.body().path("status").asString("");
     if (APPROVED_STATUSES.contains(status)) {
       long total = reply.body().path("totalAmount").asLong(0);
       long balance = reply.body().path("balanceAmount").asLong(total);
-      return new TransactionSnapshot(PaymentStatus.SUCCEEDED, total, total - balance);
+      return new TransactionSnapshot(
+          PaymentStatus.SUCCEEDED, total, total - balance, cancels(reply.body()));
     }
     if (FAILED_PAYMENT_STATUSES.contains(status)) {
       return new TransactionSnapshot(PaymentStatus.FAILED, null, null);
@@ -212,24 +225,56 @@ public class TossPaymentGateway implements PaymentGateway {
     return new TransactionSnapshot(PaymentStatus.VERIFYING, null, null);
   }
 
-  private PaymentResult failureOrVerifying(Reply reply, String paymentKey) {
+  /**
+   * 결제 객체의 cancels 가운데 완료된 취소만 순서대로 돌려준다. 토스 문서의 cancelStatus는 DONE만 완료다. 빌링 결제는 cancelRequestId가 늘
+   * null이고 멱등키도 응답에 없으므로, 요청 때 보낸 cancelReason을 함께 담아 환불별로 가릴 수 있게 한다.
+   */
+  private static List<CancelRecord> cancels(JsonNode payment) {
+    List<CancelRecord> cancels = new ArrayList<>();
+    for (JsonNode cancel : payment.path("cancels")) {
+      String cancelStatus = cancel.path("cancelStatus").asString("DONE");
+      if (!"DONE".equals(cancelStatus)) {
+        continue;
+      }
+      String transactionKey = cancel.path("transactionKey").asString("");
+      String reason = cancel.path("cancelReason").asString("");
+      cancels.add(
+          new CancelRecord(
+              cancel.path("cancelAmount").asLong(0),
+              transactionKey.isBlank() ? null : transactionKey,
+              reason.isBlank() ? null : reason));
+    }
+    return cancels;
+  }
+
+  private PaymentResult failureOrVerifying(String operation, Reply reply, String paymentKey) {
     if (reply.isAccessPolicyDenied()) {
-      logAccessPolicyDenied("payment", reply);
+      logAccessPolicyDenied(operation, reply);
+      return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null);
     }
     boolean undetermined =
-        reply.isAccessPolicyDenied()
-            || reply.status() >= 500
+        reply.status() >= 500
             || reply.status() == 429
             || UNDETERMINED_CODES.contains(reply.code(""));
     if (undetermined) {
+      logUndetermined(operation, reply);
       return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null);
     }
     return new PaymentResult(PaymentStatus.FAILED, paymentKey, reply.code("UNKNOWN"));
   }
 
+  /** 서버 오류·요청 과다·처리 중 응답처럼 결과를 알 수 없는 응답이다. 결제 키·주문 번호·응답 본문은 남기지 않는다. */
+  private static void logUndetermined(String operation, Reply reply) {
+    log.warn(
+        "Toss API response undetermined: operation={}, status={}, reason={}",
+        operation,
+        reply.status(),
+        reply.code("UNKNOWN"));
+  }
+
   private static void logAccessPolicyDenied(String operation, Reply reply) {
     log.error(
-        "Toss API key access policy denied: operation={}, status={}, code={}, message={}",
+        "Toss API key access policy denied: operation={}, status={}, reason={}, message={}",
         operation,
         reply.status(),
         reply.code("UNKNOWN"),
@@ -255,14 +300,26 @@ public class TossPaymentGateway implements PaymentGateway {
         .header("Accept", "application/json");
   }
 
+  /**
+   * 요청을 보내고 응답 본문까지 받는다. HttpRequest의 시간 제한은 응답 헤더까지만 걸리므로, 본문 수신까지 포함한 전체 대기를 연결 제한과 요청 제한을 더한
+   * 시간으로 묶는다. 넘기면 요청을 취소하고 결과를 모르는 실패로 던진다. 환불 취소는 이 호출을 청구서 잠금과 DB 트랜잭션 안에서 하므로 상한이 없으면 잠금과 연결이 계속
+   * 묶인다.
+   */
   private Reply send(HttpRequest.Builder builder) {
+    HttpRequest request = builder.build();
+    Duration total = connectTimeout.plus(request.timeout().orElse(requestTimeout));
+    CompletableFuture<HttpResponse<String>> pending =
+        httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString());
     try {
-      HttpResponse<String> response =
-          httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+      HttpResponse<String> response = pending.get(total.toMillis(), TimeUnit.MILLISECONDS);
       return new Reply(response.statusCode(), parse(response.body()));
-    } catch (IOException e) {
-      throw new TossGatewayException("payment gateway call failed", e);
+    } catch (TimeoutException e) {
+      pending.cancel(true);
+      throw new TossGatewayException("payment gateway call timed out", e);
+    } catch (ExecutionException e) {
+      throw new TossGatewayException("payment gateway call failed", e.getCause());
     } catch (InterruptedException e) {
+      pending.cancel(true);
       Thread.currentThread().interrupt();
       throw new TossGatewayException("payment gateway call interrupted", e);
     }

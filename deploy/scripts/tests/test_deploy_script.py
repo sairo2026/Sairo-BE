@@ -4,6 +4,8 @@
 Runs with the stdlib only. Needs bash and jq on PATH. Invoke directly:
 `python3 deploy/scripts/tests/test_deploy_script.py -v`
 """
+import base64
+import gzip
 import json
 import os
 import shutil
@@ -16,6 +18,8 @@ DEPLOY_SCRIPT = Path(__file__).resolve().parents[2] / "deploy.sh"
 NEW_TAG = "a" * 40
 OLD_TAG = "b" * 40
 REPO = "632154834220.dkr.ecr.ap-northeast-2.amazonaws.com/sairo-be"
+# 2026-12-01 00:00 KST, when the purchase terms 1.1 revision is in force (V40).
+CONSENT_RULE_IN_FORCE_EPOCH = 1796050800
 
 AWS_STUB = """#!/usr/bin/env bash
 case "$1" in
@@ -43,6 +47,9 @@ case "$*" in
   "inspect --format {{.Image}} "*)
     if [ -f "${STUB_DIR}/wrong-image-id" ]; then echo sha256:other-image
     else echo sha256:stub-image; fi ;;
+  "image inspect --format {{index .Config.Labels "*)
+    last="${*: -1}"
+    if [ ! -f "${STUB_DIR}/unlabelled-${last##*:}" ]; then echo reconsent-aware; fi ;;
   "image inspect --format {{.Id}} "*) echo sha256:stub-image ;;
   "image inspect --format {{range .RepoDigests}}{{println .}}{{end}} "*)
     echo 'example.invalid/other@sha256:foreign-digest'
@@ -342,6 +349,80 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertNotIn("rolling back", result.stdout)
 
+    def test_image_without_consent_rule_is_refused_once_the_revision_is_in_force(self):
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"unlabelled-{NEW_TAG}").touch()
+
+        result = self.run_deploy(
+            extra_env={"SAIRO_DEPLOY_NOW_EPOCH": str(CONSENT_RULE_IN_FORCE_EPOCH)}
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("predates the reconsent-aware purchase consent check", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+        self.assertNotIn("up -d", self.docker_log())
+
+    def test_image_without_consent_rule_is_allowed_before_the_revision_and_any_labelled_deploy(self):
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"unlabelled-{NEW_TAG}").touch()
+
+        result = self.run_deploy(
+            extra_env={"SAIRO_DEPLOY_NOW_EPOCH": str(CONSENT_RULE_IN_FORCE_EPOCH - 1)}
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.deploy_dir / "consent-rule-required").exists())
+
+    def test_healthy_labelled_deploy_makes_later_unlabelled_images_refused(self):
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        early = {"SAIRO_DEPLOY_NOW_EPOCH": str(CONSENT_RULE_IN_FORCE_EPOCH - 1)}
+
+        first = self.run_deploy(extra_env=early)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue((self.deploy_dir / "consent-rule-required").exists())
+
+        (self.stub / f"unlabelled-{OLD_TAG}").touch()
+        second = self.run_deploy(tag=OLD_TAG, extra_env=early)
+
+        self.assertEqual(second.returncode, 1)
+        self.assertIn("predates the reconsent-aware purchase consent check", second.stderr)
+        self.assertEqual(self.read("last-good-tag"), NEW_TAG)
+
+    def test_override_allows_an_image_without_consent_rule(self):
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"unlabelled-{NEW_TAG}").touch()
+
+        result = self.run_deploy(
+            extra_env={
+                "SAIRO_DEPLOY_NOW_EPOCH": str(CONSENT_RULE_IN_FORCE_EPOCH),
+                "ALLOW_PRE_CONSENT_RULE_IMAGE": "true",
+            }
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("allowed by ALLOW_PRE_CONSENT_RULE_IMAGE", result.stderr)
+
+    def test_automatic_rollback_to_an_image_without_consent_rule_is_refused(self):
+        (self.deploy_dir / "last-good-tag").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.deploy_dir / "last-good-verified").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.stub / f"unlabelled-{OLD_TAG}").touch()
+        self.set_healthy(OLD_TAG)
+
+        result = self.run_deploy(
+            extra_env={"SAIRO_DEPLOY_NOW_EPOCH": str(CONSENT_RULE_IN_FORCE_EPOCH)}
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"automatic rollback to {OLD_TAG} refused", result.stderr)
+        self.assertNotIn(f"IMAGE_TAG={OLD_TAG} compose", self.docker_log())
+        self.assertEqual((self.stub / "current-tag").read_text(encoding="utf-8").strip(), NEW_TAG)
+
+    def test_invalid_deploy_clock_override_is_rejected(self):
+        result = self.run_deploy(extra_env={"SAIRO_DEPLOY_NOW_EPOCH": "soon"})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("SAIRO_DEPLOY_NOW_EPOCH must be", result.stderr)
+
     def test_default_health_wait_allows_sixty_attempts(self):
         self.set_healthy()
 
@@ -454,6 +535,53 @@ class DeployScriptTests(unittest.TestCase):
         self.assertFalse(
             any(line.startswith("SAIRO_CLIENT_IP_EDGE_TOKEN") for line in self.read_env_lines())
         )
+
+    def test_terms_source_base_url_defaults_to_the_production_frontend(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy(extra_env={"SAIRO_TERMS_SOURCE_BASE_URL": ""})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_TERMS_SOURCE_BASE_URL=https://app.sairo.agency", self.read_env_lines())
+
+    def test_terms_source_base_url_from_the_calling_environment_is_delivered(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy(
+            extra_env={"SAIRO_TERMS_SOURCE_BASE_URL": "https://staging.example.invalid"}
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_TERMS_SOURCE_BASE_URL=https://staging.example.invalid", lines)
+        self.assertEqual(
+            sum(line.startswith("SAIRO_TERMS_SOURCE_BASE_URL=") for line in lines), 1
+        )
+
+    def test_manual_terms_source_base_url_in_app_env_survives_the_rewrite(self):
+        self.set_healthy(NEW_TAG)
+        env_dir = self.deploy_dir / "env"
+        env_dir.mkdir()
+        (env_dir / "app.env").write_text(
+            "DB_HOST=old\nSAIRO_TERMS_SOURCE_BASE_URL=https://manual.example.invalid\n",
+            encoding="utf-8",
+        )
+
+        result = self.run_deploy(extra_env={"SAIRO_TERMS_SOURCE_BASE_URL": ""})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_TERMS_SOURCE_BASE_URL=https://manual.example.invalid", lines)
+        self.assertNotIn("DB_HOST=old", lines)
+
+    def test_invalid_terms_source_base_url_is_rejected_before_deploying(self):
+        for value in ("http://app.sairo.agency", "https://app.sairo.agency/?x=1", "app.sairo.agency"):
+            with self.subTest(value=value):
+                result = self.run_deploy(extra_env={"SAIRO_TERMS_SOURCE_BASE_URL": value})
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("SAIRO_TERMS_SOURCE_BASE_URL must be", result.stderr)
+                self.assertNotIn("run --rm migrate", self.docker_log())
 
     def test_short_edge_token_is_rejected_before_deploying(self):
         self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, "edgeToken": "short"})
@@ -933,6 +1061,37 @@ class DeployScriptTests(unittest.TestCase):
         )
         self.assertIn("keeps serving the previous version", result.stderr)
 
+    def test_unready_new_slot_warns_when_the_live_slot_lacks_the_consent_rule_in_force(self):
+        self.prepare_managed_nginx(port="8080")
+        (self.deploy_dir / "last-good-tag").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.deploy_dir / "last-good-verified").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.stub / f"unlabelled-{OLD_TAG}").touch()
+        self.set_healthy(OLD_TAG)
+
+        result = self.run_deploy(
+            extra_env={"SAIRO_DEPLOY_NOW_EPOCH": str(CONSENT_RULE_IN_FORCE_EPOCH)}
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            (self.stub / "running-api").read_text(encoding="utf-8").strip(), OLD_TAG
+        )
+        self.assertIn("keeps serving the previous version", result.stderr)
+        self.assertIn("ACTION REQUIRED", result.stderr)
+
+    def test_unready_new_slot_does_not_warn_when_the_live_slot_has_the_consent_rule(self):
+        self.prepare_managed_nginx(port="8080")
+        (self.deploy_dir / "last-good-tag").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.deploy_dir / "last-good-verified").write_text(OLD_TAG + "\n", encoding="utf-8")
+        self.set_healthy(OLD_TAG)
+
+        result = self.run_deploy(
+            extra_env={"SAIRO_DEPLOY_NOW_EPOCH": str(CONSENT_RULE_IN_FORCE_EPOCH)}
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("ACTION REQUIRED", result.stderr)
+
     def test_unready_new_slot_does_not_prune(self):
         self.prepare_managed_nginx(port="8080")
         self.set_healthy(OLD_TAG)
@@ -1103,6 +1262,84 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.stopped(), [["api", "api-alt"]])
         self.assertNotIn("up -d", self.docker_log())
+
+
+SSM_DOCUMENT = DEPLOY_SCRIPT.parent / "ssm-document.yml"
+
+
+class SsmDocumentTests(unittest.TestCase):
+    """Runs the SSM document's install commands against a temp install dir.
+
+    docker is stubbed and the final exec is replaced by a line that records the
+    tag, so nothing is deployed.
+    """
+
+    def run_install(self, payload):
+        tmp = Path(tempfile.mkdtemp(prefix="ssm-install-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        installed = tmp / "deploy.sh"
+        installed.write_bytes(b"#!/usr/bin/env bash\necho installed-before\n")
+        compose = DEPLOY_SCRIPT.parent / "docker-compose.prod.yml"
+        commands = [
+            line[len("        - "):]
+            for line in SSM_DOCUMENT.read_text(encoding="utf-8").splitlines()
+            if line.startswith("        - ")
+        ]
+        self.assertTrue(commands[0].startswith("set -eu"))
+        self.assertTrue(commands[-1].startswith("exec "))
+        commands = [
+            f'install_dir="{tmp.as_posix()}"' if c.startswith("install_dir=") else c
+            for c in commands
+        ]
+        commands[-1] = 'echo "WOULD_EXEC ${install_dir}/deploy.sh {{ imageTag }}"'
+        script = "docker() { return 0; }\n" + "\n".join(commands) + "\n"
+        script = (
+            script.replace("{{ imageTag }}", NEW_TAG)
+            .replace("{{ deployScriptGzipBase64 }}", base64.b64encode(gzip.compress(payload)).decode())
+            .replace("{{ composeGzipBase64 }}", base64.b64encode(gzip.compress(compose.read_bytes())).decode())
+        )
+        script_file = tmp / "ssm-install.sh"
+        script_file.write_text(script, encoding="utf-8", newline="\n")
+        result = subprocess.run(
+            [shutil.which("bash") or "bash", script_file.as_posix()],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        return result, installed.read_bytes()
+
+    def test_current_deploy_script_is_installed_and_executed(self):
+        payload = DEPLOY_SCRIPT.read_bytes()
+
+        result, installed = self.run_install(payload)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(installed, payload)
+        self.assertIn("WOULD_EXEC", result.stdout)
+        self.assertIn(NEW_TAG, result.stdout)
+
+    def test_deploy_script_without_the_consent_guard_is_refused_and_not_installed(self):
+        old_style = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+        old_style = old_style.replace('CONSENT_RULE_LABEL="agency.sairo.purchase-consent-rule"', "")
+        old_style = old_style.replace('consent_rule_allows "${IMAGE_TAG}"', "true")
+
+        result, installed = self.run_install(old_style.encode("utf-8"))
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("purchase consent image guard", result.stderr)
+        self.assertNotIn("WOULD_EXEC", result.stdout)
+        self.assertEqual(installed, b"#!/usr/bin/env bash\necho installed-before\n")
+
+    def test_script_keeping_the_label_but_skipping_the_deploy_check_is_refused(self):
+        partial = DEPLOY_SCRIPT.read_text(encoding="utf-8").replace(
+            'consent_rule_allows "${IMAGE_TAG}"', "true"
+        )
+
+        result, _ = self.run_install(partial.encode("utf-8"))
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("WOULD_EXEC", result.stdout)
 
 
 COMPOSE_FILE = DEPLOY_SCRIPT.parent / "docker-compose.prod.yml"

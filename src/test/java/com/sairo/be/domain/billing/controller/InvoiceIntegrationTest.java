@@ -200,9 +200,9 @@ class InvoiceIntegrationTest extends BillingIntegrationTestBase {
         .andExpect(jsonPath("$.attempts[0].pgOrderId").value("ORD-20270701-01"))
         .andExpect(jsonPath("$.attempts[0].result").value("FAILED"))
         .andExpect(jsonPath("$.attempts[0].failureCategory").value("INSUFFICIENT_FUNDS"))
-        .andExpect(jsonPath("$.attempts[0].pgTransactionId").value(nullValue()))
+        .andExpect(jsonPath("$.attempts[0].pgTransactionId").doesNotExist())
         .andExpect(jsonPath("$.attempts[0].receiptUrl").value(nullValue()))
-        .andExpect(jsonPath("$.attempts[1].pgTransactionId").value("toss_abc"))
+        .andExpect(jsonPath("$.attempts[1].pgTransactionId").doesNotExist())
         .andExpect(
             jsonPath("$.attempts[1].receiptUrl")
                 .value("https://dashboard.tosspayments.com/sales-slip?transactionId=example"))
