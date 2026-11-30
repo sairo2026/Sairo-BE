@@ -181,7 +181,7 @@ public class RefundProcessingService {
    * <p>처리 중으로 바꾼 것을 먼저 커밋한 뒤, PG 취소는 청구서 잠금을 다시 잡은 트랜잭션 안에서 보내고 결과도 그 트랜잭션에서 반영한다. 멈춘 처리 중 환불을 확인
    * 중으로 옮기는 배치, 확인 중 확정, 다시 열기, 수동 완료가 모두 같은 잠금을 쓰므로 보내는 동안에는 그 환불을 실패로 닫거나 다시 열 수 없다. 잠금을 잡았을 때 이미
    * 처리 중이 아니거나 멱등키가 바뀌었으면 보내지 않는다. 그래서 멈췄다가 늦게 재개된 요청이 다시 열어 새 키로 보낸 취소와 겹쳐 두 번 취소되지 않는다. 잠금을 쥐는
-   * 시간은 토스 연결·응답 제한(5초·15초)으로 묶인다.
+   * 시간은 토스 호출의 전체 대기 상한(연결 제한 5초와 요청 제한 15초를 더한 20초, 응답 본문 수신 포함)으로 묶인다.
    */
   public RefundRequest execute(long refundId, long operatorId) {
     Prepared prepared = transactionTemplate.execute(status -> prepare(refundId, operatorId));

@@ -274,7 +274,7 @@ class TossPaymentGatewayTest {
           exchange.getResponseBody().write("{\"status\":".getBytes(StandardCharsets.UTF_8));
           exchange.getResponseBody().flush();
           try {
-            Thread.sleep(30_000);
+            Thread.sleep(12_000);
           } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
           }
@@ -290,8 +290,8 @@ class TossPaymentGatewayTest {
               () -> stalled.cancel(new CancelCommand("pay-1", "사이로 구독 이용료 환불", 1_000L, "idem-1")))
           .isInstanceOf(TossGatewayException.class);
 
-      // 연결 제한 기본 5초 + 요청 제한 1초를 넘기지 않는다. 상한이 없으면 서버가 30초 동안 붙잡는다.
-      assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(10));
+      // 이 시험 설정의 연결 제한 1초 + 요청 제한 2초 = 3초 안에 끝난다. 상한이 없으면 서버가 12초 동안 붙잡는다.
+      assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(8));
     } finally {
       stalling.stop(0);
     }
