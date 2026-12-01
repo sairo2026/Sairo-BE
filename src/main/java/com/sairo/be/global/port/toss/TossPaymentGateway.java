@@ -226,7 +226,7 @@ public class TossPaymentGateway implements PaymentGateway {
     return new TransactionSnapshot(PaymentStatus.VERIFYING, null, null);
   }
 
-  /** 한 페이지에 읽는 거래 수와 읽는 페이지 상한이다. 상한을 넘으면 다 읽지 못한 것이므로 null로 알린다. */
+  /** 한 페이지에 읽는 거래 수와 읽는 페이지 상한이다. 상한에 닿거나 커서가 나아가지 않으면 다 읽지 못한 것이므로 예외로 알려 대사를 실패로 남긴다. */
   static final int TRANSACTION_PAGE_SIZE = 1000;
 
   static final int TRANSACTION_MAX_PAGES = 20;
@@ -258,6 +258,7 @@ public class TossPaymentGateway implements PaymentGateway {
         throw new TossGatewayException("transactions list failed: status=" + reply.status());
       }
       JsonNode items = reply.body();
+      String pageStart = after;
       int count = 0;
       for (JsonNode item : items) {
         count++;
@@ -280,9 +281,13 @@ public class TossPaymentGateway implements PaymentGateway {
       if (count < TRANSACTION_PAGE_SIZE) {
         return all;
       }
+      if (after == null || after.equals(pageStart)) {
+        log.warn("Toss transactions list cursor did not advance: page={}", page);
+        throw new TossGatewayException("transactions list cursor did not advance");
+      }
     }
     log.warn("Toss transactions list exceeded the page limit: pages={}", TRANSACTION_MAX_PAGES);
-    return null;
+    throw new TossGatewayException("transactions list exceeded the page limit");
   }
 
   private static Instant transactedAt(String raw) {

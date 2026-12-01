@@ -163,6 +163,9 @@ class RefundPgCheckIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.cancels()).hasSize(cancels);
     assertThat(refundStatus(refundId)).isEqualTo("APPROVED");
     assertThat(auditCount("REFUND_EXECUTE_BLOCKED")).isEqualTo(1);
+    assertThat(auditDetail("REFUND_EXECUTE_BLOCKED"))
+        .contains("새 취소를 보내지 않음")
+        .doesNotContain("다시 열지 않음");
   }
 
   @Test
@@ -182,6 +185,9 @@ class RefundPgCheckIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.cancels()).hasSize(cancels);
     assertThat(refundStatus(refundId)).isEqualTo("COMPLETED");
     assertThat(auditCount("REFUND_EXECUTE_PG_COMPLETED")).isEqualTo(1);
+    assertThat(auditDetail("REFUND_EXECUTE_PG_COMPLETED"))
+        .contains("APPROVED -> COMPLETED")
+        .doesNotContain("FAILED -> COMPLETED");
   }
 
   @Test
@@ -318,5 +324,12 @@ class RefundPgCheckIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.cancels()).hasSize(cancels);
     assertThat(refundStatus(refundId)).isEqualTo("APPROVED");
     assertThat(auditCount("REFUND_EXECUTE_PG_COMPLETED")).isZero();
+  }
+
+  private String auditDetail(String actionType) {
+    return jdbcTemplate.queryForObject(
+        "SELECT detail FROM ops_audit_log WHERE action_type = ? ORDER BY id DESC LIMIT 1",
+        String.class,
+        actionType);
   }
 }

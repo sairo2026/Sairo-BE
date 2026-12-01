@@ -121,8 +121,26 @@ public class BillingReconciliationService {
               : lookup(refund.orderId());
       entries.add(refundEntry(refund, snapshot));
     }
+    List<Entry> distinct = distinct(entries);
     transactionTemplate.executeWithoutResult(
-        status -> entries.forEach(entry -> insert(businessDate, entry)));
+        status -> distinct.forEach(entry -> insert(businessDate, entry)));
+  }
+
+  /** 한 대사 안에서 같은 주문·환불·상태·금액의 항목은 한 번만 남긴다. 31일 재조회와 확인 중 재조회가 같은 차이를 함께 찾을 수 있다. */
+  static List<Entry> distinct(List<Entry> entries) {
+    java.util.Map<List<Object>, Entry> unique = new java.util.LinkedHashMap<>();
+    for (Entry entry : entries) {
+      unique.putIfAbsent(
+          java.util.Arrays.asList(
+              entry.orderId(),
+              entry.invoiceId(),
+              entry.refundId(),
+              entry.status(),
+              entry.internalAmount(),
+              entry.pgAmount()),
+          entry);
+    }
+    return new java.util.ArrayList<>(unique.values());
   }
 
   /**
@@ -200,7 +218,8 @@ public class BillingReconciliationService {
                 null,
                 "MATCHED");
       }
-      if (!"VERIFYING".equals(entry.status())) {
+      boolean repeatedMismatch = "AMOUNT_MISMATCH".equals(entry.status()) && alreadyReported(entry);
+      if (!"VERIFYING".equals(entry.status()) && !repeatedMismatch) {
         confirmed.add(entry);
       }
     }

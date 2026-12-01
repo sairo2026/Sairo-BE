@@ -287,7 +287,7 @@ public class OpsBillingService {
                         : "REFUND_EXECUTE_BLOCKED",
                     "REFUND_REQUEST",
                     refundId,
-                    reopenDetail("재실행 전 PG 조회", check),
+                    pgCheckDetail(true, "재실행 전 PG 조회", check),
                     clock.instant()));
     auditLog.insert(
         operatorId,
@@ -327,7 +327,7 @@ public class OpsBillingService {
                     reopenAction(check.decision()),
                     "REFUND_REQUEST",
                     refundId,
-                    reopenDetail(reason, check),
+                    pgCheckDetail(false, reason, check),
                     clock.instant()));
     return switch (result.decision()) {
       case SAFE -> new RefundReprocessResponse(refundId, "APPROVED");
@@ -344,7 +344,7 @@ public class OpsBillingService {
     };
   }
 
-  private static String reopenDetail(String reason, PgCheckResult check) {
+  private static String pgCheckDetail(boolean executing, String reason, PgCheckResult check) {
     String pg =
         "PG 조회 "
             + check.decision().name()
@@ -366,8 +366,16 @@ public class OpsBillingService {
               + ". 이전 실패 사유: "
               + check.previousFailureReason();
       case ALREADY_CANCELED ->
-          "FAILED -> COMPLETED. PG에 이 환불의 취소가 이미 있어 다시 열지 않고 완료로 닫음. 사유: " + reason + ". " + pg;
-      default -> "다시 열지 않음. 사유: " + reason + ". " + pg;
+          executing
+              ? "APPROVED -> COMPLETED. PG에 이 환불의 취소가 이미 있어 새 취소를 보내지 않고 완료로 닫음. 사유: "
+                  + reason
+                  + ". "
+                  + pg
+              : "FAILED -> COMPLETED. PG에 이 환불의 취소가 이미 있어 다시 열지 않고 완료로 닫음. 사유: "
+                  + reason
+                  + ". "
+                  + pg;
+      default -> (executing ? "새 취소를 보내지 않음. 사유: " : "다시 열지 않음. 사유: ") + reason + ". " + pg;
     };
   }
 

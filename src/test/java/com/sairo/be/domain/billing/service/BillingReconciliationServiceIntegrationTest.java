@@ -482,4 +482,29 @@ class BillingReconciliationServiceIntegrationTest extends AuthIntegrationTestBas
         .extracting(row -> row.get("refund_request_id") + ":" + row.get("status"))
         .containsExactly(refund + ":MATCHED");
   }
+
+  @Test
+  void 확인_중_재조회와_31일_재조회가_같은_차이를_함께_찾아도_한_번만_남긴다() {
+    long known = invoice(33_000);
+    attempt(known, "SUCCESS", "ORDER-D1", DAY_START.minus(Duration.ofDays(3)));
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, office_id, internal_amount, pg_amount, status) VALUES"
+            + " (DATE '2027-01-03', 'PG_QUERY', 'ORDER-D1', ?, ?, 33000, NULL, 'VERIFYING')",
+        known,
+        owner.office().getId());
+    gateway.recordApproval("ORDER-D1", "pk-d1", 33_000);
+    gateway.cancel(new CancelCommand("pk-d1", "PG 관리자 화면 취소", 9_000L, null));
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("ORDER-D1:AMOUNT_MISMATCH");
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE pg_order_id = 'ORDER-D1'"
+                    + " AND status = 'AMOUNT_MISMATCH'"))
+        .isEqualTo(1);
+  }
 }

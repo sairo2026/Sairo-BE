@@ -35,8 +35,8 @@ public interface PaymentGateway {
   }
 
   /**
-   * 기간 안의 PG 거래 목록이다. 내부 기록 없는 PG 거래를 찾는 대사에 쓴다. 조회를 지원하지 않거나 한 번에 다 읽지 못하면 null이다. 조회가 실패하면 예외를
-   * 던진다.
+   * 기간 안의 PG 거래 목록이다. 내부 기록 없는 PG 거래를 찾는 대사에 쓴다. 조회를 지원하지 않으면 null이다. 조회에 실패하거나 한도에 닿아 끝까지 읽지 못하면
+   * 일부만 돌려주지 않고 예외를 던진다.
    */
   default List<ListedTransaction> listTransactions(Instant from, Instant to) {
     return null;
