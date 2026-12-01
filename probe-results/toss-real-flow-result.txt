@@ -1,0 +1,11 @@
+1 실제 테스트 결제 3,000원 승인
+2 이전 요청은 PG에서 성공했지만 내부는 실패로 남은 환불 R1(1,000원) 준비
+3 R1 다시 열기: 완료로 닫음, PG 취소 누계 1000 취소 내역 1 (새 취소 없음 기대: 1,000/1)
+4 R2(500원) 미취소 확인 후 다시 열기·실행: PG 취소 누계 1500 취소 내역 2 (기대 1,500/2)
+5 R2 중복 실행 시도: 거절, PG 취소 누계 1500 (변화 없음 기대 1,500)
+6 두 번째 결제 2,000원 승인 후 SAIRO 밖에서 700원 직접 취소
+7 직접 취소가 있는 결제의 환불 R3 다시 열기: 막힘 UNATTRIBUTED, PG 취소 누계 700 (변화 없음 기대 700)
+8 거래 대사 실행: 항목 11건 → PG_ONLY(1caa33_probe-order…) PG_ONLY(1caa33_probe-order…) PG_ONLY(SAIRO-1-1-51634930…) PG_ONLY(SAIRO-1-1-f2dc75ff…) PG_ONLY(SAIRO-1-1-5635c694…) PG_ONLY(SAIRO-2-1-042172d6…) PG_ONLY(1caa33_probe-order…) MATCHED(SAIRO-1-1-ee0f9d07…) AMOUNT_MISMATCH(SAIRO-2-1-2d9008f4…) MATCHED(SAIRO-1-1-ee0f9d07… 환불) MATCHED(SAIRO-1-1-ee0f9d07… 환불) 
+9 PG에만 있는 거래 탐지: 7건 (이전 시험 주문들 — 이 DB에 기록이 없어 탐지됨)
+10 경보 점검(80시간 뒤 시점): 경보 16건, 장애 건 개설 16건
+결과: 모든 단언 통과

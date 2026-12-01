@@ -1,0 +1,15 @@
+1 최초 점검: 경보 1 발송 1 장애 개설 1
+2 5분 뒤 재점검: 발송 0 장애 개설 0 (중복 방지 기대 0/0)
+3 25시간 뒤(높음 24시간 주기): 발송 1 장애 개설 0 (기대 1/0)
+4 열린 장애 건: 1
+5 해결 뒤 점검: 복구 1 (기대 1)
+6 복구 뒤 재점검: 경보 0 발송 0 복구 0
+7 장애 목록: 열린 건 0 상태 RECOVERED
+8 Resend로 보낸 메일 수: 3 (기대 3: 최초·재발송·복구)
+9.1 메일 1 전달 상태(Resend last_event): unknown
+실패: AssertionError 
+Expecting actual:
+  "unknown"
+to be in:
+  ["delivered", "sent", "opened", "clicked"]
+

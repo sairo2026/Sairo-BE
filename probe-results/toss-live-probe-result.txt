@@ -1,0 +1,23 @@
+1 빌링키 발급(카드 직접 입력, 테스트): 성공
+2 최초 결제 1,000원: SUCCEEDED
+3 같은 멱등키 결제 재요청: SUCCEEDED
+4 결제 직후 조회: SUCCEEDED 승인 1000 취소 0 취소내역 0
+5 취소 전 판정(R9001 300원): SAFE (기대 SAFE)
+6 부분 환불 300원: SUCCEEDED
+7 같은 멱등키 취소 재요청: SUCCEEDED
+8 부분 환불 뒤 조회: 승인 1000 취소 300 취소내역 1 사유에 참조 포함 true
+9 이미 취소된 R9001 재실행 판정(내부 완료 0): ALREADY_CANCELED (기대 UNATTRIBUTED 또는 ALREADY_CANCELED)
+10 다른 환불 R9002 판정(내부 완료 0, PG 취소 300): UNATTRIBUTED (기대 UNATTRIBUTED)
+11 R9002 판정(내부 완료 300 반영): SAFE (기대 SAFE)
+12 부분 환불 200원: SUCCEEDED
+13 두 번째 환불 뒤 조회: 취소 500 취소내역 2
+14 잔액 초과 취소(900원, 잔액 500원): FAILED 코드 NOT_CANCELABLE_AMOUNT
+15 잔액 초과 환불 판정: INSUFFICIENT_PG_BALANCE (기대 INSUFFICIENT_PG_BALANCE)
+16 남은 전액 환불 500원: SUCCEEDED
+17 전액 환불 뒤 조회: 상태 SUCCEEDED 승인 1000 취소 1000 취소내역 3
+18 주문 조회(inquire) 전액 환불 후: VERIFYING 코드 null
+19 없는 주문 조회: FAILED
+20 거래 목록: 전체 23건, 이 주문 4건 [DONE:1000, PARTIAL_CANCELED:300, PARTIAL_CANCELED:200, PARTIAL_CANCELED:500]
+21 잘못된 금액(0원) 결제: FAILED 코드 NOT_SUPPORTED_CARD_TYPE
+22 빌링키 삭제 정리: 완료
+결과: 모든 계약 단언 통과
