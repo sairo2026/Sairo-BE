@@ -41,6 +41,7 @@ class RefundPgCheckIntegrationTest extends OpsConsoleTestBase {
   private BillingFixtures fixtures;
   private TestData.Staff owner;
   private Cookie billingSession;
+  private Operator billing;
   private long subscriptionId;
   private long consentId;
   private long eventSequence;
@@ -49,7 +50,8 @@ class RefundPgCheckIntegrationTest extends OpsConsoleTestBase {
   void setUp() {
     paymentGateway.reset();
     fixtures = new BillingFixtures(jdbcTemplate);
-    billingSession = sessionOf(operator("박결제", OperatorRole.BILLING));
+    billing = operator("박결제", OperatorRole.BILLING);
+    billingSession = sessionOf(billing);
     owner = staff(OfficeMembershipRole.OWNER);
     fixtures.purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
     Instant now = Instant.now();
@@ -260,5 +262,60 @@ class RefundPgCheckIntegrationTest extends OpsConsoleTestBase {
   private String refundStatus(long refundId) {
     return jdbcTemplate.queryForObject(
         "SELECT status FROM refund_request WHERE id = ?", String.class, refundId);
+  }
+  @Test
+  void 다시_열린_환불을_실행할_때_같은_청구서의_다른_환불이_처리_중이면_PG_조회_없이_막고_감사를_남긴다() throws Exception {
+    long invoiceId = paidInvoice(30_000, true);
+    long refundId = failedRefund(invoiceId, 5_000);
+    stepUp(billingSession);
+    post(REFUNDS + "/" + refundId + "/reopen", REOPEN_BODY, billingSession)
+        .andExpect(status().isOk());
+    jdbcTemplate.update(
+        "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
+            + " reason_event_id, status, refund_amount, pg_idempotency_key, pg_requested_at)"
+            + " VALUES (?, ?, 'SERVICE_FAILURE', 'SERVICE_INCIDENT', ?, 'PROCESSING', 1000, ?, ?)",
+        owner.office().getId(),
+        invoiceId,
+        ++eventSequence,
+        UUID.randomUUID().toString(),
+        Timestamp.from(Instant.now()));
+    int cancels = paymentGateway.cancels().size();
+
+    post(REFUNDS + "/" + refundId + "/execute", "", billingSession)
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("REFUND_VERIFICATION_PENDING"))
+        .andExpect(jsonPath("$.pgCheck").value("OTHER_UNSETTLED"));
+
+    assertThat(paymentGateway.cancels()).hasSize(cancels);
+    assertThat(refundStatus(refundId)).isEqualTo("APPROVED");
+    assertThat(auditCount("REFUND_EXECUTE_BLOCKED")).isEqualTo(1);
+  }
+
+  @Test
+  void 정책_외_보상을_승인한_운영자가_다시_열린_환불을_실행하면_PG_조회_전에_자기_승인으로_막는다() throws Exception {
+    long invoiceId = paidInvoice(30_000, true);
+    long refundId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
+                + " reason_event_id, status, refund_amount, pg_requested_at,"
+                + " reviewed_by_operator_id, reviewed_at) VALUES (?, ?, 'POLICY_COMPENSATION',"
+                + " 'POLICY_COMPENSATION', ?, 'APPROVED', 5000, ?, ?, now()) RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            invoiceId,
+            ++eventSequence,
+            Timestamp.from(Instant.now().minusSeconds(3_600)),
+            billing.id());
+    cancelAtPg(refundId, 5_000);
+    int cancels = paymentGateway.cancels().size();
+    stepUp(billingSession);
+
+    post(REFUNDS + "/" + refundId + "/execute", "", billingSession)
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("SELF_APPROVAL_FORBIDDEN"));
+
+    assertThat(paymentGateway.cancels()).hasSize(cancels);
+    assertThat(refundStatus(refundId)).isEqualTo("APPROVED");
+    assertThat(auditCount("REFUND_EXECUTE_PG_COMPLETED")).isZero();
   }
 }

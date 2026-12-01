@@ -383,4 +383,35 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
     assertThat(mailSender.sent()).isEmpty();
     assertThat(openIncidents()).isEqualTo(1);
   }
+  @Test
+  void 오래전에_실패한_대사_배치도_성공하기_전까지_경보가_남는다() {
+    jobRun("billing-reconciliation:2026-12-10", "FAILED", 4, "PG_TIMEOUT", NOW.minus(Duration.ofDays(27)));
+
+    assertThat(detect(NOW))
+        .extracting(Alert::type, Alert::subject)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(Type.JOB_FAILED, "billing-reconciliation:2026-12-10"));
+  }
+
+  @Test
+  void 재조회로도_확정하지_못한_확인_중_대사_항목은_나이에_따라_경보가_난다() {
+    long id = entry("VERIFYING", "ORDER-VE1", null, 33_000, 33_000);
+    jdbcTemplate.update(
+        "UPDATE billing_reconciliation_entry SET created_at = ? WHERE id = ?",
+        Timestamp.from(NOW.minus(Duration.ofHours(30))),
+        id);
+
+    assertThat(detect(NOW))
+        .extracting(Alert::type, Alert::severity, Alert::subject)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(
+                Type.UNDETERMINED_ENTRY, Severity.HIGH, "order:ORDER-VE1"));
+
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " office_id, internal_amount, pg_amount, status) VALUES (DATE '2027-01-06',"
+            + " 'PG_QUERY', 'ORDER-VE1', ?, 33000, 33000, 'MATCHED')",
+        owner.office().getId());
+    assertThat(detect(NOW)).isEmpty();
+  }
 }

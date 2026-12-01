@@ -195,7 +195,7 @@ public class RefundProcessingService {
    * 취소를 보내지 않는다. 확인 결과가 막힘이면 감사 기록을 남긴 뒤 409로 알린다.
    */
   public RefundRequest execute(long refundId, long operatorId, PgCheckAudit audit) {
-    PgCheckResult check = checkBeforeResend(refundId, audit);
+    PgCheckResult check = checkBeforeResend(refundId, operatorId, audit);
     if (check != null) {
       if (check.decision() == PgCheckDecision.ALREADY_CANCELED) {
         return check.refund();
@@ -515,6 +515,8 @@ public class RefundProcessingService {
     String previousFailure = refund.getFailureReason();
     PgCheckDecision decision =
         target.otherUnsettled()
+                || refundRepository.existsByInvoiceIdAndStatusInAndIdNot(
+                    refund.getInvoiceId(), UNSETTLED, refund.getId())
             ? PgCheckDecision.OTHER_UNSETTLED
             : evaluate(refund, target.completed(), snapshot);
     PgCheckResult result =
@@ -537,7 +539,7 @@ public class RefundProcessingService {
   }
 
   /** 다시 열린 환불은 취소를 보내기 전에 PG 조회를 거친다. 확인할 필요가 없거나 보내도 안전하면 null이다. */
-  private PgCheckResult checkBeforeResend(long refundId, PgCheckAudit audit) {
+  private PgCheckResult checkBeforeResend(long refundId, long operatorId, PgCheckAudit audit) {
     ResendTarget target =
         transactionTemplate.execute(
             status -> {
@@ -547,13 +549,17 @@ public class RefundProcessingService {
                   || refund.getPgRequestedAt() == null) {
                 return null;
               }
-              ResendTarget found = resendTarget(refund);
-              return found.otherUnsettled() ? null : found;
+              if (refund.getReasonCode() == RefundReasonCode.POLICY_COMPENSATION
+                  && Long.valueOf(operatorId).equals(refund.getReviewedByOperatorId())) {
+                throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
+              }
+              return resendTarget(refund);
             });
     if (target == null) {
       return null;
     }
-    TransactionSnapshot snapshot = lookupOrNull(target.orderId(), refundId);
+    TransactionSnapshot snapshot =
+        target.otherUnsettled() ? null : lookupOrNull(target.orderId(), refundId);
     return transactionTemplate.execute(
         status -> {
           RefundRequest refund = lockedRefund(refundId);
@@ -561,7 +567,12 @@ public class RefundProcessingService {
               || refundRepository.sumCompleted(refund.getInvoiceId()) != target.completed()) {
             throw new BusinessException(ErrorCode.INVALID_TRANSITION);
           }
-          PgCheckDecision decision = evaluate(refund, target.completed(), snapshot);
+          PgCheckDecision decision =
+              target.otherUnsettled()
+                      || refundRepository.existsByInvoiceIdAndStatusInAndIdNot(
+                          refund.getInvoiceId(), UNSETTLED, refund.getId())
+                  ? PgCheckDecision.OTHER_UNSETTLED
+                  : evaluate(refund, target.completed(), snapshot);
           if (decision == PgCheckDecision.SAFE) {
             return null;
           }
@@ -634,9 +645,12 @@ public class RefundProcessingService {
     List<CancelRecord> own = ownCancelsByRefund(refund, snap);
     if (!own.isEmpty()) {
       long ownSum = own.stream().mapToLong(CancelRecord::amount).sum();
-      return ownSum == refund.getRefundAmount()
+      if (ownSum != refund.getRefundAmount()) {
+        return PgCheckDecision.AMOUNT_MISMATCH;
+      }
+      return snap.cancelledAmount() == completed + ownSum
           ? PgCheckDecision.ALREADY_CANCELED
-          : PgCheckDecision.AMOUNT_MISMATCH;
+          : PgCheckDecision.UNATTRIBUTED;
     }
     if (snap.cancelledAmount() != completed) {
       return PgCheckDecision.UNATTRIBUTED;

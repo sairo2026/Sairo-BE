@@ -46,7 +46,6 @@ public class ReconciliationAlertService {
 
   static final Duration RECONCILIATION_RUNNING_STUCK_AFTER = Duration.ofHours(2);
   static final int REPEATED_FAILURE_COUNT = 2;
-  private static final Duration RECENT_WINDOW = Duration.ofDays(7);
   private static final int SUBJECT_MAX = 90;
 
   public enum Severity {
@@ -74,6 +73,7 @@ public class ReconciliationAlertService {
     REFUND_OVER_LIMIT,
     UNDETERMINED_CHARGE,
     UNDETERMINED_REFUND,
+    UNDETERMINED_ENTRY,
     JOB_FAILED,
     JOB_REPEATED_FAILURE,
     JOB_MISSING,
@@ -228,6 +228,7 @@ public class ReconciliationAlertService {
     refundOverLimit(alerts);
     undeterminedCharges(now, alerts);
     undeterminedRefunds(now, alerts);
+    undeterminedEntries(now, alerts);
     jobAlerts(now, alerts);
     return alerts;
   }
@@ -363,6 +364,30 @@ public class ReconciliationAlertService {
     }
   }
 
+  /** 가장 최근 대사 항목이 확인 중으로 남은 채 오래된 경우다. 재조회로도 확정하지 못한 항목이다. */
+  private void undeterminedEntries(Instant now, List<Alert> alerts) {
+    List<Map<String, Object>> rows =
+        jdbcClient
+            .sql(
+                "SELECT e.id, e.pg_order_id, e.refund_request_id, e.created_at FROM"
+                    + " billing_reconciliation_entry e WHERE e.status = 'VERIFYING' AND"
+                    + " e.resolved_at IS NULL AND e.id = (SELECT max(l.id) FROM"
+                    + " billing_reconciliation_entry l WHERE l.pg_order_id IS NOT DISTINCT FROM"
+                    + " e.pg_order_id AND l.refund_request_id IS NOT DISTINCT FROM"
+                    + " e.refund_request_id) ORDER BY e.id")
+            .query()
+            .listOfRows();
+    for (Map<String, Object> row : rows) {
+      Long refundId = (Long) row.get("refund_request_id");
+      undetermined(
+              Type.UNDETERMINED_ENTRY,
+              subject((String) row.get("pg_order_id"), refundId),
+              ((Timestamp) row.get("created_at")).toInstant(),
+              now)
+          .ifPresent(alerts::add);
+    }
+  }
+
   private static java.util.Optional<Alert> undetermined(
       Type type, String subject, Instant since, Instant now) {
     Duration age = Duration.between(since, now);
@@ -383,10 +408,8 @@ public class ReconciliationAlertService {
         jdbcClient
             .sql(
                 "SELECT idempotency_key, attempt_count, error_code FROM system_job_run WHERE"
-                    + " job_name = :job AND status = 'FAILED' AND started_at >= :since ORDER BY"
-                    + " started_at")
+                    + " job_name = :job AND status = 'FAILED' ORDER BY started_at")
             .param("job", BillingReconciliationService.JOB_NAME)
-            .param("since", Timestamp.from(now.minus(RECENT_WINDOW)))
             .query()
             .listOfRows();
     Map<String, Map<String, Object>> byKey = new LinkedHashMap<>();
@@ -407,7 +430,7 @@ public class ReconciliationAlertService {
               Type.JOB_REPEATED_FAILURE,
               Severity.CRITICAL,
               "billing-reconciliation",
-              "최근 " + RECENT_WINDOW.toDays() + "일 안에 대사 배치가 " + byKey.size() + "개 영업일에서 실패"));
+              "대사 배치가 " + byKey.size() + "개 영업일에서 아직 실패 상태"));
     }
     List<Map<String, Object>> running =
         jdbcClient

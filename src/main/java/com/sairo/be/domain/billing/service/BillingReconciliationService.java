@@ -31,6 +31,11 @@ public class BillingReconciliationService {
   /** 영업일 전 이 기간 안에 확정된 승인은 PG 밖 취소가 생겼는지 다시 조회한다. */
   static final Duration RECHECK_WINDOW = Duration.ofDays(31);
 
+  static final int RETRY_FAILED_DAYS_MAX = 5;
+
+  /** 조회 실패로 확인 중이 된 지난 대사 항목을 한 번에 다시 조회하는 상한이다. */
+  static final int RECHECK_VERIFYING_MAX = 50;
+
   private final JdbcClient jdbcClient;
   private final PaymentGateway paymentGateway;
   private final SystemJobRunService jobRunService;
@@ -50,7 +55,31 @@ public class BillingReconciliationService {
   /** 지금 시각 기준 KST 전일을 대사한다. 이미 끝난 영업일이면 아무것도 하지 않는다. */
   public boolean runForPreviousDay(Instant now) {
     LocalDate businessDate = TimeRules.displayDate(now).minusDays(1);
+    retryFailedDays(businessDate);
     return run(businessDate);
+  }
+
+  /** 실패로 남은 지난 영업일 대사를 가장 오래된 것부터 다시 시도한다. 한 번에 {@link #RETRY_FAILED_DAYS_MAX}일까지만 한다. */
+  private void retryFailedDays(LocalDate previousDay) {
+    List<String> keys =
+        jdbcClient
+            .sql(
+                "SELECT idempotency_key FROM system_job_run WHERE job_name = :job AND status ="
+                    + " 'FAILED' ORDER BY id LIMIT :limit")
+            .param("job", JOB_NAME)
+            .param("limit", RETRY_FAILED_DAYS_MAX)
+            .query(String.class)
+            .list();
+    for (String key : keys) {
+      try {
+        LocalDate date = LocalDate.parse(key.substring(JOB_NAME.length() + 1));
+        if (date.isBefore(previousDay)) {
+          run(date);
+        }
+      } catch (RuntimeException e) {
+        log.warn("지난 영업일 대사 재시도에 실패했습니다. key={}", key);
+      }
+    }
   }
 
   public boolean run(LocalDate businessDate) {
@@ -65,7 +94,7 @@ public class BillingReconciliationService {
   void reconcile(LocalDate businessDate) {
     Instant from = TimeRules.startOfDisplayDay(businessDate);
     Instant to = TimeRules.endOfDisplayDayExclusive(businessDate);
-    List<Entry> entries = new java.util.ArrayList<>();
+    List<Entry> entries = new java.util.ArrayList<>(unknownPgTransactions(from, to));
     for (ChargeRow charge : charges(from, to)) {
       TransactionSnapshot snapshot = lookup(charge.orderId());
       Entry entry = chargeEntry(charge, snapshot);
@@ -83,7 +112,7 @@ public class BillingReconciliationService {
         entries.add(entry);
       }
     }
-    entries.addAll(unknownPgTransactions(from, to));
+    entries.addAll(recheckVerifyingEntries(businessDate));
     for (RefundRow refund : refunds(from, to)) {
       TransactionSnapshot snapshot =
           refund.orderId() == null
@@ -133,6 +162,46 @@ public class BillingReconciliationService {
       unknown.add(new Entry(order.getKey(), null, null, null, null, order.getValue(), "PG_ONLY"));
     }
     return unknown;
+  }
+
+  /**
+   * 주문 조회 실패로 확인 중이 된 지난 결제 항목을 다시 조회해 확정된 것은 새 항목으로 남긴다. 그러지 않으면 한 번 조회에 실패한 항목이 영구히 확인 중으로 남는다. 여전히 확정하지
+   * 못한 항목은 건드리지 않고 경보가 나이로 알린다.
+   */
+  private List<Entry> recheckVerifyingEntries(LocalDate businessDate) {
+    List<String> orders =
+        jdbcClient
+            .sql(
+                "SELECT e.pg_order_id FROM billing_reconciliation_entry e WHERE e.status ="
+                    + " 'VERIFYING' AND e.refund_request_id IS NULL AND e.pg_order_id IS NOT NULL"
+                    + " AND e.resolved_at IS NULL AND e.business_date < :date AND e.id = (SELECT"
+                    + " max(l.id) FROM billing_reconciliation_entry l WHERE l.pg_order_id ="
+                    + " e.pg_order_id AND l.refund_request_id IS NULL) ORDER BY e.id LIMIT :limit")
+            .param("date", businessDate)
+            .param("limit", RECHECK_VERIFYING_MAX)
+            .query(String.class)
+            .list();
+    List<Entry> confirmed = new java.util.ArrayList<>();
+    for (String orderId : orders) {
+      ChargeRow charge = chargeByOrder(orderId);
+      if (charge == null) {
+        continue;
+      }
+      Entry entry = chargeEntry(charge, lookup(orderId));
+      if (entry != null && !"VERIFYING".equals(entry.status())) {
+        confirmed.add(entry);
+      }
+    }
+    return confirmed;
+  }
+
+  private ChargeRow chargeByOrder(String orderId) {
+    return jdbcClient
+        .sql(CHARGE_SELECT + " WHERE a.result IN ('SUCCESS','FAILED') AND a.pg_order_id = :orderId")
+        .param("orderId", orderId)
+        .query(BillingReconciliationService::mapCharge)
+        .optional()
+        .orElse(null);
   }
 
   private boolean alreadyReportedOnly(String orderId) {
@@ -273,30 +342,35 @@ public class BillingReconciliationService {
     }
   }
 
+  private static final String CHARGE_SELECT =
+      "SELECT a.pg_order_id, a.result, i.id AS invoice_id, i.office_id, i.amount,"
+          + " (SELECT coalesce(sum(r.refund_amount), 0) FROM refund_request r WHERE"
+          + " r.invoice_id = i.id AND r.status = 'COMPLETED') AS refunded_total,"
+          + " (SELECT coalesce(sum(r.refund_amount), 0) FROM refund_request r WHERE"
+          + " r.invoice_id = i.id AND r.status IN ('PROCESSING','VERIFYING'))"
+          + " AS unsettled_total"
+          + " FROM billing_charge_attempt a JOIN billing_invoice i ON i.id = a.invoice_id";
+
+  private static ChargeRow mapCharge(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
+    return new ChargeRow(
+        rs.getString("pg_order_id"),
+        rs.getString("result"),
+        rs.getLong("invoice_id"),
+        rs.getLong("office_id"),
+        rs.getLong("amount"),
+        rs.getLong("refunded_total"),
+        rs.getLong("unsettled_total"));
+  }
+
   private List<ChargeRow> charges(Instant from, Instant to) {
     return jdbcClient
         .sql(
-            "SELECT a.pg_order_id, a.result, i.id AS invoice_id, i.office_id, i.amount,"
-                + " (SELECT coalesce(sum(r.refund_amount), 0) FROM refund_request r WHERE"
-                + " r.invoice_id = i.id AND r.status = 'COMPLETED') AS refunded_total,"
-                + " (SELECT coalesce(sum(r.refund_amount), 0) FROM refund_request r WHERE"
-                + " r.invoice_id = i.id AND r.status IN ('PROCESSING','VERIFYING'))"
-                + " AS unsettled_total"
-                + " FROM billing_charge_attempt a JOIN billing_invoice i ON i.id = a.invoice_id"
+            CHARGE_SELECT
                 + " WHERE a.result IN ('SUCCESS','FAILED') AND a.resolved_at >= :from"
                 + " AND a.resolved_at < :to ORDER BY a.id")
         .param("from", Timestamp.from(from))
         .param("to", Timestamp.from(to))
-        .query(
-            (rs, n) ->
-                new ChargeRow(
-                    rs.getString("pg_order_id"),
-                    rs.getString("result"),
-                    rs.getLong("invoice_id"),
-                    rs.getLong("office_id"),
-                    rs.getLong("amount"),
-                    rs.getLong("refunded_total"),
-                    rs.getLong("unsettled_total")))
+        .query(BillingReconciliationService::mapCharge)
         .list();
   }
 

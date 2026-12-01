@@ -263,6 +263,9 @@ public class TossPaymentGateway implements PaymentGateway {
         count++;
         String orderId = item.path("orderId").asString("");
         String transactionKey = item.path("transactionKey").asString("");
+        if (!transactionKey.isBlank()) {
+          after = transactionKey;
+        }
         if (orderId.isBlank()) {
           continue;
         }
@@ -273,12 +276,12 @@ public class TossPaymentGateway implements PaymentGateway {
                 item.path("amount").asLong(0),
                 transactionKey.isBlank() ? null : transactionKey,
                 transactedAt(item.path("transactionAt").asString(""))));
-        after = transactionKey.isBlank() ? after : transactionKey;
       }
       if (count < TRANSACTION_PAGE_SIZE) {
         return all;
       }
     }
+    log.warn("Toss transactions list exceeded the page limit: pages={}", TRANSACTION_MAX_PAGES);
     return null;
   }
 

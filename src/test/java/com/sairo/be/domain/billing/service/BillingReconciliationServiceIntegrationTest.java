@@ -399,4 +399,45 @@ class BillingReconciliationServiceIntegrationTest extends AuthIntegrationTestBas
         .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
         .containsExactly("ORDER-K3:MATCHED");
   }
+  @Test
+  void 실패로_남은_지난_영업일_대사는_다음_실행에서_다시_시도해_채운다() {
+    long known = invoice(33_000);
+    attempt(known, "SUCCESS", "ORDER-F1", DAY_START.plus(Duration.ofHours(1)));
+    gateway.recordApproval("ORDER-F1", "pk-f1", 33_000);
+    gateway.failNextListing(new IllegalStateException("list down"));
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isFalse();
+    assertThat(entries(BUSINESS_DATE)).isEmpty();
+
+    Instant threeDaysLater = Instant.parse("2027-01-08T03:00:00Z");
+    assertThat(reconciliationService.runForPreviousDay(threeDaysLater)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("ORDER-F1:MATCHED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM system_job_run WHERE idempotency_key = ?",
+                String.class,
+                "billing-reconciliation:" + BUSINESS_DATE))
+        .isEqualTo("SUCCESS");
+  }
+
+  @Test
+  void 조회_실패로_확인_중이_된_지난_결제_항목은_다음_대사에서_다시_조회해_확정한다() {
+    long known = invoice(33_000);
+    attempt(known, "SUCCESS", "ORDER-V9", DAY_START.minus(Duration.ofDays(3)));
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, office_id, internal_amount, pg_amount, status) VALUES"
+            + " (DATE '2027-01-03', 'PG_QUERY', 'ORDER-V9', ?, ?, 33000, NULL, 'VERIFYING')",
+        known,
+        owner.office().getId());
+    gateway.recordApproval("ORDER-V9", "pk-v9", 33_000);
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("ORDER-V9:MATCHED");
+  }
 }
