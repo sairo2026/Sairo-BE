@@ -1,5 +1,6 @@
 package com.sairo.be.e2e;
 
+import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.support.fixture.BillingFixtures;
@@ -33,10 +34,12 @@ import org.springframework.web.server.ResponseStatusException;
 @RequiresAccess(AccessPermission.PUBLIC)
 public class E2EFailedRefundController {
   private final JdbcTemplate jdbc;
+  private final StubPaymentGateway paymentGateway;
   private final byte[] expectedToken;
 
   E2EFailedRefundController(
       JdbcTemplate jdbc,
+      StubPaymentGateway paymentGateway,
       @Value("${E2E_FIXTURE_TOKEN}") String fixtureToken,
       @Value("${spring.datasource.url:}") String jdbcUrl) {
     if (fixtureToken.length() < 32) {
@@ -55,6 +58,7 @@ public class E2EFailedRefundController {
       throw new IllegalStateException("E2E fixture requires a loopback PostgreSQL URL");
     }
     this.jdbc = jdbc;
+    this.paymentGateway = paymentGateway;
     this.expectedToken = fixtureToken.getBytes(StandardCharsets.UTF_8);
   }
 
@@ -94,6 +98,7 @@ public class E2EFailedRefundController {
         "paykey-" + orderId,
         orderId,
         UUID.randomUUID().toString());
+    paymentGateway.recordApproval(orderId, "paykey-" + orderId, amount);
     long refundId =
         jdbc.queryForObject(
             "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
