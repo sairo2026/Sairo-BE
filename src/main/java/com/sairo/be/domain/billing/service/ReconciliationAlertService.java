@@ -200,7 +200,7 @@ public class ReconciliationAlertService {
       if (activeTitles.contains(row.title())) {
         continue;
       }
-      recovered +=
+      int closed =
           jdbcClient
               .sql(
                   "UPDATE incident_log SET status = 'RECOVERED', recovered_at = :now,"
@@ -209,9 +209,31 @@ public class ReconciliationAlertService {
               .param("now", Timestamp.from(now))
               .param("id", row.id())
               .update();
+      recovered += closed;
       log.info("{}_RESOLVED title={}", LOG_TOKEN, row.title());
+      if (closed > 0) {
+        sendRecoveryMail(row.title());
+      }
     }
     return recovered;
+  }
+
+  /** 장애 건을 복구로 닫은 직후 한 번만 보낸다. 장애 건은 이미 닫혔으므로 메일이 실패해도 점검을 실패로 만들지 않고 로그만 남긴다. */
+  private void sendRecoveryMail(String title) {
+    if (alertEmail.isEmpty()) {
+      return;
+    }
+    String subject =
+        title.startsWith(TITLE_PREFIX) ? title.substring(TITLE_PREFIX.length()) : title;
+    try {
+      mailSender.send(
+          new MailMessage(
+              alertEmail,
+              "[사이로 대사경보] 복구",
+              "대상: " + subject + "\n조건이 사라져 장애 건을 자동으로 닫았습니다. 운영 콘솔 장애 목록에서 확인하세요."));
+    } catch (RuntimeException e) {
+      log.warn("{}_RECOVERY_MAIL_FAILED title={}", LOG_TOKEN, title, e);
+    }
   }
 
   private record IncidentRow(long id, String title) {}

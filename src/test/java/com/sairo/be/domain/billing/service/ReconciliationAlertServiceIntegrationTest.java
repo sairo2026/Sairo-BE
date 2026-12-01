@@ -241,6 +241,11 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
 
     assertThat(cleared.recovered()).isEqualTo(1);
     assertThat(openIncidents()).isZero();
+    assertThat(mailSender.sent()).hasSize(2);
+    assertThat(mailSender.sent().get(1).subject()).contains("복구");
+    assertThat(mailSender.sent().get(1).body()).contains("ORDER-C1");
+    service.scan(NOW.plus(Duration.ofMinutes(20)));
+    assertThat(mailSender.sent()).hasSize(2);
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT status FROM incident_log WHERE title LIKE '[대사경보]%'", String.class))
