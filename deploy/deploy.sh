@@ -307,7 +307,12 @@ if [[ -n "${REDIS_PASSWORD}" && ! "${REDIS_PASSWORD}" =~ ^[A-Za-z0-9_-]{32,}$ ]]
 fi
 SAIRO_BOOTSTRAP_OPERATOR_ENABLED=$(jq -r 'if .bootstrapOperatorEnabled == null then "" else (.bootstrapOperatorEnabled | tostring) end' <<<"${APP_SECRETS_JSON}")
 SAIRO_BOOTSTRAP_OPERATOR_EMAIL=$(jq -r '.bootstrapOperatorEmail // ""' <<<"${APP_SECRETS_JSON}")
-if [[ -n "${SAIRO_BOOTSTRAP_OPERATOR_ENABLED}" && "${SAIRO_BOOTSTRAP_OPERATOR_ENABLED}" != "true" && "${SAIRO_BOOTSTRAP_OPERATOR_ENABLED}" != "false" ]]; then
+SAIRO_OPS_ALERT_EMAIL=$(jq -r '.opsAlertEmail // "" | tostring' <<<"${APP_SECRETS_JSON}")
+if [[ -n "${SAIRO_OPS_ALERT_EMAIL}" && ! "${SAIRO_OPS_ALERT_EMAIL}" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+  echo "[deploy] opsAlertEmail must be a single email address" >&2
+  exit 1
+fi
+if [[ -n "${SAIRO_BOOTSTRAP_OPERATOR_ENABLED}" && "${SAIRO_BOOTSTRAP_OPERATOR_ENABLED}" != "true"&& "${SAIRO_BOOTSTRAP_OPERATOR_ENABLED}" != "false" ]]; then
   echo "[deploy] bootstrapOperatorEnabled must be true or false" >&2
   exit 1
 fi
@@ -386,6 +391,9 @@ umask 077
   fi
   if [[ -n "${SAIRO_BOOTSTRAP_OPERATOR_EMAIL}" ]]; then
     echo "SAIRO_BOOTSTRAP_OPERATOR_EMAIL=${SAIRO_BOOTSTRAP_OPERATOR_EMAIL}"
+  fi
+  if [[ -n "${SAIRO_OPS_ALERT_EMAIL}" ]]; then
+    echo "SAIRO_OPS_ALERT_EMAIL=${SAIRO_OPS_ALERT_EMAIL}"
   fi
   if [[ ${#COMPANY_ENV_LINES[@]} -gt 0 ]]; then
     printf '%s\n' "${COMPANY_ENV_LINES[@]}"

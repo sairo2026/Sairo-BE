@@ -35,6 +35,7 @@ class TossPaymentGatewayTest {
   private final List<Captured> captured = new CopyOnWriteArrayList<>();
   private volatile int nextStatus = 200;
   private volatile String nextBody = "{}";
+  private volatile java.util.function.UnaryOperator<String> bodyByQuery;
   private TossPaymentGateway gateway;
 
   @BeforeEach
@@ -52,7 +53,12 @@ class TossPaymentGatewayTest {
                   exchange.getRequestHeaders().getFirst("Authorization"),
                   exchange.getRequestHeaders().getFirst("Idempotency-Key"),
                   body));
-          byte[] bytes = nextBody.getBytes(StandardCharsets.UTF_8);
+          java.util.function.UnaryOperator<String> byQuery = bodyByQuery;
+          String reply =
+              byQuery == null
+                  ? nextBody
+                  : byQuery.apply(String.valueOf(exchange.getRequestURI().getRawQuery()));
+          byte[] bytes = reply.getBytes(StandardCharsets.UTF_8);
           exchange.getResponseHeaders().add("Content-Type", "application/json");
           exchange.sendResponseHeaders(nextStatus, bytes.length == 0 ? -1 : bytes.length);
           if (bytes.length > 0) {
@@ -407,5 +413,106 @@ class TossPaymentGatewayTest {
     respond(500, "{\"code\":\"FAILED_INTERNAL_SYSTEM_PROCESSING\"}");
     assertThatThrownBy(() -> gateway.deleteBillingKey("bk_1"))
         .isInstanceOf(TossGatewayException.class);
+  }
+
+  @Test
+  void 거래_목록_조회는_KST_기간과_한도를_보내고_주문_상태_금액을_돌려준다() {
+    respond(
+        200,
+        "[{\"orderId\":\"ORD-1\",\"transactionKey\":\"tk1\",\"status\":\"DONE\","
+            + "\"amount\":33000,\"transactionAt\":\"2026-11-30T12:00:00+09:00\"},"
+            + "{\"orderId\":\"\",\"transactionKey\":\"tk2\",\"status\":\"DONE\","
+            + "\"amount\":1,\"transactionAt\":\"2026-11-30T12:00:00+09:00\"}]");
+
+    var listed =
+        gateway.listTransactions(
+            java.time.Instant.parse("2026-11-29T15:00:00Z"),
+            java.time.Instant.parse("2026-11-30T15:00:00Z"));
+
+    assertThat(listed).hasSize(1);
+    assertThat(listed.get(0).orderId()).isEqualTo("ORD-1");
+    assertThat(listed.get(0).status()).isEqualTo("DONE");
+    assertThat(listed.get(0).amount()).isEqualTo(33_000L);
+    assertThat(listed.get(0).transactedAt())
+        .isEqualTo(java.time.Instant.parse("2026-11-30T03:00:00Z"));
+    assertThat(last().method()).isEqualTo("GET");
+    assertThat(last().path()).isEqualTo("/v1/transactions");
+  }
+
+  @Test
+  void 거래_목록_조회가_거절되거나_실패하면_예외로_알린다() {
+    respond(403, "{\"code\":\"FORBIDDEN_REQUEST\",\"message\":\"허용되지 않은 IP\"}");
+
+    assertThatThrownBy(
+            () ->
+                gateway.listTransactions(
+                    java.time.Instant.parse("2026-11-29T15:00:00Z"),
+                    java.time.Instant.parse("2026-11-30T15:00:00Z")))
+        .isInstanceOf(TossGatewayException.class);
+  }
+
+  private static String listedPage(String keyPrefix, int count) {
+    StringBuilder body = new StringBuilder("[");
+    for (int i = 0; i < count; i++) {
+      if (i > 0) {
+        body.append(',');
+      }
+      body.append("{\"orderId\":\"ORD-")
+          .append(keyPrefix)
+          .append(i)
+          .append("\",\"transactionKey\":\"")
+          .append(keyPrefix)
+          .append(i)
+          .append("\",\"status\":\"DONE\",\"amount\":1000,")
+          .append("\"transactionAt\":\"2026-11-30T12:00:00+09:00\"}");
+    }
+    return body.append(']').toString();
+  }
+
+  @Test
+  void 거래_목록이_페이지_상한까지_계속_차_있으면_일부만_돌려주지_않고_예외로_알린다() {
+    bodyByQuery =
+        query -> listedPage("p" + captured.size() + "-", TossPaymentGateway.TRANSACTION_PAGE_SIZE);
+
+    assertThatThrownBy(
+            () ->
+                gateway.listTransactions(
+                    java.time.Instant.parse("2026-11-29T15:00:00Z"),
+                    java.time.Instant.parse("2026-11-30T15:00:00Z")))
+        .isInstanceOf(TossGatewayException.class)
+        .hasMessageContaining("page limit");
+    assertThat(captured).hasSize(TossPaymentGateway.TRANSACTION_MAX_PAGES);
+  }
+
+  @Test
+  void 거래_목록_커서가_나아가지_않으면_같은_페이지를_되풀이하지_않고_예외로_알린다() {
+    respond(200, listedPage("same-", TossPaymentGateway.TRANSACTION_PAGE_SIZE));
+
+    assertThatThrownBy(
+            () ->
+                gateway.listTransactions(
+                    java.time.Instant.parse("2026-11-29T15:00:00Z"),
+                    java.time.Instant.parse("2026-11-30T15:00:00Z")))
+        .isInstanceOf(TossGatewayException.class)
+        .hasMessageContaining("cursor");
+    assertThat(captured).hasSize(2);
+  }
+
+  @Test
+  void 거래_목록이_여러_페이지면_커서로_이어_읽고_마지막_페이지에서_끝낸다() {
+    bodyByQuery =
+        query ->
+            query.contains("startingAfter")
+                ? listedPage("last-", 3)
+                : listedPage("first-", TossPaymentGateway.TRANSACTION_PAGE_SIZE);
+
+    var listed =
+        gateway.listTransactions(
+            java.time.Instant.parse("2026-11-29T15:00:00Z"),
+            java.time.Instant.parse("2026-11-30T15:00:00Z"));
+
+    assertThat(listed).hasSize(TossPaymentGateway.TRANSACTION_PAGE_SIZE + 3);
+    assertThat(captured).hasSize(2);
+    assertThat(last().path()).isEqualTo("/v1/transactions");
   }
 }

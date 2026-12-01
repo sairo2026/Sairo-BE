@@ -1,5 +1,6 @@
 package com.sairo.be.global.port;
 
+import java.time.Instant;
 import java.util.List;
 
 public interface PaymentGateway {
@@ -33,6 +34,14 @@ public interface PaymentGateway {
     return new TransactionSnapshot(result.status(), null, null);
   }
 
+  /**
+   * 기간 안의 PG 거래 목록이다. 내부 기록 없는 PG 거래를 찾는 대사에 쓴다. 조회를 지원하지 않으면 null이다. 조회에 실패하거나 한도에 닿아 끝까지 읽지 못하면
+   * 일부만 돌려주지 않고 예외를 던진다.
+   */
+  default List<ListedTransaction> listTransactions(Instant from, Instant to) {
+    return null;
+  }
+
   class BillingKeyIssueException extends RuntimeException {
 
     public BillingKeyIssueException(String message) {
@@ -53,6 +62,10 @@ public interface PaymentGateway {
     FAILED,
     VERIFYING
   }
+
+  /** PG 거래 목록의 한 건이다. status는 PG가 돌려준 거래 상태 그대로다. */
+  record ListedTransaction(
+      String orderId, String status, long amount, String transactionKey, Instant transactedAt) {}
 
   record BillingKeyResult(String billingKey, String cardIssuer, String maskedCardNumber) {}
 

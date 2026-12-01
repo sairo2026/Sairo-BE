@@ -536,6 +536,46 @@ class DeployScriptTests(unittest.TestCase):
             any(line.startswith("SAIRO_CLIENT_IP_EDGE_TOKEN") for line in self.read_env_lines())
         )
 
+    def test_ops_alert_email_is_delivered_to_app_env_and_keeps_other_lines(self):
+        self.set_healthy(NEW_TAG)
+        token = "b" * 64
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "edgeToken": token, "opsAlertEmail": "ops-alert@example.invalid"},
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_OPS_ALERT_EMAIL=ops-alert@example.invalid", lines)
+        self.assertIn(f"SAIRO_CLIENT_IP_EDGE_TOKEN={token}", lines)
+        self.assertEqual(sum(line.startswith("SAIRO_OPS_ALERT_EMAIL=") for line in lines), 1)
+
+    def test_missing_ops_alert_email_is_not_written(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(
+            any(line.startswith("SAIRO_OPS_ALERT_EMAIL") for line in self.read_env_lines())
+        )
+
+    def test_invalid_ops_alert_email_stops_the_deploy_before_any_container_change(self):
+        self.set_healthy(NEW_TAG)
+        for bad in ("not-an-email", "a@b.invalid,c@d.invalid", "ops@example.invalid\nX=1"):
+            with self.subTest(value=bad):
+                self.write_secret(
+                    "sairo_be_app-secrets", {**APP_SECRETS, "opsAlertEmail": bad}
+                )
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("opsAlertEmail must be a single email address", result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
+
     def test_terms_source_base_url_defaults_to_the_production_frontend(self):
         self.set_healthy(NEW_TAG)
 

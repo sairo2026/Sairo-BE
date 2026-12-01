@@ -72,6 +72,9 @@ sairo:
     customer-key-ttl: PT15M
     charging-started: ${SAIRO_BILLING_CHARGING_STARTED:false}
     key-encryption-secret: ${BILLING_KEY_ENCRYPTION_SECRET:sairo-local-dev-billing-key-encryption-do-not-use-in-prod}
+  ops:
+    # 거래 대사 경보를 받을 운영자 메일 주소다. 비어 있으면 메일은 보내지 않고 오류 로그와 운영 콘솔 장애 목록에만 남긴다.
+    alert-email: ${SAIRO_OPS_ALERT_EMAIL:}
   bootstrap:
     operator:
       enabled: false

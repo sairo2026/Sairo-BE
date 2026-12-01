@@ -330,4 +330,274 @@ class BillingReconciliationServiceIntegrationTest extends AuthIntegrationTestBas
         .containsExactly("ORDER-B3");
     assertThat(gateway.charges()).isEmpty();
   }
+
+  @Test
+  void PG_거래_목록에_있으나_내부_결제_시도가_없는_주문은_PG에만_있는_거래로_한_번만_남긴다() {
+    long known = invoice(33_000);
+    attempt(known, "SUCCESS", "ORDER-K1", DAY_START.plus(Duration.ofHours(1)));
+    gateway.recordApproval("ORDER-K1", "pk-k1", 33_000);
+    gateway.recordListedTransaction(
+        "ORDER-K1", "DONE", 33_000, DAY_START.plus(Duration.ofHours(1)));
+    gateway.recordListedTransaction(
+        "ORDER-X1", "DONE", 12_000, DAY_START.plus(Duration.ofHours(2)));
+    gateway.recordListedTransaction(
+        "ORDER-X1", "CANCELED", 12_000, DAY_START.plus(Duration.ofHours(3)));
+    gateway.recordListedTransaction(
+        "ORDER-X2", "ABORTED", 5_000, DAY_START.plus(Duration.ofHours(4)));
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    List<Map<String, Object>> rows = entries(BUSINESS_DATE);
+    assertThat(rows)
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactlyInAnyOrder("ORDER-K1:MATCHED", "ORDER-X1:PG_ONLY");
+    Map<String, Object> pgOnly =
+        rows.stream().filter(row -> "ORDER-X1".equals(row.get("pg_order_id"))).findFirst().get();
+    assertThat(pgOnly.get("pg_amount")).isEqualTo(12_000L);
+    assertThat(pgOnly.get("invoice_id")).isNull();
+    assertThat(pgOnly.get("internal_amount")).isNull();
+
+    gateway.recordListedTransaction(
+        "ORDER-X1", "CANCELED", 12_000, DAY_START.plus(Duration.ofDays(1)).plusSeconds(5));
+    assertThat(reconciliationService.run(BUSINESS_DATE.plusDays(1))).isTrue();
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE pg_order_id = 'ORDER-X1'"))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void PG_거래_목록_조회가_실패하면_대사를_실패로_두고_항목을_남기지_않으며_복구되면_다시_돈다() {
+    long known = invoice(33_000);
+    attempt(known, "SUCCESS", "ORDER-K2", DAY_START.plus(Duration.ofHours(1)));
+    gateway.recordApproval("ORDER-K2", "pk-k2", 33_000);
+    gateway.failNextListing(new IllegalStateException("list down"));
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isFalse();
+    assertThat(count("SELECT count(*) FROM billing_reconciliation_entry")).isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM system_job_run WHERE idempotency_key = ?",
+                String.class,
+                "billing-reconciliation:" + BUSINESS_DATE))
+        .isEqualTo("FAILED");
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("ORDER-K2:MATCHED");
+  }
+
+  @Test
+  void PG_거래_목록_조회를_지원하지_않으면_기존_대사만_한다() {
+    long known = invoice(33_000);
+    attempt(known, "SUCCESS", "ORDER-K3", DAY_START.plus(Duration.ofHours(1)));
+    gateway.recordApproval("ORDER-K3", "pk-k3", 33_000);
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("ORDER-K3:MATCHED");
+  }
+
+  @Test
+  void 실패로_남은_지난_영업일_대사는_다음_실행에서_다시_시도해_채운다() {
+    long known = invoice(33_000);
+    attempt(known, "SUCCESS", "ORDER-F1", DAY_START.plus(Duration.ofHours(1)));
+    gateway.recordApproval("ORDER-F1", "pk-f1", 33_000);
+    gateway.failNextListing(new IllegalStateException("list down"));
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isFalse();
+    assertThat(entries(BUSINESS_DATE)).isEmpty();
+
+    Instant threeDaysLater = Instant.parse("2027-01-08T03:00:00Z");
+    assertThat(reconciliationService.runForPreviousDay(threeDaysLater)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("ORDER-F1:MATCHED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM system_job_run WHERE idempotency_key = ?",
+                String.class,
+                "billing-reconciliation:" + BUSINESS_DATE))
+        .isEqualTo("SUCCESS");
+  }
+
+  @Test
+  void 조회_실패로_확인_중이_된_지난_결제_항목은_다음_대사에서_다시_조회해_확정한다() {
+    long known = invoice(33_000);
+    attempt(known, "SUCCESS", "ORDER-V9", DAY_START.minus(Duration.ofDays(3)));
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, office_id, internal_amount, pg_amount, status) VALUES"
+            + " (DATE '2027-01-03', 'PG_QUERY', 'ORDER-V9', ?, ?, 33000, NULL, 'VERIFYING')",
+        known,
+        owner.office().getId());
+    gateway.recordApproval("ORDER-V9", "pk-v9", 33_000);
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("ORDER-V9:MATCHED");
+  }
+
+  @Test
+  void 내부에서_실패한_결제의_확인_중_항목은_PG에_승인이_없으면_다음_대사에서_일치로_닫는다() {
+    long failed = invoice(33_000);
+    attempt(failed, "FAILED", "ORDER-V8", DAY_START.minus(Duration.ofDays(3)));
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, office_id, internal_amount, pg_amount, status) VALUES"
+            + " (DATE '2027-01-03', 'PG_QUERY', 'ORDER-V8', ?, ?, NULL, NULL, 'VERIFYING')",
+        failed,
+        owner.office().getId());
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("ORDER-V8:MATCHED");
+  }
+
+  @Test
+  void 조회_실패로_확인_중이_된_지난_환불_항목은_다음_대사에서_다시_조회해_확정한다() {
+    long invoiceId = invoice(33_000);
+    attempt(invoiceId, "SUCCESS", "ORDER-V7", DAY_START.minus(Duration.ofDays(5)));
+    gateway.recordApproval("ORDER-V7", "pk-v7", 33_000);
+    gateway.cancel(new CancelCommand("pk-v7", "환불", 4_000L, null));
+    long refund = completedRefund(invoiceId, 4_000, DAY_START.minus(Duration.ofDays(3)));
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, refund_request_id, office_id, internal_amount, pg_amount, status)"
+            + " VALUES (DATE '2027-01-03', 'PG_QUERY', 'ORDER-V7', ?, ?, ?, 4000, NULL,"
+            + " 'VERIFYING')",
+        invoiceId,
+        refund,
+        owner.office().getId());
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("refund_request_id") + ":" + row.get("status"))
+        .containsExactly(refund + ":MATCHED");
+  }
+
+  @Test
+  void 확인_중_재조회와_31일_재조회가_같은_차이를_함께_찾아도_한_번만_남긴다() {
+    long known = invoice(33_000);
+    attempt(known, "SUCCESS", "ORDER-D1", DAY_START.minus(Duration.ofDays(3)));
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, office_id, internal_amount, pg_amount, status) VALUES"
+            + " (DATE '2027-01-03', 'PG_QUERY', 'ORDER-D1', ?, ?, 33000, NULL, 'VERIFYING')",
+        known,
+        owner.office().getId());
+    gateway.recordApproval("ORDER-D1", "pk-d1", 33_000);
+    gateway.cancel(new CancelCommand("pk-d1", "PG 관리자 화면 취소", 9_000L, null));
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("ORDER-D1:AMOUNT_MISMATCH");
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE pg_order_id = 'ORDER-D1'"
+                    + " AND status = 'AMOUNT_MISMATCH'"))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void 토스_거래_목록의_접두사_붙은_주문번호는_떼어_내부_기록과_비교한다() {
+    long known = invoice(33_000);
+    attempt(known, "SUCCESS", "SAIRO-K9", DAY_START.plus(Duration.ofHours(1)));
+    gateway.recordApproval("SAIRO-K9", "pk-k9", 33_000);
+    gateway.recordListedTransaction(
+        "1caa33_SAIRO-K9", "DONE", 33_000, DAY_START.plus(Duration.ofHours(1)));
+    gateway.recordListedTransaction(
+        "1caa33_SAIRO-X9", "DONE", 7_000, DAY_START.plus(Duration.ofHours(2)));
+    gateway.recordListedTransaction(
+        "1caa33_SAIRO-X9", "PARTIAL_CANCELED", 7_000, DAY_START.plus(Duration.ofHours(3)));
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactlyInAnyOrder("SAIRO-K9:MATCHED", "SAIRO-X9:PG_ONLY");
+  }
+
+  @Test
+  void 이전_지원_결제_주문은_내부_기록이_있으므로_PG에만_있는_거래로_잡지_않는다() {
+    long batchId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO import_batch (office_id, uploaded_by_membership_id, source_system,"
+                + " target_type, file_object_key, file_name, row_count, succeeded_count,"
+                + " failed_count, status, executed_at, cancellable_until) VALUES (?, ?, '이전',"
+                + " 'CUSTOMER', 'k', 'f.csv', 1, 1, 0, 'COMPLETED', now(), now() + interval '24"
+                + " hours') RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            owner.membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO import_support_request (office_id, source_system, status, import_batch_id,"
+            + " quote_amount, payment_order_id, payment_amount, pg_transaction_id, paid_at) VALUES"
+            + " (?, '양셀', 'PAID', ?, 220000, 'IMPORT-77-1', 220000, 'paykey-import-77', now())",
+        owner.office().getId(),
+        batchId);
+    gateway.recordListedTransaction(
+        "1CAA33_IMPORT-77-1", "DONE", 220_000, DAY_START.plus(Duration.ofHours(2)));
+    gateway.recordListedTransaction(
+        "IMPORT-78-1", "DONE", 220_000, DAY_START.plus(Duration.ofHours(3)));
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("IMPORT-78-1:PG_ONLY");
+  }
+
+  @Test
+  void 주문번호가_접두사_형태가_아니면_그대로_둔다() {
+    assertThat(BillingReconciliationService.listedOrderId("1caa33_SAIRO-1-1-abc"))
+        .isEqualTo("SAIRO-1-1-abc");
+    assertThat(BillingReconciliationService.listedOrderId("1CAA33_SAIRO-1-1-abc"))
+        .isEqualTo("SAIRO-1-1-abc");
+    assertThat(BillingReconciliationService.listedOrderId("1caa3300_IMPORT-5-1"))
+        .isEqualTo("IMPORT-5-1");
+    assertThat(BillingReconciliationService.listedOrderId("SAIRO-1-1-abc"))
+        .isEqualTo("SAIRO-1-1-abc");
+    assertThat(BillingReconciliationService.listedOrderId("ORDER-K1")).isEqualTo("ORDER-K1");
+    assertThat(BillingReconciliationService.listedOrderId("abcde_x")).isEqualTo("abcde_x");
+    assertThat(BillingReconciliationService.listedOrderId("1caa33_other-order"))
+        .isEqualTo("1caa33_other-order");
+  }
+
+  @Test
+  void 결제를_확정하지_못한_이전_지원_주문이_PG에_승인돼_있으면_PG에만_있는_거래로_남긴다() {
+    long batchId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO import_batch (office_id, uploaded_by_membership_id, source_system,"
+                + " target_type, file_object_key, file_name, row_count, succeeded_count,"
+                + " failed_count, status, executed_at, cancellable_until) VALUES (?, ?, '이전',"
+                + " 'CUSTOMER', 'k', 'f.csv', 1, 1, 0, 'COMPLETED', now(), now() + interval '24"
+                + " hours') RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            owner.membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO import_support_request (office_id, source_system, status, import_batch_id,"
+            + " quote_amount, payment_order_id, payment_amount) VALUES (?, '양셀', 'ACCEPTED', ?,"
+            + " 220000, 'IMPORT-79-1', 220000)",
+        owner.office().getId(),
+        batchId);
+    gateway.recordListedTransaction(
+        "1caa33_IMPORT-79-1", "DONE", 220_000, DAY_START.plus(Duration.ofHours(2)));
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("IMPORT-79-1:PG_ONLY");
+  }
 }
