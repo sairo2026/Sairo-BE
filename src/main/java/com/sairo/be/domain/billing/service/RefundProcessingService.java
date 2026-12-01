@@ -28,8 +28,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
@@ -184,6 +187,21 @@ public class RefundProcessingService {
    * 시간은 토스 호출의 전체 대기 상한(연결 제한 5초와 요청 제한 15초를 더한 20초, 응답 본문 수신 포함)으로 묶인다.
    */
   public RefundRequest execute(long refundId, long operatorId) {
+    return execute(refundId, operatorId, result -> {});
+  }
+
+  /**
+   * 한 번 취소를 보냈던 승인 환불(다시 열린 환불)은 취소를 보내기 전에 PG 결제 조회로 실제 상태를 먼저 확인한다. 조회에 취소 내역이 이미 있거나 확정할 수 없으면 새
+   * 취소를 보내지 않는다. 확인 결과가 막힘이면 감사 기록을 남긴 뒤 409로 알린다.
+   */
+  public RefundRequest execute(long refundId, long operatorId, PgCheckAudit audit) {
+    PgCheckResult check = checkBeforeResend(refundId, operatorId, audit);
+    if (check != null) {
+      if (check.decision() == PgCheckDecision.ALREADY_CANCELED) {
+        return check.refund();
+      }
+      throw blocked(check);
+    }
     Prepared prepared = transactionTemplate.execute(status -> prepare(refundId, operatorId));
     if (prepared.command() == null) {
       return confirmVerifying(refundId);
@@ -454,11 +472,18 @@ public class RefundProcessingService {
   }
 
   /**
-   * PG가 확정 거절해 실패로 끝난 환불을 운영자가 다시 실행할 수 있게 승인 상태로 되돌린다. 이미 취소된 결제라는 거절과 환불 가능 잔액이 모자란 경우는 되돌리지 않는다.
-   * 이전 멱등키와 실패 사유는 감사 기록에 남기도록 돌려준다.
+   * PG가 확정 거절해 실패로 끝난 환불을 운영자가 다시 실행할 수 있게 승인 상태로 되돌리기 전에, PG 결제 조회로 실제 취소 상태를 확인한다. 조회는 트랜잭션과 잠금
+   * 밖에서 하고, 결과를 반영할 때 청구서 잠금을 다시 잡아 환불 상태·멱등키·완료 환불 누계가 그대로인지 확인한다. 이미 취소된 결제라는 거절과 환불 가능 잔액이 모자란
+   * 경우는 되돌리지 않는다. 조회 결과가 없거나 확정할 수 없으면 되돌리지 않는다. 막힘 결과도 감사 기록을 같은 트랜잭션에서 남기도록 콜백으로 돌려주며, 호출 쪽이 그 뒤에
+   * 오류로 알린다.
    */
-  @Transactional
-  public Reopened reopenFailed(long refundId) {
+  public PgCheckResult reopenAfterPgCheck(long refundId, PgCheckAudit audit) {
+    ResendTarget target = transactionTemplate.execute(status -> reopenTarget(refundId));
+    TransactionSnapshot snapshot = lookupOrNull(target.orderId(), refundId);
+    return transactionTemplate.execute(status -> applyReopen(refundId, target, snapshot, audit));
+  }
+
+  private ResendTarget reopenTarget(long refundId) {
     RefundRequest refund = lockedRefund(refundId);
     if (refund.getStatus() != RefundStatus.FAILED || refund.getRefundAmount() == null) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -476,10 +501,182 @@ public class RefundProcessingService {
     if (refundable < refund.getRefundAmount()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    Reopened reopened = new Reopened(refund.getPgIdempotencyKey(), failure);
-    refund.reopenFromFailure();
+    return resendTarget(refund);
+  }
+
+  private PgCheckResult applyReopen(
+      long refundId, ResendTarget target, TransactionSnapshot snapshot, PgCheckAudit audit) {
+    RefundRequest refund = lockedRefund(refundId);
+    if (refund.getStatus() != RefundStatus.FAILED
+        || !Objects.equals(refund.getPgIdempotencyKey(), target.idempotencyKey())
+        || refundRepository.sumCompleted(refund.getInvoiceId()) != target.completed()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    String previousFailure = refund.getFailureReason();
+    PgCheckDecision decision =
+        target.otherUnsettled()
+                || refundRepository.existsByInvoiceIdAndStatusInAndIdNot(
+                    refund.getInvoiceId(), UNSETTLED, refund.getId())
+            ? PgCheckDecision.OTHER_UNSETTLED
+            : evaluate(refund, target.completed(), snapshot);
+    PgCheckResult result =
+        new PgCheckResult(
+            decision,
+            refund,
+            target.idempotencyKey(),
+            previousFailure,
+            snapshot == null ? null : snapshot.approvedAmount(),
+            snapshot == null ? null : snapshot.cancelledAmount(),
+            target.completed());
+    if (decision == PgCheckDecision.SAFE) {
+      refund.reopenFromFailure();
+      refundRepository.saveAndFlush(refund);
+    } else if (decision == PgCheckDecision.ALREADY_CANCELED) {
+      completeFromPg(refund, snapshot);
+    }
+    audit.record(result);
+    return result;
+  }
+
+  /** 다시 열린 환불은 취소를 보내기 전에 PG 조회를 거친다. 확인할 필요가 없거나 보내도 안전하면 null이다. */
+  private PgCheckResult checkBeforeResend(long refundId, long operatorId, PgCheckAudit audit) {
+    ResendTarget target =
+        transactionTemplate.execute(
+            status -> {
+              RefundRequest refund = refundRepository.findById(refundId).orElse(null);
+              if (refund == null
+                  || refund.getStatus() != RefundStatus.APPROVED
+                  || refund.getPgRequestedAt() == null) {
+                return null;
+              }
+              if (refund.getReasonCode() == RefundReasonCode.POLICY_COMPENSATION
+                  && Long.valueOf(operatorId).equals(refund.getReviewedByOperatorId())) {
+                throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
+              }
+              return resendTarget(refund);
+            });
+    if (target == null) {
+      return null;
+    }
+    TransactionSnapshot snapshot =
+        target.otherUnsettled() ? null : lookupOrNull(target.orderId(), refundId);
+    return transactionTemplate.execute(
+        status -> {
+          RefundRequest refund = lockedRefund(refundId);
+          if (refund.getStatus() != RefundStatus.APPROVED
+              || refundRepository.sumCompleted(refund.getInvoiceId()) != target.completed()) {
+            throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+          }
+          PgCheckDecision decision =
+              target.otherUnsettled()
+                      || refundRepository.existsByInvoiceIdAndStatusInAndIdNot(
+                          refund.getInvoiceId(), UNSETTLED, refund.getId())
+                  ? PgCheckDecision.OTHER_UNSETTLED
+                  : evaluate(refund, target.completed(), snapshot);
+          if (decision == PgCheckDecision.SAFE) {
+            return null;
+          }
+          PgCheckResult result =
+              new PgCheckResult(
+                  decision,
+                  refund,
+                  refund.getPgIdempotencyKey(),
+                  null,
+                  snapshot == null ? null : snapshot.approvedAmount(),
+                  snapshot == null ? null : snapshot.cancelledAmount(),
+                  target.completed());
+          if (decision == PgCheckDecision.ALREADY_CANCELED) {
+            completeFromPg(refund, snapshot);
+          }
+          audit.record(result);
+          return result;
+        });
+  }
+
+  private ResendTarget resendTarget(RefundRequest refund) {
+    String orderId =
+        attemptRepository
+            .findFirstByInvoiceIdAndResultOrderByAttemptNoDesc(
+                refund.getInvoiceId(), AttemptResult.SUCCESS)
+            .map(BillingChargeAttempt::getPgOrderId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
+    return new ResendTarget(
+        orderId,
+        refund.getPgIdempotencyKey(),
+        refundRepository.sumCompleted(refund.getInvoiceId()),
+        refundRepository.existsByInvoiceIdAndStatusInAndIdNot(
+            refund.getInvoiceId(), UNSETTLED, refund.getId()));
+  }
+
+  private TransactionSnapshot lookupOrNull(String orderId, long refundId) {
+    try {
+      return paymentGateway.lookup(orderId);
+    } catch (RuntimeException e) {
+      log.warn(
+          "환불 재처리 전 PG 조회에 실패했습니다. refundId={} reason={}", refundId, e.getClass().getSimpleName());
+      return null;
+    }
+  }
+
+  private void completeFromPg(RefundRequest refund, TransactionSnapshot snapshot) {
+    List<CancelRecord> own = ownCancelsByRefund(refund, snapshot);
+    refund.markCompletedFromPgLookup(
+        tokenGenerator.uuid(),
+        own.getLast().transactionKey(),
+        clock.instant().truncatedTo(ChronoUnit.MICROS));
     refundRepository.saveAndFlush(refund);
-    return reopened;
+    BillingInvoice invoice = invoiceRepository.findById(refund.getInvoiceId()).orElseThrow();
+    invoice.applyRefunded(refundRepository.sumCompleted(invoice.getId()));
+    invoiceRepository.saveAndFlush(invoice);
+    noticeDispatcher.refundCompleted(refund.getOfficeId(), refund.getRefundAmount());
+  }
+
+  /**
+   * 다시 열거나 다시 보내도 되는지 PG 조회와 내부 원장으로 판정한다. 조회를 확정할 수 없으면 허용하지 않는다. 취소 사유의 환불 참조는 멱등키와 무관하게 환불 ID로만
+   * 찾아, 이전 시도에서 늦게 반영된 취소도 이 환불의 것으로 가린다.
+   */
+  static PgCheckDecision evaluate(RefundRequest refund, long completed, TransactionSnapshot snap) {
+    if (snap == null
+        || snap.status() != PaymentStatus.SUCCEEDED
+        || snap.approvedAmount() == null
+        || snap.cancelledAmount() == null) {
+      return PgCheckDecision.UNCONFIRMED;
+    }
+    List<CancelRecord> own = ownCancelsByRefund(refund, snap);
+    if (!own.isEmpty()) {
+      long ownSum = own.stream().mapToLong(CancelRecord::amount).sum();
+      if (ownSum != refund.getRefundAmount()) {
+        return PgCheckDecision.AMOUNT_MISMATCH;
+      }
+      return snap.cancelledAmount() == completed + ownSum
+          ? PgCheckDecision.ALREADY_CANCELED
+          : PgCheckDecision.UNATTRIBUTED;
+    }
+    if (snap.cancelledAmount() != completed) {
+      return PgCheckDecision.UNATTRIBUTED;
+    }
+    if (snap.approvedAmount() - snap.cancelledAmount() < refund.getRefundAmount()) {
+      return PgCheckDecision.INSUFFICIENT_PG_BALANCE;
+    }
+    return PgCheckDecision.SAFE;
+  }
+
+  private static List<CancelRecord> ownCancelsByRefund(
+      RefundRequest refund, TransactionSnapshot snapshot) {
+    String prefix = REFERENCE_PREFIX + refund.getId() + "-";
+    return snapshot.cancels().stream()
+        .filter(cancel -> cancel.reason() != null && cancel.reason().contains(prefix))
+        .toList();
+  }
+
+  /** 막힘 결과를 운영자에게 알리는 409다. 판정 코드와 PG·내부 금액을 담는다. */
+  public static BusinessException blocked(PgCheckResult result) {
+    Map<String, Object> details = new LinkedHashMap<>();
+    details.put("pgCheck", result.decision().name());
+    details.put("pgApprovedAmount", result.pgApproved());
+    details.put("pgCancelledAmount", result.pgCancelled());
+    details.put("internalCompletedAmount", result.internalCompleted());
+    return BusinessException.withDetails(ErrorCode.REFUND_VERIFICATION_PENDING, details);
   }
 
   /**
@@ -580,8 +777,35 @@ public class RefundProcessingService {
 
   public record ReviewCommand(boolean approve, String note, Long reasonEventId, Long amount) {}
 
-  /** 되돌리기 전 값이다. 감사 기록에만 쓴다. */
-  public record Reopened(String previousIdempotencyKey, String previousFailureReason) {}
+  /** 환불을 다시 열거나 다시 보내기 전 PG 조회 판정이다. SAFE만 새 취소를 보낼 수 있고 ALREADY_CANCELED는 완료로 닫는다. 나머지는 막는다. */
+  public enum PgCheckDecision {
+    SAFE,
+    ALREADY_CANCELED,
+    UNCONFIRMED,
+    AMOUNT_MISMATCH,
+    UNATTRIBUTED,
+    INSUFFICIENT_PG_BALANCE,
+    OTHER_UNSETTLED
+  }
+
+  /** 판정 결과다. previousIdempotencyKey와 previousFailureReason은 감사 기록에만 쓴다. */
+  public record PgCheckResult(
+      PgCheckDecision decision,
+      RefundRequest refund,
+      String previousIdempotencyKey,
+      String previousFailureReason,
+      Long pgApproved,
+      Long pgCancelled,
+      long internalCompleted) {}
+
+  /** 판정 결과를 상태 변경과 같은 트랜잭션에서 감사 기록으로 남기는 콜백이다. */
+  @FunctionalInterface
+  public interface PgCheckAudit {
+    void record(PgCheckResult result);
+  }
+
+  private record ResendTarget(
+      String orderId, String idempotencyKey, long completed, boolean otherUnsettled) {}
 
   /** 수동 완료한 환불과 닫기 전 상태다. 닫기 전 상태는 감사 기록에 쓴다. */
   public record ManualResolution(RefundRequest refund, RefundStatus previousStatus) {}

@@ -16,6 +16,8 @@ public final class FailureCategories {
           "NOT_SUPPORTED_CARD",
           "INVALID_STOPPED",
           "LOST_STOLEN",
+          "REMOVED_BILLING_KEY",
+          "NOT_FOUND_BILLING_KEY",
           "STUB_UNUSABLE");
   private static final List<String> FUNDS_MARKERS =
       List.of("BALANCE", "LIMIT", "INSUFFICIENT", "EXCEED");

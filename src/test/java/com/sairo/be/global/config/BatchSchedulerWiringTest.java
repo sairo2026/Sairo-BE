@@ -9,6 +9,7 @@ import com.sairo.be.domain.billing.service.BillingJobService;
 import com.sairo.be.domain.billing.service.BillingScheduler;
 import com.sairo.be.domain.billing.service.PlanNoticeJobService;
 import com.sairo.be.domain.billing.service.PriceScheduleActivationService;
+import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import com.sairo.be.domain.billing.service.TaxDocumentPendingScanService;
 import com.sairo.be.domain.billing.service.TaxDocumentScheduler;
 import com.sairo.be.domain.office.service.MembershipExpiryScheduler;
@@ -41,11 +42,13 @@ class BatchSchedulerWiringTest {
     PriceScheduleActivationService activation = mock(PriceScheduleActivationService.class);
     BillingJobService jobs = mock(BillingJobService.class);
     PlanNoticeJobService notices = mock(PlanNoticeJobService.class);
-    new BillingScheduler(activation, jobs, notices, CLOCK).run();
-    InOrder order = inOrder(activation, jobs, notices);
+    ReconciliationAlertService alerts = mock(ReconciliationAlertService.class);
+    new BillingScheduler(activation, jobs, notices, alerts, CLOCK).run();
+    InOrder order = inOrder(activation, jobs, notices, alerts);
     order.verify(activation).activateDue(NOW);
     order.verify(jobs).runAll(NOW);
     order.verify(notices).runAll(NOW);
+    order.verify(alerts).scan(NOW);
 
     Method run = BillingScheduler.class.getMethod("run");
     assertThat(run.getAnnotation(Scheduled.class).fixedDelayString()).isEqualTo("PT5M");

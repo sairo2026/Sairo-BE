@@ -43,6 +43,9 @@ public class StubPaymentGateway implements PaymentGateway {
   private final AtomicBoolean loseNextCancelResponse = new AtomicBoolean();
   private final Map<String, PaymentResult> cancelReplies = new ConcurrentHashMap<>();
   private final AtomicReference<Runnable> beforeNextCancel = new AtomicReference<>();
+  private final List<ListedTransaction> listedTransactions = new CopyOnWriteArrayList<>();
+  private final AtomicReference<RuntimeException> listFailure = new AtomicReference<>();
+  private final AtomicBoolean listingSupported = new AtomicBoolean();
 
   private final AtomicReference<String> maskedCardNumber =
       new AtomicReference<>(DEFAULT_MASKED_CARD_NUMBER);
@@ -116,6 +119,39 @@ public class StubPaymentGateway implements PaymentGateway {
     beforeNextCancel.set(hook);
   }
 
+  /** 시험용으로 PG 거래 목록에 한 건을 남긴다. 한 번이라도 남기면 목록 조회를 지원하는 것으로 본다. */
+  public void recordListedTransaction(
+      String orderId, String status, long amount, java.time.Instant at) {
+    listingSupported.set(true);
+    listedTransactions.add(
+        new ListedTransaction(orderId, status, amount, "stub-tx-" + orderId + "-" + status, at));
+  }
+
+  /** 시험용으로 목록 조회를 지원하는 상태로 만든다. 거래가 없어도 빈 목록을 돌려준다. */
+  public void supportListing() {
+    listingSupported.set(true);
+  }
+
+  public void failNextListing(RuntimeException exception) {
+    listingSupported.set(true);
+    listFailure.set(exception);
+  }
+
+  @Override
+  public List<ListedTransaction> listTransactions(java.time.Instant from, java.time.Instant to) {
+    RuntimeException failure = listFailure.getAndSet(null);
+    if (failure != null) {
+      throw failure;
+    }
+    if (!listingSupported.get()) {
+      return null;
+    }
+    return listedTransactions.stream()
+        .filter(t -> t.transactedAt() != null && !t.transactedAt().isBefore(from))
+        .filter(t -> t.transactedAt().isBefore(to))
+        .toList();
+  }
+
   /** 시험용 승인 거래를 남긴다. 대사 조회가 이 금액을 돌려준다. */
   public void recordApproval(String orderId, String paymentKey, long amount) {
     orders.put(orderId, new PaymentResult(PaymentStatus.SUCCEEDED, paymentKey, null));
@@ -162,6 +198,9 @@ public class StubPaymentGateway implements PaymentGateway {
     cancelledAmounts.clear();
     orderByPaymentKey.clear();
     cancelRecords.clear();
+    listedTransactions.clear();
+    listFailure.set(null);
+    listingSupported.set(false);
     cancelReplies.clear();
     loseNextCancelResponse.set(false);
     beforeNextCancel.set(null);
