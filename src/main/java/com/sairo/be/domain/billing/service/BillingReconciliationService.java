@@ -172,7 +172,7 @@ public class BillingReconciliationService {
             .sql(
                 "SELECT pg_order_id FROM billing_charge_attempt WHERE pg_order_id IN (:ids) UNION"
                     + " SELECT payment_order_id FROM import_support_request WHERE payment_order_id"
-                    + " IN (:ids)")
+                    + " IN (:ids) AND paid_at IS NOT NULL")
             .param("ids", List.copyOf(approvedByOrder.keySet()))
             .query(String.class)
             .list();

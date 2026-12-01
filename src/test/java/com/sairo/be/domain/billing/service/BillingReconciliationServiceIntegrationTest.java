@@ -572,4 +572,32 @@ class BillingReconciliationServiceIntegrationTest extends AuthIntegrationTestBas
     assertThat(BillingReconciliationService.listedOrderId("1caa33_other-order"))
         .isEqualTo("1caa33_other-order");
   }
+
+  @Test
+  void 결제를_확정하지_못한_이전_지원_주문이_PG에_승인돼_있으면_PG에만_있는_거래로_남긴다() {
+    long batchId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO import_batch (office_id, uploaded_by_membership_id, source_system,"
+                + " target_type, file_object_key, file_name, row_count, succeeded_count,"
+                + " failed_count, status, executed_at, cancellable_until) VALUES (?, ?, '이전',"
+                + " 'CUSTOMER', 'k', 'f.csv', 1, 1, 0, 'COMPLETED', now(), now() + interval '24"
+                + " hours') RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            owner.membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO import_support_request (office_id, source_system, status, import_batch_id,"
+            + " quote_amount, payment_order_id, payment_amount) VALUES (?, '양셀', 'ACCEPTED', ?,"
+            + " 220000, 'IMPORT-79-1', 220000)",
+        owner.office().getId(),
+        batchId);
+    gateway.recordListedTransaction(
+        "1caa33_IMPORT-79-1", "DONE", 220_000, DAY_START.plus(Duration.ofHours(2)));
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("IMPORT-79-1:PG_ONLY");
+  }
 }
