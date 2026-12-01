@@ -426,4 +426,28 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
         owner.office().getId());
     assertThat(detect(NOW)).isEmpty();
   }
+
+  @Test
+  void 복구_뒤_같은_시간_구간에서_같은_경보가_재발하면_새_장애_건으로_메일을_다시_보낸다() {
+    long first = entry("AMOUNT_MISMATCH", "ORDER-R1", null, 33_000, 30_000);
+    service.scan(NOW);
+    jdbcTemplate.update(
+        "UPDATE billing_reconciliation_entry SET resolved_at = ?, difference_reason = 'x',"
+            + " resolution_evidence = 'y' WHERE id = ?",
+        Timestamp.from(NOW),
+        first);
+    service.scan(NOW.plus(Duration.ofMinutes(10)));
+    assertThat(mailSender.sent()).hasSize(2);
+
+    jdbcTemplate.update(
+        "UPDATE billing_reconciliation_entry SET resolved_at = NULL, difference_reason = NULL,"
+            + " resolution_evidence = NULL WHERE id = ?",
+        first);
+    ScanResult again = service.scan(NOW.plus(Duration.ofMinutes(20)));
+
+    assertThat(again.opened()).isEqualTo(1);
+    assertThat(again.sent()).isEqualTo(1);
+    assertThat(mailSender.sent()).hasSize(3);
+    assertThat(mailSender.sent().get(2).subject()).contains("AMOUNT_MISMATCH");
+  }
 }

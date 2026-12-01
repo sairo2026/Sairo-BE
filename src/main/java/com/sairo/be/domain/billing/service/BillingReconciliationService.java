@@ -169,7 +169,10 @@ public class BillingReconciliationService {
     }
     List<String> known =
         jdbcClient
-            .sql("SELECT pg_order_id FROM billing_charge_attempt WHERE pg_order_id IN (:ids)")
+            .sql(
+                "SELECT pg_order_id FROM billing_charge_attempt WHERE pg_order_id IN (:ids) UNION"
+                    + " SELECT payment_order_id FROM import_support_request WHERE payment_order_id"
+                    + " IN (:ids)")
             .param("ids", List.copyOf(approvedByOrder.keySet()))
             .query(String.class)
             .list();
@@ -184,9 +187,12 @@ public class BillingReconciliationService {
   }
 
   private static final java.util.regex.Pattern LISTED_ORDER_PREFIX =
-      java.util.regex.Pattern.compile("^[0-9a-f]{6}_(.+)$");
+      java.util.regex.Pattern.compile("^[0-9A-Za-z]{3,12}_((?:SAIRO|IMPORT)-.+)$");
 
-  /** 토스 거래 목록은 자동결제 주문번호 앞에 여섯 자리 접두사와 밑줄을 붙여 돌려준다. 결제 조회와 내부 기록의 주문번호는 접두사가 없으므로 떼어 비교한다. */
+  /**
+   * 토스 거래 목록은 자동결제 주문번호 앞에 접두사와 밑줄을 붙여 돌려준다. 결제 조회와 내부 기록의 주문번호는 접두사가 없으므로, 사이로가 만드는
+   * 주문번호(SAIRO·IMPORT)에 한해 떼어 비교한다.
+   */
   static String listedOrderId(String orderId) {
     java.util.regex.Matcher matcher = LISTED_ORDER_PREFIX.matcher(orderId);
     return matcher.matches() ? matcher.group(1) : orderId;

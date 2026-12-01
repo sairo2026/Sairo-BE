@@ -528,12 +528,48 @@ class BillingReconciliationServiceIntegrationTest extends AuthIntegrationTestBas
   }
 
   @Test
+  void 이전_지원_결제_주문은_내부_기록이_있으므로_PG에만_있는_거래로_잡지_않는다() {
+    long batchId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO import_batch (office_id, uploaded_by_membership_id, source_system,"
+                + " target_type, file_object_key, file_name, row_count, succeeded_count,"
+                + " failed_count, status, executed_at, cancellable_until) VALUES (?, ?, '이전',"
+                + " 'CUSTOMER', 'k', 'f.csv', 1, 1, 0, 'COMPLETED', now(), now() + interval '24"
+                + " hours') RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            owner.membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO import_support_request (office_id, source_system, status, import_batch_id,"
+            + " quote_amount, payment_order_id, payment_amount, pg_transaction_id, paid_at) VALUES"
+            + " (?, '양셀', 'PAID', ?, 220000, 'IMPORT-77-1', 220000, 'paykey-import-77', now())",
+        owner.office().getId(),
+        batchId);
+    gateway.recordListedTransaction(
+        "1CAA33_IMPORT-77-1", "DONE", 220_000, DAY_START.plus(Duration.ofHours(2)));
+    gateway.recordListedTransaction(
+        "IMPORT-78-1", "DONE", 220_000, DAY_START.plus(Duration.ofHours(3)));
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("IMPORT-78-1:PG_ONLY");
+  }
+
+  @Test
   void 주문번호가_접두사_형태가_아니면_그대로_둔다() {
     assertThat(BillingReconciliationService.listedOrderId("1caa33_SAIRO-1-1-abc"))
         .isEqualTo("SAIRO-1-1-abc");
+    assertThat(BillingReconciliationService.listedOrderId("1CAA33_SAIRO-1-1-abc"))
+        .isEqualTo("SAIRO-1-1-abc");
+    assertThat(BillingReconciliationService.listedOrderId("1caa3300_IMPORT-5-1"))
+        .isEqualTo("IMPORT-5-1");
     assertThat(BillingReconciliationService.listedOrderId("SAIRO-1-1-abc"))
         .isEqualTo("SAIRO-1-1-abc");
     assertThat(BillingReconciliationService.listedOrderId("ORDER-K1")).isEqualTo("ORDER-K1");
     assertThat(BillingReconciliationService.listedOrderId("abcde_x")).isEqualTo("abcde_x");
+    assertThat(BillingReconciliationService.listedOrderId("1caa33_other-order"))
+        .isEqualTo("1caa33_other-order");
   }
 }

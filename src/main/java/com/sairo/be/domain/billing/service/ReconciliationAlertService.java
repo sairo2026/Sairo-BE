@@ -123,11 +123,20 @@ public class ReconciliationAlertService {
             alert.detail());
         continue;
       }
-      if (openIncident(alert, now)) {
+      OpenedIncident incident = openIncident(alert, now);
+      if (incident.created()) {
         opened++;
       }
       long bucket = now.getEpochSecond() / alert.severity().resendEvery.toSeconds();
-      String key = "recon-alert:" + alert.key() + ":" + alert.severity() + ":" + bucket;
+      String key =
+          "recon-alert:"
+              + alert.key()
+              + ":"
+              + alert.severity()
+              + ":"
+              + incident.id()
+              + ":"
+              + bucket;
       if (jobRunService.runOnce(JOB_NAME, null, key, now, () -> deliver(alert))) {
         sent++;
       }
@@ -158,31 +167,35 @@ public class ReconciliationAlertService {
     }
   }
 
-  /** 같은 경보의 열린 장애 건이 없을 때만 새로 연다. */
-  private boolean openIncident(Alert alert, Instant now) {
+  /** 같은 경보의 열린 장애 건이 없을 때만 새로 연다. 열린 건이 있으면 그 건을 돌려준다. */
+  private OpenedIncident openIncident(Alert alert, Instant now) {
     String title = title(alert);
-    Long open =
+    java.util.Optional<Long> open =
         jdbcClient
             .sql(
-                "SELECT count(*) FROM incident_log WHERE title = :title AND status IN"
-                    + " ('DETECTED','CONFIRMED','RESPONDING')")
+                "SELECT id FROM incident_log WHERE title = :title AND status IN"
+                    + " ('DETECTED','CONFIRMED','RESPONDING') ORDER BY id DESC LIMIT 1")
             .param("title", title)
             .query(Long.class)
-            .single();
-    if (open != null && open > 0) {
-      return false;
+            .optional();
+    if (open.isPresent()) {
+      return new OpenedIncident(open.get(), false);
     }
-    jdbcClient
-        .sql(
-            "INSERT INTO incident_log (title, affected_services, status, detected_at, summary)"
-                + " VALUES (:title, :services, 'DETECTED', :now, :summary)")
-        .param("title", title)
-        .param("services", "결제·환불 거래 대사")
-        .param("now", Timestamp.from(now))
-        .param("summary", alert.severity() + " " + alert.detail())
-        .update();
-    return true;
+    Long created =
+        jdbcClient
+            .sql(
+                "INSERT INTO incident_log (title, affected_services, status, detected_at, summary)"
+                    + " VALUES (:title, :services, 'DETECTED', :now, :summary) RETURNING id")
+            .param("title", title)
+            .param("services", "결제·환불 거래 대사")
+            .param("now", Timestamp.from(now))
+            .param("summary", alert.severity() + " " + alert.detail())
+            .query(Long.class)
+            .single();
+    return new OpenedIncident(created, true);
   }
+
+  private record OpenedIncident(long id, boolean created) {}
 
   /** 열린 대사경보 장애 건 가운데 이번 점검에서 조건이 사라진 것을 복구로 닫는다. */
   private int recoverCleared(List<Alert> alerts, Instant now) {
