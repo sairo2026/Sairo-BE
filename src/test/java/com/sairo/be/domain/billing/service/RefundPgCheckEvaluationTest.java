@@ -92,6 +92,7 @@ class RefundPgCheckEvaluationTest {
     assertThat(RefundProcessingService.evaluate(refund(7, 5_000), 26_000, snapshot(30_000, 26_000)))
         .isEqualTo(PgCheckDecision.INSUFFICIENT_PG_BALANCE);
   }
+
   @Test
   void 이_환불의_취소가_있어도_PG_취소_누계가_내부_완료_누계와_이_취소의_합과_다르면_자동_완료하지_않는다() {
     CancelRecord own = new CancelRecord(5_000, "c1", "[환불 R7-abcdefgh]");

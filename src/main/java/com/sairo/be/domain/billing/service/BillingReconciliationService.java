@@ -113,6 +113,7 @@ public class BillingReconciliationService {
       }
     }
     entries.addAll(recheckVerifyingEntries(businessDate));
+    entries.addAll(recheckVerifyingRefundEntries(businessDate));
     for (RefundRow refund : refunds(from, to)) {
       TransactionSnapshot snapshot =
           refund.orderId() == null
@@ -165,8 +166,8 @@ public class BillingReconciliationService {
   }
 
   /**
-   * 주문 조회 실패로 확인 중이 된 지난 결제 항목을 다시 조회해 확정된 것은 새 항목으로 남긴다. 그러지 않으면 한 번 조회에 실패한 항목이 영구히 확인 중으로 남는다. 여전히 확정하지
-   * 못한 항목은 건드리지 않고 경보가 나이로 알린다.
+   * 주문 조회 실패로 확인 중이 된 지난 결제 항목을 다시 조회해 확정된 것은 새 항목으로 남긴다. 그러지 않으면 한 번 조회에 실패한 항목이 영구히 확인 중으로 남는다.
+   * 여전히 확정하지 못한 항목은 건드리지 않고 경보가 나이로 알린다.
    */
   private List<Entry> recheckVerifyingEntries(LocalDate businessDate) {
     List<String> orders =
@@ -188,7 +189,50 @@ public class BillingReconciliationService {
         continue;
       }
       Entry entry = chargeEntry(charge, lookup(orderId));
-      if (entry != null && !"VERIFYING".equals(entry.status())) {
+      if (entry == null) {
+        entry =
+            new Entry(
+                charge.orderId(),
+                charge.invoiceId(),
+                null,
+                charge.officeId(),
+                null,
+                null,
+                "MATCHED");
+      }
+      if (!"VERIFYING".equals(entry.status())) {
+        confirmed.add(entry);
+      }
+    }
+    return confirmed;
+  }
+
+  /** 조회 실패로 확인 중이 된 지난 환불 항목을 다시 조회해 확정된 것은 새 항목으로 남긴다. */
+  private List<Entry> recheckVerifyingRefundEntries(LocalDate businessDate) {
+    List<Long> refundIds =
+        jdbcClient
+            .sql(
+                "SELECT e.refund_request_id FROM billing_reconciliation_entry e WHERE e.status ="
+                    + " 'VERIFYING' AND e.refund_request_id IS NOT NULL AND e.resolved_at IS NULL"
+                    + " AND e.business_date < :date AND e.id = (SELECT max(l.id) FROM"
+                    + " billing_reconciliation_entry l WHERE l.refund_request_id ="
+                    + " e.refund_request_id) ORDER BY e.id LIMIT :limit")
+            .param("date", businessDate)
+            .param("limit", RECHECK_VERIFYING_MAX)
+            .query(Long.class)
+            .list();
+    List<Entry> confirmed = new java.util.ArrayList<>();
+    for (Long refundId : refundIds) {
+      RefundRow refund = refundById(refundId);
+      if (refund == null) {
+        continue;
+      }
+      TransactionSnapshot snapshot =
+          refund.orderId() == null
+              ? new TransactionSnapshot(PaymentStatus.FAILED, null, null)
+              : lookup(refund.orderId());
+      Entry entry = refundEntry(refund, snapshot);
+      if (!"VERIFYING".equals(entry.status())) {
         confirmed.add(entry);
       }
     }
@@ -374,32 +418,44 @@ public class BillingReconciliationService {
         .list();
   }
 
+  private static final String REFUND_SELECT =
+      "SELECT r.id, r.invoice_id, r.office_id,"
+          + " (SELECT a.pg_order_id FROM billing_charge_attempt a WHERE a.invoice_id ="
+          + " r.invoice_id AND a.result = 'SUCCESS' ORDER BY a.attempt_no DESC LIMIT 1)"
+          + " AS order_id,"
+          + " (SELECT coalesce(sum(c.refund_amount), 0) FROM refund_request c WHERE"
+          + " c.invoice_id = r.invoice_id AND c.status = 'COMPLETED') AS completed_total,"
+          + " (SELECT coalesce(sum(u.refund_amount), 0) FROM refund_request u WHERE"
+          + " u.invoice_id = r.invoice_id AND u.status IN ('PROCESSING','VERIFYING'))"
+          + " AS unsettled_total"
+          + " FROM refund_request r WHERE r.status = 'COMPLETED'";
+
+  private static RefundRow mapRefund(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
+    return new RefundRow(
+        rs.getLong("id"),
+        rs.getLong("invoice_id"),
+        rs.getLong("office_id"),
+        rs.getString("order_id"),
+        rs.getLong("completed_total"),
+        rs.getLong("unsettled_total"));
+  }
+
   private List<RefundRow> refunds(Instant from, Instant to) {
     return jdbcClient
-        .sql(
-            "SELECT r.id, r.invoice_id, r.office_id,"
-                + " (SELECT a.pg_order_id FROM billing_charge_attempt a WHERE a.invoice_id ="
-                + " r.invoice_id AND a.result = 'SUCCESS' ORDER BY a.attempt_no DESC LIMIT 1)"
-                + " AS order_id,"
-                + " (SELECT coalesce(sum(c.refund_amount), 0) FROM refund_request c WHERE"
-                + " c.invoice_id = r.invoice_id AND c.status = 'COMPLETED') AS completed_total,"
-                + " (SELECT coalesce(sum(u.refund_amount), 0) FROM refund_request u WHERE"
-                + " u.invoice_id = r.invoice_id AND u.status IN ('PROCESSING','VERIFYING'))"
-                + " AS unsettled_total"
-                + " FROM refund_request r WHERE r.status = 'COMPLETED' AND r.resolved_at >= :from"
-                + " AND r.resolved_at < :to ORDER BY r.id")
+        .sql(REFUND_SELECT + " AND r.resolved_at >= :from AND r.resolved_at < :to ORDER BY r.id")
         .param("from", Timestamp.from(from))
         .param("to", Timestamp.from(to))
-        .query(
-            (rs, n) ->
-                new RefundRow(
-                    rs.getLong("id"),
-                    rs.getLong("invoice_id"),
-                    rs.getLong("office_id"),
-                    rs.getString("order_id"),
-                    rs.getLong("completed_total"),
-                    rs.getLong("unsettled_total")))
+        .query(BillingReconciliationService::mapRefund)
         .list();
+  }
+
+  private RefundRow refundById(long refundId) {
+    return jdbcClient
+        .sql(REFUND_SELECT + " AND r.id = :id")
+        .param("id", refundId)
+        .query(BillingReconciliationService::mapRefund)
+        .optional()
+        .orElse(null);
   }
 
   private void insert(LocalDate businessDate, Entry entry) {

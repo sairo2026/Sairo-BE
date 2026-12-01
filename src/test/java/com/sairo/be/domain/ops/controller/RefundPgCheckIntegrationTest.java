@@ -263,6 +263,7 @@ class RefundPgCheckIntegrationTest extends OpsConsoleTestBase {
     return jdbcTemplate.queryForObject(
         "SELECT status FROM refund_request WHERE id = ?", String.class, refundId);
   }
+
   @Test
   void 다시_열린_환불을_실행할_때_같은_청구서의_다른_환불이_처리_중이면_PG_조회_없이_막고_감사를_남긴다() throws Exception {
     long invoiceId = paidInvoice(30_000, true);

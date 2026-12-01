@@ -399,6 +399,7 @@ class BillingReconciliationServiceIntegrationTest extends AuthIntegrationTestBas
         .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
         .containsExactly("ORDER-K3:MATCHED");
   }
+
   @Test
   void 실패로_남은_지난_영업일_대사는_다음_실행에서_다시_시도해_채운다() {
     long known = invoice(33_000);
@@ -439,5 +440,46 @@ class BillingReconciliationServiceIntegrationTest extends AuthIntegrationTestBas
     assertThat(entries(BUSINESS_DATE))
         .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
         .containsExactly("ORDER-V9:MATCHED");
+  }
+
+  @Test
+  void 내부에서_실패한_결제의_확인_중_항목은_PG에_승인이_없으면_다음_대사에서_일치로_닫는다() {
+    long failed = invoice(33_000);
+    attempt(failed, "FAILED", "ORDER-V8", DAY_START.minus(Duration.ofDays(3)));
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, office_id, internal_amount, pg_amount, status) VALUES"
+            + " (DATE '2027-01-03', 'PG_QUERY', 'ORDER-V8', ?, ?, NULL, NULL, 'VERIFYING')",
+        failed,
+        owner.office().getId());
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("ORDER-V8:MATCHED");
+  }
+
+  @Test
+  void 조회_실패로_확인_중이_된_지난_환불_항목은_다음_대사에서_다시_조회해_확정한다() {
+    long invoiceId = invoice(33_000);
+    attempt(invoiceId, "SUCCESS", "ORDER-V7", DAY_START.minus(Duration.ofDays(5)));
+    gateway.recordApproval("ORDER-V7", "pk-v7", 33_000);
+    gateway.cancel(new CancelCommand("pk-v7", "환불", 4_000L, null));
+    long refund = completedRefund(invoiceId, 4_000, DAY_START.minus(Duration.ofDays(3)));
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, refund_request_id, office_id, internal_amount, pg_amount, status)"
+            + " VALUES (DATE '2027-01-03', 'PG_QUERY', 'ORDER-V7', ?, ?, ?, 4000, NULL,"
+            + " 'VERIFYING')",
+        invoiceId,
+        refund,
+        owner.office().getId());
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("refund_request_id") + ":" + row.get("status"))
+        .containsExactly(refund + ":MATCHED");
   }
 }

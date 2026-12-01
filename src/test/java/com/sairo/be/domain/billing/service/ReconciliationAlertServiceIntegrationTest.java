@@ -383,14 +383,21 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
     assertThat(mailSender.sent()).isEmpty();
     assertThat(openIncidents()).isEqualTo(1);
   }
+
   @Test
   void 오래전에_실패한_대사_배치도_성공하기_전까지_경보가_남는다() {
-    jobRun("billing-reconciliation:2026-12-10", "FAILED", 4, "PG_TIMEOUT", NOW.minus(Duration.ofDays(27)));
+    jobRun(
+        "billing-reconciliation:2026-12-10",
+        "FAILED",
+        4,
+        "PG_TIMEOUT",
+        NOW.minus(Duration.ofDays(27)));
 
     assertThat(detect(NOW))
         .extracting(Alert::type, Alert::subject)
         .containsExactly(
-            org.assertj.core.groups.Tuple.tuple(Type.JOB_FAILED, "billing-reconciliation:2026-12-10"));
+            org.assertj.core.groups.Tuple.tuple(
+                Type.JOB_FAILED, "billing-reconciliation:2026-12-10"));
   }
 
   @Test
