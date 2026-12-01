@@ -160,7 +160,7 @@ public class BillingReconciliationService {
         continue;
       }
       approvedByOrder.merge(
-          transaction.orderId(),
+          listedOrderId(transaction.orderId()),
           "DONE".equals(transaction.status()) ? transaction.amount() : 0L,
           Math::max);
     }
@@ -181,6 +181,15 @@ public class BillingReconciliationService {
       unknown.add(new Entry(order.getKey(), null, null, null, null, order.getValue(), "PG_ONLY"));
     }
     return unknown;
+  }
+
+  private static final java.util.regex.Pattern LISTED_ORDER_PREFIX =
+      java.util.regex.Pattern.compile("^[0-9a-f]{6}_(.+)$");
+
+  /** 토스 거래 목록은 자동결제 주문번호 앞에 여섯 자리 접두사와 밑줄을 붙여 돌려준다. 결제 조회와 내부 기록의 주문번호는 접두사가 없으므로 떼어 비교한다. */
+  static String listedOrderId(String orderId) {
+    java.util.regex.Matcher matcher = LISTED_ORDER_PREFIX.matcher(orderId);
+    return matcher.matches() ? matcher.group(1) : orderId;
   }
 
   /**

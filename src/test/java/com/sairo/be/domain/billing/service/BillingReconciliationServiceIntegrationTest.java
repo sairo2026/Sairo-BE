@@ -507,4 +507,33 @@ class BillingReconciliationServiceIntegrationTest extends AuthIntegrationTestBas
                     + " AND status = 'AMOUNT_MISMATCH'"))
         .isEqualTo(1);
   }
+
+  @Test
+  void 토스_거래_목록의_접두사_붙은_주문번호는_떼어_내부_기록과_비교한다() {
+    long known = invoice(33_000);
+    attempt(known, "SUCCESS", "SAIRO-K9", DAY_START.plus(Duration.ofHours(1)));
+    gateway.recordApproval("SAIRO-K9", "pk-k9", 33_000);
+    gateway.recordListedTransaction(
+        "1caa33_SAIRO-K9", "DONE", 33_000, DAY_START.plus(Duration.ofHours(1)));
+    gateway.recordListedTransaction(
+        "1caa33_SAIRO-X9", "DONE", 7_000, DAY_START.plus(Duration.ofHours(2)));
+    gateway.recordListedTransaction(
+        "1caa33_SAIRO-X9", "PARTIAL_CANCELED", 7_000, DAY_START.plus(Duration.ofHours(3)));
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactlyInAnyOrder("SAIRO-K9:MATCHED", "SAIRO-X9:PG_ONLY");
+  }
+
+  @Test
+  void 주문번호가_접두사_형태가_아니면_그대로_둔다() {
+    assertThat(BillingReconciliationService.listedOrderId("1caa33_SAIRO-1-1-abc"))
+        .isEqualTo("SAIRO-1-1-abc");
+    assertThat(BillingReconciliationService.listedOrderId("SAIRO-1-1-abc"))
+        .isEqualTo("SAIRO-1-1-abc");
+    assertThat(BillingReconciliationService.listedOrderId("ORDER-K1")).isEqualTo("ORDER-K1");
+    assertThat(BillingReconciliationService.listedOrderId("abcde_x")).isEqualTo("abcde_x");
+  }
 }
