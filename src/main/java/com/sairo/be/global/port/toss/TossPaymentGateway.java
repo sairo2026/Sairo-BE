@@ -9,6 +9,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -223,6 +224,70 @@ public class TossPaymentGateway implements PaymentGateway {
       return new TransactionSnapshot(PaymentStatus.FAILED, null, null);
     }
     return new TransactionSnapshot(PaymentStatus.VERIFYING, null, null);
+  }
+
+  /** 한 페이지에 읽는 거래 수와 읽는 페이지 상한이다. 상한을 넘으면 다 읽지 못한 것이므로 null로 알린다. */
+  static final int TRANSACTION_PAGE_SIZE = 1000;
+
+  static final int TRANSACTION_MAX_PAGES = 20;
+
+  private static final java.time.ZoneId KST = java.time.ZoneId.of("Asia/Seoul");
+  private static final java.time.format.DateTimeFormatter TRANSACTION_TIME =
+      java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
+
+  @Override
+  public List<ListedTransaction> listTransactions(Instant from, Instant to) {
+    List<ListedTransaction> all = new ArrayList<>();
+    String after = null;
+    for (int page = 0; page < TRANSACTION_MAX_PAGES; page++) {
+      String path =
+          "/v1/transactions?startDate="
+              + encode(TRANSACTION_TIME.format(java.time.LocalDateTime.ofInstant(from, KST)))
+              + "&endDate="
+              + encode(TRANSACTION_TIME.format(java.time.LocalDateTime.ofInstant(to, KST)))
+              + "&limit="
+              + TRANSACTION_PAGE_SIZE
+              + (after == null ? "" : "&startingAfter=" + encode(after));
+      Reply reply = send(newRequest(path, requestTimeout).GET());
+      if (reply.status() != 200) {
+        if (reply.isAccessPolicyDenied()) {
+          logAccessPolicyDenied("transactions", reply);
+        } else {
+          logUndetermined("transactions", reply);
+        }
+        throw new TossGatewayException("transactions list failed: status=" + reply.status());
+      }
+      JsonNode items = reply.body();
+      int count = 0;
+      for (JsonNode item : items) {
+        count++;
+        String orderId = item.path("orderId").asString("");
+        String transactionKey = item.path("transactionKey").asString("");
+        if (orderId.isBlank()) {
+          continue;
+        }
+        all.add(
+            new ListedTransaction(
+                orderId,
+                item.path("status").asString(""),
+                item.path("amount").asLong(0),
+                transactionKey.isBlank() ? null : transactionKey,
+                transactedAt(item.path("transactionAt").asString(""))));
+        after = transactionKey.isBlank() ? after : transactionKey;
+      }
+      if (count < TRANSACTION_PAGE_SIZE) {
+        return all;
+      }
+    }
+    return null;
+  }
+
+  private static Instant transactedAt(String raw) {
+    try {
+      return java.time.OffsetDateTime.parse(raw).toInstant();
+    } catch (RuntimeException e) {
+      return null;
+    }
   }
 
   /**

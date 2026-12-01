@@ -408,4 +408,40 @@ class TossPaymentGatewayTest {
     assertThatThrownBy(() -> gateway.deleteBillingKey("bk_1"))
         .isInstanceOf(TossGatewayException.class);
   }
+
+  @Test
+  void 거래_목록_조회는_KST_기간과_한도를_보내고_주문_상태_금액을_돌려준다() {
+    respond(
+        200,
+        "[{\"orderId\":\"ORD-1\",\"transactionKey\":\"tk1\",\"status\":\"DONE\","
+            + "\"amount\":33000,\"transactionAt\":\"2026-11-30T12:00:00+09:00\"},"
+            + "{\"orderId\":\"\",\"transactionKey\":\"tk2\",\"status\":\"DONE\","
+            + "\"amount\":1,\"transactionAt\":\"2026-11-30T12:00:00+09:00\"}]");
+
+    var listed =
+        gateway.listTransactions(
+            java.time.Instant.parse("2026-11-29T15:00:00Z"),
+            java.time.Instant.parse("2026-11-30T15:00:00Z"));
+
+    assertThat(listed).hasSize(1);
+    assertThat(listed.get(0).orderId()).isEqualTo("ORD-1");
+    assertThat(listed.get(0).status()).isEqualTo("DONE");
+    assertThat(listed.get(0).amount()).isEqualTo(33_000L);
+    assertThat(listed.get(0).transactedAt())
+        .isEqualTo(java.time.Instant.parse("2026-11-30T03:00:00Z"));
+    assertThat(last().method()).isEqualTo("GET");
+    assertThat(last().path()).isEqualTo("/v1/transactions");
+  }
+
+  @Test
+  void 거래_목록_조회가_거절되거나_실패하면_예외로_알린다() {
+    respond(403, "{\"code\":\"FORBIDDEN_REQUEST\",\"message\":\"허용되지 않은 IP\"}");
+
+    assertThatThrownBy(
+            () ->
+                gateway.listTransactions(
+                    java.time.Instant.parse("2026-11-29T15:00:00Z"),
+                    java.time.Instant.parse("2026-11-30T15:00:00Z")))
+        .isInstanceOf(TossGatewayException.class);
+  }
 }

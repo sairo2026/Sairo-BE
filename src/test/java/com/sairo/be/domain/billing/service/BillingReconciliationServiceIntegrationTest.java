@@ -330,4 +330,73 @@ class BillingReconciliationServiceIntegrationTest extends AuthIntegrationTestBas
         .containsExactly("ORDER-B3");
     assertThat(gateway.charges()).isEmpty();
   }
+
+  @Test
+  void PG_거래_목록에_있으나_내부_결제_시도가_없는_주문은_PG에만_있는_거래로_한_번만_남긴다() {
+    long known = invoice(33_000);
+    attempt(known, "SUCCESS", "ORDER-K1", DAY_START.plus(Duration.ofHours(1)));
+    gateway.recordApproval("ORDER-K1", "pk-k1", 33_000);
+    gateway.recordListedTransaction(
+        "ORDER-K1", "DONE", 33_000, DAY_START.plus(Duration.ofHours(1)));
+    gateway.recordListedTransaction(
+        "ORDER-X1", "DONE", 12_000, DAY_START.plus(Duration.ofHours(2)));
+    gateway.recordListedTransaction(
+        "ORDER-X1", "CANCELED", 12_000, DAY_START.plus(Duration.ofHours(3)));
+    gateway.recordListedTransaction(
+        "ORDER-X2", "ABORTED", 5_000, DAY_START.plus(Duration.ofHours(4)));
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    List<Map<String, Object>> rows = entries(BUSINESS_DATE);
+    assertThat(rows)
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactlyInAnyOrder("ORDER-K1:MATCHED", "ORDER-X1:PG_ONLY");
+    Map<String, Object> pgOnly =
+        rows.stream().filter(row -> "ORDER-X1".equals(row.get("pg_order_id"))).findFirst().get();
+    assertThat(pgOnly.get("pg_amount")).isEqualTo(12_000L);
+    assertThat(pgOnly.get("invoice_id")).isNull();
+    assertThat(pgOnly.get("internal_amount")).isNull();
+
+    gateway.recordListedTransaction(
+        "ORDER-X1", "CANCELED", 12_000, DAY_START.plus(Duration.ofDays(1)).plusSeconds(5));
+    assertThat(reconciliationService.run(BUSINESS_DATE.plusDays(1))).isTrue();
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE pg_order_id = 'ORDER-X1'"))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void PG_거래_목록_조회가_실패하면_대사를_실패로_두고_항목을_남기지_않으며_복구되면_다시_돈다() {
+    long known = invoice(33_000);
+    attempt(known, "SUCCESS", "ORDER-K2", DAY_START.plus(Duration.ofHours(1)));
+    gateway.recordApproval("ORDER-K2", "pk-k2", 33_000);
+    gateway.failNextListing(new IllegalStateException("list down"));
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isFalse();
+    assertThat(count("SELECT count(*) FROM billing_reconciliation_entry")).isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM system_job_run WHERE idempotency_key = ?",
+                String.class,
+                "billing-reconciliation:" + BUSINESS_DATE))
+        .isEqualTo("FAILED");
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("ORDER-K2:MATCHED");
+  }
+
+  @Test
+  void PG_거래_목록_조회를_지원하지_않으면_기존_대사만_한다() {
+    long known = invoice(33_000);
+    attempt(known, "SUCCESS", "ORDER-K3", DAY_START.plus(Duration.ofHours(1)));
+    gateway.recordApproval("ORDER-K3", "pk-k3", 33_000);
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+    assertThat(entries(BUSINESS_DATE))
+        .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
+        .containsExactly("ORDER-K3:MATCHED");
+  }
 }

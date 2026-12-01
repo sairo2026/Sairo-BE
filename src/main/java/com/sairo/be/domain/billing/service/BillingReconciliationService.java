@@ -83,6 +83,7 @@ public class BillingReconciliationService {
         entries.add(entry);
       }
     }
+    entries.addAll(unknownPgTransactions(from, to));
     for (RefundRow refund : refunds(from, to)) {
       TransactionSnapshot snapshot =
           refund.orderId() == null
@@ -92,6 +93,59 @@ public class BillingReconciliationService {
     }
     transactionTemplate.executeWithoutResult(
         status -> entries.forEach(entry -> insert(businessDate, entry)));
+  }
+
+  /**
+   * 그 영업일의 PG 거래 목록에서 내부 결제 시도에 없는 주문을 PG에만 있는 거래로 남긴다. 목록 조회를 지원하지 않으면 건너뛰고, 조회가 실패하면 대사 전체를 실패로
+   * 두어 다음 주기에 다시 시도하고 경보로 드러나게 한다. 이미 남긴 주문은 다시 남기지 않는다.
+   */
+  private List<Entry> unknownPgTransactions(Instant from, Instant to) {
+    List<PaymentGateway.ListedTransaction> listed = paymentGateway.listTransactions(from, to);
+    if (listed == null) {
+      return List.of();
+    }
+    java.util.Map<String, Long> approvedByOrder = new java.util.LinkedHashMap<>();
+    for (PaymentGateway.ListedTransaction transaction : listed) {
+      if (!"DONE".equals(transaction.status())
+          && !"CANCELED".equals(transaction.status())
+          && !"PARTIAL_CANCELED".equals(transaction.status())) {
+        continue;
+      }
+      approvedByOrder.merge(
+          transaction.orderId(),
+          "DONE".equals(transaction.status()) ? transaction.amount() : 0L,
+          Math::max);
+    }
+    if (approvedByOrder.isEmpty()) {
+      return List.of();
+    }
+    List<String> known =
+        jdbcClient
+            .sql("SELECT pg_order_id FROM billing_charge_attempt WHERE pg_order_id IN (:ids)")
+            .param("ids", List.copyOf(approvedByOrder.keySet()))
+            .query(String.class)
+            .list();
+    List<Entry> unknown = new java.util.ArrayList<>();
+    for (java.util.Map.Entry<String, Long> order : approvedByOrder.entrySet()) {
+      if (known.contains(order.getKey()) || alreadyReportedOnly(order.getKey())) {
+        continue;
+      }
+      unknown.add(new Entry(order.getKey(), null, null, null, null, order.getValue(), "PG_ONLY"));
+    }
+    return unknown;
+  }
+
+  private boolean alreadyReportedOnly(String orderId) {
+    Long found =
+        jdbcClient
+            .sql(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE pg_order_id = :orderId"
+                    + " AND invoice_id IS NULL AND refund_request_id IS NULL AND status ="
+                    + " 'PG_ONLY'")
+            .param("orderId", orderId)
+            .query(Long.class)
+            .single();
+    return found != null && found > 0;
   }
 
   /**
