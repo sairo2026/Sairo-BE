@@ -183,7 +183,8 @@ public class RefundRequest {
   }
 
   /**
-   * 다시 열려 멱등키가 비어 있는 환불을 PG 조회로 완료할 때 쓴다. 완료 상태는 멱등키가 있어야 하므로 식별용 키만 채우며, 이 키로 PG에 보낸 요청은 없다. 이미 키가 있으면 바꾸지 않는다.
+   * 다시 열려 멱등키가 비어 있는 환불을 PG 조회로 완료할 때 쓴다. 완료 상태는 멱등키가 있어야 하므로 식별용 키만 채우며, 이 키로 PG에 보낸 요청은 없다. 이미 키가
+   * 있으면 바꾸지 않는다.
    */
   public void markCompletedFromPgLookup(String placeholderKey, String pgRefundId, Instant now) {
     if (this.pgIdempotencyKey == null) {

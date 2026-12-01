@@ -23,8 +23,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
 /**
- * 실패한 환불을 다시 열거나 다시 보내기 전에 PG 결제 조회로 실제 취소 상태를 확인하는지 본다. 이 시험의 PG는 모의 결제대행사이며 실제 토스 시험이 아니다. 이전 시도의 취소가 PG에
- * 이미 반영됐거나 상태를 확정할 수 없으면 새 취소를 보내지 않아야 한다.
+ * 실패한 환불을 다시 열거나 다시 보내기 전에 PG 결제 조회로 실제 취소 상태를 확인하는지 본다. 이 시험의 PG는 모의 결제대행사이며 실제 토스 시험이 아니다. 이전 시도의
+ * 취소가 PG에 이미 반영됐거나 상태를 확정할 수 없으면 새 취소를 보내지 않아야 한다.
  */
 @IntegrationTest
 class RefundPgCheckIntegrationTest extends OpsConsoleTestBase {

@@ -366,10 +366,7 @@ public class OpsBillingService {
               + ". 이전 실패 사유: "
               + check.previousFailureReason();
       case ALREADY_CANCELED ->
-          "FAILED -> COMPLETED. PG에 이 환불의 취소가 이미 있어 다시 열지 않고 완료로 닫음. 사유: "
-              + reason
-              + ". "
-              + pg;
+          "FAILED -> COMPLETED. PG에 이 환불의 취소가 이미 있어 다시 열지 않고 완료로 닫음. 사유: " + reason + ". " + pg;
       default -> "다시 열지 않음. 사유: " + reason + ". " + pg;
     };
   }

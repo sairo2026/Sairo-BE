@@ -53,8 +53,7 @@ class RefundPgCheckEvaluationTest {
   void 취소가_없고_내부_누계와_같고_잔액이_충분하면_허용한다() {
     assertThat(RefundProcessingService.evaluate(refund(7, 5_000), 0, snapshot(30_000, 0)))
         .isEqualTo(PgCheckDecision.SAFE);
-    assertThat(
-            RefundProcessingService.evaluate(refund(7, 5_000), 10_000, snapshot(30_000, 10_000)))
+    assertThat(RefundProcessingService.evaluate(refund(7, 5_000), 10_000, snapshot(30_000, 10_000)))
         .isEqualTo(PgCheckDecision.SAFE);
   }
 

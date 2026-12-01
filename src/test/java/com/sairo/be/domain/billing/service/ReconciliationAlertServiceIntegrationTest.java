@@ -1,0 +1,386 @@
+package com.sairo.be.domain.billing.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.sairo.be.domain.billing.service.ReconciliationAlertService.Alert;
+import com.sairo.be.domain.billing.service.ReconciliationAlertService.ScanResult;
+import com.sairo.be.domain.billing.service.ReconciliationAlertService.Severity;
+import com.sairo.be.domain.billing.service.ReconciliationAlertService.Type;
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
+import com.sairo.be.domain.office.repository.OfficeRepository;
+import com.sairo.be.global.port.stub.StubMailSender;
+import com.sairo.be.support.AuthIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.BillingFixtures;
+import com.sairo.be.support.fixture.TestData;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
+
+/** 거래 대사 경보의 탐지·심각도·중복 방지·재발송·해결 흐름이다. 외부 PG는 쓰지 않고 내부 원장 상태만 본다. */
+@IntegrationTest
+class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase {
+
+  // KST 2027-01-06 14:00. 전일 영업일은 2027-01-05다.
+  private static final Instant NOW = Instant.parse("2027-01-06T05:00:00Z");
+  private static final String PREVIOUS_DAY_JOB_KEY = "billing-reconciliation:2027-01-05";
+
+  @Autowired private JdbcClient jdbcClient;
+  @Autowired private SystemJobRunService jobRunService;
+  @Autowired private StubMailSender mailSender;
+  @Autowired private OfficeRepository officeRepository;
+  @Autowired private OfficeMembershipRepository officeMembershipRepository;
+
+  private ReconciliationAlertService service;
+  private BillingFixtures fixtures;
+  private TestData.Staff owner;
+  private long subscriptionId;
+  private long consentId;
+  private int sequence;
+
+  @BeforeEach
+  void seed() {
+    mailSender.clear();
+    service =
+        new ReconciliationAlertService(jdbcClient, jobRunService, mailSender, "ops@sairo.test");
+    fixtures = new BillingFixtures(jdbcTemplate);
+    fixtures.purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
+    owner =
+        new TestData(appUserRepository, officeRepository, officeMembershipRepository)
+            .approvedStaff(OfficeMembershipRole.OWNER);
+    Instant now = Instant.now();
+    subscriptionId =
+        fixtures
+            .subscription(owner.office().getId())
+            .status("ACTIVE")
+            .period(now.minus(Duration.ofDays(10)), now.plus(Duration.ofDays(20)))
+            .insert();
+    consentId =
+        fixtures.consent(
+            subscriptionId, owner.user().getId(), owner.office().getId(), 33_000, 3_000, 33_000);
+    jobRun(PREVIOUS_DAY_JOB_KEY, "SUCCESS", 1, null, NOW.minus(Duration.ofHours(8)));
+  }
+
+  private long invoice(long amount, String status) {
+    sequence++;
+    Instant start = Instant.parse("2026-12-01T00:00:00Z").plusSeconds(sequence);
+    return fixtures
+        .invoice(owner.office().getId(), subscriptionId, consentId)
+        .amount(amount)
+        .status(status)
+        .period(start, start.plus(Duration.ofDays(30)))
+        .insert();
+  }
+
+  private void attempt(long invoiceId, int no, String result, String orderId, Instant at) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, result, pg_transaction_id,"
+            + " pg_order_id, idempotency_key, attempted_at, resolved_at) VALUES (?, ?, ?, ?, ?, ?,"
+            + " ?, ?)",
+        invoiceId,
+        no,
+        result,
+        "SUCCESS".equals(result) ? "paykey-" + orderId : null,
+        orderId,
+        UUID.randomUUID().toString(),
+        Timestamp.from(at),
+        "PROCESSING".equals(result) || "VERIFYING".equals(result) ? null : Timestamp.from(at));
+  }
+
+  private long entry(String status, String orderId, Long refundId, long internal, long pg) {
+    return jdbcTemplate.queryForObject(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " refund_request_id, office_id, internal_amount, pg_amount, status, created_at)"
+            + " VALUES (DATE '2027-01-05', 'PG_QUERY', ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        Long.class,
+        orderId,
+        refundId,
+        owner.office().getId(),
+        internal,
+        pg,
+        status,
+        Timestamp.from(NOW.minus(Duration.ofHours(1))));
+  }
+
+  private void jobRun(String key, String status, int attempts, String error, Instant startedAt) {
+    jdbcTemplate.update(
+        "INSERT INTO system_job_run (job_name, idempotency_key, status, scheduled_at, started_at,"
+            + " attempt_count, error_code) VALUES ('billing-reconciliation', ?, ?, ?, ?, ?, ?)",
+        key,
+        status,
+        Timestamp.from(startedAt),
+        Timestamp.from(startedAt),
+        attempts,
+        error);
+  }
+
+  private List<Alert> detect(Instant at) {
+    return service.detect(at);
+  }
+
+  private long openIncidents() {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM incident_log WHERE title LIKE '[대사경보]%' AND status IN"
+            + " ('DETECTED','CONFIRMED','RESPONDING')",
+        Long.class);
+  }
+
+  @Test
+  void 정상_상태면_경보가_없다() {
+    assertThat(detect(NOW)).isEmpty();
+    assertThat(service.scan(NOW)).isEqualTo(new ScanResult(0, 0, 0, 0));
+    assertThat(mailSender.sent()).isEmpty();
+  }
+
+  @Test
+  void 해결되지_않은_금액_불일치는_높음으로_장애_건을_열고_메일을_보내며_같은_주기에는_다시_보내지_않는다() {
+    entry("AMOUNT_MISMATCH", "ORDER-A1", null, 33_000, 30_000);
+
+    ScanResult first = service.scan(NOW);
+    assertThat(first.active()).isEqualTo(1);
+    assertThat(first.sent()).isEqualTo(1);
+    assertThat(first.opened()).isEqualTo(1);
+    assertThat(mailSender.sent()).hasSize(1);
+    assertThat(mailSender.sent().get(0).to()).isEqualTo("ops@sairo.test");
+    assertThat(mailSender.sent().get(0).subject()).contains("HIGH", "AMOUNT_MISMATCH");
+    assertThat(openIncidents()).isEqualTo(1);
+
+    ScanResult again = service.scan(NOW.plus(Duration.ofMinutes(5)));
+    assertThat(again.sent()).isZero();
+    assertThat(again.opened()).isZero();
+    assertThat(mailSender.sent()).hasSize(1);
+    assertThat(openIncidents()).isEqualTo(1);
+  }
+
+  @Test
+  void 재발송_주기가_지나면_다시_알리되_장애_건은_새로_열지_않는다() {
+    entry("AMOUNT_MISMATCH", "ORDER-A2", null, 33_000, 30_000);
+    service.scan(NOW);
+    jobRun("billing-reconciliation:2027-01-06", "SUCCESS", 1, null, NOW.plus(Duration.ofHours(10)));
+
+    ScanResult later = service.scan(NOW.plus(Duration.ofHours(25)));
+
+    assertThat(later.sent()).isEqualTo(1);
+    assertThat(later.opened()).isZero();
+    assertThat(mailSender.sent()).hasSize(2);
+    assertThat(openIncidents()).isEqualTo(1);
+  }
+
+  @Test
+  void PG에만_있는_거래는_긴급이다() {
+    entry("PG_ONLY", "ORDER-P1", null, 0, 33_000);
+
+    List<Alert> alerts = detect(NOW);
+
+    assertThat(alerts)
+        .extracting(Alert::type, Alert::severity)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(Type.PG_ONLY_TRANSACTION, Severity.CRITICAL));
+  }
+
+  @Test
+  void 해결한_항목과_일치_항목과_확인_중_항목은_경보로_남기지_않는다() {
+    long resolved = entry("AMOUNT_MISMATCH", "ORDER-R1", null, 33_000, 30_000);
+    jdbcTemplate.update(
+        "UPDATE billing_reconciliation_entry SET resolved_at = ?, difference_reason = 'x',"
+            + " resolution_evidence = 'y' WHERE id = ?",
+        Timestamp.from(NOW),
+        resolved);
+    entry("MATCHED", "ORDER-R2", null, 33_000, 33_000);
+    entry("VERIFYING", "ORDER-R3", null, 33_000, 33_000);
+
+    assertThat(detect(NOW)).isEmpty();
+  }
+
+  @Test
+  void 같은_주문의_최근_항목이_일치로_바뀌었으면_이전_불일치는_경보로_남기지_않는다() {
+    entry("AMOUNT_MISMATCH", "ORDER-S1", null, 33_000, 30_000);
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " office_id, internal_amount, pg_amount, status) VALUES (DATE '2027-01-06',"
+            + " 'PG_QUERY', 'ORDER-S1', ?, 33000, 33000, 'MATCHED')",
+        owner.office().getId());
+
+    assertThat(detect(NOW)).isEmpty();
+  }
+
+  @Test
+  void 해결되지_않은_불일치가_사흘을_넘으면_장기_미해결이_긴급으로_더해진다() {
+    long id = entry("INTERNAL_ONLY", "ORDER-L1", null, 33_000, 0);
+    jdbcTemplate.update(
+        "UPDATE billing_reconciliation_entry SET created_at = ? WHERE id = ?",
+        Timestamp.from(NOW.minus(Duration.ofDays(4))),
+        id);
+
+    assertThat(detect(NOW))
+        .extracting(Alert::type, Alert::severity)
+        .containsExactlyInAnyOrder(
+            org.assertj.core.groups.Tuple.tuple(Type.INTERNAL_ONLY_TRANSACTION, Severity.HIGH),
+            org.assertj.core.groups.Tuple.tuple(Type.LONG_UNRESOLVED, Severity.CRITICAL));
+  }
+
+  @Test
+  void 조건이_사라지면_열린_장애_건을_복구로_닫는다() {
+    long id = entry("AMOUNT_MISMATCH", "ORDER-C1", null, 33_000, 30_000);
+    service.scan(NOW);
+    assertThat(openIncidents()).isEqualTo(1);
+    jdbcTemplate.update(
+        "UPDATE billing_reconciliation_entry SET resolved_at = ?, difference_reason = 'x',"
+            + " resolution_evidence = 'y' WHERE id = ?",
+        Timestamp.from(NOW),
+        id);
+
+    ScanResult cleared = service.scan(NOW.plus(Duration.ofMinutes(10)));
+
+    assertThat(cleared.recovered()).isEqualTo(1);
+    assertThat(openIncidents()).isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM incident_log WHERE title LIKE '[대사경보]%'", String.class))
+        .isEqualTo("RECOVERED");
+  }
+
+  @Test
+  void 한_청구서에_성공_결제가_둘_이상이면_긴급이다() {
+    long invoice = invoice(33_000, "PAID");
+    attempt(invoice, 1, "SUCCESS", "ORDER-D1", NOW.minus(Duration.ofDays(1)));
+    attempt(invoice, 2, "SUCCESS", "ORDER-D2", NOW.minus(Duration.ofDays(1)));
+
+    assertThat(detect(NOW))
+        .extracting(Alert::type, Alert::severity, Alert::subject)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(
+                Type.DUPLICATE_SUCCESS, Severity.CRITICAL, "invoice:" + invoice));
+  }
+
+  @Test
+  void 완료_환불_합계가_결제액을_넘으면_긴급이다() {
+    long invoice = invoice(10_000, "PARTIALLY_REFUNDED");
+    for (int i = 0; i < 2; i++) {
+      jdbcTemplate.update(
+          "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
+              + " reason_event_id, status, pg_idempotency_key, refund_amount, resolved_at) VALUES"
+              + " (?, ?, 'SERVICE_FAILURE', 'SERVICE_INCIDENT', ?, 'COMPLETED', ?, 6000, ?)",
+          owner.office().getId(),
+          invoice,
+          100 + i,
+          UUID.randomUUID().toString(),
+          Timestamp.from(NOW));
+    }
+
+    assertThat(detect(NOW))
+        .extracting(Alert::type, Alert::severity)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(Type.REFUND_OVER_LIMIT, Severity.CRITICAL));
+  }
+
+  @Test
+  void 결과가_불명확한_상태가_길어질수록_심각도가_오른다() {
+    long invoice = invoice(33_000, "VERIFYING");
+    attempt(invoice, 1, "VERIFYING", "ORDER-U1", NOW.minus(Duration.ofMinutes(30)));
+    assertThat(detect(NOW)).isEmpty();
+
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = ?",
+        Timestamp.from(NOW.minus(Duration.ofHours(3))));
+    assertThat(detect(NOW))
+        .extracting(Alert::type, Alert::severity)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(Type.UNDETERMINED_CHARGE, Severity.WARNING));
+    assertThat(service.scan(NOW).opened()).isZero();
+    assertThat(mailSender.sent()).isEmpty();
+
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = ?",
+        Timestamp.from(NOW.minus(Duration.ofHours(30))));
+    assertThat(detect(NOW)).extracting(Alert::severity).containsExactly(Severity.HIGH);
+
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = ?",
+        Timestamp.from(NOW.minus(Duration.ofHours(80))));
+    assertThat(detect(NOW)).extracting(Alert::severity).containsExactly(Severity.CRITICAL);
+  }
+
+  @Test
+  void 확인_중_환불이_오래되면_경보가_난다() {
+    long invoice = invoice(33_000, "PAID");
+    jdbcTemplate.update(
+        "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
+            + " reason_event_id, status, pg_idempotency_key, refund_amount, pg_requested_at)"
+            + " VALUES (?, ?, 'SERVICE_FAILURE', 'SERVICE_INCIDENT', 1, 'VERIFYING', ?, 5000, ?)",
+        owner.office().getId(),
+        invoice,
+        UUID.randomUUID().toString(),
+        Timestamp.from(NOW.minus(Duration.ofHours(30))));
+
+    assertThat(detect(NOW))
+        .extracting(Alert::type, Alert::severity)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(Type.UNDETERMINED_REFUND, Severity.HIGH));
+  }
+
+  @Test
+  void 대사_배치가_실패하면_알리고_다른_영업일에도_실패하면_반복_실패가_긴급이다() {
+    jobRun(
+        "billing-reconciliation:2027-01-03",
+        "FAILED",
+        1,
+        "PG_TIMEOUT",
+        NOW.minus(Duration.ofDays(3)));
+    assertThat(detect(NOW))
+        .extracting(Alert::type, Alert::severity)
+        .containsExactly(org.assertj.core.groups.Tuple.tuple(Type.JOB_FAILED, Severity.HIGH));
+
+    jobRun(
+        "billing-reconciliation:2027-01-04",
+        "FAILED",
+        2,
+        "PG_TIMEOUT",
+        NOW.minus(Duration.ofDays(2)));
+    assertThat(detect(NOW))
+        .extracting(Alert::type)
+        .containsExactlyInAnyOrder(Type.JOB_FAILED, Type.JOB_FAILED, Type.JOB_REPEATED_FAILURE);
+  }
+
+  @Test
+  void 전일_대사가_시작_시각이_지나도_없으면_누락으로_알린다() {
+    jdbcTemplate.update("DELETE FROM system_job_run");
+
+    assertThat(detect(NOW))
+        .extracting(Alert::type, Alert::subject)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(Type.JOB_MISSING, PREVIOUS_DAY_JOB_KEY));
+
+    // KST 01:00은 아직 시작할 시간이 아니다.
+    assertThat(detect(Instant.parse("2027-01-05T16:00:00Z"))).isEmpty();
+  }
+
+  @Test
+  void 오래_실행_중인_대사_배치는_멈춤으로_알린다() {
+    jobRun("billing-reconciliation:2027-01-04", "RUNNING", 1, null, NOW.minus(Duration.ofHours(5)));
+
+    assertThat(detect(NOW))
+        .extracting(Alert::type, Alert::severity)
+        .containsExactly(org.assertj.core.groups.Tuple.tuple(Type.JOB_STUCK, Severity.HIGH));
+  }
+
+  @Test
+  void 메일_주소가_없으면_메일은_보내지_않고_장애_건과_로그만_남긴다() {
+    ReconciliationAlertService noMail =
+        new ReconciliationAlertService(jdbcClient, jobRunService, mailSender, "");
+    entry("PG_ONLY", "ORDER-N1", null, 0, 33_000);
+
+    ScanResult result = noMail.scan(NOW);
+
+    assertThat(result.sent()).isEqualTo(1);
+    assertThat(mailSender.sent()).isEmpty();
+    assertThat(openIncidents()).isEqualTo(1);
+  }
+}

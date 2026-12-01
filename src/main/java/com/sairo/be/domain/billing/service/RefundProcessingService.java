@@ -191,8 +191,8 @@ public class RefundProcessingService {
   }
 
   /**
-   * 한 번 취소를 보냈던 승인 환불(다시 열린 환불)은 취소를 보내기 전에 PG 결제 조회로 실제 상태를 먼저 확인한다. 조회에 취소 내역이 이미 있거나 확정할 수 없으면 새 취소를
-   * 보내지 않는다. 확인 결과가 막힘이면 감사 기록을 남긴 뒤 409로 알린다.
+   * 한 번 취소를 보냈던 승인 환불(다시 열린 환불)은 취소를 보내기 전에 PG 결제 조회로 실제 상태를 먼저 확인한다. 조회에 취소 내역이 이미 있거나 확정할 수 없으면 새
+   * 취소를 보내지 않는다. 확인 결과가 막힘이면 감사 기록을 남긴 뒤 409로 알린다.
    */
   public RefundRequest execute(long refundId, long operatorId, PgCheckAudit audit) {
     PgCheckResult check = checkBeforeResend(refundId, audit);
@@ -472,9 +472,10 @@ public class RefundProcessingService {
   }
 
   /**
-   * PG가 확정 거절해 실패로 끝난 환불을 운영자가 다시 실행할 수 있게 승인 상태로 되돌리기 전에, PG 결제 조회로 실제 취소 상태를 확인한다. 조회는 트랜잭션과 잠금 밖에서
-   * 하고, 결과를 반영할 때 청구서 잠금을 다시 잡아 환불 상태·멱등키·완료 환불 누계가 그대로인지 확인한다. 이미 취소된 결제라는 거절과 환불 가능 잔액이 모자란 경우는 되돌리지
-   * 않는다. 조회 결과가 없거나 확정할 수 없으면 되돌리지 않는다. 막힘 결과도 감사 기록을 같은 트랜잭션에서 남기도록 콜백으로 돌려주며, 호출 쪽이 그 뒤에 오류로 알린다.
+   * PG가 확정 거절해 실패로 끝난 환불을 운영자가 다시 실행할 수 있게 승인 상태로 되돌리기 전에, PG 결제 조회로 실제 취소 상태를 확인한다. 조회는 트랜잭션과 잠금
+   * 밖에서 하고, 결과를 반영할 때 청구서 잠금을 다시 잡아 환불 상태·멱등키·완료 환불 누계가 그대로인지 확인한다. 이미 취소된 결제라는 거절과 환불 가능 잔액이 모자란
+   * 경우는 되돌리지 않는다. 조회 결과가 없거나 확정할 수 없으면 되돌리지 않는다. 막힘 결과도 감사 기록을 같은 트랜잭션에서 남기도록 콜백으로 돌려주며, 호출 쪽이 그 뒤에
+   * 오류로 알린다.
    */
   public PgCheckResult reopenAfterPgCheck(long refundId, PgCheckAudit audit) {
     ResendTarget target = transactionTemplate.execute(status -> reopenTarget(refundId));
@@ -601,9 +602,7 @@ public class RefundProcessingService {
       return paymentGateway.lookup(orderId);
     } catch (RuntimeException e) {
       log.warn(
-          "환불 재처리 전 PG 조회에 실패했습니다. refundId={} reason={}",
-          refundId,
-          e.getClass().getSimpleName());
+          "환불 재처리 전 PG 조회에 실패했습니다. refundId={} reason={}", refundId, e.getClass().getSimpleName());
       return null;
     }
   }
@@ -622,8 +621,8 @@ public class RefundProcessingService {
   }
 
   /**
-   * 다시 열거나 다시 보내도 되는지 PG 조회와 내부 원장으로 판정한다. 조회를 확정할 수 없으면 허용하지 않는다. 취소 사유의 환불 참조는 멱등키와 무관하게 환불 ID로만 찾아, 이전
-   * 시도에서 늦게 반영된 취소도 이 환불의 것으로 가린다.
+   * 다시 열거나 다시 보내도 되는지 PG 조회와 내부 원장으로 판정한다. 조회를 확정할 수 없으면 허용하지 않는다. 취소 사유의 환불 참조는 멱등키와 무관하게 환불 ID로만
+   * 찾아, 이전 시도에서 늦게 반영된 취소도 이 환불의 것으로 가린다.
    */
   static PgCheckDecision evaluate(RefundRequest refund, long completed, TransactionSnapshot snap) {
     if (snap == null
