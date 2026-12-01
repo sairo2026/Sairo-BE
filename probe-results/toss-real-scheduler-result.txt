@@ -1,0 +1,6 @@
+1 갱신 스케줄러(실제 청구): 구독 ACTIVE 청구서 PAID 39900원, 토스 조회 SUCCEEDED 승인 39900
+2 같은 갱신 다시 실행: 청구 시도 1건 (중복 청구 없음 기대 1)
+3 삭제된 빌링키로 갱신(토스 오류 응답): 구독 PAST_DUE_GRACE 청구서 FAILED 시도 결과 FAILED 코드 ALREADY_REMOVED_BILLING_KEY 분류 OTHER 재시도 예정 true
+4 카드 교체 뒤 재시도(실제 청구): 구독 ACTIVE 청구서 PAID
+5 대사: 이번 시험의 청구 일치 2건, 불일치·확인중 0건 (기대 일치 2, 불일치 0)
+결과: 모든 단언 통과

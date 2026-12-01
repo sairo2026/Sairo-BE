@@ -1,0 +1,2 @@
+제품 ResendMailSender+HtmlMailRenderer 경로 2통 발송 요청 수락(2xx, 예외 없음)
+HTML 본문 길이 1901자, 경보 문구 포함 확인
