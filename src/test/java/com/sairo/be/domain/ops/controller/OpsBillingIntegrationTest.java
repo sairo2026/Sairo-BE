@@ -698,6 +698,11 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
   /** 승인한 뒤 PG가 취소를 확정 거절해 FAILED로 남은 환불 하나를 만든다. */
   private long failedRefund(long invoiceId, String orderId) throws Exception {
     attempt(invoiceId, 1, "SUCCESS", orderId, Instant.now());
+    paymentGateway.recordApproval(
+        orderId,
+        "paykey-" + orderId,
+        jdbcTemplate.queryForObject(
+            "SELECT amount FROM billing_invoice WHERE id = ?", Long.class, invoiceId));
     long refundId = refund(invoiceId, "INCORRECT_CHARGE", "INVOICE", invoiceId);
     post(REFUNDS + "/" + refundId + "/review", "{\"decision\":\"APPROVE\"}", billingSession)
         .andExpect(status().isOk());

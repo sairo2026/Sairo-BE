@@ -5,7 +5,8 @@ import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 import com.sairo.be.domain.billing.entity.RefundRequest;
 import com.sairo.be.domain.billing.service.RefundProcessingService;
 import com.sairo.be.domain.billing.service.RefundProcessingService.ManualResolution;
-import com.sairo.be.domain.billing.service.RefundProcessingService.Reopened;
+import com.sairo.be.domain.billing.service.RefundProcessingService.PgCheckDecision;
+import com.sairo.be.domain.billing.service.RefundProcessingService.PgCheckResult;
 import com.sairo.be.domain.billing.service.RefundProcessingService.ReviewCommand;
 import com.sairo.be.domain.legal.service.RetentionRuleLookup;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
@@ -274,7 +275,20 @@ public class OpsBillingService {
   public RefundExecuteResponse execute(long operatorId, long refundId, HttpSession session) {
     refunds.find(refundId);
     stepUp.require(session);
-    RefundRequest refund = refunds.execute(refundId, operatorId);
+    RefundRequest refund =
+        refunds.execute(
+            refundId,
+            operatorId,
+            check ->
+                auditLog.insert(
+                    operatorId,
+                    check.decision() == PgCheckDecision.ALREADY_CANCELED
+                        ? "REFUND_EXECUTE_PG_COMPLETED"
+                        : "REFUND_EXECUTE_BLOCKED",
+                    "REFUND_REQUEST",
+                    refundId,
+                    reopenDetail("재실행 전 PG 조회", check),
+                    clock.instant()));
     auditLog.insert(
         operatorId,
         "REFUND_EXECUTED",
@@ -292,7 +306,6 @@ public class OpsBillingService {
    * PG가 확정 거절해 실패로 끝난 환불을 승인 상태로 되돌린다. 운영자가 PG 관리자 화면에서 아직 취소되지 않았음을 확인했다고 밝혀야 하고 사유가 필수다. 상태 변경과
    * 감사 기록은 한 트랜잭션이다. 이후 실행은 새 멱등키로 나간다.
    */
-  @Transactional
   public RefundReprocessResponse reopenRefund(
       long operatorId, long refundId, RefundReopenRequest body, HttpSession session) {
     refunds.find(refundId);
@@ -305,20 +318,60 @@ public class OpsBillingService {
       throw OpsQueryParams.invalid(
           "pgStateConfirmed", FieldErrorCode.REQUIRED, "PG에서 아직 취소되지 않았음을 확인해야 합니다.");
     }
-    Reopened previous = refunds.reopenFailed(refundId);
-    auditLog.insert(
-        operatorId,
-        "REFUND_REOPENED",
-        "REFUND_REQUEST",
-        refundId,
-        "FAILED -> APPROVED. 사유: "
-            + reason
-            + ". PG 미취소 확인. 이전 멱등키 "
-            + previous.previousIdempotencyKey()
-            + ". 이전 실패 사유: "
-            + previous.previousFailureReason(),
-        clock.instant());
-    return new RefundReprocessResponse(refundId, "APPROVED");
+    PgCheckResult result =
+        refunds.reopenAfterPgCheck(
+            refundId,
+            check ->
+                auditLog.insert(
+                    operatorId,
+                    reopenAction(check.decision()),
+                    "REFUND_REQUEST",
+                    refundId,
+                    reopenDetail(reason, check),
+                    clock.instant()));
+    return switch (result.decision()) {
+      case SAFE -> new RefundReprocessResponse(refundId, "APPROVED");
+      case ALREADY_CANCELED -> new RefundReprocessResponse(refundId, "COMPLETED");
+      default -> throw RefundProcessingService.blocked(result);
+    };
+  }
+
+  private static String reopenAction(PgCheckDecision decision) {
+    return switch (decision) {
+      case SAFE -> "REFUND_REOPENED";
+      case ALREADY_CANCELED -> "REFUND_REOPEN_PG_COMPLETED";
+      default -> "REFUND_REOPEN_BLOCKED";
+    };
+  }
+
+  private static String reopenDetail(String reason, PgCheckResult check) {
+    String pg =
+        "PG 조회 "
+            + check.decision().name()
+            + " (PG 승인액 "
+            + check.pgApproved()
+            + ", PG 취소 누계 "
+            + check.pgCancelled()
+            + ", 내부 완료 환불 누계 "
+            + check.internalCompleted()
+            + ")";
+    return switch (check.decision()) {
+      case SAFE ->
+          "FAILED -> APPROVED. 사유: "
+              + reason
+              + ". PG 미취소 확인. "
+              + pg
+              + ". 이전 멱등키 "
+              + check.previousIdempotencyKey()
+              + ". 이전 실패 사유: "
+              + check.previousFailureReason();
+      case ALREADY_CANCELED ->
+          "FAILED -> COMPLETED. PG에 이 환불의 취소가 이미 있어 다시 열지 않고 완료로 닫음. 사유: "
+              + reason
+              + ". "
+              + pg;
+      default -> "다시 열지 않음. 사유: " + reason + ". " + pg;
+    };
   }
 
   /** 실패로 끝났거나 PG 조회로 자동 확정하지 못한 확인 중 환불을, PG 관리자 화면의 취소 내역을 근거로 완료로 닫는다. 청구서 환불 상태도 함께 맞춘다. */

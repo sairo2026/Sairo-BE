@@ -65,7 +65,6 @@ class RefundSendFenceTest {
     when(refund.getReasonCode()).thenReturn(RefundReasonCode.SERVICE_FAILURE);
     when(refund.getRefundAmount()).thenReturn(5_000L);
     when(refund.getPgIdempotencyKey()).thenReturn("key-12345678");
-    when(refund.getPgRequestedAt()).thenReturn(REQUESTED_AT);
     BillingInvoice invoice = mock(BillingInvoice.class);
     when(invoice.isRefundableStatus()).thenReturn(true);
     when(invoice.getAmount()).thenReturn(30_000L);
