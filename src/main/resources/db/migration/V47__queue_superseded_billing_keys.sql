@@ -7,6 +7,18 @@ CREATE TABLE billing_pending_key_deletion (
     UNIQUE (office_id, encrypted_key)
 );
 
+CREATE TABLE billing_retired_key (
+    office_id BIGINT NOT NULL REFERENCES office(id),
+    key_fingerprint CHAR(64) NOT NULL,
+    retired_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (office_id, key_fingerprint)
+);
+
+COMMENT ON TABLE billing_retired_key IS '결제대행사에 폐기를 요청한 키의 재등록을 차단하는 사무소별 단방향 지문';
+COMMENT ON COLUMN billing_retired_key.office_id IS '빌링키를 관리한 사무소';
+COMMENT ON COLUMN billing_retired_key.key_fingerprint IS '사무소 범위를 포함한 SHA-256 지문';
+COMMENT ON COLUMN billing_retired_key.retired_at IS '외부 폐기 요청 전 기록을 확정한 시각';
+
 INSERT INTO billing_pending_key_deletion (office_id, encrypted_key)
 SELECT office_id, previous_billing_key_encrypted
 FROM billing_customer

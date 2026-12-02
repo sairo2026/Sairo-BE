@@ -5,7 +5,9 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.TextCipher;
+import java.util.Optional;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -65,28 +67,56 @@ public class BillingKeyCleanup {
         .single();
   }
 
-  /** 등록·해제·배치가 같은 사무소의 결제사 잠금을 잡은 동안에만 호출한다. */
-  private void deleteLocked(long id, long officeId) {
-    var item =
-        jdbc.sql(
-                """
+  boolean isRetired(long officeId, String plainKey) {
+    return jdbc.sql(
+            "SELECT EXISTS (SELECT 1 FROM billing_retired_key WHERE office_id = :office AND key_fingerprint = :fingerprint)")
+        .param("office", officeId)
+        .param("fingerprint", fingerprint(officeId, plainKey))
+        .query(Boolean.class)
+        .single();
+  }
+
+  private Optional<Keys> findDue(long id, long officeId) {
+    return jdbc.sql(
+            """
                 SELECT p.encrypted_key, c.billing_key_encrypted FROM billing_pending_key_deletion p
                 LEFT JOIN billing_customer c ON c.office_id = p.office_id
                 WHERE p.id = :id AND p.office_id = :office AND p.next_attempt_at <= now()
                 """)
-            .param("id", id)
-            .param("office", officeId)
-            .query((rs, n) -> new Keys(rs.getString(1), rs.getString(2)))
-            .optional();
+        .param("id", id)
+        .param("office", officeId)
+        .query((rs, n) -> new Keys(rs.getString(1), rs.getString(2)))
+        .optional();
+  }
+
+  /** PG 호출이 살아 있는 동안 DB 연결이 끊겨도 폐기 대상의 재등록을 막는다. */
+  private boolean markForRetirement(long id, long officeId) {
+    Optional<Keys> item = findDue(id, officeId);
+    if (item.isEmpty()) {
+      return false;
+    }
+    Keys keys = item.get();
+    String old = cipher.decrypt(keys.retired());
+    if (keys.current() != null && old.equals(cipher.decrypt(keys.current()))) {
+      finish(id, officeId, keys.retired());
+      return false;
+    }
+    jdbc.sql(
+            "INSERT INTO billing_retired_key (office_id, key_fingerprint) VALUES (:office, :fingerprint) ON CONFLICT DO NOTHING")
+        .param("office", officeId)
+        .param("fingerprint", fingerprint(officeId, old))
+        .update();
+    return true;
+  }
+
+  private void deleteLocked(long id, long officeId) {
+    Optional<Keys> item = findDue(id, officeId);
     if (item.isEmpty()) {
       return;
     }
-    Keys keys = item.get();
+    String encrypted = item.get().retired();
     try {
-      String old = cipher.decrypt(keys.retired());
-      if (keys.current() == null || !old.equals(cipher.decrypt(keys.current()))) {
-        gateway.deleteBillingKey(old);
-      }
+      gateway.deleteBillingKey(cipher.decrypt(encrypted));
     } catch (RuntimeException e) {
       log.warn("결제사 빌링키 폐기 실패 officeId={} reason={}", officeId, e.getClass().getSimpleName());
       jdbc.sql(
@@ -95,10 +125,14 @@ public class BillingKeyCleanup {
           .update();
       return;
     }
+    finish(id, officeId, encrypted);
+  }
+
+  private void finish(long id, long officeId, String encrypted) {
     advisoryLock.lockForTransaction(BillingKeyService.lockKey(officeId));
     customers
         .findByOfficeId(officeId)
-        .ifPresent(customer -> customer.forgetPreviousBillingKey(keys.retired()));
+        .ifPresent(customer -> customer.forgetPreviousBillingKey(encrypted));
     jdbc.sql("DELETE FROM billing_pending_key_deletion WHERE id = :id").param("id", id).update();
   }
 
@@ -107,12 +141,14 @@ public class BillingKeyCleanup {
       return;
     }
     try {
-      withOfficeLock(
-          officeId,
-          () -> {
-            deleteLocked(id, officeId);
-            return null;
-          });
+      if (withOfficeLock(officeId, () -> markForRetirement(id, officeId))) {
+        withOfficeLock(
+            officeId,
+            () -> {
+              deleteLocked(id, officeId);
+              return null;
+            });
+      }
     } catch (RuntimeException e) {
       if (!(e instanceof BusinessException business)
           || business.getErrorCode() != ErrorCode.INVALID_TRANSITION) {
@@ -121,15 +157,19 @@ public class BillingKeyCleanup {
     }
   }
 
-  void recoverIssued(long officeId, String encrypted) {
+  void recoverIssued(long officeId, String plainKey) {
     try {
-      deleteIfReady(enqueue(officeId, encrypted), officeId);
+      deleteIfReady(enqueue(officeId, cipher.encrypt(plainKey)), officeId);
     } catch (RuntimeException e) {
       log.error(
           "발급 후 미등록 빌링키의 폐기 기록을 남기지 못했습니다. officeId={} reason={}",
           officeId,
           e.getClass().getSimpleName());
     }
+  }
+
+  private static String fingerprint(long officeId, String plainKey) {
+    return HmacSupport.sha256Hex("sairo:retired-billing-key:" + officeId + ":" + plainKey);
   }
 
   public void retryDue() {
