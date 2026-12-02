@@ -12,6 +12,7 @@ import com.sairo.be.domain.billing.dto.response.BillingKeySessionResponse;
 import com.sairo.be.domain.billing.entity.BillingCustomer;
 import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
+import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.legal.entity.TermsDisplayContext;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.legal.service.TermsVersionView;
@@ -33,7 +34,7 @@ import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
-import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -45,6 +46,7 @@ public class BillingKeyService {
 
   private final BillingContextService context;
   private final BillingCustomerRepository customerRepository;
+  private final SubscriptionRepository subscriptionRepository;
   private final TermsAgreementRepository termsAgreementRepository;
   private final TermsCatalogService termsCatalogService;
   private final PaymentGateway paymentGateway;
@@ -60,6 +62,7 @@ public class BillingKeyService {
   public BillingKeyService(
       BillingContextService context,
       BillingCustomerRepository customerRepository,
+      SubscriptionRepository subscriptionRepository,
       TermsAgreementRepository termsAgreementRepository,
       TermsCatalogService termsCatalogService,
       PaymentGateway paymentGateway,
@@ -73,6 +76,7 @@ public class BillingKeyService {
       Clock clock) {
     this.context = context;
     this.customerRepository = customerRepository;
+    this.subscriptionRepository = subscriptionRepository;
     this.termsAgreementRepository = termsAgreementRepository;
     this.termsCatalogService = termsCatalogService;
     this.paymentGateway = paymentGateway;
@@ -118,17 +122,37 @@ public class BillingKeyService {
 
   public BillingKeyRegisterResponse register(
       StaffPrincipal principal, HttpSession session, BillingKeyRegisterRequest request) {
-    return cleanup.withOfficeLease(
-        principal.officeId(), () -> registerLocked(principal, session, request));
+    stepUpState.require(session);
+    Long officeId = principal.officeId();
+    AtomicReference<String> issuedKey = new AtomicReference<>();
+    Registered registered;
+    try {
+      registered =
+          cleanup.withOfficeLock(officeId, () -> registerLocked(principal, request, issuedKey));
+    } catch (RuntimeException e) {
+      if (issuedKey.get() != null) {
+        cleanup.recoverIssued(officeId, issuedKey.get());
+      }
+      throw e;
+    }
+    cleanup.deleteIfReady(registered.cleanupId(), officeId);
+    if (registered.response() == null) {
+      throw invalidCustomerKey();
+    }
+    stepUpState.consume(session);
+    return registered.response();
   }
 
-  private BillingKeyRegisterResponse registerLocked(
-      StaffPrincipal principal, HttpSession session, BillingKeyRegisterRequest request) {
-    stepUpState.require(session);
+  private Registered registerLocked(
+      StaffPrincipal principal,
+      BillingKeyRegisterRequest request,
+      AtomicReference<String> issuedKey) {
     Long officeId = principal.officeId();
     TermsVersionView cardNotice = requireCardNoticeVersion(request.cardNoticeVersion());
     requireOpenSession(officeId, request.customerKey());
-    context.requireSubscription(officeId);
+    subscriptionRepository
+        .findIdByOfficeId(officeId)
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
 
     BillingKeyResult issued;
     try {
@@ -139,85 +163,67 @@ public class BillingKeyService {
       throw new BusinessException(ErrorCode.BILLING_KEY_ISSUE_FAILED);
     }
     String encrypted = billingKeyCipher.encrypt(issued.billingKey());
+    issuedKey.set(encrypted);
     String last4 = lastFourDigits(issued.maskedCardNumber());
 
-    Registered registered =
-        transactionTemplate.execute(
-            status -> {
-              advisoryLock.lockForTransaction(lockKey(officeId));
-              Instant now = clock.instant();
-              BillingCustomer locked =
-                  customerRepository
-                      .findByOfficeId(officeId)
-                      .filter(found -> found.getTossCustomerKey().equals(request.customerKey()))
-                      .orElse(null);
-              if (locked == null) {
-                return null;
-              }
-              String replacedKey = locked.getBillingKeyEncrypted();
-              locked.registerBillingKey(encrypted, issued.cardIssuer(), last4, now);
-              customerRepository.saveAndFlush(locked);
-              if (cardNotice != null) {
-                termsAgreementRepository.save(
-                    TermsAgreement.recordForOffice(
-                        principal.userId(),
-                        officeId,
-                        cardNotice.termsCode(),
-                        cardNotice.version(),
-                        true,
-                        ConsentPath.CARD_REGISTRATION,
-                        now));
-              }
-              Subscription subscription = context.requireSubscription(officeId);
-              subscription.markEventRecorded(now);
-              return new Registered(
-                  new BillingKeyRegisterResponse(
-                      true,
-                      toDisplayOffset(now),
-                      toDisplayOffset(subscription.getFirstBillingScheduledAt())),
-                  replacedKey == null ? null : cleanup.enqueue(officeId, replacedKey));
-            });
-    if (registered == null) {
-      cleanup.delete(cleanup.enqueue(officeId, encrypted), officeId);
-      throw invalidCustomerKey();
+    advisoryLock.lockForTransaction(lockKey(officeId));
+    Instant now = clock.instant();
+    BillingCustomer locked =
+        customerRepository
+            .findByOfficeId(officeId)
+            .filter(found -> found.getTossCustomerKey().equals(request.customerKey()))
+            .filter(found -> found.isKeyWindowOpen(now))
+            .orElse(null);
+    if (locked == null) {
+      return new Registered(null, cleanup.enqueue(officeId, encrypted));
     }
-    stepUpState.consume(session);
-    if (registered.cleanupId() != null) {
-      cleanup.delete(registered.cleanupId(), officeId);
+    String replacedKey = locked.getBillingKeyEncrypted();
+    locked.registerBillingKey(encrypted, issued.cardIssuer(), last4, now);
+    customerRepository.saveAndFlush(locked);
+    if (cardNotice != null) {
+      termsAgreementRepository.save(
+          TermsAgreement.recordForOffice(
+              principal.userId(),
+              officeId,
+              cardNotice.termsCode(),
+              cardNotice.version(),
+              true,
+              ConsentPath.CARD_REGISTRATION,
+              now));
     }
-    return registered.response();
+    touchSubscription(officeId, now);
+    Subscription subscription = context.requireSubscription(officeId);
+    return new Registered(
+        new BillingKeyRegisterResponse(
+            true, toDisplayOffset(now), toDisplayOffset(subscription.getFirstBillingScheduledAt())),
+        replacedKey == null ? null : cleanup.enqueue(officeId, replacedKey));
   }
 
   public void delete(StaffPrincipal principal, HttpSession session) {
-    cleanup.withOfficeLease(
-        principal.officeId(),
-        () -> {
-          deleteLocked(principal, session);
-          return null;
-        });
-  }
-
-  private void deleteLocked(StaffPrincipal principal, HttpSession session) {
     stepUpState.require(session);
     Long officeId = principal.officeId();
-    Long cleanupId =
-        transactionTemplate.execute(
-            status -> {
-              advisoryLock.lockForTransaction(lockKey(officeId));
-              Optional<BillingCustomer> customer = customerRepository.findByOfficeId(officeId);
-              if (customer.isPresent() && customer.get().hasBillingKey()) {
-                Instant now = clock.instant();
-                String encrypted = customer.get().getBillingKeyEncrypted();
-                customer.get().clearBillingKey(now);
-                customerRepository.saveAndFlush(customer.get());
-                context.requireSubscription(officeId).markEventRecorded(now);
-                return cleanup.enqueue(officeId, encrypted);
-              }
-              return null;
-            });
+    Long cleanupId = cleanup.withOfficeLock(officeId, () -> deleteLocked(officeId));
     stepUpState.consume(session);
-    if (cleanupId != null) {
-      cleanup.delete(cleanupId, officeId);
+    cleanup.deleteIfReady(cleanupId, officeId);
+  }
+
+  private Long deleteLocked(Long officeId) {
+    advisoryLock.lockForTransaction(lockKey(officeId));
+    BillingCustomer customer = customerRepository.findByOfficeId(officeId).orElse(null);
+    if (customer == null || !customer.hasBillingKey()) {
+      return null;
+    }
+    Instant now = clock.instant();
+    String encrypted = customer.getBillingKeyEncrypted();
+    customer.clearBillingKey(now);
+    customerRepository.saveAndFlush(customer);
+    touchSubscription(officeId, now);
+    return cleanup.enqueue(officeId, encrypted);
+  }
+
+  private void touchSubscription(Long officeId, Instant now) {
+    if (subscriptionRepository.touchByOfficeId(officeId, now) == 0) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
   }
 
@@ -242,11 +248,10 @@ public class BillingKeyService {
   }
 
   private void requireOpenSession(Long officeId, String submittedKey) {
-    customerRepository
-        .findByOfficeId(officeId)
-        .filter(found -> found.getTossCustomerKey().equals(submittedKey))
-        .filter(found -> found.isKeyWindowOpen(clock.instant()))
-        .orElseThrow(BillingKeyService::invalidCustomerKey);
+    if (!customerRepository.existsByOfficeIdAndTossCustomerKeyAndCustomerKeyExpiresAtAfter(
+        officeId, submittedKey, clock.instant())) {
+      throw invalidCustomerKey();
+    }
   }
 
   private static BusinessException invalidCustomerKey() {

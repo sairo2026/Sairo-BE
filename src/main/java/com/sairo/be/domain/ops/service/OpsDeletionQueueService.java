@@ -273,7 +273,7 @@ public class OpsDeletionQueueService {
 
   @Transactional
   public DeletionQueueVerifyResponse verify(
-      long operatorId, long queueId, DeletionQueueVerifyRequest body) {
+      long operatorId, long queueId, DeletionQueueVerifyRequest body, HttpSession session) {
     Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
     if (row.executedAt() == null || row.result() != null || row.cancelledAt() != null) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -282,6 +282,7 @@ public class OpsDeletionQueueService {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     requireActivePrivacy(operatorId);
+    stepUp.require(session);
     if (body.storageResult() == null
         || body.searchIndexResult() == null
         || body.fileResult() == null

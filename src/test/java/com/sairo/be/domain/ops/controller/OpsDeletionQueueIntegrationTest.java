@@ -184,6 +184,10 @@ class OpsDeletionQueueIntegrationTest extends OpsConsoleTestBase {
         post(BASE + "/" + queueId + "/verify", VERIFY_ALL, cookie),
         ErrorCode.SELF_APPROVAL_FORBIDDEN);
     assertError(
+        post(BASE + "/" + queueId + "/verify", VERIFY_ALL, verifierCookie),
+        ErrorCode.STEP_UP_REQUIRED);
+    stepUp(verifierCookie);
+    assertError(
         post(
             BASE + "/" + queueId + "/verify",
             "{\"storageResult\":\"SUCCESS\",\"evidence\":\"로그\"}",
@@ -240,13 +244,15 @@ class OpsDeletionQueueIntegrationTest extends OpsConsoleTestBase {
     stepUp(cookie);
     post(BASE + "/" + queueId + "/execute", "", cookie).andExpect(status().isAccepted());
 
+    Cookie verifierCookie = sessionOf(verifier);
+    stepUp(verifierCookie);
     JsonNode failed =
         json(
             post(
                     BASE + "/" + queueId + "/verify",
                     VERIFY_ALL.replace(
                         "\"searchIndexResult\":\"SUCCESS\"", "\"searchIndexResult\":\"FAILED\""),
-                    sessionOf(verifier))
+                    verifierCookie)
                 .andExpect(status().isOk())
                 .andReturn());
     assertThat(failed.get("result").asString()).isEqualTo("FAILED");
@@ -277,11 +283,13 @@ class OpsDeletionQueueIntegrationTest extends OpsConsoleTestBase {
     long queueId = withdrawnMemberQueue(staff, null);
     stepUp(cookie);
     post(BASE + "/" + queueId + "/execute", "", cookie).andExpect(status().isAccepted());
+    Cookie verifierCookie = sessionOf(verifier);
+    stepUp(verifierCookie);
     post(
             BASE + "/" + queueId + "/verify",
             VERIFY_ALL.replace(
                 "\"searchIndexResult\":\"SUCCESS\"", "\"searchIndexResult\":\"FAILED\""),
-            sessionOf(verifier))
+            verifierCookie)
         .andExpect(status().isOk());
     long heldId =
         jdbcTemplate.queryForObject(

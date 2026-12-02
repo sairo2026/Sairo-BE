@@ -4,11 +4,14 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
 import com.sairo.be.domain.billing.service.BillingKeyCleanup;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
@@ -23,10 +26,13 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @IntegrationTest
@@ -39,6 +45,7 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
   @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
 
   @MockitoSpyBean private StubPaymentGateway gateway;
+  @MockitoSpyBean private BillingCustomerRepository customers;
   @Autowired private BillingKeyCleanup cleanup;
 
   @BeforeEach
@@ -77,7 +84,10 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
     String oldKey = openSession(cookie);
     doAnswer(
             invocation -> {
-              assertThat(openSession(cookie)).isNotEqualTo(oldKey);
+              try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
+                assertThat(worker.submit(() -> openSession(cookie)).get(10, TimeUnit.SECONDS))
+                    .isNotEqualTo(oldKey);
+              }
               return invocation.callRealMethod();
             })
         .when(gateway)
@@ -96,6 +106,27 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
                 owner.office().getId()))
         .isTrue();
     assertThat(gateway.deletedBillingKeys()).containsExactly("stub-billing-" + oldKey);
+  }
+
+  @Test
+  void 발급_후_내부_저장에_실패하면_새_키를_정리하고_기존_키를_유지한다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    fixtures.billingCustomerWithKey(
+        owner.office().getId(), "stable-customer-key", billingKeyCipher.encrypt("existing-key"));
+    Cookie cookie = cookieWithStepUp(owner);
+    String customerKey = openSession(cookie);
+    doThrow(new DataIntegrityViolationException("test write failure"))
+        .when(customers)
+        .saveAndFlush(any());
+
+    mockMvc
+        .perform(
+            postRequest(KEY_URL, registerBody(customerKey, BillingFixtures.CARD_NOTICE_VERSION))
+                .apply(cookie))
+        .andExpect(status().is5xxServerError());
+    assertThat(billingKeyCipher.decrypt((String) keyColumns(owner).get("billing_key_encrypted")))
+        .isEqualTo("existing-key");
+    assertThat(gateway.deletedBillingKeys()).containsExactly("stub-billing-" + customerKey);
   }
 
   @Test

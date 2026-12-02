@@ -111,13 +111,15 @@ public class OpsDeletionQueueController {
 
   @Operation(
       summary = "파기 결과 검증",
-      description = "실행자와 다른 활성 개인정보담당이 네 저장소 결과를 확인한다. 모두 SUCCESS나 EXCLUDED일 때만 SUCCESS다.")
+      description =
+          "실행자와 다른 활성 개인정보담당이 최근 5분 내 재인증을 하고 네 저장소 결과를 확인한다. 모두 SUCCESS나 EXCLUDED일 때만 SUCCESS다.")
   @PostMapping("/{queueId}/verify")
   public DeletionQueueVerifyResponse verify(
       @PathVariable Long queueId,
       @Valid @RequestBody DeletionQueueVerifyRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.verify(principal.operatorId(), queueId, request);
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.verify(principal.operatorId(), queueId, request, session);
   }
 
   @Operation(summary = "파기 취소", description = "실행 전 대기 건만 사유와 함께 취소한다.")

@@ -7,6 +7,11 @@ CREATE TABLE billing_pending_key_deletion (
     UNIQUE (office_id, encrypted_key)
 );
 
+INSERT INTO billing_pending_key_deletion (office_id, encrypted_key)
+SELECT office_id, previous_billing_key_encrypted
+FROM billing_customer
+WHERE previous_billing_key_encrypted IS NOT NULL;
+
 COMMENT ON TABLE billing_pending_key_deletion IS '서비스에서 분리한 빌링키의 결제사 폐기를 재시도하기 위한 목록';
 COMMENT ON COLUMN billing_pending_key_deletion.id IS '빌링키 폐기 작업 식별자';
 COMMENT ON COLUMN billing_pending_key_deletion.office_id IS '빌링키의 소유 사무소';

@@ -7,6 +7,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
 public interface SubscriptionRepository extends JpaRepository<Subscription, Long> {
@@ -15,6 +16,10 @@ public interface SubscriptionRepository extends JpaRepository<Subscription, Long
 
   @Query("select s.id from Subscription s where s.officeId = :officeId")
   Optional<Long> findIdByOfficeId(Long officeId);
+
+  @Modifying
+  @Query("update Subscription s set s.updatedAt = :now where s.officeId = :officeId")
+  int touchByOfficeId(Long officeId, Instant now);
 
   List<Subscription> findByStatusAndFirstBillingScheduledAtLessThanEqual(
       SubscriptionStatus status, Instant at);
