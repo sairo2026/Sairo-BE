@@ -227,6 +227,44 @@ class OpsDeletionQueueIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void 같은_대상에_만료되지_않은_보류가_있으면_실패한_이전_큐도_다시_실행할_수_없다() throws Exception {
+    TestData.Staff staff = staff(OfficeMembershipRole.OWNER);
+    var executor = operator("실행담당", OperatorRole.PRIVACY);
+    var verifier = operator("검증담당", OperatorRole.PRIVACY);
+    Cookie cookie = sessionOf(executor);
+    long queueId = withdrawnMemberQueue(staff, null);
+    stepUp(cookie);
+    post(BASE + "/" + queueId + "/execute", "", cookie).andExpect(status().isAccepted());
+    post(
+            BASE + "/" + queueId + "/verify",
+            VERIFY_ALL.replace(
+                "\"searchIndexResult\":\"SUCCESS\"", "\"searchIndexResult\":\"FAILED\""),
+            sessionOf(verifier))
+        .andExpect(status().isOk());
+    long heldId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO deletion_queue (target_type, target_id, reason, scheduled_at, result,"
+                + " exclusion_reason, hold_approved_by_operator_id, hold_expires_at,"
+                + " exclusion_reviewed_at) VALUES ('MEMBER', ?, '회원 탈퇴', now() - interval '1"
+                + " minute', 'EXCLUDED', '분쟁 보존', ?, now() + interval '10 days', now() +"
+                + " interval '5 days') RETURNING id",
+            Long.class,
+            staff.user().getId(),
+            verifier.id());
+
+    assertError(post(BASE + "/" + queueId + "/execute", "", cookie), ErrorCode.INVALID_TRANSITION);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT result FROM deletion_queue WHERE id = ?", String.class, queueId))
+        .isEqualTo("FAILED");
+
+    jdbcTemplate.update(
+        "UPDATE deletion_queue SET hold_expires_at = now() - interval '1 minute' WHERE id = ?",
+        heldId);
+    post(BASE + "/" + queueId + "/execute", "", cookie).andExpect(status().isAccepted());
+  }
+
+  @Test
   void 보존_예외는_다른_승인자가_필요하고_취소는_대기_건만_된다() throws Exception {
     var privacy = operator("개인정보담당", OperatorRole.PRIVACY);
     var approver = operator("승인담당", OperatorRole.PRIVACY);

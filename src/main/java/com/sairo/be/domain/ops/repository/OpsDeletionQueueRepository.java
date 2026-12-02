@@ -112,6 +112,22 @@ public class OpsDeletionQueueRepository {
         .optional();
   }
 
+  /** 같은 대상에 다른 큐 행의 만료되지 않은 보존 예외(보류)가 있는지다. 있으면 이 큐 행을 실행하지 않는다. */
+  public boolean hasActiveHold(long queueId, String targetType, long targetId, Instant now) {
+    return jdbcClient
+            .sql(
+                "SELECT count(*) FROM deletion_queue WHERE target_type = :type AND target_id = :id"
+                    + " AND id <> :queueId AND result = 'EXCLUDED' AND cancelled_at IS NULL AND"
+                    + " hold_expires_at > :now")
+            .param("type", targetType)
+            .param("id", targetId)
+            .param("queueId", queueId)
+            .param("now", Timestamp.from(now))
+            .query(Long.class)
+            .single()
+        > 0;
+  }
+
   public void updateCounts(long queueId, long targetCount, long excludedCount) {
     jdbcClient
         .sql(

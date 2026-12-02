@@ -88,6 +88,11 @@ public class PasswordResetService {
             .findById(stored.getUserId())
             .filter(AppUser::isActive)
             .orElseThrow(() -> new BusinessException(ErrorCode.TOKEN_INVALID));
+    if (!user.hasEmailLogin()
+        || (user.getEmailVerifiedAt() != null
+            && user.getEmailVerifiedAt().isAfter(stored.getIssuedAt()))) {
+      throw new BusinessException(ErrorCode.TOKEN_INVALID);
+    }
     user.changePassword(passwordHasher.hash(newPassword));
     sessionTerminator.terminateAll(user.getId());
     attemptGuard.reset(user.getEmail());

@@ -176,6 +176,9 @@ public class OpsDeletionQueueService {
         || now.isBefore(row.scheduledAt())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    if (repository.hasActiveHold(queueId, row.targetType(), row.targetId(), now)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
     Plan plan = targets.plan(row.targetType(), row.targetId(), now);
     if (!plan.supported() || !plan.holdReasons().isEmpty()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
