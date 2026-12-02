@@ -18,7 +18,11 @@ public interface SubscriptionRepository extends JpaRepository<Subscription, Long
   Optional<Long> findIdByOfficeId(Long officeId);
 
   @Modifying
-  @Query("update Subscription s set s.updatedAt = :now where s.officeId = :officeId")
+  @Query(
+      """
+      update Subscription s set s.updatedAt = :now, s.version = s.version + 1
+      where s.officeId = :officeId
+      """)
   int touchByOfficeId(Long officeId, Instant now);
 
   List<Subscription> findByStatusAndFirstBillingScheduledAtLessThanEqual(
