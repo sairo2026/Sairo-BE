@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
 import com.sairo.be.domain.billing.service.BillingJobService;
+import com.sairo.be.domain.billing.service.BillingKeyCleanup;
 import com.sairo.be.domain.billing.service.BillingScheduler;
 import com.sairo.be.domain.billing.service.PlanNoticeJobService;
 import com.sairo.be.domain.billing.service.PriceScheduleActivationService;
@@ -43,12 +44,14 @@ class BatchSchedulerWiringTest {
     BillingJobService jobs = mock(BillingJobService.class);
     PlanNoticeJobService notices = mock(PlanNoticeJobService.class);
     ReconciliationAlertService alerts = mock(ReconciliationAlertService.class);
-    new BillingScheduler(activation, jobs, notices, alerts, CLOCK).run();
-    InOrder order = inOrder(activation, jobs, notices, alerts);
+    BillingKeyCleanup cleanup = mock(BillingKeyCleanup.class);
+    new BillingScheduler(activation, jobs, notices, alerts, cleanup, CLOCK).run();
+    InOrder order = inOrder(activation, jobs, notices, alerts, cleanup);
     order.verify(activation).activateDue(NOW);
     order.verify(jobs).runAll(NOW);
     order.verify(notices).runAll(NOW);
     order.verify(alerts).scan(NOW);
+    order.verify(cleanup).retryDue();
 
     Method run = BillingScheduler.class.getMethod("run");
     assertThat(run.getAnnotation(Scheduled.class).fixedDelayString()).isEqualTo("PT5M");

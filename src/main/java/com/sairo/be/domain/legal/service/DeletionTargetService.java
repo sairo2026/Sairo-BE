@@ -1,12 +1,12 @@
 package com.sairo.be.domain.legal.service;
 
-import com.sairo.be.global.port.ObjectStorage;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.LongSupplier;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
@@ -71,7 +71,7 @@ public class DeletionTargetService {
       String temporaryExportResult) {}
 
   private final JdbcClient jdbcClient;
-  private final ObjectStorage objectStorage;
+  private final DeletionObjectCleanup cleanup;
   private final RetentionDeletionTargets retentionTargets;
   private final OfficeDataPurger officeDataPurger;
   private final PlatformTransactionManager transactionManager;
@@ -79,13 +79,13 @@ public class DeletionTargetService {
 
   public DeletionTargetService(
       JdbcClient jdbcClient,
-      ObjectStorage objectStorage,
+      DeletionObjectCleanup cleanup,
       RetentionDeletionTargets retentionTargets,
       OfficeDataPurger officeDataPurger,
       PlatformTransactionManager transactionManager,
       Clock clock) {
     this.jdbcClient = jdbcClient;
-    this.objectStorage = objectStorage;
+    this.cleanup = cleanup;
     this.retentionTargets = retentionTargets;
     this.officeDataPurger = officeDataPurger;
     this.transactionManager = transactionManager;
@@ -99,7 +99,7 @@ public class DeletionTargetService {
           true,
           due == 0 ? List.of() : List.of(new Target(targetType, targetId)),
           List.of(),
-          List.of(),
+          officeDataPurger.previewFiles(targetId, now),
           List.of(),
           officeDataPurger.holdReasons(targetId, now),
           due);
@@ -110,7 +110,7 @@ public class DeletionTargetService {
           true,
           due == 0 ? List.of() : List.of(new Target(targetType, targetId)),
           List.of(),
-          List.of(),
+          cleanup.pending(targetType, targetId),
           List.of(),
           List.of(),
           due);
@@ -140,7 +140,12 @@ public class DeletionTargetService {
     if (pending) {
       storage.add(new Target(DeletionQueueService.MEMBER_TARGET, targetId));
     }
-    List<String> exports = memberExportKeys(targetId);
+    List<String> exports =
+        Stream.concat(
+                memberExportKeys(targetId).stream(),
+                cleanup.pending(DeletionQueueService.MEMBER_TARGET, targetId).stream())
+            .distinct()
+            .toList();
     List<String> holds = new ArrayList<>();
     if (activeGrants("return_grant", "revoked_at", targetId, now) > 0) {
       holds.add("반환권한 유효 기간 중");
@@ -156,18 +161,29 @@ public class DeletionTargetService {
 
   /** 계획한 대상을 지운다. 회원이 탈퇴 상태가 아니면 운영 저장소는 건드리지 않고 실패로 남긴다. */
   public Outcome execute(String targetType, long targetId, Plan plan) {
+    Outcome database;
     if (officeDataPurger.supports(targetType)) {
-      return isolated(targetType, () -> officeDataPurger.execute(targetId, clock.instant()));
+      database = isolated(targetType, () -> officeDataPurger.execute(targetId, clock.instant()));
+    } else if (retentionTargets.supports(targetType)) {
+      database =
+          isolated(
+              targetType, () -> retentionTargets.execute(targetType, targetId, clock.instant()));
+    } else {
+      database = isolated(targetType, () -> stageMemberPurge(targetId, plan));
     }
-    if (RetentionGroupPurger.TYPES.contains(targetType)) {
-      return isolated(
-          targetType, () -> retentionTargets.execute(targetType, targetId, clock.instant()));
+    if (RESULT_SUCCESS.equals(database.storageResult())
+        && !cleanup.deletePending(targetType, targetId)) {
+      return DeletionQueueService.MEMBER_TARGET.equals(targetType)
+          ? new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS, RESULT_FAILED)
+          : new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_FAILED, RESULT_SUCCESS);
     }
-    if (retentionTargets.supports(targetType)) {
-      retentionTargets.execute(targetType, targetId, clock.instant());
-      return new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS);
+    return database;
+  }
+
+  private long stageMemberPurge(long targetId, Plan plan) {
+    if (!withdrawn(targetId)) {
+      throw new IllegalStateException("탈퇴한 회원만 식별 정보를 파기할 수 있습니다.");
     }
-    String storage = RESULT_SUCCESS;
     if (!plan.storageTargets().isEmpty()) {
       int updated =
           jdbcClient
@@ -179,33 +195,40 @@ public class DeletionTargetService {
                       + " 'WITHDRAWN'")
               .param("id", targetId)
               .update();
-      storage = updated == 1 ? RESULT_SUCCESS : RESULT_FAILED;
-      if (updated == 1) {
-        jdbcClient
-            .sql("DELETE FROM app_user_notification_preference WHERE user_id = :id")
-            .param("id", targetId)
-            .update();
-        jdbcClient
-            .sql(
-                "UPDATE office_membership SET qualification_number = NULL WHERE user_id = :id AND"
-                    + " qualification_number IS NOT NULL")
-            .param("id", targetId)
-            .update();
+      if (updated != 1) {
+        throw new IllegalStateException("회원 상태가 파기 중 변경됐습니다.");
       }
+      jdbcClient
+          .sql("DELETE FROM app_user_notification_preference WHERE user_id = :id")
+          .param("id", targetId)
+          .update();
+      jdbcClient
+          .sql(
+              "UPDATE office_membership SET qualification_number = NULL WHERE user_id = :id AND"
+                  + " qualification_number IS NOT NULL")
+          .param("id", targetId)
+          .update();
     }
-    String exports = RESULT_SUCCESS;
     for (String key : plan.temporaryExportTargets()) {
-      try {
-        objectStorage.delete(key);
-        jdbcClient
-            .sql("UPDATE export_job SET file_object_key = NULL WHERE file_object_key = :key")
-            .param("key", key)
-            .update();
-      } catch (RuntimeException e) {
-        exports = RESULT_FAILED;
+      int detached =
+          jdbcClient
+              .sql(
+                  """
+                  UPDATE export_job SET file_object_key = NULL WHERE file_object_key = :key
+                    AND created_by_membership_id IN (SELECT id FROM office_membership WHERE user_id = :user)
+                  """)
+              .param("key", key)
+              .param("user", targetId)
+              .update();
+      if (detached > 0) {
+        cleanup.enqueue(DeletionQueueService.MEMBER_TARGET, targetId, key);
       }
     }
-    return new Outcome(storage, RESULT_SUCCESS, RESULT_SUCCESS, exports);
+    return 0;
+  }
+
+  public boolean hasPendingFiles(String targetType, long targetId) {
+    return !cleanup.pending(targetType, targetId).isEmpty();
   }
 
   /** 별도 트랜잭션에서 실행하고 실패하면 아무것도 지우지 않고 저장소 결과를 실패로 돌려준다. */

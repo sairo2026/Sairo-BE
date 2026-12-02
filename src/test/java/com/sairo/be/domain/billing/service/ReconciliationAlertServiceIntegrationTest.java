@@ -17,6 +17,7 @@ import com.sairo.be.support.fixture.TestData;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -123,6 +124,12 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
 
   private List<Alert> detect(Instant at) {
     return service.detect(at);
+  }
+
+  private void seedSuccessfulDays(String first, String through) {
+    LocalDate.parse(first)
+        .datesUntil(LocalDate.parse(through).plusDays(1))
+        .forEach(day -> jobRun("billing-reconciliation:" + day, "SUCCESS", 1, null, NOW));
   }
 
   private long openIncidents() {
@@ -333,6 +340,7 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
 
   @Test
   void 대사_배치가_실패하면_알리고_다른_영업일에도_실패하면_반복_실패가_긴급이다() {
+    seedSuccessfulDays("2027-01-04", "2027-01-04");
     jobRun(
         "billing-reconciliation:2027-01-03",
         "FAILED",
@@ -343,12 +351,11 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
         .extracting(Alert::type, Alert::severity)
         .containsExactly(org.assertj.core.groups.Tuple.tuple(Type.JOB_FAILED, Severity.HIGH));
 
-    jobRun(
-        "billing-reconciliation:2027-01-04",
-        "FAILED",
-        2,
-        "PG_TIMEOUT",
-        NOW.minus(Duration.ofDays(2)));
+    jdbcTemplate.update(
+        """
+        UPDATE system_job_run SET status = 'FAILED', attempt_count = 2, error_code = 'PG_TIMEOUT'
+        WHERE idempotency_key = 'billing-reconciliation:2027-01-04'
+        """);
     assertThat(detect(NOW))
         .extracting(Alert::type)
         .containsExactlyInAnyOrder(Type.JOB_FAILED, Type.JOB_FAILED, Type.JOB_REPEATED_FAILURE);
@@ -391,6 +398,7 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
 
   @Test
   void 오래전에_실패한_대사_배치도_성공하기_전까지_경보가_남는다() {
+    seedSuccessfulDays("2026-12-11", "2027-01-04");
     jobRun(
         "billing-reconciliation:2026-12-10",
         "FAILED",
@@ -403,6 +411,17 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
         .containsExactly(
             org.assertj.core.groups.Tuple.tuple(
                 Type.JOB_FAILED, "billing-reconciliation:2026-12-10"));
+  }
+
+  @Test
+  void 자동_복구_조회창을_지난_누락일도_경보에_남는다() {
+    seedSuccessfulDays("2026-11-18", "2026-11-18");
+    seedSuccessfulDays("2026-11-20", "2027-01-04");
+    assertThat(detect(NOW))
+        .extracting(Alert::type, Alert::subject)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(
+                Type.JOB_MISSING, "billing-reconciliation:2026-11-19"));
   }
 
   @Test

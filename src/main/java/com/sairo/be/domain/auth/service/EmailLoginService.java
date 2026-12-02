@@ -5,9 +5,11 @@ import com.sairo.be.domain.auth.entity.AuthMethod;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.web.ClientRequestInfo;
 import java.util.Optional;
+import java.util.function.Consumer;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,6 +24,7 @@ public class EmailLoginService {
   private final LoginHistoryService loginHistoryService;
   private final MemberPrincipalFactory principalFactory;
   private final PasswordAttemptGuard attemptGuard;
+  private final AdvisoryLock advisoryLock;
 
   public EmailLoginService(
       AppUserRepository appUserRepository,
@@ -29,25 +32,38 @@ public class EmailLoginService {
       RequestRateLimiter rateLimiter,
       LoginHistoryService loginHistoryService,
       MemberPrincipalFactory principalFactory,
-      PasswordAttemptGuard attemptGuard) {
+      PasswordAttemptGuard attemptGuard,
+      AdvisoryLock advisoryLock) {
     this.appUserRepository = appUserRepository;
     this.passwordHasher = passwordHasher;
     this.rateLimiter = rateLimiter;
     this.loginHistoryService = loginHistoryService;
     this.principalFactory = principalFactory;
     this.attemptGuard = attemptGuard;
+    this.advisoryLock = advisoryLock;
   }
 
   @Transactional(noRollbackFor = BusinessException.class)
-  public StaffPrincipal login(String rawEmail, String password, ClientRequestInfo client) {
+  public StaffPrincipal login(
+      String rawEmail,
+      String password,
+      ClientRequestInfo client,
+      Consumer<StaffPrincipal> issueSession) {
     String email = EmailVerificationService.normalizeEmail(rawEmail);
     rateLimiter.hit(AuthRateLimits.LOGIN_IP, client.ipAddress());
     attemptGuard.assertNotLocked(email);
 
-    Optional<AppUser> found =
-        appUserRepository
-            .findByEmail(email)
-            .filter(user -> user.isActive() && user.hasEmailLogin());
+    Optional<Long> id = appUserRepository.findIdByEmail(email);
+    Optional<AppUser> found = Optional.empty();
+    if (id.isPresent()) {
+      advisoryLock.lockForTransaction("password-reset:" + id.get());
+      attemptGuard.assertNotLocked(email);
+      found =
+          appUserRepository
+              .findById(id.get())
+              .filter(
+                  user -> user.isActive() && user.hasEmailLogin() && email.equals(user.getEmail()));
+    }
     if (found.isEmpty()) {
       passwordHasher.spendComparisonTime(password);
       throw invalidCredentials(recordFailure(email, null));
@@ -59,7 +75,10 @@ public class EmailLoginService {
     attemptGuard.reset(email);
     user.recordLoginSuccess();
     loginHistoryService.record(user.getId(), AuthMethod.EMAIL, client);
-    return principalFactory.create(user);
+    StaffPrincipal principal = principalFactory.create(user);
+    appUserRepository.flush();
+    issueSession.accept(principal);
+    return principal;
   }
 
   private PasswordAttemptGuard.FailureState recordFailure(String email, AppUser user) {

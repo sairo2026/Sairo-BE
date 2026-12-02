@@ -46,3 +46,29 @@ jobs:
 
       - name: Run quality checks and tests
         run: ./gradlew check --no-daemon
+
+      - name: Summarize Gradle test results
+        if: always()
+        run: |
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          from pathlib import Path
+          import xml.etree.ElementTree as et
+
+          reports = sorted(Path("build/test-results/test").glob("TEST-*.xml"))
+          if not reports:
+              print("Gradle test reports were not produced.")
+              raise SystemExit(0)
+
+          suites = [et.parse(report).getroot() for report in reports]
+          counts = {key: sum(int(suite.get(key, "0")) for suite in suites)
+                    for key in ("tests", "failures", "errors", "skipped")}
+          print(f"Gradle test reports: {len(suites)} suites, " +
+                ", ".join(f"{key}={count}" for key, count in counts.items()))
+          for suite in suites:
+              for case in suite.findall("testcase"):
+                  if case.find("skipped") is not None:
+                      print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
+          PY
+
+      - name: Build runtime image
+        run: docker build --pull -t sairo-be:ci .

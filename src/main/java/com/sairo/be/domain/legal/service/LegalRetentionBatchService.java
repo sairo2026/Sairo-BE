@@ -28,6 +28,7 @@ public class LegalRetentionBatchService {
   private final JdbcClient jdbcClient;
   private final RetentionDeletionTargets targets;
   private final DeletionQueueService queueService;
+  private final DeletionHoldService holds;
   private final RetentionRuleLookup ruleLookup;
   private final Clock clock;
 
@@ -35,11 +36,13 @@ public class LegalRetentionBatchService {
       JdbcClient jdbcClient,
       RetentionDeletionTargets targets,
       DeletionQueueService queueService,
+      DeletionHoldService holds,
       RetentionRuleLookup ruleLookup,
       Clock clock) {
     this.jdbcClient = jdbcClient;
     this.targets = targets;
     this.queueService = queueService;
+    this.holds = holds;
     this.ruleLookup = ruleLookup;
     this.clock = clock;
   }
@@ -150,6 +153,15 @@ public class LegalRetentionBatchService {
   private int wipeGuestIntakeContacts(Instant now) {
     OptionalInt days = ruleLookup.retentionDays("GUEST_INTAKE_CONTACT");
     if (days.isEmpty()) {
+      return 0;
+    }
+    holds.lock();
+    if (holds.hasActiveHold(
+        RetentionGroupPurger.GUEST_INTAKE_RECORD,
+        RetentionDeletionTargets.GLOBAL_TARGET_ID,
+        null,
+        0L,
+        clock.instant())) {
       return 0;
     }
     Timestamp at = Timestamp.from(now);

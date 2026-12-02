@@ -1,5 +1,6 @@
 package com.sairo.be.domain.ops.service;
 
+import com.sairo.be.domain.ops.entity.OperatorStatus;
 import com.sairo.be.domain.ops.repository.OperatorAccountRepository;
 import com.sairo.be.global.support.TextCipher;
 import java.time.Clock;
@@ -43,7 +44,7 @@ public class OperatorMfaService {
   @Transactional
   public Outcome verify(long operatorId, String code) {
     var account = accountRepository.lockById(operatorId);
-    if (account.isEmpty()) {
+    if (account.isEmpty() || account.get().status() != OperatorStatus.ACTIVE) {
       return new Outcome(Result.INVALID, 0);
     }
     Instant now = clock.instant();
@@ -56,8 +57,14 @@ public class OperatorMfaService {
       failures = 0;
     }
     String secret = textCipher.decrypt(account.get().totpSecretEncrypted());
-    if (totpService.verify(secret, code, now)) {
-      accountRepository.updateMfaState(operatorId, 0, null);
+    var matched = totpService.matchingCounter(secret, code, now);
+    if (matched.isPresent()) {
+      long counter = matched.getAsLong();
+      Long previous = account.get().lastTotpCounter();
+      if (previous != null && counter <= previous) {
+        return new Outcome(Result.INVALID, 0);
+      }
+      accountRepository.markMfaAccepted(operatorId, counter);
       return new Outcome(Result.SUCCESS, 0);
     }
     failures += 1;

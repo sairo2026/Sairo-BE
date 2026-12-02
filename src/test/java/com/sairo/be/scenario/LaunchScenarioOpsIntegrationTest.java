@@ -531,7 +531,17 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
     assertError(
         opsPost(QUEUE + "/" + loginQueue + "/exclude", exclude + executor.id() + "}", executor),
         ErrorCode.SELF_APPROVAL_FORBIDDEN);
-    opsPost(QUEUE + "/" + loginQueue + "/exclude", exclude + verifier.id() + "}", executor)
+    var holdRequest =
+        opsPost(QUEUE + "/" + loginQueue + "/exclude", exclude + verifier.id() + "}", executor)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.result").value("PENDING_APPROVAL"))
+            .andReturn();
+    long requestVersion = json(holdRequest).get("holdRequestVersion").longValue();
+    stepUp(verifier);
+    opsPost(
+            QUEUE + "/" + loginQueue + "/exclude/approve",
+            "{\"requestVersion\":" + requestVersion + "}",
+            verifier)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.result").value("EXCLUDED"));
     JsonNode loginPreview =
