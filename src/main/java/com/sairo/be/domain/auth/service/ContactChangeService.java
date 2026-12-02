@@ -9,6 +9,7 @@ import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.auth.entity.EmailVerificationPurpose;
 import com.sairo.be.domain.auth.entity.PhoneVerificationPurpose;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
+import com.sairo.be.domain.auth.repository.PasswordResetTokenRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
@@ -36,6 +37,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class ContactChangeService {
 
   private final AppUserRepository appUserRepository;
+  private final PasswordResetTokenRepository passwordResetTokens;
   private final EmailVerificationService emailVerificationService;
   private final SignedTicketService ticketService;
   private final SignupPhoneResolver phoneResolver;
@@ -46,6 +48,7 @@ public class ContactChangeService {
 
   public ContactChangeService(
       AppUserRepository appUserRepository,
+      PasswordResetTokenRepository passwordResetTokens,
       EmailVerificationService emailVerificationService,
       SignedTicketService ticketService,
       SignupPhoneResolver phoneResolver,
@@ -54,6 +57,7 @@ public class ContactChangeService {
       AuthMailComposer mailComposer,
       Clock clock) {
     this.appUserRepository = appUserRepository;
+    this.passwordResetTokens = passwordResetTokens;
     this.emailVerificationService = emailVerificationService;
     this.ticketService = ticketService;
     this.phoneResolver = phoneResolver;
@@ -135,6 +139,7 @@ public class ContactChangeService {
     } catch (DataIntegrityViolationException e) {
       throw new BusinessException(ErrorCode.EMAIL_ALREADY_REGISTERED);
     }
+    passwordResetTokens.supersedeActive(userId, now);
     ticketService.consume(ticket);
     stepUpState.consume(session);
     return new ChangeResult(

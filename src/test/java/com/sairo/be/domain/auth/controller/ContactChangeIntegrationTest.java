@@ -121,6 +121,28 @@ class ContactChangeIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 이메일을_바꾸면_이전_주소로_발급된_비밀번호_재설정_링크는_더_이상_쓸_수_없다() throws Exception {
+    mockMvc
+        .perform(jsonPost("/api/auth/password/reset-request", "{\"email\":\"agent@example.com\"}"))
+        .andExpect(status().isOk());
+    String oldResetToken = flow.lastMailToken("agent@example.com");
+    grantStepUp(session);
+    String ticket = newEmailTicket();
+
+    mockMvc
+        .perform(jsonPatch("/api/me/contact", changeEmailBody(NEW_EMAIL, ticket), session))
+        .andExpect(status().isOk());
+
+    assertError(
+        mockMvc.perform(
+            jsonPost(
+                "/api/auth/password/reset",
+                "{\"token\":" + quote(oldResetToken) + ",\"newPassword\":\"Newpass#12\"}")),
+        ErrorCode.TOKEN_INVALID);
+    assertThat(login(NEW_EMAIL, PASSWORD)).isNotNull();
+  }
+
+  @Test
   void 재인증이_없으면_이메일_변경은_401이다() throws Exception {
     grantStepUp(session);
     String ticket = newEmailTicket();
