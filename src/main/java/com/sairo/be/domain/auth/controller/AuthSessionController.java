@@ -116,8 +116,10 @@ public class AuthSessionController {
       HttpServletResponse httpResponse) {
     StaffPrincipal principal =
         emailLoginService.login(
-            request.email(), request.password(), ClientRequestInfo.from(httpRequest));
-    sessionManager.begin(httpRequest, httpResponse, principal);
+            request.email(),
+            request.password(),
+            ClientRequestInfo.from(httpRequest),
+            authenticated -> sessionManager.begin(httpRequest, httpResponse, authenticated));
     return AuthMapper.toAccessCondition(accessContextService.judge(principal.userId()));
   }
 

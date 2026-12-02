@@ -2,6 +2,7 @@ package com.sairo.be.domain.ops.controller;
 
 import com.sairo.be.domain.ops.dto.request.OpsPrivacyOpsRequests.DeletionQueueCancelRequest;
 import com.sairo.be.domain.ops.dto.request.OpsPrivacyOpsRequests.DeletionQueueExcludeRequest;
+import com.sairo.be.domain.ops.dto.request.OpsPrivacyOpsRequests.DeletionQueueHoldApprovalRequest;
 import com.sairo.be.domain.ops.dto.request.OpsPrivacyOpsRequests.DeletionQueueVerifyRequest;
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.DeletionQueueCancelResponse;
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.DeletionQueueExcludeResponse;
@@ -86,6 +87,16 @@ public class OpsDeletionQueueController {
     return service.exclude(principal.operatorId(), queueId, request);
   }
 
+  @Operation(summary = "보존 예외 독립 승인", description = "지명된 개인정보담당이 5분 이내 재인증하고 확인한 요청 버전을 승인한다.")
+  @PostMapping("/{queueId}/exclude/approve")
+  public DeletionQueueExcludeResponse approveHold(
+      @PathVariable Long queueId,
+      @Valid @RequestBody DeletionQueueHoldApprovalRequest request,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.approveHold(principal.operatorId(), queueId, request.requestVersion(), session);
+  }
+
   @Operation(
       summary = "파기 실행",
       description = "5분 재인증이 필요하다. 예정 시각이 지난 대기 건만 실행하고 검증 전에는 result가 비어 있다.")
@@ -100,13 +111,15 @@ public class OpsDeletionQueueController {
 
   @Operation(
       summary = "파기 결과 검증",
-      description = "실행자와 다른 활성 개인정보담당이 네 저장소 결과를 확인한다. 모두 SUCCESS나 EXCLUDED일 때만 SUCCESS다.")
+      description =
+          "실행자와 다른 활성 개인정보담당이 최근 5분 내 재인증을 하고 네 저장소 결과를 확인한다. 모두 SUCCESS나 EXCLUDED일 때만 SUCCESS다.")
   @PostMapping("/{queueId}/verify")
   public DeletionQueueVerifyResponse verify(
       @PathVariable Long queueId,
       @Valid @RequestBody DeletionQueueVerifyRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.verify(principal.operatorId(), queueId, request);
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.verify(principal.operatorId(), queueId, request, session);
   }
 
   @Operation(summary = "파기 취소", description = "실행 전 대기 건만 사유와 함께 취소한다.")

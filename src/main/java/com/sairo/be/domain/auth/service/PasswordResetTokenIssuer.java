@@ -1,5 +1,6 @@
 package com.sairo.be.domain.auth.service;
 
+import com.sairo.be.domain.auth.entity.AccountStatus;
 import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.auth.entity.PasswordResetToken;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
@@ -47,7 +48,8 @@ public class PasswordResetTokenIssuer {
       return Optional.empty();
     }
     advisoryLock.lockForTransaction("password-reset:" + user.get().getId());
-    if (!appUserRepository.existsByIdAndEmail(user.get().getId(), email)) {
+    if (!appUserRepository.existsByIdAndEmailAndAccountStatusAndPasswordHashIsNotNull(
+        user.get().getId(), email, AccountStatus.ACTIVE)) {
       return Optional.empty();
     }
     Instant now = clock.instant();

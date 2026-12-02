@@ -4,6 +4,8 @@ import com.sairo.be.domain.auth.entity.AccountStatus;
 import com.sairo.be.domain.auth.entity.AppUser;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface AppUserRepository extends JpaRepository<AppUser, Long> {
 
@@ -16,7 +18,11 @@ public interface AppUserRepository extends JpaRepository<AppUser, Long> {
 
   boolean existsByEmail(String email);
 
-  boolean existsByIdAndEmail(Long id, String email);
+  @Query("select u.id from AppUser u where u.email = :email")
+  Optional<Long> findIdByEmail(@Param("email") String email);
+
+  boolean existsByIdAndEmailAndAccountStatusAndPasswordHashIsNotNull(
+      Long id, String email, AccountStatus accountStatus);
 
   boolean existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
       String phone, AccountStatus accountStatus);

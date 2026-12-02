@@ -157,6 +157,12 @@ class OperatorLoginIntegrationTest extends OpsIntegrationTestBase {
                 Integer.class,
                 operator.id()))
         .isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT last_totp_counter FROM operator_account WHERE id = ?",
+                Long.class,
+                operator.id()))
+        .isNotNull();
   }
 
   @Test

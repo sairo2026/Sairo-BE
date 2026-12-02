@@ -17,11 +17,16 @@ LABEL agency.sairo.purchase-consent-rule="reconsent-aware"
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && apt-get install -y --only-upgrade --no-install-recommends \
       libkrb5support0 libkrb5-3 libk5crypto3 libgssapi-krb5-2 libexpat1 perl-base \
+      libsqlite3-0 libsasl2-2 libsasl2-modules-db \
     && for package_name in libkrb5support0 libkrb5-3 libk5crypto3 libgssapi-krb5-2; do \
       dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "${package_name}")" ge 1.22.1-2ubuntu4.3 || exit 1; \
     done \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libexpat1)" ge 2.7.4-1ubuntu0.3 \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' perl-base)" ge 5.40.1-7ubuntu0.4 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libsqlite3-0)" ge 3.46.1-9ubuntu0.5 \
+    && for package_name in libsasl2-2 libsasl2-modules-db; do \
+      dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "${package_name}")" ge 2.1.28+dfsg1-9ubuntu3.1 || exit 1; \
+    done \
     && rm -f /usr/bin/pebble \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system sairo \

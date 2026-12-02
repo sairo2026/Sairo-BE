@@ -169,7 +169,8 @@ public class OperatorInvitationAuthService {
     }
     String secret = textCipher.decrypt(invitation.pendingTotpSecretEncrypted());
     Instant now = clock.instant();
-    if (!totpService.verify(secret, otpCode, now)) {
+    var matchedCounter = totpService.matchingCounter(secret, otpCode, now);
+    if (matchedCounter.isEmpty()) {
       throw new BusinessException(ErrorCode.MFA_CODE_INVALID);
     }
     if (accountRepository.existsByKakaoProviderKey(invitation.kakaoProviderKey())) {
@@ -185,6 +186,7 @@ public class OperatorInvitationAuthService {
     } catch (DataIntegrityViolationException e) {
       throw new BusinessException(ErrorCode.OPERATOR_ALREADY_EXISTS);
     }
+    accountRepository.markMfaAccepted(operatorId, matchedCounter.getAsLong());
     List<OperatorRole> roles = invitationRepository.roles(invitation.id());
     roles.forEach(role -> accountRepository.insertRole(operatorId, role, now));
     invitationRepository.markAccepted(invitation.id(), operatorId, now);
