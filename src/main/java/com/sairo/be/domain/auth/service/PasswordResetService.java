@@ -8,6 +8,7 @@ import com.sairo.be.domain.auth.repository.PasswordResetTokenRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.SessionTerminator;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.RequestRateLimiter;
 import java.time.Clock;
@@ -24,6 +25,7 @@ public class PasswordResetService {
   private final AppUserRepository appUserRepository;
   private final PasswordResetTokenRepository tokenRepository;
   private final PasswordResetTokenIssuer tokenIssuer;
+  private final AdvisoryLock advisoryLock;
   private final PasswordPolicy passwordPolicy;
   private final PasswordHasher passwordHasher;
   private final SessionTerminator sessionTerminator;
@@ -36,6 +38,7 @@ public class PasswordResetService {
       AppUserRepository appUserRepository,
       PasswordResetTokenRepository tokenRepository,
       PasswordResetTokenIssuer tokenIssuer,
+      AdvisoryLock advisoryLock,
       PasswordPolicy passwordPolicy,
       PasswordHasher passwordHasher,
       SessionTerminator sessionTerminator,
@@ -46,6 +49,7 @@ public class PasswordResetService {
     this.appUserRepository = appUserRepository;
     this.tokenRepository = tokenRepository;
     this.tokenIssuer = tokenIssuer;
+    this.advisoryLock = advisoryLock;
     this.passwordPolicy = passwordPolicy;
     this.passwordHasher = passwordHasher;
     this.sessionTerminator = sessionTerminator;
@@ -76,6 +80,8 @@ public class PasswordResetService {
     if (!stored.isUsable()) {
       throw new BusinessException(ErrorCode.TOKEN_INVALID);
     }
+    // 이메일 변경 및 토큰 발급과 같은 잠금을 먼저 획득한 뒤 토큰 행을 갱신한다.
+    advisoryLock.lockForTransaction("password-reset:" + stored.getUserId());
     Instant now = clock.instant();
     if (stored.isExpiredAt(now)) {
       throw new BusinessException(ErrorCode.TOKEN_EXPIRED);

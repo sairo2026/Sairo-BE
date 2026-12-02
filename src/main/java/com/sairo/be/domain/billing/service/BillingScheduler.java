@@ -18,6 +18,7 @@ public class BillingScheduler {
   private final BillingJobService jobService;
   private final PlanNoticeJobService planNoticeJobService;
   private final ReconciliationAlertService alertService;
+  private final BillingKeyCleanup billingKeyCleanup;
   private final Clock clock;
 
   public BillingScheduler(
@@ -25,11 +26,13 @@ public class BillingScheduler {
       BillingJobService jobService,
       PlanNoticeJobService planNoticeJobService,
       ReconciliationAlertService alertService,
+      BillingKeyCleanup billingKeyCleanup,
       Clock clock) {
     this.activationService = activationService;
     this.jobService = jobService;
     this.planNoticeJobService = planNoticeJobService;
     this.alertService = alertService;
+    this.billingKeyCleanup = billingKeyCleanup;
     this.clock = clock;
   }
 
@@ -40,6 +43,11 @@ public class BillingScheduler {
     jobService.runAll(clock.instant());
     planNoticeJobService.runAll(clock.instant());
     scanAlerts();
+    try {
+      billingKeyCleanup.retryDue();
+    } catch (RuntimeException e) {
+      log.error("BILLING_KEY_CLEANUP_FAILED reason={}", e.getClass().getSimpleName());
+    }
   }
 
   /** 거래 대사 경보 점검이다. 점검이 실패해도 청구 주기 자체는 영향받지 않게 로그만 남긴다. */

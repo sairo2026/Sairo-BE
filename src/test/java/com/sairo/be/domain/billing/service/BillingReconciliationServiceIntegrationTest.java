@@ -424,6 +424,39 @@ class BillingReconciliationServiceIntegrationTest extends AuthIntegrationTestBas
   }
 
   @Test
+  void 이전에_누락되거나_중단된_영업일도_다음_실행에서_회복한다() {
+    LocalDate interrupted = BUSINESS_DATE.plusDays(1);
+    LocalDate missing = BUSINESS_DATE.plusDays(2);
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+    jdbcTemplate.update(
+        """
+        INSERT INTO system_job_run (job_name, idempotency_key, status, scheduled_at, started_at)
+        VALUES ('billing-reconciliation', ?, 'RUNNING', ?, ?)
+        """,
+        "billing-reconciliation:" + interrupted,
+        Timestamp.from(DAY_END.plus(Duration.ofDays(1))),
+        Timestamp.from(DAY_END.plus(Duration.ofDays(1))));
+    Instant followingCycle = DAY_END.plus(Duration.ofDays(3)).plusSeconds(60);
+
+    assertThat(reconciliationService.runForPreviousDay(followingCycle)).isTrue();
+    assertThat(reconciliationService.runForPreviousDay(followingCycle)).isFalse();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT attempt_count FROM system_job_run WHERE idempotency_key = ?"
+                    + " AND status = 'SUCCESS'",
+                Integer.class,
+                "billing-reconciliation:" + interrupted))
+        .isEqualTo(2);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT attempt_count FROM system_job_run WHERE idempotency_key = ?"
+                    + " AND status = 'SUCCESS'",
+                Integer.class,
+                "billing-reconciliation:" + missing))
+        .isEqualTo(1);
+  }
+
+  @Test
   void 조회_실패로_확인_중이_된_지난_결제_항목은_다음_대사에서_다시_조회해_확정한다() {
     long known = invoice(33_000);
     attempt(known, "SUCCESS", "ORDER-V9", DAY_START.minus(Duration.ofDays(3)));

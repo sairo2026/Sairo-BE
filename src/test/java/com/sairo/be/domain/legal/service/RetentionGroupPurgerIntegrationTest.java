@@ -131,7 +131,11 @@ class RetentionGroupPurgerIntegrationTest extends AuthIntegrationTestBase {
         referenced);
 
     assertThat(purger.dueCount(RetentionGroupPurger.SUPPORT_INQUIRY, Instant.now())).isEqualTo(1);
-    purger.execute(RetentionGroupPurger.SUPPORT_INQUIRY, Instant.now());
+    Instant now = Instant.now();
+    var plan = targetService.plan(RetentionGroupPurger.SUPPORT_INQUIRY, 0L, now);
+    var outcome = targetService.execute(RetentionGroupPurger.SUPPORT_INQUIRY, 0L, plan);
+    assertThat(outcome.storageResult()).isEqualTo(DeletionTargetService.RESULT_SUCCESS);
+    assertThat(outcome.fileResult()).isEqualTo(DeletionTargetService.RESULT_SUCCESS);
 
     assertThat(jdbcTemplate.queryForList("SELECT id FROM support_inquiry ORDER BY id", Long.class))
         .containsExactly(open, referenced);

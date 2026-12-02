@@ -34,6 +34,9 @@ public class OpsDeletionQueueRepository {
       String result,
       String exclusionReason,
       Long holdApprovedByOperatorId,
+      Long holdRequestedByOperatorId,
+      Long holdRequestedApproverId,
+      Long holdRequestVersion,
       Instant holdExpiresAt,
       Instant exclusionReviewedAt,
       String storageResult,
@@ -57,6 +60,7 @@ public class OpsDeletionQueueRepository {
           + " executed_by_operator_id, cancelled_at, cancelled_by_operator_id, cancel_reason,"
           + " target_count, excluded_count, result, exclusion_reason,"
           + " hold_approved_by_operator_id, hold_expires_at, exclusion_reviewed_at,"
+          + " hold_requested_by_operator_id, hold_requested_approver_id, hold_request_version,"
           + " storage_result, search_index_result, file_result, temporary_export_result,"
           + " backup_expires_at, retry_count, verified_by_operator_id, verified_at,"
           + " verification_evidence, created_at FROM deletion_queue";
@@ -112,28 +116,6 @@ public class OpsDeletionQueueRepository {
         .optional();
   }
 
-  /**
-   * 같은 대상, 또는 사무소 전체 파기(OFFICE_DATA)라면 같은 사무소의 다른 큐 행에 만료되지 않은 보존 예외(보류)가 있는지다. 있으면 이 큐 행을 실행하지
-   * 않는다.
-   */
-  public boolean hasActiveHold(
-      long queueId, String targetType, long targetId, Long officeScope, Instant now) {
-    return jdbcClient
-            .sql(
-                "SELECT count(*) FROM deletion_queue WHERE id <> :queueId AND result = 'EXCLUDED'"
-                    + " AND cancelled_at IS NULL AND hold_expires_at > :now AND ((target_type ="
-                    + " :type AND target_id = :id) OR (CAST(:office AS BIGINT) IS NOT NULL AND"
-                    + " office_id = :office))")
-            .param("queueId", queueId)
-            .param("type", targetType)
-            .param("id", targetId)
-            .param("office", officeScope)
-            .param("now", Timestamp.from(now))
-            .query(Long.class)
-            .single()
-        > 0;
-  }
-
   public void updateCounts(long queueId, long targetCount, long excludedCount) {
     jdbcClient
         .sql(
@@ -145,24 +127,43 @@ public class OpsDeletionQueueRepository {
         .update();
   }
 
-  public void exclude(
+  public long requestHold(
       long queueId,
       String reason,
-      long approvedBy,
+      long requestedBy,
+      long requestedApprover,
       Instant holdExpiresAt,
-      Instant reviewAt,
-      long targetCount) {
-    jdbcClient
+      Instant reviewAt) {
+    return jdbcClient
         .sql(
-            "UPDATE deletion_queue SET result = 'EXCLUDED', exclusion_reason = :reason,"
-                + " hold_approved_by_operator_id = :approvedBy, hold_expires_at = :holdExpiresAt,"
-                + " exclusion_reviewed_at = :reviewAt, target_count = :target, excluded_count ="
-                + " :target, storage_result = 'EXCLUDED', search_index_result = 'EXCLUDED',"
-                + " file_result = 'EXCLUDED', temporary_export_result = 'EXCLUDED' WHERE id = :id")
+            """
+            UPDATE deletion_queue SET result = NULL, hold_approved_by_operator_id = NULL,
+              excluded_count = 0, storage_result = NULL, search_index_result = NULL,
+              file_result = NULL, temporary_export_result = NULL,
+              exclusion_reason = :reason, hold_expires_at = :holdExpiresAt,
+              exclusion_reviewed_at = :reviewAt, hold_requested_by_operator_id = :requestedBy,
+              hold_requested_approver_id = :requestedApprover,
+              hold_request_version = COALESCE(hold_request_version, 0) + 1
+            WHERE id = :id RETURNING hold_request_version
+            """)
         .param("reason", reason)
-        .param("approvedBy", approvedBy)
+        .param("requestedBy", requestedBy)
+        .param("requestedApprover", requestedApprover)
         .param("holdExpiresAt", Timestamp.from(holdExpiresAt))
         .param("reviewAt", Timestamp.from(reviewAt))
+        .param("id", queueId)
+        .query(Long.class)
+        .single();
+  }
+
+  public void approveHold(long queueId, long approvedBy, long targetCount) {
+    jdbcClient
+        .sql(
+            "UPDATE deletion_queue SET result = 'EXCLUDED', hold_approved_by_operator_id ="
+                + " :approvedBy, target_count = :target, excluded_count ="
+                + " :target, storage_result = 'EXCLUDED', search_index_result = 'EXCLUDED',"
+                + " file_result = 'EXCLUDED', temporary_export_result = 'EXCLUDED' WHERE id = :id")
+        .param("approvedBy", approvedBy)
         .param("target", targetCount)
         .param("id", queueId)
         .update();
@@ -276,6 +277,9 @@ public class OpsDeletionQueueRepository {
         rs.getString("result"),
         rs.getString("exclusion_reason"),
         rs.getObject("hold_approved_by_operator_id", Long.class),
+        rs.getObject("hold_requested_by_operator_id", Long.class),
+        rs.getObject("hold_requested_approver_id", Long.class),
+        rs.getObject("hold_request_version", Long.class),
         instant(rs, "hold_expires_at"),
         instant(rs, "exclusion_reviewed_at"),
         rs.getString("storage_result"),

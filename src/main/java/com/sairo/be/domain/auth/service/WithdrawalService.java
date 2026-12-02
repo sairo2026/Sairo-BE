@@ -12,6 +12,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.SessionTerminator;
 import com.sairo.be.global.security.StepUpState;
+import com.sairo.be.global.support.AdvisoryLock;
 import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.util.List;
@@ -34,6 +35,7 @@ public class WithdrawalService {
   private final KakaoUnlinkEventService kakaoUnlinkEventService;
   private final SessionTerminator sessionTerminator;
   private final StepUpState stepUpState;
+  private final AdvisoryLock advisoryLock;
   private final Clock clock;
 
   public WithdrawalService(
@@ -44,6 +46,7 @@ public class WithdrawalService {
       KakaoUnlinkEventService kakaoUnlinkEventService,
       SessionTerminator sessionTerminator,
       StepUpState stepUpState,
+      AdvisoryLock advisoryLock,
       Clock clock) {
     this.appUserRepository = appUserRepository;
     this.officeWithdrawalService = officeWithdrawalService;
@@ -52,6 +55,7 @@ public class WithdrawalService {
     this.kakaoUnlinkEventService = kakaoUnlinkEventService;
     this.sessionTerminator = sessionTerminator;
     this.stepUpState = stepUpState;
+    this.advisoryLock = advisoryLock;
     this.clock = clock;
   }
 
@@ -79,6 +83,7 @@ public class WithdrawalService {
   @Transactional
   public void withdraw(Long userId, HttpSession session) {
     stepUpState.require(session);
+    advisoryLock.lockForTransaction("password-reset:" + userId);
     AppUser user = activeUser(userId);
     if (officeWithdrawalService.isOwner(userId)) {
       throw new BusinessException(ErrorCode.LAST_OWNER);

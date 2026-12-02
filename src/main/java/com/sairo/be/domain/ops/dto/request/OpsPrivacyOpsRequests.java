@@ -67,6 +67,8 @@ public final class OpsPrivacyOpsRequests {
       @Schema(description = "백업 만료 시각(선택)") OffsetDateTime backupExpiresAt,
       @Schema(description = "검증 증빙") @PlainText(max = 1000) String evidence) {}
 
+  public record DeletionQueueHoldApprovalRequest(@NotNull @Positive Long requestVersion) {}
+
   @Schema(description = "실행 전 파기 건 취소")
   public record DeletionQueueCancelRequest(
       @Schema(description = "취소 사유") @PlainText(max = 500) String reason) {}

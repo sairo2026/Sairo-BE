@@ -98,6 +98,34 @@ class LegalRetentionBatchIntegrationTest extends VisitOutcomeTestBase {
   }
 
   @Test
+  void 비회원_권리_요청_보류가_만료되기_전에는_연락처를_보존한다() {
+    long intake = insertClosedIntake("40 days");
+    assertThat(queueService.enqueueRetention("GUEST_INTAKE_RECORD", null, 0, 1)).isTrue();
+    long approver =
+        new com.sairo.be.support.fixture.BillingFixtures(jdbcTemplate).creatorOperator();
+    jdbcTemplate.update(
+        """
+        UPDATE deletion_queue SET result = 'EXCLUDED', exclusion_reason = '분쟁 보존',
+          hold_approved_by_operator_id = ?, hold_expires_at = now() + interval '10 days',
+          exclusion_reviewed_at = now() WHERE target_type = 'GUEST_INTAKE_RECORD'
+        """,
+        approver);
+
+    assertThat(batchService.sweep().contactsWiped()).isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT contact_encrypted IS NOT NULL FROM legal_guest_privacy_intake WHERE id = ?",
+                Boolean.class,
+                intake))
+        .isTrue();
+
+    jdbcTemplate.update(
+        "UPDATE deletion_queue SET hold_expires_at = now() - interval '1 minute'"
+            + " WHERE target_type = 'GUEST_INTAKE_RECORD'");
+    assertThat(batchService.sweep().contactsWiped()).isEqualTo(1);
+  }
+
+  @Test
   void 만료되지_않은_보존_예외가_있는_대상은_새_파기_큐로_다시_올리지_않고_보류가_끝나면_올린다() {
     insertLogin("400 days");
     assertThat(queueService.enqueueRetention("LOGIN_HISTORY", null, 0, 1)).isTrue();

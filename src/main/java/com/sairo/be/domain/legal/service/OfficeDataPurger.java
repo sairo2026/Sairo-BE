@@ -1,17 +1,18 @@
 package com.sairo.be.domain.legal.service;
 
-import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 종료된 사무소의 반환 기간이 끝난 뒤 업무 데이터 파기 처리기다(파기 큐 대상 종류 OFFICE_DATA). 고객, 매물, 방문 조율, 가져오기, 내보내기, 업무, 알림과 그
@@ -137,11 +138,11 @@ public class OfficeDataPurger {
       String childTable, List<String> childColumns, List<String> parentColumns) {}
 
   private final JdbcClient jdbcClient;
-  private final ObjectStorage objectStorage;
+  private final DeletionObjectCleanup cleanup;
 
-  public OfficeDataPurger(JdbcClient jdbcClient, ObjectStorage objectStorage) {
+  public OfficeDataPurger(JdbcClient jdbcClient, DeletionObjectCleanup cleanup) {
     this.jdbcClient = jdbcClient;
-    this.objectStorage = objectStorage;
+    this.cleanup = cleanup;
   }
 
   public boolean supports(String targetType) {
@@ -193,6 +194,7 @@ public class OfficeDataPurger {
   }
 
   /** 사무소 업무 데이터를 지우고 지운 행 수를 돌려준다. 호출한 쪽 트랜잭션에서 실행한다. */
+  @Transactional
   public long execute(long officeId, Instant now) {
     Date today = Date.valueOf(TimeRules.displayDate(now));
     Map<String, List<Reference>> references = new HashMap<>();
@@ -215,9 +217,33 @@ public class OfficeDataPurger {
       }
     }
     for (String key : files) {
-      objectStorage.delete(key);
+      cleanup.enqueue(TARGET_TYPE, officeId, key);
     }
     return deleted;
+  }
+
+  public List<String> pendingFiles(long officeId) {
+    return cleanup.pending(TARGET_TYPE, officeId);
+  }
+
+  public List<String> previewFiles(long officeId, Instant now) {
+    var keys = new LinkedHashSet<>(pendingFiles(officeId));
+    Date today = Date.valueOf(TimeRules.displayDate(now));
+    for (Step step : STEPS) {
+      if (step.fileColumn() == null) {
+        continue;
+      }
+      jdbcClient
+          .sql("SELECT " + step.fileColumn() + " FROM " + step.table() + " WHERE " + step.where())
+          .param("o", officeId)
+          .param("today", today)
+          .query(String.class)
+          .list()
+          .stream()
+          .filter(java.util.Objects::nonNull)
+          .forEach(keys::add);
+    }
+    return List.copyOf(keys);
   }
 
   private long deleteStep(

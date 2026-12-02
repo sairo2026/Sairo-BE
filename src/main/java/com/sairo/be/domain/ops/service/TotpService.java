@@ -6,6 +6,7 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.util.OptionalLong;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.stereotype.Component;
@@ -32,17 +33,21 @@ public class TotpService {
   }
 
   public boolean verify(String secret, String code, Instant now) {
+    return matchingCounter(secret, code, now).isPresent();
+  }
+
+  OptionalLong matchingCounter(String secret, String code, Instant now) {
     if (code == null || !code.matches("\\d{6}")) {
-      return false;
+      return OptionalLong.empty();
     }
     long counter = now.getEpochSecond() / STEP_SECONDS;
-    boolean matched = false;
+    OptionalLong matched = OptionalLong.empty();
     for (int offset = -WINDOW; offset <= WINDOW; offset++) {
       String expected = codeAt(secret, counter + offset);
-      matched |=
-          MessageDigest.isEqual(
-              expected.getBytes(StandardCharsets.US_ASCII),
-              code.getBytes(StandardCharsets.US_ASCII));
+      if (MessageDigest.isEqual(
+          expected.getBytes(StandardCharsets.US_ASCII), code.getBytes(StandardCharsets.US_ASCII))) {
+        matched = OptionalLong.of(counter + offset);
+      }
     }
     return matched;
   }

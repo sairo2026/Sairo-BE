@@ -18,10 +18,12 @@ public class DeletionQueueService {
   public static final String RETENTION_REASON = "보관 기한 만료";
 
   private final JdbcClient jdbcClient;
+  private final DeletionHoldService holds;
   private final Clock clock;
 
-  public DeletionQueueService(JdbcClient jdbcClient, Clock clock) {
+  public DeletionQueueService(JdbcClient jdbcClient, DeletionHoldService holds, Clock clock) {
     this.jdbcClient = jdbcClient;
+    this.holds = holds;
     this.clock = clock;
   }
 
@@ -44,19 +46,9 @@ public class DeletionQueueService {
    */
   @Transactional
   public boolean enqueueRetention(String targetType, Long officeId, long targetId, long count) {
+    holds.lock();
     Instant now = clock.instant();
-    Long held =
-        jdbcClient
-            .sql(
-                "SELECT count(*) FROM deletion_queue WHERE target_type = :type AND target_id = :id"
-                    + " AND result = 'EXCLUDED' AND cancelled_at IS NULL AND hold_expires_at >"
-                    + " :now")
-            .param("type", targetType)
-            .param("id", targetId)
-            .param("now", Timestamp.from(now))
-            .query(Long.class)
-            .single();
-    if (held != null && held > 0) {
+    if (holds.hasActiveHold(targetType, targetId, officeId, 0L, now)) {
       return false;
     }
     int updated =

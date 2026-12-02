@@ -4,10 +4,18 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
+import com.sairo.be.domain.billing.service.BillingKeyCleanup;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PaymentGateway.BillingKeyResult;
+import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.support.AuthFlowSupport;
@@ -19,10 +27,14 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @IntegrationTest
 class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
@@ -32,6 +44,10 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
 
   @Autowired
   @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+
+  @MockitoSpyBean private StubPaymentGateway gateway;
+  @MockitoSpyBean private BillingCustomerRepository customers;
+  @Autowired private BillingKeyCleanup cleanup;
 
   @BeforeEach
   void seedTerms() {
@@ -60,6 +76,144 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
         + "\",\"cardNoticeVersion\":\""
         + noticeVersion
         + "\"}";
+  }
+
+  @Test
+  void 첫_카드_등록_중_등록_세션이_바뀌면_이전_고객_키의_빌링키를_보관하지_않는다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    Cookie cookie = cookieWithStepUp(owner);
+    String oldKey = openSession(cookie);
+    doAnswer(
+            invocation -> {
+              var worker = Executors.newVirtualThreadPerTaskExecutor();
+              try {
+                assertThat(worker.submit(() -> openSession(cookie)).get(10, TimeUnit.SECONDS))
+                    .isNotEqualTo(oldKey);
+              } finally {
+                worker.shutdownNow();
+              }
+              return invocation.callRealMethod();
+            })
+        .when(gateway)
+        .issueBillingKey(anyString(), anyString());
+
+    assertFieldError(
+        mockMvc.perform(
+            postRequest(KEY_URL, registerBody(oldKey, BillingFixtures.CARD_NOTICE_VERSION))
+                .apply(cookie)),
+        "customerKey",
+        "INVALID_VALUE");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT billing_key_encrypted IS NULL FROM billing_customer WHERE office_id = ?",
+                Boolean.class,
+                owner.office().getId()))
+        .isTrue();
+    assertThat(gateway.deletedBillingKeys()).containsExactly("stub-billing-" + oldKey);
+  }
+
+  @Test
+  void 발급_후_내부_저장에_실패하면_새_키를_정리하고_기존_키를_유지한다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    fixtures.billingCustomerWithKey(
+        owner.office().getId(), "stable-customer-key", billingKeyCipher.encrypt("existing-key"));
+    Cookie cookie = cookieWithStepUp(owner);
+    String customerKey = openSession(cookie);
+    doThrow(new DataIntegrityViolationException("test write failure"))
+        .when(customers)
+        .saveAndFlush(any());
+
+    mockMvc
+        .perform(
+            postRequest(KEY_URL, registerBody(customerKey, BillingFixtures.CARD_NOTICE_VERSION))
+                .apply(cookie))
+        .andExpect(status().is5xxServerError());
+    assertThat(billingKeyCipher.decrypt((String) keyColumns(owner).get("billing_key_encrypted")))
+        .isEqualTo("existing-key");
+    assertThat(gateway.deletedBillingKeys()).containsExactly("stub-billing-" + customerKey);
+  }
+
+  @Test
+  void 결제사_폐기_전에_별도_연결에서_폐기_지문이_보이고_같은_키를_다시_등록할_수_없다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    long office = owner.office().getId();
+    fixtures.billingCustomerWithKey(
+        office, "stable-customer-key", billingKeyCipher.encrypt("active-fixture-key"));
+    jdbcTemplate.update(
+        "INSERT INTO billing_pending_key_deletion (office_id, encrypted_key) VALUES (?, ?)",
+        office,
+        billingKeyCipher.encrypt("retiring-fixture-key"));
+    doAnswer(
+            invocation -> {
+              var worker = Executors.newVirtualThreadPerTaskExecutor();
+              try {
+                assertThat(
+                        worker
+                            .submit(
+                                () ->
+                                    jdbcTemplate.queryForObject(
+                                        "SELECT count(*) FROM billing_retired_key WHERE office_id = ?",
+                                        Long.class,
+                                        office))
+                            .get(10, TimeUnit.SECONDS))
+                    .isEqualTo(1L);
+              } finally {
+                worker.shutdownNow();
+              }
+              throw new IllegalStateException("test gateway failure");
+            })
+        .when(gateway)
+        .deleteBillingKey("retiring-fixture-key");
+    cleanup.retryDue();
+    doAnswer(invocation -> new BillingKeyResult("retiring-fixture-key", "STUB", "1234"))
+        .when(gateway)
+        .issueBillingKey(anyString(), anyString());
+    Cookie cookie = cookieWithStepUp(owner);
+    String customerKey = openSession(cookie);
+
+    assertError(
+        mockMvc.perform(
+            postRequest(KEY_URL, registerBody(customerKey, BillingFixtures.CARD_NOTICE_VERSION))
+                .apply(cookie)),
+        ErrorCode.BILLING_KEY_ISSUE_FAILED);
+    assertThat(billingKeyCipher.decrypt((String) keyColumns(owner).get("billing_key_encrypted")))
+        .isEqualTo("active-fixture-key");
+  }
+
+  @Test
+  void 폐기_완료한_키를_결제사가_다시_반환하면_현재_키를_유지하고_반환한_키를_정리한다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    long office = owner.office().getId();
+    fixtures.billingCustomerWithKey(
+        office, "stable-customer-key", billingKeyCipher.encrypt("active-fixture-key"));
+    jdbcTemplate.update(
+        "INSERT INTO billing_pending_key_deletion (office_id, encrypted_key) VALUES (?, ?)",
+        office,
+        billingKeyCipher.encrypt("retiring-fixture-key"));
+    cleanup.retryDue();
+    assertThat(gateway.deletedBillingKeys()).containsExactly("retiring-fixture-key");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM billing_pending_key_deletion WHERE office_id = ?",
+                Long.class,
+                office))
+        .isZero();
+
+    doAnswer(invocation -> new BillingKeyResult("retiring-fixture-key", "STUB", "1234"))
+        .when(gateway)
+        .issueBillingKey(anyString(), anyString());
+    Cookie cookie = cookieWithStepUp(owner);
+    String customerKey = openSession(cookie);
+    assertError(
+        mockMvc.perform(
+            postRequest(KEY_URL, registerBody(customerKey, BillingFixtures.CARD_NOTICE_VERSION))
+                .apply(cookie)),
+        ErrorCode.BILLING_KEY_ISSUE_FAILED);
+
+    assertThat(gateway.deletedBillingKeys())
+        .containsExactly("retiring-fixture-key", "retiring-fixture-key");
+    assertThat(billingKeyCipher.decrypt((String) keyColumns(owner).get("billing_key_encrypted")))
+        .isEqualTo("active-fixture-key");
   }
 
   @Test
@@ -240,6 +394,37 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
         .isEqualTo("stub-billing-" + customerKey);
     assertThat(billingKeyCipher.decrypt((String) row.get("previous_billing_key_encrypted")))
         .isEqualTo("old-billing-key");
+    jdbcTemplate.update(
+        """
+        UPDATE billing_pending_key_deletion SET next_attempt_at = now() - interval '1 second'
+        WHERE office_id = ?
+        """,
+        owner.office().getId());
+    cleanup.retryDue();
+    assertThat(paymentGateway.deletedBillingKeys()).containsExactly("old-billing-key");
+    assertThat(keyColumns(owner).get("previous_billing_key_encrypted")).isNull();
+  }
+
+  @Test
+  void 폐기_재시도는_같은_키가_현재_카드이면_결제사에_삭제를_보내지_않는다() {
+    TestData.Staff owner = ownerWithSubscription();
+    long office = owner.office().getId();
+    fixtures.billingCustomerWithKey(
+        office, "stable-customer-key", billingKeyCipher.encrypt("current-fixture-key"));
+    jdbcTemplate.update(
+        "INSERT INTO billing_pending_key_deletion (office_id, encrypted_key) VALUES (?, ?)",
+        office,
+        billingKeyCipher.encrypt("current-fixture-key"));
+
+    cleanup.retryDue();
+
+    assertThat(paymentGateway.deletedBillingKeys()).isEmpty();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM billing_pending_key_deletion WHERE office_id = ?",
+                Long.class,
+                office))
+        .isZero();
   }
 
   @Test
