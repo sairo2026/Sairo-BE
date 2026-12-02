@@ -126,6 +126,9 @@ public final class OpsPrivacyOpsResponses {
       Integer retryCount,
       @Schema(nullable = true) String exclusionReason,
       @Schema(nullable = true) Long holdApprovedByOperatorId,
+      @Schema(nullable = true) Long holdRequestedByOperatorId,
+      @Schema(nullable = true) Long holdRequestedApproverId,
+      @Schema(nullable = true) Long holdRequestVersion,
       @Schema(nullable = true) OffsetDateTime holdExpiresAt,
       @Schema(nullable = true) OffsetDateTime exclusionReviewedAt,
       @Schema(nullable = true) Long verifiedByOperatorId,
@@ -159,7 +162,8 @@ public final class OpsPrivacyOpsResponses {
       String result,
       String exclusionReason,
       OffsetDateTime holdExpiresAt,
-      OffsetDateTime exclusionReviewedAt) {}
+      OffsetDateTime exclusionReviewedAt,
+      Long holdRequestVersion) {}
 
   @Schema(description = "파기 실행 결과. 검증 전 result는 null이다")
   public record DeletionQueueExecuteResponse(

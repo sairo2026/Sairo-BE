@@ -55,8 +55,41 @@ public class BillingReconciliationService {
   /** 지금 시각 기준 KST 전일을 대사한다. 이미 끝난 영업일이면 아무것도 하지 않는다. */
   public boolean runForPreviousDay(Instant now) {
     LocalDate businessDate = TimeRules.displayDate(now).minusDays(1);
+    jobRunService.reclaimStale(
+        List.of(JOB_NAME),
+        now.minus(ReconciliationAlertService.RECONCILIATION_RUNNING_STUCK_AFTER));
+    boolean completed = run(businessDate);
     retryFailedDays(businessDate);
-    return run(businessDate);
+    for (LocalDate missing :
+        missingDays(jdbcClient, businessDate).stream().limit(RETRY_FAILED_DAYS_MAX).toList()) {
+      run(missing);
+    }
+    return completed;
+  }
+
+  static List<LocalDate> missingDays(JdbcClient jdbcClient, LocalDate through) {
+    return jdbcClient
+        .sql(
+            """
+            WITH history AS (
+              SELECT MIN(CAST(scheduled_at AT TIME ZONE 'Asia/Seoul' AS date) - 1) AS first_day
+              FROM system_job_run WHERE job_name = :job
+            )
+            SELECT CAST(day AS date) FROM history
+            CROSS JOIN LATERAL generate_series(
+              GREATEST(first_day, CAST(:recent AS date)), CAST(:through AS date), INTERVAL '1 day'
+            ) AS day
+            WHERE first_day IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM system_job_run WHERE idempotency_key =
+                :prefix || CAST(CAST(day AS date) AS text))
+            ORDER BY day
+            """)
+        .param("job", JOB_NAME)
+        .param("prefix", JOB_NAME + ":")
+        .param("recent", through.minusDays(RECHECK_WINDOW.toDays() - 1))
+        .param("through", through)
+        .query(LocalDate.class)
+        .list();
   }
 
   /** 실패로 남은 지난 영업일 대사를 가장 오래된 것부터 다시 시도한다. 한 번에 {@link #RETRY_FAILED_DAYS_MAX}일까지만 한다. */
@@ -83,15 +116,18 @@ public class BillingReconciliationService {
   }
 
   public boolean run(LocalDate businessDate) {
-    return jobRunService.runOnce(
+    return jobRunService.runOnceWithAtomicResult(
         JOB_NAME,
-        null,
         JOB_NAME + ":" + businessDate,
         TimeRules.endOfDisplayDayExclusive(businessDate),
-        () -> reconcile(businessDate));
+        transactionTemplate,
+        () -> {
+          List<Entry> entries = collectEntries(businessDate);
+          return () -> entries.forEach(entry -> insert(businessDate, entry));
+        });
   }
 
-  void reconcile(LocalDate businessDate) {
+  private List<Entry> collectEntries(LocalDate businessDate) {
     Instant from = TimeRules.startOfDisplayDay(businessDate);
     Instant to = TimeRules.endOfDisplayDayExclusive(businessDate);
     List<Entry> entries = new java.util.ArrayList<>(unknownPgTransactions(from, to));
@@ -121,9 +157,7 @@ public class BillingReconciliationService {
               : lookup(refund.orderId());
       entries.add(refundEntry(refund, snapshot));
     }
-    List<Entry> distinct = distinct(entries);
-    transactionTemplate.executeWithoutResult(
-        status -> distinct.forEach(entry -> insert(businessDate, entry)));
+    return distinct(entries);
   }
 
   /** 한 대사 안에서 같은 주문·환불·상태·금액의 항목은 한 번만 남긴다. 31일 재조회와 확인 중 재조회가 같은 차이를 함께 찾을 수 있다. */
@@ -495,10 +529,21 @@ public class BillingReconciliationService {
   private void insert(LocalDate businessDate, Entry entry) {
     jdbcClient
         .sql(
-            "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
-                + " invoice_id, refund_request_id, office_id, internal_amount, pg_amount, status)"
-                + " VALUES (:date, 'PG_QUERY', :orderId, :invoiceId, :refundId, :officeId,"
-                + " :internal, :pg, :status)")
+            """
+            INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,
+              invoice_id, refund_request_id, office_id, internal_amount, pg_amount, status)
+            SELECT :date, 'PG_QUERY', :orderId, :invoiceId, :refundId, :officeId, :internal, :pg, :status
+            WHERE NOT EXISTS (
+              SELECT 1 FROM billing_reconciliation_entry
+              WHERE business_date = :date AND source_type = 'PG_QUERY' AND status = :status
+                AND pg_order_id IS NOT DISTINCT FROM :orderId
+                AND invoice_id IS NOT DISTINCT FROM :invoiceId
+                AND refund_request_id IS NOT DISTINCT FROM :refundId
+                AND office_id IS NOT DISTINCT FROM :officeId
+                AND internal_amount IS NOT DISTINCT FROM :internal
+                AND pg_amount IS NOT DISTINCT FROM :pg
+            )
+            """)
         .param("date", businessDate)
         .param("orderId", entry.orderId())
         .param("invoiceId", entry.invoiceId())

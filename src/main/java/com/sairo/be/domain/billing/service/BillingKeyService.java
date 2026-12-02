@@ -120,12 +120,12 @@ public class BillingKeyService {
     stepUpState.require(session);
     Long officeId = principal.officeId();
     TermsVersionView cardNotice = requireCardNoticeVersion(request.cardNoticeVersion());
-    BillingCustomer customer = requireOpenSession(officeId, request.customerKey());
+    requireOpenSession(officeId, request.customerKey());
     context.requireSubscription(officeId);
 
     BillingKeyResult issued;
     try {
-      issued = paymentGateway.issueBillingKey(request.authKey(), customer.getTossCustomerKey());
+      issued = paymentGateway.issueBillingKey(request.authKey(), request.customerKey());
     } catch (PaymentGatewayUnavailableException e) {
       throw new BusinessException(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
     } catch (BillingKeyIssueException e) {
@@ -142,7 +142,11 @@ public class BillingKeyService {
               BillingCustomer locked =
                   customerRepository
                       .findByOfficeId(officeId)
-                      .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+                      .filter(found -> found.getTossCustomerKey().equals(request.customerKey()))
+                      .orElse(null);
+              if (locked == null) {
+                return null;
+              }
               String replacedKey = locked.getBillingKeyEncrypted();
               locked.registerBillingKey(encrypted, issued.cardIssuer(), last4, now);
               customerRepository.saveAndFlush(locked);
@@ -166,6 +170,17 @@ public class BillingKeyService {
                       toDisplayOffset(subscription.getFirstBillingScheduledAt())),
                   replacedKey);
             });
+    if (registered == null) {
+      try {
+        paymentGateway.deleteBillingKey(issued.billingKey());
+      } catch (RuntimeException e) {
+        log.warn(
+            "Discarding a billing key for a superseded customer failed. officeId={} reason={}",
+            officeId,
+            e.getClass().getSimpleName());
+      }
+      throw invalidCustomerKey();
+    }
     stepUpState.consume(session);
     if (registered.replacedKey() != null) {
       deleteAtGateway(registered.replacedKey(), issued.billingKey(), officeId, "card_replaced");
@@ -265,22 +280,22 @@ public class BillingKeyService {
     return current;
   }
 
-  private BillingCustomer requireOpenSession(Long officeId, String submittedKey) {
-    BillingCustomer customer =
-        customerRepository
-            .findByOfficeId(officeId)
-            .filter(found -> found.getTossCustomerKey().equals(submittedKey))
-            .filter(found -> found.isKeyWindowOpen(clock.instant()))
-            .orElseThrow(
-                () ->
-                    BusinessException.withFieldErrors(
-                        ErrorCode.INVALID_REQUEST,
-                        List.of(
-                            new FieldErrorItem(
-                                "customerKey",
-                                FieldErrorCode.INVALID_VALUE,
-                                "카드 등록 세션의 customerKey와 일치하지 않거나 만료되었습니다."))));
-    return customer;
+  private void requireOpenSession(Long officeId, String submittedKey) {
+    customerRepository
+        .findByOfficeId(officeId)
+        .filter(found -> found.getTossCustomerKey().equals(submittedKey))
+        .filter(found -> found.isKeyWindowOpen(clock.instant()))
+        .orElseThrow(BillingKeyService::invalidCustomerKey);
+  }
+
+  private static BusinessException invalidCustomerKey() {
+    return BusinessException.withFieldErrors(
+        ErrorCode.INVALID_REQUEST,
+        List.of(
+            new FieldErrorItem(
+                "customerKey",
+                FieldErrorCode.INVALID_VALUE,
+                "카드 등록 세션의 customerKey와 일치하지 않거나 만료되었습니다.")));
   }
 
   /**

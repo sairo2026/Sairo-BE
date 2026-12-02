@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.legal.service.DeletionHoldService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
@@ -26,8 +27,7 @@ import tools.jackson.databind.JsonNode;
 @IntegrationTest
 class OpsDeletionQueueIntegrationTest extends OpsConsoleTestBase {
 
-  @org.springframework.beans.factory.annotation.Autowired
-  private com.sairo.be.domain.ops.repository.OpsDeletionQueueRepository queueRepository;
+  @Autowired private DeletionHoldService holds;
 
   private static final String BASE = "/api/ops/deletion-queue";
   private static final String VERIFY_ALL =
@@ -293,19 +293,15 @@ class OpsDeletionQueueIntegrationTest extends OpsConsoleTestBase {
             officeId);
     Instant now = Instant.now();
 
-    assertThat(queueRepository.hasActiveHold(officeQueue, "OFFICE_DATA", officeId, officeId, now))
-        .isTrue();
-    assertThat(
-            queueRepository.hasActiveHold(
-                officeQueue, "OFFICE_DATA", officeId + 999, officeId + 999, now))
+    assertThat(holds.hasActiveHold("OFFICE_DATA", officeId, officeId, officeQueue, now)).isTrue();
+    assertThat(holds.hasActiveHold("OFFICE_DATA", officeId + 999, officeId + 999, officeQueue, now))
         .isFalse();
-    assertThat(queueRepository.hasActiveHold(officeQueue, "LOGIN_HISTORY", 0, null, now)).isFalse();
+    assertThat(holds.hasActiveHold("LOGIN_HISTORY", 0, null, officeQueue, now)).isFalse();
 
     jdbcTemplate.update(
         "UPDATE deletion_queue SET hold_expires_at = now() - interval '1 minute' WHERE id = ?",
         heldId);
-    assertThat(queueRepository.hasActiveHold(officeQueue, "OFFICE_DATA", officeId, officeId, now))
-        .isFalse();
+    assertThat(holds.hasActiveHold("OFFICE_DATA", officeId, officeId, officeQueue, now)).isFalse();
   }
 
   @Test
@@ -331,11 +327,27 @@ class OpsDeletionQueueIntegrationTest extends OpsConsoleTestBase {
             cookie),
         "holdExpiresAt",
         "REQUIRED");
-    JsonNode excluded =
+    JsonNode requested =
         json(
             post(BASE + "/" + excludedId + "/exclude", exclude(approver.id()), cookie)
                 .andExpect(status().isOk())
                 .andReturn());
+    assertThat(requested.get("result").asString()).isEqualTo("PENDING_APPROVAL");
+    String approvePath = BASE + "/" + excludedId + "/exclude/approve";
+    String approval =
+        "{\"requestVersion\":" + requested.get("holdRequestVersion").longValue() + "}";
+    stepUp(cookie);
+    assertError(
+        post(BASE + "/" + excludedId + "/execute", "", cookie), ErrorCode.INVALID_TRANSITION);
+    assertError(post(approvePath, approval, cookie), ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    Cookie approverCookie = sessionOf(approver);
+    assertError(post(approvePath, approval, approverCookie), ErrorCode.STEP_UP_REQUIRED);
+    stepUp(approverCookie);
+    assertError(
+        post(approvePath, "{\"requestVersion\":999}", approverCookie),
+        ErrorCode.INVALID_TRANSITION);
+    JsonNode excluded =
+        json(post(approvePath, approval, approverCookie).andExpect(status().isOk()).andReturn());
     assertThat(excluded.get("result").asString()).isEqualTo("EXCLUDED");
     assertThat(excluded.get("exclusionReason").asString()).isEqualTo("분쟁 진행 중");
     stepUp(cookie);

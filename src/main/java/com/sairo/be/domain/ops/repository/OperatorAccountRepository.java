@@ -21,11 +21,12 @@ public class OperatorAccountRepository {
       OperatorStatus status,
       String totpSecretEncrypted,
       int mfaFailedCount,
-      Instant mfaLockedUntil) {}
+      Instant mfaLockedUntil,
+      Long lastTotpCounter) {}
 
   private static final String COLUMNS =
       "id, kakao_provider_key, name, status, totp_secret_encrypted, mfa_failed_count,"
-          + " mfa_locked_until";
+          + " mfa_locked_until, last_totp_counter";
 
   private final JdbcClient jdbcClient;
 
@@ -107,6 +108,16 @@ public class OperatorAccountRepository {
                 + " WHERE id = :id")
         .param("count", failedCount)
         .param("until", lockedUntil == null ? null : Timestamp.from(lockedUntil))
+        .param("id", operatorId)
+        .update();
+  }
+
+  public void markMfaAccepted(long operatorId, long counter) {
+    jdbcClient
+        .sql(
+            "UPDATE operator_account SET mfa_failed_count = 0, mfa_locked_until = NULL,"
+                + " last_totp_counter = :counter WHERE id = :id")
+        .param("counter", counter)
         .param("id", operatorId)
         .update();
   }
@@ -245,6 +256,7 @@ public class OperatorAccountRepository {
         OperatorStatus.valueOf(rs.getString("status")),
         rs.getString("totp_secret_encrypted"),
         rs.getInt("mfa_failed_count"),
-        locked == null ? null : locked.toInstant());
+        locked == null ? null : locked.toInstant(),
+        rs.getObject("last_totp_counter", Long.class));
   }
 }

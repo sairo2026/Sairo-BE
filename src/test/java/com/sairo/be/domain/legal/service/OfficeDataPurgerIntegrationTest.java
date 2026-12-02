@@ -1,10 +1,12 @@
 package com.sairo.be.domain.legal.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doThrow;
 
 import com.sairo.be.domain.legal.service.DeletionTargetService.Outcome;
 import com.sairo.be.domain.legal.service.DeletionTargetService.Plan;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitOutcomeTestBase;
 import java.time.Instant;
@@ -16,6 +18,7 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /** 종료된 사무소의 업무 데이터 파기. 시험 데이터만 만들고 지운다. */
 @IntegrationTest
@@ -24,6 +27,7 @@ class OfficeDataPurgerIntegrationTest extends VisitOutcomeTestBase {
   @Autowired private OfficeDataPurger purger;
   @Autowired private DeletionTargetService targetService;
   @Autowired private ObjectStorage objectStorage;
+  @MockitoSpyBean private InMemoryObjectStorage storage;
 
   private SelectionFixture visit;
   private long officeId;
@@ -127,10 +131,43 @@ class OfficeDataPurgerIntegrationTest extends VisitOutcomeTestBase {
             + " 1)",
         property);
 
-    purger.execute(officeId, Instant.now());
+    closeOffice();
+    targetService.execute(
+        "OFFICE_DATA", officeId, targetService.plan("OFFICE_DATA", officeId, Instant.now()));
 
     assertThat(count("property_photo", "property_id = " + property)).isZero();
     assertThat(objectStorage.find("photos/a")).isEmpty();
+  }
+
+  @Test
+  void 업무_행이_커밋된_뒤_실패한_파일_삭제는_다음_실행에서_처리한다() {
+    long property = visit.base().propertyId();
+    closeOffice();
+    objectStorage.put("photos/pending", new byte[] {1}, "image/png");
+    jdbcTemplate.update(
+        "INSERT INTO property_photo (property_id, object_key, sort_order)"
+            + " VALUES (?, 'photos/pending', 1)",
+        property);
+    doThrow(new IllegalStateException("temporary storage failure"))
+        .doCallRealMethod()
+        .when(storage)
+        .delete("photos/pending");
+
+    Outcome first =
+        targetService.execute(
+            "OFFICE_DATA", officeId, targetService.plan("OFFICE_DATA", officeId, Instant.now()));
+    assertThat(first.storageResult()).isEqualTo(DeletionTargetService.RESULT_SUCCESS);
+    assertThat(first.fileResult()).isEqualTo(DeletionTargetService.RESULT_FAILED);
+    assertThat(count("property_photo", "property_id = " + property)).isZero();
+    assertThat(purger.pendingFiles(officeId)).containsExactly("photos/pending");
+    assertThat(objectStorage.find("photos/pending")).isPresent();
+
+    Outcome retry =
+        targetService.execute(
+            "OFFICE_DATA", officeId, targetService.plan("OFFICE_DATA", officeId, Instant.now()));
+    assertThat(retry.fileResult()).isEqualTo(DeletionTargetService.RESULT_SUCCESS);
+    assertThat(purger.pendingFiles(officeId)).isEmpty();
+    assertThat(objectStorage.find("photos/pending")).isEmpty();
   }
 
   @Test

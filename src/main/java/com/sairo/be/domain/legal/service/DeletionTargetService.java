@@ -99,7 +99,7 @@ public class DeletionTargetService {
           true,
           due == 0 ? List.of() : List.of(new Target(targetType, targetId)),
           List.of(),
-          List.of(),
+          officeDataPurger.pendingFiles(targetId),
           List.of(),
           officeDataPurger.holdReasons(targetId, now),
           due);
@@ -157,7 +157,13 @@ public class DeletionTargetService {
   /** 계획한 대상을 지운다. 회원이 탈퇴 상태가 아니면 운영 저장소는 건드리지 않고 실패로 남긴다. */
   public Outcome execute(String targetType, long targetId, Plan plan) {
     if (officeDataPurger.supports(targetType)) {
-      return isolated(targetType, () -> officeDataPurger.execute(targetId, clock.instant()));
+      Outcome database =
+          isolated(targetType, () -> officeDataPurger.execute(targetId, clock.instant()));
+      if (RESULT_SUCCESS.equals(database.storageResult())
+          && !officeDataPurger.deletePendingFiles(targetId)) {
+        return new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_FAILED, RESULT_SUCCESS);
+      }
+      return database;
     }
     if (RetentionGroupPurger.TYPES.contains(targetType)) {
       return isolated(
@@ -206,6 +212,11 @@ public class DeletionTargetService {
       }
     }
     return new Outcome(storage, RESULT_SUCCESS, RESULT_SUCCESS, exports);
+  }
+
+  public boolean hasPendingOfficeFiles(String targetType, long targetId) {
+    return officeDataPurger.supports(targetType)
+        && !officeDataPurger.pendingFiles(targetId).isEmpty();
   }
 
   /** 별도 트랜잭션에서 실행하고 실패하면 아무것도 지우지 않고 저장소 결과를 실패로 돌려준다. */

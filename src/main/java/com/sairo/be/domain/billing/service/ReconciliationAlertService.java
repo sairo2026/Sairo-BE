@@ -485,6 +485,15 @@ public class ReconciliationAlertService {
               "대사 배치가 " + RECONCILIATION_RUNNING_STUCK_AFTER.toHours() + "시간 넘게 실행 중"));
     }
     LocalDate previousDay = TimeRules.displayDate(now).minusDays(1);
+    for (LocalDate day :
+        BillingReconciliationService.missingDays(jdbcClient, previousDay.minusDays(1))) {
+      alerts.add(
+          new Alert(
+              Type.JOB_MISSING,
+              Severity.HIGH,
+              BillingReconciliationService.JOB_NAME + ":" + day,
+              "지난 영업일 대사 배치가 시작되지 않음: " + day));
+    }
     Instant deadline =
         TimeRules.startOfDisplayDay(previousDay.plusDays(1)).plus(RECONCILIATION_START_DEADLINE);
     if (!now.isBefore(deadline)) {

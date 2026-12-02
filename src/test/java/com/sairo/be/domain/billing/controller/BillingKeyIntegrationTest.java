@@ -4,10 +4,13 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.support.AuthFlowSupport;
@@ -23,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @IntegrationTest
 class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
@@ -32,6 +36,8 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
 
   @Autowired
   @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+
+  @MockitoSpyBean private StubPaymentGateway gateway;
 
   @BeforeEach
   void seedTerms() {
@@ -60,6 +66,34 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
         + "\",\"cardNoticeVersion\":\""
         + noticeVersion
         + "\"}";
+  }
+
+  @Test
+  void 첫_카드_등록_중_등록_세션이_바뀌면_이전_고객_키의_빌링키를_보관하지_않는다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    Cookie cookie = cookieWithStepUp(owner);
+    String oldKey = openSession(cookie);
+    doAnswer(
+            invocation -> {
+              assertThat(openSession(cookie)).isNotEqualTo(oldKey);
+              return invocation.callRealMethod();
+            })
+        .when(gateway)
+        .issueBillingKey(anyString(), anyString());
+
+    assertFieldError(
+        mockMvc.perform(
+            postRequest(KEY_URL, registerBody(oldKey, BillingFixtures.CARD_NOTICE_VERSION))
+                .apply(cookie)),
+        "customerKey",
+        "INVALID_VALUE");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT billing_key_encrypted IS NULL FROM billing_customer WHERE office_id = ?",
+                Boolean.class,
+                owner.office().getId()))
+        .isTrue();
+    assertThat(gateway.deletedBillingKeys()).containsExactly("stub-billing-" + oldKey);
   }
 
   @Test

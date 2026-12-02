@@ -2,6 +2,7 @@ package com.sairo.be.domain.ops.controller;
 
 import com.sairo.be.domain.ops.dto.request.OpsPrivacyOpsRequests.DeletionQueueCancelRequest;
 import com.sairo.be.domain.ops.dto.request.OpsPrivacyOpsRequests.DeletionQueueExcludeRequest;
+import com.sairo.be.domain.ops.dto.request.OpsPrivacyOpsRequests.DeletionQueueHoldApprovalRequest;
 import com.sairo.be.domain.ops.dto.request.OpsPrivacyOpsRequests.DeletionQueueVerifyRequest;
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.DeletionQueueCancelResponse;
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.DeletionQueueExcludeResponse;
@@ -84,6 +85,16 @@ public class OpsDeletionQueueController {
       @Valid @RequestBody DeletionQueueExcludeRequest request,
       @AuthenticationPrincipal OperatorPrincipal principal) {
     return service.exclude(principal.operatorId(), queueId, request);
+  }
+
+  @Operation(summary = "보존 예외 독립 승인", description = "지명된 개인정보담당이 5분 이내 재인증하고 확인한 요청 버전을 승인한다.")
+  @PostMapping("/{queueId}/exclude/approve")
+  public DeletionQueueExcludeResponse approveHold(
+      @PathVariable Long queueId,
+      @Valid @RequestBody DeletionQueueHoldApprovalRequest request,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.approveHold(principal.operatorId(), queueId, request.requestVersion(), session);
   }
 
   @Operation(

@@ -9,9 +9,11 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 종료된 사무소의 반환 기간이 끝난 뒤 업무 데이터 파기 처리기다(파기 큐 대상 종류 OFFICE_DATA). 고객, 매물, 방문 조율, 가져오기, 내보내기, 업무, 알림과 그
@@ -21,6 +23,7 @@ import org.springframework.stereotype.Component;
  */
 @Profile("!migrate")
 @Component
+@Slf4j
 public class OfficeDataPurger {
 
   public static final String TARGET_TYPE = "OFFICE_DATA";
@@ -193,6 +196,7 @@ public class OfficeDataPurger {
   }
 
   /** 사무소 업무 데이터를 지우고 지운 행 수를 돌려준다. 호출한 쪽 트랜잭션에서 실행한다. */
+  @Transactional
   public long execute(long officeId, Instant now) {
     Date today = Date.valueOf(TimeRules.displayDate(now));
     Map<String, List<Reference>> references = new HashMap<>();
@@ -215,9 +219,47 @@ public class OfficeDataPurger {
       }
     }
     for (String key : files) {
-      objectStorage.delete(key);
+      jdbcClient
+          .sql(
+              "INSERT INTO office_purge_pending_object (office_id, object_key) VALUES (:office,"
+                  + " :key) ON CONFLICT DO NOTHING")
+          .param("office", officeId)
+          .param("key", key)
+          .update();
     }
     return deleted;
+  }
+
+  public List<String> pendingFiles(long officeId) {
+    return jdbcClient
+        .sql(
+            "SELECT object_key FROM office_purge_pending_object WHERE office_id = :office"
+                + " ORDER BY object_key")
+        .param("office", officeId)
+        .query(String.class)
+        .list();
+  }
+
+  /** 업무 행의 커밋이 끝난 뒤 호출한다. 실패하거나 중단된 객체는 재실행 때 다시 처리한다. */
+  public boolean deletePendingFiles(long officeId) {
+    boolean success = true;
+    for (String key : pendingFiles(officeId)) {
+      try {
+        objectStorage.delete(key);
+      } catch (RuntimeException e) {
+        log.warn(
+            "사무소 파기 파일을 지우지 못했습니다. officeId={} reason={}", officeId, e.getClass().getSimpleName());
+        success = false;
+        continue;
+      }
+      jdbcClient
+          .sql(
+              "DELETE FROM office_purge_pending_object WHERE office_id = :office AND object_key = :key")
+          .param("office", officeId)
+          .param("key", key)
+          .update();
+    }
+    return success;
   }
 
   private long deleteStep(

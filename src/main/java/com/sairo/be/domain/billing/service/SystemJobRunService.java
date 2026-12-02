@@ -2,10 +2,13 @@ package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.global.error.BusinessException;
 import java.time.Instant;
+import java.util.Optional;
+import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * system_job_run 키로 배치 작업을 한 번만 실행한다. 같은 키의 실행은 실패(FAILED)일 때만 다시 시작하고 실행 중(RUNNING)이거나
@@ -36,7 +39,7 @@ public class SystemJobRunService {
 
   public boolean runOnce(
       String jobName, Long officeId, String idempotencyKey, Instant scheduledAt, Runnable work) {
-    if (!tryStart(jobName, officeId, idempotencyKey, scheduledAt)) {
+    if (tryStart(jobName, officeId, idempotencyKey, scheduledAt).isEmpty()) {
       return false;
     }
     try {
@@ -127,8 +130,54 @@ public class SystemJobRunService {
     return code.length() > ERROR_CODE_MAX ? code.substring(0, ERROR_CODE_MAX) : code;
   }
 
-  private boolean tryStart(String jobName, Long officeId, String key, Instant scheduledAt) {
-    return !jdbcClient
+  /** 외부 조회는 트랜잭션 밖에서 준비하고, 결과와 완료 상태는 같은 트랜잭션에 기록한다. */
+  boolean runOnceWithAtomicResult(
+      String jobName,
+      String key,
+      Instant scheduledAt,
+      TransactionTemplate transaction,
+      Supplier<Runnable> prepare) {
+    Optional<Integer> started = tryStart(jobName, null, key, scheduledAt);
+    if (started.isEmpty()) {
+      return false;
+    }
+    int attempt = started.get();
+    try {
+      Runnable storeResult = prepare.get();
+      return Boolean.TRUE.equals(
+          transaction.execute(
+              status -> {
+                if (!finishAttempt(key, attempt, "SUCCESS", null)) {
+                  return false;
+                }
+                storeResult.run();
+                return true;
+              }));
+    } catch (RuntimeException e) {
+      log.warn("배치 작업이 실패했습니다. job={} key={}", jobName, key, e);
+      finishAttempt(key, attempt, "FAILED", errorCode(e));
+      return false;
+    }
+  }
+
+  private boolean finishAttempt(String key, int attempt, String status, String errorCode) {
+    return jdbcClient
+            .sql(
+                """
+                UPDATE system_job_run SET status = :status, finished_at = now(), error_code = :error
+                WHERE idempotency_key = :key AND attempt_count = :attempt AND status = 'RUNNING'
+                """)
+            .param("status", status)
+            .param("error", errorCode)
+            .param("key", key)
+            .param("attempt", attempt)
+            .update()
+        == 1;
+  }
+
+  private Optional<Integer> tryStart(
+      String jobName, Long officeId, String key, Instant scheduledAt) {
+    return jdbcClient
         .sql(
             """
             INSERT INTO system_job_run (job_name, office_id, idempotency_key, status, scheduled_at)
@@ -137,15 +186,14 @@ public class SystemJobRunService {
               status = 'RUNNING', attempt_count = system_job_run.attempt_count + 1,
               started_at = now(), finished_at = NULL, error_code = NULL
             WHERE system_job_run.status = 'FAILED'
-            RETURNING id
+            RETURNING attempt_count
             """)
         .param("jobName", jobName)
         .param("officeId", officeId)
         .param("key", key)
         .param("scheduledAt", scheduledAt == null ? null : java.sql.Timestamp.from(scheduledAt))
-        .query(Long.class)
-        .list()
-        .isEmpty();
+        .query(Integer.class)
+        .optional();
   }
 
   private void finish(String key, String status, String errorCode) {

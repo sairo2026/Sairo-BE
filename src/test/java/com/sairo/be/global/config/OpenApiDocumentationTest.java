@@ -229,6 +229,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/ops/deletion-queue/{queueId}", Set.of("200")),
           Map.entry("GET /api/ops/deletion-queue/{queueId}/preview", Set.of("200")),
           Map.entry("POST /api/ops/deletion-queue/{queueId}/exclude", Set.of("200")),
+          Map.entry("POST /api/ops/deletion-queue/{queueId}/exclude/approve", Set.of("200")),
           Map.entry("POST /api/ops/deletion-queue/{queueId}/execute", Set.of("202")),
           Map.entry("POST /api/ops/deletion-queue/{queueId}/verify", Set.of("200")),
           Map.entry("POST /api/ops/deletion-queue/{queueId}/cancel", Set.of("200")),
