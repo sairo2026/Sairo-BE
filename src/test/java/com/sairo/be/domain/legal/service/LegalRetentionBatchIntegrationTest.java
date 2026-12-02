@@ -24,6 +24,7 @@ import org.springframework.core.io.ClassPathResource;
 class LegalRetentionBatchIntegrationTest extends VisitOutcomeTestBase {
 
   @Autowired private LegalRetentionBatchService batchService;
+  @Autowired private DeletionQueueService queueService;
   @Autowired private LegalRetentionJobService jobService;
   @Autowired private DeletionTargetService targetService;
   @Autowired private SystemJobRunService jobRunService;
@@ -94,6 +95,29 @@ class LegalRetentionBatchIntegrationTest extends VisitOutcomeTestBase {
     return jdbcTemplate.queryForList(
         "SELECT target_type, target_id, office_id, target_count, reason FROM deletion_queue"
             + " ORDER BY target_type");
+  }
+
+  @Test
+  void 만료되지_않은_보존_예외가_있는_대상은_새_파기_큐로_다시_올리지_않고_보류가_끝나면_올린다() {
+    insertLogin("400 days");
+    assertThat(queueService.enqueueRetention("LOGIN_HISTORY", null, 0, 1)).isTrue();
+    long approver =
+        new com.sairo.be.support.fixture.BillingFixtures(jdbcTemplate).creatorOperator();
+    jdbcTemplate.update(
+        "UPDATE deletion_queue SET result = 'EXCLUDED', exclusion_reason = '분쟁 보존',"
+            + " hold_approved_by_operator_id = ?, hold_expires_at = now() + interval '10 days',"
+            + " exclusion_reviewed_at = now() + interval '5 days' WHERE target_type ="
+            + " 'LOGIN_HISTORY'",
+        approver);
+
+    assertThat(queueService.enqueueRetention("LOGIN_HISTORY", null, 0, 2)).isFalse();
+    assertThat(queue()).hasSize(1);
+
+    jdbcTemplate.update(
+        "UPDATE deletion_queue SET hold_expires_at = now() - interval '1 minute' WHERE target_type"
+            + " = 'LOGIN_HISTORY'");
+    assertThat(queueService.enqueueRetention("LOGIN_HISTORY", null, 0, 2)).isTrue();
+    assertThat(queue()).hasSize(2);
   }
 
   @Test

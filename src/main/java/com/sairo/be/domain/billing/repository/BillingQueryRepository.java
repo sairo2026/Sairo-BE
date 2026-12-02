@@ -221,6 +221,41 @@ public class BillingQueryRepository {
         > 0;
   }
 
+  /** 활성 운영자가 해당 역할을 가졌는지다. 보관권한 발급이 개인정보담당 역할을 매 요청마다 DB로 다시 확인한다. */
+  public boolean isActiveOperatorWithRole(long operatorId, String role) {
+    return jdbcClient
+            .sql(
+                "SELECT count(*) FROM operator_account a JOIN operator_role_assignment r ON"
+                    + " r.operator_account_id = a.id WHERE a.id = :id AND a.status = 'ACTIVE' AND"
+                    + " r.role = :role")
+            .param("id", operatorId)
+            .param("role", role)
+            .query(Long.class)
+            .single()
+        > 0;
+  }
+
+  public void insertOperatorAudit(
+      long operatorId,
+      String actionType,
+      String targetType,
+      long targetId,
+      String detail,
+      java.time.Instant now) {
+    jdbcClient
+        .sql(
+            "INSERT INTO ops_audit_log (operator_account_id, action_type, target_type, target_id,"
+                + " detail, created_at) VALUES (:operator, :action, :targetType, :targetId,"
+                + " :detail, :now)")
+        .param("operator", operatorId)
+        .param("action", actionType)
+        .param("targetType", targetType)
+        .param("targetId", targetId)
+        .param("detail", detail)
+        .param("now", java.sql.Timestamp.from(now))
+        .update();
+  }
+
   public Optional<Long> findLatestMembershipId(long userId, long officeId) {
     return jdbcClient
         .sql(
