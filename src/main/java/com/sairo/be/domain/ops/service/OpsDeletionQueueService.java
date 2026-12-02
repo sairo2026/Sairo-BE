@@ -27,6 +27,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import jakarta.servlet.http.HttpSession;
@@ -57,6 +58,7 @@ public class OpsDeletionQueueService {
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
   private final OperatorStepUpState stepUp;
+  private final AdvisoryLock advisoryLock;
   private final Clock clock;
 
   public OpsDeletionQueueService(
@@ -65,12 +67,14 @@ public class OpsDeletionQueueService {
       OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
       OperatorStepUpState stepUp,
+      AdvisoryLock advisoryLock,
       Clock clock) {
     this.repository = repository;
     this.targets = targets;
     this.accounts = accounts;
     this.auditLog = auditLog;
     this.stepUp = stepUp;
+    this.advisoryLock = advisoryLock;
     this.clock = clock;
   }
 
@@ -126,6 +130,7 @@ public class OpsDeletionQueueService {
   public DeletionQueueExcludeResponse exclude(
       long operatorId, long queueId, DeletionQueueExcludeRequest body) {
     Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
+    lockHoldScope(row);
     if (body.approvedByOperatorId() == operatorId) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
@@ -163,6 +168,25 @@ public class OpsDeletionQueueService {
         queueId, EXCLUDED, reason, toDisplayOffset(holdExpiresAt), toDisplayOffset(reviewAt));
   }
 
+  /** 보류 설정과 실행이 같은 대상·사무소에서 동시에 일어나도 순서대로 처리되도록 직렬화한다. */
+  private void lockHoldScope(Row row) {
+    advisoryLock.lockForTransaction("deletion-target:" + row.targetType() + ":" + row.targetId());
+    Long office =
+        row.officeId() != null
+            ? row.officeId()
+            : "OFFICE_DATA".equals(row.targetType()) ? row.targetId() : null;
+    if (office != null) {
+      advisoryLock.lockForTransaction("deletion-office:" + office);
+    }
+  }
+
+  private static Long officeScope(Row row) {
+    if (!"OFFICE_DATA".equals(row.targetType())) {
+      return null;
+    }
+    return row.officeId() != null ? row.officeId() : row.targetId();
+  }
+
   @Transactional
   public DeletionQueueExecuteResponse execute(long operatorId, long queueId, HttpSession session) {
     Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
@@ -176,7 +200,9 @@ public class OpsDeletionQueueService {
         || now.isBefore(row.scheduledAt())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    if (repository.hasActiveHold(queueId, row.targetType(), row.targetId(), now)) {
+    lockHoldScope(row);
+    if (repository.hasActiveHold(
+        queueId, row.targetType(), row.targetId(), officeScope(row), now)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     Plan plan = targets.plan(row.targetType(), row.targetId(), now);

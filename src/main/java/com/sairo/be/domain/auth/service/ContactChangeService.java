@@ -18,6 +18,7 @@ import com.sairo.be.global.security.SignedTicketService;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.security.TicketType;
 import com.sairo.be.global.security.VerifiedTicket;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.PhoneNumbers;
 import com.sairo.be.global.support.PhoneVerificationRequirement;
 import com.sairo.be.global.support.TimeRules;
@@ -38,6 +39,7 @@ public class ContactChangeService {
 
   private final AppUserRepository appUserRepository;
   private final PasswordResetTokenRepository passwordResetTokens;
+  private final AdvisoryLock advisoryLock;
   private final EmailVerificationService emailVerificationService;
   private final SignedTicketService ticketService;
   private final SignupPhoneResolver phoneResolver;
@@ -49,6 +51,7 @@ public class ContactChangeService {
   public ContactChangeService(
       AppUserRepository appUserRepository,
       PasswordResetTokenRepository passwordResetTokens,
+      AdvisoryLock advisoryLock,
       EmailVerificationService emailVerificationService,
       SignedTicketService ticketService,
       SignupPhoneResolver phoneResolver,
@@ -58,6 +61,7 @@ public class ContactChangeService {
       Clock clock) {
     this.appUserRepository = appUserRepository;
     this.passwordResetTokens = passwordResetTokens;
+    this.advisoryLock = advisoryLock;
     this.emailVerificationService = emailVerificationService;
     this.ticketService = ticketService;
     this.phoneResolver = phoneResolver;
@@ -122,6 +126,7 @@ public class ContactChangeService {
   private ChangeResult doChangeEmail(
       Long userId, String email, String ticketToken, HttpSession session) {
     requireTicketToken(ticketToken);
+    advisoryLock.lockForTransaction("password-reset:" + userId);
     AppUser user = requireEmailChangeable(userId, session);
     VerifiedTicket ticket =
         ticketService.verify(ticketToken, TicketType.EMAIL, EmailVerificationPurpose.CHANGE.name());

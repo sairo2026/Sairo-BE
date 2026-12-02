@@ -112,16 +112,22 @@ public class OpsDeletionQueueRepository {
         .optional();
   }
 
-  /** 같은 대상에 다른 큐 행의 만료되지 않은 보존 예외(보류)가 있는지다. 있으면 이 큐 행을 실행하지 않는다. */
-  public boolean hasActiveHold(long queueId, String targetType, long targetId, Instant now) {
+  /**
+   * 같은 대상, 또는 사무소 전체 파기(OFFICE_DATA)라면 같은 사무소의 다른 큐 행에 만료되지 않은 보존 예외(보류)가 있는지다. 있으면 이 큐 행을 실행하지
+   * 않는다.
+   */
+  public boolean hasActiveHold(
+      long queueId, String targetType, long targetId, Long officeScope, Instant now) {
     return jdbcClient
             .sql(
-                "SELECT count(*) FROM deletion_queue WHERE target_type = :type AND target_id = :id"
-                    + " AND id <> :queueId AND result = 'EXCLUDED' AND cancelled_at IS NULL AND"
-                    + " hold_expires_at > :now")
+                "SELECT count(*) FROM deletion_queue WHERE id <> :queueId AND result = 'EXCLUDED'"
+                    + " AND cancelled_at IS NULL AND hold_expires_at > :now AND ((target_type ="
+                    + " :type AND target_id = :id) OR (CAST(:office AS BIGINT) IS NOT NULL AND"
+                    + " office_id = :office))")
+            .param("queueId", queueId)
             .param("type", targetType)
             .param("id", targetId)
-            .param("queueId", queueId)
+            .param("office", officeScope)
             .param("now", Timestamp.from(now))
             .query(Long.class)
             .single()

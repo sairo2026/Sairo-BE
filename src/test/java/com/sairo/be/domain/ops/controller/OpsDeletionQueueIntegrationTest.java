@@ -15,6 +15,7 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,9 @@ import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class OpsDeletionQueueIntegrationTest extends OpsConsoleTestBase {
+
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sairo.be.domain.ops.repository.OpsDeletionQueueRepository queueRepository;
 
   private static final String BASE = "/api/ops/deletion-queue";
   private static final String VERIFY_ALL =
@@ -262,6 +266,46 @@ class OpsDeletionQueueIntegrationTest extends OpsConsoleTestBase {
         "UPDATE deletion_queue SET hold_expires_at = now() - interval '1 minute' WHERE id = ?",
         heldId);
     post(BASE + "/" + queueId + "/execute", "", cookie).andExpect(status().isAccepted());
+  }
+
+  @Test
+  void 같은_사무소의_다른_파기_종류에_만료되지_않은_보류가_있으면_사무소_전체_파기_큐는_보류_중으로_본다() {
+    TestData.Staff staff = staff(OfficeMembershipRole.OWNER);
+    var approver = operator("승인담당", OperatorRole.PRIVACY);
+    long officeId = staff.office().getId();
+    long heldId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO deletion_queue (target_type, target_id, office_id, reason, scheduled_at,"
+                + " result, exclusion_reason, hold_approved_by_operator_id, hold_expires_at,"
+                + " exclusion_reviewed_at) VALUES ('GUEST_LINK_INPUT', 0, ?, '보관 기한 만료', now()"
+                + " - interval '1 minute', 'EXCLUDED', '분쟁 보존', ?, now() + interval '10 days',"
+                + " now() + interval '5 days') RETURNING id",
+            Long.class,
+            officeId,
+            approver.id());
+    long officeQueue =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO deletion_queue (target_type, target_id, office_id, reason, scheduled_at)"
+                + " VALUES ('OFFICE_DATA', ?, ?, '사무소 종료', now() - interval '1 minute')"
+                + " RETURNING id",
+            Long.class,
+            officeId,
+            officeId);
+    Instant now = Instant.now();
+
+    assertThat(queueRepository.hasActiveHold(officeQueue, "OFFICE_DATA", officeId, officeId, now))
+        .isTrue();
+    assertThat(
+            queueRepository.hasActiveHold(
+                officeQueue, "OFFICE_DATA", officeId + 999, officeId + 999, now))
+        .isFalse();
+    assertThat(queueRepository.hasActiveHold(officeQueue, "LOGIN_HISTORY", 0, null, now)).isFalse();
+
+    jdbcTemplate.update(
+        "UPDATE deletion_queue SET hold_expires_at = now() - interval '1 minute' WHERE id = ?",
+        heldId);
+    assertThat(queueRepository.hasActiveHold(officeQueue, "OFFICE_DATA", officeId, officeId, now))
+        .isFalse();
   }
 
   @Test
