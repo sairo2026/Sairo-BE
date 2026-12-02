@@ -5,6 +5,7 @@ import com.sairo.be.domain.auth.dto.response.LoginMethodLinkResponse;
 import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.auth.entity.EmailVerificationPurpose;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
+import com.sairo.be.domain.auth.repository.PasswordResetTokenRepository;
 import com.sairo.be.domain.legal.service.KakaoUnlinkEventService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -12,6 +13,7 @@ import com.sairo.be.global.security.SignedTicketService;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.security.TicketType;
 import com.sairo.be.global.security.VerifiedTicket;
+import com.sairo.be.global.support.AdvisoryLock;
 import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import org.springframework.context.annotation.Profile;
@@ -24,6 +26,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class LoginMethodService {
 
   private final AppUserRepository appUserRepository;
+  private final PasswordResetTokenRepository passwordResetTokens;
+  private final AdvisoryLock advisoryLock;
   private final SignedTicketService ticketService;
   private final PasswordPolicy passwordPolicy;
   private final PasswordHasher passwordHasher;
@@ -33,6 +37,8 @@ public class LoginMethodService {
 
   public LoginMethodService(
       AppUserRepository appUserRepository,
+      PasswordResetTokenRepository passwordResetTokens,
+      AdvisoryLock advisoryLock,
       SignedTicketService ticketService,
       PasswordPolicy passwordPolicy,
       PasswordHasher passwordHasher,
@@ -40,6 +46,8 @@ public class LoginMethodService {
       KakaoUnlinkEventService kakaoUnlinkEventService,
       Clock clock) {
     this.appUserRepository = appUserRepository;
+    this.passwordResetTokens = passwordResetTokens;
+    this.advisoryLock = advisoryLock;
     this.ticketService = ticketService;
     this.passwordPolicy = passwordPolicy;
     this.passwordHasher = passwordHasher;
@@ -67,6 +75,7 @@ public class LoginMethodService {
   public LoginMethodLinkResponse linkEmail(
       Long userId, LinkEmailRequest request, HttpSession session) {
     stepUpState.require(session);
+    advisoryLock.lockForTransaction("password-reset:" + userId);
     AppUser user = activeUser(userId);
     passwordPolicy.validateNewPassword("password", request.password());
     VerifiedTicket ticket =
@@ -84,6 +93,7 @@ public class LoginMethodService {
     } catch (DataIntegrityViolationException e) {
       throw new BusinessException(ErrorCode.EMAIL_ALREADY_REGISTERED);
     }
+    passwordResetTokens.supersedeActive(userId, clock.instant());
     ticketService.consume(ticket);
     stepUpState.consume(session);
     return new LoginMethodLinkResponse("EMAIL", true);
@@ -113,6 +123,7 @@ public class LoginMethodService {
   @Transactional
   public void unlink(Long userId, String method, HttpSession session) {
     stepUpState.require(session);
+    advisoryLock.lockForTransaction("password-reset:" + userId);
     AppUser user = activeUser(userId);
     switch (method) {
       case "email" -> {
@@ -123,6 +134,8 @@ public class LoginMethodService {
           throw new BusinessException(ErrorCode.LAST_LOGIN_METHOD);
         }
         user.unlinkEmail();
+        appUserRepository.flush();
+        passwordResetTokens.supersedeActive(userId, clock.instant());
       }
       case "kakao" -> {
         if (!user.hasKakaoLogin()) {
