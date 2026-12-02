@@ -60,24 +60,29 @@ public class BillingReconciliationService {
         now.minus(ReconciliationAlertService.RECONCILIATION_RUNNING_STUCK_AFTER));
     boolean completed = run(businessDate);
     retryFailedDays(businessDate);
+    LocalDate recent = businessDate.minusDays(RECHECK_WINDOW.toDays() - 1);
     for (LocalDate missing :
-        missingDays(jdbcClient, businessDate).stream().limit(RETRY_FAILED_DAYS_MAX).toList()) {
+        missingDays(jdbcClient, recent, businessDate).stream()
+            .limit(RETRY_FAILED_DAYS_MAX)
+            .toList()) {
       run(missing);
     }
     return completed;
   }
 
-  static List<LocalDate> missingDays(JdbcClient jdbcClient, LocalDate through) {
+  static List<LocalDate> missingDays(JdbcClient jdbcClient, LocalDate from, LocalDate through) {
     return jdbcClient
         .sql(
             """
             WITH history AS (
-              SELECT MIN(CAST(scheduled_at AT TIME ZONE 'Asia/Seoul' AS date) - 1) AS first_day
-              FROM system_job_run WHERE job_name = :job
+              SELECT MIN(CAST(SUBSTRING(idempotency_key FROM CHAR_LENGTH(:prefix) + 1) AS date))
+                AS first_day
+              FROM system_job_run WHERE job_name = :job AND idempotency_key LIKE :pattern
+                AND pg_input_is_valid(SUBSTRING(idempotency_key FROM CHAR_LENGTH(:prefix) + 1), 'date')
             )
             SELECT CAST(day AS date) FROM history
             CROSS JOIN LATERAL generate_series(
-              GREATEST(first_day, CAST(:recent AS date)), CAST(:through AS date), INTERVAL '1 day'
+              GREATEST(first_day, CAST(:from AS date)), CAST(:through AS date), INTERVAL '1 day'
             ) AS day
             WHERE first_day IS NOT NULL
               AND NOT EXISTS (SELECT 1 FROM system_job_run WHERE idempotency_key =
@@ -86,7 +91,8 @@ public class BillingReconciliationService {
             """)
         .param("job", JOB_NAME)
         .param("prefix", JOB_NAME + ":")
-        .param("recent", through.minusDays(RECHECK_WINDOW.toDays() - 1))
+        .param("pattern", JOB_NAME + ":____-__-__")
+        .param("from", from, java.sql.Types.DATE)
         .param("through", through)
         .query(LocalDate.class)
         .list();

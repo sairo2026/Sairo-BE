@@ -137,7 +137,10 @@ public class OpsDeletionQueueRepository {
     return jdbcClient
         .sql(
             """
-            UPDATE deletion_queue SET exclusion_reason = :reason, hold_expires_at = :holdExpiresAt,
+            UPDATE deletion_queue SET result = NULL, hold_approved_by_operator_id = NULL,
+              excluded_count = 0, storage_result = NULL, search_index_result = NULL,
+              file_result = NULL, temporary_export_result = NULL,
+              exclusion_reason = :reason, hold_expires_at = :holdExpiresAt,
               exclusion_reviewed_at = :reviewAt, hold_requested_by_operator_id = :requestedBy,
               hold_requested_approver_id = :requestedApprover,
               hold_request_version = COALESCE(hold_request_version, 0) + 1

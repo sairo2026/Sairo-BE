@@ -1,15 +1,14 @@
 package com.sairo.be.domain.legal.service;
 
-import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -23,7 +22,6 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Profile("!migrate")
 @Component
-@Slf4j
 public class OfficeDataPurger {
 
   public static final String TARGET_TYPE = "OFFICE_DATA";
@@ -140,11 +138,11 @@ public class OfficeDataPurger {
       String childTable, List<String> childColumns, List<String> parentColumns) {}
 
   private final JdbcClient jdbcClient;
-  private final ObjectStorage objectStorage;
+  private final DeletionObjectCleanup cleanup;
 
-  public OfficeDataPurger(JdbcClient jdbcClient, ObjectStorage objectStorage) {
+  public OfficeDataPurger(JdbcClient jdbcClient, DeletionObjectCleanup cleanup) {
     this.jdbcClient = jdbcClient;
-    this.objectStorage = objectStorage;
+    this.cleanup = cleanup;
   }
 
   public boolean supports(String targetType) {
@@ -219,47 +217,33 @@ public class OfficeDataPurger {
       }
     }
     for (String key : files) {
-      jdbcClient
-          .sql(
-              "INSERT INTO office_purge_pending_object (office_id, object_key) VALUES (:office,"
-                  + " :key) ON CONFLICT DO NOTHING")
-          .param("office", officeId)
-          .param("key", key)
-          .update();
+      cleanup.enqueue(TARGET_TYPE, officeId, key);
     }
     return deleted;
   }
 
   public List<String> pendingFiles(long officeId) {
-    return jdbcClient
-        .sql(
-            "SELECT object_key FROM office_purge_pending_object WHERE office_id = :office"
-                + " ORDER BY object_key")
-        .param("office", officeId)
-        .query(String.class)
-        .list();
+    return cleanup.pending(TARGET_TYPE, officeId);
   }
 
-  /** 업무 행의 커밋이 끝난 뒤 호출한다. 실패하거나 중단된 객체는 재실행 때 다시 처리한다. */
-  public boolean deletePendingFiles(long officeId) {
-    boolean success = true;
-    for (String key : pendingFiles(officeId)) {
-      try {
-        objectStorage.delete(key);
-      } catch (RuntimeException e) {
-        log.warn(
-            "사무소 파기 파일을 지우지 못했습니다. officeId={} reason={}", officeId, e.getClass().getSimpleName());
-        success = false;
+  public List<String> previewFiles(long officeId, Instant now) {
+    var keys = new LinkedHashSet<>(pendingFiles(officeId));
+    Date today = Date.valueOf(TimeRules.displayDate(now));
+    for (Step step : STEPS) {
+      if (step.fileColumn() == null) {
         continue;
       }
       jdbcClient
-          .sql(
-              "DELETE FROM office_purge_pending_object WHERE office_id = :office AND object_key = :key")
-          .param("office", officeId)
-          .param("key", key)
-          .update();
+          .sql("SELECT " + step.fileColumn() + " FROM " + step.table() + " WHERE " + step.where())
+          .param("o", officeId)
+          .param("today", today)
+          .query(String.class)
+          .list()
+          .stream()
+          .filter(java.util.Objects::nonNull)
+          .forEach(keys::add);
     }
-    return success;
+    return List.copyOf(keys);
   }
 
   private long deleteStep(

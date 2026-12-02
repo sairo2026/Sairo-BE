@@ -151,8 +151,13 @@ public class OpsDeletionQueueService {
       throw OpsQueryParams.invalid(
           "exclusionReviewedAt", FieldErrorCode.OUT_OF_RANGE, "재검토 예정일은 보류 만료 시각 이전이어야 합니다.");
     }
-    if (!pending(row) || hasPendingHold(row, now)) {
+    boolean legacy = legacyHold(row);
+    if ((!pending(row) && !legacy) || hasPendingHold(row, now)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (legacy && holdExpiresAt.isBefore(row.holdExpiresAt())) {
+      throw OpsQueryParams.invalid(
+          "holdExpiresAt", FieldErrorCode.OUT_OF_RANGE, "기존 보류 만료 시각보다 앞설 수 없습니다.");
     }
     String reason = body.exclusionReason().strip();
     long version =
@@ -171,9 +176,9 @@ public class OpsDeletionQueueService {
   @Transactional
   public DeletionQueueExcludeResponse approveHold(
       long operatorId, long queueId, long version, HttpSession session) {
+    holds.lock();
     stepUp.require(session);
     requireActivePrivacy(operatorId);
-    holds.lock();
     Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
     Instant now = now();
     if (!hasPendingHold(row, now) || !Objects.equals(row.holdRequestVersion(), version)) {
@@ -201,15 +206,19 @@ public class OpsDeletionQueueService {
     return pending(row) && row.holdRequestVersion() != null && row.holdExpiresAt().isAfter(now);
   }
 
+  private static boolean legacyHold(Row row) {
+    return EXCLUDED.equals(row.result()) && row.holdRequestVersion() == null;
+  }
+
   private static Long officeScope(Row row) {
     return "OFFICE_DATA".equals(row.targetType()) ? Long.valueOf(row.targetId()) : row.officeId();
   }
 
   @Transactional
   public DeletionQueueExecuteResponse execute(long operatorId, long queueId, HttpSession session) {
+    holds.lock();
     stepUp.require(session);
     requireActivePrivacy(operatorId);
-    holds.lock();
     Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
     Instant now = now();
     boolean retry = row.executedAt() != null && FAILED.equals(row.result());
@@ -289,7 +298,7 @@ public class OpsDeletionQueueService {
         Stream.of(
                 results.storage(), results.searchIndex(), results.file(), results.temporaryExport())
             .allMatch(value -> SUCCESS.equals(value) || EXCLUDED.equals(value));
-    if (success && targets.hasPendingOfficeFiles(row.targetType(), row.targetId())) {
+    if (success && targets.hasPendingFiles(row.targetType(), row.targetId())) {
       throw new BusinessException(ErrorCode.VERIFICATION_INCOMPLETE);
     }
     Instant now = now();
@@ -318,10 +327,10 @@ public class OpsDeletionQueueService {
     requireActivePrivacy(operatorId);
     holds.lock();
     Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
-    if (!pending(row)) {
+    Instant now = now();
+    if (!pending(row) || hasPendingHold(row, now)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    Instant now = now();
     String reason = body.reason().strip();
     repository.cancel(queueId, operatorId, reason, now);
     auditLog.insert(operatorId, "DELETION_QUEUE_CANCELLED", TARGET, queueId, reason, now);
@@ -360,10 +369,15 @@ public class OpsDeletionQueueService {
         toDisplayOffset(row.backupExpiresAt()),
         row.retryCount(),
         row.exclusionReason(),
-        row.holdApprovedByOperatorId(),
+        legacyHold(row) ? null : row.holdApprovedByOperatorId(),
         row.holdRequestedByOperatorId(),
         row.holdRequestedApproverId(),
         row.holdRequestVersion(),
+        legacyHold(row)
+            ? "LEGACY_UNVERIFIED"
+            : row.holdApprovedByOperatorId() != null
+                ? "APPROVED"
+                : pending(row) && row.holdRequestVersion() != null ? "PENDING_APPROVAL" : null,
         toDisplayOffset(row.holdExpiresAt()),
         toDisplayOffset(row.exclusionReviewedAt()),
         row.verifiedByOperatorId(),

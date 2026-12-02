@@ -486,7 +486,7 @@ public class ReconciliationAlertService {
     }
     LocalDate previousDay = TimeRules.displayDate(now).minusDays(1);
     for (LocalDate day :
-        BillingReconciliationService.missingDays(jdbcClient, previousDay.minusDays(1))) {
+        BillingReconciliationService.missingDays(jdbcClient, null, previousDay.minusDays(1))) {
       alerts.add(
           new Alert(
               Type.JOB_MISSING,

@@ -132,6 +132,8 @@ class OfficeDataPurgerIntegrationTest extends VisitOutcomeTestBase {
         property);
 
     closeOffice();
+    assertThat(targetService.plan("OFFICE_DATA", officeId, Instant.now()).fileTargets())
+        .containsExactly("photos/a");
     targetService.execute(
         "OFFICE_DATA", officeId, targetService.plan("OFFICE_DATA", officeId, Instant.now()));
 

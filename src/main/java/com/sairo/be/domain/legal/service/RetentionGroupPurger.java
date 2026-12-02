@@ -1,6 +1,5 @@
 package com.sairo.be.domain.legal.service;
 
-import com.sairo.be.global.port.ObjectStorage;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -95,13 +94,13 @@ public class RetentionGroupPurger {
 
   private final JdbcClient jdbcClient;
   private final RetentionRuleLookup ruleLookup;
-  private final ObjectStorage objectStorage;
+  private final DeletionObjectCleanup cleanup;
 
   public RetentionGroupPurger(
-      JdbcClient jdbcClient, RetentionRuleLookup ruleLookup, ObjectStorage objectStorage) {
+      JdbcClient jdbcClient, RetentionRuleLookup ruleLookup, DeletionObjectCleanup cleanup) {
     this.jdbcClient = jdbcClient;
     this.ruleLookup = ruleLookup;
-    this.objectStorage = objectStorage;
+    this.cleanup = cleanup;
   }
 
   public boolean supports(String targetType) {
@@ -195,7 +194,7 @@ public class RetentionGroupPurger {
                 + " g.approval_request_id = ops_approval_request.id)",
             p);
     deleted += update("DELETE FROM ops_audit_log WHERE created_at < :cutoff", p);
-    deleteFiles(keys);
+    enqueueFiles(OPS_AUDIT_LOG, keys);
     return deleted;
   }
 
@@ -211,12 +210,12 @@ public class RetentionGroupPurger {
   private long purgeInquiries(Params p) {
     List<String> keys =
         query(
-            "SELECT object_key FROM support_inquiry_attachment WHERE inquiry_id IN ("
+            "DELETE FROM support_inquiry_attachment WHERE inquiry_id IN ("
                 + INQUIRY_ELIGIBLE
-                + ")",
+                + ") RETURNING object_key",
             p);
     long deleted = update("DELETE FROM support_inquiry WHERE id IN (" + INQUIRY_ELIGIBLE + ")", p);
-    deleteFiles(keys);
+    enqueueFiles(SUPPORT_INQUIRY, keys);
     return deleted;
   }
 
@@ -256,7 +255,7 @@ public class RetentionGroupPurger {
                 + PROVIDER_COPY_ELIGIBLE
                 + ") RETURNING storage_key",
             p);
-    deleteFiles(keys);
+    enqueueFiles(PROVIDER_CONTRACT_COPY, keys);
     return keys.size();
   }
 
@@ -304,11 +303,9 @@ public class RetentionGroupPurger {
     jdbcClient.sql(sql).param("ids", ids).update();
   }
 
-  private void deleteFiles(List<String> keys) {
+  private void enqueueFiles(String targetType, List<String> keys) {
     for (String key : keys) {
-      if (key != null) {
-        objectStorage.delete(key);
-      }
+      cleanup.enqueue(targetType, RetentionDeletionTargets.GLOBAL_TARGET_ID, key);
     }
   }
 

@@ -129,6 +129,7 @@ public final class OpsPrivacyOpsResponses {
       @Schema(nullable = true) Long holdRequestedByOperatorId,
       @Schema(nullable = true) Long holdRequestedApproverId,
       @Schema(nullable = true) Long holdRequestVersion,
+      @Schema(nullable = true) String holdApprovalStatus,
       @Schema(nullable = true) OffsetDateTime holdExpiresAt,
       @Schema(nullable = true) OffsetDateTime exclusionReviewedAt,
       @Schema(nullable = true) Long verifiedByOperatorId,

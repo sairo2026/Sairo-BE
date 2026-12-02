@@ -5,6 +5,7 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.legal.service.DeletionHoldService;
@@ -72,6 +73,43 @@ class OpsDeletionQueueIntegrationTest extends OpsConsoleTestBase {
         + "\",\"approvedByOperatorId\":"
         + approver
         + "}";
+  }
+
+  @Test
+  void 기존_보류는_보호를_유지하며_새로운_독립_승인으로_확인할_수_있다() throws Exception {
+    var requester = operator("요청담당", OperatorRole.PRIVACY);
+    var approver = operator("승인담당", OperatorRole.PRIVACY);
+    long queueId = withdrawnMemberQueue(staff(OfficeMembershipRole.OWNER), null);
+    jdbcTemplate.update(
+        """
+        UPDATE deletion_queue SET result = 'EXCLUDED', exclusion_reason = '기존 분쟁 보류',
+          hold_approved_by_operator_id = ?, hold_expires_at = now() + interval '10 days',
+          exclusion_reviewed_at = now() WHERE id = ?
+        """,
+        approver.id(),
+        queueId);
+    Cookie requesterCookie = sessionOf(requester);
+    read(BASE + "/" + queueId, requesterCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.holdApprovalStatus").value("LEGACY_UNVERIFIED"));
+    var requested =
+        json(
+            post(BASE + "/" + queueId + "/exclude", exclude(approver.id()), requesterCookie)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result").value("PENDING_APPROVAL"))
+                .andReturn());
+    assertError(
+        post(BASE + "/" + queueId + "/cancel", "{\"reason\":\"확인 철회\"}", requesterCookie),
+        ErrorCode.INVALID_TRANSITION);
+    Cookie approverCookie = sessionOf(approver);
+    stepUp(approverCookie);
+    post(
+            BASE + "/" + queueId + "/exclude/approve",
+            "{\"requestVersion\":" + requested.get("holdRequestVersion").longValue() + "}",
+            approverCookie)
+        .andExpect(status().isOk());
+    read(BASE + "/" + queueId, requesterCookie)
+        .andExpect(jsonPath("$.holdApprovalStatus").value("APPROVED"));
   }
 
   @Test

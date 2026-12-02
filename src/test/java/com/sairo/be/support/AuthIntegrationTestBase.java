@@ -1,5 +1,8 @@
 package com.sairo.be.support;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
 import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.global.port.stub.StubKakaoUnlink;
@@ -56,8 +59,11 @@ public abstract class AuthIntegrationTestBase {
                 AuthFlowSupport.jsonPost(
                     "/api/auth/login",
                     "{\"email\":\"" + email + "\",\"password\":\"" + password + "\"}"))
+            .andExpect(status().isOk())
             .andReturn();
-    return AuthFlowSupport.sessionCookie(result);
+    Cookie cookie = AuthFlowSupport.sessionCookie(result);
+    assertThat(cookie).as("로그인 세션 쿠키").isNotNull();
+    return cookie;
   }
 
   protected String signupBody(

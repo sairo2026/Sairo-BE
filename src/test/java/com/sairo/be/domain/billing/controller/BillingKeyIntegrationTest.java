@@ -9,6 +9,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.billing.service.BillingKeyCleanup;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.StepUpState;
@@ -38,6 +39,7 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
   @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
 
   @MockitoSpyBean private StubPaymentGateway gateway;
+  @Autowired private BillingKeyCleanup cleanup;
 
   @BeforeEach
   void seedTerms() {
@@ -274,6 +276,37 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
         .isEqualTo("stub-billing-" + customerKey);
     assertThat(billingKeyCipher.decrypt((String) row.get("previous_billing_key_encrypted")))
         .isEqualTo("old-billing-key");
+    jdbcTemplate.update(
+        """
+        UPDATE billing_pending_key_deletion SET next_attempt_at = now() - interval '1 second'
+        WHERE office_id = ?
+        """,
+        owner.office().getId());
+    cleanup.retryDue();
+    assertThat(paymentGateway.deletedBillingKeys()).containsExactly("old-billing-key");
+    assertThat(keyColumns(owner).get("previous_billing_key_encrypted")).isNull();
+  }
+
+  @Test
+  void 폐기_재시도는_같은_키가_현재_카드이면_결제사에_삭제를_보내지_않는다() {
+    TestData.Staff owner = ownerWithSubscription();
+    long office = owner.office().getId();
+    fixtures.billingCustomerWithKey(
+        office, "stable-customer-key", billingKeyCipher.encrypt("current-fixture-key"));
+    jdbcTemplate.update(
+        "INSERT INTO billing_pending_key_deletion (office_id, encrypted_key) VALUES (?, ?)",
+        office,
+        billingKeyCipher.encrypt("current-fixture-key"));
+
+    cleanup.retryDue();
+
+    assertThat(paymentGateway.deletedBillingKeys()).isEmpty();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM billing_pending_key_deletion WHERE office_id = ?",
+                Long.class,
+                office))
+        .isZero();
   }
 
   @Test
