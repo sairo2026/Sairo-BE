@@ -69,3 +69,6 @@ jobs:
                   if case.find("skipped") is not None:
                       print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
           PY
+
+      - name: Build runtime image
+        run: docker build --pull -t sairo-be:ci .
