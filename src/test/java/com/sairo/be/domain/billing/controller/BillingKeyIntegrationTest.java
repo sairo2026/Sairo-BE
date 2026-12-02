@@ -181,6 +181,42 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
   }
 
   @Test
+  void 폐기_완료한_키를_결제사가_다시_반환하면_현재_키를_유지하고_반환한_키를_정리한다() throws Exception {
+    TestData.Staff owner = ownerWithSubscription();
+    long office = owner.office().getId();
+    fixtures.billingCustomerWithKey(
+        office, "stable-customer-key", billingKeyCipher.encrypt("active-fixture-key"));
+    jdbcTemplate.update(
+        "INSERT INTO billing_pending_key_deletion (office_id, encrypted_key) VALUES (?, ?)",
+        office,
+        billingKeyCipher.encrypt("retiring-fixture-key"));
+    cleanup.retryDue();
+    assertThat(gateway.deletedBillingKeys()).containsExactly("retiring-fixture-key");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM billing_pending_key_deletion WHERE office_id = ?",
+                Long.class,
+                office))
+        .isZero();
+
+    doAnswer(invocation -> new BillingKeyResult("retiring-fixture-key", "STUB", "1234"))
+        .when(gateway)
+        .issueBillingKey(anyString(), anyString());
+    Cookie cookie = cookieWithStepUp(owner);
+    String customerKey = openSession(cookie);
+    assertError(
+        mockMvc.perform(
+            postRequest(KEY_URL, registerBody(customerKey, BillingFixtures.CARD_NOTICE_VERSION))
+                .apply(cookie)),
+        ErrorCode.BILLING_KEY_ISSUE_FAILED);
+
+    assertThat(gateway.deletedBillingKeys())
+        .containsExactly("retiring-fixture-key", "retiring-fixture-key");
+    assertThat(billingKeyCipher.decrypt((String) keyColumns(owner).get("billing_key_encrypted")))
+        .isEqualTo("active-fixture-key");
+  }
+
+  @Test
   void 카드_등록_세션은_재인증이_없으면_401_STEP_UP_REQUIRED이다() throws Exception {
     TestData.Staff owner = ownerWithSubscription();
     assertError(

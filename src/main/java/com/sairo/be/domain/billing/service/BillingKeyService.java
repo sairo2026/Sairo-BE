@@ -164,7 +164,6 @@ public class BillingKeyService {
     }
     issuedKey.set(issued.billingKey());
     if (cleanup.isRetired(officeId, issued.billingKey())) {
-      issuedKey.set(null);
       throw new BusinessException(ErrorCode.BILLING_KEY_ISSUE_FAILED);
     }
     String encrypted = billingKeyCipher.encrypt(issued.billingKey());
