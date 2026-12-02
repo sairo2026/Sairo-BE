@@ -1,6 +1,7 @@
 package com.sairo.be.domain.visit.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -11,9 +12,11 @@ import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -247,6 +250,108 @@ class VisitRescheduleOrderIntegrationTest extends ApproverAccountTestBase {
       }
     }
     assertThat(outOfOrder).as("P1 이동 종료와 P3 시작 사이를 벗어난 P2 대안").isEmpty();
+  }
+
+  private void replaceMiddleWindow(Trip trip, LocalDate day, LocalTime from, LocalTime to) {
+    long conditionId = activeConditionId(trip.middle().approvalId());
+    jdbcTemplate.update(
+        "DELETE FROM visit_approver_condition_window WHERE condition_id = ?", conditionId);
+    jdbcTemplate.update(
+        "INSERT INTO visit_approver_condition_window (condition_id, window_type, weekday,"
+            + " window_date, starts_time, ends_time, is_exception) VALUES (?, 'DATE', NULL, ?, ?,"
+            + " ?, false)",
+        conditionId,
+        day,
+        from,
+        to);
+  }
+
+  private static List<Long> longs(JsonNode array) {
+    List<Long> values = new ArrayList<>();
+    for (JsonNode element : array) {
+      values.add(element.longValue());
+    }
+    return values;
+  }
+
+  private static Map<Long, String> stateOf(JsonNode scheduleItems) {
+    Map<Long, String> states = new HashMap<>();
+    for (JsonNode item : scheduleItems) {
+      states.put(item.get("itemId").longValue(), item.get("state").asString());
+    }
+    return states;
+  }
+
+  private void assertTripUnmoved(Trip trip, Instant... starts) {
+    assertThat(column(trip.firstItem(), "scheduled_start_at")).isEqualTo(starts[0]);
+    assertThat(column(trip.middleItem(), "scheduled_start_at")).isEqualTo(starts[1]);
+    assertThat(column(trip.lastItem(), "scheduled_start_at")).isEqualTo(starts[2]);
+    assertThat(
+            count(
+                "SELECT count(*) FROM visit_schedule_item WHERE coordination_id = ? AND result ="
+                    + " 'SCHEDULED'",
+                trip.coordinationId()))
+        .isEqualTo(3L);
+  }
+
+  @Test
+  void 순서를_깨야만_가능한_허용_시간이면_가운데_방문의_대안은_없고_앞뒤_방문은_영향_없이_유지된다() throws Exception {
+    LocalDate day = visitDay();
+    Trip trip = confirmedTrip(day);
+    Instant[] starts = {
+      column(trip.firstItem(), "scheduled_start_at"),
+      column(trip.middleItem(), "scheduled_start_at"),
+      column(trip.lastItem(), "scheduled_start_at")
+    };
+    moveMiddleWindowAfterLast(trip, day);
+
+    JsonNode detail =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    authedGet(
+                        "/api/visit-coordinations/" + trip.coordinationId(), trip.desk().cookie()))
+                .andExpect(status().isOk())
+                .andReturn());
+
+    assertThat(detail.get("alternatives")).isEmpty();
+    assertThat(stateOf(detail.get("scheduleItems")))
+        .containsEntry(trip.firstItem(), "VALID")
+        .containsEntry(trip.middleItem(), "RESCHEDULE_REQUIRED")
+        .containsEntry(trip.lastItem(), "VALID");
+    assertTripUnmoved(trip, starts);
+  }
+
+  @Test
+  void 재조율_전환_응답은_순서를_깨야만_가능한_가운데_방문을_대안_없음으로_알리고_앞뒤_방문은_옮기지_않는다() throws Exception {
+    LocalDate day = visitDay();
+    Trip trip = confirmedTrip(day);
+    Instant[] starts = {
+      column(trip.firstItem(), "scheduled_start_at"),
+      column(trip.middleItem(), "scheduled_start_at"),
+      column(trip.lastItem(), "scheduled_start_at")
+    };
+    replaceMiddleWindow(trip, day, LocalTime.of(12, 30), LocalTime.of(13, 30));
+
+    JsonNode response =
+        AuthFlowSupport.json(
+            postVersioned(
+                    "/api/visit-coordinations/" + trip.coordinationId() + "/reschedule",
+                    "{}",
+                    trip.desk().cookie(),
+                    coordinationVersion(trip.coordinationId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RESCHEDULE_REQUIRED"))
+                .andReturn());
+
+    assertThat(longs(response.get("noAlternativeScheduleItemIds")))
+        .containsExactly(trip.middleItem());
+    for (JsonNode alternative : response.get("alternatives")) {
+      assertThat(alternative.get("scheduleItemId").longValue())
+          .as("가운데 방문에는 대안이 없다")
+          .isNotEqualTo(trip.middleItem());
+    }
+    assertTripUnmoved(trip, starts);
   }
 
   @Test

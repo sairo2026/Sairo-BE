@@ -47,6 +47,9 @@ public class PasswordResetTokenIssuer {
       return Optional.empty();
     }
     advisoryLock.lockForTransaction("password-reset:" + user.get().getId());
+    if (!appUserRepository.existsByIdAndEmail(user.get().getId(), email)) {
+      return Optional.empty();
+    }
     Instant now = clock.instant();
     tokenRepository.supersedeActive(user.get().getId(), now);
     String token = tokenGenerator.randomToken();

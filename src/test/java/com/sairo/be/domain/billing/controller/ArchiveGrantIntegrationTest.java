@@ -16,7 +16,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.GrantType;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.support.IntegrationTest;
-import com.sairo.be.support.OpsIntegrationTestBase;
+import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.AppUserBuilder;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
@@ -26,7 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
 @IntegrationTest
-class ArchiveGrantIntegrationTest extends OpsIntegrationTestBase {
+class ArchiveGrantIntegrationTest extends OpsConsoleTestBase {
 
   private static final String URL = "/api/archive-grants";
 
@@ -48,8 +48,10 @@ class ArchiveGrantIntegrationTest extends OpsIntegrationTestBase {
   }
 
   private Cookie operator() {
-    return operatorSession(
-        createOperator("op-" + System.nanoTime(), "운영자", OperatorRole.SECURITY_ADMIN));
+    Cookie cookie =
+        operatorSession(createOperator("op-" + System.nanoTime(), "개인정보담당", OperatorRole.PRIVACY));
+    stepUp(cookie);
+    return cookie;
   }
 
   @Test
@@ -78,6 +80,66 @@ class ArchiveGrantIntegrationTest extends OpsIntegrationTestBase {
     assertThat(row.get("expires_at")).isNull();
     assertThat(row.get("terminated_at")).isNull();
     assertThat(result.getResponse().getContentAsString()).contains("grantId");
+  }
+
+  @Test
+  void 개인정보담당이_아닌_운영자는_재인증을_해도_보관권한을_발급할_수_없고_기록도_남지_않는다() throws Exception {
+    TestData.Staff owner = data().approvedStaff(OfficeMembershipRole.OWNER);
+    Cookie other =
+        operatorSession(createOperator("op-" + System.nanoTime(), "임원조회", OperatorRole.EXEC_VIEW));
+    stepUp(other);
+    assertError(
+        mockMvc.perform(
+            jsonPost(URL, body(owner.office().getId(), owner.user().getId(), "REF-NOPRIV"), other)),
+        ErrorCode.FORBIDDEN);
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM archive_grant", Integer.class))
+        .isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM ops_audit_log WHERE action_type = 'ARCHIVE_GRANT_ISSUED'",
+                Integer.class))
+        .isZero();
+  }
+
+  @Test
+  void 재인증이_없으면_개인정보담당도_보관권한을_발급할_수_없다() throws Exception {
+    TestData.Staff owner = data().approvedStaff(OfficeMembershipRole.OWNER);
+    Cookie privacy =
+        operatorSession(createOperator("op-" + System.nanoTime(), "개인정보담당", OperatorRole.PRIVACY));
+    assertError(
+        mockMvc.perform(
+            jsonPost(
+                URL, body(owner.office().getId(), owner.user().getId(), "REF-NOSTEP"), privacy)),
+        ErrorCode.STEP_UP_REQUIRED);
+    expireStepUp(privacy);
+    assertError(
+        mockMvc.perform(
+            jsonPost(
+                URL, body(owner.office().getId(), owner.user().getId(), "REF-NOSTEP"), privacy)),
+        ErrorCode.STEP_UP_REQUIRED);
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM archive_grant", Integer.class))
+        .isZero();
+  }
+
+  @Test
+  void 발급하면_발급자와_대상과_보관계약이_운영_감사_이력에_남는다() throws Exception {
+    TestData.Staff owner = data().approvedStaff(OfficeMembershipRole.OWNER);
+    mockMvc
+        .perform(
+            jsonPost(
+                URL,
+                body(owner.office().getId(), owner.user().getId(), "ARCHIVE-AUDIT-1"),
+                operator()))
+        .andExpect(status().isCreated());
+    Map<String, Object> audit =
+        jdbcTemplate.queryForMap(
+            "SELECT target_type, detail FROM ops_audit_log WHERE action_type ="
+                + " 'ARCHIVE_GRANT_ISSUED'");
+    assertThat(audit.get("target_type")).isEqualTo("ARCHIVE_GRANT");
+    assertThat((String) audit.get("detail"))
+        .contains("ARCHIVE-AUDIT-1")
+        .contains(String.valueOf(owner.user().getId()))
+        .contains(String.valueOf(owner.office().getId()));
   }
 
   @Test

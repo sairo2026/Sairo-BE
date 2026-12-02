@@ -16,6 +16,10 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.security.GrantPrincipal;
 import com.sairo.be.global.security.GrantType;
+import com.sairo.be.global.security.OperatorPrincipal;
+import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.OperatorStepUpState;
+import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -31,6 +35,7 @@ public class ArchiveGrantService {
   private final BillingQueryRepository queryRepository;
   private final ExportJobRepository exportJobRepository;
   private final ObjectStorage objectStorage;
+  private final OperatorStepUpState stepUp;
   private final Clock clock;
 
   public ArchiveGrantService(
@@ -38,11 +43,13 @@ public class ArchiveGrantService {
       BillingQueryRepository queryRepository,
       ExportJobRepository exportJobRepository,
       ObjectStorage objectStorage,
+      OperatorStepUpState stepUp,
       Clock clock) {
     this.grantRepository = grantRepository;
     this.queryRepository = queryRepository;
     this.exportJobRepository = exportJobRepository;
     this.objectStorage = objectStorage;
+    this.stepUp = stepUp;
     this.clock = clock;
   }
 
@@ -115,7 +122,13 @@ public class ArchiveGrantService {
   }
 
   @Transactional
-  public ArchiveGrantCreateResponse create(ArchiveGrantCreateRequest request) {
+  public ArchiveGrantCreateResponse create(
+      OperatorPrincipal operator, HttpSession session, ArchiveGrantCreateRequest request) {
+    stepUp.require(session);
+    if (!queryRepository.isActiveOperatorWithRole(
+        operator.operatorId(), OperatorRole.PRIVACY.name())) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
     if (!queryRepository.officeExists(request.officeId())
         || !queryRepository.userExists(request.grantedToUserId())) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
@@ -127,6 +140,18 @@ public class ArchiveGrantService {
                 request.grantedToUserId(),
                 request.contractReference().strip(),
                 clock.instant().truncatedTo(ChronoUnit.MICROS)));
+    queryRepository.insertOperatorAudit(
+        operator.operatorId(),
+        "ARCHIVE_GRANT_ISSUED",
+        "ARCHIVE_GRANT",
+        grant.getId(),
+        "사무소 "
+            + request.officeId()
+            + ", 대상 사용자 "
+            + request.grantedToUserId()
+            + ", 보관계약 "
+            + request.contractReference().strip(),
+        clock.instant().truncatedTo(ChronoUnit.MICROS));
     return new ArchiveGrantCreateResponse(
         grant.getId(),
         grant.getOfficeId(),

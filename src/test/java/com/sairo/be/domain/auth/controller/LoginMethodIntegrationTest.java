@@ -292,6 +292,34 @@ class LoginMethodIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 이메일_로그인수단을_해제하고_다시_연결해도_이전_이메일로_발급된_재설정_링크는_쓸_수_없다() throws Exception {
+    AppUser user = kakaoUser("8003003");
+    Cookie session = kakaoSessionFor(user);
+    jdbcTemplate.update(
+        "UPDATE app_user SET email = 'agent@example.com', password_hash = 'x',"
+            + " email_verified_at = now() - interval '1 hour'");
+    mockMvc
+        .perform(jsonPost("/api/auth/password/reset-request", "{\"email\":\"agent@example.com\"}"))
+        .andExpect(status().isOk());
+    String oldResetToken = flow.lastMailToken("agent@example.com");
+    grantStepUp(session);
+    unlink("email", session).andExpect(status().isNoContent());
+    String ticket = emailTicketFor(session, "link@example.com");
+    grantStepUp(session);
+    mockMvc
+        .perform(jsonPost("/api/me/login-methods/email", linkBody(ticket, PASSWORD), session))
+        .andExpect(status().isOk());
+
+    assertError(
+        mockMvc.perform(
+            jsonPost(
+                "/api/auth/password/reset",
+                "{\"token\":" + quote(oldResetToken) + ",\"newPassword\":\"Newpass#12\"}")),
+        ErrorCode.TOKEN_INVALID);
+    assertThat(login("link@example.com", PASSWORD)).isNotNull();
+  }
+
+  @Test
   void 마지막_남은_로그인수단은_해제할_수_없다() throws Exception {
     saveEmailUser("agent@example.com", null);
     Cookie session = login("agent@example.com", PASSWORD);
