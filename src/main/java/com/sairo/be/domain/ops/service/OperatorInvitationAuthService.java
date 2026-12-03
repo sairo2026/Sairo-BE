@@ -142,7 +142,9 @@ public class OperatorInvitationAuthService {
     }
     Instant now = clock.instant();
     HttpSession enrollment = sessionManager.beginPending(request);
-    Instant until = sessionState.markEnrollment(enrollment, invitation.id());
+    Instant until =
+        sessionState.markEnrollment(
+            enrollment, invitation.id(), providerKey.get(), invitation.enrollmentExpiresAt());
     invitationRepository.bindKakao(invitation.id(), providerKey.get(), until, now);
     response.sendRedirect(frontendBaseUrl + "/ops/invitations/enroll");
   }
@@ -207,16 +209,17 @@ public class OperatorInvitationAuthService {
   }
 
   private OperatorInvitationRepository.Row enrolling(HttpSession session) {
-    long invitationId =
+    OperatorSessionState.Enrollment enrollment =
         sessionState
-            .enrollmentInvitation(session)
+            .enrollment(session)
             .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHENTICATED));
     OperatorInvitationRepository.Row invitation =
         invitationRepository
-            .lockById(invitationId)
+            .lockById(enrollment.invitationId())
             .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHENTICATED));
     requireUsable(invitation);
-    if (invitation.kakaoProviderKey() == null) {
+    if (!enrollment.providerKey().equals(invitation.kakaoProviderKey())
+        || !enrollment.expiresAt().equals(invitation.enrollmentExpiresAt())) {
       throw new BusinessException(ErrorCode.UNAUTHENTICATED);
     }
     return invitation;
