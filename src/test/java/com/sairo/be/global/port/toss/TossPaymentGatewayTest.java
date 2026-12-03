@@ -416,6 +416,20 @@ class TossPaymentGatewayTest {
   }
 
   @Test
+  void 이미_삭제된_빌링키의_공식_응답만_400이어도_폐기_완료로_본다() {
+    respond(400, "{\"code\":\"ALREADY_REMOVED_BILLING_KEY\"}");
+    gateway.deleteBillingKey("bk_1");
+
+    respond(400, "{\"code\":\"INVALID_BILL_KEY_REQUEST\"}");
+    assertThatThrownBy(() -> gateway.deleteBillingKey("bk_1"))
+        .isInstanceOf(TossGatewayException.class);
+
+    respond(500, "{\"code\":\"ALREADY_REMOVED_BILLING_KEY\"}");
+    assertThatThrownBy(() -> gateway.deleteBillingKey("bk_1"))
+        .isInstanceOf(TossGatewayException.class);
+  }
+
+  @Test
   void 거래_목록_조회는_KST_기간과_한도를_보내고_주문_상태_금액을_돌려준다() {
     respond(
         200,
