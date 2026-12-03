@@ -14,10 +14,11 @@ FROM eclipse-temurin:21-jre@sha256:d77e090ae1f6970c047b443c6f0a6c1358b0426d44432
 # without it once the purchase terms 1.1 revision is in force.
 LABEL agency.sairo.purchase-consent-rule="reconsent-aware"
 # This container starts Java directly; the base image's Pebble supervisor is unused.
+# Build Java's truststore from the system roots so retired roots are removed from both.
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && apt-get install -y --only-upgrade --no-install-recommends \
       libkrb5support0 libkrb5-3 libk5crypto3 libgssapi-krb5-2 libexpat1 perl-base \
-      libsqlite3-0 libsasl2-2 libsasl2-modules-db \
+      libsqlite3-0 libsasl2-2 libsasl2-modules-db ca-certificates libnghttp2-14 \
     && for package_name in libkrb5support0 libkrb5-3 libk5crypto3 libgssapi-krb5-2; do \
       dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "${package_name}")" ge 1.22.1-2ubuntu4.3 || exit 1; \
     done \
@@ -27,6 +28,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && for package_name in libsasl2-2 libsasl2-modules-db; do \
       dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "${package_name}")" ge 2.1.28+dfsg1-9ubuntu3.1 || exit 1; \
     done \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge 20261130ubuntu0.26.04.1 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libnghttp2-14)" ge 1.68.0-2ubuntu0.3 \
+    && trust extract --overwrite --format=java-cacerts --filter=ca-anchors \
+      --purpose=server-auth "${JAVA_HOME}/lib/security/cacerts" \
+    && chmod 644 "${JAVA_HOME}/lib/security/cacerts" \
     && rm -f /usr/bin/pebble \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system sairo \
