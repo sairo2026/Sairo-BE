@@ -100,8 +100,10 @@ public class TossPaymentGateway implements PaymentGateway {
     if (reply.isAccessPolicyDenied()) {
       logAccessPolicyDenied("deleteBillingKey", reply);
     }
-    if (reply.status() != 200 && reply.status() != 404) {
-      throw new TossGatewayException("billing key delete failed: " + reply.code("UNKNOWN"));
+    String code = reply.code("UNKNOWN");
+    boolean alreadyRemoved = reply.status() == 400 && "ALREADY_REMOVED_BILLING_KEY".equals(code);
+    if (reply.status() != 200 && reply.status() != 404 && !alreadyRemoved) {
+      throw new TossGatewayException("billing key delete failed: " + code);
     }
   }
 
