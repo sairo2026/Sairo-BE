@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -16,9 +17,12 @@ public class OperatorSessionState {
   static final String MFA_UNTIL = "OPS_MFA_PENDING_UNTIL";
   static final String ENROLL_INVITATION = "OPS_ENROLL_INVITATION";
   static final String ENROLL_UNTIL = "OPS_ENROLL_UNTIL";
+  static final String ENROLL_PROVIDER = "OPS_ENROLL_PROVIDER";
   static final String START_INVITATION = "OPS_START_INVITATION";
   public static final Duration MFA_PENDING_VALIDITY = Duration.ofMinutes(10);
   public static final Duration ENROLLMENT_VALIDITY = Duration.ofMinutes(15);
+
+  public record Enrollment(long invitationId, String providerKey, Instant expiresAt) {}
 
   private final Clock clock;
 
@@ -44,15 +48,28 @@ public class OperatorSessionState {
     return value instanceof Long id ? Optional.of(id) : Optional.empty();
   }
 
-  public Instant markEnrollment(HttpSession session, long invitationId) {
-    Instant until = clock.instant().plus(ENROLLMENT_VALIDITY);
+  public Instant markEnrollment(
+      HttpSession session, long invitationId, String providerKey, Instant previousExpiry) {
+    Instant until = clock.instant().plus(ENROLLMENT_VALIDITY).truncatedTo(ChronoUnit.MICROS);
+    // Reusing the invitation must create a distinct binding at PostgreSQL timestamp precision.
+    if (previousExpiry != null && !until.isAfter(previousExpiry)) {
+      until = previousExpiry.plus(1, ChronoUnit.MICROS);
+    }
     session.setAttribute(ENROLL_INVITATION, invitationId);
     session.setAttribute(ENROLL_UNTIL, until);
+    session.setAttribute(ENROLL_PROVIDER, providerKey);
     return until;
   }
 
-  public Optional<Long> enrollmentInvitation(HttpSession session) {
-    return valid(session, ENROLL_INVITATION, ENROLL_UNTIL);
+  public Optional<Enrollment> enrollment(HttpSession session) {
+    if (session != null
+        && session.getAttribute(ENROLL_INVITATION) instanceof Long id
+        && session.getAttribute(ENROLL_PROVIDER) instanceof String providerKey
+        && session.getAttribute(ENROLL_UNTIL) instanceof Instant expiresAt
+        && expiresAt.isAfter(clock.instant())) {
+      return Optional.of(new Enrollment(id, providerKey, expiresAt));
+    }
+    return Optional.empty();
   }
 
   private Optional<Long> valid(HttpSession session, String idKey, String untilKey) {
