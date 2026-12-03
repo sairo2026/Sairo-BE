@@ -232,6 +232,19 @@ class OperatorInvitationIntegrationTest extends OpsIntegrationTestBase {
   }
 
   @Test
+  void 인증을_다시_시작하면_최신_등록_세션으로만_수락할_수_있다() throws Exception {
+    insertInvitation(TOKEN, "김운영", "PENDING", 48, OperatorRole.OPS);
+    Cookie previous = enrollmentCookie(TOKEN, KAKAO_ID);
+    Cookie current = enrollmentCookie(TOKEN, KAKAO_ID);
+
+    assertError(post("mfa-enrollment", "", previous), ErrorCode.UNAUTHENTICATED);
+    String secret = enroll(current);
+    String body = "{\"otpCode\":\"" + otpFor(secret, 0) + "\"}";
+    assertError(post("accept", body, previous), ErrorCode.UNAUTHENTICATED);
+    post("accept", body, current).andExpect(status().isCreated());
+  }
+
+  @Test
   void 수락은_코드가_맞으면_계정과_역할을_만들고_감사_로그와_세션을_남긴다() throws Exception {
     long invitationId =
         insertInvitation(TOKEN, "김운영", "PENDING", 48, OperatorRole.SUPPORT, OperatorRole.REVIEW);
