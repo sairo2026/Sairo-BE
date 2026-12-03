@@ -19,6 +19,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && apt-get install -y --only-upgrade --no-install-recommends \
       libkrb5support0 libkrb5-3 libk5crypto3 libgssapi-krb5-2 libexpat1 perl-base \
       libsqlite3-0 libsasl2-2 libsasl2-modules-db ca-certificates libnghttp2-14 \
+      openssl libssl3t64 openssl-provider-legacy \
+      bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 login mount util-linux \
     && for package_name in libkrb5support0 libkrb5-3 libk5crypto3 libgssapi-krb5-2; do \
       dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "${package_name}")" ge 1.22.1-2ubuntu4.3 || exit 1; \
     done \
@@ -30,6 +32,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
     done \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge 20261130ubuntu0.26.04.1 \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libnghttp2-14)" ge 1.68.0-2ubuntu0.3 \
+    && for package_name in openssl libssl3t64 openssl-provider-legacy; do \
+      dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "${package_name}")" ge 3.5.5-1ubuntu3.8 || exit 1; \
+    done \
+    && for package_name in libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux; do \
+      dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "${package_name}")" ge 2.41.3-3ubuntu2.4 || exit 1; \
+    done \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' bsdutils)" ge 1:2.41.3-3ubuntu2.4 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' login)" ge 1:4.16.0-2+really2.41.3-3ubuntu2.4 \
     && trust extract --overwrite --format=java-cacerts --filter=ca-anchors \
       --purpose=server-auth "${JAVA_HOME}/lib/security/cacerts" \
     && chmod 644 "${JAVA_HOME}/lib/security/cacerts" \
