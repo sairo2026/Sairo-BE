@@ -24,6 +24,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.IdempotentRequests;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -31,8 +32,10 @@ import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 @Profile("!migrate")
 @Service
@@ -48,6 +51,8 @@ public class PurchaseConsentService {
   private final SubscriptionPurchaseConsentRepository consentRepository;
   private final PriceChangeNoticeRepository noticeRepository;
   private final AdvisoryLock advisoryLock;
+  private final IdempotentRequests idempotentRequests;
+  private final ObjectMapper objectMapper;
   private final Clock clock;
 
   public PurchaseConsentService(
@@ -58,6 +63,8 @@ public class PurchaseConsentService {
       SubscriptionPurchaseConsentRepository consentRepository,
       PriceChangeNoticeRepository noticeRepository,
       AdvisoryLock advisoryLock,
+      IdempotentRequests idempotentRequests,
+      ObjectMapper objectMapper,
       Clock clock) {
     this.context = context;
     this.quoteService = quoteService;
@@ -66,6 +73,8 @@ public class PurchaseConsentService {
     this.consentRepository = consentRepository;
     this.noticeRepository = noticeRepository;
     this.advisoryLock = advisoryLock;
+    this.idempotentRequests = idempotentRequests;
+    this.objectMapper = objectMapper;
     this.clock = clock;
   }
 
@@ -102,6 +111,18 @@ public class PurchaseConsentService {
 
   @Transactional
   public SubscriptionPurchaseConsentResponse record(
+      StaffPrincipal principal, SubscriptionPurchaseConsentRequest request, String idempotencyKey) {
+    return idempotentRequests.execute(
+        principal,
+        "POST /api/subscriptions/purchase-consent",
+        idempotencyKey,
+        objectMapper.valueToTree(request),
+        SubscriptionPurchaseConsentResponse.class,
+        HttpStatus.OK.value(),
+        () -> recordConsent(principal, request));
+  }
+
+  private SubscriptionPurchaseConsentResponse recordConsent(
       StaffPrincipal principal, SubscriptionPurchaseConsentRequest request) {
     if (request.plan() == SubscriptionPlan.ENTERPRISE) {
       throw BusinessException.withFieldErrors(
