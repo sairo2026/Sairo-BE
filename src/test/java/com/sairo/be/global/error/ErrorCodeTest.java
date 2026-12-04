@@ -29,9 +29,9 @@ class ErrorCodeTest {
 
   @Test
   void 문서가_정한_오류_코드를_모두_정의한다() {
-    assertThat(ErrorCode.values()).hasSize(154);
+    assertThat(ErrorCode.values()).hasSize(155);
     assertThat(Arrays.stream(ErrorCode.values()).filter(c -> c != ErrorCode.INTERNAL_ERROR))
-        .hasSize(153);
+        .hasSize(154);
   }
 
   @Test
@@ -47,6 +47,7 @@ class ErrorCodeTest {
     assertThat(ErrorCode.EXPORT_EXPIRED.getStatus()).isEqualTo(HttpStatus.GONE);
     assertThat(ErrorCode.VERSION_CONFLICT.getStatus()).isEqualTo(HttpStatus.CONFLICT);
     assertThat(ErrorCode.INVALID_TRANSITION.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+    assertThat(ErrorCode.OFFICE_SEAT_LIMIT_EXCEEDED.getStatus()).isEqualTo(HttpStatus.CONFLICT);
     assertThat(ErrorCode.FILE_TOO_LARGE.getStatus()).isEqualTo(HttpStatus.CONTENT_TOO_LARGE);
     assertThat(ErrorCode.CANDIDATE_LIMIT_EXCEEDED.getStatus())
         .isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
