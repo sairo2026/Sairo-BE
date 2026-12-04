@@ -27,6 +27,9 @@ kakao:
   operator-invitation-redirect-uri: ${KAKAO_OPERATOR_INVITATION_REDIRECT_URI}
 
 sairo:
+  visit:
+    review:
+      enabled: ${SAIRO_VISIT_REVIEW_ENABLED:false}
   batch:
     enabled: ${SAIRO_BATCH_ENABLED:true}
     lease-period-scan:

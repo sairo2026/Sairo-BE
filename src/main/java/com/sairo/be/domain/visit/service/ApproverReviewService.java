@@ -71,13 +71,21 @@ public class ApproverReviewService {
 
   @Transactional
   public ApproverVisitReviewListResponse list(String token, String clientIp) {
+    requireReviewEnabled();
     return list(context.open(token, clientIp));
   }
 
   /** 승인자 세션으로 평가 대상 목록을 본다. 공동 승인자는 읽기 전용이다. */
   @Transactional(readOnly = true)
   public ApproverVisitReviewListResponse listForProfile(Long profileId, Long approvalId) {
+    requireReviewEnabled();
     return list(context.openForProfile(profileId, approvalId));
+  }
+
+  private void requireReviewEnabled() {
+    if (!reviewPolicy.enabled()) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
   }
 
   private ApproverVisitReviewListResponse list(Opened opened) {
@@ -148,6 +156,7 @@ public class ApproverReviewService {
       String idempotencyKey,
       JsonNode body,
       String clientIp) {
+    requireReviewEnabled();
     return upsert(
         context.openForWrite(token, clientIp), scheduleItemId, ifMatch, idempotencyKey, body);
   }
@@ -161,6 +170,7 @@ public class ApproverReviewService {
       String ifMatch,
       String idempotencyKey,
       JsonNode body) {
+    requireReviewEnabled();
     return upsert(
         context.openForProfileWrite(profileId, approvalId),
         scheduleItemId,
