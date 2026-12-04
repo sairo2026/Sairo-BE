@@ -1,5 +1,6 @@
 package com.sairo.be.domain.auth.controller;
 
+import static com.sairo.be.support.AuthFlowSupport.jsonPatch;
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
@@ -16,6 +17,10 @@ import com.sairo.be.support.fixture.TermsFixtures;
 import jakarta.servlet.http.Cookie;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -51,6 +56,27 @@ class TermsIntegrationTest extends AuthIntegrationTestBase {
   private List<Map<String, Object>> agreements() {
     return jdbcTemplate.queryForList(
         "SELECT terms_code, terms_version, agreed, consent_path FROM terms_agreement ORDER BY id");
+  }
+
+  private void runConcurrently(Callable<Void> left, Callable<Void> right) throws Exception {
+    CountDownLatch start = new CountDownLatch(1);
+    try (var executor = Executors.newFixedThreadPool(2)) {
+      var first =
+          executor.submit(
+              () -> {
+                assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
+                return left.call();
+              });
+      var second =
+          executor.submit(
+              () -> {
+                assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
+                return right.call();
+              });
+      start.countDown();
+      first.get(20, TimeUnit.SECONDS);
+      second.get(20, TimeUnit.SECONDS);
+    }
   }
 
   @Test
@@ -320,13 +346,18 @@ class TermsIntegrationTest extends AuthIntegrationTestBase {
         .andExpect(jsonPath("$.items[0].documentUrl").value("/legal/terms/TOS/2026-12-01"))
         .andExpect(jsonPath("$.items[0].previousDocumentUrl").value("/legal/terms/TOS/2026-09-01"));
 
-    mockMvc
-        .perform(
-            jsonPost(
-                "/api/me/terms-agreements",
-                agreementBody("TOS", "2026-12-01", true, "RECONSENT"),
-                session))
-        .andExpect(status().isNoContent());
+    Callable<Void> reconsent =
+        () -> {
+          mockMvc
+              .perform(
+                  jsonPost(
+                      "/api/me/terms-agreements",
+                      agreementBody("TOS", "2026-12-01", true, "RECONSENT"),
+                      session))
+              .andExpect(status().isNoContent());
+          return null;
+        };
+    runConcurrently(reconsent, reconsent);
 
     mockMvc.perform(get("/api/me/login-history").cookie(session)).andExpect(status().isOk());
     mockMvc
@@ -336,6 +367,7 @@ class TermsIntegrationTest extends AuthIntegrationTestBase {
     assertThat(agreements().get(agreements().size() - 1))
         .containsEntry("consent_path", "RECONSENT")
         .containsEntry("terms_version", "2026-12-01");
+    assertThat(agreements()).hasSize(2);
   }
 
   @Test
@@ -442,6 +474,45 @@ class TermsIntegrationTest extends AuthIntegrationTestBase {
                     + " WHERE channel_key = 'MARKETING'",
                 Boolean.class))
         .isFalse();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM consent_notice_delivery", Integer.class))
+        .isEqualTo(2);
+  }
+
+  @Test
+  void 공개_수신거부와_계정_설정_철회가_동시에_와도_철회_이력과_결과_통지는_한_번만_기록된다() throws Exception {
+    mockMvc
+        .perform(
+            jsonPost(
+                "/api/me/terms-agreements",
+                agreementBody("MARKETING", "2026-09-01", true, "ACCOUNT_SETTINGS"),
+                session))
+        .andExpect(status().isNoContent());
+    String token = unsubscribeTokens.issue(userId);
+
+    runConcurrently(
+        () -> {
+          mockMvc
+              .perform(
+                  jsonPost("/api/public/marketing-unsubscribe", "{\"token\":\"" + token + "\"}"))
+              .andExpect(status().isOk());
+          return null;
+        },
+        () -> {
+          mockMvc
+              .perform(
+                  jsonPatch(
+                      "/api/me/notification-preferences",
+                      "{\"channels\":{\"MARKETING\":false}}",
+                      session))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.channels.MARKETING").value(false));
+          return null;
+        });
+
+    assertThat(agreements()).hasSize(2);
+    assertThat(agreements().getLast()).containsEntry("agreed", false);
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM consent_notice_delivery", Integer.class))
