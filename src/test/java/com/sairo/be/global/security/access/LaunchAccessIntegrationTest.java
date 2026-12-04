@@ -138,9 +138,15 @@ class LaunchAccessIntegrationTest extends VisitIntegrationTestBase {
     String link = "/api/public/customer-visit-links/" + issueToken(session, coordination);
     assertError(mockMvc.perform(jsonPost(link + "/portal/otp", "{}")), ErrorCode.FEATURE_NOT_OPEN);
     assertThat(mailSender.sent()).isEmpty();
+    String availableTimes =
+        """
+        {"acknowledgedNoticeVersion":"%s","timeSlots":[
+          {"startsAt":"%sT10:00:00+09:00","endsAt":"%sT12:00:00+09:00"}
+        ]}
+        """
+            .formatted(NOTICE_VERSION, start, start);
     mockMvc
-        .perform(
-            jsonPostAs(link + "/available-times", body(NOTICE_VERSION, slot(start, 10, 12)), null))
+        .perform(jsonPostAs(link + "/available-times", availableTimes, null))
         .andExpect(status().isOk());
   }
 }
