@@ -1,5 +1,7 @@
 package com.sairo.be.domain.migration.service;
 
+import com.sairo.be.domain.auth.service.OfficeReturnPeriod;
+import com.sairo.be.domain.auth.service.OfficeReturnPeriod.DownloadWindow;
 import com.sairo.be.domain.migration.dto.request.ExportCreateRequest;
 import com.sairo.be.domain.migration.dto.request.ExportPolicyUpdateRequest;
 import com.sairo.be.domain.migration.dto.response.ExportAllowedTablesResponse;
@@ -49,6 +51,7 @@ public class ExportService {
   private final ExportJobJdbcRepository jobRepository;
   private final ExportDispatcher dispatcher;
   private final ObjectStorage objectStorage;
+  private final OfficeReturnPeriod returnPeriod;
   private final StepUpState stepUpState;
   private final AdvisoryLock advisoryLock;
   private final Clock clock;
@@ -57,12 +60,14 @@ public class ExportService {
       ExportJobJdbcRepository jobRepository,
       ExportDispatcher dispatcher,
       ObjectStorage objectStorage,
+      OfficeReturnPeriod returnPeriod,
       StepUpState stepUpState,
       AdvisoryLock advisoryLock,
       Clock clock) {
     this.jobRepository = jobRepository;
     this.dispatcher = dispatcher;
     this.objectStorage = objectStorage;
+    this.returnPeriod = returnPeriod;
     this.stepUpState = stepUpState;
     this.advisoryLock = advisoryLock;
     this.clock = clock;
@@ -121,12 +126,14 @@ public class ExportService {
       if (job.fileObjectKey() == null) {
         throw new BusinessException(ErrorCode.EXPORT_EXPIRED);
       }
+      DownloadWindow window =
+          returnPeriod.downloadWindow(principal.officeId(), now, DOWNLOAD_URL_VALIDITY);
       try {
-        url = objectStorage.issueDownloadUrl(job.fileObjectKey(), DOWNLOAD_URL_VALIDITY).toString();
+        url = window.issueUrl(objectStorage, job.fileObjectKey());
       } catch (IllegalArgumentException e) {
         throw new BusinessException(ErrorCode.EXPORT_EXPIRED);
       }
-      urlExpiresAt = now.plus(DOWNLOAD_URL_VALIDITY);
+      urlExpiresAt = window.expiresAt();
     }
     return new ExportResultResponse(
         job.id(),

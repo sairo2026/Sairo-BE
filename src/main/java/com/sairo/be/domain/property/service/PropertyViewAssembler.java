@@ -1,5 +1,7 @@
 package com.sairo.be.domain.property.service;
 
+import com.sairo.be.domain.auth.service.OfficeReturnPeriod;
+import com.sairo.be.domain.auth.service.OfficeReturnPeriod.DownloadWindow;
 import com.sairo.be.domain.property.entity.FieldType;
 import com.sairo.be.domain.property.entity.NumberKind;
 import com.sairo.be.domain.property.entity.Property;
@@ -44,6 +46,7 @@ public class PropertyViewAssembler {
   private final PropertyReadRepository readRepository;
   private final ManagingMemberDirectory managingMemberDirectory;
   private final ObjectStorage objectStorage;
+  private final OfficeReturnPeriod returnPeriod;
   private final Clock clock;
 
   public PropertyViewAssembler(
@@ -54,6 +57,7 @@ public class PropertyViewAssembler {
       PropertyReadRepository readRepository,
       ManagingMemberDirectory managingMemberDirectory,
       ObjectStorage objectStorage,
+      OfficeReturnPeriod returnPeriod,
       Clock clock) {
     this.categoryRepository = categoryRepository;
     this.definitionRepository = definitionRepository;
@@ -62,6 +66,7 @@ public class PropertyViewAssembler {
     this.readRepository = readRepository;
     this.managingMemberDirectory = managingMemberDirectory;
     this.objectStorage = objectStorage;
+    this.returnPeriod = returnPeriod;
     this.clock = clock;
   }
 
@@ -83,9 +88,13 @@ public class PropertyViewAssembler {
     List<PropertyPhoto> photos =
         photoRepository.findByPropertyIdOrderBySortOrderAscIdAsc(propertyId);
     Map<Long, String> urls = new HashMap<>();
-    Instant expiresAt = clock.instant().plus(PHOTO_URL_TTL);
-    if (detail) {
-      photos.forEach(photo -> urls.put(photo.getId(), signedUrl(photo.getObjectKey())));
+    Instant now = clock.instant();
+    Instant expiresAt = now.plus(PHOTO_URL_TTL);
+    if (detail && !photos.isEmpty()) {
+      DownloadWindow window = returnPeriod.downloadWindow(officeId, now, PHOTO_URL_TTL);
+      photos.forEach(
+          photo -> urls.put(photo.getId(), window.issueUrl(objectStorage, photo.getObjectKey())));
+      expiresAt = window.expiresAt();
     }
     List<PropertyFieldValue> stored =
         fieldValueRepository.findByPropertyIdAndArchived(propertyId, false);

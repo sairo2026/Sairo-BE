@@ -1,5 +1,7 @@
 package com.sairo.be.domain.contract.service;
 
+import com.sairo.be.domain.auth.service.OfficeReturnPeriod;
+import com.sairo.be.domain.auth.service.OfficeReturnPeriod.DownloadWindow;
 import com.sairo.be.domain.contract.dto.response.ContractDocumentResponse;
 import com.sairo.be.domain.contract.entity.ContractRow;
 import com.sairo.be.domain.contract.repository.ContractDocumentRepository;
@@ -63,18 +65,21 @@ public class ContractDocumentService {
   private final ContractDocumentRepository documents;
   private final ContractSupport support;
   private final ObjectStorage storage;
+  private final OfficeReturnPeriod returnPeriod;
 
   public ContractDocumentService(
       ContractRepository contracts,
       ContractHistoryRepository histories,
       ContractDocumentRepository documents,
       ContractSupport support,
-      ObjectStorage storage) {
+      ObjectStorage storage,
+      OfficeReturnPeriod returnPeriod) {
     this.contracts = contracts;
     this.histories = histories;
     this.documents = documents;
     this.support = support;
     this.storage = storage;
+    this.returnPeriod = returnPeriod;
   }
 
   @Transactional
@@ -122,12 +127,12 @@ public class ContractDocumentService {
         documents
             .find(contractId, documentId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    Instant now = support.now();
-    String url = storage.issueDownloadUrl(document.objectKey(), DOWNLOAD_TTL).toString();
+    DownloadWindow window =
+        returnPeriod.downloadWindow(principal.officeId(), support.now(), DOWNLOAD_TTL);
     return new ContractDocumentResponse.DocumentDownload(
         document.id(),
-        url,
-        TimeRules.toDisplayOffset(now.plus(DOWNLOAD_TTL)),
+        window.issueUrl(storage, document.objectKey()),
+        TimeRules.toDisplayOffset(window.expiresAt()),
         row.officeId(),
         row.version());
   }

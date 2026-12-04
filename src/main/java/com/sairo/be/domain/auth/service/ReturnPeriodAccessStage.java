@@ -1,14 +1,11 @@
 package com.sairo.be.domain.auth.service;
 
-import com.sairo.be.domain.auth.repository.AccessContextQueryRepository;
-import com.sairo.be.domain.auth.repository.AccessContextQueryRepository.SubscriptionRow;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.access.AccessRequest;
 import com.sairo.be.global.security.access.AccessStage;
 import com.sairo.be.global.security.access.AccessStageResult;
 import com.sairo.be.global.security.access.AccessStageType;
 import java.time.Clock;
-import java.time.Instant;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.server.PathContainer;
@@ -33,11 +30,11 @@ public class ReturnPeriodAccessStage implements AccessStage {
           .map(PARSER::parse)
           .toList();
 
-  private final AccessContextQueryRepository queryRepository;
+  private final OfficeReturnPeriod returnPeriod;
   private final Clock clock;
 
-  public ReturnPeriodAccessStage(AccessContextQueryRepository queryRepository, Clock clock) {
-    this.queryRepository = queryRepository;
+  public ReturnPeriodAccessStage(OfficeReturnPeriod returnPeriod, Clock clock) {
+    this.returnPeriod = returnPeriod;
     this.clock = clock;
   }
 
@@ -52,10 +49,9 @@ public class ReturnPeriodAccessStage implements AccessStage {
       return AccessStageResult.allow();
     }
     boolean expired =
-        queryRepository
-            .findSubscription(request.subject().officeId())
-            .filter(subscription -> "ENDED".equals(subscription.status()))
-            .map(this::returnPeriodExpired)
+        returnPeriod
+            .deadline(request.subject().officeId())
+            .map(end -> !clock.instant().isBefore(end))
             .orElse(false);
     return expired ? AccessStageResult.deny(ErrorCode.FORBIDDEN) : AccessStageResult.allow();
   }
@@ -63,11 +59,5 @@ public class ReturnPeriodAccessStage implements AccessStage {
   private static boolean isRecoveryPath(String path) {
     PathContainer requestPath = PathContainer.parsePath(path);
     return RECOVERY_PATHS.stream().anyMatch(pattern -> pattern.matches(requestPath));
-  }
-
-  private boolean returnPeriodExpired(SubscriptionRow subscription) {
-    Instant endedAt = subscription.endedAt();
-    return endedAt == null
-        || !clock.instant().isBefore(endedAt.plus(AccessContextService.RETURN_PERIOD));
   }
 }
