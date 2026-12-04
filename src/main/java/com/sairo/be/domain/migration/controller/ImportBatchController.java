@@ -106,6 +106,7 @@ public class ImportBatchController {
   @Operation(
       summary = "이전 대상 시트 변경",
       description = "UPLOADED·MAPPING·PREVIEW에서만 가능하다. If-Match에 현재 version을 보낸다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PutMapping("/{batchId}/sheet")
   @RequiresAccess(AccessPermission.OWNER)
   public ImportBatchStatusResponse selectSheet(
@@ -125,6 +126,7 @@ public class ImportBatchController {
   }
 
   @Operation(summary = "매핑 확정", description = "확정할 때마다 새 매핑 버전이 쌓인다. If-Match에 현재 version을 보낸다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PutMapping("/{batchId}/mapping")
   @RequiresAccess(AccessPermission.OWNER)
   public ImportMappingConfirmResponse confirmMapping(
@@ -199,6 +201,7 @@ public class ImportBatchController {
   @Operation(
       summary = "실패한 줄 고치기",
       description = "완료되거나 실패로 끝난 묶음의 실패한 줄에 고친 값을 저장한다. 저장만 하며 이어서 실패한 줄만 다시 처리를 호출해야 반영된다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PutMapping("/{batchId}/rows/{rowNumber}/correction")
   @RequiresAccess(AccessPermission.OWNER)
   public ImportRowResultsResponse.Row correctRow(

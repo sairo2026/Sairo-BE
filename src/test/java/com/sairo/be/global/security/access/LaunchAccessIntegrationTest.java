@@ -9,18 +9,29 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.service.ImportExecutionService;
+import com.sairo.be.domain.migration.service.ImportMappingService;
+import com.sairo.be.domain.migration.service.ImportUploadService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitIntegrationTestBase;
 import com.sairo.be.support.fixture.AppUserBuilder;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.ObjectMapper;
 
 @IntegrationTest
 class LaunchAccessIntegrationTest extends VisitIntegrationTestBase {
+
+  @Autowired private ImportUploadService importUploadService;
+  @Autowired private ImportMappingService importMappingService;
+  @Autowired private ImportExecutionService importExecutionService;
 
   @DynamicPropertySource
   static void closeUnapprovedFeatures(DynamicPropertyRegistry registry) {
@@ -155,5 +166,61 @@ class LaunchAccessIntegrationTest extends VisitIntegrationTestBase {
     mockMvc
         .perform(jsonPostAs(link + "/available-times", availableTimes, null))
         .andExpect(status().isOk());
+  }
+
+  @Test
+  void closedIntakeDoesNotStoreCorrectionsToAnExistingFailedImportRow() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var principal = owner.principal();
+    var session = cookieOf(owner);
+    var csv =
+        new MockMultipartFile(
+            "file",
+            "customers.csv",
+            "text/csv",
+            "Name,Email\nQA Person,invalid-email\n".getBytes(StandardCharsets.UTF_8));
+    var batch = importUploadService.upload(principal, csv, "CUSTOMER");
+    var mapping =
+        """
+        {"sourceSystem":"fixture","mappings":[
+          {"sourceColumn":"Name","targetField":"customerName"},
+          {"sourceColumn":"Email","targetField":"customerEmail"}
+        ]}
+        """;
+    String base = "/api/import-batches/" + batch.batchId();
+    assertError(
+        mockMvc.perform(jsonPutAs(base + "/mapping", mapping, session, batch.version())),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertError(
+        mockMvc.perform(
+            jsonPutAs(
+                base + "/sheet",
+                "{\"sheetName\":" + quote(batch.selectedSheetName()) + "}",
+                session,
+                batch.version())),
+        ErrorCode.FEATURE_NOT_OPEN);
+    importMappingService.confirm(
+        principal, batch.batchId(), batch.version(), new ObjectMapper().readTree(mapping));
+    importExecutionService.execute(principal, batch.batchId(), null);
+
+    mockMvc
+        .perform(authedGet(base + "/rows?outcome=FAILED", session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows[0].rowNumber").value(2));
+    assertError(
+        mockMvc.perform(
+            jsonPutAs(
+                base + "/rows/2/correction",
+                "{\"values\":{\"customerEmail\":\"qa-correction@example.test\"}}",
+                session,
+                null)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT corrected_values IS NULL FROM import_row_result"
+                    + " WHERE batch_id = ? AND source_row_number = 2",
+                Boolean.class,
+                batch.batchId()))
+        .isTrue();
   }
 }
