@@ -45,7 +45,7 @@ jobs:
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
       - name: Run quality checks and tests
-        run: ./gradlew check --no-daemon
+        run: ./gradlew check --no-daemon -PtestMaxHeapSize=2g
 
       - name: Summarize Gradle test results
         if: always()

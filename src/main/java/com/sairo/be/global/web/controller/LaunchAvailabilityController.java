@@ -1,4 +1,4 @@
-package com.sairo.be.global.web;
+package com.sairo.be.global.web.controller;
 
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.LaunchAccess;
