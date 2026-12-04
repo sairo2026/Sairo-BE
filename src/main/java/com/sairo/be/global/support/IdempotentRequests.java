@@ -53,6 +53,18 @@ public class IdempotentRequests {
       JsonNode body,
       Class<T> responseType,
       Supplier<T> action) {
+    return execute(principal, operation, key, body, responseType, 201, action);
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public <T> T execute(
+      StaffPrincipal principal,
+      String operation,
+      String key,
+      JsonNode body,
+      Class<T> responseType,
+      int responseStatus,
+      Supplier<T> action) {
     if (key == null || key.isBlank()) {
       return action.get();
     }
@@ -107,13 +119,14 @@ public class IdempotentRequests {
         .sql(
             "INSERT INTO idempotency_record (office_id, membership_id, operation,"
                 + " idempotency_key, request_hash, response_status, response_body, created_at)"
-                + " VALUES (:officeId, :membershipId, :operation, :key, :hash, 201,"
+                + " VALUES (:officeId, :membershipId, :operation, :key, :hash, :status,"
                 + " CAST(:body AS jsonb), :now)")
         .param("officeId", principal.officeId())
         .param("membershipId", membershipId)
         .param("operation", operation)
         .param("key", key)
         .param("hash", hash)
+        .param("status", responseStatus)
         .param("body", objectMapper.writeValueAsString(result))
         .param("now", java.sql.Timestamp.from(now))
         .update();
