@@ -61,10 +61,12 @@ class VisitReviewPropertiesTest {
         bind(
             Map.of(
                 PREFIX + ".review-window-days", "21",
+                PREFIX + ".enabled", "false",
                 PREFIX + ".max-revisions", "1",
                 PREFIX + ".dispute-due-hour", "17",
                 PREFIX + ".preferred-broker-limit", "3"));
 
+    assertThat(properties.enabled()).isFalse();
     assertThat(properties.reviewWindow()).isEqualTo(Duration.ofDays(21));
     assertThat(properties.maxRevisions()).isEqualTo(1);
     assertThat(properties.disputeDueTime()).isEqualTo(LocalTime.of(17, 0));
@@ -74,15 +76,15 @@ class VisitReviewPropertiesTest {
 
   @Test
   void 수정_횟수_상한은_스키마_제약을_넘을_수_없고_기간과_상한은_1_이상이어야_한다() {
-    assertThatThrownBy(() -> new VisitReviewProperties(14, 3, 30, 7, 18, 5, 90))
+    assertThatThrownBy(() -> new VisitReviewProperties(true, 14, 3, 30, 7, 18, 5, 90))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new VisitReviewProperties(14, -1, 30, 7, 18, 5, 90))
+    assertThatThrownBy(() -> new VisitReviewProperties(true, 14, -1, 30, 7, 18, 5, 90))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new VisitReviewProperties(0, 2, 30, 7, 18, 5, 90))
+    assertThatThrownBy(() -> new VisitReviewProperties(true, 0, 2, 30, 7, 18, 5, 90))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new VisitReviewProperties(14, 2, 30, 7, 18, 0, 90))
+    assertThatThrownBy(() -> new VisitReviewProperties(true, 14, 2, 30, 7, 18, 0, 90))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new VisitReviewProperties(14, 2, 30, 7, 24, 5, 90))
+    assertThatThrownBy(() -> new VisitReviewProperties(true, 14, 2, 30, 7, 24, 5, 90))
         .isInstanceOf(IllegalArgumentException.class);
   }
 }

@@ -34,6 +34,7 @@ import com.sairo.be.domain.visit.repository.VisitRequestStatusHistoryRepository;
 import com.sairo.be.domain.visit.service.ConditionSpec.RuleItem;
 import com.sairo.be.domain.visit.service.VisitFeasibility.Context;
 import com.sairo.be.domain.visit.service.VisitRequestChecker.Slot;
+import com.sairo.be.global.config.VisitReviewProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.ApplyGrantPort;
@@ -111,6 +112,7 @@ public class ApproverSelectionExecutor {
   private final ScheduleOutcomeService outcomeService;
   private final ScheduleBusyRepository busyRepository;
   private final TrustSummaryRepository trustRepository;
+  private final VisitReviewProperties reviewPolicy;
   private final FeasibilityContextFactory contextFactory;
   private final ApplyGrantPort applyGrants;
   private final VisitWorkHooks workHooks;
@@ -137,6 +139,7 @@ public class ApproverSelectionExecutor {
       ScheduleOutcomeService outcomeService,
       ScheduleBusyRepository busyRepository,
       TrustSummaryRepository trustRepository,
+      VisitReviewProperties reviewPolicy,
       FeasibilityContextFactory contextFactory,
       ApplyGrantPort applyGrants,
       VisitWorkHooks workHooks,
@@ -161,6 +164,7 @@ public class ApproverSelectionExecutor {
     this.outcomeService = outcomeService;
     this.busyRepository = busyRepository;
     this.trustRepository = trustRepository;
+    this.reviewPolicy = reviewPolicy;
     this.contextFactory = contextFactory;
     this.applyGrants = applyGrants;
     this.workHooks = workHooks;
@@ -249,16 +253,18 @@ public class ApproverSelectionExecutor {
     Long selectionId =
         selectionRepository.insertSelection(
             request.getId(), in.linkId(), in.profileId(), in.comparedCount(), in.note(), now);
-    Set<Long> preferred = selectionRepository.preferredMembers(approval.getId());
-    for (PendingRow row : selectionRepository.pendingOfApproval(approval.getId())) {
-      selectionRepository.insertSnapshot(
-          selectionId,
-          row.id(),
-          row.applicantMembershipId(),
-          row.id().equals(request.getId()),
-          preferred.contains(row.applicantMembershipId()),
-          trustRepository.summarize(row.applicantMembershipId(), now),
-          now);
+    if (reviewPolicy.enabled()) {
+      Set<Long> preferred = selectionRepository.preferredMembers(approval.getId());
+      for (PendingRow row : selectionRepository.pendingOfApproval(approval.getId())) {
+        selectionRepository.insertSnapshot(
+            selectionId,
+            row.id(),
+            row.applicantMembershipId(),
+            row.id().equals(request.getId()),
+            preferred.contains(row.applicantMembershipId()),
+            trustRepository.summarize(row.applicantMembershipId(), now),
+            now);
+      }
     }
     historyRepository.save(
         request.moveTo(RequestStatus.SELECTED, RequestStatusSource.APPROVER, null, null, now));

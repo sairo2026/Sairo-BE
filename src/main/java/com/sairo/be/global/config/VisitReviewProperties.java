@@ -7,6 +7,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 
 @ConfigurationProperties(prefix = "sairo.visit.review")
 public record VisitReviewProperties(
+    @DefaultValue("true") boolean enabled,
     @DefaultValue("14") int reviewWindowDays,
     @DefaultValue("2") int maxRevisions,
     @DefaultValue("30") int disputeWindowDays,
@@ -33,7 +34,7 @@ public record VisitReviewProperties(
   }
 
   public static VisitReviewProperties defaults() {
-    return new VisitReviewProperties(14, 2, 30, 7, 18, 5, 90);
+    return new VisitReviewProperties(true, 14, 2, 30, 7, 18, 5, 90);
   }
 
   public LocalTime disputeDueTime() {

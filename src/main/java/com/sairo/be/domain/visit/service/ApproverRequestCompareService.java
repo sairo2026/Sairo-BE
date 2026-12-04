@@ -18,6 +18,7 @@ import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
 import com.sairo.be.domain.visit.repository.TrustSummaryRepository;
 import com.sairo.be.domain.visit.repository.VisitApproverConditionRepository;
 import com.sairo.be.domain.visit.repository.VisitApproverPropertyLinkRepository.LinkHead;
+import com.sairo.be.global.config.VisitReviewProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeDirectory;
@@ -54,6 +55,7 @@ public class ApproverRequestCompareService {
   private final PropertyReferenceService propertyReferences;
   private final ApproverLinkNoticeProvider noticeProvider;
   private final ApproverPortalAccess portalAccess;
+  private final VisitReviewProperties reviewPolicy;
   private final Clock clock;
 
   public ApproverRequestCompareService(
@@ -69,6 +71,7 @@ public class ApproverRequestCompareService {
       PropertyReferenceService propertyReferences,
       ApproverLinkNoticeProvider noticeProvider,
       ApproverPortalAccess portalAccess,
+      VisitReviewProperties reviewPolicy,
       Clock clock) {
     this.linkResolver = linkResolver;
     this.accessRecorder = accessRecorder;
@@ -82,6 +85,7 @@ public class ApproverRequestCompareService {
     this.propertyReferences = propertyReferences;
     this.noticeProvider = noticeProvider;
     this.portalAccess = portalAccess;
+    this.reviewPolicy = reviewPolicy;
     this.clock = clock;
   }
 
@@ -175,6 +179,9 @@ public class ApproverRequestCompareService {
   }
 
   private ApplicantTrust trustView(Long membershipId, Instant now) {
+    if (!reviewPolicy.enabled()) {
+      return null;
+    }
     TrustSummary summary;
     try {
       summary = trustRepository.summarize(membershipId, now);
