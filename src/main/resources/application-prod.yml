@@ -27,6 +27,11 @@ kakao:
   operator-invitation-redirect-uri: ${KAKAO_OPERATOR_INVITATION_REDIRECT_URI}
 
 sairo:
+  launch:
+    member-signup: ${SAIRO_LAUNCH_MEMBER_SIGNUP:false}
+    office-admission: ${SAIRO_LAUNCH_OFFICE_ADMISSION:false}
+    customer-intake: ${SAIRO_LAUNCH_CUSTOMER_INTAKE:false}
+    customer-email-verification: ${SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION:false}
   visit:
     review:
       enabled: ${SAIRO_VISIT_REVIEW_ENABLED:false}

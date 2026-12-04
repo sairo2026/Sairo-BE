@@ -9,7 +9,9 @@ import com.sairo.be.domain.customer.service.CustomerCommandService;
 import com.sairo.be.domain.customer.service.CustomerQueryService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
@@ -50,7 +52,8 @@ public class CustomerController {
   @Operation(
       summary = "고객 목록",
       description =
-          "병합된 고객은 제외하고 병합 이력의 원래 이름·연락처도 검색한다. sort(updatedAt, name, createdAt 뒤에 ,asc 또는 ,desc)로 정렬한다.")
+          "병합된 고객은 제외하고 병합 이력의 원래 이름·연락처도 검색한다. sort(updatedAt, name, createdAt 뒤에 ,asc 또는 ,desc)로"
+              + " 정렬한다.")
   @GetMapping
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public PageResponse<CustomerListItemResponse> list(
@@ -69,6 +72,7 @@ public class CustomerController {
       description =
           "수집 근거·목적·보유기한이 필수이며 같은 이름·번호가 있어도 자동 병합하지 않는다."
               + " Idempotency-Key 헤더를 보내면 같은 키의 재요청은 새로 만들지 않고 첫 응답을 돌려준다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   @ResponseStatus(HttpStatus.CREATED)

@@ -290,6 +290,16 @@ if [[ "${SAIRO_BILLING_CHARGING_STARTED}" != "true" && "${SAIRO_BILLING_CHARGING
   echo "[deploy] billingChargingStarted must be true or false" >&2
   exit 1
 fi
+LAUNCH_ENV_LINES=$(jq -er '
+  def allowed($key):
+    if .[$key] == null then false
+    elif (.[$key] | type) == "boolean" then .[$key]
+    else error($key + " must be a boolean") end;
+  "SAIRO_LAUNCH_MEMBER_SIGNUP=\(allowed("launchMemberSignup"))",
+  "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
+  "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",
+  "SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION=\(allowed("launchCustomerEmailVerification"))"
+' <<<"${APP_SECRETS_JSON}")
 SAIRO_LEASE_PERIOD_SCAN_CRON=$(jq -r '.leasePeriodScanCron // "" | tostring' <<<"${APP_SECRETS_JSON}")
 if [[ -n "${SAIRO_LEASE_PERIOD_SCAN_CRON}" && ! "${SAIRO_LEASE_PERIOD_SCAN_CRON}" =~ ^[0-9*/,?-]+(\ [0-9*/,?-]+){5}$ ]]; then
   echo "[deploy] leasePeriodScanCron must be a six-field cron expression using digits and the characters * / , ? -" >&2
@@ -368,6 +378,7 @@ umask 077
   echo "TOSS_SECRET_KEY=${TOSS_SECRET_KEY}"
   echo "TOSS_WEBHOOK_SECRET=${TOSS_WEBHOOK_SECRET}"
   echo "SAIRO_BILLING_CHARGING_STARTED=${SAIRO_BILLING_CHARGING_STARTED}"
+  printf '%s\n' "${LAUNCH_ENV_LINES}"
   echo "SAIRO_MAIL_FROM=${SAIRO_MAIL_FROM}"
   echo "SAIRO_STORAGE_BUCKET=${SAIRO_STORAGE_BUCKET}"
   echo "SAIRO_TERMS_SOURCE_BASE_URL=${SAIRO_TERMS_SOURCE_BASE_URL}"

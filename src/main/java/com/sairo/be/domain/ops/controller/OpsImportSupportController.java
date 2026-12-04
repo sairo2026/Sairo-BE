@@ -14,7 +14,9 @@ import com.sairo.be.domain.ops.service.OpsImportSupportService;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.security.access.RequiresOperatorRole;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -132,6 +134,7 @@ public class OpsImportSupportController {
   @Operation(
       summary = "승인 매핑으로 이전 실행",
       description = "대표가 승인한 매핑 버전으로 한 번만 실행을 시작한다. 실행은 비동기다. If-Match가 필요하다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/{requestId}/execute")
   @ResponseStatus(HttpStatus.ACCEPTED)
   public ImportSupportExecuteResponse execute(

@@ -18,7 +18,9 @@ import com.sairo.be.domain.migration.service.ImportRowResultService;
 import com.sairo.be.domain.migration.service.ImportUploadService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.support.IfMatchVersion;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -76,6 +78,7 @@ public class ImportBatchController {
   @Operation(
       summary = "이전 파일 업로드",
       description = "XLS·XLSX·CSV, 최대 20MB, 시트당 1만 행·100열. 수식·매크로·외부 링크는 실행하지 않고 저장된 값만 읽는다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
   @RequiresAccess(AccessPermission.OWNER)
   public ImportBatchStatusResponse upload(
@@ -144,6 +147,7 @@ public class ImportBatchController {
   }
 
   @Operation(summary = "이전 실행", description = "신규 생성과 기존 연결만 지원한다. 비동기로 처리되며 If-Match는 보내면 검사한다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/{batchId}/execute")
   @RequiresAccess(AccessPermission.OWNER)
   public ImportExecuteResponse execute(
@@ -166,6 +170,7 @@ public class ImportBatchController {
   }
 
   @Operation(summary = "실패한 줄만 다시 처리", description = "같은 실행 묶음 안에서 처리하며 월 실행 횟수를 쓰지 않는다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/{batchId}/retry-failed")
   @RequiresAccess(AccessPermission.OWNER)
   public ImportExecuteResponse retryFailed(

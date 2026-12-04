@@ -13,6 +13,8 @@ import com.sairo.be.global.security.SecurityProperties;
 import com.sairo.be.global.security.SignedTicketService;
 import com.sairo.be.global.security.SignedTicketService.IssuedTicket;
 import com.sairo.be.global.security.TicketType;
+import com.sairo.be.global.security.access.LaunchAccess;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.PhoneNumbers;
 import com.sairo.be.global.support.PhoneVerificationRequirement;
@@ -52,6 +54,7 @@ public class PhoneVerificationService {
   private final TokenGenerator tokenGenerator;
   private final SecurityProperties properties;
   private final Clock clock;
+  private final LaunchAccess launchAccess;
 
   public PhoneVerificationService(
       StringRedisTemplate redis,
@@ -61,7 +64,8 @@ public class PhoneVerificationService {
       RequestRateLimiter rateLimiter,
       TokenGenerator tokenGenerator,
       SecurityProperties properties,
-      Clock clock) {
+      Clock clock,
+      LaunchAccess launchAccess) {
     this.redis = redis;
     this.smsSender = smsSender;
     this.requirement = requirement;
@@ -70,10 +74,12 @@ public class PhoneVerificationService {
     this.tokenGenerator = tokenGenerator;
     this.properties = properties;
     this.clock = clock;
+    this.launchAccess = launchAccess;
   }
 
   public VerificationSendResponse send(
       Long currentUserId, String rawPhone, PhoneVerificationPurpose purpose, String clientIp) {
+    requireSignupOpen(purpose);
     requirement.requireSmsAvailable();
     String phone = requirePhone(rawPhone);
     requireLoginForChange(currentUserId, purpose);
@@ -105,6 +111,7 @@ public class PhoneVerificationService {
       PhoneVerificationPurpose purpose,
       String code,
       String clientIp) {
+    requireSignupOpen(purpose);
     String phone = requirePhone(rawPhone);
     requireLoginForChange(currentUserId, purpose);
     rateLimiter.hit(AuthRateLimits.PHONE_VERIFY_IP, clientIp);
@@ -154,6 +161,12 @@ public class PhoneVerificationService {
                     List.of(
                         new FieldErrorItem(
                             "phone", FieldErrorCode.INVALID_FORMAT, "휴대폰 번호 형식이 올바르지 않습니다."))));
+  }
+
+  private void requireSignupOpen(PhoneVerificationPurpose purpose) {
+    if (purpose == PhoneVerificationPurpose.SIGNUP) {
+      launchAccess.require(Feature.MEMBER_SIGNUP);
+    }
   }
 
   private void requireLoginForChange(Long currentUserId, PhoneVerificationPurpose purpose) {

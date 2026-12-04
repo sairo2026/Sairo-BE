@@ -27,7 +27,9 @@ import com.sairo.be.global.port.OfficeDirectory;
 import com.sairo.be.global.security.MemberSessionManager;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.web.ClientRequestInfo;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -133,6 +135,7 @@ public class AuthSessionController {
 
   @Operation(summary = "이메일 인증 링크 발송", description = "회원가입용 이메일 인증 링크를 발송한다.")
   @RequiresAccess(AccessPermission.PUBLIC)
+  @RequiresLaunchFeature(Feature.MEMBER_SIGNUP)
   @PostMapping("/signup/email/verification")
   @ResponseStatus(HttpStatus.ACCEPTED)
   public VerificationSendResponse sendSignupEmailVerification(
@@ -143,6 +146,7 @@ public class AuthSessionController {
 
   @Operation(summary = "이메일 인증 완료", description = "인증 토큰을 소진하고 서명된 이메일 인증 티켓을 발급한다.")
   @RequiresAccess(AccessPermission.PUBLIC)
+  @RequiresLaunchFeature(Feature.MEMBER_SIGNUP)
   @PostMapping("/signup/email/verify")
   public EmailVerifyResponse verifySignupEmail(
       @Valid @RequestBody EmailVerifyRequest request, HttpServletRequest httpRequest) {
@@ -182,6 +186,7 @@ public class AuthSessionController {
 
   @Operation(summary = "이메일 회원가입 완료", description = "두 인증 티켓과 약관 동의를 확인하고 계정과 세션을 만든다.")
   @RequiresAccess(AccessPermission.PUBLIC)
+  @RequiresLaunchFeature(Feature.MEMBER_SIGNUP)
   @PostMapping("/signup/email")
   @ResponseStatus(HttpStatus.CREATED)
   public AccessConditionResponse signupEmail(
@@ -198,6 +203,7 @@ public class AuthSessionController {
       summary = "카카오 가입 추가정보 입력",
       description = "카카오 인증을 마친 계정에 이름, 본인확인 번호, 약관 동의를 저장해 가입을 완료한다.")
   @RequiresAccess(AccessPermission.AUTHENTICATED)
+  @RequiresLaunchFeature(Feature.MEMBER_SIGNUP)
   @PostMapping("/signup/kakao")
   @ResponseStatus(HttpStatus.CREATED)
   public AccessConditionResponse signupKakao(

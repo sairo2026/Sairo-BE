@@ -17,7 +17,9 @@ import com.sairo.be.domain.office.service.MembershipDecisionService;
 import com.sairo.be.domain.office.service.OfficeSearchService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -75,6 +77,7 @@ public class MembershipController {
   }
 
   @Operation(summary = "기존 사무소 참여 요청")
+  @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/offices/{officeId}/memberships")
   @RequiresAccess(AccessPermission.AUTHENTICATED)
   @ResponseStatus(HttpStatus.CREATED)
@@ -101,6 +104,7 @@ public class MembershipController {
   }
 
   @Operation(summary = "참여 거절 재신청 시작", description = "거절된 행을 해결됨으로 표시하고 새 참여 요청을 만든다.")
+  @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/memberships/{membershipId}/reapplication-start")
   @RequiresAccess(AccessPermission.AUTHENTICATED)
   public MembershipResultResponse startReapplication(
@@ -111,6 +115,7 @@ public class MembershipController {
   }
 
   @Operation(summary = "초대 수락", description = "초대 대상 본인이 자격 확인 입력과 함께 수락한다. 승인은 대표가 이어서 한다.")
+  @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/memberships/{membershipId}/accept-invitation")
   @RequiresAccess(AccessPermission.AUTHENTICATED)
   public MembershipInvitationAcceptResponse acceptInvitation(
@@ -121,6 +126,7 @@ public class MembershipController {
   }
 
   @Operation(summary = "참여 요청 승인", description = "중개보조원 5배 한도를 넘으면 409다.")
+  @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/memberships/{membershipId}/approve")
   @RequiresAccess(AccessPermission.OWNER)
   public MembershipResultResponse approve(
@@ -139,6 +145,7 @@ public class MembershipController {
   }
 
   @Operation(summary = "구성원 초대", description = "사이로에 가입된 계정의 이메일로 대기 소속을 만들고 안내 메일을 보낸다.")
+  @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/offices/current/memberships/invite")
   @RequiresAccess(AccessPermission.OWNER)
   @ResponseStatus(HttpStatus.CREATED)
@@ -157,6 +164,7 @@ public class MembershipController {
   }
 
   @Operation(summary = "초대 재발송", description = "만료 시각을 새로 7일로 갱신하고 안내 메일을 다시 보낸다.")
+  @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/memberships/{membershipId}/invitation/resend")
   @RequiresAccess(AccessPermission.OWNER)
   public MembershipInvitationResponse resendInvitation(
