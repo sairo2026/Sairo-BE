@@ -3,6 +3,7 @@ package com.sairo.be.domain.home.repository;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +41,22 @@ public class HomeSummaryRepository {
 
   public record DayCount(LocalDate date, long count) {}
 
+  public record CalendarVisitRow(
+      Long itemId,
+      Long coordinationId,
+      Instant startAt,
+      Instant endAt,
+      String propertyName,
+      String status) {}
+
+  public record CalendarTaskRow(
+      Long id,
+      String title,
+      LocalDate dueDate,
+      LocalTime dueTime,
+      String sourceType,
+      Long sourceId) {}
+
   private final JdbcClient jdbcClient;
 
   public HomeSummaryRepository(JdbcClient jdbcClient) {
@@ -52,11 +69,11 @@ public class HomeSummaryRepository {
             "SELECT si.id, si.coordination_id, si.scheduled_start_at, p.address, p.name AS"
                 + " property_name, c.name AS customer_name FROM visit_schedule_item si JOIN"
                 + " visit_coordination vc ON vc.id = si.coordination_id JOIN"
-                + " visit_candidate_property vcp ON vcp.id = si.candidate_property_id JOIN property"
-                + " p ON p.id = vcp.property_id JOIN customer c ON c.id = vc.customer_id WHERE"
-                + " si.office_id = :office AND si.result = 'SCHEDULED' AND vc.status <>"
-                + " 'CANCELLED' AND si.scheduled_start_at >= :from AND si.scheduled_start_at <"
-                + " :to"
+                + " visit_candidate_property vcp ON vcp.id = si.candidate_property_id LEFT JOIN"
+                + " property p ON p.id = vcp.property_id AND p.office_id = si.office_id JOIN"
+                + " customer c ON c.id = vc.customer_id AND c.office_id = si.office_id WHERE"
+                + " si.office_id = :office AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'"
+                + " AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
                 + managerClause(manager)
                 + " ORDER BY si.scheduled_start_at, si.id")
         .params(scope(officeId, manager))
@@ -74,14 +91,68 @@ public class HomeSummaryRepository {
         .list();
   }
 
+  public List<CalendarVisitRow> calendarVisits(
+      Long officeId, Long manager, Instant from, Instant to) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT si.id, si.coordination_id, si.scheduled_start_at, si.scheduled_end_at,
+                   p.name AS property_name, si.result
+            FROM visit_schedule_item si
+            JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id = si.office_id
+            JOIN visit_candidate_property vcp ON vcp.id = si.candidate_property_id
+                 AND vcp.coordination_id = vc.id
+            LEFT JOIN property p ON p.id = vcp.property_id AND p.office_id = si.office_id
+            WHERE si.office_id = :office AND si.result <> 'CANCELLED'
+              AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to
+            """
+                + managerClause(manager)
+                + " ORDER BY si.scheduled_start_at, si.id")
+        .params(scope(officeId, manager))
+        .param("from", Timestamp.from(from))
+        .param("to", Timestamp.from(to))
+        .query(
+            (rs, rowNum) ->
+                new CalendarVisitRow(
+                    rs.getLong("id"),
+                    rs.getLong("coordination_id"),
+                    TaskRepository.instant(rs, "scheduled_start_at"),
+                    TaskRepository.instant(rs, "scheduled_end_at"),
+                    rs.getString("property_name"),
+                    rs.getString("result")))
+        .list();
+  }
+
+  public List<CalendarTaskRow> calendarTasks(
+      Long officeId, Long assignee, LocalDate date, boolean excludeContract) {
+    return jdbcClient
+        .sql(
+            "SELECT t.id, t.title, t.due_date, t.due_time, t.source_type, t.source_id FROM task t"
+                + " WHERE t.office_id = :office AND t.status = 'TODO' AND t.due_date = :date"
+                + taskScope(assignee, excludeContract)
+                + " ORDER BY t.due_time NULLS LAST, t.id")
+        .params(taskParams(officeId, assignee))
+        .param("date", date)
+        .query(
+            (rs, rowNum) ->
+                new CalendarTaskRow(
+                    rs.getLong("id"),
+                    rs.getString("title"),
+                    rs.getObject("due_date", LocalDate.class),
+                    rs.getObject("due_time", LocalTime.class),
+                    rs.getString("source_type"),
+                    rs.getObject("source_id", Long.class)))
+        .list();
+  }
+
   public List<FollowupRow> openFollowups(Long officeId) {
     return jdbcClient
         .sql(
-            "SELECT f.id, f.contract_id, COALESCE(f.report_deadline, c.lease_end_date, (f.created_at AT TIME"
-                + " ZONE 'Asia/Seoul')::date) AS due_date FROM contract_followup_task f JOIN"
-                + " contract c ON c.id = f.contract_id WHERE c.office_id = :office AND"
-                + " f.submitted = false AND c.contract_status = 'SIGNED' AND"
-                + " c.duplicate_excluded_at IS NULL ORDER BY due_date, f.id")
+            "SELECT f.id, f.contract_id, COALESCE(f.report_deadline, c.lease_end_date,"
+                + " (f.created_at AT TIME ZONE 'Asia/Seoul')::date) AS due_date FROM"
+                + " contract_followup_task f JOIN contract c ON c.id = f.contract_id WHERE"
+                + " c.office_id = :office AND f.submitted = false AND c.contract_status = 'SIGNED'"
+                + " AND c.duplicate_excluded_at IS NULL ORDER BY due_date, f.id")
         .param("office", officeId)
         .query(
             (rs, rowNum) ->

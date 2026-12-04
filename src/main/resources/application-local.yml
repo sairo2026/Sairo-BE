@@ -17,3 +17,10 @@ kakao:
 
 app:
   frontend-base-url: ${FRONTEND_BASE_URL:http://localhost:3000}
+
+sairo:
+  launch:
+    member-signup: ${SAIRO_LAUNCH_MEMBER_SIGNUP:true}
+    office-admission: ${SAIRO_LAUNCH_OFFICE_ADMISSION:true}
+    customer-intake: ${SAIRO_LAUNCH_CUSTOMER_INTAKE:true}
+    customer-email-verification: ${SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION:true}

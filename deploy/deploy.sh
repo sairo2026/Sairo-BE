@@ -46,6 +46,8 @@ API_DISABLED_FILE="${COMPOSE_DIR}/api-deploy-disabled"
 CONSENT_RULE_LABEL="agency.sairo.purchase-consent-rule"
 CONSENT_RULE_VALUE="reconsent-aware"
 CONSENT_RULE_MARKER="${COMPOSE_DIR}/consent-rule-required"
+LAUNCH_GATE_LABEL="agency.sairo.launch-access-gate"
+LAUNCH_GATE_VALUE="v1"
 # 2026-12-01 00:00 KST. Must equal the terms 1.1 effective time that migration
 # V40 sets; change both together.
 CONSENT_RULE_IN_FORCE_EPOCH=1796050800
@@ -290,6 +292,16 @@ if [[ "${SAIRO_BILLING_CHARGING_STARTED}" != "true" && "${SAIRO_BILLING_CHARGING
   echo "[deploy] billingChargingStarted must be true or false" >&2
   exit 1
 fi
+LAUNCH_ENV_LINES=$(jq -er '
+  def allowed($key):
+    if .[$key] == null then false
+    elif (.[$key] | type) == "boolean" then .[$key]
+    else error($key + " must be a boolean") end;
+  "SAIRO_LAUNCH_MEMBER_SIGNUP=\(allowed("launchMemberSignup"))",
+  "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
+  "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",
+  "SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION=\(allowed("launchCustomerEmailVerification"))"
+' <<<"${APP_SECRETS_JSON}")
 SAIRO_LEASE_PERIOD_SCAN_CRON=$(jq -r '.leasePeriodScanCron // "" | tostring' <<<"${APP_SECRETS_JSON}")
 if [[ -n "${SAIRO_LEASE_PERIOD_SCAN_CRON}" && ! "${SAIRO_LEASE_PERIOD_SCAN_CRON}" =~ ^[0-9*/,?-]+(\ [0-9*/,?-]+){5}$ ]]; then
   echo "[deploy] leasePeriodScanCron must be a six-field cron expression using digits and the characters * / , ? -" >&2
@@ -368,6 +380,7 @@ umask 077
   echo "TOSS_SECRET_KEY=${TOSS_SECRET_KEY}"
   echo "TOSS_WEBHOOK_SECRET=${TOSS_WEBHOOK_SECRET}"
   echo "SAIRO_BILLING_CHARGING_STARTED=${SAIRO_BILLING_CHARGING_STARTED}"
+  printf '%s\n' "${LAUNCH_ENV_LINES}"
   echo "SAIRO_MAIL_FROM=${SAIRO_MAIL_FROM}"
   echo "SAIRO_STORAGE_BUCKET=${SAIRO_STORAGE_BUCKET}"
   echo "SAIRO_TERMS_SOURCE_BASE_URL=${SAIRO_TERMS_SOURCE_BASE_URL}"
@@ -476,6 +489,16 @@ consent_rule_allows() {
     return 1
   fi
   return 0
+}
+
+launch_gate_allows() {
+  local tag="$1" label
+  label="$(docker image inspect --format "{{index .Config.Labels \"${LAUNCH_GATE_LABEL}\"}}" \
+    "${ECR_REPOSITORY_URI}:${tag}" 2>/dev/null || true)"
+  if [ "${label}" != "${LAUNCH_GATE_VALUE}" ]; then
+    echo "[deploy] ${tag} cannot enforce the external launch gates" >&2
+    return 1
+  fi
 }
 
 run_migration() {
@@ -795,6 +818,10 @@ if ! consent_rule_allows "${IMAGE_TAG}"; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current api container untouched" >&2
   exit 1
 fi
+if ! launch_gate_allows "${IMAGE_TAG}"; then
+  echo "[deploy] refusing ${IMAGE_TAG} before migration, current api container untouched" >&2
+  exit 1
+fi
 
 if ! run_migration "${IMAGE_TAG}"; then
   echo "[deploy] migration failed for ${IMAGE_TAG}, leaving current api container untouched" >&2
@@ -842,6 +869,12 @@ else
   fi
 fi
 TARGET_SERVICE=$(service_for_port "${TARGET_PORT}")
+
+if [ "${USE_BLUE_GREEN}" != "true" ] && [ -n "${PREVIOUS_TAG}" ] \
+  && ! launch_gate_allows "${PREVIOUS_TAG}"; then
+  echo "[deploy] initial launch-gate rollout requires blue/green, current api container untouched" >&2
+  exit 1
+fi
 
 # Whatever way the script ends after this point, nginx must not be left in the
 # maintenance state.
@@ -894,12 +927,15 @@ if [ "${USE_BLUE_GREEN}" = "true" ]; then
   if [ -n "${PREVIOUS_TAG}" ] && ! consent_rule_allows "${PREVIOUS_TAG}"; then
     echo "[deploy] ACTION REQUIRED: ${ACTIVE_SERVICE} serves ${PREVIOUS_TAG} without the purchase consent rule after migrations; redeploy a labelled image before the next renewal" >&2
   fi
+  if [ -n "${PREVIOUS_TAG}" ] && ! launch_gate_allows "${PREVIOUS_TAG}"; then
+    echo "[deploy] ACTION REQUIRED: ${PREVIOUS_TAG} never enabled the launch gates; keep external onboarding on hold" >&2
+  fi
   compose_run logs --tail 80 "${TARGET_SERVICE}" >&2 || true
   stop_service "${TARGET_SERVICE}" || true
   exit 1
 fi
 if [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ] \
-  && ! consent_rule_allows "${ROLLBACK_TAG}"; then
+  && { ! consent_rule_allows "${ROLLBACK_TAG}" || ! launch_gate_allows "${ROLLBACK_TAG}"; }; then
   echo "[deploy] automatic rollback to ${ROLLBACK_TAG} refused, ${IMAGE_TAG} is left running for inspection" >&2
   compose_run ps "${TARGET_SERVICE}" >&2 || true
   compose_run logs --tail 80 "${TARGET_SERVICE}" >&2 || true

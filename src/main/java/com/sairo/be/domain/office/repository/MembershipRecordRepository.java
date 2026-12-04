@@ -3,11 +3,15 @@ package com.sairo.be.domain.office.repository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.entity.OfficeMembershipStatus;
 import com.sairo.be.domain.office.entity.OfficeRequestSource;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -252,11 +256,19 @@ public class MembershipRecordRepository {
   }
 
   private void update(long id, Instant now, String assignments) {
-    jdbcClient
-        .sql("UPDATE office_membership SET " + assignments + BUMP + " WHERE id = :id")
-        .param("now", Timestamp.from(now))
-        .param("id", id)
-        .update();
+    try {
+      jdbcClient
+          .sql("UPDATE office_membership SET " + assignments + BUMP + " WHERE id = :id")
+          .param("now", Timestamp.from(now))
+          .param("id", id)
+          .update();
+    } catch (DataIntegrityViolationException exception) {
+      if (exception.getMostSpecificCause() instanceof SQLException cause
+          && "23P50".equals(cause.getSQLState())) {
+        throw new BusinessException(ErrorCode.OFFICE_SEAT_LIMIT_EXCEEDED);
+      }
+      throw exception;
+    }
   }
 
   private Row map(java.sql.ResultSet rs, int rowNumber) throws java.sql.SQLException {

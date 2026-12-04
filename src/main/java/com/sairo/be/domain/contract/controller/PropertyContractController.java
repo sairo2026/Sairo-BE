@@ -5,7 +5,9 @@ import com.sairo.be.domain.contract.dto.response.ContractStateResponse;
 import com.sairo.be.domain.contract.service.ContractCommandService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.context.annotation.Profile;
@@ -35,6 +37,7 @@ public class PropertyContractController {
   @Operation(
       summary = "계약 초안 저장",
       description = "거래유형과 담당자만 필수다. 당사자·체결일·금액·잔금 예정일·임대기간은 비워 둘 수 있다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/drafts")
   @ResponseStatus(HttpStatus.CREATED)
   public ContractStateResponse createDraft(
@@ -47,6 +50,7 @@ public class PropertyContractController {
   @Operation(
       summary = "계약 즉시 체결 등록",
       description = "체결에 필요한 값을 모두 갖춘 계약을 바로 체결 상태로 만든다. 같은 거래유형의 활성 거래제안은 완료가 된다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping
   @ResponseStatus(HttpStatus.CREATED)
   public ContractCreateResponse create(

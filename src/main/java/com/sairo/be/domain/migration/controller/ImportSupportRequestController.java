@@ -11,7 +11,9 @@ import com.sairo.be.domain.migration.dto.response.ImportSupportStatusResponse;
 import com.sairo.be.domain.migration.service.ImportSupportService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -44,6 +46,7 @@ public class ImportSupportRequestController {
       summary = "유료 이전 지원 신청",
       description =
           "업로드해 둔 이전 실행 단위(UPLOADED·MAPPING·PREVIEW)를 연결한다. 취소·거절 전까지 그 실행 단위는 직접 매핑·실행할 수 없다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping
   @RequiresAccess(AccessPermission.OWNER)
   public ImportSupportStatusResponse create(

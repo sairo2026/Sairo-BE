@@ -54,6 +54,7 @@ public enum ErrorCode {
   LAST_OWNER(HttpStatus.CONFLICT, "사무소의 유일한 대표 대상 처리"),
   LAST_LOGIN_METHOD(HttpStatus.CONFLICT, "마지막 로그인수단 해제 시도"),
   DEPUTY_QUOTA_EXCEEDED(HttpStatus.CONFLICT, "중개보조원 5배 한도 초과 승인"),
+  OFFICE_SEAT_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "사무소에 추가로 이용할 수 있는 사용자 정원이 없습니다."),
   TRANSFER_IN_PROGRESS(HttpStatus.CONFLICT, "대표 이전 중복·전제조건 실패"),
   TRANSFER_PRECONDITION_FAILED(HttpStatus.CONFLICT, "대표 이전 중복·전제조건 실패"),
   PROPERTY_ARCHIVED(HttpStatus.CONFLICT, "보관 매물 수정·거래제안 등록·수정·조율·계약 대상 시도"),
@@ -168,6 +169,7 @@ public enum ErrorCode {
   APPROVER_CLAIM_NOT_ALLOWED(
       HttpStatus.UNPROCESSABLE_CONTENT, "입력한 번호가 출입승인의 승인자 연락처와 맞지 않거나 연락처가 없는 출입승인"),
   BULK_LIMIT_EXCEEDED(HttpStatus.UNPROCESSABLE_CONTENT, "일괄 적용 출입승인이 20개를 넘음"),
+  FEATURE_NOT_OPEN(HttpStatus.FORBIDDEN, "현재 이용할 수 없는 기능입니다."),
   RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS, "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요."),
   LOGIN_LOCKED(HttpStatus.TOO_MANY_REQUESTS, "로그인이 일시적으로 제한되었습니다. 잠시 후 다시 시도해 주세요."),
   IMPORT_QUOTA_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "데이터 이전 월 5회 한도 초과"),

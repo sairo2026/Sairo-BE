@@ -18,7 +18,9 @@ import com.sairo.be.domain.migration.service.ImportRowResultService;
 import com.sairo.be.domain.migration.service.ImportUploadService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.support.IfMatchVersion;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -76,6 +78,7 @@ public class ImportBatchController {
   @Operation(
       summary = "이전 파일 업로드",
       description = "XLS·XLSX·CSV, 최대 20MB, 시트당 1만 행·100열. 수식·매크로·외부 링크는 실행하지 않고 저장된 값만 읽는다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
   @RequiresAccess(AccessPermission.OWNER)
   public ImportBatchStatusResponse upload(
@@ -103,6 +106,7 @@ public class ImportBatchController {
   @Operation(
       summary = "이전 대상 시트 변경",
       description = "UPLOADED·MAPPING·PREVIEW에서만 가능하다. If-Match에 현재 version을 보낸다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PutMapping("/{batchId}/sheet")
   @RequiresAccess(AccessPermission.OWNER)
   public ImportBatchStatusResponse selectSheet(
@@ -122,6 +126,7 @@ public class ImportBatchController {
   }
 
   @Operation(summary = "매핑 확정", description = "확정할 때마다 새 매핑 버전이 쌓인다. If-Match에 현재 version을 보낸다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PutMapping("/{batchId}/mapping")
   @RequiresAccess(AccessPermission.OWNER)
   public ImportMappingConfirmResponse confirmMapping(
@@ -144,6 +149,7 @@ public class ImportBatchController {
   }
 
   @Operation(summary = "이전 실행", description = "신규 생성과 기존 연결만 지원한다. 비동기로 처리되며 If-Match는 보내면 검사한다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/{batchId}/execute")
   @RequiresAccess(AccessPermission.OWNER)
   public ImportExecuteResponse execute(
@@ -166,6 +172,7 @@ public class ImportBatchController {
   }
 
   @Operation(summary = "실패한 줄만 다시 처리", description = "같은 실행 묶음 안에서 처리하며 월 실행 횟수를 쓰지 않는다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/{batchId}/retry-failed")
   @RequiresAccess(AccessPermission.OWNER)
   public ImportExecuteResponse retryFailed(
@@ -194,6 +201,7 @@ public class ImportBatchController {
   @Operation(
       summary = "실패한 줄 고치기",
       description = "완료되거나 실패로 끝난 묶음의 실패한 줄에 고친 값을 저장한다. 저장만 하며 이어서 실패한 줄만 다시 처리를 호출해야 반영된다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PutMapping("/{batchId}/rows/{rowNumber}/correction")
   @RequiresAccess(AccessPermission.OWNER)
   public ImportRowResultsResponse.Row correctRow(

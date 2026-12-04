@@ -8,7 +8,9 @@ import com.sairo.be.domain.customer.service.CustomerConsultationService;
 import com.sairo.be.domain.customer.service.CustomerMergeService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.support.IfMatchVersion;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -60,6 +62,7 @@ public class CustomerConsultationController {
   }
 
   @Operation(summary = "상담이력 등록", description = "작성자는 서버가 로그인한 구성원으로 기록한다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/customers/{customerId}/consultations")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   @ResponseStatus(HttpStatus.CREATED)
@@ -71,6 +74,7 @@ public class CustomerConsultationController {
   }
 
   @Operation(summary = "상담 정정", description = "If-Match에 상담 version을 보내고 이전 값은 정정 이력에 보존한다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PatchMapping("/customer-consultations/{consultationId}")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public CustomerConsultationResponse updateConsultation(

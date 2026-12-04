@@ -155,8 +155,10 @@ public class VisitWorkHookService implements VisitWorkHooks {
   }
 
   static String title(String propertyName) {
-    String name = propertyName == null ? "" : propertyName.strip();
-    String title = TITLE_PREFIX + name;
+    if (propertyName == null || propertyName.isBlank()) {
+      return "방문 안내";
+    }
+    String title = TITLE_PREFIX + propertyName.strip();
     return title.length() <= TaskService.TITLE_MAX
         ? title
         : title.substring(0, TaskService.TITLE_MAX);

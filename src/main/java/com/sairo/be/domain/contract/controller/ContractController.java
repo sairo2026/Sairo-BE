@@ -14,7 +14,9 @@ import com.sairo.be.domain.contract.service.ContractQueryService;
 import com.sairo.be.domain.contract.service.ContractStatusService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -94,6 +96,7 @@ public class ContractController {
   @Operation(
       summary = "계약 초안 수정",
       description = "보낸 필드만 바꾼다. 당사자 배열을 보내면 그쪽 당사자 전체를 바꾼다. If-Match에 현재 version을 보낸다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PatchMapping("/{contractId}/draft")
   public ContractStateResponse updateDraft(
       @PathVariable Long contractId,
@@ -123,6 +126,7 @@ public class ContractController {
   @Operation(
       summary = "체결 후 핵심정보 정정",
       description = "기준 버전, 사유, 효력시각과 현재 전체값을 보낸다. 이전 버전은 그대로 두고 새 버전을 더한다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/{contractId}/corrections")
   @ResponseStatus(HttpStatus.CREATED)
   public ContractRevisionResponse correct(
@@ -167,6 +171,7 @@ public class ContractController {
   }
 
   @Operation(summary = "재계약", description = "전세·월세만 된다. 직전 계약은 그대로 두고 새 체결 계약을 만든다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/{contractId}/renew")
   @ResponseStatus(HttpStatus.CREATED)
   public ContractRenewResponse renew(

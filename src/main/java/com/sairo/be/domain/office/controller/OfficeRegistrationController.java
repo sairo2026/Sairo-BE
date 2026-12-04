@@ -13,7 +13,9 @@ import com.sairo.be.domain.office.service.EvidenceSubmissionService;
 import com.sairo.be.domain.office.service.OfficeRegistrationService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -56,6 +58,7 @@ public class OfficeRegistrationController {
   }
 
   @Operation(summary = "사무소 등록 신청 작성", description = "작성 중 상태의 신청을 만든다. 증빙 제출이 성공해야 심사가 시작된다.")
+  @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/office-registrations")
   @ResponseStatus(HttpStatus.CREATED)
   public OfficeRegistrationCreateResponse create(
@@ -67,6 +70,7 @@ public class OfficeRegistrationController {
   @Operation(
       summary = "증빙서류 제출",
       description = "evidenceType과 file을 같은 순서로 반복해 보낸다. 성공하면 심사 중으로 전이한다.")
+  @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/office-registrations/{registrationId}/evidence")
   public OfficeRegistrationEvidenceResponse submitEvidence(
       @PathVariable Long registrationId,
@@ -94,6 +98,7 @@ public class OfficeRegistrationController {
   }
 
   @Operation(summary = "반려 재신청 시작", description = "반려된 신청을 해결됨으로 표시한다. 새 신청은 이어서 직접 작성한다.")
+  @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/office-registrations/{registrationId}/reapplication-start")
   public ReapplicationStartResponse startReapplication(
       @PathVariable Long registrationId, @AuthenticationPrincipal StaffPrincipal principal) {

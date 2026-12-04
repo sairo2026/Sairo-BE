@@ -19,6 +19,8 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.security.SecurityProperties;
+import com.sairo.be.global.security.access.LaunchAccess;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.PublicLinkTokenGenerator;
 import com.sairo.be.global.support.RateLimitRule;
@@ -127,6 +129,7 @@ public class CustomerVisitPortalService {
   private final PublicLinkTokenGenerator linkTokens;
   private final SecurityProperties properties;
   private final Clock clock;
+  private final LaunchAccess launchAccess;
 
   public CustomerVisitPortalService(
       PublicLinkResolver resolver,
@@ -147,7 +150,8 @@ public class CustomerVisitPortalService {
       TokenGenerator tokens,
       PublicLinkTokenGenerator linkTokens,
       SecurityProperties properties,
-      Clock clock) {
+      Clock clock,
+      LaunchAccess launchAccess) {
     this.resolver = resolver;
     this.coordinations = coordinations;
     this.links = links;
@@ -167,9 +171,11 @@ public class CustomerVisitPortalService {
     this.linkTokens = linkTokens;
     this.properties = properties;
     this.clock = clock;
+    this.launchAccess = launchAccess;
   }
 
   public SendResult sendCode(String linkToken, String clientIp) {
+    launchAccess.require(Feature.CUSTOMER_EMAIL_VERIFICATION);
     Scope scope = scope(linkToken, clientIp, true);
     if (scope.email() == null) throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     rateLimiter.hit(SEND_IP, clientIp);

@@ -39,6 +39,7 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/auth/signup/email", Set.of("201")),
           Map.entry("GET /api/auth/recovery-options", Set.of("200")),
           Map.entry("GET /api/terms", Set.of("200")),
+          Map.entry("GET /api/public/launch-availability", Set.of("200")),
           Map.entry("POST /api/me/terms-agreements", Set.of("204")),
           Map.entry("GET /api/me/terms-reconsent", Set.of("200")),
           Map.entry("POST /api/public/marketing-unsubscribe", Set.of("200")),
@@ -279,8 +280,7 @@ class OpenApiDocumentationTest {
               "POST /api/return-grants/{grantId}/visit-coordinations/{coordinationId}/cancel",
               Set.of("200")),
           Map.entry(
-              "POST"
-                  + " /api/return-grants/{grantId}/visit-coordinations/{coordinationId}/access-revocations",
+              "POST /api/return-grants/{grantId}/visit-coordinations/{coordinationId}/access-revocations",
               Set.of("200")),
           Map.entry(
               "PATCH /api/return-grants/{grantId}/visit-schedule-items/{itemId}/result",
@@ -306,6 +306,8 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/privacy-requests/{requestId}", Set.of("200")),
           Map.entry("POST /api/public/privacy-intakes", Set.of("201")),
           Map.entry("GET /api/billing/plans", Set.of("200")),
+          Map.entry("GET /api/billing/seat-plan-preview", Set.of("200")),
+          Map.entry("GET /api/subscriptions/seat-capacity", Set.of("200")),
           Map.entry("GET /api/subscriptions/current", Set.of("200")),
           Map.entry("POST /api/subscriptions/billing-key/session", Set.of("200")),
           Map.entry("POST /api/subscriptions/billing-key", Set.of("200")),
@@ -400,7 +402,8 @@ class OpenApiDocumentationTest {
               "GET /api/properties/{propertyId}/access-approvals/{approvalId}/approver-property-link",
               Set.of("200")),
           Map.entry(
-              "DELETE /api/properties/{propertyId}/access-approvals/{approvalId}/approver-property-link",
+              "DELETE"
+                  + " /api/properties/{propertyId}/access-approvals/{approvalId}/approver-property-link",
               Set.of("204")),
           Map.entry(
               "GET /api/properties/{propertyId}/access-approvals/{approvalId}/approver-conditions",
@@ -583,6 +586,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/exports/{exportId}", Set.of("200")),
           Map.entry("PUT /api/offices/current/export-policy", Set.of("200")),
           Map.entry("GET /api/home", Set.of("200")),
+          Map.entry("GET /api/home/calendar", Set.of("200")),
           Map.entry("GET /api/tasks", Set.of("200")),
           Map.entry("POST /api/tasks", Set.of("201")),
           Map.entry("PATCH /api/tasks/{taskId}", Set.of("200")),
