@@ -39,6 +39,7 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/auth/signup/email", Set.of("201")),
           Map.entry("GET /api/auth/recovery-options", Set.of("200")),
           Map.entry("GET /api/terms", Set.of("200")),
+          Map.entry("GET /api/public/launch-availability", Set.of("200")),
           Map.entry("POST /api/me/terms-agreements", Set.of("204")),
           Map.entry("GET /api/me/terms-reconsent", Set.of("200")),
           Map.entry("POST /api/public/marketing-unsubscribe", Set.of("200")),

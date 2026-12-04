@@ -70,7 +70,7 @@ public class EmailVerificationService {
     boolean recoveryOnly =
         purpose == EmailVerificationPurpose.SIGNUP && !launchAccess.availability().memberSignup();
     if (recoveryOnly) {
-      // This verification is also used to recover a previously registered account.
+      // ?? ?? ??? ?? ??? ????.
       if (!appUserRepository.existsByEmailAndEmailVerifiedAtIsNotNullAndAccountStatus(
           email, AccountStatus.ACTIVE)) {
         return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
