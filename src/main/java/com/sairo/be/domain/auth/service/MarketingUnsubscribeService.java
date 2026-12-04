@@ -54,7 +54,7 @@ public class MarketingUnsubscribeService {
     Long userId = tokens.verify(token).orElseThrow(this::invalidToken);
     AppUser user =
         appUserRepository
-            .findById(userId)
+            .findForUpdate(userId)
             .filter(AppUser::isActive)
             .orElseThrow(this::invalidToken);
     Instant now = clock.instant();

@@ -2,12 +2,18 @@ package com.sairo.be.domain.auth.repository;
 
 import com.sairo.be.domain.auth.entity.AccountStatus;
 import com.sairo.be.domain.auth.entity.AppUser;
+import jakarta.persistence.LockModeType;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface AppUserRepository extends JpaRepository<AppUser, Long> {
+
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("select u from AppUser u where u.id = :id")
+  Optional<AppUser> findForUpdate(@Param("id") Long id);
 
   Optional<AppUser> findByKakaoProviderKeyAndAccountStatus(
       String kakaoProviderKey, AccountStatus accountStatus);
