@@ -603,4 +603,67 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
     }
     mockMvc.perform(authedGet(path, null)).andExpect(status().isUnauthorized());
   }
+
+  @Test
+  void sharedVisitDoesNotExposeExternalPropertyNameOrAddressThroughAutomaticTask()
+      throws Exception {
+    SelectionFixture fixture = confirmed();
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = fixture.base().owner().office().getId();
+    long actor = fixture.base().owner().membership().getId();
+    long property = newProperty(cookieOf(other));
+    long candidate =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO visit_candidate_property
+              (coordination_id,office_id,property_id,property_office_id,sort_order)
+            VALUES (?,?,?,?,50) RETURNING id
+            """,
+            Long.class,
+            fixture.coordinationId(),
+            office,
+            property,
+            other.office().getId());
+    long item =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO visit_schedule_item
+              (coordination_id,office_id,candidate_property_id,scheduled_start_at,scheduled_end_at,sort_order)
+            VALUES (?,?,?,?,?,50) RETURNING id
+            """,
+            Long.class,
+            fixture.coordinationId(),
+            office,
+            candidate,
+            java.sql.Timestamp.from(at(today(), "11:00")),
+            java.sql.Timestamp.from(at(today(), "11:30")));
+    long taskId =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO task (office_id,title,assignee_membership_id,due_date,status,source_type,source_id)
+            VALUES (?,'방문 안내 · QA 외부 매물명',?,?,'TODO','VISIT',?) RETURNING id
+            """,
+            Long.class,
+            office,
+            actor,
+            today(),
+            item);
+
+    assertThat(taskColumn("title", taskId)).isEqualTo("방문 안내");
+    mockMvc
+        .perform(authedGet("/api/home/calendar?date=" + today(), fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.visits[0].scheduleItemId").value(item))
+        .andExpect(jsonPath("$.visits[0].propertyName").isEmpty())
+        .andExpect(jsonPath("$.tasks[0].title").value("방문 안내"));
+    mockMvc
+        .perform(authedGet("/api/home", fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.todayScheduledVisits[0].propertyAddress").value("방문 장소"))
+        .andExpect(jsonPath("$.openTasks[0].title").value("방문 안내"));
+    mockMvc
+        .perform(authedGet("/api/tasks", fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[?(@.taskId == '" + taskId + "')].title").value("방문 안내"));
+  }
 }

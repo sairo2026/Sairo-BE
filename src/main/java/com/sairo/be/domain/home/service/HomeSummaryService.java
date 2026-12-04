@@ -83,9 +83,7 @@ public class HomeSummaryService {
                         row.itemId(),
                         row.coordinationId(),
                         TimeRules.toDisplayOffset(row.startAt()),
-                        row.propertyAddress() == null || row.propertyAddress().isBlank()
-                            ? row.propertyName()
-                            : row.propertyAddress(),
+                        visitLocation(row.propertyAddress(), row.propertyName()),
                         row.customerName()))
             .toList();
 
@@ -159,6 +157,13 @@ public class HomeSummaryService {
     List<CalendarDay> result = new ArrayList<>();
     days.forEach((date, values) -> result.add(new CalendarDay(date, values[0], values[1])));
     return result;
+  }
+
+  private static String visitLocation(String address, String propertyName) {
+    if (address != null && !address.isBlank()) {
+      return address;
+    }
+    return propertyName == null || propertyName.isBlank() ? "방문 장소" : propertyName;
   }
 
   @Transactional(readOnly = true)

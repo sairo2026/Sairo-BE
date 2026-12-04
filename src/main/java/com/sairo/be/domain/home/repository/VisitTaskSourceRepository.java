@@ -39,8 +39,9 @@ public class VisitTaskSourceRepository {
                 + " vc.customer_id, vcp.property_id, vcp.property_office_id, p.name,"
                 + " si.scheduled_start_at, si.result FROM visit_schedule_item si JOIN"
                 + " visit_coordination vc ON vc.id = si.coordination_id JOIN"
-                + " visit_candidate_property vcp ON vcp.id = si.candidate_property_id JOIN property"
-                + " p ON p.id = vcp.property_id WHERE si.id = :id")
+                + " visit_candidate_property vcp ON vcp.id = si.candidate_property_id LEFT JOIN"
+                + " property p ON p.id = vcp.property_id AND p.office_id = si.office_id WHERE si.id"
+                + " = :id")
         .param("id", itemId)
         .query(
             (rs, rowNum) ->

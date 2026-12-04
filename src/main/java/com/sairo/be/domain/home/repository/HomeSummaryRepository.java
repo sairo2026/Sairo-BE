@@ -69,11 +69,11 @@ public class HomeSummaryRepository {
             "SELECT si.id, si.coordination_id, si.scheduled_start_at, p.address, p.name AS"
                 + " property_name, c.name AS customer_name FROM visit_schedule_item si JOIN"
                 + " visit_coordination vc ON vc.id = si.coordination_id JOIN"
-                + " visit_candidate_property vcp ON vcp.id = si.candidate_property_id JOIN property"
-                + " p ON p.id = vcp.property_id JOIN customer c ON c.id = vc.customer_id WHERE"
-                + " si.office_id = :office AND si.result = 'SCHEDULED' AND vc.status <>"
-                + " 'CANCELLED' AND si.scheduled_start_at >= :from AND si.scheduled_start_at <"
-                + " :to"
+                + " visit_candidate_property vcp ON vcp.id = si.candidate_property_id LEFT JOIN"
+                + " property p ON p.id = vcp.property_id AND p.office_id = si.office_id JOIN"
+                + " customer c ON c.id = vc.customer_id AND c.office_id = si.office_id WHERE"
+                + " si.office_id = :office AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'"
+                + " AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
                 + managerClause(manager)
                 + " ORDER BY si.scheduled_start_at, si.id")
         .params(scope(officeId, manager))
