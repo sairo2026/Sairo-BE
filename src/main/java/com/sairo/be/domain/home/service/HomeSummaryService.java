@@ -1,5 +1,6 @@
 package com.sairo.be.domain.home.service;
 
+import com.sairo.be.domain.home.dto.response.HomeCalendarResponse;
 import com.sairo.be.domain.home.dto.response.HomeSummaryResponse;
 import com.sairo.be.domain.home.dto.response.HomeSummaryResponse.CalendarDay;
 import com.sairo.be.domain.home.dto.response.HomeSummaryResponse.FollowupTask;
@@ -10,6 +11,8 @@ import com.sairo.be.domain.home.dto.response.HomeSummaryResponse.VisitRequestSum
 import com.sairo.be.domain.home.repository.HomeSummaryRepository;
 import com.sairo.be.domain.home.repository.HomeSummaryRepository.DayCount;
 import com.sairo.be.domain.home.repository.NotificationRepository;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.TimeRules;
@@ -80,9 +83,7 @@ public class HomeSummaryService {
                         row.itemId(),
                         row.coordinationId(),
                         TimeRules.toDisplayOffset(row.startAt()),
-                        row.propertyAddress() == null || row.propertyAddress().isBlank()
-                            ? row.propertyName()
-                            : row.propertyAddress(),
+                        visitLocation(row.propertyAddress(), row.propertyName()),
                         row.customerName()))
             .toList();
 
@@ -156,5 +157,54 @@ public class HomeSummaryService {
     List<CalendarDay> result = new ArrayList<>();
     days.forEach((date, values) -> result.add(new CalendarDay(date, values[0], values[1])));
     return result;
+  }
+
+  private static String visitLocation(String address, String propertyName) {
+    if (address != null && !address.isBlank()) {
+      return address;
+    }
+    return propertyName == null || propertyName.isBlank() ? "방문 장소" : propertyName;
+  }
+
+  @Transactional(readOnly = true)
+  public HomeCalendarResponse dailyCalendar(StaffPrincipal principal, LocalDate date) {
+    if (date.getYear() < 1 || date.getYear() > 9999) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    boolean deputy = principal.role() == StaffRole.DEPUTY;
+    Long office = principal.officeId();
+    Long scope = deputy ? principal.membershipId() : null;
+    var visits =
+        repository
+            .calendarVisits(
+                office,
+                scope,
+                TimeRules.startOfDisplayDay(date),
+                TimeRules.endOfDisplayDayExclusive(date))
+            .stream()
+            .map(
+                row ->
+                    new HomeCalendarResponse.Visit(
+                        row.itemId(),
+                        row.coordinationId(),
+                        TimeRules.toDisplayOffset(row.startAt()),
+                        TimeRules.toDisplayOffset(row.endAt()),
+                        row.propertyName(),
+                        row.status()))
+            .toList();
+    var tasks =
+        repository.calendarTasks(office, scope, date, deputy).stream()
+            .map(
+                row ->
+                    new HomeCalendarResponse.Task(
+                        row.id(),
+                        row.title(),
+                        row.dueDate(),
+                        row.dueTime(),
+                        row.sourceType(),
+                        row.sourceId()))
+            .toList();
+    return new HomeCalendarResponse(
+        date, calendar(office, scope, deputy, YearMonth.from(date)), visits, tasks);
   }
 }
