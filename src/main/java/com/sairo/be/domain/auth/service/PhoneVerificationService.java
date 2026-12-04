@@ -2,7 +2,9 @@ package com.sairo.be.domain.auth.service;
 
 import com.sairo.be.domain.auth.dto.response.PhoneVerifyResponse;
 import com.sairo.be.domain.auth.dto.response.VerificationSendResponse;
+import com.sairo.be.domain.auth.entity.AccountStatus;
 import com.sairo.be.domain.auth.entity.PhoneVerificationPurpose;
+import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
@@ -14,7 +16,6 @@ import com.sairo.be.global.security.SignedTicketService;
 import com.sairo.be.global.security.SignedTicketService.IssuedTicket;
 import com.sairo.be.global.security.TicketType;
 import com.sairo.be.global.security.access.LaunchAccess;
-import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.PhoneNumbers;
 import com.sairo.be.global.support.PhoneVerificationRequirement;
@@ -55,6 +56,7 @@ public class PhoneVerificationService {
   private final SecurityProperties properties;
   private final Clock clock;
   private final LaunchAccess launchAccess;
+  private final AppUserRepository appUserRepository;
 
   public PhoneVerificationService(
       StringRedisTemplate redis,
@@ -65,7 +67,8 @@ public class PhoneVerificationService {
       TokenGenerator tokenGenerator,
       SecurityProperties properties,
       Clock clock,
-      LaunchAccess launchAccess) {
+      LaunchAccess launchAccess,
+      AppUserRepository appUserRepository) {
     this.redis = redis;
     this.smsSender = smsSender;
     this.requirement = requirement;
@@ -75,17 +78,24 @@ public class PhoneVerificationService {
     this.properties = properties;
     this.clock = clock;
     this.launchAccess = launchAccess;
+    this.appUserRepository = appUserRepository;
   }
 
   public VerificationSendResponse send(
       Long currentUserId, String rawPhone, PhoneVerificationPurpose purpose, String clientIp) {
-    requireSignupOpen(purpose);
     requirement.requireSmsAvailable();
     String phone = requirePhone(rawPhone);
     requireLoginForChange(currentUserId, purpose);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_IP_HOURLY, clientIp);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_INTERVAL, phone);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_HOURLY, phone);
+
+    if (purpose == PhoneVerificationPurpose.SIGNUP
+        && !launchAccess.availability().memberSignup()
+        && !appUserRepository.existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
+            phone, AccountStatus.ACTIVE)) {
+      return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
+    }
 
     String code = tokenGenerator.numericCode(6);
     String key = key(phone, purpose);
@@ -111,7 +121,6 @@ public class PhoneVerificationService {
       PhoneVerificationPurpose purpose,
       String code,
       String clientIp) {
-    requireSignupOpen(purpose);
     String phone = requirePhone(rawPhone);
     requireLoginForChange(currentUserId, purpose);
     rateLimiter.hit(AuthRateLimits.PHONE_VERIFY_IP, clientIp);
@@ -161,12 +170,6 @@ public class PhoneVerificationService {
                     List.of(
                         new FieldErrorItem(
                             "phone", FieldErrorCode.INVALID_FORMAT, "휴대폰 번호 형식이 올바르지 않습니다."))));
-  }
-
-  private void requireSignupOpen(PhoneVerificationPurpose purpose) {
-    if (purpose == PhoneVerificationPurpose.SIGNUP) {
-      launchAccess.require(Feature.MEMBER_SIGNUP);
-    }
   }
 
   private void requireLoginForChange(Long currentUserId, PhoneVerificationPurpose purpose) {

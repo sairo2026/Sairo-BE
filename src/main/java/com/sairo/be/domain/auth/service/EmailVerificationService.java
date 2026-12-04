@@ -2,6 +2,7 @@ package com.sairo.be.domain.auth.service;
 
 import com.sairo.be.domain.auth.dto.response.EmailVerifyResponse;
 import com.sairo.be.domain.auth.dto.response.VerificationSendResponse;
+import com.sairo.be.domain.auth.entity.AccountStatus;
 import com.sairo.be.domain.auth.entity.EmailVerificationPurpose;
 import com.sairo.be.domain.auth.entity.EmailVerificationToken;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
@@ -11,6 +12,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.SignedTicketService;
 import com.sairo.be.global.security.SignedTicketService.IssuedTicket;
 import com.sairo.be.global.security.TicketType;
+import com.sairo.be.global.security.access.LaunchAccess;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.RequestRateLimiter;
 import java.time.Clock;
@@ -35,6 +37,7 @@ public class EmailVerificationService {
   private final SignedTicketService ticketService;
   private final RequestRateLimiter rateLimiter;
   private final Clock clock;
+  private final LaunchAccess launchAccess;
 
   public EmailVerificationService(
       AppUserRepository appUserRepository,
@@ -43,7 +46,8 @@ public class EmailVerificationService {
       AuthMailComposer mailComposer,
       SignedTicketService ticketService,
       RequestRateLimiter rateLimiter,
-      Clock clock) {
+      Clock clock,
+      LaunchAccess launchAccess) {
     this.appUserRepository = appUserRepository;
     this.tokenRepository = tokenRepository;
     this.tokenIssuer = tokenIssuer;
@@ -51,6 +55,7 @@ public class EmailVerificationService {
     this.ticketService = ticketService;
     this.rateLimiter = rateLimiter;
     this.clock = clock;
+    this.launchAccess = launchAccess;
   }
 
   public static String normalizeEmail(String email) {
@@ -62,7 +67,15 @@ public class EmailVerificationService {
     String email = normalizeEmail(rawEmail);
     rateLimiter.hit(AuthRateLimits.EMAIL_SEND_INTERVAL, email);
     rateLimiter.hit(AuthRateLimits.EMAIL_SEND_HOURLY, email);
-    if (appUserRepository.existsByEmail(email)) {
+    boolean recoveryOnly =
+        purpose == EmailVerificationPurpose.SIGNUP && !launchAccess.availability().memberSignup();
+    if (recoveryOnly) {
+      // This verification is also used to recover a previously registered account.
+      if (!appUserRepository.existsByEmailAndEmailVerifiedAtIsNotNullAndAccountStatus(
+          email, AccountStatus.ACTIVE)) {
+        return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
+      }
+    } else if (appUserRepository.existsByEmail(email)) {
       throw new BusinessException(ErrorCode.EMAIL_ALREADY_REGISTERED);
     }
     String token = tokenIssuer.issue(userId, email, purpose);

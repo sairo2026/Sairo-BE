@@ -135,7 +135,6 @@ public class AuthSessionController {
 
   @Operation(summary = "이메일 인증 링크 발송", description = "회원가입용 이메일 인증 링크를 발송한다.")
   @RequiresAccess(AccessPermission.PUBLIC)
-  @RequiresLaunchFeature(Feature.MEMBER_SIGNUP)
   @PostMapping("/signup/email/verification")
   @ResponseStatus(HttpStatus.ACCEPTED)
   public VerificationSendResponse sendSignupEmailVerification(
@@ -146,7 +145,6 @@ public class AuthSessionController {
 
   @Operation(summary = "이메일 인증 완료", description = "인증 토큰을 소진하고 서명된 이메일 인증 티켓을 발급한다.")
   @RequiresAccess(AccessPermission.PUBLIC)
-  @RequiresLaunchFeature(Feature.MEMBER_SIGNUP)
   @PostMapping("/signup/email/verify")
   public EmailVerifyResponse verifySignupEmail(
       @Valid @RequestBody EmailVerifyRequest request, HttpServletRequest httpRequest) {
