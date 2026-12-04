@@ -72,7 +72,11 @@ public class AccountSettingsService {
   @Transactional
   public NotificationPreferenceUpdateResponse updateNotificationPreferences(
       Long userId, Map<String, Boolean> requested) {
-    AppUser user = activeUser(userId);
+    AppUser user =
+        appUserRepository
+            .findForUpdate(userId)
+            .filter(AppUser::isActive)
+            .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHENTICATED));
     Instant now = clock.instant();
     for (Map.Entry<String, Boolean> entry : requested.entrySet()) {
       NotificationChannel channel = parseChannel(entry.getKey());

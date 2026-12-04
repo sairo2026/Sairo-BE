@@ -129,6 +129,7 @@ public class TermsAgreementService {
         && request.consentPath() != ConsentPath.RECONSENT) {
       throw invalid("consentPath", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 동의 경로입니다.");
     }
+    AppUser user = appUserRepository.findForUpdate(userId).orElseThrow(this::unauthenticated);
     TermsVersionView current =
         termsCatalogService
             .findInForceByCode(request.termsCode())
@@ -140,7 +141,6 @@ public class TermsAgreementService {
       }
       throw invalid("termsCode", FieldErrorCode.NOT_ALLOWED, "동의 대상이 아닌 항목입니다.");
     }
-    AppUser user = appUserRepository.findById(userId).orElseThrow(this::unauthenticated);
     Instant now = clock.instant();
     boolean agreed = request.agreed();
     if (!agreed) {
