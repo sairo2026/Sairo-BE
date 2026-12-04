@@ -1,7 +1,5 @@
 package com.sairo.be.domain.property.service;
 
-import com.sairo.be.domain.auth.service.OfficeReturnPeriod;
-import com.sairo.be.domain.auth.service.OfficeReturnPeriod.DownloadWindow;
 import com.sairo.be.domain.property.entity.FieldType;
 import com.sairo.be.domain.property.entity.NumberKind;
 import com.sairo.be.domain.property.entity.Property;
@@ -16,6 +14,8 @@ import com.sairo.be.domain.property.repository.PropertyFieldValueRepository;
 import com.sairo.be.domain.property.repository.PropertyPhotoRepository;
 import com.sairo.be.domain.property.repository.PropertyReadRepository;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.OfficeReturnPeriod;
+import com.sairo.be.global.port.OfficeReturnPeriod.DownloadWindow;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;

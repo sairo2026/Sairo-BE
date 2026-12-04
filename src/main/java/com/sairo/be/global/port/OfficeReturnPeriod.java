@@ -1,37 +1,16 @@
-package com.sairo.be.domain.auth.service;
+package com.sairo.be.global.port;
 
-import com.sairo.be.domain.auth.repository.AccessContextQueryRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.port.ObjectStorage.DownloadDeadlineExceededException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
-import org.springframework.context.annotation.Profile;
-import org.springframework.stereotype.Component;
 
-@Profile("!migrate")
-@Component
-public class OfficeReturnPeriod {
-  private final AccessContextQueryRepository queryRepository;
+public interface OfficeReturnPeriod {
+  Optional<Instant> deadline(Long officeId);
 
-  public OfficeReturnPeriod(AccessContextQueryRepository queryRepository) {
-    this.queryRepository = queryRepository;
-  }
-
-  Optional<Instant> deadline(Long officeId) {
-    return queryRepository
-        .findSubscription(officeId)
-        .filter(subscription -> "ENDED".equals(subscription.status()))
-        .map(
-            subscription ->
-                subscription.endedAt() == null
-                    ? Instant.MIN
-                    : subscription.endedAt().plus(AccessContextService.RETURN_PERIOD));
-  }
-
-  public DownloadWindow downloadWindow(Long officeId, Instant now, Duration normalTtl) {
+  default DownloadWindow downloadWindow(Long officeId, Instant now, Duration normalTtl) {
     Instant normalExpiry = now.plus(normalTtl);
     Optional<Instant> limit = deadline(officeId);
     if (limit.isEmpty()) {
@@ -45,7 +24,7 @@ public class OfficeReturnPeriod {
     return new DownloadWindow(now, end, true);
   }
 
-  public record DownloadWindow(Instant issuedAt, Instant expiresAt, boolean returnLimited) {
+  record DownloadWindow(Instant issuedAt, Instant expiresAt, boolean returnLimited) {
     public String issueUrl(ObjectStorage storage, String key) {
       if (!returnLimited) {
         return storage.issueDownloadUrl(key, Duration.between(issuedAt, expiresAt)).toString();

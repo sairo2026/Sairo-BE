@@ -1,7 +1,5 @@
 package com.sairo.be.domain.contract.service;
 
-import com.sairo.be.domain.auth.service.OfficeReturnPeriod;
-import com.sairo.be.domain.auth.service.OfficeReturnPeriod.DownloadWindow;
 import com.sairo.be.domain.contract.dto.response.ContractDocumentResponse;
 import com.sairo.be.domain.contract.entity.ContractRow;
 import com.sairo.be.domain.contract.repository.ContractDocumentRepository;
@@ -17,6 +15,8 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.OfficeReturnPeriod;
+import com.sairo.be.global.port.OfficeReturnPeriod.DownloadWindow;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import java.io.IOException;

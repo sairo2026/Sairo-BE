@@ -1,7 +1,5 @@
 package com.sairo.be.domain.migration.service;
 
-import com.sairo.be.domain.auth.service.OfficeReturnPeriod;
-import com.sairo.be.domain.auth.service.OfficeReturnPeriod.DownloadWindow;
 import com.sairo.be.domain.migration.dto.request.ExportCreateRequest;
 import com.sairo.be.domain.migration.dto.request.ExportPolicyUpdateRequest;
 import com.sairo.be.domain.migration.dto.response.ExportAllowedTablesResponse;
@@ -13,6 +11,8 @@ import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository.Row;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.OfficeReturnPeriod;
+import com.sairo.be.global.port.OfficeReturnPeriod.DownloadWindow;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.security.StepUpState;
