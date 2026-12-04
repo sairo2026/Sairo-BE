@@ -15,6 +15,8 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.OfficeReturnPeriod;
+import com.sairo.be.global.port.OfficeReturnPeriod.DownloadWindow;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import java.io.IOException;
@@ -63,18 +65,21 @@ public class ContractDocumentService {
   private final ContractDocumentRepository documents;
   private final ContractSupport support;
   private final ObjectStorage storage;
+  private final OfficeReturnPeriod returnPeriod;
 
   public ContractDocumentService(
       ContractRepository contracts,
       ContractHistoryRepository histories,
       ContractDocumentRepository documents,
       ContractSupport support,
-      ObjectStorage storage) {
+      ObjectStorage storage,
+      OfficeReturnPeriod returnPeriod) {
     this.contracts = contracts;
     this.histories = histories;
     this.documents = documents;
     this.support = support;
     this.storage = storage;
+    this.returnPeriod = returnPeriod;
   }
 
   @Transactional
@@ -122,12 +127,12 @@ public class ContractDocumentService {
         documents
             .find(contractId, documentId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    Instant now = support.now();
-    String url = storage.issueDownloadUrl(document.objectKey(), DOWNLOAD_TTL).toString();
+    DownloadWindow window =
+        returnPeriod.downloadWindow(principal.officeId(), support.now(), DOWNLOAD_TTL);
     return new ContractDocumentResponse.DocumentDownload(
         document.id(),
-        url,
-        TimeRules.toDisplayOffset(now.plus(DOWNLOAD_TTL)),
+        window.issueUrl(storage, document.objectKey()),
+        TimeRules.toDisplayOffset(window.expiresAt()),
         row.officeId(),
         row.version());
   }

@@ -160,8 +160,10 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
       return;
     }
     jdbcTemplate.update(
-        "INSERT INTO subscription (office_id, plan, status) VALUES (?, 'SOLO', ?)",
+        "INSERT INTO subscription (office_id, plan, status, ended_at)"
+            + " VALUES (?, 'SOLO', ?, CASE WHEN ? = 'ENDED' THEN now() END)",
         officeId,
+        status,
         status);
   }
 
@@ -185,6 +187,33 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           .perform(jsonPostAs("/api/notifications/read-all", "", cookie))
           .andExpect(status().isNoContent());
     }
+  }
+
+  @Test
+  void 반환_기간이_끝나면_업무_조회와_내보내기를_차단하고_계정과_결제_조회는_유지한다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long officeId = owner.office().getId();
+    String export = "{\"scope\":\"TABLES\",\"tables\":[\"CUSTOMER\"]}";
+    setSubscription(officeId, "PAST_DUE_RESTRICTED");
+    mockMvc.perform(jsonPostAs("/api/exports", export, cookie)).andExpect(status().isCreated());
+
+    setSubscription(officeId, "ENDED");
+    jdbcTemplate.update(
+        "UPDATE subscription SET ended_at = now() - interval '29 days' WHERE office_id = ?",
+        officeId);
+
+    mockMvc.perform(authedGet("/api/tasks", cookie)).andExpect(status().isOk());
+    mockMvc.perform(jsonPostAs("/api/exports", export, cookie)).andExpect(status().isCreated());
+
+    jdbcTemplate.update(
+        "UPDATE subscription SET ended_at = now() - interval '31 days' WHERE office_id = ?",
+        officeId);
+    assertError(mockMvc.perform(authedGet("/api/tasks", cookie)), ErrorCode.FORBIDDEN);
+    assertError(mockMvc.perform(authedGet("/api/exports", cookie)), ErrorCode.FORBIDDEN);
+    assertError(mockMvc.perform(jsonPostAs("/api/exports", export, cookie)), ErrorCode.FORBIDDEN);
+    mockMvc.perform(authedGet("/api/subscriptions/current", cookie)).andExpect(status().isOk());
+    mockMvc.perform(authedGet("/api/me", cookie)).andExpect(status().isOk());
   }
 
   @Test
