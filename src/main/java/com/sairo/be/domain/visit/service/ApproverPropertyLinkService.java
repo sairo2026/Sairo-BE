@@ -7,6 +7,7 @@ import com.sairo.be.domain.visit.entity.PropertyAccessApproval;
 import com.sairo.be.domain.visit.entity.VisitApproverPropertyLink;
 import com.sairo.be.domain.visit.repository.VisitApproverPropertyLinkRepository;
 import com.sairo.be.domain.visit.repository.VisitReviewRepository;
+import com.sairo.be.global.config.VisitReviewProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -35,6 +36,7 @@ public class ApproverPropertyLinkService {
   private final PublicLinkIssuer linkIssuer;
   private final RetentionRuleLookup retentionRules;
   private final VisitReviewRepository reviewRepository;
+  private final VisitReviewProperties reviewPolicy;
   private final Clock clock;
 
   public ApproverPropertyLinkService(
@@ -43,12 +45,14 @@ public class ApproverPropertyLinkService {
       PublicLinkIssuer linkIssuer,
       RetentionRuleLookup retentionRules,
       VisitReviewRepository reviewRepository,
+      VisitReviewProperties reviewPolicy,
       Clock clock) {
     this.access = access;
     this.linkRepository = linkRepository;
     this.linkIssuer = linkIssuer;
     this.retentionRules = retentionRules;
     this.reviewRepository = reviewRepository;
+    this.reviewPolicy = reviewPolicy;
     this.clock = clock;
   }
 
@@ -59,7 +63,8 @@ public class ApproverPropertyLinkService {
     PropertyAccessApproval approval = access.lock(principal, propertyId, approvalId);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     Optional<Instant> reviewDeadline =
-        approval.isPrimary()
+        reviewPolicy.enabled()
+                && approval.isPrimary()
                 && approval.getRevokedAt() == null
                 && approval.getAnonymizedAt() == null
             ? reviewRepository.latestPendingDeadline(approvalId, now)
