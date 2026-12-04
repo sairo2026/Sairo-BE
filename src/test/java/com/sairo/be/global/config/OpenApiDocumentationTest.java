@@ -583,6 +583,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/exports/{exportId}", Set.of("200")),
           Map.entry("PUT /api/offices/current/export-policy", Set.of("200")),
           Map.entry("GET /api/home", Set.of("200")),
+          Map.entry("GET /api/home/calendar", Set.of("200")),
           Map.entry("GET /api/tasks", Set.of("200")),
           Map.entry("POST /api/tasks", Set.of("201")),
           Map.entry("PATCH /api/tasks/{taskId}", Set.of("200")),
