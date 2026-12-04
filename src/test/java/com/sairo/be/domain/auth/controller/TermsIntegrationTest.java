@@ -5,6 +5,7 @@ import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -15,10 +16,10 @@ import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TermsFixtures;
 import jakarta.servlet.http.Cookie;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
@@ -59,21 +60,39 @@ class TermsIntegrationTest extends AuthIntegrationTestBase {
   }
 
   private void runConcurrently(Callable<Void> left, Callable<Void> right) throws Exception {
-    CountDownLatch start = new CountDownLatch(1);
-    try (var executor = Executors.newFixedThreadPool(2)) {
-      var first =
-          executor.submit(
-              () -> {
-                assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
-                return left.call();
-              });
-      var second =
-          executor.submit(
-              () -> {
-                assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
-                return right.call();
-              });
-      start.countDown();
+    try (var executor = Executors.newFixedThreadPool(2);
+        var blocker = jdbcTemplate.getDataSource().getConnection();
+        var control = blocker.createStatement()) {
+      blocker.setAutoCommit(false);
+      // Keep the first consent insert pending until both requests are blocked in PostgreSQL.
+      control.execute("LOCK TABLE terms_agreement IN SHARE MODE");
+      var first = executor.submit(left);
+      var second = executor.submit(right);
+      try {
+        await()
+            .pollInSameThread()
+            .atMost(Duration.ofSeconds(15))
+            .until(
+                () -> {
+                  try (var waiting =
+                      control.executeQuery(
+                          """
+                          WITH RECURSIVE blocked(pid) AS (
+                            SELECT pg_backend_pid()
+                            UNION
+                            SELECT waiting.pid
+                            FROM blocked
+                            JOIN (SELECT DISTINCT pid FROM pg_locks WHERE NOT granted) waiting
+                              ON blocked.pid = ANY(pg_blocking_pids(waiting.pid))
+                          )
+                          SELECT count(*) FROM blocked WHERE pid <> pg_backend_pid()
+                          """)) {
+                    return waiting.next() && waiting.getInt(1) >= 2;
+                  }
+                });
+      } finally {
+        blocker.rollback();
+      }
       first.get(20, TimeUnit.SECONDS);
       second.get(20, TimeUnit.SECONDS);
     }
