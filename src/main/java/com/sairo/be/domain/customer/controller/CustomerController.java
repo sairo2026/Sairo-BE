@@ -104,6 +104,7 @@ public class CustomerController {
   }
 
   @Operation(summary = "고객 기본정보 수정", description = "If-Match에 현재 고객 version을 보낸다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PatchMapping("/{customerId}")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public CustomerDetailResponse update(

@@ -129,10 +129,17 @@ class LaunchAccessIntegrationTest extends VisitIntegrationTestBase {
     assertError(
         mockMvc.perform(jsonPostAs("/api/customers", "{}", session)), ErrorCode.FEATURE_NOT_OPEN);
     long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "QA Guest");
+    assertError(
+        mockMvc.perform(jsonPatchAs("/api/customers/" + customer, "{}", session, 1)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    long property = newProperty(session);
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/properties/" + property + "/contracts", "{}", session)),
+        ErrorCode.FEATURE_NOT_OPEN);
     jdbcTemplate.update("UPDATE customer SET email = ? WHERE id = ?", "qa@example.test", customer);
     LocalDate start = today().plusDays(10);
     long coordination =
-        createCoordination(session, customer, null, start, start.plusDays(10), newProperty(session))
+        createCoordination(session, customer, null, start, start.plusDays(10), property)
             .get("coordinationId")
             .longValue();
     String link = "/api/public/customer-visit-links/" + issueToken(session, coordination);

@@ -9,7 +9,9 @@ import com.sairo.be.domain.customer.service.CustomerQueryService;
 import com.sairo.be.domain.customer.service.DemandConditionService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.support.IfMatchVersion;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -47,6 +49,7 @@ public class CustomerRelationController {
   }
 
   @Operation(summary = "매물에 소유자·점유자 연결")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/properties/{propertyId}/owner-occupants")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   @ResponseStatus(HttpStatus.CREATED)
@@ -58,6 +61,7 @@ public class CustomerRelationController {
   }
 
   @Operation(summary = "소유·점유 관계 종료일 수정", description = "If-Match에 고객 version을 보낸다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PatchMapping("/owner-occupants/{linkId}")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public OwnerOccupantResponse updateOwnerOccupant(
@@ -69,6 +73,7 @@ public class CustomerRelationController {
   }
 
   @Operation(summary = "관심 매물 관계 등록")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/customers/{customerId}/property-interests")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   @ResponseStatus(HttpStatus.CREATED)
@@ -80,6 +85,7 @@ public class CustomerRelationController {
   }
 
   @Operation(summary = "관심 매물 관계 종료일·메모 수정", description = "If-Match에 고객 version을 보낸다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PatchMapping("/customer-property-interests/{interestId}")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public PropertyInterestResponse updateInterest(
@@ -91,6 +97,7 @@ public class CustomerRelationController {
   }
 
   @Operation(summary = "수요 고객 희망조건 등록")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/customers/{customerId}/demand-conditions")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   @ResponseStatus(HttpStatus.CREATED)
@@ -102,6 +109,7 @@ public class CustomerRelationController {
   }
 
   @Operation(summary = "희망조건 수정", description = "If-Match에 고객 version을 보낸다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PatchMapping("/demand-conditions/{conditionId}")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public DemandConditionResponse updateDemandCondition(

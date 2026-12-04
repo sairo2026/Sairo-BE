@@ -10,7 +10,9 @@ import com.sairo.be.domain.contract.service.ContractFollowupService;
 import com.sairo.be.domain.contract.service.ContractPaymentService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.support.IfMatchVersion;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -60,6 +62,7 @@ public class ContractRecordController {
       description =
           "멀티파트로 file과 contractRevisionId, documentType, writtenDate, deliveredDate,"
               + " datePendingReason, piiReviewed(true만), piiMaskingConfirmed를 보낸다. 체결 뒤에만 올린다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping(
       value = "/api/contracts/{contractId}/documents",
       consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -73,6 +76,7 @@ public class ContractRecordController {
   }
 
   @Operation(summary = "서류 정정본 업로드", description = "기존 서류는 그대로 두고 다음 버전으로 더한다. 서류 종류는 원래 서류를 따른다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping(
       value = "/api/contracts/{contractId}/documents/{documentId}/revision",
       consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
