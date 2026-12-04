@@ -39,6 +39,7 @@ import com.sairo.be.domain.billing.service.TaxRecipientService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -57,6 +58,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -165,13 +167,17 @@ public class BillingController {
 
   @Operation(
       summary = "구독 구매 동의",
-      description = "미리보기 값을 확인받아 동의 이벤트와 구독 구매 동의를 함께 저장한다. 동의는 청구가 아니다.")
+      description =
+          "미리보기 값을 확인받아 동의 이벤트와 구독 구매 동의를 함께 저장한다."
+              + " 24시간 이내 같은 Idempotency-Key와 요청으로 재전송하면 기존 동의 응답을 반환한다."
+              + " 동의는 청구가 아니다.")
   @PostMapping("/subscriptions/purchase-consent")
   @RequiresAccess(AccessPermission.OWNER)
   public SubscriptionPurchaseConsentResponse recordPurchaseConsent(
       @Valid @RequestBody SubscriptionPurchaseConsentRequest request,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return consentService.record(principal, request);
+    return consentService.record(principal, request, idempotencyKey);
   }
 
   @Operation(summary = "청구서 목록", description = "자기 사무소의 청구서를 최신 청구 기간 순으로 돌려준다.")

@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.BillingFixtures;
@@ -272,6 +273,74 @@ class PurchaseConsentIntegrationTest extends BillingIntegrationTestBase {
         .perform(getRequest("/api/subscriptions/current").apply(cookie))
         .andExpect(jsonPath("$.readiness.hasValidConsent").value(true))
         .andExpect(jsonPath("$.status").value("TRIAL"));
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM billing_invoice", Integer.class))
+        .isZero();
+  }
+
+  @Test
+  void 구매_동의_재전송은_응답을_재사용하고_새_동의만_별도로_기록한다() throws Exception {
+    TestData.Staff owner = trialOwner(Instant.now().plus(40, ChronoUnit.DAYS));
+    Cookie cookie = cookieOf(owner);
+    JsonNode preview = preview(cookie);
+    String body = consentBody(preview);
+    String key = "purchase-consent-first";
+    JsonNode original =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    postRequest(CONSENT_URL, body)
+                        .apply(cookie)
+                        .header(IdempotentRequests.HEADER, key))
+                .andExpect(status().isOk())
+                .andReturn());
+    JsonNode replay =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    postRequest(CONSENT_URL, body)
+                        .apply(cookie)
+                        .header(IdempotentRequests.HEADER, key))
+                .andExpect(status().isOk())
+                .andReturn());
+    assertThat(replay).isEqualTo(original);
+    assertError(
+        mockMvc.perform(
+            postRequest(CONSENT_URL, consentBody(preview, values -> with(values, "memberCount", 2)))
+                .apply(cookie)
+                .header(IdempotentRequests.HEADER, key)),
+        ErrorCode.INVALID_REQUEST);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM terms_agreement WHERE consent_path = 'PURCHASE_CONSENT'",
+                Integer.class))
+        .isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM subscription_purchase_consent", Integer.class))
+        .isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT response_status FROM idempotency_record WHERE idempotency_key = ?",
+                Integer.class,
+                key))
+        .isEqualTo(200);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT version FROM subscription WHERE office_id = ?",
+                Long.class,
+                owner.office().getId()))
+        .isEqualTo(2L);
+
+    mockMvc
+        .perform(
+            postRequest(CONSENT_URL, body)
+                .apply(cookie)
+                .header(IdempotentRequests.HEADER, "purchase-consent-new-action"))
+        .andExpect(status().isOk());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM subscription_purchase_consent", Integer.class))
+        .isEqualTo(2);
     assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM billing_invoice", Integer.class))
         .isZero();
   }
