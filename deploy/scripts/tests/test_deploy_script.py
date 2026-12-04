@@ -49,7 +49,12 @@ case "$*" in
     else echo sha256:stub-image; fi ;;
   "image inspect --format {{index .Config.Labels "*)
     last="${*: -1}"
-    if [ ! -f "${STUB_DIR}/unlabelled-${last##*:}" ]; then echo reconsent-aware; fi ;;
+    case "$*" in
+      *agency.sairo.launch-access-gate*)
+        if [ ! -f "${STUB_DIR}/unlabelled-launch-${last##*:}" ]; then echo v1; fi ;;
+      *)
+        if [ ! -f "${STUB_DIR}/unlabelled-${last##*:}" ]; then echo reconsent-aware; fi ;;
+    esac ;;
   "image inspect --format {{.Id}} "*) echo sha256:stub-image ;;
   "image inspect --format {{range .RepoDigests}}{{println .}}{{end}} "*)
     echo 'example.invalid/other@sha256:foreign-digest'
@@ -416,6 +421,42 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn(f"automatic rollback to {OLD_TAG} refused", result.stderr)
         self.assertNotIn(f"IMAGE_TAG={OLD_TAG} compose", self.docker_log())
         self.assertEqual((self.stub / "current-tag").read_text(encoding="utf-8").strip(), NEW_TAG)
+
+    def test_target_without_launch_gate_is_refused_before_running_migrations(self):
+        (self.stub / f"unlabelled-launch-{NEW_TAG}").touch()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot enforce the external launch gates", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+        self.assertNotIn("up -d", self.docker_log())
+
+    def test_initial_launch_gate_rollout_refuses_to_replace_legacy_slot_in_place(self):
+        (self.deploy_dir / "last-good-tag").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.deploy_dir / "last-good-verified").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.stub / f"unlabelled-launch-{OLD_TAG}").touch()
+
+        result = self.run_deploy(extra_env={"DEPLOY_MODE": "in-place"})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("initial launch-gate rollout requires blue/green", result.stderr)
+        self.assertNotIn("up -d", self.docker_log())
+
+    def test_failed_initial_launch_gate_rollout_leaves_legacy_slot_running_and_reports_hold(self):
+        self.prepare_managed_nginx(port="8080")
+        (self.deploy_dir / "last-good-tag").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.deploy_dir / "last-good-verified").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.stub / f"unlabelled-launch-{OLD_TAG}").touch()
+        self.set_healthy(OLD_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("keep external onboarding on hold", result.stderr)
+        self.assertEqual(self.upstream_port(), "8080")
+        self.assertEqual(self.started(), ["api-alt"])
+        self.assertNotIn(["api"], self.stopped())
 
     def test_invalid_deploy_clock_override_is_rejected(self):
         result = self.run_deploy(extra_env={"SAIRO_DEPLOY_NOW_EPOCH": "soon"})
@@ -1380,6 +1421,18 @@ class SsmDocumentTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("WOULD_EXEC", result.stdout)
+
+    def test_script_with_purchase_consent_guard_but_without_launch_guard_is_refused(self):
+        partial = DEPLOY_SCRIPT.read_text(encoding="utf-8").replace(
+            'launch_gate_allows "${IMAGE_TAG}"', "true"
+        )
+
+        result, installed = self.run_install(partial.encode("utf-8"))
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("launch access image guard", result.stderr)
+        self.assertNotIn("WOULD_EXEC", result.stdout)
+        self.assertEqual(installed, b"#!/usr/bin/env bash\necho installed-before\n")
 
 
 COMPOSE_FILE = DEPLOY_SCRIPT.parent / "docker-compose.prod.yml"

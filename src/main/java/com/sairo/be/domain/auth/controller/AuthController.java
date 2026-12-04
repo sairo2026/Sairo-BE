@@ -109,8 +109,17 @@ public class AuthController {
       response.sendRedirect(frontendBaseUrl + "/grant/verify?credential=" + credential);
       return;
     }
-    Optional<KakaoLoginOutcome> outcome =
-        kakaoLoginService.loginOrRegister(providerKey.get(), ClientRequestInfo.from(request));
+    Optional<KakaoLoginOutcome> outcome;
+    try {
+      outcome =
+          kakaoLoginService.loginOrRegister(providerKey.get(), ClientRequestInfo.from(request));
+    } catch (BusinessException e) {
+      if (e.getErrorCode() != ErrorCode.FEATURE_NOT_OPEN) {
+        throw e;
+      }
+      response.sendRedirect(frontendBaseUrl + "/login?error=" + e.getErrorCode().name());
+      return;
+    }
     if (outcome.isEmpty()) {
       response.sendRedirect(frontendBaseUrl + "/login?error=auth_failed");
       return;

@@ -42,7 +42,7 @@ jobs:
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
       - name: Run tests
-        run: ./gradlew test --no-daemon
+        run: ./gradlew test --no-daemon -PtestMaxHeapSize=2g
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3

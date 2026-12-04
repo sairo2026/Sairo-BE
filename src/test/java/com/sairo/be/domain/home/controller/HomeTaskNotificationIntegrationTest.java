@@ -557,4 +557,113 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(jsonPath("$.calendarDays.length()").value(0))
         .andExpect(jsonPath("$.leaseExpiringWithin90DaysCount").value(0));
   }
+
+  @Test
+  void calendarShowsSelectedDateWithOfficeAndDeputyScope() throws Exception {
+    SelectionFixture fixture = confirmed();
+    long item = scheduledItem(fixture.coordinationId());
+    var day = today().plusDays(1);
+    long membershipId = fixture.base().owner().membership().getId();
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET scheduled_start_at = ?, scheduled_end_at = ? WHERE id = ?",
+        java.sql.Timestamp.from(at(day, "00:10")),
+        java.sql.Timestamp.from(at(day, "00:30")),
+        item);
+    long task =
+        createTask(fixture.cookie(), membershipId, "QA calendar task", day)
+            .get("taskId")
+            .longValue();
+    String path = "/api/home/calendar?date=" + day;
+
+    mockMvc
+        .perform(authedGet(path, fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.date").value(day.toString()))
+        .andExpect(jsonPath("$.visits.length()").value(1))
+        .andExpect(jsonPath("$.visits[0].scheduleItemId").value(item))
+        .andExpect(jsonPath("$.visits[0].coordinationId").value(fixture.coordinationId()))
+        .andExpect(jsonPath("$.visits[0].propertyName").isNotEmpty())
+        .andExpect(jsonPath("$.visits[0].customerName").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.visits[0].propertyAddress").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.tasks.length()").value(1))
+        .andExpect(jsonPath("$.tasks[0].taskId").value(task))
+        .andExpect(jsonPath("$.tasks[0].dueTime").isEmpty())
+        .andExpect(jsonPath("$.monthDays[?(@.date == '" + day + "')].visitCount").value(1))
+        .andExpect(jsonPath("$.monthDays[?(@.date == '" + day + "')].taskCount").value(1));
+
+    Cookie deputy = cookieOf(staffIn(fixture.base().owner().office(), OfficeMembershipRole.DEPUTY));
+    Cookie outsider = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    for (Cookie restricted : java.util.List.of(deputy, outsider)) {
+      mockMvc
+          .perform(authedGet(path, restricted))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.visits.length()").value(0))
+          .andExpect(jsonPath("$.tasks.length()").value(0))
+          .andExpect(jsonPath("$.monthDays.length()").value(0));
+    }
+    mockMvc.perform(authedGet(path, null)).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  void sharedVisitDoesNotExposeExternalPropertyNameOrAddressThroughAutomaticTask()
+      throws Exception {
+    SelectionFixture fixture = confirmed();
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = fixture.base().owner().office().getId();
+    long actor = fixture.base().owner().membership().getId();
+    long property = newProperty(cookieOf(other));
+    long candidate =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO visit_candidate_property
+              (coordination_id,office_id,property_id,property_office_id,sort_order)
+            VALUES (?,?,?,?,50) RETURNING id
+            """,
+            Long.class,
+            fixture.coordinationId(),
+            office,
+            property,
+            other.office().getId());
+    long item =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO visit_schedule_item
+              (coordination_id,office_id,candidate_property_id,scheduled_start_at,scheduled_end_at,sort_order)
+            VALUES (?,?,?,?,?,50) RETURNING id
+            """,
+            Long.class,
+            fixture.coordinationId(),
+            office,
+            candidate,
+            java.sql.Timestamp.from(at(today(), "11:00")),
+            java.sql.Timestamp.from(at(today(), "11:30")));
+    long taskId =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO task (office_id,title,assignee_membership_id,due_date,status,source_type,source_id)
+            VALUES (?,'방문 안내 · QA 외부 매물명',?,?,'TODO','VISIT',?) RETURNING id
+            """,
+            Long.class,
+            office,
+            actor,
+            today(),
+            item);
+
+    assertThat(taskColumn("title", taskId)).isEqualTo("방문 안내");
+    mockMvc
+        .perform(authedGet("/api/home/calendar?date=" + today(), fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.visits[0].scheduleItemId").value(item))
+        .andExpect(jsonPath("$.visits[0].propertyName").isEmpty())
+        .andExpect(jsonPath("$.tasks[0].title").value("방문 안내"));
+    mockMvc
+        .perform(authedGet("/api/home", fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.todayScheduledVisits[0].propertyAddress").value("방문 장소"))
+        .andExpect(jsonPath("$.openTasks[0].title").value("방문 안내"));
+    mockMvc
+        .perform(authedGet("/api/tasks", fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[?(@.taskId == " + taskId + ")].title").value("방문 안내"));
+  }
 }
