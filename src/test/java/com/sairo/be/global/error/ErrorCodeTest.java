@@ -29,9 +29,9 @@ class ErrorCodeTest {
 
   @Test
   void 문서가_정한_오류_코드를_모두_정의한다() {
-    assertThat(ErrorCode.values()).hasSize(154);
+    assertThat(ErrorCode.values()).hasSize(155);
     assertThat(Arrays.stream(ErrorCode.values()).filter(c -> c != ErrorCode.INTERNAL_ERROR))
-        .hasSize(153);
+        .hasSize(154);
   }
 
   @Test
@@ -42,6 +42,7 @@ class ErrorCodeTest {
     assertThat(ErrorCode.PAYMENT_FAILED.getStatus()).isEqualTo(HttpStatus.PAYMENT_REQUIRED);
     assertThat(ErrorCode.BILLING_AMOUNT_UNSUPPORTED.getStatus()).isEqualTo(HttpStatus.CONFLICT);
     assertThat(ErrorCode.RECONSENT_REQUIRED.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+    assertThat(ErrorCode.FEATURE_NOT_OPEN.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
     assertThat(ErrorCode.RESOURCE_NOT_FOUND.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
     assertThat(ErrorCode.PUBLIC_LINK_EXPIRED.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
     assertThat(ErrorCode.EXPORT_EXPIRED.getStatus()).isEqualTo(HttpStatus.GONE);
