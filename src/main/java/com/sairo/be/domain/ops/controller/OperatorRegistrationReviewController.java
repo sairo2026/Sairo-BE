@@ -15,7 +15,9 @@ import com.sairo.be.domain.ops.service.OperatorRegistrationReviewService;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.security.access.RequiresOperatorRole;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -72,6 +74,7 @@ public class OperatorRegistrationReviewController {
   }
 
   @Operation(summary = "인증 신청 승인", description = "필수 확인 항목이 모두 끝난 신청만 승인하고 사무소와 대표 소속을 만든다.")
+  @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/office-registrations/{registrationId}/approve")
   public OpsRegistrationResponse approve(
       @PathVariable Long registrationId, @AuthenticationPrincipal OperatorPrincipal principal) {

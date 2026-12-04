@@ -13,6 +13,7 @@ FROM eclipse-temurin:21-jre@sha256:d77e090ae1f6970c047b443c6f0a6c1358b0426d44432
 # later in-force revision requires reconsent. deploy/deploy.sh refuses images
 # without it once the purchase terms 1.1 revision is in force.
 LABEL agency.sairo.purchase-consent-rule="reconsent-aware"
+LABEL agency.sairo.launch-access-gate="v1"
 # This container starts Java directly; the base image's Pebble supervisor is unused.
 # Build Java's truststore from the system roots so retired roots are removed from both.
 RUN apt-get update && apt-get install -y --no-install-recommends curl \

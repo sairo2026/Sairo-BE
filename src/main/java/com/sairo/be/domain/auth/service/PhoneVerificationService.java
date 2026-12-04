@@ -2,7 +2,9 @@ package com.sairo.be.domain.auth.service;
 
 import com.sairo.be.domain.auth.dto.response.PhoneVerifyResponse;
 import com.sairo.be.domain.auth.dto.response.VerificationSendResponse;
+import com.sairo.be.domain.auth.entity.AccountStatus;
 import com.sairo.be.domain.auth.entity.PhoneVerificationPurpose;
+import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
@@ -13,6 +15,7 @@ import com.sairo.be.global.security.SecurityProperties;
 import com.sairo.be.global.security.SignedTicketService;
 import com.sairo.be.global.security.SignedTicketService.IssuedTicket;
 import com.sairo.be.global.security.TicketType;
+import com.sairo.be.global.security.access.LaunchAccess;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.PhoneNumbers;
 import com.sairo.be.global.support.PhoneVerificationRequirement;
@@ -52,6 +55,8 @@ public class PhoneVerificationService {
   private final TokenGenerator tokenGenerator;
   private final SecurityProperties properties;
   private final Clock clock;
+  private final LaunchAccess launchAccess;
+  private final AppUserRepository appUserRepository;
 
   public PhoneVerificationService(
       StringRedisTemplate redis,
@@ -61,7 +66,9 @@ public class PhoneVerificationService {
       RequestRateLimiter rateLimiter,
       TokenGenerator tokenGenerator,
       SecurityProperties properties,
-      Clock clock) {
+      Clock clock,
+      LaunchAccess launchAccess,
+      AppUserRepository appUserRepository) {
     this.redis = redis;
     this.smsSender = smsSender;
     this.requirement = requirement;
@@ -70,6 +77,8 @@ public class PhoneVerificationService {
     this.tokenGenerator = tokenGenerator;
     this.properties = properties;
     this.clock = clock;
+    this.launchAccess = launchAccess;
+    this.appUserRepository = appUserRepository;
   }
 
   public VerificationSendResponse send(
@@ -80,6 +89,13 @@ public class PhoneVerificationService {
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_IP_HOURLY, clientIp);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_INTERVAL, phone);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_HOURLY, phone);
+
+    if (purpose == PhoneVerificationPurpose.SIGNUP
+        && !launchAccess.availability().memberSignup()
+        && !appUserRepository.existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
+            phone, AccountStatus.ACTIVE)) {
+      return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
+    }
 
     String code = tokenGenerator.numericCode(6);
     String key = key(phone, purpose);

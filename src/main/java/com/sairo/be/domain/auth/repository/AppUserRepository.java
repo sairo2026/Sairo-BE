@@ -24,6 +24,9 @@ public interface AppUserRepository extends JpaRepository<AppUser, Long> {
 
   boolean existsByEmail(String email);
 
+  boolean existsByEmailAndEmailVerifiedAtIsNotNullAndAccountStatus(
+      String email, AccountStatus accountStatus);
+
   @Query("select u.id from AppUser u where u.email = :email")
   Optional<Long> findIdByEmail(@Param("email") String email);
 

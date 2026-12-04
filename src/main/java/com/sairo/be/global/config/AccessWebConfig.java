@@ -2,6 +2,7 @@ package com.sairo.be.global.config;
 
 import com.sairo.be.global.security.access.AccessInterceptor;
 import com.sairo.be.global.security.access.ApproverPortalRateLimitInterceptor;
+import com.sairo.be.global.security.access.LaunchAccess;
 import com.sairo.be.global.security.access.OfficeWriteRestrictionInterceptor;
 import com.sairo.be.global.security.access.ReconsentInterceptor;
 import org.springframework.context.annotation.Configuration;
@@ -17,16 +18,19 @@ public class AccessWebConfig implements WebMvcConfigurer {
   private final ReconsentInterceptor reconsentInterceptor;
   private final ApproverPortalRateLimitInterceptor approverPortalRateLimitInterceptor;
   private final OfficeWriteRestrictionInterceptor officeWriteRestrictionInterceptor;
+  private final LaunchAccess launchAccess;
 
   public AccessWebConfig(
       AccessInterceptor accessInterceptor,
       ReconsentInterceptor reconsentInterceptor,
       ApproverPortalRateLimitInterceptor approverPortalRateLimitInterceptor,
-      OfficeWriteRestrictionInterceptor officeWriteRestrictionInterceptor) {
+      OfficeWriteRestrictionInterceptor officeWriteRestrictionInterceptor,
+      LaunchAccess launchAccess) {
     this.accessInterceptor = accessInterceptor;
     this.reconsentInterceptor = reconsentInterceptor;
     this.approverPortalRateLimitInterceptor = approverPortalRateLimitInterceptor;
     this.officeWriteRestrictionInterceptor = officeWriteRestrictionInterceptor;
+    this.launchAccess = launchAccess;
   }
 
   @Override
@@ -34,6 +38,7 @@ public class AccessWebConfig implements WebMvcConfigurer {
     registry.addInterceptor(accessInterceptor).addPathPatterns("/api/**").order(0);
     registry.addInterceptor(reconsentInterceptor).addPathPatterns("/api/**").order(1);
     registry.addInterceptor(officeWriteRestrictionInterceptor).addPathPatterns("/api/**").order(1);
+    registry.addInterceptor(launchAccess).addPathPatterns("/api/**").order(2);
     registry
         .addInterceptor(approverPortalRateLimitInterceptor)
         .addPathPatterns("/api/approver-portal/**")

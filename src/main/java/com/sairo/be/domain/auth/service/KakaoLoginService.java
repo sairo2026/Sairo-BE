@@ -5,6 +5,8 @@ import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.auth.entity.AuthMethod;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.access.LaunchAccess;
+import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.support.TokenGenerator;
 import com.sairo.be.global.web.ClientRequestInfo;
 import java.time.Clock;
@@ -29,6 +31,7 @@ public class KakaoLoginService {
   private final StringRedisTemplate redis;
   private final TokenGenerator tokenGenerator;
   private final Clock clock;
+  private final LaunchAccess launchAccess;
 
   public KakaoLoginService(
       AppUserRepository appUserRepository,
@@ -36,13 +39,15 @@ public class KakaoLoginService {
       MemberPrincipalFactory principalFactory,
       StringRedisTemplate redis,
       TokenGenerator tokenGenerator,
-      Clock clock) {
+      Clock clock,
+      LaunchAccess launchAccess) {
     this.appUserRepository = appUserRepository;
     this.loginHistoryService = loginHistoryService;
     this.principalFactory = principalFactory;
     this.redis = redis;
     this.tokenGenerator = tokenGenerator;
     this.clock = clock;
+    this.launchAccess = launchAccess;
   }
 
   @Transactional
@@ -54,10 +59,14 @@ public class KakaoLoginService {
       if (user.getAccountStatus() != AccountStatus.ACTIVE) {
         return Optional.empty();
       }
+      if (!user.isSignupCompleted()) {
+        launchAccess.require(Feature.MEMBER_SIGNUP);
+      }
       if (user.getKakaoUnlinkedAt() != null) {
         user.reconnectKakao();
       }
     } else {
+      launchAccess.require(Feature.MEMBER_SIGNUP);
       try {
         user =
             appUserRepository.saveAndFlush(

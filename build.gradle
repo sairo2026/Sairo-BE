@@ -68,7 +68,7 @@ tasks.named('test') {
     useJUnitPlatform {
         excludeTags 'perf'
     }
-    maxHeapSize = '1g'
+    maxHeapSize = providers.gradleProperty('testMaxHeapSize').getOrElse('1g')
 }
 
 tasks.register('perfTest', Test) {
