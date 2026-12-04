@@ -70,7 +70,7 @@ public class EmailVerificationService {
     boolean recoveryOnly =
         purpose == EmailVerificationPurpose.SIGNUP && !launchAccess.availability().memberSignup();
     if (recoveryOnly) {
-      // ?? ?? ??? ?? ??? ????.
+      // 기존 계정 찾기도 같은 인증을 사용한다.
       if (!appUserRepository.existsByEmailAndEmailVerifiedAtIsNotNullAndAccountStatus(
           email, AccountStatus.ACTIVE)) {
         return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
