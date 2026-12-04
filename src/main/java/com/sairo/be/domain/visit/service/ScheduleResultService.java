@@ -177,7 +177,9 @@ public class ScheduleResultService {
           coordination.getOfficeId(), coordination.getId(), times);
     }
     OffsetDateTime reviewEndsAt =
-        "COMPLETED".equals(input.result()) && item.confirmedRequestId() != null
+        reviewPolicy.enabled()
+                && "COMPLETED".equals(input.result())
+                && item.confirmedRequestId() != null
             ? TimeRules.toDisplayOffset(now.plus(reviewPolicy.reviewWindow()))
             : null;
     return new VisitScheduleItemResultResponse(

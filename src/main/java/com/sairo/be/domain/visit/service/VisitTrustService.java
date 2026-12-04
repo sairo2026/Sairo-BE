@@ -74,6 +74,9 @@ public class VisitTrustService {
   @Transactional(readOnly = true)
   public BrokerVisitTrustSummaryResponse me(StaffPrincipal principal) {
     requireAgentOrOwner(principal);
+    if (!reviewPolicy.enabled()) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
     Instant now = now();
     TrustSummary summary = trustRepository.summarize(principal.membershipId(), now);
     return new BrokerVisitTrustSummaryResponse(
@@ -103,7 +106,7 @@ public class VisitTrustService {
       StaffPrincipal principal, String scope, String status, PageQuery page) {
     requireAgentOrOwner(principal);
     boolean office = parseScope(scope);
-    if (office && principal.role() != StaffRole.OWNER) {
+    if (office && (!reviewPolicy.enabled() || principal.role() != StaffRole.OWNER)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     Set<String> statuses = parseStatuses(status);
@@ -173,7 +176,7 @@ public class VisitTrustService {
             .filter(
                 found ->
                     found.reviewedMembershipId().equals(principal.membershipId())
-                        || principal.role() == StaffRole.OWNER)
+                        || (reviewPolicy.enabled() && principal.role() == StaffRole.OWNER))
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (review.disputed()) {
       throw new BusinessException(ErrorCode.VISIT_REVIEW_DISPUTE_EXISTS);
