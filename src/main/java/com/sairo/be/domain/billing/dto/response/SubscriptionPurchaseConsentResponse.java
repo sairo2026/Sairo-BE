@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.OffsetDateTime;
 
@@ -9,4 +10,5 @@ public record SubscriptionPurchaseConsentResponse(
     long totalAmountInclVat,
     long vatAmount,
     long amountLimit,
-    OffsetDateTime agreedAt) {}
+    @JsonFormat(without = JsonFormat.Feature.ADJUST_DATES_TO_CONTEXT_TIME_ZONE)
+        OffsetDateTime agreedAt) {}
