@@ -1,5 +1,6 @@
 package com.sairo.be.domain.home.controller;
 
+import com.sairo.be.domain.home.dto.response.HomeCalendarResponse;
 import com.sairo.be.domain.home.dto.response.HomeSummaryResponse;
 import com.sairo.be.domain.home.service.HomeSummaryService;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -7,9 +8,13 @@ import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import java.time.LocalDate;
 import org.springframework.context.annotation.Profile;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.format.annotation.DateTimeFormat.ISO;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @Profile("!migrate")
@@ -31,5 +36,13 @@ public class HomeController {
   @GetMapping("/api/home")
   public HomeSummaryResponse summary(@AuthenticationPrincipal StaffPrincipal principal) {
     return summaryService.summary(principal);
+  }
+
+  @Operation(summary = "선택한 날짜의 방문·업무와 같은 달의 캘린더 집계")
+  @GetMapping("/api/home/calendar")
+  public HomeCalendarResponse dailyCalendar(
+      @AuthenticationPrincipal StaffPrincipal principal,
+      @RequestParam @DateTimeFormat(iso = ISO.DATE) LocalDate date) {
+    return summaryService.dailyCalendar(principal, date);
   }
 }

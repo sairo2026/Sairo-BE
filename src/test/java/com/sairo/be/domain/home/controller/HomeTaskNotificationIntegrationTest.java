@@ -557,4 +557,50 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(jsonPath("$.calendarDays.length()").value(0))
         .andExpect(jsonPath("$.leaseExpiringWithin90DaysCount").value(0));
   }
+
+  @Test
+  void calendarShowsSelectedDateWithOfficeAndDeputyScope() throws Exception {
+    SelectionFixture fixture = confirmed();
+    long item = scheduledItem(fixture.coordinationId());
+    var day = today().plusDays(1);
+    long membershipId = fixture.base().owner().membership().getId();
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET scheduled_start_at = ?, scheduled_end_at = ? WHERE id = ?",
+        java.sql.Timestamp.from(at(day, "00:10")),
+        java.sql.Timestamp.from(at(day, "00:30")),
+        item);
+    long task =
+        createTask(fixture.cookie(), membershipId, "QA calendar task", day)
+            .get("taskId")
+            .longValue();
+    String path = "/api/home/calendar?date=" + day;
+
+    mockMvc
+        .perform(authedGet(path, fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.date").value(day.toString()))
+        .andExpect(jsonPath("$.visits.length()").value(1))
+        .andExpect(jsonPath("$.visits[0].scheduleItemId").value(item))
+        .andExpect(jsonPath("$.visits[0].coordinationId").value(fixture.coordinationId()))
+        .andExpect(jsonPath("$.visits[0].propertyName").isNotEmpty())
+        .andExpect(jsonPath("$.visits[0].customerName").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.visits[0].propertyAddress").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.tasks.length()").value(1))
+        .andExpect(jsonPath("$.tasks[0].taskId").value(task))
+        .andExpect(jsonPath("$.tasks[0].dueTime").isEmpty())
+        .andExpect(jsonPath("$.monthDays[?(@.date == '" + day + "')].visitCount").value(1))
+        .andExpect(jsonPath("$.monthDays[?(@.date == '" + day + "')].taskCount").value(1));
+
+    Cookie deputy = cookieOf(staffIn(fixture.base().owner().office(), OfficeMembershipRole.DEPUTY));
+    Cookie outsider = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    for (Cookie restricted : java.util.List.of(deputy, outsider)) {
+      mockMvc
+          .perform(authedGet(path, restricted))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.visits.length()").value(0))
+          .andExpect(jsonPath("$.tasks.length()").value(0))
+          .andExpect(jsonPath("$.monthDays.length()").value(0));
+    }
+    mockMvc.perform(authedGet(path, null)).andExpect(status().isUnauthorized());
+  }
 }
