@@ -3,6 +3,7 @@ package com.sairo.be.global.port.prod;
 import com.sairo.be.global.port.ObjectStorage;
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -15,6 +16,7 @@ import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
+import software.amazon.awssdk.services.s3.presigner.model.PresignedGetObjectRequest;
 
 @Component
 @Profile("prod")
@@ -53,20 +55,33 @@ class S3ObjectStorage implements ObjectStorage {
 
   @Override
   public URI issueDownloadUrl(String key, Duration timeToLive) {
+    return URI.create(presign(key, timeToLive).url().toString());
+  }
+
+  @Override
+  public URI issueDownloadUrlUntil(String key, Instant issuedAt, Instant notAfter) {
+    long seconds = Duration.between(Instant.now(), notAfter).toSeconds();
+    if (seconds < 1) {
+      throw new DownloadDeadlineExceededException();
+    }
+    PresignedGetObjectRequest signed = presign(key, Duration.ofSeconds(seconds));
+    if (signed.expiration().isAfter(notAfter)) {
+      throw new DownloadDeadlineExceededException();
+    }
+    return URI.create(signed.url().toString());
+  }
+
+  private PresignedGetObjectRequest presign(String key, Duration timeToLive) {
     if (timeToLive.isNegative()
         || timeToLive.isZero()
         || timeToLive.compareTo(Duration.ofDays(7)) > 0) {
       throw new IllegalArgumentException("다운로드 링크의 유효기간이 올바르지 않습니다.");
     }
-    return URI.create(
-        presigner
-            .presignGetObject(
-                GetObjectPresignRequest.builder()
-                    .signatureDuration(timeToLive)
-                    .getObjectRequest(GetObjectRequest.builder().bucket(bucket).key(key).build())
-                    .build())
-            .url()
-            .toString());
+    return presigner.presignGetObject(
+        GetObjectPresignRequest.builder()
+            .signatureDuration(timeToLive)
+            .getObjectRequest(GetObjectRequest.builder().bucket(bucket).key(key).build())
+            .build());
   }
 
   @Override

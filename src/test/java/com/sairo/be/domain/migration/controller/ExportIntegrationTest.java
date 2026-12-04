@@ -13,7 +13,11 @@ import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.support.ExportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.net.URI;
+import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
@@ -179,6 +183,27 @@ class ExportIntegrationTest extends ExportIntegrationTestBase {
     objectStorage.delete(exportKey(exportId));
 
     assertError(getExport(cookie, exportId), ErrorCode.EXPORT_EXPIRED);
+  }
+
+  @Test
+  void 반환기간보다_오래_유효한_내보내기_링크를_발급하지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long exportId = createExport(cookie, tablesBody("TASK"));
+    Instant deadline = Instant.now().truncatedTo(ChronoUnit.SECONDS).plusSeconds(120);
+    jdbcTemplate.update(
+        "INSERT INTO subscription (office_id, plan, status, ended_at) VALUES (?, 'SOLO', 'ENDED',"
+            + " ?) ON CONFLICT (office_id) DO UPDATE SET status = 'ENDED', ended_at ="
+            + " EXCLUDED.ended_at",
+        owner.office().getId(),
+        Timestamp.from(deadline.minus(30, ChronoUnit.DAYS)));
+
+    JsonNode result = body(getExport(cookie, exportId).andExpect(status().isOk()));
+    assertThat(OffsetDateTime.parse(result.get("expiresAt").asString()).toInstant())
+        .isEqualTo(deadline);
+    String query = URI.create(result.get("downloadUrl").asString()).getQuery();
+    assertThat(query).startsWith("ttl=");
+    assertThat(Long.parseLong(query.substring(4))).isBetween(1L, 120L);
   }
 
   @Test
