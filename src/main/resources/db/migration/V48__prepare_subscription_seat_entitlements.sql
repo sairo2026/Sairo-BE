@@ -70,8 +70,6 @@ END;
 $$;
 
 CREATE FUNCTION billing_guard_membership_seats() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE
-    active_account boolean;
 BEGIN
     IF NEW.status <> 'APPROVED' THEN
         RETURN NEW;
@@ -81,12 +79,11 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    -- 계정 활성 상태와 소속 활성화를 사용자 행, 사무소 정원 행 순서로 직렬화한다.
-    SELECT account_status = 'ACTIVE' INTO active_account FROM app_user WHERE id = NEW.user_id FOR SHARE;
-    IF active_account THEN
-        PERFORM billing_lock_office_seats(NEW.office_id);
-        PERFORM billing_validate_office_seats(NEW.office_id, billing_count_office_seats(NEW.office_id, NEW.id) + 1);
+    PERFORM billing_lock_office_seats(NEW.office_id);
+    IF NOT EXISTS (SELECT 1 FROM app_user WHERE id = NEW.user_id AND account_status = 'ACTIVE') THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'approved membership requires an active account';
     END IF;
+    PERFORM billing_validate_office_seats(NEW.office_id, billing_count_office_seats(NEW.office_id, NEW.id) + 1);
     RETURN NEW;
 END;
 $$;
