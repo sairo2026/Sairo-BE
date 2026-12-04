@@ -19,6 +19,10 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -278,31 +282,33 @@ class PurchaseConsentIntegrationTest extends BillingIntegrationTestBase {
   }
 
   @Test
-  void 구매_동의_재전송은_응답을_재사용하고_새_동의만_별도로_기록한다() throws Exception {
+  void 구매_동의_동시_재전송은_응답을_재사용하고_새_동의만_별도로_기록한다() throws Exception {
     TestData.Staff owner = trialOwner(Instant.now().plus(40, ChronoUnit.DAYS));
     Cookie cookie = cookieOf(owner);
     JsonNode preview = preview(cookie);
     String body = consentBody(preview);
     String key = "purchase-consent-first";
-    JsonNode original =
-        AuthFlowSupport.json(
-            mockMvc
-                .perform(
-                    postRequest(CONSENT_URL, body)
-                        .apply(cookie)
-                        .header(IdempotentRequests.HEADER, key))
-                .andExpect(status().isOk())
-                .andReturn());
-    JsonNode replay =
-        AuthFlowSupport.json(
-            mockMvc
-                .perform(
-                    postRequest(CONSENT_URL, body)
-                        .apply(cookie)
-                        .header(IdempotentRequests.HEADER, key))
-                .andExpect(status().isOk())
-                .andReturn());
-    assertThat(replay).isEqualTo(original);
+    CountDownLatch start = new CountDownLatch(1);
+    Callable<JsonNode> submit =
+        () -> {
+          assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
+          return AuthFlowSupport.json(
+              mockMvc
+                  .perform(
+                      postRequest(CONSENT_URL, body)
+                          .apply(cookie)
+                          .header(IdempotentRequests.HEADER, key))
+                  .andExpect(status().isOk())
+                  .andReturn());
+        };
+    try (var executor = Executors.newFixedThreadPool(2)) {
+      var first = executor.submit(submit);
+      var second = executor.submit(submit);
+      start.countDown();
+      JsonNode original = first.get(20, TimeUnit.SECONDS);
+      assertThat(original.get("agreedAt").asString()).endsWith("+09:00");
+      assertThat(second.get(20, TimeUnit.SECONDS)).isEqualTo(original);
+    }
     assertError(
         mockMvc.perform(
             postRequest(CONSENT_URL, consentBody(preview, values -> with(values, "memberCount", 2)))

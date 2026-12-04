@@ -170,6 +170,7 @@ public class BillingController {
       description =
           "미리보기 값을 확인받아 동의 이벤트와 구독 구매 동의를 함께 저장한다."
               + " 24시간 이내 같은 Idempotency-Key와 요청으로 재전송하면 기존 동의 응답을 반환한다."
+              + " 헤더를 생략하면 요청을 새 동의로 처리한다."
               + " 동의는 청구가 아니다.")
   @PostMapping("/subscriptions/purchase-consent")
   @RequiresAccess(AccessPermission.OWNER)
