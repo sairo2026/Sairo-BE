@@ -664,6 +664,6 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
     mockMvc
         .perform(authedGet("/api/tasks", fixture.cookie()))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.items[?(@.taskId == '" + taskId + "')].title").value("방문 안내"));
+        .andExpect(jsonPath("$.items[?(@.taskId == " + taskId + ")].title").value("방문 안내"));
   }
 }
