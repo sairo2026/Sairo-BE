@@ -54,6 +54,7 @@ public enum ErrorCode {
   LAST_OWNER(HttpStatus.CONFLICT, "사무소의 유일한 대표 대상 처리"),
   LAST_LOGIN_METHOD(HttpStatus.CONFLICT, "마지막 로그인수단 해제 시도"),
   DEPUTY_QUOTA_EXCEEDED(HttpStatus.CONFLICT, "중개보조원 5배 한도 초과 승인"),
+  OFFICE_SEAT_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "사무소에 추가로 이용할 수 있는 사용자 정원이 없습니다."),
   TRANSFER_IN_PROGRESS(HttpStatus.CONFLICT, "대표 이전 중복·전제조건 실패"),
   TRANSFER_PRECONDITION_FAILED(HttpStatus.CONFLICT, "대표 이전 중복·전제조건 실패"),
   PROPERTY_ARCHIVED(HttpStatus.CONFLICT, "보관 매물 수정·거래제안 등록·수정·조율·계약 대상 시도"),

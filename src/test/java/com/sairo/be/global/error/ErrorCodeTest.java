@@ -48,6 +48,7 @@ class ErrorCodeTest {
     assertThat(ErrorCode.EXPORT_EXPIRED.getStatus()).isEqualTo(HttpStatus.GONE);
     assertThat(ErrorCode.VERSION_CONFLICT.getStatus()).isEqualTo(HttpStatus.CONFLICT);
     assertThat(ErrorCode.INVALID_TRANSITION.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+    assertThat(ErrorCode.OFFICE_SEAT_LIMIT_EXCEEDED.getStatus()).isEqualTo(HttpStatus.CONFLICT);
     assertThat(ErrorCode.FILE_TOO_LARGE.getStatus()).isEqualTo(HttpStatus.CONTENT_TOO_LARGE);
     assertThat(ErrorCode.CANDIDATE_LIMIT_EXCEEDED.getStatus())
         .isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
