@@ -77,6 +77,23 @@ class DatabaseRuntimePolicyTest {
     denied(member, "SELECT * FROM public.operator_role_assignment");
     denied(member, "SELECT * FROM public.legal_authority_request");
     denied(member, "DELETE FROM public.ops_audit_log WHERE false");
+    denied(operator, "UPDATE public.ops_audit_log SET detail = 'changed' WHERE false");
+    for (String table :
+        new String[] {
+          "billing_flat_rate_price_version", "company_service_info", "legal_retention_rule",
+          "member_emergency_suspension", "platform_announcement", "policy_document",
+          "price_schedule", "promotion_campaign", "terms_catalog"
+        }) {
+      execute(member, "SELECT * FROM public." + table + " WHERE false");
+      denied(member, "DELETE FROM public." + table + " WHERE false");
+      assertThat(
+              read(
+                  member,
+                  "SELECT CASE WHEN has_any_column_privilege('public."
+                      + table
+                      + "', 'INSERT,UPDATE') THEN 'writable' ELSE 'read-only' END"))
+          .isEqualTo("read-only");
+    }
     denied(member, "SELECT evidence_reference FROM public.billing_launch_promotion_target");
     denied(member, "SELECT reason FROM public.ops_business_calendar");
     denied(

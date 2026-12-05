@@ -40,7 +40,6 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.archive_grant,
     public.billing_charge_attempt,
     public.billing_customer,
-    public.billing_flat_rate_price_version,
     public.billing_flat_rate_quote,
     public.billing_invoice,
     public.billing_launch_promotion_enrollment,
@@ -52,7 +51,6 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.billing_retired_key,
     public.billing_seat_plan,
     public.billing_start_customer_agreement,
-    public.company_service_info,
     public.consent_guest_notice_ack,
     public.consent_notice_delivery,
     public.contract,
@@ -93,9 +91,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.legal_guest_privacy_intake,
     public.legal_kakao_unlink_event,
     public.legal_public_link_access_log,
-    public.legal_retention_rule,
     public.login_history,
-    public.member_emergency_suspension,
     public.monthly_memo,
     public.monthly_settlement,
     public.notification,
@@ -110,13 +106,9 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.office_registration_evidence,
     public.office_registration_revision,
     public.office_registration_status_history,
-    public.platform_announcement,
-    public.policy_document,
-    public.price_schedule,
     public.pricing_change_notice,
     public.privacy_request,
     public.privacy_request_event,
-    public.promotion_campaign,
     public.promotion_grant,
     public.promotion_period,
     public.property,
@@ -143,7 +135,6 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.tax_document,
     public.tax_invoice_recipient,
     public.terms_agreement,
-    public.terms_catalog,
     public.trial_event,
     public.visit_approver_condition,
     public.visit_approver_condition_date_rule,
@@ -189,11 +180,52 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.operator_invitation_role,
     public.operator_role_assignment,
     public.ops_approval_request,
-    public.ops_audit_log,
     public.ops_business_calendar,
     public.ops_raw_access_grant,
     public.privacy_incident
 TO sairo_operator_runtime;
+
+-- Catalog and policy writes are confined to the operator runtime and its scheduled tasks.
+REVOKE INSERT, UPDATE, DELETE ON TABLE
+    public.billing_flat_rate_price_version,
+    public.company_service_info,
+    public.legal_retention_rule,
+    public.member_emergency_suspension,
+    public.platform_announcement,
+    public.policy_document,
+    public.price_schedule,
+    public.promotion_campaign,
+    public.terms_catalog
+FROM sairo_member_runtime;
+REVOKE INSERT, UPDATE, DELETE ON TABLE public.billing_flat_rate_price_version
+FROM sairo_operator_runtime;
+
+GRANT SELECT ON TABLE
+    public.billing_flat_rate_price_version,
+    public.company_service_info,
+    public.legal_retention_rule,
+    public.member_emergency_suspension,
+    public.platform_announcement,
+    public.policy_document,
+    public.price_schedule,
+    public.promotion_campaign,
+    public.terms_catalog
+TO sairo_member_runtime, sairo_operator_runtime;
+
+GRANT INSERT, UPDATE ON TABLE
+    public.company_service_info,
+    public.legal_retention_rule,
+    public.member_emergency_suspension,
+    public.platform_announcement,
+    public.policy_document,
+    public.price_schedule,
+    public.promotion_campaign,
+    public.terms_catalog
+TO sairo_operator_runtime;
+
+-- The operator runtime appends and expires audit rows according to retention rules.
+REVOKE UPDATE ON TABLE public.ops_audit_log FROM sairo_operator_runtime;
+GRANT SELECT, INSERT, DELETE ON TABLE public.ops_audit_log TO sairo_operator_runtime;
 
 -- Display names, business days and V51 promotion eligibility only.
 GRANT SELECT (id, name) ON TABLE public.operator_account TO sairo_member_runtime;
@@ -203,6 +235,9 @@ GRANT SELECT (calendar_date, is_business_day) ON TABLE public.ops_business_calen
 
 -- Grant only nextval/currval on public sequences owned by writable tables.
 -- Do not grant setval, and leave future sequences and any unowned sequences ungranted.
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public
+FROM sairo_member_runtime, sairo_operator_runtime;
+
 DO $$
 DECLARE
     seq record;
@@ -251,6 +286,15 @@ BEGIN
         WHERE has_any_column_privilege('sairo_operator_runtime', format('public.%I', t.name), 'SELECT,INSERT,UPDATE')
            OR has_table_privilege('sairo_operator_runtime', format('public.%I', t.name), 'DELETE')
     ) OR EXISTS (
+        SELECT FROM unnest(ARRAY[
+            'billing_flat_rate_price_version', 'company_service_info', 'legal_retention_rule',
+            'member_emergency_suspension', 'platform_announcement', 'policy_document',
+            'price_schedule', 'promotion_campaign', 'terms_catalog'
+        ]) t(name)
+        WHERE has_any_column_privilege('sairo_member_runtime', format('public.%I', t.name), 'INSERT,UPDATE')
+           OR has_table_privilege('sairo_member_runtime', format('public.%I', t.name), 'DELETE')
+    ) OR has_any_column_privilege('sairo_operator_runtime', 'public.ops_audit_log', 'UPDATE')
+       OR EXISTS (
         SELECT FROM (VALUES
             ('public.operator_account'::regclass, ARRAY['id', 'name']),
             ('public.ops_business_calendar'::regclass, ARRAY['calendar_date', 'is_business_day']),
