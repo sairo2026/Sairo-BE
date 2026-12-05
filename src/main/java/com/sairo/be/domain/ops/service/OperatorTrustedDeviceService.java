@@ -7,6 +7,7 @@ import com.sairo.be.domain.ops.repository.OperatorTrustedDeviceRepository.Device
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.OperatorDeviceActivity;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.support.TokenGenerator;
 import java.nio.charset.StandardCharsets;
@@ -29,7 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
 @Service
-public class OperatorTrustedDeviceService {
+public class OperatorTrustedDeviceService implements OperatorDeviceActivity {
 
   static final Duration IDLE = Duration.ofDays(30);
   static final Duration MAXIMUM = Duration.ofDays(90);
@@ -137,6 +138,7 @@ public class OperatorTrustedDeviceService {
     return Optional.of(issue(device.id(), device.expiresAt(), account));
   }
 
+  @Override
   public boolean recordActivity(UUID id, long owner, String userAgent) {
     Instant now = clock.instant();
     return enabled && devices.recordActivity(id, owner, agentHash(userAgent), now, now.minus(IDLE));
@@ -213,7 +215,10 @@ public class OperatorTrustedDeviceService {
   }
 
   @Scheduled(cron = "0 26 4 * * *", zone = "Asia/Seoul")
-  @SchedulerLock(name = "operator-trusted-device-expiry")
+  @SchedulerLock(
+      name = "operator-trusted-device-expiry",
+      lockAtMostFor = "PT15M",
+      lockAtLeastFor = "PT1M")
   public void purgeExpired() {
     devices.purgeExpired(clock.instant());
   }

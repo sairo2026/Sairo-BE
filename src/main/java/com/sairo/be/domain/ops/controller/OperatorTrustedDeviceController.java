@@ -12,6 +12,7 @@ import com.sairo.be.global.security.OperatorTrustedDeviceState;
 import com.sairo.be.global.security.PrincipalSessions;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
+import io.swagger.v3.oas.annotations.Operation;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
@@ -67,6 +68,7 @@ public class OperatorTrustedDeviceController {
     this.clock = clock;
   }
 
+  @Operation(summary = "운영자 신뢰 기기 등록")
   @PostMapping("/trusted-devices")
   @RequiresAccess(AccessPermission.OPERATOR)
   @ResponseStatus(HttpStatus.CREATED)
@@ -98,6 +100,7 @@ public class OperatorTrustedDeviceController {
     return list(operator, request, response);
   }
 
+  @Operation(summary = "운영자 신뢰 기기 조회")
   @GetMapping("/trusted-devices")
   @RequiresAccess(AccessPermission.OPERATOR)
   public List<Item> list(
@@ -109,6 +112,7 @@ public class OperatorTrustedDeviceController {
         operator.operatorId(), OperatorTrustedDeviceState.deviceId(request.getSession(false)));
   }
 
+  @Operation(summary = "운영자 신뢰 기기 해제")
   @DeleteMapping("/trusted-devices/{id}")
   @RequiresAccess(AccessPermission.OPERATOR)
   @ResponseStatus(HttpStatus.NO_CONTENT)
@@ -125,6 +129,7 @@ public class OperatorTrustedDeviceController {
     }
   }
 
+  @Operation(summary = "운영자 신뢰 기기 전체 해제")
   @DeleteMapping("/trusted-devices")
   @RequiresAccess(AccessPermission.OPERATOR)
   @ResponseStatus(HttpStatus.NO_CONTENT)
@@ -139,6 +144,7 @@ public class OperatorTrustedDeviceController {
     clearCookie(response);
   }
 
+  @Operation(summary = "운영자 신뢰 기기 세션 갱신")
   @PostMapping("/refresh")
   @RequiresAccess(AccessPermission.PUBLIC)
   @ResponseStatus(HttpStatus.NO_CONTENT)

@@ -1,9 +1,9 @@
 package com.sairo.be.global.security.access;
 
-import com.sairo.be.domain.ops.service.OperatorTrustedDeviceService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorAuthentication;
+import com.sairo.be.global.security.OperatorDeviceActivity;
 import com.sairo.be.global.security.OperatorTrustedDeviceState;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -26,11 +26,11 @@ public class AccessInterceptor implements HandlerInterceptor {
 
   private final AccessPolicy accessPolicy;
   private final String frontendBaseUrl;
-  private final OperatorTrustedDeviceService trustedDevices;
+  private final OperatorDeviceActivity trustedDevices;
 
   public AccessInterceptor(
       AccessPolicy accessPolicy,
-      OperatorTrustedDeviceService trustedDevices,
+      OperatorDeviceActivity trustedDevices,
       @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
     this.accessPolicy = accessPolicy;
     this.trustedDevices = trustedDevices;
