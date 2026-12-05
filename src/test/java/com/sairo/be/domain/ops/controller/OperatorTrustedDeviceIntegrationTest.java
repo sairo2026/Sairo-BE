@@ -196,7 +196,7 @@ class OperatorTrustedDeviceIntegrationTest extends OpsIntegrationTestBase {
   void completingMfaForAnotherOperatorRetiresThePreviousBrowserCredential() throws Exception {
     Operator first = createOperator("trusted-11", "첫 운영자", OperatorRole.OPS);
     Cookie token = enroll(first, operatorSession(first));
-    Operator second = createOperator("trusted-12", "다른 운영자", OperatorRole.OPS);
+    Operator second = createOperator("71123012", "다른 운영자", OperatorRole.OPS);
     OpsStart oauth = startOps("/api/ops/auth/kakao/start");
     MvcResult callback =
         mockMvc
@@ -207,13 +207,15 @@ class OperatorTrustedDeviceIntegrationTest extends OpsIntegrationTestBase {
                     .param("state", oauth.state()))
             .andExpect(status().isFound())
             .andReturn();
+    Cookie pending = opsCookieOf(callback);
+    assertThat(pending).isNotNull();
     MvcResult verified =
         mockMvc
             .perform(
                 jsonPost(
                     "/api/ops/auth/mfa/verify",
                     "{\"otpCode\":\"" + otp(second) + "\"}",
-                    opsCookieOf(callback),
+                    pending,
                     token))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.operatorId").value(second.id()))
