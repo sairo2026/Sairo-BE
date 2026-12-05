@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+project="sairo-db-smoke-$(date +%s)-$$"
+compose=(docker --context default compose -p "$project" -f "$workdir/compose.smoke.yml")
+
+cleanup() {
+    local result=$?
+    trap - EXIT
+    if (( result != 0 )); then
+        "${compose[@]}" ps -a >&2 || true
+        "${compose[@]}" logs --tail 50 member operator router >&2 || true
+    fi
+    "${compose[@]}" down --volumes --remove-orphans >&2 || result=1
+    exit "$result"
+}
+trap cleanup EXIT
+
+sql() {
+    local role=$1 password=$2
+    shift 2
+    "${compose[@]}" exec -T -e PGPASSWORD="$password" db psql \
+        -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_test -U "$role" "$@"
+}
+
+migrator() { sql boundary_migrator isolated-migrator "$@"; }
+
+"${compose[@]}" up -d --wait db redis
+"${compose[@]}" run --rm --no-deps -T migrate
+migrator < "$workdir/apply-v52.sql"
+trusted_migration=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history
+    WHERE script = 'V' || version || '__operator_trusted_devices.sql' AND success")
+if [[ $trusted_migration == 1 ]]; then
+    migrator < "$workdir/apply-trusted-devices.sql"
+    sql sairo_operator_runtime isolated-operator -c \
+        "SELECT count(*) FROM public.operator_trusted_device; SELECT count(*) FROM public.operator_trusted_refresh_token" >/dev/null
+    for relation in operator_trusted_device operator_trusted_refresh_token; do
+        if [[ $(migrator -c "SELECT has_table_privilege('sairo_member_runtime', 'public.$relation', 'SELECT,INSERT,UPDATE,DELETE')") != f ]]; then
+            echo "Unexpected member grant on $relation" >&2
+            exit 1
+        fi
+    done
+    echo "ACL_PASS trusted-device tables are operator-only"
+else
+    echo "ACL_SKIP trusted-device migration is not present in this image"
+fi
+migrator < "$workdir/smoke-seed.sql"
+
+"${compose[@]}" up -d member
+"${compose[@]}" run --rm --no-deps -T probe wait-member
+[[ $(migrator -c "SELECT count(*) FROM public.shedlock") == 0 ]]
+[[ $(migrator -c "SELECT status FROM public.platform_announcement WHERE title = 'boundary scheduler announcement'") == SCHEDULED ]]
+echo "SCHEDULER_PASS member runtime left ShedLock empty"
+
+"${compose[@]}" up -d operator router
+"${compose[@]}" run --rm --no-deps -T probe
+
+for ((attempt = 0; attempt < 30; attempt++)); do
+    locks=$(migrator -c "SELECT count(*) FROM public.shedlock
+      WHERE locked_by = 'boundary-operator'
+        AND name IN ('billing-cycle', 'ops-announcement-publish', 'visit-request-expiry')")
+    published=$(migrator -c "SELECT status FROM public.platform_announcement
+      WHERE title = 'boundary scheduler announcement'")
+    if [[ $locks == 3 && $published == PUBLISHED ]]; then break; fi
+    sleep 2
+done
+[[ $locks == 3 ]]
+[[ $published == PUBLISHED ]]
+[[ $(migrator -c "SELECT count(*) FROM public.system_job_run
+    WHERE job_name = 'ops-announcement-publish' AND status = 'SUCCESS' AND error_code IS NULL") == 1 ]]
+[[ $(migrator -c "SELECT count(*) FROM public.shedlock WHERE locked_by <> 'boundary-operator'") == 0 ]]
+echo "SCHEDULER_PASS operator owns billing, announcement and visit expiry locks and published the announcement"
+
+# Direct SQL readback on the other login confirms the HTTP commit and issuance invariants.
+issued=$(sql sairo_operator_runtime isolated-operator -c "
+    SELECT (SELECT count(*) FROM public.billing_launch_trial_entitlement) = 1
+       AND (SELECT count(*) FROM public.promotion_period WHERE charged_amount = 0) = 1
+       AND (SELECT count(*) FROM public.subscription WHERE status = 'TRIAL') = 1
+       AND NOT EXISTS (SELECT FROM public.billing_invoice)
+       AND NOT EXISTS (SELECT FROM public.billing_charge_attempt)
+       AND NOT EXISTS (SELECT FROM public.subscription_purchase_consent)")
+[[ $issued == t ]]
+echo "SQL_PASS V52 shared readback and no billing side effects"
