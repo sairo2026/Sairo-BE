@@ -69,6 +69,51 @@ public class LaunchTrialEntitlementService {
     this.enabled = enabled;
   }
 
+  @Transactional(readOnly = true)
+  public ApplicationStatus status(StaffPrincipal owner, UUID quoteId) {
+    if (!hasActiveOwner(owner)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+    long officeId = owner.officeId();
+    var issued = fulfillment(officeId);
+    if (issued.isPresent()) {
+      Fulfillment existing = issued.get();
+      Entitlement entitlement = existing.entitlement();
+      return new ApplicationStatus(
+          enabled,
+          false,
+          new IssuedTrial(
+              existing.grantStatus(),
+              entitlement.planCode(),
+              entitlement.memberLimit(),
+              entitlement.monthlyAmountWon(),
+              entitlement.startsAt(),
+              entitlement.endsAt()));
+    }
+    if (!enabled || quoteId == null) {
+      return new ApplicationStatus(enabled, false, null);
+    }
+    try {
+      Instant now = now();
+      requireOwnedQuote(owner, quoteId);
+      requireCampaign(requireEligibility(officeId, now, false), false);
+      long subscriptionId =
+          subscriptions
+              .findIdByOfficeId(officeId)
+              .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
+      requireUnchargedSubscription(subscriptionId);
+      requireSeatCapacity(officeId, requireAcceptedQuote(owner, quoteId, now).memberLimit());
+      boolean existingTerm =
+          jdbc.sql("SELECT EXISTS (SELECT FROM billing_office_seat_term WHERE office_id = :office)")
+              .param("office", officeId)
+              .query(Boolean.class)
+              .single();
+      return new ApplicationStatus(true, !existingTerm, null);
+    } catch (BusinessException e) {
+      return new ApplicationStatus(true, false, null);
+    }
+  }
+
   @Transactional
   public Entitlement activate(StaffPrincipal owner, UUID quoteId) {
     if (!enabled) {
@@ -89,8 +134,8 @@ public class LaunchTrialEntitlementService {
       return record.entitlement();
     }
 
-    Eligibility eligibility = requireEligibility(officeId, now());
-    Campaign campaign = lockCampaign(eligibility);
+    Eligibility eligibility = requireEligibility(officeId, now(), true);
+    Campaign campaign = requireCampaign(eligibility, true);
     locks.lockForTransaction("billing:office-subscription:" + officeId);
     long subscriptionId =
         subscriptions
@@ -144,30 +189,39 @@ public class LaunchTrialEntitlementService {
     if (owner == null
         || owner.officeId() == null
         || owner.membershipId() == null
-        || owner.userId() == null
         || !memberships.lockAndCheckOwner(owner.officeId(), owner.membershipId())
-        || !jdbc.sql(
+        || !hasActiveOwner(owner)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+  }
+
+  private boolean hasActiveOwner(StaffPrincipal owner) {
+    return owner != null
+        && owner.officeId() != null
+        && owner.membershipId() != null
+        && owner.userId() != null
+        && jdbc.sql(
                 """
                 SELECT EXISTS (
                     SELECT FROM office_membership m JOIN app_user u ON u.id = m.user_id
                         JOIN office o ON o.id = m.office_id
                      WHERE m.id = :membership AND m.user_id = :user AND m.office_id = :office
+                       AND m.status = 'APPROVED' AND m.role = 'OWNER'
                        AND u.account_status = 'ACTIVE' AND o.closed_at IS NULL)
                 """)
             .param("membership", owner.membershipId())
             .param("user", owner.userId())
             .param("office", owner.officeId())
             .query(Boolean.class)
-            .single()) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
-    }
+            .single();
   }
 
   private Optional<Fulfillment> fulfillment(long officeId) {
     return jdbc.sql(
             """
             SELECT e.quote_id, q.quoted_by_membership_id, p.plan_code, p.member_limit,
-                   p.displayed_monthly_amount_won, e.starts_at, g.free_ends_at AS ends_at
+                   p.displayed_monthly_amount_won, e.starts_at, g.free_ends_at AS ends_at,
+                   g.status AS grant_status
               FROM billing_launch_trial_entitlement e
               JOIN billing_flat_rate_quote q ON q.id = e.quote_id AND q.office_id = e.office_id
               JOIN billing_flat_rate_price_version p ON (p.plan_code, p.revision) = (q.plan_code, q.price_revision)
@@ -179,6 +233,7 @@ public class LaunchTrialEntitlementService {
             (rs, row) ->
                 new Fulfillment(
                     rs.getLong("quoted_by_membership_id"),
+                    rs.getString("grant_status"),
                     new Entitlement(
                         rs.getObject("quote_id", UUID.class),
                         PlanCode.valueOf(rs.getString("plan_code")),
@@ -207,7 +262,7 @@ public class LaunchTrialEntitlementService {
     }
   }
 
-  private Eligibility requireEligibility(long officeId, Instant now) {
+  private Eligibility requireEligibility(long officeId, Instant now, boolean lock) {
     return jdbc.sql(
             """
             SELECT e.offer, e.ends_at
@@ -220,8 +275,8 @@ public class LaunchTrialEntitlementService {
                    = (e.registration_authority, e.real_estate_license_number, e.joined_at)
                AND (o.registration_authority, o.real_estate_license_number)
                    = (e.registration_authority, e.real_estate_license_number)
-               FOR UPDATE OF e
-            """)
+            """
+                + (lock ? " FOR UPDATE OF e" : ""))
         .param("office", officeId)
         .param("policy", LaunchPromotionEnrollmentService.POLICY_VERSION)
         .param("now", Timestamp.from(now))
@@ -232,14 +287,14 @@ public class LaunchTrialEntitlementService {
         .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
   }
 
-  private Campaign lockCampaign(Eligibility eligibility) {
+  private Campaign requireCampaign(Eligibility eligibility, boolean lock) {
     String code = CAMPAIGN_PREFIX + eligibility.offer().name();
     Campaign campaign =
         jdbc.sql("SELECT id FROM promotion_campaign WHERE code = :code")
             .param("code", code)
             .query(Long.class)
             .optional()
-            .flatMap(promotions::lockCampaign)
+            .flatMap(lock ? promotions::lockCampaign : promotions::campaign)
             .orElseThrow(() -> new BusinessException(ErrorCode.FEATURE_NOT_OPEN));
     if (!code.equals(campaign.code())
         || !"ACTIVE".equals(campaign.status())
@@ -431,7 +486,17 @@ public class LaunchTrialEntitlementService {
       String termsVersion,
       String termsHash) {}
 
-  private record Fulfillment(long membershipId, Entitlement entitlement) {}
+  private record Fulfillment(long membershipId, String grantStatus, Entitlement entitlement) {}
+
+  public record ApplicationStatus(boolean enabled, boolean canApply, IssuedTrial issuedTrial) {}
+
+  public record IssuedTrial(
+      String status,
+      PlanCode planCode,
+      int memberLimit,
+      long monthlyAmountWon,
+      Instant startsAt,
+      Instant endsAt) {}
 
   public record Entitlement(
       UUID quoteId,
