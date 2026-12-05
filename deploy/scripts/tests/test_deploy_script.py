@@ -541,6 +541,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = self.read_env_lines()
         self.assertIn("SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_FLAT_RATE_CONTRACT_CONFIRMATION_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_OFFER_PUBLISHED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED=false", lines)
@@ -553,6 +554,7 @@ class DeployScriptTests(unittest.TestCase):
             {
                 **APP_SECRETS,
                 "flatRateQuoteAcceptanceEnabled": True,
+                "flatRateContractConfirmationEnabled": True,
                 "launchOfferPublished": True,
                 "launchPromotionEnabled": True,
                 "launchTrialEntitlementEnabled": True,
@@ -565,6 +567,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = self.read_env_lines()
         self.assertIn("SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=true", lines)
+        self.assertIn("SAIRO_BILLING_FLAT_RATE_CONTRACT_CONFIRMATION_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_OFFER_PUBLISHED=true", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED=true", lines)
@@ -574,6 +577,7 @@ class DeployScriptTests(unittest.TestCase):
     def test_billing_launch_controls_reject_invalid_secret_fields(self):
         cases = (
             ("launchOfferPublished", "true", "launchOfferPublished must be a boolean"),
+            ("flatRateContractConfirmationEnabled", "true", "flatRateContractConfirmationEnabled must be a boolean"),
             ("launchPromotionServiceAvailableAt", True, "must be a UTC instant"),
         )
         for field, value, message in cases:
