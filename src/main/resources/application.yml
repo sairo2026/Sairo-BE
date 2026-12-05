@@ -71,6 +71,10 @@ sairo:
     vat-rate-bp: 1000
     customer-key-ttl: PT15M
     charging-started: ${SAIRO_BILLING_CHARGING_STARTED:false}
+    flat-rate-quote-acceptance-enabled: ${SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED:false}
+    launch-offer-published: ${SAIRO_BILLING_LAUNCH_OFFER_PUBLISHED:false}
+    launch-promotion-enabled: ${SAIRO_BILLING_LAUNCH_PROMOTION_ENABLED:false}
+    launch-promotion-service-available-at: ${SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT:}
     key-encryption-secret: ${BILLING_KEY_ENCRYPTION_SECRET:sairo-local-dev-billing-key-encryption-do-not-use-in-prod}
   ops:
     # 거래 대사 경보를 받을 운영자 메일 주소다. 비어 있으면 메일은 보내지 않고 오류 로그와 운영 콘솔 장애 목록에만 남긴다.

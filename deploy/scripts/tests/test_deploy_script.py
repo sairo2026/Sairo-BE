@@ -533,6 +533,56 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_new_billing_launch_controls_default_to_closed(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_OFFER_PUBLISHED=false", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=", lines)
+
+    def test_billing_launch_controls_accept_explicit_policy_without_enabling_charges(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {
+                **APP_SECRETS,
+                "flatRateQuoteAcceptanceEnabled": True,
+                "launchOfferPublished": True,
+                "launchPromotionEnabled": True,
+                "launchPromotionServiceAvailableAt": "2026-12-07T00:00:00Z",
+            },
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=true", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_OFFER_PUBLISHED=true", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_ENABLED=true", lines)
+        self.assertIn("SAIRO_BILLING_CHARGING_STARTED=false", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=2026-12-07T00:00:00Z", lines)
+
+    def test_billing_launch_controls_reject_invalid_secret_fields(self):
+        cases = (
+            ("launchOfferPublished", "true", "launchOfferPublished must be a boolean"),
+            ("launchPromotionServiceAvailableAt", True, "must be a UTC instant"),
+        )
+        for field, value, message in cases:
+            with self.subTest(field=field):
+                self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, field: value})
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
+
     def test_toss_key_with_wrong_prefix_is_rejected_without_echoing_the_value(self):
         for value in ("test_gsk_fakeKey123", "fakeKey123", "test_sk_", "test_sk_fake!Key"):
             with self.subTest(value=value):
