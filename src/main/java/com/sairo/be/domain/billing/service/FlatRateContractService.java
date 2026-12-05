@@ -148,8 +148,7 @@ public class FlatRateContractService {
         || !offer.termsContentHash().equals(request.termsContentHash())
         || !offer.statementHash().equals(request.statementHash())
         || !Objects.equals(
-            toInstant(request.firstChargeEligibleAt()),
-            toInstant(offer.firstChargeEligibleAt()))) {
+            toInstant(request.firstChargeEligibleAt()), toInstant(offer.firstChargeEligibleAt()))) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
     Instant eligibleAt = toInstant(offer.firstChargeEligibleAt());

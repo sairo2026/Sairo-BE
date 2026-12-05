@@ -272,16 +272,14 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.offer").doesNotExist());
     JsonNode offer =
-        json(
-                mockMvc
-                    .perform(get(CONTRACT).param("quoteId", quoteId).cookie(session))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.offer.kind").value("GENERAL_FIRST_PAID"))
-                    .andExpect(
-                        jsonPath("$.offer.status").value("AWAITING_PAID_ELIGIBILITY_APPROVAL"))
-                    .andExpect(jsonPath("$.offer.firstChargeEligibleAt").doesNotExist())
-                    .andExpect(jsonPath("$.chargeEnabled").value(false))
-                    .andReturn())
+        json(mockMvc
+                .perform(get(CONTRACT).param("quoteId", quoteId).cookie(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.offer.kind").value("GENERAL_FIRST_PAID"))
+                .andExpect(jsonPath("$.offer.status").value("AWAITING_PAID_ELIGIBILITY_APPROVAL"))
+                .andExpect(jsonPath("$.offer.firstChargeEligibleAt").doesNotExist())
+                .andExpect(jsonPath("$.chargeEnabled").value(false))
+                .andReturn())
             .get("offer");
     assertThat(offer.get("statement").asString()).contains("첫 유료 계약을 신청합니다", "결제가 실행되지 않으며");
     String body = confirmation(offer);
