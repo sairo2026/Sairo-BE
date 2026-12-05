@@ -120,6 +120,35 @@ public class OperatorManagementService {
   }
 
   @Transactional
+  public OperatorItem changeDisplayName(
+      long operatorId, String requestedName, HttpSession session) {
+    stepUp.require(session);
+    var operator =
+        accounts
+            .lockById(operatorId)
+            .filter(found -> found.status() == OperatorStatus.ACTIVE)
+            .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHENTICATED));
+    List<OperatorRole> roles = accounts.roles(operatorId);
+    if (!roles.contains(OperatorRole.SECURITY_ADMIN)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+    String name = requestedName.strip();
+    if (!operator.name().equals(name)) {
+      accounts.updateName(operatorId, name);
+      auditLog.insert(
+          operatorId,
+          "OPERATOR_DISPLAY_NAME_CHANGED",
+          "OPERATOR",
+          operatorId,
+          "표시 이름 " + operator.name() + " → " + name,
+          clock.instant());
+      OperatorPrincipal refreshed = new OperatorPrincipal(operatorId, name, roles);
+      AfterCommit.run(() -> sessions.replaceOperatorPrincipal(refreshed));
+    }
+    return toItem(accounts.summary(operatorId).orElseThrow(), roles);
+  }
+
+  @Transactional
   public OperatorItem assignRoles(
       long actorId, long operatorId, OperatorRoleAssignRequest request, HttpSession session) {
     stepUp.require(session);

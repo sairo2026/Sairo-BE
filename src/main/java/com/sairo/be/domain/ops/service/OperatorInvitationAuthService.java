@@ -16,6 +16,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorSessionManager;
+import com.sairo.be.global.security.OperatorTrustedDeviceState;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TextCipher;
 import jakarta.servlet.http.HttpServletRequest;
@@ -157,7 +158,9 @@ public class OperatorInvitationAuthService {
     Instant now = clock.instant();
     invitationRepository.savePendingSecret(invitation.id(), textCipher.encrypt(secret), now);
     return OpsAuthMapper.toEnrollmentResponse(
-        totpService.otpauthUri(secret), secret, invitation.enrollmentExpiresAt());
+        totpService.otpauthUri(secret, invitation.inviteeName(), invitation.id()),
+        secret,
+        invitation.enrollmentExpiresAt());
   }
 
   @Transactional
@@ -203,8 +206,10 @@ public class OperatorInvitationAuthService {
         role ->
             auditLogRepository.insert(
                 operatorId, "OPERATOR_ROLE_GRANTED", "OPERATOR", operatorId, role.name(), now));
-    sessionManager.begin(
-        request, response, new OperatorPrincipal(operatorId, invitation.inviteeName(), roles));
+    HttpSession authenticated =
+        sessionManager.begin(
+            request, response, new OperatorPrincipal(operatorId, invitation.inviteeName(), roles));
+    OperatorTrustedDeviceState.verifiedMfa(authenticated, now);
     return OpsAuthMapper.toAcceptResponse(operatorId, invitation.inviteeName(), roles, now);
   }
 
