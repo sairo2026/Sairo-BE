@@ -273,8 +273,8 @@ SOLAPI_API_SECRET=$(jq -r '.solapiApiSecret // ""' <<<"${APP_SECRETS_JSON}")
 SOLAPI_SENDER_NUMBER=$(jq -r '.solapiSenderNumber // ""' <<<"${APP_SECRETS_JSON}")
 TOSS_SECRET_KEY=$(jq -r '.tossSecretKey // "" | tostring' <<<"${APP_SECRETS_JSON}")
 TOSS_WEBHOOK_SECRET=$(jq -r '.tossWebhookSecret // "" | tostring' <<<"${APP_SECRETS_JSON}")
-if [[ -n "${TOSS_SECRET_KEY}" && ! "${TOSS_SECRET_KEY}" =~ ^(test|live)_sk_[A-Za-z0-9_-]+$ ]]; then
-  echo "[deploy] tossSecretKey must start with test_sk_ or live_sk_ followed by letters, digits, underscore or hyphen" >&2
+if [[ -n "${TOSS_SECRET_KEY}" && ! "${TOSS_SECRET_KEY}" =~ ^test_sk_[A-Za-z0-9_-]+$ ]]; then
+  echo "[deploy] tossSecretKey must start with test_sk_ followed by letters, digits, underscore or hyphen. LIVE requires routing by the recorded payment environment and merchant." >&2
   exit 1
 fi
 if [[ "${TOSS_WEBHOOK_SECRET}" == *$'\n'* || "${TOSS_WEBHOOK_SECRET}" == *$'\r'* ]]; then

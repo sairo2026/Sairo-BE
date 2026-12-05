@@ -523,15 +523,21 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("TOSS_SECRET_KEY=", lines)
         self.assertIn("TOSS_WEBHOOK_SECRET=", lines)
 
-    def test_live_prefixed_toss_key_is_accepted(self):
-        self.set_healthy(NEW_TAG)
-        self.write_secret(
-            "sairo_be_app-secrets", {**APP_SECRETS, "tossSecretKey": "live_sk_fakeKey123"}
-        )
+    def test_single_toss_credential_cannot_switch_to_live_even_without_charging(self):
+        for charging_started in (False, True):
+            with self.subTest(charging_started=charging_started):
+                key = "live_sk_fakeKey123"
+                self.write_secret(
+                    "sairo_be_app-secrets",
+                    {**APP_SECRETS, "tossSecretKey": key, "billingChargingStarted": charging_started},
+                )
 
-        result = self.run_deploy()
+                result = self.run_deploy()
 
-        self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("LIVE requires routing", result.stderr)
+                self.assertNotIn(key, result.stdout + result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
 
     def test_new_billing_launch_controls_default_to_closed(self):
         self.set_healthy(NEW_TAG)
