@@ -96,7 +96,7 @@ BEGIN
             SELECT FROM billing_launch_promotion_target t WHERE t.policy_version = NEW.policy_version
               AND t.registration_authority = NEW.registration_authority
               AND t.real_estate_license_number = NEW.real_estate_license_number
-              AND t.offer = NEW.offer AND t.approved_at <= NEW.joined_at
+              AND t.offer = NEW.offer AND t.approved_at <= clock_timestamp()
         ) THEN
             RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'special launch promotion target must be approved';
         END IF;

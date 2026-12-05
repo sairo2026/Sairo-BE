@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy.Decision;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy.Offer;
+import com.sairo.be.global.support.TimeRules;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -111,7 +112,11 @@ public class LaunchPromotionEnrollmentService {
   /** Calculates pending periods in bounded batches after the approved availability time. */
   @Transactional
   public void activateDue(Instant now) {
-    if (!enabled || serviceAvailableAt == null || serviceAvailableAt.isAfter(now)) {
+    if (!enabled) {
+      return;
+    }
+    recordMissingEligibility(now);
+    if (serviceAvailableAt == null || serviceAvailableAt.isAfter(now)) {
       return;
     }
     List<PendingOffice> pending =
@@ -138,6 +143,45 @@ public class LaunchPromotionEnrollmentService {
     }
   }
 
+  private void recordMissingEligibility(Instant now) {
+    var general = LaunchPromotionPolicy.generalWindow();
+    Instant firstJoin = general.joinedFrom().atStartOfDay(TimeRules.DISPLAY_ZONE).toInstant();
+    Instant endOfWindow =
+        general.joinedThrough().plusDays(1).atStartOfDay(TimeRules.DISPLAY_ZONE).toInstant();
+    List<PendingOffice> unrecorded =
+        jdbc.sql(
+                """
+                SELECT r.resulting_office_id AS office_id, s.trial_ends_at
+                  FROM office_registration r
+                  JOIN office o ON o.id = r.resulting_office_id AND o.closed_at IS NULL
+                  LEFT JOIN subscription s ON s.office_id = o.id
+                 WHERE r.status = 'APPROVED' AND r.reviewed_at <= :now
+                   AND ((r.reviewed_at >= :firstJoin AND r.reviewed_at < :endOfWindow)
+                     OR EXISTS (
+                       SELECT FROM billing_launch_promotion_target t
+                        WHERE t.policy_version = :policyVersion AND t.approved_at <= :now
+                          AND t.registration_authority = r.registration_authority
+                          AND t.real_estate_license_number = r.real_estate_license_number))
+                   AND NOT EXISTS (
+                     SELECT FROM billing_launch_promotion_enrollment e WHERE e.office_id = o.id
+                       OR (e.registration_authority, e.real_estate_license_number)
+                        = (r.registration_authority, r.real_estate_license_number))
+                 ORDER BY r.reviewed_at, o.id
+                 LIMIT 100
+                """)
+            .param("policyVersion", POLICY_VERSION)
+            .param("now", Timestamp.from(now))
+            .param("firstJoin", Timestamp.from(firstJoin))
+            .param("endOfWindow", Timestamp.from(endOfWindow))
+            .query(
+                (rs, row) ->
+                    new PendingOffice(rs.getLong("office_id"), instant(rs, "trial_ends_at")))
+            .list();
+    for (PendingOffice office : unrecorded) {
+      observeVerifiedOffice(office.id(), office.legacyEndsAt());
+    }
+  }
+
   private Optional<VerifiedOffice> findVerifiedOffice(long officeId) {
     return jdbc.sql(
             """
@@ -149,13 +193,14 @@ public class LaunchPromotionEnrollmentService {
                 ON t.policy_version = :policyVersion
                AND t.registration_authority = r.registration_authority
                AND t.real_estate_license_number = r.real_estate_license_number
-               AND t.approved_at <= r.reviewed_at
+               AND t.approved_at <= :now
              WHERE r.resulting_office_id = :officeId AND r.status = 'APPROVED'
                AND r.reviewed_at IS NOT NULL
              GROUP BY r.id
             """)
         .param("officeId", officeId)
         .param("policyVersion", POLICY_VERSION)
+        .param("now", Timestamp.from(clock.instant()))
         .query(
             (rs, rowNum) ->
                 new VerifiedOffice(
