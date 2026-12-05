@@ -231,6 +231,7 @@ public class PromotionService {
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
     locks.lockForTransaction("billing:subscription:" + subscription.getId());
     if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT
+        || queries.hasLaunchTrialEntitlement(subscription.getId())
         || queries.countInvoices(subscription.getId()) > 0
         || (membershipId == null
             ? promotions.hasLiveGrant(officeId)
@@ -272,7 +273,8 @@ public class PromotionService {
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
     locks.lockForTransaction("billing:subscription:" + observed.subscriptionId());
     Grant grant = promotions.lockGrant(grantId).orElseThrow();
-    if (!"ACTIVE".equals(grant.status()) && !"RECONCILIATION_REQUIRED".equals(grant.status())) {
+    if (queries.hasLaunchTrialEntitlement(grant.subscriptionId())
+        || (!"ACTIVE".equals(grant.status()) && !"RECONCILIATION_REQUIRED".equals(grant.status()))) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     Subscription subscription = subscriptions.findById(grant.subscriptionId()).orElseThrow();

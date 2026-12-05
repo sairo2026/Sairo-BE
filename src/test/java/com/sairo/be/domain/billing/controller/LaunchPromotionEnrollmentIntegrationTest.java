@@ -451,6 +451,48 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
                 subscriptionId),
         "55000",
         "launch trial requires a separate paid transition");
+
+    long grantId =
+        jdbcTemplate.queryForObject(
+            "SELECT grant_id FROM billing_launch_trial_entitlement WHERE office_id = ?",
+            Long.class,
+            officeId);
+    var reviewerSession = sessionOf(reviewer);
+    stepUp(reviewerSession);
+    assertError(
+        post("/api/ops/promotions/grants/" + grantId + "/revoke", "{}", reviewerSession),
+        ErrorCode.INVALID_TRANSITION);
+    jdbcTemplate.update(
+        "UPDATE promotion_grant SET status = 'CONVERSION_PENDING' WHERE id = ?", grantId);
+    jdbcTemplate.update(
+        "UPDATE subscription SET status = 'PRE_PAYMENT', pre_payment_since = now() WHERE id = ?",
+        subscriptionId);
+    long ordinaryCampaign =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO promotion_campaign
+                (name, code, application_starts_at, application_ends_at, free_months, status,
+                 created_by_operator_id, activated_by_operator_id, self_redeemable)
+            VALUES ('QA ordinary benefit', 'QA-ORDINARY-CAMPAIGN',
+                    now() - interval '1 day', now() + interval '1 day',
+                    3, 'ACTIVE', ?, ?, false)
+            RETURNING id
+            """,
+            Long.class,
+            proposer.id(),
+            reviewer.id());
+    assertError(
+        post(
+            "/api/ops/promotions/campaigns/" + ordinaryCampaign + "/grants",
+            "{\"officeId\":" + officeId + "}",
+            reviewerSession),
+        ErrorCode.INVALID_TRANSITION);
+    assertPostgresRejects(
+        () -> jdbcTemplate.update("INSERT INTO promotion_grant (office_id) VALUES (?)", officeId),
+        "55000",
+        "launch trial grant cannot be replaced");
+    assertThat(count("SELECT count(*) FROM promotion_grant WHERE office_id = ?", officeId))
+        .isEqualTo(1);
   }
 
   private Instant databaseNow() {

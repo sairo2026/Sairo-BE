@@ -138,6 +138,20 @@ CREATE CONSTRAINT TRIGGER billing_require_launch_trial_grant_entitlement
 AFTER INSERT ON promotion_grant DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW EXECUTE FUNCTION billing_require_launch_trial_grant_entitlement();
 
+CREATE FUNCTION billing_block_replacement_launch_trial_grant() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('billing:launch-trial:' || NEW.office_id, 0));
+    IF EXISTS (SELECT FROM billing_launch_trial_entitlement e WHERE e.office_id = NEW.office_id) THEN
+        RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'launch trial grant cannot be replaced';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER billing_block_replacement_launch_trial_grant
+BEFORE INSERT ON promotion_grant
+FOR EACH ROW EXECUTE FUNCTION billing_block_replacement_launch_trial_grant();
+
 CREATE FUNCTION billing_block_legacy_invoice_for_launch_trial() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     target_office bigint;
