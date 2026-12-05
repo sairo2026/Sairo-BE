@@ -39,6 +39,7 @@ public class BillingJobService {
   static final Duration STALE_JOB_AFTER = Duration.ofMinutes(30);
 
   static final List<Integer> TRIAL_ENDING_DAYS = List.of(1, 7, 14, 30);
+  static final List<Integer> LAUNCH_TRIAL_ENDING_DAYS = List.of(1, 7, 30);
 
   private final SubscriptionRepository subscriptionRepository;
   private final BillingInvoiceRepository invoiceRepository;
@@ -144,16 +145,15 @@ public class BillingJobService {
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndTrialEndsAtGreaterThanAndTrialEndsAtLessThanEqual(
             SubscriptionStatus.TRIAL, now, until)) {
-      if (promotions.preventsAutomaticCharge(subscription.getId())) {
-        continue;
-      }
+      boolean launchTrial = promotions.preventsAutomaticCharge(subscription.getId());
       Instant endsAt = subscription.getTrialEndsAt();
       Duration remaining = Duration.between(now, endsAt);
       Integer days =
-          TRIAL_ENDING_DAYS.stream()
-              .filter(day -> remaining.compareTo(Duration.ofDays(day)) <= 0)
-              .findFirst()
-              .orElse(null);
+          (launchTrial ? LAUNCH_TRIAL_ENDING_DAYS : TRIAL_ENDING_DAYS)
+              .stream()
+                  .filter(day -> remaining.compareTo(Duration.ofDays(day)) <= 0)
+                  .findFirst()
+                  .orElse(null);
       if (days == null) {
         continue;
       }
@@ -167,11 +167,12 @@ public class BillingJobService {
               + ":D"
               + days,
           endsAt.minus(Duration.ofDays(days)),
-          () -> trialEndingNotice(subscription.getId(), endsAt, days, now));
+          () -> trialEndingNotice(subscription.getId(), endsAt, days, launchTrial));
     }
   }
 
-  private void trialEndingNotice(Long subscriptionId, Instant endsAt, int days, Instant now) {
+  private void trialEndingNotice(
+      Long subscriptionId, Instant endsAt, int days, boolean launchTrial) {
     transactionTemplate.executeWithoutResult(
         status -> {
           Subscription subscription = lockedSubscription(subscriptionId);
@@ -182,7 +183,11 @@ public class BillingJobService {
                   .isPresent()) {
             return;
           }
-          noticeDispatcher.trialEnding(subscription.getOfficeId(), endsAt, days + "일");
+          if (launchTrial) {
+            noticeDispatcher.launchTrialEnding(subscription.getOfficeId(), endsAt, days + "일");
+          } else {
+            noticeDispatcher.trialEnding(subscription.getOfficeId(), endsAt, days + "일");
+          }
         });
   }
 

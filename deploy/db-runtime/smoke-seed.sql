@@ -31,11 +31,31 @@ SELECT :user_id, entity_type, registration_authority, real_estate_license_number
        address, 'OWNER', 'APPROVED', id, now() - interval '1 minute'
 FROM public.office WHERE id = :office_id;
 
+INSERT INTO public.operator_account (kakao_provider_key, name, status, totp_secret_encrypted)
+VALUES ('test:boundary-proposer', 'Synthetic proposer', 'DISABLED', 'unused-fixture')
+RETURNING id AS proposer_id \gset
+INSERT INTO public.operator_account (kakao_provider_key, name, status, totp_secret_encrypted)
+VALUES ('test:boundary-reviewer', 'Synthetic reviewer', 'DISABLED', 'unused-fixture')
+RETURNING id AS reviewer_id \gset
+
+ALTER TABLE public.billing_launch_promotion_policy_revision
+    DISABLE TRIGGER billing_guard_launch_promotion_policy_revision;
+INSERT INTO public.billing_launch_promotion_policy_revision
+    (action, effective_at, joined_from, joined_through, free_months, evidence_reference,
+     proposed_by_operator_id, proposed_at, approved_by_operator_id, approved_at)
+VALUES ('SCHEDULE', now() - interval '90 seconds',
+        (now() AT TIME ZONE 'Asia/Seoul')::date - 1, (now() AT TIME ZONE 'Asia/Seoul')::date + 30,
+        3, 'SYNTHETIC_SMOKE_POLICY', :proposer_id, now() - interval '100 seconds',
+        :reviewer_id, now() - interval '90 seconds')
+RETURNING id AS policy_id \gset
+ALTER TABLE public.billing_launch_promotion_policy_revision
+    ENABLE TRIGGER billing_guard_launch_promotion_policy_revision;
+
 INSERT INTO public.billing_launch_promotion_enrollment
     (office_id, registration_authority, real_estate_license_number, policy_version,
-     offer, reason, status, joined_at)
+     offer, reason, status, joined_at, policy_revision_id, free_months)
 SELECT resulting_office_id, registration_authority, real_estate_license_number,
-       'DEC_2026_V1', 'GENERAL', 'GENERAL_JOIN_WINDOW', 'PENDING', reviewed_at
+       'DEC_2026_V1', 'GENERAL', 'GENERAL_JOIN_WINDOW', 'PENDING', reviewed_at, :policy_id, 3
 FROM public.office_registration WHERE resulting_office_id = :office_id;
 
 UPDATE public.billing_launch_promotion_enrollment
@@ -54,13 +74,6 @@ SELECT 'PERSONAL', 1, 1, 39000, true, 1000, terms_code, terms_version, content_h
 FROM public.terms_catalog
 WHERE terms_code = 'SUBSCRIPTION_PURCHASE' AND effective_at <= now()
 ORDER BY effective_at DESC, terms_version DESC LIMIT 1;
-
-INSERT INTO public.operator_account (kakao_provider_key, name, status, totp_secret_encrypted)
-VALUES ('test:boundary-proposer', 'Synthetic proposer', 'DISABLED', 'unused-fixture')
-RETURNING id AS proposer_id \gset
-INSERT INTO public.operator_account (kakao_provider_key, name, status, totp_secret_encrypted)
-VALUES ('test:boundary-reviewer', 'Synthetic reviewer', 'DISABLED', 'unused-fixture')
-RETURNING id AS reviewer_id \gset
 
 INSERT INTO public.promotion_campaign
     (name, code, application_starts_at, application_ends_at, free_months, status,

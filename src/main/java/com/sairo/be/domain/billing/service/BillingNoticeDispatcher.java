@@ -42,6 +42,14 @@ public class BillingNoticeDispatcher {
     return send(officeId, "TRIAL_ENDING", BillingNoticeTemplate.TRIAL_ENDING, values);
   }
 
+  /** 출시 무료 이용권의 종료 안내(TRIAL_ENDING)다. 자동 결제나 자동 전환이 없다는 문구를 쓴다. */
+  public List<Long> launchTrialEnding(Long officeId, Instant freeEndsAt, String remainingLabel) {
+    Map<String, String> values = base(officeId);
+    values.put("남은 기간", remainingLabel);
+    values.put("무료 종료 일시", format(freeEndsAt));
+    return send(officeId, "TRIAL_ENDING", BillingNoticeTemplate.LAUNCH_TRIAL_ENDING, values);
+  }
+
   /** 무료 종료 뒤 결제 준비가 안 돼 결제 전 상태로 바뀐 안내(PAYMENT)다. */
   public List<Long> prePaymentStarted(Long officeId, Instant prePaymentEndsAt) {
     Map<String, String> values = base(officeId);
