@@ -26,7 +26,7 @@ class OpenApiDocumentationTest {
   private static final Set<String> HTTP_METHODS = Set.of("get", "post", "put", "patch", "delete");
 
   private static final Map<String, Set<String>> EXPECTED_RESPONSES =
-      Map.ofEntries(
+      Map.<String, Set<String>>ofEntries(
           Map.entry("GET /api/auth/kakao/start", Set.of("200")),
           Map.entry("GET /api/auth/kakao/callback", Set.of("200")),
           Map.entry("GET /api/auth/context", Set.of("200")),
