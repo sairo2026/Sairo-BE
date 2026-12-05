@@ -24,14 +24,17 @@ public class SubscriptionAllocationService {
   private final SubscriptionRepository subscriptionRepository;
   private final BillingQueryRepository queryRepository;
   private final AdvisoryLock advisoryLock;
+  private final LaunchPromotionEnrollmentService launchPromotions;
 
   public SubscriptionAllocationService(
       SubscriptionRepository subscriptionRepository,
       BillingQueryRepository queryRepository,
-      AdvisoryLock advisoryLock) {
+      AdvisoryLock advisoryLock,
+      LaunchPromotionEnrollmentService launchPromotions) {
     this.subscriptionRepository = subscriptionRepository;
     this.queryRepository = queryRepository;
     this.advisoryLock = advisoryLock;
+    this.launchPromotions = launchPromotions;
   }
 
   @Transactional
@@ -55,18 +58,24 @@ public class SubscriptionAllocationService {
                   () ->
                       Subscription.startPrePayment(
                           officeId, SubscriptionPlan.SOLO, facts.verifiedAt()));
-      return subscriptionRepository.saveAndFlush(created);
+      return recordLaunchEligibility(facts, subscriptionRepository.saveAndFlush(created));
     }
     Subscription subscription = existing.get();
     advisoryLock.lockForTransaction("billing:subscription:" + subscription.getId());
     if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT
         || subscription.getPromotionCampaignId() != null
         || queryRepository.countInvoices(subscription.getId()) > 0) {
-      return subscription;
+      return recordLaunchEligibility(facts, subscription);
     }
     grant.ifPresent(
         found -> subscription.applyTrial(facts.verifiedAt(), found.endsAt(), found.eventId()));
-    return subscriptionRepository.saveAndFlush(subscription);
+    return recordLaunchEligibility(facts, subscriptionRepository.saveAndFlush(subscription));
+  }
+
+  private Subscription recordLaunchEligibility(VerificationFacts facts, Subscription subscription) {
+    launchPromotions.observeVerifiedOffice(
+        facts.officeId(), facts.verifiedAt(), subscription.getTrialEndsAt());
+    return subscription;
   }
 
   @Transactional
