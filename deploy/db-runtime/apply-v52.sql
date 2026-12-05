@@ -227,6 +227,18 @@ TO sairo_operator_runtime;
 REVOKE UPDATE ON TABLE public.ops_audit_log FROM sairo_operator_runtime;
 GRANT SELECT, INSERT, DELETE ON TABLE public.ops_audit_log TO sairo_operator_runtime;
 
+-- Preserve the row lock used by trial and coupon redemption without table write privileges.
+CREATE OR REPLACE FUNCTION public.sairo_lock_promotion_campaign(promotion_id bigint)
+RETURNS boolean
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+    SELECT EXISTS (SELECT FROM public.promotion_campaign WHERE id = promotion_id FOR UPDATE);
+$$;
+REVOKE ALL ON FUNCTION public.sairo_lock_promotion_campaign(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.sairo_lock_promotion_campaign(bigint) TO sairo_member_runtime;
+
 -- Display names, business days and V51 promotion eligibility only.
 GRANT SELECT (id, name) ON TABLE public.operator_account TO sairo_member_runtime;
 GRANT SELECT (policy_version, registration_authority, real_estate_license_number, offer, approved_at)

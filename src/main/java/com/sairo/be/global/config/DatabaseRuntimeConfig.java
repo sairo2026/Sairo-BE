@@ -43,6 +43,12 @@ class DatabaseRuntimeConfig {
                      AND has_table_privilege('public.operator_invitation', 'SELECT') = :operator
                      AND has_table_privilege('public.password_reset_token', 'SELECT') <> :operator
                      AND NOT has_table_privilege('public.flyway_schema_history', 'SELECT')
+                     AND (:operator OR COALESCE(has_function_privilege(
+                       to_regprocedure('public.sairo_lock_promotion_campaign(bigint)'), 'EXECUTE'), false))
+                     AND (to_regclass('public.operator_trusted_device') IS NULL OR
+                       has_table_privilege(to_regclass('public.operator_trusted_device'), 'SELECT') = :operator)
+                     AND (to_regclass('public.operator_trusted_refresh_token') IS NULL OR
+                       has_table_privilege(to_regclass('public.operator_trusted_refresh_token'), 'SELECT') = :operator)
                   """)
               .param("role", mode.databaseRole)
               .param("operator", mode == DatabaseRuntimeMode.OPERATOR)

@@ -3,6 +3,8 @@
 -- The credentials of the two split runtimes can then be disabled by the role administrator.
 BEGIN;
 
+DROP FUNCTION IF EXISTS public.sairo_lock_promotion_campaign(bigint);
+
 REVOKE SELECT (id, name) ON TABLE public.operator_account FROM sairo_member_runtime;
 REVOKE SELECT (policy_version, registration_authority, real_estate_license_number, offer, approved_at)
 ON TABLE public.billing_launch_promotion_target FROM sairo_member_runtime;

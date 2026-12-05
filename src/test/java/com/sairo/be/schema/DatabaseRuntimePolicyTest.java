@@ -69,6 +69,9 @@ class DatabaseRuntimePolicyTest {
     execute(member, "SELECT offer, approved_at FROM public.billing_launch_promotion_target");
     execute(member, "SELECT * FROM public.email_verification_token");
     execute(member, "SELECT * FROM public.password_reset_token");
+    assertThat(read(member, "SELECT public.sairo_lock_promotion_campaign(-1)::text"))
+        .isEqualTo("false");
+    denied(operator, "SELECT public.sairo_lock_promotion_campaign(-1)");
     execute(operator, "SELECT * FROM public.operator_invitation");
     execute(operator, "SELECT * FROM public.operator_role_assignment");
     denied(member, "SELECT * FROM public.operator_account");
