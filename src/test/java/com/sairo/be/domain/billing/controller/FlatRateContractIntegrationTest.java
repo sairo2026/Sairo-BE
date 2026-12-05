@@ -173,7 +173,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                 trial.officeId(),
                 trial.subscriptionId()),
         "55000",
-        "launch trial requires a separate paid transition");
+        "flat rate contract requires a separately approved paid route");
     assertError(
         mockMvc.perform(get("/api/subscriptions/purchase-consent/preview").cookie(session)),
         ErrorCode.FEATURE_NOT_OPEN);
