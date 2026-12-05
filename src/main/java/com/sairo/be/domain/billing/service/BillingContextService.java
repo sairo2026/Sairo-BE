@@ -35,7 +35,8 @@ public class BillingContextService {
   }
 
   public void requireLegacyPurchaseAvailable(Subscription subscription) {
-    if (queryRepository.hasLaunchTrialEntitlement(subscription.getId())) {
+    if (queryRepository.hasLaunchTrialEntitlement(subscription.getId())
+        || queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
   }

@@ -45,6 +45,7 @@ public class InvoiceIssuer {
   public Optional<BillingInvoice> issue(
       Subscription subscription, Instant periodStart, Instant periodEnd, Instant dueAt) {
     if (queryRepository.hasLaunchTrialEntitlement(subscription.getId())
+        || queryRepository.hasFlatRateContract(subscription.getOfficeId())
         || promotionRepository.requiresReconciliation(subscription.getId())) {
       return Optional.empty();
     }

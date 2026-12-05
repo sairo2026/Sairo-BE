@@ -72,6 +72,8 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                 .andExpect(jsonPath("$.enabled").value(true))
                 .andExpect(jsonPath("$.chargeEnabled").value(false))
                 .andExpect(jsonPath("$.contract").doesNotExist())
+                .andExpect(jsonPath("$.offer.kind").value("LAUNCH_TRIAL_CONTINUATION"))
+                .andExpect(jsonPath("$.offer.status").value("AWAITING_CHARGE_APPROVAL"))
                 .andExpect(jsonPath("$.offer.quoteId").value(trial.quoteId()))
                 .andExpect(jsonPath("$.offer.memberLimit").value(1))
                 .andExpect(jsonPath("$.offer.occupiedSeats").value(1))
@@ -111,6 +113,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                 .perform(jsonPost(CONTRACT, body, session).header("Idempotency-Key", "qa-contract"))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.kind").value("LAUNCH_TRIAL_CONTINUATION"))
                 .andExpect(jsonPath("$.status").value("AWAITING_CHARGE_APPROVAL"))
                 .andExpect(jsonPath("$.chargeEnabled").value(false))
                 .andExpect(jsonPath("$.monthlyAmountWon").value(39000))
@@ -204,17 +207,18 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
         () ->
             jdbcTemplate.update(
                 """
-                INSERT INTO billing_flat_rate_contract (id, office_id, quote_id,
+                INSERT INTO billing_flat_rate_contract (id, office_id, kind, quote_id,
                     confirmed_by_membership_id, confirmed_by_user_id, seat_revision, plan_code,
                     price_revision, member_limit, occupied_seats, monthly_amount_won,
                     vat_amount_won, vat_rate_bp, terms_code, terms_version, terms_content_hash,
                     statement_version, statement_text, statement_hash, first_charge_eligible_at,
-                    confirmed_at)
-                SELECT gen_random_uuid(), e.office_id, e.quote_id, q.quoted_by_membership_id, ?,
-                       e.seat_revision, q.plan_code, q.price_revision, 1, 1, 100, 0, 1000,
+                    confirmed_at, status)
+                SELECT gen_random_uuid(), e.office_id, 'LAUNCH_TRIAL_CONTINUATION', e.quote_id,
+                       q.quoted_by_membership_id, ?, e.seat_revision, q.plan_code,
+                       q.price_revision, 1, 1, 100, 0, 1000,
                        p.terms_code, p.terms_version, p.terms_content_hash,
                        'FLAT_RATE_CONTRACT_V1', 'forged', encode(sha256('forged'::bytea), 'hex'),
-                       e.ends_at, now()
+                       e.ends_at, now(), 'AWAITING_CHARGE_APPROVAL'
                   FROM billing_launch_trial_entitlement e
                   JOIN billing_flat_rate_quote q ON q.id = e.quote_id
                   JOIN billing_flat_rate_price_version p
@@ -248,6 +252,194 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.offer").doesNotExist());
     assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+  }
+
+  @Test
+  void verifiedIneligibleOfficeRecordsAGeneralCandidateAwaitingSeparateApproval() throws Exception {
+    var owner = staff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    Instant joinedAt = databaseNow();
+    recordVerifiedRegistration(owner, joinedAt);
+    insertEnrollment(
+        officeId, owner.office(), "NONE", "OUTSIDE_GENERAL_WINDOW", "INELIGIBLE", joinedAt);
+    long subscriptionId = prePaymentSubscription(officeId, joinedAt);
+    publishPersonalPrice();
+    Cookie session = memberSession(owner);
+    String quoteId = acceptedQuote(session);
+
+    mockMvc
+        .perform(get(CONTRACT).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.offer").doesNotExist());
+    JsonNode offer =
+        json(
+                mockMvc
+                    .perform(get(CONTRACT).param("quoteId", quoteId).cookie(session))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.offer.kind").value("GENERAL_FIRST_PAID"))
+                    .andExpect(
+                        jsonPath("$.offer.status").value("AWAITING_PAID_ELIGIBILITY_APPROVAL"))
+                    .andExpect(jsonPath("$.offer.firstChargeEligibleAt").doesNotExist())
+                    .andExpect(jsonPath("$.chargeEnabled").value(false))
+                    .andReturn())
+            .get("offer");
+    assertThat(offer.get("statement").asString()).contains("첫 유료 계약을 신청합니다", "결제가 실행되지 않으며");
+    String body = confirmation(offer);
+    assertError(
+        post(
+            CONTRACT,
+            body.replace(
+                "\"firstChargeEligibleAt\":null",
+                "\"firstChargeEligibleAt\":\"2027-07-01T00:00:00+09:00\""),
+            session),
+        ErrorCode.INVALID_REQUEST);
+    post(CONTRACT, body, session)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.kind").value("GENERAL_FIRST_PAID"))
+        .andExpect(jsonPath("$.status").value("AWAITING_PAID_ELIGIBILITY_APPROVAL"))
+        .andExpect(jsonPath("$.firstChargeEligibleAt").doesNotExist())
+        .andExpect(jsonPath("$.chargeEnabled").value(false));
+
+    assertThat(
+            count(
+                """
+                SELECT count(*) FROM billing_flat_rate_contract
+                 WHERE office_id = ? AND kind = 'GENERAL_FIRST_PAID' AND seat_revision IS NULL
+                   AND first_charge_eligible_at IS NULL
+                   AND billing_flat_rate_contract_charge_not_before(office_id) IS NULL
+                """,
+                officeId))
+        .isEqualTo(1);
+    for (String table :
+        new String[] {
+          "billing_invoice",
+          "billing_charge_attempt",
+          "subscription_purchase_consent",
+          "billing_office_seat_term",
+          "promotion_grant",
+          "billing_customer"
+        }) {
+      assertThat(count("SELECT count(*) FROM " + table)).isZero();
+    }
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription WHERE id = ? AND status = 'PRE_PAYMENT'",
+                subscriptionId))
+        .isEqualTo(1);
+    assertError(
+        mockMvc.perform(get("/api/subscriptions/purchase-consent/preview").cookie(session)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    post("/api/subscriptions/first-payment", "{}", session).andExpect(status().is4xxClientError());
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                "INSERT INTO billing_invoice (office_id, subscription_id) VALUES (?, ?)",
+                officeId,
+                subscriptionId),
+        "55000",
+        "flat rate contract requires a separately approved paid route");
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+  }
+
+  @Test
+  void uncertainOrFreeEligibleOfficesAreNotTreatedAsGeneralPaidCandidates() throws Exception {
+    publishPersonalPrice();
+    Instant joinedAt = databaseNow();
+    var pending = staff(OfficeMembershipRole.OWNER);
+    recordVerifiedRegistration(pending, joinedAt);
+    insertEnrollment(
+        pending.office().getId(),
+        pending.office(),
+        "GENERAL",
+        "GENERAL_JOIN_WINDOW",
+        "PENDING",
+        joinedAt);
+    prePaymentSubscription(pending.office().getId(), joinedAt);
+    var unknown = staff(OfficeMembershipRole.OWNER);
+    prePaymentSubscription(unknown.office().getId(), joinedAt);
+
+    for (TestData.Staff owner : new TestData.Staff[] {pending, unknown}) {
+      Cookie session = memberSession(owner);
+      String quoteId = acceptedQuote(session);
+      mockMvc
+          .perform(get(CONTRACT).param("quoteId", quoteId).cookie(session))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.offer").doesNotExist());
+      String body =
+          """
+          {"quoteId":%s,"termsVersion":"x","termsContentHash":"x","monthlyAmountWon":39000,"vatAmountWon":3545,"memberLimit":1,"firstChargeEligibleAt":null,"statementHash":"x","confirmed":true}
+          """
+              .formatted(quote(quoteId));
+      assertError(post(CONTRACT, body, session), ErrorCode.INVALID_TRANSITION);
+    }
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+  }
+
+  private long prePaymentSubscription(long officeId, Instant since) {
+    return new BillingFixtures(jdbcTemplate)
+        .subscription(officeId)
+        .status("PRE_PAYMENT")
+        .prePaymentSince(since)
+        .insert();
+  }
+
+  private void publishPersonalPrice() {
+    new BillingFixtures(jdbcTemplate).purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
+    jdbcTemplate.update(
+        """
+        INSERT INTO billing_flat_rate_price_version
+            (plan_code, revision, member_limit, displayed_monthly_amount_won, vat_included,
+             vat_rate_bp, terms_code, terms_version, terms_content_hash, effective_at,
+             approval_reference)
+        SELECT 'PERSONAL', 1, 1, 39000, true, 1000, terms_code, terms_version, content_hash,
+               greatest(effective_at, now() - interval '1 minute'), 'QA-PRICE'
+          FROM terms_catalog WHERE terms_code = 'SUBSCRIPTION_PURCHASE'
+        """);
+  }
+
+  private String acceptedQuote(Cookie session) throws Exception {
+    JsonNode quote =
+        json(
+            post(QUOTES, "{\"planCode\":\"PERSONAL\"}", session)
+                .andExpect(status().isCreated())
+                .andReturn());
+    String quoteId = quote.get("quoteId").asString();
+    post(
+            QUOTES + "/" + quoteId + "/accept",
+            """
+            {"totalAmountWon":39000,"termsVersion":%s,"termsContentHash":%s,"agreed":true}
+            """
+                .formatted(
+                    quote(quote.get("termsVersion").asString()),
+                    quote(quote.get("termsContentHash").asString())),
+            session)
+        .andExpect(status().isOk());
+    return quoteId;
+  }
+
+  private void insertEnrollment(
+      long officeId,
+      Office identity,
+      String offer,
+      String reason,
+      String status,
+      Instant joinedAt) {
+    jdbcTemplate.update(
+        """
+        INSERT INTO billing_launch_promotion_enrollment
+            (office_id, registration_authority, real_estate_license_number, policy_version,
+             offer, initial_offer, reason, status, joined_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        officeId,
+        identity.getRegistrationAuthority(),
+        identity.getRealEstateLicenseNumber(),
+        POLICY_VERSION,
+        offer,
+        offer,
+        reason,
+        status,
+        Timestamp.from(joinedAt));
   }
 
   private Trial issueTrial() throws Exception {
@@ -332,6 +524,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
   }
 
   private static String confirmation(JsonNode offer) {
+    JsonNode eligibleAt = offer.path("firstChargeEligibleAt");
     return """
     {"quoteId":%s,"termsVersion":%s,"termsContentHash":%s,"monthlyAmountWon":%d,"vatAmountWon":%d,"memberLimit":%d,"firstChargeEligibleAt":%s,"statementHash":%s,"confirmed":true}
     """
@@ -342,7 +535,9 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
             offer.get("monthlyAmountWon").asLong(),
             offer.get("vatAmountWon").asLong(),
             offer.get("memberLimit").asInt(),
-            quote(offer.get("firstChargeEligibleAt").asString()),
+            eligibleAt.isNull() || eligibleAt.isMissingNode()
+                ? "null"
+                : quote(eligibleAt.asString()),
             quote(offer.get("statementHash").asString()));
   }
 

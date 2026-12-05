@@ -17,6 +17,7 @@ import java.security.NoSuchAlgorithmException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -24,6 +25,7 @@ import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
@@ -38,7 +40,6 @@ import tools.jackson.databind.ObjectMapper;
 public class FlatRateContractService {
 
   public static final String STATEMENT_VERSION = "FLAT_RATE_CONTRACT_V1";
-  public static final String STATUS = "AWAITING_CHARGE_APPROVAL";
   private static final String OPERATION = "POST /api/subscriptions/flat-rate-contract";
 
   private final JdbcClient jdbc;
@@ -70,7 +71,7 @@ public class FlatRateContractService {
   }
 
   @Transactional(readOnly = true)
-  public ContractStatus status(StaffPrincipal owner) {
+  public ContractStatus status(StaffPrincipal owner, UUID quoteId) {
     if (!hasActiveOwner(owner)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
@@ -82,7 +83,7 @@ public class FlatRateContractService {
       return new ContractStatus(false, null, null, false);
     }
     try {
-      return new ContractStatus(true, null, requireOffer(owner, now()), false);
+      return new ContractStatus(true, null, requireDraft(owner, quoteId, now()).offer(), false);
     } catch (BusinessException e) {
       return new ContractStatus(true, null, null, false);
     }
@@ -111,9 +112,7 @@ public class FlatRateContractService {
     long officeId = owner.officeId();
     locks.lockForTransaction("billing:office-subscription:" + officeId);
     long subscriptionId =
-        jdbc.sql(
-                "SELECT subscription_id FROM billing_launch_trial_entitlement WHERE office_id ="
-                    + " :office")
+        jdbc.sql("SELECT id FROM subscription WHERE office_id = :office")
             .param("office", officeId)
             .query(Long.class)
             .optional()
@@ -137,7 +136,8 @@ public class FlatRateContractService {
     }
 
     Instant now = now();
-    Offer offer = requireOffer(owner, now);
+    Draft draft = requireDraft(owner, request.quoteId(), now);
+    Offer offer = draft.offer();
     if (!offer.quoteId().equals(request.quoteId())) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
@@ -147,56 +147,203 @@ public class FlatRateContractService {
         || !offer.termsVersion().equals(request.termsVersion())
         || !offer.termsContentHash().equals(request.termsContentHash())
         || !offer.statementHash().equals(request.statementHash())
-        || request.firstChargeEligibleAt() == null
-        || !request
-            .firstChargeEligibleAt()
-            .toInstant()
-            .equals(offer.firstChargeEligibleAt().toInstant())) {
+        || !Objects.equals(
+            toInstant(request.firstChargeEligibleAt()),
+            toInstant(offer.firstChargeEligibleAt()))) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
+    Instant eligibleAt = toInstant(offer.firstChargeEligibleAt());
     jdbc.sql(
             """
-            INSERT INTO billing_flat_rate_contract (id, office_id, quote_id,
+            INSERT INTO billing_flat_rate_contract (id, office_id, kind, quote_id,
                 confirmed_by_membership_id, confirmed_by_user_id, seat_revision, plan_code,
                 price_revision, member_limit, occupied_seats, monthly_amount_won, vat_amount_won,
                 vat_rate_bp, terms_code, terms_version, terms_content_hash, statement_version,
-                statement_text, statement_hash, first_charge_eligible_at, confirmed_at)
-            SELECT :id, :office, e.quote_id, :membership, :user, e.seat_revision, q.plan_code,
-                   q.price_revision, p.member_limit, :occupied, q.total_amount_won, q.vat_amount_won,
-                   p.vat_rate_bp, p.terms_code, p.terms_version, p.terms_content_hash, :version,
-                   :statement, :hash, :eligible, :now
-              FROM billing_launch_trial_entitlement e
-              JOIN billing_flat_rate_quote q ON q.id = e.quote_id AND q.office_id = e.office_id
+                statement_text, statement_hash, first_charge_eligible_at, confirmed_at, status)
+            SELECT :id, :office, :kind, q.id, :membership, :user, CAST(:seat AS bigint),
+                   q.plan_code, q.price_revision, p.member_limit, :occupied, q.total_amount_won,
+                   q.vat_amount_won, p.vat_rate_bp, p.terms_code, p.terms_version,
+                   p.terms_content_hash, :version, :statement, :hash,
+                   CAST(:eligible AS timestamptz), :now, :status
+              FROM billing_flat_rate_quote q
               JOIN billing_flat_rate_price_version p
                 ON (p.plan_code, p.revision) = (q.plan_code, q.price_revision)
-             WHERE e.office_id = :office AND e.quote_id = :quote
+             WHERE q.id = :quote AND q.office_id = :office
             """)
         .param("id", UUID.randomUUID())
         .param("office", officeId)
+        .param("kind", offer.kind().name())
         .param("quote", offer.quoteId())
         .param("membership", owner.membershipId())
         .param("user", owner.userId())
+        .param("seat", draft.seatRevision(), Types.BIGINT)
         .param("occupied", offer.occupiedSeats())
         .param("version", STATEMENT_VERSION)
         .param("statement", offer.statement())
         .param("hash", offer.statementHash())
-        .param("eligible", Timestamp.from(offer.firstChargeEligibleAt().toInstant()))
+        .param(
+            "eligible",
+            eligibleAt == null ? null : Timestamp.from(eligibleAt),
+            Types.TIMESTAMP_WITH_TIMEZONE)
         .param("now", Timestamp.from(now))
+        .param("status", offer.status())
         .update();
     return stored(officeId).orElseThrow().contract();
   }
 
-  private Offer requireOffer(StaffPrincipal owner, Instant now) {
-    var inForce =
+  private Draft requireDraft(StaffPrincipal owner, UUID requestedQuote, Instant now) {
+    long officeId = owner.officeId();
+    Optional<TrialBinding> trial = trialBinding(officeId, now);
+    Kind kind;
+    UUID quoteId;
+    Long seatRevision;
+    Instant eligibleAt;
+    if (trial.isPresent()) {
+      TrialBinding binding = trial.get();
+      if (!binding.valid()) {
+        throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+      }
+      kind = Kind.LAUNCH_TRIAL_CONTINUATION;
+      quoteId = binding.quoteId();
+      seatRevision = binding.seatRevision();
+      eligibleAt = binding.endsAt();
+    } else {
+      if (requestedQuote == null || !isGeneralPaidCandidate(officeId, now)) {
+        throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+      }
+      kind = Kind.GENERAL_FIRST_PAID;
+      quoteId = requestedQuote;
+      seatRevision = null;
+      eligibleAt = null;
+    }
+    QuoteTerms quote = requireQuoteTerms(owner, quoteId, now);
+    String inForceVersion =
         terms
             .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
-            .orElseThrow(() -> new BusinessException(ErrorCode.FEATURE_NOT_OPEN));
-    Candidate candidate =
+            .orElseThrow(() -> new BusinessException(ErrorCode.FEATURE_NOT_OPEN))
+            .version();
+    if (!inForceVersion.equals(quote.termsVersion())) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    long occupied =
+        jdbc.sql("SELECT billing_count_office_seats(:office)")
+            .param("office", officeId)
+            .query(Long.class)
+            .single();
+    if (occupied < 1) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (occupied > quote.memberLimit()) {
+      throw new BusinessException(ErrorCode.OFFICE_SEAT_LIMIT_EXCEEDED);
+    }
+    String statement =
+        kind == Kind.LAUNCH_TRIAL_CONTINUATION
+            ? trialStatement(
+                quote.planName(),
+                quote.memberLimit(),
+                quote.monthlyAmountWon(),
+                quote.vatAmountWon(),
+                displayDate(eligibleAt),
+                quote.termsVersion())
+            : generalStatement(
+                quote.planName(),
+                quote.memberLimit(),
+                quote.monthlyAmountWon(),
+                quote.vatAmountWon(),
+                quote.termsVersion());
+    return new Draft(
+        seatRevision,
+        new Offer(
+            kind,
+            kind.status,
+            quoteId,
+            quote.planCode(),
+            quote.planName(),
+            quote.priceRevision(),
+            quote.memberLimit(),
+            occupied,
+            quote.monthlyAmountWon(),
+            quote.vatAmountWon(),
+            true,
+            quote.termsVersion(),
+            quote.termsContentHash(),
+            quote.termsUrl(),
+            toDisplayOffset(eligibleAt),
+            STATEMENT_VERSION,
+            statement,
+            sha256(statement)));
+  }
+
+  private Optional<TrialBinding> trialBinding(long officeId, Instant now) {
+    return jdbc.sql(
+            """
+            SELECT e.quote_id, e.seat_revision, g.free_ends_at,
+                   st.expires_at IS NULL AND st.plan_code = p.plan_code
+                       AND st.member_limit = p.member_limit
+                       AND st.monthly_amount_won = p.displayed_monthly_amount_won
+                       AND (st.terms_code, st.terms_version, st.terms_content_hash)
+                           = (p.terms_code, p.terms_version, p.terms_content_hash)
+                       AND g.status = 'ACTIVE' AND :now < g.free_ends_at
+                       AND s.status = 'TRIAL' AND s.trial_ends_at = g.free_ends_at
+                       AS valid
+              FROM billing_launch_trial_entitlement e
+              JOIN billing_flat_rate_quote q ON q.id = e.quote_id AND q.office_id = e.office_id
+              JOIN billing_flat_rate_price_version p
+                ON (p.plan_code, p.revision) = (q.plan_code, q.price_revision)
+              JOIN billing_office_seat_term st
+                ON st.office_id = e.office_id AND st.revision = e.seat_revision
+              JOIN promotion_grant g ON g.id = e.grant_id AND g.office_id = e.office_id
+              JOIN subscription s ON s.id = e.subscription_id AND s.office_id = e.office_id
+             WHERE e.office_id = :office
+            """)
+        .param("office", officeId)
+        .param("now", Timestamp.from(now))
+        .query(
+            (rs, row) ->
+                new TrialBinding(
+                    rs.getBoolean("valid"),
+                    rs.getObject("quote_id", UUID.class),
+                    rs.getLong("seat_revision"),
+                    instant(rs, "free_ends_at")))
+        .optional();
+  }
+
+  private boolean isGeneralPaidCandidate(long officeId, Instant now) {
+    return jdbc.sql(
+            """
+            SELECT EXISTS (
+                       SELECT FROM billing_launch_promotion_enrollment e
+                         JOIN subscription s ON s.office_id = e.office_id
+                        WHERE e.office_id = :office AND e.policy_version = :policy
+                          AND e.status = 'INELIGIBLE' AND e.offer = 'NONE'
+                          AND s.status = 'PRE_PAYMENT' AND s.promotion_campaign_id IS NULL
+                          AND s.current_period_start IS NULL AND s.cycle_anchor_at IS NULL
+                          AND s.ended_at IS NULL
+                          AND (s.trial_ends_at IS NULL OR s.trial_ends_at <= :now))
+               AND NOT EXISTS (SELECT FROM billing_launch_trial_entitlement WHERE office_id = :office)
+               AND NOT EXISTS (SELECT FROM promotion_grant WHERE office_id = :office)
+               AND NOT EXISTS (
+                   SELECT FROM billing_start_customer_agreement WHERE office_id = :office)
+               AND NOT EXISTS (SELECT FROM billing_office_seat_term WHERE office_id = :office)
+               AND NOT EXISTS (
+                   SELECT FROM subscription_purchase_consent pc
+                     JOIN subscription s ON s.id = pc.subscription_id
+                    WHERE s.office_id = :office)
+            """)
+        .param("office", officeId)
+        .param("policy", LaunchPromotionEnrollmentService.POLICY_VERSION)
+        .param("now", Timestamp.from(now))
+        .query(Boolean.class)
+        .single();
+  }
+
+  private QuoteTerms requireQuoteTerms(StaffPrincipal owner, UUID quoteId, Instant now) {
+    QuoteTerms quote =
         jdbc.sql(
                 """
-                SELECT e.quote_id, q.plan_code, q.price_revision, q.total_amount_won,
-                       q.vat_amount_won, p.member_limit, p.terms_version, p.terms_content_hash,
-                       t.document_url, sp.display_name, g.free_ends_at,
+                SELECT q.plan_code, q.price_revision, q.total_amount_won, q.vat_amount_won,
+                       p.member_limit, p.terms_version, p.terms_content_hash, t.document_url,
+                       sp.display_name,
                        q.accepted_at IS NOT NULL AND q.accepted_at <= :now
                            AND p.vat_included AND q.total_amount_won = p.displayed_monthly_amount_won
                            AND p.effective_at <= :now AND t.content_hash = p.terms_content_hash
@@ -204,38 +351,28 @@ public class FlatRateContractService {
                                SELECT FROM billing_flat_rate_price_version newer
                                 WHERE newer.plan_code = p.plan_code AND newer.effective_at <= :now
                                   AND (newer.effective_at, newer.revision) > (p.effective_at, p.revision))
-                           AND st.expires_at IS NULL AND st.plan_code = p.plan_code
-                           AND st.member_limit = p.member_limit
-                           AND st.monthly_amount_won = p.displayed_monthly_amount_won
-                           AND (st.terms_code, st.terms_version, st.terms_content_hash)
-                               = (p.terms_code, p.terms_version, p.terms_content_hash)
-                           AND g.status = 'ACTIVE' AND :now < g.free_ends_at
-                           AND s.status = 'TRIAL' AND s.trial_ends_at = g.free_ends_at
                            AND NOT EXISTS (
                                SELECT FROM billing_invoice i
+                                 LEFT JOIN subscription s ON s.id = i.subscription_id
                                 WHERE i.invoice_kind = 'SUBSCRIPTION'
-                                  AND (i.office_id = e.office_id OR i.subscription_id = e.subscription_id))
+                                  AND (i.office_id = q.office_id OR s.office_id = q.office_id))
                            AS valid
-                  FROM billing_launch_trial_entitlement e
-                  JOIN billing_flat_rate_quote q ON q.id = e.quote_id AND q.office_id = e.office_id
+                  FROM billing_flat_rate_quote q
                   JOIN billing_flat_rate_price_version p
                     ON (p.plan_code, p.revision) = (q.plan_code, q.price_revision)
                   JOIN terms_catalog t ON (t.terms_code, t.terms_version) = (p.terms_code, p.terms_version)
                   JOIN billing_seat_plan sp ON sp.code = p.plan_code
-                  JOIN billing_office_seat_term st
-                    ON st.office_id = e.office_id AND st.revision = e.seat_revision
-                  JOIN promotion_grant g ON g.id = e.grant_id AND g.office_id = e.office_id
-                  JOIN subscription s ON s.id = e.subscription_id AND s.office_id = e.office_id
-                 WHERE e.office_id = :office AND q.quoted_by_membership_id = :membership
+                 WHERE q.id = :quote AND q.office_id = :office
+                   AND q.quoted_by_membership_id = :membership
                 """)
+            .param("quote", quoteId)
             .param("office", owner.officeId())
             .param("membership", owner.membershipId())
             .param("now", Timestamp.from(now))
             .query(
                 (rs, row) ->
-                    new Candidate(
+                    new QuoteTerms(
                         rs.getBoolean("valid"),
-                        rs.getObject("quote_id", UUID.class),
                         PlanCode.valueOf(rs.getString("plan_code")),
                         rs.getString("display_name"),
                         rs.getInt("price_revision"),
@@ -244,58 +381,22 @@ public class FlatRateContractService {
                         rs.getLong("vat_amount_won"),
                         rs.getString("terms_version"),
                         rs.getString("terms_content_hash").trim(),
-                        rs.getString("document_url"),
-                        instant(rs, "free_ends_at")))
+                        rs.getString("document_url")))
             .optional()
-            .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
-    if (!candidate.valid() || !inForce.version().equals(candidate.termsVersion())) {
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (!quote.valid()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    long occupied =
-        jdbc.sql("SELECT billing_count_office_seats(:office)")
-            .param("office", owner.officeId())
-            .query(Long.class)
-            .single();
-    if (occupied < 1) {
-      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
-    }
-    if (occupied > candidate.memberLimit()) {
-      throw new BusinessException(ErrorCode.OFFICE_SEAT_LIMIT_EXCEEDED);
-    }
-    String statement =
-        statement(
-            candidate.planName(),
-            candidate.memberLimit(),
-            candidate.monthlyAmountWon(),
-            candidate.vatAmountWon(),
-            displayDate(candidate.trialEndsAt()),
-            candidate.termsVersion());
-    return new Offer(
-        candidate.quoteId(),
-        candidate.planCode(),
-        candidate.planName(),
-        candidate.priceRevision(),
-        candidate.memberLimit(),
-        occupied,
-        candidate.monthlyAmountWon(),
-        candidate.vatAmountWon(),
-        true,
-        candidate.termsVersion(),
-        candidate.termsContentHash(),
-        candidate.termsUrl(),
-        toDisplayOffset(candidate.trialEndsAt()),
-        STATEMENT_VERSION,
-        statement,
-        sha256(statement));
+    return quote;
   }
 
   private Optional<Stored> stored(long officeId) {
     return jdbc.sql(
             """
-            SELECT c.id, c.quote_id, c.confirmed_by_membership_id, c.plan_code, c.price_revision,
-                   c.member_limit, c.occupied_seats, c.monthly_amount_won, c.vat_amount_won,
-                   c.terms_version, c.terms_content_hash, c.statement_version, c.statement_text,
-                   c.statement_hash, c.confirmed_at, c.status,
+            SELECT c.id, c.kind, c.quote_id, c.confirmed_by_membership_id, c.plan_code,
+                   c.price_revision, c.member_limit, c.occupied_seats, c.monthly_amount_won,
+                   c.vat_amount_won, c.terms_version, c.terms_content_hash, c.statement_version,
+                   c.statement_text, c.statement_hash, c.confirmed_at, c.status,
                    billing_flat_rate_contract_charge_not_before(c.office_id) AS charge_not_before
               FROM billing_flat_rate_contract c
              WHERE c.office_id = :office
@@ -307,6 +408,7 @@ public class FlatRateContractService {
                     rs.getLong("confirmed_by_membership_id"),
                     new Contract(
                         rs.getObject("id", UUID.class),
+                        Kind.valueOf(rs.getString("kind")),
                         rs.getObject("quote_id", UUID.class),
                         PlanCode.valueOf(rs.getString("plan_code")),
                         rs.getInt("price_revision"),
@@ -358,7 +460,7 @@ public class FlatRateContractService {
             .single();
   }
 
-  static String statement(
+  static String trialStatement(
       String planName,
       int memberLimit,
       long monthlyAmountWon,
@@ -380,6 +482,23 @@ public class FlatRateContractService {
         termsVersion);
   }
 
+  static String generalStatement(
+      String planName,
+      int memberLimit,
+      long monthlyAmountWon,
+      long vatAmountWon,
+      String termsVersion) {
+    return String.format(
+        Locale.KOREA,
+        "%s 정액 요금제(업무 이용 정원 %d명) 첫 유료 계약을 신청합니다. 월 이용료는 %,d원(부가가치세 %,d원 포함)입니다. 구독 구매 약관 %s에"
+            + " 동의합니다. 이 신청으로 결제가 실행되지 않으며, 유료 이용 대상 확인과 별도 결제 승인을 거친 뒤 첫 결제일과 이용 시작일을 미리 안내합니다.",
+        planName,
+        memberLimit,
+        monthlyAmountWon,
+        vatAmountWon,
+        termsVersion);
+  }
+
   static String sha256(String text) {
     try {
       return HexFormat.of()
@@ -394,13 +513,30 @@ public class FlatRateContractService {
     return clock.instant().truncatedTo(ChronoUnit.MICROS);
   }
 
-  private static Instant instant(ResultSet rs, String column) throws SQLException {
-    return rs.getTimestamp(column).toInstant();
+  private static Instant toInstant(OffsetDateTime value) {
+    return value == null ? null : value.toInstant();
   }
 
-  private record Candidate(
+  private static Instant instant(ResultSet rs, String column) throws SQLException {
+    Timestamp value = rs.getTimestamp(column);
+    return value == null ? null : value.toInstant();
+  }
+
+  public enum Kind {
+    LAUNCH_TRIAL_CONTINUATION("AWAITING_CHARGE_APPROVAL"),
+    GENERAL_FIRST_PAID("AWAITING_PAID_ELIGIBILITY_APPROVAL");
+
+    private final String status;
+
+    Kind(String status) {
+      this.status = status;
+    }
+  }
+
+  private record TrialBinding(boolean valid, UUID quoteId, long seatRevision, Instant endsAt) {}
+
+  private record QuoteTerms(
       boolean valid,
-      UUID quoteId,
       PlanCode planCode,
       String planName,
       int priceRevision,
@@ -409,8 +545,9 @@ public class FlatRateContractService {
       long vatAmountWon,
       String termsVersion,
       String termsContentHash,
-      String termsUrl,
-      Instant trialEndsAt) {}
+      String termsUrl) {}
+
+  private record Draft(Long seatRevision, Offer offer) {}
 
   private record Stored(long membershipId, Contract contract) {}
 
@@ -426,6 +563,8 @@ public class FlatRateContractService {
       boolean confirmed) {}
 
   public record Offer(
+      Kind kind,
+      String status,
       UUID quoteId,
       PlanCode planCode,
       String planName,
@@ -445,6 +584,7 @@ public class FlatRateContractService {
 
   public record Contract(
       UUID contractId,
+      Kind kind,
       UUID quoteId,
       PlanCode planCode,
       int priceRevision,

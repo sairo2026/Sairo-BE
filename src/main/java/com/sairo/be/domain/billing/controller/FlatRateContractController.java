@@ -9,6 +9,7 @@ import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.support.IdempotentRequests;
 import io.swagger.v3.oas.annotations.Operation;
+import java.util.UUID;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @Profile("!migrate")
@@ -32,10 +34,13 @@ public class FlatRateContractController {
     this.contracts = contracts;
   }
 
-  @Operation(summary = "출시 이용권 이후 유료 정액 계약의 확정 내용 또는 확정 기록 조회")
+  @Operation(summary = "출시 이용권 이후 또는 일반 사무소 첫 유료 정액 계약의 확정 내용과 기록 조회")
   @GetMapping
-  public ResponseEntity<ContractStatus> current(@AuthenticationPrincipal StaffPrincipal owner) {
-    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(contracts.status(owner));
+  public ResponseEntity<ContractStatus> current(
+      @AuthenticationPrincipal StaffPrincipal owner, @RequestParam(required = false) UUID quoteId) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(contracts.status(owner, quoteId));
   }
 
   @Operation(
