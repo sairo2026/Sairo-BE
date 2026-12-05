@@ -74,6 +74,52 @@ CREATE TRIGGER billing_guard_launch_trial_entitlement
 BEFORE INSERT OR UPDATE OR DELETE ON billing_launch_trial_entitlement
 FOR EACH ROW EXECUTE FUNCTION billing_guard_launch_trial_entitlement();
 
+CREATE FUNCTION billing_extend_launch_trial_after_special_approval() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    binding billing_launch_trial_entitlement%ROWTYPE;
+    trial promotion_grant%ROWTYPE;
+    current_subscription subscription%ROWTYPE;
+    at_time timestamptz := clock_timestamp();
+BEGIN
+    SELECT * INTO binding FROM billing_launch_trial_entitlement WHERE office_id = NEW.office_id;
+    IF NOT FOUND OR NEW.ends_at <= at_time THEN
+        RETURN NEW;
+    END IF;
+    -- Match promotion and subscription jobs' lock order; fulfillment locks the enrollment first.
+    PERFORM pg_advisory_xact_lock(hashtextextended('billing:subscription:' || binding.subscription_id, 0));
+    SELECT * INTO trial FROM promotion_grant WHERE id = binding.grant_id FOR UPDATE;
+    SELECT * INTO current_subscription FROM subscription WHERE id = binding.subscription_id FOR UPDATE;
+    IF NEW.ends_at <= trial.free_ends_at OR trial.status IN ('CANCELLED', 'REVOKED', 'ENDED')
+       OR NOT EXISTS (SELECT FROM office WHERE id = NEW.office_id AND closed_at IS NULL) THEN
+        RETURN NEW;
+    END IF;
+    IF NOT ((trial.status IN ('ACTIVE', 'RECONCILIATION_REQUIRED') AND current_subscription.status = 'TRIAL')
+        OR (trial.status = 'SUSPENDED' AND current_subscription.status = 'SUSPENDED')
+        OR (trial.status = 'CONVERSION_PENDING' AND current_subscription.status = 'PRE_PAYMENT'))
+       OR EXISTS (SELECT FROM billing_invoice WHERE subscription_id = binding.subscription_id) THEN
+        RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'launch trial extension requires reconciliation';
+    END IF;
+    UPDATE promotion_grant
+       SET free_ends_at = NEW.ends_at, version = version + 1,
+           status = CASE WHEN trial.status = 'CONVERSION_PENDING' THEN 'ACTIVE' ELSE trial.status END,
+           ended_at = CASE WHEN trial.status = 'CONVERSION_PENDING' THEN NULL ELSE trial.ended_at END
+     WHERE id = binding.grant_id;
+    UPDATE subscription
+       SET trial_ends_at = NEW.ends_at, first_billing_scheduled_at = NEW.ends_at,
+           status = CASE WHEN trial.status = 'CONVERSION_PENDING' THEN 'TRIAL' ELSE current_subscription.status END,
+           pre_payment_since = CASE WHEN trial.status = 'CONVERSION_PENDING' THEN NULL
+                                    ELSE current_subscription.pre_payment_since END,
+           updated_at = at_time, version = version + 1
+     WHERE id = binding.subscription_id;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER billing_extend_launch_trial_after_special_approval
+AFTER UPDATE ON billing_launch_promotion_enrollment
+FOR EACH ROW WHEN (OLD.offer IS DISTINCT FROM NEW.offer AND OLD.ends_at < NEW.ends_at)
+EXECUTE FUNCTION billing_extend_launch_trial_after_special_approval();
+
 CREATE FUNCTION billing_require_launch_trial_grant_entitlement() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF EXISTS (

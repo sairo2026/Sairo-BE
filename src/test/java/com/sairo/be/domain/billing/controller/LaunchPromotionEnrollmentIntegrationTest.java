@@ -127,6 +127,60 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void laterSpecialApprovalUpdatesPendingIneligibleAndCalculatedOffers() {
+    var pendingOwner = staff(OfficeMembershipRole.OWNER);
+    var outsideOwner = staff(OfficeMembershipRole.OWNER);
+    var activeOwner = staff(OfficeMembershipRole.OWNER);
+    var proposer = operator("Target proposer", OperatorRole.OPS);
+    var reviewer = operator("Target reviewer", OperatorRole.BILLING);
+    Instant joinedAt = Instant.parse("2027-03-30T16:00:00Z");
+    Instant outsideJoin = Instant.parse("2027-03-31T15:00:00Z");
+    long pendingId = pendingOwner.office().getId();
+    long outsideId = outsideOwner.office().getId();
+    long activeId = activeOwner.office().getId();
+    recordVerifiedRegistration(pendingOwner, joinedAt);
+    recordVerifiedRegistration(activeOwner, joinedAt);
+    recordVerifiedRegistration(outsideOwner, outsideJoin);
+    assertThat(enrollments.observeVerifiedOffice(pendingId, null).orElseThrow().offer())
+        .isEqualTo(Offer.GENERAL);
+    assertThat(enrollments.observeVerifiedOffice(outsideId, null).orElseThrow().status())
+        .isEqualTo(Status.INELIGIBLE);
+    var ready =
+        new LaunchPromotionEnrollmentService(
+            jdbcClient, Clock.fixed(joinedAt, ZoneOffset.UTC), true, joinedAt.toString());
+    var original =
+        transactionTemplate.execute(
+            tx -> ready.observeVerifiedOffice(activeId, null).orElseThrow());
+    assertThat(original.endsAt()).isEqualTo(BillingPeriods.boundary(joinedAt, 3));
+
+    approveTarget(
+        insertProposedTarget(pendingOwner.office(), Offer.INTERVIEW, proposer.id()), reviewer.id());
+    approveTarget(
+        insertProposedTarget(outsideOwner.office(), Offer.OUTREACH, proposer.id()), reviewer.id());
+    approveTarget(
+        insertProposedTarget(activeOwner.office(), Offer.INTERVIEW, proposer.id()), reviewer.id());
+    approveTarget(
+        insertProposedTarget(activeOwner.office(), Offer.OUTREACH, proposer.id()), reviewer.id());
+
+    assertThat(enrollments.findByOffice(pendingId).orElseThrow().offer())
+        .isEqualTo(Offer.INTERVIEW);
+    var formerIneligible = enrollments.findByOffice(outsideId).orElseThrow();
+    assertThat(formerIneligible.status()).isEqualTo(Status.PENDING);
+    assertThat(formerIneligible.offer()).isEqualTo(Offer.OUTREACH);
+    assertThat(formerIneligible.joinedAt()).isEqualTo(outsideJoin);
+    var revised = enrollments.findByOffice(activeId).orElseThrow();
+    assertThat(revised.startsAt()).isEqualTo(original.startsAt());
+    assertThat(revised.endsAt()).isEqualTo(BillingPeriods.boundary(joinedAt, 6));
+    assertThat(revised.offer()).isEqualTo(Offer.INTERVIEW);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT initial_offer FROM billing_launch_promotion_enrollment WHERE office_id = ?",
+                String.class,
+                activeId))
+        .isEqualTo("GENERAL");
+  }
+
+  @Test
   void operatorApprovalRequiresStepUpSeparateActorsAndIndependentProof() throws Exception {
     var office = staff(OfficeMembershipRole.OWNER).office();
     var proposer = operator("Target proposer", OperatorRole.OPS, OperatorRole.BILLING);
@@ -278,7 +332,7 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
     var proposer = operator("Target proposer", OperatorRole.OPS);
     var reviewer = operator("Target reviewer", OperatorRole.BILLING);
     approveTarget(
-        insertProposedTarget(owner.office(), Offer.INTERVIEW, proposer.id()), reviewer.id());
+        insertProposedTarget(owner.office(), Offer.OUTREACH, proposer.id()), reviewer.id());
     Instant joinedAt = databaseNow();
     recordVerifiedRegistration(owner, joinedAt);
     long officeId = owner.office().getId();
@@ -301,9 +355,9 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
         INSERT INTO promotion_campaign
             (name, code, application_starts_at, application_ends_at, free_months, status,
              created_by_operator_id, activated_by_operator_id, self_redeemable)
-        VALUES ('QA release benefit', 'LAUNCH_DEC_2026_INTERVIEW',
+        VALUES ('QA release benefit', 'LAUNCH_DEC_2026_OUTREACH',
                 now() - interval '2 days', now() - interval '1 day',
-                6, 'ACTIVE', ?, ?, false)
+                3, 'ACTIVE', ?, ?, false)
         """,
         proposer.id(),
         reviewer.id());
@@ -364,6 +418,28 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
     assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isZero();
     assertThat(count("SELECT count(*) FROM subscription_purchase_consent")).isZero();
+    approveTarget(
+        insertProposedTarget(owner.office(), Offer.INTERVIEW, proposer.id()), reviewer.id());
+    Instant revisedEnd = BillingPeriods.boundary(joinedAt, 6);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT trial_ends_at FROM subscription WHERE id = ?",
+                Timestamp.class,
+                subscriptionId))
+        .isEqualTo(Timestamp.from(revisedEnd));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                """
+                SELECT g.free_ends_at > e.ends_at
+                  FROM billing_launch_trial_entitlement e JOIN promotion_grant g ON g.id = e.grant_id
+                 WHERE e.office_id = ?
+                """,
+                Boolean.class,
+                officeId))
+        .isTrue();
+    assertThat(count("SELECT count(*) FROM promotion_grant WHERE office_id = ?", officeId))
+        .isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
     assertError(
         mockMvc.perform(get("/api/subscriptions/purchase-consent/preview").cookie(session)),
         ErrorCode.FEATURE_NOT_OPEN);

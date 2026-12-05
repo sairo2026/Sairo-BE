@@ -27,6 +27,9 @@ BEGIN
               <> (to_jsonb(OLD) - ARRAY['approved_by_operator_id', 'approved_at']) THEN
             RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'only initial target approval is allowed';
         END IF;
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            jsonb_build_array('launch-promotion', NEW.policy_version, NEW.registration_authority,
+                              NEW.real_estate_license_number)::text, 0));
         NEW.approved_at := clock_timestamp();
     ELSIF OLD.approved_at IS NOT NULL THEN
         RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'approved launch promotion target is immutable';
@@ -47,6 +50,7 @@ CREATE TABLE billing_launch_promotion_enrollment (
     real_estate_license_number varchar(30) NOT NULL,
     policy_version text NOT NULL CHECK (length(btrim(policy_version)) BETWEEN 1 AND 40),
     offer text NOT NULL CHECK (offer IN ('NONE', 'GENERAL', 'INTERVIEW', 'OUTREACH')),
+    initial_offer text NOT NULL CHECK (initial_offer IN ('NONE', 'GENERAL', 'INTERVIEW', 'OUTREACH')),
     reason text NOT NULL,
     target_offer text GENERATED ALWAYS AS (CASE WHEN offer IN ('INTERVIEW', 'OUTREACH') THEN offer END) STORED,
     status text NOT NULL CHECK (status IN ('INELIGIBLE', 'PENDING', 'ACTIVATED')),
@@ -76,6 +80,8 @@ CREATE TABLE billing_launch_promotion_enrollment (
 );
 
 CREATE FUNCTION billing_guard_launch_promotion_enrollment() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    approved_offer text;
 BEGIN
     IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'launch promotion enrollment is durable';
@@ -89,6 +95,9 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'launch promotion requires verified office identity';
     END IF;
     IF TG_OP = 'INSERT' THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            jsonb_build_array('launch-promotion', NEW.policy_version, NEW.registration_authority,
+                              NEW.real_estate_license_number)::text, 0));
         IF NEW.status = 'ACTIVATED' THEN
             RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'launch promotion enrollment must be recorded first';
         END IF;
@@ -100,13 +109,45 @@ BEGIN
         ) THEN
             RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'special launch promotion target must be approved';
         END IF;
+        SELECT t.offer INTO approved_offer FROM billing_launch_promotion_target t
+         WHERE (t.policy_version, t.registration_authority, t.real_estate_license_number) =
+               (NEW.policy_version, NEW.registration_authority, NEW.real_estate_license_number)
+           AND t.approved_at IS NOT NULL
+         ORDER BY t.offer = 'INTERVIEW' DESC
+         LIMIT 1;
+        IF approved_offer IS NOT NULL THEN
+            NEW.offer := approved_offer;
+            NEW.reason := 'APPROVED_' || approved_offer;
+            NEW.status := 'PENDING';
+        END IF;
+        NEW.initial_offer := NEW.offer;
+    ELSIF NEW.offer <> OLD.offer THEN
+        IF NOT (
+            ((NEW.offer = 'INTERVIEW' AND OLD.offer <> 'INTERVIEW')
+              OR (NEW.offer = 'OUTREACH' AND OLD.offer IN ('NONE', 'GENERAL')))
+            AND EXISTS (
+                SELECT FROM billing_launch_promotion_target t
+                 WHERE (t.policy_version, t.registration_authority, t.real_estate_license_number, t.offer) =
+                       (OLD.policy_version, OLD.registration_authority, OLD.real_estate_license_number, NEW.offer)
+                   AND t.approved_at IS NOT NULL
+            )
+            AND (to_jsonb(NEW) - ARRAY['offer', 'reason', 'status', 'ends_at', 'target_offer']) =
+                (to_jsonb(OLD) - ARRAY['offer', 'reason', 'status', 'ends_at', 'target_offer'])
+            AND ((OLD.status <> 'ACTIVATED' AND NEW.status = 'PENDING' AND NEW.ends_at IS NULL)
+              OR (OLD.status = 'ACTIVATED' AND NEW.status = 'ACTIVATED' AND NEW.ends_at =
+                  greatest(OLD.ends_at, (((OLD.starts_at AT TIME ZONE 'Asia/Seoul') +
+                      CASE WHEN NEW.offer = 'INTERVIEW' THEN interval '6 months' ELSE interval '3 months' END)
+                      AT TIME ZONE 'Asia/Seoul'))))
+        ) THEN
+            RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'launch promotion target improvement is not valid';
+        END IF;
     ELSIF OLD.status <> 'PENDING' OR NEW.status <> 'ACTIVATED'
           OR (OLD.verified_legacy_ends_at IS NOT NULL AND (NEW.verified_legacy_ends_at IS NULL
               OR NEW.verified_legacy_ends_at < OLD.verified_legacy_ends_at))
           OR ROW(NEW.office_id, NEW.registration_authority, NEW.real_estate_license_number,
-                 NEW.policy_version, NEW.offer, NEW.reason, NEW.joined_at, NEW.recorded_at)
+                 NEW.policy_version, NEW.offer, NEW.initial_offer, NEW.reason, NEW.joined_at, NEW.recorded_at)
              IS DISTINCT FROM ROW(OLD.office_id, OLD.registration_authority, OLD.real_estate_license_number,
-                                  OLD.policy_version, OLD.offer, OLD.reason, OLD.joined_at, OLD.recorded_at) THEN
+                                  OLD.policy_version, OLD.offer, OLD.initial_offer, OLD.reason, OLD.joined_at, OLD.recorded_at) THEN
         RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'only initial launch promotion activation is allowed';
     END IF;
     RETURN NEW;
@@ -117,7 +158,30 @@ CREATE TRIGGER billing_guard_launch_promotion_enrollment
 BEFORE INSERT OR UPDATE OR DELETE ON billing_launch_promotion_enrollment
 FOR EACH ROW EXECUTE FUNCTION billing_guard_launch_promotion_enrollment();
 
+CREATE FUNCTION billing_apply_approved_launch_promotion_target() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE billing_launch_promotion_enrollment e
+       SET offer = NEW.offer,
+           reason = 'APPROVED_' || NEW.offer,
+           status = CASE WHEN e.status = 'ACTIVATED' THEN 'ACTIVATED' ELSE 'PENDING' END,
+           ends_at = CASE WHEN e.status = 'ACTIVATED' THEN
+               greatest(e.ends_at, (((e.starts_at AT TIME ZONE 'Asia/Seoul') +
+                   CASE WHEN NEW.offer = 'INTERVIEW' THEN interval '6 months' ELSE interval '3 months' END)
+                   AT TIME ZONE 'Asia/Seoul')) END
+     WHERE (e.policy_version, e.registration_authority, e.real_estate_license_number) =
+           (NEW.policy_version, NEW.registration_authority, NEW.real_estate_license_number)
+       AND ((NEW.offer = 'INTERVIEW' AND e.offer <> 'INTERVIEW')
+         OR (NEW.offer = 'OUTREACH' AND e.offer IN ('NONE', 'GENERAL')));
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER billing_apply_approved_launch_promotion_target
+AFTER UPDATE ON billing_launch_promotion_target
+FOR EACH ROW EXECUTE FUNCTION billing_apply_approved_launch_promotion_target();
+
 COMMENT ON TABLE billing_launch_promotion_target IS 'Explicitly proposed and separately approved special launch eligibility for a verified office identity.';
 COMMENT ON COLUMN billing_launch_promotion_target.evidence_reference IS 'Opaque internal reference. Keep source material and contact information outside this ledger.';
 COMMENT ON TABLE billing_launch_promotion_enrollment IS 'First launch eligibility decision and single activation per approved office identity.';
+COMMENT ON COLUMN billing_launch_promotion_enrollment.initial_offer IS 'Immutable first offer. Each later improvement is evidenced by its independently approved target.';
 COMMENT ON COLUMN billing_launch_promotion_enrollment.ends_at IS 'Exclusive promotion end, including a later verified legacy floor.';

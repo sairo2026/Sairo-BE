@@ -167,10 +167,11 @@ public class LaunchTrialEntitlementService {
     return jdbc.sql(
             """
             SELECT e.quote_id, q.quoted_by_membership_id, p.plan_code, p.member_limit,
-                   p.displayed_monthly_amount_won, e.starts_at, e.ends_at
+                   p.displayed_monthly_amount_won, e.starts_at, g.free_ends_at AS ends_at
               FROM billing_launch_trial_entitlement e
               JOIN billing_flat_rate_quote q ON q.id = e.quote_id AND q.office_id = e.office_id
               JOIN billing_flat_rate_price_version p ON (p.plan_code, p.revision) = (q.plan_code, q.price_revision)
+              JOIN promotion_grant g ON g.id = e.grant_id AND g.office_id = e.office_id
              WHERE e.office_id = :office
             """)
         .param("office", officeId)
@@ -219,6 +220,7 @@ public class LaunchTrialEntitlementService {
                    = (e.registration_authority, e.real_estate_license_number, e.joined_at)
                AND (o.registration_authority, o.real_estate_license_number)
                    = (e.registration_authority, e.real_estate_license_number)
+               FOR UPDATE OF e
             """)
         .param("office", officeId)
         .param("policy", LaunchPromotionEnrollmentService.POLICY_VERSION)
