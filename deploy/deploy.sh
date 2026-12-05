@@ -297,10 +297,20 @@ LAUNCH_ENV_LINES=$(jq -er '
     if .[$key] == null then false
     elif (.[$key] | type) == "boolean" then .[$key]
     else error($key + " must be a boolean") end;
+  def promotion_available_at:
+    if .launchPromotionServiceAvailableAt == null then ""
+    elif (.launchPromotionServiceAvailableAt | type) == "string"
+         and (.launchPromotionServiceAvailableAt | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+    then .launchPromotionServiceAvailableAt
+    else error("launchPromotionServiceAvailableAt must be a UTC instant") end;
   "SAIRO_LAUNCH_MEMBER_SIGNUP=\(allowed("launchMemberSignup"))",
   "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
   "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",
-  "SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION=\(allowed("launchCustomerEmailVerification"))"
+  "SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION=\(allowed("launchCustomerEmailVerification"))",
+  "SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=\(allowed("flatRateQuoteAcceptanceEnabled"))",
+  "SAIRO_BILLING_LAUNCH_OFFER_PUBLISHED=\(allowed("launchOfferPublished"))",
+  "SAIRO_BILLING_LAUNCH_PROMOTION_ENABLED=\(allowed("launchPromotionEnabled"))",
+  "SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=\(promotion_available_at)"
 ' <<<"${APP_SECRETS_JSON}")
 SAIRO_LEASE_PERIOD_SCAN_CRON=$(jq -r '.leasePeriodScanCron // "" | tostring' <<<"${APP_SECRETS_JSON}")
 if [[ -n "${SAIRO_LEASE_PERIOD_SCAN_CRON}" && ! "${SAIRO_LEASE_PERIOD_SCAN_CRON}" =~ ^[0-9*/,?-]+(\ [0-9*/,?-]+){5}$ ]]; then

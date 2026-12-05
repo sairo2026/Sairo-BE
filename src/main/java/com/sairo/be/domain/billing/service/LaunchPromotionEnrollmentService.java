@@ -8,6 +8,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -43,9 +44,8 @@ public class LaunchPromotionEnrollmentService {
 
   /** Records eligibility at the initial office approval after the registration is persisted. */
   @Transactional
-  public Optional<Enrollment> observeVerifiedOffice(
-      long officeId, Instant joinedAt, Instant verifiedLegacyEndsAt) {
-    if (!enabled || joinedAt == null) {
+  public Optional<Enrollment> observeVerifiedOffice(long officeId, Instant verifiedLegacyEndsAt) {
+    if (!enabled) {
       return Optional.empty();
     }
     Optional<StoredEnrollment> existing = findStored(officeId);
@@ -53,7 +53,7 @@ public class LaunchPromotionEnrollmentService {
       return Optional.of(activateIfReady(officeId, existing.get(), verifiedLegacyEndsAt));
     }
 
-    Optional<VerifiedOffice> verified = findVerifiedOffice(officeId, joinedAt);
+    Optional<VerifiedOffice> verified = findVerifiedOffice(officeId);
     if (verified.isEmpty()) {
       return Optional.empty();
     }
@@ -95,14 +95,37 @@ public class LaunchPromotionEnrollmentService {
     return findStored(officeId).map(StoredEnrollment::enrollment);
   }
 
-  /** Transitions a recorded pending benefit once the configured availability time has passed. */
+  /** Calculates pending periods in bounded batches after the approved availability time. */
   @Transactional
-  public Optional<Enrollment> activatePending(long officeId, Instant verifiedLegacyEndsAt) {
-    return findStored(officeId)
-        .map(stored -> activateIfReady(officeId, stored, verifiedLegacyEndsAt));
+  public void activateDue(Instant now) {
+    if (!enabled || serviceAvailableAt == null || serviceAvailableAt.isAfter(now)) {
+      return;
+    }
+    List<PendingOffice> pending =
+        jdbc.sql(
+                """
+                SELECT e.office_id, s.trial_ends_at
+                  FROM billing_launch_promotion_enrollment e
+                  JOIN office_registration r ON r.resulting_office_id = e.office_id
+                  LEFT JOIN subscription s ON s.office_id = e.office_id
+                 WHERE e.status = 'PENDING' AND e.policy_version = :policyVersion
+                   AND r.status = 'APPROVED' AND e.joined_at <= :now
+                 ORDER BY e.recorded_at, e.office_id
+                 LIMIT 100 FOR UPDATE OF e SKIP LOCKED
+                """)
+            .param("policyVersion", POLICY_VERSION)
+            .param("now", Timestamp.from(now))
+            .query(
+                (rs, row) ->
+                    new PendingOffice(rs.getLong("office_id"), instant(rs, "trial_ends_at")))
+            .list();
+    for (PendingOffice office : pending) {
+      StoredEnrollment stored = findStored(office.id()).orElseThrow();
+      activateIfReady(office.id(), stored, office.legacyEndsAt());
+    }
   }
 
-  private Optional<VerifiedOffice> findVerifiedOffice(long officeId, Instant joinedAt) {
+  private Optional<VerifiedOffice> findVerifiedOffice(long officeId) {
     return jdbc.sql(
             """
             SELECT r.registration_authority, r.real_estate_license_number, r.reviewed_at,
@@ -115,11 +138,10 @@ public class LaunchPromotionEnrollmentService {
                AND t.real_estate_license_number = r.real_estate_license_number
                AND t.approved_at <= r.reviewed_at
              WHERE r.resulting_office_id = :officeId AND r.status = 'APPROVED'
-               AND r.reviewed_at = :joinedAt
+               AND r.reviewed_at IS NOT NULL
              GROUP BY r.id
             """)
         .param("officeId", officeId)
-        .param("joinedAt", Timestamp.from(joinedAt))
         .param("policyVersion", POLICY_VERSION)
         .query(
             (rs, rowNum) ->
@@ -253,4 +275,6 @@ public class LaunchPromotionEnrollmentService {
       boolean outreach) {}
 
   private record StoredEnrollment(Enrollment enrollment, Instant legacyEndsAt) {}
+
+  private record PendingOffice(long id, Instant legacyEndsAt) {}
 }

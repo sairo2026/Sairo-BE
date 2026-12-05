@@ -75,8 +75,7 @@ public class OpsLaunchPromotionTargetController {
       @NotBlank @Size(max = 100) String registrationAuthority,
       @NotBlank @Size(max = 30) String realEstateLicenseNumber,
       @NotNull SpecialOffer offer,
-      @Schema(description = "원문 또는 URL을 포함하지 않는 내부 근거 참조 코드") @NotBlank @Size(max = 200)
-          String evidenceReference) {
+      @Schema(description = "내부 근거 참조 코드") @NotBlank @Size(max = 200) String evidenceReference) {
     TargetIdentity toIdentity() {
       return new TargetIdentity(
           registrationAuthority, realEstateLicenseNumber, offer, evidenceReference);

@@ -19,6 +19,7 @@ public class BillingScheduler {
   private final PlanNoticeJobService planNoticeJobService;
   private final ReconciliationAlertService alertService;
   private final BillingKeyCleanup billingKeyCleanup;
+  private final LaunchPromotionEnrollmentService launchPromotions;
   private final Clock clock;
 
   public BillingScheduler(
@@ -27,12 +28,14 @@ public class BillingScheduler {
       PlanNoticeJobService planNoticeJobService,
       ReconciliationAlertService alertService,
       BillingKeyCleanup billingKeyCleanup,
+      LaunchPromotionEnrollmentService launchPromotions,
       Clock clock) {
     this.activationService = activationService;
     this.jobService = jobService;
     this.planNoticeJobService = planNoticeJobService;
     this.alertService = alertService;
     this.billingKeyCleanup = billingKeyCleanup;
+    this.launchPromotions = launchPromotions;
     this.clock = clock;
   }
 
@@ -47,6 +50,12 @@ public class BillingScheduler {
       billingKeyCleanup.retryDue();
     } catch (RuntimeException e) {
       log.error("BILLING_KEY_CLEANUP_FAILED reason={}", e.getClass().getSimpleName());
+    }
+    try {
+      launchPromotions.activateDue(clock.instant());
+    } catch (RuntimeException e) {
+      log.error(
+          "LAUNCH_PROMOTION_PERIOD_CALCULATION_FAILED reason={}", e.getClass().getSimpleName());
     }
   }
 

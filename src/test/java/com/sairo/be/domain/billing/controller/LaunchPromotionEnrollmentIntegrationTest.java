@@ -1,0 +1,327 @@
+package com.sairo.be.domain.billing.controller;
+
+import static com.sairo.be.support.AuthFlowSupport.json;
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.billing.service.BillingPeriods;
+import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
+import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService.Status;
+import com.sairo.be.domain.billing.service.LaunchPromotionPolicy.Offer;
+import com.sairo.be.domain.office.entity.Office;
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.OpsConsoleTestBase;
+import com.sairo.be.support.fixture.TestData;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@IntegrationTest
+class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
+
+  private static final String TARGETS = "/api/ops/launch-promotion-targets";
+  private static final String CURRENT = "/api/subscriptions/launch-promotion";
+  private static final String EVIDENCE = "TEST-INTERVIEW-EVIDENCE";
+  private static final String POLICY_VERSION = LaunchPromotionEnrollmentService.POLICY_VERSION;
+
+  @Autowired private LaunchPromotionEnrollmentService enrollments;
+  @Autowired private JdbcClient jdbcClient;
+  @Autowired private TransactionTemplate transactionTemplate;
+
+  @DynamicPropertySource
+  static void configurePendingEnrollment(DynamicPropertyRegistry properties) {
+    properties.add("sairo.billing.launch-promotion-enabled", () -> true);
+    properties.add("sairo.billing.launch-promotion-service-available-at", () -> "");
+  }
+
+  @Test
+  void databaseRejectsUnapprovedTargetsAndGrantsForAnotherVerifiedOffice() {
+    var owner = staff(OfficeMembershipRole.OWNER);
+    var other = staff(OfficeMembershipRole.OWNER);
+    var proposer = operator("Target proposer", OperatorRole.OPS);
+    var reviewer = operator("Target reviewer", OperatorRole.BILLING);
+    Instant joinedAt = databaseNow().minusSeconds(60);
+    recordVerifiedRegistration(owner, joinedAt);
+
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                """
+                INSERT INTO billing_launch_promotion_target
+                    (policy_version, registration_authority, real_estate_license_number, offer,
+                     evidence_reference, proposed_by_operator_id, approved_by_operator_id, approved_at)
+                VALUES (?, ?, ?, 'INTERVIEW', ?, ?, ?, clock_timestamp())
+                """,
+                POLICY_VERSION,
+                owner.office().getRegistrationAuthority(),
+                owner.office().getRealEstateLicenseNumber(),
+                EVIDENCE,
+                proposer.id(),
+                reviewer.id()),
+        "23514",
+        "launch promotion target must be proposed first");
+
+    long targetId = insertProposedTarget(owner.office(), Offer.INTERVIEW, proposer.id());
+    assertPostgresRejects(
+        () -> insertInterviewEnrollment(owner.office().getId(), owner.office(), joinedAt),
+        "23514",
+        "special launch promotion target must be approved");
+    approveTarget(targetId, reviewer.id());
+    assertPostgresRejects(
+        () -> insertInterviewEnrollment(owner.office().getId(), owner.office(), joinedAt),
+        "23514",
+        "special launch promotion target must be approved");
+    Instant otherJoinedAt = databaseNow();
+    recordVerifiedRegistration(other, otherJoinedAt);
+    assertPostgresRejects(
+        () -> insertInterviewEnrollment(other.office().getId(), owner.office(), otherJoinedAt),
+        "23514",
+        "launch promotion requires verified office identity");
+    assertThat(count("SELECT count(*) FROM billing_launch_promotion_enrollment")).isZero();
+  }
+
+  @Test
+  void operatorApprovalRequiresStepUpSeparateActorsAndIndependentProof() throws Exception {
+    var office = staff(OfficeMembershipRole.OWNER).office();
+    var proposer = operator("Target proposer", OperatorRole.OPS, OperatorRole.BILLING);
+    var reviewer = operator("Target reviewer", OperatorRole.BILLING);
+    var anotherOperator = operator("Other operator", OperatorRole.OPS);
+    var proposerSession = sessionOf(proposer);
+    var reviewerSession = sessionOf(reviewer);
+    var anotherSession = sessionOf(anotherOperator);
+    String body = confirmation(office, EVIDENCE);
+
+    assertError(post(TARGETS, body, proposerSession), ErrorCode.STEP_UP_REQUIRED);
+    assertError(post(TARGETS, body, reviewerSession), ErrorCode.FORBIDDEN);
+    stepUp(proposerSession);
+    var proposal =
+        post(TARGETS, body, proposerSession)
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.status").value("PROPOSED"))
+            .andExpect(jsonPath("$.registrationAuthority").doesNotExist())
+            .andExpect(jsonPath("$.realEstateLicenseNumber").doesNotExist())
+            .andExpect(jsonPath("$.evidenceReference").doesNotExist())
+            .andReturn();
+    long targetId = json(proposal).get("id").asLong();
+    String target = TARGETS + "/" + targetId;
+    String approve = target + "/approve";
+
+    assertError(mockMvc.perform(get(target).cookie(anotherSession)), ErrorCode.RESOURCE_NOT_FOUND);
+    mockMvc
+        .perform(get(target).cookie(reviewerSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("PROPOSED"))
+        .andExpect(jsonPath("$.evidenceReference").doesNotExist());
+    assertError(post(approve, body, proposerSession), ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    assertError(post(approve, body, reviewerSession), ErrorCode.STEP_UP_REQUIRED);
+    stepUp(reviewerSession);
+    assertError(
+        post(approve, confirmation(office, "TEST-DIFFERENT-EVIDENCE"), reviewerSession),
+        ErrorCode.APPROVAL_INVALIDATED);
+    assertError(
+        post(
+            approve,
+            body.replace(quote(office.getRealEstateLicenseNumber()), quote("OTHER-LICENSE")),
+            reviewerSession),
+        ErrorCode.APPROVAL_INVALIDATED);
+    post(approve, body, reviewerSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPROVED"))
+        .andExpect(jsonPath("$.approvedAt").isNotEmpty())
+        .andExpect(jsonPath("$.approvedByOperatorId").doesNotExist());
+    assertError(post(approve, body, reviewerSession), ErrorCode.INVALID_TRANSITION);
+
+    assertThat(
+            count(
+                """
+                SELECT count(*) FROM ops_audit_log
+                 WHERE target_type = 'LAUNCH_PROMOTION_TARGET' AND target_id = ? AND detail IS NULL
+                   AND ((action_type = 'LAUNCH_PROMOTION_TARGET_PROPOSED' AND operator_account_id = ?)
+                     OR (action_type = 'LAUNCH_PROMOTION_TARGET_APPROVED' AND operator_account_id = ?))
+                """,
+                targetId,
+                proposer.id(),
+                reviewer.id()))
+        .isEqualTo(2);
+    assertThat(count("SELECT count(*) FROM billing_launch_promotion_enrollment")).isZero();
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                "UPDATE billing_launch_promotion_target SET evidence_reference = ? WHERE id = ?",
+                "REPLACED-EVIDENCE",
+                targetId),
+        "55000",
+        "only initial target approval is allowed");
+  }
+
+  @Test
+  void ownerReadsOnlyOwnEnrollmentAndDueActivationPreservesLegacyFloor() throws Exception {
+    var owner = staff(OfficeMembershipRole.OWNER);
+    var anotherOwner = staff(OfficeMembershipRole.OWNER);
+    var agent = staff(OfficeMembershipRole.AGENT);
+    var proposer = operator("Target proposer", OperatorRole.OPS);
+    var reviewer = operator("Target reviewer", OperatorRole.BILLING);
+    long officeId = owner.office().getId();
+    approveTarget(
+        insertProposedTarget(owner.office(), Offer.OUTREACH, proposer.id()), reviewer.id());
+    approveTarget(
+        insertProposedTarget(owner.office(), Offer.INTERVIEW, proposer.id()), reviewer.id());
+
+    assertThat(enrollments.observeVerifiedOffice(officeId, null)).isEmpty();
+    Instant joinedAt = databaseNow();
+    recordVerifiedRegistration(owner, joinedAt);
+    Instant legacyFloor = BillingPeriods.boundary(joinedAt, 9);
+    var pending = enrollments.observeVerifiedOffice(officeId, legacyFloor).orElseThrow();
+    assertThat(pending.status()).isEqualTo(Status.PENDING);
+    assertThat(pending.offer()).isEqualTo(Offer.INTERVIEW);
+    assertThat(pending.joinedAt()).isEqualTo(joinedAt);
+
+    var ownerSession = memberSession(owner);
+    mockMvc
+        .perform(get(CURRENT).cookie(ownerSession))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.eligibility.status").value("AWAITING_AVAILABILITY"))
+        .andExpect(jsonPath("$.eligibility.freeMonths").value(6))
+        .andExpect(jsonPath("$.eligibility.serviceAvailableAt").doesNotExist())
+        .andExpect(jsonPath("$.eligibility.eligibleStartsAt").doesNotExist())
+        .andExpect(jsonPath("$.eligibility.eligibleEndsAt").doesNotExist());
+    mockMvc
+        .perform(
+            get(CURRENT)
+                .param("officeId", Long.toString(officeId))
+                .cookie(memberSession(anotherOwner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.eligibility").doesNotExist());
+    assertError(mockMvc.perform(get(CURRENT).cookie(memberSession(agent))), ErrorCode.FORBIDDEN);
+
+    Instant availableAt = joinedAt.plusSeconds(60);
+    var ready =
+        new LaunchPromotionEnrollmentService(
+            jdbcClient, Clock.fixed(availableAt, ZoneOffset.UTC), true, availableAt.toString());
+    transactionTemplate.executeWithoutResult(tx -> ready.activateDue(availableAt.minusSeconds(1)));
+    assertThat(enrollments.findByOffice(officeId)).contains(pending);
+    transactionTemplate.executeWithoutResult(tx -> ready.activateDue(availableAt));
+    var active = enrollments.findByOffice(officeId).orElseThrow();
+    assertThat(active.status()).isEqualTo(Status.ACTIVATED);
+    assertThat(active.startsAt()).isEqualTo(availableAt);
+    assertThat(active.endsAt()).isEqualTo(legacyFloor);
+    mockMvc
+        .perform(get(CURRENT).cookie(ownerSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.eligibility.status").value("PERIOD_CALCULATED"))
+        .andExpect(jsonPath("$.currentTrialEndsAt").doesNotExist());
+    transactionTemplate.executeWithoutResult(tx -> ready.activateDue(availableAt.plusSeconds(1)));
+    assertThat(enrollments.findByOffice(officeId)).contains(active);
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                "UPDATE billing_launch_promotion_enrollment SET ends_at = ends_at + interval '1"
+                    + " day' WHERE office_id = ?",
+                officeId),
+        "55000",
+        "only initial launch promotion activation is allowed");
+    assertThat(count("SELECT count(*) FROM subscription")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+  }
+
+  private Instant databaseNow() {
+    return jdbcTemplate.queryForObject("SELECT clock_timestamp()", Timestamp.class).toInstant();
+  }
+
+  private void recordVerifiedRegistration(TestData.Staff owner, Instant joinedAt) {
+    jdbcTemplate.update(
+        """
+        INSERT INTO office_registration
+            (applicant_user_id, entity_type, registration_authority, real_estate_license_number,
+             business_registration_number, requested_office_name, requested_representative_name,
+             requested_representative_phone, requested_address, applicant_registration_relation,
+             status, resulting_office_id, reviewed_at)
+        SELECT ?, entity_type, registration_authority, real_estate_license_number,
+               business_registration_number, name, representative_name, representative_phone,
+               address, 'OWNER', 'APPROVED', id, ?
+          FROM office WHERE id = ?
+        """,
+        owner.user().getId(),
+        Timestamp.from(joinedAt),
+        owner.office().getId());
+  }
+
+  private long insertProposedTarget(Office office, Offer offer, long proposerId) {
+    return jdbcTemplate.queryForObject(
+        """
+        INSERT INTO billing_launch_promotion_target
+            (policy_version, registration_authority, real_estate_license_number, offer,
+             evidence_reference, proposed_by_operator_id)
+        VALUES (?, ?, ?, ?, ?, ?) RETURNING id
+        """,
+        Long.class,
+        POLICY_VERSION,
+        office.getRegistrationAuthority(),
+        office.getRealEstateLicenseNumber(),
+        offer.name(),
+        EVIDENCE,
+        proposerId);
+  }
+
+  private void approveTarget(long targetId, long reviewerId) {
+    jdbcTemplate.update(
+        "UPDATE billing_launch_promotion_target SET approved_by_operator_id = ? WHERE id = ?",
+        reviewerId,
+        targetId);
+  }
+
+  private void insertInterviewEnrollment(long officeId, Office identity, Instant joinedAt) {
+    jdbcTemplate.update(
+        """
+        INSERT INTO billing_launch_promotion_enrollment
+            (office_id, registration_authority, real_estate_license_number, policy_version,
+             offer, reason, status, joined_at)
+        VALUES (?, ?, ?, ?, 'INTERVIEW', 'APPROVED_INTERVIEW', 'PENDING', ?)
+        """,
+        officeId,
+        identity.getRegistrationAuthority(),
+        identity.getRealEstateLicenseNumber(),
+        POLICY_VERSION,
+        Timestamp.from(joinedAt));
+  }
+
+  private static String confirmation(Office office, String evidence) {
+    return """
+    {"registrationAuthority":%s,"realEstateLicenseNumber":%s,"offer":"INTERVIEW","evidenceReference":%s}
+    """
+        .formatted(
+            quote(office.getRegistrationAuthority()),
+            quote(office.getRealEstateLicenseNumber()),
+            quote(evidence));
+  }
+
+  private static void assertPostgresRejects(
+      ThrowingCallable operation, String sqlState, String message) {
+    assertThatThrownBy(operation)
+        .rootCause()
+        .isInstanceOfSatisfying(
+            SQLException.class,
+            failure -> {
+              assertThat(failure.getSQLState()).isEqualTo(sqlState);
+              assertThat(failure.getMessage()).contains(message);
+            });
+  }
+}

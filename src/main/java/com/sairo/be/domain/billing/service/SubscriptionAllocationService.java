@@ -73,8 +73,7 @@ public class SubscriptionAllocationService {
   }
 
   private Subscription recordLaunchEligibility(VerificationFacts facts, Subscription subscription) {
-    launchPromotions.observeVerifiedOffice(
-        facts.officeId(), facts.verifiedAt(), subscription.getTrialEndsAt());
+    launchPromotions.observeVerifiedOffice(facts.officeId(), subscription.getTrialEndsAt());
     return subscription;
   }
 
