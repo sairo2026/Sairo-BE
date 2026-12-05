@@ -28,7 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class OpsLaunchPromotionPolicyService {
 
-  private static final String TARGET_TYPE = "LAUNCH_PROMOTION_POLICY_REVISION";
+  private static final String TARGET_TYPE = "LAUNCH_PROMOTION_POLICY";
   private static final Pattern EVIDENCE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,199}");
 
   private final JdbcClient jdbc;

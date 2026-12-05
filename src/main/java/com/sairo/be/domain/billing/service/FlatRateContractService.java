@@ -151,7 +151,6 @@ public class FlatRateContractService {
             toInstant(request.firstChargeEligibleAt()), toInstant(offer.firstChargeEligibleAt()))) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
-    Instant eligibleAt = toInstant(offer.firstChargeEligibleAt());
     jdbc.sql(
             """
             INSERT INTO billing_flat_rate_contract (id, office_id, kind, quote_id,
@@ -180,10 +179,7 @@ public class FlatRateContractService {
         .param("version", STATEMENT_VERSION)
         .param("statement", offer.statement())
         .param("hash", offer.statementHash())
-        .param(
-            "eligible",
-            eligibleAt == null ? null : Timestamp.from(eligibleAt),
-            Types.TIMESTAMP_WITH_TIMEZONE)
+        .param("eligible", offer.firstChargeEligibleAt(), Types.TIMESTAMP_WITH_TIMEZONE)
         .param("now", Timestamp.from(now))
         .param("status", offer.status())
         .update();
