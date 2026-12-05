@@ -307,6 +307,7 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
   "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",
   "SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION=\(allowed("launchCustomerEmailVerification"))",
+  "APP_OPS_TRUSTED_DEVICE_ENABLED=\(allowed("operatorTrustedDeviceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=\(allowed("flatRateQuoteAcceptanceEnabled"))",
   "SAIRO_BILLING_LAUNCH_OFFER_PUBLISHED=\(allowed("launchOfferPublished"))",
   "SAIRO_BILLING_LAUNCH_PROMOTION_ENABLED=\(allowed("launchPromotionEnabled"))",

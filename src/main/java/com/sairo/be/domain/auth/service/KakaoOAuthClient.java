@@ -46,13 +46,16 @@ public class KakaoOAuthClient implements KakaoOAuthPort {
 
   @Override
   public String buildAuthorizeUrl(String state, KakaoFlow flow) {
-    return UriComponentsBuilder.fromUriString(AUTHORIZE_URI)
-        .queryParam("client_id", properties.restApiKey())
-        .queryParam("redirect_uri", properties.redirectUriFor(flow))
-        .queryParam("response_type", "code")
-        .queryParam("state", state)
-        .build()
-        .toUriString();
+    UriComponentsBuilder request =
+        UriComponentsBuilder.fromUriString(AUTHORIZE_URI)
+            .queryParam("client_id", properties.restApiKey())
+            .queryParam("redirect_uri", properties.redirectUriFor(flow))
+            .queryParam("response_type", "code")
+            .queryParam("state", state);
+    if (flow == KakaoFlow.OPERATOR || flow == KakaoFlow.OPERATOR_INVITATION) {
+      request.queryParam("prompt", "login");
+    }
+    return request.build().toUriString();
   }
 
   @Override

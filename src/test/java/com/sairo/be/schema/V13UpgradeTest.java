@@ -116,11 +116,11 @@ class V13UpgradeTest {
 
   @Test
   void V13_적용_후_표_컬럼_외래키_개수가_정본_DDL과_일치한다() throws Exception {
-    flyway("52").migrate();
+    flyway("latest").migrate();
 
     try (Connection conn = connect()) {
       TreeSet<String> tables = publicTables(conn);
-      assertThat(tables).hasSize(158);
+      assertThat(tables).hasSize(160);
       assertThat(tables)
           .contains(
               "visit_request",
@@ -139,6 +139,8 @@ class V13UpgradeTest {
               "billing_launch_promotion_target",
               "billing_launch_promotion_enrollment",
               "billing_launch_trial_entitlement",
+              "operator_trusted_device",
+              "operator_trusted_refresh_token",
               "billing_launch_promotion_policy_revision")
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
@@ -149,9 +151,9 @@ class V13UpgradeTest {
                       + " t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND"
                       + " t.table_type = 'BASE TABLE' WHERE c.table_schema = 'public' AND"
                       + " c.table_name <> 'flyway_schema_history'"))
-          .isEqualTo(1896);
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(158);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(382);
+          .isEqualTo(1907);
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(160);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(384);
     }
   }
 
@@ -313,10 +315,10 @@ class V13UpgradeTest {
       seedV12Rows(conn);
     }
 
-    flyway("52").migrate();
+    flyway("latest").migrate();
 
     try (Connection conn = connect()) {
-      assertThat(publicTables(conn)).hasSize(158);
+      assertThat(publicTables(conn)).hasSize(160);
 
       assertThat(count(conn, "SELECT count(*) FROM terms_agreement")).isEqualTo(1);
       assertThat(text(conn, "SELECT consent_path FROM terms_agreement")).isEqualTo("UNKNOWN");
