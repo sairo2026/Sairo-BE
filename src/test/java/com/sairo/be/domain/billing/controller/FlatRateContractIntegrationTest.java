@@ -402,11 +402,15 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     Instant joinedAt = databaseNow();
     var pending = staff(OfficeMembershipRole.OWNER);
     recordVerifiedRegistration(pending, joinedAt);
+    var proposer = operator("Free benefit proposer", OperatorRole.OPS);
+    var reviewer = operator("Free benefit reviewer", OperatorRole.BILLING);
+    approveTarget(
+        insertProposedTarget(pending.office(), Offer.OUTREACH, proposer.id()), reviewer.id());
     insertEnrollment(
         pending.office().getId(),
         pending.office(),
-        "GENERAL",
-        "GENERAL_JOIN_WINDOW",
+        "OUTREACH",
+        "APPROVED_OUTREACH",
         "PENDING",
         joinedAt);
     prePaymentSubscription(pending.office().getId(), joinedAt);
@@ -497,8 +501,8 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
         """
         INSERT INTO billing_launch_promotion_enrollment
             (office_id, registration_authority, real_estate_license_number, policy_version,
-             offer, initial_offer, reason, status, joined_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             offer, initial_offer, reason, status, joined_at, free_months)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         officeId,
         identity.getRegistrationAuthority(),
@@ -508,7 +512,8 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
         offer,
         reason,
         status,
-        Timestamp.from(joinedAt));
+        Timestamp.from(joinedAt),
+        Offer.valueOf(offer).freeMonths());
   }
 
   private Trial issueTrial() throws Exception {
