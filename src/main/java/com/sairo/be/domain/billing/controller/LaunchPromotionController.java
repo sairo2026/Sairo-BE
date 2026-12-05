@@ -4,6 +4,7 @@ import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchTrialEntitlementService;
+import com.sairo.be.domain.billing.service.LaunchTrialEntitlementService.ApplicationStatus;
 import com.sairo.be.domain.billing.service.LaunchTrialEntitlementService.Entitlement;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
@@ -20,6 +21,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @Profile("!migrate")
@@ -36,10 +38,10 @@ public class LaunchPromotionController {
     this.trials = trials;
   }
 
-  @Operation(summary = "사무소 출시 혜택 자격과 현재 무료 이용기간 조회")
+  @Operation(summary = "사무소 출시 혜택 자격, 신청 가능 여부 및 실제 발급 결과 조회")
   @GetMapping("/api/subscriptions/launch-promotion")
   public ResponseEntity<LaunchPromotionResponse> current(
-      @AuthenticationPrincipal StaffPrincipal owner) {
+      @AuthenticationPrincipal StaffPrincipal owner, @RequestParam(required = false) UUID quoteId) {
     OffsetDateTime currentTrialEndsAt =
         toDisplayOffset(enrollments.currentTrialEndsAt(owner.officeId()));
     Eligibility eligibility =
@@ -63,7 +65,9 @@ public class LaunchPromotionController {
             .orElse(null);
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
-        .body(new LaunchPromotionResponse(eligibility, currentTrialEndsAt));
+        .body(
+            new LaunchPromotionResponse(
+                eligibility, currentTrialEndsAt, trials.status(owner, quoteId)));
   }
 
   @Operation(summary = "확정 견적에 따른 사무소 0원 이용 기간 적용")
@@ -78,7 +82,7 @@ public class LaunchPromotionController {
   public record ApplyRequest(@NotNull UUID quoteId) {}
 
   public record LaunchPromotionResponse(
-      Eligibility eligibility, OffsetDateTime currentTrialEndsAt) {}
+      Eligibility eligibility, OffsetDateTime currentTrialEndsAt, ApplicationStatus application) {}
 
   public enum EligibilityStatus {
     INELIGIBLE,
