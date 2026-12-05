@@ -187,7 +187,9 @@ public class FlatRateContractService {
         .param("now", Timestamp.from(now))
         .param("status", offer.status())
         .update();
-    return stored(officeId).orElseThrow().contract();
+    return stored(officeId)
+        .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION))
+        .contract();
   }
 
   private Draft requireDraft(StaffPrincipal owner, UUID requestedQuote, Instant now) {
@@ -399,6 +401,9 @@ public class FlatRateContractService {
                    billing_flat_rate_contract_charge_not_before(c.office_id) AS charge_not_before
               FROM billing_flat_rate_contract c
              WHERE c.office_id = :office
+               AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION' OR EXISTS (
+                   SELECT FROM billing_launch_promotion_enrollment e
+                    WHERE e.office_id = c.office_id AND e.status = 'INELIGIBLE' AND e.offer = 'NONE'))
             """)
         .param("office", officeId)
         .query(

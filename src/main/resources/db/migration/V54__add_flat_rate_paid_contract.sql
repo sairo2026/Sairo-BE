@@ -1,8 +1,8 @@
 CREATE TABLE billing_flat_rate_contract (
     id uuid PRIMARY KEY,
-    office_id bigint NOT NULL UNIQUE REFERENCES office(id),
+    office_id bigint NOT NULL REFERENCES office(id),
     kind text NOT NULL CHECK (kind IN ('LAUNCH_TRIAL_CONTINUATION', 'GENERAL_FIRST_PAID')),
-    quote_id uuid NOT NULL UNIQUE,
+    quote_id uuid NOT NULL,
     confirmed_by_membership_id bigint NOT NULL,
     confirmed_by_user_id bigint NOT NULL REFERENCES app_user(id),
     seat_revision bigint,
@@ -22,6 +22,8 @@ CREATE TABLE billing_flat_rate_contract (
     first_charge_eligible_at timestamptz,
     confirmed_at timestamptz NOT NULL,
     status text NOT NULL,
+    UNIQUE (office_id, kind),
+    UNIQUE (quote_id, kind),
     FOREIGN KEY (quote_id, office_id) REFERENCES billing_flat_rate_quote(id, office_id),
     FOREIGN KEY (confirmed_by_membership_id, office_id) REFERENCES office_membership(id, office_id),
     FOREIGN KEY (office_id, seat_revision) REFERENCES billing_office_seat_term(office_id, revision),
@@ -157,16 +159,14 @@ FOR EACH ROW EXECUTE FUNCTION billing_block_legacy_purchase_for_flat_rate_contra
 
 CREATE FUNCTION billing_flat_rate_contract_charge_not_before(target_office bigint)
 RETURNS timestamptz LANGUAGE sql STABLE AS $$
-    SELECT CASE WHEN c.kind = 'LAUNCH_TRIAL_CONTINUATION'
-                THEN greatest(c.first_charge_eligible_at, g.free_ends_at, s.trial_ends_at,
-                              s.first_billing_scheduled_at)
-           END
+    SELECT greatest(c.first_charge_eligible_at, g.free_ends_at, s.trial_ends_at,
+                    s.first_billing_scheduled_at)
       FROM billing_flat_rate_contract c
       LEFT JOIN billing_launch_trial_entitlement e
         ON c.kind = 'LAUNCH_TRIAL_CONTINUATION' AND e.office_id = c.office_id AND e.quote_id = c.quote_id
       LEFT JOIN promotion_grant g ON g.id = e.grant_id
       LEFT JOIN subscription s ON s.id = e.subscription_id
-     WHERE c.office_id = target_office;
+     WHERE c.office_id = target_office AND c.kind = 'LAUNCH_TRIAL_CONTINUATION';
 $$;
 
 COMMENT ON TABLE billing_flat_rate_contract IS 'Immutable owner confirmation of future paid flat-rate terms. It authorizes no invoice, charge, billing key use or funds movement; charging needs a separately approved route and migration.';

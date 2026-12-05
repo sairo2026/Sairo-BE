@@ -340,6 +340,63 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void laterSpecialBenefitPreservesTheFirstPaidRecordAndAllowsASeparateTrialContinuation()
+      throws Exception {
+    var owner = staff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    Instant joinedAt = databaseNow();
+    recordVerifiedRegistration(owner, joinedAt);
+    insertEnrollment(
+        officeId, owner.office(), "NONE", "OUTSIDE_GENERAL_WINDOW", "INELIGIBLE", joinedAt);
+    prePaymentSubscription(officeId, joinedAt);
+    publishPersonalPrice();
+
+    Cookie session = memberSession(owner);
+    String quoteId = acceptedQuote(session);
+    JsonNode firstOffer =
+        json(mockMvc.perform(get(CONTRACT).param("quoteId", quoteId).cookie(session)).andReturn())
+            .get("offer");
+    post(CONTRACT, confirmation(firstOffer), session)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.kind").value("GENERAL_FIRST_PAID"));
+
+    var proposer = operator("Offer proposer", OperatorRole.OPS);
+    var reviewer = operator("Offer reviewer", OperatorRole.BILLING);
+    publishOutreachCampaign(proposer.id(), reviewer.id());
+    approveTarget(
+        insertProposedTarget(owner.office(), Offer.OUTREACH, proposer.id()), reviewer.id());
+
+    mockMvc
+        .perform(get(CONTRACT).param("quoteId", quoteId).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contract").doesNotExist())
+        .andExpect(jsonPath("$.offer").doesNotExist());
+
+    var ready =
+        new LaunchPromotionEnrollmentService(
+            jdbcClient, Clock.fixed(joinedAt, ZoneOffset.UTC), true, joinedAt.toString());
+    transactionTemplate.executeWithoutResult(tx -> ready.activateDue(joinedAt));
+    post(
+            "/api/subscriptions/launch-promotion/apply",
+            "{\"quoteId\":" + quote(quoteId) + "}",
+            session)
+        .andExpect(status().isOk());
+
+    JsonNode continuation =
+        json(mockMvc.perform(get(CONTRACT).cookie(session)).andReturn()).get("offer");
+    assertThat(continuation.get("kind").asString()).isEqualTo("LAUNCH_TRIAL_CONTINUATION");
+    post(CONTRACT, confirmation(continuation), session)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.kind").value("LAUNCH_TRIAL_CONTINUATION"))
+        .andExpect(jsonPath("$.chargeEnabled").value(false));
+    assertThat(
+            count("SELECT count(*) FROM billing_flat_rate_contract WHERE office_id = ?", officeId))
+        .isEqualTo(2);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isZero();
+  }
+
+  @Test
   void uncertainOrFreeEligibleOfficesAreNotTreatedAsGeneralPaidCandidates() throws Exception {
     publishPersonalPrice();
     Instant joinedAt = databaseNow();
@@ -393,6 +450,20 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                greatest(effective_at, now() - interval '1 minute'), 'QA-PRICE'
           FROM terms_catalog WHERE terms_code = 'SUBSCRIPTION_PURCHASE'
         """);
+  }
+
+  private void publishOutreachCampaign(long proposerId, long reviewerId) {
+    jdbcTemplate.update(
+        """
+        INSERT INTO promotion_campaign
+            (name, code, application_starts_at, application_ends_at, free_months, status,
+             created_by_operator_id, activated_by_operator_id, self_redeemable)
+        VALUES ('QA release benefit', 'LAUNCH_DEC_2026_OUTREACH',
+                now() - interval '2 days', now() - interval '1 day',
+                3, 'ACTIVE', ?, ?, false)
+        """,
+        proposerId,
+        reviewerId);
   }
 
   private String acceptedQuote(Cookie session) throws Exception {
@@ -463,17 +534,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                greatest(effective_at, now() - interval '1 minute'), 'QA-PRICE'
           FROM terms_catalog WHERE terms_code = 'SUBSCRIPTION_PURCHASE'
         """);
-    jdbcTemplate.update(
-        """
-        INSERT INTO promotion_campaign
-            (name, code, application_starts_at, application_ends_at, free_months, status,
-             created_by_operator_id, activated_by_operator_id, self_redeemable)
-        VALUES ('QA release benefit', 'LAUNCH_DEC_2026_OUTREACH',
-                now() - interval '2 days', now() - interval '1 day',
-                3, 'ACTIVE', ?, ?, false)
-        """,
-        proposer.id(),
-        reviewer.id());
+    publishOutreachCampaign(proposer.id(), reviewer.id());
     assertThat(enrollments.observeVerifiedOffice(officeId, null)).isPresent();
     var ready =
         new LaunchPromotionEnrollmentService(
