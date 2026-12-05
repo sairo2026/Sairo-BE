@@ -299,7 +299,8 @@ public class BillingQueryRepository {
   }
 
   public boolean hasLaunchTrialEntitlement(long subscriptionId) {
-    return jdbc.sql(
+    return jdbcClient
+        .sql(
             "SELECT EXISTS (SELECT 1 FROM billing_launch_trial_entitlement"
                 + " WHERE subscription_id = :subscription)")
         .param("subscription", subscriptionId)
