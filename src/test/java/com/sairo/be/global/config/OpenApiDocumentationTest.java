@@ -313,6 +313,8 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/billing/seat-plan-preview", Set.of("200")),
           Map.entry("GET /api/subscriptions/seat-capacity", Set.of("200")),
           Map.entry("GET /api/subscriptions/current", Set.of("200")),
+          Map.entry("GET /api/subscriptions/flat-rate-contract", Set.of("200")),
+          Map.entry("POST /api/subscriptions/flat-rate-contract", Set.of("200")),
           Map.entry("POST /api/subscriptions/flat-rate-quotes", Set.of("201")),
           Map.entry("POST /api/subscriptions/flat-rate-quotes/{quoteId}/accept", Set.of("200")),
           Map.entry("GET /api/subscriptions/launch-promotion", Set.of("200")),
