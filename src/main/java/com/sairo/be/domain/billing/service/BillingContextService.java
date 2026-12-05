@@ -34,6 +34,12 @@ public class BillingContextService {
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
+  public void requireLegacyPurchaseAvailable(Subscription subscription) {
+    if (queryRepository.hasLaunchTrialEntitlement(subscription.getId())) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
   public int billableMembers(Long officeId) {
     return Math.max(1, queryRepository.countBillableMembers(officeId));
   }

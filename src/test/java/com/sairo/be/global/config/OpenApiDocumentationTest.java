@@ -26,7 +26,7 @@ class OpenApiDocumentationTest {
   private static final Set<String> HTTP_METHODS = Set.of("get", "post", "put", "patch", "delete");
 
   private static final Map<String, Set<String>> EXPECTED_RESPONSES =
-      Map.ofEntries(
+      Map.<String, Set<String>>ofEntries(
           Map.entry("GET /api/auth/kakao/start", Set.of("200")),
           Map.entry("GET /api/auth/kakao/callback", Set.of("200")),
           Map.entry("GET /api/auth/context", Set.of("200")),
@@ -316,6 +316,7 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/subscriptions/flat-rate-quotes", Set.of("201")),
           Map.entry("POST /api/subscriptions/flat-rate-quotes/{quoteId}/accept", Set.of("200")),
           Map.entry("GET /api/subscriptions/launch-promotion", Set.of("200")),
+          Map.entry("POST /api/subscriptions/launch-promotion/apply", Set.of("200")),
           Map.entry("POST /api/subscriptions/billing-key/session", Set.of("200")),
           Map.entry("POST /api/subscriptions/billing-key", Set.of("200")),
           Map.entry("DELETE /api/subscriptions/billing-key", Set.of("204")),
