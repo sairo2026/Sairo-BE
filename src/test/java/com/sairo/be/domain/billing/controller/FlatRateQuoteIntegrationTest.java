@@ -3,6 +3,7 @@ package com.sairo.be.domain.billing.controller;
 import static com.sairo.be.support.AuthFlowSupport.json;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -13,6 +14,7 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -110,7 +112,9 @@ class FlatRateQuoteIntegrationTest extends PaymentTestBase {
     assertError(
         mockMvc.perform(postRequest(accept, body).apply(cookie)),
         ErrorCode.OFFICE_SEAT_LIMIT_EXCEEDED);
-    publish("PERSONAL", 1, 40000, 2, false, false);
+    assertThatThrownBy(() -> publish("PERSONAL", 1, 40000, 2, false, false))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    publish("PERSONAL", 1, 39000, 2, false, false);
     assertError(
         mockMvc.perform(postRequest(accept, body).apply(cookie)), ErrorCode.INVALID_TRANSITION);
     assertThat(

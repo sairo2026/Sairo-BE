@@ -23,7 +23,7 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM billing_seat_plan p WHERE p.code = NEW.plan_code
           AND p.member_limit = NEW.member_limit
-          AND (NEW.revision > 1 OR p.monthly_amount_won = NEW.displayed_monthly_amount_won)
+          AND p.monthly_amount_won = NEW.displayed_monthly_amount_won
     ) OR NOT EXISTS (
         SELECT 1 FROM terms_catalog t WHERE t.terms_code = NEW.terms_code
           AND t.terms_version = NEW.terms_version AND t.content_hash = NEW.terms_content_hash
