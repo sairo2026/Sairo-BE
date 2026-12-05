@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "dataset_kind": "synthetic",
+  "source": "synthetic_fixture",
+  "reporting_month": "2026-11",
+  "metric": "visits_by_status",
+  "cells": [
+    { "category": "requested", "count": 28, "distinct_office_count": 9 },
+    { "category": "confirmed", "count": 19, "distinct_office_count": 5 },
+    { "category": "cancelled", "count": 11, "distinct_office_count": 4 },
+    { "category": "other_or_unknown", "count": 0, "distinct_office_count": 0 }
+  ]
+}
