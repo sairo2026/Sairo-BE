@@ -83,6 +83,7 @@ public class PurchaseConsentService {
       StaffPrincipal principal, String planParam, Long priceChangeNoticeId) {
     validatePlanParam(planParam);
     Subscription subscription = context.requireSubscription(principal.officeId());
+    context.requireLegacyPurchaseAvailable(subscription);
     TermsVersionView terms = requireTerms();
     PriceChangeNotice notice = findOpenNotice(principal.officeId(), priceChangeNoticeId);
     Quote quote =
@@ -134,6 +135,7 @@ public class PurchaseConsentService {
     Long officeId = principal.officeId();
     Subscription subscription = context.requireSubscription(officeId);
     advisoryLock.lockForTransaction("billing:subscription:" + subscription.getId());
+    context.requireLegacyPurchaseAvailable(subscription);
 
     TermsVersionView terms = requireTerms();
     if (!terms.version().equals(request.termsVersion())) {

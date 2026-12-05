@@ -316,6 +316,7 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/subscriptions/flat-rate-quotes", Set.of("201")),
           Map.entry("POST /api/subscriptions/flat-rate-quotes/{quoteId}/accept", Set.of("200")),
           Map.entry("GET /api/subscriptions/launch-promotion", Set.of("200")),
+          Map.entry("POST /api/subscriptions/launch-promotion/apply", Set.of("200")),
           Map.entry("POST /api/subscriptions/billing-key/session", Set.of("200")),
           Map.entry("POST /api/subscriptions/billing-key", Set.of("200")),
           Map.entry("DELETE /api/subscriptions/billing-key", Set.of("204")),

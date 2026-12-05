@@ -33,8 +33,8 @@ public class PromotionRepository {
   public List<Campaign> campaigns() {
     return jdbc.sql(
             "SELECT id, name, code, application_starts_at, application_ends_at, free_months,"
-                + " status, max_offices, created_by_operator_id, self_redeemable FROM promotion_campaign"
-                + " ORDER BY id DESC LIMIT 100")
+                + " status, max_offices, created_by_operator_id, self_redeemable FROM"
+                + " promotion_campaign ORDER BY id DESC LIMIT 100")
         .query(PromotionRepository::campaignRow)
         .list();
   }
@@ -53,8 +53,8 @@ public class PromotionRepository {
   public Optional<Campaign> lockSelfRedeemableCampaign(String code) {
     return jdbc.sql(
             "SELECT id, name, code, application_starts_at, application_ends_at, free_months,"
-                + " status, max_offices, created_by_operator_id, self_redeemable"
-                + " FROM promotion_campaign WHERE code = :code AND self_redeemable = TRUE FOR UPDATE")
+                + " status, max_offices, created_by_operator_id, self_redeemable FROM"
+                + " promotion_campaign WHERE code = :code AND self_redeemable = TRUE FOR UPDATE")
         .param("code", code)
         .query(PromotionRepository::campaignRow)
         .optional();
@@ -72,9 +72,8 @@ public class PromotionRepository {
     return jdbc.sql(
             "INSERT INTO promotion_campaign (name, code, application_starts_at,"
                 + " application_ends_at, free_months, status, max_offices, created_by_operator_id,"
-                + " self_redeemable)"
-                + " VALUES (:name, :code, :starts, :ends, :months, 'DRAFT', :maximum, :operator, :redeemable)"
-                + " RETURNING id")
+                + " self_redeemable) VALUES (:name, :code, :starts, :ends, :months, 'DRAFT',"
+                + " :maximum, :operator, :redeemable) RETURNING id")
         .param("name", name)
         .param("code", code)
         .param("starts", Timestamp.from(startsAt))
@@ -131,8 +130,9 @@ public class PromotionRepository {
 
   public boolean hasGrantForSubscription(long subscriptionId) {
     return jdbc.sql(
-            "SELECT EXISTS(SELECT 1 FROM promotion_grant WHERE subscription_id = :subscription"
-                + " AND status IN ('ACTIVE', 'SUSPENDED', 'RECONCILIATION_REQUIRED', 'CONVERSION_PENDING'))")
+            "SELECT EXISTS(SELECT 1 FROM promotion_grant WHERE subscription_id = :subscription AND"
+                + " status IN ('ACTIVE', 'SUSPENDED', 'RECONCILIATION_REQUIRED',"
+                + " 'CONVERSION_PENDING'))")
         .param("subscription", subscriptionId)
         .query(Boolean.class)
         .single();
@@ -277,7 +277,8 @@ public class PromotionRepository {
 
   public void advanceGrant(long id, Instant nextStart) {
     jdbc.sql(
-            "UPDATE promotion_grant SET next_period_start = :next, version = version + 1 WHERE id = :id")
+            "UPDATE promotion_grant SET next_period_start = :next, version = version + 1 WHERE id ="
+                + " :id")
         .param("next", Timestamp.from(nextStart))
         .param("id", id)
         .update();
@@ -328,6 +329,17 @@ public class PromotionRepository {
       long listAmount,
       String priceVersion,
       int memberCount) {
+    return createPeriod(grant, start, end, listAmount, priceVersion, memberCount, null);
+  }
+
+  public long createPeriod(
+      Grant grant,
+      Instant start,
+      Instant end,
+      long listAmount,
+      String priceVersion,
+      int memberCount,
+      String planSnapshot) {
     return jdbc.sql(
             "INSERT INTO promotion_period (grant_id, office_id, subscription_id, period_start,"
                 + " period_end, list_amount, discount_amount, charged_amount, price_version,"
@@ -335,7 +347,8 @@ public class PromotionRepository {
                 + " VALUES (:grant, :office, :subscription, :start, :end,"
                 + " :list, :list, 0, :version, :members,"
                 + " (SELECT name FROM office WHERE id = :office),"
-                + " (SELECT plan FROM subscription WHERE id = :subscription)) RETURNING id")
+                + " COALESCE(CAST(:plan AS varchar),"
+                + " (SELECT plan FROM subscription WHERE id = :subscription))) RETURNING id")
         .param("grant", grant.id())
         .param("office", grant.officeId())
         .param("subscription", grant.subscriptionId())
@@ -344,9 +357,36 @@ public class PromotionRepository {
         .param("list", listAmount)
         .param("version", priceVersion)
         .param("members", memberCount)
+        .param("plan", planSnapshot)
         .query(Long.class)
         .single();
   }
+
+  public Optional<LaunchTerms> launchTerms(long grantId) {
+    return jdbc.sql(
+            """
+            SELECT q.plan_code, q.price_revision, q.total_amount_won, p.member_limit,
+                   billing_count_office_seats(e.office_id) AS occupied_seats
+              FROM billing_launch_trial_entitlement e
+              JOIN billing_flat_rate_quote q ON q.id = e.quote_id
+              JOIN billing_flat_rate_price_version p
+                ON p.plan_code = q.plan_code AND p.revision = q.price_revision
+             WHERE e.grant_id = :grant
+            """)
+        .param("grant", grantId)
+        .query(
+            (rs, row) ->
+                new LaunchTerms(
+                    rs.getString("plan_code"),
+                    rs.getInt("price_revision"),
+                    rs.getLong("total_amount_won"),
+                    rs.getInt("member_limit"),
+                    rs.getInt("occupied_seats")))
+        .optional();
+  }
+
+  public record LaunchTerms(
+      String planCode, int revision, long monthlyAmount, int memberLimit, int occupiedSeats) {}
 
   public List<Period> periods(long officeId) {
     return jdbc.sql(

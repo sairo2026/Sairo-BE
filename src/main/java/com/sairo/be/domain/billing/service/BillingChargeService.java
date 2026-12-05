@@ -222,6 +222,9 @@ public class BillingChargeService {
             .findInvoiceSubscriptionId(invoiceId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     advisoryLock.lockForTransaction("billing:subscription:" + subscriptionId);
+    if (queryRepository.hasLaunchTrialEntitlement(subscriptionId)) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
     BillingInvoice invoice =
         invoiceRepository
             .findById(invoiceId)
