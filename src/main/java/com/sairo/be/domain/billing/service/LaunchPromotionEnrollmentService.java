@@ -95,6 +95,19 @@ public class LaunchPromotionEnrollmentService {
     return findStored(officeId).map(StoredEnrollment::enrollment);
   }
 
+  @Transactional(readOnly = true)
+  public Instant currentTrialEndsAt(long officeId) {
+    return jdbc.sql(
+            """
+            SELECT trial_ends_at FROM subscription
+             WHERE office_id = :officeId AND status = 'TRIAL' AND trial_ends_at IS NOT NULL
+            """)
+        .param("officeId", officeId)
+        .query((rs, row) -> instant(rs, "trial_ends_at"))
+        .optional()
+        .orElse(null);
+  }
+
   /** Calculates pending periods in bounded batches after the approved availability time. */
   @Transactional
   public void activateDue(Instant now) {
