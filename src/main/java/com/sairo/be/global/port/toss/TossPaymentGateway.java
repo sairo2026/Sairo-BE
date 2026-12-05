@@ -57,6 +57,12 @@ public class TossPaymentGateway implements PaymentGateway {
   private final Duration approvalTimeout;
 
   public TossPaymentGateway(TossProperties properties, ObjectMapper objectMapper) {
+    if (properties.secretKey() == null
+        || !properties.secretKey().matches("test_sk_[A-Za-z0-9_-]+")) {
+      throw new IllegalStateException(
+          "The single-credential Toss gateway requires a TEST secret. LIVE requires "
+              + "routing by the recorded payment environment and merchant.");
+    }
     this.objectMapper = objectMapper;
     this.baseUrl = stripTrailingSlash(properties.baseUrl());
     this.authorization =
