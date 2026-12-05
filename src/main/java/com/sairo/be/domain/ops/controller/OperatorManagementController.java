@@ -1,6 +1,7 @@
 package com.sairo.be.domain.ops.controller;
 
 import com.sairo.be.domain.ops.dto.request.OpsConsoleRequests.OperatorDisableRequest;
+import com.sairo.be.domain.ops.dto.request.OpsConsoleRequests.OperatorDisplayNameRequest;
 import com.sairo.be.domain.ops.dto.request.OpsConsoleRequests.OperatorInvitationCreateRequest;
 import com.sairo.be.domain.ops.dto.request.OpsConsoleRequests.OperatorRoleAssignRequest;
 import com.sairo.be.domain.ops.dto.response.OpsConsoleResponses.OperatorDisableResponse;
@@ -54,6 +55,15 @@ public class OperatorManagementController {
   public PageResponse<OperatorItem> operators(
       @RequestParam(required = false) Integer page, @RequestParam(required = false) Integer size) {
     return service.operators(PageQuery.of(page, size));
+  }
+
+  @Operation(summary = "본인 운영자 표시 이름 변경", description = "5분 이내 재인증이 필요하다.")
+  @PostMapping("/operators/me/display-name")
+  public OperatorItem changeDisplayName(
+      @Valid @RequestBody OperatorDisplayNameRequest request,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.changeDisplayName(principal.operatorId(), request.name(), session);
   }
 
   @Operation(
