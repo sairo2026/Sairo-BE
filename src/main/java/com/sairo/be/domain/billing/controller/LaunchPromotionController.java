@@ -31,8 +31,7 @@ public class LaunchPromotionController {
   private final LaunchTrialEntitlementService trials;
 
   public LaunchPromotionController(
-      LaunchPromotionEnrollmentService enrollments,
-      LaunchTrialEntitlementService trials) {
+      LaunchPromotionEnrollmentService enrollments, LaunchTrialEntitlementService trials) {
     this.enrollments = enrollments;
     this.trials = trials;
   }
