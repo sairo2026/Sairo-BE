@@ -201,12 +201,42 @@ class OperatorManagementIntegrationTest extends OpsConsoleTestBase {
     assertError(
         post("/api/ops/operators/" + admin.id() + "/roles", "{\"roles\":[\"OPS\"]}", adminSession),
         ErrorCode.LAST_SECURITY_ADMIN);
+    assertError(
+        post(
+            "/api/ops/operators/" + admin.id() + "/roles",
+            "{\"roles\":[\"SECURITY_ADMIN\",\"OPS\"]}",
+            adminSession),
+        ErrorCode.FORBIDDEN);
+    assertThat(auditCount("OPERATOR_ROLE_GRANTED")).isEqualTo(2);
     mockMvc
         .perform(get("/api/ops/operators").cookie(adminSession))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.totalElements").value(2))
         .andExpect(jsonPath("$.items[0].operatorId").value(admin.id()))
         .andExpect(jsonPath("$.items[0].roles[0]").value("SECURITY_ADMIN"));
+  }
+
+  @Test
+  void 운영자는_재인증_후_본인_표시_이름만_변경하고_감사_기록을_남긴다() throws Exception {
+    String path = "/api/ops/operators/me/display-name";
+    Operator colleague = operator("기존 동료", OperatorRole.PRIVACY);
+    assertError(post(path, "{\"name\":\"운영 총괄\"}", sessionOf(colleague)), ErrorCode.FORBIDDEN);
+    assertError(post(path, "{\"name\":\"운영 총괄\"}", adminSession), ErrorCode.STEP_UP_REQUIRED);
+    stepUp(adminSession);
+    post(path, "{\"name\":\"운영 총괄\"}", adminSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.operatorId").value(admin.id()))
+        .andExpect(jsonPath("$.name").value("운영 총괄"));
+    mockMvc
+        .perform(get("/api/ops/me").cookie(adminSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.name").value("운영 총괄"));
+    mockMvc
+        .perform(get("/api/ops/me").cookie(sessionOf(colleague)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.name").value("기존 동료"));
+    post(path, "{\"name\":\"운영 총괄\"}", adminSession).andExpect(status().isOk());
+    assertThat(auditCount("OPERATOR_DISPLAY_NAME_CHANGED")).isEqualTo(1);
   }
 
   @Test

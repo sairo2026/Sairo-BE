@@ -64,6 +64,7 @@ public class OperatorManagementService {
   private final OperatorInvitationRepository invitations;
   private final OpsApprovalRequestRepository approvals;
   private final OpsAuditLogRepository auditLog;
+  private final OperatorTrustedDeviceService trustedDevices;
   private final OperatorStepUpState stepUp;
   private final PrincipalSessions sessions;
   private final AdvisoryLock advisoryLock;
@@ -77,6 +78,7 @@ public class OperatorManagementService {
       OperatorInvitationRepository invitations,
       OpsApprovalRequestRepository approvals,
       OpsAuditLogRepository auditLog,
+      OperatorTrustedDeviceService trustedDevices,
       OperatorStepUpState stepUp,
       PrincipalSessions sessions,
       AdvisoryLock advisoryLock,
@@ -88,6 +90,7 @@ public class OperatorManagementService {
     this.invitations = invitations;
     this.approvals = approvals;
     this.auditLog = auditLog;
+    this.trustedDevices = trustedDevices;
     this.stepUp = stepUp;
     this.sessions = sessions;
     this.advisoryLock = advisoryLock;
@@ -117,6 +120,35 @@ public class OperatorManagementService {
   }
 
   @Transactional
+  public OperatorItem changeDisplayName(
+      long operatorId, String requestedName, HttpSession session) {
+    stepUp.require(session);
+    var operator =
+        accounts
+            .lockById(operatorId)
+            .filter(found -> found.status() == OperatorStatus.ACTIVE)
+            .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHENTICATED));
+    List<OperatorRole> roles = accounts.roles(operatorId);
+    if (!roles.contains(OperatorRole.SECURITY_ADMIN)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+    String name = requestedName.strip();
+    if (!operator.name().equals(name)) {
+      accounts.updateName(operatorId, name);
+      auditLog.insert(
+          operatorId,
+          "OPERATOR_DISPLAY_NAME_CHANGED",
+          "OPERATOR",
+          operatorId,
+          "표시 이름 " + operator.name() + " → " + name,
+          clock.instant());
+      OperatorPrincipal refreshed = new OperatorPrincipal(operatorId, name, roles);
+      AfterCommit.run(() -> sessions.replaceOperatorPrincipal(refreshed));
+    }
+    return toItem(accounts.summary(operatorId).orElseThrow(), roles);
+  }
+
+  @Transactional
   public OperatorItem assignRoles(
       long actorId, long operatorId, OperatorRoleAssignRequest request, HttpSession session) {
     stepUp.require(session);
@@ -136,6 +168,9 @@ public class OperatorManagementService {
         && accounts.countOtherActiveSecurityAdmins(operatorId) == 0) {
       throw new BusinessException(ErrorCode.LAST_SECURITY_ADMIN);
     }
+    if (actorId == operatorId) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
     Instant now = clock.instant();
     for (OperatorRole role : current) {
       if (!wanted.contains(role)) {
@@ -150,6 +185,9 @@ public class OperatorManagementService {
       }
     }
     List<OperatorRole> updated = accounts.roles(operatorId);
+    if (!wanted.equals(Set.copyOf(current))) {
+      trustedDevices.revokeAll(actorId, operatorId, now);
+    }
     if (current.contains(OperatorRole.PRIVACY) && !updated.contains(OperatorRole.PRIVACY)) {
       approvals.invalidateUnexecutedFor(operatorId, now);
     }
@@ -179,6 +217,7 @@ public class OperatorManagementService {
     }
     Instant now = clock.instant();
     accounts.updateStatus(operatorId, OperatorStatus.DISABLED);
+    trustedDevices.revokeAll(actorId, operatorId, now);
     int invalidated = approvals.invalidateUnexecutedFor(operatorId, now);
     auditLog.insert(
         actorId,

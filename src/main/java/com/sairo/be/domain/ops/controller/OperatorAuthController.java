@@ -6,7 +6,9 @@ import com.sairo.be.domain.ops.dto.response.OpsMeResponse;
 import com.sairo.be.domain.ops.dto.response.OpsMfaVerifyResponse;
 import com.sairo.be.domain.ops.dto.response.OpsStepUpResponse;
 import com.sairo.be.domain.ops.service.OperatorAuthService;
+import com.sairo.be.domain.ops.service.OperatorTrustedDeviceService;
 import com.sairo.be.global.security.OperatorPrincipal;
+import com.sairo.be.global.security.OperatorTrustedDeviceState;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import io.swagger.v3.oas.annotations.Operation;
@@ -20,6 +22,7 @@ import java.io.IOException;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -35,9 +38,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class OperatorAuthController {
 
   private final OperatorAuthService authService;
+  private final OperatorTrustedDeviceService trustedDevices;
 
-  public OperatorAuthController(OperatorAuthService authService) {
+  public OperatorAuthController(
+      OperatorAuthService authService, OperatorTrustedDeviceService trustedDevices) {
     this.authService = authService;
+    this.trustedDevices = trustedDevices;
   }
 
   @Operation(summary = "운영자 카카오 인증 시작", description = "카카오 인가 페이지로 이동(302)한다.")
@@ -71,9 +77,15 @@ public class OperatorAuthController {
   @RequiresAccess(AccessPermission.PUBLIC)
   public OpsMfaVerifyResponse verifyMfa(
       @Valid @RequestBody OpsMfaVerifyRequest body,
+      @CookieValue(name = OperatorTrustedDeviceController.COOKIE_NAME, required = false)
+          String previousDevice,
       HttpServletRequest request,
       HttpServletResponse response) {
-    return authService.verifyMfa(request, response, body.otpCode());
+    OpsMfaVerifyResponse verified = authService.verifyMfa(request, response, body.otpCode());
+    if (trustedDevices.revokeForAccountSwitch(verified.operatorId(), previousDevice)) {
+      OperatorTrustedDeviceController.clearCookie(response);
+    }
+    return verified;
   }
 
   @Operation(summary = "고위험 작업용 5분 재인증")
@@ -90,8 +102,18 @@ public class OperatorAuthController {
   @PostMapping("/auth/logout")
   @RequiresAccess(AccessPermission.OPERATOR)
   @ResponseStatus(HttpStatus.NO_CONTENT)
-  public void logout(HttpServletRequest request) {
+  public void logout(
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      @CookieValue(name = OperatorTrustedDeviceController.COOKIE_NAME, required = false)
+          String token,
+      HttpServletRequest request,
+      HttpServletResponse response) {
+    trustedDevices.revokeOnLogout(
+        principal.operatorId(),
+        token,
+        OperatorTrustedDeviceState.deviceId(request.getSession(false)));
     authService.logout(request);
+    OperatorTrustedDeviceController.clearCookie(response);
   }
 
   @Operation(summary = "로그인한 운영자 정보와 역할 조회")
