@@ -2,8 +2,6 @@ package com.sairo.be.domain.billing.controller;
 
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
-import com.sairo.be.domain.billing.entity.SubscriptionStatus;
-import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchTrialEntitlementService;
 import com.sairo.be.domain.billing.service.LaunchTrialEntitlementService.Entitlement;
@@ -30,15 +28,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class LaunchPromotionController {
 
   private final LaunchPromotionEnrollmentService enrollments;
-  private final SubscriptionRepository subscriptions;
   private final LaunchTrialEntitlementService trials;
 
   public LaunchPromotionController(
       LaunchPromotionEnrollmentService enrollments,
-      SubscriptionRepository subscriptions,
       LaunchTrialEntitlementService trials) {
     this.enrollments = enrollments;
-    this.subscriptions = subscriptions;
     this.trials = trials;
   }
 
@@ -47,11 +42,7 @@ public class LaunchPromotionController {
   public ResponseEntity<LaunchPromotionResponse> current(
       @AuthenticationPrincipal StaffPrincipal owner) {
     OffsetDateTime currentTrialEndsAt =
-        subscriptions
-            .findByOfficeId(owner.officeId())
-            .filter(subscription -> subscription.getStatus() == SubscriptionStatus.TRIAL)
-            .map(subscription -> toDisplayOffset(subscription.getTrialEndsAt()))
-            .orElse(null);
+        toDisplayOffset(enrollments.currentTrialEndsAt(owner.officeId()));
     Eligibility eligibility =
         enrollments
             .findByOffice(owner.officeId())
