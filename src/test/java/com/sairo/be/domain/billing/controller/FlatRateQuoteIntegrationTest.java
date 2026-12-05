@@ -4,6 +4,7 @@ import static com.sairo.be.support.AuthFlowSupport.json;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -27,6 +28,35 @@ class FlatRateQuoteIntegrationTest extends PaymentTestBase {
   @DynamicPropertySource
   static void enableQuoteAcceptanceOnly(DynamicPropertyRegistry registry) {
     registry.add("sairo.billing.flat-rate-quote-acceptance-enabled", () -> true);
+    registry.add("sairo.billing.launch-offer-published", () -> true);
+  }
+
+  @Test
+  void publicOfferRequiresAllApprovedPricesAndDoesNotEnablePurchases() throws Exception {
+    String publicOffer = "/api/public/launch-offer";
+    publish("PERSONAL", 1, 39000, 1, true, false);
+    publish("PRO", 3, 59000, 1, true, false);
+    mockMvc
+        .perform(get(publicOffer))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.published").value(false))
+        .andExpect(jsonPath("$.plans").isEmpty());
+
+    publish("BUSINESS", 5, 79000, 1, true, false);
+    mockMvc
+        .perform(get(publicOffer))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.published").value(true))
+        .andExpect(jsonPath("$.plans[0].memberLimit").value(1))
+        .andExpect(jsonPath("$.plans[1].monthlyAmountWon").value(59000))
+        .andExpect(jsonPath("$.plans[2].monthlyAmountWon").value(79000))
+        .andExpect(jsonPath("$.plans[2].vatIncluded").value(true))
+        .andExpect(jsonPath("$.businessMaxAvailableForInquiry").value(true))
+        .andExpect(jsonPath("$.plannedGeneralPromotion.joinedFrom").value("2026-12-07"))
+        .andExpect(jsonPath("$.plannedGeneralPromotion.joinedThrough").value("2027-03-31"))
+        .andExpect(jsonPath("$.plannedGeneralPromotion.freeCalendarMonths").value(3))
+        .andExpect(jsonPath("$.purchaseEnabled").value(false));
   }
 
   @Test
