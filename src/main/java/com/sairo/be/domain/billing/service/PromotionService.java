@@ -9,6 +9,7 @@ import com.sairo.be.domain.billing.repository.PromotionRepository.Campaign;
 import com.sairo.be.domain.billing.repository.PromotionRepository.Grant;
 import com.sairo.be.domain.billing.repository.SubscriptionCancellationRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
+import com.sairo.be.domain.billing.service.FlatRateQuoteService.PlanCode;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PromotionOperatorPort;
@@ -215,7 +216,8 @@ public class PromotionService {
 
   private long grantToOffice(
       Campaign campaign, long officeId, Instant start, Long operatorId, Long membershipId) {
-    if (!"ACTIVE".equals(campaign.status())
+    if (LaunchTrialEntitlementService.isLaunchCampaign(campaign.code())
+        || !"ACTIVE".equals(campaign.status())
         || start.isBefore(campaign.startsAt())
         || !start.isBefore(campaign.endsAt())
         || campaign.maxOffices() != null
@@ -347,13 +349,7 @@ public class PromotionService {
     }
     Instant next = BillingJobService.nextBoundary(grant.anchor(), start);
     Instant end = next.isAfter(grant.freeEndsAt()) ? grant.freeEndsAt() : next;
-    var price = prices.select(grant.officeId(), start);
-    long listAmount = PriceCalculator.monthlyAmount(price.table(), historicalMembers);
-    if (listAmount <= 0) {
-      throw new BusinessException(ErrorCode.BILLING_AMOUNT_UNSUPPORTED);
-    }
-    long periodId =
-        promotions.createPeriod(grant, start, end, listAmount, price.version(), historicalMembers);
+    long periodId = recordPeriod(grant, start, end, historicalMembers);
     promotions.markReconciledPeriod(periodId, operatorId, reason.strip());
     promotions.advanceGrant(grantId, end);
     if (!end.isBefore(grant.freeEndsAt()) && !at.isBefore(grant.freeEndsAt())) {
@@ -490,14 +486,39 @@ public class PromotionService {
       Instant next = BillingJobService.nextBoundary(grant.anchor(), start);
       Instant end = next.isAfter(grant.freeEndsAt()) ? grant.freeEndsAt() : next;
       if (!promotions.periodExists(subscription.getId(), start)) {
-        var price = prices.select(grant.officeId(), start);
-        int members = context.billableMembers(grant.officeId());
-        long listAmount = PriceCalculator.monthlyAmount(price.table(), members);
-        promotions.createPeriod(grant, start, end, listAmount, price.version(), members);
+        recordPeriod(grant, start, end, null);
       }
       promotions.advanceGrant(id, end);
       grant = promotions.lockGrant(id).orElseThrow();
     }
+  }
+
+  private long recordPeriod(Grant grant, Instant start, Instant end, Integer historicalMembers) {
+    var launchTerms = promotions.launchTerms(grant.id());
+    if (launchTerms.isPresent()) {
+      var terms = launchTerms.get();
+      int members = historicalMembers == null ? terms.occupiedSeats() : historicalMembers;
+      if (members < 1 || members > terms.memberLimit()) {
+        throw new BusinessException(ErrorCode.OFFICE_SEAT_LIMIT_EXCEEDED);
+      }
+      PlanCode plan = PlanCode.valueOf(terms.planCode());
+      return promotions.createPeriod(
+          grant,
+          start,
+          end,
+          terms.monthlyAmount(),
+          LaunchTrialEntitlementService.priceVersion(plan, terms.revision()),
+          members,
+          terms.planCode());
+    }
+    var price = prices.select(grant.officeId(), start);
+    int members =
+        historicalMembers == null ? context.billableMembers(grant.officeId()) : historicalMembers;
+    long listAmount = PriceCalculator.monthlyAmount(price.table(), members);
+    if (listAmount <= 0) {
+      throw new BusinessException(ErrorCode.BILLING_AMOUNT_UNSUPPORTED);
+    }
+    return promotions.createPeriod(grant, start, end, listAmount, price.version(), members);
   }
 
   public boolean preventsAutomaticCharge(long subscriptionId) {

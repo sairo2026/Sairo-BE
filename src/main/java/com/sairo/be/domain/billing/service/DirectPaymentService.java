@@ -117,6 +117,7 @@ public class DirectPaymentService {
   }
 
   private BillingInvoice prepareInvoice(Subscription subscription) {
+    context.requireLegacyPurchaseAvailable(subscription);
     if (!invoiceRepository
         .findBySubscriptionIdAndStatusIn(subscription.getId(), IN_PROGRESS)
         .isEmpty()) {

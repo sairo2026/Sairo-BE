@@ -310,6 +310,7 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=\(allowed("flatRateQuoteAcceptanceEnabled"))",
   "SAIRO_BILLING_LAUNCH_OFFER_PUBLISHED=\(allowed("launchOfferPublished"))",
   "SAIRO_BILLING_LAUNCH_PROMOTION_ENABLED=\(allowed("launchPromotionEnabled"))",
+  "SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED=\(allowed("launchTrialEntitlementEnabled"))",
   "SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=\(promotion_available_at)"
 ' <<<"${APP_SECRETS_JSON}")
 SAIRO_LEASE_PERIOD_SCAN_CRON=$(jq -r '.leasePeriodScanCron // "" | tostring' <<<"${APP_SECRETS_JSON}")

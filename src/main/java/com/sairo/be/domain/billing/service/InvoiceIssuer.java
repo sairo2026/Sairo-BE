@@ -44,7 +44,8 @@ public class InvoiceIssuer {
 
   public Optional<BillingInvoice> issue(
       Subscription subscription, Instant periodStart, Instant periodEnd, Instant dueAt) {
-    if (promotionRepository.requiresReconciliation(subscription.getId())) {
+    if (queryRepository.hasLaunchTrialEntitlement(subscription.getId())
+        || promotionRepository.requiresReconciliation(subscription.getId())) {
       return Optional.empty();
     }
     Long officeId = subscription.getOfficeId();

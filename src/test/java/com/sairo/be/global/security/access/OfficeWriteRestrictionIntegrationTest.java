@@ -114,6 +114,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/subscriptions/first-payment",
           "POST /api/subscriptions/flat-rate-quotes",
           "POST /api/subscriptions/flat-rate-quotes/{quoteId}/accept",
+          "POST /api/subscriptions/launch-promotion/apply",
           "POST /api/subscriptions/price-change-notices/{noticeId}/decline",
           "POST /api/subscriptions/purchase-consent",
           "POST /api/subscriptions/retry-payment",
@@ -132,7 +133,8 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "/api/customer-consultations/1", "{}");
 
   @Autowired
-  @Qualifier("requestMappingHandlerMapping") private RequestMappingHandlerMapping handlerMapping;
+  @Qualifier("requestMappingHandlerMapping")
+  private RequestMappingHandlerMapping handlerMapping;
 
   private static String taskBody(long assignee) {
     return "{\"title\":\"제한 시험\",\"assigneeMembershipId\":"

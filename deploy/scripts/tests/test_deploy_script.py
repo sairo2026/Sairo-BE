@@ -543,6 +543,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_OFFER_PUBLISHED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=", lines)
 
     def test_billing_launch_controls_accept_explicit_policy_without_enabling_charges(self):
@@ -554,6 +555,7 @@ class DeployScriptTests(unittest.TestCase):
                 "flatRateQuoteAcceptanceEnabled": True,
                 "launchOfferPublished": True,
                 "launchPromotionEnabled": True,
+                "launchTrialEntitlementEnabled": True,
                 "launchPromotionServiceAvailableAt": "2026-12-07T00:00:00Z",
             },
         )
@@ -565,6 +567,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_OFFER_PUBLISHED=true", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_ENABLED=true", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_CHARGING_STARTED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=2026-12-07T00:00:00Z", lines)
 

@@ -19,6 +19,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
+import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -49,6 +50,8 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
   static void configurePendingEnrollment(DynamicPropertyRegistry properties) {
     properties.add("sairo.billing.launch-promotion-enabled", () -> true);
     properties.add("sairo.billing.launch-promotion-service-available-at", () -> "");
+    properties.add("sairo.billing.flat-rate-quote-acceptance-enabled", () -> true);
+    properties.add("sairo.billing.launch-trial-entitlement-enabled", () -> true);
   }
 
   @Test
@@ -240,6 +243,112 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
         "only initial launch promotion activation is allowed");
     assertThat(count("SELECT count(*) FROM subscription")).isZero();
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+  }
+
+  @Test
+  void ownerAppliesOneZeroChargeTrialWithTheAgreedCapacity() throws Exception {
+    var owner = staff(OfficeMembershipRole.OWNER);
+    var other = staff(OfficeMembershipRole.OWNER);
+    var proposer = operator("Target proposer", OperatorRole.OPS);
+    var reviewer = operator("Target reviewer", OperatorRole.BILLING);
+    approveTarget(
+        insertProposedTarget(owner.office(), Offer.INTERVIEW, proposer.id()), reviewer.id());
+    Instant joinedAt = databaseNow();
+    recordVerifiedRegistration(owner, joinedAt);
+    long officeId = owner.office().getId();
+    var fixture = new BillingFixtures(jdbcTemplate);
+    long subscriptionId =
+        fixture.subscription(officeId).status("PRE_PAYMENT").prePaymentSince(joinedAt).insert();
+    fixture.purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
+    jdbcTemplate.update(
+        """
+        INSERT INTO billing_flat_rate_price_version
+            (plan_code, revision, member_limit, displayed_monthly_amount_won, vat_included,
+             vat_rate_bp, terms_code, terms_version, terms_content_hash, effective_at,
+             approval_reference)
+        SELECT 'PERSONAL', 1, 1, 39000, true, 1000, terms_code, terms_version, content_hash,
+               greatest(effective_at, now() - interval '1 minute'), 'QA-PRICE'
+          FROM terms_catalog WHERE terms_code = 'SUBSCRIPTION_PURCHASE'
+        """);
+    jdbcTemplate.update(
+        """
+        INSERT INTO promotion_campaign
+            (name, code, application_starts_at, application_ends_at, free_months, status,
+             created_by_operator_id, activated_by_operator_id, self_redeemable)
+        VALUES ('QA release benefit', 'LAUNCH_DEC_2026_INTERVIEW',
+                now() - interval '2 days', now() - interval '1 day',
+                6, 'ACTIVE', ?, ?, false)
+        """,
+        proposer.id(),
+        reviewer.id());
+    assertThat(enrollments.observeVerifiedOffice(officeId, null)).isPresent();
+    var ready =
+        new LaunchPromotionEnrollmentService(
+            jdbcClient, Clock.fixed(joinedAt, ZoneOffset.UTC), true, joinedAt.toString());
+    transactionTemplate.executeWithoutResult(tx -> ready.activateDue(joinedAt));
+
+    var session = memberSession(owner);
+    String quotes = "/api/subscriptions/flat-rate-quotes";
+    var quoteBody =
+        json(
+            post(quotes, "{\"planCode\":\"PERSONAL\"}", session)
+                .andExpect(status().isCreated())
+                .andReturn());
+    String quoteId = quoteBody.get("quoteId").asString();
+    String acceptBody =
+        """
+        {"totalAmountWon":39000,"termsVersion":%s,"termsContentHash":%s,"agreed":true}
+        """
+            .formatted(
+                quote(quoteBody.get("termsVersion").asString()),
+                quote(quoteBody.get("termsContentHash").asString()));
+    post(quotes + "/" + quoteId + "/accept", acceptBody, session).andExpect(status().isOk());
+    String apply = CURRENT + "/apply";
+    String body = "{\"quoteId\":" + quote(quoteId) + "}";
+    assertError(post(apply, body, memberSession(other)), ErrorCode.RESOURCE_NOT_FOUND);
+    post(apply, body, session)
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.monthlyAmountWon").value(39000))
+        .andExpect(jsonPath("$.chargedAmountWon").value(0))
+        .andExpect(jsonPath("$.memberLimit").value(1));
+    post(apply, body, session).andExpect(status().isOk());
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_trial_entitlement WHERE office_id = ?",
+                officeId))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_office_seat_term WHERE office_id = ? AND member_limit"
+                    + " = 1",
+                officeId))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM promotion_period WHERE office_id = ? AND charged_amount = 0"
+                    + " AND list_amount = 39000 AND plan_snapshot = 'PERSONAL'",
+                officeId))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription WHERE id = ? AND status = 'TRIAL'",
+                subscriptionId))
+        .isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isZero();
+    assertThat(count("SELECT count(*) FROM subscription_purchase_consent")).isZero();
+    assertError(
+        mockMvc.perform(get("/api/subscriptions/purchase-consent/preview").cookie(session)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                "INSERT INTO billing_invoice (office_id, subscription_id) VALUES (?, ?)",
+                officeId,
+                subscriptionId),
+        "55000",
+        "launch trial requires a separate paid transition");
   }
 
   private Instant databaseNow() {
