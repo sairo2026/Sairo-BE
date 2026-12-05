@@ -13,6 +13,7 @@ import com.sairo.be.global.port.PaymentGateway.PaymentGatewayUnavailableExceptio
 import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PaymentGateway.TransactionSnapshot;
+import com.sairo.be.global.port.PgEnvironment;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -78,7 +79,7 @@ class TossPaymentGatewayTest {
   private static TossPaymentGateway gatewayFor(String baseUrl) {
     return new TossPaymentGateway(
         new TossProperties(
-            "test_sk_fake", "", baseUrl, Duration.ofSeconds(1), Duration.ofSeconds(2), null),
+            "test_sk_fake", "", baseUrl, Duration.ofSeconds(1), Duration.ofSeconds(2), null, null),
         JsonMapper.builder().build());
   }
 
@@ -101,6 +102,7 @@ class TossPaymentGatewayTest {
               "http://127.0.0.1:" + server.getAddress().getPort(),
               Duration.ofSeconds(1),
               Duration.ofSeconds(2),
+              null,
               null);
 
       assertThatThrownBy(() -> new TossPaymentGateway(properties, JsonMapper.builder().build()))
@@ -109,6 +111,47 @@ class TossPaymentGatewayTest {
           .hasMessageNotContaining(credential);
     }
     assertThat(captured).isEmpty();
+  }
+
+  @Test
+  void 단일_게이트웨이의_출처는_TEST이고_지문에_비밀_키를_담지_않는다() {
+    var properties =
+        new TossProperties(
+            "test_sk_fake",
+            "",
+            "http://127.0.0.1:" + server.getAddress().getPort(),
+            Duration.ofSeconds(1),
+            Duration.ofSeconds(2),
+            null,
+            "configured-mid");
+
+    var provenance = new TossPaymentGateway(properties, JsonMapper.builder().build()).provenance();
+
+    assertThat(provenance.environment()).isEqualTo(PgEnvironment.TEST);
+    assertThat(provenance.merchantId()).isEqualTo("configured-mid");
+    assertThat(provenance.credentialRef()).hasSize(64).doesNotContain("test_sk_fake");
+    assertThat(gateway.provenance().merchantId()).isNull();
+    assertThat(gateway.provenance().credentialRef()).isEqualTo(provenance.credentialRef());
+  }
+
+  @Test
+  void 응답의_상점_아이디를_결과에_담는다() {
+    respond(
+        200,
+        "{\"mId\":\"tosspayments\",\"billingKey\":\"bk_1\",\"card\":{\"number\":\"4330****\"}}");
+    assertThat(gateway.issueBillingKey("auth-1", "customer-key-0000000001").merchantId())
+        .isEqualTo("tosspayments");
+
+    respond(200, "{\"mId\":\"tosspayments\",\"paymentKey\":\"pk_1\",\"status\":\"DONE\"}");
+    assertThat(
+            gateway
+                .charge(new ChargeCommand("bk", "ck", "order-1", 100, "상품", "idem-1"))
+                .merchantId())
+        .isEqualTo("tosspayments");
+    assertThat(gateway.inquire("order-1").merchantId()).isEqualTo("tosspayments");
+
+    respond(200, "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\"}");
+    assertThat(gateway.inquire("order-1").merchantId()).isNull();
   }
 
   @Test

@@ -224,7 +224,9 @@ public final class BillingFixtures {
   public void billingCustomerWithKey(long officeId, String customerKey, String encryptedKey) {
     jdbc.update(
         "INSERT INTO billing_customer (office_id, toss_customer_key, billing_key_encrypted,"
-            + " billing_key_registered_at, card_issuer, card_last4) VALUES (?, ?, ?, ?, ?, ?)",
+            + " billing_key_registered_at, card_issuer, card_last4, billing_key_pg_environment,"
+            + " billing_key_pg_merchant_id, billing_key_pg_credential_ref)"
+            + " VALUES (?, ?, ?, ?, ?, ?, 'TEST', 'sairo-stub', 'sairo-stub-credential')",
         officeId,
         customerKey,
         encryptedKey,
@@ -236,13 +238,18 @@ public final class BillingFixtures {
   public void billingCustomer(long officeId, String customerKey, boolean withKey) {
     jdbc.update(
         "INSERT INTO billing_customer (office_id, toss_customer_key, billing_key_encrypted,"
-            + " billing_key_registered_at, card_issuer, card_last4) VALUES (?, ?, ?, ?, ?, ?)",
+            + " billing_key_registered_at, card_issuer, card_last4, billing_key_pg_environment,"
+            + " billing_key_pg_merchant_id, billing_key_pg_credential_ref)"
+            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         officeId,
         customerKey,
         withKey ? "enc-existing" : null,
         withKey ? Timestamp.from(Instant.now()) : null,
         withKey ? "국민카드" : null,
-        withKey ? "1234" : null);
+        withKey ? "1234" : null,
+        withKey ? "TEST" : "UNKNOWN",
+        withKey ? "sairo-stub" : null,
+        withKey ? "sairo-stub-credential" : null);
   }
 
   public static final class SubscriptionSeed {

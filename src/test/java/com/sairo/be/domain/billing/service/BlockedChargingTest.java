@@ -20,7 +20,7 @@ import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.port.PaymentGateway;
+import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.RequestRateLimiter;
@@ -53,7 +53,7 @@ class BlockedChargingTest {
   private final PriceChangeNoticeRepository noticeRepository =
       mock(PriceChangeNoticeRepository.class);
   private final BillingQueryRepository queryRepository = mock(BillingQueryRepository.class);
-  private final PaymentGateway gateway = mock(PaymentGateway.class);
+  private final PaymentGatewayRouter gateway = mock(PaymentGatewayRouter.class);
   private final SystemJobRunService jobRunService = mock(SystemJobRunService.class);
   private final TransactionTemplate transactionTemplate = mock(TransactionTemplate.class);
   private final AdvisoryLock advisoryLock = mock(AdvisoryLock.class);

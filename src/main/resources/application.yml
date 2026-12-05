@@ -67,6 +67,8 @@ sairo:
     secret-key: ${TOSS_SECRET_KEY:}
     webhook-secret: ${TOSS_WEBHOOK_SECRET:}
     base-url: ${TOSS_API_BASE_URL:https://api.tosspayments.com}
+    merchant-id: ${TOSS_MERCHANT_ID:}
+    live-routing-enabled: false
   billing:
     vat-rate-bp: 1000
     customer-key-ttl: PT15M

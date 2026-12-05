@@ -10,7 +10,8 @@ public record TossProperties(
     String baseUrl,
     Duration connectTimeout,
     Duration requestTimeout,
-    Duration approvalTimeout) {
+    Duration approvalTimeout,
+    String merchantId) {
 
   public String effectiveWebhookSecret() {
     return webhookSecret == null || webhookSecret.isBlank() ? secretKey : webhookSecret;

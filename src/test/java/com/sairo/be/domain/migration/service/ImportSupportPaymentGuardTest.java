@@ -14,7 +14,7 @@ import com.sairo.be.domain.migration.repository.ImportSupportRequestRepository;
 import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.port.PaymentGateway;
+import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.security.StaffPrincipal;
 import java.time.Clock;
 import java.time.Duration;
@@ -30,7 +30,7 @@ class ImportSupportPaymentGuardTest {
   @Test
   void paymentPathsAreClosedByDefault() {
     ImportSupportRequestRepository requestRepository = mock(ImportSupportRequestRepository.class);
-    PaymentGateway gateway = mock(PaymentGateway.class);
+    PaymentGatewayRouter gateway = mock(PaymentGatewayRouter.class);
     ImportSupportService service =
         new ImportSupportService(
             requestRepository,
@@ -61,7 +61,7 @@ class ImportSupportPaymentGuardTest {
   void confirmPaymentThrowsBeforeGatewayWhileChargingBlocked() {
     ImportSupportRequestRepository requestRepository = mock(ImportSupportRequestRepository.class);
     ImportGuard importGuard = mock(ImportGuard.class);
-    PaymentGateway gateway = mock(PaymentGateway.class);
+    PaymentGatewayRouter gateway = mock(PaymentGatewayRouter.class);
     LiveChargingGuard guard =
         new LiveChargingGuard(
             new BillingProperties(1000, Duration.ofMinutes(15), false, "", ""),
