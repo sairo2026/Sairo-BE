@@ -87,17 +87,43 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
         "23514",
         "special launch promotion target must be approved");
     approveTarget(targetId, reviewer.id());
-    assertPostgresRejects(
-        () -> insertInterviewEnrollment(owner.office().getId(), owner.office(), joinedAt),
-        "23514",
-        "special launch promotion target must be approved");
+    var recorded = enrollments.observeVerifiedOffice(owner.office().getId(), null).orElseThrow();
+    assertThat(recorded.joinedAt()).isEqualTo(joinedAt);
+    assertThat(recorded.offer()).isEqualTo(Offer.INTERVIEW);
     Instant otherJoinedAt = databaseNow();
     recordVerifiedRegistration(other, otherJoinedAt);
     assertPostgresRejects(
         () -> insertInterviewEnrollment(other.office().getId(), owner.office(), otherJoinedAt),
         "23514",
         "launch promotion requires verified office identity");
-    assertThat(count("SELECT count(*) FROM billing_launch_promotion_enrollment")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_launch_promotion_enrollment")).isEqualTo(1);
+  }
+
+  @Test
+  void enablingLaunchAfterRegistrationUsesTheOriginalApprovedJoin() {
+    var owner = staff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    Instant joinedAt = Instant.parse("2026-12-06T15:10:00Z");
+    Instant availableAt = joinedAt.plusSeconds(86400);
+    recordVerifiedRegistration(owner, joinedAt);
+    var disabled =
+        new LaunchPromotionEnrollmentService(
+            jdbcClient, Clock.fixed(joinedAt, ZoneOffset.UTC), false, "");
+    transactionTemplate.executeWithoutResult(
+        tx -> assertThat(disabled.observeVerifiedOffice(officeId, null)).isEmpty());
+
+    var ready =
+        new LaunchPromotionEnrollmentService(
+            jdbcClient, Clock.fixed(availableAt, ZoneOffset.UTC), true, availableAt.toString());
+    transactionTemplate.executeWithoutResult(tx -> ready.activateDue(availableAt));
+    var enrollment = enrollments.findByOffice(officeId).orElseThrow();
+    assertThat(enrollment.status()).isEqualTo(Status.ACTIVATED);
+    assertThat(enrollment.offer()).isEqualTo(Offer.GENERAL);
+    assertThat(enrollment.joinedAt()).isEqualTo(joinedAt);
+    assertThat(enrollment.startsAt()).isEqualTo(availableAt);
+    assertThat(enrollment.endsAt()).isEqualTo(BillingPeriods.boundary(availableAt, 3));
+    transactionTemplate.executeWithoutResult(tx -> ready.activateDue(availableAt));
+    assertThat(count("SELECT count(*) FROM billing_launch_promotion_enrollment")).isEqualTo(1);
   }
 
   @Test
