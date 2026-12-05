@@ -274,7 +274,8 @@ public class PromotionService {
     locks.lockForTransaction("billing:subscription:" + observed.subscriptionId());
     Grant grant = promotions.lockGrant(grantId).orElseThrow();
     if (queries.hasLaunchTrialEntitlement(grant.subscriptionId())
-        || (!"ACTIVE".equals(grant.status()) && !"RECONCILIATION_REQUIRED".equals(grant.status()))) {
+        || (!"ACTIVE".equals(grant.status())
+            && !"RECONCILIATION_REQUIRED".equals(grant.status()))) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     Subscription subscription = subscriptions.findById(grant.subscriptionId()).orElseThrow();
