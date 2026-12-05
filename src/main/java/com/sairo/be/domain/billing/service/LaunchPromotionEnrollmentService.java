@@ -262,11 +262,12 @@ public class LaunchPromotionEnrollmentService {
                SET status = 'ACTIVATED', verified_legacy_ends_at = :legacyEndsAt,
                    service_available_at = :availableAt, starts_at = :startsAt, ends_at = :endsAt,
                    activated_at = :now
-             WHERE e.office_id = :officeId AND e.status = 'PENDING'
+             WHERE e.office_id = :officeId AND e.status = 'PENDING' AND e.offer = :offer
                AND EXISTS (SELECT FROM office_registration r
                             WHERE r.resulting_office_id = e.office_id AND r.status = 'APPROVED')
             """)
         .param("officeId", officeId)
+        .param("offer", enrollment.offer().name())
         .param("legacyEndsAt", timestamp(legacyFloor))
         .param("availableAt", Timestamp.from(serviceAvailableAt))
         .param("startsAt", Timestamp.from(decision.startsAt()))
