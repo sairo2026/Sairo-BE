@@ -92,6 +92,26 @@ class TossPaymentGatewayTest {
   }
 
   @Test
+  void 단일_게이트웨이는_라이브와_다른_종류의_키를_거부한다() {
+    for (String credential : List.of("live_sk_fake", "live_gsk_fake", "test_ck_fake")) {
+      var properties =
+          new TossProperties(
+              credential,
+              "",
+              "http://127.0.0.1:" + server.getAddress().getPort(),
+              Duration.ofSeconds(1),
+              Duration.ofSeconds(2),
+              null);
+
+      assertThatThrownBy(() -> new TossPaymentGateway(properties, JsonMapper.builder().build()))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("LIVE requires routing")
+          .hasMessageNotContaining(credential);
+    }
+    assertThat(captured).isEmpty();
+  }
+
+  @Test
   void 빌링키_발급은_인증키와_고객키를_보내고_카드_정보를_돌려준다() {
     respond(
         200,
