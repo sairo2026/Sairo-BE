@@ -46,6 +46,19 @@ if [[ $trusted_migration == 1 ]]; then
 else
     echo "ACL_SKIP trusted-device migration is not present in this image"
 fi
+commerce_migrations=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history
+    WHERE success AND version IN ('54', '55', '56')")
+if [[ $commerce_migrations == 3 ]]; then
+    migrator < "$workdir/apply-v54-v56.sql"
+    sql sairo_member_runtime isolated-member -c \
+        "SELECT count(*) FROM public.billing_flat_rate_contract; SELECT count(*) FROM public.billing_launch_promotion_policy_revision" >/dev/null
+    sql sairo_operator_runtime isolated-operator -c \
+        "SELECT count(*) FROM public.billing_flat_rate_contract; SELECT count(*) FROM public.billing_launch_promotion_policy_revision" >/dev/null
+    echo "ACL_PASS V54 through V56 tables are granted to the intended runtimes only"
+else
+    echo "ACL_SKIP V54 through V56 are not present in this image"
+fi
 migrator < "$workdir/smoke-seed.sql"
 
 "${compose[@]}" up -d member

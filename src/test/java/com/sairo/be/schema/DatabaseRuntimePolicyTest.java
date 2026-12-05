@@ -61,6 +61,74 @@ class DatabaseRuntimePolicyTest {
     }
   }
 
+  @Test
+  void grantsOnlyTheIntendedAccessToTheCommerceTablesOnTheLatestSchema() throws Exception {
+    try (var postgres = new PostgreSQLContainer(DockerImageName.parse("postgres:17-alpine"))) {
+      postgres.start();
+      String password = UUID.randomUUID().toString();
+      try (var admin = connect(postgres, postgres.getUsername(), postgres.getPassword())) {
+        for (String role : new String[] {MEMBER, OPERATOR, MIGRATOR}) {
+          execute(admin, "CREATE ROLE " + role + " LOGIN NOINHERIT PASSWORD '" + password + "'");
+        }
+        execute(admin, "ALTER DATABASE " + postgres.getDatabaseName() + " OWNER TO " + MIGRATOR);
+        execute(
+            admin,
+            "REVOKE CREATE, TEMP ON DATABASE " + postgres.getDatabaseName() + " FROM PUBLIC");
+      }
+      Flyway.configure().dataSource(postgres.getJdbcUrl(), MIGRATOR, password).load().migrate();
+
+      try (var migrator = connect(postgres, MIGRATOR, password);
+          var member = connect(postgres, MEMBER, password);
+          var operator = connect(postgres, OPERATOR, password)) {
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v52.sql")));
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-trusted-devices.sql")));
+        denied(member, "SELECT * FROM public.billing_flat_rate_contract");
+        denied(operator, "SELECT * FROM public.billing_launch_promotion_policy_revision");
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v54-v56.sql")));
+
+        execute(member, "SELECT * FROM public.billing_flat_rate_contract WHERE false");
+        execute(operator, "SELECT * FROM public.billing_flat_rate_contract WHERE false");
+        execute(
+            member, "SELECT * FROM public.billing_launch_promotion_policy_revision WHERE false");
+        execute(
+            operator, "SELECT * FROM public.billing_launch_promotion_policy_revision WHERE false");
+        denied(member, "DELETE FROM public.billing_flat_rate_contract WHERE false");
+        denied(operator, "DELETE FROM public.billing_flat_rate_contract WHERE false");
+        denied(
+            operator, "UPDATE public.billing_flat_rate_contract SET status = status WHERE false");
+        denied(
+            operator,
+            "INSERT INTO public.billing_flat_rate_contract (id) VALUES (gen_random_uuid())");
+        denied(member, "UPDATE public.billing_flat_rate_contract SET status = status WHERE false");
+        denied(
+            member,
+            "UPDATE public.billing_launch_promotion_policy_revision SET action = action"
+                + " WHERE false");
+        denied(
+            member,
+            "INSERT INTO public.billing_launch_promotion_policy_revision (action) VALUES ('END')");
+        denied(operator, "DELETE FROM public.billing_launch_promotion_policy_revision WHERE false");
+        denied(operator, "TRUNCATE TABLE public.billing_launch_promotion_policy_revision");
+        assertThat(
+                read(
+                    operator,
+                    "SELECT has_sequence_privilege(pg_get_serial_sequence("
+                        + "'public.billing_launch_promotion_policy_revision', 'id'), 'USAGE')"))
+            .isEqualTo("t");
+        assertThat(
+                read(
+                    member,
+                    "SELECT has_sequence_privilege(pg_get_serial_sequence("
+                        + "'public.billing_launch_promotion_policy_revision', 'id'), 'USAGE')"))
+            .isEqualTo("f");
+
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/rollback-v52.sql")));
+        denied(member, "SELECT * FROM public.billing_flat_rate_contract");
+        denied(operator, "SELECT * FROM public.billing_launch_promotion_policy_revision");
+      }
+    }
+  }
+
   private static void verifyAcl(Connection member, Connection operator) throws SQLException {
     assertThat(read(member, "SELECT current_user")).isEqualTo(MEMBER);
     assertThat(read(operator, "SELECT current_user")).isEqualTo(OPERATOR);
