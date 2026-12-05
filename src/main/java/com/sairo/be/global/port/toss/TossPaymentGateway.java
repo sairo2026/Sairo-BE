@@ -57,7 +57,6 @@ public class TossPaymentGateway implements PaymentGateway {
   private final Duration approvalTimeout;
 
   public TossPaymentGateway(TossProperties properties, ObjectMapper objectMapper) {
-    // A single credential also serves historical inquiries, refunds and reconciliation.
     if (properties.secretKey() == null
         || !properties.secretKey().matches("test_sk_[A-Za-z0-9_-]+")) {
       throw new IllegalStateException(
