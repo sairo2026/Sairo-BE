@@ -57,6 +57,13 @@ class FlatRateQuoteIntegrationTest extends PaymentTestBase {
         .andExpect(jsonPath("$.plannedGeneralPromotion.joinedThrough").value("2027-03-31"))
         .andExpect(jsonPath("$.plannedGeneralPromotion.freeCalendarMonths").value(3))
         .andExpect(jsonPath("$.purchaseEnabled").value(false));
+    mockMvc
+        .perform(get("/api/public/launch-promotion-policy"))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.joinedFrom").value("2026-12-07"))
+        .andExpect(jsonPath("$.joinedThrough").value("2027-03-31"))
+        .andExpect(jsonPath("$.freeCalendarMonths").value(3));
   }
 
   @Test

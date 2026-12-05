@@ -6,13 +6,17 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy.Decision;
+import com.sairo.be.domain.billing.service.LaunchPromotionPolicy.GeneralWindow;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy.Offer;
 import java.time.Instant;
+import java.time.LocalDate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 class LaunchPromotionPolicyTest {
+  private static final GeneralWindow WINDOW =
+      new GeneralWindow(LocalDate.of(2026, 12, 7), LocalDate.of(2027, 3, 31), "Asia/Seoul", 3);
 
   @ParameterizedTest
   @CsvSource({
@@ -23,7 +27,8 @@ class LaunchPromotionPolicyTest {
   })
   void generalWindowIncludesBothKoreanCalendarBoundaryDates(String joinTime, Offer expected) {
     Instant joinedAt = Instant.parse(joinTime);
-    Decision decision = LaunchPromotionPolicy.evaluate(joinedAt, false, false, joinedAt, null);
+    Decision decision =
+        LaunchPromotionPolicy.evaluate(WINDOW, joinedAt, false, false, joinedAt, null);
 
     assertEquals(expected, decision.offer());
     assertFalse(decision.awaitingAvailability());
@@ -41,7 +46,8 @@ class LaunchPromotionPolicyTest {
   void generalBenefitKeepsTheJoinedTimeAndFallsBackToEndOfMonth(String joined, String ends) {
     Instant joinedAt = Instant.parse(joined);
     Instant availability = Instant.parse("2026-12-07T00:00:00+09:00");
-    Decision decision = LaunchPromotionPolicy.evaluate(joinedAt, false, false, availability, null);
+    Decision decision =
+        LaunchPromotionPolicy.evaluate(WINDOW, joinedAt, false, false, availability, null);
 
     assertEquals(Offer.GENERAL, decision.offer());
     assertEquals(3, decision.offer().freeMonths());
@@ -61,7 +67,7 @@ class LaunchPromotionPolicyTest {
       String joined, boolean interview, boolean outreach, Offer expectedOffer, String ends) {
     Instant joinedAt = Instant.parse(joined);
     Decision decision =
-        LaunchPromotionPolicy.evaluate(joinedAt, interview, outreach, joinedAt, null);
+        LaunchPromotionPolicy.evaluate(WINDOW, joinedAt, interview, outreach, joinedAt, null);
 
     assertEquals(expectedOffer, decision.offer());
     assertEquals(joinedAt, decision.startsAt());
@@ -74,14 +80,15 @@ class LaunchPromotionPolicyTest {
     Instant availableAt = Instant.parse("2027-05-31T17:24:10.123456789+09:00");
     Instant legacyEnd = Instant.parse("2027-07-31T10:00:00+09:00");
 
-    Decision pending = LaunchPromotionPolicy.evaluate(joinedAt, false, false, null, legacyEnd);
+    Decision pending =
+        LaunchPromotionPolicy.evaluate(WINDOW, joinedAt, false, false, null, legacyEnd);
     assertEquals(Offer.GENERAL, pending.offer());
     assertTrue(pending.awaitingAvailability());
     assertNull(pending.startsAt());
     assertNull(pending.endsAt());
 
     Decision available =
-        LaunchPromotionPolicy.evaluate(joinedAt, false, false, availableAt, legacyEnd);
+        LaunchPromotionPolicy.evaluate(WINDOW, joinedAt, false, false, availableAt, legacyEnd);
     assertFalse(available.awaitingAvailability());
     assertEquals(availableAt, available.startsAt());
     assertEquals(Instant.parse("2027-08-31T17:24:10.123456789+09:00"), available.endsAt());
@@ -97,7 +104,8 @@ class LaunchPromotionPolicyTest {
   void strongerOfferSupersedesLegacyOnlyWhenItsEndIsLater(String legacy, String ends) {
     Instant joinedAt = Instant.parse("2027-01-31T09:00:00+09:00");
     Decision decision =
-        LaunchPromotionPolicy.evaluate(joinedAt, true, true, joinedAt, Instant.parse(legacy));
+        LaunchPromotionPolicy.evaluate(
+            WINDOW, joinedAt, true, true, joinedAt, Instant.parse(legacy));
 
     assertEquals(Offer.INTERVIEW, decision.offer());
     assertEquals(6, decision.offer().freeMonths());
@@ -111,11 +119,46 @@ class LaunchPromotionPolicyTest {
     Instant legacyEnd = Instant.parse("2027-07-31T09:00:00+09:00");
 
     Decision ineligible =
-        LaunchPromotionPolicy.evaluate(joinedAt, false, false, joinedAt, legacyEnd);
+        LaunchPromotionPolicy.evaluate(WINDOW, joinedAt, false, false, joinedAt, legacyEnd);
     assertEquals(new Decision(Offer.NONE, null, legacyEnd), ineligible);
 
-    Decision unverifiedJoin = LaunchPromotionPolicy.evaluate(null, true, true, joinedAt, legacyEnd);
+    Decision unverifiedJoin =
+        LaunchPromotionPolicy.evaluate(WINDOW, null, true, true, joinedAt, legacyEnd);
     assertEquals(new Decision(Offer.NONE, null, legacyEnd), unverifiedJoin);
     assertFalse(unverifiedJoin.awaitingAvailability());
+  }
+
+  @Test
+  void approvedWindowControlsGeneralDuration() {
+    var extended =
+        new GeneralWindow(LocalDate.of(2027, 4, 1), LocalDate.of(2027, 4, 30), "Asia/Seoul", 4);
+    Instant joined = Instant.parse("2027-04-15T10:00:00+09:00");
+    Decision decision = LaunchPromotionPolicy.evaluate(extended, joined, false, true, joined, null);
+
+    assertEquals(Offer.GENERAL, decision.offer());
+    assertEquals(Instant.parse("2027-08-15T10:00:00+09:00"), decision.endsAt());
+  }
+
+  @Test
+  void aLongerApprovedGeneralBenefitWinsWithoutAddingSpecialMonths() {
+    var general =
+        new GeneralWindow(LocalDate.of(2027, 4, 1), LocalDate.of(2027, 4, 30), "Asia/Seoul", 7);
+    Instant joined = Instant.parse("2027-04-15T10:00:00+09:00");
+
+    var decision = LaunchPromotionPolicy.evaluate(general, joined, true, true, joined, null);
+
+    assertEquals(Offer.GENERAL, decision.offer());
+    assertEquals(Instant.parse("2027-11-15T10:00:00+09:00"), decision.endsAt());
+  }
+
+  @Test
+  void pausedGeneralPolicyDoesNotRemoveAnApprovedSpecialTarget() {
+    Instant joined = Instant.parse("2027-02-15T10:00:00+09:00");
+
+    assertEquals(
+        Offer.NONE, LaunchPromotionPolicy.evaluate(null, joined, false, false, null, null).offer());
+    assertEquals(
+        Offer.INTERVIEW,
+        LaunchPromotionPolicy.evaluate(null, joined, true, false, null, null).offer());
   }
 }
