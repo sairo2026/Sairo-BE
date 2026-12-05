@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicyService;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
 import jakarta.servlet.http.Cookie;
@@ -94,6 +95,40 @@ class OpsLaunchPromotionPolicyIntegrationTest extends OpsConsoleTestBase {
     post(ROOT, body, billingSession).andExpect(status().isForbidden());
     post(ROOT, body, opsSession).andExpect(status().isUnauthorized());
     assertThat(count("SELECT count(*) FROM billing_launch_promotion_policy_revision")).isEqualTo(1);
+  }
+
+  @Test
+  void newCampaignCanStartAfterThePriorEnrollmentWindowEnds() throws Exception {
+    var proposer = operator("New campaign proposer", OperatorRole.OPS);
+    var reviewer = operator("New campaign reviewer", OperatorRole.BILLING);
+    Cookie proposerSession = sessionOf(proposer);
+    Cookie reviewerSession = sessionOf(reviewer);
+    stepUp(proposerSession);
+    stepUp(reviewerSession);
+
+    Instant firstAfterWindow = Instant.parse("2027-03-31T15:00:00Z");
+    Instant tomorrow = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+    Instant effective = tomorrow.isAfter(firstAfterWindow) ? tomorrow : firstAfterWindow;
+    var joinStart = TimeRules.displayDate(effective);
+    String body =
+        """
+        {"action":"SCHEDULE","effectiveAt":"%s","joinedFrom":"%s","joinedThrough":"%s",
+         "freeCalendarMonths":7,"evidenceReference":"NEW-CAMPAIGN"}
+        """
+            .formatted(effective, joinStart, joinStart.plusMonths(1));
+    String response =
+        post(ROOT, body, proposerSession)
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    long id = Long.parseLong(response.replaceAll("(?s).*\"id\":(\\d+).*", "$1"));
+    post(ROOT + "/" + id + "/approve", body, reviewerSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPROVED"));
+
+    assertThat(policies.effectiveAt(effective.plusSeconds(1)).orElseThrow().freeMonths())
+        .isEqualTo(7);
   }
 
   private static String request(Instant effective, String through, String evidence) {

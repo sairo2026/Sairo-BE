@@ -73,6 +73,103 @@ ALTER TABLE billing_launch_promotion_enrollment
         OR (offer = 'OUTREACH' AND free_months = 3)
         OR (offer = 'GENERAL' AND free_months BETWEEN 1 AND 120));
 
+CREATE OR REPLACE FUNCTION billing_guard_launch_promotion_enrollment() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    approved_offer text;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'launch promotion enrollment is durable';
+    END IF;
+    IF NOT EXISTS (
+        SELECT FROM office_registration r WHERE r.resulting_office_id = NEW.office_id
+          AND r.status = 'APPROVED' AND r.reviewed_at = NEW.joined_at
+          AND r.registration_authority = NEW.registration_authority
+          AND r.real_estate_license_number = NEW.real_estate_license_number
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'launch promotion requires verified office identity';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            jsonb_build_array('launch-promotion', NEW.policy_version, NEW.registration_authority,
+                              NEW.real_estate_license_number)::text, 0));
+        IF NEW.status = 'ACTIVATED' THEN
+            RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'launch promotion enrollment must be recorded first';
+        END IF;
+        IF NEW.offer IN ('INTERVIEW', 'OUTREACH') AND NOT EXISTS (
+            SELECT FROM billing_launch_promotion_target t WHERE t.policy_version = NEW.policy_version
+              AND t.registration_authority = NEW.registration_authority
+              AND t.real_estate_license_number = NEW.real_estate_license_number
+              AND t.offer = NEW.offer AND t.approved_at <= clock_timestamp()
+        ) THEN
+            RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'special launch promotion target must be approved';
+        END IF;
+        SELECT t.offer INTO approved_offer FROM billing_launch_promotion_target t
+         WHERE (t.policy_version, t.registration_authority, t.real_estate_license_number) =
+               (NEW.policy_version, NEW.registration_authority, NEW.real_estate_license_number)
+           AND t.approved_at IS NOT NULL
+         ORDER BY t.offer = 'INTERVIEW' DESC
+         LIMIT 1;
+        IF approved_offer IS NOT NULL
+           AND (NEW.offer <> 'GENERAL' OR NEW.free_months <=
+                CASE WHEN approved_offer = 'INTERVIEW' THEN 6 ELSE 3 END) THEN
+            NEW.offer := approved_offer;
+            NEW.reason := 'APPROVED_' || approved_offer;
+            NEW.status := 'PENDING';
+        END IF;
+        NEW.initial_offer := NEW.offer;
+    ELSIF NEW.offer <> OLD.offer THEN
+        IF NOT (
+            ((NEW.offer = 'INTERVIEW' AND OLD.offer <> 'INTERVIEW')
+              OR (NEW.offer = 'OUTREACH' AND OLD.offer IN ('NONE', 'GENERAL')))
+            AND OLD.free_months <= CASE WHEN NEW.offer = 'INTERVIEW' THEN 6 ELSE 3 END
+            AND EXISTS (
+                SELECT FROM billing_launch_promotion_target t
+                 WHERE (t.policy_version, t.registration_authority, t.real_estate_license_number, t.offer) =
+                       (OLD.policy_version, OLD.registration_authority, OLD.real_estate_license_number, NEW.offer)
+                   AND t.approved_at IS NOT NULL
+            )
+            AND (to_jsonb(NEW) - ARRAY['offer', 'reason', 'status', 'ends_at', 'target_offer']) =
+                (to_jsonb(OLD) - ARRAY['offer', 'reason', 'status', 'ends_at', 'target_offer'])
+            AND ((OLD.status <> 'ACTIVATED' AND NEW.status = 'PENDING' AND NEW.ends_at IS NULL)
+              OR (OLD.status = 'ACTIVATED' AND NEW.status = 'ACTIVATED' AND NEW.ends_at =
+                  greatest(OLD.ends_at, (((OLD.starts_at AT TIME ZONE 'Asia/Seoul') +
+                      CASE WHEN NEW.offer = 'INTERVIEW' THEN interval '6 months' ELSE interval '3 months' END)
+                      AT TIME ZONE 'Asia/Seoul'))))
+        ) THEN
+            RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'launch promotion target improvement is not valid';
+        END IF;
+    ELSIF OLD.status <> 'PENDING' OR NEW.status <> 'ACTIVATED'
+          OR (OLD.verified_legacy_ends_at IS NOT NULL AND (NEW.verified_legacy_ends_at IS NULL
+              OR NEW.verified_legacy_ends_at < OLD.verified_legacy_ends_at))
+          OR ROW(NEW.office_id, NEW.registration_authority, NEW.real_estate_license_number,
+                 NEW.policy_version, NEW.offer, NEW.initial_offer, NEW.reason, NEW.joined_at, NEW.recorded_at)
+             IS DISTINCT FROM ROW(OLD.office_id, OLD.registration_authority, OLD.real_estate_license_number,
+                                  OLD.policy_version, OLD.offer, OLD.initial_offer, OLD.reason, OLD.joined_at, OLD.recorded_at) THEN
+        RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'only initial launch promotion activation is allowed';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION billing_apply_approved_launch_promotion_target() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE billing_launch_promotion_enrollment e
+       SET offer = NEW.offer,
+           reason = 'APPROVED_' || NEW.offer,
+           status = CASE WHEN e.status = 'ACTIVATED' THEN 'ACTIVATED' ELSE 'PENDING' END,
+           ends_at = CASE WHEN e.status = 'ACTIVATED' THEN
+               greatest(e.ends_at, (((e.starts_at AT TIME ZONE 'Asia/Seoul') +
+                   CASE WHEN NEW.offer = 'INTERVIEW' THEN interval '6 months' ELSE interval '3 months' END)
+                   AT TIME ZONE 'Asia/Seoul')) END
+     WHERE (e.policy_version, e.registration_authority, e.real_estate_license_number) =
+           (NEW.policy_version, NEW.registration_authority, NEW.real_estate_license_number)
+       AND e.free_months <= CASE WHEN NEW.offer = 'INTERVIEW' THEN 6 ELSE 3 END
+       AND ((NEW.offer = 'INTERVIEW' AND e.offer <> 'INTERVIEW')
+         OR (NEW.offer = 'OUTREACH' AND e.offer IN ('NONE', 'GENERAL')));
+    RETURN NEW;
+END;
+$$;
+
 CREATE FUNCTION billing_guard_launch_enrollment_policy_snapshot() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     selected_revision bigint;

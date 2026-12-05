@@ -133,11 +133,22 @@ class LaunchPromotionPolicyTest {
     var extended =
         new GeneralWindow(LocalDate.of(2027, 4, 1), LocalDate.of(2027, 4, 30), "Asia/Seoul", 4);
     Instant joined = Instant.parse("2027-04-15T10:00:00+09:00");
-    Decision decision =
-        LaunchPromotionPolicy.evaluate(extended, joined, false, false, joined, null);
+    Decision decision = LaunchPromotionPolicy.evaluate(extended, joined, false, true, joined, null);
 
     assertEquals(Offer.GENERAL, decision.offer());
     assertEquals(Instant.parse("2027-08-15T10:00:00+09:00"), decision.endsAt());
+  }
+
+  @Test
+  void aLongerApprovedGeneralBenefitWinsWithoutAddingSpecialMonths() {
+    var general =
+        new GeneralWindow(LocalDate.of(2027, 4, 1), LocalDate.of(2027, 4, 30), "Asia/Seoul", 7);
+    Instant joined = Instant.parse("2027-04-15T10:00:00+09:00");
+
+    var decision = LaunchPromotionPolicy.evaluate(general, joined, true, true, joined, null);
+
+    assertEquals(Offer.GENERAL, decision.offer());
+    assertEquals(Instant.parse("2027-11-15T10:00:00+09:00"), decision.endsAt());
   }
 
   @Test

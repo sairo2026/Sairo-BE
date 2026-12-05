@@ -50,21 +50,18 @@ public final class LaunchPromotionPolicy {
     if (verifiedOfficeJoinedAt == null) {
       return Offer.NONE;
     }
-    if (verifiedInterview) {
-      return Offer.INTERVIEW;
-    }
-    if (verifiedOutreach) {
-      return Offer.OUTREACH;
-    }
-
+    Offer special =
+        verifiedInterview ? Offer.INTERVIEW : verifiedOutreach ? Offer.OUTREACH : Offer.NONE;
     if (generalWindow == null) {
-      return Offer.NONE;
+      return special;
     }
     LocalDate joinedDate = TimeRules.displayDate(verifiedOfficeJoinedAt);
-    return joinedDate.isBefore(generalWindow.joinedFrom())
-            || joinedDate.isAfter(generalWindow.joinedThrough())
-        ? Offer.NONE
-        : Offer.GENERAL;
+    boolean generalApplies =
+        !joinedDate.isBefore(generalWindow.joinedFrom())
+            && !joinedDate.isAfter(generalWindow.joinedThrough());
+    return generalApplies && generalWindow.freeCalendarMonths() > special.freeMonths()
+        ? Offer.GENERAL
+        : special;
   }
 
   public enum Offer {

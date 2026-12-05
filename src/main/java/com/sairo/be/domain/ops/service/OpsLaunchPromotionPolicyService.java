@@ -8,6 +8,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
+import com.sairo.be.global.support.TimeRules;
 import jakarta.servlet.http.HttpSession;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -190,7 +191,10 @@ public class OpsLaunchPromotionPolicyService {
     }
     boolean valid =
         switch (input.action()) {
-          case SCHEDULE -> prior == null || prior.action() == Action.END;
+          case SCHEDULE ->
+              prior == null
+                  || prior.action() == Action.END
+                  || prior.joinedThrough().isBefore(TimeRules.displayDate(effective));
           case PAUSE -> prior != null && prior.isActive() && sameTerms(prior, input);
           case RESUME -> prior != null && prior.action() == Action.PAUSE && sameTerms(prior, input);
           case END -> prior != null && prior.action() != Action.END && sameTerms(prior, input);
