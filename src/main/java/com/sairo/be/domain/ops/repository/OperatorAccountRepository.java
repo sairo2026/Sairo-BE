@@ -187,6 +187,14 @@ public class OperatorAccountRepository {
         .optional();
   }
 
+  public void updateName(long id, String name) {
+    jdbcClient
+        .sql("UPDATE operator_account SET name = :name WHERE id = :id")
+        .param("id", id)
+        .param("name", name)
+        .update();
+  }
+
   public void updateStatus(long id, OperatorStatus status) {
     jdbcClient
         .sql("UPDATE operator_account SET status = :status WHERE id = :id")

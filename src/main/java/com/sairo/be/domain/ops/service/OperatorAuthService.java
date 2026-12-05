@@ -13,6 +13,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorSessionManager;
 import com.sairo.be.global.security.OperatorStepUpState;
+import com.sairo.be.global.security.OperatorTrustedDeviceState;
 import com.sairo.be.global.security.SessionKind;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -109,8 +110,9 @@ public class OperatorAuthService {
     requireSuccess(mfaService.verify(operatorId, otpCode));
     OperatorPrincipal principal =
         new OperatorPrincipal(account.id(), account.name(), accountRepository.roles(account.id()));
-    sessionManager.begin(request, response, principal);
+    HttpSession authenticated = sessionManager.begin(request, response, principal);
     Instant now = clock.instant();
+    OperatorTrustedDeviceState.verifiedMfa(authenticated, now);
     return OpsAuthMapper.toVerifyResponse(
         principal,
         now.plus(SessionKind.OPERATOR.idleTimeout()),

@@ -13,6 +13,7 @@ import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
+import java.net.URI;
 import java.time.Instant;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -198,8 +199,9 @@ class OperatorInvitationIntegrationTest extends OpsIntegrationTestBase {
     Cookie cookie = enrollmentCookie(TOKEN, KAKAO_ID);
     MvcResult first = post("mfa-enrollment", "", cookie).andExpect(status().isOk()).andReturn();
     String firstSecret = json(first).get("secret").asString();
-    assertThat(json(first).get("otpauthUri").asString())
-        .isEqualTo("otpauth://totp/SAIRO:ops?secret=" + firstSecret + "&issuer=SAIRO");
+    URI otpUri = URI.create(json(first).get("otpauthUri").asString());
+    assertThat(otpUri.getPath()).isEqualTo("/SAIRO:김운영 #" + invitationId);
+    assertThat(otpUri.getRawQuery()).isEqualTo("secret=" + firstSecret + "&issuer=SAIRO");
     assertThat(json(first).get("enrollmentExpiresAt").asString()).isNotBlank();
     String secondSecret = enroll(cookie);
     assertThat(secondSecret).isNotEqualTo(firstSecret).matches("[A-Z2-7]{32}");

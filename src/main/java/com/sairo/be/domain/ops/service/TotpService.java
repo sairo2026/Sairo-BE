@@ -10,6 +10,7 @@ import java.util.OptionalLong;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.stereotype.Component;
+import org.springframework.web.util.UriUtils;
 
 @Component
 public class TotpService {
@@ -28,8 +29,10 @@ public class TotpService {
     return encodeBase32(bytes);
   }
 
-  public String otpauthUri(String secret) {
-    return "otpauth://totp/SAIRO:ops?secret=" + secret + "&issuer=SAIRO";
+  public String otpauthUri(String secret, String operatorName, long invitationId) {
+    String title = operatorName.replace(':', ' ').strip() + " #" + invitationId;
+    String label = UriUtils.encodePathSegment(title, StandardCharsets.UTF_8);
+    return "otpauth://totp/SAIRO:" + label + "?secret=" + secret + "&issuer=SAIRO";
   }
 
   public boolean verify(String secret, String code, Instant now) {
