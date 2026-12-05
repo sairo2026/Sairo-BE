@@ -8,6 +8,7 @@ import com.sairo.be.domain.ops.dto.response.OperatorInvitationKakaoStartResponse
 import com.sairo.be.domain.ops.dto.response.OperatorInvitationPreviewResponse;
 import com.sairo.be.domain.ops.dto.response.OperatorMfaEnrollmentResponse;
 import com.sairo.be.domain.ops.service.OperatorInvitationAuthService;
+import com.sairo.be.domain.ops.service.OperatorTrustedDeviceService;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.web.ClientRequestInfo;
@@ -20,6 +21,7 @@ import jakarta.validation.Valid;
 import java.io.IOException;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -37,9 +39,13 @@ import org.springframework.web.bind.annotation.RestController;
 public class OperatorInvitationAuthController {
 
   private final OperatorInvitationAuthService invitationService;
+  private final OperatorTrustedDeviceService trustedDevices;
 
-  public OperatorInvitationAuthController(OperatorInvitationAuthService invitationService) {
+  public OperatorInvitationAuthController(
+      OperatorInvitationAuthService invitationService,
+      OperatorTrustedDeviceService trustedDevices) {
     this.invitationService = invitationService;
+    this.trustedDevices = trustedDevices;
   }
 
   @Operation(summary = "초대 확인", description = "토큰으로 초대 대상 이름, 부여 역할, 만료 시각을 돌려준다.")
@@ -82,8 +88,15 @@ public class OperatorInvitationAuthController {
   @ResponseStatus(HttpStatus.CREATED)
   public OperatorInvitationAcceptResponse accept(
       @Valid @RequestBody OperatorInvitationAcceptRequest body,
+      @CookieValue(name = OperatorTrustedDeviceController.COOKIE_NAME, required = false)
+          String previousDevice,
       HttpServletRequest request,
       HttpServletResponse response) {
-    return invitationService.accept(request, response, body.otpCode());
+    OperatorInvitationAcceptResponse accepted =
+        invitationService.accept(request, response, body.otpCode());
+    if (trustedDevices.revokeForAccountSwitch(accepted.operatorId(), previousDevice)) {
+      OperatorTrustedDeviceController.clearCookie(response);
+    }
+    return accepted;
   }
 }

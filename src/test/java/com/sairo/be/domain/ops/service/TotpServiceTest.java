@@ -2,6 +2,7 @@ package com.sairo.be.domain.ops.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
@@ -43,7 +44,11 @@ class TotpServiceTest {
     assertThat(secret).matches("[A-Z2-7]{32}");
     assertThat(TotpService.decodeBase32(secret)).hasSize(20);
     assertThat(totpService.newSecret()).isNotEqualTo(secret);
-    assertThat(totpService.otpauthUri(secret))
-        .isEqualTo("otpauth://totp/SAIRO:ops?secret=" + secret + "&issuer=SAIRO");
+    URI uri = URI.create(totpService.otpauthUri(secret, "김운영", 123));
+    assertThat(uri.getScheme()).isEqualTo("otpauth");
+    assertThat(uri.getHost()).isEqualTo("totp");
+    assertThat(uri.getPath()).isEqualTo("/SAIRO:김운영 #123");
+    assertThat(uri.getFragment()).isNull();
+    assertThat(uri.getRawQuery()).isEqualTo("secret=" + secret + "&issuer=SAIRO");
   }
 }

@@ -27,7 +27,7 @@ class KakaoOAuthClientTest {
         .isEqualTo("https://api.example.com/api/auth/kakao/callback");
     assertThat(query.getFirst("response_type")).isEqualTo("code");
     assertThat(query.getFirst("state")).isEqualTo("test-state");
-    assertThat(query).doesNotContainKeys("scope", "client_secret");
+    assertThat(query).doesNotContainKeys("scope", "client_secret", "prompt");
   }
 
   @Test
@@ -83,6 +83,13 @@ class KakaoOAuthClientTest {
         .isEqualTo("https://app.example.com/api/ops/auth/kakao/callback");
     assertThat(redirectUriOf(client, KakaoFlow.OPERATOR_INVITATION))
         .isEqualTo("https://app.example.com/api/ops/auth/invitations/kakao/callback");
+    for (var flow : new KakaoFlow[] {KakaoFlow.OPERATOR, KakaoFlow.OPERATOR_INVITATION}) {
+      var query =
+          UriComponentsBuilder.fromUriString(client.buildAuthorizeUrl("test-state", flow))
+              .build()
+              .getQueryParams();
+      assertThat(query.getFirst("prompt")).isEqualTo("login");
+    }
   }
 
   @Test
