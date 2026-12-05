@@ -7,26 +7,21 @@ import java.time.LocalDate;
 /** Determines the launch benefit from verified office eligibility and service availability. */
 public final class LaunchPromotionPolicy {
 
-  private static final LocalDate GENERAL_START = LocalDate.of(2026, 12, 7);
-  private static final LocalDate GENERAL_END = LocalDate.of(2027, 3, 31);
-
   private LaunchPromotionPolicy() {}
-
-  public static GeneralWindow generalWindow() {
-    return new GeneralWindow(GENERAL_START, GENERAL_END, "Asia/Seoul", Offer.GENERAL.freeMonths());
-  }
 
   /**
    * A null join time means no verified office join. A null availability time keeps an eligible
    * offer pending. The caller supplies any verified legacy end again when availability is known.
    */
   public static Decision evaluate(
+      GeneralWindow generalWindow,
       Instant verifiedOfficeJoinedAt,
       boolean verifiedInterview,
       boolean verifiedOutreach,
       Instant serviceAvailableAt,
       Instant verifiedLegacyEndsAt) {
-    Offer offer = selectOffer(verifiedOfficeJoinedAt, verifiedInterview, verifiedOutreach);
+    Offer offer =
+        selectOffer(generalWindow, verifiedOfficeJoinedAt, verifiedInterview, verifiedOutreach);
     if (offer == Offer.NONE) {
       return new Decision(offer, null, verifiedLegacyEndsAt);
     }
@@ -38,7 +33,9 @@ public final class LaunchPromotionPolicy {
         verifiedOfficeJoinedAt.isAfter(serviceAvailableAt)
             ? verifiedOfficeJoinedAt
             : serviceAvailableAt;
-    Instant endsAt = BillingPeriods.boundary(startsAt, offer.freeMonths());
+    int freeMonths =
+        offer == Offer.GENERAL ? generalWindow.freeCalendarMonths() : offer.freeMonths();
+    Instant endsAt = BillingPeriods.boundary(startsAt, freeMonths);
     if (verifiedLegacyEndsAt != null && verifiedLegacyEndsAt.isAfter(endsAt)) {
       endsAt = verifiedLegacyEndsAt;
     }
@@ -46,7 +43,10 @@ public final class LaunchPromotionPolicy {
   }
 
   private static Offer selectOffer(
-      Instant verifiedOfficeJoinedAt, boolean verifiedInterview, boolean verifiedOutreach) {
+      GeneralWindow generalWindow,
+      Instant verifiedOfficeJoinedAt,
+      boolean verifiedInterview,
+      boolean verifiedOutreach) {
     if (verifiedOfficeJoinedAt == null) {
       return Offer.NONE;
     }
@@ -57,8 +57,12 @@ public final class LaunchPromotionPolicy {
       return Offer.OUTREACH;
     }
 
+    if (generalWindow == null) {
+      return Offer.NONE;
+    }
     LocalDate joinedDate = TimeRules.displayDate(verifiedOfficeJoinedAt);
-    return joinedDate.isBefore(GENERAL_START) || joinedDate.isAfter(GENERAL_END)
+    return joinedDate.isBefore(generalWindow.joinedFrom())
+            || joinedDate.isAfter(generalWindow.joinedThrough())
         ? Offer.NONE
         : Offer.GENERAL;
   }

@@ -19,6 +19,7 @@ public class LaunchOfferService {
   private final JdbcClient jdbc;
   private final TermsCatalogService terms;
   private final Clock clock;
+  private final LaunchPromotionPolicyService policies;
   private final boolean publish;
   private final boolean quoteAcceptanceEnabled;
 
@@ -26,12 +27,14 @@ public class LaunchOfferService {
       JdbcClient jdbc,
       TermsCatalogService terms,
       Clock clock,
+      LaunchPromotionPolicyService policies,
       @Value("${sairo.billing.launch-offer-published:false}") boolean publish,
       @Value("${sairo.billing.flat-rate-quote-acceptance-enabled:false}")
           boolean quoteAcceptanceEnabled) {
     this.jdbc = jdbc;
     this.terms = terms;
     this.clock = clock;
+    this.policies = policies;
     this.publish = publish;
     this.quoteAcceptanceEnabled = quoteAcceptanceEnabled;
   }
@@ -80,7 +83,20 @@ public class LaunchOfferService {
       return withheld();
     }
     return new OfferResponse(
-        true, plans, true, quoteAcceptanceEnabled, false, LaunchPromotionPolicy.generalWindow());
+        true, plans, true, quoteAcceptanceEnabled, false, policies.publishedGeneralWindow());
+  }
+
+  public LaunchPromotionPolicyService.PolicySummary publicPolicySummary() {
+    if (!current().published()) {
+      return new LaunchPromotionPolicyService.PolicySummary(
+          LaunchPromotionPolicyService.PublicStatus.NOT_SCHEDULED,
+          null,
+          null,
+          "Asia/Seoul",
+          null,
+          null);
+    }
+    return policies.publicSummary();
   }
 
   private static OfferResponse withheld() {
