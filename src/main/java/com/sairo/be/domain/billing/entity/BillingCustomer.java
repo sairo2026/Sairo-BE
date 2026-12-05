@@ -1,7 +1,11 @@
 package com.sairo.be.domain.billing.entity;
 
+import com.sairo.be.global.port.PgEnvironment;
+import com.sairo.be.global.port.PgProvenance;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -54,6 +58,16 @@ public class BillingCustomer {
   @Column(name = "replaced_at")
   private Instant replacedAt;
 
+  @Enumerated(EnumType.STRING)
+  @Column(name = "billing_key_pg_environment", nullable = false, length = 10)
+  private PgEnvironment billingKeyPgEnvironment = PgEnvironment.UNKNOWN;
+
+  @Column(name = "billing_key_pg_merchant_id", length = 100)
+  private String billingKeyPgMerchantId;
+
+  @Column(name = "billing_key_pg_credential_ref", length = 100)
+  private String billingKeyPgCredentialRef;
+
   public static BillingCustomer open(
       Long officeId, String customerKey, Instant issuedAt, Instant expiresAt) {
     BillingCustomer customer = new BillingCustomer();
@@ -82,8 +96,20 @@ public class BillingCustomer {
     return customerKeyExpiresAt != null && customerKeyExpiresAt.isAfter(now);
   }
 
+  public PgProvenance billingKeyProvenance() {
+    return PgProvenance.of(
+        billingKeyPgEnvironment, billingKeyPgMerchantId, billingKeyPgCredentialRef);
+  }
+
   public void registerBillingKey(
-      String encryptedKey, String issuer, String last4, Instant registeredAt) {
+      String encryptedKey,
+      String issuer,
+      String last4,
+      Instant registeredAt,
+      PgProvenance provenance) {
+    if (provenance == null || !provenance.isKnown()) {
+      throw new IllegalArgumentException("a new billing key requires a known provenance");
+    }
     if (billingKeyEncrypted != null) {
       this.previousBillingKeyEncrypted = billingKeyEncrypted;
       this.replacedAt = registeredAt;
@@ -94,6 +120,7 @@ public class BillingCustomer {
     this.cardLast4 = last4;
     this.customerKeyIssuedAt = null;
     this.customerKeyExpiresAt = null;
+    applyProvenance(provenance);
   }
 
   /**
@@ -113,5 +140,12 @@ public class BillingCustomer {
     this.billingKeyRegisteredAt = null;
     this.cardIssuer = null;
     this.cardLast4 = null;
+    applyProvenance(PgProvenance.UNKNOWN);
+  }
+
+  private void applyProvenance(PgProvenance provenance) {
+    this.billingKeyPgEnvironment = provenance.environment();
+    this.billingKeyPgMerchantId = provenance.merchantId();
+    this.billingKeyPgCredentialRef = provenance.credentialRef();
   }
 }

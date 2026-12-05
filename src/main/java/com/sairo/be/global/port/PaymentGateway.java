@@ -8,6 +8,10 @@ public interface PaymentGateway {
   /** 주문 조회에서 결제대행사가 그 주문을 모른다고 답할 때의 실패 코드다. */
   String ORDER_NOT_FOUND = "NOT_FOUND";
 
+  default PgProvenance provenance() {
+    return PgProvenance.UNKNOWN;
+  }
+
   BillingKeyResult issueBillingKey(String authKey, String customerKey);
 
   PaymentResult charge(ChargeCommand command);
@@ -67,7 +71,13 @@ public interface PaymentGateway {
   record ListedTransaction(
       String orderId, String status, long amount, String transactionKey, Instant transactedAt) {}
 
-  record BillingKeyResult(String billingKey, String cardIssuer, String maskedCardNumber) {}
+  record BillingKeyResult(
+      String billingKey, String cardIssuer, String maskedCardNumber, String merchantId) {
+
+    public BillingKeyResult(String billingKey, String cardIssuer, String maskedCardNumber) {
+      this(billingKey, cardIssuer, maskedCardNumber, null);
+    }
+  }
 
   record ChargeCommand(
       String billingKey,
@@ -82,9 +92,18 @@ public interface PaymentGateway {
   record CancelCommand(String paymentKey, String reason, Long amount, String idempotencyKey) {}
 
   record PaymentResult(
-      PaymentStatus status, String paymentKey, String failureCode, String receiptUrl) {
+      PaymentStatus status,
+      String paymentKey,
+      String failureCode,
+      String receiptUrl,
+      String merchantId) {
     public PaymentResult(PaymentStatus status, String paymentKey, String failureCode) {
-      this(status, paymentKey, failureCode, null);
+      this(status, paymentKey, failureCode, null, null);
+    }
+
+    public PaymentResult(
+        PaymentStatus status, String paymentKey, String failureCode, String receiptUrl) {
+      this(status, paymentKey, failureCode, receiptUrl, null);
     }
   }
 

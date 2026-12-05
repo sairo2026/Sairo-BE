@@ -21,10 +21,12 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
-import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.BillingKeyIssueException;
 import com.sairo.be.global.port.PaymentGateway.BillingKeyResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentGatewayUnavailableException;
+import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.port.PgProvenance;
+import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -35,11 +37,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+@Slf4j
 @Profile("!migrate")
 @Service
 public class BillingKeyService {
@@ -49,7 +53,7 @@ public class BillingKeyService {
   private final SubscriptionRepository subscriptionRepository;
   private final TermsAgreementRepository termsAgreementRepository;
   private final TermsCatalogService termsCatalogService;
-  private final PaymentGateway paymentGateway;
+  private final PaymentGatewayRouter paymentGatewayRouter;
   private final TextCipher billingKeyCipher;
   private final TokenGenerator tokenGenerator;
   private final StepUpState stepUpState;
@@ -65,7 +69,7 @@ public class BillingKeyService {
       SubscriptionRepository subscriptionRepository,
       TermsAgreementRepository termsAgreementRepository,
       TermsCatalogService termsCatalogService,
-      PaymentGateway paymentGateway,
+      PaymentGatewayRouter paymentGatewayRouter,
       @Qualifier("billingKeyCipher") TextCipher billingKeyCipher,
       TokenGenerator tokenGenerator,
       StepUpState stepUpState,
@@ -79,7 +83,7 @@ public class BillingKeyService {
     this.subscriptionRepository = subscriptionRepository;
     this.termsAgreementRepository = termsAgreementRepository;
     this.termsCatalogService = termsCatalogService;
-    this.paymentGateway = paymentGateway;
+    this.paymentGatewayRouter = paymentGatewayRouter;
     this.billingKeyCipher = billingKeyCipher;
     this.tokenGenerator = tokenGenerator;
     this.stepUpState = stepUpState;
@@ -124,14 +128,19 @@ public class BillingKeyService {
       StaffPrincipal principal, HttpSession session, BillingKeyRegisterRequest request) {
     stepUpState.require(session);
     Long officeId = principal.officeId();
+    PgRoute route = paymentGatewayRouter.forNewPayment();
+    if (!route.isUsable()) {
+      throw new BusinessException(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    }
     AtomicReference<String> issuedKey = new AtomicReference<>();
     Registered registered;
     try {
       registered =
-          cleanup.withOfficeLock(officeId, () -> registerLocked(principal, request, issuedKey));
+          cleanup.withOfficeLock(
+              officeId, () -> registerLocked(principal, request, route, issuedKey));
     } catch (RuntimeException e) {
       if (issuedKey.get() != null) {
-        cleanup.recoverIssued(officeId, issuedKey.get());
+        cleanup.recoverIssued(officeId, issuedKey.get(), route.provenance());
       }
       throw e;
     }
@@ -146,6 +155,7 @@ public class BillingKeyService {
   private Registered registerLocked(
       StaffPrincipal principal,
       BillingKeyRegisterRequest request,
+      PgRoute route,
       AtomicReference<String> issuedKey) {
     Long officeId = principal.officeId();
     TermsVersionView cardNotice = requireCardNoticeVersion(request.cardNoticeVersion());
@@ -156,13 +166,19 @@ public class BillingKeyService {
 
     BillingKeyResult issued;
     try {
-      issued = paymentGateway.issueBillingKey(request.authKey(), request.customerKey());
+      issued = route.gateway().issueBillingKey(request.authKey(), request.customerKey());
     } catch (PaymentGatewayUnavailableException e) {
       throw new BusinessException(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
     } catch (BillingKeyIssueException e) {
       throw new BusinessException(ErrorCode.BILLING_KEY_ISSUE_FAILED);
     }
     issuedKey.set(issued.billingKey());
+    PgProvenance provenance = route.provenance().withReportedMerchant(issued.merchantId());
+    if (provenance == null) {
+      log.error(
+          "빌링키 발급 응답의 상점이 설정된 상점과 달라 등록하지 않습니다. officeId={} reason=merchant_mismatch", officeId);
+      throw new BusinessException(ErrorCode.BILLING_KEY_ISSUE_FAILED);
+    }
     if (cleanup.isRetired(officeId, issued.billingKey())) {
       throw new BusinessException(ErrorCode.BILLING_KEY_ISSUE_FAILED);
     }
@@ -178,10 +194,11 @@ public class BillingKeyService {
             .filter(found -> found.isKeyWindowOpen(now))
             .orElse(null);
     if (locked == null) {
-      return new Registered(null, cleanup.enqueue(officeId, encrypted));
+      return new Registered(null, cleanup.enqueue(officeId, encrypted, provenance));
     }
     String replacedKey = locked.getBillingKeyEncrypted();
-    locked.registerBillingKey(encrypted, issued.cardIssuer(), last4, now);
+    PgProvenance replacedProvenance = locked.billingKeyProvenance();
+    locked.registerBillingKey(encrypted, issued.cardIssuer(), last4, now, provenance);
     customerRepository.saveAndFlush(locked);
     if (cardNotice != null) {
       termsAgreementRepository.save(
@@ -199,7 +216,7 @@ public class BillingKeyService {
     return new Registered(
         new BillingKeyRegisterResponse(
             true, toDisplayOffset(now), toDisplayOffset(subscription.getFirstBillingScheduledAt())),
-        replacedKey == null ? null : cleanup.enqueue(officeId, replacedKey));
+        replacedKey == null ? null : cleanup.enqueue(officeId, replacedKey, replacedProvenance));
   }
 
   public void delete(StaffPrincipal principal, HttpSession session) {
@@ -218,10 +235,11 @@ public class BillingKeyService {
     }
     Instant now = clock.instant();
     String encrypted = customer.getBillingKeyEncrypted();
+    PgProvenance provenance = customer.billingKeyProvenance();
     customer.clearBillingKey(now);
     customerRepository.saveAndFlush(customer);
     touchSubscription(officeId, now);
-    return cleanup.enqueue(officeId, encrypted);
+    return cleanup.enqueue(officeId, encrypted, provenance);
   }
 
   private void touchSubscription(Long officeId, Instant now) {

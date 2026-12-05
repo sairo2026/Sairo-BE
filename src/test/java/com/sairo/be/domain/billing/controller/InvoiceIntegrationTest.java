@@ -156,16 +156,20 @@ class InvoiceIntegrationTest extends BillingIntegrationTestBase {
             .supplierVersion(3)
             .insert();
     jdbcTemplate.update(
-        "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, result, failure_category,"
-            + " pg_order_id, idempotency_key, attempted_at, pg_receipt_url) VALUES (?, 1, 'FAILED',"
-            + " 'INSUFFICIENT_FUNDS', 'ORD-20270701-01', ?, ?, 'https://dashboard.tosspayments.com/invalid')",
+        "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
+            + " invoice_id, attempt_no, result, failure_category, pg_order_id, idempotency_key,"
+            + " attempted_at, pg_receipt_url) VALUES ('TEST', 'sairo-stub',"
+            + " 'sairo-stub-credential', ?, 1, 'FAILED', 'INSUFFICIENT_FUNDS', 'ORD-20270701-01',"
+            + " ?, ?, 'https://dashboard.tosspayments.com/invalid')",
         invoiceId,
         java.util.UUID.randomUUID().toString(),
         Timestamp.from(Instant.parse("2027-07-01T00:00:05Z")));
     jdbcTemplate.update(
-        "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, result, pg_transaction_id,"
-            + " pg_order_id, idempotency_key, attempted_at, pg_receipt_url) VALUES (?, 2, 'SUCCESS', 'toss_abc',"
-            + " 'ORD-20270701-02', ?, ?, 'https://dashboard.tosspayments.com/sales-slip?transactionId=example')",
+        "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
+            + " invoice_id, attempt_no, result, pg_transaction_id, pg_order_id, idempotency_key,"
+            + " attempted_at, pg_receipt_url) VALUES ('TEST', 'sairo-stub',"
+            + " 'sairo-stub-credential', ?, 2, 'SUCCESS', 'toss_abc', 'ORD-20270701-02', ?, ?,"
+            + " 'https://dashboard.tosspayments.com/sales-slip?transactionId=example')",
         invoiceId,
         java.util.UUID.randomUUID().toString(),
         Timestamp.from(Instant.parse("2027-07-01T01:00:05Z")));

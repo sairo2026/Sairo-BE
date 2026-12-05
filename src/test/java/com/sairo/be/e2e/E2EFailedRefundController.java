@@ -92,8 +92,10 @@ public class E2EFailedRefundController {
             .insert();
     String orderId = "E2E_REFUND_" + UUID.randomUUID().toString().replace("-", "");
     jdbc.update(
-        "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, result, pg_transaction_id,"
-            + " pg_order_id, idempotency_key, resolved_at) VALUES (?, 1, 'SUCCESS', ?, ?, ?, now())",
+        "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
+            + " invoice_id, attempt_no, result, pg_transaction_id, pg_order_id, idempotency_key,"
+            + " resolved_at) VALUES ('TEST', 'sairo-stub', 'sairo-stub-credential', ?, 1,"
+            + " 'SUCCESS', ?, ?, ?, now())",
         invoiceId,
         "paykey-" + orderId,
         orderId,

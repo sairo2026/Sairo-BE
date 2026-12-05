@@ -29,9 +29,11 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
-import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.ConfirmCommand;
 import com.sairo.be.global.port.PaymentGateway.PaymentResult;
+import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.port.PgProvenance;
+import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -67,7 +69,7 @@ public class ImportSupportService {
   private final ImportMappingItemRepository itemRepository;
   private final ImportRowResultRepository rowResultRepository;
   private final ImportPreviewService previewService;
-  private final PaymentGateway paymentGateway;
+  private final PaymentGatewayRouter paymentGatewayRouter;
   private final LiveChargingGuard liveChargingGuard;
   private final Clock clock;
   private final boolean paymentEnabled;
@@ -81,7 +83,7 @@ public class ImportSupportService {
       ImportMappingItemRepository itemRepository,
       ImportRowResultRepository rowResultRepository,
       ImportPreviewService previewService,
-      PaymentGateway paymentGateway,
+      PaymentGatewayRouter paymentGatewayRouter,
       LiveChargingGuard liveChargingGuard,
       Clock clock,
       @Value("${sairo.migration.support-payment-enabled:false}") boolean paymentEnabled) {
@@ -93,7 +95,7 @@ public class ImportSupportService {
     this.itemRepository = itemRepository;
     this.rowResultRepository = rowResultRepository;
     this.previewService = previewService;
-    this.paymentGateway = paymentGateway;
+    this.paymentGatewayRouter = paymentGatewayRouter;
     this.liveChargingGuard = liveChargingGuard;
     this.clock = clock;
     this.paymentEnabled = paymentEnabled;
@@ -169,11 +171,17 @@ public class ImportSupportService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     requireSameOrder(request, command);
+    PgRoute route = paymentGatewayRouter.forNewPayment();
+    if (!route.isUsable()) {
+      throw new BusinessException(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    }
     PaymentResult result;
     try {
       result =
-          paymentGateway.confirm(
-              new ConfirmCommand(command.paymentKey(), command.orderId(), command.amount()));
+          route
+              .gateway()
+              .confirm(
+                  new ConfirmCommand(command.paymentKey(), command.orderId(), command.amount()));
     } catch (RuntimeException e) {
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
@@ -182,8 +190,13 @@ public class ImportSupportService {
       case VERIFYING -> throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
       case SUCCEEDED -> {}
     }
+    PgProvenance provenance = route.provenance().withReportedMerchant(result.merchantId());
+    if (provenance == null) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
     String pgKey = result.paymentKey() == null ? command.paymentKey() : result.paymentKey();
-    request.markPaid(pgKey.length() > PG_KEY_MAX ? pgKey.substring(0, PG_KEY_MAX) : pgKey, now());
+    request.markPaid(
+        pgKey.length() > PG_KEY_MAX ? pgKey.substring(0, PG_KEY_MAX) : pgKey, now(), provenance);
     return ImportSupportMapper.toPaymentConfirm(requestRepository.saveAndFlush(request));
   }
 

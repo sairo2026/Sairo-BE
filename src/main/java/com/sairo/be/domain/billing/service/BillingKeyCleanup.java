@@ -3,7 +3,11 @@ package com.sairo.be.domain.billing.service;
 import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.port.PaymentGateway;
+import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.port.PgAccess;
+import com.sairo.be.global.port.PgEnvironment;
+import com.sairo.be.global.port.PgProvenance;
+import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.TextCipher;
@@ -22,7 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class BillingKeyCleanup {
 
   private final JdbcClient jdbc;
-  private final PaymentGateway gateway;
+  private final PaymentGatewayRouter router;
   private final TextCipher cipher;
   private final BillingCustomerRepository customers;
   private final AdvisoryLock advisoryLock;
@@ -30,13 +34,13 @@ public class BillingKeyCleanup {
 
   BillingKeyCleanup(
       JdbcClient jdbc,
-      PaymentGateway gateway,
+      PaymentGatewayRouter router,
       BillingCustomerRepository customers,
       AdvisoryLock advisoryLock,
       TransactionTemplate transaction,
       @Qualifier("billingKeyCipher") TextCipher cipher) {
     this.jdbc = jdbc;
-    this.gateway = gateway;
+    this.router = router;
     this.cipher = cipher;
     this.customers = customers;
     this.advisoryLock = advisoryLock;
@@ -53,16 +57,21 @@ public class BillingKeyCleanup {
         });
   }
 
-  long enqueue(long officeId, String encrypted) {
+  long enqueue(long officeId, String encrypted, PgProvenance provenance) {
+    PgProvenance recorded = provenance == null ? PgProvenance.UNKNOWN : provenance;
     return jdbc.sql(
             """
-            INSERT INTO billing_pending_key_deletion (office_id, encrypted_key)
-              VALUES (:office, :key)
+            INSERT INTO billing_pending_key_deletion
+              (office_id, encrypted_key, pg_environment, pg_merchant_id, pg_credential_ref)
+              VALUES (:office, :key, :environment, :merchant, :credential)
               ON CONFLICT (office_id, encrypted_key) DO UPDATE SET encrypted_key = excluded.encrypted_key
               RETURNING id
             """)
         .param("office", officeId)
         .param("key", encrypted)
+        .param("environment", recorded.environment().name())
+        .param("merchant", recorded.merchantId())
+        .param("credential", recorded.credentialRef())
         .query(Long.class)
         .single();
   }
@@ -79,13 +88,21 @@ public class BillingKeyCleanup {
   private Optional<Keys> findDue(long id, long officeId) {
     return jdbc.sql(
             """
-                SELECT p.encrypted_key, c.billing_key_encrypted FROM billing_pending_key_deletion p
+                SELECT p.encrypted_key, c.billing_key_encrypted, p.pg_environment, p.pg_merchant_id,
+                  p.pg_credential_ref
+                FROM billing_pending_key_deletion p
                 LEFT JOIN billing_customer c ON c.office_id = p.office_id
                 WHERE p.id = :id AND p.office_id = :office AND p.next_attempt_at <= now()
                 """)
         .param("id", id)
         .param("office", officeId)
-        .query((rs, n) -> new Keys(rs.getString(1), rs.getString(2)))
+        .query(
+            (rs, n) ->
+                new Keys(
+                    rs.getString(1),
+                    rs.getString(2),
+                    PgProvenance.of(
+                        PgEnvironment.valueOf(rs.getString(3)), rs.getString(4), rs.getString(5))))
         .optional();
   }
 
@@ -115,8 +132,19 @@ public class BillingKeyCleanup {
       return;
     }
     String encrypted = item.get().retired();
+    PgRoute route = router.forRecorded(item.get().provenance(), PgAccess.REVERSE);
+    if (!route.isUsable()) {
+      log.warn(
+          "빌링키 출처와 맞는 자격증명이 없어 결제사 폐기를 보류합니다. officeId={} reason={}", officeId, route.decision());
+      jdbc.sql(
+              "UPDATE billing_pending_key_deletion SET next_attempt_at = now() + interval '1 day'"
+                  + " WHERE id = :id")
+          .param("id", id)
+          .update();
+      return;
+    }
     try {
-      gateway.deleteBillingKey(cipher.decrypt(encrypted));
+      route.gateway().deleteBillingKey(cipher.decrypt(encrypted));
     } catch (RuntimeException e) {
       log.warn("결제사 빌링키 폐기 실패 officeId={} reason={}", officeId, e.getClass().getSimpleName());
       jdbc.sql(
@@ -157,9 +185,9 @@ public class BillingKeyCleanup {
     }
   }
 
-  void recoverIssued(long officeId, String plainKey) {
+  void recoverIssued(long officeId, String plainKey, PgProvenance provenance) {
     try {
-      deleteIfReady(enqueue(officeId, cipher.encrypt(plainKey)), officeId);
+      deleteIfReady(enqueue(officeId, cipher.encrypt(plainKey), provenance), officeId);
     } catch (RuntimeException e) {
       log.error(
           "발급 후 미등록 빌링키의 폐기 기록을 남기지 못했습니다. officeId={} reason={}",
@@ -186,7 +214,7 @@ public class BillingKeyCleanup {
     }
   }
 
-  private record Keys(String retired, String current) {}
+  private record Keys(String retired, String current, PgProvenance provenance) {}
 
   private record Pending(long id, long officeId) {}
 }

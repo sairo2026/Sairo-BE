@@ -55,8 +55,9 @@ class BillingRecordPurgeIntegrationTest extends BillingIntegrationTestBase {
         invoiceAgo,
         invoiceId);
     jdbcTemplate.update(
-        "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, result, pg_order_id,"
-            + " idempotency_key) VALUES (?, 1, 'SUCCESS', ?, ?)",
+        "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
+            + " invoice_id, attempt_no, result, pg_order_id, idempotency_key) VALUES ('TEST',"
+            + " 'sairo-stub', 'sairo-stub-credential', ?, 1, 'SUCCESS', ?, ?)",
         invoiceId,
         "ORD-" + invoiceId + "-001",
         java.util.UUID.randomUUID().toString());

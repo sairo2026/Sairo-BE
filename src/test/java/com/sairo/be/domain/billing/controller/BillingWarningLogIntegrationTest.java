@@ -77,9 +77,10 @@ class BillingWarningLogIntegrationTest extends PaymentTestBase {
             .period(daysFromNow(-1), daysFromNow(29))
             .insert();
     jdbcTemplate.update(
-        "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, result, pg_transaction_id,"
-            + " pg_order_id, idempotency_key, resolved_at) VALUES (?, 1, 'SUCCESS',"
-            + " 'paykey-warn-1', 'ORDER-WARN-1', gen_random_uuid()::text, now())",
+        "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
+            + " invoice_id, attempt_no, result, pg_transaction_id, pg_order_id, idempotency_key,"
+            + " resolved_at) VALUES ('TEST', 'sairo-stub', 'sairo-stub-credential', ?, 1,"
+            + " 'SUCCESS', 'paykey-warn-1', 'ORDER-WARN-1', gen_random_uuid()::text, now())",
         invoiceId);
     long refundId =
         jdbcTemplate.queryForObject(
