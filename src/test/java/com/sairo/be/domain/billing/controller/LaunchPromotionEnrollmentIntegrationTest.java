@@ -255,6 +255,59 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void retiredProposerRequiresCurrentOperatorReconfirmationAndIndependentApproval()
+      throws Exception {
+    var office = staff(OfficeMembershipRole.OWNER).office();
+    var retired = operator("Original proposer", OperatorRole.OPS);
+    var attestor = operator("Current proposer", OperatorRole.OPS, OperatorRole.BILLING);
+    var reviewer = operator("Independent reviewer", OperatorRole.BILLING);
+    var attestorSession = sessionOf(attestor);
+    var reviewerSession = sessionOf(reviewer);
+    stepUp(reviewerSession);
+    long targetId = insertProposedTarget(office, Offer.INTERVIEW, retired.id());
+    jdbcTemplate.update(
+        "UPDATE operator_account SET status = 'DISABLED' WHERE id = ?", retired.id());
+
+    String target = TARGETS + "/" + targetId;
+    String body = confirmation(office, EVIDENCE);
+    assertError(post(target + "/approve", body, reviewerSession), ErrorCode.APPROVAL_INVALIDATED);
+    assertError(post(target + "/reconfirm", body, attestorSession), ErrorCode.STEP_UP_REQUIRED);
+    stepUp(attestorSession);
+    assertError(
+        post(target + "/reconfirm", confirmation(office, "TEST-WRONG-REFERENCE"), attestorSession),
+        ErrorCode.APPROVAL_INVALIDATED);
+    post(target + "/reconfirm", body, attestorSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("PROPOSED"));
+    assertError(post(target + "/reconfirm", body, attestorSession), ErrorCode.INVALID_TRANSITION);
+    assertError(
+        post(target + "/approve", body, attestorSession), ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    post(target + "/approve", body, reviewerSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPROVED"));
+    assertThat(
+            count(
+                """
+                SELECT count(*) FROM billing_launch_promotion_target
+                 WHERE id = ? AND proposed_by_operator_id = ? AND approved_by_operator_id = ?
+                """,
+                targetId,
+                retired.id(),
+                reviewer.id()))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                """
+                SELECT count(*) FROM ops_audit_log
+                 WHERE target_type = 'LAUNCH_PROMOTION_TARGET' AND target_id = ?
+                   AND operator_account_id = ? AND action_type = 'LAUNCH_PROMOTION_TARGET_RECONFIRMED'
+                """,
+                targetId,
+                attestor.id()))
+        .isEqualTo(1);
+  }
+
+  @Test
   void ownerReadsOnlyOwnEnrollmentAndDueActivationPreservesLegacyFloor() throws Exception {
     var owner = staff(OfficeMembershipRole.OWNER);
     var anotherOwner = staff(OfficeMembershipRole.OWNER);

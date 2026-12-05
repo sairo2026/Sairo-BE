@@ -203,6 +203,7 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/ops/launch-promotion-targets", Set.of("201")),
           Map.entry("GET /api/ops/launch-promotion-targets/{targetId}", Set.of("200")),
           Map.entry("POST /api/ops/launch-promotion-targets/{targetId}/approve", Set.of("200")),
+          Map.entry("POST /api/ops/launch-promotion-targets/{targetId}/reconfirm", Set.of("200")),
           Map.entry("POST /api/ops/promotions/campaigns", Set.of("201")),
           Map.entry("POST /api/ops/promotions/campaigns/{id}/activate", Set.of("200")),
           Map.entry("POST /api/ops/promotions/campaigns/{id}/end", Set.of("200")),
