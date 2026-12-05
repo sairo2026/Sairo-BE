@@ -112,6 +112,8 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/subscriptions/cancel",
           "POST /api/subscriptions/cancel/withdraw",
           "POST /api/subscriptions/first-payment",
+          "POST /api/subscriptions/flat-rate-quotes",
+          "POST /api/subscriptions/flat-rate-quotes/{quoteId}/accept",
           "POST /api/subscriptions/price-change-notices/{noticeId}/decline",
           "POST /api/subscriptions/purchase-consent",
           "POST /api/subscriptions/retry-payment",

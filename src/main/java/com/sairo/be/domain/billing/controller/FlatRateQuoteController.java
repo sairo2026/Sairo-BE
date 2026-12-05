@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @Profile("!migrate")
@@ -36,6 +37,7 @@ public class FlatRateQuoteController {
 
   @Operation(summary = "승인된 정액제 버전의 대표 전용 견적 생성")
   @PostMapping
+  @ResponseStatus(HttpStatus.CREATED)
   public ResponseEntity<Quote> create(
       @AuthenticationPrincipal StaffPrincipal owner,
       @RequestHeader(name = IdempotentRequests.HEADER, required = false) String idempotencyKey,
