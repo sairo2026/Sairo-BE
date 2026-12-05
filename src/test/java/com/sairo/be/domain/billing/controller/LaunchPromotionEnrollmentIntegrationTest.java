@@ -382,7 +382,22 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
             .formatted(
                 quote(quoteBody.get("termsVersion").asString()),
                 quote(quoteBody.get("termsContentHash").asString()));
+    mockMvc
+        .perform(get(CURRENT).param("quoteId", quoteId).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.application.enabled").value(true))
+        .andExpect(jsonPath("$.application.canApply").value(false))
+        .andExpect(jsonPath("$.application.issuedTrial").doesNotExist());
     post(quotes + "/" + quoteId + "/accept", acceptBody, session).andExpect(status().isOk());
+    mockMvc
+        .perform(get(CURRENT).param("quoteId", quoteId).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.application.canApply").value(true));
+    mockMvc
+        .perform(get(CURRENT).param("quoteId", quoteId).cookie(memberSession(other)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.application.canApply").value(false))
+        .andExpect(jsonPath("$.application.issuedTrial").doesNotExist());
     String apply = CURRENT + "/apply";
     String body = "{\"quoteId\":" + quote(quoteId) + "}";
     assertError(post(apply, body, memberSession(other)), ErrorCode.RESOURCE_NOT_FOUND);
@@ -393,6 +408,14 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
         .andExpect(jsonPath("$.chargedAmountWon").value(0))
         .andExpect(jsonPath("$.memberLimit").value(1));
     post(apply, body, session).andExpect(status().isOk());
+    mockMvc
+        .perform(get(CURRENT).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.application.canApply").value(false))
+        .andExpect(jsonPath("$.application.issuedTrial.status").value("ACTIVE"))
+        .andExpect(jsonPath("$.application.issuedTrial.planCode").value("PERSONAL"))
+        .andExpect(jsonPath("$.application.issuedTrial.memberLimit").value(1))
+        .andExpect(jsonPath("$.application.issuedTrial.quoteId").doesNotExist());
     assertThat(
             count(
                 "SELECT count(*) FROM billing_launch_trial_entitlement WHERE office_id = ?",
