@@ -1,8 +1,10 @@
 package com.sairo.be.global.security.access;
 
+import com.sairo.be.domain.ops.service.OperatorTrustedDeviceService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorAuthentication;
+import com.sairo.be.global.security.OperatorTrustedDeviceState;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -10,6 +12,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.http.HttpHeaders;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
@@ -23,11 +26,14 @@ public class AccessInterceptor implements HandlerInterceptor {
 
   private final AccessPolicy accessPolicy;
   private final String frontendBaseUrl;
+  private final OperatorTrustedDeviceService trustedDevices;
 
   public AccessInterceptor(
       AccessPolicy accessPolicy,
+      OperatorTrustedDeviceService trustedDevices,
       @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
     this.accessPolicy = accessPolicy;
+    this.trustedDevices = trustedDevices;
     this.frontendBaseUrl = frontendBaseUrl;
   }
 
@@ -61,6 +67,20 @@ public class AccessInterceptor implements HandlerInterceptor {
     RequiresOperatorRole roleAnnotation = findRoleAnnotation(handlerMethod);
     if (roleAnnotation != null && !hasAnyRole(authentication, roleAnnotation)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+    if (annotation.value() == AccessPermission.OPERATOR
+        && authentication instanceof OperatorAuthentication operator) {
+      var session = request.getSession(false);
+      var device = OperatorTrustedDeviceState.deviceId(session);
+      if (device != null
+          && !trustedDevices.recordActivity(
+              device,
+              operator.getPrincipal().operatorId(),
+              request.getHeader(HttpHeaders.USER_AGENT))) {
+        session.invalidate();
+        SecurityContextHolder.clearContext();
+        throw new BusinessException(ErrorCode.UNAUTHENTICATED);
+      }
     }
     return true;
   }

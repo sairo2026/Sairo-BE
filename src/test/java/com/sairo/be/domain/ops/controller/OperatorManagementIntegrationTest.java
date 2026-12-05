@@ -201,6 +201,13 @@ class OperatorManagementIntegrationTest extends OpsConsoleTestBase {
     assertError(
         post("/api/ops/operators/" + admin.id() + "/roles", "{\"roles\":[\"OPS\"]}", adminSession),
         ErrorCode.LAST_SECURITY_ADMIN);
+    assertError(
+        post(
+            "/api/ops/operators/" + admin.id() + "/roles",
+            "{\"roles\":[\"SECURITY_ADMIN\",\"OPS\"]}",
+            adminSession),
+        ErrorCode.FORBIDDEN);
+    assertThat(auditCount("OPERATOR_ROLE_GRANTED")).isEqualTo(2);
     mockMvc
         .perform(get("/api/ops/operators").cookie(adminSession))
         .andExpect(status().isOk())
