@@ -99,22 +99,24 @@ class FlatRateQuoteIntegrationTest extends PaymentTestBase {
 
   @Test
   void officeMembershipIsCheckedAgainAndAReplacementPriceInvalidatesAnOpenQuote() throws Exception {
-    publish("PERSONAL", 1, 39000, 1, false, false);
+    assertThatThrownBy(() -> publish("PERSONAL", 1, 39000, 1, false, false))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    publish("PERSONAL", 1, 39000, 1, true, false);
     var owner = owner();
     var cookie = cookieOf(owner);
     var quote = createPersonal(cookie);
-    assertThat(quote.get("totalAmountWon").asLong()).isEqualTo(42900);
+    assertThat(quote.get("totalAmountWon").asLong()).isEqualTo(39000);
     String accept = PATH + "/" + quote.get("quoteId").asString() + "/accept";
     String body =
         acceptance(
-            quote.get("termsVersion").asString(), quote.get("termsContentHash").asString(), 42900);
+            quote.get("termsVersion").asString(), quote.get("termsContentHash").asString(), 39000);
     memberIn(owner, OfficeMembershipRole.DEPUTY);
     assertError(
         mockMvc.perform(postRequest(accept, body).apply(cookie)),
         ErrorCode.OFFICE_SEAT_LIMIT_EXCEEDED);
-    assertThatThrownBy(() -> publish("PERSONAL", 1, 40000, 2, false, false))
+    assertThatThrownBy(() -> publish("PERSONAL", 1, 40000, 2, true, false))
         .isInstanceOf(DataIntegrityViolationException.class);
-    publish("PERSONAL", 1, 39000, 2, false, false);
+    publish("PERSONAL", 1, 39000, 2, true, false);
     assertError(
         mockMvc.perform(postRequest(accept, body).apply(cookie)), ErrorCode.INVALID_TRANSITION);
     assertThat(

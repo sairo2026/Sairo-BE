@@ -3,7 +3,7 @@ CREATE TABLE billing_flat_rate_price_version (
     revision integer NOT NULL CHECK (revision > 0),
     member_limit integer NOT NULL CHECK (member_limit > 0),
     displayed_monthly_amount_won bigint NOT NULL CHECK (displayed_monthly_amount_won BETWEEN 100 AND 1000000000),
-    vat_included boolean NOT NULL,
+    vat_included boolean NOT NULL CHECK (vat_included),
     vat_rate_bp integer NOT NULL CHECK (vat_rate_bp BETWEEN 0 AND 10000),
     terms_code varchar(30) NOT NULL CHECK (terms_code = 'SUBSCRIPTION_PURCHASE'),
     terms_version varchar(20) NOT NULL,

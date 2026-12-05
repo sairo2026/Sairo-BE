@@ -114,16 +114,12 @@ public class FlatRateQuoteService {
     OffsetDateTime now = now();
     Price price = requirePrice(plan, now);
     long occupied = requireCapacity(owner.officeId(), price.memberLimit());
-    long net = price.displayedMonthlyAmount();
+    long total = price.displayedMonthlyAmount();
     long vat =
-        BigDecimal.valueOf(net)
+        BigDecimal.valueOf(total)
             .multiply(BigDecimal.valueOf(price.vatRateBp()))
-            .divide(
-                BigDecimal.valueOf(price.vatIncluded() ? 10000L + price.vatRateBp() : 10000L),
-                0,
-                RoundingMode.HALF_UP)
+            .divide(BigDecimal.valueOf(10000L + price.vatRateBp()), 0, RoundingMode.HALF_UP)
             .longValueExact();
-    long total = price.vatIncluded() ? net : net + vat;
     UUID id = UUID.randomUUID();
     jdbc.sql(
             """
@@ -154,7 +150,7 @@ public class FlatRateQuoteService {
             .version();
     return jdbc.sql(
             """
-            SELECT p.revision, p.member_limit, p.displayed_monthly_amount_won, p.vat_included,
+            SELECT p.revision, p.member_limit, p.displayed_monthly_amount_won,
                    p.vat_rate_bp, p.terms_version, p.terms_content_hash = t.content_hash AS hash_matches
               FROM billing_flat_rate_price_version p
               JOIN terms_catalog t ON t.terms_code = p.terms_code AND t.terms_version = p.terms_version
@@ -173,7 +169,6 @@ public class FlatRateQuoteService {
                   rs.getInt("revision"),
                   rs.getInt("member_limit"),
                   rs.getLong("displayed_monthly_amount_won"),
-                  rs.getBoolean("vat_included"),
                   rs.getInt("vat_rate_bp"));
             })
         .optional()
@@ -267,12 +262,7 @@ public class FlatRateQuoteService {
       boolean acceptanceEnabled,
       boolean chargeEnabled) {}
 
-  private record Price(
-      int revision,
-      int memberLimit,
-      long displayedMonthlyAmount,
-      boolean vatIncluded,
-      int vatRateBp) {}
+  private record Price(int revision, int memberLimit, long displayedMonthlyAmount, int vatRateBp) {}
 
   private record StoredQuote(long membershipId, Quote quote) {}
 }
