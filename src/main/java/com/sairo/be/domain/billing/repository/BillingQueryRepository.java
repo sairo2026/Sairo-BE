@@ -308,6 +308,14 @@ public class BillingQueryRepository {
         .single();
   }
 
+  public boolean hasFlatRateContract(long officeId) {
+    return jdbcClient
+        .sql("SELECT EXISTS (SELECT 1 FROM billing_flat_rate_contract WHERE office_id = :office)")
+        .param("office", officeId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public Optional<TrialEventRow> findActiveGeneralTrialEvent(Instant now) {
     return jdbcClient
         .sql(
