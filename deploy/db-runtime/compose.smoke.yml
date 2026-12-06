@@ -42,6 +42,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: migrate
       DB_HOST: db
+      DB_SSL_MODE: disable
       DB_NAME: boundary_test
       DB_MIGRATOR_USERNAME: boundary_migrator
       DB_MIGRATOR_PASSWORD: isolated-migrator
