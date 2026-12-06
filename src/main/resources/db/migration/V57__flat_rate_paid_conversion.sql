@@ -168,6 +168,7 @@ COMMENT ON TABLE billing_flat_rate_paid_consent IS 'Append-only owner decision t
 COMMENT ON COLUMN billing_flat_rate_paid_consent.purchase_consent_id IS 'Legacy subscription_purchase_consent row written in the same transaction. The plan label there is only SOLO for a personal plan and TEAM otherwise; the authoritative plan is on the contract.';
 COMMENT ON COLUMN billing_flat_rate_paid_consent.charge_not_before IS 'Earliest charge time from billing_flat_rate_contract_charge_not_before when the consent was recorded.';
 
+COMMENT ON TABLE billing_flat_rate_contract IS '대표의 정액 요금제 확정 기록이다. 계약 자체는 청구서, 결제, 빌링키 사용을 허가하지 않는다. 이용권 이어가기 계약은 무료 종료 뒤에 따로 기록되는 유료 이어가기 동의가 있을 때만 청구할 수 있고, 일반 후보는 별도 승인이 추가되기 전까지 청구 경로가 없다.';
 COMMENT ON TABLE billing_flat_rate_quote IS '대표가 요청한 정액 요금제 견적이다. 요금제, 가격 개정, 점유 인원, 금액과 부가세, 유효 기간을 담고 수락 시각만 한 번 채울 수 있다. 수락은 구독, 혜택, 청구서, 결제를 시작하지 않는다.';
 COMMENT ON TABLE billing_office_seat_fence IS '사무소별 좌석 계약 개정 번호를 직렬화하는 잠금용 행이다. 사무소 하나에 행 하나이며 revision은 좌석 계약이 바뀔 때 늘어난다.';
 COMMENT ON TABLE operator_trusted_device IS '운영자가 신뢰 기기로 등록한 브라우저 기록이다. 마지막 활동 후 30일, 등록 후 90일 안에서만 유효하며 해제하면 revoked_at이 채워진다. 기기 표시 이름과 사용자 에이전트 해시만 저장한다.';
