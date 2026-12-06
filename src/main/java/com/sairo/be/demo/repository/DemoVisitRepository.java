@@ -55,8 +55,8 @@ public class DemoVisitRepository {
       return;
     }
     update(
-        "UPDATE visit_coordination SET period_start_date = period_start_date + :days,"
-            + " period_end_date = period_end_date + :days WHERE id = :id",
+        "UPDATE visit_coordination SET period_start_date = period_start_date + CAST(:days AS integer),"
+            + " period_end_date = period_end_date + CAST(:days AS integer) WHERE id = :id",
         coordinationId,
         days);
     update(

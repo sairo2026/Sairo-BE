@@ -167,7 +167,7 @@ public class DemoWorkspaceRepository {
     Timestamp read = Timestamp.from(readAt == null ? createdAt : readAt);
     jdbc.sql(
             "UPDATE notification SET created_at = :at, updated_at = :read,"
-                + " read_at = CASE WHEN :unread THEN NULL ELSE :read END WHERE id = :id")
+                + " read_at = CASE WHEN :unread THEN NULL ELSE CAST(:read AS timestamptz) END WHERE id = :id")
         .param("at", at)
         .param("read", read)
         .param("unread", readAt == null)
