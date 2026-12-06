@@ -245,6 +245,33 @@ class GlobalExceptionHandlerTest {
   }
 
   @Test
+  void DB_규칙이_상태를_이유로_거절하면_500이_아니라_409_상태_충돌이다() throws Exception {
+    mockMvc
+        .perform(get("/db-state").param("state", "55000"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("INVALID_TRANSITION"))
+        .andExpect(jsonPath("$.traceId").value(matchesPattern(UUID_PATTERN)))
+        .andExpect(
+            result ->
+                org.assertj.core.api.Assertions.assertThat(
+                        result.getResponse().getContentAsString())
+                    .doesNotContain("trigger_detail"));
+  }
+
+  @Test
+  void 다른_DB_오류는_내부_정보를_숨기고_계속_500이다() throws Exception {
+    mockMvc
+        .perform(get("/db-state").param("state", "23505"))
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
+        .andExpect(
+            result ->
+                org.assertj.core.api.Assertions.assertThat(
+                        result.getResponse().getContentAsString())
+                    .doesNotContain("trigger_detail"));
+  }
+
+  @Test
   void 응답_본문에_ProblemDetail_필드가_없다() throws Exception {
     mockMvc
         .perform(get("/business").param("code", "FORBIDDEN"))
@@ -329,6 +356,12 @@ class GlobalExceptionHandlerTest {
     @GetMapping("/access-denied")
     void accessDenied() {
       throw new AccessDeniedException("denied");
+    }
+
+    @GetMapping("/db-state")
+    void dbState(@RequestParam String state) {
+      throw new org.springframework.jdbc.UncategorizedSQLException(
+          "task", "sql", new java.sql.SQLException("trigger_detail", state));
     }
 
     @GetMapping("/unexpected")
