@@ -412,7 +412,7 @@ class PropertyAccessApprovalIntegrationTest extends ApproverIntegrationTestBase 
   }
 
   @Test
-  void 출입승인_엔드포인트는_401_403_다른_사무소_404를_지키고_중개보조원도_등록할_수_있다() throws Exception {
+  void 출입승인_엔드포인트는_401_403_다른_사무소_404를_지키고_중개보조원은_등록할_수_없다() throws Exception {
     Fixture f = fixture();
     var foreign = newStaff(OfficeMembershipRole.OWNER);
     var deputy = staffIn(f.owner().office(), OfficeMembershipRole.DEPUTY);
@@ -439,8 +439,17 @@ class PropertyAccessApprovalIntegrationTest extends ApproverIntegrationTestBase 
         mockMvc.perform(jsonPostAs(approvalsUrl(987_654L), body, f.cookie())),
         ErrorCode.RESOURCE_NOT_FOUND);
 
+    assertError(
+        mockMvc.perform(jsonPostAs(approvalsUrl(f.propertyId()), body, cookieOf(deputy))),
+        ErrorCode.FORBIDDEN);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property_access_approval WHERE property_id = ?",
+                Long.class,
+                f.propertyId()))
+        .isZero();
     mockMvc
-        .perform(jsonPostAs(approvalsUrl(f.propertyId()), body, cookieOf(deputy)))
+        .perform(jsonPostAs(approvalsUrl(f.propertyId()), body, f.cookie()))
         .andExpect(status().isCreated());
     mockMvc
         .perform(authedGet(approvalsUrl(f.propertyId()), cookieOf(deputy)))

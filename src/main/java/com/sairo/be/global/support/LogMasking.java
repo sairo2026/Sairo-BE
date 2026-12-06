@@ -19,6 +19,27 @@ public final class LogMasking {
 
   private LogMasking() {}
 
+  /** 외부 입력을 로그 한 줄에 안전하게 넣도록 제어 문자와 줄 구분 문자를 지우고 길이를 제한한다. */
+  public static String sanitizeForLog(String value, int maxLength) {
+    if (value == null) {
+      return null;
+    }
+    StringBuilder cleaned = new StringBuilder(Math.min(value.length(), maxLength));
+    boolean truncated = false;
+    for (int i = 0; i < value.length(); i++) {
+      char ch = value.charAt(i);
+      if (Character.isISOControl(ch) || ch == '\u2028' || ch == '\u2029') {
+        continue;
+      }
+      if (cleaned.length() >= maxLength) {
+        truncated = true;
+        break;
+      }
+      cleaned.append(ch);
+    }
+    return truncated ? cleaned + "..." : cleaned.toString();
+  }
+
   public static String email(String email) {
     if (email == null || email.isBlank()) {
       return MASK;

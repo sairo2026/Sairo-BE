@@ -1,6 +1,7 @@
 package com.sairo.be.domain.auth.service;
 
 import com.sairo.be.global.port.KakaoOAuthPort;
+import com.sairo.be.global.support.LogMasking;
 import jakarta.servlet.http.HttpSession;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
@@ -15,6 +16,7 @@ import org.springframework.web.client.RestClientResponseException;
 public class KakaoAuthorizationService {
 
   public static final String FLOW_ATTRIBUTE = "KAKAO_AUTH_FLOW";
+  private static final int LOGGED_ERROR_MAX_LENGTH = 100;
 
   private final KakaoOAuthPort kakaoOAuthPort;
   private final OAuthStateService oauthStateService;
@@ -44,7 +46,7 @@ public class KakaoAuthorizationService {
       log.warn(
           "카카오 인증 콜백이 인가 단계에서 실패했습니다. flow={}, error={}, validState={}, validFlow={}",
           expected,
-          error,
+          LogMasking.sanitizeForLog(error, LOGGED_ERROR_MAX_LENGTH),
           validState,
           validFlow);
       return Optional.empty();

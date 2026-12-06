@@ -8,6 +8,12 @@ x-api-slot: &api-slot
   restart: unless-stopped
   # Lets in-flight requests finish after SIGTERM (server.shutdown=graceful).
   stop_grace_period: 40s
+  # The app runs as a non-root user and binds an unprivileged port, so it needs
+  # no Linux capabilities and must not gain privileges through setuid binaries.
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
   environment:
     SPRING_PROFILES_ACTIVE: prod
     REDIS_HOST: redis
@@ -57,14 +63,15 @@ services:
   redis:
     image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     # REDIS_PASSWORD comes from env/redis.env, which deploy.sh writes from the
-    # redisPassword field of sairo/be/app-secrets. When it is empty or the file
-    # is absent Redis starts without authentication, as before. The password is
-    # appended to the command at start so it never appears in this file or in
+    # redisPassword field of sairo/be/app-secrets (deploy.sh refuses to run when
+    # it is empty). Redis exits at start when the password is empty or the file
+    # is absent, so it never runs unauthenticated. The password is appended to
+    # the command at start so it never appears in this file or in
     # `docker inspect`. docker-entrypoint.sh is kept so Redis still drops root.
     entrypoint:
       - sh
       - -c
-      - 'if [ -n "$$REDIS_PASSWORD" ]; then set -- "$$@" --requirepass "$$REDIS_PASSWORD"; fi; exec docker-entrypoint.sh "$$@"'
+      - 'if [ -z "$$REDIS_PASSWORD" ]; then echo "REDIS_PASSWORD is required" >&2; exit 1; fi; set -- "$$@" --requirepass "$$REDIS_PASSWORD"; exec docker-entrypoint.sh "$$@"'
       - redis-entrypoint
     env_file:
       - path: ./env/redis.env
@@ -86,13 +93,16 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - '[ -z "$$REDIS_PASSWORD" ] || export REDISCLI_AUTH="$$REDIS_PASSWORD"; redis-cli ping | grep -q PONG'
+        - 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG'
       interval: 10s
       timeout: 3s
       retries: 5
 
   scanner:
-    image: clamav/clamav:stable
+    # Pinned by digest (multi-arch index of the stable tag) so a redeploy cannot
+    # silently change the scanner image; raise the tag and the digest together.
+    # Virus signatures are still refreshed at runtime into the clamav-data volume.
+    image: clamav/clamav:stable@sha256:cc5dfc094ba3afcec914ce00a860e9263d24ac6625131fc69c943cdd2bae5f56
     restart: unless-stopped
     volumes:
       - clamav-data:/var/lib/clamav
@@ -103,6 +113,10 @@ services:
   migrate:
     image: ${ECR_REPOSITORY_URI}:${IMAGE_TAG}
     profiles: ["migration"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       SPRING_PROFILES_ACTIVE: migrate
     env_file:
