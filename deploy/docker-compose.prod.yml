@@ -14,6 +14,18 @@ x-api-slot: &api-slot
     - no-new-privileges:true
   cap_drop:
     - ALL
+  # Ships application logs to CloudWatch Logs (the security events and errors the
+  # alarms watch). Non-blocking so a slow or unreachable log endpoint never stalls
+  # a request; the local json cache keeps `docker logs` working. The log group
+  # exists and the instance role may write to it (awslogs driver, no group create).
+  logging:
+    driver: awslogs
+    options:
+      awslogs-region: ap-northeast-2
+      awslogs-group: /sairo/be/app
+      tag: "{{.Name}}/{{.ID}}"
+      mode: non-blocking
+      max-buffer-size: 8m
   environment:
     SPRING_PROFILES_ACTIVE: prod
     REDIS_HOST: redis
