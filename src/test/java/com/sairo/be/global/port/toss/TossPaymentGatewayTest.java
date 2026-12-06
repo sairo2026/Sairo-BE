@@ -79,7 +79,7 @@ class TossPaymentGatewayTest {
   private static TossPaymentGateway gatewayFor(String baseUrl) {
     return new TossPaymentGateway(
         new TossProperties(
-            "test_sk_fake", "", baseUrl, Duration.ofSeconds(1), Duration.ofSeconds(2), null, null),
+            "test_sk_fake", baseUrl, Duration.ofSeconds(1), Duration.ofSeconds(2), null, null),
         JsonMapper.builder().build());
   }
 
@@ -98,7 +98,6 @@ class TossPaymentGatewayTest {
       var properties =
           new TossProperties(
               credential,
-              "",
               "http://127.0.0.1:" + server.getAddress().getPort(),
               Duration.ofSeconds(1),
               Duration.ofSeconds(2),
@@ -118,7 +117,6 @@ class TossPaymentGatewayTest {
     var properties =
         new TossProperties(
             "test_sk_fake",
-            "",
             "http://127.0.0.1:" + server.getAddress().getPort(),
             Duration.ofSeconds(1),
             Duration.ofSeconds(2),

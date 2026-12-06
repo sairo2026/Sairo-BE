@@ -27,4 +27,18 @@ public class JdbcAssistantAssignments implements AssistantAssignments {
         .query(Boolean.class)
         .single();
   }
+
+  @Override
+  public boolean isAssignedProperty(Long officeId, Long membershipId, Long propertyId) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM visit_candidate_property vcp JOIN visit_coordination vc"
+                + " ON vc.id = vcp.coordination_id WHERE vc.office_id = :office"
+                + " AND vc.manager_membership_id = :member AND vcp.property_id = :property)")
+        .param("office", officeId)
+        .param("member", membershipId)
+        .param("property", propertyId)
+        .query(Boolean.class)
+        .single();
+  }
 }

@@ -324,6 +324,95 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(jsonPath("$.totalElements").value(1));
   }
 
+  private static String linkedTaskBody(long assignee, LocalDate due, Long customer, Long property) {
+    return "{\"title\":\"연결 업무\",\"assigneeMembershipId\":"
+        + assignee
+        + ",\"dueDate\":\""
+        + due
+        + "\""
+        + (customer == null ? "" : ",\"relatedCustomerId\":" + customer)
+        + (property == null ? "" : ",\"relatedPropertyId\":" + property)
+        + "}";
+  }
+
+  @Test
+  void 중개보조원은_담당_조율_밖의_고객과_매물을_업무에_연결하거나_이름으로_볼_수_없다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    Cookie ownerCookie = cookieOf(owner);
+    Cookie deputyCookie = cookieOf(deputy);
+    long officeId = owner.office().getId();
+    long ownerId = owner.membership().getId();
+    long deputyId = deputy.membership().getId();
+    long otherCustomer = insertCustomer(officeId, ownerId, "비담당고객");
+    long otherProperty = newProperty(ownerCookie);
+    long assignedCustomer = insertCustomer(officeId, ownerId, "담당고객");
+    long assignedProperty = newProperty(ownerCookie);
+    createCoordination(
+        ownerCookie, assignedCustomer, deputyId, today(), today().plusDays(10), assignedProperty);
+
+    assertFieldError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/tasks",
+                linkedTaskBody(deputyId, today(), otherCustomer, null),
+                deputyCookie)),
+        "relatedCustomerId",
+        "INVALID_VALUE");
+    assertFieldError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/tasks",
+                linkedTaskBody(deputyId, today(), null, otherProperty),
+                deputyCookie)),
+        "relatedPropertyId",
+        "INVALID_VALUE");
+    long ownTask =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            "/api/tasks",
+                            linkedTaskBody(deputyId, today(), assignedCustomer, assignedProperty),
+                            deputyCookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("taskId")
+            .longValue();
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/tasks",
+                linkedTaskBody(deputyId, today().plusDays(1), otherCustomer, otherProperty),
+                ownerCookie))
+        .andExpect(status().isCreated());
+    assertFieldError(
+        mockMvc.perform(
+            jsonPatchAs(
+                "/api/tasks/" + ownTask,
+                "{\"relatedCustomerId\":" + otherCustomer + "}",
+                deputyCookie,
+                1)),
+        "relatedCustomerId",
+        "INVALID_VALUE");
+
+    mockMvc
+        .perform(authedGet("/api/tasks", deputyCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(2))
+        .andExpect(jsonPath("$.items[0].taskId").value(ownTask))
+        .andExpect(jsonPath("$.items[0].relatedCustomerName").value("담당고객"))
+        .andExpect(jsonPath("$.items[0].relatedPropertyName").isNotEmpty())
+        .andExpect(jsonPath("$.items[1].relatedCustomerId").value(otherCustomer))
+        .andExpect(jsonPath("$.items[1].relatedCustomerName").isEmpty())
+        .andExpect(jsonPath("$.items[1].relatedPropertyName").isEmpty());
+    mockMvc
+        .perform(authedGet("/api/tasks?assigneeMembershipId=" + deputyId, ownerCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[1].relatedCustomerName").value("비담당고객"))
+        .andExpect(jsonPath("$.items[1].relatedPropertyName").isNotEmpty());
+  }
+
   @Test
   void 방문이_확정되면_자동_업무가_생기고_완료_처리와_메모만_바꿀_수_있다() throws Exception {
     SelectionFixture s = confirmed();

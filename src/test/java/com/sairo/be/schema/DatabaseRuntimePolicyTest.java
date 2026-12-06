@@ -86,6 +86,9 @@ class DatabaseRuntimePolicyTest {
         denied(operator, "SELECT * FROM public.billing_launch_promotion_policy_revision");
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v54-v56.sql")));
         denied(member, "SELECT * FROM public.billing_flat_rate_paid_consent");
+        denied(
+            member,
+            "SELECT internal_description FROM public.billing_launch_promotion_policy_revision");
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v57.sql")));
         execute(member, "SELECT * FROM public.billing_flat_rate_paid_consent WHERE false");
         execute(operator, "SELECT * FROM public.billing_flat_rate_paid_consent WHERE false");
@@ -101,7 +104,19 @@ class DatabaseRuntimePolicyTest {
         execute(member, "SELECT * FROM public.billing_flat_rate_contract WHERE false");
         execute(operator, "SELECT * FROM public.billing_flat_rate_contract WHERE false");
         execute(
-            member, "SELECT * FROM public.billing_launch_promotion_policy_revision WHERE false");
+            member,
+            "SELECT id, action, effective_at, joined_from, joined_through, free_months, capacity,"
+                + " public_title, public_description, proposed_by_operator_id, approved_at"
+                + " FROM public.billing_launch_promotion_policy_revision WHERE false");
+        execute(member, "SELECT count(*) FROM public.billing_launch_promotion_policy_revision");
+        denied(member, "SELECT * FROM public.billing_launch_promotion_policy_revision WHERE false");
+        for (String hidden :
+            new String[] {
+              "internal_description", "evidence_reference", "approved_by_operator_id", "proposed_at"
+            }) {
+          denied(
+              member, "SELECT " + hidden + " FROM public.billing_launch_promotion_policy_revision");
+        }
         execute(
             operator, "SELECT * FROM public.billing_launch_promotion_policy_revision WHERE false");
         denied(member, "DELETE FROM public.billing_flat_rate_contract WHERE false");

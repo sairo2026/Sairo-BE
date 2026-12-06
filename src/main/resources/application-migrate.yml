@@ -14,6 +14,6 @@ spring:
 
   flyway:
     enabled: true
-    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME}
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME}?sslmode=${DB_SSL_MODE:require}
     user: ${DB_MIGRATOR_USERNAME}
     password: ${DB_MIGRATOR_PASSWORD}
