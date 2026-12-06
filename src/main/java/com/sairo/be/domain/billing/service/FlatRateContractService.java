@@ -405,6 +405,7 @@ public class FlatRateContractService {
                    SELECT FROM subscription_purchase_consent pc
                      JOIN subscription s ON s.id = pc.subscription_id
                     WHERE s.office_id = :office)
+               AND billing_general_first_paid_open(:office)
             """)
         .param("office", officeId)
         .param("policy", LaunchPromotionEnrollmentService.POLICY_VERSION)

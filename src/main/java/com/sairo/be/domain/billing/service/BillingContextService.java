@@ -49,7 +49,8 @@ public class BillingContextService {
 
   public void requirePaidRouteAvailable(Subscription subscription) {
     if (queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
-      if (!queryRepository.hasFlatRatePaidConsent(subscription.getOfficeId())) {
+      if (!queryRepository.hasFlatRatePaidConsent(subscription.getOfficeId())
+          || !queryRepository.flatRateChargeOpen(subscription.getOfficeId())) {
         throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
       }
       if (!generalFirstPaidEnabled

@@ -357,6 +357,40 @@ public class BillingQueryRepository {
         .single();
   }
 
+  public boolean flatRateChargeOpen(long officeId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM billing_flat_rate_contract c
+                 WHERE c.office_id = :office
+                   AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION'
+                        OR billing_general_first_paid_open(c.office_id)))
+            """)
+        .param("office", officeId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean flatRatePaidConsentChargeable(long purchaseConsentId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM billing_flat_rate_paid_consent pc
+                  JOIN billing_flat_rate_contract c ON c.id = pc.contract_id
+                  JOIN billing_customer bc ON bc.office_id = pc.office_id
+                 WHERE pc.purchase_consent_id = :consent
+                   AND bc.billing_key_encrypted IS NOT NULL
+                   AND bc.billing_key_pg_environment = pc.billing_key_environment
+                   AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION'
+                        OR billing_general_first_paid_open(c.office_id)))
+            """)
+        .param("consent", purchaseConsentId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public Optional<FlatRateTerms> findFlatRateTerms(long officeId) {
     return jdbcClient
         .sql(

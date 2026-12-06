@@ -78,6 +78,7 @@ BEGIN
         OR EXISTS (
             SELECT FROM subscription_purchase_consent pc JOIN subscription s ON s.id = pc.subscription_id
              WHERE s.office_id = NEW.office_id)
+        OR NOT billing_general_first_paid_open(NEW.office_id)
     ) THEN
         RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'office is not a confirmed general paid candidate';
     END IF;
@@ -109,7 +110,7 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
            EXISTS (
                SELECT FROM billing_invoice i
                 WHERE i.invoice_kind = 'SUBSCRIPTION' AND i.office_id = target_office
-                  AND i.status = 'PAID')
+                  AND i.paid_at IS NOT NULL)
            OR EXISTS (
                SELECT FROM billing_launch_promotion_enrollment e
                 WHERE e.office_id = target_office AND e.status = 'INELIGIBLE' AND e.offer = 'NONE'
@@ -117,6 +118,28 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
                       SELECT FROM billing_launch_promotion_target t
                        WHERE (t.policy_version, t.registration_authority, t.real_estate_license_number)
                            = (e.policy_version, e.registration_authority, e.real_estate_license_number))));
+$$;
+
+CREATE OR REPLACE FUNCTION billing_validate_office_seats(target_office bigint, occupied bigint) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE
+    term billing_office_seat_term%ROWTYPE;
+    contract_limit integer;
+BEGIN
+    SELECT * INTO term FROM billing_office_seat_term
+     WHERE office_id = target_office ORDER BY revision DESC LIMIT 1;
+    IF FOUND THEN
+        IF occupied > term.member_limit OR term.expires_at <= clock_timestamp() THEN
+            RAISE EXCEPTION USING ERRCODE = '23P50', MESSAGE = 'office seat capacity exceeded';
+        END IF;
+        RETURN;
+    END IF;
+    SELECT member_limit INTO contract_limit FROM billing_flat_rate_contract
+     WHERE office_id = target_office AND kind = 'GENERAL_FIRST_PAID';
+    IF FOUND AND occupied > contract_limit THEN
+        RAISE EXCEPTION USING ERRCODE = '23P50', MESSAGE = 'office seat capacity exceeded';
+    END IF;
+END;
 $$;
 
 CREATE OR REPLACE FUNCTION billing_guard_flat_rate_paid_consent() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -207,8 +230,10 @@ BEGIN
     IF NOT FOUND THEN
         RETURN NEW;
     END IF;
-    IF TG_TABLE_NAME = 'subscription_purchase_consent' AND NOT COALESCE(NEW.agreed, false) THEN
-        RETURN NEW;
+    IF TG_TABLE_NAME = 'subscription_purchase_consent' THEN
+        IF NOT COALESCE(NEW.agreed, false) THEN
+            RETURN NEW;
+        END IF;
     END IF;
     not_before := billing_flat_rate_contract_charge_not_before(target_office);
     IF not_before IS NOT NULL AND (contract.kind = 'LAUNCH_TRIAL_CONTINUATION'
@@ -228,7 +253,11 @@ BEGIN
                        AND pc.purchase_consent_id = NEW.purchase_consent_id
                        AND pc.recorded_at = NEW.consented_at
                        AND bc.billing_key_encrypted IS NOT NULL
-                       AND bc.billing_key_pg_environment = pc.billing_key_environment), false);
+                       AND bc.billing_key_pg_environment = pc.billing_key_environment)
+                AND NOT EXISTS (
+                    SELECT FROM subscription_purchase_consent later
+                     WHERE later.subscription_id = NEW.subscription_id
+                       AND later.id > NEW.purchase_consent_id), false);
         ELSE
             allowed := COALESCE(
                 NEW.total_amount_incl_vat = contract.monthly_amount_won
@@ -255,4 +284,5 @@ COMMENT ON COLUMN billing_flat_rate_contract.status IS 'AWAITING_CHARGE_APPROVAL
 COMMENT ON COLUMN billing_flat_rate_contract.first_charge_eligible_at IS '이용권 이어가기의 무료 종료 시각 스냅샷이다. 무료 종료 뒤 확정한 계약은 과거 시각이 된다. 일반 첫 유료 계약은 NULL이며 확정 시각부터 동의할 수 있다. 실제 기준은 billing_flat_rate_contract_charge_not_before다.';
 COMMENT ON COLUMN billing_flat_rate_contract.statement_version IS 'FLAT_RATE_CONTRACT_V1은 무료 기간 중 이용권 견적 그대로의 확정과 이전 일반 신청 문구, FLAT_RATE_CONTRACT_V2는 현재 가격표 기준의 새 견적·무료 종료 뒤 확정·일반 첫 유료 확정 문구다.';
 COMMENT ON FUNCTION billing_general_first_paid_open(bigint) IS '일반 첫 유료 계약 사무소가 자동 갱신 동의와 첫 청구를 할 수 있는지 본다. 결제 완료된 구독 청구서가 있으면 이미 유료 고객이다. 아니면 출시 혜택 판정이 대상 없음 그대로이고 같은 등록번호의 특별 혜택 제안이 없으며 이용권·혜택 부여가 없어야 한다.';
+COMMENT ON FUNCTION billing_validate_office_seats(bigint, bigint) IS '좌석 계약이 있으면 그 정원과 만료를, 좌석 계약 없이 일반 첫 유료 계약만 있으면 계약 정원을 넘는 승인을 막는다.';
 COMMENT ON FUNCTION billing_flat_rate_contract_charge_not_before(bigint) IS '정액 계약의 가장 이른 동의·청구 시각이다. 이용권 이어가기는 무료 종료 시각, 일반 첫 유료 계약은 확정 시각이다.';
