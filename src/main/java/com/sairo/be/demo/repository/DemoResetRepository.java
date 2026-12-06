@@ -60,6 +60,10 @@ public class DemoResetRepository {
               + " OR selection_id IN (SELECT id FROM visit_request_selection WHERE request_id IN "
               + REQUESTS
               + ")",
+          "DELETE FROM visit_request_revalidation WHERE request_id IN "
+              + REQUESTS
+              + " OR condition_id IN "
+              + CONDITIONS,
           "DELETE FROM visit_request_selection WHERE request_id IN "
               + REQUESTS
               + " OR approver_link_id IN "
@@ -71,10 +75,6 @@ public class DemoResetRepository {
               + " OR source_schedule_item_id IN "
               + ITEMS,
           "DELETE FROM visit_request_notice WHERE request_id IN " + REQUESTS,
-          "DELETE FROM visit_request_revalidation WHERE request_id IN "
-              + REQUESTS
-              + " OR condition_id IN "
-              + CONDITIONS,
           "DELETE FROM visit_request_status_history WHERE request_id IN " + REQUESTS,
           "DELETE FROM visit_assistant_notice_log WHERE schedule_item_id IN " + ITEMS,
           "DELETE FROM visit_schedule_item_result_history WHERE schedule_item_id IN " + ITEMS,
