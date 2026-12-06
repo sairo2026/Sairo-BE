@@ -35,6 +35,7 @@ import com.sairo.be.global.support.AfterCommit;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
+import com.sairo.be.global.support.SecurityEventLog;
 import com.sairo.be.global.support.TokenGenerator;
 import jakarta.servlet.http.HttpSession;
 import java.net.URLEncoder;
@@ -176,12 +177,22 @@ public class OperatorManagementService {
       if (!wanted.contains(role)) {
         accounts.deleteRole(operatorId, role);
         auditLog.insert(actorId, "OPERATOR_ROLE_REVOKED", "OPERATOR", operatorId, role.name(), now);
+        SecurityEventLog.of(SecurityEventLog.Type.OPERATOR_ROLE_REVOKED)
+            .operatorId(actorId)
+            .targetOperatorId(operatorId)
+            .role(role)
+            .logAfterCommit();
       }
     }
     for (OperatorRole role : wanted) {
       if (!current.contains(role)) {
         accounts.insertRole(operatorId, role, now);
         auditLog.insert(actorId, "OPERATOR_ROLE_GRANTED", "OPERATOR", operatorId, role.name(), now);
+        SecurityEventLog.of(SecurityEventLog.Type.OPERATOR_ROLE_GRANTED)
+            .operatorId(actorId)
+            .targetOperatorId(operatorId)
+            .role(role)
+            .logAfterCommit();
       }
     }
     List<OperatorRole> updated = accounts.roles(operatorId);

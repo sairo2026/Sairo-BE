@@ -863,6 +863,19 @@ class ApproverConditionIntegrationTest extends ApproverIntegrationTestBase {
         mockMvc.perform(jsonPutAs(mismatched + "/proxy", body, f.cookie(), null)),
         ErrorCode.RESOURCE_NOT_FOUND);
 
+    assertError(mockMvc.perform(authedGet(historyUrl(f), cookieOf(deputy))), ErrorCode.FORBIDDEN);
+    mockMvc.perform(authedGet(historyUrl(f), f.cookie())).andExpect(status().isOk());
+
+    addAgentToRoster(f.owner().office().getId());
+    long customer =
+        insertCustomer(f.owner().office().getId(), f.owner().membership().getId(), "담당고객");
+    createCoordination(
+        f.cookie(),
+        customer,
+        deputy.membership().getId(),
+        today(),
+        today().plusDays(5),
+        f.propertyId());
     mockMvc.perform(authedGet(historyUrl(f), cookieOf(deputy))).andExpect(status().isOk());
     mockMvc.perform(jsonPutAs(proxyUrl(f), body, cookieOf(agent), null)).andExpect(status().isOk());
   }

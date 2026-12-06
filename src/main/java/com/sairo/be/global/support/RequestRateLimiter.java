@@ -55,6 +55,7 @@ public class RequestRateLimiter {
         jdbcClient -> {
           Result result = increment(jdbcClient, rule, identifier);
           if (result.count() > rule.limit()) {
+            SecurityEventLog.of(SecurityEventLog.Type.RATE_LIMIT_BLOCKED).rule(rule.name()).log();
             throw BusinessException.rateLimited(result.retryAfterSeconds());
           }
         });
