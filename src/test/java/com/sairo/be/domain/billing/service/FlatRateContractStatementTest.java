@@ -15,7 +15,7 @@ class FlatRateContractStatementTest {
     assertThat(statement)
         .contains("개인 정액 요금제(업무 이용 정원 1명)")
         .contains("39,000원(부가가치세 3,545원 포함)")
-        .contains("2027년 7월 1일부터")
+        .contains("2027년 7월 1일 이후에도")
         .contains("구독 구매 약관 v1")
         .contains("결제가 실행되지 않으며");
   }
