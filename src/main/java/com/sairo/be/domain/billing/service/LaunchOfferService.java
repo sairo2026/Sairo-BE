@@ -22,6 +22,7 @@ public class LaunchOfferService {
   private final LaunchPromotionPolicyService policies;
   private final boolean publish;
   private final boolean quoteAcceptanceEnabled;
+  private final boolean promotionEnabled;
 
   public LaunchOfferService(
       JdbcClient jdbc,
@@ -30,13 +31,15 @@ public class LaunchOfferService {
       LaunchPromotionPolicyService policies,
       @Value("${sairo.billing.launch-offer-published:false}") boolean publish,
       @Value("${sairo.billing.flat-rate-quote-acceptance-enabled:false}")
-          boolean quoteAcceptanceEnabled) {
+          boolean quoteAcceptanceEnabled,
+      @Value("${sairo.billing.launch-promotion-enabled:false}") boolean promotionEnabled) {
     this.jdbc = jdbc;
     this.terms = terms;
     this.clock = clock;
     this.policies = policies;
     this.publish = publish;
     this.quoteAcceptanceEnabled = quoteAcceptanceEnabled;
+    this.promotionEnabled = promotionEnabled;
   }
 
   public OfferResponse current() {
@@ -83,11 +86,16 @@ public class LaunchOfferService {
       return withheld();
     }
     return new OfferResponse(
-        true, plans, true, quoteAcceptanceEnabled, false, policies.publishedGeneralWindow());
+        true,
+        plans,
+        true,
+        quoteAcceptanceEnabled,
+        false,
+        promotionEnabled ? policies.publishedGeneralWindow() : null);
   }
 
   public LaunchPromotionPolicyService.PolicySummary publicPolicySummary() {
-    if (!current().published()) {
+    if (!promotionEnabled || !current().published()) {
       return new LaunchPromotionPolicyService.PolicySummary(
           LaunchPromotionPolicyService.PublicStatus.NOT_SCHEDULED,
           null,
