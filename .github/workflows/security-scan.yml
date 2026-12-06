@@ -1,8 +1,7 @@
 name: Security Scan
 
-# 자동 보안 점검. 비밀값 스캔(gitleaks), 정적 분석(Semgrep), 의존성·파일시스템 스캔(Trivy),
-# 컨테이너 이미지 OS 계층 스캔(주 1회). 외부 마켓플레이스 액션 대신 버전과 SHA-256을 고정한
-# 바이너리를 직접 내려받아 쓴다.
+# ?먮룞 蹂댁븞 ?먭?. 鍮꾨?媛??ㅼ틪(gitleaks), ?뺤쟻 遺꾩꽍(Semgrep), ?섏〈?굿룻뙆?쇱떆?ㅽ뀥 ?ㅼ틪(Trivy),
+# 而⑦뀒?대꼫 ?대?吏 OS 怨꾩링 ?ㅼ틪(二?1??. ?몃? 留덉폆?뚮젅?댁뒪 ?≪뀡 ???踰꾩쟾怨?SHA-256??怨좎젙??# 諛붿씠?덈━瑜?吏곸젒 ?대젮諛쏆븘 ?대떎.
 
 on:
   pull_request:
@@ -80,7 +79,7 @@ jobs:
             --metrics off \
             --exclude src/test \
             --exclude build \
-            src .github Dockerfile docker-compose.prod.yml deploy
+            src .github Dockerfile docker-compose.yml deploy
 
   dependencies:
     name: dependencies (trivy)
