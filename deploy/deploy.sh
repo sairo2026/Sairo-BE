@@ -1103,6 +1103,7 @@ elif [ "${SPLIT_ACTIVE}" = "true" ]; then
 fi
 FIRST_SPLIT=false
 FIRST_SPLIT_COMMITTED=false
+FIRST_SPLIT_ABANDONED=false
 if [ "${SPLIT_FLOW}" = "split" ] && [ "${SPLIT_ACTIVE}" != "true" ]; then
   FIRST_SPLIT=true
 fi
@@ -1126,7 +1127,8 @@ restore_split_routing() {
 }
 
 abandon_first_split() {
-  if [ "${FIRST_SPLIT}" = "true" ]; then
+  if [ "${FIRST_SPLIT}" = "true" ] && [ "${FIRST_SPLIT_ABANDONED}" != "true" ]; then
+    FIRST_SPLIT_ABANDONED=true
     stop_service "${OPS_SERVICE}" || true
     if [ -f "${LEGACY_ENV_FILE}" ]; then
       cp -p "${LEGACY_ENV_FILE}" "${ENV_FILE}"
