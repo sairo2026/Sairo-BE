@@ -63,6 +63,7 @@ public class FlatRatePaidConversionService {
   private final IdempotentRequests idempotency;
   private final ObjectMapper mapper;
   private final boolean enabled;
+  private final boolean requireLiveCard;
 
   public FlatRatePaidConversionService(
       JdbcClient jdbc,
@@ -78,7 +79,9 @@ public class FlatRatePaidConversionService {
       PaymentGatewayRouter router,
       IdempotentRequests idempotency,
       ObjectMapper mapper,
-      @Value("${sairo.billing.flat-rate-paid-conversion-enabled:false}") boolean enabled) {
+      @Value("${sairo.billing.flat-rate-paid-conversion-enabled:false}") boolean enabled,
+      @Value("#{environment.acceptsProfiles(T(org.springframework.core.env.Profiles).of('prod'))}")
+          boolean requireLiveCard) {
     this.jdbc = jdbc;
     this.clock = clock;
     this.locks = locks;
@@ -93,6 +96,7 @@ public class FlatRatePaidConversionService {
     this.idempotency = idempotency;
     this.mapper = mapper;
     this.enabled = enabled;
+    this.requireLiveCard = requireLiveCard;
   }
 
   @Transactional(readOnly = true)
@@ -285,7 +289,12 @@ public class FlatRatePaidConversionService {
 
   private boolean chargeable(BillingCustomer customer) {
     PgProvenance provenance = customer.billingKeyProvenance();
-    return provenance.isKnown() && router.forRecorded(provenance, PgAccess.CHARGE).isUsable();
+    return cardAccepted(provenance, requireLiveCard)
+        && router.forRecorded(provenance, PgAccess.CHARGE).isUsable();
+  }
+
+  static boolean cardAccepted(PgProvenance provenance, boolean requireLiveCard) {
+    return provenance.isKnown() && (provenance.isLive() || !requireLiveCard);
   }
 
   private Instant chargeNotBefore(long officeId) {
