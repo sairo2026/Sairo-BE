@@ -272,6 +272,14 @@ class GlobalExceptionHandlerTest {
   }
 
   @Test
+  void 원인_체인이_순환해도_멈추지_않고_500으로_응답한다() throws Exception {
+    mockMvc
+        .perform(get("/db-cycle"))
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"));
+  }
+
+  @Test
   void 응답_본문에_ProblemDetail_필드가_없다() throws Exception {
     mockMvc
         .perform(get("/business").param("code", "FORBIDDEN"))
@@ -362,6 +370,16 @@ class GlobalExceptionHandlerTest {
     void dbState(@RequestParam String state) {
       throw new org.springframework.jdbc.UncategorizedSQLException(
           "task", "sql", new java.sql.SQLException("trigger_detail", state));
+    }
+
+    @GetMapping("/db-cycle")
+    void dbCycle() {
+      RuntimeException first = new RuntimeException("first");
+      RuntimeException second = new RuntimeException("second");
+      first.initCause(second);
+      second.initCause(first);
+      throw new org.springframework.jdbc.UncategorizedSQLException(
+          "task", "sql", new java.sql.SQLException(first));
     }
 
     @GetMapping("/unexpected")
