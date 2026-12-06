@@ -32,6 +32,7 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
   @Autowired private BillingJobService jobService;
   @Autowired private BillingChargeService chargeService;
   @Autowired private SystemJobRunService jobRunService;
+  @Autowired private DirectPaymentService directPaymentService;
   @Autowired private StubPaymentGateway gateway;
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
@@ -338,6 +339,164 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
                 "SELECT failure_category FROM billing_charge_attempt", String.class))
         .isEqualTo("CARD_UNUSABLE");
     assertThat(subscription(ready).get("status")).isEqualTo("PAST_DUE_GRACE");
+  }
+
+  private void unverifiedKey(Ready ready) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_customer (office_id, toss_customer_key, billing_key_encrypted,"
+            + " billing_key_registered_at, card_issuer, card_last4)"
+            + " VALUES (?, ?, ?, now(), '국민카드', '1234')",
+        ready.owner().office().getId(),
+        "legacy-customer-" + ready.owner().office().getId(),
+        cipher.encrypt("legacy-billing-key"));
+  }
+
+  private void retiredCredentialKey(Ready ready) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_customer (office_id, toss_customer_key, billing_key_encrypted,"
+            + " billing_key_registered_at, card_issuer, card_last4, billing_key_pg_environment,"
+            + " billing_key_pg_merchant_id, billing_key_pg_credential_ref)"
+            + " VALUES (?, ?, ?, now(), '국민카드', '1234', 'TEST', 'retired-merchant',"
+            + " 'retired-credential')",
+        ready.owner().office().getId(),
+        "retired-customer-" + ready.owner().office().getId(),
+        cipher.encrypt("retired-billing-key"));
+  }
+
+  private List<String> paymentNotices(Ready ready) {
+    return jdbcTemplate.queryForList(
+        "SELECT message FROM notification WHERE recipient_user_id = ?"
+            + " AND notification_type = 'PAYMENT' ORDER BY id",
+        String.class,
+        ready.owner().user().getId());
+  }
+
+  private Map<String, Object> onlyJobRun(String jobName) {
+    return jdbcTemplate.queryForMap(
+        "SELECT status, error_code FROM system_job_run WHERE job_name = ?", jobName);
+  }
+
+  @Test
+  void 출처를_확인할_수_없는_카드의_갱신은_청구하지_않고_지금부터_미납_유예로_넘겨_재등록을_안내한다() {
+    Instant periodEnd = daysFromNow(-20);
+    Ready ready =
+        ready(
+            seed -> seed.status("ACTIVE").period(periodEnd.minus(30, ChronoUnit.DAYS), periodEnd),
+            true,
+            false);
+    unverifiedKey(ready);
+    Instant before = Instant.now().truncatedTo(ChronoUnit.MICROS);
+
+    BillingJobService.ChargeRunSummary summary = jobService.runRenewals(Instant.now());
+
+    assertThat(summary).isEqualTo(new BillingJobService.ChargeRunSummary(0, 1, 0, 0));
+    Map<String, Object> sub = subscription(ready);
+    assertThat(sub.get("status")).isEqualTo("PAST_DUE_GRACE");
+    assertThat(((Timestamp) sub.get("past_due_since")).toInstant()).isAfterOrEqualTo(before);
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'UNBILLED'"))
+        .isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isZero();
+    Map<String, Object> run = onlyJobRun("billing-renewal");
+    assertThat(run.get("status")).isEqualTo("SUCCESS");
+    assertThat(run.get("error_code")).isNull();
+    assertThat(paymentNotices(ready)).containsExactly("결제에 실패했습니다");
+
+    jobService.runDelinquency(Instant.now());
+    assertThat(subscription(ready).get("status")).isEqualTo("PAST_DUE_GRACE");
+    assertThat(jobService.runRenewals(Instant.now()).total()).isZero();
+    jobService.runDelinquency(Instant.now().plus(BillingPeriods.PAST_DUE_RESTRICT_AFTER));
+    assertThat(subscription(ready).get("status")).isEqualTo("PAST_DUE_RESTRICTED");
+    assertThat(gateway.charges()).isEmpty();
+  }
+
+  @Test
+  void 출처를_확인할_수_없는_카드로_멈춘_미청구_갱신_청구서도_미납_유예로_넘기고_재등록한_카드로_그_청구서를_결제한다() {
+    Instant periodEnd = daysFromNow(-1);
+    Ready ready =
+        ready(
+            seed -> seed.status("ACTIVE").period(periodEnd.minus(30, ChronoUnit.DAYS), periodEnd),
+            true,
+            false);
+    unverifiedKey(ready);
+    long invoiceId =
+        fixtures
+            .invoice(ready.owner().office().getId(), ready.subscriptionId(), ready.consentId())
+            .status("UNBILLED")
+            .period(periodEnd, BillingPeriods.boundary(periodEnd, 1))
+            .insert();
+
+    assertThat(jobService.runRenewals(Instant.now()))
+        .isEqualTo(new BillingJobService.ChargeRunSummary(0, 1, 0, 0));
+    assertThat(subscription(ready).get("status")).isEqualTo("PAST_DUE_GRACE");
+    assertThat(gateway.charges()).isEmpty();
+
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET billing_key_encrypted = ?, billing_key_pg_environment = 'TEST',"
+            + " billing_key_pg_merchant_id = 'sairo-stub',"
+            + " billing_key_pg_credential_ref = 'sairo-stub-credential' WHERE office_id = ?",
+        cipher.encrypt("reregistered-billing-key"),
+        ready.owner().office().getId());
+    directPaymentService.retryPayment(ready.owner().principal());
+
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM billing_invoice WHERE id = ?", String.class, invoiceId))
+        .isEqualTo("PAID");
+    assertThat(subscription(ready).get("status")).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void 첫_청구에서_지금_자격증명과_맞지_않는_카드는_청구하지_않고_결제_전_상태로_넘겨_재등록을_안내한다() {
+    Ready ready = trialDue(true, false);
+    retiredCredentialKey(ready);
+
+    BillingJobService.ChargeRunSummary summary = jobService.runFirstCharges(Instant.now());
+
+    assertThat(summary).isEqualTo(new BillingJobService.ChargeRunSummary(0, 1, 0, 0));
+    Map<String, Object> sub = subscription(ready);
+    assertThat(sub.get("status")).isEqualTo("PRE_PAYMENT");
+    assertThat(sub.get("pre_payment_since")).isNotNull();
+    assertThat(sub.get("ended_at")).isNull();
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(onlyJobRun("billing-first-charge").get("status")).isEqualTo("SUCCESS");
+    assertThat(paymentNotices(ready)).containsExactly("결제 준비가 필요합니다");
+    assertThat(jobService.runFirstCharges(Instant.now()).total()).isZero();
+  }
+
+  @Test
+  void 출처를_확인할_수_없는_카드로_이미_만든_첫_청구서도_결제_전_상태로_넘기고_청구하지_않는다() {
+    Ready ready = trialDue(true, false);
+    unverifiedKey(ready);
+    Instant scheduled =
+        ((Timestamp) subscription(ready).get("first_billing_scheduled_at")).toInstant();
+    fixtures
+        .invoice(ready.owner().office().getId(), ready.subscriptionId(), ready.consentId())
+        .status("UNBILLED")
+        .period(scheduled, BillingPeriods.boundary(scheduled, 1))
+        .insert();
+
+    assertThat(jobService.runFirstCharges(Instant.now()))
+        .isEqualTo(new BillingJobService.ChargeRunSummary(0, 1, 0, 0));
+    assertThat(subscription(ready).get("status")).isEqualTo("PRE_PAYMENT");
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'UNBILLED'"))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void 정상_카드의_첫_청구와_갱신은_청구한_건수로_남는다() {
+    trialDue(true, true);
+    Instant periodEnd = daysFromNow(-1);
+    activeDue(periodEnd.minus(30, ChronoUnit.DAYS), periodEnd);
+
+    assertThat(jobService.runFirstCharges(Instant.now()))
+        .isEqualTo(new BillingJobService.ChargeRunSummary(1, 0, 0, 0));
+    assertThat(jobService.runRenewals(Instant.now()))
+        .isEqualTo(new BillingJobService.ChargeRunSummary(1, 0, 0, 0));
+    assertThat(gateway.charges()).hasSize(2);
   }
 
   @Test

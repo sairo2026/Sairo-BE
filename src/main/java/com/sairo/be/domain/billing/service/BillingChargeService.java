@@ -294,6 +294,22 @@ public class BillingChargeService {
             idempotencyKey));
   }
 
+  /**
+   * 등록된 빌링키의 출처를 알 수 없거나 지금 자격증명과 맞지 않아 그 키로는 청구할 수 없고 카드를 다시 등록해야 하는지 본다. 키가 없거나 결제 시스템 설정 문제로 막힌
+   * 경우는 해당하지 않는다.
+   */
+  public boolean requiresNewPaymentMethod(Long officeId) {
+    return customerRepository
+        .findByOfficeId(officeId)
+        .filter(BillingCustomer::hasBillingKey)
+        .map(
+            customer ->
+                paymentGatewayRouter
+                    .forRecorded(customer.billingKeyProvenance(), PgAccess.CHARGE)
+                    .needsNewPaymentMethod())
+        .orElse(false);
+  }
+
   private PgRoute chargeRoute(PgProvenance billingKeyProvenance, Long invoiceId) {
     PgRoute route = paymentGatewayRouter.forRecorded(billingKeyProvenance, PgAccess.CHARGE);
     if (route.isUsable()) {

@@ -66,6 +66,21 @@ if [[ $paid_conversion_migration == 1 ]]; then
     sql sairo_member_runtime isolated-member -c         "SELECT count(*) FROM public.billing_flat_rate_paid_consent" >/dev/null
     sql sairo_operator_runtime isolated-operator -c         "SELECT count(*) FROM public.billing_flat_rate_paid_consent" >/dev/null
     echo "ACL_PASS V57 paid consent table is granted to the intended runtimes only"
+    policy_migration=$(migrator -c "
+        SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '58'")
+    if [[ $policy_migration == 1 ]]; then
+        sql sairo_member_runtime isolated-member -c             "SELECT id, action, effective_at, joined_from, joined_through, free_months, capacity, public_title, public_description, proposed_by_operator_id, approved_at FROM public.billing_launch_promotion_policy_revision LIMIT 0" >/dev/null
+        for hidden in internal_description evidence_reference approved_by_operator_id proposed_at; do
+            if sql sairo_member_runtime isolated-member -c                 "SELECT $hidden FROM public.billing_launch_promotion_policy_revision LIMIT 0" >/dev/null 2>&1; then
+                echo "Unexpected member access to billing_launch_promotion_policy_revision.$hidden" >&2
+                exit 1
+            fi
+        done
+        sql sairo_operator_runtime isolated-operator -c             "SELECT internal_description FROM public.billing_launch_promotion_policy_revision LIMIT 0" >/dev/null
+        echo "ACL_PASS member reads only the public promotion policy columns"
+    else
+        echo "ACL_SKIP V58 is not present in this image"
+    fi
 else
     echo "ACL_SKIP V57 is not present in this image"
 fi

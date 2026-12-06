@@ -105,6 +105,55 @@ class PgProvenanceSchemaTest extends AbstractPostgresSchemaTest {
   }
 
   @Test
+  void 출처를_모르는_키_행도_키를_그대로_둔_변경과_키_삭제는_할_수_있다() throws SQLException {
+    withRollback(
+        conn -> {
+          long office = legacyCustomer(conn);
+          execute(
+              conn, "UPDATE billing_customer SET card_last4 = '9999' WHERE office_id = " + office);
+          execute(
+              conn,
+              "UPDATE billing_customer SET billing_key_encrypted = NULL WHERE office_id = "
+                  + office);
+          assertThat(
+                  queryString(
+                      conn,
+                      "SELECT billing_key_pg_environment FROM billing_customer WHERE office_id = "
+                          + office))
+              .isEqualTo("UNKNOWN");
+        });
+  }
+
+  @Test
+  void 출처를_모르는_채로_새_키를_넣거나_기존_키를_바꿀_수_없다() {
+    assertImmutable(
+        conn -> {
+          long office = legacyCustomer(conn);
+          execute(
+              conn,
+              "UPDATE billing_customer SET billing_key_encrypted = 'enc-replaced'"
+                  + " WHERE office_id = "
+                  + office);
+        });
+    assertImmutable(
+        conn -> {
+          long office = insertOffice(conn, "키 없는 사무소", uniqueBizNo());
+          execute(
+              conn,
+              "INSERT INTO billing_customer (office_id, toss_customer_key) VALUES ("
+                  + office
+                  + ", 'keyless-customer-"
+                  + office
+                  + "')");
+          execute(
+              conn,
+              "UPDATE billing_customer SET billing_key_encrypted = 'enc-first'"
+                  + " WHERE office_id = "
+                  + office);
+        });
+  }
+
+  @Test
   void LIVE_출처는_상점과_지문이_없으면_저장하지_않는다() {
     assertConstraintViolation(
         "23514",
