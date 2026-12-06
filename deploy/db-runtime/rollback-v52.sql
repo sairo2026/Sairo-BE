@@ -5,6 +5,17 @@ BEGIN;
 
 DROP FUNCTION IF EXISTS public.sairo_lock_promotion_campaign(bigint);
 
+DO $$
+BEGIN
+    IF to_regprocedure('public.ops_is_active_representative(bigint)') IS NOT NULL THEN
+        REVOKE ALL ON FUNCTION public.ops_is_active_representative(bigint),
+            public.ops_grant_representative(bigint, bigint),
+            public.ops_revoke_representative(bigint, bigint)
+        FROM sairo_member_runtime, sairo_operator_runtime;
+    END IF;
+END;
+$$;
+
 REVOKE SELECT (id, name) ON TABLE public.operator_account FROM sairo_member_runtime;
 REVOKE SELECT (policy_version, registration_authority, real_estate_license_number, offer, approved_at)
 ON TABLE public.billing_launch_promotion_target FROM sairo_member_runtime;

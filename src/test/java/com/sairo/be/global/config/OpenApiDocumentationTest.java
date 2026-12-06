@@ -146,6 +146,8 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/ops/operators/me/display-name", Set.of("200")),
           Map.entry("GET /api/ops/operators/options", Set.of("200")),
           Map.entry("POST /api/ops/operators/{operatorId}/roles", Set.of("200")),
+          Map.entry("POST /api/ops/operators/{operatorId}/representative", Set.of("200")),
+          Map.entry("POST /api/ops/operators/{operatorId}/representative/revoke", Set.of("200")),
           Map.entry("POST /api/ops/operators/{operatorId}/disable", Set.of("200")),
           Map.entry("POST /api/ops/operators/{operatorId}/enable", Set.of("200")),
           Map.entry("GET /api/ops/audit-log", Set.of("200")),

@@ -8,6 +8,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
+import com.sairo.be.global.security.RepresentativeAuthority;
 import com.sairo.be.global.support.TimeRules;
 import jakarta.servlet.http.HttpSession;
 import java.sql.ResultSet;
@@ -35,6 +36,7 @@ public class OpsLaunchPromotionPolicyService {
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository audit;
   private final OperatorStepUpState stepUp;
+  private final RepresentativeAuthority representatives;
   private final Clock clock;
 
   public OpsLaunchPromotionPolicyService(
@@ -42,11 +44,13 @@ public class OpsLaunchPromotionPolicyService {
       OperatorAccountRepository accounts,
       OpsAuditLogRepository audit,
       OperatorStepUpState stepUp,
+      RepresentativeAuthority representatives,
       Clock clock) {
     this.jdbc = jdbc;
     this.accounts = accounts;
     this.audit = audit;
     this.stepUp = stepUp;
+    this.representatives = representatives;
     this.clock = clock;
   }
 
@@ -97,8 +101,9 @@ public class OpsLaunchPromotionPolicyService {
   }
 
   @Transactional
-  public PolicyView propose(long actor, PolicyInput input, HttpSession session) {
-    requireRole(actor, OperatorRole.OPS, session);
+  public PolicyView propose(long actor, PolicyInput input) {
+    // 제안은 승인 전까지 효력이 없으므로 재인증 없이 받고, 승인 단계에서 재인증한다.
+    requireActiveRole(actor, OperatorRole.OPS);
     validateShape(input);
     long id =
         bind(
@@ -165,7 +170,10 @@ public class OpsLaunchPromotionPolicyService {
             .query(this::map)
             .optional()
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    if (draft.proposedByOperatorId() == null || draft.proposedByOperatorId() == actor) {
+    boolean representativeDecision =
+        draft.proposedByOperatorId() != null && draft.proposedByOperatorId() == actor;
+    if (draft.proposedByOperatorId() == null
+        || (representativeDecision && !representatives.holds(actor))) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     if (draft.status() != Status.PROPOSED) {
@@ -176,15 +184,21 @@ public class OpsLaunchPromotionPolicyService {
       throw new BusinessException(ErrorCode.APPROVAL_INVALIDATED);
     }
     validateTransition(confirmation);
+    if (!representatives.permitsDecision(
+        actor, "LAUNCH_PROMOTION_POLICY_APPROVED", TARGET_TYPE, id, draft.proposedByOperatorId())) {
+      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    }
     PolicyView approved =
         jdbc.sql(
                 """
             UPDATE billing_launch_promotion_policy_revision
                SET approved_by_operator_id = :actor
-             WHERE id = :id AND approved_at IS NULL AND proposed_by_operator_id <> :actor
+             WHERE id = :id AND approved_at IS NULL
+               AND (proposed_by_operator_id <> :actor OR :representative)
             RETURNING *
             """)
             .param("actor", actor)
+            .param("representative", representativeDecision)
             .param("id", id)
             .query(this::map)
             .optional()
@@ -324,10 +338,14 @@ public class OpsLaunchPromotionPolicyService {
   }
 
   private void requireRole(long actor, OperatorRole role, HttpSession session) {
+    requireActiveRole(actor, role);
+    stepUp.require(session);
+  }
+
+  private void requireActiveRole(long actor, OperatorRole role) {
     if (!accounts.isActiveWithRole(actor, role)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
-    stepUp.require(session);
   }
 
   public enum Status {

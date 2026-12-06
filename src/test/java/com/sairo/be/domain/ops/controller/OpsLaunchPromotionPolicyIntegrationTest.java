@@ -205,17 +205,21 @@ class OpsLaunchPromotionPolicyIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void proposalRequiresStepUpAndBillingCannotPropose() throws Exception {
+  void proposalNeedsNoStepUpButBillingCannotPropose() throws Exception {
     var billing = operator("Billing reviewer", OperatorRole.BILLING);
     var ops = operator("Operations proposer", OperatorRole.OPS);
     Cookie billingSession = sessionOf(billing);
     Cookie opsSession = sessionOf(ops);
-    Instant effective = Instant.now().plus(7, ChronoUnit.DAYS);
+    Instant effective = Instant.now().plus(7, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
     String body = request(effective, "2027-04-30", "POLICY-EXTENSION-2");
 
     post(ROOT, body, billingSession).andExpect(status().isForbidden());
-    post(ROOT, body, opsSession).andExpect(status().isUnauthorized());
-    assertThat(count("SELECT count(*) FROM billing_launch_promotion_policy_revision")).isEqualTo(1);
+    post(ROOT, body, opsSession).andExpect(status().isCreated());
+    assertThat(count("SELECT count(*) FROM billing_launch_promotion_policy_revision")).isEqualTo(2);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_promotion_policy_revision WHERE approved_at IS NOT NULL"))
+        .isEqualTo(1);
   }
 
   @Test

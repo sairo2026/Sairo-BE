@@ -35,6 +35,7 @@ public class OperatorTrustedDeviceService implements OperatorDeviceActivity {
   static final Duration IDLE = Duration.ofDays(30);
   static final Duration MAXIMUM = Duration.ofDays(90);
   private static final Pattern TOKEN_FORMAT = Pattern.compile("[A-Za-z0-9_-]{43}");
+  private static final Pattern VERSION_NUMBER = Pattern.compile("[0-9]+(?:[._][0-9]+)*");
   private static final int MAX_DEVICES = 10;
 
   public record Credential(
@@ -264,8 +265,19 @@ public class OperatorTrustedDeviceService implements OperatorDeviceActivity {
     return value != null && TOKEN_FORMAT.matcher(value).matches();
   }
 
-  private static String agentHash(String userAgent) {
-    return digest(userAgent == null ? "" : userAgent);
+  /**
+   * 브라우저 종류·운영체제 문맥만 묶는다. 브라우저 자동 업데이트로 버전 숫자만 바뀌었을 때 신뢰 기기가 풀려 OTP를 다시 요구하지 않도록 숫자 버전은 지우고 해시한다.
+   * 실제 기기 묶음은 HttpOnly 쿠키 토큰의 1회용 회전과 재사용 감지가 맡는다.
+   */
+  static String agentHash(String userAgent) {
+    return digest(normalizeAgent(userAgent));
+  }
+
+  static String normalizeAgent(String userAgent) {
+    if (userAgent == null) {
+      return "";
+    }
+    return VERSION_NUMBER.matcher(userAgent).replaceAll("").replaceAll("\\s+", " ").strip();
   }
 
   private static String digest(String value) {

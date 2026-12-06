@@ -30,6 +30,7 @@ import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.security.PrincipalSessions;
+import com.sairo.be.global.security.RepresentativeAuthority;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.AfterCommit;
 import com.sairo.be.global.support.IfMatchVersion;
@@ -66,6 +67,7 @@ public class OperatorManagementService {
   private final OpsAuditLogRepository auditLog;
   private final OperatorTrustedDeviceService trustedDevices;
   private final OperatorStepUpState stepUp;
+  private final RepresentativeAuthority representatives;
   private final PrincipalSessions sessions;
   private final AdvisoryLock advisoryLock;
   private final TokenGenerator tokenGenerator;
@@ -80,6 +82,7 @@ public class OperatorManagementService {
       OpsAuditLogRepository auditLog,
       OperatorTrustedDeviceService trustedDevices,
       OperatorStepUpState stepUp,
+      RepresentativeAuthority representatives,
       PrincipalSessions sessions,
       AdvisoryLock advisoryLock,
       TokenGenerator tokenGenerator,
@@ -92,6 +95,7 @@ public class OperatorManagementService {
     this.auditLog = auditLog;
     this.trustedDevices = trustedDevices;
     this.stepUp = stepUp;
+    this.representatives = representatives;
     this.sessions = sessions;
     this.advisoryLock = advisoryLock;
     this.tokenGenerator = tokenGenerator;
@@ -120,9 +124,7 @@ public class OperatorManagementService {
   }
 
   @Transactional
-  public OperatorItem changeDisplayName(
-      long operatorId, String requestedName, HttpSession session) {
-    stepUp.require(session);
+  public OperatorItem changeDisplayName(long operatorId, String requestedName) {
     var operator =
         accounts
             .lockById(operatorId)
@@ -154,12 +156,20 @@ public class OperatorManagementService {
     stepUp.require(session);
     Set<OperatorRole> wanted = EnumSet.noneOf(OperatorRole.class);
     request.roles().forEach(role -> wanted.add(OperatorRole.valueOf(role)));
-    advisoryLock.lockForTransaction(SECURITY_ADMIN_LOCK);
+    lockOperatorManagement();
     var account =
         accounts
             .lockById(operatorId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     List<OperatorRole> current = accounts.roles(operatorId);
+    // 화면이 다시 보낸 REPRESENTATIVE는 대상이 이미 대표일 때만 무시한다. 이 API로는 대표 권한을 주지도 회수하지도 않는다.
+    if (wanted.remove(OperatorRole.REPRESENTATIVE)
+        && !current.contains(OperatorRole.REPRESENTATIVE)) {
+      throw new BusinessException(ErrorCode.REPRESENTATIVE_ROLE_NOT_ASSIGNABLE);
+    }
+    if (wanted.isEmpty()) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
     boolean losesSecurityAdmin =
         current.contains(OperatorRole.SECURITY_ADMIN)
             && !wanted.contains(OperatorRole.SECURITY_ADMIN);
@@ -168,24 +178,36 @@ public class OperatorManagementService {
         && accounts.countOtherActiveSecurityAdmins(operatorId) == 0) {
       throw new BusinessException(ErrorCode.LAST_SECURITY_ADMIN);
     }
-    if (actorId == operatorId) {
+    // 대표 계정의 역할은 대표만 바꾸고, 본인 역할 변경은 대표 단독 결정으로만 허용한다.
+    if (current.contains(OperatorRole.REPRESENTATIVE)
+        && actorId != operatorId
+        && !representatives.holds(actorId)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
+    if (!representatives.permitsDecision(
+        actorId, "OPERATOR_ROLES_ASSIGNED", "OPERATOR", operatorId, operatorId)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+    // REPRESENTATIVE는 일반 역할 목록과 별개로 유지한다.
+    Set<OperatorRole> currentOrdinary = EnumSet.noneOf(OperatorRole.class);
+    current.stream()
+        .filter(role -> role != OperatorRole.REPRESENTATIVE)
+        .forEach(currentOrdinary::add);
     Instant now = clock.instant();
-    for (OperatorRole role : current) {
+    for (OperatorRole role : currentOrdinary) {
       if (!wanted.contains(role)) {
         accounts.deleteRole(operatorId, role);
         auditLog.insert(actorId, "OPERATOR_ROLE_REVOKED", "OPERATOR", operatorId, role.name(), now);
       }
     }
     for (OperatorRole role : wanted) {
-      if (!current.contains(role)) {
+      if (!currentOrdinary.contains(role)) {
         accounts.insertRole(operatorId, role, now);
         auditLog.insert(actorId, "OPERATOR_ROLE_GRANTED", "OPERATOR", operatorId, role.name(), now);
       }
     }
     List<OperatorRole> updated = accounts.roles(operatorId);
-    if (!wanted.equals(Set.copyOf(current))) {
+    if (!wanted.equals(currentOrdinary)) {
       trustedDevices.revokeAll(actorId, operatorId, now);
     }
     if (current.contains(OperatorRole.PRIVACY) && !updated.contains(OperatorRole.PRIVACY)) {
@@ -203,7 +225,7 @@ public class OperatorManagementService {
     if (actorId == operatorId) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
-    advisoryLock.lockForTransaction(SECURITY_ADMIN_LOCK);
+    lockOperatorManagement();
     var account =
         accounts
             .lockById(operatorId)
@@ -211,9 +233,16 @@ public class OperatorManagementService {
     if (account.status() != OperatorStatus.ACTIVE) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    if (accounts.roles(operatorId).contains(OperatorRole.SECURITY_ADMIN)
+    List<OperatorRole> roles = accounts.roles(operatorId);
+    if (roles.contains(OperatorRole.SECURITY_ADMIN)
         && accounts.countOtherActiveSecurityAdmins(operatorId) == 0) {
       throw new BusinessException(ErrorCode.LAST_SECURITY_ADMIN);
+    }
+    if (roles.contains(OperatorRole.REPRESENTATIVE)) {
+      requireRepresentativeActor(actorId);
+      if (accounts.countOtherActiveRepresentatives(operatorId) == 0) {
+        throw new BusinessException(ErrorCode.LAST_REPRESENTATIVE);
+      }
     }
     Instant now = clock.instant();
     accounts.updateStatus(operatorId, OperatorStatus.DISABLED);
@@ -242,6 +271,9 @@ public class OperatorManagementService {
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (account.status() != OperatorStatus.DISABLED) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (accounts.roles(operatorId).contains(OperatorRole.REPRESENTATIVE)) {
+      requireRepresentativeActor(actorId);
     }
     Instant now = clock.instant();
     accounts.updateStatus(operatorId, OperatorStatus.ACTIVE);
@@ -345,8 +377,7 @@ public class OperatorManagementService {
 
   @Transactional
   public OperatorInvitationCancelResponse cancelInvitation(
-      long actorId, long invitationId, String ifMatch, HttpSession session) {
-    stepUp.require(session);
+      long actorId, long invitationId, String ifMatch) {
     long expected = IfMatchVersion.parse(ifMatch);
     invitations
         .lockById(invitationId)
@@ -411,6 +442,18 @@ public class OperatorManagementService {
                         toDisplayOffset(row.createdAt())))
             .toList();
     return PageResponse.of(items, page.page(), page.size(), auditLog.count(filter));
+  }
+
+  /** 보안관리자·대표 잠금을 항상 같은 순서로 잡아 대표 지정·회수와 교착되지 않게 한다. */
+  private void lockOperatorManagement() {
+    advisoryLock.lockForTransaction(SECURITY_ADMIN_LOCK);
+    advisoryLock.lockForTransaction(OperatorRepresentativeService.REPRESENTATIVE_LOCK);
+  }
+
+  private void requireRepresentativeActor(long actorId) {
+    if (!representatives.holds(actorId)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
   }
 
   private static OperatorItem toItem(
