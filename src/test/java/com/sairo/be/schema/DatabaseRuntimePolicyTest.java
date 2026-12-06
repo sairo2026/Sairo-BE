@@ -149,8 +149,93 @@ class DatabaseRuntimePolicyTest {
                         + "'public.billing_launch_promotion_policy_revision', 'id'), 'USAGE')"))
             .isEqualTo("f");
 
+        denied(member, "SELECT count(*) FROM public.billing_launch_paid_promotion_claim");
+        denied(operator, "SELECT count(*) FROM public.billing_promotion_issuance_revision");
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v61.sql")));
+        execute(
+            member,
+            "SELECT id, program_code, action, effective_at, application_starts_at,"
+                + " application_ends_at, first_payment_discount_percent,"
+                + " free_months_after_first_payment, eligible_plan_codes, capacity,"
+                + " first_payment_deadline_at, exclude_special_targets, public_visible,"
+                + " public_title, public_description, proposed_by_operator_id, approved_at"
+                + " FROM public.billing_launch_paid_promotion_policy_revision WHERE false");
+        for (String hidden :
+            new String[] {
+              "internal_description", "evidence_reference", "approved_by_operator_id", "proposed_at"
+            }) {
+          denied(
+              member,
+              "SELECT " + hidden + " FROM public.billing_launch_paid_promotion_policy_revision");
+        }
+        denied(member, "SELECT count(*) FROM public.billing_promotion_issuance_revision");
+        execute(member, "SELECT * FROM public.billing_launch_paid_promotion_claim WHERE false");
+        execute(member, "SELECT * FROM public.billing_launch_paid_promotion_benefit WHERE false");
+        denied(member, "DELETE FROM public.billing_launch_paid_promotion_claim WHERE false");
+        denied(
+            member,
+            "UPDATE public.billing_launch_paid_promotion_benefit SET free_months = 0 WHERE false");
+        denied(
+            member,
+            "UPDATE public.billing_launch_paid_promotion_policy_revision SET capacity = 1"
+                + " WHERE false");
+        execute(
+            operator,
+            "SELECT * FROM public.billing_launch_paid_promotion_policy_revision WHERE false");
+        execute(operator, "SELECT * FROM public.billing_promotion_issuance_revision WHERE false");
+        execute(operator, "SELECT * FROM public.billing_launch_paid_promotion_claim WHERE false");
+        execute(operator, "SELECT * FROM public.billing_launch_paid_promotion_benefit WHERE false");
+        denied(
+            operator,
+            "UPDATE public.billing_launch_paid_promotion_claim SET program_code = 'X'"
+                + " WHERE false");
+        denied(operator, "DELETE FROM public.billing_launch_paid_promotion_benefit WHERE false");
+        denied(operator, "TRUNCATE TABLE public.billing_launch_paid_promotion_policy_revision");
+        denied(operator, "DELETE FROM public.billing_promotion_issuance_revision WHERE false");
+        for (Connection runtime : new Connection[] {member, operator}) {
+          for (String table :
+              new String[] {
+                "billing_launch_paid_promotion_withdrawal",
+                "billing_launch_paid_promotion_benefit_failure"
+              }) {
+            execute(runtime, "SELECT * FROM public." + table + " WHERE false");
+            denied(runtime, "DELETE FROM public." + table + " WHERE false");
+            denied(runtime, "UPDATE public." + table + " SET office_id = office_id WHERE false");
+          }
+          assertThat(
+                  read(
+                      runtime,
+                      "SELECT has_sequence_privilege(pg_get_serial_sequence("
+                          + "'public.billing_launch_paid_promotion_benefit_failure', 'id'),"
+                          + " 'USAGE')"))
+              .isEqualTo("t");
+        }
+        for (String table :
+            new String[] {
+              "billing_launch_paid_promotion_policy_revision", "billing_promotion_issuance_revision"
+            }) {
+          assertThat(
+                  read(
+                      operator,
+                      "SELECT has_sequence_privilege(pg_get_serial_sequence('public."
+                          + table
+                          + "', 'id'), 'USAGE')"))
+              .isEqualTo("t");
+          assertThat(
+                  read(
+                      member,
+                      "SELECT has_sequence_privilege(pg_get_serial_sequence('public."
+                          + table
+                          + "', 'id'), 'USAGE')"))
+              .isEqualTo("f");
+        }
+
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/rollback-v52.sql")));
         denied(member, "SELECT * FROM public.billing_flat_rate_contract");
+        denied(
+            member,
+            "SELECT program_code FROM public.billing_launch_paid_promotion_policy_revision");
+        denied(operator, "SELECT * FROM public.billing_launch_paid_promotion_benefit");
         denied(operator, "SELECT * FROM public.billing_launch_promotion_policy_revision");
       }
     }

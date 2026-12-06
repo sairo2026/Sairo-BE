@@ -78,11 +78,12 @@ SELECT COALESCE(max(version::int), 0),
        count(*) FILTER (WHERE version IN ('54', '55', '56')),
        count(*) FILTER (WHERE version = '57'),
        count(*) FILTER (WHERE script = 'V' || version || '__operator_trusted_devices.sql'),
+       count(*) FILTER (WHERE version = '61'),
        count(*) FILTER (WHERE version = '62')
 FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$';
 SQL
 )
-    IFS='|' read -r max_version commerce paid trusted representative <<<"${info}"
+    IFS='|' read -r max_version commerce paid trusted promotion representative <<<"${info}"
     if [ "${max_version}" -lt 52 ]; then
       echo "[split] V52 must be installed before the split grants" >&2
       exit 1
@@ -91,7 +92,7 @@ SQL
       echo "[split] V${max_version} is newer than the reviewed grants (V${COVERED_THROUGH}); add its grant script first" >&2
       exit 1
     fi
-    if { [ "${max_version}" -ge 53 ] && [ "${trusted}" != 1 ]; }       || { [ "${max_version}" -ge 54 ] && [ "${commerce}" != 3 ]; }       || { [ "${max_version}" -ge 57 ] && [ "${paid}" != 1 ]; }       || { [ "${max_version}" -ge 62 ] && [ "${representative}" != 1 ]; }; then
+    if { [ "${max_version}" -ge 53 ] && [ "${trusted}" != 1 ]; }       || { [ "${max_version}" -ge 54 ] && [ "${commerce}" != 3 ]; }       || { [ "${max_version}" -ge 57 ] && [ "${paid}" != 1 ]; }       || { [ "${max_version}" -ge 61 ] && [ "${promotion}" != 1 ]; }       || { [ "${max_version}" -ge 62 ] && [ "${representative}" != 1 ]; }; then
       echo "[split] the Flyway history is missing a version the grant scripts depend on" >&2
       exit 1
     fi
@@ -104,6 +105,9 @@ SQL
     fi
     if [ "${paid}" = 1 ]; then
       migrator < "${workdir}/apply-v57.sql"
+    fi
+    if [ "${promotion}" = 1 ]; then
+      migrator < "${workdir}/apply-v61.sql"
     fi
     if [ "${representative}" = 1 ]; then
       migrator < "${workdir}/apply-v62.sql"

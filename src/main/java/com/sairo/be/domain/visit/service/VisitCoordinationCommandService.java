@@ -55,6 +55,7 @@ public class VisitCoordinationCommandService {
   private final ManagingMemberDirectory memberDirectory;
   private final DeputyQuotaService deputyQuotaService;
   private final CoordinationAccess access;
+  private final DeputyAssignmentGate assignmentGate;
   private final Clock clock;
 
   public VisitCoordinationCommandService(
@@ -66,6 +67,7 @@ public class VisitCoordinationCommandService {
       ManagingMemberDirectory memberDirectory,
       DeputyQuotaService deputyQuotaService,
       CoordinationAccess access,
+      DeputyAssignmentGate assignmentGate,
       Clock clock) {
     this.coordinationRepository = coordinationRepository;
     this.candidateRepository = candidateRepository;
@@ -75,6 +77,7 @@ public class VisitCoordinationCommandService {
     this.memberDirectory = memberDirectory;
     this.deputyQuotaService = deputyQuotaService;
     this.access = access;
+    this.assignmentGate = assignmentGate;
     this.clock = clock;
   }
 
@@ -110,6 +113,8 @@ public class VisitCoordinationCommandService {
     for (Long propertyId : propertyIds) {
       properties.add(candidateAdmission.admit(principal, propertyId));
     }
+    assignmentGate.requireAssignedCustomer(principal, customerId, customer.customerId());
+    assignmentGate.requireAssignedProperties(principal, propertyIds);
 
     VisitCoordination coordination =
         coordinationRepository.saveAndFlush(
@@ -178,6 +183,10 @@ public class VisitCoordinationCommandService {
     for (VisitCandidateProperty candidate : sourceCandidates) {
       properties.add(candidateAdmission.admit(principal, candidate.getPropertyId()));
     }
+    assignmentGate.requireAssignedCustomer(
+        principal, source.getCustomerId(), customer.customerId());
+    assignmentGate.requireAssignedProperties(
+        principal, sourceCandidates.stream().map(VisitCandidateProperty::getPropertyId).toList());
     VisitCoordination coordination =
         coordinationRepository.saveAndFlush(
             VisitCoordination.open(

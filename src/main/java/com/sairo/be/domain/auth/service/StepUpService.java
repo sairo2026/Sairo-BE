@@ -6,6 +6,7 @@ import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StepUpState;
+import com.sairo.be.global.support.SecurityEventLog;
 import com.sairo.be.global.support.TimeRules;
 import jakarta.servlet.http.HttpSession;
 import java.time.Instant;
@@ -44,6 +45,7 @@ public class StepUpService {
     }
     if (!passwordHasher.matches(password, user.getPasswordHash())) {
       attemptGuard.recordFailure(user.getEmail());
+      SecurityEventLog.of(SecurityEventLog.Type.STEP_UP_FAILED).log();
       throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
     }
     attemptGuard.reset(user.getEmail());

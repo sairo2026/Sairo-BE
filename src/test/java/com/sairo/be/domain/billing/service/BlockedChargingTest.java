@@ -173,6 +173,7 @@ class BlockedChargingTest {
             mock(BillingNoticeDispatcher.class),
             liveGuard(false),
             mock(LateApprovalRefunds.class),
+            mock(LaunchPaidPromotionBenefits.class),
             CLOCK);
 
     assertThatThrownBy(() -> service.charge(1L))

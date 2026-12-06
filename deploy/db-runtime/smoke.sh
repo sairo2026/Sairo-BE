@@ -91,6 +91,39 @@ if [[ $paid_conversion_migration == 1 ]]; then
 else
     echo "ACL_SKIP V57 is not present in this image"
 fi
+launch_paid_migration=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '61'")
+if [[ $launch_paid_migration == 1 ]]; then
+    migrator < "$workdir/apply-v61.sql"
+    sql sairo_member_runtime isolated-member -c \
+        "SELECT id, program_code, action, application_starts_at, application_ends_at, first_payment_discount_percent, free_months_after_first_payment, eligible_plan_codes, capacity, first_payment_deadline_at, public_visible, public_title, public_description FROM public.billing_launch_paid_promotion_policy_revision LIMIT 0; SELECT count(*) FROM public.billing_launch_paid_promotion_claim; SELECT count(*) FROM public.billing_launch_paid_promotion_benefit; SELECT count(*) FROM public.billing_launch_paid_promotion_withdrawal; SELECT count(*) FROM public.billing_launch_paid_promotion_benefit_failure" >/dev/null
+    for hidden in internal_description evidence_reference approved_by_operator_id proposed_at; do
+        if sql sairo_member_runtime isolated-member -c \
+            "SELECT $hidden FROM public.billing_launch_paid_promotion_policy_revision LIMIT 0" >/dev/null 2>&1; then
+            echo "Unexpected member access to billing_launch_paid_promotion_policy_revision.$hidden" >&2
+            exit 1
+        fi
+    done
+    if sql sairo_member_runtime isolated-member -c \
+        "SELECT count(*) FROM public.billing_promotion_issuance_revision" >/dev/null 2>&1; then
+        echo "Unexpected member access to billing_promotion_issuance_revision" >&2
+        exit 1
+    fi
+    sql sairo_operator_runtime isolated-operator -c \
+        "SELECT internal_description FROM public.billing_launch_paid_promotion_policy_revision LIMIT 0; SELECT count(*) FROM public.billing_promotion_issuance_revision; SELECT count(*) FROM public.billing_launch_paid_promotion_claim; SELECT count(*) FROM public.billing_launch_paid_promotion_benefit; SELECT count(*) FROM public.billing_launch_paid_promotion_withdrawal; SELECT count(*) FROM public.billing_launch_paid_promotion_benefit_failure" >/dev/null
+    for durable in billing_launch_paid_promotion_withdrawal billing_launch_paid_promotion_benefit_failure; do
+        for runtime in member operator; do
+            if sql "sairo_${runtime}_runtime" "isolated-$runtime" -c \
+                "DELETE FROM public.$durable WHERE false" >/dev/null 2>&1; then
+                echo "Unexpected $runtime delete access to $durable" >&2
+                exit 1
+            fi
+        done
+    done
+    echo "ACL_PASS V61 launch paid promotion tables are granted to the intended runtimes only"
+else
+    echo "ACL_SKIP V61 is not present in this image"
+fi
 representative_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '62'")
 if [[ $representative_migration == 1 ]]; then

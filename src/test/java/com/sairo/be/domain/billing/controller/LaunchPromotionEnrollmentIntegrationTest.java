@@ -127,6 +127,52 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void anActivatedGeneralEnrollmentStaysActiveAfterTheGeneralPolicyIsPaused() {
+    var owner = staff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    Instant joinedAt = Instant.parse("2026-12-06T15:10:00Z");
+    Instant availableAt = joinedAt.plusSeconds(86400);
+    recordVerifiedRegistration(owner, joinedAt);
+    var ready =
+        new LaunchPromotionEnrollmentService(
+            jdbcClient, Clock.fixed(availableAt, ZoneOffset.UTC), true, availableAt.toString());
+    transactionTemplate.executeWithoutResult(tx -> ready.activateDue(availableAt));
+    var before = enrollments.findByOffice(officeId).orElseThrow();
+    assertThat(before.status()).isEqualTo(Status.ACTIVATED);
+
+    // 대표 지시로 일반 무료 혜택의 신규 발급을 중지해도 이미 활성화된 혜택은 그대로다.
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_launch_promotion_policy_revision DISABLE TRIGGER USER");
+    try {
+      jdbcTemplate.update(
+          """
+          INSERT INTO billing_launch_promotion_policy_revision
+              (action, effective_at, joined_from, joined_through, free_months, evidence_reference,
+               proposed_at, approved_at)
+          SELECT 'PAUSE', greatest(now(), effective_at + interval '1 millisecond'), joined_from,
+                 joined_through, free_months, 'REPRESENTATIVE_DIRECTIVE_20261206', now(), now()
+            FROM billing_launch_promotion_policy_revision WHERE id = 1
+          """);
+    } finally {
+      jdbcTemplate.execute(
+          "ALTER TABLE billing_launch_promotion_policy_revision ENABLE TRIGGER USER");
+    }
+    transactionTemplate.executeWithoutResult(tx -> ready.activateDue(availableAt.plusSeconds(60)));
+
+    var after = enrollments.findByOffice(officeId).orElseThrow();
+    assertThat(after.status()).isEqualTo(Status.ACTIVATED);
+    assertThat(after.offer()).isEqualTo(Offer.GENERAL);
+    assertThat(after.startsAt()).isEqualTo(before.startsAt());
+    assertThat(after.endsAt()).isEqualTo(before.endsAt());
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_promotion_enrollment WHERE office_id = ?"
+                    + " AND status = 'ACTIVATED'",
+                officeId))
+        .isEqualTo(1);
+  }
+
+  @Test
   void generalWindowStopsAtTheApprovedCapacityAndTheDatabaseRejectsOverflow() {
     var proposer = operator("Capacity proposer", OperatorRole.OPS);
     var approver = operator("Capacity approver", OperatorRole.BILLING);
@@ -139,7 +185,7 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
                 (action, effective_at, joined_from, joined_through, free_months, evidence_reference,
                  capacity, proposed_by_operator_id, proposed_at, approved_by_operator_id, approved_at)
             VALUES ('EXTEND', '2026-12-06 15:01:00+00', '2026-12-07', '2027-03-31', 3,
-                    'TEST-CAPACITY', 1, ?, now() - interval '2 hours', ?, now() - interval '1 hour')
+                    'TEST-CAPACITY', 1, ?, '2026-12-06 14:00:00+00', ?, '2026-12-06 14:30:00+00')
             RETURNING id
             """,
             Long.class,

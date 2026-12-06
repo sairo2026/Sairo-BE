@@ -333,6 +333,7 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED=\(allowed("launchTrialEntitlementEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=\(allowed("flatRatePaidConversionEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=\(allowed("flatRateGeneralFirstPaidEnabled"))",
+  "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=\(allowed("launchPaidPromotionEnabled"))",
   "SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=\(promotion_available_at)"
 ' <<<"${APP_SECRETS_JSON}")
 SAIRO_DB_RUNTIME_SPLIT=$(jq -r '
@@ -387,7 +388,13 @@ if [[ -n "${SAIRO_CLIENT_IP_EDGE_TOKEN}" && ! "${SAIRO_CLIENT_IP_EDGE_TOKEN}" =~
   exit 1
 fi
 REDIS_PASSWORD=$(jq -r '.redisPassword // "" | tostring' <<<"${APP_SECRETS_JSON}")
-if [[ -n "${REDIS_PASSWORD}" && ! "${REDIS_PASSWORD}" =~ ^[A-Za-z0-9_-]{32,}$ ]]; then
+# Redis holds session state and must never run unauthenticated. Refuse before any
+# env file is written or container is touched so the running slot stays as it is.
+if [[ -z "${REDIS_PASSWORD}" ]]; then
+  echo "[deploy] redisPassword is required in the app secrets; Redis must not run without authentication" >&2
+  exit 1
+fi
+if [[ ! "${REDIS_PASSWORD}" =~ ^[A-Za-z0-9_-]{32,}$ ]]; then
   echo "[deploy] redisPassword must be at least 32 characters of letters, digits, underscore or hyphen" >&2
   exit 1
 fi
