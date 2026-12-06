@@ -18,7 +18,11 @@ class DemoIdentitySeederDatabaseGuardTest {
 
   private DemoIdentitySeeder seeder(String marker) {
     return new DemoIdentitySeeder(
-        repository, mock(TotpService.class), mock(TextCipher.class), mock(TextCipher.class), marker);
+        repository,
+        mock(TotpService.class),
+        mock(TextCipher.class),
+        mock(TextCipher.class),
+        marker);
   }
 
   @Test
@@ -29,11 +33,12 @@ class DemoIdentitySeederDatabaseGuardTest {
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("not a demo database");
 
-    verify(repository, never()).insertOperator(
-        org.mockito.ArgumentMatchers.any(),
-        org.mockito.ArgumentMatchers.any(),
-        org.mockito.ArgumentMatchers.any(),
-        org.mockito.ArgumentMatchers.any(),
-        org.mockito.ArgumentMatchers.any());
+    verify(repository, never())
+        .insertOperator(
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any());
   }
 }
