@@ -46,6 +46,7 @@ import tools.jackson.databind.ObjectMapper;
 public class FlatRatePaidConversionService {
 
   public static final String STATEMENT_VERSION = "FLAT_RATE_PAID_CONVERSION_V1";
+  public static final String RECONSENT_STATEMENT_VERSION = "FLAT_RATE_PAID_RECONSENT_V1";
   private static final String OPERATION = "POST /api/subscriptions/flat-rate-paid-conversion";
 
   private final JdbcClient jdbc;
@@ -110,8 +111,8 @@ public class FlatRatePaidConversionService {
         customers.findByOfficeId(owner.officeId()).filter(BillingCustomer::hasBillingKey);
     boolean cardReady = customer.isPresent() && chargeable(customer.get());
     String planName = planName(contract.planCode());
-    String statement = statement(planName, contract);
     boolean paidStatus = paidStatus(subscription);
+    String statement = statement(planName, contract, paidStatus);
     State state;
     if (subscription.getStatus() == SubscriptionStatus.TRIAL
         || chargeNotBefore == null
@@ -139,10 +140,9 @@ public class FlatRatePaidConversionService {
         contract.termsVersion(),
         toDisplayOffset(chargeNotBefore),
         cardReady,
-        customer.map(c -> c.billingKeyProvenance().environment().name()).orElse(null),
         statement,
         FlatRateContractService.sha256(statement),
-        STATEMENT_VERSION,
+        statementVersion(paidStatus),
         consent.map(PaidConsent::recordedAt).map(r -> toDisplayOffset(r)).orElse(null),
         state == State.CONSENTED,
         true);
@@ -202,7 +202,8 @@ public class FlatRatePaidConversionService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     String planName = planName(contract.planCode());
-    String statement = statement(planName, contract);
+    boolean reconsent = paidStatus(subscription);
+    String statement = statement(planName, contract, reconsent);
     if (request.monthlyAmountWon() != contract.monthlyAmountWon()
         || request.vatAmountWon() != contract.vatAmountWon()
         || request.memberLimit() != contract.memberLimit()
@@ -266,7 +267,7 @@ public class FlatRatePaidConversionService {
         .param("agreement", agreement.getId())
         .param("legacy", legacy.getId())
         .param("environment", customer.billingKeyProvenance().environment().name())
-        .param("version", STATEMENT_VERSION)
+        .param("version", statementVersion(reconsent))
         .param("statement", statement)
         .param("hash", FlatRateContractService.sha256(statement))
         .param("notBefore", Timestamp.from(chargeNotBefore))
@@ -338,7 +339,24 @@ public class FlatRatePaidConversionService {
         : SubscriptionPlan.TEAM;
   }
 
-  static String statement(String planName, FlatRateTerms contract) {
+  static String statementVersion(boolean reconsent) {
+    return reconsent ? RECONSENT_STATEMENT_VERSION : STATEMENT_VERSION;
+  }
+
+  static String statement(String planName, FlatRateTerms contract, boolean reconsent) {
+    if (reconsent) {
+      return String.format(
+          Locale.KOREA,
+          "%s 정액 요금제(업무 이용 정원 %d명)를 이미 이용 중인 사무소입니다. 대표 변경 등으로 철회된 구독 구매 동의를 다시 받습니다."
+              + " 요금과 정원은 그대로이며 월 이용료는 %,d원(부가가치세 %,d원 포함)입니다. 이 동의만으로 결제가 실행되지는 않으며,"
+              + " 이후에도 등록한 카드로 한 달 단위 자동 갱신 결제가 같은 금액으로 이어집니다. 해지는 구독 화면에서 언제든 예약할 수"
+              + " 있습니다. 구독 구매 약관 %s에 동의합니다.",
+          planName,
+          contract.memberLimit(),
+          contract.monthlyAmountWon(),
+          contract.vatAmountWon(),
+          contract.termsVersion());
+    }
     return String.format(
         Locale.KOREA,
         "%s 정액 요금제(업무 이용 정원 %d명)로 유료 이용을 직접 선택해 시작합니다. 월 이용료는 %,d원(부가가치세 %,d원 포함)이며,"
@@ -426,7 +444,6 @@ public class FlatRatePaidConversionService {
       String termsVersion,
       OffsetDateTime chargeNotBefore,
       boolean cardReady,
-      String cardEnvironment,
       String statement,
       String statementHash,
       String statementVersion,
@@ -448,7 +465,6 @@ public class FlatRatePaidConversionService {
           null,
           null,
           false,
-          null,
           null,
           null,
           STATEMENT_VERSION,

@@ -23,6 +23,7 @@ import com.sairo.be.domain.billing.service.FlatRatePaidConversionService.State;
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy.Offer;
 import com.sairo.be.domain.billing.service.PromotionService;
+import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
 import com.sairo.be.domain.office.entity.Office;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.BusinessException;
@@ -112,6 +113,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
   @Autowired private BillingJobService billingJob;
   @Autowired private DirectPaymentService directPayment;
   @Autowired private ConsentWithdrawals consentWithdrawals;
+  @Autowired private SubscriptionCurrentService subscriptionCurrent;
   @Autowired private SubscriptionRepository subscriptionRepository;
   @Autowired private FlatRatePaidConversionService conversions;
   @Autowired private StubPaymentGateway paymentGateway;
@@ -602,6 +604,9 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
     assertThat(paymentGateway.charges()).isEmpty();
     assertThat(conversions.status(principal).state()).isEqualTo(State.CONSENTED);
+    var current = subscriptionCurrent.current(principal);
+    assertThat(current.nextChargeAmount()).isEqualTo(39000L);
+    assertThat(current.readiness().hasValidConsent()).isTrue();
     assertPostgresRejects(
         () -> jdbcTemplate.update("UPDATE billing_flat_rate_paid_consent SET statement_text = 'x'"),
         "55000",
@@ -675,9 +680,16 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
         .isTrue();
     Conversion again = conversions.status(principal);
     assertThat(again.state()).isEqualTo(State.READY_FOR_CONSENT);
+    assertThat(again.statementVersion()).isEqualTo("FLAT_RATE_PAID_RECONSENT_V1");
+    assertThat(again.statement()).contains("이미 이용 중인 사무소", "39,000원");
     assertThat(conversions.consent(principal, consentRequest(again), null).state())
         .isEqualTo(State.PAID);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(2);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_flat_rate_paid_consent WHERE statement_version ="
+                    + " 'FLAT_RATE_PAID_RECONSENT_V1'"))
+        .isEqualTo(1);
   }
 
   @Test

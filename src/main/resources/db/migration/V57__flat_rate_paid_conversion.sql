@@ -8,7 +8,7 @@ CREATE TABLE billing_flat_rate_paid_consent (
     terms_agreement_id bigint NOT NULL UNIQUE REFERENCES terms_agreement(id),
     purchase_consent_id bigint NOT NULL UNIQUE REFERENCES subscription_purchase_consent(id),
     billing_key_environment text NOT NULL CHECK (billing_key_environment IN ('TEST', 'LIVE')),
-    statement_version text NOT NULL CHECK (statement_version = 'FLAT_RATE_PAID_CONVERSION_V1'),
+    statement_version text NOT NULL CHECK (statement_version IN ('FLAT_RATE_PAID_CONVERSION_V1', 'FLAT_RATE_PAID_RECONSENT_V1')),
     statement_text text NOT NULL CHECK (length(statement_text) BETWEEN 1 AND 2000),
     statement_hash char(64) NOT NULL,
     charge_not_before timestamptz NOT NULL,
