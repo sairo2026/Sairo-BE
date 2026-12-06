@@ -53,9 +53,9 @@ public class PropertyAccessApprovalController {
   @Operation(
       summary = "출입승인 등록",
       description =
-          "승인 역할을 생략하면 대표 승인자다. 같은 기간 유효한 대표 승인자가 있으면 409다. 연락처는 정규화해 해시를 함께 저장하고 해시는 응답에 없다.")
+          "승인 역할을 생략하면 대표 승인자다. 같은 기간 유효한 대표 승인자가 있으면 409다. 연락처는 정규화해 해시를 함께 저장하고 해시는 응답에 없다. 대표와 소속공인중개사만 등록한다.")
   @PostMapping
-  @RequiresAccess(AccessPermission.STAFF)
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   @ResponseStatus(HttpStatus.CREATED)
   public AccessApprovalResponse register(
       @PathVariable Long propertyId,

@@ -24,12 +24,14 @@ import com.sairo.be.global.port.PgAccess;
 import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.SecurityEventLog;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Profile;
@@ -69,6 +71,7 @@ public class BillingChargeService {
   private final BillingNoticeDispatcher noticeDispatcher;
   private final LiveChargingGuard liveChargingGuard;
   private final LateApprovalRefunds lateApprovalRefunds;
+  private final LaunchPaidPromotionBenefits launchPaidPromotionBenefits;
   private final Clock clock;
 
   public BillingChargeService(
@@ -86,6 +89,7 @@ public class BillingChargeService {
       BillingNoticeDispatcher noticeDispatcher,
       LiveChargingGuard liveChargingGuard,
       LateApprovalRefunds lateApprovalRefunds,
+      LaunchPaidPromotionBenefits launchPaidPromotionBenefits,
       Clock clock) {
     this.invoiceRepository = invoiceRepository;
     this.attemptRepository = attemptRepository;
@@ -101,6 +105,7 @@ public class BillingChargeService {
     this.noticeDispatcher = noticeDispatcher;
     this.liveChargingGuard = liveChargingGuard;
     this.lateApprovalRefunds = lateApprovalRefunds;
+    this.launchPaidPromotionBenefits = launchPaidPromotionBenefits;
     this.clock = clock;
   }
 
@@ -113,6 +118,7 @@ public class BillingChargeService {
       if (prepared.route().provenance().conflictsWithReportedMerchant(result.merchantId())) {
         log.error(
             "결제 승인 응답의 상점이 청구 출처와 달라 확인 중으로 둡니다. invoiceId={} reason=merchant_mismatch", invoiceId);
+        SecurityEventLog.of(SecurityEventLog.Type.PG_MERCHANT_MISMATCH).invoiceId(invoiceId).log();
         result = new PaymentResult(PaymentStatus.VERIFYING, result.paymentKey(), null);
       }
       if (result.status() == PaymentStatus.VERIFYING) {
@@ -126,8 +132,28 @@ public class BillingChargeService {
       result = new PaymentResult(PaymentStatus.VERIFYING, null, null);
     }
     PaymentResult finalResult = result;
-    return transactionTemplate.execute(
-        status -> apply(invoiceId, prepared.attemptId(), finalResult));
+    return applyNoticingBenefitFailure(
+        invoiceId,
+        finalResult,
+        () ->
+            transactionTemplate.execute(
+                status -> apply(invoiceId, prepared.attemptId(), finalResult)));
+  }
+
+  /**
+   * 승인된 결제의 반영이 실패하면 반영 전체가 되돌아가 청구서는 처리 중으로 남고 기존 복구·결과 확인이 다시 반영한다. 그 결제가 출시 유료 프로모션 첫 할인 결제이면 혜택
+   * 기록 실패를 별도로 남겨 운영 경보가 알리게 한다. 원래 오류는 그대로 던진다.
+   */
+  private ChargeOutcome applyNoticingBenefitFailure(
+      Long invoiceId, PaymentResult result, Supplier<ChargeOutcome> applying) {
+    try {
+      return applying.get();
+    } catch (RuntimeException e) {
+      if (result.status() == PaymentStatus.SUCCEEDED) {
+        launchPaidPromotionBenefits.recordFailureIfPromotion(invoiceId, e);
+      }
+      throw e;
+    }
   }
 
   /**
@@ -212,21 +238,27 @@ public class BillingChargeService {
       return Optional.empty();
     }
     return Optional.ofNullable(
-        transactionTemplate.execute(
-            status -> {
-              // 잠금을 먼저 잡고 시도를 읽어야 다른 작업자가 방금 확정한 상태를 본다.
-              Long subscriptionId =
-                  queryRepository
-                      .findInvoiceSubscriptionId(invoiceId)
-                      .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-              advisoryLock.lockForTransaction("billing:subscription:" + subscriptionId);
-              Long attemptId =
-                  attemptRepository
-                      .findFirstByInvoiceIdOrderByAttemptNoDesc(invoiceId)
-                      .map(BillingChargeAttempt::getId)
-                      .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-              return apply(invoiceId, attemptId, result);
-            }));
+        applyNoticingBenefitFailure(
+            invoiceId,
+            result,
+            () ->
+                transactionTemplate.execute(
+                    status -> {
+                      // 잠금을 먼저 잡고 시도를 읽어야 다른 작업자가 방금 확정한 상태를 본다.
+                      Long subscriptionId =
+                          queryRepository
+                              .findInvoiceSubscriptionId(invoiceId)
+                              .orElseThrow(
+                                  () -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+                      advisoryLock.lockForTransaction("billing:subscription:" + subscriptionId);
+                      Long attemptId =
+                          attemptRepository
+                              .findFirstByInvoiceIdOrderByAttemptNoDesc(invoiceId)
+                              .map(BillingChargeAttempt::getId)
+                              .orElseThrow(
+                                  () -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+                      return apply(invoiceId, attemptId, result);
+                    })));
   }
 
   private Prepared prepare(Long invoiceId) {
@@ -354,6 +386,8 @@ public class BillingChargeService {
           lateApprovalRefunds.requestIfMissing(invoice, attempt.getId(), now);
         } else {
           transitions.onPaid(subscription, invoice);
+          // 출시 유료 프로모션 첫 할인 결제면 같은 트랜잭션에서 혜택 일정을 기록하고 무료 기간 끝까지 이용 기간을 늘린다.
+          launchPaidPromotionBenefits.recordOnPaid(subscription, invoice, now);
         }
       }
       case FAILED -> {

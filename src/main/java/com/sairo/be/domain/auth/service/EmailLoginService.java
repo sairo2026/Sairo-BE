@@ -7,6 +7,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.RequestRateLimiter;
+import com.sairo.be.global.support.SecurityEventLog;
 import com.sairo.be.global.web.ClientRequestInfo;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -83,6 +84,7 @@ public class EmailLoginService {
 
   private PasswordAttemptGuard.FailureState recordFailure(String email, AppUser user) {
     PasswordAttemptGuard.FailureState state = attemptGuard.recordFailureState(email);
+    SecurityEventLog.of(SecurityEventLog.Type.LOGIN_FAILURE).log();
     if (user != null) {
       user.recordLoginFailure(user.getFailedLoginCount() + 1, state.lockedUntil());
     }

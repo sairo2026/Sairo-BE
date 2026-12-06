@@ -188,6 +188,7 @@ APP_SECRETS = {
     "authUnsubscribeSecret": "k",
     "authKakaoKeyEncryptionSecret": "k",
     "billingKeyEncryptionSecret": "k",
+    "redisPassword": "Zy9_-" * 8,
 }
 
 
@@ -573,6 +574,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=", lines)
 
     def test_billing_launch_controls_accept_explicit_policy_without_enabling_charges(self):
@@ -588,6 +590,7 @@ class DeployScriptTests(unittest.TestCase):
                 "launchTrialEntitlementEnabled": True,
                 "flatRatePaidConversionEnabled": True,
                 "flatRateGeneralFirstPaidEnabled": True,
+                "launchPaidPromotionEnabled": True,
                 "launchPromotionServiceAvailableAt": "2026-12-07T00:00:00Z",
             },
         )
@@ -603,6 +606,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=true", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_CHARGING_STARTED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=2026-12-07T00:00:00Z", lines)
 
@@ -612,6 +616,7 @@ class DeployScriptTests(unittest.TestCase):
             ("flatRateContractConfirmationEnabled", "true", "flatRateContractConfirmationEnabled must be a boolean"),
             ("flatRatePaidConversionEnabled", "true", "flatRatePaidConversionEnabled must be a boolean"),
             ("flatRateGeneralFirstPaidEnabled", "true", "flatRateGeneralFirstPaidEnabled must be a boolean"),
+            ("launchPaidPromotionEnabled", "true", "launchPaidPromotionEnabled must be a boolean"),
             ("launchPromotionServiceAvailableAt", True, "must be a UTC instant"),
         )
         for field, value, message in cases:
@@ -822,18 +827,22 @@ class DeployScriptTests(unittest.TestCase):
             mode = (self.deploy_dir / "env" / "redis.env").stat().st_mode & 0o777
             self.assertEqual(mode, 0o600)
 
-    def test_missing_redis_password_writes_nothing_and_clears_old_value(self):
+    def test_missing_or_empty_redis_password_is_refused_before_anything_changes(self):
         self.set_healthy(NEW_TAG)
         (self.deploy_dir / "env").mkdir()
         (self.deploy_dir / "env" / "redis.env").write_text("REDIS_PASSWORD=stale\n", encoding="utf-8")
+        without = {k: v for k, v in APP_SECRETS.items() if k != "redisPassword"}
+        for secrets in (without, {**APP_SECRETS, "redisPassword": ""}, {**APP_SECRETS, "redisPassword": None}):
+            with self.subTest(secrets=secrets.get("redisPassword", "<absent>")):
+                self.write_secret("sairo_be_app-secrets", secrets)
 
-        result = self.run_deploy()
+                result = self.run_deploy()
 
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.read_redis_env(), [])
-        self.assertFalse(
-            any("REDIS_PASSWORD" in line for line in self.read_env_lines())
-        )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("redisPassword is required", result.stderr)
+                self.assertEqual(self.read_redis_env(), ["REDIS_PASSWORD=stale"])
+                self.assertNotIn("up -d", self.docker_log())
+                self.assertNotIn("run --rm migrate", self.docker_log())
 
     def test_weak_or_unsafe_redis_password_is_rejected_without_echo(self):
         for value in ("short", "a" * 31, "a" * 31 + " ", "a" * 31 + "$", "a" * 31 + "\n"):
@@ -2098,6 +2107,21 @@ class ApiSlotComposeTests(unittest.TestCase):
         }
         self.assertEqual(ports["api"], [("127.0.0.1", 8080, 8080)])
         self.assertEqual(ports["api-alt"], [("127.0.0.1", 8081, 8080)])
+
+    def test_app_services_drop_capabilities_and_forbid_privilege_gain(self):
+        services = self.rendered("--profile", "db-split", "--profile", "migration")
+
+        for name in ("api", "api-alt", "api-ops", "migrate"):
+            with self.subTest(service=name):
+                self.assertEqual(services[name]["cap_drop"], ["ALL"])
+                self.assertEqual(services[name]["security_opt"], ["no-new-privileges:true"])
+                self.assertNotIn("cap_add", services[name])
+                self.assertNotIn("privileged", services[name])
+
+    def test_scanner_image_is_pinned_by_digest(self):
+        image = self.rendered()["scanner"]["image"]
+
+        self.assertRegex(image, r"^clamav/clamav:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$")
 
     def test_slots_share_runtime_settings_and_allow_graceful_shutdown(self):
         services = self.rendered()

@@ -21,6 +21,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.ApproverAuthentication;
 import com.sairo.be.global.security.ApproverPrincipal;
 import com.sairo.be.global.security.ApproverSessionManager;
+import com.sairo.be.global.security.TrustedOriginPolicy;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.support.TimeRules;
@@ -58,16 +59,19 @@ public class ApproverAccountController {
   private final ApproverAccountService accountService;
   private final ApproverConditionBulkService bulkService;
   private final ApproverSessionManager sessionManager;
+  private final TrustedOriginPolicy originPolicy;
 
   public ApproverAccountController(
       ApproverOtpService otpService,
       ApproverAccountService accountService,
       ApproverConditionBulkService bulkService,
-      ApproverSessionManager sessionManager) {
+      ApproverSessionManager sessionManager,
+      TrustedOriginPolicy originPolicy) {
     this.otpService = otpService;
     this.accountService = accountService;
     this.bulkService = bulkService;
     this.sessionManager = sessionManager;
+    this.originPolicy = originPolicy;
   }
 
   @Operation(
@@ -87,6 +91,7 @@ public class ApproverAccountController {
   @RequiresAccess(AccessPermission.PUBLIC)
   public ResponseEntity<ApproverSessionResponse> verify(
       @RequestBody JsonNode body, HttpServletRequest request, HttpServletResponse response) {
+    originPolicy.requireTrustedOrigin(request);
     Verified verified = otpService.verify(body, sessionProfileId(), ip(request));
     Instant issuedAt;
     Instant reauthUntil = null;

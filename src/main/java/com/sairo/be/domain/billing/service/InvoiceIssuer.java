@@ -7,9 +7,11 @@ import com.sairo.be.domain.billing.entity.SubscriptionPurchaseConsent;
 import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.FlatRateTerms;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchPaidPromotionTerms;
 import com.sairo.be.domain.billing.repository.PromotionRepository;
 import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -46,6 +48,15 @@ public class InvoiceIssuer {
   public boolean flatRateConsentMissing(Subscription subscription) {
     return queryRepository.hasFlatRateContract(subscription.getOfficeId())
         && !queryRepository.latestConsentIsFlatRatePaid(subscription.getId());
+  }
+
+  public boolean awaitsLaunchPaidPromotionFirstPayment(Long officeId) {
+    return queryRepository.awaitsLaunchPaidPromotionFirstPayment(officeId);
+  }
+
+  /** 출시 유료 프로모션 신청 기간 안에서 아직 신청할 수 있는 사무소인지 본다. */
+  public boolean launchPaidPromotionApplicable(Long officeId, Instant now) {
+    return queryRepository.launchPaidPromotionApplicable(officeId, now);
   }
 
   public Optional<BillingInvoice> issue(
@@ -109,6 +120,28 @@ public class InvoiceIssuer {
     }
     FlatRateTerms terms = found.get();
     long amount = terms.monthlyAmountWon();
+    long vat = terms.vatAmountWon();
+    String priceVersion = "FLAT-" + terms.planCode() + "-" + terms.priceRevision();
+    if (LaunchPaidPromotionService.KIND.equals(terms.kind())) {
+      Optional<LaunchPaidPromotionTerms> promotion =
+          queryRepository.findLaunchPaidPromotionTerms(officeId);
+      if (promotion.isEmpty()) {
+        return Optional.empty();
+      }
+      if (promotion.get().benefitRecorded()) {
+        // 무료 개월에는 청구서를 만들지 않는다. 정상 요금 갱신은 무료 기간 끝부터다.
+        if (periodStart.isBefore(promotion.get().freePeriodEndsAt())) {
+          return Optional.empty();
+        }
+      } else {
+        // 첫 할인 결제는 첫 결제 시각부터 한 달(KST 달력)이다. DB 검사와 같은 경계를 쓰도록 마이크로초로 맞춘다.
+        amount = promotion.get().firstPaymentAmountWon();
+        vat = promotion.get().firstPaymentVatAmountWon();
+        priceVersion = priceVersion + "-LPP" + promotion.get().discountPercent();
+        periodStart = periodStart.truncatedTo(ChronoUnit.MICROS);
+        periodEnd = BillingPeriods.boundary(periodStart, 1);
+      }
+    }
     BillingChargeService.requireSupportedPgAmount(amount);
     if (context.billableMembers(officeId) > terms.memberLimit()) {
       return Optional.empty();
@@ -132,14 +165,14 @@ public class InvoiceIssuer {
                 periodEnd,
                 amount,
                 terms.memberLimit(),
-                "FLAT-" + terms.planCode() + "-" + terms.priceRevision(),
+                priceVersion,
                 consentChecker.consentVersion(consent.get()).orElse(null),
                 consent.get().getAmountLimit(),
                 consent.get().getRecordedAt(),
                 consent.get().getId(),
                 dueAt,
-                amount - terms.vatAmountWon(),
-                terms.vatAmountWon(),
+                amount - vat,
+                vat,
                 terms.vatRateBp(),
                 queryRepository.findPublishedSupplierVersion().orElse(null)));
     return Optional.of(invoiceRepository.saveAndFlush(invoice));

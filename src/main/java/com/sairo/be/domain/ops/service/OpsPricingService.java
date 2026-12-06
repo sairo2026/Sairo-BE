@@ -35,6 +35,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.RepresentativeAuthority;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
@@ -73,6 +74,7 @@ public class OpsPricingService {
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
   private final AdvisoryLock advisoryLock;
+  private final RepresentativeAuthority representatives;
   private final Clock clock;
 
   public OpsPricingService(
@@ -82,6 +84,7 @@ public class OpsPricingService {
       OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
       AdvisoryLock advisoryLock,
+      RepresentativeAuthority representatives,
       Clock clock) {
     this.pricing = pricing;
     this.noticeIssuer = noticeIssuer;
@@ -89,6 +92,7 @@ public class OpsPricingService {
     this.accounts = accounts;
     this.auditLog = auditLog;
     this.advisoryLock = advisoryLock;
+    this.representatives = representatives;
     this.clock = clock;
   }
 
@@ -203,7 +207,7 @@ public class OpsPricingService {
   public AgreementApproveResponse approve(long operatorId, long agreementId, String ifMatch) {
     long expected = IfMatchVersion.parse(ifMatch);
     AgreementRow row = pricing.lockAgreement(agreementId).orElseThrow(OpsPricingService::notFound);
-    if (row.createdByOperatorId() == operatorId) {
+    if (row.createdByOperatorId() == operatorId && !representatives.holds(operatorId)) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     if (!accounts.isActiveWithRole(operatorId, OperatorRole.BILLING)) {
@@ -224,6 +228,14 @@ public class OpsPricingService {
     long approved = pricing.countApproved(event.id());
     if (event.maxOffices() != null && approved >= event.maxOffices()) {
       throw new BusinessException(ErrorCode.START_CUSTOMER_QUOTA_EXCEEDED);
+    }
+    if (!representatives.permitsDecision(
+        operatorId,
+        "START_CUSTOMER_AGREEMENT_APPROVED",
+        "START_CUSTOMER_AGREEMENT",
+        agreementId,
+        row.createdByOperatorId())) {
+      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     pricing.approve(agreementId, operatorId, now);
     Optional<SubscriptionState> before = pricing.subscription(row.officeId());

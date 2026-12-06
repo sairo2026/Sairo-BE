@@ -33,6 +33,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
+import com.sairo.be.global.security.RepresentativeAuthority;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.TimeRules;
@@ -71,6 +72,7 @@ public class OpsTrialPriceService {
   private final OpsAuditLogRepository auditLog;
   private final AdvisoryLock advisoryLock;
   private final OperatorStepUpState stepUp;
+  private final RepresentativeAuthority representatives;
   private final Clock clock;
 
   public OpsTrialPriceService(
@@ -79,12 +81,14 @@ public class OpsTrialPriceService {
       OpsAuditLogRepository auditLog,
       AdvisoryLock advisoryLock,
       OperatorStepUpState stepUp,
+      RepresentativeAuthority representatives,
       Clock clock) {
     this.repository = repository;
     this.accounts = accounts;
     this.auditLog = auditLog;
     this.advisoryLock = advisoryLock;
     this.stepUp = stepUp;
+    this.representatives = representatives;
     this.clock = clock;
   }
 
@@ -172,7 +176,7 @@ public class OpsTrialPriceService {
       long operatorId, long scheduleId, HttpSession session) {
     PriceRow row = repository.lockPrice(scheduleId).orElseThrow(OpsTrialPriceService::notFound);
     stepUp.require(session);
-    if (row.createdByOperatorId() == operatorId) {
+    if (row.createdByOperatorId() == operatorId && !representatives.holds(operatorId)) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     if (!accounts.isActiveWithRole(operatorId, OperatorRole.BILLING)) {
@@ -189,6 +193,14 @@ public class OpsTrialPriceService {
     }
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     String status = row.effectiveAt().isAfter(now) ? "SCHEDULED" : "ACTIVE";
+    if (!representatives.permitsDecision(
+        operatorId,
+        "PRICE_SCHEDULE_APPROVED",
+        "PRICE_SCHEDULE",
+        scheduleId,
+        row.createdByOperatorId())) {
+      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    }
     repository.approvePrice(scheduleId, status, operatorId);
     auditLog.insert(
         operatorId,
@@ -301,7 +313,7 @@ public class OpsTrialPriceService {
   @Transactional
   public TrialEventApproveResponse approveEvent(long operatorId, long eventId) {
     EventRow row = repository.lockEvent(eventId).orElseThrow(OpsTrialPriceService::notFound);
-    if (row.createdByOperatorId() == operatorId) {
+    if (row.createdByOperatorId() == operatorId && !representatives.holds(operatorId)) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     if (!accounts.isActiveWithRole(operatorId, OperatorRole.OPS)) {
@@ -318,6 +330,10 @@ public class OpsTrialPriceService {
     }
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     String status = row.startsAt().isAfter(now) ? "SCHEDULED" : "ACTIVE";
+    if (!representatives.permitsDecision(
+        operatorId, "TRIAL_EVENT_APPROVED", "TRIAL_EVENT", eventId, row.createdByOperatorId())) {
+      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    }
     repository.approveEvent(eventId, status, operatorId);
     auditLog.insert(
         operatorId, "TRIAL_EVENT_APPROVED", "TRIAL_EVENT", eventId, row.name() + " " + status, now);

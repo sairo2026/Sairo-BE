@@ -4,6 +4,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.RequestRateLimiter.Result;
+import com.sairo.be.global.support.SecurityEventLog;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Map;
@@ -65,6 +66,7 @@ public class PasswordAttemptGuard {
     }
     rateLimiter.increment(AuthRateLimits.LOGIN_LOCK, key);
     rateLimiter.reset(AuthRateLimits.LOGIN_FAILURE, key);
+    SecurityEventLog.of(SecurityEventLog.Type.LOGIN_LOCKOUT).log();
     return new FailureState(MAX_ATTEMPTS, clock.instant().plus(AuthRateLimits.LOGIN_LOCK.window()));
   }
 

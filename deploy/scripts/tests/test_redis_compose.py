@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the real redis service from deploy/docker-compose.prod.yml with and without a password.
+"""Runs the real redis service from deploy/docker-compose.prod.yml with a password and checks it refuses to start without one.
 
 Needs a reachable Docker daemon and the Compose plugin; skipped otherwise. Only the redis
 service is started. Invoke directly: `python3 deploy/scripts/tests/test_redis_compose.py -v`
@@ -120,11 +120,36 @@ class RedisComposeTests(unittest.TestCase):
         self.assertEqual(json.loads(inspect)[0]["HostConfig"]["PortBindings"] or {}, {})
         user = self.compose("exec", "-T", "redis", "sh", "-c", "ps -o user,args | grep '[r]edis-server'", check=False)
         self.assertTrue(user.stdout.split()[0] == "redis", user.stdout)
-    def test_without_password_behaviour_is_unchanged_and_healthcheck_passes(self):
-        self.compose("up", "-d", "--no-deps", "redis")
-        self.wait_healthy()
 
-        self.assertEqual(self.redis_cli("ping").stdout.strip(), "PONG")
+    def test_without_password_redis_refuses_to_start(self):
+        self.compose("up", "-d", "--no-deps", "redis", check=False)
+
+        logs = ""
+        for _ in range(40):
+            logs = self.compose("logs", "redis", check=False).stdout
+            if "REDIS_PASSWORD is required" in logs:
+                break
+            time.sleep(1)
+        else:
+            self.fail("redis did not report the missing password: " + logs)
+        self.assertNotIn("Ready to accept connections", logs)
+        ps = self.compose("ps", "-a", "redis", "--format", "json", check=False).stdout.strip().splitlines()
+        states = [json.loads(line) for line in ps if line.strip()]
+        self.assertTrue(states)
+        for state in states:
+            self.assertIn(state.get("State"), ("restarting", "exited"))
+            self.assertNotEqual(state.get("Health"), "healthy")
+
+    def test_empty_password_value_also_refuses_to_start(self):
+        (self.tmp / "env" / "redis.env").write_text("REDIS_PASSWORD=\n", encoding="utf-8")
+        self.compose("up", "-d", "--no-deps", "redis", check=False)
+
+        for _ in range(40):
+            logs = self.compose("logs", "redis", check=False).stdout
+            if "REDIS_PASSWORD is required" in logs:
+                return
+            time.sleep(1)
+        self.fail("redis did not report the missing password: " + logs)
 
 
 if __name__ == "__main__":

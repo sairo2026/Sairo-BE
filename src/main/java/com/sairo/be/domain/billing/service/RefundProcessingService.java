@@ -23,6 +23,7 @@ import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.port.PgAccess;
 import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.port.PgRoute;
+import com.sairo.be.global.security.RepresentativeAuthority;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TokenGenerator;
 import java.math.BigInteger;
@@ -83,6 +84,7 @@ public class RefundProcessingService {
   private final AdvisoryLock advisoryLock;
   private final TransactionTemplate transactionTemplate;
   private final BillingNoticeDispatcher noticeDispatcher;
+  private final RepresentativeAuthority representatives;
   private final Clock clock;
 
   public RefundProcessingService(
@@ -94,6 +96,7 @@ public class RefundProcessingService {
       AdvisoryLock advisoryLock,
       TransactionTemplate transactionTemplate,
       BillingNoticeDispatcher noticeDispatcher,
+      RepresentativeAuthority representatives,
       Clock clock) {
     this.refundRepository = refundRepository;
     this.invoiceRepository = invoiceRepository;
@@ -103,6 +106,7 @@ public class RefundProcessingService {
     this.advisoryLock = advisoryLock;
     this.transactionTemplate = transactionTemplate;
     this.noticeDispatcher = noticeDispatcher;
+    this.representatives = representatives;
     this.clock = clock;
   }
 
@@ -244,10 +248,7 @@ public class RefundProcessingService {
         && status != RefundStatus.PROCESSING) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    if (refund.getReasonCode() == RefundReasonCode.POLICY_COMPENSATION
-        && Long.valueOf(operatorId).equals(refund.getReviewedByOperatorId())) {
-      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
-    }
+    requirePolicyCompensationSeparation(refund, operatorId, "REFUND_EXECUTED");
     if (status == RefundStatus.VERIFYING) {
       return new Prepared(null, null);
     }
@@ -561,10 +562,7 @@ public class RefundProcessingService {
                   || refund.getPgRequestedAt() == null) {
                 return null;
               }
-              if (refund.getReasonCode() == RefundReasonCode.POLICY_COMPENSATION
-                  && Long.valueOf(operatorId).equals(refund.getReviewedByOperatorId())) {
-                throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
-              }
+              requirePolicyCompensationSeparation(refund, operatorId, "REFUND_RESENT");
               return resendTarget(refund);
             });
     if (target == null) {
@@ -682,6 +680,20 @@ public class RefundProcessingService {
         .toList();
   }
 
+  /** 정책 외 보상 환불은 승인한 운영자와 다른 운영자가 처리한다. 활성 대표는 대표 단독 결정으로 처리할 수 있다. */
+  private void requirePolicyCompensationSeparation(
+      RefundRequest refund, long operatorId, String action) {
+    if (refund.getReasonCode() == RefundReasonCode.POLICY_COMPENSATION
+        && !representatives.permitsDecision(
+            operatorId,
+            action,
+            "REFUND_REQUEST",
+            refund.getId(),
+            refund.getReviewedByOperatorId())) {
+      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    }
+  }
+
   /** 막힘 결과를 운영자에게 알리는 409다. 판정 코드와 PG·내부 금액을 담는다. */
   public static BusinessException blocked(PgCheckResult result) {
     Map<String, Object> details = new LinkedHashMap<>();
@@ -704,10 +716,7 @@ public class RefundProcessingService {
         || refund.getRefundAmount() == null) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    if (refund.getReasonCode() == RefundReasonCode.POLICY_COMPENSATION
-        && Long.valueOf(operatorId).equals(refund.getReviewedByOperatorId())) {
-      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
-    }
+    requirePolicyCompensationSeparation(refund, operatorId, "REFUND_RESOLVED_MANUALLY");
     BillingInvoice invoice = invoiceRepository.findById(refund.getInvoiceId()).orElseThrow();
     long completed = refundRepository.sumCompleted(invoice.getId());
     if (!invoice.isRefundableStatus()

@@ -117,6 +117,8 @@ public enum ErrorCode {
   RAW_DOWNLOAD_ALREADY_USED(HttpStatus.CONFLICT, "이미 전달된 원문 다운로드 파일의 재요청"),
   IDENTITY_NOT_VERIFIED(HttpStatus.CONFLICT, "본인확인이 완료되지 않은 개인정보 요청의 승인·제한"),
   LAST_SECURITY_ADMIN(HttpStatus.CONFLICT, "마지막 활성 보안관리자의 비활성화·역할 회수"),
+  LAST_REPRESENTATIVE(HttpStatus.CONFLICT, "마지막 활성 대표의 비활성화·대표 권한 회수"),
+  REPRESENTATIVE_ROLE_NOT_ASSIGNABLE(HttpStatus.CONFLICT, "역할 변경으로는 대표 권한을 줄 수 없음(대표 지정 절차로만 지정)"),
   VISIT_REQUEST_DUPLICATE_ACTIVE(HttpStatus.CONFLICT, "같은 후보 매물에 신청 대기 또는 선택됨 신청이 이미 있음"),
   VISIT_REQUEST_INVALID_STATE(HttpStatus.CONFLICT, "현재 신청 상태에서 허용되지 않는 작업"),
   APPROVER_CONDITION_EXPIRED(HttpStatus.CONFLICT, "승인자 조건의 적용 기간이 만료됨"),

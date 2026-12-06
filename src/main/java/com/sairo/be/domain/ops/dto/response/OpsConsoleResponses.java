@@ -156,6 +156,14 @@ public final class OpsConsoleResponses {
   public record OperatorDisableResponse(
       Long operatorId, String status, int terminatedSessionCount, int invalidatedApprovalCount) {}
 
+  @Schema(description = "대표 권한 지정·회수 결과. 대상 운영자의 세션과 신뢰 기기는 모두 끝난다")
+  public record OperatorRepresentativeResponse(
+      Long operatorId,
+      boolean representative,
+      List<String> roles,
+      int terminatedSessionCount,
+      long activeRepresentativeCount) {}
+
   @Schema(description = "운영자 재활성화 결과")
   public record OperatorEnableResponse(Long operatorId, String status) {}
 

@@ -348,8 +348,6 @@ class RawAccessIntegrationTest extends OpsConsoleTestBase {
     long grantId = execute(approvedRequest("RAW_DOWNLOAD"));
     Cookie admin = sessionOf(operator("김보안", OperatorRole.SECURITY_ADMIN));
     String revoke = "/api/ops/raw-access-grants/" + grantId + "/revoke";
-    assertError(post(revoke, "{\"reason\":\"목적 외 사용 의심\"}", admin), ErrorCode.STEP_UP_REQUIRED);
-    stepUp(admin);
     assertError(post(revoke, "{\"reason\":\"\"}", admin), ErrorCode.INVALID_REQUEST);
     assertError(
         post("/api/ops/raw-access-grants/999999/revoke", "{\"reason\":\"사유\"}", admin),

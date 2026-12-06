@@ -405,6 +405,10 @@ public class FlatRateContractService {
                    SELECT FROM subscription_purchase_consent pc
                      JOIN subscription s ON s.id = pc.subscription_id
                     WHERE s.office_id = :office)
+               AND NOT EXISTS (
+                   SELECT FROM billing_flat_rate_contract c
+                    WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
+                      AND NOT billing_launch_paid_promotion_withdrawn(c.id))
                AND billing_general_first_paid_open(:office)
             """)
         .param("office", officeId)
@@ -477,6 +481,7 @@ public class FlatRateContractService {
                    billing_flat_rate_contract_charge_not_before(c.office_id) AS charge_not_before
               FROM billing_flat_rate_contract c
              WHERE c.office_id = :office
+               AND c.kind IN ('LAUNCH_TRIAL_CONTINUATION', 'GENERAL_FIRST_PAID')
                AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION' OR EXISTS (
                    SELECT FROM billing_launch_promotion_enrollment e
                     WHERE e.office_id = c.office_id AND e.status = 'INELIGIBLE' AND e.offer = 'NONE'))

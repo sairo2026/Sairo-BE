@@ -1,5 +1,7 @@
 package com.sairo.be.global.error;
 
+import com.sairo.be.global.support.SecurityEventLog;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import java.util.ArrayList;
@@ -31,7 +33,13 @@ import tools.jackson.databind.exc.MismatchedInputException;
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
   @ExceptionHandler(BusinessException.class)
-  public ResponseEntity<ErrorResponse> handleBusinessException(BusinessException exception) {
+  public ResponseEntity<ErrorResponse> handleBusinessException(
+      BusinessException exception, HttpServletRequest request) {
+    if (exception.getErrorCode() == ErrorCode.SELF_APPROVAL_FORBIDDEN) {
+      SecurityEventLog.of(SecurityEventLog.Type.SELF_APPROVAL_DENIED)
+          .route(SecurityEventLog.routeOf(request))
+          .log();
+    }
     ResponseEntity.BodyBuilder builder =
         ResponseEntity.status(exception.getErrorCode().getStatus());
     Object retryAfter = exception.getDetails().get("retryAfterSeconds");

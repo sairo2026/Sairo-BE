@@ -29,6 +29,7 @@ public class CandidatePropertyService {
   private final VisitCoordinationRepository coordinationRepository;
   private final VisitCandidatePropertyRepository candidateRepository;
   private final CandidateAdmission candidateAdmission;
+  private final DeputyAssignmentGate assignmentGate;
   private final Clock clock;
 
   public CandidatePropertyService(
@@ -36,11 +37,13 @@ public class CandidatePropertyService {
       VisitCoordinationRepository coordinationRepository,
       VisitCandidatePropertyRepository candidateRepository,
       CandidateAdmission candidateAdmission,
+      DeputyAssignmentGate assignmentGate,
       Clock clock) {
     this.access = access;
     this.coordinationRepository = coordinationRepository;
     this.candidateRepository = candidateRepository;
     this.candidateAdmission = candidateAdmission;
+    this.assignmentGate = assignmentGate;
     this.clock = clock;
   }
 
@@ -67,6 +70,7 @@ public class CandidatePropertyService {
       throw new BusinessException(ErrorCode.CANDIDATE_LIMIT_EXCEEDED);
     }
     PropertySummary property = candidateAdmission.admit(principal, propertyId);
+    assignmentGate.requireAssignedProperties(principal, List.of(propertyId));
 
     int order = existing.size() + 1;
     if (requestedOrder != null && requestedOrder < order) {

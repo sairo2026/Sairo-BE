@@ -324,14 +324,19 @@ class VisitCoordinationCreateIntegrationTest extends VisitIntegrationTestBase {
                     List.of(property)),
                 deputyCookie)),
         ErrorCode.FORBIDDEN);
+    String selfBody = createBody(customer, null, today(), today().plusDays(2), List.of(property));
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/visit-coordinations", selfBody, deputyCookie)),
+        ErrorCode.FORBIDDEN);
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM visit_coordination", Long.class))
+        .isZero();
+
+    createCoordination(
+        ownerCookie, customer, deputy.membership().getId(), today(), today().plusDays(2), property);
     JsonNode created =
         AuthFlowSupport.json(
             mockMvc
-                .perform(
-                    jsonPostAs(
-                        "/api/visit-coordinations",
-                        createBody(customer, null, today(), today().plusDays(2), List.of(property)),
-                        deputyCookie))
+                .perform(jsonPostAs("/api/visit-coordinations", selfBody, deputyCookie))
                 .andExpect(status().isCreated())
                 .andReturn());
     Long manager =
