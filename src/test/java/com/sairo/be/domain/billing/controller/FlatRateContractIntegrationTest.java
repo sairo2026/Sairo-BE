@@ -607,6 +607,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     var current = subscriptionCurrent.current(principal);
     assertThat(current.nextChargeAmount()).isEqualTo(39000L);
     assertThat(current.readiness().hasValidConsent()).isTrue();
+    assertThat(current.readiness().legacyPurchaseConsentAvailable()).isFalse();
     assertPostgresRejects(
         () -> jdbcTemplate.update("UPDATE billing_flat_rate_paid_consent SET statement_text = 'x'"),
         "55000",

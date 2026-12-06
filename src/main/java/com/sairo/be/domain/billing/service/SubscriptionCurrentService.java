@@ -163,7 +163,9 @@ public class SubscriptionCurrentService {
                         selection
                             .map(found -> PriceCalculator.monthlyAmount(found.table(), memberCount))
                             .orElse(null))),
-            hasBillingKey),
+            hasBillingKey,
+            !queryRepository.hasLaunchTrialEntitlement(subscription.getId())
+                && !queryRepository.hasFlatRateContract(officeId)),
         inReturnPeriod,
         inReturnPeriod
             ? toDisplayOffset(BillingPeriods.returnPeriodEnd(subscription.getEndedAt()))
