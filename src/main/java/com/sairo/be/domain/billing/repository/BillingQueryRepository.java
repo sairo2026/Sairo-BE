@@ -311,7 +311,9 @@ public class BillingQueryRepository {
 
   public boolean hasFlatRateContract(long officeId) {
     return jdbcClient
-        .sql("SELECT EXISTS (SELECT 1 FROM billing_flat_rate_contract WHERE office_id = :office)")
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM billing_flat_rate_contract c WHERE c.office_id = :office"
+                + " AND NOT billing_launch_paid_promotion_withdrawn(c.id))")
         .param("office", officeId)
         .query(Boolean.class)
         .single();
@@ -337,8 +339,8 @@ public class BillingQueryRepository {
   public boolean hasFlatRatePaidConsent(long officeId) {
     return jdbcClient
         .sql(
-            "SELECT EXISTS (SELECT 1 FROM billing_flat_rate_paid_consent WHERE office_id ="
-                + " :office)")
+            "SELECT EXISTS (SELECT 1 FROM billing_flat_rate_paid_consent pc WHERE pc.office_id ="
+                + " :office AND NOT billing_launch_paid_promotion_withdrawn(pc.contract_id))")
         .param("office", officeId)
         .query(Boolean.class)
         .single();
@@ -364,8 +366,12 @@ public class BillingQueryRepository {
             SELECT EXISTS (
                 SELECT 1 FROM billing_flat_rate_contract c
                  WHERE c.office_id = :office
+                   AND NOT billing_launch_paid_promotion_withdrawn(c.id)
                    AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION'
-                        OR billing_general_first_paid_open(c.office_id)))
+                        OR (c.kind = 'GENERAL_FIRST_PAID'
+                            AND billing_general_first_paid_open(c.office_id))
+                        OR (c.kind = 'LAUNCH_PAID_PROMOTION'
+                            AND billing_launch_paid_promotion_open(c.office_id))))
             """)
         .param("office", officeId)
         .query(Boolean.class)
@@ -381,10 +387,14 @@ public class BillingQueryRepository {
                   JOIN billing_flat_rate_contract c ON c.id = pc.contract_id
                   JOIN billing_customer bc ON bc.office_id = pc.office_id
                  WHERE pc.purchase_consent_id = :consent
+                   AND NOT billing_launch_paid_promotion_withdrawn(c.id)
                    AND bc.billing_key_encrypted IS NOT NULL
                    AND bc.billing_key_pg_environment = pc.billing_key_environment
                    AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION'
-                        OR billing_general_first_paid_open(c.office_id)))
+                        OR (c.kind = 'GENERAL_FIRST_PAID'
+                            AND billing_general_first_paid_open(c.office_id))
+                        OR (c.kind = 'LAUNCH_PAID_PROMOTION'
+                            AND billing_launch_paid_promotion_open(c.office_id))))
             """)
         .param("consent", purchaseConsentId)
         .query(Boolean.class)
@@ -397,7 +407,8 @@ public class BillingQueryRepository {
             """
             SELECT id, kind, plan_code, price_revision, member_limit, monthly_amount_won,
                    vat_amount_won, vat_rate_bp, terms_version
-              FROM billing_flat_rate_contract WHERE office_id = :office
+              FROM billing_flat_rate_contract
+             WHERE office_id = :office AND NOT billing_launch_paid_promotion_withdrawn(id)
              ORDER BY (kind = 'LAUNCH_TRIAL_CONTINUATION') DESC, id LIMIT 1
             """)
         .param("office", officeId)
@@ -414,6 +425,95 @@ public class BillingQueryRepository {
                     rs.getInt("vat_rate_bp"),
                     rs.getString("terms_version")))
         .optional();
+  }
+
+  /** 출시 유료 프로모션 계약의 첫 할인 결제 조건과, 첫 결제 성공 뒤 기록된 무료 기간 끝이다. */
+  public Optional<LaunchPaidPromotionTerms> findLaunchPaidPromotionTerms(long officeId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT c.id, c.promotion_discount_percent, c.promotion_first_amount_won,
+                   c.promotion_first_vat_amount_won, c.promotion_free_months,
+                   b.free_period_ends_at
+              FROM billing_flat_rate_contract c
+              LEFT JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = c.id
+             WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
+               AND NOT billing_launch_paid_promotion_withdrawn(c.id)
+            """)
+        .param("office", officeId)
+        .query(
+            (rs, row) -> {
+              java.sql.Timestamp freeEnd = rs.getTimestamp("free_period_ends_at");
+              return new LaunchPaidPromotionTerms(
+                  rs.getObject("id", UUID.class),
+                  rs.getInt("promotion_discount_percent"),
+                  rs.getLong("promotion_first_amount_won"),
+                  rs.getLong("promotion_first_vat_amount_won"),
+                  rs.getInt("promotion_free_months"),
+                  freeEnd == null ? null : freeEnd.toInstant());
+            })
+        .optional();
+  }
+
+  /** 출시 유료 프로모션을 신청하고 첫 할인 결제 기한 안에서 결제를 기다리는 사무소인지 본다. */
+  public boolean awaitsLaunchPaidPromotionFirstPayment(long officeId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT FROM billing_flat_rate_contract c
+                 WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
+                   AND NOT billing_launch_paid_promotion_withdrawn(c.id)
+                   AND NOT EXISTS (
+                       SELECT FROM billing_launch_paid_promotion_benefit b
+                        WHERE b.contract_id = c.id))
+               AND billing_launch_paid_promotion_open(:office)
+            """)
+        .param("office", officeId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  /**
+   * 아직 신청하지 않았지만 지금 효력 있는 출시 유료 프로모션의 신청 기간 안이고 정원이 남았으며 신청 자격이 있는 사무소인지 본다. 결제 개방이 늦어져도 신청 기간 동안은
+   * 첫 결제 대기를 끝내지 않기 위해 쓴다.
+   */
+  public boolean launchPaidPromotionApplicable(long officeId, Instant now) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT FROM (SELECT DISTINCT program_code
+                               FROM billing_launch_paid_promotion_policy_revision
+                              WHERE approved_at IS NOT NULL) program
+                  JOIN billing_launch_paid_promotion_policy_revision p
+                    ON p.id = billing_launch_paid_promotion_effective_revision(program.program_code, :now)
+                 WHERE p.action IN ('SCHEDULE', 'REVISE', 'RESUME', 'EXTEND')
+                   AND :now < p.application_ends_at
+                   AND (p.capacity IS NULL OR p.capacity > (
+                        SELECT count(*) FROM billing_launch_paid_promotion_claim x
+                         WHERE x.program_code = p.program_code
+                           AND NOT billing_launch_paid_promotion_withdrawn(x.contract_id)))
+                   AND billing_launch_paid_promotion_office_eligible(
+                           :office, p.exclude_special_targets, :now))
+            """)
+        .param("office", officeId)
+        .param("now", Timestamp.from(now))
+        .query(Boolean.class)
+        .single();
+  }
+
+  public record LaunchPaidPromotionTerms(
+      UUID contractId,
+      int discountPercent,
+      long firstPaymentAmountWon,
+      long firstPaymentVatAmountWon,
+      int freeMonths,
+      Instant freePeriodEndsAt) {
+
+    public boolean benefitRecorded() {
+      return freePeriodEndsAt != null;
+    }
   }
 
   public record FlatRateTerms(

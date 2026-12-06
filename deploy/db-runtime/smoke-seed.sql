@@ -40,6 +40,10 @@ RETURNING id AS reviewer_id \gset
 
 ALTER TABLE public.billing_launch_promotion_policy_revision
     DISABLE TRIGGER billing_guard_launch_promotion_policy_revision;
+-- V61 pauses the general window at migration time. This fixture exercises the V52 issuance path,
+-- so remove that directive row from the disposable database before seeding an active window.
+DELETE FROM public.billing_launch_promotion_policy_revision
+WHERE evidence_reference = 'REPRESENTATIVE_DIRECTIVE_20261206';
 INSERT INTO public.billing_launch_promotion_policy_revision
     (action, effective_at, joined_from, joined_through, free_months, evidence_reference,
      proposed_by_operator_id, proposed_at, approved_by_operator_id, approved_at)

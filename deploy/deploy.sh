@@ -333,6 +333,7 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED=\(allowed("launchTrialEntitlementEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=\(allowed("flatRatePaidConversionEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=\(allowed("flatRateGeneralFirstPaidEnabled"))",
+  "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=\(allowed("launchPaidPromotionEnabled"))",
   "SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=\(promotion_available_at)"
 ' <<<"${APP_SECRETS_JSON}")
 SAIRO_DB_RUNTIME_SPLIT=$(jq -r '

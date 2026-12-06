@@ -74,6 +74,7 @@ public class ReconciliationAlertService {
     UNDETERMINED_CHARGE,
     UNDETERMINED_REFUND,
     UNDETERMINED_ENTRY,
+    LAUNCH_PAID_BENEFIT_UNRECORDED,
     JOB_FAILED,
     JOB_REPEATED_FAILURE,
     JOB_MISSING,
@@ -264,8 +265,39 @@ public class ReconciliationAlertService {
     undeterminedCharges(now, alerts);
     undeterminedRefunds(now, alerts);
     undeterminedEntries(now, alerts);
+    launchPaidBenefitUnrecorded(alerts);
     jobAlerts(now, alerts);
     return alerts;
+  }
+
+  /**
+   * 카드 승인 뒤 출시 유료 프로모션 혜택 기록이 실패해 결제 반영이 되돌아갔고, 그 청구서가 아직 처리 중·확인 중이며 혜택도 없는 경우다. 결제 결과 확인이 다시 반영해
+   * 혜택이 기록되거나 청구서가 확정되면 조건이 사라진다.
+   */
+  private void launchPaidBenefitUnrecorded(List<Alert> alerts) {
+    List<Map<String, Object>> rows =
+        jdbcClient
+            .sql(
+                "SELECT f.invoice_id, count(*) AS n, max(f.failure_code) AS code FROM"
+                    + " billing_launch_paid_promotion_benefit_failure f JOIN billing_invoice i ON"
+                    + " i.id = f.invoice_id WHERE i.status IN ('PROCESSING','VERIFYING') AND NOT"
+                    + " EXISTS (SELECT FROM billing_launch_paid_promotion_benefit b WHERE"
+                    + " b.first_invoice_id = f.invoice_id) GROUP BY f.invoice_id ORDER BY"
+                    + " f.invoice_id")
+            .query()
+            .listOfRows();
+    for (Map<String, Object> row : rows) {
+      alerts.add(
+          new Alert(
+              Type.LAUNCH_PAID_BENEFIT_UNRECORDED,
+              Severity.HIGH,
+              "invoice:" + row.get("invoice_id"),
+              "승인된 출시 유료 프로모션 첫 할인 결제의 혜택 기록 실패 "
+                  + row.get("n")
+                  + "종류(원인 예: "
+                  + row.get("code")
+                  + "). 결제는 확인 중으로 남아 결과 확인이 다시 반영함"));
+    }
   }
 
   /** 주문·환불별 가장 최근 대사 항목이 해결되지 않은 불일치인 경우다. 확인 중 항목은 청구서·환불의 현재 상태로 따로 본다. */

@@ -1,0 +1,1454 @@
+package com.sairo.be.domain.billing.controller;
+
+import static com.sairo.be.support.AuthFlowSupport.json;
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
+import com.sairo.be.domain.billing.dto.request.RefundRequestCreateRequest;
+import com.sairo.be.domain.billing.entity.RefundReasonCode;
+import com.sairo.be.domain.billing.entity.Subscription;
+import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository;
+import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
+import com.sairo.be.domain.billing.repository.SubscriptionRepository;
+import com.sairo.be.domain.billing.service.BillingChargeService;
+import com.sairo.be.domain.billing.service.BillingContextService;
+import com.sairo.be.domain.billing.service.BillingJobService;
+import com.sairo.be.domain.billing.service.DirectPaymentService;
+import com.sairo.be.domain.billing.service.FlatRateQuoteService.PlanCode;
+import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService;
+import com.sairo.be.domain.billing.service.LaunchPaidPromotionSchedule;
+import com.sairo.be.domain.billing.service.LaunchPaidPromotionSchedule.Schedule;
+import com.sairo.be.domain.billing.service.LaunchPaidPromotionService;
+import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.ConsentRequest;
+import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.ContractRequest;
+import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.Offer;
+import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.PromotionStatus;
+import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.State;
+import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.WithdrawRequest;
+import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
+import com.sairo.be.domain.billing.service.LaunchPromotionPolicyService;
+import com.sairo.be.domain.billing.service.ReconciliationAlertService;
+import com.sairo.be.domain.billing.service.RefundRequestService;
+import com.sairo.be.domain.legal.service.TermsCatalogService;
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.office.service.OfficeClosureMembershipService;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.port.stub.StubPaymentGateway;
+import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.IdempotentRequests;
+import com.sairo.be.global.support.TextCipher;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.OpsConsoleTestBase;
+import com.sairo.be.support.fixture.BillingFixtures;
+import com.sairo.be.support.fixture.TestData;
+import jakarta.servlet.http.Cookie;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+@IntegrationTest
+@Import(LaunchPaidPromotionIntegrationTest.OffsetClockConfig.class)
+class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
+
+  static final class OffsetClock extends Clock {
+    private volatile Duration offset = Duration.ZERO;
+
+    @Override
+    public ZoneId getZone() {
+      return ZoneOffset.UTC;
+    }
+
+    @Override
+    public Clock withZone(ZoneId zone) {
+      return this;
+    }
+
+    @Override
+    public Instant instant() {
+      return Instant.now().plus(offset);
+    }
+
+    void advanceTo(Instant target) {
+      offset = Duration.between(Instant.now(), target);
+    }
+
+    void reset() {
+      offset = Duration.ZERO;
+    }
+  }
+
+  @TestConfiguration
+  static class OffsetClockConfig {
+    @Bean
+    @Primary
+    OffsetClock offsetClock() {
+      return new OffsetClock();
+    }
+  }
+
+  private static final String ROOT = "/api/subscriptions/launch-paid-promotion";
+  private static final String OPS_POLICIES = "/api/ops/launch-paid-promotion-policies";
+  private static final String OPS_ISSUANCE = "/api/ops/special-promotion-issuance";
+  private static final String PROGRAM = LaunchPaidPromotionPolicyService.DEFAULT_PROGRAM;
+  private static final String DIRECTIVE = "REPRESENTATIVE_DIRECTIVE_20261206";
+
+  @Autowired private OffsetClock offsetClock;
+  @Autowired private LaunchPaidPromotionService promotions;
+  @Autowired private LaunchPaidPromotionPolicyService policies;
+  @Autowired private LaunchPromotionPolicyService generalPolicies;
+  @Autowired private DirectPaymentService directPayment;
+  @Autowired private BillingJobService billingJob;
+  @Autowired private BillingChargeService chargeService;
+  @Autowired private StubPaymentGateway paymentGateway;
+  @Autowired private SubscriptionRepository subscriptionRepository;
+  @Autowired private JdbcClient jdbcClient;
+  @Autowired private TransactionTemplate transactionTemplate;
+  @Autowired private AdvisoryLock advisoryLock;
+  @Autowired private OfficeClosureMembershipService closureMemberships;
+  @Autowired private TermsCatalogService termsCatalog;
+  @Autowired private TermsAgreementRepository termsAgreements;
+  @Autowired private SubscriptionPurchaseConsentRepository purchaseConsents;
+  @Autowired private BillingCustomerRepository billingCustomers;
+  @Autowired private BillingQueryRepository billingQueries;
+  @Autowired private BillingContextService billingContext;
+  @Autowired private PaymentGatewayRouter gatewayRouter;
+  @Autowired private IdempotentRequests idempotentRequests;
+  @Autowired private ObjectMapper objectMapper;
+  @Autowired private RefundRequestService refundRequests;
+  @Autowired private ReconciliationAlertService reconciliationAlerts;
+
+  @Autowired
+  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+
+  @DynamicPropertySource
+  static void enableLaunchPaidPromotion(DynamicPropertyRegistry properties) {
+    properties.add("sairo.billing.launch-paid-promotion-enabled", () -> true);
+    properties.add("sairo.billing.launch-offer-published", () -> true);
+  }
+
+  @BeforeEach
+  void resetGateway() {
+    paymentGateway.reset();
+  }
+
+  @AfterEach
+  void restore() {
+    offsetClock.reset();
+    paymentGateway.reset();
+  }
+
+  static Stream<Arguments> plansAndFirstPaymentTimes() {
+    return Stream.of(
+        Arguments.of(PlanCode.PERSONAL, 39000L, 19500L, null),
+        // 1월 31일 첫 결제: 유료 끝 2월 28일, 무료 끝 5월 31일(말일 보정)
+        Arguments.of(PlanCode.PRO, 59000L, 29500L, "2027-01-31T00:30:00+09:00"),
+        // 10월 31일 첫 결제: 유료 끝 11월 30일, 무료 끝 2028년 2월 29일(윤년)
+        Arguments.of(PlanCode.BUSINESS, 79000L, 39500L, "2027-10-31T09:00:00+09:00"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("plansAndFirstPaymentTimes")
+  void halfPriceFirstMonthThenThreeFreeMonthsWithoutInvoicesThenTheNormalPrice(
+      PlanCode plan, long monthly, long first, String firstPaymentAt) throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    if (firstPaymentAt != null) {
+      offsetClock.advanceTo(OffsetDateTime.parse(firstPaymentAt).toInstant());
+    }
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+
+    PromotionStatus eligible = promotions.status(principal, plan);
+    assertThat(eligible.state()).isEqualTo(State.ELIGIBLE);
+    Offer offer = eligible.offer();
+    assertThat(offer.monthlyAmountWon()).isEqualTo(monthly);
+    assertThat(offer.firstPaymentAmountWon()).isEqualTo(first);
+    assertThat(offer.discountAmountWon()).isEqualTo(monthly - first);
+    assertThat(offer.freeMonths()).isEqualTo(3);
+    assertThat(offer.freeBenefitAmountWon()).isEqualTo(monthly * 3);
+    assertThat(offer.statement())
+        .contains("50% 할인", String.format("%,d원", first), "3개월은 이용료를 청구하지 않고", "결제가 실행되지 않습니다");
+    assertThat(eligible.schedule().confirmed()).isFalse();
+
+    String contractId;
+    if (firstPaymentAt == null) {
+      JsonNode contracted =
+          json(
+              post(ROOT + "/contract", contractBody(offer), office.session())
+                  .andExpect(status().isOk())
+                  .andExpect(jsonPath("$.state").value("READY_FOR_CONSENT"))
+                  .andExpect(jsonPath("$.contract.firstPaymentAmountWon").value(first))
+                  .andReturn());
+      contractId = contracted.get("contract").get("contractId").asString();
+    } else {
+      // 세션 절대 만료는 앱 시계를 따르므로 미래 시각 사례는 서비스로 직접 확정한다.
+      PromotionStatus contracted =
+          promotions.contract(principal, contractRequest(offer), "lpp-contract-" + plan);
+      assertThat(contracted.state()).isEqualTo(State.READY_FOR_CONSENT);
+      assertThat(contracted.contract().firstPaymentAmountWon()).isEqualTo(first);
+      contractId = contracted.contract().contractId().toString();
+    }
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
+
+    PromotionStatus ready = promotions.status(principal, null);
+    assertThat(ready.consent().statement())
+        .contains(String.format("%,d원", first), String.format("%,d원", monthly), "3개월");
+    assertThat(promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan).state())
+        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    assertThat(promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan).state())
+        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(1);
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(contractId).isEqualTo(ready.contract().contractId().toString());
+
+    directPayment.firstPayment(principal);
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(paymentGateway.charges().getFirst().amount()).isEqualTo(first);
+    Instant paidStart =
+        jdbcTemplate
+            .queryForObject(
+                "SELECT billing_period_start FROM billing_invoice WHERE status = 'PAID'",
+                Timestamp.class)
+            .toInstant();
+    Schedule schedule = LaunchPaidPromotionSchedule.schedule(paidStart, 3);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE status = 'PAID' AND amount = ?"
+                    + " AND price_version = ? AND billing_period_end = ?",
+                first,
+                "FLAT-" + plan + "-1-LPP50",
+                Timestamp.from(schedule.paidPeriodEndsAt())))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_paid_promotion_benefit WHERE office_id = ?"
+                    + " AND first_payment_amount_won = ? AND discount_amount_won = ?"
+                    + " AND free_benefit_amount_won = ? AND paid_period_ends_at = ?"
+                    + " AND free_period_ends_at = ?",
+                office.officeId(),
+                first,
+                monthly - first,
+                monthly * 3,
+                Timestamp.from(schedule.paidPeriodEndsAt()),
+                Timestamp.from(schedule.freePeriodEndsAt())))
+        .isEqualTo(1);
+    assertThat(currentPeriodEnd(office.subscriptionId())).isEqualTo(schedule.freePeriodEndsAt());
+    // 첫 결제는 시계를 옮긴 뒤 몇 초 지나 승인되므로 KST 날짜로 말일 보정을 확인한다.
+    ZoneId seoul = ZoneId.of("Asia/Seoul");
+    if (firstPaymentAt != null && plan == PlanCode.PRO) {
+      assertThat(schedule.paidPeriodEndsAt().atZone(seoul).toLocalDate())
+          .isEqualTo(java.time.LocalDate.of(2027, 2, 28));
+      assertThat(schedule.freePeriodEndsAt().atZone(seoul).toLocalDate())
+          .isEqualTo(java.time.LocalDate.of(2027, 5, 31));
+    }
+    if (firstPaymentAt != null && plan == PlanCode.BUSINESS) {
+      assertThat(schedule.freePeriodEndsAt().atZone(seoul).toLocalDate())
+          .isEqualTo(java.time.LocalDate.of(2028, 2, 29));
+    }
+    PromotionStatus paid = promotions.status(principal, null);
+    assertThat(paid.state()).isEqualTo(State.PAID_PERIOD);
+    assertThat(paid.schedule().confirmed()).isTrue();
+
+    offsetClock.advanceTo(schedule.paidPeriodEndsAt().plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(promotions.status(principal, null).state()).isEqualTo(State.FREE_PERIOD);
+    offsetClock.advanceTo(schedule.freePeriodEndsAt().minusSeconds(60));
+    billingJob.runRenewals(offsetClock.instant());
+    billingJob.runPrePaymentExpiry(offsetClock.instant());
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription WHERE id = ? AND status = 'ACTIVE'",
+                office.subscriptionId()))
+        .isEqualTo(1);
+
+    offsetClock.advanceTo(schedule.freePeriodEndsAt().plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(paymentGateway.charges().get(1).amount()).isEqualTo(monthly);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE status = 'PAID' AND amount = ?"
+                    + " AND price_version = ? AND billing_period_start = ?"
+                    + " AND billing_period_end = ?",
+                monthly,
+                "FLAT-" + plan + "-1",
+                Timestamp.from(schedule.freePeriodEndsAt()),
+                Timestamp.from(schedule.firstNormalPeriodEndsAt())))
+        .isEqualTo(1);
+    assertThat(promotions.status(principal, null).state()).isEqualTo(State.NORMAL_BILLING);
+  }
+
+  @Test
+  void failedAndUnconfirmedFirstPaymentsRecordTheBenefitOnlyWithTheApproval() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    contractAndConsent(office, PlanCode.PRO);
+
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.PAYMENT_FAILED);
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isZero();
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription WHERE id = ? AND status = 'PRE_PAYMENT'",
+                office.subscriptionId()))
+        .isEqualTo(1);
+    assertThat(promotions.status(principal, null).state()).isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    directPayment.firstPayment(principal);
+    assertThat(promotions.status(principal, null).state()).isEqualTo(State.PAYMENT_VERIFYING);
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isZero();
+    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.PAYMENT_VERIFYING);
+
+    String orderId = paymentGateway.charges().getLast().orderId();
+    long invoiceId =
+        jdbcTemplate.queryForObject("SELECT id FROM billing_invoice", Long.class).longValue();
+    paymentGateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    assertThat(chargeService.reconcile(invoiceId)).isPresent();
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(paymentGateway.charges()).allMatch(charge -> charge.amount() == 29500L);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_paid_promotion_benefit WHERE first_invoice_id = ?",
+                invoiceId))
+        .isEqualTo(1);
+    Instant paidStart =
+        jdbcTemplate
+            .queryForObject(
+                "SELECT billing_period_start FROM billing_invoice WHERE id = ?",
+                Timestamp.class,
+                invoiceId)
+            .toInstant();
+    assertThat(currentPeriodEnd(office.subscriptionId()))
+        .isEqualTo(LaunchPaidPromotionSchedule.schedule(paidStart, 3).freePeriodEndsAt());
+    assertThat(promotions.status(principal, null).state()).isEqualTo(State.PAID_PERIOD);
+  }
+
+  @Test
+  void theBenefitIsOncePerRegistrationIdentityAndTheRecordsAreImmutable() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner first = office();
+    contractAndConsent(first, PlanCode.PERSONAL);
+    directPayment.firstPayment(first.principal());
+
+    PromotionStatus existing = promotions.status(first.principal(), PlanCode.PRO);
+    assertThat(existing.state()).isEqualTo(State.PAID_PERIOD);
+    assertThat(existing.offer()).isNull();
+    assertBusiness(
+        () ->
+            promotions.contract(
+                first.principal(),
+                new ContractRequest(
+                    PlanCode.PRO,
+                    existing.contract().policyRevisionId(),
+                    59000L,
+                    29500L,
+                    50,
+                    3,
+                    3,
+                    existing.contract().termsVersion(),
+                    "hash",
+                    "hash",
+                    true),
+                null),
+        ErrorCode.INVALID_TRANSITION);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
+
+    String authority = first.owner().office().getRegistrationAuthority();
+    String license = first.owner().office().getRealEstateLicenseNumber();
+    jdbcTemplate.update(
+        "UPDATE office SET closed_at = now(), real_estate_license_number = ? WHERE id = ?",
+        license + "-closed",
+        first.officeId());
+    var returning = staff(OfficeMembershipRole.OWNER);
+    jdbcTemplate.update(
+        "UPDATE office SET registration_authority = ?, real_estate_license_number = ? WHERE id = ?",
+        authority,
+        license,
+        returning.office().getId());
+    recordVerifiedRegistration(returning, databaseNow().minusSeconds(5));
+    new BillingFixtures(jdbcTemplate)
+        .subscription(returning.office().getId())
+        .status("PRE_PAYMENT")
+        .prePaymentSince(databaseNow())
+        .insert();
+    PromotionStatus again = promotions.status(returning.principal(), PlanCode.PERSONAL);
+    assertThat(again.state()).isEqualTo(State.NOT_AVAILABLE);
+    assertThat(again.unavailableReason()).isEqualTo("ALREADY_CLAIMED");
+
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                "UPDATE billing_flat_rate_contract SET promotion_first_amount_won = 100"
+                    + " WHERE office_id = ?",
+                first.officeId()),
+        "55000",
+        "flat rate contract is immutable");
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update("UPDATE billing_launch_paid_promotion_benefit SET free_months = 0"),
+        "55000",
+        "benefit is immutable");
+    assertPostgresRejects(
+        () -> jdbcTemplate.update("DELETE FROM billing_launch_paid_promotion_claim"),
+        "55000",
+        "claim is durable");
+  }
+
+  @Test
+  void eligibilityFollowsTheApprovedWindowCapacityPlansAndOtherBenefits() throws Exception {
+    publishPrices();
+    Instant now = databaseNow();
+    seedPolicy(now.plus(1, ChronoUnit.HOURS), now.plus(10, ChronoUnit.DAYS), 1);
+    Owner early = office();
+    assertThat(promotions.status(early.principal(), PlanCode.PRO).unavailableReason())
+        .isEqualTo("NOT_OPEN_YET");
+
+    offsetClock.advanceTo(now.plus(2, ChronoUnit.HOURS));
+    Owner winner = office();
+    Offer offer = offerFor(winner, PlanCode.PRO);
+    promotions.contract(winner.principal(), contractRequest(offer), "lpp-capacity");
+    assertThat(
+            promotions
+                .contract(winner.principal(), contractRequest(offer), "lpp-capacity")
+                .contract()
+                .contractId())
+        .isEqualTo(promotions.status(winner.principal(), null).contract().contractId());
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isEqualTo(1);
+
+    Owner late = office();
+    assertThat(promotions.status(late.principal(), PlanCode.PRO).unavailableReason())
+        .isEqualTo("CAPACITY_REACHED");
+
+    offsetClock.advanceTo(now.plus(11, ChronoUnit.DAYS));
+    assertThat(promotions.status(late.principal(), PlanCode.PRO).unavailableReason())
+        .isEqualTo("APPLICATION_CLOSED");
+    assertBusiness(
+        () -> promotions.contract(late.principal(), contractRequest(offer), null),
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void contractTermsAreCheckedAgainstTheServerCalculationAndAnUnverifiedOfficeIsRefused()
+      throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    Offer offer = offerFor(office, PlanCode.PRO);
+    assertBusiness(
+        () ->
+            promotions.contract(
+                office.principal(),
+                new ContractRequest(
+                    PlanCode.PRO,
+                    offer.policyRevisionId(),
+                    offer.monthlyAmountWon(),
+                    offer.firstPaymentAmountWon() - 1,
+                    offer.discountPercent(),
+                    offer.freeMonths(),
+                    offer.memberLimit(),
+                    offer.termsVersion(),
+                    offer.termsContentHash(),
+                    offer.statementHash(),
+                    true),
+                null),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+
+    var unverified = staff(OfficeMembershipRole.OWNER);
+    new BillingFixtures(jdbcTemplate)
+        .subscription(unverified.office().getId())
+        .status("PRE_PAYMENT")
+        .prePaymentSince(databaseNow())
+        .insert();
+    assertThat(promotions.status(unverified.principal(), PlanCode.PRO).unavailableReason())
+        .isEqualTo("REGISTRATION_NOT_VERIFIED");
+
+    // 특별 혜택 대상(제안만 된 상태 포함)은 출시 유료 프로모션과 겹치지 않는다.
+    Owner special = office();
+    var proposer = operator("Target proposer", OperatorRole.OPS);
+    insertTarget(
+        special.owner(), proposer.id(), special.owner().office().getRealEstateLicenseNumber());
+    assertThat(promotions.status(special.principal(), PlanCode.PRO).unavailableReason())
+        .isEqualTo("SPECIAL_TARGET");
+
+    PromotionStatus planOnly = promotions.status(office.principal(), PlanCode.BUSINESS_MAX);
+    assertThat(planOnly.state()).isEqualTo(State.ELIGIBLE);
+    assertThat(planOnly.offer()).isNull();
+    assertThat(planOnly.offerUnavailableReason()).isEqualTo("PLAN_NOT_ELIGIBLE");
+  }
+
+  @Test
+  void switchOffKeepsTheOwnerFlowAndFirstPaymentClosedAndProductionRefusesTestCards()
+      throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    LaunchPaidPromotionService off = service(false, false);
+    PromotionStatus closed = transactionTemplate.execute(tx -> off.status(principal, PlanCode.PRO));
+    assertThat(closed.enabled()).isFalse();
+    assertThat(closed.unavailableReason()).isEqualTo("FEATURE_OFF");
+    assertBusiness(
+        () ->
+            transactionTemplate.execute(
+                tx ->
+                    off.contract(principal, contractRequest(offerFor(office, PlanCode.PRO)), null)),
+        ErrorCode.FEATURE_NOT_OPEN);
+
+    contractAndConsent(office, PlanCode.PRO);
+    BillingContextService closedContext =
+        new BillingContextService(
+            subscriptionRepository, billingQueries, offsetClock, false, false);
+    Subscription subscription =
+        subscriptionRepository.findById(office.subscriptionId()).orElseThrow();
+    assertBusiness(
+        () -> closedContext.requirePaidRouteAvailable(subscription), ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(transactionTemplate.execute(tx -> off.status(principal, null)).state())
+        .isEqualTo(State.NOT_AVAILABLE);
+
+    LaunchPaidPromotionService production = service(true, true);
+    PromotionStatus refused = transactionTemplate.execute(tx -> production.status(principal, null));
+    assertThat(refused.cardReady()).isFalse();
+    assertThat(refused.state()).isEqualTo(State.CARD_REQUIRED);
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  @Test
+  void publicOfferShowsTheNewPromotionAndThePausedGeneralWindowIsNoLongerAdvertised()
+      throws Exception {
+    publishPrices();
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), databaseNow().plus(20, ChronoUnit.DAYS), null);
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_launch_promotion_policy_revision"
+            + " DISABLE TRIGGER billing_guard_launch_promotion_policy_revision");
+    try {
+      jdbcTemplate.update(
+          """
+          INSERT INTO billing_launch_promotion_policy_revision
+              (action, effective_at, joined_from, joined_through, free_months, evidence_reference,
+               proposed_at, approved_at)
+          SELECT 'PAUSE', greatest(now(), effective_at + interval '1 millisecond'), joined_from,
+                 joined_through, free_months, ?, now(), now()
+            FROM billing_launch_promotion_policy_revision WHERE id = 1
+          """,
+          DIRECTIVE);
+    } finally {
+      jdbcTemplate.execute(
+          "ALTER TABLE billing_launch_promotion_policy_revision"
+              + " ENABLE TRIGGER billing_guard_launch_promotion_policy_revision");
+    }
+    assertThat(generalPolicies.publishedGeneralWindow()).isNull();
+    assertThat(generalPolicies.publicSummary().status())
+        .isEqualTo(LaunchPromotionPolicyService.PublicStatus.PAUSED);
+
+    mockMvc
+        .perform(get("/api/public/launch-offer"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.published").value(true))
+        .andExpect(jsonPath("$.plans.length()").value(3))
+        .andExpect(jsonPath("$.plannedGeneralPromotion").isEmpty())
+        .andExpect(jsonPath("$.launchPaidPromotion.status").value("OPEN"))
+        .andExpect(jsonPath("$.launchPaidPromotion.applicationOpen").value(true))
+        .andExpect(jsonPath("$.launchPaidPromotion.firstPaymentDiscountPercent").value(50))
+        .andExpect(jsonPath("$.launchPaidPromotion.freeMonthsAfterFirstPayment").value(3))
+        .andExpect(jsonPath("$.launchPaidPromotion.plans[0].planCode").value("PERSONAL"))
+        .andExpect(jsonPath("$.launchPaidPromotion.plans[0].firstPaymentAmountWon").value(19500))
+        .andExpect(jsonPath("$.launchPaidPromotion.plans[1].firstPaymentAmountWon").value(29500))
+        .andExpect(jsonPath("$.launchPaidPromotion.plans[2].firstPaymentAmountWon").value(39500));
+    mockMvc
+        .perform(get("/api/public/launch-promotion-policy"))
+        .andExpect(status().isOk())
+        // 옛 일반 무료 신청 스위치(launch-promotion-enabled)가 꺼져 있으면 옛 요약은 NOT_SCHEDULED이고 새 프로모션만 싣는다.
+        .andExpect(jsonPath("$.status").value("NOT_SCHEDULED"))
+        .andExpect(jsonPath("$.freeCalendarMonths").doesNotExist())
+        .andExpect(jsonPath("$.launchPaidPromotion.status").value("OPEN"))
+        .andExpect(jsonPath("$.launchPaidPromotion.plans[1].discountAmountWon").value(29500));
+
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_launch_paid_promotion_policy_revision"
+            + " DISABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
+    try {
+      jdbcTemplate.update(
+          """
+          INSERT INTO billing_launch_paid_promotion_policy_revision
+              (program_code, action, effective_at, application_starts_at, application_ends_at,
+               first_payment_discount_percent, free_months_after_first_payment,
+               eligible_plan_codes, exclude_special_targets, public_visible, evidence_reference,
+               proposed_at, approved_at)
+          SELECT program_code, 'PAUSE', now(), application_starts_at, application_ends_at,
+                 first_payment_discount_percent, free_months_after_first_payment,
+                 eligible_plan_codes, exclude_special_targets, public_visible, evidence_reference,
+                 now(), now()
+            FROM billing_launch_paid_promotion_policy_revision
+          """);
+    } finally {
+      jdbcTemplate.execute(
+          "ALTER TABLE billing_launch_paid_promotion_policy_revision"
+              + " ENABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
+    }
+    mockMvc
+        .perform(get("/api/public/launch-offer"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.launchPaidPromotion").doesNotExist());
+  }
+
+  @Test
+  void specialIssuancePauseBlocksOnlyNewProposalsAndOperatorsCanResumeIt() throws Exception {
+    var proposer = operator("Issuance proposer", OperatorRole.OPS);
+    var approver = operator("Issuance approver", OperatorRole.BILLING);
+    var owner = staff(OfficeMembershipRole.OWNER);
+    long existing = insertTarget(owner, proposer.id(), "LICENSE-EXISTING");
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_promotion_issuance_revision"
+            + " DISABLE TRIGGER billing_guard_promotion_issuance_revision");
+    try {
+      jdbcTemplate.update(
+          """
+          INSERT INTO billing_promotion_issuance_revision
+              (program_code, action, effective_at, evidence_reference, proposed_at, approved_at)
+          VALUES ('SPECIAL_FREE', 'PAUSE', now(), ?, now(), now())
+          """,
+          DIRECTIVE);
+    } finally {
+      jdbcTemplate.execute(
+          "ALTER TABLE billing_promotion_issuance_revision"
+              + " ENABLE TRIGGER billing_guard_promotion_issuance_revision");
+    }
+    assertPostgresRejects(
+        () -> insertTarget(owner, proposer.id(), "LICENSE-NEW"),
+        "55000",
+        "special launch promotion issuance is paused");
+    jdbcTemplate.update(
+        "UPDATE billing_launch_promotion_target SET approved_by_operator_id = ? WHERE id = ?",
+        approver.id(),
+        existing);
+
+    Cookie proposerSession = sessionOf(proposer);
+    Cookie approverSession = sessionOf(approver);
+    stepUp(proposerSession);
+    stepUp(approverSession);
+    mockMvc
+        .perform(get(OPS_ISSUANCE).cookie(approverSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.paused").value(true));
+    String body =
+        """
+        {"action":"RESUME","effectiveAt":"%s","evidenceReference":"RESUME-SPECIAL-1"}
+        """
+            .formatted(Instant.now().truncatedTo(ChronoUnit.SECONDS));
+    long id =
+        json(post(OPS_ISSUANCE, body, proposerSession).andExpect(status().isCreated()).andReturn())
+            .get("id")
+            .asLong();
+    post(OPS_ISSUANCE + "/" + id + "/approve", body, proposerSession)
+        .andExpect(status().isForbidden());
+    post(OPS_ISSUANCE + "/" + id + "/approve", body, approverSession).andExpect(status().isOk());
+    assertThat(auditCount("SPECIAL_PROMOTION_ISSUANCE_APPROVED")).isEqualTo(1);
+    insertTarget(owner, proposer.id(), "LICENSE-AFTER-RESUME");
+  }
+
+  @Test
+  void operatorsReviseThePolicyOnlyThroughAnIndependentApproval() throws Exception {
+    Instant start = databaseNow().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+    Instant end = start.plus(25, ChronoUnit.DAYS);
+    seedPolicy(start, end, null);
+    var proposer = operator("Paid policy proposer", OperatorRole.OPS, OperatorRole.BILLING);
+    var approver = operator("Paid policy approver", OperatorRole.BILLING);
+    Cookie proposerSession = sessionOf(proposer);
+    Cookie approverSession = sessionOf(approver);
+    stepUp(proposerSession);
+    stepUp(approverSession);
+    Instant effective = Instant.now().plusSeconds(5).truncatedTo(ChronoUnit.SECONDS);
+    Instant extended = end.plus(14, ChronoUnit.DAYS);
+    String body = policyBody("EXTEND", effective, start, extended, "POLICY-EXTEND-1");
+
+    long id =
+        json(post(OPS_POLICIES, body, proposerSession)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("PROPOSED"))
+                .andReturn())
+            .get("id")
+            .asLong();
+    assertThat(policies.effective(effective.plusSeconds(60)).orElseThrow().applicationEndsAt())
+        .isEqualTo(end);
+    post(OPS_POLICIES + "/" + id + "/approve", body, proposerSession)
+        .andExpect(status().isForbidden());
+    post(
+            OPS_POLICIES + "/" + id + "/approve",
+            policyBody("EXTEND", effective, start, extended.plusSeconds(1), "POLICY-EXTEND-1"),
+            approverSession)
+        .andExpect(status().isConflict());
+    post(OPS_POLICIES + "/" + id + "/approve", body, approverSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPROVED"));
+    assertThat(policies.effective(effective.plusSeconds(60)).orElseThrow().applicationEndsAt())
+        .isEqualTo(extended);
+    mockMvc
+        .perform(get(OPS_POLICIES + "/" + id + "/issuance").cookie(approverSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.claimed").value(0))
+        .andExpect(jsonPath("$.discountTotalWon").value(0));
+    assertThat(auditCount("LAUNCH_PAID_PROMOTION_POLICY_APPROVED")).isEqualTo(1);
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                "UPDATE billing_launch_paid_promotion_policy_revision"
+                    + " SET first_payment_discount_percent = 10 WHERE id = ?",
+                id),
+        "55000",
+        "only independent policy approval is allowed");
+  }
+
+  @Test
+  void ownerWithdrawsAnUnpaidContractOnceAndTheCapacityAndLegacyRouteReopen() throws Exception {
+    seedPolicy(databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), 1);
+    publishPrices();
+    Owner first = office();
+    contractAndConsent(first, PlanCode.PRO);
+    UUID contractId = promotions.status(first.principal(), null).contract().contractId();
+    Owner waiting = office();
+    assertThat(promotions.status(waiting.principal(), PlanCode.PRO).unavailableReason())
+        .isEqualTo("CAPACITY_REACHED");
+
+    assertBusiness(
+        () -> promotions.withdraw(first.principal(), new WithdrawRequest(contractId, false), null),
+        ErrorCode.INVALID_REQUEST);
+    assertBusiness(
+        () ->
+            promotions.withdraw(
+                first.principal(), new WithdrawRequest(UUID.randomUUID(), true), null),
+        ErrorCode.RESOURCE_NOT_FOUND);
+
+    PromotionStatus withdrawn =
+        promotions.withdraw(first.principal(), new WithdrawRequest(contractId, true), "lpp-wd");
+    assertThat(withdrawn.state()).isEqualTo(State.NOT_AVAILABLE);
+    assertThat(withdrawn.unavailableReason()).isEqualTo("WITHDRAWN");
+    assertThat(withdrawn.contract().withdrawnAt()).isNotNull();
+    assertThat(
+            promotions
+                .withdraw(first.principal(), new WithdrawRequest(contractId, true), "lpp-wd")
+                .unavailableReason())
+        .isEqualTo("WITHDRAWN");
+    assertThat(
+            promotions
+                .withdraw(first.principal(), new WithdrawRequest(contractId, true), "lpp-wd-2")
+                .unavailableReason())
+        .isEqualTo("WITHDRAWN");
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_withdrawal")).isEqualTo(1);
+
+    // 철회한 계약은 정원과 기존 구매 동의에서 빠지고, 사무소는 기존 결제 경로로 돌아간다.
+    assertThat(promotions.status(waiting.principal(), PlanCode.PRO).state())
+        .isEqualTo(State.ELIGIBLE);
+    assertThat(billingQueries.hasFlatRateContract(first.officeId())).isFalse();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT agreed FROM subscription_purchase_consent WHERE subscription_id = ?"
+                    + " ORDER BY id DESC LIMIT 1",
+                Boolean.class,
+                first.subscriptionId()))
+        .isFalse();
+    PromotionStatus afterWithdrawal = promotions.status(first.principal(), PlanCode.PRO);
+    assertThat(afterWithdrawal.offer()).isNull();
+    assertBusiness(
+        () -> promotions.consent(first.principal(), consentRequest(afterWithdrawal), null),
+        ErrorCode.INVALID_TRANSITION);
+    assertThatThrownBy(() -> directPayment.firstPayment(first.principal()))
+        .isInstanceOf(BusinessException.class);
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertPostgresRejects(
+        () -> jdbcTemplate.update("DELETE FROM billing_launch_paid_promotion_withdrawal"),
+        "55000",
+        "withdrawal is durable");
+
+    // 첫 할인 결제가 승인된 계약은 철회할 수 없다.
+    contractAndConsent(waiting, PlanCode.PRO);
+    directPayment.firstPayment(waiting.principal());
+    UUID paid = promotions.status(waiting.principal(), null).contract().contractId();
+    assertBusiness(
+        () -> promotions.withdraw(waiting.principal(), new WithdrawRequest(paid, true), null),
+        ErrorCode.INVALID_TRANSITION);
+    var operator = operator("Paid withdrawal", OperatorRole.BILLING);
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                """
+                INSERT INTO billing_launch_paid_promotion_withdrawal
+                    (contract_id, office_id, reason, withdrawn_by_operator_id, note)
+                VALUES (?, ?, 'OPERATOR_DECISION', ?, '결제 뒤 철회 시도')
+                """,
+                paid,
+                waiting.officeId(),
+                operator.id()),
+        "23514",
+        "withdrawal requires an unpaid contract");
+  }
+
+  @Test
+  void aRevisionCannotShortenTheContractedDeadlineAndAnExpiredContractCanStillBeWithdrawn()
+      throws Exception {
+    publishPrices();
+    Instant now = databaseNow().truncatedTo(ChronoUnit.SECONDS);
+    Instant deadline = now.plus(5, ChronoUnit.DAYS);
+    long scheduled =
+        seedPolicy(now.minus(1, ChronoUnit.DAYS), now.plus(2, ChronoUnit.DAYS), null, deadline);
+    Owner office = office();
+    contractAndConsent(office, PlanCode.PRO);
+    UUID contractId = promotions.status(office.principal(), null).contract().contractId();
+    assertThat(
+            promotions
+                .status(office.principal(), null)
+                .contract()
+                .firstPaymentDeadlineAt()
+                .toInstant())
+        .isEqualTo(deadline);
+
+    // 승인된 개정이 신청 기간과 첫 결제 기한을 이미 지난 시각으로 줄여도 확정 계약의 기한은 그대로다.
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_launch_paid_promotion_policy_revision"
+            + " DISABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
+    try {
+      jdbcTemplate.update(
+          """
+          INSERT INTO billing_launch_paid_promotion_policy_revision
+              (program_code, action, effective_at, application_starts_at, application_ends_at,
+               first_payment_discount_percent, free_months_after_first_payment,
+               eligible_plan_codes, capacity, first_payment_deadline_at, exclude_special_targets,
+               public_visible, evidence_reference, proposed_at, approved_at)
+          SELECT program_code, 'REVISE', now(), application_starts_at,
+                 now() - interval '1 minute', first_payment_discount_percent,
+                 free_months_after_first_payment, eligible_plan_codes, capacity,
+                 now() - interval '1 minute', exclude_special_targets, public_visible,
+                 evidence_reference, now(), now()
+            FROM billing_launch_paid_promotion_policy_revision
+           WHERE id = ?
+          """,
+          scheduled);
+    } finally {
+      jdbcTemplate.execute(
+          "ALTER TABLE billing_launch_paid_promotion_policy_revision"
+              + " ENABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
+    }
+    assertThat(
+            jdbcTemplate
+                .queryForObject(
+                    "SELECT billing_launch_paid_promotion_first_payment_deadline(?)",
+                    Timestamp.class,
+                    contractId)
+                .toInstant())
+        .isEqualTo(deadline);
+    assertThat(promotions.status(office.principal(), null).state())
+        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+
+    // 계약 기한까지 지나면 첫 결제는 닫히지만, 대표가 철회해 기존 결제 경로로 돌아갈 수 있다.
+    jdbcTemplate.execute("ALTER TABLE billing_flat_rate_contract DISABLE TRIGGER USER");
+    try {
+      jdbcTemplate.update(
+          "UPDATE billing_flat_rate_contract"
+              + " SET promotion_first_payment_deadline_at = now() - interval '1 minute'"
+              + " WHERE id = ?",
+          contractId);
+    } finally {
+      jdbcTemplate.execute("ALTER TABLE billing_flat_rate_contract ENABLE TRIGGER USER");
+    }
+    PromotionStatus closed = promotions.status(office.principal(), null);
+    assertThat(closed.unavailableReason()).isEqualTo("FIRST_PAYMENT_CLOSED");
+    assertThat(
+            promotions
+                .withdraw(office.principal(), new WithdrawRequest(contractId, true), null)
+                .unavailableReason())
+        .isEqualTo("WITHDRAWN");
+    assertThat(billingQueries.hasFlatRateContract(office.officeId())).isFalse();
+  }
+
+  @Test
+  void operatorsWithdrawOnlyWithTheBillingRoleAStepUpAndANote() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    contractAndConsent(office, PlanCode.PERSONAL);
+    UUID contractId = promotions.status(office.principal(), null).contract().contractId();
+    var opsOnly = operator("Withdraw ops", OperatorRole.OPS);
+    var billing = operator("Withdraw billing", OperatorRole.BILLING);
+    Cookie opsSession = sessionOf(opsOnly);
+    stepUp(opsSession);
+    Cookie billingSession = sessionOf(billing);
+    String path = OPS_POLICIES + "/contracts/" + contractId + "/withdraw";
+    String body = "{\"note\":\"대표 요청으로 첫 결제 전 철회\"}";
+
+    post(path, body, opsSession).andExpect(status().isForbidden());
+    assertError(post(path, body, billingSession), ErrorCode.STEP_UP_REQUIRED);
+    stepUp(billingSession);
+    post(path, "{\"note\":\" \"}", billingSession).andExpect(status().isBadRequest());
+    post(OPS_POLICIES + "/contracts/" + UUID.randomUUID() + "/withdraw", body, billingSession)
+        .andExpect(status().isNotFound());
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_withdrawal")).isZero();
+
+    post(path, body, billingSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.officeId").value(office.officeId()))
+        .andExpect(jsonPath("$.newlyWithdrawn").value(true));
+    post(path, body, billingSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.newlyWithdrawn").value(false));
+    assertThat(auditCount("LAUNCH_PAID_PROMOTION_CONTRACT_WITHDRAWN")).isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_paid_promotion_withdrawal"
+                    + " WHERE reason = 'OPERATOR_DECISION' AND withdrawn_by_operator_id = ?",
+                billing.id()))
+        .isEqualTo(1);
+    assertThat(promotions.status(office.principal(), null).unavailableReason())
+        .isEqualTo("WITHDRAWN");
+
+    // 정책 제안은 OPS 역할만, 그리고 단계 인증이 있어야 한다.
+    Instant start = databaseNow().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+    String policy =
+        policyBody(
+            "EXTEND",
+            Instant.now().plusSeconds(60).truncatedTo(ChronoUnit.SECONDS),
+            start,
+            start.plus(40, ChronoUnit.DAYS),
+            "POLICY-ROLE-1");
+    post(OPS_POLICIES, policy, billingSession).andExpect(status().isForbidden());
+    var freshOps = operator("Fresh ops", OperatorRole.OPS);
+    assertError(post(OPS_POLICIES, policy, sessionOf(freshOps)), ErrorCode.STEP_UP_REQUIRED);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_paid_promotion_policy_revision"
+                    + " WHERE evidence_reference = 'POLICY-ROLE-1'"))
+        .isZero();
+  }
+
+  @Test
+  void prePaymentOfficesStayWhileThePromotionCanStillBeAppliedForOrPaid() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), databaseNow().plus(20, ChronoUnit.DAYS), null);
+    publishPrices();
+    Instant longAgo = databaseNow().minus(40, ChronoUnit.DAYS);
+    Owner applicable = office(longAgo);
+    Owner contracted = office(longAgo);
+    contractAndConsent(contracted, PlanCode.PRO);
+    var unverified = staff(OfficeMembershipRole.OWNER);
+    long unverifiedSubscription =
+        new BillingFixtures(jdbcTemplate)
+            .subscription(unverified.office().getId())
+            .status("PRE_PAYMENT")
+            .prePaymentSince(longAgo)
+            .insert();
+
+    billingJob.runPrePaymentExpiry(Instant.now());
+
+    assertThat(subscriptionStatus(applicable.subscriptionId())).isEqualTo("PRE_PAYMENT");
+    assertThat(subscriptionStatus(contracted.subscriptionId())).isEqualTo("PRE_PAYMENT");
+    assertThat(subscriptionStatus(unverifiedSubscription)).isEqualTo("ENDED");
+  }
+
+  @Test
+  void concurrentContractRequestsForOneOfficeConfirmASingleContract() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    Offer offer = offerFor(office, PlanCode.PRO);
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    CountDownLatch start = new CountDownLatch(1);
+    try {
+      List<Future<PromotionStatus>> results =
+          Stream.of("lpp-race-1", "lpp-race-2")
+              .map(
+                  key ->
+                      pool.submit(
+                          () -> {
+                            start.await();
+                            return promotions.contract(
+                                office.principal(), contractRequest(offer), key);
+                          }))
+              .toList();
+      start.countDown();
+      for (Future<PromotionStatus> result : results) {
+        try {
+          assertThat(result.get(30, TimeUnit.SECONDS).state()).isEqualTo(State.READY_FOR_CONSENT);
+        } catch (ExecutionException e) {
+          assertThat(e.getCause()).isInstanceOf(BusinessException.class);
+        }
+      }
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isEqualTo(1);
+  }
+
+  @Test
+  void aDiscountedFirstPaymentIsRefundedFromTheAmountActuallyPaid() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    contractAndConsent(office, PlanCode.PRO);
+    directPayment.firstPayment(office.principal());
+    long invoiceId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM billing_invoice WHERE status = 'PAID'", Long.class);
+
+    refundRequests.create(
+        office.principal(),
+        new RefundRequestCreateRequest(invoiceId, RefundReasonCode.INCORRECT_CHARGE, null, null));
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT refund_amount FROM refund_request WHERE invoice_id = ?",
+                Long.class,
+                invoiceId))
+        .isEqualTo(29500L);
+  }
+
+  @Test
+  void aCardWithUnknownProvenanceIsNeverReadyAndIsNotCharged() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    contractAndConsent(office, PlanCode.PRO);
+    // 출처 기록 전에 등록된 옛 키를 재현한다. 새 키는 DB가 출처 없이 저장하지 못하게 막는다.
+    jdbcTemplate.execute("ALTER TABLE billing_customer DISABLE TRIGGER USER");
+    try {
+      jdbcTemplate.update(
+          "UPDATE billing_customer SET billing_key_pg_environment = 'UNKNOWN',"
+              + " billing_key_pg_merchant_id = NULL, billing_key_pg_credential_ref = NULL"
+              + " WHERE office_id = ?",
+          office.officeId());
+    } finally {
+      jdbcTemplate.execute("ALTER TABLE billing_customer ENABLE TRIGGER USER");
+    }
+
+    PromotionStatus status = promotions.status(office.principal(), null);
+    assertThat(status.cardReady()).isFalse();
+    assertThat(status.state()).isEqualTo(State.CARD_REQUIRED);
+    LaunchPaidPromotionService production = service(true, true);
+    PromotionStatus productionStatus =
+        transactionTemplate.execute(tx -> production.status(office.principal(), null));
+    assertThat(productionStatus.state()).isEqualTo(State.CARD_REQUIRED);
+    assertThatThrownBy(() -> directPayment.firstPayment(office.principal()))
+        .isInstanceOf(BusinessException.class);
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  @Test
+  void anUnrecordedBenefitAfterApprovalIsAlertedAndReprocessedByReconciliation() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    contractAndConsent(office, PlanCode.PRO);
+    jdbcTemplate.execute(
+        """
+        CREATE FUNCTION test_fail_launch_paid_benefit() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'test benefit failure';
+        END;
+        $$
+        """);
+    long invoiceId;
+    try {
+      jdbcTemplate.execute(
+          "CREATE TRIGGER test_fail_launch_paid_benefit BEFORE INSERT ON"
+              + " billing_launch_paid_promotion_benefit FOR EACH ROW EXECUTE FUNCTION"
+              + " test_fail_launch_paid_benefit()");
+      assertThatThrownBy(() -> directPayment.firstPayment(office.principal())).isNotNull();
+      invoiceId = jdbcTemplate.queryForObject("SELECT id FROM billing_invoice", Long.class);
+      assertThat(paymentGateway.charges()).hasSize(1);
+      assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isZero();
+      assertThat(
+              count(
+                  "SELECT count(*) FROM billing_invoice WHERE id = ? AND status = 'PROCESSING'",
+                  invoiceId))
+          .isEqualTo(1);
+      assertThat(
+              count(
+                  "SELECT count(*) FROM billing_launch_paid_promotion_benefit_failure"
+                      + " WHERE invoice_id = ? AND office_id = ?",
+                  invoiceId,
+                  office.officeId()))
+          .isEqualTo(1);
+      reconciliationAlerts.scan(Instant.now());
+      assertThat(
+              count(
+                  "SELECT count(*) FROM incident_log WHERE title = ? AND status = 'DETECTED'",
+                  "[대사경보] LAUNCH_PAID_BENEFIT_UNRECORDED:invoice:" + invoiceId))
+          .isEqualTo(1);
+    } finally {
+      jdbcTemplate.execute(
+          "DROP TRIGGER IF EXISTS test_fail_launch_paid_benefit"
+              + " ON billing_launch_paid_promotion_benefit");
+      jdbcTemplate.execute("DROP FUNCTION IF EXISTS test_fail_launch_paid_benefit()");
+    }
+
+    // 원인이 사라지면 기존 처리 중 복구와 결제 결과 확인이 같은 승인을 다시 반영해 혜택을 기록한다.
+    assertThat(chargeService.recoverStaleProcessing(Instant.now().plus(16, ChronoUnit.MINUTES)))
+        .isEqualTo(1);
+    paymentGateway.resolve(paymentGateway.charges().getLast().orderId(), PaymentStatus.SUCCEEDED);
+    assertThat(chargeService.reconcile(invoiceId)).isPresent();
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_paid_promotion_benefit WHERE first_invoice_id = ?",
+                invoiceId))
+        .isEqualTo(1);
+    assertThat(promotions.status(office.principal(), null).state()).isEqualTo(State.PAID_PERIOD);
+    reconciliationAlerts.scan(Instant.now());
+    assertThat(
+            count(
+                "SELECT count(*) FROM incident_log WHERE title = ? AND status = 'RECOVERED'",
+                "[대사경보] LAUNCH_PAID_BENEFIT_UNRECORDED:invoice:" + invoiceId))
+        .isEqualTo(1);
+
+    // 무료 기간과 겹치는 구독 청구서는 DB가 거부한다.
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                """
+                INSERT INTO billing_invoice
+                    (office_id, invoice_kind, subscription_id, billing_period_start,
+                     billing_period_end, amount, member_count_snapshot, unit_price_snapshot,
+                     vat_included_amount, price_version, consent_version, consent_amount_limit,
+                     consented_at, purchase_consent_id, status, due_at, supply_amount,
+                     vat_amount, vat_rate_bp_snapshot, supplier_info_version)
+                SELECT office_id, invoice_kind, subscription_id, billing_period_end,
+                       billing_period_end + interval '1 month', amount, member_count_snapshot,
+                       unit_price_snapshot, vat_included_amount, price_version, consent_version,
+                       consent_amount_limit, consented_at, purchase_consent_id, 'UNBILLED',
+                       billing_period_end, supply_amount, vat_amount, vat_rate_bp_snapshot,
+                       supplier_info_version
+                  FROM billing_invoice WHERE id = ?
+                """,
+                invoiceId),
+        "23514",
+        "free period cannot be invoiced");
+  }
+
+  @Test
+  void koreanCalendarMonthsMatchBetweenTheServiceAndTheDatabase() {
+    for (String anchor :
+        List.of(
+            "2026-12-07T00:00:00+09:00",
+            "2026-12-31T23:59:59+09:00",
+            "2027-01-29T12:00:00+09:00",
+            "2027-01-31T00:00:00+09:00",
+            "2027-03-31T15:00:00+09:00",
+            "2027-08-31T08:00:00+09:00",
+            "2027-10-31T09:00:00+09:00",
+            "2027-11-30T23:00:00+09:00",
+            "2028-02-29T00:00:00+09:00",
+            "2026-12-31T15:30:00Z")) {
+      Instant at = OffsetDateTime.parse(anchor).toInstant();
+      for (int free : new int[] {0, 1, 3, 12}) {
+        Schedule schedule = LaunchPaidPromotionSchedule.schedule(at, free);
+        Instant paidEnd =
+            jdbcTemplate
+                .queryForObject(
+                    "SELECT ((?::timestamptz AT TIME ZONE 'Asia/Seoul') + interval '1 month')"
+                        + " AT TIME ZONE 'Asia/Seoul'",
+                    Timestamp.class,
+                    Timestamp.from(at))
+                .toInstant();
+        Instant freeEnd =
+            jdbcTemplate
+                .queryForObject(
+                    "SELECT ((?::timestamptz AT TIME ZONE 'Asia/Seoul')"
+                        + " + make_interval(months => ?)) AT TIME ZONE 'Asia/Seoul'",
+                    Timestamp.class,
+                    Timestamp.from(at),
+                    1 + free)
+                .toInstant();
+        assertThat(schedule.paidPeriodEndsAt()).as(anchor).isEqualTo(paidEnd);
+        assertThat(schedule.freePeriodEndsAt()).as(anchor + " +" + free).isEqualTo(freeEnd);
+      }
+    }
+  }
+
+  private String policyBody(
+      String action, Instant effective, Instant starts, Instant ends, String evidence) {
+    return """
+    {"programCode":"%s","action":"%s","effectiveAt":"%s","applicationStartsAt":"%s",
+     "applicationEndsAt":"%s","firstPaymentDiscountPercent":50,"freeMonthsAfterFirstPayment":3,
+     "eligiblePlanCodes":["PERSONAL","PRO","BUSINESS"],"capacity":null,
+     "firstPaymentDeadlineAt":null,"excludeSpecialTargets":true,"publicVisible":true,
+     "publicTitle":"출시 유료 혜택","publicDescription":"첫 달 반값","internalDescription":"연장 시험",
+     "evidenceReference":"%s"}
+    """
+        .formatted(PROGRAM, action, effective, starts, ends, evidence);
+  }
+
+  private LaunchPaidPromotionService service(boolean enabled, boolean requireLiveCard) {
+    return new LaunchPaidPromotionService(
+        jdbcClient,
+        offsetClock,
+        advisoryLock,
+        closureMemberships,
+        termsCatalog,
+        termsAgreements,
+        purchaseConsents,
+        billingCustomers,
+        billingContext,
+        gatewayRouter,
+        idempotentRequests,
+        objectMapper,
+        policies,
+        enabled,
+        requireLiveCard);
+  }
+
+  private void contractAndConsent(Owner office, PlanCode plan) {
+    promotions.contract(office.principal(), contractRequest(offerFor(office, plan)), null);
+    PromotionStatus ready = promotions.status(office.principal(), null);
+    assertThat(promotions.consent(office.principal(), consentRequest(ready), null).state())
+        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+  }
+
+  private Offer offerFor(Owner office, PlanCode plan) {
+    Offer offer = promotions.status(office.principal(), plan).offer();
+    assertThat(offer).isNotNull();
+    return offer;
+  }
+
+  private String contractBody(Offer offer) {
+    return objectMapper.writeValueAsString(contractRequest(offer));
+  }
+
+  private static ContractRequest contractRequest(Offer offer) {
+    return new ContractRequest(
+        offer.planCode(),
+        offer.policyRevisionId(),
+        offer.monthlyAmountWon(),
+        offer.firstPaymentAmountWon(),
+        offer.discountPercent(),
+        offer.freeMonths(),
+        offer.memberLimit(),
+        offer.termsVersion(),
+        offer.termsContentHash(),
+        offer.statementHash(),
+        true);
+  }
+
+  private static ConsentRequest consentRequest(PromotionStatus status) {
+    return new ConsentRequest(
+        status.contract().contractId(),
+        status.consent().termsVersion(),
+        status.contract().monthlyAmountWon(),
+        status.contract().firstPaymentAmountWon(),
+        status.consent().statementHash(),
+        true);
+  }
+
+  private long seedPolicy(Instant startsAt, Instant endsAt, Integer capacity) {
+    return seedPolicy(startsAt, endsAt, capacity, null);
+  }
+
+  private long seedPolicy(
+      Instant startsAt, Instant endsAt, Integer capacity, Instant firstPaymentDeadlineAt) {
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_launch_paid_promotion_policy_revision"
+            + " DISABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
+    try {
+      return jdbcTemplate.queryForObject(
+          """
+          INSERT INTO billing_launch_paid_promotion_policy_revision
+              (program_code, action, effective_at, application_starts_at, application_ends_at,
+               first_payment_discount_percent, free_months_after_first_payment,
+               eligible_plan_codes, capacity, first_payment_deadline_at, exclude_special_targets,
+               public_visible, public_title, public_description, evidence_reference, proposed_at,
+               approved_at)
+          VALUES (?, 'SCHEDULE', now() - interval '2 days', ?, ?, 50, 3,
+                  ARRAY['PERSONAL', 'PRO', 'BUSINESS'], ?, ?, true, true, '출시 유료 혜택',
+                  '첫 달 반값, 이후 3개월 무료', ?, now(), now())
+          RETURNING id
+          """,
+          Long.class,
+          PROGRAM,
+          Timestamp.from(startsAt),
+          Timestamp.from(endsAt),
+          capacity,
+          firstPaymentDeadlineAt == null ? null : Timestamp.from(firstPaymentDeadlineAt),
+          DIRECTIVE);
+    } finally {
+      jdbcTemplate.execute(
+          "ALTER TABLE billing_launch_paid_promotion_policy_revision"
+              + " ENABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
+    }
+  }
+
+  private void publishPrices() {
+    new BillingFixtures(jdbcTemplate).purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
+    jdbcTemplate.update(
+        """
+        INSERT INTO billing_flat_rate_price_version
+            (plan_code, revision, member_limit, displayed_monthly_amount_won, vat_included,
+             vat_rate_bp, terms_code, terms_version, terms_content_hash, effective_at,
+             approval_reference)
+        SELECT p.code, 1, p.member_limit, p.monthly_amount_won, true, 1000, t.terms_code,
+               t.terms_version, t.content_hash,
+               greatest(t.effective_at, now() - interval '1 minute'), 'QA-PRICE'
+          FROM billing_seat_plan p
+          CROSS JOIN terms_catalog t
+         WHERE p.code IN ('PERSONAL', 'PRO', 'BUSINESS') AND t.terms_code = 'SUBSCRIPTION_PURCHASE'
+        """);
+  }
+
+  private Owner office() {
+    return office(databaseNow());
+  }
+
+  private Owner office(Instant prePaymentSince) {
+    var owner = staff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    recordVerifiedRegistration(owner, databaseNow().minusSeconds(5));
+    long subscriptionId =
+        new BillingFixtures(jdbcTemplate)
+            .subscription(officeId)
+            .status("PRE_PAYMENT")
+            .prePaymentSince(prePaymentSince)
+            .insert();
+    new BillingFixtures(jdbcTemplate)
+        .billingCustomerWithKey(
+            officeId, "customer-key-" + officeId, billingKeyCipher.encrypt("plain-billing-key-1"));
+    return new Owner(owner, memberSession(owner), officeId, subscriptionId);
+  }
+
+  private long insertTarget(TestData.Staff owner, long proposerId, String license) {
+    return jdbcTemplate.queryForObject(
+        """
+        INSERT INTO billing_launch_promotion_target
+            (policy_version, registration_authority, real_estate_license_number, offer,
+             evidence_reference, proposed_by_operator_id)
+        VALUES (?, ?, ?, 'OUTREACH', 'TEST-EVIDENCE', ?) RETURNING id
+        """,
+        Long.class,
+        LaunchPromotionEnrollmentService.POLICY_VERSION,
+        owner.office().getRegistrationAuthority(),
+        license,
+        proposerId);
+  }
+
+  private void recordVerifiedRegistration(TestData.Staff owner, Instant reviewedAt) {
+    jdbcTemplate.update(
+        """
+        INSERT INTO office_registration
+            (applicant_user_id, entity_type, registration_authority, real_estate_license_number,
+             business_registration_number, requested_office_name, requested_representative_name,
+             requested_representative_phone, requested_address, applicant_registration_relation,
+             status, resulting_office_id, reviewed_at)
+        SELECT ?, entity_type, registration_authority, real_estate_license_number,
+               business_registration_number, name, representative_name, representative_phone,
+               address, 'OWNER', 'APPROVED', id, ?
+          FROM office WHERE id = ?
+        """,
+        owner.user().getId(),
+        Timestamp.from(reviewedAt),
+        owner.office().getId());
+  }
+
+  private String subscriptionStatus(long subscriptionId) {
+    return jdbcTemplate.queryForObject(
+        "SELECT status FROM subscription WHERE id = ?", String.class, subscriptionId);
+  }
+
+  private Instant currentPeriodEnd(long subscriptionId) {
+    return jdbcTemplate
+        .queryForObject(
+            "SELECT current_period_end FROM subscription WHERE id = ?",
+            Timestamp.class,
+            subscriptionId)
+        .toInstant();
+  }
+
+  private Instant databaseNow() {
+    return jdbcTemplate.queryForObject("SELECT clock_timestamp()", Timestamp.class).toInstant();
+  }
+
+  private static void assertBusiness(ThrowingCallable operation, ErrorCode code) {
+    assertThatThrownBy(operation)
+        .isInstanceOfSatisfying(
+            BusinessException.class, failure -> assertThat(failure.getErrorCode()).isEqualTo(code));
+  }
+
+  private static void assertPostgresRejects(
+      ThrowingCallable operation, String sqlState, String message) {
+    assertThatThrownBy(operation)
+        .rootCause()
+        .isInstanceOfSatisfying(
+            SQLException.class,
+            failure -> {
+              assertThat(failure.getSQLState()).isEqualTo(sqlState);
+              assertThat(failure.getMessage()).contains(message);
+            });
+  }
+
+  private record Owner(TestData.Staff owner, Cookie session, long officeId, long subscriptionId) {
+    StaffPrincipal principal() {
+      return owner.principal();
+    }
+  }
+}
