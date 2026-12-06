@@ -19,6 +19,42 @@ public final class LogMasking {
 
   private LogMasking() {}
 
+  /**
+   * 외부 입력을 로그 한 줄에 안전하게 넣도록 제어 문자, 줄 구분 문자, 방향 제어·제로폭 문자를 지우고 길이를 제한한다. 길이는 UTF-16 단위로 세되 서러게이트 쌍은
+   * 자르지 않는다.
+   */
+  public static String sanitizeForLog(String value, int maxLength) {
+    if (value == null) {
+      return null;
+    }
+    StringBuilder cleaned = new StringBuilder(Math.min(value.length(), maxLength));
+    boolean truncated = false;
+    for (int i = 0; i < value.length(); ) {
+      int codePoint = value.codePointAt(i);
+      i += Character.charCount(codePoint);
+      if (isInvisibleOrControl(codePoint)) {
+        continue;
+      }
+      if (cleaned.length() + Character.charCount(codePoint) > maxLength) {
+        truncated = true;
+        break;
+      }
+      cleaned.appendCodePoint(codePoint);
+    }
+    return truncated ? cleaned + "..." : cleaned.toString();
+  }
+
+  private static boolean isInvisibleOrControl(int codePoint) {
+    return Character.isISOControl(codePoint)
+        || codePoint == 0x2028
+        || codePoint == 0x2029
+        || (codePoint >= 0x200B && codePoint <= 0x200F)
+        || (codePoint >= 0x202A && codePoint <= 0x202E)
+        || codePoint == 0x2060
+        || (codePoint >= 0x2066 && codePoint <= 0x2069)
+        || codePoint == 0xFEFF;
+  }
+
   public static String email(String email) {
     if (email == null || email.isBlank()) {
       return MASK;

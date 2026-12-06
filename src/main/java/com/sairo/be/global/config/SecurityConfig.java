@@ -6,6 +6,7 @@ import com.sairo.be.global.security.AbsoluteSessionTimeoutFilter;
 import com.sairo.be.global.security.CsrfCookieFilter;
 import com.sairo.be.global.security.ExternalWebhookAuthenticationFilter;
 import com.sairo.be.global.security.GuestLinkAuthenticationFilter;
+import com.sairo.be.global.support.SecurityEventLog;
 import java.time.Clock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -15,6 +16,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfException;
 import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import org.springframework.security.web.header.writers.DelegatingRequestMatcherHeaderWriter;
@@ -99,8 +101,12 @@ public class SecurityConfig {
                         (request, response, authException) ->
                             errorResponseWriter.write(response, ErrorCode.UNAUTHENTICATED))
                     .accessDeniedHandler(
-                        (request, response, accessDeniedException) ->
-                            errorResponseWriter.write(response, ErrorCode.FORBIDDEN)))
+                        (request, response, accessDeniedException) -> {
+                          if (accessDeniedException instanceof CsrfException) {
+                            SecurityEventLog.of(SecurityEventLog.Type.CSRF_REJECTED).log();
+                          }
+                          errorResponseWriter.write(response, ErrorCode.FORBIDDEN);
+                        }))
         .build();
   }
 }

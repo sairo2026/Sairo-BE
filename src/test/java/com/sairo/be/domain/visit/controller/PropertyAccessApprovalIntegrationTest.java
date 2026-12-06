@@ -412,7 +412,7 @@ class PropertyAccessApprovalIntegrationTest extends ApproverIntegrationTestBase 
   }
 
   @Test
-  void 출입승인_엔드포인트는_401_403_다른_사무소_404를_지키고_중개보조원도_등록할_수_있다() throws Exception {
+  void 출입승인_엔드포인트는_401_403_다른_사무소_404를_지키고_중개보조원은_등록할_수_없다() throws Exception {
     Fixture f = fixture();
     var foreign = newStaff(OfficeMembershipRole.OWNER);
     var deputy = staffIn(f.owner().office(), OfficeMembershipRole.DEPUTY);
@@ -439,11 +439,48 @@ class PropertyAccessApprovalIntegrationTest extends ApproverIntegrationTestBase 
         mockMvc.perform(jsonPostAs(approvalsUrl(987_654L), body, f.cookie())),
         ErrorCode.RESOURCE_NOT_FOUND);
 
-    mockMvc
-        .perform(jsonPostAs(approvalsUrl(f.propertyId()), body, cookieOf(deputy)))
-        .andExpect(status().isCreated());
+    assertError(
+        mockMvc.perform(jsonPostAs(approvalsUrl(f.propertyId()), body, cookieOf(deputy))),
+        ErrorCode.FORBIDDEN);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property_access_approval WHERE property_id = ?",
+                Long.class,
+                f.propertyId()))
+        .isZero();
+    long approvalId =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(jsonPostAs(approvalsUrl(f.propertyId()), body, f.cookie()))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("approvalId")
+            .longValue();
+    String conditionsUrl = approvalsUrl(f.propertyId()) + "/" + approvalId + "/approver-conditions";
+
+    assertError(
+        mockMvc.perform(authedGet(approvalsUrl(f.propertyId()), cookieOf(deputy))),
+        ErrorCode.FORBIDDEN);
+    assertError(mockMvc.perform(authedGet(conditionsUrl, cookieOf(deputy))), ErrorCode.FORBIDDEN);
+    mockMvc.perform(authedGet(approvalsUrl(f.propertyId()), f.cookie())).andExpect(status().isOk());
+    mockMvc.perform(authedGet(conditionsUrl, f.cookie())).andExpect(status().isOk());
+
+    addAgentToRoster(f.owner().office().getId());
+    long customer =
+        insertCustomer(f.owner().office().getId(), f.owner().membership().getId(), "담당고객");
+    createCoordination(
+        f.cookie(),
+        customer,
+        deputy.membership().getId(),
+        today(),
+        today().plusDays(5),
+        f.propertyId());
     mockMvc
         .perform(authedGet(approvalsUrl(f.propertyId()), cookieOf(deputy)))
         .andExpect(status().isOk());
+    mockMvc.perform(authedGet(conditionsUrl, cookieOf(deputy))).andExpect(status().isOk());
+    assertError(
+        mockMvc.perform(authedGet(approvalsUrl(f.propertyId()), cookieOf(foreign))),
+        ErrorCode.RESOURCE_NOT_FOUND);
   }
 }

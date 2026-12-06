@@ -268,7 +268,7 @@ class CandidatePropertyIntegrationTest extends VisitIntegrationTestBase {
   }
 
   @Test
-  void 배정된_중개보조원은_본인_조율에_후보를_추가할_수_있다() throws Exception {
+  void 배정된_중개보조원은_이미_담당인_매물을_본인_조율에_후보로_추가할_수_있다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
     addAgentToRoster(owner.office().getId());
@@ -284,13 +284,27 @@ class CandidatePropertyIntegrationTest extends VisitIntegrationTestBase {
                 newProperty(ownerCookie))
             .get("coordinationId")
             .longValue();
+    long assignedElsewhere = newProperty(ownerCookie);
+    createCoordination(
+        ownerCookie,
+        insertCustomer(owner.office().getId(), owner.membership().getId(), "다른고객"),
+        deputy.membership().getId(),
+        today(),
+        today().plusDays(5),
+        assignedElsewhere);
+    String candidateUrl = "/api/visit-coordinations/" + id + "/candidate-properties";
 
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                candidateUrl,
+                "{\"propertyId\":" + newProperty(ownerCookie) + "}",
+                cookieOf(deputy))),
+        ErrorCode.FORBIDDEN);
     mockMvc
         .perform(
             jsonPostAs(
-                "/api/visit-coordinations/" + id + "/candidate-properties",
-                "{\"propertyId\":" + newProperty(ownerCookie) + "}",
-                cookieOf(deputy)))
+                candidateUrl, "{\"propertyId\":" + assignedElsewhere + "}", cookieOf(deputy)))
         .andExpect(status().isCreated());
   }
 }

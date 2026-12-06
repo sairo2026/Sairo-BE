@@ -24,6 +24,7 @@ import com.sairo.be.global.port.PgAccess;
 import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.SecurityEventLog;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
@@ -113,6 +114,7 @@ public class BillingChargeService {
       if (prepared.route().provenance().conflictsWithReportedMerchant(result.merchantId())) {
         log.error(
             "결제 승인 응답의 상점이 청구 출처와 달라 확인 중으로 둡니다. invoiceId={} reason=merchant_mismatch", invoiceId);
+        SecurityEventLog.of(SecurityEventLog.Type.PG_MERCHANT_MISMATCH).invoiceId(invoiceId).log();
         result = new PaymentResult(PaymentStatus.VERIFYING, result.paymentKey(), null);
       }
       if (result.status() == PaymentStatus.VERIFYING) {
