@@ -1,5 +1,3 @@
--- Apply as the migration owner after Flyway records V54 through V56, and after apply-v52.sql.
--- V56 only adds columns to tables whose privileges are already granted by apply-v52.sql.
 BEGIN;
 
 DO $$
