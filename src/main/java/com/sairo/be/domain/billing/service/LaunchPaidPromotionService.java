@@ -310,7 +310,7 @@ public class LaunchPaidPromotionService {
 
   /**
    * 첫 할인 결제 전 계약을 대표가 철회한다. 같은 멱등키 재요청과 이미 철회한 계약의 재요청은 같은 결과를 돌려준다. 철회하면 정원과 등록 신원 1회 판정에서 빠지고,
-   * 미결제 청구서는 취소되며, 기존 구독 구매 동의는 철회 기록으로 덮여 다른 경로에서 다시 쓰이지 않는다.
+   * 미결제 청구서는 취소되며, 이 계약의 구매 동의는 철회 기록 때문에 다른 경로에서 다시 쓰이지 않는다.
    */
   @Transactional
   public PromotionStatus withdraw(
@@ -392,8 +392,12 @@ public class LaunchPaidPromotionService {
             """)
         .param("subscription", subscription.getId())
         .update();
-    // 기존 구매 동의 철회와 같은 방식으로 약관 철회 사건과 동의 안 함 행을 남겨 이전 동의가 다시 쓰이지 않게 한다.
-    consentWithdrawals.record(subscription, now);
+    // 철회 기록 자체가 이 계약에 묶인 구매 동의를 무효로 만든다(ConsentChecker, 구독 현황 조회).
+    // 대표 본인이 철회하면 기존 구매 동의 철회와 같은 방식으로 본인 명의의 동의 안 함 기록도 남긴다.
+    // 운영자 철회는 고객 명의의 동의 기록을 만들지 않고 철회 행에 운영자와 사유만 남긴다.
+    if (actor.operatorId() == null) {
+      consentWithdrawals.record(subscription, now);
+    }
     subscription.markEventRecorded(now);
     return true;
   }

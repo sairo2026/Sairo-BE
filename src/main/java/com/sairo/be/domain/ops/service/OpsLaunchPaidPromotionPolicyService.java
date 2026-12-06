@@ -388,7 +388,8 @@ public class OpsLaunchPaidPromotionPolicyService {
               prior == null
                   || prior.action() == Action.END
                   || !prior.applicationEndsAt().isAfter(effective);
-          case REVISE -> prior != null && prior.action().isActive();
+          case REVISE ->
+              prior != null && prior.action().isActive() && deadlineNotShortened(prior, input);
           case PAUSE -> prior != null && prior.action().isActive() && sameTerms(prior, input);
           case RESUME -> prior != null && prior.action() == Action.PAUSE && sameTerms(prior, input);
           case END -> prior != null && prior.action() != Action.END && sameTerms(prior, input);
@@ -408,6 +409,19 @@ public class OpsLaunchPaidPromotionPolicyService {
         && Objects.equals(prior.capacity(), input.capacity())
         && Objects.equals(prior.firstPaymentDeadlineAt(), input.firstPaymentDeadlineAt())
         && prior.excludeSpecialTargets() == input.excludeSpecialTargets();
+  }
+
+  /**
+   * 확정 계약의 실제 첫 결제 기한은 계약 스냅샷과 지금 개정 중 늦은 쪽이다. 개정이 지금 기한보다 이르게 내리면 연장된 기한을 본 계약의 기한이 줄어드므로, 개정은 지금
+   * 기한을 유지하거나 늘리기만 할 수 있다. 지금 기한이 없으면(무기한) 개정도 기한을 둘 수 없다. 한 일정(SCHEDULE) 안에서는 연장·개정만 기한을 바꾸고 둘 다
+   * 줄이지 못하므로 지금 개정의 기한이 그 일정의 최대 기한이다.
+   */
+  private static boolean deadlineNotShortened(PolicyView prior, PolicyInput input) {
+    if (prior.firstPaymentDeadlineAt() == null) {
+      return input.firstPaymentDeadlineAt() == null;
+    }
+    return input.firstPaymentDeadlineAt() == null
+        || !input.firstPaymentDeadlineAt().isBefore(prior.firstPaymentDeadlineAt());
   }
 
   /** 연장은 신청 마감·첫 결제 기한·정원만 늘릴 수 있고, 혜택 조건과 대상은 그대로다. 적어도 하나는 늘어야 한다. */

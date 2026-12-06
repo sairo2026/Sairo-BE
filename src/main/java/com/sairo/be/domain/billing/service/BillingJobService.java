@@ -322,6 +322,10 @@ public class BillingJobService {
         continue;
       }
       Instant since = subscription.getPrePaymentSince();
+      // 프로모션 때문에 30일을 넘겨 유지한 사무소를 30일 시점으로 소급 종료하면 반환 기간이 이미 지나 버린다.
+      // 그래서 종료 시각은 30일 시점과 지금 중 늦은 쪽이다. 멱등키는 그대로 대기 시작 시각을 쓴다.
+      Instant limitReached = since.plus(BillingPeriods.PRE_PAYMENT_LIMIT);
+      Instant endedAt = limitReached.isAfter(now) ? limitReached : now;
       jobRunService.runOnce(
           "billing-pre-payment-end",
           subscription.getOfficeId(),
@@ -332,7 +336,7 @@ public class BillingJobService {
                   subscription.getId(),
                   SubscriptionStatus.PRE_PAYMENT,
                   SubscriptionStatus.PRE_PAYMENT,
-                  since.plus(BillingPeriods.PRE_PAYMENT_LIMIT)));
+                  endedAt));
     }
   }
 

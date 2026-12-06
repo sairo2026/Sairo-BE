@@ -701,11 +701,11 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
 
   @Test
   void 결제_전_상태는_시작_30일_뒤_종료되고_그_전에는_유지된다() {
-    Instant since = daysFromNow(-30);
+    Instant since = daysFromNow(-30).truncatedTo(ChronoUnit.MILLIS);
     Ready expired = ready(seed -> seed.status("PRE_PAYMENT").prePaymentSince(since), false, false);
     Ready waiting =
         ready(seed -> seed.status("PRE_PAYMENT").prePaymentSince(daysFromNow(-29)), false, false);
-    jobService.runPrePaymentExpiry(Instant.now());
+    jobService.runPrePaymentExpiry(since.plus(30, ChronoUnit.DAYS));
     assertThat(subscription(expired).get("status")).isEqualTo("ENDED");
     assertThat(
             ((Timestamp) subscription(expired).get("ended_at"))
@@ -713,6 +713,20 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
                 .truncatedTo(ChronoUnit.MILLIS))
         .isEqualTo(since.plus(30, ChronoUnit.DAYS).truncatedTo(ChronoUnit.MILLIS));
     assertThat(subscription(waiting).get("status")).isEqualTo("PRE_PAYMENT");
+  }
+
+  @Test
+  void 결제_전_상태를_30일_넘겨_종료하면_종료_시각은_소급하지_않고_실행_시각이다() {
+    Ready late =
+        ready(seed -> seed.status("PRE_PAYMENT").prePaymentSince(daysFromNow(-40)), false, false);
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+    jobService.runPrePaymentExpiry(now);
+    assertThat(subscription(late).get("status")).isEqualTo("ENDED");
+    assertThat(
+            ((Timestamp) subscription(late).get("ended_at"))
+                .toInstant()
+                .truncatedTo(ChronoUnit.MILLIS))
+        .isEqualTo(now);
   }
 
   @Test

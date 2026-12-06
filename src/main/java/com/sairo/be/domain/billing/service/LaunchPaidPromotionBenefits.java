@@ -126,6 +126,7 @@ public class LaunchPaidPromotionBenefits {
                   JOIN billing_invoice i ON i.id = :invoice AND i.office_id = c.office_id
                  WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
                    AND i.amount = c.promotion_first_amount_won
+                   AND NOT billing_launch_paid_promotion_withdrawn(c.id)
                    AND NOT EXISTS (
                        SELECT FROM billing_launch_paid_promotion_benefit b
                         WHERE b.contract_id = c.id)
@@ -149,6 +150,7 @@ public class LaunchPaidPromotionBenefits {
                 SELECT FROM billing_flat_rate_contract c
                  WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
                    AND c.promotion_first_amount_won = :amount
+                   AND NOT billing_launch_paid_promotion_withdrawn(c.id)
                    AND NOT EXISTS (
                        SELECT FROM billing_launch_paid_promotion_benefit b
                         WHERE b.contract_id = c.id))

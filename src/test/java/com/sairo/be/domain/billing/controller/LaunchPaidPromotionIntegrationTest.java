@@ -19,6 +19,7 @@ import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingContextService;
 import com.sairo.be.domain.billing.service.BillingJobService;
+import com.sairo.be.domain.billing.service.ConsentChecker;
 import com.sairo.be.domain.billing.service.ConsentWithdrawals;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
 import com.sairo.be.domain.billing.service.FlatRateQuoteService.PlanCode;
@@ -51,6 +52,7 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
+import com.sairo.be.support.fixture.AppUserBuilder;
 import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
@@ -162,6 +164,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private ObjectMapper objectMapper;
   @Autowired private RefundRequestService refundRequests;
   @Autowired private ConsentWithdrawals consentWithdrawals;
+  @Autowired private ConsentChecker consentChecker;
   @Autowired private ReconciliationAlertService reconciliationAlerts;
 
   @Autowired
@@ -946,11 +949,26 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     post(OPS_POLICIES + "/contracts/" + UUID.randomUUID() + "/withdraw", body, billingSession)
         .andExpect(status().isNotFound());
     assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_withdrawal")).isZero();
+    assertThat(consentChecker.findValid(office.subscriptionId(), 1L)).isPresent();
+    long agreementsBefore = count("SELECT count(*) FROM terms_agreement");
+    long consentsBefore = count("SELECT count(*) FROM subscription_purchase_consent");
 
     post(path, body, billingSession)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.officeId").value(office.officeId()))
         .andExpect(jsonPath("$.newlyWithdrawn").value(true));
+    // 운영자 철회는 고객 명의의 약관·구매 동의 기록을 만들지 않는다. 철회 기록만으로 그 구매 동의가 다른 경로에서 무효가 된다.
+    assertThat(count("SELECT count(*) FROM terms_agreement")).isEqualTo(agreementsBefore);
+    assertThat(count("SELECT count(*) FROM subscription_purchase_consent"))
+        .isEqualTo(consentsBefore);
+    assertThat(consentChecker.findValid(office.subscriptionId(), 1L)).isEmpty();
+    assertThat(
+            billingQueries.isConsentOfWithdrawnContract(
+                purchaseConsents
+                    .findFirstBySubscriptionIdOrderByIdDesc(office.subscriptionId())
+                    .orElseThrow()
+                    .getId()))
+        .isTrue();
     post(path, body, billingSession)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.newlyWithdrawn").value(false));
@@ -981,6 +999,149 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                 "SELECT count(*) FROM billing_launch_paid_promotion_policy_revision"
                     + " WHERE evidence_reference = 'POLICY-ROLE-1'"))
         .isZero();
+  }
+
+  @Test
+  void anApprovedExtensionMovesTheContractDeadlineAndARevisionCannotLowerItAgain()
+      throws Exception {
+    publishPrices();
+    Instant now = databaseNow().truncatedTo(ChronoUnit.SECONDS);
+    Instant start = now.minus(1, ChronoUnit.DAYS);
+    Instant end = now.plus(10, ChronoUnit.DAYS);
+    Instant contracted = now.plus(20, ChronoUnit.DAYS);
+    seedPolicy(start, end, null, contracted);
+    Owner office = office();
+    contractAndConsent(office, PlanCode.PRO);
+    UUID contractId = promotions.status(office.principal(), null).contract().contractId();
+    assertThat(contractDeadline(contractId)).isEqualTo(contracted);
+
+    var proposer = operator("Deadline proposer", OperatorRole.OPS);
+    var approver = operator("Deadline approver", OperatorRole.BILLING);
+    Cookie proposerSession = sessionOf(proposer);
+    Cookie approverSession = sessionOf(approver);
+    stepUp(proposerSession);
+    stepUp(approverSession);
+
+    // 제안과 독립 승인을 거친 연장은 확정 계약의 실제 첫 결제 기한을 늘린다.
+    Instant extended = now.plus(40, ChronoUnit.DAYS);
+    String extend =
+        policyBody(
+            "EXTEND", now.minus(1, ChronoUnit.HOURS), start, end, "POLICY-DEADLINE-1", extended);
+    long extendId =
+        json(post(OPS_POLICIES, extend, proposerSession)
+                .andExpect(status().isCreated())
+                .andReturn())
+            .get("id")
+            .asLong();
+    post(OPS_POLICIES + "/" + extendId + "/approve", extend, approverSession)
+        .andExpect(status().isOk());
+    assertThat(contractDeadline(contractId)).isEqualTo(extended);
+    assertThat(
+            promotions
+                .status(office.principal(), null)
+                .contract()
+                .firstPaymentDeadlineAt()
+                .toInstant())
+        .isEqualTo(extended);
+
+    // 개정은 계약이 본 연장 기한보다 이르게 내릴 수 없다.
+    String lower =
+        policyBody(
+            "REVISE",
+            now.minus(2, ChronoUnit.HOURS),
+            start,
+            end,
+            "POLICY-DEADLINE-2",
+            now.plus(30, ChronoUnit.DAYS));
+    long lowerId =
+        json(post(OPS_POLICIES, lower, proposerSession).andExpect(status().isCreated()).andReturn())
+            .get("id")
+            .asLong();
+    assertError(
+        post(OPS_POLICIES + "/" + lowerId + "/approve", lower, approverSession),
+        ErrorCode.INVALID_TRANSITION);
+    assertThat(contractDeadline(contractId)).isEqualTo(extended);
+
+    // 기한을 유지하거나 늘리는 개정은 승인된다.
+    Instant later = extended.plus(1, ChronoUnit.DAYS);
+    String keep =
+        policyBody(
+            "REVISE", now.minus(3, ChronoUnit.HOURS), start, end, "POLICY-DEADLINE-3", later);
+    long keepId =
+        json(post(OPS_POLICIES, keep, proposerSession).andExpect(status().isCreated()).andReturn())
+            .get("id")
+            .asLong();
+    post(OPS_POLICIES + "/" + keepId + "/approve", keep, approverSession)
+        .andExpect(status().isOk());
+    assertThat(contractDeadline(contractId)).isEqualTo(later);
+  }
+
+  @Test
+  void aPaymentInFlightBlocksWithdrawalAndOnlyTheOfficeOwnerCanWithdraw() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    contractAndConsent(office, PlanCode.PRO);
+    UUID contractId = promotions.status(office.principal(), null).contract().contractId();
+    String body = objectMapper.writeValueAsString(new WithdrawRequest(contractId, true));
+
+    TestData.Staff agent =
+        new TestData(appUserRepository, officeRepository, officeMembershipRepository)
+            .approvedStaffIn(
+                office.owner().office(),
+                appUserRepository.saveAndFlush(AppUserBuilder.anAppUser().build()),
+                OfficeMembershipRole.AGENT);
+    post(ROOT + "/withdraw", body, memberSession(agent)).andExpect(status().isForbidden());
+    Owner stranger = office();
+    post(ROOT + "/withdraw", body, stranger.session()).andExpect(status().is4xxClientError());
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_withdrawal")).isZero();
+
+    // 첫 결제 결과를 확인하는 중이면 대표도 운영자도 철회할 수 없다.
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    directPayment.firstPayment(office.principal());
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE office_id = ? AND status = 'VERIFYING'",
+                office.officeId()))
+        .isEqualTo(1);
+    assertBusiness(
+        () -> promotions.withdraw(office.principal(), new WithdrawRequest(contractId, true), null),
+        ErrorCode.PAYMENT_VERIFYING);
+    var billing = operator("In-flight withdrawal", OperatorRole.BILLING);
+    assertBusiness(
+        () -> promotions.withdrawByOperator(contractId, billing.id(), "결제 확인 중 철회 시도"),
+        ErrorCode.PAYMENT_VERIFYING);
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_withdrawal")).isZero();
+  }
+
+  @Test
+  void aWithdrawnOfficeHeldPastThirtyDaysEndsWhenTheJobRunsAndKeepsItsReturnPeriod()
+      throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), databaseNow().plus(20, ChronoUnit.DAYS), null);
+    publishPrices();
+    Owner office = office(databaseNow().minus(40, ChronoUnit.DAYS));
+    contractAndConsent(office, PlanCode.PRO);
+    UUID contractId = promotions.status(office.principal(), null).contract().contractId();
+    billingJob.runPrePaymentExpiry(Instant.now());
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("PRE_PAYMENT");
+
+    promotions.withdraw(office.principal(), new WithdrawRequest(contractId, true), null);
+    Instant runAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    billingJob.runPrePaymentExpiry(runAt);
+
+    // 30일 시점으로 소급하지 않고 실행 시각에 끝내므로 반환 기간(종료 뒤 30일)이 남는다.
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    Instant endedAt =
+        jdbcTemplate
+            .queryForObject(
+                "SELECT ended_at FROM subscription WHERE id = ?",
+                Timestamp.class,
+                office.subscriptionId())
+            .toInstant();
+    assertThat(endedAt).isEqualTo(runAt);
+    assertThat(endedAt.plus(30, ChronoUnit.DAYS)).isAfter(Instant.now());
   }
 
   @Test
@@ -1233,15 +1394,41 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
   private String policyBody(
       String action, Instant effective, Instant starts, Instant ends, String evidence) {
+    return policyBody(action, effective, starts, ends, evidence, null);
+  }
+
+  private String policyBody(
+      String action,
+      Instant effective,
+      Instant starts,
+      Instant ends,
+      String evidence,
+      Instant firstPaymentDeadline) {
     return """
     {"programCode":"%s","action":"%s","effectiveAt":"%s","applicationStartsAt":"%s",
      "applicationEndsAt":"%s","firstPaymentDiscountPercent":50,"freeMonthsAfterFirstPayment":3,
      "eligiblePlanCodes":["PERSONAL","PRO","BUSINESS"],"capacity":null,
-     "firstPaymentDeadlineAt":null,"excludeSpecialTargets":true,"publicVisible":true,
+     "firstPaymentDeadlineAt":%s,"excludeSpecialTargets":true,"publicVisible":true,
      "publicTitle":"출시 유료 혜택","publicDescription":"첫 달 반값","internalDescription":"연장 시험",
      "evidenceReference":"%s"}
     """
-        .formatted(PROGRAM, action, effective, starts, ends, evidence);
+        .formatted(
+            PROGRAM,
+            action,
+            effective,
+            starts,
+            ends,
+            firstPaymentDeadline == null ? "null" : "\"" + firstPaymentDeadline + "\"",
+            evidence);
+  }
+
+  private Instant contractDeadline(UUID contractId) {
+    return jdbcTemplate
+        .queryForObject(
+            "SELECT billing_launch_paid_promotion_first_payment_deadline(?)",
+            Timestamp.class,
+            contractId)
+        .toInstant();
   }
 
   private LaunchPaidPromotionService service(boolean enabled, boolean requireLiveCard) {

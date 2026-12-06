@@ -346,6 +346,24 @@ public class BillingQueryRepository {
         .single();
   }
 
+  /**
+   * 철회된 출시 유료 프로모션 계약에 묶인 구매 동의인지 본다. 철회 기록 자체가 그 동의를 무효로 만들므로, 고객 명의의 철회 행이 없어도(운영자 철회) 다른 결제 경로에서
+   * 다시 쓰이지 않는다.
+   */
+  public boolean isConsentOfWithdrawnContract(Long purchaseConsentId) {
+    if (purchaseConsentId == null) {
+      return false;
+    }
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM billing_flat_rate_paid_consent pc WHERE"
+                + " pc.purchase_consent_id = :consent"
+                + " AND billing_launch_paid_promotion_withdrawn(pc.contract_id))")
+        .param("consent", purchaseConsentId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean isFlatRatePaidConsent(Long purchaseConsentId) {
     if (purchaseConsentId == null) {
       return false;
