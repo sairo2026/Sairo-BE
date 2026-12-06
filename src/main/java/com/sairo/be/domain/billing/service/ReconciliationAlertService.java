@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
+import com.sairo.be.global.support.SecurityEventLog;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -153,6 +154,10 @@ public class ReconciliationAlertService {
         alert.type(),
         alert.subject(),
         alert.detail());
+    SecurityEventLog.of(SecurityEventLog.Type.RECONCILIATION_ALERT)
+        .severity(alert.severity())
+        .alertType(alert.type())
+        .log();
     if (alertEmail.isEmpty()) {
       return;
     }

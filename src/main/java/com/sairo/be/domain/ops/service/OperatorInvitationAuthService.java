@@ -18,6 +18,7 @@ import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorSessionManager;
 import com.sairo.be.global.security.OperatorTrustedDeviceState;
 import com.sairo.be.global.support.RequestRateLimiter;
+import com.sairo.be.global.support.SecurityEventLog;
 import com.sairo.be.global.support.TextCipher;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -206,6 +207,13 @@ public class OperatorInvitationAuthService {
         role ->
             auditLogRepository.insert(
                 operatorId, "OPERATOR_ROLE_GRANTED", "OPERATOR", operatorId, role.name(), now));
+    roles.forEach(
+        role ->
+            SecurityEventLog.of(SecurityEventLog.Type.OPERATOR_ROLE_GRANTED)
+                .operatorId(operatorId)
+                .targetOperatorId(operatorId)
+                .role(role)
+                .logAfterCommit());
     HttpSession authenticated =
         sessionManager.begin(
             request, response, new OperatorPrincipal(operatorId, invitation.inviteeName(), roles));
