@@ -475,6 +475,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     assertThat(
             count("SELECT count(*) FROM billing_flat_rate_contract WHERE office_id = ?", officeId))
         .isEqualTo(2);
+    assertThat(conversions.status(owner.principal()).state()).isEqualTo(State.FREE_PERIOD);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
     assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isZero();
   }
@@ -666,6 +667,17 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                 "SELECT count(*) FROM subscription WHERE id = ? AND status = 'ACTIVE'",
                 trial.subscriptionId()))
         .isEqualTo(1);
+
+    assertThat(
+            consentWithdrawals.record(
+                subscriptionRepository.findById(trial.subscriptionId()).orElseThrow(),
+                offsetClock.instant()))
+        .isTrue();
+    Conversion again = conversions.status(principal);
+    assertThat(again.state()).isEqualTo(State.READY_FOR_CONSENT);
+    assertThat(conversions.consent(principal, consentRequest(again), null).state())
+        .isEqualTo(State.PAID);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(2);
   }
 
   @Test

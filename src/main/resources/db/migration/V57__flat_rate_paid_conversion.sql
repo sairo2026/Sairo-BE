@@ -50,7 +50,8 @@ BEGIN
               JOIN promotion_grant g ON g.id = e.grant_id
              WHERE s.id = NEW.subscription_id AND s.office_id = NEW.office_id
                AND e.office_id = NEW.office_id AND e.quote_id = contract.quote_id
-               AND s.status = 'PRE_PAYMENT' AND g.status = 'CONVERSION_PENDING')
+               AND s.status IN ('PRE_PAYMENT', 'ACTIVE', 'PAST_DUE_GRACE', 'PAST_DUE_RESTRICTED')
+               AND g.status IN ('CONVERSION_PENDING', 'ENDED'))
        OR NOT EXISTS (
             SELECT FROM subscription_purchase_consent pc
               JOIN terms_agreement ta ON ta.id = pc.terms_agreement_id
@@ -96,7 +97,8 @@ BEGIN
         RETURN NEW;
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('billing:launch-trial:' || target_office, 0));
-    SELECT * INTO contract FROM billing_flat_rate_contract c WHERE c.office_id = target_office;
+    SELECT * INTO contract FROM billing_flat_rate_contract c WHERE c.office_id = target_office
+     ORDER BY (c.kind = 'LAUNCH_TRIAL_CONTINUATION') DESC, c.id LIMIT 1;
     IF NOT FOUND THEN
         RETURN NEW;
     END IF;
@@ -126,7 +128,9 @@ BEGIN
                 AND NEW.recorded_at >= not_before
                 AND EXISTS (
                     SELECT FROM subscription s
-                     WHERE s.id = NEW.subscription_id AND s.status = 'PRE_PAYMENT'), false);
+                     WHERE s.id = NEW.subscription_id
+                       AND s.status IN ('PRE_PAYMENT', 'ACTIVE', 'PAST_DUE_GRACE',
+                                        'PAST_DUE_RESTRICTED')), false);
         END IF;
     END IF;
     IF NOT allowed THEN

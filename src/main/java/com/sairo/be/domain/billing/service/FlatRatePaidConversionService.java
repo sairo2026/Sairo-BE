@@ -111,19 +111,16 @@ public class FlatRatePaidConversionService {
     boolean cardReady = customer.isPresent() && chargeable(customer.get());
     String planName = planName(contract.planCode());
     String statement = statement(planName, contract);
+    boolean paidStatus = paidStatus(subscription);
     State state;
-    if (subscription.getStatus() == SubscriptionStatus.ACTIVE
-        || subscription.getStatus() == SubscriptionStatus.PAST_DUE_GRACE
-        || subscription.getStatus() == SubscriptionStatus.PAST_DUE_RESTRICTED) {
-      state = State.PAID;
-    } else if (subscription.getStatus() == SubscriptionStatus.TRIAL
+    if (subscription.getStatus() == SubscriptionStatus.TRIAL
         || chargeNotBefore == null
         || now.isBefore(chargeNotBefore)) {
       state = State.FREE_PERIOD;
-    } else if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT) {
+    } else if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT && !paidStatus) {
       state = State.NOT_AVAILABLE;
     } else if (consent.filter(c -> current(subscription, c, chargeNotBefore)).isPresent()) {
-      state = State.CONSENTED;
+      state = paidStatus ? State.PAID : State.CONSENTED;
     } else if (!cardReady) {
       state = State.CARD_REQUIRED;
     } else {
@@ -191,7 +188,7 @@ public class FlatRatePaidConversionService {
     }
     Instant now = now();
     Instant chargeNotBefore = chargeNotBefore(officeId);
-    if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT
+    if ((subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT && !paidStatus(subscription))
         || chargeNotBefore == null
         || now.isBefore(chargeNotBefore)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -277,6 +274,12 @@ public class FlatRatePaidConversionService {
         .update();
     subscription.markEventRecorded(now);
     return status(owner);
+  }
+
+  private static boolean paidStatus(Subscription subscription) {
+    return subscription.getStatus() == SubscriptionStatus.ACTIVE
+        || subscription.getStatus() == SubscriptionStatus.PAST_DUE_GRACE
+        || subscription.getStatus() == SubscriptionStatus.PAST_DUE_RESTRICTED;
   }
 
   private boolean chargeable(BillingCustomer customer) {

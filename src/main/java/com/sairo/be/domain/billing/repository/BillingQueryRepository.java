@@ -347,6 +347,7 @@ public class BillingQueryRepository {
             SELECT id, kind, plan_code, price_revision, member_limit, monthly_amount_won,
                    vat_amount_won, vat_rate_bp, terms_version
               FROM billing_flat_rate_contract WHERE office_id = :office
+             ORDER BY (kind = 'LAUNCH_TRIAL_CONTINUATION') DESC, id LIMIT 1
             """)
         .param("office", officeId)
         .query(
