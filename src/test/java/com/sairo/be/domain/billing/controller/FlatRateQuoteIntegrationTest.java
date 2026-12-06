@@ -11,11 +11,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
-import java.time.Instant;
-import java.time.LocalDate;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -58,21 +55,13 @@ class FlatRateQuoteIntegrationTest extends PaymentTestBase {
             .andExpect(jsonPath("$.plans[2].vatIncluded").value(true))
             .andExpect(jsonPath("$.businessMaxAvailableForInquiry").value(true))
             .andExpect(jsonPath("$.purchaseEnabled").value(false));
-    if (TimeRules.displayDate(Instant.now()).isAfter(LocalDate.of(2027, 3, 31))) {
-      publishedOffer.andExpect(jsonPath("$.plannedGeneralPromotion").doesNotExist());
-    } else {
-      publishedOffer
-          .andExpect(jsonPath("$.plannedGeneralPromotion.joinedFrom").value("2026-12-07"))
-          .andExpect(jsonPath("$.plannedGeneralPromotion.joinedThrough").value("2027-03-31"))
-          .andExpect(jsonPath("$.plannedGeneralPromotion.freeCalendarMonths").value(3));
-    }
+    publishedOffer.andExpect(jsonPath("$.plannedGeneralPromotion").doesNotExist());
     mockMvc
         .perform(get("/api/public/launch-promotion-policy"))
         .andExpect(status().isOk())
         .andExpect(header().string("Cache-Control", "no-store"))
-        .andExpect(jsonPath("$.joinedFrom").value("2026-12-07"))
-        .andExpect(jsonPath("$.joinedThrough").value("2027-03-31"))
-        .andExpect(jsonPath("$.freeCalendarMonths").value(3));
+        .andExpect(jsonPath("$.status").value("NOT_SCHEDULED"))
+        .andExpect(jsonPath("$.freeCalendarMonths").doesNotExist());
   }
 
   @Test
