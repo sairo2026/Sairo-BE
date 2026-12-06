@@ -32,6 +32,9 @@ public final class FailureCategories {
   private static final List<Duration> RETRY_OFFSETS =
       List.of(Duration.ofHours(1), Duration.ofDays(3), Duration.ofDays(7));
 
+  /** 출처를 확인할 수 없는 카드라 청구하지 않고 재등록을 안내할 때 결제 실패 안내에 넣는 사유 문구다. */
+  public static final String PAYMENT_METHOD_REREGISTRATION_LABEL = "카드 재등록 필요";
+
   private FailureCategories() {}
 
   public static FailureCategory from(String failureCode) {
