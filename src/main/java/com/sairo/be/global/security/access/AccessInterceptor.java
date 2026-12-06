@@ -5,6 +5,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorAuthentication;
 import com.sairo.be.global.security.OperatorDeviceActivity;
 import com.sairo.be.global.security.OperatorTrustedDeviceState;
+import com.sairo.be.global.support.SecurityEventLog;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -62,10 +63,14 @@ public class AccessInterceptor implements HandlerInterceptor {
             frontendBaseUrl + redirect.value() + "?error=" + ErrorCode.UNAUTHENTICATED.name());
         return false;
       }
+      if (e.getErrorCode() == ErrorCode.FORBIDDEN) {
+        logAccessDenied(request, subject);
+      }
       throw e;
     }
     RequiresOperatorRole roleAnnotation = findRoleAnnotation(handlerMethod);
     if (roleAnnotation != null && !hasAnyRole(authentication, roleAnnotation)) {
+      logAccessDenied(request, subject);
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     if (annotation.value() == AccessPermission.OPERATOR
@@ -83,6 +88,14 @@ public class AccessInterceptor implements HandlerInterceptor {
       }
     }
     return true;
+  }
+
+  private static void logAccessDenied(HttpServletRequest request, AccessSubject subject) {
+    SecurityEventLog.of(SecurityEventLog.Type.ACCESS_DENIED_BURST_CANDIDATE)
+        .route(SecurityEventLog.routeOf(request))
+        .principal(subject.type())
+        .role(subject.role())
+        .log();
   }
 
   private static boolean hasAnyRole(Authentication authentication, RequiresOperatorRole required) {
