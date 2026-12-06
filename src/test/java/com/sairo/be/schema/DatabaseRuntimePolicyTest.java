@@ -90,8 +90,12 @@ class DatabaseRuntimePolicyTest {
         execute(member, "SELECT * FROM public.billing_flat_rate_paid_consent WHERE false");
         execute(operator, "SELECT * FROM public.billing_flat_rate_paid_consent WHERE false");
         denied(member, "DELETE FROM public.billing_flat_rate_paid_consent WHERE false");
-        denied(member, "UPDATE public.billing_flat_rate_paid_consent SET statement_text = 'x' WHERE false");
-        denied(operator, "INSERT INTO public.billing_flat_rate_paid_consent (id) VALUES (gen_random_uuid())");
+        denied(
+            member,
+            "UPDATE public.billing_flat_rate_paid_consent SET statement_text = 'x' WHERE false");
+        denied(
+            operator,
+            "INSERT INTO public.billing_flat_rate_paid_consent (id) VALUES (gen_random_uuid())");
         denied(operator, "TRUNCATE TABLE public.billing_flat_rate_paid_consent");
 
         execute(member, "SELECT * FROM public.billing_flat_rate_contract WHERE false");

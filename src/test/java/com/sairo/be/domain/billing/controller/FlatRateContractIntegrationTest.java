@@ -27,9 +27,9 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
+import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TextCipher;
-import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.AppUserBuilder;
@@ -40,25 +40,25 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
-import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
-import java.util.UUID;
-import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
-import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -598,9 +598,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).isEmpty();
     assertThat(conversions.status(principal).state()).isEqualTo(State.CONSENTED);
     assertPostgresRejects(
-        () ->
-            jdbcTemplate.update(
-                "UPDATE billing_flat_rate_paid_consent SET statement_text = 'x'"),
+        () -> jdbcTemplate.update("UPDATE billing_flat_rate_paid_consent SET statement_text = 'x'"),
         "55000",
         "flat rate paid consent is immutable");
     long legacyConsentId =
@@ -628,8 +626,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                 trial.subscriptionId()))
         .isEqualTo(1);
     String orderId =
-        jdbcTemplate.queryForObject(
-            "SELECT pg_order_id FROM billing_charge_attempt", String.class);
+        jdbcTemplate.queryForObject("SELECT pg_order_id FROM billing_charge_attempt", String.class);
     paymentGateway.resolve(orderId, PaymentStatus.SUCCEEDED);
     billingJob.runReconciliation();
     assertThat(

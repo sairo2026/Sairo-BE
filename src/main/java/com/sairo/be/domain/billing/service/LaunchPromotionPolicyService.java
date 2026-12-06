@@ -88,7 +88,15 @@ public class LaunchPromotionPolicyService {
         .map(revision -> summaryOf(PublicStatus.SCHEDULED, revision))
         .orElse(
             new PolicySummary(
-                PublicStatus.NOT_SCHEDULED, null, null, "Asia/Seoul", null, null, null, null, null));
+                PublicStatus.NOT_SCHEDULED,
+                null,
+                null,
+                "Asia/Seoul",
+                null,
+                null,
+                null,
+                null,
+                null));
   }
 
   private PolicySummary summaryOf(PublicStatus status, Revision revision) {
@@ -132,10 +140,14 @@ public class LaunchPromotionPolicyService {
 
   private Revision map(ResultSet rs, int row) throws SQLException {
     return new Revision(
-        rs.getLong("id"), Action.valueOf(rs.getString("action")),
-        rs.getTimestamp("effective_at").toInstant(), rs.getDate("joined_from").toLocalDate(),
-        rs.getDate("joined_through").toLocalDate(), rs.getInt("free_months"),
-        rs.getObject("capacity", Integer.class), rs.getString("public_title"),
+        rs.getLong("id"),
+        Action.valueOf(rs.getString("action")),
+        rs.getTimestamp("effective_at").toInstant(),
+        rs.getDate("joined_from").toLocalDate(),
+        rs.getDate("joined_through").toLocalDate(),
+        rs.getInt("free_months"),
+        rs.getObject("capacity", Integer.class),
+        rs.getString("public_title"),
         rs.getString("public_description"));
   }
 

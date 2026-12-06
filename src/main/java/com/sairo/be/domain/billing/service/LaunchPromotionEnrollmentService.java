@@ -74,8 +74,8 @@ public class LaunchPromotionEnrollmentService {
     var revision = policies.effectiveAt(office.joinedAt()).orElse(null);
     var generalWindow =
         revision != null
-            && revision.isActive()
-            && (revision.capacity() == null || policies.remainingCapacity(revision) > 0)
+                && revision.isActive()
+                && (revision.capacity() == null || policies.remainingCapacity(revision) > 0)
             ? revision.window()
             : null;
     Offer offer =

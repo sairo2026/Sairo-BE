@@ -130,7 +130,8 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
   void generalWindowStopsAtTheApprovedCapacityAndTheDatabaseRejectsOverflow() {
     var proposer = operator("Capacity proposer", OperatorRole.OPS);
     var approver = operator("Capacity approver", OperatorRole.BILLING);
-    jdbcTemplate.execute("ALTER TABLE billing_launch_promotion_policy_revision DISABLE TRIGGER USER");
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_launch_promotion_policy_revision DISABLE TRIGGER USER");
     long revisionId =
         jdbcTemplate.queryForObject(
             """
@@ -144,7 +145,8 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
             Long.class,
             proposer.id(),
             approver.id());
-    jdbcTemplate.execute("ALTER TABLE billing_launch_promotion_policy_revision ENABLE TRIGGER USER");
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_launch_promotion_policy_revision ENABLE TRIGGER USER");
     Instant joinedAt = Instant.parse("2026-12-06T15:10:00Z");
     var first = staff(OfficeMembershipRole.OWNER);
     var second = staff(OfficeMembershipRole.OWNER);

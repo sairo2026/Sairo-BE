@@ -152,8 +152,7 @@ public class FlatRatePaidConversionService {
   }
 
   @Transactional
-  public Conversion consent(
-      StaffPrincipal owner, ConsentRequest request, String idempotencyKey) {
+  public Conversion consent(StaffPrincipal owner, ConsentRequest request, String idempotencyKey) {
     if (!enabled) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
@@ -325,7 +324,9 @@ public class FlatRatePaidConversionService {
   }
 
   private static SubscriptionPlan legacyPlan(String planCode) {
-    return PlanCode.PERSONAL.name().equals(planCode) ? SubscriptionPlan.SOLO : SubscriptionPlan.TEAM;
+    return PlanCode.PERSONAL.name().equals(planCode)
+        ? SubscriptionPlan.SOLO
+        : SubscriptionPlan.TEAM;
   }
 
   static String statement(String planName, FlatRateTerms contract) {
