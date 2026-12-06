@@ -84,3 +84,26 @@ $$;
 
 COMMENT ON COLUMN billing_launch_promotion_enrollment.free_months IS '첫 자격 판단 때 정한 무료 개월 수의 스냅샷이다. 이후 정책 변경으로 바뀌지 않는다. 기본값 0은 이 컬럼을 모르는 이전 앱의 기록을 위한 것으로, 대상 없음은 0 그대로, 인터뷰·발굴 대상은 6·3개월로, 일반 혜택은 기록 시점에 효력 있는 승인 정책의 개정과 개월 수로 채우고 맞는 정책이 없으면 기록을 거부한다';
 COMMENT ON FUNCTION billing_guard_launch_enrollment_policy_snapshot() IS '출시 혜택 기록의 정책 개정과 무료 개월 수 스냅샷을 정하고 이후 변경을 막는다. 일반 혜택은 기록 시점에 효력 있는 승인 개정과 가입 기간·정원을 확인하며, 정책 개정과 개월 수를 모두 생략한 이전 앱의 기록에는 그 개정을 채운다';
+
+CREATE OR REPLACE FUNCTION billing_guard_billing_key_provenance() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.billing_key_encrypted IS NOT NULL
+       AND NEW.billing_key_encrypted IS DISTINCT FROM OLD.billing_key_encrypted
+       AND NEW.billing_key_pg_environment = 'UNKNOWN' THEN
+        RAISE EXCEPTION USING ERRCODE = '55000',
+            MESSAGE = 'a replacement billing key requires a known provenance';
+    END IF;
+    IF (NEW.billing_key_pg_environment, NEW.billing_key_pg_merchant_id, NEW.billing_key_pg_credential_ref)
+        IS NOT DISTINCT FROM
+       (OLD.billing_key_pg_environment, OLD.billing_key_pg_merchant_id, OLD.billing_key_pg_credential_ref) THEN
+        RETURN NEW;
+    END IF;
+    IF NEW.billing_key_encrypted IS NOT DISTINCT FROM OLD.billing_key_encrypted THEN
+        RAISE EXCEPTION USING ERRCODE = '55000',
+            MESSAGE = 'billing key provenance is immutable for the same billing key';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+COMMENT ON FUNCTION billing_guard_billing_key_provenance() IS '빌링키를 새로 넣거나 바꿀 때는 출처(TEST·LIVE와 자격증명)를 반드시 함께 기록하게 하고, 같은 키의 출처는 바꾸지 못하게 한다. 출처를 기록하기 전에 등록된 UNKNOWN 키 행도 키를 그대로 둔 다른 컬럼 변경과 키 삭제는 허용한다';
