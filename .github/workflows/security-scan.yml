@@ -1,0 +1,140 @@
+name: Security Scan
+
+# 자동 보안 점검. 비밀값 스캔(gitleaks), 정적 분석(Semgrep), 의존성·파일시스템 스캔(Trivy),
+# 컨테이너 이미지 OS 계층 스캔(주 1회). 외부 마켓플레이스 액션 대신 버전과 SHA-256을 고정한
+# 바이너리를 직접 내려받아 쓴다.
+
+on:
+  pull_request:
+    branches:
+      - dev
+      - main
+  schedule:
+    - cron: "41 18 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITLEAKS_VERSION: 8.30.1
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+  TRIVY_VERSION: 0.77.0
+  TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+  SEMGREP_VERSION: 1.188.0
+
+jobs:
+  secrets:
+    name: secrets (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install gitleaks
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
+            -o /tmp/gitleaks.tgz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tgz" | sha256sum --check -
+          tar -xzf /tmp/gitleaks.tgz -C /tmp gitleaks
+
+      - name: Scan git history
+        run: /tmp/gitleaks git --config .gitleaks.toml --redact --no-banner --exit-code 1 .
+
+  sast:
+    name: sast (semgrep)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install semgrep
+        run: python3 -m pip install --disable-pip-version-check "semgrep==${SEMGREP_VERSION}"
+
+      - name: Run semgrep
+        env:
+          SEMGREP_SEND_METRICS: "off"
+        run: |
+          semgrep scan \
+            --config p/java \
+            --config p/owasp-top-ten \
+            --config p/dockerfile \
+            --config p/github-actions \
+            --severity ERROR \
+            --error \
+            --metrics off \
+            --exclude src/test \
+            --exclude build \
+            src .github Dockerfile docker-compose.prod.yml deploy
+
+  dependencies:
+    name: dependencies (trivy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Java
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Build application jar
+        run: ./gradlew bootJar --no-daemon -x test
+
+      - name: Install trivy
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
+            -o /tmp/trivy.tgz \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  /tmp/trivy.tgz" | sha256sum --check -
+          tar -xzf /tmp/trivy.tgz -C /tmp trivy
+
+      - name: Scan dependencies in the built jar
+        run: /tmp/trivy fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 build/libs
+
+      - name: Scan repository for misconfiguration
+        run: /tmp/trivy config --severity HIGH,CRITICAL --exit-code 1 .
+
+  image:
+    name: image (trivy, weekly)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build image
+        run: docker build --tag sairo-be-scan:ci .
+
+      - name: Install trivy
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
+            -o /tmp/trivy.tgz \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  /tmp/trivy.tgz" | sha256sum --check -
+          tar -xzf /tmp/trivy.tgz -C /tmp trivy
+
+      - name: Scan image OS and library layers
+        run: /tmp/trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 sairo-be-scan:ci
