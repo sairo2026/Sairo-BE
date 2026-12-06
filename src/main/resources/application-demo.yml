@@ -26,7 +26,6 @@ sairo:
     enabled: false
   toss:
     secret-key: ""
-    webhook-secret: ""
     merchant-id: ""
     live-routing-enabled: false
   billing:

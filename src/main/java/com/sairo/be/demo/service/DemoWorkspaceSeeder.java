@@ -685,8 +685,7 @@ public class DemoWorkspaceSeeder {
     List<Long> ids = new ArrayList<>();
     for (TaskSpec spec : specs) {
       StaffPrincipal assignee = workspace.office().principal(spec.assignee());
-      StaffPrincipal author =
-          spec.assignee() == DemoPersona.ASSISTANT ? assignee : ownerPrincipal(workspace);
+      StaffPrincipal author = ownerPrincipal(workspace);
       ObjectNode body = DemoJson.object();
       body.put("title", spec.title());
       body.put("assigneeMembershipId", assignee.membershipId());
