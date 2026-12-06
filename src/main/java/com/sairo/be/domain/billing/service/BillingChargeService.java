@@ -69,6 +69,7 @@ public class BillingChargeService {
   private final BillingNoticeDispatcher noticeDispatcher;
   private final LiveChargingGuard liveChargingGuard;
   private final LateApprovalRefunds lateApprovalRefunds;
+  private final LaunchPaidPromotionBenefits launchPaidPromotionBenefits;
   private final Clock clock;
 
   public BillingChargeService(
@@ -86,6 +87,7 @@ public class BillingChargeService {
       BillingNoticeDispatcher noticeDispatcher,
       LiveChargingGuard liveChargingGuard,
       LateApprovalRefunds lateApprovalRefunds,
+      LaunchPaidPromotionBenefits launchPaidPromotionBenefits,
       Clock clock) {
     this.invoiceRepository = invoiceRepository;
     this.attemptRepository = attemptRepository;
@@ -101,6 +103,7 @@ public class BillingChargeService {
     this.noticeDispatcher = noticeDispatcher;
     this.liveChargingGuard = liveChargingGuard;
     this.lateApprovalRefunds = lateApprovalRefunds;
+    this.launchPaidPromotionBenefits = launchPaidPromotionBenefits;
     this.clock = clock;
   }
 
@@ -354,6 +357,8 @@ public class BillingChargeService {
           lateApprovalRefunds.requestIfMissing(invoice, attempt.getId(), now);
         } else {
           transitions.onPaid(subscription, invoice);
+          // 출시 유료 프로모션 첫 할인 결제면 같은 트랜잭션에서 혜택 일정을 기록하고 무료 기간 끝까지 이용 기간을 늘린다.
+          launchPaidPromotionBenefits.recordOnPaid(subscription, invoice, now);
         }
       }
       case FAILED -> {

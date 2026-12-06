@@ -315,6 +315,10 @@ public class BillingJobService {
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndPrePaymentSinceLessThanEqual(
             SubscriptionStatus.PRE_PAYMENT, now.minus(BillingPeriods.PRE_PAYMENT_LIMIT))) {
+      if (invoiceIssuer.awaitsLaunchPaidPromotionFirstPayment(subscription.getOfficeId())) {
+        // 출시 유료 프로모션을 신청한 사무소는 정책의 첫 결제 기한까지 첫 결제 대기를 끝내지 않는다.
+        continue;
+      }
       Instant since = subscription.getPrePaymentSince();
       jobRunService.runOnce(
           "billing-pre-payment-end",

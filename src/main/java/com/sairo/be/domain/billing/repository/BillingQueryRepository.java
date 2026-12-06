@@ -365,7 +365,10 @@ public class BillingQueryRepository {
                 SELECT 1 FROM billing_flat_rate_contract c
                  WHERE c.office_id = :office
                    AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION'
-                        OR billing_general_first_paid_open(c.office_id)))
+                        OR (c.kind = 'GENERAL_FIRST_PAID'
+                            AND billing_general_first_paid_open(c.office_id))
+                        OR (c.kind = 'LAUNCH_PAID_PROMOTION'
+                            AND billing_launch_paid_promotion_open(c.office_id))))
             """)
         .param("office", officeId)
         .query(Boolean.class)
@@ -384,7 +387,10 @@ public class BillingQueryRepository {
                    AND bc.billing_key_encrypted IS NOT NULL
                    AND bc.billing_key_pg_environment = pc.billing_key_environment
                    AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION'
-                        OR billing_general_first_paid_open(c.office_id)))
+                        OR (c.kind = 'GENERAL_FIRST_PAID'
+                            AND billing_general_first_paid_open(c.office_id))
+                        OR (c.kind = 'LAUNCH_PAID_PROMOTION'
+                            AND billing_launch_paid_promotion_open(c.office_id))))
             """)
         .param("consent", purchaseConsentId)
         .query(Boolean.class)
@@ -414,6 +420,64 @@ public class BillingQueryRepository {
                     rs.getInt("vat_rate_bp"),
                     rs.getString("terms_version")))
         .optional();
+  }
+
+  /** 출시 유료 프로모션 계약의 첫 할인 결제 조건과, 첫 결제 성공 뒤 기록된 무료 기간 끝이다. */
+  public Optional<LaunchPaidPromotionTerms> findLaunchPaidPromotionTerms(long officeId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT c.id, c.promotion_discount_percent, c.promotion_first_amount_won,
+                   c.promotion_first_vat_amount_won, c.promotion_free_months,
+                   b.free_period_ends_at
+              FROM billing_flat_rate_contract c
+              LEFT JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = c.id
+             WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
+            """)
+        .param("office", officeId)
+        .query(
+            (rs, row) -> {
+              java.sql.Timestamp freeEnd = rs.getTimestamp("free_period_ends_at");
+              return new LaunchPaidPromotionTerms(
+                  rs.getObject("id", UUID.class),
+                  rs.getInt("promotion_discount_percent"),
+                  rs.getLong("promotion_first_amount_won"),
+                  rs.getLong("promotion_first_vat_amount_won"),
+                  rs.getInt("promotion_free_months"),
+                  freeEnd == null ? null : freeEnd.toInstant());
+            })
+        .optional();
+  }
+
+  /** 출시 유료 프로모션을 신청하고 첫 할인 결제 기한 안에서 결제를 기다리는 사무소인지 본다. */
+  public boolean awaitsLaunchPaidPromotionFirstPayment(long officeId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT FROM billing_flat_rate_contract c
+                 WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
+                   AND NOT EXISTS (
+                       SELECT FROM billing_launch_paid_promotion_benefit b
+                        WHERE b.contract_id = c.id))
+               AND billing_launch_paid_promotion_open(:office)
+            """)
+        .param("office", officeId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public record LaunchPaidPromotionTerms(
+      UUID contractId,
+      int discountPercent,
+      long firstPaymentAmountWon,
+      long firstPaymentVatAmountWon,
+      int freeMonths,
+      Instant freePeriodEndsAt) {
+
+    public boolean benefitRecorded() {
+      return freePeriodEndsAt != null;
+    }
   }
 
   public record FlatRateTerms(
