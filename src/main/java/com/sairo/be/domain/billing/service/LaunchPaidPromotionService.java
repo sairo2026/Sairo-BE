@@ -77,6 +77,7 @@ public class LaunchPaidPromotionService {
   private final IdempotentRequests idempotency;
   private final ObjectMapper mapper;
   private final LaunchPaidPromotionPolicyService policies;
+  private final ConsentWithdrawals consentWithdrawals;
   private final boolean enabled;
   private final boolean requireLiveCard;
 
@@ -94,6 +95,7 @@ public class LaunchPaidPromotionService {
       IdempotentRequests idempotency,
       ObjectMapper mapper,
       LaunchPaidPromotionPolicyService policies,
+      ConsentWithdrawals consentWithdrawals,
       @Value("${sairo.billing.launch-paid-promotion-enabled:false}") boolean enabled,
       @Value("#{environment.acceptsProfiles(T(org.springframework.core.env.Profiles).of('prod'))}")
           boolean requireLiveCard) {
@@ -110,6 +112,7 @@ public class LaunchPaidPromotionService {
     this.idempotency = idempotency;
     this.mapper = mapper;
     this.policies = policies;
+    this.consentWithdrawals = consentWithdrawals;
     this.enabled = enabled;
     this.requireLiveCard = requireLiveCard;
   }
@@ -273,7 +276,7 @@ public class LaunchPaidPromotionService {
                    q.vat_amount_won, p.vat_rate_bp, p.terms_code, p.terms_version,
                    p.terms_content_hash, :version, :statement, :hash, NULL, :now,
                    'AWAITING_PROMOTION_FIRST_PAYMENT', :policy, :discount, :first, :firstVat,
-                   :freeMonths, :deadline
+                   :freeMonths, CAST(:deadline AS timestamptz)
               FROM billing_flat_rate_quote q
               JOIN billing_flat_rate_price_version p
                 ON (p.plan_code, p.revision) = (q.plan_code, q.price_revision)
@@ -299,7 +302,7 @@ public class LaunchPaidPromotionService {
             revision.firstPaymentDeadlineAt() == null
                 ? null
                 : Timestamp.from(revision.firstPaymentDeadlineAt()),
-            java.sql.Types.TIMESTAMP_WITH_TIMEZONE)
+            java.sql.Types.TIMESTAMP)
         .update();
     subscription.markEventRecorded(now);
     return status(owner, null);
@@ -327,13 +330,7 @@ public class LaunchPaidPromotionService {
           withdrawOnce(
               owner.officeId(),
               request.contractId(),
-              new Withdrawal(
-                  "OWNER_REQUEST",
-                  owner.membershipId(),
-                  owner.userId(),
-                  null,
-                  null,
-                  owner.userId()));
+              new Withdrawal("OWNER_REQUEST", owner.membershipId(), owner.userId(), null, null));
           return status(owner, null);
         });
   }
@@ -348,15 +345,8 @@ public class LaunchPaidPromotionService {
             .query(Long.class)
             .optional()
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    Long consentUser =
-        jdbc.sql("SELECT confirmed_by_user_id FROM billing_flat_rate_contract WHERE id = :id")
-            .param("id", contractId)
-            .query(Long.class)
-            .single();
     return withdrawOnce(
-        officeId,
-        contractId,
-        new Withdrawal("OPERATOR_DECISION", null, null, operatorId, note, consentUser));
+        officeId, contractId, new Withdrawal("OPERATOR_DECISION", null, null, operatorId, note));
   }
 
   private boolean withdrawOnce(long officeId, UUID contractId, Withdrawal actor) {
@@ -402,26 +392,8 @@ public class LaunchPaidPromotionService {
             """)
         .param("subscription", subscription.getId())
         .update();
-    consents
-        .findFirstBySubscriptionIdOrderByIdDesc(subscription.getId())
-        .filter(SubscriptionPurchaseConsent::isAgreed)
-        .ifPresent(
-            latest ->
-                consents.saveAndFlush(
-                    SubscriptionPurchaseConsent.record(
-                        latest.getSubscriptionId(),
-                        actor.consentUserId(),
-                        latest.getTermsAgreementId(),
-                        latest.getPlan(),
-                        latest.getMemberCount(),
-                        latest.getTotalAmountInclVat(),
-                        latest.getVatAmount(),
-                        latest.getAmountLimit(),
-                        latest.getPeriodStart(),
-                        latest.getPeriodEnd(),
-                        latest.getNextChargeAt(),
-                        false,
-                        now)));
+    // 기존 구매 동의 철회와 같은 방식으로 약관 철회 사건과 동의 안 함 행을 남겨 이전 동의가 다시 쓰이지 않게 한다.
+    consentWithdrawals.record(subscription, now);
     subscription.markEventRecorded(now);
     return true;
   }
@@ -1089,14 +1061,9 @@ public class LaunchPaidPromotionService {
     WITHDRAWN
   }
 
-  /** 철회 주체다. 대표 요청이면 소속·사용자, 운영자 결정이면 운영자와 사유를 담는다. consentUserId는 동의 철회 기록의 사용자다. */
+  /** 철회 주체다. 대표 요청이면 소속·사용자, 운영자 결정이면 운영자와 사유를 담는다. */
   private record Withdrawal(
-      String reason,
-      Long membershipId,
-      Long userId,
-      Long operatorId,
-      String note,
-      Long consentUserId) {}
+      String reason, Long membershipId, Long userId, Long operatorId, String note) {}
 
   public record WithdrawRequest(UUID contractId, boolean confirmed) {}
 

@@ -19,6 +19,7 @@ import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingContextService;
 import com.sairo.be.domain.billing.service.BillingJobService;
+import com.sairo.be.domain.billing.service.ConsentWithdrawals;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
 import com.sairo.be.domain.billing.service.FlatRateQuoteService.PlanCode;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService;
@@ -160,6 +161,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private IdempotentRequests idempotentRequests;
   @Autowired private ObjectMapper objectMapper;
   @Autowired private RefundRequestService refundRequests;
+  @Autowired private ConsentWithdrawals consentWithdrawals;
   @Autowired private ReconciliationAlertService reconciliationAlerts;
 
   @Autowired
@@ -1257,6 +1259,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         idempotentRequests,
         objectMapper,
         policies,
+        consentWithdrawals,
         enabled,
         requireLiveCard);
   }

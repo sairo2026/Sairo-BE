@@ -125,7 +125,7 @@ public class OpsLaunchPaidPromotionPolicyService {
                      exclude_special_targets, public_visible, public_title, public_description,
                      internal_description, evidence_reference, proposed_by_operator_id)
                 VALUES (:program, :action, :effective, :starts, :ends, :discount, :freeMonths,
-                        CAST(:plans AS text[]), :capacity, :deadline, :excludeSpecial,
+                        CAST(:plans AS text[]), :capacity, CAST(:deadline AS timestamptz), :excludeSpecial,
                         :publicVisible, :publicTitle, :publicDescription, :internalDescription,
                         :evidence, :actor)
                 RETURNING id
@@ -144,7 +144,7 @@ public class OpsLaunchPaidPromotionPolicyService {
                 normalized.firstPaymentDeadlineAt() == null
                     ? null
                     : Timestamp.from(normalized.firstPaymentDeadlineAt()),
-                Types.TIMESTAMP_WITH_TIMEZONE)
+                Types.TIMESTAMP)
             .param("excludeSpecial", normalized.excludeSpecialTargets())
             .param("publicVisible", normalized.publicVisible())
             .param("publicTitle", normalized.publicTitle())
