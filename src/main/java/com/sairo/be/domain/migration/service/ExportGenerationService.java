@@ -394,7 +394,8 @@ public class ExportGenerationService {
     }
   }
 
-  private static Object cell(Object value) {
+  /** 수식으로 해석될 수 있는 문자열 셀은 작은따옴표를 앞에 붙이고, 숫자와 불리언은 그대로 둔다. */
+  static Object cell(Object value) {
     if (value == null) {
       return null;
     }
