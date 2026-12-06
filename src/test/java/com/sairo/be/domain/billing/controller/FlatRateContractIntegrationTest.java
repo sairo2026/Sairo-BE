@@ -726,6 +726,20 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                 "SELECT count(*) FROM billing_flat_rate_paid_consent WHERE statement_version ="
                     + " 'FLAT_RATE_PAID_RECONSENT_V1'"))
         .isEqualTo(1);
+
+    directPayment.retryPayment(principal);
+    assertThat(paymentGateway.charges()).hasSize(chargesBefore + 1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE status = 'PAID'"
+                    + " AND billing_period_start = ?",
+                Timestamp.from(thirdStart)))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription WHERE id = ? AND status = 'ACTIVE'",
+                trial.subscriptionId()))
+        .isEqualTo(1);
   }
 
   @Test
