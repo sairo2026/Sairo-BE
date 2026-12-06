@@ -48,6 +48,8 @@ CONSENT_RULE_VALUE="reconsent-aware"
 CONSENT_RULE_MARKER="${COMPOSE_DIR}/consent-rule-required"
 LAUNCH_GATE_LABEL="agency.sairo.launch-access-gate"
 LAUNCH_GATE_VALUE="v1"
+DB_SPLIT_LABEL="agency.sairo.db-runtime-split"
+DB_SPLIT_VALUE="v1"
 # 2026-12-01 00:00 KST. Must equal the terms 1.1 effective time that migration
 # V40 sets; change both together.
 CONSENT_RULE_IN_FORCE_EPOCH=1796050800
@@ -91,6 +93,22 @@ if [[ "${DEPLOY_MODE}" != "auto" && "${DEPLOY_MODE}" != "in-place" ]]; then
 fi
 if [[ ! "${OVERLAP_MIN_AVAILABLE_MB}" =~ ^[0-9]+$ || ! "${DRAIN_SECONDS}" =~ ^[0-9]+$ ]]; then
   echo "[deploy] OVERLAP_MIN_AVAILABLE_MB and DRAIN_SECONDS must be non-negative integers" >&2
+  exit 1
+fi
+
+OPS_SERVICE="api-ops"
+OPS_PORT=8082
+NGINX_ROUTE_CONF="${NGINX_DIR}/conf.d/sairo-api-route.conf"
+OPS_ENV_FILE="${ENV_DIR}/ops.env"
+LEGACY_ENV_FILE="${ENV_DIR}/legacy.env"
+SPLIT_OVERLAP_MIN_AVAILABLE_MB="${SPLIT_OVERLAP_MIN_AVAILABLE_MB:-1300}"
+MEMBER_HEAP_MB="${MEMBER_HEAP_MB:-640}"
+OPERATOR_HEAP_MB="${OPERATOR_HEAP_MB:-384}"
+DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
+if [[ ! "${SPLIT_OVERLAP_MIN_AVAILABLE_MB}" =~ ^[0-9]+$ ]] \
+  || [[ ! "${MEMBER_HEAP_MB}" =~ ^[0-9]+$ ]] || [ "${MEMBER_HEAP_MB}" -lt 256 ] || [ "${MEMBER_HEAP_MB}" -gt 1536 ] \
+  || [[ ! "${OPERATOR_HEAP_MB}" =~ ^[0-9]+$ ]] || [ "${OPERATOR_HEAP_MB}" -lt 192 ] || [ "${OPERATOR_HEAP_MB}" -gt 640 ]; then
+  echo "[deploy] SPLIT_OVERLAP_MIN_AVAILABLE_MB must be a non-negative integer, MEMBER_HEAP_MB 256-1536 and OPERATOR_HEAP_MB 192-640" >&2
   exit 1
 fi
 
@@ -316,6 +334,47 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=\(allowed("flatRatePaidConversionEnabled"))",
   "SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=\(promotion_available_at)"
 ' <<<"${APP_SECRETS_JSON}")
+SAIRO_DB_RUNTIME_SPLIT=$(jq -r '
+  if .dbRuntimeSplit == null then false
+  elif (.dbRuntimeSplit | type) == "boolean" then .dbRuntimeSplit
+  else error("dbRuntimeSplit must be a boolean") end
+' <<<"${APP_SECRETS_JSON}") || {
+  echo "[deploy] dbRuntimeSplit must be a boolean" >&2
+  exit 1
+}
+if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
+  MEMBER_SECRET_JSON=$(aws secretsmanager get-secret-value --region "${AWS_REGION}" \
+    --secret-id sairo/db/member-runtime --query SecretString --output text)
+  OPERATOR_SECRET_JSON=$(aws secretsmanager get-secret-value --region "${AWS_REGION}" \
+    --secret-id sairo/db/operator-runtime --query SecretString --output text)
+  validate_secret_shape "${MEMBER_SECRET_JSON}" "member-runtime"
+  validate_secret_shape "${OPERATOR_SECRET_JSON}" "operator-runtime"
+  for key in host port dbname; do
+    app_value=$(jq -r --arg key "${key}" '.[$key]' <<<"${APP_SECRET_JSON}")
+    for runtime_json in "${MEMBER_SECRET_JSON}" "${OPERATOR_SECRET_JSON}"; do
+      if [[ "$(jq -r --arg key "${key}" '.[$key]' <<<"${runtime_json}")" != "${app_value}" ]]; then
+        echo "[deploy] runtime and app secrets reference different ${key} values" >&2
+        exit 1
+      fi
+    done
+  done
+  DB_MEMBER_USERNAME=$(jq -r .username <<<"${MEMBER_SECRET_JSON}")
+  DB_MEMBER_PASSWORD=$(jq -r .password <<<"${MEMBER_SECRET_JSON}")
+  DB_OPERATOR_USERNAME=$(jq -r .username <<<"${OPERATOR_SECRET_JSON}")
+  DB_OPERATOR_PASSWORD=$(jq -r .password <<<"${OPERATOR_SECRET_JSON}")
+  if [ "${DB_MEMBER_USERNAME}" != "sairo_member_runtime" ] || [ "${DB_OPERATOR_USERNAME}" != "sairo_operator_runtime" ]; then
+    echo "[deploy] runtime secrets must name sairo_member_runtime and sairo_operator_runtime" >&2
+    exit 1
+  fi
+  for runtime_password in "${DB_MEMBER_PASSWORD}" "${DB_OPERATOR_PASSWORD}"; do
+    if [[ ! "${runtime_password}" =~ ^[A-Za-z0-9_-]{32,}$ ]]; then
+      echo "[deploy] runtime passwords must be at least 32 characters of letters, digits, underscore or hyphen" >&2
+      exit 1
+    fi
+  done
+  SPLIT_MIGRATOR_PASSWORD="${DB_MIGRATOR_PASSWORD}"
+  unset MEMBER_SECRET_JSON OPERATOR_SECRET_JSON runtime_json runtime_password
+fi
 SAIRO_LEASE_PERIOD_SCAN_CRON=$(jq -r '.leasePeriodScanCron // "" | tostring' <<<"${APP_SECRETS_JSON}")
 if [[ -n "${SAIRO_LEASE_PERIOD_SCAN_CRON}" && ! "${SAIRO_LEASE_PERIOD_SCAN_CRON}" =~ ^[0-9*/,?-]+(\ [0-9*/,?-]+){5}$ ]]; then
   echo "[deploy] leasePeriodScanCron must be a six-field cron expression using digits and the characters * / , ? -" >&2
@@ -362,6 +421,10 @@ for pair in \
   fi
 done
 
+APP_ENV_TARGET="${ENV_FILE}"
+if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
+  APP_ENV_TARGET="${LEGACY_ENV_FILE}"
+fi
 umask 077
 {
   echo "DB_HOST=${DB_HOST}"
@@ -425,8 +488,36 @@ umask 077
   if [[ ${#COMPANY_ENV_LINES[@]} -gt 0 ]]; then
     printf '%s\n' "${COMPANY_ENV_LINES[@]}"
   fi
-} > "${ENV_FILE}"
-chmod 600 "${ENV_FILE}"
+} > "${APP_ENV_TARGET}"
+chmod 600 "${APP_ENV_TARGET}"
+
+write_runtime_env() {
+  local target="$1" mode="$2" username="$3" password="$4" heap_mb="$5" pool="$6" min_idle="$7"
+  local excluded='^(DB_APP_USERNAME|DB_APP_PASSWORD|SAIRO_DB_RUNTIME_MODE|JAVA_TOOL_OPTIONS|SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE|SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE)='
+  if [ "${mode}" = "MEMBER" ]; then
+    excluded='^(DB_APP_USERNAME|DB_APP_PASSWORD|SAIRO_DB_RUNTIME_MODE|JAVA_TOOL_OPTIONS|SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE|SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE|SAIRO_BATCH_ENABLED|SAIRO_BOOTSTRAP_OPERATOR_ENABLED|SAIRO_BOOTSTRAP_OPERATOR_EMAIL)='
+  fi
+  umask 077
+  {
+    grep -vE "${excluded}" "${LEGACY_ENV_FILE}"
+    echo "DB_APP_USERNAME=${username}"
+    echo "DB_APP_PASSWORD=${password}"
+    echo "SAIRO_DB_RUNTIME_MODE=${mode}"
+    if [ "${mode}" = "MEMBER" ]; then
+      echo "SAIRO_BATCH_ENABLED=false"
+      echo "SAIRO_BOOTSTRAP_OPERATOR_ENABLED=false"
+    fi
+    echo "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=${pool}"
+    echo "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=${min_idle}"
+    echo "JAVA_TOOL_OPTIONS=-Xmx${heap_mb}m -XX:+ExitOnOutOfMemoryError"
+  } > "${target}"
+  chmod 600 "${target}"
+}
+
+if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
+  write_runtime_env "${ENV_FILE}.next" MEMBER "${DB_MEMBER_USERNAME}" "${DB_MEMBER_PASSWORD}" "${MEMBER_HEAP_MB}" 10 5
+  write_runtime_env "${OPS_ENV_FILE}.next" OPERATOR "${DB_OPERATOR_USERNAME}" "${DB_OPERATOR_PASSWORD}" "${OPERATOR_HEAP_MB}" 5 1
+fi
 
 umask 077
 {
@@ -513,6 +604,90 @@ launch_gate_allows() {
     echo "[deploy] ${tag} cannot enforce the external launch gates" >&2
     return 1
   fi
+}
+
+db_split_allows() {
+  local tag="$1" label
+  label="$(docker image inspect --format "{{index .Config.Labels \"${DB_SPLIT_LABEL}\"}}" \
+    "${ECR_REPOSITORY_URI}:${tag}" 2>/dev/null || true)"
+  if [ "${label}" != "${DB_SPLIT_VALUE}" ]; then
+    echo "[deploy] ${tag} cannot run the separated member and operator database runtimes" >&2
+    return 1
+  fi
+}
+
+db_split_query() {
+  local username="$1" password="$2"
+  shift 2
+  PGHOST="${DB_HOST}" PGPORT="${DB_PORT}" PGDATABASE="${DB_NAME}" PGUSER="${username}" PGPASSWORD="${password}" \
+    PGSSLMODE=require PGCONNECT_TIMEOUT=10 \
+    timeout -k 5s 90s docker run --rm -i \
+      -e PGHOST -e PGPORT -e PGDATABASE -e PGUSER -e PGPASSWORD -e PGSSLMODE -e PGCONNECT_TIMEOUT \
+      "${DB_CHECK_IMAGE}" psql -X -qAt -v ON_ERROR_STOP=1 "$@" -f -
+}
+
+DB_SPLIT_ROLE_CHECK_SQL=$(cat <<'SQL'
+SELECT current_user = :'role' AND session_user = :'role'
+   AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreatedb AND NOT r.rolcreaterole
+   AND NOT r.rolreplication AND NOT r.rolbypassrls
+   AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member = r.oid)
+   AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relowner = r.oid)
+   AND NOT EXISTS (SELECT FROM pg_proc p WHERE p.proowner = r.oid)
+   AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspowner = r.oid)
+   AND NOT EXISTS (SELECT FROM pg_database d WHERE d.datdba = r.oid)
+   AND NOT has_database_privilege('public', current_database(), 'CREATE,TEMP')
+   AND NOT has_schema_privilege('public', 'public', 'CREATE')
+   AND NOT has_database_privilege(current_database(), 'CREATE,TEMP')
+   AND NOT has_schema_privilege('public', 'CREATE')
+   AND has_table_privilege('public.office', 'SELECT')
+   AND has_table_privilege('public.operator_invitation', 'SELECT') = :operator
+   AND has_table_privilege('public.password_reset_token', 'SELECT') <> :operator
+   AND NOT has_table_privilege('public.flyway_schema_history', 'SELECT')
+   AND (:operator OR COALESCE(has_function_privilege(
+     to_regprocedure('public.sairo_lock_promotion_campaign(bigint)'), 'EXECUTE'), false))
+   AND (to_regclass('public.operator_trusted_device') IS NULL OR
+     has_table_privilege(to_regclass('public.operator_trusted_device'), 'SELECT') = :operator)
+FROM pg_roles r WHERE r.rolname = current_user;
+SQL
+)
+
+DB_SPLIT_COVERAGE_SQL=$(cat <<'SQL'
+SELECT COALESCE(substring(obj_description('public.flyway_schema_history'::regclass, 'pg_class')
+         FROM '^sairo-split-grants-through=([0-9]+)$')::int, -1)
+   >= (SELECT COALESCE(max(version::int), 0) FROM public.flyway_schema_history
+       WHERE success AND version ~ '^[0-9]+$');
+SQL
+)
+
+db_split_coverage() {
+  local result
+  result=$(db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<<"${DB_SPLIT_COVERAGE_SQL}" || true)
+  if [ "${result}" != "t" ]; then
+    echo "[deploy] the runtime grants do not cover every applied migration; run deploy/db-runtime/split-apply.sh apply first" >&2
+    return 1
+  fi
+}
+
+db_split_preflight() {
+  local result
+  echo "[deploy] checking the database prerequisites of the separated runtimes"
+  if ! timeout -k 5s 300s docker pull -q "${DB_CHECK_IMAGE}" >/dev/null 2>&1; then
+    echo "[deploy] could not pull the database check image" >&2
+    return 1
+  fi
+  result=$(db_split_query "${DB_MEMBER_USERNAME}" "${DB_MEMBER_PASSWORD}" \
+    -v role=sairo_member_runtime -v operator=false <<<"${DB_SPLIT_ROLE_CHECK_SQL}" || true)
+  if [ "${result}" != "t" ]; then
+    echo "[deploy] sairo_member_runtime failed the login, attribute, PUBLIC privilege or grant check" >&2
+    return 1
+  fi
+  result=$(db_split_query "${DB_OPERATOR_USERNAME}" "${DB_OPERATOR_PASSWORD}" \
+    -v role=sairo_operator_runtime -v operator=true <<<"${DB_SPLIT_ROLE_CHECK_SQL}" || true)
+  if [ "${result}" != "t" ]; then
+    echo "[deploy] sairo_operator_runtime failed the login, attribute, PUBLIC privilege or grant check" >&2
+    return 1
+  fi
+  db_split_coverage
 }
 
 run_migration() {
@@ -674,7 +849,7 @@ nginx_current_port() {
 
 nginx_routing_ready() {
   [ -f "${NGINX_UPSTREAM_CONF}" ] \
-    && grep -rqE 'proxy_pass[[:space:]]+http://sairo_api' "${NGINX_DIR}" 2>/dev/null
+    && grep -rqE 'proxy_pass[[:space:]]+http://(sairo_api|[$]sairo_upstream)' "${NGINX_DIR}" 2>/dev/null
 }
 
 # Succeeds only when nginx accepts the config, reloads, and the backup
@@ -715,6 +890,98 @@ nginx_switch_port() {
   rm -f "${saved}"
   if ! { nginx -t >/dev/null 2>&1 && nginx_reload >/dev/null 2>&1; }; then
     echo "[deploy] WARNING: nginx could not be reloaded with the restored upstream, check it manually" >&2
+  fi
+  return 1
+}
+
+render_route_conf() {
+  local state="${1:-}"
+  cat <<'EOF'
+map "$request_method:$uri" $sairo_upstream {
+    ~^[^:]+:/api/ops(?:/|$)  sairo_ops;
+    "POST:/api/archive-grants"  sairo_ops;
+    default  sairo_api;
+}
+
+EOF
+  cat <<EOF
+upstream sairo_ops {
+    server 127.0.0.1:${OPS_PORT} max_fails=0${state:+ ${state}};
+    server 127.0.0.1:${MAINTENANCE_PORT} backup;
+}
+EOF
+}
+
+nginx_site_files() {
+  grep -rlE 'proxy_pass[[:space:]]+http://(sairo_api|[$]sairo_upstream)' "${NGINX_DIR}" 2>/dev/null \
+    | grep -vxF -e "${NGINX_UPSTREAM_CONF}" -e "${NGINX_ROUTE_CONF}" || true
+}
+
+nginx_apply() {
+  local port="$1" state="$2" ops_state="$3" routing="$4"
+  local saved file index=0 applied=true tab=$'\t' saved_index saved_file
+  local files=()
+  while IFS= read -r file; do
+    if [ -n "${file}" ]; then
+      files+=("${file}")
+    fi
+  done < <(nginx_site_files)
+  if [ "${#files[@]}" -eq 0 ] || [ ! -f "${NGINX_UPSTREAM_CONF}" ]; then
+    echo "[deploy] no nginx proxy_pass to the managed upstream found" >&2
+    return 1
+  fi
+  if [ "${routing}" = "split" ] \
+    && grep -qE 'proxy_pass[[:space:]]+http://(sairo_api|[$]sairo_upstream)[^;[:space:]]' "${files[@]}"; then
+    echo "[deploy] an nginx proxy_pass to the managed upstream carries a URI, path routing is refused" >&2
+    return 1
+  fi
+  saved=$(mktemp -d "${COMPOSE_DIR}/nginx-routing.XXXXXX") || return 1
+  if ! cp -p "${NGINX_UPSTREAM_CONF}" "${saved}/upstream" || ! : > "${saved}/manifest"; then
+    rm -rf "${saved}"
+    return 1
+  fi
+  if [ -f "${NGINX_ROUTE_CONF}" ] && ! cp -p "${NGINX_ROUTE_CONF}" "${saved}/route"; then
+    rm -rf "${saved}"
+    return 1
+  fi
+  for file in "${files[@]}"; do
+    if ! cp -p "${file}" "${saved}/${index}"; then
+      rm -rf "${saved}"
+      return 1
+    fi
+    printf '%s\t%s\n' "${index}" "${file}" >> "${saved}/manifest"
+    index=$((index + 1))
+  done
+  { render_upstream_conf "${port}" "${state}" > "${NGINX_UPSTREAM_CONF}" \
+    && chmod 644 "${NGINX_UPSTREAM_CONF}"; } || applied=false
+  if [ "${routing}" = "split" ]; then
+    { render_route_conf "${ops_state}" > "${NGINX_ROUTE_CONF}" && chmod 644 "${NGINX_ROUTE_CONF}"; } || applied=false
+    for file in "${files[@]}"; do
+      sed -i -E "s#(proxy_pass[[:space:]]+http://)sairo_api([[:space:]]*;)#\\1\$sairo_upstream\\2#" "${file}" || applied=false
+    done
+  else
+    rm -f "${NGINX_ROUTE_CONF}" || applied=false
+    for file in "${files[@]}"; do
+      sed -i -E 's#(proxy_pass[[:space:]]+http://)[$]sairo_upstream([[:space:]]*;)#\1sairo_api\2#' "${file}" || applied=false
+    done
+  fi
+  if [ "${applied}" = "true" ] && nginx_validate_and_reload; then
+    rm -rf "${saved}"
+    return 0
+  fi
+  echo "[deploy] nginx did not accept the ${routing} routing change, restoring the previous configuration" >&2
+  cp -p "${saved}/upstream" "${NGINX_UPSTREAM_CONF}"
+  if [ -f "${saved}/route" ]; then
+    cp -p "${saved}/route" "${NGINX_ROUTE_CONF}"
+  else
+    rm -f "${NGINX_ROUTE_CONF}"
+  fi
+  while IFS="${tab}" read -r saved_index saved_file; do
+    cp -p "${saved}/${saved_index}" "${saved_file}"
+  done < "${saved}/manifest"
+  rm -rf "${saved}"
+  if ! { nginx -t >/dev/null 2>&1 && nginx_reload >/dev/null 2>&1; }; then
+    echo "[deploy] WARNING: nginx could not be reloaded with the restored configuration, check it manually" >&2
   fi
   return 1
 }
@@ -824,6 +1091,235 @@ leave_maintenance() {
   return 0
 }
 
+SPLIT_ACTIVE=false
+if [ -f "${NGINX_ROUTE_CONF}" ]; then
+  SPLIT_ACTIVE=true
+fi
+SPLIT_FLOW="none"
+if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
+  SPLIT_FLOW="split"
+elif [ "${SPLIT_ACTIVE}" = "true" ]; then
+  SPLIT_FLOW="unsplit"
+fi
+FIRST_SPLIT=false
+FIRST_SPLIT_COMMITTED=false
+FIRST_SPLIT_ABANDONED=false
+if [ "${SPLIT_FLOW}" = "split" ] && [ "${SPLIT_ACTIVE}" != "true" ]; then
+  FIRST_SPLIT=true
+fi
+OPS_ROUTE_DOWN=false
+
+restore_split_routing() {
+  local exit_code=$?
+  if [ "${exit_code}" -ne 0 ] && [ "${FIRST_SPLIT}" = "true" ] && [ "${FIRST_SPLIT_COMMITTED}" != "true" ]; then
+    abandon_first_split
+  fi
+  if [ "${OPS_ROUTE_DOWN}" = "true" ]; then
+    if nginx_apply "${ACTIVE_PORT}" "" "" split; then
+      OPS_ROUTE_DOWN=false
+      MAINTENANCE_ACTIVE=false
+      echo "[deploy] nginx routes the operator paths to ${OPS_SERVICE} again"
+    else
+      echo "[deploy] WARNING: nginx still marks the operator route down, deploy again or restore ${NGINX_ROUTE_CONF} by hand" >&2
+    fi
+  fi
+  leave_maintenance "${ACTIVE_PORT}"
+}
+
+abandon_first_split() {
+  if [ "${FIRST_SPLIT}" = "true" ] && [ "${FIRST_SPLIT_ABANDONED}" != "true" ]; then
+    FIRST_SPLIT_ABANDONED=true
+    stop_service "${OPS_SERVICE}" || true
+    if [ -f "${LEGACY_ENV_FILE}" ]; then
+      cp -p "${LEGACY_ENV_FILE}" "${ENV_FILE}"
+    fi
+    echo "[deploy] the legacy database runtime keeps serving every route" >&2
+  fi
+}
+
+split_rollback_allows() {
+  local tag="$1"
+  consent_rule_allows "${tag}" || return 1
+  launch_gate_allows "${tag}" || return 1
+  if [ "${SPLIT_FLOW}" = "split" ] && [ "${FIRST_SPLIT}" != "true" ]; then
+    db_split_allows "${tag}" || return 1
+  fi
+}
+
+split_flow() {
+  local routing="legacy" threshold="${OVERLAP_MIN_AVAILABLE_MB}"
+  if [ "${SPLIT_FLOW}" = "split" ]; then
+    routing="split"
+    threshold="${SPLIT_OVERLAP_MIN_AVAILABLE_MB}"
+  fi
+  if ! nginx_bootstrap; then
+    echo "[deploy] the ${routing} database runtime routing needs the managed nginx upstream, current containers untouched" >&2
+    exit 1
+  fi
+  ACTIVE_PORT=$(nginx_current_port || true)
+  if [ "${ACTIVE_PORT}" != "${SLOT_PRIMARY_PORT}" ] && [ "${ACTIVE_PORT}" != "${SLOT_ALT_PORT}" ]; then
+    ACTIVE_PORT="${SLOT_PRIMARY_PORT}"
+  fi
+  ACTIVE_SERVICE=$(service_for_port "${ACTIVE_PORT}")
+  trap restore_split_routing EXIT
+
+  if [ "${SPLIT_FLOW}" = "split" ]; then
+    if ! { mv -f "${ENV_FILE}.next" "${ENV_FILE}" && mv -f "${OPS_ENV_FILE}.next" "${OPS_ENV_FILE}"; }; then
+      echo "[deploy] could not install the runtime env files" >&2
+      abandon_first_split
+      exit 1
+    fi
+    if [ "${SPLIT_ACTIVE}" = "true" ]; then
+      if ! nginx_apply "${ACTIVE_PORT}" "" down split; then
+        echo "[deploy] could not mark the operator route down, aborting before replacing ${OPS_SERVICE}" >&2
+        exit 1
+      fi
+      OPS_ROUTE_DOWN=true
+    fi
+    deploy_tag "${IMAGE_TAG}" "${OPS_SERVICE}"
+    echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for the ${OPS_SERVICE} health check"
+    if ! wait_for_healthy "${OPS_PORT}"; then
+      echo "[deploy] ${OPS_SERVICE} health check failed for ${IMAGE_TAG}" >&2
+      compose_run logs --tail 80 "${OPS_SERVICE}" >&2 || true
+      if [ "${FIRST_SPLIT}" = "true" ]; then
+        abandon_first_split
+      elif [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ] \
+        && split_rollback_allows "${ROLLBACK_TAG}"; then
+        echo "[deploy] rolling ${OPS_SERVICE} back to ${ROLLBACK_TAG}"
+        deploy_tag "${ROLLBACK_TAG}" "${OPS_SERVICE}"
+        if wait_for_healthy "${OPS_PORT}"; then
+          echo "[deploy] ${OPS_SERVICE} rollback to ${ROLLBACK_TAG} is healthy"
+        else
+          echo "[deploy] ${OPS_SERVICE} rollback failed health check" >&2
+        fi
+      else
+        echo "[deploy] no usable rollback target for ${OPS_SERVICE}, ${IMAGE_TAG} is left running for inspection" >&2
+      fi
+      echo "[deploy] the member slot ${ACTIVE_SERVICE} was not touched" >&2
+      exit 1
+    fi
+    if [ "${OPS_ROUTE_DOWN}" = "true" ]; then
+      if ! nginx_apply "${ACTIVE_PORT}" "" "" split; then
+        echo "[deploy] could not route the operator paths to ${OPS_SERVICE} again, the member slot was not touched" >&2
+        exit 1
+      fi
+      OPS_ROUTE_DOWN=false
+    fi
+  fi
+
+  TARGET_PORT="${ACTIVE_PORT}"
+  USE_BLUE_GREEN=false
+  if [ "${DEPLOY_MODE}" = "in-place" ] || [ -f "${ZERO_DOWNTIME_DISABLED_FILE}" ]; then
+    echo "[deploy] deploy mode: in-place (requested)"
+  else
+    AVAILABLE_MB=$(available_memory_mb)
+    if [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]]; then
+      echo "[deploy] deploy mode: in-place (available memory could not be read)"
+    elif [ "${AVAILABLE_MB}" -lt "${threshold}" ]; then
+      echo "[deploy] deploy mode: in-place (${AVAILABLE_MB}MB available, ${threshold}MB needed to run two member instances)"
+    else
+      USE_BLUE_GREEN=true
+      TARGET_PORT=$(other_port "${ACTIVE_PORT}")
+      echo "[deploy] deploy mode: blue/green (${AVAILABLE_MB}MB available), ${ACTIVE_SERVICE} stays live until the new instance is ready"
+    fi
+  fi
+  TARGET_SERVICE=$(service_for_port "${TARGET_PORT}")
+
+  if [ "${USE_BLUE_GREEN}" != "true" ]; then
+    if [ -n "${PREVIOUS_TAG}" ] && ! launch_gate_allows "${PREVIOUS_TAG}"; then
+      echo "[deploy] initial launch-gate rollout requires blue/green, current member container untouched" >&2
+      abandon_first_split
+      exit 1
+    fi
+    if ! enter_maintenance "${ACTIVE_PORT}"; then
+      echo "[deploy] aborting before recreating the live member container" >&2
+      abandon_first_split
+      exit 1
+    fi
+  fi
+
+  deploy_tag "${IMAGE_TAG}" "${TARGET_SERVICE}"
+  echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for health check"
+  if wait_for_healthy "${TARGET_PORT}"; then
+    echo "[deploy] ${TARGET_SERVICE} is ready, applying the ${routing} routing on port ${TARGET_PORT}"
+    if ! nginx_apply "${TARGET_PORT}" "" "" "${routing}"; then
+      if [ "${USE_BLUE_GREEN}" = "true" ]; then
+        echo "[deploy] nginx switch failed, stopping ${TARGET_SERVICE}; ${ACTIVE_SERVICE} keeps serving the previous version" >&2
+        stop_service "${TARGET_SERVICE}" || true
+        abandon_first_split
+      else
+        echo "[deploy] ACTION REQUIRED: ${TARGET_SERVICE} runs ${IMAGE_TAG} but nginx kept the previous routing; deploy again" >&2
+      fi
+      exit 1
+    fi
+    FIRST_SPLIT_COMMITTED=true
+    MAINTENANCE_ACTIVE=false
+    if [ "${USE_BLUE_GREEN}" = "true" ]; then
+      sleep "${DRAIN_SECONDS}"
+      echo "[deploy] stopping previous instance ${ACTIVE_SERVICE}"
+      stop_service "${ACTIVE_SERVICE}" || echo "[deploy] could not stop ${ACTIVE_SERVICE}, continuing" >&2
+    fi
+    if [ "${SPLIT_FLOW}" = "unsplit" ]; then
+      echo "[deploy] every route is served by the legacy database runtime, stopping ${OPS_SERVICE}"
+      stop_service "${OPS_SERVICE}" || echo "[deploy] could not stop ${OPS_SERVICE}, continuing" >&2
+      rm -f "${OPS_ENV_FILE}" "${LEGACY_ENV_FILE}"
+    fi
+    echo "[deploy] healthy, recording ${IMAGE_TAG} as last-good"
+    echo "${IMAGE_TAG}" > "${LAST_GOOD_FILE}"
+    echo "${IMAGE_TAG}" > "${VERIFIED_GOOD_FILE}"
+    if image_has_consent_rule "${IMAGE_TAG}"; then
+      touch "${CONSENT_RULE_MARKER}"
+    fi
+    report_runtime "${TARGET_SERVICE}"
+    if [ "${SPLIT_FLOW}" = "split" ]; then
+      report_runtime "${OPS_SERVICE}"
+    fi
+    prune_old_images "${IMAGE_TAG}" "${PREVIOUS_TAG}" "${ROLLBACK_TAG}"
+    restore_split_routing
+    exit 0
+  fi
+
+  echo "[deploy] health check failed for ${IMAGE_TAG}"
+  if [ "${USE_BLUE_GREEN}" = "true" ]; then
+    echo "[deploy] ${IMAGE_TAG} never became ready, ${ACTIVE_SERVICE} keeps serving the previous version" >&2
+    if [ -n "${PREVIOUS_TAG}" ] && ! consent_rule_allows "${PREVIOUS_TAG}"; then
+      echo "[deploy] ACTION REQUIRED: ${ACTIVE_SERVICE} serves ${PREVIOUS_TAG} without the purchase consent rule after migrations; redeploy a labelled image before the next renewal" >&2
+    fi
+    compose_run logs --tail 80 "${TARGET_SERVICE}" >&2 || true
+    stop_service "${TARGET_SERVICE}" || true
+    if [ "${FIRST_SPLIT}" = "true" ]; then
+      abandon_first_split
+    elif [ "${SPLIT_FLOW}" = "split" ]; then
+      echo "[deploy] ${OPS_SERVICE} already runs ${IMAGE_TAG}; the previous member version must stay compatible with it" >&2
+    fi
+    exit 1
+  fi
+  if [ "${FIRST_SPLIT}" = "true" ] && [ -f "${LEGACY_ENV_FILE}" ]; then
+    cp -p "${LEGACY_ENV_FILE}" "${ENV_FILE}"
+  fi
+  if [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ] \
+    && ! split_rollback_allows "${ROLLBACK_TAG}"; then
+    echo "[deploy] automatic rollback to ${ROLLBACK_TAG} refused, ${IMAGE_TAG} is left running for inspection" >&2
+    compose_run ps "${TARGET_SERVICE}" >&2 || true
+    compose_run logs --tail 80 "${TARGET_SERVICE}" >&2 || true
+  elif [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ]; then
+    echo "[deploy] rolling back to ${ROLLBACK_TAG}"
+    deploy_tag "${ROLLBACK_TAG}" "${TARGET_SERVICE}"
+    echo "[deploy] waiting for health check after rollback"
+    if wait_for_healthy "${TARGET_PORT}"; then
+      echo "[deploy] rollback to ${ROLLBACK_TAG} is healthy"
+    else
+      echo "[deploy] rollback failed health check" >&2
+    fi
+  else
+    echo "[deploy] no verified rollback target, ${IMAGE_TAG} is left running for inspection" >&2
+    compose_run ps "${TARGET_SERVICE}" >&2 || true
+    compose_run logs --tail 80 "${TARGET_SERVICE}" >&2 || true
+  fi
+  abandon_first_split
+  exit 1
+}
+
 if ! pull_migrate_image "${IMAGE_TAG}"; then
   echo "[deploy] could not pull ${IMAGE_TAG}, leaving current api container untouched" >&2
   exit 1
@@ -836,17 +1332,41 @@ if ! launch_gate_allows "${IMAGE_TAG}"; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current api container untouched" >&2
   exit 1
 fi
+if [ "${SPLIT_FLOW}" = "split" ]; then
+  if ! db_split_allows "${IMAGE_TAG}"; then
+    echo "[deploy] refusing ${IMAGE_TAG} before migration, current api container untouched" >&2
+    exit 1
+  fi
+  if ! db_split_preflight; then
+    echo "[deploy] database prerequisites of the separated runtimes failed before migration, current api container untouched" >&2
+    exit 1
+  fi
+fi
 
 if ! run_migration "${IMAGE_TAG}"; then
   echo "[deploy] migration failed for ${IMAGE_TAG}, leaving current api container untouched" >&2
   exit 1
 fi
+if [ "${SPLIT_FLOW}" = "split" ]; then
+  if ! db_split_coverage; then
+    echo "[deploy] migration applied, the separated runtimes were not started and current containers are untouched" >&2
+    exit 1
+  fi
+  unset DB_MEMBER_PASSWORD DB_OPERATOR_PASSWORD SPLIT_MIGRATOR_PASSWORD
+fi
 
 if [ -f "${API_DISABLED_FILE}" ]; then
   echo "[deploy] migration applied, api deployment is disabled by ${API_DISABLED_FILE}"
   stop_service "${SLOT_PRIMARY_SERVICE}" "${SLOT_ALT_SERVICE}"
+  if [ "${SPLIT_FLOW}" != "none" ]; then
+    stop_service "${OPS_SERVICE}"
+  fi
   echo "[deploy] api stopped, remove ${API_DISABLED_FILE} and redeploy to resume api deployment"
   exit 0
+fi
+
+if [ "${SPLIT_FLOW}" != "none" ]; then
+  split_flow
 fi
 
 # Decide where the new version runs. nginx's upstream is the source of truth

@@ -27,6 +27,13 @@ sql() {
 migrator() { sql boundary_migrator isolated-migrator "$@"; }
 
 "${compose[@]}" up -d --wait db redis
+sql boundary_admin isolated-admin < "$workdir/revoke-public.sql"
+member_verifier=$(SAIRO_SCRAM_PASSWORD=isolated-member python3 "$workdir/scram_verifier.py")
+operator_verifier=$(SAIRO_SCRAM_PASSWORD=isolated-operator python3 "$workdir/scram_verifier.py")
+"${compose[@]}" exec -T -e PGPASSWORD=isolated-admin -e SAIRO_MEMBER_VERIFIER="$member_verifier" \
+    -e SAIRO_OPERATOR_VERIFIER="$operator_verifier" db psql -X -qAt -v ON_ERROR_STOP=1 \
+    -h 127.0.0.1 -d boundary_test -U boundary_admin < "$workdir/create-runtime-roles.sql"
+echo "ROLE_PASS runtime roles were provisioned with client-side SCRAM verifiers"
 "${compose[@]}" run --rm --no-deps -T migrate
 migrator < "$workdir/apply-v52.sql"
 trusted_migration=$(migrator -c "
@@ -84,6 +91,16 @@ if [[ $paid_conversion_migration == 1 ]]; then
 else
     echo "ACL_SKIP V57 is not present in this image"
 fi
+role_check=$(sed -n "/^DB_SPLIT_ROLE_CHECK_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
+coverage_check=$(sed -n "/^DB_SPLIT_COVERAGE_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
+[[ -n $role_check && -n $coverage_check ]]
+[[ $(sql sairo_member_runtime isolated-member -v role=sairo_member_runtime -v operator=false <<<"$role_check") == t ]]
+[[ $(sql sairo_operator_runtime isolated-operator -v role=sairo_operator_runtime -v operator=true <<<"$role_check") == t ]]
+[[ $(migrator <<<"$coverage_check") == f ]]
+migrator -v covered="$(sed -n 's/^COVERED_THROUGH=//p' "$workdir/split-apply.sh")" < "$workdir/mark-split.sql"
+[[ $(migrator <<<"$coverage_check") == t ]]
+[[ $(migrator < "$workdir/verify-split.sql") == t ]]
+echo "PREFLIGHT_PASS deploy role checks, grant coverage marker and verification accept the applied grants"
 migrator < "$workdir/smoke-seed.sql"
 
 "${compose[@]}" up -d member
