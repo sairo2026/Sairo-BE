@@ -30,6 +30,7 @@ case "$1" in
       if [ "$1" = "--secret-id" ]; then secret="$2"; fi
       shift
     done
+    echo "${secret}" >> "${STUB_DIR}/aws-secrets.log"
     cat "${STUB_DIR}/secret-$(echo "${secret}" | tr '/' '_').json"
     ;;
 esac
@@ -52,6 +53,8 @@ case "$*" in
     case "$*" in
       *agency.sairo.launch-access-gate*)
         if [ ! -f "${STUB_DIR}/unlabelled-launch-${last##*:}" ]; then echo v1; fi ;;
+      *agency.sairo.db-runtime-split*)
+        if [ ! -f "${STUB_DIR}/unlabelled-split-${last##*:}" ]; then echo v1; fi ;;
       *)
         if [ ! -f "${STUB_DIR}/unlabelled-${last##*:}" ]; then echo reconsent-aware; fi ;;
     esac ;;
@@ -69,7 +72,19 @@ case "$*" in
     else
       echo 'JAVA_RUNTIME_VERSION="21.0.13.1+2-LTS"'
     fi ;;
-  *"run --rm migrate"*) exit "$(cat "${STUB_DIR}/migrate-exit" 2>/dev/null || echo 0)" ;;
+  "pull -q "*) exit 0 ;;
+  "run --rm -i "*)
+    cat > "${STUB_DIR}/psql-last-input"
+    echo "${PGUSER:-}" >> "${STUB_DIR}/psql-users"
+    echo "${PGPASSWORD:-}" >> "${STUB_DIR}/psql-passwords"
+    if [ -f "${STUB_DIR}/db-check-fail-${PGUSER:-}" ]; then echo f
+    elif [ -f "${STUB_DIR}/migrated" ] && [ -f "${STUB_DIR}/db-check-fail-after-migrate" ]; then echo f
+    else echo t; fi ;;
+  *"run --rm migrate"*)
+    touch "${STUB_DIR}/migrated"
+    exit "$(cat "${STUB_DIR}/migrate-exit" 2>/dev/null || echo 0)" ;;
+  *"up -d api-ops"*)
+    echo "${IMAGE_TAG}" > "${STUB_DIR}/running-api-ops" ;;
   *"up -d api-alt"*)
     echo "${IMAGE_TAG}" > "${STUB_DIR}/current-tag"
     echo "${IMAGE_TAG}" > "${STUB_DIR}/running-api-alt" ;;
@@ -78,7 +93,7 @@ case "$*" in
     echo "${IMAGE_TAG}" > "${STUB_DIR}/running-api" ;;
   *" stop "*)
     for word in "$@"; do
-      case "${word}" in api|api-alt) rm -f "${STUB_DIR}/running-${word}" ;; esac
+      case "${word}" in api|api-alt|api-ops) rm -f "${STUB_DIR}/running-${word}" ;; esac
     done ;;
   "image ls "*) cat "${STUB_DIR}/images" 2>/dev/null ;;
   "ps -a "*) cat "${STUB_DIR}/in-use" 2>/dev/null ;;
@@ -107,10 +122,15 @@ echo $((count + 1)) > "${STUB_DIR}/curl-count"
 if grep -qx "$((count + 1))" "${STUB_DIR}/curl-fail-calls" 2>/dev/null; then exit 1; fi
 case "${url}" in
   *:8081/*) slot=running-api-alt ;;
+  *:8082/*) slot=running-api-ops ;;
   *) slot=running-api ;;
 esac
 current=$(cat "${STUB_DIR}/${slot}" 2>/dev/null || echo none)
-grep -qx "${current}" "${STUB_DIR}/healthy-tags" 2>/dev/null
+healthy="${STUB_DIR}/healthy-tags"
+if [ "${slot}" = running-api-ops ] && [ -f "${STUB_DIR}/healthy-ops-tags" ]; then
+  healthy="${STUB_DIR}/healthy-ops-tags"
+fi
+grep -qx "${current}" "${healthy}" 2>/dev/null
 """
 
 # `nginx -t` fails while the file named by the stub's `nginx-reject` token
@@ -1411,6 +1431,511 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(self.stopped(), [["api", "api-alt"]])
         self.assertNotIn("up -d", self.docker_log())
 
+    # ---- database runtime split ----
+
+    MEMBER_PASSWORD = "member" + "m" * 34
+    OPERATOR_PASSWORD = "operator" + "o" * 32
+
+    def enable_split(self, **fields):
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "dbRuntimeSplit": True, **fields}
+        )
+        self.write_secret(
+            "sairo_db_member-runtime",
+            {**DB_SECRET, "username": "sairo_member_runtime", "password": self.MEMBER_PASSWORD},
+        )
+        self.write_secret(
+            "sairo_db_operator-runtime",
+            {**DB_SECRET, "username": "sairo_operator_runtime", "password": self.OPERATOR_PASSWORD},
+        )
+
+    def route_conf(self):
+        return self.nginx_dir / "conf.d" / "sairo-api-route.conf"
+
+    def split_app_conf(self):
+        return self.APP_CONF.replace("127.0.0.1:8080", "$sairo_upstream")
+
+    def prepare_split_nginx(self, port="8080", running=None, memory_mb=4000):
+        """nginx already routes operator paths to api-ops, as after the first split deploy."""
+        self.prepare_managed_nginx(port=port, running=running, memory_mb=memory_mb)
+        self.write_app_conf(self.split_app_conf())
+        self.route_conf().write_text(
+            'map "$request_method:$uri" $sairo_upstream {\n'
+            "    default  sairo_api;\n"
+            "}\n"
+            "upstream sairo_ops {\n"
+            "    server 127.0.0.1:8082 max_fails=0;\n"
+            "    server 127.0.0.1:8099 backup;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (self.stub / "running-api-ops").write_text((running or OLD_TAG) + "\n", encoding="utf-8")
+
+    def mark_verified(self, tag=OLD_TAG):
+        (self.deploy_dir / "last-good-tag").write_text(tag + "\n", encoding="utf-8")
+        (self.deploy_dir / "last-good-verified").write_text(tag + "\n", encoding="utf-8")
+
+    def env_lines(self, name):
+        return (self.deploy_dir / "env" / name).read_text(encoding="utf-8").splitlines()
+
+    def lines(self, name):
+        path = self.stub / name
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def reset_run_state(self):
+        for directory in (self.stub, self.deploy_dir, self.nginx_dir):
+            shutil.rmtree(directory)
+            directory.mkdir()
+        (self.nginx_dir / "conf.d").mkdir()
+        self.write_secret("sairo_db_app", DB_SECRET)
+        self.write_secret("sairo_db_migrator", DB_SECRET)
+        self.write_secret("sairo_be_app-secrets", APP_SECRETS)
+
+    def blue_green_artifacts(self, secrets):
+        self.write_secret("sairo_be_app-secrets", secrets)
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        files = sorted(
+            path.relative_to(self.tmp).as_posix()
+            for root in (self.deploy_dir, self.nginx_dir)
+            for path in root.rglob("*")
+        )
+        return {
+            "stdout": result.stdout,
+            "docker": self.docker_log(),
+            "app_env": (self.deploy_dir / "env" / "app.env").read_bytes(),
+            "upstream": self.upstream_conf().read_bytes(),
+            "app_conf": (self.nginx_dir / "app.conf").read_bytes(),
+            "files": files,
+            "secrets": self.lines("aws-secrets.log"),
+        }
+
+    def test_split_flag_false_is_identical_to_an_absent_flag(self):
+        absent = self.blue_green_artifacts(APP_SECRETS)
+        self.reset_run_state()
+        explicit = self.blue_green_artifacts({**APP_SECRETS, "dbRuntimeSplit": False})
+
+        self.assertEqual(explicit, absent)
+
+    def test_split_off_keeps_the_compose_calls_and_nginx_rendering(self):
+        artifacts = self.blue_green_artifacts(APP_SECRETS)
+
+        base = f"compose -f {self.deploy_dir.as_posix()}/docker-compose.prod.yml --project-directory {self.deploy_dir.as_posix()}"
+        compose_calls = [
+            line for line in artifacts["docker"].splitlines() if " compose " in line
+        ]
+        self.assertEqual(
+            compose_calls,
+            [
+                f"IMAGE_TAG={NEW_TAG} {base} pull migrate",
+                f"IMAGE_TAG={NEW_TAG} {base} run --rm migrate",
+                f"IMAGE_TAG={NEW_TAG} {base} pull api-alt",
+                f"IMAGE_TAG={NEW_TAG} {base} up -d api-alt",
+                f"IMAGE_TAG={NEW_TAG} {base} stop api",
+                f"IMAGE_TAG={NEW_TAG} {base} ps -q api-alt",
+            ],
+        )
+        self.assertEqual(
+            [line for line in artifacts["docker"].splitlines() if line.startswith("NGINX")],
+            ["NGINX test", "NGINX reload"],
+        )
+        self.assertEqual(
+            artifacts["upstream"].decode(),
+            "# Managed by deploy.sh from the Sairo-BE repository. Do not edit by hand.\n"
+            "# sairo_api points at the live api slot. The backup server below only answers\n"
+            "# when that slot refuses connections, so a deploy gap is a retryable 503.\n"
+            "upstream sairo_api {\n"
+            "    server 127.0.0.1:8081 max_fails=0;\n"
+            "    server 127.0.0.1:8099 backup;\n"
+            "}\n"
+            "\n"
+            "server {\n"
+            "    listen 127.0.0.1:8099;\n"
+            "    access_log off;\n"
+            "\n"
+            "    location / {\n"
+            "        default_type application/json;\n"
+            "        add_header Retry-After 5 always;\n"
+            '        add_header Cache-Control "no-store" always;\n'
+            "        return 503 '{\"code\":\"SERVICE_UNAVAILABLE\",\"message\":\"서버를 업데이트하는 중입니다. 잠시 후 다시 시도해 주세요.\"}';\n"
+            "    }\n"
+            "}\n",
+        )
+        self.assertEqual(
+            artifacts["app_conf"].decode(), self.APP_CONF.replace("127.0.0.1:8080", "sairo_api")
+        )
+        self.assertEqual(
+            artifacts["secrets"], ["sairo/db/app", "sairo/db/migrator", "sairo/be/app-secrets"]
+        )
+        self.assertNotIn("api-ops", artifacts["docker"])
+        self.assertNotIn("run --rm -i", artifacts["docker"])
+        for name in ("deploy/env/ops.env", "deploy/env/legacy.env", "nginx/conf.d/sairo-api-route.conf"):
+            self.assertNotIn(name, artifacts["files"])
+        app_env = artifacts["app_env"].decode()
+        for key in ("SAIRO_DB_RUNTIME_MODE", "JAVA_TOOL_OPTIONS", "SPRING_DATASOURCE_HIKARI"):
+            self.assertNotIn(key, app_env)
+        self.assertIn("DB_APP_USERNAME=user\n", app_env)
+
+    def test_split_flag_must_be_a_boolean(self):
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, "dbRuntimeSplit": "true"})
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("dbRuntimeSplit must be a boolean", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+
+    def test_first_split_starts_the_operator_then_the_member_and_routes_operator_paths(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.started(), ["api-ops", "api-alt"])
+        self.assertLess(self.index_of("run --rm migrate"), self.index_of("up -d api-ops"))
+        self.assertLess(self.index_of("up -d api-ops"), self.index_of("up -d api-alt"))
+        self.assertEqual(self.stopped(), [["api"]])
+        self.assertEqual(self.upstream_port(), "8081")
+        app_conf = (self.nginx_dir / "app.conf").read_text(encoding="utf-8")
+        self.assertIn("proxy_pass http://$sairo_upstream;", app_conf)
+        self.assertIn("proxy_pass http://127.0.0.1:3000;", app_conf)
+        route = self.route_conf().read_text(encoding="utf-8")
+        self.assertIn('map "$request_method:$uri" $sairo_upstream {', route)
+        self.assertIn("~^[^:]+:/api/ops(?:/|$)  sairo_ops;", route)
+        self.assertIn('"POST:/api/archive-grants"  sairo_ops;', route)
+        self.assertIn("default  sairo_api;", route)
+        self.assertIn("server 127.0.0.1:8082 max_fails=0;", route)
+        self.assertIn("server 127.0.0.1:8099 backup;", route)
+
+        member = self.env_lines("app.env")
+        self.assertIn("DB_APP_USERNAME=sairo_member_runtime", member)
+        self.assertIn(f"DB_APP_PASSWORD={self.MEMBER_PASSWORD}", member)
+        self.assertIn("SAIRO_DB_RUNTIME_MODE=MEMBER", member)
+        self.assertIn("SAIRO_BATCH_ENABLED=false", member)
+        self.assertIn("SAIRO_BOOTSTRAP_OPERATOR_ENABLED=false", member)
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx640m -XX:+ExitOnOutOfMemoryError", member)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=10", member)
+        self.assertNotIn("DB_APP_USERNAME=user", member)
+        operator = self.env_lines("ops.env")
+        self.assertIn("DB_APP_USERNAME=sairo_operator_runtime", operator)
+        self.assertIn(f"DB_APP_PASSWORD={self.OPERATOR_PASSWORD}", operator)
+        self.assertIn("SAIRO_DB_RUNTIME_MODE=OPERATOR", operator)
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx384m -XX:+ExitOnOutOfMemoryError", operator)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=5", operator)
+        self.assertNotIn("SAIRO_BATCH_ENABLED=false", operator)
+        self.assertIn("DB_APP_USERNAME=user", self.env_lines("legacy.env"))
+        self.assertFalse((self.deploy_dir / "env" / "app.env.next").exists())
+
+        self.assertEqual(
+            self.lines("psql-users"),
+            ["sairo_member_runtime", "sairo_operator_runtime", "user", "user"],
+        )
+        self.assertEqual(
+            self.lines("aws-secrets.log"),
+            [
+                "sairo/db/app",
+                "sairo/db/migrator",
+                "sairo/be/app-secrets",
+                "sairo/db/member-runtime",
+                "sairo/db/operator-runtime",
+            ],
+        )
+        for secret in (self.MEMBER_PASSWORD, self.OPERATOR_PASSWORD):
+            self.assertNotIn(secret, self.docker_log() + result.stdout + result.stderr)
+            self.assertIn(secret, self.lines("psql-passwords"))
+        self.assertEqual(self.read("last-good-tag"), NEW_TAG)
+
+    def test_split_route_follows_the_operator_path_constants(self):
+        resolver = (
+            DEPLOY_SCRIPT.parents[1]
+            / "src/main/java/com/sairo/be/global/security/PathAwareSessionIdResolver.java"
+        ).read_text(encoding="utf-8")
+        self.assertIn('OPERATOR_PATH_PREFIX = "/api/ops/";', resolver)
+        self.assertIn('OPERATOR_ARCHIVE_GRANT_PATH = "/api/archive-grants";', resolver)
+        self.assertIn('"POST".equals(request.getMethod()) && OPERATOR_ARCHIVE_GRANT_PATH', resolver)
+
+    def test_split_preflight_failure_stops_before_migration_and_keeps_app_env(self):
+        for user in ("sairo_member_runtime", "sairo_operator_runtime", "user"):
+            with self.subTest(user=user):
+                self.reset_run_state()
+                self.prepare_managed_nginx(port="8080")
+                self.set_healthy(NEW_TAG, OLD_TAG)
+                self.enable_split()
+                (self.deploy_dir / "env").mkdir()
+                (self.deploy_dir / "env" / "app.env").write_text("SENTINEL=1\n", encoding="utf-8")
+                (self.stub / f"db-check-fail-{user}").touch()
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("before migration", result.stderr)
+                self.assertNotIn("run --rm migrate", self.docker_log())
+                self.assertNotIn("up -d", self.docker_log())
+                self.assertEqual(self.env_lines("app.env"), ["SENTINEL=1"])
+                self.assertFalse(self.route_conf().exists())
+
+    def test_grant_coverage_failure_after_migration_leaves_containers_untouched(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.enable_split()
+        (self.stub / "db-check-fail-after-migrate").touch()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("run --rm migrate", self.docker_log())
+        self.assertIn("split-apply.sh apply", result.stderr)
+        self.assertNotIn("up -d", self.docker_log())
+        self.assertFalse(self.route_conf().exists())
+        self.assertFalse((self.deploy_dir / "env" / "app.env").exists())
+
+    def test_split_refuses_an_image_without_the_split_label(self):
+        self.prepare_managed_nginx(port="8080")
+        self.enable_split()
+        (self.stub / f"unlabelled-split-{NEW_TAG}").touch()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot run the separated member and operator database runtimes", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+        self.assertEqual(self.lines("psql-users"), [])
+
+    def test_split_rejects_runtime_secrets_for_other_roles_or_weak_passwords(self):
+        cases = {
+            "username": {**DB_SECRET, "username": "sairo_app", "password": self.MEMBER_PASSWORD},
+            "password": {**DB_SECRET, "username": "sairo_member_runtime", "password": "short"},
+            "host": {**DB_SECRET, "host": "other.invalid", "username": "sairo_member_runtime", "password": self.MEMBER_PASSWORD},
+        }
+        for name, secret in cases.items():
+            with self.subTest(case=name):
+                self.reset_run_state()
+                self.enable_split()
+                self.write_secret("sairo_db_member-runtime", secret)
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("run --rm migrate", self.docker_log())
+                self.assertNotIn("short", result.stdout + result.stderr)
+
+    def test_split_requires_managed_nginx(self):
+        self.set_healthy(NEW_TAG)
+        self.enable_split()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("needs the managed nginx upstream", result.stderr)
+        self.assertNotIn("up -d", self.docker_log())
+
+    def test_split_refuses_a_proxy_pass_with_a_uri(self):
+        self.prepare_managed_nginx(port="8080")
+        self.write_app_conf(self.APP_CONF.replace("127.0.0.1:8080;", "sairo_api/;"))
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("carries a URI", result.stderr)
+        self.assertFalse(self.route_conf().exists())
+        self.assertEqual(self.upstream_port(), "8080")
+        self.assertIn(["api-ops"], self.stopped())
+
+    def test_failed_first_operator_keeps_the_legacy_runtime_on_every_route(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        (self.stub / "healthy-ops-tags").write_text("", encoding="utf-8")
+        self.mark_verified()
+        self.enable_split()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops"])
+        self.assertEqual(self.stopped(), [["api-ops"]])
+        self.assertFalse(self.route_conf().exists())
+        self.assertIn("proxy_pass http://sairo_api;", (self.nginx_dir / "app.conf").read_text(encoding="utf-8"))
+        self.assertIn("DB_APP_USERNAME=user", self.env_lines("app.env"))
+        self.assertNotIn("SAIRO_DB_RUNTIME_MODE=MEMBER", self.env_lines("app.env"))
+        self.assertEqual((self.stub / "running-api").read_text(encoding="utf-8").strip(), OLD_TAG)
+        self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_failed_first_member_stops_the_operator_and_restores_the_legacy_env(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(OLD_TAG)
+        (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
+        self.mark_verified()
+        self.enable_split()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops", "api-alt"])
+        self.assertEqual(self.stopped(), [["api-alt"], ["api-ops"]])
+        self.assertFalse(self.route_conf().exists())
+        self.assertEqual(self.upstream_port(), "8080")
+        self.assertIn("DB_APP_USERNAME=user", self.env_lines("app.env"))
+        self.assertEqual((self.stub / "running-api").read_text(encoding="utf-8").strip(), OLD_TAG)
+
+    def test_failed_first_in_place_member_rolls_back_with_the_legacy_env(self):
+        self.prepare_managed_nginx(port="8080", memory_mb=500)
+        self.set_healthy(OLD_TAG)
+        (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
+        self.mark_verified()
+        self.enable_split()
+        seen = self.stub / "env-at-rollback"
+        docker = self.bin / "docker"
+        docker.write_text(
+            docker.read_text(encoding="utf-8").replace(
+                '*"up -d api"*)',
+                '*"up -d api"*)\n    cp "${SAIRO_DEPLOY_DIR}/env/app.env" "${STUB_DIR}/env-at-rollback"',
+                1,
+            ),
+            encoding="utf-8",
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops", "api", "api"])
+        self.assertIn(f"rollback to {OLD_TAG} is healthy", result.stdout)
+        self.assertIn("DB_APP_USERNAME=user", seen.read_text(encoding="utf-8"))
+        self.assertIn(["api-ops"], self.stopped())
+        self.assertFalse(self.route_conf().exists())
+        self.assertNotIn(" down;", self.upstream_conf().read_text(encoding="utf-8"))
+
+    def test_split_deploy_replaces_the_operator_with_its_route_down_then_the_member(self):
+        self.prepare_split_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split()
+        docker = self.bin / "docker"
+        docker.write_text(
+            docker.read_text(encoding="utf-8").replace(
+                '*"up -d api-ops"*)',
+                '*"up -d api-ops"*)\n    cp "${SAIRO_NGINX_DIR}/conf.d/sairo-api-route.conf" "${STUB_DIR}/route-during-up"',
+                1,
+            ),
+            encoding="utf-8",
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "server 127.0.0.1:8082 max_fails=0 down;",
+            (self.stub / "route-during-up").read_text(encoding="utf-8"),
+        )
+        self.assertIn("server 127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+        self.assertEqual(self.started(), ["api-ops", "api-alt"])
+        self.assertEqual(self.stopped(), [["api"]])
+        self.assertEqual(self.upstream_port(), "8081")
+        self.assertEqual((self.nginx_dir / "app.conf").read_text(encoding="utf-8"), self.split_app_conf())
+
+    def test_failed_split_operator_rolls_back_and_restores_its_route(self):
+        self.prepare_split_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        (self.stub / "healthy-ops-tags").write_text(OLD_TAG + "\n", encoding="utf-8")
+        self.mark_verified()
+        self.enable_split()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops", "api-ops"])
+        self.assertIn(f"IMAGE_TAG={OLD_TAG} ", self.docker_lines()[self.index_of("up -d api-ops", self.index_of("up -d api-ops") + 1)])
+        self.assertIn(f"{OLD_TAG} is healthy", result.stdout)
+        self.assertNotIn(" down;", self.route_conf().read_text(encoding="utf-8"))
+        self.assertEqual(self.upstream_port(), "8080")
+        self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_split_operator_rollback_refuses_an_image_without_the_split_label(self):
+        self.prepare_split_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        (self.stub / "healthy-ops-tags").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.stub / f"unlabelled-split-{OLD_TAG}").touch()
+        self.mark_verified()
+        self.enable_split()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops"])
+        self.assertIn("no usable rollback target", result.stderr)
+        self.assertNotIn(" down;", self.route_conf().read_text(encoding="utf-8"))
+
+    def test_split_member_uses_in_place_below_the_split_memory_threshold(self):
+        self.prepare_split_nginx(port="8080", memory_mb=1000)
+        self.set_healthy(NEW_TAG)
+        self.enable_split()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.started(), ["api-ops", "api"])
+        self.assertEqual(self.stopped(), [])
+        self.assertIn("1000MB available, 1300MB needed", result.stdout)
+        self.assertNotIn(" down;", self.upstream_conf().read_text(encoding="utf-8"))
+        self.assertTrue(self.route_conf().exists())
+
+    def test_turning_split_off_returns_every_route_to_the_legacy_runtime(self):
+        self.prepare_split_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        (self.deploy_dir / "env").mkdir()
+        (self.deploy_dir / "env" / "ops.env").write_text("OLD=1\n", encoding="utf-8")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.started(), ["api-alt"])
+        self.assertEqual(self.stopped(), [["api"], ["api-ops"]])
+        self.assertFalse(self.route_conf().exists())
+        self.assertEqual(
+            (self.nginx_dir / "app.conf").read_text(encoding="utf-8"),
+            self.APP_CONF.replace("127.0.0.1:8080", "sairo_api"),
+        )
+        self.assertEqual(self.upstream_port(), "8081")
+        self.assertIn("DB_APP_USERNAME=user", self.env_lines("app.env"))
+        self.assertFalse((self.deploy_dir / "env" / "ops.env").exists())
+        self.assertEqual(len(self.lines("aws-secrets.log")), 3)
+        self.assertEqual(self.lines("psql-users"), [])
+
+    def test_rejected_return_to_legacy_routing_keeps_the_split_routing(self):
+        self.prepare_split_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        (self.stub / "nginx-reject").write_text("127.0.0.1:8081", encoding="utf-8")
+        route_before = self.route_conf().read_bytes()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.route_conf().read_bytes(), route_before)
+        self.assertEqual((self.nginx_dir / "app.conf").read_text(encoding="utf-8"), self.split_app_conf())
+        self.assertEqual(self.upstream_port(), "8080")
+        self.assertEqual(self.stopped(), [["api-alt"]])
+        self.assertEqual((self.stub / "running-api-ops").read_text(encoding="utf-8").strip(), OLD_TAG)
+
+    def test_api_disabled_marker_also_stops_the_operator_runtime(self):
+        self.enable_split()
+        (self.deploy_dir / "api-deploy-disabled").write_text("", encoding="utf-8")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stopped(), [["api", "api-alt"], ["api-ops"]])
+        self.assertNotIn("up -d", self.docker_log())
+
 
 SSM_DOCUMENT = DEPLOY_SCRIPT.parent / "ssm-document.yml"
 
@@ -1501,6 +2026,18 @@ class SsmDocumentTests(unittest.TestCase):
         self.assertNotIn("WOULD_EXEC", result.stdout)
         self.assertEqual(installed, b"#!/usr/bin/env bash\necho installed-before\n")
 
+    def test_script_without_the_database_runtime_split_guard_is_refused(self):
+        partial = DEPLOY_SCRIPT.read_text(encoding="utf-8").replace(
+            "db_split_preflight; then", "true; then"
+        )
+
+        result, installed = self.run_install(partial.encode("utf-8"))
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("database runtime split guard", result.stderr)
+        self.assertNotIn("WOULD_EXEC", result.stdout)
+        self.assertEqual(installed, b"#!/usr/bin/env bash\necho installed-before\n")
+
 
 COMPOSE_FILE = DEPLOY_SCRIPT.parent / "docker-compose.prod.yml"
 
@@ -1521,13 +2058,13 @@ def compose_available():
 
 @unittest.skipUnless(compose_available(), "docker with the compose plugin is required")
 class ApiSlotComposeTests(unittest.TestCase):
-    def rendered(self):
+    def rendered(self, *options, env_files=None):
         tmp = Path(tempfile.mkdtemp(prefix="slot-compose-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         shutil.copy(COMPOSE_FILE, tmp / "docker-compose.prod.yml")
         (tmp / "env").mkdir()
-        for name in ("app.env", "migrate.env"):
-            (tmp / "env" / name).write_text("", encoding="utf-8")
+        for name, text in {"app.env": "", "migrate.env": "", **(env_files or {})}.items():
+            (tmp / "env" / name).write_text(text, encoding="utf-8")
         env = dict(os.environ)
         env.update({"ECR_REPOSITORY_URI": "example.invalid/sairo-be", "IMAGE_TAG": NEW_TAG})
         result = subprocess.run(
@@ -1535,6 +2072,7 @@ class ApiSlotComposeTests(unittest.TestCase):
                 "docker", "compose",
                 "-f", (tmp / "docker-compose.prod.yml").as_posix(),
                 "--project-directory", tmp.as_posix(),
+                *options,
                 "config", "--format", "json",
             ],
             env=env,
@@ -1568,6 +2106,35 @@ class ApiSlotComposeTests(unittest.TestCase):
                 self.assertEqual(service["stop_grace_period"], "40s")
                 self.assertIn("redis", service["depends_on"])
                 self.assertEqual(service["volumes"][0]["source"], "bootstrap-data")
+
+    def test_operator_runtime_is_an_opt_in_service_with_its_own_env_and_port(self):
+        services = self.rendered(
+            "--profile",
+            "db-split",
+            env_files={
+                "app.env": "SAIRO_DB_RUNTIME_MODE=MEMBER\n",
+                "ops.env": "SAIRO_DB_RUNTIME_MODE=OPERATOR\n",
+            },
+        )
+
+        ops = services["api-ops"]
+        self.assertEqual(ops["image"], services["api"]["image"])
+        self.assertEqual(
+            [(p["host_ip"], int(p["published"]), p["target"]) for p in ops["ports"]],
+            [("127.0.0.1", 8082, 8080)],
+        )
+        self.assertEqual(ops["environment"]["SAIRO_DB_RUNTIME_MODE"], "OPERATOR")
+        self.assertEqual(ops["environment"]["SPRING_PROFILES_ACTIVE"], "prod")
+        self.assertEqual(ops["stop_grace_period"], "40s")
+        self.assertTrue(ops.get("mem_limit"))
+        for name in ("api", "api-alt"):
+            self.assertEqual(services[name]["environment"]["SAIRO_DB_RUNTIME_MODE"], "MEMBER")
+
+    def test_compose_renders_without_an_operator_env_file(self):
+        services = self.rendered("--profile", "db-split")
+
+        self.assertIn("api-ops", services)
+        self.assertNotIn("SAIRO_DB_RUNTIME_MODE", services["api-ops"]["environment"])
 
 
 if __name__ == "__main__":
