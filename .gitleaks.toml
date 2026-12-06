@@ -1,0 +1,9 @@
+title = "Sairo-BE gitleaks"
+
+[extend]
+useDefault = true
+
+# 시험 코드의 가짜 값(결제키 모양 문자열 등)은 실제 비밀이 아니다. 운영 코드·설정·배포 파일은 제외하지 않는다.
+[[allowlists]]
+description = "test fixtures"
+paths = ['''^src/test/''']
