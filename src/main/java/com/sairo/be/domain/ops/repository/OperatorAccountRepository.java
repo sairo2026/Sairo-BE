@@ -225,6 +225,28 @@ public class OperatorAccountRepository {
         .single();
   }
 
+  public long countActiveRepresentatives() {
+    return jdbcClient
+        .sql(
+            "SELECT count(*) FROM operator_account a JOIN operator_role_assignment r"
+                + " ON r.operator_account_id = a.id WHERE r.role = 'REPRESENTATIVE'"
+                + " AND a.status = 'ACTIVE'")
+        .query(Long.class)
+        .single();
+  }
+
+  /** 대상을 뺀 활성 대표 수다. */
+  public long countOtherActiveRepresentatives(long excludedOperatorId) {
+    return jdbcClient
+        .sql(
+            "SELECT count(*) FROM operator_account a JOIN operator_role_assignment r"
+                + " ON r.operator_account_id = a.id WHERE r.role = 'REPRESENTATIVE'"
+                + " AND a.status = 'ACTIVE' AND a.id <> :id")
+        .param("id", excludedOperatorId)
+        .query(Long.class)
+        .single();
+  }
+
   public boolean isActiveWithRole(long operatorId, OperatorRole role) {
     return jdbcClient
             .sql(

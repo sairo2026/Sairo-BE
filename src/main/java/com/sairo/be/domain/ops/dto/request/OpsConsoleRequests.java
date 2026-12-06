@@ -32,6 +32,10 @@ public final class OpsConsoleRequests {
   @Schema(description = "로그인한 운영자의 표시 이름 변경 요청")
   public record OperatorDisplayNameRequest(@NotBlank @PlainText(max = 50) String name) {}
 
+  @Schema(description = "대표 권한 지정·회수 요청")
+  public record OperatorRepresentativeChangeRequest(
+      @Schema(description = "지정·회수 사유") @NotBlank @PlainText(max = 1000) String reason) {}
+
   @Schema(description = "운영자 비활성화 요청")
   public record OperatorDisableRequest(
       @Schema(description = "비활성화 사유") @NotBlank @PlainText(max = 1000) String reason) {}

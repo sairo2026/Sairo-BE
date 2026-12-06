@@ -112,15 +112,16 @@ public class RawAccessController {
     return service.execute(principal.operatorId(), requestId, session);
   }
 
-  @Operation(summary = "원문 접근 회수", description = "5분 재인증이 필요하다. 회수하면 남은 열람과 파일 전달이 즉시 막힌다.")
+  @Operation(
+      summary = "원문 접근 회수",
+      description = "접근을 줄이는 조작이라 재인증 없이 회수한다. 회수하면 남은 열람과 파일 전달이 즉시 막힌다.")
   @PostMapping("/raw-access-grants/{grantId}/revoke")
   @RequiresOperatorRole(OperatorRole.SECURITY_ADMIN)
   public RawAccessRevokeResponse revoke(
       @PathVariable Long grantId,
       @Valid @RequestBody RawAccessRevokeRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal,
-      HttpSession session) {
-    return service.revoke(principal.operatorId(), grantId, request.reason(), session);
+      @AuthenticationPrincipal OperatorPrincipal principal) {
+    return service.revoke(principal.operatorId(), grantId, request.reason());
   }
 
   @Operation(

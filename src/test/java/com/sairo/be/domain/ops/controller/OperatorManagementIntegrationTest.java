@@ -150,11 +150,9 @@ class OperatorManagementIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void 초대_취소는_재인증과_버전을_확인하고_대기_초대만_취소한다() throws Exception {
+  void 초대_취소는_재인증_없이_버전을_확인하고_대기_초대만_취소한다() throws Exception {
     long pending = insertInvitation("tok-a", "대기", "PENDING", 10, OperatorRole.SUPPORT);
     long stale = insertInvitation("tok-b", "지난대기", "PENDING", -1, OperatorRole.SUPPORT);
-    assertError(cancel(pending, "1", adminSession), ErrorCode.STEP_UP_REQUIRED);
-    stepUp(adminSession);
     assertError(cancel(pending, null, adminSession), ErrorCode.INVALID_REQUEST);
     assertError(cancel(999999, "1", adminSession), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(cancel(pending, "5", adminSession), ErrorCode.VERSION_CONFLICT)
@@ -217,12 +215,10 @@ class OperatorManagementIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void 운영자는_재인증_후_본인_표시_이름만_변경하고_감사_기록을_남긴다() throws Exception {
+  void 운영자는_재인증_없이_본인_표시_이름만_변경하고_감사_기록을_남긴다() throws Exception {
     String path = "/api/ops/operators/me/display-name";
     Operator colleague = operator("기존 동료", OperatorRole.PRIVACY);
     assertError(post(path, "{\"name\":\"운영 총괄\"}", sessionOf(colleague)), ErrorCode.FORBIDDEN);
-    assertError(post(path, "{\"name\":\"운영 총괄\"}", adminSession), ErrorCode.STEP_UP_REQUIRED);
-    stepUp(adminSession);
     post(path, "{\"name\":\"운영 총괄\"}", adminSession)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.operatorId").value(admin.id()))

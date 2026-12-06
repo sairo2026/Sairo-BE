@@ -254,9 +254,7 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
     var anotherSession = sessionOf(anotherOperator);
     String body = confirmation(office, EVIDENCE);
 
-    assertError(post(TARGETS, body, proposerSession), ErrorCode.STEP_UP_REQUIRED);
     assertError(post(TARGETS, body, reviewerSession), ErrorCode.FORBIDDEN);
-    stepUp(proposerSession);
     var proposal =
         post(TARGETS, body, proposerSession)
             .andExpect(status().isCreated())
@@ -275,6 +273,7 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("PROPOSED"))
         .andExpect(jsonPath("$.evidenceReference").doesNotExist());
+    stepUp(proposerSession);
     assertError(post(approve, body, proposerSession), ErrorCode.SELF_APPROVAL_FORBIDDEN);
     assertError(post(approve, body, reviewerSession), ErrorCode.STEP_UP_REQUIRED);
     stepUp(reviewerSession);
@@ -334,7 +333,6 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
     String target = TARGETS + "/" + targetId;
     String body = confirmation(office, EVIDENCE);
     assertError(post(target + "/approve", body, reviewerSession), ErrorCode.APPROVAL_INVALIDATED);
-    assertError(post(target + "/reconfirm", body, attestorSession), ErrorCode.STEP_UP_REQUIRED);
     stepUp(attestorSession);
     assertError(
         post(target + "/reconfirm", confirmation(office, "TEST-WRONG-REFERENCE"), attestorSession),

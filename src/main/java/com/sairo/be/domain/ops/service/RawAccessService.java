@@ -26,6 +26,7 @@ import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
+import com.sairo.be.global.security.RepresentativeAuthority;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import jakarta.servlet.http.HttpSession;
@@ -78,6 +79,7 @@ public class RawAccessService {
   private final OperatorStepUpState stepUp;
   private final ObjectStorage objectStorage;
   private final TransactionTemplate transactions;
+  private final RepresentativeAuthority representatives;
   private final Clock clock;
 
   public RawAccessService(
@@ -89,6 +91,7 @@ public class RawAccessService {
       OperatorStepUpState stepUp,
       ObjectStorage objectStorage,
       PlatformTransactionManager transactionManager,
+      RepresentativeAuthority representatives,
       Clock clock) {
     this.requests = requests;
     this.grants = grants;
@@ -98,6 +101,7 @@ public class RawAccessService {
     this.stepUp = stepUp;
     this.objectStorage = objectStorage;
     this.transactions = new TransactionTemplate(transactionManager);
+    this.representatives = representatives;
     this.clock = clock;
   }
 
@@ -256,6 +260,7 @@ public class RawAccessService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     Instant expiresAt = now.plus(APPROVAL_VALIDITY);
+    permitPartyDecision(row, operatorId, "RAW_ACCESS_APPROVED");
     requests.approve(requestId, operatorId, now, expiresAt);
     audit(operatorId, "RAW_ACCESS_APPROVED", row, now);
     return new RawAccessApproveResponse(
@@ -271,6 +276,7 @@ public class RawAccessService {
     if (!row.status().equals("PENDING")) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    permitPartyDecision(row, operatorId, "RAW_ACCESS_REJECTED");
     requests.reject(requestId, operatorId, reason.strip(), now);
     audit(operatorId, "RAW_ACCESS_REJECTED", row, now);
     return new RawAccessRejectResponse(requestId, "REJECTED", toDisplayOffset(now));
@@ -376,9 +382,8 @@ public class RawAccessService {
   }
 
   @Transactional
-  public RawAccessRevokeResponse revoke(
-      long operatorId, long grantId, String reason, HttpSession session) {
-    stepUp.require(session);
+  public RawAccessRevokeResponse revoke(long operatorId, long grantId, String reason) {
+    // 접근을 줄이는 조작이라 재인증 없이 즉시 회수한다.
     var grant =
         grants.lock(grantId).orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     Instant now = clock.instant();
@@ -482,9 +487,25 @@ public class RawAccessService {
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
-  /** 승인·거절자는 요청자·수혜자와 달라야 한다. 역할 조합과 무관하게 운영자 ID로 비교한다. */
-  private static void requireNotParty(Row row, long operatorId) {
-    if (row.requestedBy() == operatorId || Long.valueOf(operatorId).equals(row.beneficiary())) {
+  /**
+   * 승인·거절자는 요청자·수혜자와 달라야 한다. 역할 조합과 무관하게 운영자 ID로 비교한다. 활성 대표만 예외이며, 실제 결정 직전에 대표 단독 결정으로 다시 확인하고
+   * 기록한다.
+   */
+  private void requireNotParty(Row row, long operatorId) {
+    if ((row.requestedBy() == operatorId || Long.valueOf(operatorId).equals(row.beneficiary()))
+        && !representatives.holds(operatorId)) {
+      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    }
+  }
+
+  private void permitPartyDecision(Row row, long operatorId, String action) {
+    if (!representatives.permitsDecision(
+        operatorId,
+        action,
+        "OPS_APPROVAL_REQUEST",
+        row.id(),
+        row.requestedBy(),
+        row.beneficiary())) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
   }

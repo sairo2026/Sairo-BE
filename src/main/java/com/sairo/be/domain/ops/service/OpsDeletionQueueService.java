@@ -28,6 +28,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
+import com.sairo.be.global.security.RepresentativeAuthority;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import jakarta.servlet.http.HttpSession;
@@ -60,6 +61,7 @@ public class OpsDeletionQueueService {
   private final OpsAuditLogRepository auditLog;
   private final OperatorStepUpState stepUp;
   private final DeletionHoldService holds;
+  private final RepresentativeAuthority representatives;
   private final Clock clock;
 
   public OpsDeletionQueueService(
@@ -69,6 +71,7 @@ public class OpsDeletionQueueService {
       OpsAuditLogRepository auditLog,
       OperatorStepUpState stepUp,
       DeletionHoldService holds,
+      RepresentativeAuthority representatives,
       Clock clock) {
     this.repository = repository;
     this.targets = targets;
@@ -76,6 +79,7 @@ public class OpsDeletionQueueService {
     this.auditLog = auditLog;
     this.stepUp = stepUp;
     this.holds = holds;
+    this.representatives = representatives;
     this.clock = clock;
   }
 
@@ -133,7 +137,12 @@ public class OpsDeletionQueueService {
     requireActivePrivacy(operatorId);
     holds.lock();
     Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
-    if (body.approvedByOperatorId() == operatorId) {
+    if (!representatives.permitsDecision(
+        operatorId,
+        "DELETION_QUEUE_HOLD_SELF_APPROVER",
+        TARGET,
+        queueId,
+        body.approvedByOperatorId())) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     if (!accounts.isActiveWithRole(body.approvedByOperatorId(), OperatorRole.PRIVACY)) {
@@ -184,7 +193,12 @@ public class OpsDeletionQueueService {
     if (!hasPendingHold(row, now) || !Objects.equals(row.holdRequestVersion(), version)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    if (Objects.equals(row.holdRequestedByOperatorId(), operatorId)) {
+    if (!Objects.equals(row.holdRequestedApproverId(), operatorId)
+        && !Objects.equals(row.holdRequestedByOperatorId(), operatorId)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+    if (!representatives.permitsDecision(
+        operatorId, "DELETION_QUEUE_EXCLUDED", TARGET, queueId, row.holdRequestedByOperatorId())) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     if (!Objects.equals(row.holdRequestedApproverId(), operatorId)) {
@@ -278,11 +292,17 @@ public class OpsDeletionQueueService {
     if (row.executedAt() == null || row.result() != null || row.cancelledAt() != null) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    if (row.executedByOperatorId() != null && row.executedByOperatorId() == operatorId) {
+    boolean selfVerification =
+        row.executedByOperatorId() != null && row.executedByOperatorId() == operatorId;
+    if (selfVerification && !representatives.holds(operatorId)) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     requireActivePrivacy(operatorId);
     stepUp.require(session);
+    if (!representatives.permitsDecision(
+        operatorId, "DELETION_QUEUE_VERIFIED", TARGET, queueId, row.executedByOperatorId())) {
+      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    }
     if (body.storageResult() == null
         || body.searchIndexResult() == null
         || body.fileResult() == null

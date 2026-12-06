@@ -57,18 +57,19 @@ public class OperatorManagementController {
     return service.operators(PageQuery.of(page, size));
   }
 
-  @Operation(summary = "본인 운영자 표시 이름 변경", description = "5분 이내 재인증이 필요하다.")
+  @Operation(summary = "본인 운영자 표시 이름 변경", description = "권한·금전 영향이 없어 재인증 없이 바꾸고 감사 기록을 남긴다.")
   @PostMapping("/operators/me/display-name")
   public OperatorItem changeDisplayName(
       @Valid @RequestBody OperatorDisplayNameRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal,
-      HttpSession session) {
-    return service.changeDisplayName(principal.operatorId(), request.name(), session);
+      @AuthenticationPrincipal OperatorPrincipal principal) {
+    return service.changeDisplayName(principal.operatorId(), request.name());
   }
 
   @Operation(
       summary = "운영자 역할 배정·회수",
-      description = "보낸 roles가 배정 뒤의 전체 역할이다. 5분 재인증이 필요하고 마지막 활성 보안관리자의 역할은 회수할 수 없다.")
+      description =
+          "보낸 roles가 배정 뒤의 전체 역할이다. 5분 재인증이 필요하고 마지막 활성 보안관리자의 역할은 회수할 수 없다."
+              + " REPRESENTATIVE는 이 API로 주거나 회수하지 않고, 대표 계정의 역할과 본인 역할은 대표만 바꾼다.")
   @PostMapping("/operators/{operatorId}/roles")
   public OperatorItem assignRoles(
       @PathVariable Long operatorId,
@@ -80,7 +81,9 @@ public class OperatorManagementController {
 
   @Operation(
       summary = "운영자 계정 비활성화",
-      description = "5분 재인증이 필요하다. 세션을 즉시 끝내고 그 운영자가 걸린 미실행 원문 접근 승인을 무효로 만든다.")
+      description =
+          "5분 재인증이 필요하다. 세션을 즉시 끝내고 그 운영자가 걸린 미실행 원문 접근 승인을 무효로 만든다."
+              + " 대표 계정은 다른 대표만 비활성화하고 마지막 활성 대표는 비활성화할 수 없다.")
   @PostMapping("/operators/{operatorId}/disable")
   public OperatorDisableResponse disable(
       @PathVariable Long operatorId,
@@ -120,14 +123,15 @@ public class OperatorManagementController {
     return service.invitations(status, PageQuery.of(page, size));
   }
 
-  @Operation(summary = "대기 중 운영자 초대 취소", description = "5분 재인증과 If-Match(현재 version)가 필요하다.")
+  @Operation(
+      summary = "대기 중 운영자 초대 취소",
+      description = "권한을 줄이는 조작이라 재인증 없이 If-Match(현재 version)로 취소한다.")
   @PostMapping("/operator-invitations/{invitationId}/cancel")
   public OperatorInvitationCancelResponse cancelInvitation(
       @PathVariable Long invitationId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
-      @AuthenticationPrincipal OperatorPrincipal principal,
-      HttpSession session) {
-    return service.cancelInvitation(principal.operatorId(), invitationId, ifMatch, session);
+      @AuthenticationPrincipal OperatorPrincipal principal) {
+    return service.cancelInvitation(principal.operatorId(), invitationId, ifMatch);
   }
 
   @Operation(
