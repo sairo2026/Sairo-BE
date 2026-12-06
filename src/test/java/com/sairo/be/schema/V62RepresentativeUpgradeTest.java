@@ -261,6 +261,80 @@ class V62RepresentativeUpgradeTest {
     }
   }
 
+  /** 운영 DB처럼 소유자가 아닌 기존 단일 실행 계정(sairo_app)이 V62 뒤에도 승인과 대표 지정·회수를 할 수 있어야 한다. */
+  @Test
+  void legacyNonOwnerAppRoleKeepsApprovalPathsAndRepresentativeFunctionsAfterV62()
+      throws Exception {
+    flyway("60").migrate();
+    try (Connection conn = connect()) {
+      execute(conn, "CREATE ROLE sairo_app NOLOGIN");
+    }
+    flyway("latest").migrate();
+    try (Connection conn = connect()) {
+      execute(conn, "GRANT USAGE ON SCHEMA public TO sairo_app");
+      execute(conn, "GRANT ALL ON ALL TABLES IN SCHEMA public TO sairo_app");
+      execute(conn, "GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO sairo_app");
+      assertThat(
+              count(
+                  conn,
+                  "SELECT count(*) FROM pg_roles r WHERE r.rolname = 'sairo_app' AND"
+                      + " pg_has_role(r.oid, (SELECT relowner FROM pg_class WHERE oid ="
+                      + " 'operator_account'::regclass), 'USAGE')"))
+          .as("전제: 앱 계정은 소유자가 아니고 소유자 역할도 상속하지 않는다")
+          .isZero();
+      for (String[] fn :
+          new String[][] {
+            {"ops_is_active_representative(bigint)", "true"},
+            {"ops_grant_representative(bigint, bigint, text)", "true"},
+            {"ops_revoke_representative(bigint, bigint, text)", "true"},
+            {"ops_assign_representative(bigint, text, text)", "false"},
+            {"ops_representative_eligible(bigint)", "false"}
+          }) {
+        assertThat(
+                count(
+                    conn,
+                    "SELECT CASE WHEN has_function_privilege('sairo_app', '"
+                        + fn[0]
+                        + "', 'EXECUTE') THEN 1 ELSE 0 END"))
+            .as(fn[0])
+            .isEqualTo(Boolean.parseBoolean(fn[1]) ? 1 : 0);
+      }
+      long creator = operator(conn, "legacy-creator");
+      long approver = operator(conn, "legacy-approver");
+      long event =
+          count(
+              conn,
+              "INSERT INTO trial_event (name, starts_at, ends_at, status, created_by_operator_id)"
+                  + " VALUES ('legacy', now(), now() + interval '1 day', 'DRAFT', "
+                  + creator
+                  + ") RETURNING id");
+      execute(conn, "SET ROLE sairo_app");
+      try {
+        assertRejectedWith(
+            conn,
+            "UPDATE trial_event SET approved_by_operator_id = created_by_operator_id WHERE id = "
+                + event,
+            "must differ from created_by_operator_id");
+        execute(
+            conn,
+            "UPDATE trial_event SET approved_by_operator_id = "
+                + approver
+                + " WHERE id = "
+                + event);
+      } finally {
+        execute(conn, "RESET ROLE");
+      }
+      assertThat(
+              count(
+                  conn,
+                  "SELECT count(*) FROM trial_event WHERE id = "
+                      + event
+                      + " AND approved_by_operator_id = "
+                      + approver))
+          .isEqualTo(1);
+    }
+  }
+
   private static String assign(long operatorId, String hash, String reason) {
     return "SELECT ops_assign_representative(" + operatorId + ", '" + hash + "', '" + reason + "')";
   }

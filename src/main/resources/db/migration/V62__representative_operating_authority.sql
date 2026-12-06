@@ -347,8 +347,8 @@ END;
 $$;
 
 -- 9. 실행 권한. PUBLIC에서 모두 회수한다. 분리 실행 계정의 권한은 deploy/db-runtime/apply-v62.sql이 준다
---    (확인 함수는 두 실행 계정, 지정·회수 함수는 운영 실행 계정만). 단일 실행 계정 모드에서는 앱이 소유자라 그대로 실행한다.
---    최초 지정·자격 확인 함수는 어떤 실행 계정도 받지 않는다.
+--    (확인 함수는 두 실행 계정, 지정·회수 함수는 운영 실행 계정만). 기존 단일 실행 계정(sairo_app)은 소유자가 아니므로
+--    아래에서 확인·지정·회수 함수만 직접 허용한다. 최초 지정·자격 확인 함수는 어떤 실행 계정도 받지 않는다.
 REVOKE ALL ON FUNCTION ops_is_active_representative(bigint) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops_representative_eligible(bigint) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops_assign_representative(bigint, text, text) FROM PUBLIC;
@@ -367,6 +367,14 @@ BEGIN
                            runtime_role);
         END IF;
     END LOOP;
+    -- 기존 단일 실행 계정(sairo_app)은 객체 소유자가 아니고 소유자 역할의 구성원도 아니다.
+    -- 승인 트리거가 결정 때마다 활성 대표 확인 함수를 부르고, 대표 지정·회수는 앱이 이 계정으로 부르므로
+    -- PUBLIC 회수 뒤에도 이 세 함수만 직접 허용한다. 최초 지정·자격 확인 함수는 계속 허용하지 않는다.
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'sairo_app') AND current_user <> 'sairo_app' THEN
+        GRANT EXECUTE ON FUNCTION public.ops_is_active_representative(bigint) TO sairo_app;
+        GRANT EXECUTE ON FUNCTION public.ops_grant_representative(bigint, bigint, text) TO sairo_app;
+        GRANT EXECUTE ON FUNCTION public.ops_revoke_representative(bigint, bigint, text) TO sairo_app;
+    END IF;
 END;
 $$;
 
