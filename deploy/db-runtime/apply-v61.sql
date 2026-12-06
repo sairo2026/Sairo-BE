@@ -19,6 +19,10 @@ GRANT SELECT (id, program_code, action, effective_at, application_starts_at, app
 ON TABLE public.billing_launch_paid_promotion_policy_revision TO sairo_member_runtime;
 GRANT SELECT, INSERT ON TABLE public.billing_launch_paid_promotion_claim TO sairo_member_runtime;
 GRANT SELECT, INSERT ON TABLE public.billing_launch_paid_promotion_benefit TO sairo_member_runtime;
+-- Owner withdraws an unpaid contract; a direct first payment may record a benefit failure.
+GRANT SELECT, INSERT ON TABLE public.billing_launch_paid_promotion_withdrawal TO sairo_member_runtime;
+GRANT SELECT, INSERT ON TABLE public.billing_launch_paid_promotion_benefit_failure
+TO sairo_member_runtime;
 
 -- Operator runtime: policy and issuance control proposals/approvals, special target proposals
 -- (issuance pause check), billing scheduler renewals and payment reconciliation (benefit record).
@@ -28,6 +32,11 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.billing_promotion_issuance_revision
 TO sairo_operator_runtime;
 GRANT SELECT ON TABLE public.billing_launch_paid_promotion_claim TO sairo_operator_runtime;
 GRANT SELECT, INSERT ON TABLE public.billing_launch_paid_promotion_benefit TO sairo_operator_runtime;
+-- Operator withdraws an unpaid contract with a note; the scheduler and reconciliation record
+-- benefit failures and the reconciliation alert reads them.
+GRANT SELECT, INSERT ON TABLE public.billing_launch_paid_promotion_withdrawal TO sairo_operator_runtime;
+GRANT SELECT, INSERT ON TABLE public.billing_launch_paid_promotion_benefit_failure
+TO sairo_operator_runtime;
 
 DO $$
 DECLARE
@@ -39,6 +48,10 @@ BEGIN
         SELECT pg_get_serial_sequence(relation, 'id') INTO sequence_name;
         EXECUTE format('GRANT USAGE ON SEQUENCE %s TO sairo_operator_runtime', sequence_name);
     END LOOP;
+    SELECT pg_get_serial_sequence('public.billing_launch_paid_promotion_benefit_failure', 'id')
+      INTO sequence_name;
+    EXECUTE format('GRANT USAGE ON SEQUENCE %s TO sairo_member_runtime, sairo_operator_runtime',
+                   sequence_name);
 END;
 $$;
 
@@ -50,10 +63,19 @@ BEGIN
             'public.billing_launch_paid_promotion_policy_revision'::regclass,
             'public.billing_promotion_issuance_revision'::regclass,
             'public.billing_launch_paid_promotion_claim'::regclass,
-            'public.billing_launch_paid_promotion_benefit'::regclass
+            'public.billing_launch_paid_promotion_benefit'::regclass,
+            'public.billing_launch_paid_promotion_withdrawal'::regclass,
+            'public.billing_launch_paid_promotion_benefit_failure'::regclass
         ]) AS created(relation)
         WHERE has_table_privilege(runtime.role_name, created.relation,
                 'DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+    ) OR EXISTS (
+        SELECT FROM unnest(ARRAY['sairo_member_runtime', 'sairo_operator_runtime']) runtime(role_name)
+        CROSS JOIN unnest(ARRAY[
+            'public.billing_launch_paid_promotion_withdrawal'::regclass,
+            'public.billing_launch_paid_promotion_benefit_failure'::regclass
+        ]) AS durable(relation)
+        WHERE has_any_column_privilege(runtime.role_name, durable.relation, 'UPDATE')
     ) OR has_table_privilege('sairo_member_runtime',
             'public.billing_launch_paid_promotion_policy_revision', 'SELECT')
        OR has_column_privilege('sairo_member_runtime',

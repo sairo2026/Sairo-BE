@@ -212,6 +212,9 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/ops/launch-paid-promotion-policies/{id}/issuance", Set.of("200")),
           Map.entry("POST /api/ops/launch-paid-promotion-policies", Set.of("201")),
           Map.entry("POST /api/ops/launch-paid-promotion-policies/{id}/approve", Set.of("200")),
+          Map.entry(
+              "POST /api/ops/launch-paid-promotion-policies/contracts/{contractId}/withdraw",
+              Set.of("200")),
           Map.entry("GET /api/ops/special-promotion-issuance", Set.of("200")),
           Map.entry("POST /api/ops/special-promotion-issuance", Set.of("201")),
           Map.entry("POST /api/ops/special-promotion-issuance/{id}/approve", Set.of("200")),
@@ -341,6 +344,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/subscriptions/launch-paid-promotion", Set.of("200")),
           Map.entry("POST /api/subscriptions/launch-paid-promotion/contract", Set.of("200")),
           Map.entry("POST /api/subscriptions/launch-paid-promotion/consent", Set.of("200")),
+          Map.entry("POST /api/subscriptions/launch-paid-promotion/withdraw", Set.of("200")),
           Map.entry("POST /api/subscriptions/flat-rate-quotes", Set.of("201")),
           Map.entry("POST /api/subscriptions/flat-rate-quotes/{quoteId}/accept", Set.of("200")),
           Map.entry("GET /api/subscriptions/launch-promotion", Set.of("200")),

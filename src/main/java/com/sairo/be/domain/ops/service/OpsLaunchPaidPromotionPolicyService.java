@@ -3,6 +3,7 @@ package com.sairo.be.domain.ops.service;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService.Action;
+import com.sairo.be.domain.billing.service.LaunchPaidPromotionService;
 import com.sairo.be.domain.ops.repository.OperatorAccountRepository;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
 import com.sairo.be.global.error.BusinessException;
@@ -22,6 +23,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -50,6 +52,7 @@ public class OpsLaunchPaidPromotionPolicyService {
   private final OpsAuditLogRepository audit;
   private final OperatorStepUpState stepUp;
   private final LaunchPaidPromotionPolicyService policies;
+  private final LaunchPaidPromotionService promotions;
   private final Clock clock;
 
   public OpsLaunchPaidPromotionPolicyService(
@@ -58,12 +61,14 @@ public class OpsLaunchPaidPromotionPolicyService {
       OpsAuditLogRepository audit,
       OperatorStepUpState stepUp,
       LaunchPaidPromotionPolicyService policies,
+      LaunchPaidPromotionService promotions,
       Clock clock) {
     this.jdbc = jdbc;
     this.accounts = accounts;
     this.audit = audit;
     this.stepUp = stepUp;
     this.policies = policies;
+    this.promotions = promotions;
     this.clock = clock;
   }
 
@@ -211,6 +216,46 @@ public class OpsLaunchPaidPromotionPolicyService {
     return approved;
   }
 
+  /**
+   * 첫 할인 결제 전 계약을 운영자 결정으로 철회한다(BILLING, 단계 인증, 사유 필수). 이미 철회한 계약이면 감사 기록 없이 같은 결과를 돌려준다. 철회하면 정원이
+   * 돌아오고 사무소는 기존 결제 경로로 돌아간다.
+   */
+  @Transactional
+  public ContractWithdrawal withdrawContract(
+      long actor, UUID contractId, String note, HttpSession session) {
+    requireRole(actor, OperatorRole.BILLING, session);
+    if (contractId == null || note == null || note.isBlank() || note.strip().length() > 500) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    long officeId =
+        jdbc.sql(
+                "SELECT office_id FROM billing_flat_rate_contract WHERE id = :id"
+                    + " AND kind = 'LAUNCH_PAID_PROMOTION'")
+            .param("id", contractId)
+            .query(Long.class)
+            .optional()
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    boolean created = promotions.withdrawByOperator(contractId, actor, note.strip());
+    if (created) {
+      audit.insert(
+          actor,
+          "LAUNCH_PAID_PROMOTION_CONTRACT_WITHDRAWN",
+          "OFFICE",
+          officeId,
+          "contract=" + contractId,
+          clock.instant());
+    }
+    Instant withdrawnAt =
+        jdbc.sql(
+                "SELECT withdrawn_at FROM billing_launch_paid_promotion_withdrawal"
+                    + " WHERE contract_id = :id")
+            .param("id", contractId)
+            .query(Timestamp.class)
+            .single()
+            .toInstant();
+    return new ContractWithdrawal(contractId, officeId, withdrawnAt, created);
+  }
+
   /** 프로그램의 신청(확정 계약)·첫 결제·혜택 금액 현황이다. 매출(실제 결제액), 할인액, 무료 개월 정상가 합계를 따로 보여 준다. */
   @Transactional(readOnly = true)
   public Issuance issuance(long actor, long id) {
@@ -222,10 +267,12 @@ public class OpsLaunchPaidPromotionPolicyService {
     List<PlanIssuance> plans =
         jdbc.sql(
                 """
-                SELECT c.plan_code, count(*) AS claimed, count(b.contract_id) AS first_paid
+                SELECT c.plan_code, count(*) FILTER (WHERE w.contract_id IS NULL) AS claimed,
+                       count(b.contract_id) AS first_paid
                   FROM billing_launch_paid_promotion_claim cl
                   JOIN billing_flat_rate_contract c ON c.id = cl.contract_id
                   LEFT JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = cl.contract_id
+                  LEFT JOIN billing_launch_paid_promotion_withdrawal w ON w.contract_id = cl.contract_id
                  WHERE cl.program_code = :program
                  GROUP BY c.plan_code ORDER BY c.plan_code
                 """)
@@ -238,9 +285,18 @@ public class OpsLaunchPaidPromotionPolicyService {
     Integer capacity = currentCapacity(program);
     return jdbc.sql(
             """
-            SELECT count(*) AS claimed,
+            SELECT count(*) FILTER (WHERE w.contract_id IS NULL) AS claimed,
+                   count(w.contract_id) AS withdrawn,
                    count(b.contract_id) AS first_paid,
-                   count(*) FILTER (WHERE b.contract_id IS NULL) AS awaiting_first_payment,
+                   count(*) FILTER (WHERE b.contract_id IS NULL AND w.contract_id IS NULL)
+                       AS awaiting_first_payment,
+                   (SELECT count(DISTINCT f.invoice_id)
+                      FROM billing_launch_paid_promotion_benefit_failure f
+                      JOIN billing_launch_paid_promotion_claim fc ON fc.office_id = f.office_id
+                     WHERE fc.program_code = :program
+                       AND NOT EXISTS (
+                           SELECT FROM billing_launch_paid_promotion_benefit fb
+                            WHERE fb.office_id = f.office_id)) AS unresolved_benefit_failures,
                    COALESCE(sum(b.first_payment_amount_won), 0) AS first_payment_revenue,
                    COALESCE(sum(b.discount_amount_won), 0) AS discount_total,
                    COALESCE(sum(b.free_benefit_amount_won), 0) AS free_benefit_total,
@@ -253,6 +309,7 @@ public class OpsLaunchPaidPromotionPolicyService {
                        AS normal_renewal_revenue
               FROM billing_launch_paid_promotion_claim cl
               LEFT JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = cl.contract_id
+              LEFT JOIN billing_launch_paid_promotion_withdrawal w ON w.contract_id = cl.contract_id
              WHERE cl.program_code = :program
             """)
         .param("program", program)
@@ -271,6 +328,8 @@ public class OpsLaunchPaidPromotionPolicyService {
                   rs.getLong("discount_total"),
                   rs.getLong("free_benefit_total"),
                   rs.getLong("normal_renewal_revenue"),
+                  rs.getLong("withdrawn"),
+                  rs.getLong("unresolved_benefit_failures"),
                   plans);
             })
         .single();
@@ -522,7 +581,12 @@ public class OpsLaunchPaidPromotionPolicyService {
       long discountTotalWon,
       long freeBenefitTotalWon,
       long normalRenewalRevenueWon,
+      long withdrawn,
+      long unresolvedBenefitFailures,
       List<PlanIssuance> plans) {}
+
+  public record ContractWithdrawal(
+      UUID contractId, long officeId, Instant withdrawnAt, boolean newlyWithdrawn) {}
 
   public record PolicyView(
       long id,

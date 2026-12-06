@@ -89,9 +89,11 @@ public class LaunchPaidPromotionPolicyService {
         .optional();
   }
 
+  /** 정원에 드는 신청 수다. 첫 결제 전에 철회한 신청은 세지 않는다(DB 정원 판정과 같다). */
   public long issued(String programCode) {
     return jdbc.sql(
-            "SELECT count(*) FROM billing_launch_paid_promotion_claim WHERE program_code = :p")
+            "SELECT count(*) FROM billing_launch_paid_promotion_claim x WHERE x.program_code = :p"
+                + " AND NOT billing_launch_paid_promotion_withdrawn(x.contract_id)")
         .param("p", programCode)
         .query(Long.class)
         .single();

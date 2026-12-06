@@ -61,6 +61,8 @@ public class LaunchPaidPromotionService {
       "POST /api/subscriptions/launch-paid-promotion/contract";
   private static final String CONSENT_OPERATION =
       "POST /api/subscriptions/launch-paid-promotion/consent";
+  private static final String WITHDRAW_OPERATION =
+      "POST /api/subscriptions/launch-paid-promotion/withdraw";
 
   private final JdbcClient jdbc;
   private final Clock clock;
@@ -264,13 +266,14 @@ public class LaunchPaidPromotionService {
                 vat_rate_bp, terms_code, terms_version, terms_content_hash, statement_version,
                 statement_text, statement_hash, first_charge_eligible_at, confirmed_at, status,
                 promotion_policy_revision_id, promotion_discount_percent,
-                promotion_first_amount_won, promotion_first_vat_amount_won, promotion_free_months)
+                promotion_first_amount_won, promotion_first_vat_amount_won, promotion_free_months,
+                promotion_first_payment_deadline_at)
             SELECT :id, :office, :kind, q.id, :membership, :user, NULL, q.plan_code,
                    q.price_revision, p.member_limit, q.occupied_seats, q.total_amount_won,
                    q.vat_amount_won, p.vat_rate_bp, p.terms_code, p.terms_version,
                    p.terms_content_hash, :version, :statement, :hash, NULL, :now,
                    'AWAITING_PROMOTION_FIRST_PAYMENT', :policy, :discount, :first, :firstVat,
-                   :freeMonths
+                   :freeMonths, :deadline
               FROM billing_flat_rate_quote q
               JOIN billing_flat_rate_price_version p
                 ON (p.plan_code, p.revision) = (q.plan_code, q.price_revision)
@@ -291,9 +294,136 @@ public class LaunchPaidPromotionService {
         .param("first", offer.firstPaymentAmountWon())
         .param("firstVat", offer.firstPaymentVatAmountWon())
         .param("freeMonths", offer.freeMonths())
+        .param(
+            "deadline",
+            revision.firstPaymentDeadlineAt() == null
+                ? null
+                : Timestamp.from(revision.firstPaymentDeadlineAt()),
+            java.sql.Types.TIMESTAMP_WITH_TIMEZONE)
         .update();
     subscription.markEventRecorded(now);
     return status(owner, null);
+  }
+
+  /**
+   * 첫 할인 결제 전 계약을 대표가 철회한다. 같은 멱등키 재요청과 이미 철회한 계약의 재요청은 같은 결과를 돌려준다. 철회하면 정원과 등록 신원 1회 판정에서 빠지고,
+   * 미결제 청구서는 취소되며, 기존 구독 구매 동의는 철회 기록으로 덮여 다른 경로에서 다시 쓰이지 않는다.
+   */
+  @Transactional
+  public PromotionStatus withdraw(
+      StaffPrincipal owner, WithdrawRequest request, String idempotencyKey) {
+    requireOwner(owner);
+    if (request == null || request.contractId() == null || !request.confirmed()) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    return idempotency.execute(
+        owner,
+        WITHDRAW_OPERATION,
+        idempotencyKey,
+        mapper.valueToTree(request),
+        PromotionStatus.class,
+        200,
+        () -> {
+          withdrawOnce(
+              owner.officeId(),
+              request.contractId(),
+              new Withdrawal(
+                  "OWNER_REQUEST",
+                  owner.membershipId(),
+                  owner.userId(),
+                  null,
+                  null,
+                  owner.userId()));
+          return status(owner, null);
+        });
+  }
+
+  /** 운영자 결정으로 첫 할인 결제 전 계약을 철회한다. 권한·단계 인증·감사 기록은 호출자가 맡는다. 새로 철회했으면 참, 이미 철회돼 있었으면 거짓이다. */
+  @Transactional
+  public boolean withdrawByOperator(UUID contractId, long operatorId, String note) {
+    long officeId =
+        jdbc.sql("SELECT office_id FROM billing_flat_rate_contract WHERE id = :id AND kind = :kind")
+            .param("id", contractId)
+            .param("kind", KIND)
+            .query(Long.class)
+            .optional()
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    Long consentUser =
+        jdbc.sql("SELECT confirmed_by_user_id FROM billing_flat_rate_contract WHERE id = :id")
+            .param("id", contractId)
+            .query(Long.class)
+            .single();
+    return withdrawOnce(
+        officeId,
+        contractId,
+        new Withdrawal("OPERATOR_DECISION", null, null, operatorId, note, consentUser));
+  }
+
+  private boolean withdrawOnce(long officeId, UUID contractId, Withdrawal actor) {
+    locks.lockForTransaction("billing:office-subscription:" + officeId);
+    Subscription subscription = context.requireSubscription(officeId);
+    locks.lockForTransaction("billing:subscription:" + subscription.getId());
+    StoredContract contract =
+        storedContract(officeId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
+    if (!contract.contractId().equals(contractId)) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    if (contract.withdrawn()) {
+      return false;
+    }
+    if (contract.benefitRecorded()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (paymentInProgress(subscription.getId())) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
+    Instant now = now();
+    jdbc.sql(
+            """
+            INSERT INTO billing_launch_paid_promotion_withdrawal
+                (contract_id, office_id, reason, withdrawn_by_membership_id, withdrawn_by_user_id,
+                 withdrawn_by_operator_id, note)
+            VALUES (:contract, :office, :reason, :membership, :user, :operator, :note)
+            """)
+        .param("contract", contractId)
+        .param("office", officeId)
+        .param("reason", actor.reason())
+        .param("membership", actor.membershipId(), java.sql.Types.BIGINT)
+        .param("user", actor.userId(), java.sql.Types.BIGINT)
+        .param("operator", actor.operatorId(), java.sql.Types.BIGINT)
+        .param("note", actor.note(), java.sql.Types.VARCHAR)
+        .update();
+    jdbc.sql(
+            """
+            UPDATE billing_invoice SET status = 'CANCELLED', next_retry_at = NULL
+             WHERE subscription_id = :subscription AND invoice_kind = 'SUBSCRIPTION'
+               AND status IN ('UNBILLED', 'FAILED')
+            """)
+        .param("subscription", subscription.getId())
+        .update();
+    consents
+        .findFirstBySubscriptionIdOrderByIdDesc(subscription.getId())
+        .filter(SubscriptionPurchaseConsent::isAgreed)
+        .ifPresent(
+            latest ->
+                consents.saveAndFlush(
+                    SubscriptionPurchaseConsent.record(
+                        latest.getSubscriptionId(),
+                        actor.consentUserId(),
+                        latest.getTermsAgreementId(),
+                        latest.getPlan(),
+                        latest.getMemberCount(),
+                        latest.getTotalAmountInclVat(),
+                        latest.getVatAmount(),
+                        latest.getAmountLimit(),
+                        latest.getPeriodStart(),
+                        latest.getPeriodEnd(),
+                        latest.getNextChargeAt(),
+                        false,
+                        now)));
+    subscription.markEventRecorded(now);
+    return true;
   }
 
   @Transactional
@@ -321,6 +451,9 @@ public class LaunchPaidPromotionService {
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
     if (!contract.contractId().equals(request.contractId())) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    if (contract.withdrawn()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     Subscription subscription = context.requireSubscription(officeId);
     locks.lockForTransaction("billing:subscription:" + subscription.getId());
@@ -448,7 +581,9 @@ public class LaunchPaidPromotionService {
     Policy policy =
         policies
             .find(contract.policyRevisionId())
-            .map(revision -> Policy.contracted(revision, snapshot))
+            .map(
+                revision ->
+                    Policy.contracted(revision, snapshot, contract.firstPaymentDeadlineAt()))
             .orElse(null);
     State state;
     Reason reason = null;
@@ -465,7 +600,10 @@ public class LaunchPaidPromotionService {
     } else {
       schedule =
           ScheduleView.preview(LaunchPaidPromotionSchedule.schedule(now, contract.freeMonths()));
-      if (!enabled) {
+      if (contract.withdrawn()) {
+        state = State.NOT_AVAILABLE;
+        reason = Reason.WITHDRAWN;
+      } else if (!enabled) {
         state = State.NOT_AVAILABLE;
         reason = Reason.FEATURE_OFF;
       } else if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT) {
@@ -677,10 +815,14 @@ public class LaunchPaidPromotionService {
                    c.promotion_discount_percent, c.promotion_first_amount_won,
                    c.promotion_first_vat_amount_won, c.promotion_free_months, c.terms_version,
                    c.statement_version, c.statement_text, c.statement_hash, c.confirmed_at,
-                   b.paid_period_starts_at, b.paid_period_ends_at, b.free_period_ends_at
+                   b.paid_period_starts_at, b.paid_period_ends_at, b.free_period_ends_at,
+                   billing_launch_paid_promotion_first_payment_deadline(c.id)
+                       AS first_payment_deadline_at,
+                   w.withdrawn_at
               FROM billing_flat_rate_contract c
               JOIN billing_seat_plan sp ON sp.code = c.plan_code
               LEFT JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = c.id
+              LEFT JOIN billing_launch_paid_promotion_withdrawal w ON w.contract_id = c.id
              WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
             """)
         .param("office", officeId)
@@ -706,7 +848,9 @@ public class LaunchPaidPromotionService {
                     instant(rs, "confirmed_at"),
                     instant(rs, "paid_period_starts_at"),
                     instant(rs, "paid_period_ends_at"),
-                    instant(rs, "free_period_ends_at")))
+                    instant(rs, "free_period_ends_at"),
+                    instant(rs, "first_payment_deadline_at"),
+                    instant(rs, "withdrawn_at")))
         .optional();
   }
 
@@ -941,8 +1085,20 @@ public class LaunchPaidPromotionService {
     OTHER_BENEFIT,
     SUBSCRIPTION_NOT_ELIGIBLE,
     PLAN_NOT_ELIGIBLE,
-    FIRST_PAYMENT_CLOSED
+    FIRST_PAYMENT_CLOSED,
+    WITHDRAWN
   }
+
+  /** 철회 주체다. 대표 요청이면 소속·사용자, 운영자 결정이면 운영자와 사유를 담는다. consentUserId는 동의 철회 기록의 사용자다. */
+  private record Withdrawal(
+      String reason,
+      Long membershipId,
+      Long userId,
+      Long operatorId,
+      String note,
+      Long consentUserId) {}
+
+  public record WithdrawRequest(UUID contractId, boolean confirmed) {}
 
   private record Price(
       boolean valid,
@@ -977,10 +1133,16 @@ public class LaunchPaidPromotionService {
       Instant confirmedAt,
       Instant paidPeriodStartsAt,
       Instant paidPeriodEndsAt,
-      Instant freePeriodEndsAt) {
+      Instant freePeriodEndsAt,
+      Instant firstPaymentDeadlineAt,
+      Instant withdrawnAt) {
 
     boolean benefitRecorded() {
       return paidPeriodStartsAt != null;
+    }
+
+    boolean withdrawn() {
+      return withdrawnAt != null;
     }
 
     ContractView view() {
@@ -1003,7 +1165,9 @@ public class LaunchPaidPromotionService {
           statementVersion,
           statement,
           statementHash,
-          toDisplayOffset(confirmedAt));
+          toDisplayOffset(confirmedAt),
+          toDisplayOffset(firstPaymentDeadlineAt),
+          toDisplayOffset(withdrawnAt));
     }
   }
 
@@ -1062,13 +1226,8 @@ public class LaunchPaidPromotionService {
           revision.publicDescription());
     }
 
-    /** 계약이 확정한 개정 조건과, 첫 결제 기한은 지금 효력이 있는 개정의 값을 보여 준다. */
-    static Policy contracted(Revision contracted, Snapshot now) {
-      Revision current = now.revision();
-      Instant deadline =
-          current != null && current.programCode().equals(contracted.programCode())
-              ? current.firstPaymentDeadlineAt()
-              : contracted.firstPaymentDeadlineAt();
+    /** 계약이 확정한 개정 조건과 계약의 실제 첫 결제 기한(계약 스냅샷과 지금 개정 중 늦은 쪽)을 보여 준다. */
+    static Policy contracted(Revision contracted, Snapshot now, Instant deadline) {
       return new Policy(
           contracted.programCode(),
           contracted.id(),
@@ -1127,7 +1286,9 @@ public class LaunchPaidPromotionService {
       String statementVersion,
       String statement,
       String statementHash,
-      OffsetDateTime confirmedAt) {}
+      OffsetDateTime confirmedAt,
+      OffsetDateTime firstPaymentDeadlineAt,
+      OffsetDateTime withdrawnAt) {}
 
   public record ConsentView(
       String termsVersion,

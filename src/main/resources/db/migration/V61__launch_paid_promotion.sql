@@ -278,6 +278,7 @@ ALTER TABLE billing_flat_rate_contract
     ADD COLUMN promotion_first_amount_won bigint,
     ADD COLUMN promotion_first_vat_amount_won bigint,
     ADD COLUMN promotion_free_months integer,
+    ADD COLUMN promotion_first_payment_deadline_at timestamptz,
     ADD CONSTRAINT ck_billing_flat_rate_contract_kind
         CHECK (kind IN ('LAUNCH_TRIAL_CONTINUATION', 'GENERAL_FIRST_PAID', 'LAUNCH_PAID_PROMOTION')),
     ADD CONSTRAINT ck_billing_flat_rate_contract_statement_version
@@ -297,7 +298,7 @@ ALTER TABLE billing_flat_rate_contract
         (kind <> 'LAUNCH_PAID_PROMOTION'
             AND promotion_policy_revision_id IS NULL AND promotion_discount_percent IS NULL
             AND promotion_first_amount_won IS NULL AND promotion_first_vat_amount_won IS NULL
-            AND promotion_free_months IS NULL)
+            AND promotion_free_months IS NULL AND promotion_first_payment_deadline_at IS NULL)
         OR (kind = 'LAUNCH_PAID_PROMOTION'
             AND promotion_policy_revision_id IS NOT NULL
             AND promotion_discount_percent BETWEEN 1 AND 90
@@ -314,15 +315,53 @@ CREATE TABLE billing_launch_paid_promotion_claim (
     program_code varchar(40) NOT NULL,
     registration_authority varchar(100) NOT NULL,
     real_estate_license_number varchar(30) NOT NULL,
-    claimed_at timestamptz NOT NULL,
-    CONSTRAINT uq_launch_paid_promotion_claim_identity
-        UNIQUE (registration_authority, real_estate_license_number)
+    claimed_at timestamptz NOT NULL
 );
+
+CREATE INDEX ix_launch_paid_promotion_claim_identity
+    ON billing_launch_paid_promotion_claim (registration_authority, real_estate_license_number);
+
+-- 첫 결제 전 철회 기록. 철회한 계약은 정원과 등록 신원 1회 판정에서 빠지고, 사무소는 기존 결제 경로로 돌아간다.
+-- 계약 행은 불변이므로 지우지 않고 이 기록으로 효력을 끝낸다.
+CREATE TABLE billing_launch_paid_promotion_withdrawal (
+    contract_id uuid PRIMARY KEY REFERENCES billing_flat_rate_contract(id),
+    office_id bigint NOT NULL UNIQUE REFERENCES office(id),
+    reason text NOT NULL CHECK (reason IN ('OWNER_REQUEST', 'OPERATOR_DECISION')),
+    withdrawn_by_membership_id bigint,
+    withdrawn_by_user_id bigint REFERENCES app_user(id),
+    withdrawn_by_operator_id bigint REFERENCES operator_account(id),
+    note varchar(500) CHECK (note IS NULL OR length(btrim(note)) BETWEEN 1 AND 500),
+    withdrawn_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CONSTRAINT ck_launch_paid_withdrawal_actor CHECK (
+        (reason = 'OWNER_REQUEST' AND withdrawn_by_membership_id IS NOT NULL
+            AND withdrawn_by_user_id IS NOT NULL AND withdrawn_by_operator_id IS NULL)
+        OR (reason = 'OPERATOR_DECISION' AND withdrawn_by_operator_id IS NOT NULL
+            AND withdrawn_by_membership_id IS NULL AND withdrawn_by_user_id IS NULL
+            AND note IS NOT NULL))
+);
+
+CREATE FUNCTION billing_launch_paid_promotion_withdrawn(target_contract uuid)
+RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT EXISTS (
+        SELECT FROM billing_launch_paid_promotion_withdrawal w WHERE w.contract_id = target_contract);
+$$;
 
 CREATE FUNCTION billing_guard_launch_paid_promotion_claim() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP <> 'INSERT' THEN
         RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'launch paid promotion claim is durable';
+    END IF;
+    -- 같은 등록 신원은 철회하지 않은 신청을 하나만 가진다.
+    PERFORM pg_advisory_xact_lock(hashtextextended(
+        'billing:launch-paid-promotion-identity:' || NEW.registration_authority || ':'
+            || NEW.real_estate_license_number, 0));
+    IF EXISTS (
+        SELECT FROM billing_launch_paid_promotion_claim x
+         WHERE (x.registration_authority, x.real_estate_license_number)
+               = (NEW.registration_authority, NEW.real_estate_license_number)
+           AND NOT billing_launch_paid_promotion_withdrawn(x.contract_id)
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE = '23505', MESSAGE = 'registration already holds the launch paid promotion';
     END IF;
     IF NOT EXISTS (
         SELECT FROM billing_flat_rate_contract c
@@ -386,7 +425,8 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
            AND NOT EXISTS (
                SELECT FROM billing_launch_paid_promotion_claim c
                 WHERE (c.registration_authority, c.real_estate_license_number)
-                      = (o.registration_authority, o.real_estate_license_number))
+                      = (o.registration_authority, o.real_estate_license_number)
+                  AND NOT billing_launch_paid_promotion_withdrawn(c.contract_id))
            AND NOT EXISTS (
                SELECT FROM billing_launch_promotion_enrollment e
                 WHERE (e.office_id = o.id
@@ -420,14 +460,15 @@ DECLARE
     free_months integer;
     plans text[];
     policy_capacity integer;
+    deadline timestamptz;
     exclude_special boolean;
     issued bigint;
 BEGIN
     SELECT p.program_code, p.action, p.application_starts_at, p.application_ends_at,
            p.first_payment_discount_percent, p.free_months_after_first_payment,
-           p.eligible_plan_codes, p.capacity, p.exclude_special_targets
+           p.eligible_plan_codes, p.capacity, p.first_payment_deadline_at, p.exclude_special_targets
       INTO program, policy_action, starts_at, ends_at, discount, free_months, plans,
-           policy_capacity, exclude_special
+           policy_capacity, deadline, exclude_special
       FROM billing_launch_paid_promotion_policy_revision p
      WHERE p.id = c.promotion_policy_revision_id;
     IF NOT FOUND THEN
@@ -441,13 +482,14 @@ BEGIN
        OR c.confirmed_at >= ends_at
        OR NOT (c.plan_code = ANY (plans))
        OR c.promotion_discount_percent <> discount
-       OR c.promotion_free_months <> free_months THEN
+       OR c.promotion_free_months <> free_months
+       OR c.promotion_first_payment_deadline_at IS DISTINCT FROM deadline THEN
         RETURN false;
     END IF;
     IF policy_capacity IS NOT NULL THEN
         SELECT count(*) INTO issued
           FROM billing_launch_paid_promotion_claim x
-         WHERE x.program_code = program;
+         WHERE x.program_code = program AND NOT billing_launch_paid_promotion_withdrawn(x.contract_id);
         IF issued >= policy_capacity THEN
             RETURN false;
         END IF;
@@ -489,6 +531,7 @@ BEGIN
     SELECT * INTO contract FROM billing_flat_rate_contract WHERE id = NEW.contract_id;
     IF NOT FOUND
        OR contract.kind <> 'LAUNCH_PAID_PROMOTION' OR contract.office_id <> NEW.office_id
+       OR EXISTS (SELECT FROM billing_launch_paid_promotion_withdrawal w WHERE w.contract_id = contract.id)
        OR NEW.normal_monthly_amount_won <> contract.monthly_amount_won
        OR NEW.first_payment_amount_won <> contract.promotion_first_amount_won
        OR NEW.free_months <> contract.promotion_free_months
@@ -524,27 +567,123 @@ CREATE TRIGGER billing_guard_launch_paid_promotion_benefit
 BEFORE INSERT OR UPDATE OR DELETE ON billing_launch_paid_promotion_benefit
 FOR EACH ROW EXECUTE FUNCTION billing_guard_launch_paid_promotion_benefit();
 
--- 첫 할인 결제 전이면 지금 정책의 첫 결제 기한 안인지, 첫 결제 뒤면 갱신 청구를 막는 다른 혜택이 생기지 않았는지 본다.
--- 정책 일시 중지·종료는 이미 확정한 계약의 결제를 막지 않는다.
+-- 혜택이 기록된 사무소의 무료 기간과 겹치는 구독 청구서는 만들거나 옮길 수 없다. 무료 기간 끝부터 시작하는 정상 갱신 청구는 허용한다.
+CREATE FUNCTION billing_block_launch_paid_promotion_free_period_invoice() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.invoice_kind = 'SUBSCRIPTION' AND EXISTS (
+        SELECT FROM billing_launch_paid_promotion_benefit b
+         WHERE b.office_id = NEW.office_id AND b.first_invoice_id <> NEW.id
+           AND NEW.billing_period_start < b.free_period_ends_at
+           AND NEW.billing_period_end > b.paid_period_ends_at) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514',
+            MESSAGE = 'launch paid promotion free period cannot be invoiced';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER billing_block_launch_paid_promotion_free_period_invoice
+BEFORE INSERT OR UPDATE OF invoice_kind, office_id, billing_period_start, billing_period_end
+ON billing_invoice
+FOR EACH ROW EXECUTE FUNCTION billing_block_launch_paid_promotion_free_period_invoice();
+
+-- 철회는 첫 할인 결제가 승인되지 않았고 진행 중인 결제도 없을 때만 남길 수 있다. 대표 본인 또는 운영자 결정만 허용한다.
+CREATE FUNCTION billing_guard_launch_paid_promotion_withdrawal() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'launch paid promotion withdrawal is durable';
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('billing:launch-trial:' || NEW.office_id, 0));
+    NEW.withdrawn_at := clock_timestamp();
+    IF NOT EXISTS (
+        SELECT FROM billing_flat_rate_contract c
+         WHERE c.id = NEW.contract_id AND c.office_id = NEW.office_id
+           AND c.kind = 'LAUNCH_PAID_PROMOTION')
+       OR EXISTS (SELECT FROM billing_launch_paid_promotion_benefit b WHERE b.contract_id = NEW.contract_id)
+       OR EXISTS (
+            SELECT FROM billing_invoice i
+              LEFT JOIN subscription s ON s.id = i.subscription_id
+             WHERE i.invoice_kind = 'SUBSCRIPTION'
+               AND (i.office_id = NEW.office_id OR s.office_id = NEW.office_id)
+               AND (i.paid_at IS NOT NULL OR i.status IN ('PROCESSING', 'VERIFYING')))
+       OR (NEW.reason = 'OWNER_REQUEST' AND NEW.withdrawn_by_user_id IS DISTINCT FROM (
+            SELECT m.user_id FROM office_membership m
+             WHERE m.id = NEW.withdrawn_by_membership_id AND m.office_id = NEW.office_id
+               AND m.role = 'OWNER' AND m.status = 'APPROVED')) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514',
+            MESSAGE = 'launch paid promotion withdrawal requires an unpaid contract';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER billing_guard_launch_paid_promotion_withdrawal
+BEFORE INSERT OR UPDATE OR DELETE ON billing_launch_paid_promotion_withdrawal
+FOR EACH ROW EXECUTE FUNCTION billing_guard_launch_paid_promotion_withdrawal();
+
+-- 카드 승인 뒤 혜택 기록이 실패해 결제 반영이 되돌아간 기록이다. 반영 트랜잭션과 따로 남겨 운영 경보와 재처리 확인에 쓴다.
+CREATE TABLE billing_launch_paid_promotion_benefit_failure (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    invoice_id bigint NOT NULL REFERENCES billing_invoice(id),
+    office_id bigint NOT NULL REFERENCES office(id),
+    failure_code varchar(80) NOT NULL CHECK (length(btrim(failure_code)) BETWEEN 1 AND 80),
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE INDEX ix_launch_paid_benefit_failure_invoice
+    ON billing_launch_paid_promotion_benefit_failure (invoice_id);
+
+CREATE FUNCTION billing_guard_launch_paid_promotion_benefit_failure() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'benefit failure record is durable';
+    END IF;
+    NEW.recorded_at := clock_timestamp();
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER billing_guard_launch_paid_promotion_benefit_failure
+BEFORE INSERT OR UPDATE OR DELETE ON billing_launch_paid_promotion_benefit_failure
+FOR EACH ROW EXECUTE FUNCTION billing_guard_launch_paid_promotion_benefit_failure();
+
+-- 계약의 첫 할인 결제 기한이다. 계약 때 고정한 기한을 기준으로 하고, 지금 정책 개정이 기한을 늘렸거나 없앴으면 그쪽을 따른다.
+-- 정책 개정으로 이미 확정한 계약의 기한을 줄일 수는 없다. NULL은 기한 없음이다.
+CREATE FUNCTION billing_launch_paid_promotion_first_payment_deadline(target_contract uuid)
+RETURNS timestamptz LANGUAGE sql STABLE AS $$
+    SELECT CASE
+               WHEN c.promotion_first_payment_deadline_at IS NULL THEN NULL
+               WHEN current.id IS NOT NULL AND current.first_payment_deadline_at IS NULL THEN NULL
+               ELSE greatest(c.promotion_first_payment_deadline_at, current.first_payment_deadline_at)
+           END
+      FROM billing_flat_rate_contract c
+      JOIN billing_launch_paid_promotion_policy_revision contracted
+        ON contracted.id = c.promotion_policy_revision_id
+      LEFT JOIN billing_launch_paid_promotion_policy_revision current
+        ON current.id = billing_launch_paid_promotion_effective_revision(
+               contracted.program_code, clock_timestamp())
+     WHERE c.id = target_contract AND c.kind = 'LAUNCH_PAID_PROMOTION';
+$$;
+
+-- 첫 할인 결제 전이면 계약의 첫 결제 기한 안인지, 첫 결제 뒤면 갱신 청구를 막는 다른 혜택이 생기지 않았는지 본다.
+-- 정책 일시 중지·종료는 이미 확정한 계약의 결제를 막지 않는다. 철회한 계약은 닫혀 있다.
 CREATE FUNCTION billing_launch_paid_promotion_open(target_office bigint)
 RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT EXISTS (
         SELECT FROM billing_flat_rate_contract c
-          JOIN billing_launch_paid_promotion_policy_revision contracted
-            ON contracted.id = c.promotion_policy_revision_id
           JOIN office o ON o.id = c.office_id
-          LEFT JOIN billing_launch_paid_promotion_policy_revision current
-            ON current.id = billing_launch_paid_promotion_effective_revision(
-                   contracted.program_code, clock_timestamp())
          WHERE c.office_id = target_office AND c.kind = 'LAUNCH_PAID_PROMOTION'
            AND o.closed_at IS NULL
+           AND NOT billing_launch_paid_promotion_withdrawn(c.id)
            AND NOT EXISTS (SELECT FROM billing_launch_trial_entitlement WHERE office_id = c.office_id)
            AND NOT EXISTS (SELECT FROM promotion_grant WHERE office_id = c.office_id)
            AND NOT EXISTS (SELECT FROM billing_office_seat_term WHERE office_id = c.office_id)
            AND NOT EXISTS (SELECT FROM billing_start_customer_agreement WHERE office_id = c.office_id)
            AND (EXISTS (SELECT FROM billing_launch_paid_promotion_benefit b WHERE b.contract_id = c.id)
-                OR current.first_payment_deadline_at IS NULL
-                OR current.first_payment_deadline_at > clock_timestamp()));
+                OR billing_launch_paid_promotion_first_payment_deadline(c.id) IS NULL
+                OR billing_launch_paid_promotion_first_payment_deadline(c.id) > clock_timestamp()));
 $$;
 
 -- 프로모션 계약 사무소에는 다른 무료 혜택을 새로 붙이지 않는다.
@@ -554,6 +693,7 @@ BEGIN
     IF EXISTS (
         SELECT FROM billing_flat_rate_contract c
          WHERE c.office_id = NEW.office_id AND c.kind = 'LAUNCH_PAID_PROMOTION'
+           AND NOT billing_launch_paid_promotion_withdrawn(c.id)
     ) THEN
         RAISE EXCEPTION USING ERRCODE = '23514',
             MESSAGE = 'office already holds the launch paid promotion';
@@ -589,6 +729,7 @@ BEGIN
     IF NEW.kind <> 'LAUNCH_PAID_PROMOTION' AND EXISTS (
         SELECT FROM billing_flat_rate_contract c
          WHERE c.office_id = NEW.office_id AND c.kind = 'LAUNCH_PAID_PROMOTION'
+           AND NOT billing_launch_paid_promotion_withdrawn(c.id)
     ) THEN
         RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'office already holds the launch paid promotion';
     END IF;
@@ -640,6 +781,23 @@ BEGIN
 END;
 $$;
 
+-- 철회한 출시 유료 프로모션 계약은 사무소의 결제 시작 시각 판단에서 뺀다. 나머지는 V60 그대로다.
+CREATE OR REPLACE FUNCTION billing_flat_rate_contract_charge_not_before(target_office bigint)
+RETURNS timestamptz LANGUAGE sql STABLE AS $$
+    SELECT CASE WHEN c.kind = 'LAUNCH_TRIAL_CONTINUATION'
+                THEN greatest(c.first_charge_eligible_at, g.free_ends_at, s.trial_ends_at,
+                              s.first_billing_scheduled_at)
+                ELSE c.confirmed_at END
+      FROM billing_flat_rate_contract c
+      LEFT JOIN billing_launch_trial_entitlement e
+        ON c.kind = 'LAUNCH_TRIAL_CONTINUATION' AND e.office_id = c.office_id
+      LEFT JOIN promotion_grant g ON g.id = e.grant_id
+      LEFT JOIN subscription s ON s.id = e.subscription_id
+     WHERE c.office_id = target_office AND NOT billing_launch_paid_promotion_withdrawn(c.id)
+     ORDER BY (c.kind = 'LAUNCH_TRIAL_CONTINUATION') DESC, c.id
+     LIMIT 1;
+$$;
+
 CREATE OR REPLACE FUNCTION billing_validate_office_seats(target_office bigint, occupied bigint) RETURNS void
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -656,6 +814,7 @@ BEGIN
     END IF;
     SELECT member_limit INTO contract_limit FROM billing_flat_rate_contract
      WHERE office_id = target_office AND kind IN ('GENERAL_FIRST_PAID', 'LAUNCH_PAID_PROMOTION')
+       AND NOT billing_launch_paid_promotion_withdrawn(id)
      ORDER BY member_limit LIMIT 1;
     IF FOUND AND occupied > contract_limit THEN
         RAISE EXCEPTION USING ERRCODE = '23P50', MESSAGE = 'office seat capacity exceeded';
@@ -781,7 +940,8 @@ BEGIN
         RETURN NEW;
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('billing:launch-trial:' || target_office, 0));
-    SELECT * INTO contract FROM billing_flat_rate_contract c WHERE c.office_id = target_office
+    SELECT * INTO contract FROM billing_flat_rate_contract c
+     WHERE c.office_id = target_office AND NOT billing_launch_paid_promotion_withdrawn(c.id)
      ORDER BY (c.kind = 'LAUNCH_TRIAL_CONTINUATION') DESC, c.id LIMIT 1;
     IF NOT FOUND THEN
         RETURN NEW;
@@ -891,6 +1051,11 @@ COMMENT ON COLUMN billing_launch_paid_promotion_policy_revision.capacity IS '프
 COMMENT ON COLUMN billing_launch_paid_promotion_policy_revision.internal_description IS '운영자만 보는 내부 설명이다. 고객 응답에는 나가지 않는다.';
 COMMENT ON COLUMN billing_flat_rate_contract.promotion_first_amount_won IS '출시 유료 프로모션 계약의 첫 결제 금액(부가세 포함)이다. 정상 월 이용료에 (100 - 할인율)을 곱해 100으로 나눈 몫이다.';
 COMMENT ON COLUMN billing_flat_rate_contract.promotion_free_months IS '출시 유료 프로모션 계약에서 첫 유료 1개월이 끝난 뒤 청구하지 않는 개월 수의 스냅샷이다.';
-COMMENT ON TABLE billing_launch_paid_promotion_claim IS '출시 유료 프로모션을 받은 등록 신원(등록 기관·중개사무소 등록번호) 기록이다. 계약 확정 트리거가 같은 트랜잭션에서 쓰며 같은 신원은 다시 받을 수 없다.';
+COMMENT ON TABLE billing_launch_paid_promotion_claim IS '출시 유료 프로모션을 받은 등록 신원(등록 기관·중개사무소 등록번호) 기록이다. 계약 확정 트리거가 같은 트랜잭션에서 쓰며 같은 신원은 다시 받을 수 없다. 첫 결제 전에 철회한 신청은 정원과 신원 1회 판정에서 빠진다.';
+COMMENT ON TABLE billing_launch_paid_promotion_withdrawal IS '출시 유료 프로모션 계약의 첫 결제 전 철회 기록이다. 대표 요청 또는 운영자 결정(사유 필수)만 허용하며 지우거나 고칠 수 없다. 철회한 계약은 결제·동의·정원에서 빠지고 사무소는 기존 결제 경로로 돌아간다. 같은 사무소는 계약 유형별 1건 제약 때문에 다시 신청할 수 없다.';
+COMMENT ON FUNCTION billing_block_launch_paid_promotion_free_period_invoice() IS '출시 유료 프로모션 혜택이 기록된 사무소에 무료 기간과 겹치는 구독 청구서를 만들지 못하게 막는다. 무료 기간 끝부터 시작하는 정상 갱신 청구는 허용한다.';
+COMMENT ON TABLE billing_launch_paid_promotion_benefit_failure IS '카드 승인 뒤 혜택 기록이 실패해 결제 반영이 되돌아간 기록이다. 결제 시도는 확인 중으로 남아 결제 결과 확인 작업이 다시 반영하고, 대사 경보가 혜택 미기록 상태를 알린다.';
+COMMENT ON COLUMN billing_flat_rate_contract.promotion_first_payment_deadline_at IS '계약 확정 때 정책의 첫 할인 결제 기한 스냅샷이다. 비어 있으면 기한이 없다. 이후 정책 개정은 이 기한을 늘릴 수만 있다.';
+COMMENT ON FUNCTION billing_launch_paid_promotion_first_payment_deadline(uuid) IS '계약의 실제 첫 할인 결제 기한이다. 계약 스냅샷과 지금 정책 개정 중 늦은 쪽이며, 둘 중 하나라도 기한이 없으면 기한이 없다.';
 COMMENT ON TABLE billing_launch_paid_promotion_benefit IS '첫 할인 결제 성공과 같은 트랜잭션에서 기록하는 혜택 일정이다. 유료 기간은 첫 결제 시각부터 한 달(KST 달력), 무료 기간 끝은 첫 결제 시각부터 1+무료 개월(KST 달력, 말일 보정)이며 그 시각부터 정상 요금 갱신 청구를 한다. 할인액과 무료 개월의 정상가 합계를 따로 남겨 매출·할인·무료 혜택을 구분해 집계한다.';
-COMMENT ON FUNCTION billing_launch_paid_promotion_open(bigint) IS '출시 유료 프로모션 계약 사무소가 자동 갱신 동의와 청구를 할 수 있는지 본다. 첫 결제 전이면 지금 정책의 첫 결제 기한, 첫 결제 뒤면 다른 혜택이 붙지 않았는지만 본다. 정책 중지·종료는 확정 계약을 막지 않는다.';
+COMMENT ON FUNCTION billing_launch_paid_promotion_open(bigint) IS '출시 유료 프로모션 계약 사무소가 자동 갱신 동의와 청구를 할 수 있는지 본다. 첫 결제 전이면 계약의 첫 결제 기한(줄일 수 없고 늘릴 수 있음), 첫 결제 뒤면 다른 혜택이 붙지 않았는지만 본다. 정책 중지·종료는 확정 계약을 막지 않는다. 철회한 계약은 닫혀 있다.';

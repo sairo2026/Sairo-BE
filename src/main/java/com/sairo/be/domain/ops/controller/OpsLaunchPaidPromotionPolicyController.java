@@ -2,6 +2,7 @@ package com.sairo.be.domain.ops.controller;
 
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService.Action;
 import com.sairo.be.domain.ops.service.OpsLaunchPaidPromotionPolicyService;
+import com.sairo.be.domain.ops.service.OpsLaunchPaidPromotionPolicyService.ContractWithdrawal;
 import com.sairo.be.domain.ops.service.OpsLaunchPaidPromotionPolicyService.Issuance;
 import com.sairo.be.domain.ops.service.OpsLaunchPaidPromotionPolicyService.PolicyInput;
 import com.sairo.be.domain.ops.service.OpsLaunchPaidPromotionPolicyService.PolicyList;
@@ -22,6 +23,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -91,6 +93,22 @@ public class OpsLaunchPaidPromotionPolicyController {
       HttpSession session) {
     return service.approve(principal.operatorId(), id, body.toInput(), session);
   }
+
+  @Operation(
+      summary = "출시 유료 프로모션 계약 철회(첫 결제 전, 운영자 결정)",
+      description =
+          "첫 할인 결제가 승인되지 않았고 진행 중인 결제가 없는 계약만 철회한다. 사유는 필수이며 감사 기록을 남긴다. 이미 철회한 계약은 같은 결과를 돌려준다.")
+  @PostMapping("/contracts/{contractId}/withdraw")
+  @RequiresOperatorRole(OperatorRole.BILLING)
+  public ContractWithdrawal withdrawContract(
+      @PathVariable UUID contractId,
+      @Valid @RequestBody WithdrawRequest body,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.withdrawContract(principal.operatorId(), contractId, body.note(), session);
+  }
+
+  public record WithdrawRequest(@NotBlank @Size(max = 500) String note) {}
 
   public record PolicyRequest(
       @NotBlank @Size(max = 40) String programCode,

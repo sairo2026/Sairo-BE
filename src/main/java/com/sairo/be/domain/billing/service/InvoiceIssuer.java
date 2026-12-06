@@ -54,6 +54,11 @@ public class InvoiceIssuer {
     return queryRepository.awaitsLaunchPaidPromotionFirstPayment(officeId);
   }
 
+  /** 출시 유료 프로모션 신청 기간 안에서 아직 신청할 수 있는 사무소인지 본다. */
+  public boolean launchPaidPromotionApplicable(Long officeId, Instant now) {
+    return queryRepository.launchPaidPromotionApplicable(officeId, now);
+  }
+
   public Optional<BillingInvoice> issue(
       Subscription subscription, Instant periodStart, Instant periodEnd, Instant dueAt) {
     if (queryRepository.hasFlatRateContract(subscription.getOfficeId())) {

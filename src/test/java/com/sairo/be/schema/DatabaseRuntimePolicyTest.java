@@ -192,6 +192,24 @@ class DatabaseRuntimePolicyTest {
         denied(operator, "DELETE FROM public.billing_launch_paid_promotion_benefit WHERE false");
         denied(operator, "TRUNCATE TABLE public.billing_launch_paid_promotion_policy_revision");
         denied(operator, "DELETE FROM public.billing_promotion_issuance_revision WHERE false");
+        for (Connection runtime : new Connection[] {member, operator}) {
+          for (String table :
+              new String[] {
+                "billing_launch_paid_promotion_withdrawal",
+                "billing_launch_paid_promotion_benefit_failure"
+              }) {
+            execute(runtime, "SELECT * FROM public." + table + " WHERE false");
+            denied(runtime, "DELETE FROM public." + table + " WHERE false");
+            denied(runtime, "UPDATE public." + table + " SET office_id = office_id WHERE false");
+          }
+          assertThat(
+                  read(
+                      runtime,
+                      "SELECT has_sequence_privilege(pg_get_serial_sequence("
+                          + "'public.billing_launch_paid_promotion_benefit_failure', 'id'),"
+                          + " 'USAGE')"))
+              .isEqualTo("t");
+        }
         for (String table :
             new String[] {
               "billing_launch_paid_promotion_policy_revision", "billing_promotion_issuance_revision"

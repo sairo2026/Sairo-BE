@@ -407,7 +407,8 @@ public class FlatRateContractService {
                     WHERE s.office_id = :office)
                AND NOT EXISTS (
                    SELECT FROM billing_flat_rate_contract c
-                    WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION')
+                    WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
+                      AND NOT billing_launch_paid_promotion_withdrawn(c.id))
                AND billing_general_first_paid_open(:office)
             """)
         .param("office", officeId)

@@ -5,6 +5,7 @@ import com.sairo.be.domain.billing.service.LaunchPaidPromotionService;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.ConsentRequest;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.ContractRequest;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.PromotionStatus;
+import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.WithdrawRequest;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
@@ -71,5 +72,20 @@ public class LaunchPaidPromotionController {
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
         .body(promotions.consent(owner, request, idempotencyKey));
+  }
+
+  @Operation(
+      summary = "출시 유료 프로모션 계약 철회(첫 결제 전)",
+      description =
+          "첫 할인 결제가 승인되기 전에만 철회할 수 있다. 철회하면 미결제 청구서는 취소되고 기존 구매 동의는 다시 쓰이지 않으며, 사무소는 기존 결제 경로로"
+              + " 돌아간다. 같은 사무소는 다시 신청할 수 없다. 같은 멱등키 재요청과 이미 철회한 계약의 재요청은 같은 결과를 돌려준다.")
+  @PostMapping("/withdraw")
+  public ResponseEntity<PromotionStatus> withdraw(
+      @AuthenticationPrincipal StaffPrincipal owner,
+      @RequestHeader(name = IdempotentRequests.HEADER, required = false) String idempotencyKey,
+      @RequestBody WithdrawRequest request) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(promotions.withdraw(owner, request, idempotencyKey));
   }
 }

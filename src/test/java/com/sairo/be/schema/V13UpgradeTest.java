@@ -120,7 +120,7 @@ class V13UpgradeTest {
 
     try (Connection conn = connect()) {
       TreeSet<String> tables = publicTables(conn);
-      assertThat(tables).hasSize(166);
+      assertThat(tables).hasSize(168);
       assertThat(tables)
           .contains(
               "visit_request",
@@ -147,7 +147,9 @@ class V13UpgradeTest {
               "billing_promotion_issuance_revision",
               "billing_launch_paid_promotion_policy_revision",
               "billing_launch_paid_promotion_claim",
-              "billing_launch_paid_promotion_benefit")
+              "billing_launch_paid_promotion_benefit",
+              "billing_launch_paid_promotion_withdrawal",
+              "billing_launch_paid_promotion_benefit_failure")
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
       assertThat(
@@ -157,9 +159,49 @@ class V13UpgradeTest {
                       + " t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND"
                       + " t.table_type = 'BASE TABLE' WHERE c.table_schema = 'public' AND"
                       + " c.table_name <> 'flyway_schema_history'"))
-          .isEqualTo(2015);
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(166);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(409);
+          .isEqualTo(2029);
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(168);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(415);
+    }
+  }
+
+  @Test
+  void V61_시드가_새_프로모션_예약과_옛_혜택_중지를_기록한다() throws Exception {
+    flyway("latest").migrate();
+
+    try (Connection conn = connect()) {
+      assertThat(
+              text(
+                  conn,
+                  "SELECT action || ',' || first_payment_discount_percent || ','"
+                      + " || free_months_after_first_payment || ',' || array_to_string("
+                      + "eligible_plan_codes, '|') || ',' || (capacity IS NULL) || ','"
+                      + " || (first_payment_deadline_at IS NULL) || ',' || exclude_special_targets"
+                      + " || ',' || public_visible || ',' || (approved_at IS NOT NULL)"
+                      + " FROM billing_launch_paid_promotion_policy_revision"
+                      + " WHERE program_code = 'LAUNCH_PAID_DEC_2026'"))
+          .isEqualTo("SCHEDULE,50,3,PERSONAL|PRO|BUSINESS,true,true,true,true,true");
+      assertThat(
+              text(
+                  conn,
+                  "SELECT to_char(application_starts_at AT TIME ZONE 'Asia/Seoul',"
+                      + " 'YYYY-MM-DD HH24:MI:SS') || '~' || to_char(application_ends_at AT TIME"
+                      + " ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS') FROM"
+                      + " billing_launch_paid_promotion_policy_revision WHERE program_code ="
+                      + " 'LAUNCH_PAID_DEC_2026'"))
+          .isEqualTo("2026-12-07 00:00:00~2027-01-01 00:00:00");
+      assertThat(
+              count(
+                  conn,
+                  "SELECT count(*) FROM billing_promotion_issuance_revision WHERE program_code ="
+                      + " 'SPECIAL_FREE' AND action = 'PAUSE' AND approved_at IS NOT NULL"))
+          .isEqualTo(1);
+      assertThat(
+              text(
+                  conn,
+                  "SELECT action FROM billing_launch_promotion_policy_revision WHERE approved_at"
+                      + " IS NOT NULL ORDER BY effective_at DESC, id DESC LIMIT 1"))
+          .isEqualTo("PAUSE");
     }
   }
 
@@ -324,7 +366,7 @@ class V13UpgradeTest {
     flyway("latest").migrate();
 
     try (Connection conn = connect()) {
-      assertThat(publicTables(conn)).hasSize(166);
+      assertThat(publicTables(conn)).hasSize(168);
 
       assertThat(count(conn, "SELECT count(*) FROM terms_agreement")).isEqualTo(1);
       assertThat(text(conn, "SELECT consent_path FROM terms_agreement")).isEqualTo("UNKNOWN");
