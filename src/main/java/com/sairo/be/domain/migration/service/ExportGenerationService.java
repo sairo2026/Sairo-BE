@@ -403,10 +403,28 @@ public class ExportGenerationService {
       return value;
     }
     String text = value.toString();
-    if (!text.isEmpty() && "=+-@\t\r".indexOf(text.charAt(0)) >= 0) {
-      return "'" + text;
+    return startsLikeFormula(text) ? "'" + text : text;
+  }
+
+  private static final String FORMULA_CHARS = "=+-@\uFF1D\uFF0B\uFF0D\uFF20";
+
+  /** 첫 글자가 탭·CR이거나, 앞 공백을 건너뛴 첫 글자가 반각·전각 수식 문자이면 참이다. */
+  private static boolean startsLikeFormula(String text) {
+    if (text.isEmpty()) {
+      return false;
     }
-    return text;
+    char first = text.charAt(0);
+    if (first == '\t' || first == '\r') {
+      return true;
+    }
+    for (int i = 0; i < text.length(); i++) {
+      char ch = text.charAt(i);
+      if (Character.isWhitespace(ch) || Character.isSpaceChar(ch)) {
+        continue;
+      }
+      return FORMULA_CHARS.indexOf(ch) >= 0;
+    }
+    return false;
   }
 
   private Instant now() {

@@ -137,7 +137,7 @@ public class PropertyAccessApprovalService {
   @Transactional(readOnly = true)
   public PageResponse<AccessApprovalHistoryItem> history(
       StaffPrincipal principal, Long propertyId, PageQuery pageQuery) {
-    access.requireOwnProperty(principal, propertyId);
+    access.requireReadableProperty(principal, propertyId);
     Page<PropertyAccessApproval> page =
         approvalRepository.findByPropertyId(
             propertyId,

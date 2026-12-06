@@ -448,11 +448,39 @@ class PropertyAccessApprovalIntegrationTest extends ApproverIntegrationTestBase 
                 Long.class,
                 f.propertyId()))
         .isZero();
-    mockMvc
-        .perform(jsonPostAs(approvalsUrl(f.propertyId()), body, f.cookie()))
-        .andExpect(status().isCreated());
+    long approvalId =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(jsonPostAs(approvalsUrl(f.propertyId()), body, f.cookie()))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("approvalId")
+            .longValue();
+    String conditionsUrl = approvalsUrl(f.propertyId()) + "/" + approvalId + "/approver-conditions";
+
+    assertError(
+        mockMvc.perform(authedGet(approvalsUrl(f.propertyId()), cookieOf(deputy))),
+        ErrorCode.FORBIDDEN);
+    assertError(mockMvc.perform(authedGet(conditionsUrl, cookieOf(deputy))), ErrorCode.FORBIDDEN);
+    mockMvc.perform(authedGet(approvalsUrl(f.propertyId()), f.cookie())).andExpect(status().isOk());
+    mockMvc.perform(authedGet(conditionsUrl, f.cookie())).andExpect(status().isOk());
+
+    addAgentToRoster(f.owner().office().getId());
+    long customer =
+        insertCustomer(f.owner().office().getId(), f.owner().membership().getId(), "담당고객");
+    createCoordination(
+        f.cookie(),
+        customer,
+        deputy.membership().getId(),
+        today(),
+        today().plusDays(5),
+        f.propertyId());
     mockMvc
         .perform(authedGet(approvalsUrl(f.propertyId()), cookieOf(deputy)))
         .andExpect(status().isOk());
+    mockMvc.perform(authedGet(conditionsUrl, cookieOf(deputy))).andExpect(status().isOk());
+    assertError(
+        mockMvc.perform(authedGet(approvalsUrl(f.propertyId()), cookieOf(foreign))),
+        ErrorCode.RESOURCE_NOT_FOUND);
   }
 }

@@ -290,6 +290,102 @@ class DeputyAssignmentIntegrationTest extends VisitIntegrationTestBase {
         .andExpect(status().isOk());
   }
 
+  private void assertViewForbidden(long customer, Cookie cookie) throws Exception {
+    assertError(
+        mockMvc.perform(authedGet("/api/customers/" + customer + "/assistant-view", cookie)),
+        ErrorCode.FORBIDDEN);
+  }
+
+  private void assertViewAllowed(long customer, Cookie cookie) throws Exception {
+    mockMvc
+        .perform(authedGet("/api/customers/" + customer + "/assistant-view", cookie))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void API로_만든_조율은_개설_이력에_중개보조원이_남고_담당_근거에서_제외된다() throws Exception {
+    Fixture f = fixture();
+    long deputyId = f.deputy().membership().getId();
+    long customer = customer(f, "담당고객");
+    long property = newProperty(f.ownerCookie());
+    long assigned =
+        createCoordination(
+                f.ownerCookie(), customer, deputyId, today(), today().plusDays(5), property)
+            .get("coordinationId")
+            .longValue();
+    long selfOpened =
+        createCoordination(f.deputyCookie(), customer, null, today(), today().plusDays(3), property)
+            .get("coordinationId")
+            .longValue();
+    Long actor =
+        jdbcTemplate.queryForObject(
+            "SELECT actor_membership_id FROM visit_coordination_status_history"
+                + " WHERE coordination_id = ? AND from_status IS NULL",
+            Long.class,
+            selfOpened);
+    assertThat(actor).isEqualTo(deputyId);
+    assertViewAllowed(customer, f.deputyCookie());
+
+    jdbcTemplate.update(
+        "UPDATE visit_coordination SET manager_membership_id = ? WHERE id = ?",
+        f.owner().membership().getId(),
+        assigned);
+
+    assertViewForbidden(customer, f.deputyCookie());
+    assertFieldError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/tasks", taskBody(deputyId, "relatedCustomerId", customer), f.deputyCookie())),
+        "relatedCustomerId",
+        "INVALID_VALUE");
+    assertFieldError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/tasks", taskBody(deputyId, "relatedPropertyId", property), f.deputyCookie())),
+        "relatedPropertyId",
+        "INVALID_VALUE");
+  }
+
+  @Test
+  void 다른_구성원이_담당자로_바꾼_조율은_담당으로_인정하고_개설_이력이_없는_행은_제외한다() throws Exception {
+    Fixture f = fixture();
+    long deputyId = f.deputy().membership().getId();
+    long customer = customer(f, "인계고객");
+    long property = newProperty(f.ownerCookie());
+    long ownerOpened =
+        createCoordination(f.ownerCookie(), customer, null, today(), today().plusDays(5), property)
+            .get("coordinationId")
+            .longValue();
+    assertViewForbidden(customer, f.deputyCookie());
+
+    jdbcTemplate.update(
+        "UPDATE visit_coordination SET manager_membership_id = ? WHERE id = ?",
+        deputyId,
+        ownerOpened);
+    assertViewAllowed(customer, f.deputyCookie());
+
+    long historyless = customer(f, "이력없는고객");
+    jdbcTemplate.update(
+        "INSERT INTO visit_coordination (office_id, customer_id, manager_membership_id, status,"
+            + " period_start_date, period_end_date) VALUES (?, ?, ?, 'TIME_COLLECTING',"
+            + " current_date, current_date + 10)",
+        f.officeId(),
+        historyless,
+        deputyId);
+    assertViewForbidden(historyless, f.deputyCookie());
+
+    long handedOver = customer(f, "자기개설고객");
+    long handedProperty = newProperty(f.ownerCookie());
+    insertSelfOpenedCoordination(f, handedOver, handedProperty);
+    assertViewForbidden(handedOver, f.deputyCookie());
+    TestData.Staff other = staffIn(f.owner().office(), OfficeMembershipRole.DEPUTY);
+    jdbcTemplate.update(
+        "UPDATE visit_coordination SET manager_membership_id = ? WHERE customer_id = ?",
+        other.membership().getId(),
+        handedOver);
+    assertViewAllowed(handedOver, cookieOf(other));
+  }
+
   private long candidateCount(long coordinationId) {
     Long count =
         jdbcTemplate.queryForObject(

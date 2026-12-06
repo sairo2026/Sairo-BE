@@ -11,6 +11,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.sairo.be.global.port.KakaoOAuthPort;
+import com.sairo.be.global.support.LogMasking;
 import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -80,5 +81,27 @@ class KakaoAuthorizationServiceLogTest {
     service.resolveProviderKey(new MockHttpSession(), KakaoAuthFlow.LOGIN, null, "state", null);
 
     assertThat(loggedMessage()).contains("error=null");
+  }
+
+  @Test
+  void 방향_제어와_제로폭_문자도_로그에서_제거한다() {
+    when(stateService.consume(any(), any())).thenReturn(false);
+    String hidden =
+        "ok\u200B\u200C\u200D\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2060\u2066\u2067\u2068\u2069\uFEFFend";
+
+    service.resolveProviderKey(new MockHttpSession(), KakaoAuthFlow.LOGIN, "code", "state", hidden);
+
+    assertThat(loggedMessage()).contains("error=okend,");
+  }
+
+  @Test
+  void 길이_제한은_서러게이트_쌍을_자르지_않는다() {
+    String emoji = "\uD83D\uDE00";
+
+    assertThat(LogMasking.sanitizeForLog("ab" + emoji + "cd", 3)).isEqualTo("ab...");
+    assertThat(LogMasking.sanitizeForLog("ab" + emoji + "cd", 4)).isEqualTo("ab" + emoji + "...");
+    assertThat(LogMasking.sanitizeForLog(emoji.repeat(3), 4)).isEqualTo(emoji + emoji + "...");
+    assertThat(LogMasking.sanitizeForLog("abc", 3)).isEqualTo("abc");
+    assertThat(LogMasking.sanitizeForLog(null, 3)).isNull();
   }
 }

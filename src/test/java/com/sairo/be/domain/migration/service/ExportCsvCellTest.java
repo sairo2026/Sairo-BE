@@ -12,7 +12,22 @@ import org.junit.jupiter.params.provider.MethodSource;
 class ExportCsvCellTest {
 
   static Stream<String> formulaPrefixes() {
-    return Stream.of("=SUM(A1)", "+82-10-1234-5678", "-1+1", "@cmd", "\t=1", "\r=1");
+    return Stream.of(
+        "=SUM(A1)",
+        "+82-10-1234-5678",
+        "-1+1",
+        "@cmd",
+        "\t=1",
+        "\r=1",
+        "\uFF1DSUM(A1)",
+        "\uFF0B1",
+        "\uFF0D1",
+        "\uFF20cmd",
+        " =1",
+        "  +1",
+        "\u00A0@x",
+        "\n=1",
+        "\u3000-1");
   }
 
   @ParameterizedTest
@@ -33,6 +48,8 @@ class ExportCsvCellTest {
   void 일반_문자열과_null과_빈_문자열은_바꾸지_않는다() {
     assertThat(ExportGenerationService.cell("홍길동")).isEqualTo("홍길동");
     assertThat(ExportGenerationService.cell("a=b")).isEqualTo("a=b");
+    assertThat(ExportGenerationService.cell("   ")).isEqualTo("   ");
+    assertThat(ExportGenerationService.cell(" 홍길동 -1")).isEqualTo(" 홍길동 -1");
     assertThat(ExportGenerationService.cell("")).isEqualTo("");
     assertThat(ExportGenerationService.cell(null)).isNull();
     assertThat(ExportGenerationService.cell(LocalDate.of(2026, 1, 2))).isEqualTo("2026-01-02");
