@@ -1,6 +1,6 @@
 -- 대표 단독 운영 권한
--- REPRESENTATIVE 역할을 가진 활성 운영자는 운영 승인 절차(가격·이벤트·정액 시작 합의·프로모션·출시 혜택 정책과 대상)를
--- 혼자 마칠 수 있다. 원문 열람 승인, 법적 요청 자료 제공, 삭제 검증·삭제 보류 승인은 대표라도 두 운영자 규칙을 그대로 따른다.
+-- REPRESENTATIVE 역할을 가진 활성 운영자는 운영 승인 절차(가격·이벤트·정액 시작 합의·프로모션·출시 혜택 정책과 대상,
+-- 출시 유료 프로모션 정책·특별 혜택 발급 제어 개정)를 혼자 마칠 수 있다. 원문 열람 승인, 법적 요청 자료 제공, 삭제 검증·삭제 보류 승인은 대표라도 두 운영자 규칙을 그대로 따른다.
 -- 이 마이그레이션은 누구에게도 역할을 주지 않는다. 최초 지정과 복구는 마이그레이터만 실행하는 ops_assign_representative로,
 -- 이후 지정·회수는 활성 대표만 ops_grant_representative·ops_revoke_representative로 한다.
 -- 앱 실행 계정은 대표 역할 행을 직접 쓰거나 지울 수 없다.
@@ -159,7 +159,20 @@ BEGIN
 END;
 $$;
 
--- 4. 대표 역할 행은 테이블 소유자 권한으로만 쓴다. 마이그레이터와 아래 SECURITY DEFINER 함수는 통과하고,
+-- V61의 출시 유료 프로모션 정책·특별 혜택 발급 제어 개정 승인 규칙도 같은 예외를 둔다. 두 트리거는 이 함수를 그대로 부르므로
+-- 함수 본문만 바꾼다(V61 파일과 권한·소유자는 그대로). 제안자와 다르면 대표 확인을 부르지 않는다.
+CREATE OR REPLACE FUNCTION billing_promotion_approval_allowed(proposer bigint, approver bigint)
+RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT CASE
+        WHEN proposer IS NULL OR approver IS NULL THEN false
+        WHEN proposer <> approver THEN true
+        ELSE public.ops_is_active_representative(approver)
+    END;
+$$;
+
+COMMENT ON FUNCTION billing_promotion_approval_allowed(bigint, bigint) IS '출시 유료 프로모션 정책과 특별 혜택 발급 제어 개정의 승인자 판정 규칙이다. 제안자와 다른 운영자가 승인하거나, 그 시점에 활성 대표인 제안자가 직접 결정한다. 승인 권한 모델이 바뀌면 이 함수와 같은 이름의 서비스 규칙만 바꾼다.';
+
+-- 4.대표 역할 행은 테이블 소유자 권한으로만 쓴다. 마이그레이터와 아래 SECURITY DEFINER 함수는 통과하고,
 --    분리 실행 계정이 직접 넣거나 바꾸거나 지우는 것은 막는다.
 CREATE FUNCTION ops_guard_representative_row_writer() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

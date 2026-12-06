@@ -230,6 +230,16 @@ class DatabaseRuntimePolicyTest {
               .isEqualTo("f");
         }
 
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v62.sql")));
+        for (Connection runtime : new Connection[] {member, operator}) {
+          assertThat(read(runtime, "SELECT public.ops_is_active_representative(0)")).isEqualTo("f");
+          assertThat(read(runtime, "SELECT public.billing_promotion_approval_allowed(1, 2)"))
+              .isEqualTo("t");
+          assertThat(read(runtime, "SELECT public.billing_promotion_approval_allowed(1, 1)"))
+              .isEqualTo("f");
+        }
+        denied(member, "SELECT public.ops_grant_representative(0, 0)");
+
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/rollback-v52.sql")));
         denied(member, "SELECT * FROM public.billing_flat_rate_contract");
         denied(

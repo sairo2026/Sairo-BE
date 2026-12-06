@@ -58,7 +58,9 @@ public class OpsSpecialPromotionIssuanceController {
     return service.propose(principal.operatorId(), body.toInput(), session);
   }
 
-  @Operation(summary = "특별 무료 혜택 신규 대상 제안의 일시 중지·재개 독립 승인")
+  @Operation(
+      summary = "특별 무료 혜택 신규 대상 제안의 일시 중지·재개 독립 승인",
+      description = "5분 재인증이 필요하다. 제안자와 다른 운영자가 승인하며, 활성 대표는 본인 제안도 대표 단독 결정으로 승인할 수 있다.")
   @PostMapping("/{id}/approve")
   @RequiresOperatorRole(OperatorRole.BILLING)
   public RevisionView approve(
