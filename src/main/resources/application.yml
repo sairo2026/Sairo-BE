@@ -65,7 +65,6 @@ sairo:
     kakao-key-encryption-secret: ${AUTH_KAKAO_KEY_ENCRYPTION_SECRET:sairo-local-dev-kakao-key-encryption-do-not-use-in-prod}
   toss:
     secret-key: ${TOSS_SECRET_KEY:}
-    webhook-secret: ${TOSS_WEBHOOK_SECRET:}
     base-url: ${TOSS_API_BASE_URL:https://api.tosspayments.com}
     merchant-id: ${TOSS_MERCHANT_ID:}
     live-routing-enabled: false
