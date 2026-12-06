@@ -158,6 +158,9 @@ public class PlanNoticeJobService {
           if (standard.isEmpty()) {
             return;
           }
+          if (queryRepository.hasFlatRateContract(row.officeId())) {
+            return;
+          }
           int members = context.billableMembers(row.officeId());
           long standardAmount = PriceCalculator.monthlyAmount(table(standard.get()), members);
           List<Long> notifications =
@@ -210,14 +213,13 @@ public class PlanNoticeJobService {
           }
           long officeId = subscription.getOfficeId();
           int members = context.billableMembers(officeId);
-          Optional<Long> contractAmount =
+          Optional<BillingQueryRepository.FlatRateTerms> contract =
               queryRepository
                   .findFlatRateTerms(officeId)
-                  .filter(terms -> "LAUNCH_TRIAL_CONTINUATION".equals(terms.kind()))
-                  .map(terms -> terms.monthlyAmountWon());
+                  .filter(terms -> "LAUNCH_TRIAL_CONTINUATION".equals(terms.kind()));
           long amount;
-          if (contractAmount.isPresent()) {
-            amount = contractAmount.get();
+          if (contract.isPresent()) {
+            amount = contract.get().monthlyAmountWon();
           } else {
             Optional<PriceScheduleSelector.PriceSelection> price =
                 selector.find(officeId, chargeAt);
@@ -232,6 +234,21 @@ public class PlanNoticeJobService {
           }
           Optional<BillingCustomer> customer =
               customerRepository.findByOfficeId(officeId).filter(BillingCustomer::hasBillingKey);
+          if (contract.isPresent()) {
+            noticeDispatcher.paymentUpcomingFlatRate(
+                officeId,
+                chargeAt,
+                amount,
+                jdbcClient
+                    .sql("SELECT display_name FROM billing_seat_plan WHERE code = :code")
+                    .param("code", contract.get().planCode())
+                    .query(String.class)
+                    .single(),
+                contract.get().memberLimit(),
+                customer.map(BillingCustomer::getCardIssuer).orElse(null),
+                customer.map(BillingCustomer::getCardLast4).orElse(null));
+            return;
+          }
           noticeDispatcher.paymentUpcoming(
               officeId,
               chargeAt,

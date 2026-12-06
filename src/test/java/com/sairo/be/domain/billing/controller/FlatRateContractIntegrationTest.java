@@ -678,11 +678,42 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                 trial.subscriptionId()))
         .isEqualTo(1);
 
+    Instant thirdStart =
+        jdbcTemplate
+            .queryForObject(
+                "SELECT current_period_end FROM subscription WHERE id = ?",
+                Timestamp.class,
+                trial.subscriptionId())
+            .toInstant();
+    offsetClock.advanceTo(thirdStart.plusSeconds(30));
+    transactionTemplate.executeWithoutResult(
+        tx ->
+            invoiceIssuer
+                .issue(
+                    subscriptionRepository.findById(trial.subscriptionId()).orElseThrow(),
+                    thirdStart,
+                    BillingPeriods.boundary(thirdStart, 1),
+                    thirdStart)
+                .orElseThrow());
+    int chargesBefore = paymentGateway.charges().size();
     assertThat(
             consentWithdrawals.record(
                 subscriptionRepository.findById(trial.subscriptionId()).orElseThrow(),
                 offsetClock.instant()))
         .isTrue();
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(paymentGateway.charges()).hasSize(chargesBefore);
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription WHERE id = ? AND status = 'PAST_DUE_GRACE'",
+                trial.subscriptionId()))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE status = 'UNBILLED'"
+                    + " AND billing_period_start = ?",
+                Timestamp.from(thirdStart)))
+        .isEqualTo(1);
     Conversion again = conversions.status(principal);
     assertThat(again.state()).isEqualTo(State.READY_FOR_CONSENT);
     assertThat(again.statementVersion()).isEqualTo("FLAT_RATE_PAID_RECONSENT_V1");

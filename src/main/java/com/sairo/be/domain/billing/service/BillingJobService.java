@@ -482,6 +482,16 @@ public class BillingJobService {
                   invoiceRepository.findBySubscriptionIdAndBillingPeriodStart(
                       subscriptionId, periodStart);
               if (issued.isPresent()) {
+                if (issued.get().getStatus() == InvoiceStatus.UNBILLED
+                    && invoiceIssuer.flatRateConsentMissing(subscription)) {
+                  logInvoiceNotIssued("갱신", subscription);
+                  subscription.startPastDue(periodStart);
+                  subscriptionRepository.save(subscription);
+                  if (hasBillingKey(subscription)) {
+                    noticeDispatcher.renewalNotProcessedNoConsent(subscription.getOfficeId());
+                  }
+                  return null;
+                }
                 return resumableInvoiceId(issued.get());
               }
               if (endsWithoutPriceConsent(subscription, periodStart, now)) {

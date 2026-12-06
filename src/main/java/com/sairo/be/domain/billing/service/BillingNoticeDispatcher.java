@@ -97,6 +97,28 @@ public class BillingNoticeDispatcher {
     return send(officeId, "PAYMENT", BillingNoticeTemplate.PAYMENT_UPCOMING, values);
   }
 
+  public List<Long> paymentUpcomingFlatRate(
+      Long officeId,
+      Instant chargeAt,
+      long amount,
+      String planName,
+      int memberLimit,
+      String cardIssuer,
+      String last4) {
+    Map<String, String> values = base(officeId);
+    values.put("결제 예정일", format(chargeAt));
+    values.put("금액", String.format("%,d", amount));
+    values.put("요금제", planName);
+    values.put("정원", String.valueOf(memberLimit));
+    if (cardIssuer != null) {
+      values.put("카드사", cardIssuer);
+    }
+    if (last4 != null) {
+      values.put("끝4자리", last4);
+    }
+    return send(officeId, "PAYMENT", BillingNoticeTemplate.PAYMENT_UPCOMING_FLAT_RATE, values);
+  }
+
   /** 가격 변경 안내와 응답 기한 재안내(PLAN_CHANGED)다. 인상은 동의가 필요한 문구, 인하·동일은 안내만 하는 문구다. */
   public List<Long> priceChange(
       Long officeId,

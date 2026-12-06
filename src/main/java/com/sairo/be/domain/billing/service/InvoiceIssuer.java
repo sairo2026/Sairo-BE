@@ -43,6 +43,11 @@ public class InvoiceIssuer {
     this.promotionRepository = promotionRepository;
   }
 
+  public boolean flatRateConsentMissing(Subscription subscription) {
+    return queryRepository.hasFlatRateContract(subscription.getOfficeId())
+        && !queryRepository.latestConsentIsFlatRatePaid(subscription.getId());
+  }
+
   public Optional<BillingInvoice> issue(
       Subscription subscription, Instant periodStart, Instant periodEnd, Instant dueAt) {
     if (queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
