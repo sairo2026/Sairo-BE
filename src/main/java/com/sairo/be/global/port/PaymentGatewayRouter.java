@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -20,12 +21,21 @@ public class PaymentGatewayRouter {
 
   private final List<PaymentGateway> gateways;
   private final boolean liveRoutingEnabled;
+  private final boolean production;
 
+  public PaymentGatewayRouter(List<PaymentGateway> gateways, boolean liveRoutingEnabled) {
+    this(gateways, liveRoutingEnabled, false);
+  }
+
+  @Autowired
   public PaymentGatewayRouter(
       List<PaymentGateway> gateways,
-      @Value("${sairo.toss.live-routing-enabled:false}") boolean liveRoutingEnabled) {
+      @Value("${sairo.toss.live-routing-enabled:false}") boolean liveRoutingEnabled,
+      @Value("#{environment.acceptsProfiles(T(org.springframework.core.env.Profiles).of('prod'))}")
+          boolean production) {
     this.gateways = List.copyOf(gateways);
     this.liveRoutingEnabled = liveRoutingEnabled;
+    this.production = production;
   }
 
   public PgRoute forNewPayment() {
@@ -34,11 +44,14 @@ public class PaymentGatewayRouter {
     if (liveRoutingEnabled && !live.isEmpty()) {
       return live.size() == 1 ? matched(live.getFirst()) : PgRoute.blocked(Decision.NO_CREDENTIAL);
     }
-    if (test.size() == 1) {
+    if (!production && test.size() == 1) {
       return matched(test.getFirst());
     }
     if (!live.isEmpty()) {
       return PgRoute.blocked(Decision.LIVE_NOT_ENABLED);
+    }
+    if (!test.isEmpty() && production) {
+      return PgRoute.blocked(Decision.TEST_NOT_ALLOWED);
     }
     return PgRoute.blocked(Decision.NO_CREDENTIAL);
   }
@@ -47,6 +60,9 @@ public class PaymentGatewayRouter {
     PgProvenance provenance = recorded == null ? PgProvenance.UNKNOWN : recorded;
     if (!provenance.isKnown()) {
       return legacy(access);
+    }
+    if (production && access == PgAccess.CHARGE && !provenance.isLive()) {
+      return PgRoute.blocked(Decision.TEST_NOT_ALLOWED);
     }
     List<PaymentGateway> matching =
         gateways.stream()

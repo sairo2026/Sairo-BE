@@ -8,6 +8,7 @@ public record PgRoute(Decision decision, PaymentGateway gateway, PgProvenance pr
     LEGACY_UNVERIFIED,
     MISMATCHED,
     LIVE_NOT_ENABLED,
+    TEST_NOT_ALLOWED,
     NO_CREDENTIAL
   }
 

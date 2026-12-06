@@ -211,4 +211,59 @@ class PaymentGatewayRouterTest {
                     .listTransactions(from, from.plusSeconds(60)))
         .isInstanceOf(IllegalStateException.class);
   }
+
+  @Test
+  void 운영에서는_TEST_자격증명으로_새_결제수단을_만들지_않는다() {
+    PaymentGateway test = gateway(TEST);
+    PaymentGateway live = gateway(LIVE);
+
+    PgRoute testOnly = new PaymentGatewayRouter(List.of(test), false, true).forNewPayment();
+    assertThat(testOnly.isUsable()).isFalse();
+    assertThat(testOnly.decision()).isEqualTo(Decision.TEST_NOT_ALLOWED);
+    assertThat(testOnly.provenance()).isEqualTo(PgProvenance.UNKNOWN);
+    assertThat(new PaymentGatewayRouter(List.of(test), true, true).forNewPayment().decision())
+        .isEqualTo(Decision.TEST_NOT_ALLOWED);
+    assertThat(
+            new PaymentGatewayRouter(List.of(test, live), false, true).forNewPayment().decision())
+        .isEqualTo(Decision.LIVE_NOT_ENABLED);
+    assertThat(new PaymentGatewayRouter(List.of(test, live), true, true).forNewPayment().gateway())
+        .isSameAs(live);
+  }
+
+  @Test
+  void 운영에서는_TEST_출처_기록으로_청구하지_않고_조회와_취소는_보낸다() {
+    PaymentGateway test = gateway(TEST);
+    PaymentGateway live = gateway(LIVE);
+    PaymentGatewayRouter router = new PaymentGatewayRouter(List.of(test, live), true, true);
+
+    PgRoute charge = router.forRecorded(TEST, PgAccess.CHARGE);
+    assertThat(charge.isUsable()).isFalse();
+    assertThat(charge.decision()).isEqualTo(Decision.TEST_NOT_ALLOWED);
+    assertThat(charge.needsNewPaymentMethod()).isFalse();
+    assertThat(router.forRecorded(TEST, PgAccess.READ).gateway()).isSameAs(test);
+    assertThat(router.forRecorded(TEST, PgAccess.REVERSE).gateway()).isSameAs(test);
+    assertThat(router.forRecorded(LIVE, PgAccess.CHARGE).gateway()).isSameAs(live);
+  }
+
+  @Test
+  void 운영에서_TEST_출처_기록의_주문_조회는_막지_않는다() {
+    PaymentGateway test = gateway(TEST);
+    when(test.inquire("order-1"))
+        .thenReturn(new PaymentResult(PaymentStatus.SUCCEEDED, "pay-1", null));
+    when(test.lookup("order-1"))
+        .thenReturn(new TransactionSnapshot(PaymentStatus.SUCCEEDED, null, null));
+    PaymentGatewayRouter router = new PaymentGatewayRouter(List.of(test), false, true);
+
+    assertThat(router.inquire("order-1", TEST).status()).isEqualTo(PaymentStatus.SUCCEEDED);
+    assertThat(router.lookup("order-1", TEST).status()).isEqualTo(PaymentStatus.SUCCEEDED);
+  }
+
+  @Test
+  void 운영이_아니면_TEST_자격증명으로_결제수단을_만들고_청구한다() {
+    PaymentGateway test = gateway(TEST);
+    PaymentGatewayRouter router = new PaymentGatewayRouter(List.of(test), false, false);
+
+    assertThat(router.forNewPayment().gateway()).isSameAs(test);
+    assertThat(router.forRecorded(TEST, PgAccess.CHARGE).gateway()).isSameAs(test);
+  }
 }
