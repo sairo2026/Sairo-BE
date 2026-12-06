@@ -59,6 +59,16 @@ if [[ $commerce_migrations == 3 ]]; then
 else
     echo "ACL_SKIP V54 through V56 are not present in this image"
 fi
+paid_conversion_migration=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '57'")
+if [[ $paid_conversion_migration == 1 ]]; then
+    migrator < "$workdir/apply-v57.sql"
+    sql sairo_member_runtime isolated-member -c         "SELECT count(*) FROM public.billing_flat_rate_paid_consent" >/dev/null
+    sql sairo_operator_runtime isolated-operator -c         "SELECT count(*) FROM public.billing_flat_rate_paid_consent" >/dev/null
+    echo "ACL_PASS V57 paid consent table is granted to the intended runtimes only"
+else
+    echo "ACL_SKIP V57 is not present in this image"
+fi
 migrator < "$workdir/smoke-seed.sql"
 
 "${compose[@]}" up -d member

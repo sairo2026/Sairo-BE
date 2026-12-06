@@ -84,6 +84,100 @@ class OpsLaunchPromotionPolicyIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void publicCopyDescriptionAndCapacityAreBoundToTheIndependentApproval() throws Exception {
+    var proposer = operator("Copy proposer", OperatorRole.OPS);
+    var approver = operator("Copy approver", OperatorRole.BILLING);
+    Cookie proposerSession = sessionOf(proposer);
+    Cookie approverSession = sessionOf(approver);
+    stepUp(proposerSession);
+    stepUp(approverSession);
+    Instant effective = Instant.now().plus(7, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+    String body =
+        withCopy(
+            request(effective, "2027-04-30", "POLICY-COPY-1"),
+            "겨울 출시 혜택",
+            "신규 가입 사무소는 3개월 동안 무료로 이용합니다.",
+            "대표 승인 사안 메모",
+            50);
+    String response =
+        post(ROOT, body, proposerSession)
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.publicTitle").value("겨울 출시 혜택"))
+            .andExpect(jsonPath("$.internalDescription").value("대표 승인 사안 메모"))
+            .andExpect(jsonPath("$.capacity").value(50))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    long id = Long.parseLong(response.replaceAll("(?s).*\"id\":(\\d+).*", "$1"));
+
+    post(
+            ROOT + "/" + id + "/approve",
+            withCopy(
+                request(effective, "2027-04-30", "POLICY-COPY-1"),
+                "겨울 출시 혜택",
+                "신규 가입 사무소는 3개월 동안 무료로 이용합니다.",
+                "대표 승인 사안 메모",
+                500),
+            approverSession)
+        .andExpect(status().isConflict());
+    post(
+            ROOT + "/" + id + "/approve",
+            withCopy(
+                request(effective, "2027-04-30", "POLICY-COPY-1"),
+                "겨울 출시 혜택",
+                "다른 설명",
+                "대표 승인 사안 메모",
+                50),
+            approverSession)
+        .andExpect(status().isConflict());
+    mockMvc
+        .perform(get(ROOT + "/" + id + "/issuance").cookie(approverSession))
+        .andExpect(status().isConflict());
+    post(ROOT + "/" + id + "/approve", body, approverSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPROVED"));
+    mockMvc
+        .perform(get(ROOT + "/" + id + "/issuance").cookie(proposerSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.capacity").value(50))
+        .andExpect(jsonPath("$.remainingCapacity").value(50))
+        .andExpect(jsonPath("$.recorded").value(0))
+        .andExpect(jsonPath("$.trialsIssued").value(0));
+    assertThatThrownBy(
+            () ->
+                jdbcTemplate.update(
+                    "UPDATE billing_launch_promotion_policy_revision SET capacity = 1 WHERE id = ?",
+                    id))
+        .isInstanceOf(DataAccessException.class);
+    post(
+            ROOT,
+            withCopy(
+                request(effective.plusSeconds(60), "2027-05-31", "POLICY-COPY-2"),
+                null,
+                null,
+                null,
+                0),
+            proposerSession)
+        .andExpect(status().isBadRequest());
+  }
+
+  private static String withCopy(
+      String base, String title, String description, String internal, int capacity) {
+    StringBuilder extra = new StringBuilder();
+    if (title != null) {
+      extra.append(",\"publicTitle\":\"").append(title).append("\"");
+    }
+    if (description != null) {
+      extra.append(",\"publicDescription\":\"").append(description).append("\"");
+    }
+    if (internal != null) {
+      extra.append(",\"internalDescription\":\"").append(internal).append("\"");
+    }
+    extra.append(",\"capacity\":").append(capacity);
+    return base.substring(0, base.length() - 1) + extra + "}";
+  }
+
+  @Test
   void approvalIsInvalidatedWhenTheProposerIsNoLongerActive() throws Exception {
     var proposer = operator("Retired policy proposer", OperatorRole.OPS);
     var approver = operator("Policy approver after retirement", OperatorRole.BILLING);

@@ -1,0 +1,450 @@
+package com.sairo.be.domain.billing.service;
+
+import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
+
+import com.sairo.be.domain.auth.entity.ConsentPath;
+import com.sairo.be.domain.auth.entity.TermsAgreement;
+import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
+import com.sairo.be.domain.billing.entity.BillingCustomer;
+import com.sairo.be.domain.billing.entity.Subscription;
+import com.sairo.be.domain.billing.entity.SubscriptionPlan;
+import com.sairo.be.domain.billing.entity.SubscriptionPurchaseConsent;
+import com.sairo.be.domain.billing.entity.SubscriptionStatus;
+import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository.FlatRateTerms;
+import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
+import com.sairo.be.domain.billing.service.FlatRateQuoteService.PlanCode;
+import com.sairo.be.domain.legal.service.TermsCatalogService;
+import com.sairo.be.domain.legal.service.TermsVersionView;
+import com.sairo.be.domain.office.service.OfficeClosureMembershipService;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.port.PgAccess;
+import com.sairo.be.global.port.PgProvenance;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.IdempotentRequests;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
+
+@Profile("!migrate")
+@Service
+public class FlatRatePaidConversionService {
+
+  public static final String STATEMENT_VERSION = "FLAT_RATE_PAID_CONVERSION_V1";
+  private static final String OPERATION = "POST /api/subscriptions/flat-rate-paid-conversion";
+
+  private final JdbcClient jdbc;
+  private final Clock clock;
+  private final AdvisoryLock locks;
+  private final OfficeClosureMembershipService memberships;
+  private final TermsCatalogService terms;
+  private final TermsAgreementRepository termsAgreements;
+  private final SubscriptionPurchaseConsentRepository consents;
+  private final BillingCustomerRepository customers;
+  private final BillingQueryRepository queries;
+  private final BillingContextService context;
+  private final PaymentGatewayRouter router;
+  private final IdempotentRequests idempotency;
+  private final ObjectMapper mapper;
+  private final boolean enabled;
+
+  public FlatRatePaidConversionService(
+      JdbcClient jdbc,
+      Clock clock,
+      AdvisoryLock locks,
+      OfficeClosureMembershipService memberships,
+      TermsCatalogService terms,
+      TermsAgreementRepository termsAgreements,
+      SubscriptionPurchaseConsentRepository consents,
+      BillingCustomerRepository customers,
+      BillingQueryRepository queries,
+      BillingContextService context,
+      PaymentGatewayRouter router,
+      IdempotentRequests idempotency,
+      ObjectMapper mapper,
+      @Value("${sairo.billing.flat-rate-paid-conversion-enabled:false}") boolean enabled) {
+    this.jdbc = jdbc;
+    this.clock = clock;
+    this.locks = locks;
+    this.memberships = memberships;
+    this.terms = terms;
+    this.termsAgreements = termsAgreements;
+    this.consents = consents;
+    this.customers = customers;
+    this.queries = queries;
+    this.context = context;
+    this.router = router;
+    this.idempotency = idempotency;
+    this.mapper = mapper;
+    this.enabled = enabled;
+  }
+
+  @Transactional(readOnly = true)
+  public Conversion status(StaffPrincipal owner) {
+    requireActiveOwner(owner);
+    Instant now = now();
+    Optional<FlatRateTerms> found = queries.findFlatRateTerms(owner.officeId());
+    if (!enabled || found.isEmpty() || !LAUNCH_KIND.equals(found.get().kind())) {
+      return Conversion.unavailable(enabled);
+    }
+    FlatRateTerms contract = found.get();
+    Subscription subscription = context.requireSubscription(owner.officeId());
+    Instant chargeNotBefore = chargeNotBefore(owner.officeId());
+    Optional<PaidConsent> consent = latestConsent(contract.contractId());
+    Optional<BillingCustomer> customer =
+        customers.findByOfficeId(owner.officeId()).filter(BillingCustomer::hasBillingKey);
+    boolean cardReady = customer.isPresent() && chargeable(customer.get());
+    String planName = planName(contract.planCode());
+    String statement = statement(planName, contract);
+    State state;
+    if (subscription.getStatus() == SubscriptionStatus.ACTIVE
+        || subscription.getStatus() == SubscriptionStatus.PAST_DUE_GRACE
+        || subscription.getStatus() == SubscriptionStatus.PAST_DUE_RESTRICTED) {
+      state = State.PAID;
+    } else if (subscription.getStatus() == SubscriptionStatus.TRIAL
+        || chargeNotBefore == null
+        || now.isBefore(chargeNotBefore)) {
+      state = State.FREE_PERIOD;
+    } else if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT) {
+      state = State.NOT_AVAILABLE;
+    } else if (consent.isPresent()) {
+      state = State.CONSENTED;
+    } else if (!cardReady) {
+      state = State.CARD_REQUIRED;
+    } else {
+      state = State.READY_FOR_CONSENT;
+    }
+    return new Conversion(
+        true,
+        state,
+        contract.contractId(),
+        PlanCode.valueOf(contract.planCode()),
+        planName,
+        contract.memberLimit(),
+        contract.monthlyAmountWon(),
+        contract.vatAmountWon(),
+        true,
+        contract.termsVersion(),
+        toDisplayOffset(chargeNotBefore),
+        cardReady,
+        customer.map(c -> c.billingKeyProvenance().environment().name()).orElse(null),
+        statement,
+        FlatRateContractService.sha256(statement),
+        STATEMENT_VERSION,
+        consent.map(PaidConsent::recordedAt).map(r -> toDisplayOffset(r)).orElse(null),
+        state == State.CONSENTED,
+        true);
+  }
+
+  @Transactional
+  public Conversion consent(
+      StaffPrincipal owner, ConsentRequest request, String idempotencyKey) {
+    if (!enabled) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+    requireOwner(owner);
+    if (request == null || request.contractId() == null || !request.confirmed()) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    return idempotency.execute(
+        owner,
+        OPERATION,
+        idempotencyKey,
+        mapper.valueToTree(request),
+        Conversion.class,
+        200,
+        () -> consentOnce(owner, request));
+  }
+
+  private Conversion consentOnce(StaffPrincipal owner, ConsentRequest request) {
+    long officeId = owner.officeId();
+    locks.lockForTransaction("billing:office-subscription:" + officeId);
+    FlatRateTerms contract =
+        queries
+            .findFlatRateTerms(officeId)
+            .filter(found -> LAUNCH_KIND.equals(found.kind()))
+            .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
+    Subscription subscription = context.requireSubscription(officeId);
+    locks.lockForTransaction("billing:subscription:" + subscription.getId());
+    if (!contract.contractId().equals(request.contractId())) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    Optional<PaidConsent> existing = latestConsent(contract.contractId());
+    if (existing.isPresent()
+        && consents
+            .findFirstBySubscriptionIdOrderByIdDesc(subscription.getId())
+            .filter(SubscriptionPurchaseConsent::isAgreed)
+            .map(c -> c.getId().equals(existing.get().purchaseConsentId()))
+            .orElse(false)
+        && existing.get().termsVersion().equals(request.termsVersion())) {
+      return status(owner);
+    }
+    Instant now = now();
+    Instant chargeNotBefore = chargeNotBefore(officeId);
+    if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT
+        || chargeNotBefore == null
+        || now.isBefore(chargeNotBefore)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    TermsVersionView inForce =
+        terms
+            .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
+            .orElseThrow(() -> new BusinessException(ErrorCode.FEATURE_NOT_OPEN));
+    if (!inForce.version().equals(contract.termsVersion())
+        || !inForce.version().equals(request.termsVersion())) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    String planName = planName(contract.planCode());
+    String statement = statement(planName, contract);
+    if (request.monthlyAmountWon() != contract.monthlyAmountWon()
+        || request.vatAmountWon() != contract.vatAmountWon()
+        || request.memberLimit() != contract.memberLimit()
+        || !FlatRateContractService.sha256(statement).equals(request.statementHash())) {
+      throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
+    }
+    BillingCustomer customer =
+        customers
+            .findByOfficeId(officeId)
+            .filter(BillingCustomer::hasBillingKey)
+            .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED));
+    if (!chargeable(customer)) {
+      throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
+    }
+    int members = context.billableMembers(officeId);
+    if (members > contract.memberLimit()) {
+      throw new BusinessException(ErrorCode.OFFICE_SEAT_LIMIT_EXCEEDED);
+    }
+    Instant periodEnd = BillingPeriods.boundary(now, 1);
+    TermsAgreement agreement =
+        termsAgreements.save(
+            TermsAgreement.recordForOffice(
+                owner.userId(),
+                officeId,
+                PurchaseConsentService.PURCHASE_TERMS_CODE,
+                inForce.version(),
+                true,
+                ConsentPath.PURCHASE_CONSENT,
+                now));
+    SubscriptionPurchaseConsent legacy =
+        consents.saveAndFlush(
+            SubscriptionPurchaseConsent.record(
+                subscription.getId(),
+                owner.userId(),
+                agreement.getId(),
+                legacyPlan(contract.planCode()),
+                members,
+                contract.monthlyAmountWon(),
+                contract.vatAmountWon(),
+                contract.monthlyAmountWon(),
+                now,
+                periodEnd,
+                periodEnd,
+                true,
+                now));
+    jdbc.sql(
+            """
+            INSERT INTO billing_flat_rate_paid_consent (id, contract_id, office_id, subscription_id,
+                consented_by_membership_id, consented_by_user_id, terms_agreement_id,
+                purchase_consent_id, billing_key_environment, statement_version, statement_text,
+                statement_hash, charge_not_before, recorded_at)
+            VALUES (:id, :contract, :office, :subscription, :membership, :user, :agreement,
+                :legacy, :environment, :version, :statement, :hash, :notBefore, :now)
+            """)
+        .param("id", UUID.randomUUID())
+        .param("contract", contract.contractId())
+        .param("office", officeId)
+        .param("subscription", subscription.getId())
+        .param("membership", owner.membershipId())
+        .param("user", owner.userId())
+        .param("agreement", agreement.getId())
+        .param("legacy", legacy.getId())
+        .param("environment", customer.billingKeyProvenance().environment().name())
+        .param("version", STATEMENT_VERSION)
+        .param("statement", statement)
+        .param("hash", FlatRateContractService.sha256(statement))
+        .param("notBefore", Timestamp.from(chargeNotBefore))
+        .param("now", Timestamp.from(now))
+        .update();
+    subscription.markEventRecorded(now);
+    return status(owner);
+  }
+
+  private boolean chargeable(BillingCustomer customer) {
+    PgProvenance provenance = customer.billingKeyProvenance();
+    return provenance.isKnown() && router.forRecorded(provenance, PgAccess.CHARGE).isUsable();
+  }
+
+  private Instant chargeNotBefore(long officeId) {
+    return jdbc.sql("SELECT billing_flat_rate_contract_charge_not_before(:office)")
+        .param("office", officeId)
+        .query(Timestamp.class)
+        .optional()
+        .map(Timestamp::toInstant)
+        .orElse(null);
+  }
+
+  private Optional<PaidConsent> latestConsent(UUID contractId) {
+    return jdbc.sql(
+            """
+            SELECT pc.purchase_consent_id, pc.recorded_at, ta.terms_version
+              FROM billing_flat_rate_paid_consent pc
+              JOIN terms_agreement ta ON ta.id = pc.terms_agreement_id
+             WHERE pc.contract_id = :contract
+             ORDER BY pc.recorded_at DESC LIMIT 1
+            """)
+        .param("contract", contractId)
+        .query(
+            (rs, row) ->
+                new PaidConsent(
+                    rs.getLong("purchase_consent_id"),
+                    rs.getTimestamp("recorded_at").toInstant(),
+                    rs.getString("terms_version")))
+        .optional();
+  }
+
+  private String planName(String planCode) {
+    return jdbc.sql("SELECT display_name FROM billing_seat_plan WHERE code = :code")
+        .param("code", planCode)
+        .query(String.class)
+        .single();
+  }
+
+  private static SubscriptionPlan legacyPlan(String planCode) {
+    return PlanCode.PERSONAL.name().equals(planCode) ? SubscriptionPlan.SOLO : SubscriptionPlan.TEAM;
+  }
+
+  static String statement(String planName, FlatRateTerms contract) {
+    return String.format(
+        Locale.KOREA,
+        "%s 정액 요금제(업무 이용 정원 %d명)로 유료 이용을 직접 선택해 시작합니다. 월 이용료는 %,d원(부가가치세 %,d원 포함)이며,"
+            + " 등록한 카드로 첫 결제를 승인하면 그때부터 한 달 단위로 자동 갱신되어 매월 같은 금액이 청구됩니다. 첫 결제가 성공하기"
+            + " 전에는 유료 이용이 시작되지 않고 어떤 금액도 청구되지 않습니다. 해지는 구독 화면에서 언제든 예약할 수 있습니다."
+            + " 구독 구매 약관 %s에 동의합니다.",
+        planName,
+        contract.memberLimit(),
+        contract.monthlyAmountWon(),
+        contract.vatAmountWon(),
+        contract.termsVersion());
+  }
+
+  private void requireOwner(StaffPrincipal owner) {
+    if (owner == null
+        || owner.officeId() == null
+        || owner.membershipId() == null
+        || !memberships.lockAndCheckOwner(owner.officeId(), owner.membershipId())) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+    requireActiveOwner(owner);
+  }
+
+  private void requireActiveOwner(StaffPrincipal owner) {
+    boolean active =
+        owner != null
+            && owner.officeId() != null
+            && owner.membershipId() != null
+            && owner.userId() != null
+            && jdbc.sql(
+                    """
+                    SELECT EXISTS (
+                        SELECT FROM office_membership m JOIN app_user u ON u.id = m.user_id
+                            JOIN office o ON o.id = m.office_id
+                         WHERE m.id = :membership AND m.user_id = :user AND m.office_id = :office
+                           AND m.status = 'APPROVED' AND m.role = 'OWNER'
+                           AND u.account_status = 'ACTIVE' AND o.closed_at IS NULL)
+                    """)
+                .param("membership", owner.membershipId())
+                .param("user", owner.userId())
+                .param("office", owner.officeId())
+                .query(Boolean.class)
+                .single();
+    if (!active) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+  }
+
+  private Instant now() {
+    return clock.instant().truncatedTo(ChronoUnit.MICROS);
+  }
+
+  private static final String LAUNCH_KIND = "LAUNCH_TRIAL_CONTINUATION";
+
+  public enum State {
+    NOT_AVAILABLE,
+    FREE_PERIOD,
+    CARD_REQUIRED,
+    READY_FOR_CONSENT,
+    CONSENTED,
+    PAID
+  }
+
+  private record PaidConsent(long purchaseConsentId, Instant recordedAt, String termsVersion) {}
+
+  public record ConsentRequest(
+      UUID contractId,
+      String termsVersion,
+      long monthlyAmountWon,
+      long vatAmountWon,
+      int memberLimit,
+      String statementHash,
+      boolean confirmed) {}
+
+  public record Conversion(
+      boolean enabled,
+      State state,
+      UUID contractId,
+      PlanCode planCode,
+      String planName,
+      int memberLimit,
+      long monthlyAmountWon,
+      long vatAmountWon,
+      boolean vatIncluded,
+      String termsVersion,
+      OffsetDateTime chargeNotBefore,
+      boolean cardReady,
+      String cardEnvironment,
+      String statement,
+      String statementHash,
+      String statementVersion,
+      OffsetDateTime consentedAt,
+      boolean firstPaymentAvailable,
+      boolean firstPaymentRequiresExplicitAction) {
+
+    static Conversion unavailable(boolean enabled) {
+      return new Conversion(
+          enabled,
+          State.NOT_AVAILABLE,
+          null,
+          null,
+          null,
+          0,
+          0,
+          0,
+          true,
+          null,
+          null,
+          false,
+          null,
+          null,
+          null,
+          STATEMENT_VERSION,
+          null,
+          false,
+          true);
+    }
+  }
+}

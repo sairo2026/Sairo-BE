@@ -11,12 +11,24 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.entity.AppUser;
+import com.sairo.be.domain.billing.service.BillingJobService;
 import com.sairo.be.domain.billing.service.BillingPeriods;
+import com.sairo.be.domain.billing.service.DirectPaymentService;
+import com.sairo.be.domain.billing.service.FlatRatePaidConversionService;
+import com.sairo.be.domain.billing.service.FlatRatePaidConversionService.ConsentRequest;
+import com.sairo.be.domain.billing.service.FlatRatePaidConversionService.Conversion;
+import com.sairo.be.domain.billing.service.FlatRatePaidConversionService.State;
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy.Offer;
+import com.sairo.be.domain.billing.service.PromotionService;
 import com.sairo.be.domain.office.entity.Office;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.port.stub.StubPaymentGateway;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
@@ -27,6 +39,19 @@ import jakarta.servlet.http.Cookie;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import org.junit.jupiter.api.AfterEach;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -41,7 +66,60 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
+@Import(FlatRateContractIntegrationTest.OffsetClockConfig.class)
 class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
+
+  static final class OffsetClock extends Clock {
+    private volatile Duration offset = Duration.ZERO;
+
+    @Override
+    public ZoneId getZone() {
+      return ZoneOffset.UTC;
+    }
+
+    @Override
+    public Clock withZone(ZoneId zone) {
+      return this;
+    }
+
+    @Override
+    public Instant instant() {
+      return Instant.now().plus(offset);
+    }
+
+    void advanceTo(Instant target) {
+      offset = Duration.between(Instant.now(), target);
+    }
+
+    void reset() {
+      offset = Duration.ZERO;
+    }
+  }
+
+  @TestConfiguration
+  static class OffsetClockConfig {
+    @Bean
+    @Primary
+    OffsetClock offsetClock() {
+      return new OffsetClock();
+    }
+  }
+
+  @Autowired private OffsetClock offsetClock;
+  @Autowired private PromotionService promotions;
+  @Autowired private BillingJobService billingJob;
+  @Autowired private DirectPaymentService directPayment;
+  @Autowired private FlatRatePaidConversionService conversions;
+  @Autowired private StubPaymentGateway paymentGateway;
+
+  @Autowired
+  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+
+  @AfterEach
+  void restoreClock() {
+    offsetClock.reset();
+    paymentGateway.reset();
+  }
 
   private static final String CONTRACT = "/api/subscriptions/flat-rate-contract";
   private static final String QUOTES = "/api/subscriptions/flat-rate-quotes";
@@ -58,6 +136,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     properties.add("sairo.billing.flat-rate-quote-acceptance-enabled", () -> true);
     properties.add("sairo.billing.launch-trial-entitlement-enabled", () -> true);
     properties.add("sairo.billing.flat-rate-contract-confirmation-enabled", () -> true);
+    properties.add("sairo.billing.flat-rate-paid-conversion-enabled", () -> true);
   }
 
   @Test
@@ -432,6 +511,243 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
       assertError(post(CONTRACT, body, session), ErrorCode.INVALID_TRANSITION);
     }
     assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+  }
+
+  @Test
+  void ownerContinuesOnThePaidContractOnlyAfterFreeEndThroughConsentFirstPaymentAndRenewal()
+      throws Exception {
+    Trial trial = issueTrial();
+    paymentGateway.reset();
+    JsonNode offer =
+        json(mockMvc.perform(get(CONTRACT).cookie(trial.session())).andReturn()).get("offer");
+    post(CONTRACT, confirmation(offer), trial.session()).andExpect(status().isOk());
+    StaffPrincipal principal = trial.owner().principal();
+    new BillingFixtures(jdbcTemplate)
+        .billingCustomerWithKey(
+            trial.officeId(),
+            "customer-key-" + trial.officeId(),
+            billingKeyCipher.encrypt("plain-billing-key-1"));
+
+    Conversion early = conversions.status(principal);
+    assertThat(early.state()).isEqualTo(State.FREE_PERIOD);
+    assertThat(early.firstPaymentRequiresExplicitAction()).isTrue();
+    assertBusiness(
+        () -> conversions.consent(principal, consentRequest(early), null),
+        ErrorCode.INVALID_TRANSITION);
+    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.INVALID_TRANSITION);
+    assertPostgresRejects(
+        () ->
+            new BillingFixtures(jdbcTemplate)
+                .consent(
+                    trial.subscriptionId(),
+                    trial.owner().user().getId(),
+                    trial.officeId(),
+                    39000,
+                    3545,
+                    39000,
+                    Instant.now()),
+        "55000",
+        "flat rate contract requires a separately approved paid route");
+
+    endFreePeriod(trial);
+    billingJob.runFirstCharges(offsetClock.instant());
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription WHERE id = ? AND status = 'PRE_PAYMENT'",
+                trial.subscriptionId()))
+        .isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.FEATURE_NOT_OPEN);
+
+    Conversion ready = conversions.status(principal);
+    assertThat(ready.state()).isEqualTo(State.READY_FOR_CONSENT);
+    assertThat(ready.cardReady()).isTrue();
+    assertThat(ready.statement()).contains("39,000원", "3,545원", "첫 결제가 성공하기 전에는");
+    assertBusiness(
+        () ->
+            conversions.consent(
+                principal,
+                new ConsentRequest(
+                    ready.contractId(),
+                    ready.termsVersion(),
+                    ready.monthlyAmountWon(),
+                    ready.vatAmountWon(),
+                    ready.memberLimit(),
+                    "0".repeat(64),
+                    true),
+                null),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
+
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      List<Callable<Conversion>> races =
+          List.of(
+              () -> conversions.consent(principal, consentRequest(ready), "race-a"),
+              () -> conversions.consent(principal, consentRequest(ready), "race-b"));
+      for (Future<Conversion> result : pool.invokeAll(races)) {
+        assertThat(result.get().state()).isEqualTo(State.CONSENTED);
+      }
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM subscription_purchase_consent")).isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(conversions.status(principal).state()).isEqualTo(State.CONSENTED);
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                "UPDATE billing_flat_rate_paid_consent SET statement_text = 'x'"),
+        "55000",
+        "flat rate paid consent is immutable");
+    long legacyConsentId =
+        jdbcTemplate.queryForObject(
+            "SELECT purchase_consent_id FROM billing_flat_rate_paid_consent", Long.class);
+    assertPostgresRejects(
+        () ->
+            new BillingFixtures(jdbcTemplate)
+                .invoice(trial.officeId(), trial.subscriptionId(), legacyConsentId)
+                .amount(100)
+                .period(offsetClock.instant(), BillingPeriods.boundary(offsetClock.instant(), 1))
+                .insert(),
+        "55000",
+        "flat rate contract requires a separately approved paid route");
+
+    paymentGateway.throwOnNextCharge(new IllegalStateException("gateway timeout"));
+    directPayment.firstPayment(principal);
+    assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'VERIFYING'"))
+        .isEqualTo(1);
+    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription WHERE id = ? AND status = 'PRE_PAYMENT'",
+                trial.subscriptionId()))
+        .isEqualTo(1);
+    String orderId =
+        jdbcTemplate.queryForObject(
+            "SELECT pg_order_id FROM billing_charge_attempt", String.class);
+    paymentGateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    billingJob.runReconciliation();
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE status = 'PAID' AND amount = 39000"
+                    + " AND purchase_consent_id = ?",
+                legacyConsentId))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription WHERE id = ? AND status = 'ACTIVE'",
+                trial.subscriptionId()))
+        .isEqualTo(1);
+    assertThat(conversions.status(principal).state()).isEqualTo(State.PAID);
+
+    Instant periodEnd =
+        jdbcTemplate
+            .queryForObject(
+                "SELECT current_period_end FROM subscription WHERE id = ?",
+                Timestamp.class,
+                trial.subscriptionId())
+            .toInstant();
+    offsetClock.advanceTo(periodEnd.plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(count("SELECT count(*) FROM billing_invoice WHERE amount = 39000")).isEqualTo(2);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE status = 'PAID' AND billing_period_start = ?",
+                Timestamp.from(periodEnd)))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription WHERE id = ? AND status = 'ACTIVE'",
+                trial.subscriptionId()))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void conversionStaysClosedForAnOfficeWithoutAValidCardOrABoundOwner() throws Exception {
+    Trial trial = issueTrial();
+    JsonNode offer =
+        json(mockMvc.perform(get(CONTRACT).cookie(trial.session())).andReturn()).get("offer");
+    post(CONTRACT, confirmation(offer), trial.session()).andExpect(status().isOk());
+    StaffPrincipal principal = trial.owner().principal();
+    endFreePeriod(trial);
+
+    Conversion noCard = conversions.status(principal);
+    assertThat(noCard.state()).isEqualTo(State.CARD_REQUIRED);
+    assertBusiness(
+        () -> conversions.consent(principal, consentRequest(noCard), null),
+        ErrorCode.PAYMENT_METHOD_REQUIRED);
+
+    jdbcTemplate.update(
+        "INSERT INTO billing_customer (office_id, toss_customer_key, billing_key_encrypted,"
+            + " billing_key_registered_at, card_issuer, card_last4)"
+            + " VALUES (?, ?, ?, now(), 'card', '1234')",
+        trial.officeId(),
+        "unknown-origin-" + trial.officeId(),
+        billingKeyCipher.encrypt("plain-billing-key-1"));
+    Conversion unknownOrigin = conversions.status(principal);
+    assertThat(unknownOrigin.cardReady()).isFalse();
+    assertBusiness(
+        () -> conversions.consent(principal, consentRequest(unknownOrigin), null),
+        ErrorCode.PAYMENT_METHOD_REQUIRED);
+
+    var stranger = staff(OfficeMembershipRole.OWNER);
+    assertBusiness(
+        () -> conversions.consent(stranger.principal(), consentRequest(unknownOrigin), null),
+        ErrorCode.INVALID_TRANSITION);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  private void endFreePeriod(Trial trial) {
+    for (int step = 0; step < 12; step++) {
+      String status =
+          jdbcTemplate.queryForObject(
+              "SELECT status FROM promotion_grant WHERE office_id = ?",
+              String.class,
+              trial.officeId());
+      if ("CONVERSION_PENDING".equals(status)) {
+        return;
+      }
+      Instant next =
+          jdbcTemplate
+              .queryForObject(
+                  "SELECT next_period_start FROM promotion_grant WHERE office_id = ?",
+                  Timestamp.class,
+                  trial.officeId())
+              .toInstant();
+      Instant at = next.plusSeconds(60);
+      offsetClock.advanceTo(at);
+      promotions.runDue(at);
+    }
+    assertThat(
+            count(
+                "SELECT count(*) FROM promotion_grant WHERE office_id = ?"
+                    + " AND status = 'CONVERSION_PENDING'",
+                trial.officeId()))
+        .isEqualTo(1);
+  }
+
+  private static ConsentRequest consentRequest(Conversion conversion) {
+    return new ConsentRequest(
+        conversion.contractId(),
+        conversion.termsVersion(),
+        conversion.monthlyAmountWon(),
+        conversion.vatAmountWon(),
+        conversion.memberLimit(),
+        conversion.statementHash(),
+        true);
+  }
+
+  private static void assertBusiness(ThrowingCallable operation, ErrorCode code) {
+    assertThatThrownBy(operation)
+        .isInstanceOfSatisfying(
+            BusinessException.class, failure -> assertThat(failure.getErrorCode()).isEqualTo(code));
   }
 
   private long prePaymentSubscription(long officeId, Instant since) {

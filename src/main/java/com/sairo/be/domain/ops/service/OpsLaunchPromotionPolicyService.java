@@ -106,8 +106,10 @@ public class OpsLaunchPromotionPolicyService {
                     """
             INSERT INTO billing_launch_promotion_policy_revision
                 (action, effective_at, joined_from, joined_through, free_months,
-                 evidence_reference, proposed_by_operator_id)
-            VALUES (:action, :effective, :from, :through, :months, :evidence, :actor)
+                 evidence_reference, public_title, public_description, internal_description,
+                 capacity, proposed_by_operator_id)
+            VALUES (:action, :effective, :from, :through, :months, :evidence, :publicTitle,
+                    :publicDescription, :internalDescription, :capacity, :actor)
             RETURNING id
             """),
                 input)
@@ -116,6 +118,38 @@ public class OpsLaunchPromotionPolicyService {
             .single();
     audit.insert(actor, "LAUNCH_PROMOTION_POLICY_PROPOSED", TARGET_TYPE, id, null, clock.instant());
     return read(actor, id);
+  }
+
+  @Transactional(readOnly = true)
+  public Issuance issuance(long actor, long id) {
+    PolicyView policy = read(actor, id);
+    if (policy.status() != Status.APPROVED) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    return jdbc.sql(
+            """
+            SELECT count(*) AS recorded,
+                   count(*) FILTER (WHERE e.status = 'ACTIVATED') AS activated,
+                   count(t.office_id) AS trials
+              FROM billing_launch_promotion_enrollment e
+              LEFT JOIN billing_launch_trial_entitlement t ON t.office_id = e.office_id
+             WHERE e.policy_revision_id = :id
+            """)
+        .param("id", id)
+        .query(
+            (rs, row) -> {
+              long recorded = rs.getLong("recorded");
+              return new Issuance(
+                  id,
+                  policy.capacity(),
+                  policy.capacity() == null
+                      ? null
+                      : (int) Math.max(0, policy.capacity() - recorded),
+                  recorded,
+                  rs.getLong("activated"),
+                  rs.getLong("trials"));
+            })
+        .single();
   }
 
   @Transactional
@@ -227,9 +261,21 @@ public class OpsLaunchPromotionPolicyService {
         || input.freeCalendarMonths() < 1
         || input.freeCalendarMonths() > 120
         || input.evidenceReference() == null
-        || !EVIDENCE.matcher(input.evidenceReference()).matches()) {
+        || !EVIDENCE.matcher(input.evidenceReference()).matches()
+        || tooLong(input.publicTitle(), 80)
+        || tooLong(input.publicDescription(), 500)
+        || tooLong(input.internalDescription(), 1000)
+        || (input.capacity() != null && (input.capacity() < 1 || input.capacity() > 100000))) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
+  }
+
+  private static boolean tooLong(String value, int max) {
+    return value != null && (value.strip().length() > max || hasControl(value));
+  }
+
+  private static boolean hasControl(String value) {
+    return value.chars().anyMatch(c -> Character.isISOControl(c) && c != '\n');
   }
 
   private JdbcClient.StatementSpec bind(JdbcClient.StatementSpec sql, PolicyInput input) {
@@ -238,7 +284,15 @@ public class OpsLaunchPromotionPolicyService {
         .param("from", input.joinedFrom())
         .param("through", input.joinedThrough())
         .param("months", input.freeCalendarMonths())
-        .param("evidence", input.evidenceReference());
+        .param("evidence", input.evidenceReference())
+        .param("publicTitle", blankToNull(input.publicTitle()))
+        .param("publicDescription", blankToNull(input.publicDescription()))
+        .param("internalDescription", blankToNull(input.internalDescription()))
+        .param("capacity", input.capacity(), java.sql.Types.INTEGER);
+  }
+
+  private static String blankToNull(String value) {
+    return value == null || value.isBlank() ? null : value.strip();
   }
 
   private PolicyView map(ResultSet rs, int row) throws SQLException {
@@ -252,6 +306,10 @@ public class OpsLaunchPromotionPolicyService {
         rs.getDate("joined_through").toLocalDate(),
         rs.getInt("free_months"),
         rs.getString("evidence_reference"),
+        rs.getString("public_title"),
+        rs.getString("public_description"),
+        rs.getString("internal_description"),
+        rs.getObject("capacity", Integer.class),
         rs.getTimestamp("proposed_at").toInstant(),
         approved == null ? null : approved.toInstant(),
         rs.getObject("proposed_by_operator_id", Long.class),
@@ -283,7 +341,19 @@ public class OpsLaunchPromotionPolicyService {
       LocalDate joinedFrom,
       LocalDate joinedThrough,
       int freeCalendarMonths,
-      String evidenceReference) {}
+      String evidenceReference,
+      String publicTitle,
+      String publicDescription,
+      String internalDescription,
+      Integer capacity) {}
+
+  public record Issuance(
+      long policyId,
+      Integer capacity,
+      Integer remainingCapacity,
+      long recorded,
+      long activated,
+      long trialsIssued) {}
 
   public record PolicyList(PolicyView current, List<PolicyView> revisions) {}
 
@@ -296,13 +366,26 @@ public class OpsLaunchPromotionPolicyService {
       LocalDate joinedThrough,
       int freeCalendarMonths,
       String evidenceReference,
+      String publicTitle,
+      String publicDescription,
+      String internalDescription,
+      Integer capacity,
       Instant proposedAt,
       Instant approvedAt,
       Long proposedByOperatorId,
       Long approvedByOperatorId) {
     public PolicyInput input() {
       return new PolicyInput(
-          action, effectiveAt, joinedFrom, joinedThrough, freeCalendarMonths, evidenceReference);
+          action,
+          effectiveAt,
+          joinedFrom,
+          joinedThrough,
+          freeCalendarMonths,
+          evidenceReference,
+          publicTitle,
+          publicDescription,
+          internalDescription,
+          capacity);
     }
 
     @JsonIgnore
