@@ -4,10 +4,12 @@ import com.sairo.be.global.support.SecurityEventLog;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -31,6 +33,8 @@ import tools.jackson.databind.exc.MismatchedInputException;
 @Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
+
+  private static final String OBJECT_NOT_IN_PREREQUISITE_STATE = "55000";
 
   @ExceptionHandler(BusinessException.class)
   public ResponseEntity<ErrorResponse> handleBusinessException(
@@ -71,6 +75,25 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
               violation.getMessage()));
     }
     return respond(BusinessException.withFieldErrors(ErrorCode.INVALID_REQUEST, items));
+  }
+
+  /**
+   * DB 규칙(트리거)이 현재 상태를 이유로 거절한 경우(SQLSTATE 55000)는 서버 오류가 아니라 상태 충돌이다. 예: 중지된 특별 발급에 대상 제안을 넣는 경우.
+   * 그 밖의 DB 오류는 기존대로 500으로 처리한다.
+   */
+  @ExceptionHandler(DataAccessException.class)
+  public ResponseEntity<ErrorResponse> handleDataAccess(DataAccessException exception) {
+    for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SQLException sql
+          && OBJECT_NOT_IN_PREREQUISITE_STATE.equals(sql.getSQLState())) {
+        log.warn("DB 규칙이 현재 상태를 이유로 거절했다. traceId={}", TraceIds.currentOrNew());
+        return respond(ErrorCode.INVALID_TRANSITION);
+      }
+      if (cause.getCause() == cause) {
+        break;
+      }
+    }
+    return handleUnexpected(exception);
   }
 
   @ExceptionHandler(Exception.class)
