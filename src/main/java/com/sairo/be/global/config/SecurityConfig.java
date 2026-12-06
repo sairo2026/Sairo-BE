@@ -51,11 +51,14 @@ public class SecurityConfig {
       HttpSecurity http,
       ErrorResponseWriter errorResponseWriter,
       Clock clock,
+      DatabaseRuntimeMode databaseRuntimeMode,
       @Value("${kakao.admin-key:}") String kakaoAdminKey)
       throws Exception {
     return http.authorizeHttpRequests(
             authorize ->
                 authorize
+                    .requestMatchers(databaseRuntimeMode.blockedRequests())
+                    .denyAll()
                     .requestMatchers("/actuator/health", "/actuator/health/**")
                     .permitAll()
                     .requestMatchers("/api/**")

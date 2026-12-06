@@ -25,6 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class OpsLaunchPromotionTargetService {
 
   private static final String TARGET_TYPE = "LAUNCH_PROMOTION_TARGET";
+  private static final String TARGET_RECONFIRMED = "LAUNCH_PROMOTION_TARGET_RECONFIRMED";
   private static final Pattern EVIDENCE_REFERENCE =
       Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,199}");
 
@@ -86,13 +87,18 @@ public class OpsLaunchPromotionTargetService {
     return jdbc.sql(
             """
             SELECT id, policy_version, offer, proposed_at, approved_at
-              FROM billing_launch_promotion_target
+              FROM billing_launch_promotion_target t
              WHERE id = :id AND policy_version = :policyVersion
-               AND (:canReview OR proposed_by_operator_id = :actor)
+               AND (:canReview OR proposed_by_operator_id = :actor OR :actor =
+                    (SELECT l.operator_account_id FROM ops_audit_log l
+                     WHERE l.target_type = :targetType AND l.target_id = t.id AND l.action_type = :action
+                     ORDER BY l.id DESC LIMIT 1))
             """)
         .param("id", targetId)
         .param("policyVersion", LaunchPromotionEnrollmentService.POLICY_VERSION)
         .param("canReview", canReview)
+        .param("targetType", TARGET_TYPE)
+        .param("action", TARGET_RECONFIRMED)
         .param("actor", operatorId)
         .query(this::mapView)
         .optional()
@@ -103,27 +109,15 @@ public class OpsLaunchPromotionTargetService {
   public TargetView approve(
       long operatorId, long targetId, TargetIdentity confirmedIdentity, HttpSession session) {
     requireStepUpRole(operatorId, OperatorRole.BILLING, session);
-    ApprovalState state =
-        jdbc.sql(
-                """
-                SELECT proposed_by_operator_id, approved_at IS NOT NULL AS approved
-                  FROM billing_launch_promotion_target
-                 WHERE id = :id AND policy_version = :policyVersion
-                   FOR UPDATE
-                """)
-            .param("id", targetId)
-            .param("policyVersion", LaunchPromotionEnrollmentService.POLICY_VERSION)
-            .query(
-                (rs, rowNum) ->
-                    new ApprovalState(
-                        rs.getLong("proposed_by_operator_id"), rs.getBoolean("approved")))
-            .optional()
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    if (state.proposerId() == operatorId) {
+    ApprovalState state = lockApprovalState(targetId);
+    if (state.proposerId() == operatorId || state.currentProposerId() == operatorId) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     if (state.approved()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (!accounts.isActiveWithRole(state.currentProposerId(), OperatorRole.OPS)) {
+      throw new BusinessException(ErrorCode.APPROVAL_INVALIDATED);
     }
 
     TargetView approved =
@@ -152,6 +146,70 @@ public class OpsLaunchPromotionTargetService {
         null,
         clock.instant());
     return approved;
+  }
+
+  @Transactional
+  public TargetView reconfirm(
+      long operatorId, long targetId, TargetIdentity confirmedIdentity, HttpSession session) {
+    requireStepUpRole(operatorId, OperatorRole.OPS, session);
+    ApprovalState state = lockApprovalState(targetId);
+    if (state.approved()
+        || accounts.isActiveWithRole(state.currentProposerId(), OperatorRole.OPS)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    TargetView proposal =
+        bindIdentity(
+                jdbc.sql(
+                    """
+                    SELECT id, policy_version, offer, proposed_at, approved_at
+                      FROM billing_launch_promotion_target
+                     WHERE id = :id AND policy_version = :policyVersion
+                       AND registration_authority = :authority AND real_estate_license_number = :license
+                       AND offer = :offer AND evidence_reference = :evidence
+                    """),
+                confirmedIdentity)
+            .param("id", targetId)
+            .query(this::mapView)
+            .optional()
+            .orElseThrow(() -> new BusinessException(ErrorCode.APPROVAL_INVALIDATED));
+    auditLog.insert(operatorId, TARGET_RECONFIRMED, TARGET_TYPE, targetId, null, clock.instant());
+    return proposal;
+  }
+
+  private ApprovalState lockApprovalState(long targetId) {
+    jdbc.sql(
+            """
+            SELECT id FROM billing_launch_promotion_target
+             WHERE id = :id AND policy_version = :policyVersion FOR UPDATE
+            """)
+        .param("id", targetId)
+        .param("policyVersion", LaunchPromotionEnrollmentService.POLICY_VERSION)
+        .query(Long.class)
+        .optional()
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    return jdbc.sql(
+            """
+            SELECT t.proposed_by_operator_id, t.approved_at IS NOT NULL AS approved,
+                   COALESCE(
+                     (SELECT l.operator_account_id FROM ops_audit_log l
+                       WHERE l.target_type = :targetType AND l.target_id = t.id AND l.action_type = :action
+                       ORDER BY l.id DESC LIMIT 1),
+                     t.proposed_by_operator_id) AS current_proposer_id
+              FROM billing_launch_promotion_target t
+             WHERE t.id = :id AND t.policy_version = :policyVersion
+            """)
+        .param("id", targetId)
+        .param("policyVersion", LaunchPromotionEnrollmentService.POLICY_VERSION)
+        .param("targetType", TARGET_TYPE)
+        .param("action", TARGET_RECONFIRMED)
+        .query(
+            (rs, rowNum) ->
+                new ApprovalState(
+                    rs.getLong("proposed_by_operator_id"),
+                    rs.getLong("current_proposer_id"),
+                    rs.getBoolean("approved")))
+        .optional()
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
   private void requireStepUpRole(long operatorId, OperatorRole role, HttpSession session) {
@@ -218,5 +276,5 @@ public class OpsLaunchPromotionTargetService {
       Instant proposedAt,
       Instant approvedAt) {}
 
-  private record ApprovalState(long proposerId, boolean approved) {}
+  private record ApprovalState(long proposerId, long currentProposerId, boolean approved) {}
 }

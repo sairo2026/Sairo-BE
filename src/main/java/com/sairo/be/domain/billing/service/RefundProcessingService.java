@@ -14,12 +14,15 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
-import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.CancelCommand;
 import com.sairo.be.global.port.PaymentGateway.CancelRecord;
 import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PaymentGateway.TransactionSnapshot;
+import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.port.PgAccess;
+import com.sairo.be.global.port.PgProvenance;
+import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TokenGenerator;
 import java.math.BigInteger;
@@ -75,7 +78,7 @@ public class RefundProcessingService {
   private final RefundRequestRepository refundRepository;
   private final BillingInvoiceRepository invoiceRepository;
   private final BillingChargeAttemptRepository attemptRepository;
-  private final PaymentGateway paymentGateway;
+  private final PaymentGatewayRouter paymentGatewayRouter;
   private final TokenGenerator tokenGenerator;
   private final AdvisoryLock advisoryLock;
   private final TransactionTemplate transactionTemplate;
@@ -86,7 +89,7 @@ public class RefundProcessingService {
       RefundRequestRepository refundRepository,
       BillingInvoiceRepository invoiceRepository,
       BillingChargeAttemptRepository attemptRepository,
-      PaymentGateway paymentGateway,
+      PaymentGatewayRouter paymentGatewayRouter,
       TokenGenerator tokenGenerator,
       AdvisoryLock advisoryLock,
       TransactionTemplate transactionTemplate,
@@ -95,7 +98,7 @@ public class RefundProcessingService {
     this.refundRepository = refundRepository;
     this.invoiceRepository = invoiceRepository;
     this.attemptRepository = attemptRepository;
-    this.paymentGateway = paymentGateway;
+    this.paymentGatewayRouter = paymentGatewayRouter;
     this.tokenGenerator = tokenGenerator;
     this.advisoryLock = advisoryLock;
     this.transactionTemplate = transactionTemplate;
@@ -206,10 +209,11 @@ public class RefundProcessingService {
     if (prepared.command() == null) {
       return confirmVerifying(refundId);
     }
-    return transactionTemplate.execute(status -> sendAndApply(refundId, prepared.command()));
+    return transactionTemplate.execute(
+        status -> sendAndApply(refundId, prepared.route(), prepared.command()));
   }
 
-  private RefundRequest sendAndApply(long refundId, CancelCommand command) {
+  private RefundRequest sendAndApply(long refundId, PgRoute route, CancelCommand command) {
     RefundRequest refund = lockedRefund(refundId);
     if (refund.getStatus() != RefundStatus.PROCESSING
         || !command.idempotencyKey().equals(refund.getPgIdempotencyKey())) {
@@ -218,7 +222,7 @@ public class RefundProcessingService {
     }
     PaymentResult result;
     try {
-      result = paymentGateway.cancel(command);
+      result = route.gateway().cancel(command);
       if (result.status() == PaymentStatus.VERIFYING) {
         log.warn("환불 취소 결과가 확정되지 않아 확인 중으로 둡니다. refundId={} reason=pg_undetermined", refundId);
       }
@@ -245,7 +249,7 @@ public class RefundProcessingService {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     if (status == RefundStatus.VERIFYING) {
-      return new Prepared(null);
+      return new Prepared(null, null);
     }
     if (status == RefundStatus.APPROVED) {
       if (refundRepository.existsByInvoiceIdAndStatusInAndIdNot(
@@ -260,15 +264,22 @@ public class RefundProcessingService {
         throw new BusinessException(ErrorCode.INVALID_TRANSITION);
       }
     }
-    String paymentKey =
+    BillingChargeAttempt paid =
         attemptRepository
             .findFirstByInvoiceIdAndResultOrderByAttemptNoDesc(
                 refund.getInvoiceId(), AttemptResult.SUCCESS)
-            .map(BillingChargeAttempt::getPgTransactionId)
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
+    String paymentKey = paid.getPgTransactionId();
+    PgRoute route = paymentGatewayRouter.forRecorded(paid.provenance(), PgAccess.REVERSE);
+    if (!route.isUsable()) {
+      log.warn(
+          "결제 출처와 맞는 자격증명이 없어 PG 취소를 보내지 않습니다. refundId={} reason={}", refundId, route.decision());
+      throw new BusinessException(ErrorCode.REFUND_VERIFICATION_PENDING);
+    }
     refund.beginProcessing(tokenGenerator.uuid(), clock.instant().truncatedTo(ChronoUnit.MICROS));
     refundRepository.saveAndFlush(refund);
     return new Prepared(
+        route,
         new CancelCommand(
             paymentKey,
             cancelReason(refund.getId(), refund.getPgIdempotencyKey()),
@@ -318,24 +329,25 @@ public class RefundProcessingService {
    * 실패했거나 확인 중이 아니면 아무것도 바꾸지 않는다.
    */
   public RefundRequest confirmVerifying(long refundId) {
-    Optional<String> orderId =
+    Optional<PaidOrder> order =
         transactionTemplate.execute(
             status -> {
               RefundRequest refund = lockedRefund(refundId);
               if (refund.getStatus() != RefundStatus.VERIFYING) {
-                return Optional.<String>empty();
+                return Optional.<PaidOrder>empty();
               }
               return attemptRepository
                   .findFirstByInvoiceIdAndResultOrderByAttemptNoDesc(
                       refund.getInvoiceId(), AttemptResult.SUCCESS)
-                  .map(BillingChargeAttempt::getPgOrderId);
+                  .filter(attempt -> attempt.getPgOrderId() != null)
+                  .map(attempt -> new PaidOrder(attempt.getPgOrderId(), attempt.provenance()));
             });
-    if (orderId == null || orderId.isEmpty()) {
+    if (order == null || order.isEmpty()) {
       return find(refundId);
     }
     TransactionSnapshot snapshot;
     try {
-      snapshot = paymentGateway.lookup(orderId.get());
+      snapshot = paymentGatewayRouter.lookup(order.get().orderId(), order.get().provenance());
     } catch (RuntimeException e) {
       log.warn(
           "확인 중 환불의 결제 조회에 실패했습니다. refundId={} reason={}", refundId, e.getClass().getSimpleName());
@@ -479,7 +491,7 @@ public class RefundProcessingService {
    */
   public PgCheckResult reopenAfterPgCheck(long refundId, PgCheckAudit audit) {
     ResendTarget target = transactionTemplate.execute(status -> reopenTarget(refundId));
-    TransactionSnapshot snapshot = lookupOrNull(target.orderId(), refundId);
+    TransactionSnapshot snapshot = lookupOrNull(target.order(), refundId);
     return transactionTemplate.execute(status -> applyReopen(refundId, target, snapshot, audit));
   }
 
@@ -559,7 +571,7 @@ public class RefundProcessingService {
       return null;
     }
     TransactionSnapshot snapshot =
-        target.otherUnsettled() ? null : lookupOrNull(target.orderId(), refundId);
+        target.otherUnsettled() ? null : lookupOrNull(target.order(), refundId);
     return transactionTemplate.execute(
         status -> {
           RefundRequest refund = lockedRefund(refundId);
@@ -594,23 +606,24 @@ public class RefundProcessingService {
   }
 
   private ResendTarget resendTarget(RefundRequest refund) {
-    String orderId =
+    PaidOrder order =
         attemptRepository
             .findFirstByInvoiceIdAndResultOrderByAttemptNoDesc(
                 refund.getInvoiceId(), AttemptResult.SUCCESS)
-            .map(BillingChargeAttempt::getPgOrderId)
+            .filter(attempt -> attempt.getPgOrderId() != null)
+            .map(attempt -> new PaidOrder(attempt.getPgOrderId(), attempt.provenance()))
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
     return new ResendTarget(
-        orderId,
+        order,
         refund.getPgIdempotencyKey(),
         refundRepository.sumCompleted(refund.getInvoiceId()),
         refundRepository.existsByInvoiceIdAndStatusInAndIdNot(
             refund.getInvoiceId(), UNSETTLED, refund.getId()));
   }
 
-  private TransactionSnapshot lookupOrNull(String orderId, long refundId) {
+  private TransactionSnapshot lookupOrNull(PaidOrder order, long refundId) {
     try {
-      return paymentGateway.lookup(orderId);
+      return paymentGatewayRouter.lookup(order.orderId(), order.provenance());
     } catch (RuntimeException e) {
       log.warn(
           "환불 재처리 전 PG 조회에 실패했습니다. refundId={} reason={}", refundId, e.getClass().getSimpleName());
@@ -805,10 +818,12 @@ public class RefundProcessingService {
   }
 
   private record ResendTarget(
-      String orderId, String idempotencyKey, long completed, boolean otherUnsettled) {}
+      PaidOrder order, String idempotencyKey, long completed, boolean otherUnsettled) {}
+
+  private record PaidOrder(String orderId, PgProvenance provenance) {}
 
   /** 수동 완료한 환불과 닫기 전 상태다. 닫기 전 상태는 감사 기록에 쓴다. */
   public record ManualResolution(RefundRequest refund, RefundStatus previousStatus) {}
 
-  private record Prepared(CancelCommand command) {}
+  private record Prepared(PgRoute route, CancelCommand command) {}
 }

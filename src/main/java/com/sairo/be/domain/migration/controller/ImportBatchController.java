@@ -77,7 +77,8 @@ public class ImportBatchController {
 
   @Operation(
       summary = "이전 파일 업로드",
-      description = "XLS·XLSX·CSV, 최대 20MB, 시트당 1만 행·100열. 수식·매크로·외부 링크는 실행하지 않고 저장된 값만 읽는다.")
+      description =
+          "XLS·XLSX·CSV, 최대 20MB, 시트 50개, 시트당 1만 행·100열, 셀당 32,767자. 수식·매크로·외부 링크는 실행하지 않고 저장된 값만 읽는다.")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
   @RequiresAccess(AccessPermission.OWNER)

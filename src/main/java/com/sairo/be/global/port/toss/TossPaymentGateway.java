@@ -2,6 +2,9 @@ package com.sairo.be.global.port.toss;
 
 import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.PaymentGatewayUnavailableException;
+import com.sairo.be.global.port.PgEnvironment;
+import com.sairo.be.global.port.PgProvenance;
+import com.sairo.be.global.support.HmacSupport;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -55,6 +58,7 @@ public class TossPaymentGateway implements PaymentGateway {
   private final String authorization;
   private final Duration requestTimeout;
   private final Duration approvalTimeout;
+  private final PgProvenance provenance;
 
   public TossPaymentGateway(TossProperties properties, ObjectMapper objectMapper) {
     if (properties.secretKey() == null
@@ -64,6 +68,11 @@ public class TossPaymentGateway implements PaymentGateway {
               + "routing by the recorded payment environment and merchant.");
     }
     this.objectMapper = objectMapper;
+    this.provenance =
+        new PgProvenance(
+            PgEnvironment.TEST,
+            properties.merchantId(),
+            HmacSupport.sha256Hex("sairo:toss-credential:" + properties.secretKey()));
     this.baseUrl = stripTrailingSlash(properties.baseUrl());
     this.authorization =
         "Basic "
@@ -73,6 +82,11 @@ public class TossPaymentGateway implements PaymentGateway {
     this.approvalTimeout = orDefault(properties.approvalTimeout(), Duration.ofSeconds(65));
     this.connectTimeout = orDefault(properties.connectTimeout(), Duration.ofSeconds(5));
     this.httpClient = HttpClient.newBuilder().connectTimeout(connectTimeout).build();
+  }
+
+  @Override
+  public PgProvenance provenance() {
+    return provenance;
   }
 
   @Override
@@ -97,7 +111,8 @@ public class TossPaymentGateway implements PaymentGateway {
     if (number.isBlank()) {
       number = reply.body().path("cardNumber").asString("");
     }
-    return new BillingKeyResult(reply.body().path("billingKey").asString(), issuer, number);
+    return new BillingKeyResult(
+        reply.body().path("billingKey").asString(), issuer, number, merchantId(reply.body()));
   }
 
   @Override
@@ -130,9 +145,14 @@ public class TossPaymentGateway implements PaymentGateway {
       String paymentKey = reply.body().path("paymentKey").asString(null);
       if ("DONE".equals(reply.body().path("status").asString(""))) {
         return new PaymentResult(
-            PaymentStatus.SUCCEEDED, paymentKey, null, receiptUrl(reply.body()));
+            PaymentStatus.SUCCEEDED,
+            paymentKey,
+            null,
+            receiptUrl(reply.body()),
+            merchantId(reply.body()));
       }
-      return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null);
+      return new PaymentResult(
+          PaymentStatus.VERIFYING, paymentKey, null, null, merchantId(reply.body()));
     }
     return failureOrVerifying("charge", reply, null);
   }
@@ -149,9 +169,14 @@ public class TossPaymentGateway implements PaymentGateway {
       String paymentKey = reply.body().path("paymentKey").asString(command.paymentKey());
       if ("DONE".equals(reply.body().path("status").asString(""))) {
         return new PaymentResult(
-            PaymentStatus.SUCCEEDED, paymentKey, null, receiptUrl(reply.body()));
+            PaymentStatus.SUCCEEDED,
+            paymentKey,
+            null,
+            receiptUrl(reply.body()),
+            merchantId(reply.body()));
       }
-      return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null);
+      return new PaymentResult(
+          PaymentStatus.VERIFYING, paymentKey, null, null, merchantId(reply.body()));
     }
     if ("ALREADY_PROCESSED_PAYMENT".equals(reply.code(""))) {
       return inquire(command.orderId());
@@ -198,13 +223,15 @@ public class TossPaymentGateway implements PaymentGateway {
     }
     String status = reply.body().path("status").asString("");
     String paymentKey = reply.body().path("paymentKey").asString(null);
+    String merchantId = merchantId(reply.body());
     if ("DONE".equals(status)) {
-      return new PaymentResult(PaymentStatus.SUCCEEDED, paymentKey, null, receiptUrl(reply.body()));
+      return new PaymentResult(
+          PaymentStatus.SUCCEEDED, paymentKey, null, receiptUrl(reply.body()), merchantId);
     }
     if (FAILED_PAYMENT_STATUSES.contains(status)) {
-      return new PaymentResult(PaymentStatus.FAILED, paymentKey, status);
+      return new PaymentResult(PaymentStatus.FAILED, paymentKey, status, null, merchantId);
     }
-    return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null);
+    return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null, null, merchantId);
   }
 
   @Override
@@ -419,6 +446,11 @@ public class TossPaymentGateway implements PaymentGateway {
 
   private static String encode(String segment) {
     return URLEncoder.encode(segment, StandardCharsets.UTF_8).replace("+", "%20");
+  }
+
+  private static String merchantId(JsonNode body) {
+    String value = body.path("mId").asString("");
+    return value.isBlank() || value.length() > 100 ? null : value;
   }
 
   private static String receiptUrl(JsonNode payment) {

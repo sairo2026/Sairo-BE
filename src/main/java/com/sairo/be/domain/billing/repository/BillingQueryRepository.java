@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -307,6 +308,124 @@ public class BillingQueryRepository {
         .query(Boolean.class)
         .single();
   }
+
+  public boolean hasFlatRateContract(long officeId) {
+    return jdbcClient
+        .sql("SELECT EXISTS (SELECT 1 FROM billing_flat_rate_contract WHERE office_id = :office)")
+        .param("office", officeId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean latestConsentIsFlatRatePaid(long subscriptionId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM subscription_purchase_consent c
+                 WHERE c.id = (SELECT max(x.id) FROM subscription_purchase_consent x
+                                WHERE x.subscription_id = :subscription)
+                   AND c.agreed
+                   AND EXISTS (SELECT 1 FROM billing_flat_rate_paid_consent p
+                                WHERE p.purchase_consent_id = c.id))
+            """)
+        .param("subscription", subscriptionId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean hasFlatRatePaidConsent(long officeId) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM billing_flat_rate_paid_consent WHERE office_id ="
+                + " :office)")
+        .param("office", officeId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean isFlatRatePaidConsent(Long purchaseConsentId) {
+    if (purchaseConsentId == null) {
+      return false;
+    }
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM billing_flat_rate_paid_consent WHERE purchase_consent_id"
+                + " = :consent)")
+        .param("consent", purchaseConsentId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean flatRateChargeOpen(long officeId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM billing_flat_rate_contract c
+                 WHERE c.office_id = :office
+                   AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION'
+                        OR billing_general_first_paid_open(c.office_id)))
+            """)
+        .param("office", officeId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean flatRatePaidConsentChargeable(long purchaseConsentId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM billing_flat_rate_paid_consent pc
+                  JOIN billing_flat_rate_contract c ON c.id = pc.contract_id
+                  JOIN billing_customer bc ON bc.office_id = pc.office_id
+                 WHERE pc.purchase_consent_id = :consent
+                   AND bc.billing_key_encrypted IS NOT NULL
+                   AND bc.billing_key_pg_environment = pc.billing_key_environment
+                   AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION'
+                        OR billing_general_first_paid_open(c.office_id)))
+            """)
+        .param("consent", purchaseConsentId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public Optional<FlatRateTerms> findFlatRateTerms(long officeId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT id, kind, plan_code, price_revision, member_limit, monthly_amount_won,
+                   vat_amount_won, vat_rate_bp, terms_version
+              FROM billing_flat_rate_contract WHERE office_id = :office
+             ORDER BY (kind = 'LAUNCH_TRIAL_CONTINUATION') DESC, id LIMIT 1
+            """)
+        .param("office", officeId)
+        .query(
+            (rs, row) ->
+                new FlatRateTerms(
+                    rs.getObject("id", UUID.class),
+                    rs.getString("kind"),
+                    rs.getString("plan_code"),
+                    rs.getInt("price_revision"),
+                    rs.getInt("member_limit"),
+                    rs.getLong("monthly_amount_won"),
+                    rs.getLong("vat_amount_won"),
+                    rs.getInt("vat_rate_bp"),
+                    rs.getString("terms_version")))
+        .optional();
+  }
+
+  public record FlatRateTerms(
+      UUID contractId,
+      String kind,
+      String planCode,
+      int priceRevision,
+      int memberLimit,
+      long monthlyAmountWon,
+      long vatAmountWon,
+      int vatRateBp,
+      String termsVersion) {}
 
   public Optional<TrialEventRow> findActiveGeneralTrialEvent(Instant now) {
     return jdbcClient

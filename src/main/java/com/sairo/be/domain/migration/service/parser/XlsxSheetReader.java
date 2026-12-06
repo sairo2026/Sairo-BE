@@ -1,10 +1,16 @@
 package com.sairo.be.domain.migration.service.parser;
 
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import org.apache.poi.openxml4j.opc.OPCPackage;
+import org.apache.poi.openxml4j.util.ZipSecureFile;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.DateUtil;
 import org.apache.poi.ss.util.CellReference;
@@ -15,18 +21,27 @@ import org.apache.poi.xssf.eventusermodel.XSSFSheetXMLHandler;
 import org.apache.poi.xssf.eventusermodel.XSSFSheetXMLHandler.SheetContentsHandler;
 import org.apache.poi.xssf.model.StylesTable;
 import org.apache.poi.xssf.usermodel.XSSFComment;
+import org.xml.sax.Attributes;
 import org.xml.sax.InputSource;
+import org.xml.sax.SAXException;
 import org.xml.sax.XMLReader;
 
 final class XlsxSheetReader {
 
   private static final DataFormatter RAW_FORMATTER = new RawValueFormatter();
 
+  static {
+    ZipSecureFile.setMinInflateRatio(SpreadsheetParser.MIN_INFLATE_RATIO);
+    ZipSecureFile.setMaxEntrySize(SpreadsheetParser.MAX_ZIP_ENTRY_BYTES);
+    ZipSecureFile.setMaxFileCount(SpreadsheetParser.MAX_ZIP_ENTRIES);
+  }
+
   private XlsxSheetReader() {}
 
   static void read(byte[] content, SheetCollector collector) throws Exception {
+    requireWithinBudget(content);
     try (OPCPackage pkg = OPCPackage.open(new ByteArrayInputStream(content))) {
-      ReadOnlySharedStringsTable strings = new ReadOnlySharedStringsTable(pkg);
+      ReadOnlySharedStringsTable strings = new BoundedSharedStrings(pkg);
       XSSFReader reader = new XSSFReader(pkg);
       StylesTable styles = reader.getStylesTable();
       XSSFReader.SheetIterator sheets = (XSSFReader.SheetIterator) reader.getSheetsData();
@@ -41,6 +56,56 @@ final class XlsxSheetReader {
           collector.finish(accumulator);
         }
       }
+    }
+  }
+
+  private static void requireWithinBudget(byte[] content) throws IOException {
+    byte[] buffer = new byte[8192];
+    long total = 0;
+    int entries = 0;
+    try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(content))) {
+      for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+        if (++entries > SpreadsheetParser.MAX_ZIP_ENTRIES) {
+          throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+        }
+        long size = 0;
+        for (int read = zip.read(buffer); read > 0; read = zip.read(buffer)) {
+          size += read;
+          total += read;
+          if (size > SpreadsheetParser.MAX_ZIP_ENTRY_BYTES
+              || total > SpreadsheetParser.MAX_ZIP_TOTAL_BYTES) {
+            throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+          }
+        }
+      }
+    }
+  }
+
+  private static final class BoundedSharedStrings extends ReadOnlySharedStringsTable {
+
+    private int items;
+    private long textLength;
+
+    private BoundedSharedStrings(OPCPackage pkg) throws IOException, SAXException {
+      super(pkg);
+    }
+
+    @Override
+    public void startElement(String uri, String localName, String qName, Attributes attributes)
+        throws SAXException {
+      if ("si".equals(localName) && ++items > SpreadsheetParser.MAX_SHARED_STRINGS) {
+        throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+      }
+      super.startElement(uri, localName, qName, attributes);
+    }
+
+    @Override
+    public void characters(char[] ch, int start, int length) throws SAXException {
+      textLength += length;
+      if (textLength > SpreadsheetParser.MAX_SHARED_STRING_CHARACTERS) {
+        throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+      }
+      super.characters(ch, start, length);
     }
   }
 

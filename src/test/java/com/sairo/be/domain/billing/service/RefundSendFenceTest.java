@@ -18,10 +18,13 @@ import com.sairo.be.domain.billing.repository.RefundRequestRepository;
 import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -71,6 +74,8 @@ class RefundSendFenceTest {
     when(invoiceRepository.findById(INVOICE_ID)).thenReturn(Optional.of(invoice));
     BillingChargeAttempt attempt = mock(BillingChargeAttempt.class);
     when(attempt.getPgTransactionId()).thenReturn("paykey-1");
+    when(attempt.provenance()).thenReturn(StubPaymentGateway.PROVENANCE);
+    when(paymentGateway.provenance()).thenReturn(StubPaymentGateway.PROVENANCE);
     when(attemptRepository.findFirstByInvoiceIdAndResultOrderByAttemptNoDesc(
             INVOICE_ID, AttemptResult.SUCCESS))
         .thenReturn(Optional.of(attempt));
@@ -83,7 +88,7 @@ class RefundSendFenceTest {
             refundRepository,
             invoiceRepository,
             attemptRepository,
-            paymentGateway,
+            new PaymentGatewayRouter(List.of(paymentGateway), false),
             tokenGenerator,
             mock(AdvisoryLock.class),
             transactionTemplate,

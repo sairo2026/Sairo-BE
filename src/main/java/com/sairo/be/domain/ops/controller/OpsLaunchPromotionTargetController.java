@@ -71,6 +71,17 @@ public class OpsLaunchPromotionTargetController {
     return service.approve(principal.operatorId(), targetId, body.toIdentity(), session);
   }
 
+  @Operation(summary = "비활성 운영자가 제안한 특별 혜택 대상 재확인")
+  @PostMapping("/{targetId}/reconfirm")
+  @RequiresOperatorRole(OperatorRole.OPS)
+  public TargetView reconfirm(
+      @PathVariable long targetId,
+      @Valid @RequestBody ConfirmTargetRequest body,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.reconfirm(principal.operatorId(), targetId, body.toIdentity(), session);
+  }
+
   public record ConfirmTargetRequest(
       @NotBlank @Size(max = 100) String registrationAuthority,
       @NotBlank @Size(max = 30) String realEstateLicenseNumber,

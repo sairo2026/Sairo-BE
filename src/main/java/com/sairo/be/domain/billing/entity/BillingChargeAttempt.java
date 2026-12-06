@@ -1,5 +1,7 @@
 package com.sairo.be.domain.billing.entity;
 
+import com.sairo.be.global.port.PgEnvironment;
+import com.sairo.be.global.port.PgProvenance;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -58,9 +60,30 @@ public class BillingChargeAttempt {
   @Column(name = "resolved_at")
   private Instant resolvedAt;
 
+  @Enumerated(EnumType.STRING)
+  @Column(name = "pg_environment", nullable = false, length = 10, updatable = false)
+  private PgEnvironment pgEnvironment = PgEnvironment.UNKNOWN;
+
+  @Column(name = "pg_merchant_id", length = 100, updatable = false)
+  private String pgMerchantId;
+
+  @Column(name = "pg_credential_ref", length = 100, updatable = false)
+  private String pgCredentialRef;
+
   public static BillingChargeAttempt begin(
-      Long invoiceId, int attemptNo, String pgOrderId, String idempotencyKey, Instant now) {
+      Long invoiceId,
+      int attemptNo,
+      String pgOrderId,
+      String idempotencyKey,
+      Instant now,
+      PgProvenance provenance) {
+    if (provenance == null || !provenance.isKnown()) {
+      throw new IllegalArgumentException("a charge attempt requires a known provenance");
+    }
     BillingChargeAttempt attempt = new BillingChargeAttempt();
+    attempt.pgEnvironment = provenance.environment();
+    attempt.pgMerchantId = provenance.merchantId();
+    attempt.pgCredentialRef = provenance.credentialRef();
     attempt.invoiceId = invoiceId;
     attempt.attemptNo = attemptNo;
     attempt.pgOrderId = pgOrderId;
@@ -95,6 +118,10 @@ public class BillingChargeAttempt {
     if (paymentKey != null) {
       this.pgTransactionId = paymentKey;
     }
+  }
+
+  public PgProvenance provenance() {
+    return PgProvenance.of(pgEnvironment, pgMerchantId, pgCredentialRef);
   }
 
   public boolean isInFlight() {

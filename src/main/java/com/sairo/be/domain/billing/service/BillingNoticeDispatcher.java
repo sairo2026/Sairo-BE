@@ -42,6 +42,14 @@ public class BillingNoticeDispatcher {
     return send(officeId, "TRIAL_ENDING", BillingNoticeTemplate.TRIAL_ENDING, values);
   }
 
+  /** 출시 무료 이용권의 종료 안내(TRIAL_ENDING)다. 자동 결제나 자동 전환이 없다는 문구를 쓴다. */
+  public List<Long> launchTrialEnding(Long officeId, Instant freeEndsAt, String remainingLabel) {
+    Map<String, String> values = base(officeId);
+    values.put("남은 기간", remainingLabel);
+    values.put("무료 종료 일시", format(freeEndsAt));
+    return send(officeId, "TRIAL_ENDING", BillingNoticeTemplate.LAUNCH_TRIAL_ENDING, values);
+  }
+
   /** 무료 종료 뒤 결제 준비가 안 돼 결제 전 상태로 바뀐 안내(PAYMENT)다. */
   public List<Long> prePaymentStarted(Long officeId, Instant prePaymentEndsAt) {
     Map<String, String> values = base(officeId);
@@ -87,6 +95,28 @@ public class BillingNoticeDispatcher {
       values.put("끝4자리", last4);
     }
     return send(officeId, "PAYMENT", BillingNoticeTemplate.PAYMENT_UPCOMING, values);
+  }
+
+  public List<Long> paymentUpcomingFlatRate(
+      Long officeId,
+      Instant chargeAt,
+      long amount,
+      String planName,
+      int memberLimit,
+      String cardIssuer,
+      String last4) {
+    Map<String, String> values = base(officeId);
+    values.put("결제 예정일", format(chargeAt));
+    values.put("금액", String.format("%,d", amount));
+    values.put("요금제", planName);
+    values.put("정원", String.valueOf(memberLimit));
+    if (cardIssuer != null) {
+      values.put("카드사", cardIssuer);
+    }
+    if (last4 != null) {
+      values.put("끝4자리", last4);
+    }
+    return send(officeId, "PAYMENT", BillingNoticeTemplate.PAYMENT_UPCOMING_FLAT_RATE, values);
   }
 
   /** 가격 변경 안내와 응답 기한 재안내(PLAN_CHANGED)다. 인상은 동의가 필요한 문구, 인하·동일은 안내만 하는 문구다. */

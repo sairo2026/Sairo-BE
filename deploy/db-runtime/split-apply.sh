@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+COVERED_THROUGH=60
+DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
+
+usage() {
+  echo "usage: $0 check|revoke-public|create-roles|apply|verify|rollback|disable-roles" >&2
+  exit 2
+}
+
+step="${1:-}"
+[ -n "${step}" ] || usage
+: "${PGHOST:?PGHOST is required}"
+: "${PGDATABASE:?PGDATABASE is required}"
+export PGHOST PGDATABASE
+export PGPORT="${PGPORT:-5432}"
+export PGSSLMODE="${PGSSLMODE:-require}"
+export PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-10}"
+
+psql_as() {
+  local user="$1" password="$2"
+  shift 2
+  if [ "${SAIRO_PSQL:-docker}" = "local" ]; then
+    PGUSER="${user}" PGPASSWORD="${password}" psql -X -qAt -v ON_ERROR_STOP=1 "$@" -f -
+  else
+    PGUSER="${user}" PGPASSWORD="${password}" docker run --rm -i \
+      -e PGHOST -e PGPORT -e PGDATABASE -e PGUSER -e PGPASSWORD -e PGSSLMODE -e PGCONNECT_TIMEOUT \
+      -e SAIRO_MEMBER_VERIFIER -e SAIRO_OPERATOR_VERIFIER \
+      "${DB_CHECK_IMAGE}" psql -X -qAt -v ON_ERROR_STOP=1 "$@" -f -
+  fi
+}
+
+admin() {
+  psql_as "${SAIRO_DB_ADMIN_USER:?SAIRO_DB_ADMIN_USER is required}" \
+    "${SAIRO_DB_ADMIN_PASSWORD:?SAIRO_DB_ADMIN_PASSWORD is required}"
+}
+
+migrator() {
+  psql_as "${SAIRO_DB_MIGRATOR_USER:?SAIRO_DB_MIGRATOR_USER is required}" \
+    "${SAIRO_DB_MIGRATOR_PASSWORD:?SAIRO_DB_MIGRATOR_PASSWORD is required}" "$@"
+}
+
+verify() {
+  if [ "$(migrator < "${workdir}/verify-split.sql")" != "t" ]; then
+    echo "[split] runtime roles, PUBLIC privileges or grants are not as required" >&2
+    exit 1
+  fi
+  echo "[split] runtime roles and grants verified"
+}
+
+case "${step}" in
+  check)
+    migrator < "${workdir}/report-split.sql"
+    ;;
+  revoke-public)
+    admin < "${workdir}/revoke-public.sql"
+    echo "[split] PUBLIC database CREATE/TEMP and schema public CREATE revoked"
+    ;;
+  create-roles)
+    for name in SAIRO_MEMBER_RUNTIME_PASSWORD SAIRO_OPERATOR_RUNTIME_PASSWORD; do
+      if [[ ! "${!name:-}" =~ ^[A-Za-z0-9_-]{32,}$ ]]; then
+        echo "[split] ${name} must be at least 32 characters of letters, digits, underscore or hyphen" >&2
+        exit 1
+      fi
+    done
+    SAIRO_MEMBER_VERIFIER=$(SAIRO_SCRAM_PASSWORD="${SAIRO_MEMBER_RUNTIME_PASSWORD}" python3 "${workdir}/scram_verifier.py")
+    SAIRO_OPERATOR_VERIFIER=$(SAIRO_SCRAM_PASSWORD="${SAIRO_OPERATOR_RUNTIME_PASSWORD}" python3 "${workdir}/scram_verifier.py")
+    export SAIRO_MEMBER_VERIFIER SAIRO_OPERATOR_VERIFIER
+    admin < "${workdir}/create-runtime-roles.sql"
+    unset SAIRO_MEMBER_VERIFIER SAIRO_OPERATOR_VERIFIER
+    echo "[split] runtime roles created or updated with client-side SCRAM verifiers"
+    ;;
+  apply)
+    info=$(migrator <<'SQL'
+SELECT COALESCE(max(version::int), 0),
+       count(*) FILTER (WHERE version IN ('54', '55', '56')),
+       count(*) FILTER (WHERE version = '57'),
+       count(*) FILTER (WHERE script = 'V' || version || '__operator_trusted_devices.sql')
+FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$';
+SQL
+)
+    IFS='|' read -r max_version commerce paid trusted <<<"${info}"
+    if [ "${max_version}" -lt 52 ]; then
+      echo "[split] V52 must be installed before the split grants" >&2
+      exit 1
+    fi
+    if [ "${max_version}" -gt "${COVERED_THROUGH}" ]; then
+      echo "[split] V${max_version} is newer than the reviewed grants (V${COVERED_THROUGH}); add its grant script first" >&2
+      exit 1
+    fi
+    if { [ "${max_version}" -ge 53 ] && [ "${trusted}" != 1 ]; }       || { [ "${max_version}" -ge 54 ] && [ "${commerce}" != 3 ]; }       || { [ "${max_version}" -ge 57 ] && [ "${paid}" != 1 ]; }; then
+      echo "[split] the Flyway history is missing a version the grant scripts depend on" >&2
+      exit 1
+    fi
+    migrator < "${workdir}/apply-v52.sql"
+    if [ "${trusted}" = 1 ]; then
+      migrator < "${workdir}/apply-trusted-devices.sql"
+    fi
+    if [ "${commerce}" = 3 ]; then
+      migrator < "${workdir}/apply-v54-v56.sql"
+    fi
+    if [ "${paid}" = 1 ]; then
+      migrator < "${workdir}/apply-v57.sql"
+    fi
+    migrator -v covered="${COVERED_THROUGH}" < "${workdir}/mark-split.sql"
+    verify
+    echo "[split] grants applied through V${max_version}"
+    ;;
+  verify)
+    verify
+    ;;
+  rollback)
+    migrator < "${workdir}/rollback-v52.sql"
+    migrator <<<"COMMENT ON TABLE public.flyway_schema_history IS NULL;"
+    echo "[split] runtime grants revoked and the coverage marker cleared"
+    ;;
+  disable-roles)
+    admin <<<"ALTER ROLE sairo_member_runtime NOLOGIN; ALTER ROLE sairo_operator_runtime NOLOGIN;"
+    echo "[split] runtime roles can no longer log in"
+    ;;
+  *)
+    usage
+    ;;
+esac

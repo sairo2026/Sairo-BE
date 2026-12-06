@@ -140,7 +140,9 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
     fixtures.billingCustomerWithKey(
         office, "stable-customer-key", billingKeyCipher.encrypt("active-fixture-key"));
     jdbcTemplate.update(
-        "INSERT INTO billing_pending_key_deletion (office_id, encrypted_key) VALUES (?, ?)",
+        "INSERT INTO billing_pending_key_deletion (office_id, encrypted_key, pg_environment,"
+            + " pg_merchant_id, pg_credential_ref)"
+            + " VALUES (?, ?, 'TEST', 'sairo-stub', 'sairo-stub-credential')",
         office,
         billingKeyCipher.encrypt("retiring-fixture-key"));
     doAnswer(
@@ -187,7 +189,9 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
     fixtures.billingCustomerWithKey(
         office, "stable-customer-key", billingKeyCipher.encrypt("active-fixture-key"));
     jdbcTemplate.update(
-        "INSERT INTO billing_pending_key_deletion (office_id, encrypted_key) VALUES (?, ?)",
+        "INSERT INTO billing_pending_key_deletion (office_id, encrypted_key, pg_environment,"
+            + " pg_merchant_id, pg_credential_ref)"
+            + " VALUES (?, ?, 'TEST', 'sairo-stub', 'sairo-stub-credential')",
         office,
         billingKeyCipher.encrypt("retiring-fixture-key"));
     cleanup.retryDue();
@@ -406,13 +410,37 @@ class BillingKeyIntegrationTest extends BillingIntegrationTestBase {
   }
 
   @Test
-  void 폐기_재시도는_같은_키가_현재_카드이면_결제사에_삭제를_보내지_않는다() {
+  void 출처를_기록하기_전의_폐기_대상은_결제사에_삭제를_보내지_않고_남겨_둔다() {
     TestData.Staff owner = ownerWithSubscription();
     long office = owner.office().getId();
     fixtures.billingCustomerWithKey(
         office, "stable-customer-key", billingKeyCipher.encrypt("current-fixture-key"));
     jdbcTemplate.update(
         "INSERT INTO billing_pending_key_deletion (office_id, encrypted_key) VALUES (?, ?)",
+        office,
+        billingKeyCipher.encrypt("legacy-fixture-key"));
+
+    cleanup.retryDue();
+
+    assertThat(paymentGateway.deletedBillingKeys()).isEmpty();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT pg_environment FROM billing_pending_key_deletion WHERE office_id = ?",
+                String.class,
+                office))
+        .isEqualTo("UNKNOWN");
+  }
+
+  @Test
+  void 폐기_재시도는_같은_키가_현재_카드이면_결제사에_삭제를_보내지_않는다() {
+    TestData.Staff owner = ownerWithSubscription();
+    long office = owner.office().getId();
+    fixtures.billingCustomerWithKey(
+        office, "stable-customer-key", billingKeyCipher.encrypt("current-fixture-key"));
+    jdbcTemplate.update(
+        "INSERT INTO billing_pending_key_deletion (office_id, encrypted_key, pg_environment,"
+            + " pg_merchant_id, pg_credential_ref)"
+            + " VALUES (?, ?, 'TEST', 'sairo-stub', 'sairo-stub-credential')",
         office,
         billingKeyCipher.encrypt("current-fixture-key"));
 

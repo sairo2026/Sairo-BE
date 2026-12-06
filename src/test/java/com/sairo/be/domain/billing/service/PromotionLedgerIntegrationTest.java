@@ -112,6 +112,32 @@ class PromotionLedgerIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 무료_이용권의_종료_안내는_자동_결제가_없다고_알리고_한_번만_보낸다() {
+    Seed seed = seed(1);
+
+    billingJob.runTrialEndingNotices(Instant.now());
+    billingJob.runTrialEndingNotices(Instant.now());
+
+    var messages =
+        jdbcTemplate.queryForList(
+            "SELECT message FROM notification WHERE notification_type = 'TRIAL_ENDING'",
+            String.class);
+    assertThat(messages).hasSize(1);
+    assertThat(messages.get(0))
+        .startsWith("무료 이용이 ")
+        .contains("자동 결제되지 않으며")
+        .doesNotContain("결제 준비를 확인");
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM subscription WHERE id = ?",
+                String.class,
+                seed.subscriptionId()))
+        .isEqualTo("TRIAL");
+  }
+
+  @Test
   void 월말_기준일로_24개월을_건너뛰어도_매월_한_건만_기록하고_원래_31일로_복귀한다() {
     Instant anchor = Instant.parse("2027-01-31T05:30:00Z"); // KST 14:30
     Seed seed = seed(24, anchor);

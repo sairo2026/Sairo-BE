@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+project="sairo-db-smoke-$(date +%s)-$$"
+compose=(docker --context default compose -p "$project" -f "$workdir/compose.smoke.yml")
+
+cleanup() {
+    local result=$?
+    trap - EXIT
+    if (( result != 0 )); then
+        "${compose[@]}" ps -a >&2 || true
+        "${compose[@]}" logs --tail 50 member operator router >&2 || true
+    fi
+    "${compose[@]}" down --volumes --remove-orphans >&2 || result=1
+    exit "$result"
+}
+trap cleanup EXIT
+
+sql() {
+    local role=$1 password=$2
+    shift 2
+    "${compose[@]}" exec -T -e PGPASSWORD="$password" db psql \
+        -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_test -U "$role" "$@"
+}
+
+migrator() { sql boundary_migrator isolated-migrator "$@"; }
+
+"${compose[@]}" up -d --wait db redis
+sql boundary_admin isolated-admin < "$workdir/revoke-public.sql"
+member_verifier=$(SAIRO_SCRAM_PASSWORD=isolated-member python3 "$workdir/scram_verifier.py")
+operator_verifier=$(SAIRO_SCRAM_PASSWORD=isolated-operator python3 "$workdir/scram_verifier.py")
+"${compose[@]}" exec -T -e PGPASSWORD=isolated-admin -e SAIRO_MEMBER_VERIFIER="$member_verifier" \
+    -e SAIRO_OPERATOR_VERIFIER="$operator_verifier" db psql -X -qAt -v ON_ERROR_STOP=1 \
+    -h 127.0.0.1 -d boundary_test -U boundary_admin < "$workdir/create-runtime-roles.sql"
+echo "ROLE_PASS runtime roles were provisioned with client-side SCRAM verifiers"
+"${compose[@]}" run --rm --no-deps -T migrate
+migrator < "$workdir/apply-v52.sql"
+trusted_migration=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history
+    WHERE script = 'V' || version || '__operator_trusted_devices.sql' AND success")
+if [[ $trusted_migration == 1 ]]; then
+    migrator < "$workdir/apply-trusted-devices.sql"
+    sql sairo_operator_runtime isolated-operator -c \
+        "SELECT count(*) FROM public.operator_trusted_device; SELECT count(*) FROM public.operator_trusted_refresh_token" >/dev/null
+    for relation in operator_trusted_device operator_trusted_refresh_token; do
+        if [[ $(migrator -c "SELECT has_table_privilege('sairo_member_runtime', 'public.$relation', 'SELECT,INSERT,UPDATE,DELETE')") != f ]]; then
+            echo "Unexpected member grant on $relation" >&2
+            exit 1
+        fi
+    done
+    echo "ACL_PASS trusted-device tables are operator-only"
+else
+    echo "ACL_SKIP trusted-device migration is not present in this image"
+fi
+commerce_migrations=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history
+    WHERE success AND version IN ('54', '55', '56')")
+if [[ $commerce_migrations == 3 ]]; then
+    migrator < "$workdir/apply-v54-v56.sql"
+    sql sairo_member_runtime isolated-member -c \
+        "SELECT count(*) FROM public.billing_flat_rate_contract; SELECT count(*) FROM public.billing_launch_promotion_policy_revision" >/dev/null
+    sql sairo_operator_runtime isolated-operator -c \
+        "SELECT count(*) FROM public.billing_flat_rate_contract; SELECT count(*) FROM public.billing_launch_promotion_policy_revision" >/dev/null
+    echo "ACL_PASS V54 through V56 tables are granted to the intended runtimes only"
+else
+    echo "ACL_SKIP V54 through V56 are not present in this image"
+fi
+paid_conversion_migration=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '57'")
+if [[ $paid_conversion_migration == 1 ]]; then
+    migrator < "$workdir/apply-v57.sql"
+    sql sairo_member_runtime isolated-member -c         "SELECT count(*) FROM public.billing_flat_rate_paid_consent" >/dev/null
+    sql sairo_operator_runtime isolated-operator -c         "SELECT count(*) FROM public.billing_flat_rate_paid_consent" >/dev/null
+    echo "ACL_PASS V57 paid consent table is granted to the intended runtimes only"
+    policy_migration=$(migrator -c "
+        SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '58'")
+    if [[ $policy_migration == 1 ]]; then
+        sql sairo_member_runtime isolated-member -c             "SELECT id, action, effective_at, joined_from, joined_through, free_months, capacity, public_title, public_description, proposed_by_operator_id, approved_at FROM public.billing_launch_promotion_policy_revision LIMIT 0" >/dev/null
+        for hidden in internal_description evidence_reference approved_by_operator_id proposed_at; do
+            if sql sairo_member_runtime isolated-member -c                 "SELECT $hidden FROM public.billing_launch_promotion_policy_revision LIMIT 0" >/dev/null 2>&1; then
+                echo "Unexpected member access to billing_launch_promotion_policy_revision.$hidden" >&2
+                exit 1
+            fi
+        done
+        sql sairo_operator_runtime isolated-operator -c             "SELECT internal_description FROM public.billing_launch_promotion_policy_revision LIMIT 0" >/dev/null
+        echo "ACL_PASS member reads only the public promotion policy columns"
+    else
+        echo "ACL_SKIP V58 is not present in this image"
+    fi
+else
+    echo "ACL_SKIP V57 is not present in this image"
+fi
+role_check=$(sed -n "/^DB_SPLIT_ROLE_CHECK_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
+coverage_check=$(sed -n "/^DB_SPLIT_COVERAGE_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
+[[ -n $role_check && -n $coverage_check ]]
+[[ $(sql sairo_member_runtime isolated-member -v role=sairo_member_runtime -v operator=false <<<"$role_check") == t ]]
+[[ $(sql sairo_operator_runtime isolated-operator -v role=sairo_operator_runtime -v operator=true <<<"$role_check") == t ]]
+[[ $(migrator <<<"$coverage_check") == f ]]
+migrator -v covered="$(sed -n 's/^COVERED_THROUGH=//p' "$workdir/split-apply.sh")" < "$workdir/mark-split.sql"
+[[ $(migrator <<<"$coverage_check") == t ]]
+[[ $(migrator < "$workdir/verify-split.sql") == t ]]
+echo "PREFLIGHT_PASS deploy role checks, grant coverage marker and verification accept the applied grants"
+migrator < "$workdir/smoke-seed.sql"
+
+"${compose[@]}" up -d member
+"${compose[@]}" run --rm --no-deps -T probe wait-member
+[[ $(migrator -c "SELECT count(*) FROM public.shedlock") == 0 ]]
+[[ $(migrator -c "SELECT status FROM public.platform_announcement WHERE title = 'boundary scheduler announcement'") == SCHEDULED ]]
+echo "SCHEDULER_PASS member runtime left ShedLock empty"
+
+"${compose[@]}" up -d operator router
+"${compose[@]}" run --rm --no-deps -T probe
+
+for ((attempt = 0; attempt < 30; attempt++)); do
+    locks=$(migrator -c "SELECT count(*) FROM public.shedlock
+      WHERE locked_by = 'boundary-operator'
+        AND name IN ('billing-cycle', 'ops-announcement-publish', 'visit-request-expiry')")
+    published=$(migrator -c "SELECT status FROM public.platform_announcement
+      WHERE title = 'boundary scheduler announcement'")
+    if [[ $locks == 3 && $published == PUBLISHED ]]; then break; fi
+    sleep 2
+done
+[[ $locks == 3 ]]
+[[ $published == PUBLISHED ]]
+[[ $(migrator -c "SELECT count(*) FROM public.system_job_run
+    WHERE job_name = 'ops-announcement-publish' AND status = 'SUCCESS' AND error_code IS NULL") == 1 ]]
+[[ $(migrator -c "SELECT count(*) FROM public.shedlock WHERE locked_by <> 'boundary-operator'") == 0 ]]
+echo "SCHEDULER_PASS operator owns billing, announcement and visit expiry locks and published the announcement"
+
+# Direct SQL readback on the other login confirms the HTTP commit and issuance invariants.
+issued=$(sql sairo_operator_runtime isolated-operator -c "
+    SELECT (SELECT count(*) FROM public.billing_launch_trial_entitlement) = 1
+       AND (SELECT count(*) FROM public.promotion_period WHERE charged_amount = 0) = 1
+       AND (SELECT count(*) FROM public.subscription WHERE status = 'TRIAL') = 1
+       AND NOT EXISTS (SELECT FROM public.billing_invoice)
+       AND NOT EXISTS (SELECT FROM public.billing_charge_attempt)
+       AND NOT EXISTS (SELECT FROM public.subscription_purchase_consent)")
+[[ $issued == t ]]
+echo "SQL_PASS V52 shared readback and no billing side effects"

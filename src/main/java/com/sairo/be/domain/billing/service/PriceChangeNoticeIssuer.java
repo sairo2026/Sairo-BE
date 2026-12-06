@@ -197,6 +197,9 @@ public class PriceChangeNoticeIssuer {
       Instant notifiedAt,
       boolean notify) {
     long officeId = subscription.getOfficeId();
+    if (queryRepository.hasFlatRateContract(officeId)) {
+      return Outcome.skip("FLAT_RATE_CONTRACT");
+    }
     int members = context.billableMembers(officeId);
     long currentAmount = PriceCalculator.monthlyAmount(table(from), members);
     long newAmount = PriceCalculator.monthlyAmount(table(to), members);

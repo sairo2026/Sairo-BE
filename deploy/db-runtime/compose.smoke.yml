@@ -1,0 +1,89 @@
+name: sairo-db-boundary-smoke
+
+x-api: &api
+  image: ${SAIRO_DB_SMOKE_IMAGE:-sairo-be:ci}
+  pull_policy: never
+  networks: [isolated]
+  environment: &app-env
+    SPRING_PROFILES_ACTIVE: db-runtime-smoke
+    SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/boundary_test
+    SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "6"
+    SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "1"
+    SPRING_FLYWAY_ENABLED: "false"
+    REDIS_HOST: redis
+    SPRING_APPLICATION_JSON: '{"sairo.integrations.kakao-oauth":"stub"}'
+    JAVA_TOOL_OPTIONS: -Xmx512m
+
+services:
+  db:
+    image: postgres:17-alpine
+    networks: [isolated]
+    environment:
+      POSTGRES_DB: boundary_test
+      POSTGRES_USER: boundary_admin
+      POSTGRES_PASSWORD: isolated-admin
+    volumes:
+      - ./smoke-init.sql:/docker-entrypoint-initdb.d/10-smoke.sql:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -h, "127.0.0.1", -U, boundary_admin, -d, boundary_test]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    networks: [isolated]
+
+  migrate:
+    image: ${SAIRO_DB_SMOKE_IMAGE:-sairo-be:ci}
+    pull_policy: never
+    networks: [isolated]
+    environment:
+      SPRING_PROFILES_ACTIVE: migrate
+      DB_HOST: db
+      DB_SSL_MODE: disable
+      DB_NAME: boundary_test
+      DB_MIGRATOR_USERNAME: boundary_migrator
+      DB_MIGRATOR_PASSWORD: isolated-migrator
+      JAVA_TOOL_OPTIONS: -Xmx384m
+
+  member:
+    <<: *api
+    hostname: boundary-member
+    environment:
+      <<: *app-env
+      SPRING_DATASOURCE_USERNAME: sairo_member_runtime
+      SPRING_DATASOURCE_PASSWORD: isolated-member
+      SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED: "true"
+      SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED: "true"
+    command: [--sairo.db.runtime-mode=MEMBER, --sairo.batch.enabled=false]
+
+  operator:
+    <<: *api
+    hostname: boundary-operator
+    environment:
+      <<: *app-env
+      SPRING_DATASOURCE_USERNAME: sairo_operator_runtime
+      SPRING_DATASOURCE_PASSWORD: isolated-operator
+    command: [--sairo.db.runtime-mode=OPERATOR, --sairo.batch.enabled=true]
+
+  router:
+    image: nginx:alpine
+    networks: [isolated]
+    volumes:
+      - ./smoke-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+
+  probe:
+    image: python:3.13-alpine
+    networks: [isolated]
+    entrypoint: [python, /smoke.py]
+    volumes:
+      - ./smoke-http.py:/smoke.py:ro
+
+networks:
+  isolated:
+    internal: true
+
+volumes:
+  pgdata:

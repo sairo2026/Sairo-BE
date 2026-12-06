@@ -127,6 +127,69 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void generalWindowStopsAtTheApprovedCapacityAndTheDatabaseRejectsOverflow() {
+    var proposer = operator("Capacity proposer", OperatorRole.OPS);
+    var approver = operator("Capacity approver", OperatorRole.BILLING);
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_launch_promotion_policy_revision DISABLE TRIGGER USER");
+    long revisionId =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO billing_launch_promotion_policy_revision
+                (action, effective_at, joined_from, joined_through, free_months, evidence_reference,
+                 capacity, proposed_by_operator_id, proposed_at, approved_by_operator_id, approved_at)
+            VALUES ('EXTEND', '2026-12-06 15:01:00+00', '2026-12-07', '2027-03-31', 3,
+                    'TEST-CAPACITY', 1, ?, now() - interval '2 hours', ?, now() - interval '1 hour')
+            RETURNING id
+            """,
+            Long.class,
+            proposer.id(),
+            approver.id());
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_launch_promotion_policy_revision ENABLE TRIGGER USER");
+    Instant joinedAt = Instant.parse("2026-12-06T15:10:00Z");
+    var first = staff(OfficeMembershipRole.OWNER);
+    var second = staff(OfficeMembershipRole.OWNER);
+    recordVerifiedRegistration(first, joinedAt);
+    recordVerifiedRegistration(second, joinedAt.plusSeconds(1));
+    var third = staff(OfficeMembershipRole.OWNER);
+    recordVerifiedRegistration(third, joinedAt.plusSeconds(2));
+
+    transactionTemplate.executeWithoutResult(
+        tx -> enrollments.observeVerifiedOffice(first.office().getId(), null));
+    transactionTemplate.executeWithoutResult(
+        tx -> enrollments.observeVerifiedOffice(second.office().getId(), null));
+
+    assertThat(enrollments.findByOffice(first.office().getId()).orElseThrow().offer())
+        .isEqualTo(Offer.GENERAL);
+    assertThat(enrollments.findByOffice(second.office().getId()).orElseThrow().offer())
+        .isEqualTo(Offer.NONE);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_promotion_enrollment"
+                    + " WHERE policy_revision_id = ?",
+                revisionId))
+        .isEqualTo(1);
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                """
+                INSERT INTO billing_launch_promotion_enrollment
+                    (office_id, registration_authority, real_estate_license_number, policy_version,
+                     offer, reason, status, joined_at, policy_revision_id, free_months)
+                SELECT o.id, o.registration_authority, o.real_estate_license_number, ?,
+                       'GENERAL', 'OVERFLOW', 'PENDING', ?, ?, 3
+                  FROM office o WHERE o.id = ?
+                """,
+                POLICY_VERSION,
+                Timestamp.from(joinedAt.plusSeconds(2)),
+                revisionId,
+                third.office().getId()),
+        "23514",
+        "general enrollment requires an approved effective policy");
+  }
+
+  @Test
   void laterSpecialApprovalUpdatesPendingIneligibleAndCalculatedOffers() {
     var pendingOwner = staff(OfficeMembershipRole.OWNER);
     var outsideOwner = staff(OfficeMembershipRole.OWNER);
@@ -252,6 +315,59 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
                 targetId),
         "55000",
         "only initial target approval is allowed");
+  }
+
+  @Test
+  void retiredProposerRequiresCurrentOperatorReconfirmationAndIndependentApproval()
+      throws Exception {
+    var office = staff(OfficeMembershipRole.OWNER).office();
+    var retired = operator("Original proposer", OperatorRole.OPS);
+    var attestor = operator("Current proposer", OperatorRole.OPS, OperatorRole.BILLING);
+    var reviewer = operator("Independent reviewer", OperatorRole.BILLING);
+    var attestorSession = sessionOf(attestor);
+    var reviewerSession = sessionOf(reviewer);
+    stepUp(reviewerSession);
+    long targetId = insertProposedTarget(office, Offer.INTERVIEW, retired.id());
+    jdbcTemplate.update(
+        "UPDATE operator_account SET status = 'DISABLED' WHERE id = ?", retired.id());
+
+    String target = TARGETS + "/" + targetId;
+    String body = confirmation(office, EVIDENCE);
+    assertError(post(target + "/approve", body, reviewerSession), ErrorCode.APPROVAL_INVALIDATED);
+    assertError(post(target + "/reconfirm", body, attestorSession), ErrorCode.STEP_UP_REQUIRED);
+    stepUp(attestorSession);
+    assertError(
+        post(target + "/reconfirm", confirmation(office, "TEST-WRONG-REFERENCE"), attestorSession),
+        ErrorCode.APPROVAL_INVALIDATED);
+    post(target + "/reconfirm", body, attestorSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("PROPOSED"));
+    assertError(post(target + "/reconfirm", body, attestorSession), ErrorCode.INVALID_TRANSITION);
+    assertError(
+        post(target + "/approve", body, attestorSession), ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    post(target + "/approve", body, reviewerSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPROVED"));
+    assertThat(
+            count(
+                """
+                SELECT count(*) FROM billing_launch_promotion_target
+                 WHERE id = ? AND proposed_by_operator_id = ? AND approved_by_operator_id = ?
+                """,
+                targetId,
+                retired.id(),
+                reviewer.id()))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                """
+                SELECT count(*) FROM ops_audit_log
+                 WHERE target_type = 'LAUNCH_PROMOTION_TARGET' AND target_id = ?
+                   AND operator_account_id = ? AND action_type = 'LAUNCH_PROMOTION_TARGET_RECONFIRMED'
+                """,
+                targetId,
+                attestor.id()))
+        .isEqualTo(1);
   }
 
   @Test
@@ -516,6 +632,85 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
         "launch trial grant cannot be replaced");
     assertThat(count("SELECT count(*) FROM promotion_grant WHERE office_id = ?", officeId))
         .isEqualTo(1);
+  }
+
+  @Test
+  void 무료_개월_수를_생략한_이전_앱의_기록은_대상별로_채워지고_맞는_일반_정책이_없으면_거부된다() {
+    var proposer = operator("Legacy proposer", OperatorRole.OPS);
+    var reviewer = operator("Legacy reviewer", OperatorRole.BILLING);
+    var interview = staff(OfficeMembershipRole.OWNER);
+    var outreach = staff(OfficeMembershipRole.OWNER);
+    var none = staff(OfficeMembershipRole.OWNER);
+    var general = staff(OfficeMembershipRole.OWNER);
+    var afterWindow = staff(OfficeMembershipRole.OWNER);
+    Instant inWindow = Instant.parse("2026-12-07T01:00:00Z");
+    Instant beforeWindow = Instant.parse("2026-12-01T01:00:00Z");
+    Instant outsideWindow = Instant.parse("2027-04-05T01:00:00Z");
+    recordVerifiedRegistration(interview, inWindow);
+    recordVerifiedRegistration(outreach, inWindow);
+    recordVerifiedRegistration(none, beforeWindow);
+    recordVerifiedRegistration(general, inWindow);
+    recordVerifiedRegistration(afterWindow, outsideWindow);
+    approveTarget(
+        insertProposedTarget(interview.office(), Offer.INTERVIEW, proposer.id()), reviewer.id());
+    approveTarget(
+        insertProposedTarget(outreach.office(), Offer.OUTREACH, proposer.id()), reviewer.id());
+
+    insertWithoutPolicySnapshot(interview, "INTERVIEW", "APPROVED_INTERVIEW", "PENDING", inWindow);
+    insertWithoutPolicySnapshot(outreach, "OUTREACH", "APPROVED_OUTREACH", "PENDING", inWindow);
+    insertWithoutPolicySnapshot(none, "NONE", "OUTSIDE_GENERAL_WINDOW", "INELIGIBLE", beforeWindow);
+    insertWithoutPolicySnapshot(general, "GENERAL", "GENERAL_JOIN_WINDOW", "PENDING", inWindow);
+
+    long initialRevision =
+        count(
+            "SELECT id FROM billing_launch_promotion_policy_revision"
+                + " WHERE evidence_reference = 'INITIAL_RELEASE_POLICY'");
+    assertSnapshot(interview, "INTERVIEW", 6, null);
+    assertSnapshot(outreach, "OUTREACH", 3, null);
+    assertSnapshot(none, "NONE", 0, null);
+    assertSnapshot(general, "GENERAL", 3, initialRevision);
+    assertPostgresRejects(
+        () ->
+            insertWithoutPolicySnapshot(
+                afterWindow, "GENERAL", "GENERAL_JOIN_WINDOW", "PENDING", outsideWindow),
+        "23514",
+        "general enrollment requires an approved effective policy");
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_promotion_enrollment WHERE office_id = ?",
+                afterWindow.office().getId()))
+        .isZero();
+  }
+
+  private void insertWithoutPolicySnapshot(
+      TestData.Staff owner, String offer, String reason, String status, Instant joinedAt) {
+    jdbcTemplate.update(
+        """
+        INSERT INTO billing_launch_promotion_enrollment
+            (office_id, registration_authority, real_estate_license_number, policy_version,
+             offer, reason, status, joined_at, verified_legacy_ends_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+        """,
+        owner.office().getId(),
+        owner.office().getRegistrationAuthority(),
+        owner.office().getRealEstateLicenseNumber(),
+        POLICY_VERSION,
+        offer,
+        reason,
+        status,
+        Timestamp.from(joinedAt));
+  }
+
+  private void assertSnapshot(
+      TestData.Staff owner, String offer, int freeMonths, Long policyRevisionId) {
+    var row =
+        jdbcTemplate.queryForMap(
+            "SELECT offer, free_months, policy_revision_id FROM billing_launch_promotion_enrollment"
+                + " WHERE office_id = ?",
+            owner.office().getId());
+    assertThat(row.get("offer")).isEqualTo(offer);
+    assertThat(row.get("free_months")).isEqualTo(freeMonths);
+    assertThat(row.get("policy_revision_id")).isEqualTo(policyRevisionId);
   }
 
   private Instant databaseNow() {

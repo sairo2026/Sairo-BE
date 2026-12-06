@@ -1,6 +1,6 @@
 spring:
   datasource:
-    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME}
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME}?sslmode=${DB_SSL_MODE:require}
     username: ${DB_APP_USERNAME}
     password: ${DB_APP_PASSWORD}
 
@@ -27,6 +27,8 @@ kakao:
   operator-invitation-redirect-uri: ${KAKAO_OPERATOR_INVITATION_REDIRECT_URI}
 
 sairo:
+  db:
+    runtime-mode: ${SAIRO_DB_RUNTIME_MODE:LEGACY}
   launch:
     member-signup: ${SAIRO_LAUNCH_MEMBER_SIGNUP:false}
     office-admission: ${SAIRO_LAUNCH_OFFICE_ADMISSION:false}

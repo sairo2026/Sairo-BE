@@ -1,6 +1,8 @@
 package com.sairo.be.global.port.stub;
 
 import com.sairo.be.global.port.PaymentGateway;
+import com.sairo.be.global.port.PgEnvironment;
+import com.sairo.be.global.port.PgProvenance;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -17,6 +19,11 @@ import org.springframework.stereotype.Component;
 public class StubPaymentGateway implements PaymentGateway {
 
   private static final String DEFAULT_MASKED_CARD_NUMBER = "1234-****-****-5678";
+
+  public static final String MERCHANT_ID = "sairo-stub";
+  public static final String CREDENTIAL_REF = "sairo-stub-credential";
+  public static final PgProvenance PROVENANCE =
+      new PgProvenance(PgEnvironment.TEST, MERCHANT_ID, CREDENTIAL_REF);
 
   private final List<ChargeCommand> charges = new CopyOnWriteArrayList<>();
   private final List<ConfirmCommand> confirms = new CopyOnWriteArrayList<>();
@@ -57,6 +64,11 @@ public class StubPaymentGateway implements PaymentGateway {
   /** 시험용으로 승인 요청 응답을 늦춰 동시 실행이 겹치게 한다. */
   public void delayCharges(long millis) {
     chargeDelayMillis.set(millis);
+  }
+
+  @Override
+  public PgProvenance provenance() {
+    return PROVENANCE;
   }
 
   public void respondWith(PaymentStatus status) {

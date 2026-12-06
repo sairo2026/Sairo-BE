@@ -91,8 +91,10 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
 
   private void attempt(long invoiceId, int no, String result, String orderId, Instant resolvedAt) {
     jdbcTemplate.update(
-        "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, result, pg_transaction_id,"
-            + " pg_order_id, idempotency_key, resolved_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
+            + " invoice_id, attempt_no, result, pg_transaction_id, pg_order_id, idempotency_key,"
+            + " resolved_at) VALUES ('TEST', 'sairo-stub', 'sairo-stub-credential', ?, ?, ?, ?, ?,"
+            + " ?, ?)",
         invoiceId,
         no,
         result,

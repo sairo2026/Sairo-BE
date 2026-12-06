@@ -1,0 +1,60 @@
+spring:
+  session:
+    data:
+      redis:
+        namespace: sairo:demo:session
+  datasource:
+    url: ${SAIRO_DEMO_DB_URL:jdbc:postgresql://localhost:5432/sairo_demo}
+    username: ${SAIRO_DEMO_DB_USERNAME:sairo_demo}
+    password: ${SAIRO_DEMO_DB_PASSWORD:}
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+kakao:
+  redirect-uri: ${KAKAO_REDIRECT_URI_DEMO:https://kauth.stub.invalid/callback}
+
+app:
+  frontend-base-url: ${FRONTEND_BASE_URL:http://localhost:3000}
+
+sairo:
+  integrations:
+    kakao-oauth: stub
+  launch:
+    member-signup: false
+    office-admission: false
+    customer-intake: true
+    customer-email-verification: true
+  batch:
+    enabled: false
+  toss:
+    secret-key: ""
+    merchant-id: ""
+    live-routing-enabled: false
+  billing:
+    charging-started: false
+    key-encryption-secret: ${BILLING_KEY_ENCRYPTION_SECRET}
+  public-link:
+    hmac-secret: ${PUBLIC_LINK_HMAC_SECRET}
+  security:
+    ticket-secret: ${AUTH_TICKET_SECRET}
+    rate-limit-hmac-secret: ${AUTH_RATE_LIMIT_HMAC_SECRET}
+    kakao-key-hmac-secret: ${AUTH_KAKAO_KEY_HMAC_SECRET}
+    unsubscribe-secret: ${AUTH_UNSUBSCRIBE_SECRET}
+    kakao-key-encryption-secret: ${AUTH_KAKAO_KEY_ENCRYPTION_SECRET}
+  ops:
+    alert-email: ""
+  bootstrap:
+    operator:
+      enabled: false
+  demo:
+    seed-enabled: ${SAIRO_DEMO_SEED_ENABLED:false}
+    reset: ${SAIRO_DEMO_RESET:false}
+    login-tokens: ${SAIRO_DEMO_LOGIN_TOKENS:}
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false

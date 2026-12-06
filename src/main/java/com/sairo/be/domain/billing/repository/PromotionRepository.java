@@ -6,6 +6,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -15,9 +16,12 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class PromotionRepository {
   private final JdbcClient jdbc;
+  private final boolean memberRuntime;
 
-  public PromotionRepository(JdbcClient jdbc) {
+  public PromotionRepository(
+      JdbcClient jdbc, @Value("${sairo.db.runtime-mode:LEGACY}") String runtimeMode) {
     this.jdbc = jdbc;
+    this.memberRuntime = "MEMBER".equalsIgnoreCase(runtimeMode.strip());
   }
 
   public Optional<Campaign> campaign(long id) {
@@ -40,6 +44,14 @@ public class PromotionRepository {
   }
 
   public Optional<Campaign> lockCampaign(long id) {
+    if (memberRuntime) {
+      boolean locked =
+          jdbc.sql("SELECT public.sairo_lock_promotion_campaign(:id)")
+              .param("id", id)
+              .query(Boolean.class)
+              .single();
+      return locked ? campaign(id) : Optional.empty();
+    }
     return jdbc.sql(
             "SELECT id, name, code, application_starts_at, application_ends_at, free_months,"
                 + " status, max_offices, created_by_operator_id, self_redeemable"
@@ -51,6 +63,14 @@ public class PromotionRepository {
   }
 
   public Optional<Campaign> lockSelfRedeemableCampaign(String code) {
+    if (memberRuntime) {
+      return jdbc.sql("SELECT id FROM promotion_campaign WHERE code = :code AND self_redeemable")
+          .param("code", code)
+          .query(Long.class)
+          .optional()
+          .flatMap(this::lockCampaign)
+          .filter(campaign -> campaign.selfRedeemable() && campaign.code().equals(code));
+    }
     return jdbc.sql(
             "SELECT id, name, code, application_starts_at, application_ends_at, free_months,"
                 + " status, max_offices, created_by_operator_id, self_redeemable FROM"

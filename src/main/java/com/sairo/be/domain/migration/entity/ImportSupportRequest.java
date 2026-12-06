@@ -2,6 +2,8 @@ package com.sairo.be.domain.migration.entity;
 
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PgEnvironment;
+import com.sairo.be.global.port.PgProvenance;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -59,6 +61,16 @@ public class ImportSupportRequest {
 
   @Column(name = "paid_at")
   private Instant paidAt;
+
+  @Enumerated(EnumType.STRING)
+  @Column(name = "payment_pg_environment", nullable = false, length = 10)
+  private PgEnvironment paymentPgEnvironment = PgEnvironment.UNKNOWN;
+
+  @Column(name = "payment_pg_merchant_id", length = 100)
+  private String paymentPgMerchantId;
+
+  @Column(name = "payment_pg_credential_ref", length = 100)
+  private String paymentPgCredentialRef;
 
   @Enumerated(EnumType.STRING)
   @Column(nullable = false, length = 12)
@@ -152,11 +164,21 @@ public class ImportSupportRequest {
     this.status = ImportSupportStatus.ACCEPTED;
   }
 
-  public void markPaid(String pgTransactionId, Instant now) {
+  public void markPaid(String pgTransactionId, Instant now, PgProvenance provenance) {
     requireStatus(ImportSupportStatus.ACCEPTED);
+    if (provenance == null || !provenance.isKnown()) {
+      throw new IllegalArgumentException("a confirmed payment requires a known provenance");
+    }
+    this.paymentPgEnvironment = provenance.environment();
+    this.paymentPgMerchantId = provenance.merchantId();
+    this.paymentPgCredentialRef = provenance.credentialRef();
     this.pgTransactionId = pgTransactionId;
     this.paidAt = now;
     this.status = ImportSupportStatus.PAID;
+  }
+
+  public PgProvenance paymentProvenance() {
+    return PgProvenance.of(paymentPgEnvironment, paymentPgMerchantId, paymentPgCredentialRef);
   }
 
   public void startProcessing(Long operatorId, Instant now) {

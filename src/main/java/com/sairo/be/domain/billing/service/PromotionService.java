@@ -232,6 +232,7 @@ public class PromotionService {
     locks.lockForTransaction("billing:subscription:" + subscription.getId());
     if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT
         || queries.hasLaunchTrialEntitlement(subscription.getId())
+        || queries.hasFlatRateContract(officeId)
         || queries.countInvoices(subscription.getId()) > 0
         || (membershipId == null
             ? promotions.hasLiveGrant(officeId)
