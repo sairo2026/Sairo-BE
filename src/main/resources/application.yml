@@ -79,6 +79,7 @@ sairo:
     launch-trial-entitlement-enabled: ${SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED:false}
     flat-rate-contract-confirmation-enabled: ${SAIRO_BILLING_FLAT_RATE_CONTRACT_CONFIRMATION_ENABLED:false}
     flat-rate-paid-conversion-enabled: ${SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED:false}
+    flat-rate-general-first-paid-enabled: ${SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED:false}
     launch-promotion-service-available-at: ${SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT:}
     key-encryption-secret: ${BILLING_KEY_ENCRYPTION_SECRET:sairo-local-dev-billing-key-encryption-do-not-use-in-prod}
   ops:
