@@ -120,6 +120,6 @@ public class OperatorAuthController {
   @GetMapping("/me")
   @RequiresAccess(AccessPermission.OPERATOR)
   public OpsMeResponse me(@AuthenticationPrincipal OperatorPrincipal principal) {
-    return authService.me(principal);
+    return authService.me(principal).withTrustedDeviceEnabled(trustedDevices.enabled());
   }
 }
