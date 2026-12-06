@@ -222,7 +222,9 @@ public class SubscriptionCurrentService {
   private boolean hasValidConsent(Subscription subscription, Long expectedAmount) {
     Optional<SubscriptionPurchaseConsent> latest =
         consentRepository.findFirstBySubscriptionIdOrderByIdDesc(subscription.getId());
-    if (latest.isEmpty() || !latest.get().isAgreed()) {
+    if (latest.isEmpty()
+        || !latest.get().isAgreed()
+        || queryRepository.isConsentOfWithdrawnContract(latest.get().getId())) {
       return false;
     }
     if (promotionRepository

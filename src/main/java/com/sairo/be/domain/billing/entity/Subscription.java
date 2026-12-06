@@ -138,6 +138,19 @@ public class Subscription {
     this.prePaymentSince = null;
   }
 
+  /**
+   * 출시 유료 프로모션 첫 할인 결제 성공 뒤 무료 개월이 끝날 때까지 이용 기간을 이어 붙인다. 갱신 청구는 이 기간 끝부터 시작하므로 무료 개월에는 청구서가 생기지
+   * 않는다. 청구 기준 시각(cycle anchor)은 첫 결제 시각 그대로 둔다.
+   */
+  public void extendPaidAccessThrough(Instant freePeriodEndsAt) {
+    if (this.status != SubscriptionStatus.ACTIVE
+        || this.currentPeriodEnd == null
+        || freePeriodEndsAt.isBefore(this.currentPeriodEnd)) {
+      throw new IllegalStateException("promotion free period must follow the paid period");
+    }
+    this.currentPeriodEnd = freePeriodEndsAt;
+  }
+
   public void startPastDue(Instant since) {
     this.status = SubscriptionStatus.PAST_DUE_GRACE;
     this.pastDueSince = since;

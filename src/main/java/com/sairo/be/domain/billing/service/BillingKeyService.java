@@ -30,6 +30,7 @@ import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.SecurityEventLog;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.global.support.TokenGenerator;
 import jakarta.servlet.http.HttpSession;
@@ -177,6 +178,7 @@ public class BillingKeyService {
     if (provenance == null) {
       log.error(
           "빌링키 발급 응답의 상점이 설정된 상점과 달라 등록하지 않습니다. officeId={} reason=merchant_mismatch", officeId);
+      SecurityEventLog.of(SecurityEventLog.Type.PG_MERCHANT_MISMATCH).officeId(officeId).log();
       throw new BusinessException(ErrorCode.BILLING_KEY_ISSUE_FAILED);
     }
     if (cleanup.isRetired(officeId, issued.billingKey())) {

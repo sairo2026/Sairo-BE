@@ -96,6 +96,7 @@ public class LaunchPromotionPolicyService {
                 null,
                 null,
                 null,
+                null,
                 null));
   }
 
@@ -109,7 +110,8 @@ public class LaunchPromotionPolicyService {
         revision.effectiveAt(),
         revision.publicTitle(),
         revision.publicDescription(),
-        remainingCapacity(revision));
+        remainingCapacity(revision),
+        null);
   }
 
   public Integer remainingCapacity(Revision revision) {
@@ -195,5 +197,24 @@ public class LaunchPromotionPolicyService {
       Instant effectiveAt,
       String title,
       String description,
-      Integer remainingCapacity) {}
+      Integer remainingCapacity,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          LaunchOfferService.PaidPromotion launchPaidPromotion) {
+
+    /** 공개 출시 유료 프로모션 요약을 덧붙인다. 기존 필드는 그대로 둔다. */
+    public PolicySummary withLaunchPaidPromotion(LaunchOfferService.PaidPromotion promotion) {
+      return new PolicySummary(
+          status,
+          joinedFrom,
+          joinedThrough,
+          timeZone,
+          freeCalendarMonths,
+          effectiveAt,
+          title,
+          description,
+          remainingCapacity,
+          promotion);
+    }
+  }
 }

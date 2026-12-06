@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
 import com.sairo.be.domain.billing.entity.SubscriptionPurchaseConsent;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import java.util.Optional;
@@ -15,14 +16,17 @@ public class ConsentChecker {
   private final SubscriptionPurchaseConsentRepository consentRepository;
   private final TermsAgreementRepository termsAgreementRepository;
   private final TermsCatalogService termsCatalogService;
+  private final BillingQueryRepository queryRepository;
 
   public ConsentChecker(
       SubscriptionPurchaseConsentRepository consentRepository,
       TermsAgreementRepository termsAgreementRepository,
-      TermsCatalogService termsCatalogService) {
+      TermsCatalogService termsCatalogService,
+      BillingQueryRepository queryRepository) {
     this.consentRepository = consentRepository;
     this.termsAgreementRepository = termsAgreementRepository;
     this.termsCatalogService = termsCatalogService;
+    this.queryRepository = queryRepository;
   }
 
   public Optional<SubscriptionPurchaseConsent> latest(Long subscriptionId) {
@@ -33,6 +37,7 @@ public class ConsentChecker {
     return latest(subscriptionId)
         .filter(SubscriptionPurchaseConsent::isAgreed)
         .filter(consent -> amount <= consent.getAmountLimit())
+        .filter(consent -> !queryRepository.isConsentOfWithdrawnContract(consent.getId()))
         .filter(this::matchesCurrentTerms);
   }
 

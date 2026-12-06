@@ -5,6 +5,7 @@ import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PaymentGateway.TransactionSnapshot;
 import com.sairo.be.global.port.PgRoute.Decision;
+import com.sairo.be.global.support.SecurityEventLog;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -97,6 +98,7 @@ public class PaymentGatewayRouter {
     PaymentResult result = route.gateway().inquire(orderId);
     if (route.provenance().conflictsWithReportedMerchant(result.merchantId())) {
       log.error("주문 조회 응답의 상점이 기록된 결제 출처와 다릅니다. reason=merchant_mismatch");
+      SecurityEventLog.of(SecurityEventLog.Type.PG_MERCHANT_MISMATCH).log();
       return new PaymentResult(PaymentStatus.VERIFYING, result.paymentKey(), null);
     }
     if (route.isLegacyRead() && result.status() != PaymentStatus.SUCCEEDED) {

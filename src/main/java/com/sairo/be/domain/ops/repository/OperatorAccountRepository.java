@@ -225,6 +225,68 @@ public class OperatorAccountRepository {
         .single();
   }
 
+  public long countActiveRepresentatives() {
+    return jdbcClient
+        .sql(
+            "SELECT count(*) FROM operator_account a JOIN operator_role_assignment r"
+                + " ON r.operator_account_id = a.id WHERE r.role = 'REPRESENTATIVE'"
+                + " AND a.status = 'ACTIVE'")
+        .query(Long.class)
+        .single();
+  }
+
+  /** 대상을 뺀 활성 대표 수다. */
+  public long countOtherActiveRepresentatives(long excludedOperatorId) {
+    return jdbcClient
+        .sql(
+            "SELECT count(*) FROM operator_account a JOIN operator_role_assignment r"
+                + " ON r.operator_account_id = a.id WHERE r.role = 'REPRESENTATIVE'"
+                + " AND a.status = 'ACTIVE' AND a.id <> :id")
+        .param("id", excludedOperatorId)
+        .query(Long.class)
+        .single();
+  }
+
+  /** 대표가 될 수 있는 계정: 활성, 2차 인증 사용·등록, 시스템 계정이 아님(DB 함수와 같은 조건). */
+  public boolean isRepresentativeEligible(long operatorId) {
+    return jdbcClient
+            .sql(
+                "SELECT count(*) FROM operator_account WHERE id = :id AND status = 'ACTIVE'"
+                    + " AND mfa_enabled AND totp_secret_encrypted IS NOT NULL"
+                    + " AND totp_secret_encrypted <> 'SYSTEM_ACCOUNT'"
+                    + " AND kakao_provider_key NOT LIKE 'system:%'")
+            .param("id", operatorId)
+            .query(Long.class)
+            .single()
+        > 0;
+  }
+
+  /**
+   * 대표 역할 행은 소유자 권한 함수로만 쓰고, 함수가 같은 트랜잭션에서 감사 기록(OPERATOR_REPRESENTATIVE_GRANTED)을 남긴다. 실행 계정의 직접
+   * 쓰기는 DB 트리거가 막는다.
+   */
+  public void grantRepresentative(long actorId, long targetId, String reason) {
+    jdbcClient
+        .sql("SELECT ops_grant_representative(:actor, :target, :reason)")
+        .param("actor", actorId)
+        .param("target", targetId)
+        .param("reason", reason)
+        .query(Long.class)
+        .single();
+  }
+
+  /** 대표 역할 행 삭제. 함수가 같은 트랜잭션에서 감사 기록(OPERATOR_REPRESENTATIVE_REVOKED)을 남긴다. */
+  public void revokeRepresentative(long actorId, long targetId, String reason) {
+    jdbcClient
+        .sql(
+            "SELECT 1 FROM (SELECT ops_revoke_representative(:actor, :target, :reason)) AS revoked")
+        .param("actor", actorId)
+        .param("target", targetId)
+        .param("reason", reason)
+        .query(Integer.class)
+        .single();
+  }
+
   public boolean isActiveWithRole(long operatorId, OperatorRole role) {
     return jdbcClient
             .sql(

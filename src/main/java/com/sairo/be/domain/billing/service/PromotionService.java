@@ -14,6 +14,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PromotionOperatorPort;
 import com.sairo.be.global.security.OperatorStepUpState;
+import com.sairo.be.global.security.RepresentativeAuthority;
 import com.sairo.be.global.support.AdvisoryLock;
 import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
@@ -44,6 +45,7 @@ public class PromotionService {
   private final AdvisoryLock locks;
   private final PromotionOperatorPort operators;
   private final OperatorStepUpState stepUp;
+  private final RepresentativeAuthority representatives;
   private final TransactionTemplate transaction;
   private final SystemJobRunService jobRuns;
   private final Clock clock;
@@ -59,6 +61,7 @@ public class PromotionService {
       AdvisoryLock locks,
       PromotionOperatorPort operators,
       OperatorStepUpState stepUp,
+      RepresentativeAuthority representatives,
       TransactionTemplate transaction,
       SystemJobRunService jobRuns,
       Clock clock) {
@@ -72,6 +75,7 @@ public class PromotionService {
     this.locks = locks;
     this.operators = operators;
     this.stepUp = stepUp;
+    this.representatives = representatives;
     this.transaction = transaction;
     this.jobRuns = jobRuns;
     this.clock = clock;
@@ -135,8 +139,13 @@ public class PromotionService {
             .lockCampaign(campaignId)
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
     if (!"DRAFT".equals(campaign.status())
-        || campaign.creatorId() == operatorId
-        || !operators.canManageBilling(operatorId)) {
+        || !operators.canManageBilling(operatorId)
+        || !representatives.permitsDecision(
+            operatorId,
+            "PROMOTION_CAMPAIGN_ACTIVATED",
+            "PROMOTION_CAMPAIGN",
+            campaignId,
+            campaign.creatorId())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     promotions.activateCampaign(campaignId, operatorId);

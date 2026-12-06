@@ -68,18 +68,19 @@ public class OpsLaunchPromotionPolicyController {
     return service.issuance(principal.operatorId(), id);
   }
 
-  @Operation(summary = "출시 프로모션 정책 제안")
+  @Operation(summary = "출시 프로모션 정책 제안", description = "승인 전에는 효력이 없어 재인증 없이 제안한다.")
   @PostMapping
   @RequiresOperatorRole(OperatorRole.OPS)
   @ResponseStatus(HttpStatus.CREATED)
   public PolicyView propose(
       @Valid @RequestBody PolicyRequest body,
-      @AuthenticationPrincipal OperatorPrincipal principal,
-      HttpSession session) {
-    return service.propose(principal.operatorId(), body.toInput(), session);
+      @AuthenticationPrincipal OperatorPrincipal principal) {
+    return service.propose(principal.operatorId(), body.toInput());
   }
 
-  @Operation(summary = "출시 프로모션 정책 독립 승인")
+  @Operation(
+      summary = "출시 프로모션 정책 독립 승인",
+      description = "5분 재인증이 필요하다. 제안자와 다른 운영자가 승인하며, 활성 대표는 본인 제안도 대표 단독 결정으로 승인할 수 있다.")
   @PostMapping("/{id}/approve")
   @RequiresOperatorRole(OperatorRole.BILLING)
   public PolicyView approve(

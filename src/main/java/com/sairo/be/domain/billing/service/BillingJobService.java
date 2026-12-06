@@ -315,7 +315,17 @@ public class BillingJobService {
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndPrePaymentSinceLessThanEqual(
             SubscriptionStatus.PRE_PAYMENT, now.minus(BillingPeriods.PRE_PAYMENT_LIMIT))) {
+      if (invoiceIssuer.awaitsLaunchPaidPromotionFirstPayment(subscription.getOfficeId())
+          || invoiceIssuer.launchPaidPromotionApplicable(subscription.getOfficeId(), now)) {
+        // 출시 유료 프로모션을 신청한 사무소는 계약의 첫 결제 기한까지, 아직 신청하지 않았지만 자격이 있는 사무소는
+        // 신청 기간이 끝날 때까지 첫 결제 대기를 끝내지 않는다. 결제 개방이 늦어져 혜택을 잃지 않게 한다.
+        continue;
+      }
       Instant since = subscription.getPrePaymentSince();
+      // 프로모션 때문에 30일을 넘겨 유지한 사무소를 30일 시점으로 소급 종료하면 반환 기간이 이미 지나 버린다.
+      // 그래서 종료 시각은 30일 시점과 지금 중 늦은 쪽이다. 멱등키는 그대로 대기 시작 시각을 쓴다.
+      Instant limitReached = since.plus(BillingPeriods.PRE_PAYMENT_LIMIT);
+      Instant endedAt = limitReached.isAfter(now) ? limitReached : now;
       jobRunService.runOnce(
           "billing-pre-payment-end",
           subscription.getOfficeId(),
@@ -326,7 +336,7 @@ public class BillingJobService {
                   subscription.getId(),
                   SubscriptionStatus.PRE_PAYMENT,
                   SubscriptionStatus.PRE_PAYMENT,
-                  since.plus(BillingPeriods.PRE_PAYMENT_LIMIT)));
+                  endedAt));
     }
   }
 

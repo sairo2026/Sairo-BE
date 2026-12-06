@@ -21,17 +21,21 @@ public class BillingContextService {
   private final BillingQueryRepository queryRepository;
   private final Clock clock;
   private final boolean generalFirstPaidEnabled;
+  private final boolean launchPaidPromotionEnabled;
 
   public BillingContextService(
       SubscriptionRepository subscriptionRepository,
       BillingQueryRepository queryRepository,
       Clock clock,
       @Value("${sairo.billing.flat-rate-general-first-paid-enabled:false}")
-          boolean generalFirstPaidEnabled) {
+          boolean generalFirstPaidEnabled,
+      @Value("${sairo.billing.launch-paid-promotion-enabled:false}")
+          boolean launchPaidPromotionEnabled) {
     this.subscriptionRepository = subscriptionRepository;
     this.queryRepository = queryRepository;
     this.clock = clock;
     this.generalFirstPaidEnabled = generalFirstPaidEnabled;
+    this.launchPaidPromotionEnabled = launchPaidPromotionEnabled;
   }
 
   public Subscription requireSubscription(Long officeId) {
@@ -53,11 +57,14 @@ public class BillingContextService {
           || !queryRepository.flatRateChargeOpen(subscription.getOfficeId())) {
         throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
       }
-      if (!generalFirstPaidEnabled
-          && subscription.getStatus() == SubscriptionStatus.PRE_PAYMENT
+      if (subscription.getStatus() == SubscriptionStatus.PRE_PAYMENT
           && queryRepository
               .findFlatRateTerms(subscription.getOfficeId())
-              .filter(terms -> "GENERAL_FIRST_PAID".equals(terms.kind()))
+              .filter(
+                  terms ->
+                      (!generalFirstPaidEnabled && "GENERAL_FIRST_PAID".equals(terms.kind()))
+                          || (!launchPaidPromotionEnabled
+                              && LaunchPaidPromotionService.KIND.equals(terms.kind())))
               .isPresent()) {
         throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
       }

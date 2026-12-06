@@ -20,6 +20,7 @@ import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
+import com.sairo.be.global.security.RepresentativeAuthority;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
@@ -93,6 +94,7 @@ class RefundSendFenceTest {
             mock(AdvisoryLock.class),
             transactionTemplate,
             mock(BillingNoticeDispatcher.class),
+            mock(RepresentativeAuthority.class),
             clock);
   }
 
