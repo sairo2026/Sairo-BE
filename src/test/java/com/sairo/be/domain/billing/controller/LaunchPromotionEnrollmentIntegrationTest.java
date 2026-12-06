@@ -634,6 +634,85 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
         .isEqualTo(1);
   }
 
+  @Test
+  void 무료_개월_수를_생략한_이전_앱의_기록은_대상별로_채워지고_맞는_일반_정책이_없으면_거부된다() {
+    var proposer = operator("Legacy proposer", OperatorRole.OPS);
+    var reviewer = operator("Legacy reviewer", OperatorRole.BILLING);
+    var interview = staff(OfficeMembershipRole.OWNER);
+    var outreach = staff(OfficeMembershipRole.OWNER);
+    var none = staff(OfficeMembershipRole.OWNER);
+    var general = staff(OfficeMembershipRole.OWNER);
+    var afterWindow = staff(OfficeMembershipRole.OWNER);
+    Instant inWindow = Instant.parse("2026-12-07T01:00:00Z");
+    Instant beforeWindow = Instant.parse("2026-12-01T01:00:00Z");
+    Instant outsideWindow = Instant.parse("2027-04-05T01:00:00Z");
+    recordVerifiedRegistration(interview, inWindow);
+    recordVerifiedRegistration(outreach, inWindow);
+    recordVerifiedRegistration(none, beforeWindow);
+    recordVerifiedRegistration(general, inWindow);
+    recordVerifiedRegistration(afterWindow, outsideWindow);
+    approveTarget(
+        insertProposedTarget(interview.office(), Offer.INTERVIEW, proposer.id()), reviewer.id());
+    approveTarget(
+        insertProposedTarget(outreach.office(), Offer.OUTREACH, proposer.id()), reviewer.id());
+
+    insertWithoutPolicySnapshot(interview, "INTERVIEW", "APPROVED_INTERVIEW", "PENDING", inWindow);
+    insertWithoutPolicySnapshot(outreach, "OUTREACH", "APPROVED_OUTREACH", "PENDING", inWindow);
+    insertWithoutPolicySnapshot(none, "NONE", "OUTSIDE_GENERAL_WINDOW", "INELIGIBLE", beforeWindow);
+    insertWithoutPolicySnapshot(general, "GENERAL", "GENERAL_JOIN_WINDOW", "PENDING", inWindow);
+
+    long initialRevision =
+        count(
+            "SELECT id FROM billing_launch_promotion_policy_revision"
+                + " WHERE evidence_reference = 'INITIAL_RELEASE_POLICY'");
+    assertSnapshot(interview, "INTERVIEW", 6, null);
+    assertSnapshot(outreach, "OUTREACH", 3, null);
+    assertSnapshot(none, "NONE", 0, null);
+    assertSnapshot(general, "GENERAL", 3, initialRevision);
+    assertPostgresRejects(
+        () ->
+            insertWithoutPolicySnapshot(
+                afterWindow, "GENERAL", "GENERAL_JOIN_WINDOW", "PENDING", outsideWindow),
+        "23514",
+        "general enrollment requires an approved effective policy");
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_promotion_enrollment WHERE office_id = ?",
+                afterWindow.office().getId()))
+        .isZero();
+  }
+
+  private void insertWithoutPolicySnapshot(
+      TestData.Staff owner, String offer, String reason, String status, Instant joinedAt) {
+    jdbcTemplate.update(
+        """
+        INSERT INTO billing_launch_promotion_enrollment
+            (office_id, registration_authority, real_estate_license_number, policy_version,
+             offer, reason, status, joined_at, verified_legacy_ends_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+        """,
+        owner.office().getId(),
+        owner.office().getRegistrationAuthority(),
+        owner.office().getRealEstateLicenseNumber(),
+        POLICY_VERSION,
+        offer,
+        reason,
+        status,
+        Timestamp.from(joinedAt));
+  }
+
+  private void assertSnapshot(
+      TestData.Staff owner, String offer, int freeMonths, Long policyRevisionId) {
+    var row =
+        jdbcTemplate.queryForMap(
+            "SELECT offer, free_months, policy_revision_id FROM billing_launch_promotion_enrollment"
+                + " WHERE office_id = ?",
+            owner.office().getId());
+    assertThat(row.get("offer")).isEqualTo(offer);
+    assertThat(row.get("free_months")).isEqualTo(freeMonths);
+    assertThat(row.get("policy_revision_id")).isEqualTo(policyRevisionId);
+  }
+
   private Instant databaseNow() {
     return jdbcTemplate.queryForObject("SELECT clock_timestamp()", Timestamp.class).toInstant();
   }

@@ -16,6 +16,15 @@ public final class SpreadsheetParser {
   public static final int MAX_ROWS = 10_000;
   public static final int MAX_COLUMNS = 100;
   public static final long MAX_BYTES = 20L * 1024 * 1024;
+  public static final int MAX_SHEETS = 50;
+  public static final int MAX_CELL_CHARACTERS = 32_767;
+  public static final long MAX_RETAINED_CHARACTERS = 20_000_000L;
+  public static final int MAX_SHARED_STRINGS = 500_000;
+  public static final long MAX_SHARED_STRING_CHARACTERS = 20_000_000L;
+  public static final long MAX_ZIP_ENTRY_BYTES = 64L * 1024 * 1024;
+  public static final long MAX_ZIP_TOTAL_BYTES = 128L * 1024 * 1024;
+  public static final long MAX_ZIP_ENTRIES = 1_000;
+  public static final double MIN_INFLATE_RATIO = 0.01d;
 
   private static final int NUL_SCAN_LIMIT = 64 * 1024;
 
@@ -41,7 +50,8 @@ public final class SpreadsheetParser {
     } catch (EncryptedDocumentException e) {
       throw new BusinessException(ErrorCode.ENCRYPTED_FILE_REJECTED);
     } catch (Exception | StackOverflowError e) {
-      throw new BusinessException(ErrorCode.UNSUPPORTED_FILE_TYPE);
+      BusinessException cause = businessCause(e);
+      throw cause != null ? cause : new BusinessException(ErrorCode.UNSUPPORTED_FILE_TYPE);
     }
     if (collector.sheets().isEmpty()) {
       throw BusinessException.withFieldErrors(
@@ -49,6 +59,18 @@ public final class SpreadsheetParser {
           List.of(new FieldErrorItem("file", FieldErrorCode.INVALID_VALUE, "읽을 수 있는 데이터가 없습니다.")));
     }
     return new ParsedFile(List.copyOf(collector.sheets()));
+  }
+
+  private static BusinessException businessCause(Throwable error) {
+    for (Throwable cause = error.getCause(); cause != null; cause = cause.getCause()) {
+      if (cause instanceof BusinessException business) {
+        return business;
+      }
+      if (cause == cause.getCause()) {
+        return null;
+      }
+    }
+    return null;
   }
 
   private static Format detect(byte[] content, String fileName) {

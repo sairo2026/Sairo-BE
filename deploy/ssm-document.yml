@@ -26,6 +26,7 @@ mainSteps:
         - bash -n "${deploy_temp}"
         - grep -Fq 'CONSENT_RULE_LABEL="agency.sairo.purchase-consent-rule"' "${deploy_temp}" && grep -Fq 'consent_rule_allows "${IMAGE_TAG}"' "${deploy_temp}" || { echo "[ssm] refusing a deploy script without the purchase consent image guard; run /opt/sairo/deploy.sh on the host for an emergency override" >&2; exit 1; }
         - grep -Fq 'LAUNCH_GATE_LABEL="agency.sairo.launch-access-gate"' "${deploy_temp}" && grep -Fq 'launch_gate_allows "${IMAGE_TAG}"' "${deploy_temp}" || { echo "[ssm] refusing a deploy script without the launch access image guard" >&2; exit 1; }
+        - grep -Fq 'DB_SPLIT_LABEL="agency.sairo.db-runtime-split"' "${deploy_temp}" && grep -Fq 'db_split_preflight; then' "${deploy_temp}" && grep -Fq 'split_flow' "${deploy_temp}" || { echo "[ssm] refusing a deploy script without the database runtime split guard" >&2; exit 1; }
         - ECR_REPOSITORY_URI=validation.invalid/sairo-be IMAGE_TAG=validation docker compose -f "${compose_temp}" config --quiet
         - chmod 700 "${deploy_temp}"
         - chmod 600 "${compose_temp}"

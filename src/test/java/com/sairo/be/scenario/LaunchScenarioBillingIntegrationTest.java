@@ -260,12 +260,19 @@ class LaunchScenarioBillingIntegrationTest extends OpsConsoleTestBase {
         Timestamp.from(end),
         Timestamp.from(start),
         owner.officeId());
-    jdbcTemplate.update(
-        "UPDATE billing_invoice SET billing_period_start = ?, billing_period_end = ? WHERE"
-            + " office_id = ?",
-        Timestamp.from(start),
-        Timestamp.from(end),
-        owner.officeId());
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_invoice DISABLE TRIGGER billing_guard_issued_invoice_terms");
+    try {
+      jdbcTemplate.update(
+          "UPDATE billing_invoice SET billing_period_start = ?, billing_period_end = ? WHERE"
+              + " office_id = ?",
+          Timestamp.from(start),
+          Timestamp.from(end),
+          owner.officeId());
+    } finally {
+      jdbcTemplate.execute(
+          "ALTER TABLE billing_invoice ENABLE TRIGGER billing_guard_issued_invoice_terms");
+    }
     return owner;
   }
 

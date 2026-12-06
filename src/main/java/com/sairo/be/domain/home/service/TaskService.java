@@ -13,6 +13,7 @@ import com.sairo.be.domain.home.repository.TaskRepository.TaskValues;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.AssistantAssignments;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.InputRules;
@@ -64,10 +65,13 @@ public class TaskService {
   private static final Set<String> AUTO_EDITABLE_KEYS = Set.of("status", "memo");
 
   private final TaskRepository repository;
+  private final AssistantAssignments assistantAssignments;
   private final Clock clock;
 
-  public TaskService(TaskRepository repository, Clock clock) {
+  public TaskService(
+      TaskRepository repository, AssistantAssignments assistantAssignments, Clock clock) {
     this.repository = repository;
+    this.assistantAssignments = assistantAssignments;
     this.clock = clock;
   }
 
@@ -89,7 +93,8 @@ public class TaskService {
             principal.officeId(),
             assignee,
             statuses.stream().map(Enum::name).collect(Collectors.toSet()),
-            deputy);
+            deputy,
+            deputy ? principal.membershipId() : null);
     long total = repository.count(filter);
     List<TaskListItem> items =
         repository.list(filter, page.size(), (long) page.page() * page.size()).stream()
@@ -111,7 +116,7 @@ public class TaskService {
     if (principal.role() == StaffRole.DEPUTY && !assignee.equals(principal.membershipId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
-    validateReferences(principal.officeId(), assignee, customer, property);
+    validateReferences(principal, assignee, customer, property);
     Instant now = clock.instant();
     Long id =
         repository.insert(
@@ -179,7 +184,7 @@ public class TaskService {
       throw BusinessException.versionConflict(task.version());
     }
     validateReferences(
-        principal.officeId(),
+        principal,
         assignee.equals(task.assigneeMembershipId()) ? null : assignee,
         changed(customer, task.relatedCustomerId()),
         changed(property, task.relatedPropertyId()));
@@ -222,18 +227,33 @@ public class TaskService {
     }
   }
 
-  private void validateReferences(Long officeId, Long assignee, Long customer, Long property) {
+  private void validateReferences(
+      StaffPrincipal principal, Long assignee, Long customer, Long property) {
+    Long officeId = principal.officeId();
+    boolean deputy = principal.role() == StaffRole.DEPUTY;
     if (assignee != null && !repository.isApprovedMember(officeId, assignee)) {
       throw CustomerInput.invalid(
           "assigneeMembershipId", FieldErrorCode.INVALID_VALUE, "같은 사무소의 승인된 구성원이어야 합니다.");
     }
-    if (customer != null && !repository.isActiveCustomer(officeId, customer)) {
+    if (customer != null
+        && !(repository.isActiveCustomer(officeId, customer)
+            && (!deputy
+                || assistantAssignments.isAssignedCustomer(
+                    officeId, principal.membershipId(), customer)))) {
       throw CustomerInput.invalid(
-          "relatedCustomerId", FieldErrorCode.INVALID_VALUE, "같은 사무소의 고객이어야 합니다.");
+          "relatedCustomerId",
+          FieldErrorCode.INVALID_VALUE,
+          deputy ? "담당 방문 조율의 고객만 연결할 수 있습니다." : "같은 사무소의 고객이어야 합니다.");
     }
-    if (property != null && !repository.isActiveProperty(officeId, property)) {
+    if (property != null
+        && !(repository.isActiveProperty(officeId, property)
+            && (!deputy
+                || assistantAssignments.isAssignedProperty(
+                    officeId, principal.membershipId(), property)))) {
       throw CustomerInput.invalid(
-          "relatedPropertyId", FieldErrorCode.INVALID_VALUE, "같은 사무소의 매물이어야 합니다.");
+          "relatedPropertyId",
+          FieldErrorCode.INVALID_VALUE,
+          deputy ? "담당 방문 조율의 매물만 연결할 수 있습니다." : "같은 사무소의 매물이어야 합니다.");
     }
   }
 
