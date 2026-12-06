@@ -185,7 +185,8 @@ class V62RepresentativeUpgradeTest {
       execute(
           conn,
           "GRANT EXECUTE ON FUNCTION ops_is_active_representative(bigint),"
-              + " ops_grant_representative(bigint, bigint), ops_revoke_representative(bigint, bigint)"
+              + " ops_grant_representative(bigint, bigint, text),"
+              + " ops_revoke_representative(bigint, bigint, text)"
               + " TO v62_probe");
       long event =
           count(
@@ -211,9 +212,16 @@ class V62RepresentativeUpgradeTest {
             conn, assign(rep, sha256("kakao-6"), "권한 없는 지정 시도"), "permission denied");
         assertRejectedWith(
             conn,
-            "SELECT ops_grant_representative(" + rep + ", " + rep + ")",
-            "only an active representative");
-        assertThat(count(conn, "SELECT ops_grant_representative(" + other + ", " + rep + ")"))
+            "SELECT ops_grant_representative(" + rep + ", " + rep + ", '자기 지정 시도')",
+            "not an active representative");
+        assertRejectedWith(
+            conn,
+            "SELECT ops_grant_representative(" + other + ", " + rep + ", '  ')",
+            "a recorded reason is required");
+        assertThat(
+                count(
+                    conn,
+                    "SELECT ops_grant_representative(" + other + ", " + rep + ", '공동 대표 지정')"))
             .isPositive();
         assertRejectedWith(
             conn,
@@ -221,9 +229,29 @@ class V62RepresentativeUpgradeTest {
                 + rep
                 + " AND role = 'REPRESENTATIVE'",
             "only through the representative functions");
-        execute(conn, "SELECT ops_revoke_representative(" + other + ", " + rep + ")");
+        execute(conn, "SELECT ops_revoke_representative(" + other + ", " + rep + ", '공동 대표 회수')");
       } finally {
         execute(conn, "RESET ROLE");
+      }
+      for (String[] expected :
+          new String[][] {
+            {"OPERATOR_REPRESENTATIVE_GRANTED", "reason=공동 대표 지정 db_role="},
+            {"OPERATOR_REPRESENTATIVE_REVOKED", "reason=공동 대표 회수 db_role="}
+          }) {
+        assertThat(
+                count(
+                    conn,
+                    "SELECT count(*) FROM ops_audit_log WHERE action_type = '"
+                        + expected[0]
+                        + "' AND operator_account_id = "
+                        + other
+                        + " AND target_type = 'OPERATOR' AND target_id = "
+                        + rep
+                        + " AND detail = '"
+                        + expected[1]
+                        + "' || session_user"))
+            .as(expected[0])
+            .isEqualTo(1);
       }
       assertThat(
               count(

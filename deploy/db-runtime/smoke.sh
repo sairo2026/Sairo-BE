@@ -151,12 +151,12 @@ if [[ $representative_migration == 1 ]]; then
     fi
     grep -q "only through the representative functions" <<<"$out"
     if out=$(sql sairo_operator_runtime isolated-operator -c \
-        "SELECT public.ops_grant_representative($probe_operator, $probe_operator)" 2>&1); then
+        "SELECT public.ops_grant_representative($probe_operator, $probe_operator, 'boundary probe')" 2>&1); then
         echo "A non-representative granted the representative role" >&2
         exit 1
     fi
-    grep -q "only an active representative" <<<"$out"
-    for call in "ops_grant_representative($probe_operator, $probe_operator)" \
+    grep -q "not an active representative" <<<"$out"
+    for call in "ops_grant_representative($probe_operator, $probe_operator, 'boundary probe')" \
         "ops_assign_representative($probe_operator, 'x', 'boundary probe')"; do
         role=sairo_member_runtime password=isolated-member
         [[ $call == ops_assign* ]] && role=sairo_operator_runtime password=isolated-operator

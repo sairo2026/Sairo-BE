@@ -238,7 +238,7 @@ class DatabaseRuntimePolicyTest {
           assertThat(read(runtime, "SELECT public.billing_promotion_approval_allowed(1, 1)"))
               .isEqualTo("f");
         }
-        denied(member, "SELECT public.ops_grant_representative(0, 0)");
+        denied(member, "SELECT public.ops_grant_representative(0, 0, 'probe')");
 
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/rollback-v52.sql")));
         denied(member, "SELECT * FROM public.billing_flat_rate_contract");

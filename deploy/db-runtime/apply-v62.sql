@@ -16,12 +16,12 @@ $$;
 GRANT EXECUTE ON FUNCTION public.ops_is_active_representative(bigint)
     TO sairo_member_runtime, sairo_operator_runtime;
 GRANT EXECUTE ON FUNCTION
-    public.ops_grant_representative(bigint, bigint),
-    public.ops_revoke_representative(bigint, bigint)
+    public.ops_grant_representative(bigint, bigint, text),
+    public.ops_revoke_representative(bigint, bigint, text)
     TO sairo_operator_runtime;
 REVOKE ALL ON FUNCTION
-    public.ops_grant_representative(bigint, bigint),
-    public.ops_revoke_representative(bigint, bigint)
+    public.ops_grant_representative(bigint, bigint, text),
+    public.ops_revoke_representative(bigint, bigint, text)
     FROM sairo_member_runtime;
 REVOKE ALL ON FUNCTION
     public.ops_assign_representative(bigint, text, text),
@@ -35,13 +35,13 @@ BEGIN
        OR NOT has_function_privilege('sairo_operator_runtime',
            'public.ops_is_active_representative(bigint)', 'EXECUTE')
        OR NOT has_function_privilege('sairo_operator_runtime',
-           'public.ops_grant_representative(bigint, bigint)', 'EXECUTE')
+           'public.ops_grant_representative(bigint, bigint, text)', 'EXECUTE')
        OR NOT has_function_privilege('sairo_operator_runtime',
-           'public.ops_revoke_representative(bigint, bigint)', 'EXECUTE')
+           'public.ops_revoke_representative(bigint, bigint, text)', 'EXECUTE')
        OR has_function_privilege('sairo_member_runtime',
-           'public.ops_grant_representative(bigint, bigint)', 'EXECUTE')
+           'public.ops_grant_representative(bigint, bigint, text)', 'EXECUTE')
        OR has_function_privilege('sairo_member_runtime',
-           'public.ops_revoke_representative(bigint, bigint)', 'EXECUTE')
+           'public.ops_revoke_representative(bigint, bigint, text)', 'EXECUTE')
        OR EXISTS (
            SELECT FROM unnest(ARRAY['sairo_member_runtime', 'sairo_operator_runtime']) runtime(role_name)
            WHERE has_function_privilege(runtime.role_name,

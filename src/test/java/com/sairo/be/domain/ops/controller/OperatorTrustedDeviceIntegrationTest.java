@@ -224,6 +224,45 @@ class OperatorTrustedDeviceIntegrationTest extends OpsIntegrationTestBase {
     refresh(token, AGENT, 401);
   }
 
+  @Test
+  void kakaoAndTotpLoginStartsTheStepUpWindowButARestoredSessionDoesNot() throws Exception {
+    Operator operator = createOperator("71123099", "로그인 운영자", OperatorRole.OPS);
+    OpsStart oauth = startOps("/api/ops/auth/kakao/start");
+    MvcResult callback =
+        mockMvc
+            .perform(
+                get("/api/ops/auth/kakao/callback")
+                    .cookie(oauth.cookie())
+                    .param("code", operator.kakaoKey())
+                    .param("state", oauth.state()))
+            .andExpect(status().isFound())
+            .andReturn();
+    Cookie pending = opsCookieOf(callback);
+    assertThat(pending).isNotNull();
+    MvcResult verified =
+        mockMvc
+            .perform(
+                jsonPost(
+                    "/api/ops/auth/mfa/verify", "{\"otpCode\":\"" + otp(operator) + "\"}", pending))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.operatorId").value(operator.id()))
+            .andReturn();
+    Cookie loggedIn = opsCookieOf(verified) == null ? pending : opsCookieOf(verified);
+
+    MvcResult enrolled =
+        mockMvc
+            .perform(
+                jsonPost(DEVICES, "{\"label\":\"Desk\"}", loggedIn).header("User-Agent", AGENT))
+            .andExpect(status().isCreated())
+            .andReturn();
+    MvcResult restored = refresh(refreshCookie(enrolled), AGENT, 204);
+    assertError(
+        mockMvc.perform(
+            jsonPost(DEVICES, "{\"label\":\"Other\"}", opsCookieOf(restored))
+                .header("User-Agent", AGENT)),
+        ErrorCode.STEP_UP_REQUIRED);
+  }
+
   private Cookie enroll(Operator operator, Cookie access) throws Exception {
     mockMvc
         .perform(

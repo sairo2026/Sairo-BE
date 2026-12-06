@@ -9,8 +9,8 @@ DO $$
 BEGIN
     IF to_regprocedure('public.ops_is_active_representative(bigint)') IS NOT NULL THEN
         REVOKE ALL ON FUNCTION public.ops_is_active_representative(bigint),
-            public.ops_grant_representative(bigint, bigint),
-            public.ops_revoke_representative(bigint, bigint)
+            public.ops_grant_representative(bigint, bigint, text),
+            public.ops_revoke_representative(bigint, bigint, text)
         FROM sairo_member_runtime, sairo_operator_runtime;
     END IF;
 END;

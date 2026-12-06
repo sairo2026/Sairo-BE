@@ -261,21 +261,28 @@ public class OperatorAccountRepository {
         > 0;
   }
 
-  /** 대표 역할 행은 소유자 권한 함수로만 쓴다. 실행 계정의 직접 쓰기는 DB 트리거가 막는다. */
-  public void grantRepresentative(long actorId, long targetId) {
+  /**
+   * 대표 역할 행은 소유자 권한 함수로만 쓰고, 함수가 같은 트랜잭션에서 감사 기록(OPERATOR_REPRESENTATIVE_GRANTED)을 남긴다. 실행 계정의 직접
+   * 쓰기는 DB 트리거가 막는다.
+   */
+  public void grantRepresentative(long actorId, long targetId, String reason) {
     jdbcClient
-        .sql("SELECT ops_grant_representative(:actor, :target)")
+        .sql("SELECT ops_grant_representative(:actor, :target, :reason)")
         .param("actor", actorId)
         .param("target", targetId)
+        .param("reason", reason)
         .query(Long.class)
         .single();
   }
 
-  public void revokeRepresentative(long actorId, long targetId) {
+  /** 대표 역할 행 삭제. 함수가 같은 트랜잭션에서 감사 기록(OPERATOR_REPRESENTATIVE_REVOKED)을 남긴다. */
+  public void revokeRepresentative(long actorId, long targetId, String reason) {
     jdbcClient
-        .sql("SELECT 1 FROM (SELECT ops_revoke_representative(:actor, :target)) AS revoked")
+        .sql(
+            "SELECT 1 FROM (SELECT ops_revoke_representative(:actor, :target, :reason)) AS revoked")
         .param("actor", actorId)
         .param("target", targetId)
+        .param("reason", reason)
         .query(Integer.class)
         .single();
   }

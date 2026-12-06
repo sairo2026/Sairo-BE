@@ -2,7 +2,7 @@
 -- REPRESENTATIVE 역할을 가진 활성 운영자는 운영 승인 절차(가격·이벤트·정액 시작 합의·프로모션·출시 혜택 정책과 대상,
 -- 출시 유료 프로모션 정책·특별 혜택 발급 제어 개정)를 혼자 마칠 수 있다. 원문 열람 승인, 법적 요청 자료 제공, 삭제 검증·삭제 보류 승인은 대표라도 두 운영자 규칙을 그대로 따른다.
 -- 이 마이그레이션은 누구에게도 역할을 주지 않는다. 최초 지정과 복구는 마이그레이터만 실행하는 ops_assign_representative로,
--- 이후 지정·회수는 활성 대표만 ops_grant_representative·ops_revoke_representative로 한다.
+-- 이후 지정·회수는 앱이 활성 대표 본인임을 확인한 뒤 ops_grant_representative·ops_revoke_representative로 한다.
 -- 앱 실행 계정은 대표 역할 행을 직접 쓰거나 지울 수 없다.
 
 -- 1. 역할 값
@@ -81,7 +81,8 @@ ALTER TABLE billing_launch_promotion_target ADD CONSTRAINT ck_launch_promotion_t
 
 -- 결정자(TG_ARGV[0])가 상대 당사자(TG_ARGV[1..]) 중 누구와 같으면, 그 행을 쓰는 시점에 활성 대표일 때만 통과한다.
 -- 결정자와 당사자 값이 바뀌지 않은 갱신은 다시 보지 않으므로 과거에 대표로 결정한 행은 그대로 남는다.
-CREATE FUNCTION ops_guard_distinct_decider() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION ops_guard_distinct_decider() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     new_row jsonb := to_jsonb(NEW);
     old_row jsonb;
@@ -174,10 +175,12 @@ COMMENT ON FUNCTION billing_promotion_approval_allowed(bigint, bigint) IS '출�
 
 -- 4.대표 역할 행은 테이블 소유자 권한으로만 쓴다. 마이그레이터와 아래 SECURITY DEFINER 함수는 통과하고,
 --    분리 실행 계정이 직접 넣거나 바꾸거나 지우는 것은 막는다.
-CREATE FUNCTION ops_guard_representative_row_writer() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION ops_guard_representative_row_writer() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF ((TG_OP <> 'DELETE' AND NEW.role = 'REPRESENTATIVE') OR (TG_OP <> 'INSERT' AND OLD.role = 'REPRESENTATIVE'))
-       AND NOT pg_has_role(current_user, (SELECT relowner FROM pg_class WHERE oid = TG_RELID), 'USAGE') THEN
+       AND NOT pg_catalog.pg_has_role(current_user,
+               (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID), 'USAGE') THEN
         RAISE EXCEPTION USING ERRCODE = '42501',
             MESSAGE = 'representative role rows change only through the representative functions';
     END IF;
@@ -193,7 +196,8 @@ BEFORE INSERT OR UPDATE OR DELETE ON operator_role_assignment FOR EACH ROW
 EXECUTE FUNCTION ops_guard_representative_row_writer();
 
 -- 5. 마지막 활성 대표를 잃지 않게 한다. 역할 회수, 역할 행 변경, 계정 비활성화를 모두 막는다.
-CREATE FUNCTION ops_guard_representative_continuity() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION ops_guard_representative_continuity() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     leaving bigint;
 BEGIN
@@ -216,7 +220,7 @@ BEGIN
         END IF;
         leaving := OLD.id;
     END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('ops:representative', 0));
+    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ops:representative', 0::bigint));
     IF NOT EXISTS (
         SELECT FROM public.operator_role_assignment r
           JOIN public.operator_account a ON a.id = r.operator_account_id
@@ -251,7 +255,7 @@ $$;
 --    운영자 ID와 그 행의 카카오 식별값 SHA-256이 함께 맞아야 한다.
 CREATE FUNCTION ops_assign_representative(
     p_operator_id bigint, p_expected_provider_key_sha256 text, p_reason text)
-RETURNS bigint LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+RETURNS bigint LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     account record;
     assignment_id bigint;
@@ -259,7 +263,7 @@ BEGIN
     IF p_reason IS NULL OR length(btrim(p_reason)) < 5 THEN
         RAISE EXCEPTION 'a recorded reason of at least five characters is required';
     END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('ops:representative', 0));
+    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ops:representative', 0::bigint));
     SELECT id, kakao_provider_key INTO account
       FROM public.operator_account WHERE id = p_operator_id FOR UPDATE;
     IF NOT FOUND THEN
@@ -278,7 +282,7 @@ BEGIN
         RAISE EXCEPTION 'operator % already holds the representative role', p_operator_id;
     END IF;
     INSERT INTO public.operator_role_assignment (operator_account_id, role, assigned_at)
-    VALUES (p_operator_id, 'REPRESENTATIVE', now())
+    VALUES (p_operator_id, 'REPRESENTATIVE', pg_catalog.now())
     RETURNING id INTO assignment_id;
     INSERT INTO public.ops_audit_log (operator_account_id, action_type, target_type, target_id, detail)
     VALUES (p_operator_id, 'OPERATOR_REPRESENTATIVE_ASSIGNED_BY_MIGRATOR', 'OPERATOR', p_operator_id,
@@ -287,17 +291,21 @@ BEGIN
 END;
 $$;
 
--- 8. 활성 대표의 지정·회수. 운영 실행 계정이 소유자 권한으로 대표 역할 행 하나만 바꾼다.
---    앱은 재인증·감사 기록·세션 종료를 먼저 처리하고, 함수는 같은 조건을 다시 확인한다.
-CREATE FUNCTION ops_grant_representative(p_actor_id bigint, p_target_id bigint)
-RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+-- 8. 대표의 지정·회수. 운영 실행 계정이 소유자 권한으로 대표 역할 행 하나만 바꾸고 감사 기록 한 건을 함께 남긴다.
+--    DB는 호출한 사람을 인증하지 못한다. 실제 행위자 확인(로그인 세션 주체, 5분 재인증, 활성 대표 여부)은 앱이 하고,
+--    함수는 넘겨받은 행위자 ID가 지금 활성 대표인지와 대상 자격만 다시 확인한다. 함수 실행 권한은 운영 실행 계정에만 있다.
+CREATE FUNCTION ops_grant_representative(p_actor_id bigint, p_target_id bigint, p_reason text)
+RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     assignment_id bigint;
 BEGIN
-    PERFORM pg_advisory_xact_lock(hashtextextended('ops:representative', 0));
+    IF p_reason IS NULL OR btrim(p_reason) = '' THEN
+        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'a recorded reason is required';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ops:representative', 0::bigint));
     PERFORM 1 FROM public.operator_account WHERE id = p_target_id FOR UPDATE;
     IF NOT public.ops_is_active_representative(p_actor_id) THEN
-        RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'only an active representative may grant the role';
+        RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'the given actor id is not an active representative';
     END IF;
     IF NOT public.ops_representative_eligible(p_target_id) THEN
         RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'the target is not eligible for the representative role';
@@ -307,36 +315,45 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'the target already holds the representative role';
     END IF;
     INSERT INTO public.operator_role_assignment (operator_account_id, role, assigned_at)
-    VALUES (p_target_id, 'REPRESENTATIVE', now())
+    VALUES (p_target_id, 'REPRESENTATIVE', pg_catalog.now())
     RETURNING id INTO assignment_id;
+    INSERT INTO public.ops_audit_log (operator_account_id, action_type, target_type, target_id, detail)
+    VALUES (p_actor_id, 'OPERATOR_REPRESENTATIVE_GRANTED', 'OPERATOR', p_target_id,
+            pg_catalog.format('reason=%s db_role=%s', pg_catalog.btrim(p_reason), session_user));
     RETURN assignment_id;
 END;
 $$;
 
-CREATE FUNCTION ops_revoke_representative(p_actor_id bigint, p_target_id bigint)
-RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+CREATE FUNCTION ops_revoke_representative(p_actor_id bigint, p_target_id bigint, p_reason text)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    PERFORM pg_advisory_xact_lock(hashtextextended('ops:representative', 0));
+    IF p_reason IS NULL OR btrim(p_reason) = '' THEN
+        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'a recorded reason is required';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ops:representative', 0::bigint));
     PERFORM 1 FROM public.operator_account WHERE id = p_target_id FOR UPDATE;
     IF NOT public.ops_is_active_representative(p_actor_id) THEN
-        RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'only an active representative may revoke the role';
+        RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'the given actor id is not an active representative';
     END IF;
     DELETE FROM public.operator_role_assignment
      WHERE operator_account_id = p_target_id AND role = 'REPRESENTATIVE';
     IF NOT FOUND THEN
         RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'the target does not hold the representative role';
     END IF;
+    INSERT INTO public.ops_audit_log (operator_account_id, action_type, target_type, target_id, detail)
+    VALUES (p_actor_id, 'OPERATOR_REPRESENTATIVE_REVOKED', 'OPERATOR', p_target_id,
+            pg_catalog.format('reason=%s db_role=%s', pg_catalog.btrim(p_reason), session_user));
 END;
 $$;
 
 -- 9. 실행 권한. PUBLIC에서 모두 회수한다. 분리 실행 계정의 권한은 deploy/db-runtime/apply-v62.sql이 준다
---    (확인 함수는 두 실행 계정, 지정·회수 함수는 운영 실행 계정만). 기존 단일 실행 계정(sairo_app)이 소유자가 아니면
---    확인·지정·회수 함수만 받는다. 최초 지정 함수는 어떤 실행 계정도 받지 않는다.
+--    (확인 함수는 두 실행 계정, 지정·회수 함수는 운영 실행 계정만). 단일 실행 계정 모드에서는 앱이 소유자라 그대로 실행한다.
+--    최초 지정·자격 확인 함수는 어떤 실행 계정도 받지 않는다.
 REVOKE ALL ON FUNCTION ops_is_active_representative(bigint) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops_representative_eligible(bigint) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops_assign_representative(bigint, text, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION ops_grant_representative(bigint, bigint) FROM PUBLIC;
-REVOKE ALL ON FUNCTION ops_revoke_representative(bigint, bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ops_grant_representative(bigint, bigint, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ops_revoke_representative(bigint, bigint, text) FROM PUBLIC;
 
 DO $$
 DECLARE
@@ -350,11 +367,6 @@ BEGIN
                            runtime_role);
         END IF;
     END LOOP;
-    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'sairo_app') AND current_user <> 'sairo_app' THEN
-        GRANT EXECUTE ON FUNCTION public.ops_is_active_representative(bigint) TO sairo_app;
-        GRANT EXECUTE ON FUNCTION public.ops_grant_representative(bigint, bigint) TO sairo_app;
-        GRANT EXECUTE ON FUNCTION public.ops_revoke_representative(bigint, bigint) TO sairo_app;
-    END IF;
 END;
 $$;
 
@@ -364,10 +376,10 @@ COMMENT ON FUNCTION ops_representative_eligible(bigint) IS
     '대표 지정 가능 계정: 활성, 2차 인증 등록, 시스템 계정 아님';
 COMMENT ON FUNCTION ops_assign_representative(bigint, text, text) IS
     '대표 권한 최초 지정·복구용. 마이그레이터만 실행하며 운영자 ID와 카카오 식별값 SHA-256이 같아야 한다';
-COMMENT ON FUNCTION ops_grant_representative(bigint, bigint) IS
-    '활성 대표가 다른 운영자에게 대표 권한을 준다. 운영 실행 계정만 실행한다';
-COMMENT ON FUNCTION ops_revoke_representative(bigint, bigint) IS
-    '활성 대표가 대표 권한을 회수한다. 마지막 활성 대표는 연속성 트리거가 지킨다';
+COMMENT ON FUNCTION ops_grant_representative(bigint, bigint, text) IS
+    '대표 역할 행 추가와 감사 기록. 실제 행위자 확인은 앱이 하고, 함수는 넘겨받은 행위자 ID가 활성 대표인지와 대상 자격만 확인한다. 운영 실행 계정만 실행한다';
+COMMENT ON FUNCTION ops_revoke_representative(bigint, bigint, text) IS
+    '대표 역할 행 삭제와 감사 기록. 실제 행위자 확인은 앱이 하고, 함수는 넘겨받은 행위자 ID가 활성 대표인지만 확인한다. 마지막 활성 대표는 연속성 트리거가 지킨다';
 COMMENT ON FUNCTION ops_guard_distinct_decider() IS
     '요청자·제안자와 승인자가 같으면 그 시점의 활성 대표일 때만 허용한다';
 COMMENT ON FUNCTION ops_guard_representative_row_writer() IS
