@@ -201,13 +201,24 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         .contains("50% 할인", String.format("%,d원", first), "3개월은 이용료를 청구하지 않고", "결제가 실행되지 않습니다");
     assertThat(eligible.schedule().confirmed()).isFalse();
 
-    JsonNode contracted =
-        json(
-            post(ROOT + "/contract", contractBody(offer), office.session())
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.state").value("READY_FOR_CONSENT"))
-                .andExpect(jsonPath("$.contract.firstPaymentAmountWon").value(first))
-                .andReturn());
+    String contractId;
+    if (firstPaymentAt == null) {
+      JsonNode contracted =
+          json(
+              post(ROOT + "/contract", contractBody(offer), office.session())
+                  .andExpect(status().isOk())
+                  .andExpect(jsonPath("$.state").value("READY_FOR_CONSENT"))
+                  .andExpect(jsonPath("$.contract.firstPaymentAmountWon").value(first))
+                  .andReturn());
+      contractId = contracted.get("contract").get("contractId").asString();
+    } else {
+      // 세션 절대 만료는 앱 시계를 따르므로 미래 시각 사례는 서비스로 직접 확정한다.
+      PromotionStatus contracted =
+          promotions.contract(principal, contractRequest(offer), "lpp-contract-" + plan);
+      assertThat(contracted.state()).isEqualTo(State.READY_FOR_CONSENT);
+      assertThat(contracted.contract().firstPaymentAmountWon()).isEqualTo(first);
+      contractId = contracted.contract().contractId().toString();
+    }
     assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isEqualTo(1);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
     assertThat(paymentGateway.charges()).isEmpty();
@@ -221,8 +232,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(1);
     assertThat(paymentGateway.charges()).isEmpty();
-    assertThat(contracted.get("contract").get("contractId").asString())
-        .isEqualTo(ready.contract().contractId().toString());
+    assertThat(contractId).isEqualTo(ready.contract().contractId().toString());
 
     directPayment.firstPayment(principal);
     assertThat(paymentGateway.charges()).hasSize(1);
