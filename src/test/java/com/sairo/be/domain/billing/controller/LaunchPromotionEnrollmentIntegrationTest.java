@@ -139,7 +139,7 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
                 (action, effective_at, joined_from, joined_through, free_months, evidence_reference,
                  capacity, proposed_by_operator_id, proposed_at, approved_by_operator_id, approved_at)
             VALUES ('EXTEND', '2026-12-06 15:01:00+00', '2026-12-07', '2027-03-31', 3,
-                    'TEST-CAPACITY', 1, ?, now() - interval '2 hours', ?, now() - interval '1 hour')
+                    'TEST-CAPACITY', 1, ?, '2026-12-06 14:00:00+00', ?, '2026-12-06 14:30:00+00')
             RETURNING id
             """,
             Long.class,
