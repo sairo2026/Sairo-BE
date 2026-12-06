@@ -81,10 +81,7 @@ public class SubscriptionCurrentService {
     Instant nextChargeAt =
         promotionActive ? null : nextChargeAt(subscription, cancellation.isPresent());
     Optional<Long> contractAmount =
-        queryRepository
-            .findFlatRateTerms(officeId)
-            .filter(terms -> "LAUNCH_TRIAL_CONTINUATION".equals(terms.kind()))
-            .map(terms -> terms.monthlyAmountWon());
+        queryRepository.findFlatRateTerms(officeId).map(terms -> terms.monthlyAmountWon());
     Long nextChargeAmount =
         status == SubscriptionStatus.PRE_PAYMENT
             ? contractAmount.orElseGet(() -> prePaymentAmount(officeId, subscription))

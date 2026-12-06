@@ -64,6 +64,7 @@ public class FlatRatePaidConversionService {
   private final ObjectMapper mapper;
   private final boolean enabled;
   private final boolean requireLiveCard;
+  private final boolean generalFirstPaidEnabled;
 
   public FlatRatePaidConversionService(
       JdbcClient jdbc,
@@ -81,7 +82,9 @@ public class FlatRatePaidConversionService {
       ObjectMapper mapper,
       @Value("${sairo.billing.flat-rate-paid-conversion-enabled:false}") boolean enabled,
       @Value("#{environment.acceptsProfiles(T(org.springframework.core.env.Profiles).of('prod'))}")
-          boolean requireLiveCard) {
+          boolean requireLiveCard,
+      @Value("${sairo.billing.flat-rate-general-first-paid-enabled:false}")
+          boolean generalFirstPaidEnabled) {
     this.jdbc = jdbc;
     this.clock = clock;
     this.locks = locks;
@@ -97,6 +100,7 @@ public class FlatRatePaidConversionService {
     this.mapper = mapper;
     this.enabled = enabled;
     this.requireLiveCard = requireLiveCard;
+    this.generalFirstPaidEnabled = generalFirstPaidEnabled;
   }
 
   @Transactional(readOnly = true)
@@ -104,7 +108,7 @@ public class FlatRatePaidConversionService {
     requireActiveOwner(owner);
     Instant now = now();
     Optional<FlatRateTerms> found = queries.findFlatRateTerms(owner.officeId());
-    if (!enabled || found.isEmpty() || !LAUNCH_KIND.equals(found.get().kind())) {
+    if (!enabled || found.isEmpty() || !routeOpen(found.get())) {
       return Conversion.unavailable(enabled);
     }
     FlatRateTerms contract = found.get();
@@ -116,14 +120,23 @@ public class FlatRatePaidConversionService {
     boolean cardReady = customer.isPresent() && chargeable(customer.get());
     String planName = planName(contract.planCode());
     boolean paidStatus = paidStatus(subscription);
-    String statement = statement(planName, contract, paidStatus);
+    String termsVersion =
+        terms
+            .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
+            .map(TermsVersionView::version)
+            .orElse(contract.termsVersion());
+    String statement = statement(planName, contract, termsVersion, paidStatus);
     State state;
+    String unavailableReason = null;
     if (subscription.getStatus() == SubscriptionStatus.TRIAL
         || chargeNotBefore == null
         || now.isBefore(chargeNotBefore)) {
       state = State.FREE_PERIOD;
     } else if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT && !paidStatus) {
       state = State.NOT_AVAILABLE;
+    } else if (GENERAL_KIND.equals(contract.kind()) && !generalOpen(owner.officeId())) {
+      state = State.NOT_AVAILABLE;
+      unavailableReason = ELIGIBILITY_UNDER_REVIEW;
     } else if (consent.filter(c -> current(subscription, c, chargeNotBefore)).isPresent()) {
       state = paidStatus ? State.PAID : State.CONSENTED;
     } else if (!cardReady) {
@@ -141,7 +154,7 @@ public class FlatRatePaidConversionService {
         contract.monthlyAmountWon(),
         contract.vatAmountWon(),
         true,
-        contract.termsVersion(),
+        termsVersion,
         toDisplayOffset(chargeNotBefore),
         cardReady,
         statement,
@@ -149,7 +162,39 @@ public class FlatRatePaidConversionService {
         statementVersion(paidStatus),
         consent.map(PaidConsent::recordedAt).map(r -> toDisplayOffset(r)).orElse(null),
         state == State.CONSENTED,
-        true);
+        true,
+        contract.kind(),
+        unavailableReason);
+  }
+
+  private boolean routeOpen(FlatRateTerms contract) {
+    return LAUNCH_KIND.equals(contract.kind())
+        || (generalFirstPaidEnabled && GENERAL_KIND.equals(contract.kind()));
+  }
+
+  private boolean generalOpen(long officeId) {
+    return jdbc.sql("SELECT billing_general_first_paid_open(:office)")
+        .param("office", officeId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  private boolean termsCoverContract(String agreedVersion, String contractVersion) {
+    return agreedVersion.equals(contractVersion)
+        || jdbc.sql(
+                """
+                SELECT EXISTS (
+                    SELECT FROM terms_catalog agreed JOIN terms_catalog bound
+                        ON bound.terms_code = agreed.terms_code
+                     WHERE agreed.terms_code = :code AND agreed.terms_version = :agreed
+                       AND bound.terms_version = :bound
+                       AND agreed.effective_at > bound.effective_at)
+                """)
+            .param("code", PurchaseConsentService.PURCHASE_TERMS_CODE)
+            .param("agreed", agreedVersion)
+            .param("bound", contractVersion)
+            .query(Boolean.class)
+            .single();
   }
 
   @Transactional
@@ -177,7 +222,7 @@ public class FlatRatePaidConversionService {
     FlatRateTerms contract =
         queries
             .findFlatRateTerms(officeId)
-            .filter(found -> LAUNCH_KIND.equals(found.kind()))
+            .filter(this::routeOpen)
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
     Subscription subscription = context.requireSubscription(officeId);
     locks.lockForTransaction("billing:subscription:" + subscription.getId());
@@ -194,20 +239,21 @@ public class FlatRatePaidConversionService {
     Instant chargeNotBefore = chargeNotBefore(officeId);
     if ((subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT && !paidStatus(subscription))
         || chargeNotBefore == null
-        || now.isBefore(chargeNotBefore)) {
+        || now.isBefore(chargeNotBefore)
+        || (GENERAL_KIND.equals(contract.kind()) && !generalOpen(officeId))) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     TermsVersionView inForce =
         terms
             .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
             .orElseThrow(() -> new BusinessException(ErrorCode.FEATURE_NOT_OPEN));
-    if (!inForce.version().equals(contract.termsVersion())
-        || !inForce.version().equals(request.termsVersion())) {
+    if (!inForce.version().equals(request.termsVersion())
+        || !termsCoverContract(inForce.version(), contract.termsVersion())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     String planName = planName(contract.planCode());
     boolean reconsent = paidStatus(subscription);
-    String statement = statement(planName, contract, reconsent);
+    String statement = statement(planName, contract, inForce.version(), reconsent);
     if (request.monthlyAmountWon() != contract.monthlyAmountWon()
         || request.vatAmountWon() != contract.vatAmountWon()
         || request.memberLimit() != contract.memberLimit()
@@ -352,7 +398,8 @@ public class FlatRatePaidConversionService {
     return reconsent ? RECONSENT_STATEMENT_VERSION : STATEMENT_VERSION;
   }
 
-  static String statement(String planName, FlatRateTerms contract, boolean reconsent) {
+  static String statement(
+      String planName, FlatRateTerms contract, String termsVersion, boolean reconsent) {
     if (reconsent) {
       return String.format(
           Locale.KOREA,
@@ -364,7 +411,7 @@ public class FlatRatePaidConversionService {
           contract.memberLimit(),
           contract.monthlyAmountWon(),
           contract.vatAmountWon(),
-          contract.termsVersion());
+          termsVersion);
     }
     return String.format(
         Locale.KOREA,
@@ -376,7 +423,7 @@ public class FlatRatePaidConversionService {
         contract.memberLimit(),
         contract.monthlyAmountWon(),
         contract.vatAmountWon(),
-        contract.termsVersion());
+        termsVersion);
   }
 
   private void requireOwner(StaffPrincipal owner) {
@@ -419,6 +466,8 @@ public class FlatRatePaidConversionService {
   }
 
   private static final String LAUNCH_KIND = "LAUNCH_TRIAL_CONTINUATION";
+  private static final String GENERAL_KIND = "GENERAL_FIRST_PAID";
+  static final String ELIGIBILITY_UNDER_REVIEW = "ELIGIBILITY_UNDER_REVIEW";
 
   public enum State {
     NOT_AVAILABLE,
@@ -458,7 +507,9 @@ public class FlatRatePaidConversionService {
       String statementVersion,
       OffsetDateTime consentedAt,
       boolean firstPaymentAvailable,
-      boolean firstPaymentRequiresExplicitAction) {
+      boolean firstPaymentRequiresExplicitAction,
+      String contractKind,
+      String unavailableReason) {
 
     static Conversion unavailable(boolean enabled) {
       return new Conversion(
@@ -479,7 +530,9 @@ public class FlatRatePaidConversionService {
           STATEMENT_VERSION,
           null,
           false,
-          true);
+          true,
+          null,
+          null);
     }
   }
 }

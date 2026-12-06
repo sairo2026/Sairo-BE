@@ -116,7 +116,7 @@ public class InvoiceIssuer {
     Optional<SubscriptionPurchaseConsent> consent =
         consentChecker.findValid(subscription.getId(), amount);
     if (consent.isEmpty()
-        || !queryRepository.isFlatRatePaidConsent(consent.get().getId())
+        || !queryRepository.flatRatePaidConsentChargeable(consent.get().getId())
         || promotionRepository
             .conversionBoundary(subscription.getId())
             .filter(boundary -> !consent.get().getRecordedAt().isAfter(boundary))

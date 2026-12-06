@@ -40,6 +40,7 @@ import tools.jackson.databind.ObjectMapper;
 public class FlatRateContractService {
 
   public static final String STATEMENT_VERSION = "FLAT_RATE_CONTRACT_V1";
+  public static final String CURRENT_TERMS_STATEMENT_VERSION = "FLAT_RATE_CONTRACT_V2";
   private static final String OPERATION = "POST /api/subscriptions/flat-rate-contract";
 
   private final JdbcClient jdbc;
@@ -50,6 +51,7 @@ public class FlatRateContractService {
   private final IdempotentRequests idempotency;
   private final ObjectMapper mapper;
   private final boolean enabled;
+  private final boolean generalFirstPaidEnabled;
 
   public FlatRateContractService(
       JdbcClient jdbc,
@@ -59,7 +61,9 @@ public class FlatRateContractService {
       TermsCatalogService terms,
       IdempotentRequests idempotency,
       ObjectMapper mapper,
-      @Value("${sairo.billing.flat-rate-contract-confirmation-enabled:false}") boolean enabled) {
+      @Value("${sairo.billing.flat-rate-contract-confirmation-enabled:false}") boolean enabled,
+      @Value("${sairo.billing.flat-rate-general-first-paid-enabled:false}")
+          boolean generalFirstPaidEnabled) {
     this.jdbc = jdbc;
     this.clock = clock;
     this.locks = locks;
@@ -68,6 +72,7 @@ public class FlatRateContractService {
     this.idempotency = idempotency;
     this.mapper = mapper;
     this.enabled = enabled;
+    this.generalFirstPaidEnabled = generalFirstPaidEnabled;
   }
 
   @Transactional(readOnly = true)
@@ -77,16 +82,30 @@ public class FlatRateContractService {
     }
     Optional<Stored> existing = stored(owner.officeId());
     if (existing.isPresent()) {
-      return new ContractStatus(enabled, existing.get().contract(), null, false);
+      return new ContractStatus(enabled, existing.get().contract(), null, false, false);
     }
     if (!enabled) {
-      return new ContractStatus(false, null, null, false);
+      return new ContractStatus(false, null, null, false, false);
     }
+    Instant now = now();
     try {
-      return new ContractStatus(true, null, requireDraft(owner, quoteId, now()).offer(), false);
+      return new ContractStatus(
+          true, null, requireDraft(owner, quoteId, now).offer(), false, false);
     } catch (BusinessException e) {
-      return new ContractStatus(true, null, null, false);
+      return new ContractStatus(true, null, null, false, newQuoteRequired(owner.officeId(), now));
     }
+  }
+
+  private boolean newQuoteRequired(long officeId, Instant now) {
+    Optional<String> inForce =
+        terms
+            .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
+            .map(view -> view.version());
+    return inForce.isPresent()
+        && trialBinding(officeId, now, inForce.get())
+            .filter(binding -> binding.inFreePeriod() || binding.afterFreePeriod())
+            .filter(binding -> !binding.quoteCurrent())
+            .isPresent();
   }
 
   @Transactional
@@ -176,7 +195,7 @@ public class FlatRateContractService {
         .param("user", owner.userId())
         .param("seat", draft.seatRevision(), Types.BIGINT)
         .param("occupied", offer.occupiedSeats())
-        .param("version", STATEMENT_VERSION)
+        .param("version", offer.statementVersion())
         .param("statement", offer.statement())
         .param("hash", offer.statementHash())
         .param("eligible", offer.firstChargeEligibleAt(), Types.TIMESTAMP_WITH_TIMEZONE)
@@ -190,18 +209,26 @@ public class FlatRateContractService {
 
   private Draft requireDraft(StaffPrincipal owner, UUID requestedQuote, Instant now) {
     long officeId = owner.officeId();
-    Optional<TrialBinding> trial = trialBinding(officeId, now);
+    String inForceVersion =
+        terms
+            .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
+            .orElseThrow(() -> new BusinessException(ErrorCode.FEATURE_NOT_OPEN))
+            .version();
+    Optional<TrialBinding> trial = trialBinding(officeId, now, inForceVersion);
     Kind kind;
     UUID quoteId;
     Long seatRevision;
     Instant eligibleAt;
+    TrialBinding binding = null;
+    boolean trialQuote = false;
     if (trial.isPresent()) {
-      TrialBinding binding = trial.get();
-      if (!binding.valid()) {
+      binding = trial.get();
+      if (!binding.inFreePeriod() && !binding.afterFreePeriod()) {
         throw new BusinessException(ErrorCode.INVALID_TRANSITION);
       }
       kind = Kind.LAUNCH_TRIAL_CONTINUATION;
-      quoteId = binding.quoteId();
+      trialQuote = binding.inFreePeriod() && binding.quoteCurrent();
+      quoteId = trialQuote || requestedQuote == null ? binding.quoteId() : requestedQuote;
       seatRevision = binding.seatRevision();
       eligibleAt = binding.endsAt();
     } else {
@@ -214,12 +241,12 @@ public class FlatRateContractService {
       eligibleAt = null;
     }
     QuoteTerms quote = requireQuoteTerms(owner, quoteId, now);
-    String inForceVersion =
-        terms
-            .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
-            .orElseThrow(() -> new BusinessException(ErrorCode.FEATURE_NOT_OPEN))
-            .version();
     if (!inForceVersion.equals(quote.termsVersion())) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (binding != null
+        && (quote.planCode() != binding.planCode()
+            || quote.memberLimit() != binding.memberLimit())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     long occupied =
@@ -233,21 +260,54 @@ public class FlatRateContractService {
     if (occupied > quote.memberLimit()) {
       throw new BusinessException(ErrorCode.OFFICE_SEAT_LIMIT_EXCEEDED);
     }
-    String statement =
-        kind == Kind.LAUNCH_TRIAL_CONTINUATION
-            ? trialStatement(
-                quote.planName(),
-                quote.memberLimit(),
-                quote.monthlyAmountWon(),
-                quote.vatAmountWon(),
-                displayDate(eligibleAt),
-                quote.termsVersion())
-            : generalStatement(
-                quote.planName(),
-                quote.memberLimit(),
-                quote.monthlyAmountWon(),
-                quote.vatAmountWon(),
-                quote.termsVersion());
+    Long trialAmount =
+        binding == null || trialQuote || binding.seatAmountWon() == quote.monthlyAmountWon()
+            ? null
+            : binding.seatAmountWon();
+    boolean afterFree = binding != null && binding.afterFreePeriod();
+    String statementVersion;
+    String statement;
+    if (kind == Kind.LAUNCH_TRIAL_CONTINUATION && trialQuote) {
+      statementVersion = STATEMENT_VERSION;
+      statement =
+          trialStatement(
+              quote.planName(),
+              quote.memberLimit(),
+              quote.monthlyAmountWon(),
+              quote.vatAmountWon(),
+              displayDate(eligibleAt),
+              quote.termsVersion());
+    } else if (kind == Kind.LAUNCH_TRIAL_CONTINUATION) {
+      statementVersion = CURRENT_TERMS_STATEMENT_VERSION;
+      statement =
+          currentTermsTrialStatement(
+              quote.planName(),
+              quote.memberLimit(),
+              quote.monthlyAmountWon(),
+              quote.vatAmountWon(),
+              trialAmount,
+              displayDate(eligibleAt),
+              afterFree,
+              quote.termsVersion());
+    } else if (generalFirstPaidEnabled) {
+      statementVersion = CURRENT_TERMS_STATEMENT_VERSION;
+      statement =
+          generalFirstPaidStatement(
+              quote.planName(),
+              quote.memberLimit(),
+              quote.monthlyAmountWon(),
+              quote.vatAmountWon(),
+              quote.termsVersion());
+    } else {
+      statementVersion = STATEMENT_VERSION;
+      statement =
+          generalStatement(
+              quote.planName(),
+              quote.memberLimit(),
+              quote.monthlyAmountWon(),
+              quote.vatAmountWon(),
+              quote.termsVersion());
+    }
     return new Draft(
         seatRevision,
         new Offer(
@@ -266,23 +326,36 @@ public class FlatRateContractService {
             quote.termsContentHash(),
             quote.termsUrl(),
             toDisplayOffset(eligibleAt),
-            STATEMENT_VERSION,
+            statementVersion,
             statement,
-            sha256(statement)));
+            sha256(statement),
+            binding != null && !binding.quoteId().equals(quoteId),
+            afterFree,
+            trialAmount));
   }
 
-  private Optional<TrialBinding> trialBinding(long officeId, Instant now) {
+  private Optional<TrialBinding> trialBinding(long officeId, Instant now, String inForceTerms) {
     return jdbc.sql(
             """
-            SELECT e.quote_id, e.seat_revision, g.free_ends_at,
-                   st.expires_at IS NULL AND st.plan_code = p.plan_code
-                       AND st.member_limit = p.member_limit
+            SELECT e.quote_id, e.seat_revision, g.free_ends_at, st.plan_code AS seat_plan,
+                   st.member_limit AS seat_limit, st.monthly_amount_won AS seat_amount,
+                   st.plan_code = p.plan_code AND st.member_limit = p.member_limit
                        AND st.monthly_amount_won = p.displayed_monthly_amount_won
                        AND (st.terms_code, st.terms_version, st.terms_content_hash)
                            = (p.terms_code, p.terms_version, p.terms_content_hash)
-                       AND g.status = 'ACTIVE' AND :now < g.free_ends_at
-                       AND s.status = 'TRIAL' AND s.trial_ends_at = g.free_ends_at
-                       AS valid
+                       AND p.terms_version = :terms
+                       AND NOT EXISTS (
+                           SELECT FROM billing_flat_rate_price_version newer
+                            WHERE newer.plan_code = p.plan_code AND newer.effective_at <= :now
+                              AND (newer.effective_at, newer.revision) > (p.effective_at, p.revision))
+                       AS quote_current,
+                   st.expires_at IS NULL AND s.trial_ends_at = g.free_ends_at
+                       AND g.status = 'ACTIVE' AND :now < g.free_ends_at AND s.status = 'TRIAL'
+                       AS in_free,
+                   st.expires_at IS NULL AND s.trial_ends_at = g.free_ends_at
+                       AND g.status = 'CONVERSION_PENDING' AND :now >= g.free_ends_at
+                       AND s.status = 'PRE_PAYMENT' AND s.ended_at IS NULL
+                       AS after_free
               FROM billing_launch_trial_entitlement e
               JOIN billing_flat_rate_quote q ON q.id = e.quote_id AND q.office_id = e.office_id
               JOIN billing_flat_rate_price_version p
@@ -295,13 +368,19 @@ public class FlatRateContractService {
             """)
         .param("office", officeId)
         .param("now", Timestamp.from(now))
+        .param("terms", inForceTerms)
         .query(
             (rs, row) ->
                 new TrialBinding(
-                    rs.getBoolean("valid"),
+                    rs.getBoolean("quote_current"),
+                    rs.getBoolean("in_free"),
+                    rs.getBoolean("after_free"),
                     rs.getObject("quote_id", UUID.class),
                     rs.getLong("seat_revision"),
-                    instant(rs, "free_ends_at")))
+                    instant(rs, "free_ends_at"),
+                    PlanCode.valueOf(rs.getString("seat_plan")),
+                    rs.getInt("seat_limit"),
+                    rs.getLong("seat_amount")))
         .optional();
   }
 
@@ -326,6 +405,7 @@ public class FlatRateContractService {
                    SELECT FROM subscription_purchase_consent pc
                      JOIN subscription s ON s.id = pc.subscription_id
                     WHERE s.office_id = :office)
+               AND billing_general_first_paid_open(:office)
             """)
         .param("office", officeId)
         .param("policy", LaunchPromotionEnrollmentService.POLICY_VERSION)
@@ -423,7 +503,10 @@ public class FlatRateContractService {
                         rs.getString("statement_text"),
                         rs.getString("statement_hash").trim(),
                         toDisplayOffset(instant(rs, "confirmed_at")),
-                        toDisplayOffset(instant(rs, "charge_not_before")),
+                        Kind.GENERAL_FIRST_PAID.name().equals(rs.getString("kind"))
+                                && !generalFirstPaidEnabled
+                            ? null
+                            : toDisplayOffset(instant(rs, "charge_not_before")),
                         rs.getString("status"),
                         false)))
         .optional();
@@ -500,6 +583,69 @@ public class FlatRateContractService {
         termsVersion);
   }
 
+  static String currentTermsTrialStatement(
+      String planName,
+      int memberLimit,
+      long monthlyAmountWon,
+      long vatAmountWon,
+      Long trialQuoteAmountWon,
+      LocalDate freeEndDate,
+      boolean afterFreePeriod,
+      String termsVersion) {
+    String priceChange =
+        trialQuoteAmountWon == null
+            ? ""
+            : String.format(
+                Locale.KOREA, " 출시 무료 이용을 시작할 때 안내한 월 %,d원에서 바뀐 금액입니다.", trialQuoteAmountWon);
+    String period =
+        afterFreePeriod
+            ? String.format(
+                Locale.KOREA,
+                " 출시 무료 이용 기간은 %d년 %d월 %d일에 끝났습니다. 유료로 이어가려면 이 확정 뒤 자동 갱신 결제에 따로 동의하고 첫 결제를 직접 승인해야"
+                    + " 하며, 첫 결제가 성공하기 전에는 유료 이용이 시작되지 않고 어떤 금액도 청구되지 않습니다.",
+                freeEndDate.getYear(),
+                freeEndDate.getMonthValue(),
+                freeEndDate.getDayOfMonth())
+            : String.format(
+                Locale.KOREA,
+                " 출시 무료 이용 기간이 끝나는 %d년 %d월 %d일 이후에도 이용하려면 그때 유료 이어가기를 직접 선택해 동의하고 첫 결제를 승인해야 하며,"
+                    + " 무료 기간이 끝나도 자동으로 전환되거나 결제되지 않습니다.",
+                freeEndDate.getYear(),
+                freeEndDate.getMonthValue(),
+                freeEndDate.getDayOfMonth());
+    return String.format(
+            Locale.KOREA,
+            "%s 정액 요금제(업무 이용 정원 %d명) 유료 계약을 현재 시행 중인 가격표와 약관 기준으로 확정합니다. 월 이용료는 %,d원(부가가치세 %,d원"
+                + " 포함)입니다.",
+            planName,
+            memberLimit,
+            monthlyAmountWon,
+            vatAmountWon)
+        + priceChange
+        + period
+        + " 구독 구매 약관 "
+        + termsVersion
+        + "에 동의합니다. 이 확정으로 결제가 실행되지 않습니다.";
+  }
+
+  static String generalFirstPaidStatement(
+      String planName,
+      int memberLimit,
+      long monthlyAmountWon,
+      long vatAmountWon,
+      String termsVersion) {
+    return String.format(
+        Locale.KOREA,
+        "%s 정액 요금제(업무 이용 정원 %d명) 첫 유료 계약을 확정합니다. 월 이용료는 %,d원(부가가치세 %,d원 포함)이며 무료 이용 기간은 없습니다. 구독 구매"
+            + " 약관 %s에 동의합니다. 이 확정으로 결제가 실행되지 않습니다. 유료 이용을 시작하려면 이 확정 뒤 자동 갱신 결제에 따로 동의하고 첫 결제를 직접"
+            + " 승인해야 하며, 첫 결제가 성공하기 전에는 유료 이용이 시작되지 않고 어떤 금액도 청구되지 않습니다.",
+        planName,
+        memberLimit,
+        monthlyAmountWon,
+        vatAmountWon,
+        termsVersion);
+  }
+
   static String sha256(String text) {
     try {
       return HexFormat.of()
@@ -534,7 +680,16 @@ public class FlatRateContractService {
     }
   }
 
-  private record TrialBinding(boolean valid, UUID quoteId, long seatRevision, Instant endsAt) {}
+  private record TrialBinding(
+      boolean quoteCurrent,
+      boolean inFreePeriod,
+      boolean afterFreePeriod,
+      UUID quoteId,
+      long seatRevision,
+      Instant endsAt,
+      PlanCode planCode,
+      int memberLimit,
+      long seatAmountWon) {}
 
   private record QuoteTerms(
       boolean valid,
@@ -581,7 +736,10 @@ public class FlatRateContractService {
       OffsetDateTime firstChargeEligibleAt,
       String statementVersion,
       String statement,
-      String statementHash) {}
+      String statementHash,
+      boolean currentPriceRequote,
+      boolean freePeriodEnded,
+      Long trialQuoteMonthlyAmountWon) {}
 
   public record Contract(
       UUID contractId,
@@ -605,5 +763,9 @@ public class FlatRateContractService {
       boolean chargeEnabled) {}
 
   public record ContractStatus(
-      boolean enabled, Contract contract, Offer offer, boolean chargeEnabled) {}
+      boolean enabled,
+      Contract contract,
+      Offer offer,
+      boolean chargeEnabled,
+      boolean newQuoteRequired) {}
 }
