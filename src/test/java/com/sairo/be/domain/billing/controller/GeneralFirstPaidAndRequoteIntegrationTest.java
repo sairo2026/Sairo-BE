@@ -45,6 +45,7 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
+import com.sairo.be.support.fixture.AppUserBuilder;
 import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
@@ -114,8 +115,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
   private static final String CONTRACT = "/api/subscriptions/flat-rate-contract";
   private static final String QUOTES = "/api/subscriptions/flat-rate-quotes";
   private static final String POLICY_VERSION = LaunchPromotionEnrollmentService.POLICY_VERSION;
-  private static final String ROUTE_CLOSED =
-      "flat rate contract requires a separately approved paid route";
+  private static final String SEAT_LIMIT = "office seat capacity exceeded";
 
   @Autowired private OffsetClock offsetClock;
   @Autowired private PromotionService promotions;
@@ -194,6 +194,14 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
         .andExpect(jsonPath("$.kind").value("GENERAL_FIRST_PAID"))
         .andExpect(jsonPath("$.statementVersion").value("FLAT_RATE_CONTRACT_V2"))
         .andExpect(jsonPath("$.firstChargeEligibleAt").exists());
+    long deputy = pendingDeputy(office.officeId());
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                "UPDATE office_membership SET status = 'APPROVED', approved_at = now() WHERE id = ?",
+                deputy),
+        "23P50",
+        SEAT_LIMIT);
 
     Conversion noCard = conversions.status(principal);
     assertThat(noCard.state()).isEqualTo(State.CARD_REQUIRED);
@@ -292,9 +300,19 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
   void generalConsentAndFirstInvoiceWaitWhileASpecialBenefitIsUnderReview() throws Exception {
     General office = generalOffice();
     StaffPrincipal principal = office.owner().principal();
-    confirmGeneral(office);
-    registerCard(office.officeId());
     var proposer = operator("Benefit proposer", OperatorRole.OPS);
+    JsonNode offer =
+        json(mockMvc
+                .perform(get(CONTRACT).param("quoteId", office.quoteId()).cookie(office.session()))
+                .andReturn())
+            .get("offer");
+    long early = insertProposedTarget(office.owner().office(), "OUTREACH", proposer.id());
+    assertError(
+        post(CONTRACT, confirmation(offer), office.session()), ErrorCode.INVALID_TRANSITION);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+    jdbcTemplate.update("DELETE FROM billing_launch_promotion_target WHERE id = ?", early);
+    post(CONTRACT, confirmation(offer), office.session()).andExpect(status().isOk());
+    registerCard(office.officeId());
 
     long target = insertProposedTarget(office.owner().office(), "OUTREACH", proposer.id());
     Conversion waiting = conversions.status(principal);
@@ -311,7 +329,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     conversions.consent(principal, consentRequest(ready), null);
 
     insertProposedTarget(office.owner().office(), "INTERVIEW", proposer.id());
-    assertPostgresRejects(() -> directPayment.firstPayment(principal), "55000", ROUTE_CLOSED);
+    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.FEATURE_NOT_OPEN);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
     assertThat(paymentGateway.charges()).isEmpty();
   }
@@ -359,7 +377,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
             + " billing_key_pg_credential_ref = 'live-credential' WHERE office_id = ?",
         billingKeyCipher.encrypt("plain-billing-key-live"),
         office.officeId());
-    assertPostgresRejects(() -> directPayment.firstPayment(principal), "55000", ROUTE_CLOSED);
+    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
     assertThat(paymentGateway.charges()).isEmpty();
   }
@@ -580,6 +598,20 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
                 .andReturn())
             .get("offer");
     post(CONTRACT, confirmation(offer), office.session()).andExpect(status().isOk());
+  }
+
+  private long pendingDeputy(long officeId) {
+    var user = appUserRepository.saveAndFlush(AppUserBuilder.anAppUser().build());
+    return jdbcTemplate.queryForObject(
+        """
+        INSERT INTO office_membership
+            (office_id, user_id, role, status, request_source, employment_report_confirmed,
+             training_confirmed)
+        VALUES (?, ?, 'DEPUTY', 'PENDING', 'REQUEST', true, true) RETURNING id
+        """,
+        Long.class,
+        officeId,
+        user.getId());
   }
 
   private void registerCard(long officeId) {
