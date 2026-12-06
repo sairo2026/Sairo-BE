@@ -572,6 +572,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=", lines)
 
     def test_billing_launch_controls_accept_explicit_policy_without_enabling_charges(self):
@@ -586,6 +587,7 @@ class DeployScriptTests(unittest.TestCase):
                 "launchPromotionEnabled": True,
                 "launchTrialEntitlementEnabled": True,
                 "flatRatePaidConversionEnabled": True,
+                "flatRateGeneralFirstPaidEnabled": True,
                 "launchPromotionServiceAvailableAt": "2026-12-07T00:00:00Z",
             },
         )
@@ -600,6 +602,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=true", lines)
+        self.assertIn("SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_CHARGING_STARTED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=2026-12-07T00:00:00Z", lines)
 
@@ -608,6 +611,7 @@ class DeployScriptTests(unittest.TestCase):
             ("launchOfferPublished", "true", "launchOfferPublished must be a boolean"),
             ("flatRateContractConfirmationEnabled", "true", "flatRateContractConfirmationEnabled must be a boolean"),
             ("flatRatePaidConversionEnabled", "true", "flatRatePaidConversionEnabled must be a boolean"),
+            ("flatRateGeneralFirstPaidEnabled", "true", "flatRateGeneralFirstPaidEnabled must be a boolean"),
             ("launchPromotionServiceAvailableAt", True, "must be a UTC instant"),
         )
         for field, value, message in cases:

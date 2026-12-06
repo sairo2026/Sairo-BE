@@ -393,10 +393,12 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                 SELECT count(*) FROM billing_flat_rate_contract
                  WHERE office_id = ? AND kind = 'GENERAL_FIRST_PAID' AND seat_revision IS NULL
                    AND first_charge_eligible_at IS NULL
-                   AND billing_flat_rate_contract_charge_not_before(office_id) IS NULL
+                   AND billing_flat_rate_contract_charge_not_before(office_id) = confirmed_at
                 """,
                 officeId))
         .isEqualTo(1);
+    assertThat(conversions.status(owner.principal()).state()).isEqualTo(State.NOT_AVAILABLE);
+    assertThat(conversions.status(owner.principal()).contractId()).isNull();
     for (String table :
         new String[] {
           "billing_invoice",

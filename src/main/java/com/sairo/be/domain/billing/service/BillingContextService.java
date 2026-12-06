@@ -2,12 +2,14 @@ package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.entity.SubscriptionPlan;
+import com.sairo.be.domain.billing.entity.SubscriptionStatus;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import java.time.Clock;
 import java.time.Instant;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -18,14 +20,18 @@ public class BillingContextService {
   private final SubscriptionRepository subscriptionRepository;
   private final BillingQueryRepository queryRepository;
   private final Clock clock;
+  private final boolean generalFirstPaidEnabled;
 
   public BillingContextService(
       SubscriptionRepository subscriptionRepository,
       BillingQueryRepository queryRepository,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.billing.flat-rate-general-first-paid-enabled:false}")
+          boolean generalFirstPaidEnabled) {
     this.subscriptionRepository = subscriptionRepository;
     this.queryRepository = queryRepository;
     this.clock = clock;
+    this.generalFirstPaidEnabled = generalFirstPaidEnabled;
   }
 
   public Subscription requireSubscription(Long officeId) {
@@ -43,7 +49,16 @@ public class BillingContextService {
 
   public void requirePaidRouteAvailable(Subscription subscription) {
     if (queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
-      if (!queryRepository.hasFlatRatePaidConsent(subscription.getOfficeId())) {
+      if (!queryRepository.hasFlatRatePaidConsent(subscription.getOfficeId())
+          || !queryRepository.flatRateChargeOpen(subscription.getOfficeId())) {
+        throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+      }
+      if (!generalFirstPaidEnabled
+          && subscription.getStatus() == SubscriptionStatus.PRE_PAYMENT
+          && queryRepository
+              .findFlatRateTerms(subscription.getOfficeId())
+              .filter(terms -> "GENERAL_FIRST_PAID".equals(terms.kind()))
+              .isPresent()) {
         throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
       }
       return;

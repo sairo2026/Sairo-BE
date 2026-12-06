@@ -214,9 +214,7 @@ public class PlanNoticeJobService {
           long officeId = subscription.getOfficeId();
           int members = context.billableMembers(officeId);
           Optional<BillingQueryRepository.FlatRateTerms> contract =
-              queryRepository
-                  .findFlatRateTerms(officeId)
-                  .filter(terms -> "LAUNCH_TRIAL_CONTINUATION".equals(terms.kind()));
+              queryRepository.findFlatRateTerms(officeId);
           long amount;
           if (contract.isPresent()) {
             amount = contract.get().monthlyAmountWon();
