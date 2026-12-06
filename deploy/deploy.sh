@@ -1102,12 +1102,17 @@ elif [ "${SPLIT_ACTIVE}" = "true" ]; then
   SPLIT_FLOW="unsplit"
 fi
 FIRST_SPLIT=false
+FIRST_SPLIT_COMMITTED=false
 if [ "${SPLIT_FLOW}" = "split" ] && [ "${SPLIT_ACTIVE}" != "true" ]; then
   FIRST_SPLIT=true
 fi
 OPS_ROUTE_DOWN=false
 
 restore_split_routing() {
+  local exit_code=$?
+  if [ "${exit_code}" -ne 0 ] && [ "${FIRST_SPLIT}" = "true" ] && [ "${FIRST_SPLIT_COMMITTED}" != "true" ]; then
+    abandon_first_split
+  fi
   if [ "${OPS_ROUTE_DOWN}" = "true" ]; then
     if nginx_apply "${ACTIVE_PORT}" "" "" split; then
       OPS_ROUTE_DOWN=false
@@ -1245,6 +1250,7 @@ split_flow() {
       fi
       exit 1
     fi
+    FIRST_SPLIT_COMMITTED=true
     MAINTENANCE_ACTIVE=false
     if [ "${USE_BLUE_GREEN}" = "true" ]; then
       sleep "${DRAIN_SECONDS}"
