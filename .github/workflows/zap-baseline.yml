@@ -1,0 +1,47 @@
+name: ZAP Baseline (demo only)
+
+# 격리된 합성 시연 환경에 대해서만 수동 실행하는 OWASP ZAP 기준선(수동 탐색 + 수동 규칙) 점검.
+# 운영 주소는 허용하지 않는다. 공격적 능동 스캔은 하지 않는다.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "시연 환경 주소(https://<임시 터널>.trycloudflare.com)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  zap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Validate target is a demo tunnel
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$TARGET" | grep -Eq '^https://[a-z0-9-]+\.trycloudflare\.com/?$'; then
+            echo "target must be a demo tunnel address" >&2
+            exit 1
+          fi
+
+      - name: Run ZAP baseline scan
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -uo pipefail
+          mkdir -p "$PWD/zap-out" && chmod 777 "$PWD/zap-out"
+          docker run --rm -v "$PWD/zap-out:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c \
+            zap-baseline.py -t "$TARGET" -r report.html -J report.json -I -m 3
+          echo "zap exit: $?"
+
+      - name: Upload report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zap-baseline-report
+          path: zap-out
