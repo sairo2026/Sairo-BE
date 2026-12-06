@@ -11,8 +11,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.entity.AppUser;
+import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingJobService;
 import com.sairo.be.domain.billing.service.BillingPeriods;
+import com.sairo.be.domain.billing.service.ConsentWithdrawals;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
 import com.sairo.be.domain.billing.service.FlatRatePaidConversionService;
 import com.sairo.be.domain.billing.service.FlatRatePaidConversionService.ConsentRequest;
@@ -109,6 +111,8 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
   @Autowired private PromotionService promotions;
   @Autowired private BillingJobService billingJob;
   @Autowired private DirectPaymentService directPayment;
+  @Autowired private ConsentWithdrawals consentWithdrawals;
+  @Autowired private SubscriptionRepository subscriptionRepository;
   @Autowired private FlatRatePaidConversionService conversions;
   @Autowired private StubPaymentGateway paymentGateway;
 
@@ -662,6 +666,42 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                 "SELECT count(*) FROM subscription WHERE id = ? AND status = 'ACTIVE'",
                 trial.subscriptionId()))
         .isEqualTo(1);
+  }
+
+  @Test
+  void aConsentedOfficeCanWithdrawAndThenConsentAgain() throws Exception {
+    Trial trial = issueTrial();
+    JsonNode offer =
+        json(mockMvc.perform(get(CONTRACT).cookie(trial.session())).andReturn()).get("offer");
+    post(CONTRACT, confirmation(offer), trial.session()).andExpect(status().isOk());
+    StaffPrincipal principal = trial.owner().principal();
+    new BillingFixtures(jdbcTemplate)
+        .billingCustomerWithKey(
+            trial.officeId(),
+            "customer-key-" + trial.officeId(),
+            billingKeyCipher.encrypt("plain-billing-key-1"));
+    endFreePeriod(trial);
+    Conversion ready = conversions.status(principal);
+    assertThat(conversions.consent(principal, consentRequest(ready), null).state())
+        .isEqualTo(State.CONSENTED);
+
+    assertThat(
+            consentWithdrawals.record(
+                subscriptionRepository.findById(trial.subscriptionId()).orElseThrow(),
+                offsetClock.instant()))
+        .isTrue();
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription_purchase_consent WHERE subscription_id = ?"
+                    + " AND NOT agreed",
+                trial.subscriptionId()))
+        .isEqualTo(1);
+    assertThat(conversions.status(principal).state()).isEqualTo(State.READY_FOR_CONSENT);
+    assertThat(conversions.consent(principal, consentRequest(ready), null).state())
+        .isEqualTo(State.CONSENTED);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(2);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
   }
 
   @Test

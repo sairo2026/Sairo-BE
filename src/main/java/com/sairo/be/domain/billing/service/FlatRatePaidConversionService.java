@@ -122,7 +122,7 @@ public class FlatRatePaidConversionService {
       state = State.FREE_PERIOD;
     } else if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT) {
       state = State.NOT_AVAILABLE;
-    } else if (consent.isPresent()) {
+    } else if (consent.filter(c -> current(subscription, c, chargeNotBefore)).isPresent()) {
       state = State.CONSENTED;
     } else if (!cardReady) {
       state = State.CARD_REQUIRED;
@@ -185,11 +185,7 @@ public class FlatRatePaidConversionService {
     }
     Optional<PaidConsent> existing = latestConsent(contract.contractId());
     if (existing.isPresent()
-        && consents
-            .findFirstBySubscriptionIdOrderByIdDesc(subscription.getId())
-            .filter(SubscriptionPurchaseConsent::isAgreed)
-            .map(c -> c.getId().equals(existing.get().purchaseConsentId()))
-            .orElse(false)
+        && current(subscription, existing.get(), chargeNotBefore(officeId))
         && existing.get().termsVersion().equals(request.termsVersion())) {
       return status(owner);
     }
@@ -295,6 +291,16 @@ public class FlatRatePaidConversionService {
         .optional()
         .map(Timestamp::toInstant)
         .orElse(null);
+  }
+
+  private boolean current(Subscription subscription, PaidConsent paid, Instant chargeNotBefore) {
+    return chargeNotBefore != null
+        && !paid.recordedAt().isBefore(chargeNotBefore)
+        && consents
+            .findFirstBySubscriptionIdOrderByIdDesc(subscription.getId())
+            .filter(SubscriptionPurchaseConsent::isAgreed)
+            .map(c -> c.getId().equals(paid.purchaseConsentId()))
+            .orElse(false);
   }
 
   private Optional<PaidConsent> latestConsent(UUID contractId) {

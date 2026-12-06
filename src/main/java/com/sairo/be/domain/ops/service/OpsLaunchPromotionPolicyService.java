@@ -133,7 +133,7 @@ public class OpsLaunchPromotionPolicyService {
                    count(t.office_id) AS trials
               FROM billing_launch_promotion_enrollment e
               LEFT JOIN billing_launch_trial_entitlement t ON t.office_id = e.office_id
-             WHERE e.policy_revision_id = :id
+             WHERE e.policy_revision_id = :id AND e.offer = 'GENERAL'
             """)
         .param("id", id)
         .query(

@@ -115,6 +115,8 @@ BEGIN
                      WHERE pc.contract_id = contract.id
                        AND pc.purchase_consent_id = NEW.purchase_consent_id
                        AND pc.recorded_at = NEW.consented_at), false);
+        ELSIF NOT COALESCE(NEW.agreed, false) THEN
+            allowed := true;
         ELSE
             allowed := COALESCE(
                 NEW.agreed

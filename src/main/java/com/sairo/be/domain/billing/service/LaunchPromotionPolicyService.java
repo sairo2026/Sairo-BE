@@ -119,7 +119,7 @@ public class LaunchPromotionPolicyService {
     long used =
         jdbc.sql(
                 "SELECT count(*) FROM billing_launch_promotion_enrollment WHERE policy_revision_id"
-                    + " = :id")
+                    + " = :id AND offer = 'GENERAL'")
             .param("id", revision.id())
             .query(Long.class)
             .single();

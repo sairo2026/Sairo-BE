@@ -30,7 +30,7 @@ BEGIN
                          BETWEEN p.joined_from AND p.joined_through
                      AND (p.capacity IS NULL OR (
                          SELECT count(*) FROM billing_launch_promotion_enrollment x
-                          WHERE x.policy_revision_id = p.id) < p.capacity)) THEN
+                          WHERE x.policy_revision_id = p.id AND x.offer = 'GENERAL') < p.capacity)) THEN
                 RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'general enrollment requires an approved effective policy';
             END IF;
         ELSIF NEW.free_months <> 0 THEN
@@ -55,4 +55,4 @@ $$;
 COMMENT ON COLUMN billing_launch_promotion_policy_revision.public_title IS '고객에게 공개하는 프로모션 제목이다. 승인 뒤에는 바꿀 수 없다.';
 COMMENT ON COLUMN billing_launch_promotion_policy_revision.public_description IS '고객에게 공개하는 프로모션 설명이다. 승인 뒤에는 바꿀 수 없다.';
 COMMENT ON COLUMN billing_launch_promotion_policy_revision.internal_description IS '운영자만 보는 내부 설명이다. 고객 응답에는 나가지 않는다.';
-COMMENT ON COLUMN billing_launch_promotion_policy_revision.capacity IS '이 개정 아래 일반 혜택으로 기록할 수 있는 사무소 수의 상한이다. 비어 있으면 상한이 없다. 이미 기록된 사무소의 혜택은 줄이지 않는다.';
+COMMENT ON COLUMN billing_launch_promotion_policy_revision.capacity IS '이 개정 하나를 근거로 일반 혜택에 기록할 수 있는 사무소 수의 상한이다. 개정마다 따로 센다. 비어 있으면 상한이 없다. 이미 기록된 사무소의 혜택은 줄이지 않는다.';
