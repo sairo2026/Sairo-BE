@@ -247,6 +247,39 @@ public class OperatorAccountRepository {
         .single();
   }
 
+  /** 대표가 될 수 있는 계정: 활성, 2차 인증 사용·등록, 시스템 계정이 아님(DB 함수와 같은 조건). */
+  public boolean isRepresentativeEligible(long operatorId) {
+    return jdbcClient
+            .sql(
+                "SELECT count(*) FROM operator_account WHERE id = :id AND status = 'ACTIVE'"
+                    + " AND mfa_enabled AND totp_secret_encrypted IS NOT NULL"
+                    + " AND totp_secret_encrypted <> 'SYSTEM_ACCOUNT'"
+                    + " AND kakao_provider_key NOT LIKE 'system:%'")
+            .param("id", operatorId)
+            .query(Long.class)
+            .single()
+        > 0;
+  }
+
+  /** 대표 역할 행은 소유자 권한 함수로만 쓴다. 실행 계정의 직접 쓰기는 DB 트리거가 막는다. */
+  public void grantRepresentative(long actorId, long targetId) {
+    jdbcClient
+        .sql("SELECT ops_grant_representative(:actor, :target)")
+        .param("actor", actorId)
+        .param("target", targetId)
+        .query(Long.class)
+        .single();
+  }
+
+  public void revokeRepresentative(long actorId, long targetId) {
+    jdbcClient
+        .sql("SELECT 1 FROM (SELECT ops_revoke_representative(:actor, :target)) AS revoked")
+        .param("actor", actorId)
+        .param("target", targetId)
+        .query(Integer.class)
+        .single();
+  }
+
   public boolean isActiveWithRole(long operatorId, OperatorRole role) {
     return jdbcClient
             .sql(

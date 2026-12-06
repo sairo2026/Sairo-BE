@@ -69,11 +69,12 @@ public class OperatorRepresentativeService {
             .lockById(targetId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (target.status() != OperatorStatus.ACTIVE
+        || !accounts.isRepresentativeEligible(targetId)
         || accounts.roles(targetId).contains(OperatorRole.REPRESENTATIVE)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     Instant now = clock.instant();
-    accounts.insertRole(targetId, OperatorRole.REPRESENTATIVE, now);
+    accounts.grantRepresentative(actorId, targetId);
     auditLog.insert(
         actorId,
         "OPERATOR_REPRESENTATIVE_GRANTED",
@@ -100,7 +101,7 @@ public class OperatorRepresentativeService {
       throw new BusinessException(ErrorCode.LAST_REPRESENTATIVE);
     }
     Instant now = clock.instant();
-    accounts.deleteRole(targetId, OperatorRole.REPRESENTATIVE);
+    accounts.revokeRepresentative(actorId, targetId);
     auditLog.insert(
         actorId,
         "OPERATOR_REPRESENTATIVE_REVOKED",

@@ -156,15 +156,20 @@ public class OperatorManagementService {
     stepUp.require(session);
     Set<OperatorRole> wanted = EnumSet.noneOf(OperatorRole.class);
     request.roles().forEach(role -> wanted.add(OperatorRole.valueOf(role)));
-    if (wanted.contains(OperatorRole.REPRESENTATIVE)) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
-    }
     lockOperatorManagement();
     var account =
         accounts
             .lockById(operatorId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     List<OperatorRole> current = accounts.roles(operatorId);
+    // 화면이 다시 보낸 REPRESENTATIVE는 대상이 이미 대표일 때만 무시한다. 이 API로는 대표 권한을 주지도 회수하지도 않는다.
+    if (wanted.remove(OperatorRole.REPRESENTATIVE)
+        && !current.contains(OperatorRole.REPRESENTATIVE)) {
+      throw new BusinessException(ErrorCode.REPRESENTATIVE_ROLE_NOT_ASSIGNABLE);
+    }
+    if (wanted.isEmpty()) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
     boolean losesSecurityAdmin =
         current.contains(OperatorRole.SECURITY_ADMIN)
             && !wanted.contains(OperatorRole.SECURITY_ADMIN);

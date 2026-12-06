@@ -30,7 +30,6 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.OperatorRole;
-import com.sairo.be.global.security.RepresentativeAuthority;
 import com.sairo.be.global.support.ContactMasking;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -72,7 +71,6 @@ public class OpsPrivacyRecordService {
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
   private final TextCipher cipher;
-  private final RepresentativeAuthority representatives;
   private final Clock clock;
 
   public OpsPrivacyRecordService(
@@ -82,7 +80,6 @@ public class OpsPrivacyRecordService {
       OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
       TextCipher cipher,
-      RepresentativeAuthority representatives,
       Clock clock) {
     this.records = records;
     this.privacyRequests = privacyRequests;
@@ -90,7 +87,6 @@ public class OpsPrivacyRecordService {
     this.accounts = accounts;
     this.auditLog = auditLog;
     this.cipher = cipher;
-    this.representatives = representatives;
     this.clock = clock;
   }
 
@@ -328,18 +324,10 @@ public class OpsPrivacyRecordService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     if (providing) {
-      if (row.recordedByOperatorId() == operatorId && !representatives.holds(operatorId)) {
+      if (row.recordedByOperatorId() == operatorId) {
         throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
       }
       requireActive(operatorId, OperatorRole.SECURITY_ADMIN);
-      if (!representatives.permitsDecision(
-          operatorId,
-          "AUTHORITY_REQUEST_PROVIDED",
-          "AUTHORITY_REQUEST",
-          requestId,
-          row.recordedByOperatorId())) {
-        throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
-      }
     } else if (!accounts.isActiveWithRole(operatorId, OperatorRole.PRIVACY)
         && !accounts.isActiveWithRole(operatorId, OperatorRole.SECURITY_ADMIN)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);

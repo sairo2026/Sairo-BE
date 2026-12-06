@@ -201,9 +201,15 @@ class RepresentativeAuthorityIntegrationTest extends OpsConsoleTestBase {
             "/api/ops/operators/" + admin.id() + "/roles",
             "{\"roles\":[\"SECURITY_ADMIN\",\"REPRESENTATIVE\"]}",
             adminSession),
-        ErrorCode.INVALID_REQUEST);
+        ErrorCode.REPRESENTATIVE_ROLE_NOT_ASSIGNABLE);
     assertError(
         post(ceoPath + "/roles", "{\"roles\":[\"OPS\"]}", adminSession), ErrorCode.FORBIDDEN);
+    assertError(
+        post(
+            ceoPath + "/roles",
+            "{\"roles\":[\"REPRESENTATIVE\",\"SECURITY_ADMIN\",\"OPS\",\"BILLING\"]}",
+            adminSession),
+        ErrorCode.FORBIDDEN);
     assertError(
         post(ceoPath + "/disable", "{\"reason\":\"시도\"}", adminSession), ErrorCode.FORBIDDEN);
     assertError(
@@ -339,6 +345,183 @@ class RepresentativeAuthorityIntegrationTest extends OpsConsoleTestBase {
     }
     assertThat(auditCount("REPRESENTATIVE_DECISION")).isEqualTo(1);
     assertThat(auditCount("LAUNCH_PROMOTION_POLICY_APPROVED")).isEqualTo(1);
+  }
+
+  @Test
+  void roleEditorMayResendTheServerRoleListButCannotGrantOrRevokeTheRepresentativeRoleWithIt()
+      throws Exception {
+    Operator ceo = representative("대표");
+    Operator other = representative("공동 대표");
+    Operator staffAdmin = operator("운영자", OperatorRole.SECURITY_ADMIN, OperatorRole.OPS);
+    Operator admin = operator("보안관리자", OperatorRole.SECURITY_ADMIN);
+    Cookie ceoSession = sessionOf(ceo);
+    Cookie adminSession = sessionOf(admin);
+    stepUp(ceoSession);
+    stepUp(adminSession);
+
+    String all =
+        "{\"roles\":[\"REPRESENTATIVE\",\"SECURITY_ADMIN\",\"REVIEW\",\"SUPPORT\",\"BILLING\","
+            + "\"MIGRATION\",\"PRIVACY\",\"OPS\",\"EXEC_VIEW\"]}";
+    post("/api/ops/operators/" + other.id() + "/roles", all, ceoSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.roles.length()").value(9));
+    post(
+            "/api/ops/operators/" + other.id() + "/roles",
+            "{\"roles\":[\"SECURITY_ADMIN\",\"OPS\"]}",
+            ceoSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.roles.length()").value(3));
+    assertThat(
+            count(
+                "SELECT count(*) FROM operator_role_assignment WHERE role = 'REPRESENTATIVE'"
+                    + " AND operator_account_id = ?",
+                other.id()))
+        .as("목록에서 빠져도 대표 권한은 회수되지 않는다")
+        .isEqualTo(1);
+
+    assertError(
+        post("/api/ops/operators/" + staffAdmin.id() + "/roles", all, ceoSession),
+        ErrorCode.REPRESENTATIVE_ROLE_NOT_ASSIGNABLE);
+    assertError(
+        post(
+            "/api/ops/operators/" + staffAdmin.id() + "/roles",
+            "{\"roles\":[\"REPRESENTATIVE\",\"OPS\"]}",
+            adminSession),
+        ErrorCode.REPRESENTATIVE_ROLE_NOT_ASSIGNABLE);
+    assertError(
+        post(
+            "/api/ops/operators/" + other.id() + "/roles",
+            "{\"roles\":[\"REPRESENTATIVE\"]}",
+            ceoSession),
+        ErrorCode.INVALID_REQUEST);
+    assertThat(
+            count(
+                "SELECT count(*) FROM operator_role_assignment WHERE role = 'REPRESENTATIVE'"
+                    + " AND operator_account_id = ?",
+                staffAdmin.id()))
+        .isZero();
+    assertThat(auditCount("OPERATOR_REPRESENTATIVE_GRANTED")).isZero();
+    assertThat(auditCount("OPERATOR_REPRESENTATIVE_REVOKED")).isZero();
+  }
+
+  @Test
+  void rawAccessLegalProvisionAndDeletionKeepTheTwoOperatorRuleEvenForTheRepresentative()
+      throws Exception {
+    Operator ceo = representative("대표", OperatorRole.PRIVACY, OperatorRole.SUPPORT);
+    Cookie session = sessionOf(ceo);
+    stepUp(session);
+    Office office = staff(OfficeMembershipRole.OWNER).office();
+    String request =
+        "{\"requestType\":\"RAW_VIEW\",\"targetType\":\"OFFICE\",\"targetId\":"
+            + office.getId()
+            + ",\"purpose\":\"고객 문의 대응\",\"scope\":\"READ_ONLY\",\"requestedExpiresMinutes\":30,"
+            + "\"basisType\":\"LEGAL_BASIS\",\"basisNote\":\"법적 근거 확인\"}";
+    String created =
+        post("/api/ops/raw-access-requests", request, session)
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    long own = Long.parseLong(created.replaceAll("(?s).*\"requestId\":(\\d+).*", "$1"));
+
+    assertError(
+        post("/api/ops/raw-access-requests/" + own + "/approve", "", session),
+        ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    assertError(
+        post("/api/ops/raw-access-requests/" + own + "/reject", "{\"reason\":\"사유\"}", session),
+        ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    assertThat(auditCount("REPRESENTATIVE_DECISION")).isZero();
+
+    for (String[] check :
+        new String[][] {
+          {"ops_approval_request", "approved_by_operator_id <> requested_by_operator_id"},
+          {"ops_approval_request", "approved_by_operator_id <> beneficiary_operator_id"},
+          {"ops_approval_request", "rejected_by_operator_id <> requested_by_operator_id"},
+          {"legal_authority_request", "approved_by_operator_id <> recorded_by_operator_id"},
+          {"deletion_queue", "executed_by_operator_id <> verified_by_operator_id"},
+          {"deletion_queue", "hold_requested_by_operator_id <> hold_requested_approver_id"}
+        }) {
+      assertThat(
+              count(
+                  "SELECT count(*) FROM pg_constraint WHERE conrelid = ?::regclass AND contype = 'c'"
+                      + " AND position(? IN pg_get_constraintdef(oid)) > 0",
+                  check[0],
+                  check[1]))
+          .as("%s keeps %s", check[0], check[1])
+          .isEqualTo(1);
+    }
+    assertThat(
+            count(
+                "SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname LIKE 'ops_guard%'"
+                    + " AND tgrelid IN ('ops_approval_request'::regclass,"
+                    + " 'legal_authority_request'::regclass, 'deletion_queue'::regclass)"))
+        .isZero();
+  }
+
+  @Test
+  void revocationRacingTheRepresentativeOwnDecisionNeverLeavesADecisionAfterTheRevocation()
+      throws Exception {
+    Operator first = representative("대표");
+    Operator second = representative("공동 대표");
+    Cookie firstSession = sessionOf(first);
+    Cookie secondSession = sessionOf(second);
+    stepUp(firstSession);
+    stepUp(secondSession);
+    Instant effective = Instant.now().plus(7, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+    String body = policy(effective, "2027-04-30", "REVOKE-RACE");
+    long id = idOf(post(POLICIES, body, firstSession).andExpect(status().isCreated()));
+    String revoke = "/api/ops/operators/" + first.id() + "/representative/revoke";
+
+    CountDownLatch start = new CountDownLatch(1);
+    int approveStatus;
+    try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+      Callable<MvcResult> decide =
+          () -> {
+            start.await();
+            return post(POLICIES + "/" + id + "/approve", body, firstSession).andReturn();
+          };
+      Callable<MvcResult> revocation =
+          () -> {
+            start.await();
+            return post(revoke, "{\"reason\":\"동시 회수 시험\"}", secondSession).andReturn();
+          };
+      var decision = workers.submit(decide);
+      var revoked = workers.submit(revocation);
+      start.countDown();
+      assertThat(revoked.get(20, TimeUnit.SECONDS).getResponse().getStatus()).isEqualTo(200);
+      approveStatus = decision.get(20, TimeUnit.SECONDS).getResponse().getStatus();
+    }
+    assertThat(approveStatus).isIn(200, 401, 403);
+    long revocationAudit =
+        count(
+            "SELECT id FROM ops_audit_log WHERE action_type = 'OPERATOR_REPRESENTATIVE_REVOKED'"
+                + " AND target_id = ?",
+            first.id());
+    if (approveStatus == 200) {
+      assertThat(
+              count(
+                  "SELECT count(*) FROM ops_audit_log WHERE action_type = 'REPRESENTATIVE_DECISION'"
+                      + " AND operator_account_id = ? AND target_id = ? AND id < ?",
+                  first.id(),
+                  id,
+                  revocationAudit))
+          .as("대표 결정은 회수보다 먼저 확정된다")
+          .isEqualTo(1);
+    } else {
+      assertThat(
+              count(
+                  "SELECT count(*) FROM billing_launch_promotion_policy_revision WHERE id = ?"
+                      + " AND approved_at IS NULL",
+                  id))
+          .isEqualTo(1);
+      assertThat(auditCount("REPRESENTATIVE_DECISION")).isZero();
+    }
+    assertThat(
+            count(
+                "SELECT count(*) FROM operator_role_assignment WHERE role = 'REPRESENTATIVE'"
+                    + " AND operator_account_id = ?",
+                first.id()))
+        .isZero();
   }
 
   private void assertThatRejectedByDatabase(String sql, Object... args) {

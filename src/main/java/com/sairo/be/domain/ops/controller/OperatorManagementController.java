@@ -69,7 +69,8 @@ public class OperatorManagementController {
       summary = "운영자 역할 배정·회수",
       description =
           "보낸 roles가 배정 뒤의 전체 역할이다. 5분 재인증이 필요하고 마지막 활성 보안관리자의 역할은 회수할 수 없다."
-              + " REPRESENTATIVE는 이 API로 주거나 회수하지 않고, 대표 계정의 역할과 본인 역할은 대표만 바꾼다.")
+              + " REPRESENTATIVE는 이 API로 주거나 회수하지 않는다. 대상이 이미 대표면 목록의 REPRESENTATIVE를 무시하고,"
+              + " 대표가 아니면 409 REPRESENTATIVE_ROLE_NOT_ASSIGNABLE이다. 대표 계정의 역할과 본인 역할은 대표만 바꾼다.")
   @PostMapping("/operators/{operatorId}/roles")
   public OperatorItem assignRoles(
       @PathVariable Long operatorId,
