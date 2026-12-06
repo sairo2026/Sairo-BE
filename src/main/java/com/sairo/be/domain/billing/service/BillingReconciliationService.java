@@ -3,6 +3,9 @@ package com.sairo.be.domain.billing.service;
 import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PaymentGateway.TransactionSnapshot;
+import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.port.PgEnvironment;
+import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -37,17 +40,17 @@ public class BillingReconciliationService {
   static final int RECHECK_VERIFYING_MAX = 50;
 
   private final JdbcClient jdbcClient;
-  private final PaymentGateway paymentGateway;
+  private final PaymentGatewayRouter paymentGatewayRouter;
   private final SystemJobRunService jobRunService;
   private final TransactionTemplate transactionTemplate;
 
   public BillingReconciliationService(
       JdbcClient jdbcClient,
-      PaymentGateway paymentGateway,
+      PaymentGatewayRouter paymentGatewayRouter,
       SystemJobRunService jobRunService,
       TransactionTemplate transactionTemplate) {
     this.jdbcClient = jdbcClient;
-    this.paymentGateway = paymentGateway;
+    this.paymentGatewayRouter = paymentGatewayRouter;
     this.jobRunService = jobRunService;
     this.transactionTemplate = transactionTemplate;
   }
@@ -138,7 +141,7 @@ public class BillingReconciliationService {
     Instant to = TimeRules.endOfDisplayDayExclusive(businessDate);
     List<Entry> entries = new java.util.ArrayList<>(unknownPgTransactions(from, to));
     for (ChargeRow charge : charges(from, to)) {
-      TransactionSnapshot snapshot = lookup(charge.orderId());
+      TransactionSnapshot snapshot = lookup(charge.orderId(), charge.provenance());
       Entry entry = chargeEntry(charge, snapshot);
       if (entry != null) {
         entries.add(entry);
@@ -149,7 +152,7 @@ public class BillingReconciliationService {
       if (!"SUCCESS".equals(charge.result()) || charge.refundedTotal() >= charge.amount()) {
         continue;
       }
-      Entry entry = externalCancelEntry(charge, lookup(charge.orderId()));
+      Entry entry = externalCancelEntry(charge, lookup(charge.orderId(), charge.provenance()));
       if (entry != null && !alreadyReported(entry)) {
         entries.add(entry);
       }
@@ -160,7 +163,7 @@ public class BillingReconciliationService {
       TransactionSnapshot snapshot =
           refund.orderId() == null
               ? new TransactionSnapshot(PaymentStatus.FAILED, null, null)
-              : lookup(refund.orderId());
+              : lookup(refund.orderId(), refund.provenance());
       entries.add(refundEntry(refund, snapshot));
     }
     return distinct(entries);
@@ -188,7 +191,7 @@ public class BillingReconciliationService {
    * 두어 다음 주기에 다시 시도하고 경보로 드러나게 한다. 이미 남긴 주문은 다시 남기지 않는다.
    */
   private List<Entry> unknownPgTransactions(Instant from, Instant to) {
-    List<PaymentGateway.ListedTransaction> listed = paymentGateway.listTransactions(from, to);
+    List<PaymentGateway.ListedTransaction> listed = paymentGatewayRouter.listTransactions(from, to);
     if (listed == null) {
       return List.of();
     }
@@ -261,7 +264,7 @@ public class BillingReconciliationService {
       if (charge == null) {
         continue;
       }
-      Entry entry = chargeEntry(charge, lookup(orderId));
+      Entry entry = chargeEntry(charge, lookup(orderId, charge.provenance()));
       if (entry == null) {
         entry =
             new Entry(
@@ -304,7 +307,7 @@ public class BillingReconciliationService {
       TransactionSnapshot snapshot =
           refund.orderId() == null
               ? new TransactionSnapshot(PaymentStatus.FAILED, null, null)
-              : lookup(refund.orderId());
+              : lookup(refund.orderId(), refund.provenance());
       Entry entry = refundEntry(refund, snapshot);
       if (!"VERIFYING".equals(entry.status())) {
         confirmed.add(entry);
@@ -451,9 +454,9 @@ public class BillingReconciliationService {
         status);
   }
 
-  private TransactionSnapshot lookup(String orderId) {
+  private TransactionSnapshot lookup(String orderId, PgProvenance provenance) {
     try {
-      return paymentGateway.lookup(orderId);
+      return paymentGatewayRouter.lookup(orderId, provenance);
     } catch (RuntimeException e) {
       log.warn("대사 거래 조회에 실패했습니다. orderId={}", orderId, e);
       return new TransactionSnapshot(PaymentStatus.VERIFYING, null, null);
@@ -462,6 +465,7 @@ public class BillingReconciliationService {
 
   private static final String CHARGE_SELECT =
       "SELECT a.pg_order_id, a.result, i.id AS invoice_id, i.office_id, i.amount,"
+          + " a.pg_environment, a.pg_merchant_id, a.pg_credential_ref,"
           + " (SELECT coalesce(sum(r.refund_amount), 0) FROM refund_request r WHERE"
           + " r.invoice_id = i.id AND r.status = 'COMPLETED') AS refunded_total,"
           + " (SELECT coalesce(sum(r.refund_amount), 0) FROM refund_request r WHERE"
@@ -477,7 +481,16 @@ public class BillingReconciliationService {
         rs.getLong("office_id"),
         rs.getLong("amount"),
         rs.getLong("refunded_total"),
-        rs.getLong("unsettled_total"));
+        rs.getLong("unsettled_total"),
+        provenance(rs));
+  }
+
+  private static PgProvenance provenance(java.sql.ResultSet rs) throws java.sql.SQLException {
+    String environment = rs.getString("pg_environment");
+    return PgProvenance.of(
+        environment == null ? null : PgEnvironment.valueOf(environment),
+        rs.getString("pg_merchant_id"),
+        rs.getString("pg_credential_ref"));
   }
 
   private List<ChargeRow> charges(Instant from, Instant to) {
@@ -493,16 +506,17 @@ public class BillingReconciliationService {
   }
 
   private static final String REFUND_SELECT =
-      "SELECT r.id, r.invoice_id, r.office_id,"
-          + " (SELECT a.pg_order_id FROM billing_charge_attempt a WHERE a.invoice_id ="
-          + " r.invoice_id AND a.result = 'SUCCESS' ORDER BY a.attempt_no DESC LIMIT 1)"
-          + " AS order_id,"
+      "SELECT r.id, r.invoice_id, r.office_id, paid.pg_order_id AS order_id,"
+          + " paid.pg_environment, paid.pg_merchant_id, paid.pg_credential_ref,"
           + " (SELECT coalesce(sum(c.refund_amount), 0) FROM refund_request c WHERE"
           + " c.invoice_id = r.invoice_id AND c.status = 'COMPLETED') AS completed_total,"
           + " (SELECT coalesce(sum(u.refund_amount), 0) FROM refund_request u WHERE"
           + " u.invoice_id = r.invoice_id AND u.status IN ('PROCESSING','VERIFYING'))"
           + " AS unsettled_total"
-          + " FROM refund_request r WHERE r.status = 'COMPLETED'";
+          + " FROM refund_request r LEFT JOIN LATERAL (SELECT a.pg_order_id, a.pg_environment,"
+          + " a.pg_merchant_id, a.pg_credential_ref FROM billing_charge_attempt a WHERE"
+          + " a.invoice_id = r.invoice_id AND a.result = 'SUCCESS' ORDER BY a.attempt_no DESC"
+          + " LIMIT 1) paid ON true WHERE r.status = 'COMPLETED'";
 
   private static RefundRow mapRefund(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
     return new RefundRow(
@@ -511,7 +525,8 @@ public class BillingReconciliationService {
         rs.getLong("office_id"),
         rs.getString("order_id"),
         rs.getLong("completed_total"),
-        rs.getLong("unsettled_total"));
+        rs.getLong("unsettled_total"),
+        provenance(rs));
   }
 
   private List<RefundRow> refunds(Instant from, Instant to) {
@@ -568,7 +583,8 @@ public class BillingReconciliationService {
       long officeId,
       long amount,
       long refundedTotal,
-      long unsettledTotal) {}
+      long unsettledTotal,
+      PgProvenance provenance) {}
 
   record RefundRow(
       long refundId,
@@ -576,7 +592,8 @@ public class BillingReconciliationService {
       long officeId,
       String orderId,
       long completedTotal,
-      long unsettledTotal) {}
+      long unsettledTotal,
+      PgProvenance provenance) {}
 
   record Entry(
       String orderId,

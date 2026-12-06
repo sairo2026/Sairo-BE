@@ -41,5 +41,6 @@ public record SubscriptionCurrentResponse(
 
   public record PaymentMethod(String cardIssuer, String cardLast4, OffsetDateTime registeredAt) {}
 
-  public record Readiness(boolean hasValidConsent, boolean hasBillingKey) {}
+  public record Readiness(
+      boolean hasValidConsent, boolean hasBillingKey, boolean legacyPurchaseConsentAvailable) {}
 }

@@ -1,8 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
-import com.sairo.be.domain.billing.service.LaunchPromotionPolicy.Decision;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy.Offer;
-import com.sairo.be.global.support.TimeRules;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -11,6 +9,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -25,18 +24,27 @@ public class LaunchPromotionEnrollmentService {
 
   private final JdbcClient jdbc;
   private final Clock clock;
+  private final LaunchPromotionPolicyService policies;
   private final boolean enabled;
   private final Instant serviceAvailableAt;
 
+  @Autowired
   public LaunchPromotionEnrollmentService(
       JdbcClient jdbc,
       Clock clock,
+      LaunchPromotionPolicyService policies,
       @Value("${sairo.billing.launch-promotion-enabled:false}") boolean enabled,
       @Value("${sairo.billing.launch-promotion-service-available-at:}") String serviceAvailableAt) {
     this.jdbc = jdbc;
     this.clock = clock;
+    this.policies = policies;
     this.enabled = enabled;
     this.serviceAvailableAt = parseAvailability(serviceAvailableAt);
+  }
+
+  public LaunchPromotionEnrollmentService(
+      JdbcClient jdbc, Clock clock, boolean enabled, String serviceAvailableAt) {
+    this(jdbc, clock, new LaunchPromotionPolicyService(jdbc, clock), enabled, serviceAvailableAt);
   }
 
   public boolean isEnabled() {
@@ -54,26 +62,40 @@ public class LaunchPromotionEnrollmentService {
       return Optional.of(activateIfReady(officeId, existing.get(), verifiedLegacyEndsAt));
     }
 
+    jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended('billing:launch-policy', 0))")
+        .query()
+        .listOfRows();
+
     Optional<VerifiedOffice> verified = findVerifiedOffice(officeId);
     if (verified.isEmpty()) {
       return Optional.empty();
     }
     VerifiedOffice office = verified.get();
+    var revision = policies.effectiveAt(office.joinedAt()).orElse(null);
+    var generalWindow =
+        revision != null
+                && revision.isActive()
+                && (revision.capacity() == null || policies.remainingCapacity(revision) > 0)
+            ? revision.window()
+            : null;
     Offer offer =
         LaunchPromotionPolicy.evaluate(
+                generalWindow,
                 office.joinedAt(),
                 office.interview(),
                 office.outreach(),
                 null,
                 verifiedLegacyEndsAt)
             .offer();
+    int freeMonths = offer == Offer.GENERAL ? revision.freeMonths() : offer.freeMonths();
     jdbc.sql(
             """
             INSERT INTO billing_launch_promotion_enrollment
                 (office_id, registration_authority, real_estate_license_number, policy_version,
-                 offer, reason, status, joined_at, verified_legacy_ends_at)
+                 offer, reason, status, joined_at, verified_legacy_ends_at,
+                 policy_revision_id, free_months)
             VALUES (:officeId, :authority, :license, :policyVersion, :offer, :reason, :status,
-                    :joinedAt, :legacyEndsAt)
+                    :joinedAt, :legacyEndsAt, :policyRevisionId, :freeMonths)
             ON CONFLICT DO NOTHING
             """)
         .param("officeId", officeId)
@@ -85,6 +107,8 @@ public class LaunchPromotionEnrollmentService {
         .param("status", (offer == Offer.NONE ? Status.INELIGIBLE : Status.PENDING).name())
         .param("joinedAt", Timestamp.from(office.joinedAt()))
         .param("legacyEndsAt", timestamp(verifiedLegacyEndsAt))
+        .param("policyRevisionId", offer == Offer.GENERAL ? revision.id() : null)
+        .param("freeMonths", freeMonths)
         .update();
     return findStored(officeId)
         .map(stored -> activateIfReady(officeId, stored, verifiedLegacyEndsAt));
@@ -144,10 +168,6 @@ public class LaunchPromotionEnrollmentService {
   }
 
   private void recordMissingEligibility(Instant now) {
-    var general = LaunchPromotionPolicy.generalWindow();
-    Instant firstJoin = general.joinedFrom().atStartOfDay(TimeRules.DISPLAY_ZONE).toInstant();
-    Instant endOfWindow =
-        general.joinedThrough().plusDays(1).atStartOfDay(TimeRules.DISPLAY_ZONE).toInstant();
     List<PendingOffice> unrecorded =
         jdbc.sql(
                 """
@@ -156,7 +176,11 @@ public class LaunchPromotionEnrollmentService {
                   JOIN office o ON o.id = r.resulting_office_id AND o.closed_at IS NULL
                   LEFT JOIN subscription s ON s.office_id = o.id
                  WHERE r.status = 'APPROVED' AND r.reviewed_at <= :now
-                   AND ((r.reviewed_at >= :firstJoin AND r.reviewed_at < :endOfWindow)
+                   AND (EXISTS (
+                       SELECT FROM billing_launch_promotion_policy_revision p
+                        WHERE p.approved_at <= :now AND p.action IN ('SCHEDULE', 'RESUME', 'EXTEND')
+                          AND (r.reviewed_at AT TIME ZONE 'Asia/Seoul')::date
+                              BETWEEN p.joined_from AND p.joined_through)
                      OR EXISTS (
                        SELECT FROM billing_launch_promotion_target t
                         WHERE t.policy_version = :policyVersion AND t.approved_at <= :now
@@ -171,8 +195,6 @@ public class LaunchPromotionEnrollmentService {
                 """)
             .param("policyVersion", POLICY_VERSION)
             .param("now", Timestamp.from(now))
-            .param("firstJoin", Timestamp.from(firstJoin))
-            .param("endOfWindow", Timestamp.from(endOfWindow))
             .query(
                 (rs, row) ->
                     new PendingOffice(rs.getLong("office_id"), instant(rs, "trial_ends_at")))
@@ -215,7 +237,8 @@ public class LaunchPromotionEnrollmentService {
   private Optional<StoredEnrollment> findStored(long officeId) {
     return jdbc.sql(
             """
-            SELECT status, offer, policy_version, joined_at, service_available_at,
+            SELECT status, offer, policy_version, policy_revision_id, free_months,
+                   joined_at, service_available_at,
                    starts_at, ends_at, verified_legacy_ends_at
               FROM billing_launch_promotion_enrollment
              WHERE office_id = :officeId
@@ -228,6 +251,8 @@ public class LaunchPromotionEnrollmentService {
                         Status.valueOf(rs.getString("status")),
                         Offer.valueOf(rs.getString("offer")),
                         rs.getString("policy_version"),
+                        rs.getObject("policy_revision_id", Long.class),
+                        rs.getInt("free_months"),
                         rs.getTimestamp("joined_at").toInstant(),
                         instant(rs, "service_available_at"),
                         instant(rs, "starts_at"),
@@ -249,13 +274,9 @@ public class LaunchPromotionEnrollmentService {
     }
 
     Instant legacyFloor = laterOf(stored.legacyEndsAt(), legacyEndsAt);
-    Decision decision =
-        LaunchPromotionPolicy.evaluate(
-            enrollment.joinedAt(),
-            enrollment.offer() == Offer.INTERVIEW,
-            enrollment.offer() == Offer.OUTREACH,
-            serviceAvailableAt,
-            legacyFloor);
+    Instant startsAt = laterOf(enrollment.joinedAt(), serviceAvailableAt);
+    Instant endsAt =
+        laterOf(BillingPeriods.boundary(startsAt, enrollment.freeMonths()), legacyFloor);
     jdbc.sql(
             """
             UPDATE billing_launch_promotion_enrollment e
@@ -270,8 +291,8 @@ public class LaunchPromotionEnrollmentService {
         .param("offer", enrollment.offer().name())
         .param("legacyEndsAt", timestamp(legacyFloor))
         .param("availableAt", Timestamp.from(serviceAvailableAt))
-        .param("startsAt", Timestamp.from(decision.startsAt()))
-        .param("endsAt", Timestamp.from(decision.endsAt()))
+        .param("startsAt", Timestamp.from(startsAt))
+        .param("endsAt", Timestamp.from(endsAt))
         .param("now", Timestamp.from(now))
         .update();
     return findStored(officeId).orElseThrow().enrollment();
@@ -321,6 +342,8 @@ public class LaunchPromotionEnrollmentService {
       Status status,
       Offer offer,
       String policyVersion,
+      Long policyRevisionId,
+      int freeMonths,
       Instant joinedAt,
       Instant serviceAvailableAt,
       Instant startsAt,

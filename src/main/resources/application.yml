@@ -67,6 +67,8 @@ sairo:
     secret-key: ${TOSS_SECRET_KEY:}
     webhook-secret: ${TOSS_WEBHOOK_SECRET:}
     base-url: ${TOSS_API_BASE_URL:https://api.tosspayments.com}
+    merchant-id: ${TOSS_MERCHANT_ID:}
+    live-routing-enabled: false
   billing:
     vat-rate-bp: 1000
     customer-key-ttl: PT15M
@@ -75,6 +77,8 @@ sairo:
     launch-offer-published: ${SAIRO_BILLING_LAUNCH_OFFER_PUBLISHED:false}
     launch-promotion-enabled: ${SAIRO_BILLING_LAUNCH_PROMOTION_ENABLED:false}
     launch-trial-entitlement-enabled: ${SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED:false}
+    flat-rate-contract-confirmation-enabled: ${SAIRO_BILLING_FLAT_RATE_CONTRACT_CONFIRMATION_ENABLED:false}
+    flat-rate-paid-conversion-enabled: ${SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED:false}
     launch-promotion-service-available-at: ${SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT:}
     key-encryption-secret: ${BILLING_KEY_ENCRYPTION_SECRET:sairo-local-dev-billing-key-encryption-do-not-use-in-prod}
   ops:

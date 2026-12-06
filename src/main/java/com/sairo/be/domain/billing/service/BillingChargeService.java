@@ -19,6 +19,10 @@ import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.ChargeCommand;
 import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.port.PgAccess;
+import com.sairo.be.global.port.PgProvenance;
+import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.global.support.TokenGenerator;
@@ -56,7 +60,7 @@ public class BillingChargeService {
   private final SubscriptionRepository subscriptionRepository;
   private final BillingCustomerRepository customerRepository;
   private final BillingQueryRepository queryRepository;
-  private final PaymentGateway paymentGateway;
+  private final PaymentGatewayRouter paymentGatewayRouter;
   private final TextCipher billingKeyCipher;
   private final TokenGenerator tokenGenerator;
   private final AdvisoryLock advisoryLock;
@@ -73,7 +77,7 @@ public class BillingChargeService {
       SubscriptionRepository subscriptionRepository,
       BillingCustomerRepository customerRepository,
       BillingQueryRepository queryRepository,
-      PaymentGateway paymentGateway,
+      PaymentGatewayRouter paymentGatewayRouter,
       @Qualifier("billingKeyCipher") TextCipher billingKeyCipher,
       TokenGenerator tokenGenerator,
       AdvisoryLock advisoryLock,
@@ -88,7 +92,7 @@ public class BillingChargeService {
     this.subscriptionRepository = subscriptionRepository;
     this.customerRepository = customerRepository;
     this.queryRepository = queryRepository;
-    this.paymentGateway = paymentGateway;
+    this.paymentGatewayRouter = paymentGatewayRouter;
     this.billingKeyCipher = billingKeyCipher;
     this.tokenGenerator = tokenGenerator;
     this.advisoryLock = advisoryLock;
@@ -105,7 +109,12 @@ public class BillingChargeService {
     Prepared prepared = transactionTemplate.execute(status -> prepare(invoiceId));
     PaymentResult result;
     try {
-      result = paymentGateway.charge(prepared.command());
+      result = prepared.route().gateway().charge(prepared.command());
+      if (prepared.route().provenance().conflictsWithReportedMerchant(result.merchantId())) {
+        log.error(
+            "결제 승인 응답의 상점이 청구 출처와 달라 확인 중으로 둡니다. invoiceId={} reason=merchant_mismatch", invoiceId);
+        result = new PaymentResult(PaymentStatus.VERIFYING, result.paymentKey(), null);
+      }
       if (result.status() == PaymentStatus.VERIFYING) {
         log.warn("결제 승인 결과가 확정되지 않아 확인 중으로 둡니다. invoiceId={} reason=pg_undetermined", invoiceId);
       }
@@ -172,13 +181,17 @@ public class BillingChargeService {
                     .findFirstByInvoiceIdOrderByAttemptNoDesc(invoiceId)
                     .filter(BillingChargeAttempt::isInFlight)
                     .map(
-                        attempt -> new InFlight(attempt.getPgOrderId(), attempt.getAttemptedAt())));
+                        attempt ->
+                            new InFlight(
+                                attempt.getPgOrderId(),
+                                attempt.getAttemptedAt(),
+                                attempt.provenance())));
     if (inFlight == null || inFlight.isEmpty()) {
       return Optional.empty();
     }
     PaymentResult result;
     try {
-      result = paymentGateway.inquire(inFlight.get().orderId());
+      result = paymentGatewayRouter.inquire(inFlight.get().orderId(), inFlight.get().provenance());
     } catch (RuntimeException e) {
       log.warn(
           "확인 중 청구의 주문 조회에 실패했습니다. invoiceId={} reason={}",
@@ -222,13 +235,20 @@ public class BillingChargeService {
             .findInvoiceSubscriptionId(invoiceId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     advisoryLock.lockForTransaction("billing:subscription:" + subscriptionId);
-    if (queryRepository.hasLaunchTrialEntitlement(subscriptionId)) {
-      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
-    }
     BillingInvoice invoice =
         invoiceRepository
             .findById(invoiceId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (queryRepository.hasLaunchTrialEntitlement(subscriptionId)
+        && !queryRepository.isFlatRatePaidConsent(invoice.getPurchaseConsentId())) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+    if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())
+        && queryRepository.hasFlatRateContract(invoice.getOfficeId())
+        && invoice.isUnpaid()
+        && !queryRepository.latestConsentIsFlatRatePaid(subscriptionId)) {
+      throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
+    }
     if (invoice.getStatus() == InvoiceStatus.PROCESSING
         || invoice.getStatus() == InvoiceStatus.VERIFYING) {
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
@@ -247,17 +267,24 @@ public class BillingChargeService {
             .findByOfficeId(invoice.getOfficeId())
             .filter(BillingCustomer::hasBillingKey)
             .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED));
+    PgRoute route = chargeRoute(customer.billingKeyProvenance(), invoiceId);
     int attemptNo = last.map(attempt -> attempt.getAttemptNo() + 1).orElse(1);
     String orderId = "SAIRO-" + invoiceId + "-" + attemptNo + "-" + tokenGenerator.randomToken(16);
     String idempotencyKey = tokenGenerator.uuid();
     BillingChargeAttempt attempt =
         attemptRepository.saveAndFlush(
             BillingChargeAttempt.begin(
-                invoiceId, attemptNo, orderId, idempotencyKey, clock.instant()));
+                invoiceId,
+                attemptNo,
+                orderId,
+                idempotencyKey,
+                clock.instant(),
+                route.provenance()));
     invoice.markProcessing();
     invoiceRepository.saveAndFlush(invoice);
     return new Prepared(
         attempt.getId(),
+        route,
         new ChargeCommand(
             billingKeyCipher.decrypt(customer.getBillingKeyEncrypted()),
             customer.getTossCustomerKey(),
@@ -265,6 +292,18 @@ public class BillingChargeService {
             invoice.getAmount(),
             ORDER_NAME,
             idempotencyKey));
+  }
+
+  private PgRoute chargeRoute(PgProvenance billingKeyProvenance, Long invoiceId) {
+    PgRoute route = paymentGatewayRouter.forRecorded(billingKeyProvenance, PgAccess.CHARGE);
+    if (route.isUsable()) {
+      return route;
+    }
+    log.warn("빌링키 출처와 맞는 자격증명이 없어 청구하지 않습니다. invoiceId={} reason={}", invoiceId, route.decision());
+    throw new BusinessException(
+        route.needsNewPaymentMethod()
+            ? ErrorCode.PAYMENT_METHOD_REQUIRED
+            : ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
   }
 
   static void requireSupportedPgAmount(long amount) {
@@ -331,9 +370,9 @@ public class BillingChargeService {
     return new ChargeOutcome(invoice.getStatus(), category, invoiceId);
   }
 
-  private record Prepared(Long attemptId, ChargeCommand command) {}
+  private record Prepared(Long attemptId, PgRoute route, ChargeCommand command) {}
 
-  private record InFlight(String orderId, Instant attemptedAt) {}
+  private record InFlight(String orderId, Instant attemptedAt, PgProvenance provenance) {}
 
   public record ChargeOutcome(
       InvoiceStatus invoiceStatus, FailureCategory category, Long invoiceId) {

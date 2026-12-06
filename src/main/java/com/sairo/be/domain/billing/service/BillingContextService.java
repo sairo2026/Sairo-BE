@@ -35,9 +35,20 @@ public class BillingContextService {
   }
 
   public void requireLegacyPurchaseAvailable(Subscription subscription) {
-    if (queryRepository.hasLaunchTrialEntitlement(subscription.getId())) {
+    if (queryRepository.hasLaunchTrialEntitlement(subscription.getId())
+        || queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
+  }
+
+  public void requirePaidRouteAvailable(Subscription subscription) {
+    if (queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
+      if (!queryRepository.hasFlatRatePaidConsent(subscription.getOfficeId())) {
+        throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+      }
+      return;
+    }
+    requireLegacyPurchaseAvailable(subscription);
   }
 
   public int billableMembers(Long officeId) {

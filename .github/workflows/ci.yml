@@ -75,3 +75,6 @@ jobs:
 
       - name: Build runtime image
         run: docker build --pull -t sairo-be:ci .
+
+      - name: Verify separated DB runtimes
+        run: bash deploy/db-runtime/smoke.sh

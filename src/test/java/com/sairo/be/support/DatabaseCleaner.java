@@ -28,12 +28,34 @@ public final class DatabaseCleaner {
   public void clean() {
     jdbcTemplate.execute(TRUNCATE);
     seedPropertyDefaults();
+    seedInitialLaunchPromotion();
     var factory = redisTemplate.getConnectionFactory();
     if (factory != null) {
       try (var connection = factory.getConnection()) {
         connection.serverCommands().flushAll();
       }
     }
+  }
+
+  private void seedInitialLaunchPromotion() {
+    jdbcTemplate.execute(
+        """
+        DO $seed$
+        BEGIN
+          IF to_regclass('public.billing_launch_promotion_policy_revision') IS NOT NULL THEN
+            ALTER TABLE billing_launch_promotion_policy_revision
+              DISABLE TRIGGER billing_guard_launch_promotion_policy_revision;
+            INSERT INTO billing_launch_promotion_policy_revision
+                (action, effective_at, joined_from, joined_through, free_months,
+                 evidence_reference, proposed_at, approved_at)
+            VALUES ('SCHEDULE', '2026-12-06 15:00:00+00', '2026-12-07', '2027-03-31',
+                    3, 'INITIAL_RELEASE_POLICY', transaction_timestamp(), transaction_timestamp());
+            ALTER TABLE billing_launch_promotion_policy_revision
+              ENABLE TRIGGER billing_guard_launch_promotion_policy_revision;
+          END IF;
+        END;
+        $seed$
+        """);
   }
 
   private void seedPropertyDefaults() {

@@ -265,7 +265,7 @@ public class LaunchTrialEntitlementService {
   private Eligibility requireEligibility(long officeId, Instant now, boolean lock) {
     return jdbc.sql(
             """
-            SELECT e.offer, e.ends_at
+            SELECT e.offer, e.free_months, e.ends_at
               FROM billing_launch_promotion_enrollment e
               JOIN office_registration r ON r.resulting_office_id = e.office_id
               JOIN office o ON o.id = e.office_id
@@ -282,7 +282,10 @@ public class LaunchTrialEntitlementService {
         .param("now", Timestamp.from(now))
         .query(
             (rs, row) ->
-                new Eligibility(Offer.valueOf(rs.getString("offer")), instant(rs, "ends_at")))
+                new Eligibility(
+                    Offer.valueOf(rs.getString("offer")),
+                    rs.getInt("free_months"),
+                    instant(rs, "ends_at")))
         .optional()
         .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
   }
@@ -299,7 +302,7 @@ public class LaunchTrialEntitlementService {
     if (!code.equals(campaign.code())
         || !"ACTIVE".equals(campaign.status())
         || campaign.selfRedeemable()
-        || !Integer.valueOf(eligibility.offer().freeMonths()).equals(campaign.freeMonths())
+        || eligibility.freeMonths() < 1
         || (campaign.maxOffices() != null
             && promotions.grantsCount(campaign.id()) >= campaign.maxOffices())) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
@@ -475,7 +478,7 @@ public class LaunchTrialEntitlementService {
     return second != null && second.isAfter(first) ? second : first;
   }
 
-  private record Eligibility(Offer offer, Instant endsAt) {}
+  private record Eligibility(Offer offer, int freeMonths, Instant endsAt) {}
 
   private record AcceptedQuote(
       PlanCode planCode,

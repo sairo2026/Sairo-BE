@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.controller;
 
 import com.sairo.be.domain.billing.service.LaunchOfferService;
 import com.sairo.be.domain.billing.service.LaunchOfferService.OfferResponse;
+import com.sairo.be.domain.billing.service.LaunchPromotionPolicyService.PolicySummary;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import io.swagger.v3.oas.annotations.Operation;
@@ -25,5 +26,14 @@ public class LaunchOfferController {
   @GetMapping("/api/public/launch-offer")
   public ResponseEntity<OfferResponse> launchOffer() {
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(offers.current());
+  }
+
+  @Operation(summary = "공개 일반 출시 프로모션 정책 조회")
+  @RequiresAccess(AccessPermission.PUBLIC)
+  @GetMapping("/api/public/launch-promotion-policy")
+  public ResponseEntity<PolicySummary> promotionPolicy() {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(offers.publicPolicySummary());
   }
 }
