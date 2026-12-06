@@ -18,6 +18,10 @@ public class DemoIdentityRepository {
     this.jdbc = jdbc;
   }
 
+  public String currentDatabase() {
+    return jdbc.sql("SELECT current_database()").query(String.class).single();
+  }
+
   public Optional<Long> findUserId(String providerKey) {
     return jdbc.sql("SELECT id FROM app_user WHERE kakao_provider_key = :key")
         .param("key", providerKey)

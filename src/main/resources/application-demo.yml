@@ -1,4 +1,8 @@
 spring:
+  session:
+    data:
+      redis:
+        namespace: sairo:demo:session
   datasource:
     url: ${SAIRO_DEMO_DB_URL:jdbc:postgresql://localhost:5432/sairo_demo}
     username: ${SAIRO_DEMO_DB_USERNAME:sairo_demo}

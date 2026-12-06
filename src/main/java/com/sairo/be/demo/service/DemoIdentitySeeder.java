@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -69,19 +70,23 @@ public class DemoIdentitySeeder {
   private final TotpService totpService;
   private final TextCipher operatorCipher;
   private final TextCipher billingKeyCipher;
+  private final String databaseMarker;
 
   public DemoIdentitySeeder(
       DemoIdentityRepository repository,
       TotpService totpService,
       TextCipher operatorCipher,
-      @Qualifier("billingKeyCipher") TextCipher billingKeyCipher) {
+      @Qualifier("billingKeyCipher") TextCipher billingKeyCipher,
+      @Value("${sairo.demo.database-marker:demo}") String databaseMarker) {
     this.repository = repository;
     this.totpService = totpService;
     this.operatorCipher = operatorCipher;
     this.billingKeyCipher = billingKeyCipher;
+    this.databaseMarker = databaseMarker == null ? "" : databaseMarker.strip();
   }
 
   public DemoIdentity ensure(DemoTimeline time) {
+    requireDemoDatabase();
     long ops = ensureOperator(DemoPersona.OPS, "시연 운영자(운영)", "OPS", time);
     long billing = ensureOperator(DemoPersona.BILLING, "시연 운영자(정산)", "BILLING", time);
     long campaign = ensureCampaign(ops, billing, time);
@@ -93,6 +98,17 @@ public class DemoIdentitySeeder {
     ensurePaid(narae.officeId(), time);
     ensurePolicyExamples(ops, billing, time);
     return new DemoIdentity(ops, billing, gaon, narae);
+  }
+
+  private void requireDemoDatabase() {
+    if (databaseMarker.isEmpty()) {
+      return;
+    }
+    String database = repository.currentDatabase();
+    if (database == null || !database.toLowerCase(java.util.Locale.ROOT).contains(databaseMarker)) {
+      throw new IllegalStateException(
+          "demo seed refused: the connected database is not a demo database");
+    }
   }
 
   public List<Long> existingOfficeIds() {

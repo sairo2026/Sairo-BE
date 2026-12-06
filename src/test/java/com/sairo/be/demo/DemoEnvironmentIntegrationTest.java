@@ -54,6 +54,7 @@ class DemoEnvironmentIntegrationTest {
 
   @DynamicPropertySource
   static void demoProperties(DynamicPropertyRegistry registry) {
+    registry.add("sairo.demo.database-marker", () -> "");
     registry.add("sairo.demo.seed-enabled", () -> "true");
     registry.add("sairo.demo.reset", () -> "false");
     registry.add(
