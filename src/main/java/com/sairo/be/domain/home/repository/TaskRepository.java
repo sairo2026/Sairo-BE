@@ -55,7 +55,11 @@ public class TaskRepository {
       Instant completedAt) {}
 
   public record ListFilter(
-      Long officeId, Long assigneeMembershipId, Set<String> statuses, boolean excludeContract) {}
+      Long officeId,
+      Long assigneeMembershipId,
+      Set<String> statuses,
+      boolean excludeContract,
+      Long assistantMembershipId) {}
 
   private static final String COLUMNS =
       "t.id, t.office_id, t.title, t.assignee_membership_id, t.due_date, t.due_time,"
@@ -163,18 +167,26 @@ public class TaskRepository {
   }
 
   public List<TaskListRow> list(ListFilter filter, int limit, long offset) {
+    Map<String, Object> params = filterParams(filter);
+    if (filter.assistantMembershipId() != null) {
+      params.put("assistant", filter.assistantMembershipId());
+    }
     return jdbcClient
         .sql(
             "SELECT "
                 + COLUMNS
                 + ", u.name AS assignee_name, (u.account_status = 'WITHDRAWN') AS withdrawn,"
-                + " m.withdrawn_alias_no, c.name AS customer_name, p.name AS property_name FROM"
+                + " m.withdrawn_alias_no, "
+                + customerName(filter)
+                + " AS customer_name, "
+                + propertyName(filter)
+                + " AS property_name FROM"
                 + " task t JOIN office_membership m ON m.id = t.assignee_membership_id JOIN"
                 + " app_user u ON u.id = m.user_id LEFT JOIN customer c ON c.id ="
                 + " t.related_customer_id LEFT JOIN property p ON p.id = t.related_property_id"
                 + where(filter)
                 + " ORDER BY t.due_date, t.due_time NULLS LAST, t.id LIMIT :limit OFFSET :offset")
-        .params(filterParams(filter))
+        .params(params)
         .param("limit", limit)
         .param("offset", offset)
         .query(
@@ -219,6 +231,25 @@ public class TaskRepository {
         .param("office", officeId)
         .query(Boolean.class)
         .single();
+  }
+
+  private static String customerName(ListFilter filter) {
+    if (filter.assistantMembershipId() == null) {
+      return "c.name";
+    }
+    return "CASE WHEN EXISTS (SELECT 1 FROM visit_coordination vc WHERE vc.office_id ="
+        + " t.office_id AND vc.manager_membership_id = :assistant AND vc.customer_id ="
+        + " t.related_customer_id) THEN c.name END";
+  }
+
+  private static String propertyName(ListFilter filter) {
+    if (filter.assistantMembershipId() == null) {
+      return "p.name";
+    }
+    return "CASE WHEN EXISTS (SELECT 1 FROM visit_candidate_property vcp JOIN"
+        + " visit_coordination vc ON vc.id = vcp.coordination_id WHERE vc.office_id ="
+        + " t.office_id AND vc.manager_membership_id = :assistant AND vcp.property_id ="
+        + " t.related_property_id) THEN p.name END";
   }
 
   private static String where(ListFilter filter) {
