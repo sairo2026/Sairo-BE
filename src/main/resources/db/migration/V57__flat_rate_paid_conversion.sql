@@ -51,7 +51,7 @@ BEGIN
              WHERE s.id = NEW.subscription_id AND s.office_id = NEW.office_id
                AND e.office_id = NEW.office_id AND e.quote_id = contract.quote_id
                AND s.status IN ('PRE_PAYMENT', 'ACTIVE', 'PAST_DUE_GRACE', 'PAST_DUE_RESTRICTED')
-               AND g.status IN ('CONVERSION_PENDING', 'ENDED'))
+               AND g.status = 'CONVERSION_PENDING')
        OR NOT EXISTS (
             SELECT FROM subscription_purchase_consent pc
               JOIN terms_agreement ta ON ta.id = pc.terms_agreement_id

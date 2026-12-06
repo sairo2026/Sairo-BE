@@ -317,6 +317,23 @@ public class BillingQueryRepository {
         .single();
   }
 
+  public boolean latestConsentIsFlatRatePaid(long subscriptionId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM subscription_purchase_consent c
+                 WHERE c.id = (SELECT max(x.id) FROM subscription_purchase_consent x
+                                WHERE x.subscription_id = :subscription)
+                   AND c.agreed
+                   AND EXISTS (SELECT 1 FROM billing_flat_rate_paid_consent p
+                                WHERE p.purchase_consent_id = c.id))
+            """)
+        .param("subscription", subscriptionId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean hasFlatRatePaidConsent(long officeId) {
     return jdbcClient
         .sql(

@@ -209,12 +209,23 @@ public class PlanNoticeJobService {
             return;
           }
           long officeId = subscription.getOfficeId();
-          Optional<PriceScheduleSelector.PriceSelection> price = selector.find(officeId, chargeAt);
-          if (price.isEmpty()) {
-            return;
-          }
           int members = context.billableMembers(officeId);
-          long amount = PriceCalculator.monthlyAmount(price.get().table(), members);
+          Optional<Long> contractAmount =
+              queryRepository
+                  .findFlatRateTerms(officeId)
+                  .filter(terms -> "LAUNCH_TRIAL_CONTINUATION".equals(terms.kind()))
+                  .map(terms -> terms.monthlyAmountWon());
+          long amount;
+          if (contractAmount.isPresent()) {
+            amount = contractAmount.get();
+          } else {
+            Optional<PriceScheduleSelector.PriceSelection> price =
+                selector.find(officeId, chargeAt);
+            if (price.isEmpty()) {
+              return;
+            }
+            amount = PriceCalculator.monthlyAmount(price.get().table(), members);
+          }
           if (consentChecker.findValid(subscriptionId, amount).isEmpty()) {
             noticeDispatcher.purchaseConsentNeededBeforeRenewal(officeId, chargeAt);
             return;

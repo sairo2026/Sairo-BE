@@ -12,6 +12,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
+import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingJobService;
 import com.sairo.be.domain.billing.service.BillingPeriods;
 import com.sairo.be.domain.billing.service.ConsentWithdrawals;
@@ -20,6 +21,7 @@ import com.sairo.be.domain.billing.service.FlatRatePaidConversionService;
 import com.sairo.be.domain.billing.service.FlatRatePaidConversionService.ConsentRequest;
 import com.sairo.be.domain.billing.service.FlatRatePaidConversionService.Conversion;
 import com.sairo.be.domain.billing.service.FlatRatePaidConversionService.State;
+import com.sairo.be.domain.billing.service.InvoiceIssuer;
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy.Offer;
 import com.sairo.be.domain.billing.service.PromotionService;
@@ -113,6 +115,8 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
   @Autowired private BillingJobService billingJob;
   @Autowired private DirectPaymentService directPayment;
   @Autowired private ConsentWithdrawals consentWithdrawals;
+  @Autowired private InvoiceIssuer invoiceIssuer;
+  @Autowired private BillingChargeService chargeService;
   @Autowired private SubscriptionCurrentService subscriptionCurrent;
   @Autowired private SubscriptionRepository subscriptionRepository;
   @Autowired private FlatRatePaidConversionService conversions;
@@ -726,6 +730,45 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
         .isEqualTo(State.CONSENTED);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(2);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  @Test
+  void anIssuedInvoiceIsNotChargedOnceItsConsentWasWithdrawn() throws Exception {
+    Trial trial = issueTrial();
+    JsonNode offer =
+        json(mockMvc.perform(get(CONTRACT).cookie(trial.session())).andReturn()).get("offer");
+    post(CONTRACT, confirmation(offer), trial.session()).andExpect(status().isOk());
+    StaffPrincipal principal = trial.owner().principal();
+    new BillingFixtures(jdbcTemplate)
+        .billingCustomerWithKey(
+            trial.officeId(),
+            "customer-key-" + trial.officeId(),
+            billingKeyCipher.encrypt("plain-billing-key-1"));
+    endFreePeriod(trial);
+    paymentGateway.reset();
+    Conversion ready = conversions.status(principal);
+    conversions.consent(principal, consentRequest(ready), null);
+
+    Instant now = offsetClock.instant();
+    Long invoiceId =
+        transactionTemplate.execute(
+            tx ->
+                invoiceIssuer
+                    .issue(
+                        subscriptionRepository.findById(trial.subscriptionId()).orElseThrow(),
+                        now,
+                        BillingPeriods.boundary(now, 1),
+                        now)
+                    .orElseThrow()
+                    .getId());
+    assertThat(
+            consentWithdrawals.record(
+                subscriptionRepository.findById(trial.subscriptionId()).orElseThrow(),
+                offsetClock.instant()))
+        .isTrue();
+
+    assertBusiness(() -> chargeService.charge(invoiceId), ErrorCode.PAYMENT_METHOD_REQUIRED);
     assertThat(paymentGateway.charges()).isEmpty();
   }
 
