@@ -37,7 +37,9 @@ class BillingNoticeComposerTest {
           "결제 예정일",
           "카드사",
           "끝4자리",
-          "지원 이메일"
+          "지원 이메일",
+          "요금제",
+          "정원"
         }) {
       values.put(key, "[" + key + "]");
     }
@@ -53,6 +55,18 @@ class BillingNoticeComposerTest {
       assertThat(notice.emailBody()).as(template.name()).doesNotContain("{").doesNotContain("}");
       assertThat(notice.emailBody()).as(template.name()).endsWith("이 메일은 서비스 이용에 필요한 안내입니다.");
     }
+  }
+
+  @Test
+  void 정액_결제_예정_안내는_고정_금액과_정원을_쓰고_인원_변동_문구가_없다() {
+    BillingNotice notice =
+        BillingNoticeComposer.compose(
+            BillingNoticeTemplate.PAYMENT_UPCOMING_FLAT_RATE, allValues());
+
+    assertThat(notice.body())
+        .contains("[요금제] 정액 요금제(업무 이용 정원 [정원]명)")
+        .contains("이용 인원이 바뀌어도 같습니다")
+        .doesNotContain("금액이 달라질 수 있습니다");
   }
 
   @Test

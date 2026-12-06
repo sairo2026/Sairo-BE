@@ -80,15 +80,22 @@ public class SubscriptionCurrentService {
         promotionRepository.conversionBoundary(subscription.getId()).isPresent();
     Instant nextChargeAt =
         promotionActive ? null : nextChargeAt(subscription, cancellation.isPresent());
+    Optional<Long> contractAmount =
+        queryRepository
+            .findFlatRateTerms(officeId)
+            .filter(terms -> "LAUNCH_TRIAL_CONTINUATION".equals(terms.kind()))
+            .map(terms -> terms.monthlyAmountWon());
     Long nextChargeAmount =
         status == SubscriptionStatus.PRE_PAYMENT
-            ? prePaymentAmount(officeId, subscription)
+            ? contractAmount.orElseGet(() -> prePaymentAmount(officeId, subscription))
             : nextChargeAt == null
                 ? null
-                : priceSelector
-                    .find(officeId, nextChargeAt)
-                    .map(found -> PriceCalculator.monthlyAmount(found.table(), memberCount))
-                    .orElse(null);
+                : contractAmount.orElseGet(
+                    () ->
+                        priceSelector
+                            .find(officeId, nextChargeAt)
+                            .map(found -> PriceCalculator.monthlyAmount(found.table(), memberCount))
+                            .orElse(null));
 
     boolean pastDue =
         status == SubscriptionStatus.PAST_DUE_GRACE
@@ -151,10 +158,14 @@ public class SubscriptionCurrentService {
         new SubscriptionCurrentResponse.Readiness(
             hasValidConsent(
                 subscription,
-                selection
-                    .map(found -> PriceCalculator.monthlyAmount(found.table(), memberCount))
-                    .orElse(null)),
-            hasBillingKey),
+                contractAmount.orElseGet(
+                    () ->
+                        selection
+                            .map(found -> PriceCalculator.monthlyAmount(found.table(), memberCount))
+                            .orElse(null))),
+            hasBillingKey,
+            !queryRepository.hasLaunchTrialEntitlement(subscription.getId())
+                && !queryRepository.hasFlatRateContract(officeId)),
         inReturnPeriod,
         inReturnPeriod
             ? toDisplayOffset(BillingPeriods.returnPeriodEnd(subscription.getEndedAt()))

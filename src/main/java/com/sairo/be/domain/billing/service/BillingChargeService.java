@@ -235,13 +235,20 @@ public class BillingChargeService {
             .findInvoiceSubscriptionId(invoiceId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     advisoryLock.lockForTransaction("billing:subscription:" + subscriptionId);
-    if (queryRepository.hasLaunchTrialEntitlement(subscriptionId)) {
-      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
-    }
     BillingInvoice invoice =
         invoiceRepository
             .findById(invoiceId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (queryRepository.hasLaunchTrialEntitlement(subscriptionId)
+        && !queryRepository.isFlatRatePaidConsent(invoice.getPurchaseConsentId())) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+    if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())
+        && queryRepository.hasFlatRateContract(invoice.getOfficeId())
+        && invoice.isUnpaid()
+        && !queryRepository.latestConsentIsFlatRatePaid(subscriptionId)) {
+      throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
+    }
     if (invoice.getStatus() == InvoiceStatus.PROCESSING
         || invoice.getStatus() == InvoiceStatus.VERIFYING) {
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);

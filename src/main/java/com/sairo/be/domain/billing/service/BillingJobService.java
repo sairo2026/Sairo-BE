@@ -482,6 +482,11 @@ public class BillingJobService {
                   invoiceRepository.findBySubscriptionIdAndBillingPeriodStart(
                       subscriptionId, periodStart);
               if (issued.isPresent()) {
+                if (issued.get().getStatus() == InvoiceStatus.UNBILLED
+                    && invoiceIssuer.flatRateConsentMissing(subscription)) {
+                  pastDueWithoutConsent(subscription, periodStart);
+                  return null;
+                }
                 return resumableInvoiceId(issued.get());
               }
               if (endsWithoutPriceConsent(subscription, periodStart, now)) {
@@ -511,7 +516,27 @@ public class BillingJobService {
           throw e;
         }
         log.warn("갱신 청구를 건너뜁니다. subscriptionId={} reason={}", subscriptionId, e.getErrorCode());
+        if (e.getErrorCode() == ErrorCode.PAYMENT_METHOD_REQUIRED) {
+          transactionTemplate.executeWithoutResult(
+              status -> {
+                Subscription subscription = lockedSubscription(subscriptionId);
+                if (subscription.getStatus() == SubscriptionStatus.ACTIVE
+                    && !subscription.getCurrentPeriodEnd().isAfter(now)
+                    && invoiceIssuer.flatRateConsentMissing(subscription)) {
+                  pastDueWithoutConsent(subscription, subscription.getCurrentPeriodEnd());
+                }
+              });
+        }
       }
+    }
+  }
+
+  private void pastDueWithoutConsent(Subscription subscription, Instant periodStart) {
+    logInvoiceNotIssued("갱신", subscription);
+    subscription.startPastDue(periodStart);
+    subscriptionRepository.save(subscription);
+    if (hasBillingKey(subscription)) {
+      noticeDispatcher.renewalNotProcessedNoConsent(subscription.getOfficeId());
     }
   }
 

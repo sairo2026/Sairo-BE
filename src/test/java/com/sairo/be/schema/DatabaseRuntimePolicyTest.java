@@ -85,6 +85,18 @@ class DatabaseRuntimePolicyTest {
         denied(member, "SELECT * FROM public.billing_flat_rate_contract");
         denied(operator, "SELECT * FROM public.billing_launch_promotion_policy_revision");
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v54-v56.sql")));
+        denied(member, "SELECT * FROM public.billing_flat_rate_paid_consent");
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v57.sql")));
+        execute(member, "SELECT * FROM public.billing_flat_rate_paid_consent WHERE false");
+        execute(operator, "SELECT * FROM public.billing_flat_rate_paid_consent WHERE false");
+        denied(member, "DELETE FROM public.billing_flat_rate_paid_consent WHERE false");
+        denied(
+            member,
+            "UPDATE public.billing_flat_rate_paid_consent SET statement_text = 'x' WHERE false");
+        denied(
+            operator,
+            "INSERT INTO public.billing_flat_rate_paid_consent (id) VALUES (gen_random_uuid())");
+        denied(operator, "TRUNCATE TABLE public.billing_flat_rate_paid_consent");
 
         execute(member, "SELECT * FROM public.billing_flat_rate_contract WHERE false");
         execute(operator, "SELECT * FROM public.billing_flat_rate_contract WHERE false");

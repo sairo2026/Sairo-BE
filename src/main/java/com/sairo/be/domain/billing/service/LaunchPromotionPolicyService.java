@@ -31,7 +31,8 @@ public class LaunchPromotionPolicyService {
   public Optional<Revision> effectiveAt(Instant at) {
     return jdbc.sql(
             """
-            SELECT id, action, effective_at, joined_from, joined_through, free_months
+            SELECT id, action, effective_at, joined_from, joined_through, free_months, capacity,
+                   public_title, public_description
               FROM billing_launch_promotion_policy_revision
              WHERE approved_at IS NOT NULL
                AND (proposed_by_operator_id IS NULL OR approved_at <= :now)
@@ -47,7 +48,8 @@ public class LaunchPromotionPolicyService {
   public Optional<Revision> nextApprovedAt(Instant at) {
     return jdbc.sql(
             """
-            SELECT id, action, effective_at, joined_from, joined_through, free_months
+            SELECT id, action, effective_at, joined_from, joined_through, free_months, capacity,
+                   public_title, public_description
               FROM billing_launch_promotion_policy_revision
              WHERE approved_at IS NOT NULL
                AND (proposed_by_operator_id IS NULL OR approved_at <= :now)
@@ -70,40 +72,58 @@ public class LaunchPromotionPolicyService {
         PolicySummary upcoming = scheduledOrUnplanned(now);
         return upcoming.status() == PublicStatus.SCHEDULED
             ? upcoming
-            : new PolicySummary(
-                PublicStatus.ENDED,
-                revision.joinedFrom(),
-                revision.joinedThrough(),
-                "Asia/Seoul",
-                revision.freeMonths(),
-                revision.effectiveAt());
+            : summaryOf(PublicStatus.ENDED, revision);
       }
-      return new PolicySummary(
+      return summaryOf(
           revision.isActive()
               ? PublicStatus.ACTIVE
               : revision.action() == Action.PAUSE ? PublicStatus.PAUSED : PublicStatus.ENDED,
-          revision.joinedFrom(),
-          revision.joinedThrough(),
-          "Asia/Seoul",
-          revision.freeMonths(),
-          revision.effectiveAt());
+          revision);
     }
     return scheduledOrUnplanned(now);
   }
 
   private PolicySummary scheduledOrUnplanned(Instant now) {
     return nextApprovedAt(now)
-        .map(
-            revision ->
-                new PolicySummary(
-                    PublicStatus.SCHEDULED,
-                    revision.joinedFrom(),
-                    revision.joinedThrough(),
-                    "Asia/Seoul",
-                    revision.freeMonths(),
-                    revision.effectiveAt()))
+        .map(revision -> summaryOf(PublicStatus.SCHEDULED, revision))
         .orElse(
-            new PolicySummary(PublicStatus.NOT_SCHEDULED, null, null, "Asia/Seoul", null, null));
+            new PolicySummary(
+                PublicStatus.NOT_SCHEDULED,
+                null,
+                null,
+                "Asia/Seoul",
+                null,
+                null,
+                null,
+                null,
+                null));
+  }
+
+  private PolicySummary summaryOf(PublicStatus status, Revision revision) {
+    return new PolicySummary(
+        status,
+        revision.joinedFrom(),
+        revision.joinedThrough(),
+        "Asia/Seoul",
+        revision.freeMonths(),
+        revision.effectiveAt(),
+        revision.publicTitle(),
+        revision.publicDescription(),
+        remainingCapacity(revision));
+  }
+
+  public Integer remainingCapacity(Revision revision) {
+    if (revision.capacity() == null) {
+      return null;
+    }
+    long used =
+        jdbc.sql(
+                "SELECT count(*) FROM billing_launch_promotion_enrollment WHERE policy_revision_id"
+                    + " = :id AND offer = 'GENERAL'")
+            .param("id", revision.id())
+            .query(Long.class)
+            .single();
+    return (int) Math.max(0, revision.capacity() - used);
   }
 
   public GeneralWindow publishedGeneralWindow() {
@@ -120,9 +140,15 @@ public class LaunchPromotionPolicyService {
 
   private Revision map(ResultSet rs, int row) throws SQLException {
     return new Revision(
-        rs.getLong("id"), Action.valueOf(rs.getString("action")),
-        rs.getTimestamp("effective_at").toInstant(), rs.getDate("joined_from").toLocalDate(),
-        rs.getDate("joined_through").toLocalDate(), rs.getInt("free_months"));
+        rs.getLong("id"),
+        Action.valueOf(rs.getString("action")),
+        rs.getTimestamp("effective_at").toInstant(),
+        rs.getDate("joined_from").toLocalDate(),
+        rs.getDate("joined_through").toLocalDate(),
+        rs.getInt("free_months"),
+        rs.getObject("capacity", Integer.class),
+        rs.getString("public_title"),
+        rs.getString("public_description"));
   }
 
   public enum Action {
@@ -147,7 +173,10 @@ public class LaunchPromotionPolicyService {
       Instant effectiveAt,
       LocalDate joinedFrom,
       LocalDate joinedThrough,
-      int freeMonths) {
+      int freeMonths,
+      Integer capacity,
+      String publicTitle,
+      String publicDescription) {
     public boolean isActive() {
       return action == Action.SCHEDULE || action == Action.RESUME || action == Action.EXTEND;
     }
@@ -163,5 +192,8 @@ public class LaunchPromotionPolicyService {
       LocalDate joinedThrough,
       String timeZone,
       Integer freeCalendarMonths,
-      Instant effectiveAt) {}
+      Instant effectiveAt,
+      String title,
+      String description,
+      Integer remainingCapacity) {}
 }

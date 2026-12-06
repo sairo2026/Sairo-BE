@@ -127,6 +127,69 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void generalWindowStopsAtTheApprovedCapacityAndTheDatabaseRejectsOverflow() {
+    var proposer = operator("Capacity proposer", OperatorRole.OPS);
+    var approver = operator("Capacity approver", OperatorRole.BILLING);
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_launch_promotion_policy_revision DISABLE TRIGGER USER");
+    long revisionId =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO billing_launch_promotion_policy_revision
+                (action, effective_at, joined_from, joined_through, free_months, evidence_reference,
+                 capacity, proposed_by_operator_id, proposed_at, approved_by_operator_id, approved_at)
+            VALUES ('EXTEND', '2026-12-06 15:01:00+00', '2026-12-07', '2027-03-31', 3,
+                    'TEST-CAPACITY', 1, ?, now() - interval '2 hours', ?, now() - interval '1 hour')
+            RETURNING id
+            """,
+            Long.class,
+            proposer.id(),
+            approver.id());
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_launch_promotion_policy_revision ENABLE TRIGGER USER");
+    Instant joinedAt = Instant.parse("2026-12-06T15:10:00Z");
+    var first = staff(OfficeMembershipRole.OWNER);
+    var second = staff(OfficeMembershipRole.OWNER);
+    recordVerifiedRegistration(first, joinedAt);
+    recordVerifiedRegistration(second, joinedAt.plusSeconds(1));
+    var third = staff(OfficeMembershipRole.OWNER);
+    recordVerifiedRegistration(third, joinedAt.plusSeconds(2));
+
+    transactionTemplate.executeWithoutResult(
+        tx -> enrollments.observeVerifiedOffice(first.office().getId(), null));
+    transactionTemplate.executeWithoutResult(
+        tx -> enrollments.observeVerifiedOffice(second.office().getId(), null));
+
+    assertThat(enrollments.findByOffice(first.office().getId()).orElseThrow().offer())
+        .isEqualTo(Offer.GENERAL);
+    assertThat(enrollments.findByOffice(second.office().getId()).orElseThrow().offer())
+        .isEqualTo(Offer.NONE);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_promotion_enrollment"
+                    + " WHERE policy_revision_id = ?",
+                revisionId))
+        .isEqualTo(1);
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                """
+                INSERT INTO billing_launch_promotion_enrollment
+                    (office_id, registration_authority, real_estate_license_number, policy_version,
+                     offer, reason, status, joined_at, policy_revision_id, free_months)
+                SELECT o.id, o.registration_authority, o.real_estate_license_number, ?,
+                       'GENERAL', 'OVERFLOW', 'PENDING', ?, ?, 3
+                  FROM office o WHERE o.id = ?
+                """,
+                POLICY_VERSION,
+                Timestamp.from(joinedAt.plusSeconds(2)),
+                revisionId,
+                third.office().getId()),
+        "23514",
+        "general enrollment requires an approved effective policy");
+  }
+
+  @Test
   void laterSpecialApprovalUpdatesPendingIneligibleAndCalculatedOffers() {
     var pendingOwner = staff(OfficeMembershipRole.OWNER);
     var outsideOwner = staff(OfficeMembershipRole.OWNER);

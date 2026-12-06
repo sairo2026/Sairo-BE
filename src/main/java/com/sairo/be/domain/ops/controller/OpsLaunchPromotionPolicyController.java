@@ -58,6 +58,16 @@ public class OpsLaunchPromotionPolicyController {
     return service.read(principal.operatorId(), id);
   }
 
+  @Operation(
+      summary = "출시 프로모션 정책의 발급 현황 조회",
+      description = "승인된 개정 아래 기록된 사무소 수, 활성화 수, 무료 이용권 발급 수와 남은 정원을 돌려준다.")
+  @GetMapping("/{id}/issuance")
+  @RequiresOperatorRole({OperatorRole.OPS, OperatorRole.BILLING})
+  public OpsLaunchPromotionPolicyService.Issuance issuance(
+      @PathVariable long id, @AuthenticationPrincipal OperatorPrincipal principal) {
+    return service.issuance(principal.operatorId(), id);
+  }
+
   @Operation(summary = "출시 프로모션 정책 제안")
   @PostMapping
   @RequiresOperatorRole(OperatorRole.OPS)
@@ -86,10 +96,23 @@ public class OpsLaunchPromotionPolicyController {
       @NotNull LocalDate joinedFrom,
       @NotNull LocalDate joinedThrough,
       @Min(1) @Max(120) int freeCalendarMonths,
-      @NotBlank @Size(max = 200) String evidenceReference) {
+      @NotBlank @Size(max = 200) String evidenceReference,
+      @Size(max = 80) String publicTitle,
+      @Size(max = 500) String publicDescription,
+      @Size(max = 1000) String internalDescription,
+      @Min(1) @Max(100000) Integer capacity) {
     PolicyInput toInput() {
       return new PolicyInput(
-          action, effectiveAt, joinedFrom, joinedThrough, freeCalendarMonths, evidenceReference);
+          action,
+          effectiveAt,
+          joinedFrom,
+          joinedThrough,
+          freeCalendarMonths,
+          evidenceReference,
+          publicTitle,
+          publicDescription,
+          internalDescription,
+          capacity);
     }
   }
 }

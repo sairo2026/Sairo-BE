@@ -41,6 +41,16 @@ public class BillingContextService {
     }
   }
 
+  public void requirePaidRouteAvailable(Subscription subscription) {
+    if (queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
+      if (!queryRepository.hasFlatRatePaidConsent(subscription.getOfficeId())) {
+        throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+      }
+      return;
+    }
+    requireLegacyPurchaseAvailable(subscription);
+  }
+
   public int billableMembers(Long officeId) {
     return Math.max(1, queryRepository.countBillableMembers(officeId));
   }
