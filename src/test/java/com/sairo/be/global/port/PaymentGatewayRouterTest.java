@@ -238,11 +238,17 @@ class PaymentGatewayRouterTest {
 
     PgRoute charge = router.forRecorded(TEST, PgAccess.CHARGE);
     assertThat(charge.isUsable()).isFalse();
-    assertThat(charge.decision()).isEqualTo(Decision.TEST_NOT_ALLOWED);
-    assertThat(charge.needsNewPaymentMethod()).isFalse();
+    assertThat(charge.decision()).isEqualTo(Decision.MISMATCHED);
+    assertThat(charge.needsNewPaymentMethod()).isTrue();
     assertThat(router.forRecorded(TEST, PgAccess.READ).gateway()).isSameAs(test);
     assertThat(router.forRecorded(TEST, PgAccess.REVERSE).gateway()).isSameAs(test);
     assertThat(router.forRecorded(LIVE, PgAccess.CHARGE).gateway()).isSameAs(live);
+
+    PgRoute noLivePath =
+        new PaymentGatewayRouter(List.of(test, live), false, true)
+            .forRecorded(TEST, PgAccess.CHARGE);
+    assertThat(noLivePath.decision()).isEqualTo(Decision.TEST_NOT_ALLOWED);
+    assertThat(noLivePath.needsNewPaymentMethod()).isFalse();
   }
 
   @Test

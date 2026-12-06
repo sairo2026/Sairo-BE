@@ -62,7 +62,8 @@ public class PaymentGatewayRouter {
       return legacy(access);
     }
     if (production && access == PgAccess.CHARGE && !provenance.isLive()) {
-      return PgRoute.blocked(Decision.TEST_NOT_ALLOWED);
+      boolean liveUsable = liveRoutingEnabled && byEnvironment(PgEnvironment.LIVE).size() == 1;
+      return PgRoute.blocked(liveUsable ? Decision.MISMATCHED : Decision.TEST_NOT_ALLOWED);
     }
     List<PaymentGateway> matching =
         gateways.stream()
