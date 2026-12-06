@@ -7,6 +7,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
+import com.sairo.be.global.security.RepresentativeAuthority;
 import com.sairo.be.global.support.InputRules;
 import jakarta.servlet.http.HttpSession;
 import java.sql.ResultSet;
@@ -33,6 +34,7 @@ public class OpsLaunchPromotionTargetService {
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
   private final OperatorStepUpState stepUp;
+  private final RepresentativeAuthority representatives;
   private final Clock clock;
 
   public OpsLaunchPromotionTargetService(
@@ -40,17 +42,20 @@ public class OpsLaunchPromotionTargetService {
       OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
       OperatorStepUpState stepUp,
+      RepresentativeAuthority representatives,
       Clock clock) {
     this.jdbc = jdbc;
     this.accounts = accounts;
     this.auditLog = auditLog;
     this.stepUp = stepUp;
+    this.representatives = representatives;
     this.clock = clock;
   }
 
   @Transactional
-  public TargetView propose(long operatorId, TargetIdentity identity, HttpSession session) {
-    requireStepUpRole(operatorId, OperatorRole.OPS, session);
+  public TargetView propose(long operatorId, TargetIdentity identity) {
+    // 제안은 승인 전까지 효력이 없으므로 재인증 없이 받고, 승인 단계에서 재인증한다.
+    requireActiveRole(operatorId, OperatorRole.OPS);
     TargetView proposed =
         bindIdentity(
                 jdbc.sql(
@@ -110,7 +115,9 @@ public class OpsLaunchPromotionTargetService {
       long operatorId, long targetId, TargetIdentity confirmedIdentity, HttpSession session) {
     requireStepUpRole(operatorId, OperatorRole.BILLING, session);
     ApprovalState state = lockApprovalState(targetId);
-    if (state.proposerId() == operatorId || state.currentProposerId() == operatorId) {
+    boolean representativeDecision =
+        state.proposerId() == operatorId || state.currentProposerId() == operatorId;
+    if (representativeDecision && !representatives.holds(operatorId)) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     if (state.approved()) {
@@ -118,6 +125,15 @@ public class OpsLaunchPromotionTargetService {
     }
     if (!accounts.isActiveWithRole(state.currentProposerId(), OperatorRole.OPS)) {
       throw new BusinessException(ErrorCode.APPROVAL_INVALIDATED);
+    }
+    if (!representatives.permitsDecision(
+        operatorId,
+        "LAUNCH_PROMOTION_TARGET_APPROVED",
+        TARGET_TYPE,
+        targetId,
+        state.proposerId(),
+        state.currentProposerId())) {
+      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
 
     TargetView approved =
@@ -127,7 +143,7 @@ public class OpsLaunchPromotionTargetService {
                     UPDATE billing_launch_promotion_target
                        SET approved_by_operator_id = :actor
                      WHERE id = :id AND policy_version = :policyVersion AND approved_at IS NULL
-                       AND proposed_by_operator_id <> :actor
+                       AND (proposed_by_operator_id <> :actor OR :representative)
                        AND registration_authority = :authority AND real_estate_license_number = :license
                        AND offer = :offer AND evidence_reference = :evidence
                     RETURNING id, policy_version, offer, proposed_at, approved_at
@@ -135,6 +151,7 @@ public class OpsLaunchPromotionTargetService {
                 confirmedIdentity)
             .param("id", targetId)
             .param("actor", operatorId)
+            .param("representative", representativeDecision)
             .query(this::mapView)
             .optional()
             .orElseThrow(() -> new BusinessException(ErrorCode.APPROVAL_INVALIDATED));
@@ -149,9 +166,8 @@ public class OpsLaunchPromotionTargetService {
   }
 
   @Transactional
-  public TargetView reconfirm(
-      long operatorId, long targetId, TargetIdentity confirmedIdentity, HttpSession session) {
-    requireStepUpRole(operatorId, OperatorRole.OPS, session);
+  public TargetView reconfirm(long operatorId, long targetId, TargetIdentity confirmedIdentity) {
+    requireActiveRole(operatorId, OperatorRole.OPS);
     ApprovalState state = lockApprovalState(targetId);
     if (state.approved()
         || accounts.isActiveWithRole(state.currentProposerId(), OperatorRole.OPS)) {
@@ -213,10 +229,14 @@ public class OpsLaunchPromotionTargetService {
   }
 
   private void requireStepUpRole(long operatorId, OperatorRole role, HttpSession session) {
+    requireActiveRole(operatorId, role);
+    stepUp.require(session);
+  }
+
+  private void requireActiveRole(long operatorId, OperatorRole role) {
     if (!accounts.isActiveWithRole(operatorId, role)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
-    stepUp.require(session);
   }
 
   private JdbcClient.StatementSpec bindIdentity(

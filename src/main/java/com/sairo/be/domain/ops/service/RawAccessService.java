@@ -376,9 +376,8 @@ public class RawAccessService {
   }
 
   @Transactional
-  public RawAccessRevokeResponse revoke(
-      long operatorId, long grantId, String reason, HttpSession session) {
-    stepUp.require(session);
+  public RawAccessRevokeResponse revoke(long operatorId, long grantId, String reason) {
+    // 접근을 줄이는 조작이라 재인증 없이 즉시 회수한다.
     var grant =
         grants.lock(grantId).orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     Instant now = clock.instant();
@@ -482,7 +481,7 @@ public class RawAccessService {
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
-  /** 승인·거절자는 요청자·수혜자와 달라야 한다. 역할 조합과 무관하게 운영자 ID로 비교한다. */
+  /** 승인·거절자는 요청자·수혜자와 달라야 한다. 역할 조합과 무관하게 운영자 ID로 비교한다. 원문 열람은 대표라도 본인 요청을 혼자 승인할 수 없다. */
   private static void requireNotParty(Row row, long operatorId) {
     if (row.requestedBy() == operatorId || Long.valueOf(operatorId).equals(row.beneficiary())) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);

@@ -124,6 +124,54 @@ if [[ $launch_paid_migration == 1 ]]; then
 else
     echo "ACL_SKIP V61 is not present in this image"
 fi
+representative_migration=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '62'")
+if [[ $representative_migration == 1 ]]; then
+    migrator < "$workdir/apply-v62.sql"
+    probe_operator=$(migrator -c "
+        INSERT INTO public.operator_account (kakao_provider_key, name, status, mfa_enabled, totp_secret_encrypted)
+        VALUES ('boundary-v62-probe', 'Boundary probe', 'ACTIVE', true, 'enc') RETURNING id" | head -n 1)
+    probe_event=$(migrator -c "
+        INSERT INTO public.trial_event (name, starts_at, ends_at, status, created_by_operator_id)
+        VALUES ('Boundary probe event', now(), now() + interval '1 day', 'DRAFT', $probe_operator)
+        RETURNING id" | head -n 1)
+    [[ $(sql sairo_member_runtime isolated-member -c \
+        "SELECT public.ops_is_active_representative($probe_operator)") == f ]]
+    # 회원 실행 계정은 운영자 테이블을 못 읽어도 결정자 검사가 권한 오류 없이 규칙 위반으로 끝나야 한다.
+    if out=$(sql sairo_member_runtime isolated-member -c \
+        "UPDATE public.trial_event SET approved_by_operator_id = created_by_operator_id WHERE id = $probe_event" 2>&1); then
+        echo "Member runtime self-approved a trial event" >&2
+        exit 1
+    fi
+    grep -q "must differ from created_by_operator_id" <<<"$out"
+    if out=$(sql sairo_operator_runtime isolated-operator -c \
+        "INSERT INTO public.operator_role_assignment (operator_account_id, role) VALUES ($probe_operator, 'REPRESENTATIVE')" 2>&1); then
+        echo "Operator runtime wrote a representative role row directly" >&2
+        exit 1
+    fi
+    grep -q "only through the representative functions" <<<"$out"
+    if out=$(sql sairo_operator_runtime isolated-operator -c \
+        "SELECT public.ops_grant_representative($probe_operator, $probe_operator, 'boundary probe')" 2>&1); then
+        echo "A non-representative granted the representative role" >&2
+        exit 1
+    fi
+    grep -q "not an active representative" <<<"$out"
+    for call in "ops_grant_representative($probe_operator, $probe_operator, 'boundary probe')" \
+        "ops_assign_representative($probe_operator, 'x', 'boundary probe')"; do
+        role=sairo_member_runtime password=isolated-member
+        [[ $call == ops_assign* ]] && role=sairo_operator_runtime password=isolated-operator
+        if out=$(sql "$role" "$password" -c "SELECT public.$call" 2>&1); then
+            echo "Unexpected EXECUTE for $role on $call" >&2
+            exit 1
+        fi
+        grep -q "permission denied" <<<"$out"
+    done
+    migrator -c "DELETE FROM public.trial_event WHERE id = $probe_event;
+        DELETE FROM public.operator_account WHERE id = $probe_operator" >/dev/null
+    echo "ACL_PASS V62 representative functions and role-row guard hold for both runtimes"
+else
+    echo "ACL_SKIP V62 is not present in this image"
+fi
 role_check=$(sed -n "/^DB_SPLIT_ROLE_CHECK_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
 coverage_check=$(sed -n "/^DB_SPLIT_COVERAGE_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
 [[ -n $role_check && -n $coverage_check ]]

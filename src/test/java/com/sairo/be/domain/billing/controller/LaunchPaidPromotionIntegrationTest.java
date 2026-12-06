@@ -766,6 +766,137 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void theActiveRepresentativeDecidesOwnRevisionsAloneWhileOrdinaryOperatorsCannot()
+      throws Exception {
+    Instant start = databaseNow().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+    Instant end = start.plus(25, ChronoUnit.DAYS);
+    seedPolicy(start, end, null);
+    var ceo =
+        operator(
+            "Representative", OperatorRole.REPRESENTATIVE, OperatorRole.OPS, OperatorRole.BILLING);
+    var ordinary = operator("Ordinary operator", OperatorRole.OPS, OperatorRole.BILLING);
+    Cookie ceoSession = sessionOf(ceo);
+    Cookie ordinarySession = sessionOf(ordinary);
+    stepUp(ceoSession);
+    stepUp(ordinarySession);
+
+    Instant effective = Instant.now().plusSeconds(5).truncatedTo(ChronoUnit.SECONDS);
+    Instant extended = end.plus(14, ChronoUnit.DAYS);
+    String extend = policyBody("EXTEND", effective, start, extended, "POLICY-REPRESENTATIVE-1");
+    long policyId =
+        json(post(OPS_POLICIES, extend, ceoSession).andExpect(status().isCreated()).andReturn())
+            .get("id")
+            .asLong();
+    post(OPS_POLICIES + "/" + policyId + "/approve", extend, ceoSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPROVED"))
+        .andExpect(jsonPath("$.approvedByOperatorId").value(ceo.id()));
+    assertThat(policies.effective(effective.plusSeconds(60)).orElseThrow().applicationEndsAt())
+        .isEqualTo(extended);
+
+    String pause =
+        """
+        {"action":"PAUSE","effectiveAt":"%s","evidenceReference":"PAUSE-REPRESENTATIVE-1"}
+        """
+            .formatted(Instant.now().truncatedTo(ChronoUnit.SECONDS));
+    long issuanceId =
+        json(post(OPS_ISSUANCE, pause, ceoSession).andExpect(status().isCreated()).andReturn())
+            .get("id")
+            .asLong();
+    post(OPS_ISSUANCE + "/" + issuanceId + "/approve", pause, ceoSession)
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(get(OPS_ISSUANCE).cookie(ceoSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.paused").value(true));
+
+    assertThat(
+            count(
+                "SELECT count(*) FROM ops_audit_log WHERE action_type = 'REPRESENTATIVE_DECISION'"
+                    + " AND operator_account_id = ? AND target_type = 'LAUNCH_PAID_PROMOTION_POLICY'"
+                    + " AND target_id = ?"
+                    + " AND detail LIKE 'action=LAUNCH_PAID_PROMOTION_POLICY_APPROVED%'",
+                ceo.id(), policyId))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM ops_audit_log WHERE action_type = 'REPRESENTATIVE_DECISION'"
+                    + " AND operator_account_id = ? AND target_type = 'PROMOTION_ISSUANCE_REVISION'"
+                    + " AND target_id = ?"
+                    + " AND detail LIKE 'action=SPECIAL_PROMOTION_ISSUANCE_APPROVED%'",
+                ceo.id(), issuanceId))
+        .isEqualTo(1);
+    assertThat(auditCount("LAUNCH_PAID_PROMOTION_POLICY_APPROVED")).isEqualTo(1);
+    assertThat(auditCount("SPECIAL_PROMOTION_ISSUANCE_APPROVED")).isEqualTo(1);
+
+    Instant later = effective.plusSeconds(5);
+    String extendAgain =
+        policyBody("EXTEND", later, start, extended.plus(7, ChronoUnit.DAYS), "POLICY-ORDINARY-1");
+    long ordinaryPolicy =
+        json(post(OPS_POLICIES, extendAgain, ordinarySession)
+                .andExpect(status().isCreated())
+                .andReturn())
+            .get("id")
+            .asLong();
+    assertError(
+        post(OPS_POLICIES + "/" + ordinaryPolicy + "/approve", extendAgain, ordinarySession),
+        ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    String resume =
+        """
+        {"action":"RESUME","effectiveAt":"%s","evidenceReference":"RESUME-ORDINARY-1"}
+        """
+            .formatted(Instant.now().truncatedTo(ChronoUnit.SECONDS));
+    long ordinaryIssuance =
+        json(post(OPS_ISSUANCE, resume, ordinarySession)
+                .andExpect(status().isCreated())
+                .andReturn())
+            .get("id")
+            .asLong();
+    assertError(
+        post(OPS_ISSUANCE + "/" + ordinaryIssuance + "/approve", resume, ordinarySession),
+        ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                "UPDATE billing_launch_paid_promotion_policy_revision"
+                    + " SET approved_by_operator_id = ? WHERE id = ?",
+                ordinary.id(),
+                ordinaryPolicy),
+        "55000",
+        "only independent policy approval is allowed");
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                "UPDATE billing_promotion_issuance_revision"
+                    + " SET approved_by_operator_id = ? WHERE id = ?",
+                ordinary.id(),
+                ordinaryIssuance),
+        "55000",
+        "only independent issuance approval is allowed");
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_paid_promotion_policy_revision"
+                    + " WHERE id = ? AND approved_at IS NULL",
+                ordinaryPolicy))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_promotion_issuance_revision"
+                    + " WHERE id = ? AND approved_at IS NULL",
+                ordinaryIssuance))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM ops_audit_log WHERE action_type = 'REPRESENTATIVE_DECISION'"
+                    + " AND operator_account_id = ?",
+                ordinary.id()))
+        .isZero();
+    assertThat(auditCount("REPRESENTATIVE_DECISION")).isEqualTo(2);
+    assertThat(auditCount("LAUNCH_PAID_PROMOTION_POLICY_APPROVED")).isEqualTo(1);
+    assertThat(auditCount("SPECIAL_PROMOTION_ISSUANCE_APPROVED")).isEqualTo(1);
+  }
+
+  @Test
   void ownerWithdrawsAnUnpaidContractOnceAndTheCapacityAndLegacyRouteReopen() throws Exception {
     seedPolicy(databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), 1);
     publishPrices();

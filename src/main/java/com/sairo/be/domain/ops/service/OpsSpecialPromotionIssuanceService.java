@@ -7,6 +7,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
+import com.sairo.be.global.security.RepresentativeAuthority;
 import jakarta.servlet.http.HttpSession;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -34,6 +35,7 @@ public class OpsSpecialPromotionIssuanceService {
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository audit;
   private final OperatorStepUpState stepUp;
+  private final RepresentativeAuthority representatives;
   private final Clock clock;
 
   public OpsSpecialPromotionIssuanceService(
@@ -41,11 +43,13 @@ public class OpsSpecialPromotionIssuanceService {
       OperatorAccountRepository accounts,
       OpsAuditLogRepository audit,
       OperatorStepUpState stepUp,
+      RepresentativeAuthority representatives,
       Clock clock) {
     this.jdbc = jdbc;
     this.accounts = accounts;
     this.audit = audit;
     this.stepUp = stepUp;
+    this.representatives = representatives;
     this.clock = clock;
   }
 
@@ -109,7 +113,12 @@ public class OpsSpecialPromotionIssuanceService {
             .query(this::map)
             .optional()
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    if (!PromotionApprovalRule.allowed(draft.proposedByOperatorId(), actor)) {
+    boolean representativeDecision =
+        draft.proposedByOperatorId() != null && draft.proposedByOperatorId() == actor;
+    if (!PromotionApprovalRule.allowed(
+        draft.proposedByOperatorId(),
+        actor,
+        representativeDecision && representatives.holds(actor))) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     if (draft.approvedAt() != null) {
@@ -124,6 +133,14 @@ public class OpsSpecialPromotionIssuanceService {
     boolean pausedThen = paused(effective);
     if ((normalized.action() == Action.PAUSE) == pausedThen) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (!representatives.permitsDecision(
+        actor,
+        "SPECIAL_PROMOTION_ISSUANCE_APPROVED",
+        TARGET_TYPE,
+        id,
+        draft.proposedByOperatorId())) {
+      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     RevisionView approved =
         jdbc.sql(

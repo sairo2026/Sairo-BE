@@ -118,6 +118,8 @@ public class OperatorAuthService {
     HttpSession authenticated = sessionManager.begin(request, response, principal);
     Instant now = clock.instant();
     OperatorTrustedDeviceState.verifiedMfa(authenticated, now);
+    // 카카오와 TOTP를 방금 통과했으므로 고위험 작업용 재인증도 같은 시각에 시작한다.
+    stepUpState.grant(authenticated);
     return OpsAuthMapper.toVerifyResponse(
         principal,
         now.plus(SessionKind.OPERATOR.idleTimeout()),

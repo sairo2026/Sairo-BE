@@ -10,6 +10,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
+import com.sairo.be.global.security.RepresentativeAuthority;
 import jakarta.servlet.http.HttpSession;
 import java.sql.Array;
 import java.sql.ResultSet;
@@ -53,6 +54,7 @@ public class OpsLaunchPaidPromotionPolicyService {
   private final OperatorStepUpState stepUp;
   private final LaunchPaidPromotionPolicyService policies;
   private final LaunchPaidPromotionService promotions;
+  private final RepresentativeAuthority representatives;
   private final Clock clock;
 
   public OpsLaunchPaidPromotionPolicyService(
@@ -62,6 +64,7 @@ public class OpsLaunchPaidPromotionPolicyService {
       OperatorStepUpState stepUp,
       LaunchPaidPromotionPolicyService policies,
       LaunchPaidPromotionService promotions,
+      RepresentativeAuthority representatives,
       Clock clock) {
     this.jdbc = jdbc;
     this.accounts = accounts;
@@ -69,6 +72,7 @@ public class OpsLaunchPaidPromotionPolicyService {
     this.stepUp = stepUp;
     this.policies = policies;
     this.promotions = promotions;
+    this.representatives = representatives;
     this.clock = clock;
   }
 
@@ -182,7 +186,12 @@ public class OpsLaunchPaidPromotionPolicyService {
             .query(this::map)
             .optional()
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    if (!PromotionApprovalRule.allowed(draft.proposedByOperatorId(), actor)) {
+    boolean representativeDecision =
+        draft.proposedByOperatorId() != null && draft.proposedByOperatorId() == actor;
+    if (!PromotionApprovalRule.allowed(
+        draft.proposedByOperatorId(),
+        actor,
+        representativeDecision && representatives.holds(actor))) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
     if (draft.status() != Status.PROPOSED) {
@@ -193,6 +202,14 @@ public class OpsLaunchPaidPromotionPolicyService {
       throw new BusinessException(ErrorCode.APPROVAL_INVALIDATED);
     }
     validateTransition(normalized);
+    if (!representatives.permitsDecision(
+        actor,
+        "LAUNCH_PAID_PROMOTION_POLICY_APPROVED",
+        TARGET_TYPE,
+        id,
+        draft.proposedByOperatorId())) {
+      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    }
     PolicyView approved =
         jdbc.sql(
                 """

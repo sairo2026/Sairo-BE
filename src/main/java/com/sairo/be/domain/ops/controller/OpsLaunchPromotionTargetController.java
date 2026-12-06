@@ -41,15 +41,14 @@ public class OpsLaunchPromotionTargetController {
     this.service = service;
   }
 
-  @Operation(summary = "출시 프로모션 특별 대상 제안")
+  @Operation(summary = "출시 프로모션 특별 대상 제안", description = "승인 전에는 효력이 없어 재인증 없이 제안한다.")
   @PostMapping
   @RequiresOperatorRole(OperatorRole.OPS)
   @ResponseStatus(HttpStatus.CREATED)
   public TargetView propose(
       @Valid @RequestBody ConfirmTargetRequest body,
-      @AuthenticationPrincipal OperatorPrincipal principal,
-      HttpSession session) {
-    return service.propose(principal.operatorId(), body.toIdentity(), session);
+      @AuthenticationPrincipal OperatorPrincipal principal) {
+    return service.propose(principal.operatorId(), body.toIdentity());
   }
 
   @Operation(summary = "출시 프로모션 특별 대상 제안 상태 조회")
@@ -60,7 +59,9 @@ public class OpsLaunchPromotionTargetController {
     return service.read(principal.operatorId(), targetId);
   }
 
-  @Operation(summary = "출시 프로모션 특별 대상 별도 승인")
+  @Operation(
+      summary = "출시 프로모션 특별 대상 별도 승인",
+      description = "5분 재인증이 필요하다. 제안·재확인한 운영자와 다른 운영자가 승인하며, 활성 대표는 대표 단독 결정으로 승인할 수 있다.")
   @PostMapping("/{targetId}/approve")
   @RequiresOperatorRole(OperatorRole.BILLING)
   public TargetView approve(
@@ -71,15 +72,14 @@ public class OpsLaunchPromotionTargetController {
     return service.approve(principal.operatorId(), targetId, body.toIdentity(), session);
   }
 
-  @Operation(summary = "비활성 운영자가 제안한 특별 혜택 대상 재확인")
+  @Operation(summary = "비활성 운영자가 제안한 특별 혜택 대상 재확인", description = "승인 전에는 효력이 없어 재인증 없이 재확인한다.")
   @PostMapping("/{targetId}/reconfirm")
   @RequiresOperatorRole(OperatorRole.OPS)
   public TargetView reconfirm(
       @PathVariable long targetId,
       @Valid @RequestBody ConfirmTargetRequest body,
-      @AuthenticationPrincipal OperatorPrincipal principal,
-      HttpSession session) {
-    return service.reconfirm(principal.operatorId(), targetId, body.toIdentity(), session);
+      @AuthenticationPrincipal OperatorPrincipal principal) {
+    return service.reconfirm(principal.operatorId(), targetId, body.toIdentity());
   }
 
   public record ConfirmTargetRequest(
