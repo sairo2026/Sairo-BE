@@ -137,7 +137,8 @@ public class OpsLaunchPromotionPolicyService {
     if (draft.status() != Status.PROPOSED) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    if (!draft.input().equals(confirmation)) {
+    if (!draft.input().equals(confirmation)
+        || !accounts.isActiveWithRole(draft.proposedByOperatorId(), OperatorRole.OPS)) {
       throw new BusinessException(ErrorCode.APPROVAL_INVALIDATED);
     }
     validateTransition(confirmation);

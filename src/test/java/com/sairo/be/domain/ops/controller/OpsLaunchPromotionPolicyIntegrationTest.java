@@ -84,6 +84,33 @@ class OpsLaunchPromotionPolicyIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void approvalIsInvalidatedWhenTheProposerIsNoLongerActive() throws Exception {
+    var proposer = operator("Retired policy proposer", OperatorRole.OPS);
+    var approver = operator("Policy approver after retirement", OperatorRole.BILLING);
+    Cookie proposerSession = sessionOf(proposer);
+    Cookie approverSession = sessionOf(approver);
+    stepUp(proposerSession);
+    stepUp(approverSession);
+    Instant effective = Instant.now().plus(7, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+    String body = request(effective, "2027-04-30", "POLICY-EXTENSION-3");
+    String response =
+        post(ROOT, body, proposerSession)
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    long id = Long.parseLong(response.replaceAll("(?s).*\"id\":(\\d+).*", "$1"));
+    jdbcTemplate.update(
+        "UPDATE operator_account SET status = 'DISABLED' WHERE id = ?", proposer.id());
+
+    post(ROOT + "/" + id + "/approve", body, approverSession).andExpect(status().isConflict());
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_promotion_policy_revision WHERE approved_at IS NOT NULL"))
+        .isEqualTo(1);
+  }
+
+  @Test
   void proposalRequiresStepUpAndBillingCannotPropose() throws Exception {
     var billing = operator("Billing reviewer", OperatorRole.BILLING);
     var ops = operator("Operations proposer", OperatorRole.OPS);
