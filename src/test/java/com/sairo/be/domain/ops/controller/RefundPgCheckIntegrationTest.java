@@ -1,6 +1,9 @@
 package com.sairo.be.domain.ops.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -191,6 +194,25 @@ class RefundPgCheckIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void 출처를_확인할_수_없는_결제의_환불은_취소를_보내지_않고_오류_응답에_결제대행_경로를_싣지_않는다() throws Exception {
+    long invoiceId = paidInvoice(30_000, true, false);
+    long refundId = failedRefund(invoiceId, 5_000);
+    stepUp(billingSession);
+    post(REFUNDS + "/" + refundId + "/reopen", REOPEN_BODY, billingSession)
+        .andExpect(status().isOk());
+    int cancels = paymentGateway.cancels().size();
+
+    post(REFUNDS + "/" + refundId + "/execute", "", billingSession)
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("REFUND_VERIFICATION_PENDING"))
+        .andExpect(jsonPath("$.pgRoute").doesNotExist())
+        .andExpect(content().string(not(containsString("LEGACY_UNVERIFIED"))));
+
+    assertThat(paymentGateway.cancels()).hasSize(cancels);
+    assertThat(refundStatus(refundId)).isEqualTo("APPROVED");
+  }
+
+  @Test
   void 막힌_뒤에도_환불은_FAILED로_남고_운영자가_직접_처리할_수_있다() throws Exception {
     long invoiceId = paidInvoice(30_000, false);
     long refundId = failedRefund(invoiceId, 5_000);
@@ -217,6 +239,10 @@ class RefundPgCheckIntegrationTest extends OpsConsoleTestBase {
   }
 
   private long paidInvoice(long amount, boolean recordApproval) {
+    return paidInvoice(amount, recordApproval, true);
+  }
+
+  private long paidInvoice(long amount, boolean recordApproval, boolean knownProvenance) {
     Instant now = Instant.now();
     long invoiceId =
         fixtures
@@ -226,10 +252,14 @@ class RefundPgCheckIntegrationTest extends OpsConsoleTestBase {
             .period(now.minus(Duration.ofDays(10)), now.plus(Duration.ofDays(20)))
             .insert();
     jdbcTemplate.update(
-        "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
-            + " invoice_id, attempt_no, result, pg_transaction_id, pg_order_id, idempotency_key,"
-            + " resolved_at) VALUES ('TEST', 'sairo-stub', 'sairo-stub-credential', ?, 1,"
-            + " 'SUCCESS', ?, ?, ?, ?)",
+        knownProvenance
+            ? "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id,"
+                + " pg_credential_ref, invoice_id, attempt_no, result, pg_transaction_id,"
+                + " pg_order_id, idempotency_key, resolved_at) VALUES ('TEST', 'sairo-stub',"
+                + " 'sairo-stub-credential', ?, 1, 'SUCCESS', ?, ?, ?, ?)"
+            : "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, result,"
+                + " pg_transaction_id, pg_order_id, idempotency_key, resolved_at)"
+                + " VALUES (?, 1, 'SUCCESS', ?, ?, ?, ?)",
         invoiceId,
         PAYMENT_KEY,
         ORDER,
