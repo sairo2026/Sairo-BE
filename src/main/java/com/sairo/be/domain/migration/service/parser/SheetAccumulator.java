@@ -17,6 +17,7 @@ final class SheetAccumulator {
   private List<String> headerCells;
   private int dataRowCount;
   private int columnCount;
+  private long retainedCharacters;
 
   SheetAccumulator(String name, boolean keepRows) {
     this.name = name;
@@ -28,6 +29,9 @@ final class SheetAccumulator {
     int lastIndex = -1;
     for (int i = 0; i < rawCells.size(); i++) {
       String value = clean(rawCells.get(i));
+      if (value != null && value.length() > SpreadsheetParser.MAX_CELL_CHARACTERS) {
+        throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+      }
       cells.add(value);
       if (value != null) {
         lastIndex = i;
@@ -50,6 +54,12 @@ final class SheetAccumulator {
       throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
     }
     if (keepRows) {
+      for (String value : trimmed) {
+        retainedCharacters += value == null ? 0 : value.length();
+      }
+      if (retainedCharacters > SpreadsheetParser.MAX_RETAINED_CHARACTERS) {
+        throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+      }
       rawRows.add(new ParsedRow(rowNumber, trimmed));
     }
   }

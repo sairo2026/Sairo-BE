@@ -8,7 +8,7 @@ public enum ErrorCode {
   INVALID_REQUEST(HttpStatus.BAD_REQUEST, "요청 형식이 올바르지 않습니다."),
   ENCRYPTED_FILE_REJECTED(HttpStatus.BAD_REQUEST, "암호화된 파일은 업로드할 수 없습니다."),
   UNSUPPORTED_FILE_TYPE(HttpStatus.BAD_REQUEST, "XLS·XLSX·CSV가 아닌 이전 파일"),
-  IMPORT_LIMIT_EXCEEDED(HttpStatus.BAD_REQUEST, "이전 파일의 시트당 1만 행 또는 100열 한도 초과"),
+  IMPORT_LIMIT_EXCEEDED(HttpStatus.BAD_REQUEST, "이전 파일의 행·열·시트 수 또는 내용 크기 한도 초과"),
   FEE_AMOUNT_MISMATCH(HttpStatus.BAD_REQUEST, "공급가액+세액이 합계와 다릅니다."),
   INCOMPLETE_FOR_ACTIVATION(HttpStatus.BAD_REQUEST, "활성등록 전환에 필요한 주소 또는 담당 공인중개사 누락"),
   INCOMPLETE_FOR_SIGNING(HttpStatus.BAD_REQUEST, "체결에 필요한 값이 빠졌습니다."),
