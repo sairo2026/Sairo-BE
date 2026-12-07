@@ -348,6 +348,13 @@ LAUNCH_ENV_LINES=$(jq -er '
          and (.launchPromotionServiceAvailableAt | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
     then .launchPromotionServiceAvailableAt
     else error("launchPromotionServiceAvailableAt must be a UTC instant") end;
+  def test_office_ids:
+    if .launchPaidPromotionTestOfficeIds == null then ""
+    elif (.launchPaidPromotionTestOfficeIds | type) == "array"
+         and (.launchPaidPromotionTestOfficeIds | length) <= 20
+         and (.launchPaidPromotionTestOfficeIds | all(type == "number" and . == floor and . > 0))
+    then (.launchPaidPromotionTestOfficeIds | map(tostring) | join(","))
+    else error("launchPaidPromotionTestOfficeIds must be at most 20 positive integers") end;
   "SAIRO_LAUNCH_MEMBER_SIGNUP=\(allowed("launchMemberSignup"))",
   "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
   "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",
@@ -361,6 +368,7 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=\(allowed("flatRatePaidConversionEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=\(allowed("flatRateGeneralFirstPaidEnabled"))",
   "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=\(allowed("launchPaidPromotionEnabled"))",
+  "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=\(test_office_ids)",
   "SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=\(promotion_available_at)"
 ' <<<"${APP_SECRETS_JSON}")
 SAIRO_DB_RUNTIME_SPLIT=$(jq -r '
