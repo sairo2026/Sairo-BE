@@ -47,7 +47,8 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/visit-coordinations/**",
               "/api/visit-requests/**",
               "/api/visit-reviews/**",
-              "/api/visit-schedule-items/**")
+              "/api/visit-schedule-items/**",
+              "/api/offices/current/expiry-notice-policy")
           .stream()
           .map(PARSER::parse)
           .toList();

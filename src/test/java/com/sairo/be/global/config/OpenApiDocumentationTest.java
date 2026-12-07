@@ -630,6 +630,8 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/exports/allowed-tables", Set.of("200")),
           Map.entry("GET /api/exports/{exportId}", Set.of("200")),
           Map.entry("PUT /api/offices/current/export-policy", Set.of("200")),
+          Map.entry("GET /api/offices/current/expiry-notice-policy", Set.of("200")),
+          Map.entry("PUT /api/offices/current/expiry-notice-policy", Set.of("200")),
           Map.entry("GET /api/home", Set.of("200")),
           Map.entry("GET /api/home/calendar", Set.of("200")),
           Map.entry("GET /api/tasks", Set.of("200")),

@@ -26,7 +26,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class ContractExpiryNoticeService {
 
   static final String JOB_NAME = "contract-expiry-notice";
-  static final List<Integer> STAGES = List.of(7, 30, 90);
+
+  /** 사무소가 따로 정하지 않았을 때의 기본 단계다. 작은 값부터 둔다. */
+  static final List<Integer> DEFAULT_STAGES = List.of(7, 30, 90);
+
+  /** 사무소가 정할 수 있는 가장 긴 단계다. 알림 대상 계약을 읽는 기준일이다. */
+  static final int MAX_STAGE = 365;
 
   private final ContractExpiryNoticeRepository repository;
   private final NotificationPublisher publisher;
@@ -52,13 +57,18 @@ public class ContractExpiryNoticeService {
     Instant now = support.now();
     LocalDate today = ContractSupport.today(now);
     int done = 0;
-    for (Target target : repository.targets(today, today.plusDays(STAGES.getLast()))) {
+    for (Target target : repository.targets(today, today.plusDays(MAX_STAGE))) {
+      List<Integer> stages = stagesOf(target.leadDays());
       long daysLeft = ChronoUnit.DAYS.between(today, target.leaseEndDate());
+      if (daysLeft > stages.getLast()) {
+        continue;
+      }
+      int stage = stageOf(stages, daysLeft);
       boolean started =
           jobRunService.runOnce(
               JOB_NAME,
               target.officeId(),
-              "contract-expiry-notice:" + target.contractId() + ":D" + stageOf(daysLeft),
+              "contract-expiry-notice:" + target.contractId() + ":D" + stage,
               now,
               () -> transactionTemplate.executeWithoutResult(status -> notify(target, daysLeft)));
       if (started) {
@@ -68,8 +78,16 @@ public class ContractExpiryNoticeService {
     return done;
   }
 
-  static int stageOf(long daysLeft) {
-    return STAGES.stream().filter(stage -> daysLeft <= stage).findFirst().orElseThrow();
+  /** 사무소가 정한 기간을 작은 값부터 정렬한 단계로 바꾼다. 정하지 않았으면 기본 단계다. */
+  static List<Integer> stagesOf(List<Integer> leadDays) {
+    return leadDays == null || leadDays.isEmpty()
+        ? DEFAULT_STAGES
+        : leadDays.stream().sorted().distinct().toList();
+  }
+
+  /** 남은 일수가 해당하는 가장 작은 단계다. 단계는 작은 값부터 정렬돼 있어야 한다. */
+  static int stageOf(List<Integer> stages, long daysLeft) {
+    return stages.stream().filter(stage -> daysLeft <= stage).findFirst().orElseThrow();
   }
 
   static String message(String propertyName, long daysLeft) {
