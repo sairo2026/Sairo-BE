@@ -63,7 +63,9 @@ public record VisitCoordinationDetailResponse(
       @Schema(
               nullable = true,
               description = "일정 구성을 저장할 때 계산한 이 매물의 방문 시작 시각이다. 저장한 적이 없거나 순서 목록에서 빠졌으면 null이다.")
-          OffsetDateTime suggestedStartAt) {}
+          OffsetDateTime suggestedStartAt,
+      @Schema(description = "계약 체결 등으로 진행 중인 거래 제안이 없는 매물이다. 새 방문 후보로 담을 수 없고 고객 링크에도 나타나지 않는다.")
+          boolean listingClosed) {}
 
   public record ScheduleItem(
       Long itemId,
