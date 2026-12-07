@@ -176,6 +176,11 @@ public class OperatorTrustedDeviceController {
         response, credential.token(), Duration.between(clock.instant(), credential.expiresAt()));
   }
 
+  static void issueCookie(HttpServletResponse response, Credential credential, Clock clock) {
+    setCookie(
+        response, credential.token(), Duration.between(clock.instant(), credential.expiresAt()));
+  }
+
   static void clearCookie(HttpServletResponse response) {
     setCookie(response, "", Duration.ZERO);
   }

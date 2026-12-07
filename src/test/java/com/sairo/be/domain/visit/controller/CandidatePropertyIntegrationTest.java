@@ -307,4 +307,56 @@ class CandidatePropertyIntegrationTest extends VisitIntegrationTestBase {
                 candidateUrl, "{\"propertyId\":" + assignedElsewhere + "}", cookieOf(deputy)))
         .andExpect(status().isCreated());
   }
+
+  private void insertOffer(long propertyId, String dealType, String status) {
+    jdbcTemplate.update(
+        "INSERT INTO property_offer (property_id, deal_type, status, deposit_amount)"
+            + " VALUES (?, ?, ?, 300000000)",
+        propertyId,
+        dealType,
+        status);
+  }
+
+  @Test
+  void 계약이_체결돼_진행_중인_거래_제안이_없는_매물은_후보로_담을_수_없다() throws Exception {
+    Fixture f = fixture(1);
+    long closed = newProperty(f.cookie());
+    insertOffer(closed, "JEONSE", "COMPLETED");
+    long withdrawn = newProperty(f.cookie());
+    insertOffer(withdrawn, "JEONSE", "WITHDRAWN");
+    long stillOpen = newProperty(f.cookie());
+    insertOffer(stillOpen, "JEONSE", "COMPLETED");
+    insertOffer(stillOpen, "SALE", "AVAILABLE");
+
+    for (long propertyId : new long[] {closed, withdrawn}) {
+      assertError(
+          mockMvc.perform(jsonPostAs(url(f), "{\"propertyId\":" + propertyId + "}", f.cookie())),
+          ErrorCode.CANDIDATE_NOT_ALLOWED);
+    }
+    mockMvc
+        .perform(jsonPostAs(url(f), "{\"propertyId\":" + stillOpen + "}", f.cookie()))
+        .andExpect(status().isCreated());
+    assertThat(orderedProperties(f.coordinationId()))
+        .containsExactly(f.candidates().get(0), stillOpen);
+  }
+
+  @Test
+  void 이미_담은_후보가_계약으로_닫히면_상세에_표시하고_고객_링크에서는_뺀다() throws Exception {
+    Fixture f = fixture(2);
+    long closing = f.candidates().get(0);
+    insertOffer(closing, "JEONSE", "AVAILABLE");
+    insertOffer(f.candidates().get(1), "JEONSE", "AVAILABLE");
+    jdbcTemplate.update(
+        "UPDATE property_offer SET status = 'COMPLETED' WHERE property_id = ?", closing);
+
+    mockMvc
+        .perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                    "/api/visit-coordinations/" + f.coordinationId())
+                .cookie(f.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.candidateProperties.length()").value(2))
+        .andExpect(jsonPath("$.candidateProperties[0].listingClosed").value(true))
+        .andExpect(jsonPath("$.candidateProperties[1].listingClosed").value(false));
+  }
 }
