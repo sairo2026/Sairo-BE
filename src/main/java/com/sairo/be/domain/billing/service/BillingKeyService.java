@@ -25,6 +25,7 @@ import com.sairo.be.global.port.PaymentGateway.BillingKeyIssueException;
 import com.sairo.be.global.port.PaymentGateway.BillingKeyResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentGatewayUnavailableException;
 import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.port.PgClientKeys;
 import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -55,6 +56,7 @@ public class BillingKeyService {
   private final TermsAgreementRepository termsAgreementRepository;
   private final TermsCatalogService termsCatalogService;
   private final PaymentGatewayRouter paymentGatewayRouter;
+  private final PgClientKeys clientKeys;
   private final TextCipher billingKeyCipher;
   private final TokenGenerator tokenGenerator;
   private final StepUpState stepUpState;
@@ -71,6 +73,7 @@ public class BillingKeyService {
       TermsAgreementRepository termsAgreementRepository,
       TermsCatalogService termsCatalogService,
       PaymentGatewayRouter paymentGatewayRouter,
+      PgClientKeys clientKeys,
       @Qualifier("billingKeyCipher") TextCipher billingKeyCipher,
       TokenGenerator tokenGenerator,
       StepUpState stepUpState,
@@ -85,6 +88,7 @@ public class BillingKeyService {
     this.termsAgreementRepository = termsAgreementRepository;
     this.termsCatalogService = termsCatalogService;
     this.paymentGatewayRouter = paymentGatewayRouter;
+    this.clientKeys = clientKeys;
     this.billingKeyCipher = billingKeyCipher;
     this.tokenGenerator = tokenGenerator;
     this.stepUpState = stepUpState;
@@ -98,6 +102,7 @@ public class BillingKeyService {
   public BillingKeySessionResponse openSession(StaffPrincipal principal, HttpSession session) {
     stepUpState.require(session);
     Long officeId = principal.officeId();
+    String clientKey = currentClientKey();
     return transactionTemplate.execute(
         status -> {
           advisoryLock.lockForTransaction(lockKey(officeId));
@@ -121,8 +126,14 @@ public class BillingKeyService {
                               officeId, tokenGenerator.randomToken(), now, expiresAt));
           customerRepository.saveAndFlush(customer);
           return new BillingKeySessionResponse(
-              customer.getTossCustomerKey(), toDisplayOffset(expiresAt));
+              customer.getTossCustomerKey(), toDisplayOffset(expiresAt), clientKey);
         });
+  }
+
+  /** 신규 결제가 실제로 갈 환경의 공개 키. 라우팅이 막혀 있거나 키가 없으면 null이다. */
+  private String currentClientKey() {
+    PgRoute route = paymentGatewayRouter.forNewPayment();
+    return route.isUsable() ? clientKeys.forEnvironment(route.provenance().environment()) : null;
   }
 
   public BillingKeyRegisterResponse register(
