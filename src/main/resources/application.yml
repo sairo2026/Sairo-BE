@@ -70,6 +70,8 @@ sairo:
     live-secret-key: ${TOSS_LIVE_SECRET_KEY:}
     live-merchant-id: ${TOSS_LIVE_MERCHANT_ID:}
     live-routing-enabled: ${TOSS_LIVE_ROUTING_ENABLED:false}
+    client-key: ${TOSS_CLIENT_KEY:}
+    live-client-key: ${TOSS_LIVE_CLIENT_KEY:}
   billing:
     blocked-card-issuers: ${SAIRO_BILLING_BLOCKED_CARD_ISSUERS:}
     vat-rate-bp: 1000
