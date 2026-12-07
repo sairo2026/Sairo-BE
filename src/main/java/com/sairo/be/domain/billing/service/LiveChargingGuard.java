@@ -8,6 +8,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicLong;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -25,14 +26,22 @@ public class LiveChargingGuard {
   private final Clock clock;
   private final AtomicLong lastSkipWarnMillis = new AtomicLong(Long.MIN_VALUE);
 
+  public LiveChargingGuard(BillingProperties billingProperties, String tossSecretKey, Clock clock) {
+    this(billingProperties, tossSecretKey, "", clock);
+  }
+
+  @Autowired
   public LiveChargingGuard(
       BillingProperties billingProperties,
       @Value("${sairo.toss.secret-key:}") String tossSecretKey,
+      @Value("${sairo.toss.live-secret-key:}") String tossLiveSecretKey,
       Clock clock) {
     this.billingProperties = billingProperties;
     this.clock = clock;
     String key = tossSecretKey == null ? "" : tossSecretKey.trim();
-    this.liveKey = !key.isEmpty() && !key.startsWith(TEST_KEY_PREFIX);
+    String liveConfigured = tossLiveSecretKey == null ? "" : tossLiveSecretKey.trim();
+    this.liveKey =
+        !liveConfigured.isEmpty() || (!key.isEmpty() && !key.startsWith(TEST_KEY_PREFIX));
   }
 
   @PostConstruct

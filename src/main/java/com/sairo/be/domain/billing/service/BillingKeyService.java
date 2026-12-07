@@ -174,6 +174,11 @@ public class BillingKeyService {
       throw new BusinessException(ErrorCode.BILLING_KEY_ISSUE_FAILED);
     }
     issuedKey.set(issued.billingKey());
+    if (properties.isCardIssuerBlocked(issued.cardIssuer())) {
+      // 카드사 승인이 끝나지 않은 카드다. 방금 발급된 빌링키는 호출한 쪽의 정리 경로가 지운다.
+      log.warn("승인 전 카드사의 카드 등록을 거절했다. officeId={}", officeId);
+      throw new BusinessException(ErrorCode.CARD_ISSUER_NOT_SUPPORTED);
+    }
     PgProvenance provenance = route.provenance().withReportedMerchant(issued.merchantId());
     if (provenance == null) {
       log.error(

@@ -14,7 +14,8 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 @Profile("!prod & !migrate")
-@ConditionalOnExpression("'${sairo.toss.secret-key:}'.trim() == ''")
+@ConditionalOnExpression(
+    "'${sairo.toss.secret-key:}'.trim() == '' && '${sairo.toss.live-secret-key:}'.trim() == ''")
 @Component
 public class StubPaymentGateway implements PaymentGateway {
 
