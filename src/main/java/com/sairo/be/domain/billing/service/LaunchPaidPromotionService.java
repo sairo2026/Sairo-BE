@@ -55,6 +55,17 @@ import tools.jackson.databind.ObjectMapper;
 public class LaunchPaidPromotionService {
 
   public static final String KIND = "LAUNCH_PAID_PROMOTION";
+
+  /**
+   * 해지와 환불 기준 안내 문장이다. 구독·결제 약관의 해지·환불 조항을 그대로 요약한 것이며 새 조건을 만들지 않는다. 계약 확정·동의·재동의 문구에 모두 넣는다. 문구
+   * 버전 문자열은 데이터베이스 제약 때문에 그대로이고, 변경 전 문구와 변경 후 문구는 저장된 본문과 해시로 구분한다.
+   */
+  static final String CANCELLATION_REFUND_NOTICE =
+      "해지는 구독 화면에서 언제든 예약할 수 있으며, 해지를 예약하면 현재 이용 기간이 끝날 때 구독이 종료되고 다음 결제부터 청구되지 않습니다."
+          + " 이미 결제한 이용 기간은 해지만으로는 환불하지 않으며, 무료 기간은 청구서가 없으므로 금액으로 환불하지 않습니다. 사무소를 바로 종료하거나 사무소 인증이"
+          + " 중단된 경우, 중복 결제나 잘못 결제된 금액, 사이로의 서비스 장애가 있는 경우의 환불은 구독 구매 약관의 환불 조항에 따릅니다."
+          + " 관련 법령에 따른 청약철회 등 이용자의 권리는 제한되지 않습니다.";
+
   public static final String CONTRACT_STATEMENT_VERSION = "LAUNCH_PAID_PROMOTION_CONTRACT_V1";
   public static final String CONSENT_STATEMENT_VERSION = "LAUNCH_PAID_PROMOTION_CONSENT_V1";
   public static final String RECONSENT_STATEMENT_VERSION =
@@ -991,7 +1002,7 @@ public class LaunchPaidPromotionService {
             + " %,d원으로 한 달 단위 자동 갱신 결제가 이어집니다. 유료 기간과 무료 기간은 첫 결제가 승인된 시각부터 한국 시간 달력의 같은 날짜로"
             + " 계산하고, 그 날짜가 없는 달은 그달 말일로 맞춥니다. 가입비는 없습니다. 이 혜택은 중개사무소 등록 신원마다 한 번만 받을 수 있습니다."
             + " 구독 구매 약관 %s에 동의합니다. 이 확정으로 결제가 실행되지 않습니다. 이용을 시작하려면 이 확정 뒤 자동 갱신 결제에 따로 동의하고"
-            + " 첫 결제를 직접 승인해야 하며, 첫 결제가 성공하기 전에는 이용이 시작되지 않고 어떤 금액도 청구되지 않습니다.",
+            + " 첫 결제를 직접 승인해야 하며, 첫 결제가 성공하기 전에는 이용이 시작되지 않고 어떤 금액도 청구되지 않습니다. %s",
         planName,
         memberLimit,
         monthlyAmountWon,
@@ -1001,7 +1012,8 @@ public class LaunchPaidPromotionService {
         firstVatAmountWon,
         free,
         monthlyAmountWon,
-        termsVersion);
+        termsVersion,
+        CANCELLATION_REFUND_NOTICE);
   }
 
   static String consentStatement(StoredContract contract, String termsVersion, boolean reconsent) {
@@ -1011,11 +1023,12 @@ public class LaunchPaidPromotionService {
           "%s 정액 요금제(업무 이용 정원 %d명)를 출시 유료 프로모션으로 이용 중인 사무소입니다. 대표 변경 등으로 철회된 구독 구매 동의를 다시 받습니다."
               + " 요금, 정원과 혜택 일정은 그대로이며 무료 기간이 끝난 뒤의 정상 월 이용료는 %,d원(부가가치세 %,d원 포함)입니다. 이 동의만으로"
               + " 결제가 실행되지는 않으며, 미납액이 있으면 이 동의 후에는 등록된 카드로 다시 청구될 수 있고, 무료 기간이 끝나면 등록한 카드로 한 달"
-              + " 단위 자동 갱신 결제가 정상 월 이용료로 이어집니다. 해지는 구독 화면에서 언제든 예약할 수 있습니다. 구독 구매 약관 %s에 동의합니다.",
+              + " 단위 자동 갱신 결제가 정상 월 이용료로 이어집니다. %s 구독 구매 약관 %s에 동의합니다.",
           contract.planName(),
           contract.memberLimit(),
           contract.monthlyAmountWon(),
           contract.vatAmountWon(),
+          CANCELLATION_REFUND_NOTICE,
           termsVersion);
     }
     String free =
@@ -1030,7 +1043,7 @@ public class LaunchPaidPromotionService {
         "출시 유료 프로모션으로 %s 정액 요금제(업무 이용 정원 %d명) 자동 갱신 결제에 동의합니다. 첫 결제를 직접 승인하면 등록한 카드로 %,d원(부가가치세"
             + " %,d원 포함, 정상 월 이용료 %,d원에서 %d%% 할인)이 결제되고 그때부터 1개월간 유료 이용이 시작됩니다.%s 정상 월 이용료 %,d원(부가가치세"
             + " %,d원 포함)이 같은 카드로 한 달 단위 자동 갱신 결제됩니다. 이 동의만으로 결제가 실행되지는 않으며, 첫 결제가 성공하기 전에는 이용이 시작되지"
-            + " 않습니다. 해지는 구독 화면에서 언제든 예약할 수 있습니다. 구독 구매 약관 %s에 동의합니다.",
+            + " 않습니다. %s 구독 구매 약관 %s에 동의합니다.",
         contract.planName(),
         contract.memberLimit(),
         contract.firstPaymentAmountWon(),
@@ -1040,6 +1053,7 @@ public class LaunchPaidPromotionService {
         free,
         contract.monthlyAmountWon(),
         contract.vatAmountWon(),
+        CANCELLATION_REFUND_NOTICE,
         termsVersion);
   }
 
