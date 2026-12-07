@@ -636,11 +636,12 @@ class VisitOutcomeIntegrationTest extends VisitOutcomeTestBase {
     SelectionFixture s = confirmed();
     long extra = newProperty(s.cookie());
     jdbcTemplate.update(
-        "INSERT INTO visit_candidate_property (coordination_id, office_id, property_id, sort_order)"
-            + " VALUES (?, ?, ?, 2)",
+        "INSERT INTO visit_candidate_property (coordination_id, office_id, property_id,"
+            + " property_office_id, sort_order) VALUES (?, ?, ?, ?, 2)",
         s.coordinationId(),
         s.base().owner().office().getId(),
-        extra);
+        extra,
+        s.base().owner().office().getId());
     cancel(s.cookie(), s.coordinationId(), "{}").andExpect(status().isOk());
     setOffer(s.base().propertyId(), "COMPLETED");
     setOffer(extra, "AVAILABLE");
