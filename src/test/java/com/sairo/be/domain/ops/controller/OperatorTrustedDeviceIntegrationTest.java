@@ -220,7 +220,14 @@ class OperatorTrustedDeviceIntegrationTest extends OpsIntegrationTestBase {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.operatorId").value(second.id()))
             .andReturn();
-    assertThat(refreshCookie(verified).getMaxAge()).isZero();
+    var credentialCookies =
+        verified.getResponse().getHeaders("Set-Cookie").stream()
+            .filter(header -> header.startsWith(OperatorTrustedDeviceController.COOKIE_NAME + "="))
+            .toList();
+    // 이전 계정의 기기 쿠키는 지워지고, 새 계정의 기기 쿠키가 그 뒤에 새로 발급된다.
+    assertThat(credentialCookies).hasSize(2);
+    assertThat(credentialCookies.get(0)).contains("Max-Age=0");
+    assertThat(credentialCookies.get(1)).doesNotContain("Max-Age=0");
     refresh(token, AGENT, 401);
   }
 
@@ -243,19 +250,25 @@ class OperatorTrustedDeviceIntegrationTest extends OpsIntegrationTestBase {
         mockMvc
             .perform(
                 jsonPost(
-                    "/api/ops/auth/mfa/verify", "{\"otpCode\":\"" + otp(operator) + "\"}", pending))
+                        "/api/ops/auth/mfa/verify",
+                        "{\"otpCode\":\"" + otp(operator) + "\"}",
+                        pending)
+                    .header("User-Agent", AGENT))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.operatorId").value(operator.id()))
             .andReturn();
-    Cookie loggedIn = opsCookieOf(verified) == null ? pending : opsCookieOf(verified);
-
-    MvcResult enrolled =
-        mockMvc
-            .perform(
-                jsonPost(DEVICES, "{\"label\":\"Desk\"}", loggedIn).header("User-Agent", AGENT))
-            .andExpect(status().isCreated())
-            .andReturn();
-    MvcResult restored = refresh(refreshCookie(enrolled), AGENT, 204);
+    // TOTP를 통과한 직후 서버가 이 기기를 신뢰 기기로 자동 등록하고 갱신 쿠키를 내려준다.
+    Cookie autoEnrolled = refreshCookie(verified);
+    assertThat(autoEnrolled.isHttpOnly()).isTrue();
+    assertThat(autoEnrolled.getSecure()).isTrue();
+    assertThat(autoEnrolled.getMaxAge()).isPositive();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT label FROM operator_trusted_device WHERE operator_account_id = ?",
+                String.class,
+                operator.id()))
+        .startsWith("자동 등록");
+    MvcResult restored = refresh(autoEnrolled, AGENT, 204);
     assertError(
         mockMvc.perform(
             jsonPost(DEVICES, "{\"label\":\"Other\"}", opsCookieOf(restored))
