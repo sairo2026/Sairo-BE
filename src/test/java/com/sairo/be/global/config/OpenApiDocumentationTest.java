@@ -644,6 +644,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/settlements/{yearMonth}/memo", Set.of("200")),
           Map.entry("PUT /api/settlements/{yearMonth}/memo", Set.of("200")),
           Map.entry("GET /api/settlements/{yearMonth}/export", Set.of("200")),
+          Map.entry("GET /api/settlements/{yearMonth}/export.xlsx", Set.of("200")),
           Map.entry("POST /api/entity-lifecycle-events/{eventId}/corrections", Set.of("201")),
           Map.entry("GET /api/contracts", Set.of("200")),
           Map.entry("POST /api/properties/{propertyId}/contracts/drafts", Set.of("201")),

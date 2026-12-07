@@ -38,6 +38,8 @@ import tools.jackson.databind.JsonNode;
 public class SettlementController {
 
   private static final MediaType CSV = new MediaType("text", "csv", StandardCharsets.UTF_8);
+  private static final MediaType XLSX =
+      MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
 
   private final SettlementService settlementService;
   private final MonthlyMemoService memoService;
@@ -88,6 +90,24 @@ public class SettlementController {
                 .toString())
         .cacheControl(CacheControl.noStore())
         .body(csv.getBytes(StandardCharsets.UTF_8));
+  }
+
+  @Operation(
+      summary = "결산 엑셀 내보내기",
+      description = "CSV와 같은 열을 xlsx 한 시트 두 행(제목, 값)으로 돌려준다. 숫자는 숫자 칸이다.")
+  @GetMapping("/{yearMonth}/export.xlsx")
+  public ResponseEntity<byte[]> exportXlsx(
+      @PathVariable String yearMonth, @AuthenticationPrincipal StaffPrincipal principal) {
+    return ResponseEntity.ok()
+        .contentType(XLSX)
+        .header(
+            HttpHeaders.CONTENT_DISPOSITION,
+            ContentDisposition.attachment()
+                .filename("settlement-" + yearMonth + ".xlsx", StandardCharsets.UTF_8)
+                .build()
+                .toString())
+        .cacheControl(CacheControl.noStore())
+        .body(settlementService.exportXlsx(principal, yearMonth));
   }
 
   @Operation(summary = "월간 메모 조회", description = "작성 전 달은 content null, version 0이다.")
