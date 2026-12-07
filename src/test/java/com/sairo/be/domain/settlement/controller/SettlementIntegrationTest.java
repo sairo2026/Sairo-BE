@@ -174,6 +174,9 @@ class SettlementIntegrationTest extends VisitOutcomeTestBase {
         "GET /api/settlements/{ym}/export",
         c -> authedGet("/api/settlements/" + month + "/export", c));
     map.put(
+        "GET /api/settlements/{ym}/export.xlsx",
+        c -> authedGet("/api/settlements/" + month + "/export.xlsx", c));
+    map.put(
         "POST /api/entity-lifecycle-events/{id}/corrections",
         c ->
             jsonPostAs(
@@ -310,6 +313,27 @@ class SettlementIntegrationTest extends VisitOutcomeTestBase {
     assertThat(lines[0])
         .endsWith("propertyCountNewMigrated,customerCountNewMigrated,agreedFeeUndatedCount,asOf");
     assertThat(lines[1]).startsWith(month + ",false,2,1,2,1,1,");
+
+    byte[] xlsx =
+        mockMvc
+            .perform(authedGet("/api/settlements/" + month + "/export.xlsx", cookie))
+            .andExpect(status().isOk())
+            .andExpect(
+                content()
+                    .contentTypeCompatibleWith(
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+            .andReturn()
+            .getResponse()
+            .getContentAsByteArray();
+    try (org.apache.poi.xssf.usermodel.XSSFWorkbook workbook =
+        new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(xlsx))) {
+      var sheet = workbook.getSheetAt(0);
+      assertThat(sheet.getRow(0).getCell(0).getStringCellValue()).isEqualTo("yearMonth");
+      assertThat(sheet.getRow(0).getLastCellNum()).isEqualTo((short) lines[0].split(",").length);
+      assertThat(sheet.getRow(1).getCell(0).getStringCellValue()).isEqualTo(month);
+      assertThat(sheet.getRow(1).getCell(2).getNumericCellValue()).isEqualTo(2.0);
+      assertThat(sheet.getRow(1).getCell(3).getNumericCellValue()).isEqualTo(1.0);
+    }
 
     mockMvc
         .perform(authedGet("/api/settlements", cookie))
