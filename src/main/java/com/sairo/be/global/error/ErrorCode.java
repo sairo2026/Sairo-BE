@@ -23,6 +23,8 @@ public enum ErrorCode {
   PAYMENT_METHOD_REQUIRED(HttpStatus.PAYMENT_REQUIRED, "유효한 구독 구매 동의 또는 등록된 결제수단이 없는 상태의 결제 요청"),
   PAYMENT_FAILED(HttpStatus.PAYMENT_REQUIRED, "대표가 직접 요청한 결제가 PG에서 확정 실패"),
   BILLING_KEY_ISSUE_FAILED(HttpStatus.PAYMENT_REQUIRED, "토스 빌링키 발급 요청이 확정 실패"),
+  CARD_ISSUER_NOT_SUPPORTED(
+      HttpStatus.UNPROCESSABLE_ENTITY, "이 카드사는 아직 사용할 수 없습니다. 다른 카드를 등록해 주세요."),
   FORBIDDEN(HttpStatus.FORBIDDEN, "접근 권한이 없습니다."),
   STEP_UP_ACCOUNT_MISMATCH(HttpStatus.FORBIDDEN, "재인증 시 다른 카카오 계정으로 콜백"),
   SYSTEM_CATEGORY_IMMUTABLE(HttpStatus.FORBIDDEN, "기본 카테고리 수정·비활성화 시도"),

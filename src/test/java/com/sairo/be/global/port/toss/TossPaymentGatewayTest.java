@@ -113,6 +113,44 @@ class TossPaymentGatewayTest {
   }
 
   @Test
+  void 라이브_게이트웨이는_라이브_키와_상점_아이디를_모두_요구한다() {
+    var base = "http://127.0.0.1:" + server.getAddress().getPort();
+    var timeout = Duration.ofSeconds(1);
+    for (String credential : List.of("test_sk_fake", "live_gsk_fake", "live_ck_fake", "", "x")) {
+      var properties = new TossProperties(credential, base, timeout, timeout, null, "mid_live");
+      assertThatThrownBy(() -> TossPaymentGateway.live(properties, JsonMapper.builder().build()))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageNotContaining(credential.isEmpty() ? "\u0000" : credential);
+    }
+    for (String merchant : new String[] {null, "", "  "}) {
+      var properties = new TossProperties("live_sk_fake", base, timeout, timeout, null, merchant);
+      assertThatThrownBy(() -> TossPaymentGateway.live(properties, JsonMapper.builder().build()))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("merchant");
+    }
+    assertThat(captured).isEmpty();
+  }
+
+  @Test
+  void 라이브_게이트웨이의_출처는_LIVE이고_지문에_비밀_키를_담지_않는다() {
+    var properties =
+        new TossProperties(
+            "live_sk_fake",
+            "http://127.0.0.1:" + server.getAddress().getPort(),
+            Duration.ofSeconds(1),
+            Duration.ofSeconds(2),
+            null,
+            "mid_live");
+
+    var provenance = TossPaymentGateway.live(properties, JsonMapper.builder().build()).provenance();
+
+    assertThat(provenance.environment()).isEqualTo(PgEnvironment.LIVE);
+    assertThat(provenance.merchantId()).isEqualTo("mid_live");
+    assertThat(provenance.credentialRef()).hasSize(64).doesNotContain("live_sk_fake");
+    assertThat(provenance.credentialRef()).isNotEqualTo(gateway.provenance().credentialRef());
+  }
+
+  @Test
   void 단일_게이트웨이의_출처는_TEST이고_지문에_비밀_키를_담지_않는다() {
     var properties =
         new TossProperties(
