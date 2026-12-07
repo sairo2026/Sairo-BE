@@ -109,6 +109,10 @@ public class SettlementService {
     return SettlementCsv.render(get(principal, yearMonth));
   }
 
+  public byte[] exportXlsx(StaffPrincipal principal, String yearMonth) {
+    return SettlementXlsx.render(get(principal, yearMonth));
+  }
+
   YearMonth month(Long officeId, String yearMonth, Instant now) {
     YearMonth current = SettlementPeriods.current(now);
     return SettlementPeriods.parse(yearMonth, earliest(officeId, current), current);
