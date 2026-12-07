@@ -214,7 +214,8 @@ public final class VisitCoordinationMapper {
         candidate.getVisitDurationMinutes(),
         candidate.getTravelDurationMinutes(),
         approvalId,
-        TimeRules.toDisplayOffset(candidate.getSuggestedStartAt()));
+        TimeRules.toDisplayOffset(candidate.getSuggestedStartAt()),
+        property != null && property.listingClosed());
   }
 
   public static List<VisitCoordinationDetailResponse.Alternative> alternatives(
