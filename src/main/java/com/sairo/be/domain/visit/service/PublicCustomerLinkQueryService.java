@@ -119,6 +119,11 @@ public class PublicCustomerLinkQueryService {
         new PublicVisitLinkResponse.CandidateWindow(
             coordination.getPeriodStartDate(), coordination.getPeriodEndDate()),
         candidates.stream()
+            .filter(
+                candidate -> {
+                  PropertySummary open = properties.get(candidate.getPropertyId());
+                  return open == null || !open.listingClosed();
+                })
             .map(
                 candidate -> {
                   PropertySummary property = properties.get(candidate.getPropertyId());
