@@ -24,6 +24,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Profile;
@@ -60,6 +61,7 @@ public class TossPaymentGateway implements PaymentGateway {
   private final Duration approvalTimeout;
   private final PgProvenance provenance;
 
+  @Autowired
   public TossPaymentGateway(TossProperties properties, ObjectMapper objectMapper) {
     this(properties, objectMapper, PgEnvironment.TEST);
   }
