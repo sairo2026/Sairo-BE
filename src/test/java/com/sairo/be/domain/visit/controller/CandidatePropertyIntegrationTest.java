@@ -355,8 +355,8 @@ class CandidatePropertyIntegrationTest extends VisitIntegrationTestBase {
                     "/api/visit-coordinations/" + f.coordinationId())
                 .cookie(f.cookie()))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.candidates.length()").value(2))
-        .andExpect(jsonPath("$.candidates[0].listingClosed").value(true))
-        .andExpect(jsonPath("$.candidates[1].listingClosed").value(false));
+        .andExpect(jsonPath("$.candidateProperties.length()").value(2))
+        .andExpect(jsonPath("$.candidateProperties[0].listingClosed").value(true))
+        .andExpect(jsonPath("$.candidateProperties[1].listingClosed").value(false));
   }
 }
