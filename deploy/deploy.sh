@@ -299,6 +299,33 @@ if [[ "${TOSS_WEBHOOK_SECRET}" == *$'\n'* || "${TOSS_WEBHOOK_SECRET}" == *$'\r'*
   echo "[deploy] tossWebhookSecret must be a single line" >&2
   exit 1
 fi
+# LIVE credentials are a separate gateway. The router picks it by the recorded payment environment
+# and merchant, so a LIVE key never replaces the TEST key. Three independent gates keep real
+# charging closed: the key (this block), tossLiveRoutingEnabled, and billingChargingStarted.
+TOSS_LIVE_SECRET_KEY=$(jq -r '.tossLiveSecretKey // "" | tostring' <<<"${APP_SECRETS_JSON}")
+TOSS_LIVE_MERCHANT_ID=$(jq -r '.tossLiveMerchantId // "" | tostring' <<<"${APP_SECRETS_JSON}")
+TOSS_LIVE_ROUTING_ENABLED=$(jq -r 'if .tossLiveRoutingEnabled == null then "false" else (.tossLiveRoutingEnabled | tostring) end' <<<"${APP_SECRETS_JSON}")
+if [[ -n "${TOSS_LIVE_SECRET_KEY}" && ! "${TOSS_LIVE_SECRET_KEY}" =~ ^live_sk_[A-Za-z0-9_-]+$ ]]; then
+  echo "[deploy] tossLiveSecretKey must start with live_sk_ followed by letters, digits, underscore or hyphen" >&2
+  exit 1
+fi
+if [[ -n "${TOSS_LIVE_SECRET_KEY}" && ! "${TOSS_LIVE_MERCHANT_ID}" =~ ^[A-Za-z0-9_-]+$ ]]; then
+  echo "[deploy] tossLiveMerchantId is required with tossLiveSecretKey and must contain only letters, digits, underscore or hyphen" >&2
+  exit 1
+fi
+if [[ "${TOSS_LIVE_ROUTING_ENABLED}" != "true" && "${TOSS_LIVE_ROUTING_ENABLED}" != "false" ]]; then
+  echo "[deploy] tossLiveRoutingEnabled must be true or false" >&2
+  exit 1
+fi
+if [[ "${TOSS_LIVE_ROUTING_ENABLED}" == "true" && -z "${TOSS_LIVE_SECRET_KEY}" ]]; then
+  echo "[deploy] tossLiveRoutingEnabled requires tossLiveSecretKey" >&2
+  exit 1
+fi
+BILLING_BLOCKED_CARD_ISSUERS=$(jq -r '.billingBlockedCardIssuers // [] | if type == "array" then map(tostring) | join(",") else tostring end' <<<"${APP_SECRETS_JSON}")
+if [[ "${BILLING_BLOCKED_CARD_ISSUERS}" == *$'\n'* || "${BILLING_BLOCKED_CARD_ISSUERS}" == *$'\r'* || ${#BILLING_BLOCKED_CARD_ISSUERS} -gt 200 ]]; then
+  echo "[deploy] billingBlockedCardIssuers must be a short single line" >&2
+  exit 1
+fi
 SECRET_HEALTH_WAIT_SECONDS=$(jq -r '.healthWaitSeconds // "" | tostring' <<<"${APP_SECRETS_JSON}")
 SAIRO_BATCH_ENABLED=$(jq -r 'if .batchEnabled == null then "" else (.batchEnabled | tostring) end' <<<"${APP_SECRETS_JSON}")
 if [[ -n "${SAIRO_BATCH_ENABLED}" && "${SAIRO_BATCH_ENABLED}" != "true" && "${SAIRO_BATCH_ENABLED}" != "false" ]]; then
@@ -472,6 +499,10 @@ umask 077
   echo "SOLAPI_SENDER_NUMBER=${SOLAPI_SENDER_NUMBER}"
   echo "TOSS_SECRET_KEY=${TOSS_SECRET_KEY}"
   echo "TOSS_WEBHOOK_SECRET=${TOSS_WEBHOOK_SECRET}"
+  echo "TOSS_LIVE_SECRET_KEY=${TOSS_LIVE_SECRET_KEY}"
+  echo "TOSS_LIVE_MERCHANT_ID=${TOSS_LIVE_MERCHANT_ID}"
+  echo "TOSS_LIVE_ROUTING_ENABLED=${TOSS_LIVE_ROUTING_ENABLED}"
+  echo "SAIRO_BILLING_BLOCKED_CARD_ISSUERS=${BILLING_BLOCKED_CARD_ISSUERS}"
   echo "SAIRO_BILLING_CHARGING_STARTED=${SAIRO_BILLING_CHARGING_STARTED}"
   printf '%s\n' "${LAUNCH_ENV_LINES}"
   echo "SAIRO_MAIL_FROM=${SAIRO_MAIL_FROM}"
@@ -559,7 +590,8 @@ unset REDIS_PASSWORD APP_SECRET_JSON MIGRATOR_SECRET_JSON APP_SECRETS_JSON DB_AP
   AUTH_TICKET_SECRET AUTH_RATE_LIMIT_HMAC_SECRET AUTH_KAKAO_KEY_HMAC_SECRET \
   AUTH_UNSUBSCRIBE_SECRET AUTH_KAKAO_KEY_ENCRYPTION_SECRET BILLING_KEY_ENCRYPTION_SECRET \
   RESEND_API_KEY SOLAPI_API_KEY SOLAPI_API_SECRET SOLAPI_SENDER_NUMBER \
-  TOSS_SECRET_KEY TOSS_WEBHOOK_SECRET SAIRO_BILLING_CHARGING_STARTED SAIRO_CLIENT_IP_EDGE_TOKEN COMPANY_ENV_LINES
+  TOSS_SECRET_KEY TOSS_WEBHOOK_SECRET TOSS_LIVE_SECRET_KEY TOSS_LIVE_MERCHANT_ID TOSS_LIVE_ROUTING_ENABLED \
+  BILLING_BLOCKED_CARD_ISSUERS SAIRO_BILLING_CHARGING_STARTED SAIRO_CLIENT_IP_EDGE_TOKEN COMPANY_ENV_LINES
 
 HEALTH_WAIT_SECONDS="${HEALTH_WAIT_SECONDS:-${SECRET_HEALTH_WAIT_SECONDS:-180}}"
 HEALTH_INTERVAL_SECONDS=3

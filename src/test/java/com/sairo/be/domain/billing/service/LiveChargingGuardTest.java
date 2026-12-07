@@ -21,7 +21,8 @@ class LiveChargingGuardTest {
       Clock.fixed(Instant.parse("2026-11-16T00:00:00Z"), ZoneOffset.UTC);
 
   private static BillingProperties properties(boolean started) {
-    return new BillingProperties(1000, Duration.ofMinutes(15), started, "", "");
+    return new BillingProperties(
+        1000, Duration.ofMinutes(15), started, "", "", java.util.List.of());
   }
 
   private static LiveChargingGuard guard(boolean started, String key) {
@@ -55,6 +56,45 @@ class LiveChargingGuardTest {
     assertThat(guard(false, "test_sk_example").isBlockedForScheduledRun("billing-renewal"))
         .isFalse();
     assertThat(guard(true, "live_sk_example").isBlockedForScheduledRun("billing-renewal"))
+        .isFalse();
+  }
+
+  @Test
+  void separateLiveCredentialRequiresExplicitLaunchSwitchEvenWithTestKey() {
+    LiveChargingGuard blocked =
+        new LiveChargingGuard(properties(false), "test_sk_example", "live_sk_example", CLOCK);
+
+    assertThat(blocked.canCharge()).isFalse();
+    assertThat(blocked.isBlockedForScheduledRun("billing-renewal")).isTrue();
+    assertThat(
+            new LiveChargingGuard(properties(true), "test_sk_example", "live_sk_example", CLOCK)
+                .canCharge())
+        .isTrue();
+    assertThat(new LiveChargingGuard(properties(false), "test_sk_example", "  ", CLOCK).canCharge())
+        .isTrue();
+  }
+
+  @Test
+  void blockedCardIssuersMatchCodeOrNameIgnoringCaseAndBlanks() {
+    BillingProperties props =
+        new BillingProperties(
+            1000,
+            Duration.ofMinutes(15),
+            false,
+            "",
+            "",
+            java.util.Arrays.asList(" 51 ", "삼성", "", null, "Samsung", "51"));
+
+    assertThat(props.blockedCardIssuers()).containsExactly("51", "삼성", "SAMSUNG");
+    assertThat(props.isCardIssuerBlocked("51")).isTrue();
+    assertThat(props.isCardIssuerBlocked(" samsung ")).isTrue();
+    assertThat(props.isCardIssuerBlocked("삼성")).isTrue();
+    assertThat(props.isCardIssuerBlocked("41")).isFalse();
+    assertThat(props.isCardIssuerBlocked("")).isFalse();
+    assertThat(props.isCardIssuerBlocked(null)).isFalse();
+    assertThat(
+            new BillingProperties(1000, Duration.ofMinutes(15), false, "", "", null)
+                .isCardIssuerBlocked("51"))
         .isFalse();
   }
 

@@ -24,6 +24,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Profile;
@@ -60,17 +61,38 @@ public class TossPaymentGateway implements PaymentGateway {
   private final Duration approvalTimeout;
   private final PgProvenance provenance;
 
+  @Autowired
   public TossPaymentGateway(TossProperties properties, ObjectMapper objectMapper) {
-    if (properties.secretKey() == null
-        || !properties.secretKey().matches("test_sk_[A-Za-z0-9_-]+")) {
+    this(properties, objectMapper, PgEnvironment.TEST);
+  }
+
+  /**
+   * LIVE 자격증명 전용 게이트웨이다. 키 접두어(live_sk_)와 상점 아이디를 모두 요구하고, 기록된 결제 출처로 라우팅하는 {@link
+   * com.sairo.be.global.port.PaymentGatewayRouter}에서만 쓴다.
+   */
+  public static TossPaymentGateway live(TossProperties properties, ObjectMapper objectMapper) {
+    return new TossPaymentGateway(properties, objectMapper, PgEnvironment.LIVE);
+  }
+
+  private TossPaymentGateway(
+      TossProperties properties, ObjectMapper objectMapper, PgEnvironment environment) {
+    String pattern =
+        environment == PgEnvironment.LIVE ? "live_sk_[A-Za-z0-9_-]+" : "test_sk_[A-Za-z0-9_-]+";
+    if (properties.secretKey() == null || !properties.secretKey().matches(pattern)) {
       throw new IllegalStateException(
-          "The single-credential Toss gateway requires a TEST secret. LIVE requires "
-              + "routing by the recorded payment environment and merchant.");
+          environment == PgEnvironment.LIVE
+              ? "The LIVE Toss gateway requires a LIVE secret."
+              : "The single-credential Toss gateway requires a TEST secret. LIVE requires "
+                  + "routing by the recorded payment environment and merchant.");
+    }
+    if (environment == PgEnvironment.LIVE
+        && (properties.merchantId() == null || properties.merchantId().isBlank())) {
+      throw new IllegalStateException("The LIVE Toss gateway requires a merchant id.");
     }
     this.objectMapper = objectMapper;
     this.provenance =
         new PgProvenance(
-            PgEnvironment.TEST,
+            environment,
             properties.merchantId(),
             HmacSupport.sha256Hex("sairo:toss-credential:" + properties.secretKey()));
     this.baseUrl = stripTrailingSlash(properties.baseUrl());

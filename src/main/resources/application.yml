@@ -67,8 +67,11 @@ sairo:
     secret-key: ${TOSS_SECRET_KEY:}
     base-url: ${TOSS_API_BASE_URL:https://api.tosspayments.com}
     merchant-id: ${TOSS_MERCHANT_ID:}
-    live-routing-enabled: false
+    live-secret-key: ${TOSS_LIVE_SECRET_KEY:}
+    live-merchant-id: ${TOSS_LIVE_MERCHANT_ID:}
+    live-routing-enabled: ${TOSS_LIVE_ROUTING_ENABLED:false}
   billing:
+    blocked-card-issuers: ${SAIRO_BILLING_BLOCKED_CARD_ISSUERS:}
     vat-rate-bp: 1000
     customer-key-ttl: PT15M
     charging-started: ${SAIRO_BILLING_CHARGING_STARTED:false}

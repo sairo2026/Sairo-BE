@@ -64,7 +64,7 @@ class ImportSupportPaymentGuardTest {
     PaymentGatewayRouter gateway = mock(PaymentGatewayRouter.class);
     LiveChargingGuard guard =
         new LiveChargingGuard(
-            new BillingProperties(1000, Duration.ofMinutes(15), false, "", ""),
+            new BillingProperties(1000, Duration.ofMinutes(15), false, "", "", java.util.List.of()),
             "live_sk_example",
             CLOCK);
     ImportSupportService service =
