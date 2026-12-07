@@ -25,7 +25,7 @@ public class CandidateAdmission {
     PropertySummary property =
         propertyReferences
             .find(propertyId)
-            .filter(found -> !found.archived())
+            .filter(found -> !found.archived() && !found.listingClosed())
             .orElseThrow(() -> new BusinessException(ErrorCode.CANDIDATE_NOT_ALLOWED));
     if (property.officeId().equals(principal.officeId())) {
       return property;

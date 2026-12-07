@@ -12,6 +12,8 @@ public interface PropertyOfferRepository extends JpaRepository<PropertyOffer, Lo
 
   List<PropertyOffer> findByPropertyIdOrderById(Long propertyId);
 
+  List<PropertyOffer> findByPropertyIdIn(Collection<Long> propertyIds);
+
   Optional<PropertyOffer> findByIdAndPropertyId(Long id, Long propertyId);
 
   boolean existsByPropertyIdAndDealTypeAndStatusInAndIdNot(
