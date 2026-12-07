@@ -575,7 +575,35 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=", lines)
+
+    def test_launch_paid_promotion_test_offices_are_delivered_without_opening_the_switch(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "launchPaidPromotionTestOfficeIds": [12, 7]}
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=12,7", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=false", lines)
+
+    def test_launch_paid_promotion_test_offices_reject_invalid_values(self):
+        for value in ("12", [0], [-1], [1.5], ["7"], [True], list(range(1, 22))):
+            with self.subTest(value=value):
+                self.write_secret(
+                    "sairo_be_app-secrets",
+                    {**APP_SECRETS, "launchPaidPromotionTestOfficeIds": value},
+                )
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("launchPaidPromotionTestOfficeIds", result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
 
     def test_billing_launch_controls_accept_explicit_policy_without_enabling_charges(self):
         self.set_healthy(NEW_TAG)
