@@ -397,6 +397,9 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/visit-coordinations", Set.of("201")),
           Map.entry("GET /api/visit-coordinations", Set.of("200")),
           Map.entry("GET /api/visit-coordinations/{coordinationId}", Set.of("200")),
+          Map.entry("GET /api/visit-coordinations/{coordinationId}/contact-records", Set.of("200")),
+          Map.entry(
+              "POST /api/visit-coordinations/{coordinationId}/contact-records", Set.of("201")),
           Map.entry(
               "POST /api/visit-coordinations/{coordinationId}/candidate-properties", Set.of("201")),
           Map.entry(
