@@ -304,6 +304,18 @@ fi
 # charging closed: the key (this block), tossLiveRoutingEnabled, and billingChargingStarted.
 TOSS_LIVE_SECRET_KEY=$(jq -r '.tossLiveSecretKey // "" | tostring' <<<"${APP_SECRETS_JSON}")
 TOSS_LIVE_MERCHANT_ID=$(jq -r '.tossLiveMerchantId // "" | tostring' <<<"${APP_SECRETS_JSON}")
+# Public client keys are not secrets. The API returns the one that matches the routed environment so the
+# browser key follows the server switch.
+TOSS_CLIENT_KEY=$(jq -r '.tossClientKey // "" | tostring' <<<"${APP_SECRETS_JSON}")
+TOSS_LIVE_CLIENT_KEY=$(jq -r '.tossLiveClientKey // "" | tostring' <<<"${APP_SECRETS_JSON}")
+if [[ -n "${TOSS_CLIENT_KEY}" && ! "${TOSS_CLIENT_KEY}" =~ ^test_ck_[A-Za-z0-9_-]+$ ]]; then
+  echo "[deploy] tossClientKey must start with test_ck_ followed by letters, digits, underscore or hyphen" >&2
+  exit 1
+fi
+if [[ -n "${TOSS_LIVE_CLIENT_KEY}" && ! "${TOSS_LIVE_CLIENT_KEY}" =~ ^live_ck_[A-Za-z0-9_-]+$ ]]; then
+  echo "[deploy] tossLiveClientKey must start with live_ck_ followed by letters, digits, underscore or hyphen" >&2
+  exit 1
+fi
 TOSS_LIVE_ROUTING_ENABLED=$(jq -r 'if .tossLiveRoutingEnabled == null then "false" else (.tossLiveRoutingEnabled | tostring) end' <<<"${APP_SECRETS_JSON}")
 if [[ -n "${TOSS_LIVE_SECRET_KEY}" && ! "${TOSS_LIVE_SECRET_KEY}" =~ ^live_sk_[A-Za-z0-9_-]+$ ]]; then
   echo "[deploy] tossLiveSecretKey must start with live_sk_ followed by letters, digits, underscore or hyphen" >&2
@@ -502,6 +514,8 @@ umask 077
   echo "TOSS_LIVE_SECRET_KEY=${TOSS_LIVE_SECRET_KEY}"
   echo "TOSS_LIVE_MERCHANT_ID=${TOSS_LIVE_MERCHANT_ID}"
   echo "TOSS_LIVE_ROUTING_ENABLED=${TOSS_LIVE_ROUTING_ENABLED}"
+  echo "TOSS_CLIENT_KEY=${TOSS_CLIENT_KEY}"
+  echo "TOSS_LIVE_CLIENT_KEY=${TOSS_LIVE_CLIENT_KEY}"
   echo "SAIRO_BILLING_BLOCKED_CARD_ISSUERS=${BILLING_BLOCKED_CARD_ISSUERS}"
   echo "SAIRO_BILLING_CHARGING_STARTED=${SAIRO_BILLING_CHARGING_STARTED}"
   printf '%s\n' "${LAUNCH_ENV_LINES}"
@@ -590,7 +604,7 @@ unset REDIS_PASSWORD APP_SECRET_JSON MIGRATOR_SECRET_JSON APP_SECRETS_JSON DB_AP
   AUTH_TICKET_SECRET AUTH_RATE_LIMIT_HMAC_SECRET AUTH_KAKAO_KEY_HMAC_SECRET \
   AUTH_UNSUBSCRIBE_SECRET AUTH_KAKAO_KEY_ENCRYPTION_SECRET BILLING_KEY_ENCRYPTION_SECRET \
   RESEND_API_KEY SOLAPI_API_KEY SOLAPI_API_SECRET SOLAPI_SENDER_NUMBER \
-  TOSS_SECRET_KEY TOSS_WEBHOOK_SECRET TOSS_LIVE_SECRET_KEY TOSS_LIVE_MERCHANT_ID TOSS_LIVE_ROUTING_ENABLED \
+  TOSS_SECRET_KEY TOSS_WEBHOOK_SECRET TOSS_LIVE_SECRET_KEY TOSS_LIVE_MERCHANT_ID TOSS_LIVE_ROUTING_ENABLED TOSS_CLIENT_KEY TOSS_LIVE_CLIENT_KEY \
   BILLING_BLOCKED_CARD_ISSUERS SAIRO_BILLING_CHARGING_STARTED SAIRO_CLIENT_IP_EDGE_TOKEN COMPANY_ENV_LINES
 
 HEALTH_WAIT_SECONDS="${HEALTH_WAIT_SECONDS:-${SECRET_HEALTH_WAIT_SECONDS:-180}}"

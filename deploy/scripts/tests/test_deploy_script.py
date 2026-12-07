@@ -599,6 +599,34 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("TOSS_LIVE_ROUTING_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_BLOCKED_CARD_ISSUERS=51,삼성", lines)
 
+    def test_public_client_keys_are_delivered_and_validated(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "tossClientKey": "test_ck_fakePub1", "tossLiveClientKey": "live_ck_fakePub2"},
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("TOSS_CLIENT_KEY=test_ck_fakePub1", lines)
+        self.assertIn("TOSS_LIVE_CLIENT_KEY=live_ck_fakePub2", lines)
+
+    def test_invalid_public_client_keys_are_rejected(self):
+        for extra, message in (
+            ({"tossClientKey": "live_ck_fakePub"}, "tossClientKey must start with"),
+            ({"tossLiveClientKey": "test_ck_fakePub"}, "tossLiveClientKey must start with"),
+            ({"tossLiveClientKey": "live_ck_bad!key"}, "tossLiveClientKey must start with"),
+        ):
+            with self.subTest(message=message):
+                self.set_healthy(NEW_TAG)
+                self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, **extra})
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
     def test_blocked_issuers_default_to_empty(self):
         self.set_healthy(NEW_TAG)
 
