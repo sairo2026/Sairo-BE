@@ -36,7 +36,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -90,7 +92,46 @@ public class LaunchPaidPromotionService {
   private final ConsentWithdrawals consentWithdrawals;
   private final boolean enabled;
   private final boolean requireLiveCard;
+  private final Set<Long> testOfficeIds;
 
+  public LaunchPaidPromotionService(
+      JdbcClient jdbc,
+      Clock clock,
+      AdvisoryLock locks,
+      OfficeClosureMembershipService memberships,
+      TermsCatalogService terms,
+      TermsAgreementRepository termsAgreements,
+      SubscriptionPurchaseConsentRepository consents,
+      BillingCustomerRepository customers,
+      BillingContextService context,
+      PaymentGatewayRouter router,
+      IdempotentRequests idempotency,
+      ObjectMapper mapper,
+      LaunchPaidPromotionPolicyService policies,
+      ConsentWithdrawals consentWithdrawals,
+      boolean enabled,
+      boolean requireLiveCard) {
+    this(
+        jdbc,
+        clock,
+        locks,
+        memberships,
+        terms,
+        termsAgreements,
+        consents,
+        customers,
+        context,
+        router,
+        idempotency,
+        mapper,
+        policies,
+        consentWithdrawals,
+        enabled,
+        requireLiveCard,
+        List.of());
+  }
+
+  @Autowired
   public LaunchPaidPromotionService(
       JdbcClient jdbc,
       Clock clock,
@@ -108,7 +149,9 @@ public class LaunchPaidPromotionService {
       ConsentWithdrawals consentWithdrawals,
       @Value("${sairo.billing.launch-paid-promotion-enabled:false}") boolean enabled,
       @Value("#{environment.acceptsProfiles(T(org.springframework.core.env.Profiles).of('prod'))}")
-          boolean requireLiveCard) {
+          boolean requireLiveCard,
+      @Value("${sairo.billing.launch-paid-promotion-test-office-ids:}") List<Long> testOfficeIds) {
+    this.testOfficeIds = testOfficeIds == null ? Set.of() : Set.copyOf(testOfficeIds);
     this.jdbc = jdbc;
     this.clock = clock;
     this.locks = locks;
@@ -131,6 +174,11 @@ public class LaunchPaidPromotionService {
     return enabled;
   }
 
+  /** 전체 스위치가 꺼져 있어도 시험 사무소 목록에 있는 사무소는 대표 시험을 위해 연다. 공개 응답과 다른 사무소에는 영향이 없다. 서버가 사무소 id로만 판정한다. */
+  private boolean openFor(long officeId) {
+    return enabled || testOfficeIds.contains(officeId);
+  }
+
   @Transactional(readOnly = true)
   public PromotionStatus status(StaffPrincipal owner, PlanCode planCode) {
     requireActiveOwner(owner);
@@ -140,7 +188,7 @@ public class LaunchPaidPromotionService {
     if (stored.isPresent()) {
       return contractStatus(officeId, stored.get(), now);
     }
-    if (!enabled) {
+    if (!openFor(officeId)) {
       return PromotionStatus.unavailable(false, Reason.FEATURE_OFF, null);
     }
     Snapshot snapshot = policies.snapshot(now);
@@ -191,7 +239,10 @@ public class LaunchPaidPromotionService {
   @Transactional
   public PromotionStatus contract(
       StaffPrincipal owner, ContractRequest request, String idempotencyKey) {
-    if (!enabled) {
+    if (!enabled
+        && (owner == null
+            || owner.officeId() == null
+            || !testOfficeIds.contains(owner.officeId()))) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
     requireOwner(owner);
@@ -444,9 +495,10 @@ public class LaunchPaidPromotionService {
     Subscription subscription = context.requireSubscription(officeId);
     locks.lockForTransaction("billing:subscription:" + subscription.getId());
     boolean reconsent = paidStatus(subscription) && contract.benefitRecorded();
-    if (!reconsent && (!enabled || subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT)) {
+    if (!reconsent
+        && (!openFor(officeId) || subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT)) {
       throw new BusinessException(
-          enabled ? ErrorCode.INVALID_TRANSITION : ErrorCode.FEATURE_NOT_OPEN);
+          openFor(officeId) ? ErrorCode.INVALID_TRANSITION : ErrorCode.FEATURE_NOT_OPEN);
     }
     Optional<PaidConsent> existing = latestConsent(contract.contractId());
     if (existing.isPresent()
@@ -589,7 +641,7 @@ public class LaunchPaidPromotionService {
       if (contract.withdrawn()) {
         state = State.NOT_AVAILABLE;
         reason = Reason.WITHDRAWN;
-      } else if (!enabled) {
+      } else if (!openFor(officeId)) {
         state = State.NOT_AVAILABLE;
         reason = Reason.FEATURE_OFF;
       } else if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT) {
@@ -609,7 +661,7 @@ public class LaunchPaidPromotionService {
       }
     }
     return new PromotionStatus(
-        enabled,
+        openFor(officeId),
         state,
         reason == null ? null : reason.name(),
         policy,

@@ -1,5 +1,6 @@
 package com.sairo.be.global.error;
 
+import com.sairo.be.global.support.LogMasking;
 import com.sairo.be.global.support.SecurityEventLog;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
@@ -35,6 +36,7 @@ import tools.jackson.databind.exc.MismatchedInputException;
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
   private static final String OBJECT_NOT_IN_PREREQUISITE_STATE = "55000";
+  private static final int MAX_CAUSE_DEPTH = 32;
 
   @ExceptionHandler(BusinessException.class)
   public ResponseEntity<ErrorResponse> handleBusinessException(
@@ -83,15 +85,18 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
    */
   @ExceptionHandler(DataAccessException.class)
   public ResponseEntity<ErrorResponse> handleDataAccess(DataAccessException exception) {
-    for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+    Throwable cause = exception;
+    for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
       if (cause instanceof SQLException sql
           && OBJECT_NOT_IN_PREREQUISITE_STATE.equals(sql.getSQLState())) {
-        log.warn("DB 규칙이 현재 상태를 이유로 거절했다. traceId={}", TraceIds.currentOrNew());
+        // 불변 규칙 트리거도 같은 SQLSTATE를 쓴다. 사용자 상태 충돌이 아니라 앱 버그일 수 있어 어떤 규칙이 걸렸는지 서버 로그에 남긴다.
+        log.warn(
+            "DB 규칙이 현재 상태를 이유로 거절했다. traceId={} reason={}",
+            TraceIds.currentOrNew(),
+            LogMasking.sanitizeForLog(sql.getMessage(), 200));
         return respond(ErrorCode.INVALID_TRANSITION);
       }
-      if (cause.getCause() == cause) {
-        break;
-      }
+      cause = cause.getCause();
     }
     return handleUnexpected(exception);
   }

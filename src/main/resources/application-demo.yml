@@ -31,6 +31,8 @@ sairo:
   toss:
     secret-key: ""
     merchant-id: ""
+    live-secret-key: ""
+    live-merchant-id: ""
     live-routing-enabled: false
   billing:
     charging-started: false

@@ -579,6 +579,64 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void testOfficeListOpensTheFlowOnlyForListedOfficesWhileTheSwitchStaysOff() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner listed = office();
+    Owner other = office();
+    LaunchPaidPromotionService off = service(false, false, List.of(listed.principal().officeId()));
+
+    PromotionStatus open =
+        transactionTemplate.execute(tx -> off.status(listed.principal(), PlanCode.PRO));
+    assertThat(open.enabled()).isTrue();
+    assertThat(open.state()).isEqualTo(State.ELIGIBLE);
+    assertThat(open.offer()).isNotNull();
+
+    PromotionStatus closed =
+        transactionTemplate.execute(tx -> off.status(other.principal(), PlanCode.PRO));
+    assertThat(closed.enabled()).isFalse();
+    assertThat(closed.state()).isEqualTo(State.NOT_AVAILABLE);
+    assertThat(closed.unavailableReason()).isEqualTo("FEATURE_OFF");
+    assertBusiness(
+        () ->
+            transactionTemplate.execute(
+                tx ->
+                    off.contract(
+                        other.principal(), contractRequest(offerFor(other, PlanCode.PRO)), null)),
+        ErrorCode.FEATURE_NOT_OPEN);
+
+    PromotionStatus contracted =
+        transactionTemplate.execute(
+            tx ->
+                off.contract(
+                    listed.principal(), contractRequest(offerFor(listed, PlanCode.PRO)), null));
+    assertThat(contracted.contract()).isNotNull();
+    PromotionStatus ready = transactionTemplate.execute(tx -> off.status(listed.principal(), null));
+    transactionTemplate.execute(tx -> off.consent(listed.principal(), consentRequest(ready), null));
+
+    Subscription listedSubscription =
+        subscriptionRepository.findById(listed.subscriptionId()).orElseThrow();
+    BillingContextService closedContext =
+        new BillingContextService(
+            subscriptionRepository, billingQueries, offsetClock, false, false);
+    assertBusiness(
+        () -> closedContext.requirePaidRouteAvailable(listedSubscription),
+        ErrorCode.FEATURE_NOT_OPEN);
+    BillingContextService listedContext =
+        new BillingContextService(
+            subscriptionRepository,
+            billingQueries,
+            offsetClock,
+            false,
+            false,
+            List.of(listed.principal().officeId()));
+    org.assertj.core.api.Assertions.assertThatCode(
+            () -> listedContext.requirePaidRouteAvailable(listedSubscription))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
   void publicOfferShowsTheNewPromotionAndThePausedGeneralWindowIsNoLongerAdvertised()
       throws Exception {
     publishPrices();
@@ -1563,6 +1621,11 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   private LaunchPaidPromotionService service(boolean enabled, boolean requireLiveCard) {
+    return service(enabled, requireLiveCard, List.of());
+  }
+
+  private LaunchPaidPromotionService service(
+      boolean enabled, boolean requireLiveCard, List<Long> testOfficeIds) {
     return new LaunchPaidPromotionService(
         jdbcClient,
         offsetClock,
@@ -1579,7 +1642,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         policies,
         consentWithdrawals,
         enabled,
-        requireLiveCard);
+        requireLiveCard,
+        testOfficeIds);
   }
 
   private void contractAndConsent(Owner office, PlanCode plan) {
