@@ -333,6 +333,10 @@ if [[ "${TOSS_LIVE_ROUTING_ENABLED}" == "true" && -z "${TOSS_LIVE_SECRET_KEY}" ]
   echo "[deploy] tossLiveRoutingEnabled requires tossLiveSecretKey" >&2
   exit 1
 fi
+if [[ "${TOSS_LIVE_ROUTING_ENABLED}" == "true" && -z "${TOSS_LIVE_CLIENT_KEY}" ]]; then
+  echo "[deploy] tossLiveRoutingEnabled requires tossLiveClientKey so card registration uses the matching public key" >&2
+  exit 1
+fi
 BILLING_BLOCKED_CARD_ISSUERS=$(jq -r '.billingBlockedCardIssuers // [] | if type == "array" then map(tostring) | join(",") else tostring end' <<<"${APP_SECRETS_JSON}")
 if [[ "${BILLING_BLOCKED_CARD_ISSUERS}" == *$'\n'* || "${BILLING_BLOCKED_CARD_ISSUERS}" == *$'\r'* || ${#BILLING_BLOCKED_CARD_ISSUERS} -gt 200 ]]; then
   echo "[deploy] billingBlockedCardIssuers must be a short single line" >&2

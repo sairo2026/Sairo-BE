@@ -588,6 +588,7 @@ class DeployScriptTests(unittest.TestCase):
                 "tossLiveSecretKey": "live_sk_fakeKey123",
                 "tossLiveMerchantId": "mid_fake1",
                 "tossLiveRoutingEnabled": True,
+                "tossLiveClientKey": "live_ck_fakePub2",
                 "billingBlockedCardIssuers": ["51", "삼성"],
             },
         )
@@ -641,6 +642,14 @@ class DeployScriptTests(unittest.TestCase):
             ({"tossLiveSecretKey": "live_sk_fake!Key", "tossLiveMerchantId": "m"}, "tossLiveSecretKey must start with"),
             ({"tossLiveSecretKey": "live_sk_fakeKey123"}, "tossLiveMerchantId is required"),
             ({"tossLiveRoutingEnabled": True}, "tossLiveRoutingEnabled requires tossLiveSecretKey"),
+            (
+                {
+                    "tossLiveSecretKey": "live_sk_fakeKey123",
+                    "tossLiveMerchantId": "m",
+                    "tossLiveRoutingEnabled": True,
+                },
+                "tossLiveRoutingEnabled requires tossLiveClientKey",
+            ),
             (
                 {
                     "tossLiveSecretKey": "live_sk_fakeKey123",
