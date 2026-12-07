@@ -60,8 +60,9 @@ public class LaunchPaidPromotionService {
    */
   static final String CANCELLATION_REFUND_NOTICE =
       "해지는 구독 화면에서 언제든 예약할 수 있으며, 해지를 예약하면 현재 이용 기간이 끝날 때 구독이 종료되고 다음 결제부터 청구되지 않습니다."
-          + " 이미 결제한 이용 기간은 환불하지 않으며, 무료 기간은 청구서가 없으므로 금액으로 환불하지 않습니다. 사무소를 바로 종료하거나 사무소 인증이"
-          + " 중단된 경우, 중복 결제나 잘못 결제된 금액, 사이로의 서비스 장애가 있는 경우의 환불은 구독 구매 약관의 환불 조항에 따릅니다.";
+          + " 이미 결제한 이용 기간은 해지만으로는 환불하지 않으며, 무료 기간은 청구서가 없으므로 금액으로 환불하지 않습니다. 사무소를 바로 종료하거나 사무소 인증이"
+          + " 중단된 경우, 중복 결제나 잘못 결제된 금액, 사이로의 서비스 장애가 있는 경우의 환불은 구독 구매 약관의 환불 조항에 따릅니다."
+          + " 관련 법령에 따른 청약철회 등 이용자의 권리는 제한되지 않습니다.";
 
   public static final String CONTRACT_STATEMENT_VERSION = "LAUNCH_PAID_PROMOTION_CONTRACT_V1";
   public static final String CONSENT_STATEMENT_VERSION = "LAUNCH_PAID_PROMOTION_CONSENT_V1";

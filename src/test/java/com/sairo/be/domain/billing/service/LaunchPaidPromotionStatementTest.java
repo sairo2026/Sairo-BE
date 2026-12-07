@@ -25,8 +25,9 @@ class LaunchPaidPromotionStatementTest {
     assertThat(LaunchPaidPromotionService.CANCELLATION_REFUND_NOTICE)
         .contains("해지는 구독 화면에서 언제든 예약할 수 있으며")
         .contains("다음 결제부터 청구되지 않습니다")
-        .contains("이미 결제한 이용 기간은 환불하지 않으며")
+        .contains("이미 결제한 이용 기간은 해지만으로는 환불하지 않으며")
         .contains("무료 기간은 청구서가 없으므로 금액으로 환불하지 않습니다")
-        .contains("구독 구매 약관의 환불 조항에 따릅니다");
+        .contains("구독 구매 약관의 환불 조항에 따릅니다")
+        .contains("관련 법령에 따른 청약철회 등 이용자의 권리는 제한되지 않습니다");
   }
 }
