@@ -6,5 +6,6 @@ ALTER TABLE office
             cardinality(expiry_notice_lead_days) BETWEEN 1 AND 6
             AND 1 <= ALL (expiry_notice_lead_days)
             AND 365 >= ALL (expiry_notice_lead_days)
+            AND array_position(expiry_notice_lead_days, NULL) IS NULL
         )
     );
