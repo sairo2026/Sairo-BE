@@ -159,7 +159,7 @@ class V13UpgradeTest {
                       + " t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND"
                       + " t.table_type = 'BASE TABLE' WHERE c.table_schema = 'public' AND"
                       + " c.table_name <> 'flyway_schema_history'"))
-          .isEqualTo(2043);
+          .isEqualTo(2044);
       assertThat(count(conn, constraintCountSql("p"))).isEqualTo(169);
       assertThat(count(conn, constraintCountSql("f"))).isEqualTo(418);
     }
