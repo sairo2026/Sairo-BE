@@ -1,9 +1,14 @@
 package com.sairo.be.domain.contract.controller;
 
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.contract.service.ContractExpiryNoticeService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
@@ -217,5 +222,78 @@ class ContractExpiryNoticeIntegrationTest extends ContractIntegrationTestBase {
       contractIds.add(item.get("contractId").longValue());
     }
     assertThat(contractIds).containsExactlyInAnyOrder(near, other);
+  }
+
+  private static final String POLICY = "/api/offices/current/expiry-notice-policy";
+
+  private org.springframework.test.web.servlet.ResultActions putPolicy(String body, Cookie cookie)
+      throws Exception {
+    return mockMvc.perform(jsonPutAs(POLICY, body, cookie, null));
+  }
+
+  @Test
+  void 사무소가_정한_기간으로_알림을_만들고_기본값으로_되돌릴_수_있다() throws Exception {
+    putPolicy("{\"leadDays\":[7,120,60]}", ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.leadDays[0]").value(120))
+        .andExpect(jsonPath("$.leadDays[1]").value(60))
+        .andExpect(jsonPath("$.leadDays[2]").value(7))
+        .andExpect(jsonPath("$.custom").value(true));
+    long far = contractEndingIn(ownerMembership, 130);
+    long fourMonths = contractEndingIn(ownerMembership, 100);
+    long twoMonths = contractEndingIn(ownerMembership, 40);
+
+    noticeService.publishDue();
+
+    assertThat(notices(far)).isZero();
+    assertThat(notices(fourMonths)).isEqualTo(1);
+    assertThat(
+            text(
+                "SELECT message FROM notification WHERE notification_type = 'CONTRACT_EXPIRY' AND"
+                    + " target_id = ?",
+                fourMonths))
+        .endsWith("100일 남았습니다");
+    assertThat(notices(twoMonths)).isEqualTo(1);
+
+    putPolicy("{\"leadDays\":null}", ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.custom").value(false))
+        .andExpect(jsonPath("$.leadDays[0]").value(90))
+        .andExpect(jsonPath("$.defaultLeadDays.length()").value(3));
+    long beyondDefault = contractEndingIn(ownerMembership, 100);
+    noticeService.publishDue();
+    assertThat(notices(beyondDefault)).isZero();
+  }
+
+  @Test
+  void 기본_정책은_90_30_7일이고_중개사는_조회만_할_수_있다() throws Exception {
+    TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie agentCookie = cookieOf(agent);
+
+    mockMvc
+        .perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(POLICY)
+                .cookie(agentCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.custom").value(false))
+        .andExpect(jsonPath("$.leadDays[0]").value(90))
+        .andExpect(jsonPath("$.leadDays[2]").value(7));
+    assertError(putPolicy("{\"leadDays\":[120]}", agentCookie), ErrorCode.FORBIDDEN);
+  }
+
+  @Test
+  void 알림_기간의_잘못된_값은_필드_오류로_거절한다() throws Exception {
+    assertFieldError(putPolicy("{}", ownerCookie), "leadDays", "REQUIRED");
+    assertFieldError(putPolicy("{\"leadDays\":[]}", ownerCookie), "leadDays", "OUT_OF_RANGE");
+    assertFieldError(putPolicy("{\"leadDays\":[0]}", ownerCookie), "leadDays", "OUT_OF_RANGE");
+    assertFieldError(putPolicy("{\"leadDays\":[366]}", ownerCookie), "leadDays", "OUT_OF_RANGE");
+    assertFieldError(
+        putPolicy("{\"leadDays\":[1,2,3,4,5,6,7]}", ownerCookie), "leadDays", "OUT_OF_RANGE");
+    assertFieldError(putPolicy("{\"leadDays\":[30,30]}", ownerCookie), "leadDays", "INVALID_VALUE");
+    assertFieldError(putPolicy("{\"leadDays\":[\"a\"]}", ownerCookie), "leadDays", "INVALID_VALUE");
+    assertFieldError(putPolicy("{\"leadDays\":[1.5]}", ownerCookie), "leadDays", "INVALID_VALUE");
+    assertFieldError(putPolicy("{\"leadDays\":[30],\"x\":1}", ownerCookie), "x", "NOT_ALLOWED");
+    assertThat(longValue("SELECT count(*) FROM office WHERE expiry_notice_lead_days IS NOT NULL"))
+        .isZero();
   }
 }
