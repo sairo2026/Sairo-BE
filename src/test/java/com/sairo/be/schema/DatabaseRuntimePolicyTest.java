@@ -239,6 +239,18 @@ class DatabaseRuntimePolicyTest {
               .isEqualTo("f");
         }
         denied(member, "SELECT public.ops_grant_representative(0, 0, 'probe')");
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v64.sql")));
+        for (Connection runtime : new Connection[] {member, operator}) {
+          execute(runtime, "SELECT id FROM public.visit_contact_record WHERE false");
+          execute(runtime, "DELETE FROM public.visit_contact_record WHERE false");
+          denied(runtime, "UPDATE public.visit_contact_record SET memo = 'x' WHERE false");
+          assertThat(
+                  read(
+                      runtime,
+                      "SELECT has_sequence_privilege(pg_get_serial_sequence("
+                          + "'public.visit_contact_record', 'id'), 'USAGE')"))
+              .isEqualTo("t");
+        }
 
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/rollback-v52.sql")));
         denied(member, "SELECT * FROM public.billing_flat_rate_contract");

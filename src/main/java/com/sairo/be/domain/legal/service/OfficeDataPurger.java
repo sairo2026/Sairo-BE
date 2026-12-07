@@ -90,6 +90,7 @@ public class OfficeDataPurger {
           new Step("visit_approver_condition_window", "condition_id IN " + COND, null),
           new Step("visit_approver_time_slot", "approver_link_id IN " + ALINK, null),
           new Step("visit_assistant_notice_log", "schedule_item_id IN " + ITEM, null),
+          new Step("visit_contact_record", "office_id = :o", null),
           new Step("visit_confirmation_delivery", "coordination_id IN " + COORD, null),
           new Step("visit_coordination_status_history", "coordination_id IN " + COORD, null),
           new Step("visit_customer_time_slot", "customer_link_id IN " + CLINK, null),
