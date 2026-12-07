@@ -62,7 +62,8 @@ class BlockedChargingTest {
   private final ConsentChecker consentChecker = mock(ConsentChecker.class);
 
   private static BillingProperties properties(boolean started) {
-    return new BillingProperties(1000, Duration.ofMinutes(15), started, "", "");
+    return new BillingProperties(
+        1000, Duration.ofMinutes(15), started, "", "", java.util.List.of());
   }
 
   private static LiveChargingGuard liveGuard(boolean started) {
