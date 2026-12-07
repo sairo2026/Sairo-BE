@@ -9,6 +9,9 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
+import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -22,7 +25,24 @@ public class BillingContextService {
   private final Clock clock;
   private final boolean generalFirstPaidEnabled;
   private final boolean launchPaidPromotionEnabled;
+  private final Set<Long> launchPaidPromotionTestOfficeIds;
 
+  public BillingContextService(
+      SubscriptionRepository subscriptionRepository,
+      BillingQueryRepository queryRepository,
+      Clock clock,
+      boolean generalFirstPaidEnabled,
+      boolean launchPaidPromotionEnabled) {
+    this(
+        subscriptionRepository,
+        queryRepository,
+        clock,
+        generalFirstPaidEnabled,
+        launchPaidPromotionEnabled,
+        List.of());
+  }
+
+  @Autowired
   public BillingContextService(
       SubscriptionRepository subscriptionRepository,
       BillingQueryRepository queryRepository,
@@ -30,12 +50,18 @@ public class BillingContextService {
       @Value("${sairo.billing.flat-rate-general-first-paid-enabled:false}")
           boolean generalFirstPaidEnabled,
       @Value("${sairo.billing.launch-paid-promotion-enabled:false}")
-          boolean launchPaidPromotionEnabled) {
+          boolean launchPaidPromotionEnabled,
+      @Value("${sairo.billing.launch-paid-promotion-test-office-ids:}")
+          List<Long> launchPaidPromotionTestOfficeIds) {
     this.subscriptionRepository = subscriptionRepository;
     this.queryRepository = queryRepository;
     this.clock = clock;
     this.generalFirstPaidEnabled = generalFirstPaidEnabled;
     this.launchPaidPromotionEnabled = launchPaidPromotionEnabled;
+    this.launchPaidPromotionTestOfficeIds =
+        launchPaidPromotionTestOfficeIds == null
+            ? Set.of()
+            : Set.copyOf(launchPaidPromotionTestOfficeIds);
   }
 
   public Subscription requireSubscription(Long officeId) {
@@ -63,7 +89,7 @@ public class BillingContextService {
               .filter(
                   terms ->
                       (!generalFirstPaidEnabled && "GENERAL_FIRST_PAID".equals(terms.kind()))
-                          || (!launchPaidPromotionEnabled
+                          || (!launchPaidPromotionOpenFor(subscription.getOfficeId())
                               && LaunchPaidPromotionService.KIND.equals(terms.kind())))
               .isPresent()) {
         throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
@@ -71,6 +97,11 @@ public class BillingContextService {
       return;
     }
     requireLegacyPurchaseAvailable(subscription);
+  }
+
+  private boolean launchPaidPromotionOpenFor(Long officeId) {
+    return launchPaidPromotionEnabled
+        || (officeId != null && launchPaidPromotionTestOfficeIds.contains(officeId));
   }
 
   public int billableMembers(Long officeId) {

@@ -272,6 +272,24 @@ class GlobalExceptionHandlerTest {
   }
 
   @Test
+  void 원인_체인이_순환해도_멈추지_않고_500으로_응답한다() {
+    // 스프링의 예외 해석기도 원인 체인을 따라가 순환하면 MockMvc로는 재현되지 않는다. 핸들러를 직접 호출한다.
+    RuntimeException first = new RuntimeException("first");
+    RuntimeException second = new RuntimeException("second");
+    first.initCause(second);
+    second.initCause(first);
+    var exception =
+        new org.springframework.jdbc.UncategorizedSQLException(
+            "task", "sql", new java.sql.SQLException(first));
+
+    var response = new GlobalExceptionHandler().handleDataAccess(exception);
+
+    org.assertj.core.api.Assertions.assertThat(response.getStatusCode().value()).isEqualTo(500);
+    org.assertj.core.api.Assertions.assertThat(response.getBody().code())
+        .isEqualTo("INTERNAL_ERROR");
+  }
+
+  @Test
   void 응답_본문에_ProblemDetail_필드가_없다() throws Exception {
     mockMvc
         .perform(get("/business").param("code", "FORBIDDEN"))

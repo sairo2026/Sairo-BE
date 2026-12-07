@@ -560,6 +560,79 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertNotIn(key, result.stdout + result.stderr)
                 self.assertNotIn("up -d api", self.docker_log())
 
+    def test_live_credentials_are_a_separate_gateway_with_routing_closed_by_default(self):
+        self.set_healthy(NEW_TAG)
+        key = "live_sk_fakeKey123"
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "tossLiveSecretKey": key, "tossLiveMerchantId": "mid_fake1"},
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn(f"TOSS_LIVE_SECRET_KEY={key}", lines)
+        self.assertIn("TOSS_LIVE_MERCHANT_ID=mid_fake1", lines)
+        self.assertIn("TOSS_LIVE_ROUTING_ENABLED=false", lines)
+        self.assertIn("TOSS_SECRET_KEY=", lines)
+        self.assertIn("SAIRO_BILLING_CHARGING_STARTED=false", lines)
+        self.assertNotIn(key, result.stdout + result.stderr)
+
+    def test_live_routing_and_blocked_issuers_are_delivered(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {
+                **APP_SECRETS,
+                "tossLiveSecretKey": "live_sk_fakeKey123",
+                "tossLiveMerchantId": "mid_fake1",
+                "tossLiveRoutingEnabled": True,
+                "billingBlockedCardIssuers": ["51", "삼성"],
+            },
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("TOSS_LIVE_ROUTING_ENABLED=true", lines)
+        self.assertIn("SAIRO_BILLING_BLOCKED_CARD_ISSUERS=51,삼성", lines)
+
+    def test_blocked_issuers_default_to_empty(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_BILLING_BLOCKED_CARD_ISSUERS=", self.read_env_lines())
+
+    def test_invalid_live_credentials_are_rejected_without_echoing_the_value(self):
+        cases = (
+            ({"tossLiveSecretKey": "test_sk_fakeKey123", "tossLiveMerchantId": "m"}, "tossLiveSecretKey must start with"),
+            ({"tossLiveSecretKey": "live_sk_fake!Key", "tossLiveMerchantId": "m"}, "tossLiveSecretKey must start with"),
+            ({"tossLiveSecretKey": "live_sk_fakeKey123"}, "tossLiveMerchantId is required"),
+            ({"tossLiveRoutingEnabled": True}, "tossLiveRoutingEnabled requires tossLiveSecretKey"),
+            (
+                {
+                    "tossLiveSecretKey": "live_sk_fakeKey123",
+                    "tossLiveMerchantId": "m",
+                    "tossLiveRoutingEnabled": "yes",
+                },
+                "tossLiveRoutingEnabled must be true or false",
+            ),
+        )
+        for extra, message in cases:
+            with self.subTest(message=message, extra=sorted(extra)):
+                self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, **extra})
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("fakeKey", result.stdout + result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
+
     def test_new_billing_launch_controls_default_to_closed(self):
         self.set_healthy(NEW_TAG)
 
@@ -575,7 +648,35 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=", lines)
+
+    def test_launch_paid_promotion_test_offices_are_delivered_without_opening_the_switch(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "launchPaidPromotionTestOfficeIds": [12, 7]}
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=12,7", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=false", lines)
+
+    def test_launch_paid_promotion_test_offices_reject_invalid_values(self):
+        for value in ("12", [0], [-1], [1.5], ["7"], [True], list(range(1, 22))):
+            with self.subTest(value=value):
+                self.write_secret(
+                    "sairo_be_app-secrets",
+                    {**APP_SECRETS, "launchPaidPromotionTestOfficeIds": value},
+                )
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("launchPaidPromotionTestOfficeIds", result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
 
     def test_billing_launch_controls_accept_explicit_policy_without_enabling_charges(self):
         self.set_healthy(NEW_TAG)
