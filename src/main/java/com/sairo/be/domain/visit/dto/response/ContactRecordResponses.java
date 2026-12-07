@@ -22,7 +22,9 @@ public final class ContactRecordResponses {
       OffsetDateTime approverConsentedAt,
       String memo,
       Long recordedByMembershipId,
-      OffsetDateTime recordedAt) {}
+      OffsetDateTime recordedAt,
+      @Schema(description = "기록한 구성원의 표시 이름. 조회할 수 없으면 null", nullable = true)
+          String recordedByName) {}
 
   public record ContactRecordListResponse(List<ContactRecordResponse> items) {}
 }

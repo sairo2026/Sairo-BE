@@ -1,6 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
 import com.sairo.be.domain.customer.service.CustomerInput;
+import com.sairo.be.domain.property.service.ManagingMemberDirectory;
 import com.sairo.be.domain.visit.dto.response.ContactRecordResponses.ContactRecordListResponse;
 import com.sairo.be.domain.visit.dto.response.ContactRecordResponses.ContactRecordResponse;
 import com.sairo.be.domain.visit.entity.CoordinationStatus;
@@ -17,7 +18,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
@@ -55,12 +58,17 @@ public class VisitContactRecordService {
 
   private final VisitContactRecordRepository repository;
   private final CoordinationAccess access;
+  private final ManagingMemberDirectory memberDirectory;
   private final Clock clock;
 
   public VisitContactRecordService(
-      VisitContactRecordRepository repository, CoordinationAccess access, Clock clock) {
+      VisitContactRecordRepository repository,
+      CoordinationAccess access,
+      ManagingMemberDirectory memberDirectory,
+      Clock clock) {
     this.repository = repository;
     this.access = access;
+    this.memberDirectory = memberDirectory;
     this.clock = clock;
   }
 
@@ -136,18 +144,31 @@ public class VisitContactRecordService {
                 memo,
                 principal.membershipId(),
                 now));
-    return response(saved);
+    return response(saved, nameOf(principal.membershipId()));
   }
 
   @Transactional(readOnly = true)
   public ContactRecordListResponse list(StaffPrincipal principal, Long coordinationId) {
     access.view(principal, coordinationId);
     List<Row> rows = repository.list(principal.officeId(), coordinationId);
+    Map<Long, String> names = new HashMap<>();
     return new ContactRecordListResponse(
-        rows.stream().map(VisitContactRecordService::response).toList());
+        rows.stream()
+            .map(
+                row ->
+                    response(
+                        row, names.computeIfAbsent(row.recordedByMembershipId(), this::nameOf)))
+            .toList());
   }
 
-  private static ContactRecordResponse response(Row row) {
+  private String nameOf(Long membershipId) {
+    return memberDirectory
+        .find(membershipId)
+        .map(ManagingMemberDirectory.ManagingMember::displayName)
+        .orElse(null);
+  }
+
+  private static ContactRecordResponse response(Row row, String recordedByName) {
     return new ContactRecordResponse(
         row.id(),
         row.coordinationId(),
@@ -161,7 +182,8 @@ public class VisitContactRecordService {
         TimeRules.toDisplayOffset(row.approverConsentedAt()),
         row.memo(),
         row.recordedByMembershipId(),
-        TimeRules.toDisplayOffset(row.recordedAt()));
+        TimeRules.toDisplayOffset(row.recordedAt()),
+        recordedByName);
   }
 
   private static String choice(JsonNode body, String key, Set<String> allowed) {
