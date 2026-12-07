@@ -36,32 +36,35 @@ public final class SettlementCsv {
   private SettlementCsv() {}
 
   public static String render(MonthlySettlementResponse r) {
-    List<String> values =
-        List.of(
-            r.yearMonth(),
-            String.valueOf(r.isFinalized()),
-            String.valueOf(r.propertyCountTotal()),
-            String.valueOf(r.customerCountTotal()),
-            String.valueOf(r.propertyCountNew()),
-            String.valueOf(r.customerCountNew()),
-            String.valueOf(r.firstInquiryCount()),
-            String.valueOf(r.visitCompletedCount()),
-            String.valueOf(r.visitCompletedPropertyCount()),
-            String.valueOf(r.coordinationEndedCount()),
-            String.valueOf(r.coordinationVisitCompletedCount()),
-            String.valueOf(r.coordinationVisitIncompleteCount()),
-            String.valueOf(r.contractSignedCount()),
-            String.valueOf(r.contractSignedPropertyCount()),
-            String.valueOf(r.leaseMaturityCount()),
-            String.valueOf(r.leaseMaturityPropertyCount()),
-            String.valueOf(r.agreedFeeTotal()),
-            String.valueOf(r.actualFeeReceivedTotal()),
-            String.valueOf(r.outstandingAmount()),
-            String.valueOf(r.overcollectedAmount()),
-            String.valueOf(r.propertyCountNewMigrated()),
-            String.valueOf(r.customerCountNewMigrated()),
-            String.valueOf(r.agreedFeeUndatedCount()),
-            r.asOf().toString());
-    return String.join(",", HEADER) + "\r\n" + String.join(",", values) + "\r\n";
+    return String.join(",", HEADER) + "\r\n" + String.join(",", values(r)) + "\r\n";
+  }
+
+  /** HEADER와 같은 순서의 값이다. 엑셀 내보내기도 이 목록을 쓴다. */
+  static List<String> values(MonthlySettlementResponse r) {
+    return List.of(
+        r.yearMonth(),
+        String.valueOf(r.isFinalized()),
+        String.valueOf(r.propertyCountTotal()),
+        String.valueOf(r.customerCountTotal()),
+        String.valueOf(r.propertyCountNew()),
+        String.valueOf(r.customerCountNew()),
+        String.valueOf(r.firstInquiryCount()),
+        String.valueOf(r.visitCompletedCount()),
+        String.valueOf(r.visitCompletedPropertyCount()),
+        String.valueOf(r.coordinationEndedCount()),
+        String.valueOf(r.coordinationVisitCompletedCount()),
+        String.valueOf(r.coordinationVisitIncompleteCount()),
+        String.valueOf(r.contractSignedCount()),
+        String.valueOf(r.contractSignedPropertyCount()),
+        String.valueOf(r.leaseMaturityCount()),
+        String.valueOf(r.leaseMaturityPropertyCount()),
+        String.valueOf(r.agreedFeeTotal()),
+        String.valueOf(r.actualFeeReceivedTotal()),
+        String.valueOf(r.outstandingAmount()),
+        String.valueOf(r.overcollectedAmount()),
+        String.valueOf(r.propertyCountNewMigrated()),
+        String.valueOf(r.customerCountNewMigrated()),
+        String.valueOf(r.agreedFeeUndatedCount()),
+        r.asOf().toString());
   }
 }

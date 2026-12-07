@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=62
+COVERED_THROUGH=64
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -79,11 +79,12 @@ SELECT COALESCE(max(version::int), 0),
        count(*) FILTER (WHERE version = '57'),
        count(*) FILTER (WHERE script = 'V' || version || '__operator_trusted_devices.sql'),
        count(*) FILTER (WHERE version = '61'),
-       count(*) FILTER (WHERE version = '62')
+       count(*) FILTER (WHERE version = '62'),
+       count(*) FILTER (WHERE version = '64')
 FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$';
 SQL
 )
-    IFS='|' read -r max_version commerce paid trusted promotion representative <<<"${info}"
+    IFS='|' read -r max_version commerce paid trusted promotion representative contact_record <<<"${info}"
     if [ "${max_version}" -lt 52 ]; then
       echo "[split] V52 must be installed before the split grants" >&2
       exit 1
@@ -92,7 +93,7 @@ SQL
       echo "[split] V${max_version} is newer than the reviewed grants (V${COVERED_THROUGH}); add its grant script first" >&2
       exit 1
     fi
-    if { [ "${max_version}" -ge 53 ] && [ "${trusted}" != 1 ]; }       || { [ "${max_version}" -ge 54 ] && [ "${commerce}" != 3 ]; }       || { [ "${max_version}" -ge 57 ] && [ "${paid}" != 1 ]; }       || { [ "${max_version}" -ge 61 ] && [ "${promotion}" != 1 ]; }       || { [ "${max_version}" -ge 62 ] && [ "${representative}" != 1 ]; }; then
+    if { [ "${max_version}" -ge 53 ] && [ "${trusted}" != 1 ]; }       || { [ "${max_version}" -ge 54 ] && [ "${commerce}" != 3 ]; }       || { [ "${max_version}" -ge 57 ] && [ "${paid}" != 1 ]; }       || { [ "${max_version}" -ge 61 ] && [ "${promotion}" != 1 ]; }       || { [ "${max_version}" -ge 62 ] && [ "${representative}" != 1 ]; } || { [ "${max_version}" -ge 64 ] && [ "${contact_record}" != 1 ]; }; then
       echo "[split] the Flyway history is missing a version the grant scripts depend on" >&2
       exit 1
     fi
@@ -111,6 +112,9 @@ SQL
     fi
     if [ "${representative}" = 1 ]; then
       migrator < "${workdir}/apply-v62.sql"
+    fi
+    if [ "${contact_record}" = 1 ]; then
+      migrator < "${workdir}/apply-v64.sql"
     fi
     migrator -v covered="${COVERED_THROUGH}" < "${workdir}/mark-split.sql"
     verify
