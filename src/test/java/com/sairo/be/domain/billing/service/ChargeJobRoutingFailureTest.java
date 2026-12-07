@@ -115,7 +115,9 @@ class ChargeJobRoutingFailureTest {
         noticeDispatcher,
         mock(BillingReconciliationService.class),
         new LiveChargingGuard(
-            new BillingProperties(1000, Duration.ofMinutes(15), true, "", ""), "", CLOCK),
+            new BillingProperties(1000, Duration.ofMinutes(15), true, "", "", java.util.List.of()),
+            "",
+            CLOCK),
         mock(LateApprovalRefunds.class),
         mock(PromotionService.class),
         mock(RefundProcessingService.class));
