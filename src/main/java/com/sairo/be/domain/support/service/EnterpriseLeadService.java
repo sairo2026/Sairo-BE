@@ -13,21 +13,14 @@ import com.sairo.be.domain.support.repository.EnterpriseLeadStatusHistoryReposit
 import com.sairo.be.domain.support.repository.EnterpriseQuoteRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.port.MailSender;
-import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Instant;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.JsonNode;
 
 @Profile("!migrate")
@@ -36,8 +29,6 @@ public class EnterpriseLeadService {
 
   static final int TRACKING_KEY_BYTES = 32;
   static final int TRACKING_KEY_MAX_LENGTH = 200;
-  private static final int NOTIFY_CONTENT_LIMIT = 1000;
-  private static final Logger log = LoggerFactory.getLogger(EnterpriseLeadService.class);
 
   private final EnterpriseLeadRepository leadRepository;
   private final EnterpriseQuoteRepository quoteRepository;
@@ -45,8 +36,7 @@ public class EnterpriseLeadService {
   private final TokenGenerator tokenGenerator;
   private final RequestRateLimiter rateLimiter;
   private final Clock clock;
-  private final MailSender mailSender;
-  private final String notifyEmail;
+  private final EnterpriseLeadNotificationService notifications;
 
   public EnterpriseLeadService(
       EnterpriseLeadRepository leadRepository,
@@ -55,16 +45,14 @@ public class EnterpriseLeadService {
       TokenGenerator tokenGenerator,
       RequestRateLimiter rateLimiter,
       Clock clock,
-      MailSender mailSender,
-      @Value("${sairo.support.lead-notify-email:}") String notifyEmail) {
+      EnterpriseLeadNotificationService notifications) {
     this.leadRepository = leadRepository;
     this.quoteRepository = quoteRepository;
     this.historyRepository = historyRepository;
     this.tokenGenerator = tokenGenerator;
     this.rateLimiter = rateLimiter;
     this.clock = clock;
-    this.mailSender = mailSender;
-    this.notifyEmail = notifyEmail == null ? "" : notifyEmail.strip();
+    this.notifications = notifications;
   }
 
   @Transactional
@@ -87,65 +75,8 @@ public class EnterpriseLeadService {
                 HmacSupport.sha256Hex(trackingKey),
                 now));
     historyRepository.save(EnterpriseLeadStatusHistory.received(lead.getId(), now));
-    notifyReceived(lead.getId(), input);
+    notifications.enqueue(lead.getId());
     return EnterpriseLeadMapper.toCreate(lead, trackingKey);
-  }
-
-  /** 접수가 커밋된 뒤 지정한 주소로 알림을 보낸다. 주소가 없거나 발송이 실패해도 접수는 그대로 성공이다. */
-  private void notifyReceived(Long leadId, EnterpriseLeadParser.LeadInput input) {
-    if (notifyEmail.isEmpty()) {
-      return;
-    }
-    MailMessage message =
-        new MailMessage(
-            notifyEmail,
-            "[사이로 도입 문의] " + oneLine(input.companyName(), 60),
-            "접수 번호: "
-                + leadId
-                + "\n회사명: "
-                + oneLine(input.companyName(), 100)
-                + "\n담당자: "
-                + oneLine(input.contactName(), 60)
-                + "\n이메일: "
-                + oneLine(input.contactEmail(), 120)
-                + "\n연락처: "
-                + oneLine(input.contactPhone(), 40)
-                + "\n지점 수: "
-                + input.branchCount()
-                + "\n예상 사용 인원: "
-                + input.expectedSeats()
-                + "\n기존 자료 이전: "
-                + (input.migrationNeeded() ? "필요" : "불필요")
-                + "\n문의 내용: "
-                + oneLine(input.content(), NOTIFY_CONTENT_LIMIT)
-                + "\n운영 콘솔 도입 문의 목록에서 확인하고 답변하세요.");
-    Runnable send =
-        () -> {
-          try {
-            mailSender.send(message);
-          } catch (RuntimeException e) {
-            log.warn("enterprise lead notification mail failed leadId={}", leadId);
-          }
-        };
-    if (TransactionSynchronizationManager.isSynchronizationActive()) {
-      TransactionSynchronizationManager.registerSynchronization(
-          new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-              send.run();
-            }
-          });
-    } else {
-      send.run();
-    }
-  }
-
-  private static String oneLine(String value, int limit) {
-    if (value == null) {
-      return "";
-    }
-    String flat = value.replaceAll("[\\r\\n]+", " ").strip();
-    return flat.length() <= limit ? flat : flat.substring(0, limit);
   }
 
   @Transactional(readOnly = true)
