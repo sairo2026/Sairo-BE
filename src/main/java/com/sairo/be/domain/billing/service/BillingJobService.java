@@ -202,6 +202,9 @@ public class BillingJobService {
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndFirstBillingScheduledAtLessThanEqual(
             SubscriptionStatus.TRIAL, now)) {
+      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())) {
+        continue;
+      }
       String key =
           "first-charge:"
               + subscription.getId()
@@ -225,6 +228,9 @@ public class BillingJobService {
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndCurrentPeriodEndLessThanEqual(
             SubscriptionStatus.ACTIVE, now)) {
+      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())) {
+        continue;
+      }
       String key =
           "renewal:"
               + subscription.getId()
@@ -259,6 +265,9 @@ public class BillingJobService {
     }
     for (BillingInvoice invoice :
         invoiceRepository.findByStatusAndNextRetryAtLessThanEqual(InvoiceStatus.FAILED, now)) {
+      if (!liveChargingGuard.officeAllowed(invoice.getOfficeId())) {
+        continue;
+      }
       String key = "retry:" + invoice.getId() + ":" + invoice.getNextRetryAt().getEpochSecond();
       jobRunService.runOnce(
           "billing-retry",
@@ -281,7 +290,7 @@ public class BillingJobService {
         subscriptionRepository.findByStatusIn(
             List.of(SubscriptionStatus.PAST_DUE_GRACE, SubscriptionStatus.PAST_DUE_RESTRICTED))) {
       Instant since = subscription.getPastDueSince();
-      if (since == null) {
+      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId()) || since == null) {
         continue;
       }
       if (!now.isBefore(since.plus(BillingPeriods.PAST_DUE_TERMINATE_AFTER))) {
@@ -315,7 +324,8 @@ public class BillingJobService {
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndPrePaymentSinceLessThanEqual(
             SubscriptionStatus.PRE_PAYMENT, now.minus(BillingPeriods.PRE_PAYMENT_LIMIT))) {
-      if (invoiceIssuer.awaitsLaunchPaidPromotionFirstPayment(subscription.getOfficeId())
+      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())
+          || invoiceIssuer.awaitsLaunchPaidPromotionFirstPayment(subscription.getOfficeId())
           || invoiceIssuer.launchPaidPromotionApplicable(subscription.getOfficeId(), now)) {
         // 출시 유료 프로모션을 신청한 사무소는 계약의 첫 결제 기한까지, 아직 신청하지 않았지만 자격이 있는 사무소는
         // 신청 기간이 끝날 때까지 첫 결제 대기를 끝내지 않는다. 결제 개방이 늦어져 혜택을 잃지 않게 한다.
@@ -423,6 +433,7 @@ public class BillingJobService {
         transactionTemplate.execute(
             status -> {
               Subscription subscription = lockedSubscription(subscriptionId);
+              liveChargingGuard.requireOfficeAllowed(subscription.getOfficeId());
               if (promotions.preventsAutomaticCharge(subscriptionId)) {
                 return ChargeStart.NOT_CHARGED;
               }
@@ -531,6 +542,7 @@ public class BillingJobService {
         transactionTemplate.execute(
             status -> {
               Subscription subscription = lockedSubscription(subscriptionId);
+              liveChargingGuard.requireOfficeAllowed(subscription.getOfficeId());
               if (subscription.getStatus() != SubscriptionStatus.ACTIVE
                   || subscription.getCurrentPeriodEnd().isAfter(now)) {
                 return ChargeStart.NOT_CHARGED;
@@ -649,6 +661,7 @@ public class BillingJobService {
                 status -> {
                   Subscription subscription = lockedSubscription(subscriptionId);
                   BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
+                  liveChargingGuard.requireOfficeAllowed(invoice.getOfficeId());
                   if (invoice.getStatus() != InvoiceStatus.FAILED
                       || (subscription.getStatus() != SubscriptionStatus.PAST_DUE_GRACE
                           && subscription.getStatus() != SubscriptionStatus.PAST_DUE_RESTRICTED)) {

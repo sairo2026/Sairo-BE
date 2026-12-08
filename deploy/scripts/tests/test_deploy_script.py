@@ -686,6 +686,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=", lines)
+        self.assertIn("SAIRO_BILLING_LEGACY_PURCHASE_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=", lines)
 
     def test_launch_paid_promotion_test_offices_are_delivered_without_opening_the_switch(self):
@@ -729,6 +730,7 @@ class DeployScriptTests(unittest.TestCase):
                 "flatRatePaidConversionEnabled": True,
                 "flatRateGeneralFirstPaidEnabled": True,
                 "launchPaidPromotionEnabled": True,
+                "legacyPurchaseEnabled": True,
                 "launchPromotionServiceAvailableAt": "2026-12-07T00:00:00Z",
             },
         )
@@ -745,6 +747,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=true", lines)
+        self.assertIn("SAIRO_BILLING_LEGACY_PURCHASE_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_CHARGING_STARTED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=2026-12-07T00:00:00Z", lines)
 
@@ -755,6 +758,7 @@ class DeployScriptTests(unittest.TestCase):
             ("flatRatePaidConversionEnabled", "true", "flatRatePaidConversionEnabled must be a boolean"),
             ("flatRateGeneralFirstPaidEnabled", "true", "flatRateGeneralFirstPaidEnabled must be a boolean"),
             ("launchPaidPromotionEnabled", "true", "launchPaidPromotionEnabled must be a boolean"),
+            ("legacyPurchaseEnabled", "true", "legacyPurchaseEnabled must be a boolean"),
             ("launchPromotionServiceAvailableAt", True, "must be a UTC instant"),
         )
         for field, value, message in cases:

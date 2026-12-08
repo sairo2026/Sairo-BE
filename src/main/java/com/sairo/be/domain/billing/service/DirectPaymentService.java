@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.service;
 
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
+import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.response.SubscriptionStateResponse;
 import com.sairo.be.domain.billing.entity.BillingCustomer;
 import com.sairo.be.domain.billing.entity.BillingInvoice;
@@ -74,8 +75,9 @@ public class DirectPaymentService {
     this.clock = clock;
   }
 
-  public SubscriptionStateResponse firstPayment(StaffPrincipal principal) {
-    liveChargingGuard.requireChargeAllowed();
+  public SubscriptionStateResponse firstPayment(
+      StaffPrincipal principal, FirstPaymentRequest request) {
+    liveChargingGuard.requireChargeAllowed(principal.officeId());
     Long invoiceId =
         transactionTemplate.execute(
             status -> {
@@ -83,13 +85,16 @@ public class DirectPaymentService {
               if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT) {
                 throw new BusinessException(ErrorCode.INVALID_TRANSITION);
               }
-              return prepareInvoice(subscription).getId();
+              BillingInvoice invoice = prepareInvoice(subscription);
+              chargeService.requireConfirmedFirstPayment(
+                  subscription.getOfficeId(), invoice, request);
+              return invoice.getId();
             });
-    return chargeAndRespond(principal.officeId(), invoiceId);
+    return respond(principal.officeId(), chargeService.chargeFirstPayment(invoiceId, request));
   }
 
   public SubscriptionStateResponse retryPayment(StaffPrincipal principal) {
-    liveChargingGuard.requireChargeAllowed();
+    liveChargingGuard.requireChargeAllowed(principal.officeId());
     Long invoiceId =
         transactionTemplate.execute(
             status -> {
@@ -107,13 +112,18 @@ public class DirectPaymentService {
               }
               return prepareInvoice(subscription).getId();
             });
-    return chargeAndRespond(principal.officeId(), invoiceId);
+    return respond(principal.officeId(), chargeService.charge(invoiceId));
   }
 
   private Subscription lockedSubscription(Long officeId) {
-    Subscription subscription = context.requireSubscription(officeId);
-    advisoryLock.lockForTransaction("billing:subscription:" + subscription.getId());
-    return subscriptionRepository.findById(subscription.getId()).orElseThrow();
+    Long subscriptionId =
+        subscriptionRepository
+            .findIdByOfficeId(officeId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    advisoryLock.lockForTransaction("billing:subscription:" + subscriptionId);
+    return subscriptionRepository
+        .findById(subscriptionId)
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
   private BillingInvoice prepareInvoice(Subscription subscription) {
@@ -148,8 +158,7 @@ public class DirectPaymentService {
         .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED));
   }
 
-  private SubscriptionStateResponse chargeAndRespond(Long officeId, Long invoiceId) {
-    ChargeOutcome outcome = chargeService.charge(invoiceId);
+  private SubscriptionStateResponse respond(Long officeId, ChargeOutcome outcome) {
     if (outcome.invoiceStatus() == InvoiceStatus.FAILED) {
       throw new BusinessException(ErrorCode.PAYMENT_FAILED);
     }

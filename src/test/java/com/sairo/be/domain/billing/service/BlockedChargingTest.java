@@ -202,7 +202,7 @@ class BlockedChargingTest {
             CLOCK);
     StaffPrincipal principal = mock(StaffPrincipal.class);
 
-    assertThatThrownBy(() -> service.firstPayment(principal))
+    assertThatThrownBy(() -> service.firstPayment(principal, null))
         .isInstanceOf(BusinessException.class)
         .extracting("errorCode")
         .isEqualTo(ErrorCode.INVALID_TRANSITION);

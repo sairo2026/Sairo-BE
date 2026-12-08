@@ -1,6 +1,7 @@
 package com.sairo.be.domain.billing.controller;
 
 import com.sairo.be.domain.billing.dto.request.BillingKeyRegisterRequest;
+import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.request.RefundRequestCreateRequest;
 import com.sairo.be.domain.billing.dto.request.SubscriptionPurchaseConsentRequest;
 import com.sairo.be.domain.billing.dto.request.TaxRecipientUpsertRequest;
@@ -289,8 +290,10 @@ public class BillingController {
       description = "결제 전 상태의 대표가 첫 결제를 요청한다. 유효한 동의와 등록 카드가 없으면 청구하지 않는다.")
   @PostMapping("/subscriptions/first-payment")
   @RequiresAccess(AccessPermission.OWNER)
-  public SubscriptionStateResponse firstPayment(@AuthenticationPrincipal StaffPrincipal principal) {
-    return directPaymentService.firstPayment(principal);
+  public SubscriptionStateResponse firstPayment(
+      @AuthenticationPrincipal StaffPrincipal principal,
+      @Valid @RequestBody(required = false) FirstPaymentRequest request) {
+    return directPaymentService.firstPayment(principal, request);
   }
 
   @Operation(summary = "지금 재결제", description = "미납 또는 반환기간 중 대표가 원청구 금액으로 재결제한다.")
