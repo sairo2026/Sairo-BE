@@ -86,6 +86,21 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
     assertIds(cookie, "100%_없음", new long[0]);
   }
 
+  @Test
+  void 키워드_검색_페이지가_비어도_같은_사무소의_일치_건수는_유지한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long categoryId = categoryIdOf("APARTMENT");
+    createProperty(cookie, "검색 대상", categoryId);
+    createProperty(cookieOf(other), "검색 대상", categoryId);
+    mockMvc
+        .perform(authedGet("/api/properties", cookie).param("keyword", "검색").param("page", "1"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items").isEmpty());
+  }
+
   private void assertIds(Cookie cookie, String keyword, long... expected) throws Exception {
     var result =
         com.sairo.be.support.AuthFlowSupport.json(
