@@ -194,19 +194,55 @@ public class CustomerReadRepository {
                     : filter.sort().orderBy("c.id"))
                 + " LIMIT :limit OFFSET :offset")
         .params(params)
-        .query(
-            (rs, rowNum) ->
-                new ListRow(
-                    rs.getLong(1),
-                    rs.getLong(2),
-                    rs.getString(3),
-                    rs.getBoolean(4),
-                    rs.getString(5),
-                    instant(rs, 6),
-                    instant(rs, 7),
-                    instant(rs, 8),
-                    rs.getLong(9)))
+        .query((rs, rowNum) -> mapListRow(rs))
         .list();
+  }
+
+  public record CustomerPage(List<ListRow> rows, long total) {}
+
+  public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+    Map<String, Object> params = new HashMap<>();
+    String where = listWhere(officeId, filter, params);
+    params.put("limit", limit);
+    params.put("offset", offset);
+    String order = filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
+    CustomerPage page =
+        jdbcClient
+            .sql(
+                MERGE_CLOSURE
+                    + "SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
+                    + " c.created_at, c.updated_at, c.version, count(*) OVER () AS matched_total"
+                    + " FROM customer c"
+                    + where
+                    + " ORDER BY " + order + " LIMIT :limit OFFSET :offset")
+            .params(params)
+            .query(rs -> {
+              if (!rs.next()) {
+                return new CustomerPage(List.of(), 0);
+              }
+              long total = rs.getLong("matched_total");
+              List<ListRow> rows = new ArrayList<>();
+              do {
+                rows.add(mapListRow(rs));
+              } while (rs.next());
+              return new CustomerPage(rows, total);
+            });
+    return page.rows().isEmpty() && offset > 0
+        ? new CustomerPage(List.of(), countList(officeId, filter))
+        : page;
+  }
+
+  private static ListRow mapListRow(ResultSet rs) throws SQLException {
+    return new ListRow(
+        rs.getLong(1),
+        rs.getLong(2),
+        rs.getString(3),
+        rs.getBoolean(4),
+        rs.getString(5),
+        instant(rs, 6),
+        instant(rs, 7),
+        instant(rs, 8),
+        rs.getLong(9));
   }
 
   public long countList(long officeId, ListFilter filter) {
