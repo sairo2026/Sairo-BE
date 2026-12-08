@@ -292,7 +292,7 @@ public class CustomerReadRepository {
       where.append(" AND c.id IN (SELECT m.id FROM customer m WHERE m.office_id = :officeId AND (");
       where.append(direct.replace("%s", "m"));
       where.append(
-          ") UNION SELECT cl.root_id FROM closure cl JOIN customer m ON m.id = cl.member_id WHERE"
+          ") UNION ALL SELECT cl.root_id FROM closure cl JOIN customer m ON m.id = cl.member_id WHERE"
               + " m.id <> cl.root_id AND (");
       where.append(direct.replace("%s", "m"));
       where.append("))");

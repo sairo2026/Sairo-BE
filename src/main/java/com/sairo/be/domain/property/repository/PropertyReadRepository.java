@@ -207,9 +207,9 @@ public class PropertyReadRepository {
       where.append(
           " AND p.id IN (SELECT x.id FROM property x WHERE x.office_id = :officeId AND"
               + " (lower(x.name) LIKE :keyword ESCAPE '\\' OR lower(coalesce(x.address, '')) LIKE"
-              + " :keyword ESCAPE '\\') UNION SELECT oo.property_id FROM property_owner_occupant oo"
+              + " :keyword ESCAPE '\\') UNION ALL SELECT oo.property_id FROM property_owner_occupant oo"
               + " JOIN customer cu ON cu.id = oo.customer_id WHERE oo.office_id = :officeId AND"
-              + " lower(cu.name) LIKE :keyword ESCAPE '\\' UNION SELECT oo.property_id FROM"
+              + " lower(cu.name) LIKE :keyword ESCAPE '\\' UNION ALL SELECT oo.property_id FROM"
               + " property_owner_occupant oo WHERE oo.office_id = :officeId AND oo.customer_id IN"
               + " (SELECT ml.primary_customer_id FROM customer_merge_log ml JOIN customer mc ON"
               + " mc.id = ml.merged_customer_id WHERE mc.office_id = :officeId AND"
