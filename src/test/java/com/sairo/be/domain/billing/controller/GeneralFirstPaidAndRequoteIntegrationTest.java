@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
+import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
@@ -207,7 +208,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     assertThat(noCard.state()).isEqualTo(State.CARD_REQUIRED);
     assertThat(noCard.contractKind()).isEqualTo("GENERAL_FIRST_PAID");
     assertThat(noCard.unavailableReason()).isNull();
-    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.FEATURE_NOT_OPEN);
+    assertBusiness(() -> firstPayment(principal), ErrorCode.FEATURE_NOT_OPEN);
     assertError(post("/api/tasks", taskBody, office.session()), ErrorCode.OFFICE_WRITE_RESTRICTED);
 
     registerCard(office.officeId());
@@ -233,7 +234,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
         .isEqualTo(1);
     assertError(post("/api/tasks", taskBody, office.session()), ErrorCode.OFFICE_WRITE_RESTRICTED);
 
-    directPayment.firstPayment(principal);
+    firstPayment(principal);
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(
             count(
@@ -329,7 +330,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     conversions.consent(principal, consentRequest(ready), null);
 
     insertProposedTarget(office.owner().office(), "INTERVIEW", proposer.id());
-    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.FEATURE_NOT_OPEN);
+    assertBusiness(() -> firstPayment(principal), ErrorCode.FEATURE_NOT_OPEN);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
     assertThat(paymentGateway.charges()).isEmpty();
   }
@@ -377,7 +378,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
             + " billing_key_pg_credential_ref = 'live-credential' WHERE office_id = ?",
         billingKeyCipher.encrypt("plain-billing-key-live"),
         office.officeId());
-    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
+    assertBusiness(() -> firstPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
     assertThat(paymentGateway.charges()).isEmpty();
   }
@@ -438,7 +439,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     assertThat(ready.state()).isEqualTo(State.READY_FOR_CONSENT);
     assertThat(ready.statement()).contains("42,000원");
     conversions.consent(principal, consentRequest(ready), null);
-    directPayment.firstPayment(principal);
+    firstPayment(principal);
     assertThat(
             count(
                 "SELECT count(*) FROM billing_invoice WHERE status = 'PAID' AND amount = 42000"
@@ -488,7 +489,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     assertThat(ready.state()).isEqualTo(State.READY_FOR_CONSENT);
     conversions.consent(principal, consentRequest(ready), null);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
-    directPayment.firstPayment(principal);
+    firstPayment(principal);
     assertThat(
             count(
                 "SELECT count(*) FROM subscription WHERE id = ? AND status = 'ACTIVE'",
@@ -534,7 +535,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
                     + " JOIN terms_agreement ta ON ta.id = pc.terms_agreement_id"
                     + " WHERE ta.terms_version = 'v-reconsent'"))
         .isEqualTo(1);
-    directPayment.firstPayment(principal);
+    firstPayment(principal);
     assertThat(
             count(
                 "SELECT count(*) FROM billing_invoice WHERE status = 'PAID' AND amount = 39000"
@@ -860,4 +861,22 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
       long subscriptionId,
       String quoteId,
       Instant endsAt) {}
+
+  private void firstPayment(StaffPrincipal principal) {
+    FirstPaymentRequest confirmation =
+        billingQueries
+            .findFlatRateTerms(principal.officeId())
+            .map(
+                terms ->
+                    new FirstPaymentRequest(
+                        terms.contractId(),
+                        terms.priceRevision(),
+                        billingQueries
+                            .findLaunchPaidPromotionTerms(principal.officeId())
+                            .filter(promotion -> !promotion.benefitRecorded())
+                            .map(promotion -> promotion.firstPaymentAmountWon())
+                            .orElse(terms.monthlyAmountWon())))
+            .orElse(null);
+    directPayment.firstPayment(principal, confirmation);
+  }
 }
