@@ -6,6 +6,7 @@ import com.sairo.be.domain.support.dto.response.EnterpriseQuoteDecisionResponse;
 import com.sairo.be.domain.support.service.EnterpriseLeadService;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.web.ClientRequestInfo;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -42,14 +43,18 @@ public class EnterpriseLeadController {
 
   @Operation(
       summary = "기업 도입 문의 접수",
-      description = "로그인 없이 접수한다. 조회키는 이 응답에서 한 번만 돌려주고 서버에는 해시만 저장한다.")
+      description =
+          "로그인 없이 접수한다. 선택적으로 Idempotency-Key에 UUID v4를 보내면 24시간 동안 같은 요청 결과를 다시 받을 수 있다. 서버는 조회키 해시만 저장한다.")
   @PostMapping
   @ResponseStatus(HttpStatus.CREATED)
   @RequiresAccess(AccessPermission.PUBLIC)
   public EnterpriseLeadCreateResponse create(
-      @RequestBody JsonNode body, HttpServletRequest request, HttpServletResponse response) {
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
+      @RequestBody JsonNode body,
+      HttpServletRequest request,
+      HttpServletResponse response) {
     response.setHeader(HttpHeaders.CACHE_CONTROL, CacheControl.noStore().getHeaderValue());
-    return leadService.create(body, ClientRequestInfo.from(request).ipAddress());
+    return leadService.create(body, ClientRequestInfo.from(request).ipAddress(), idempotencyKey);
   }
 
   @Operation(
