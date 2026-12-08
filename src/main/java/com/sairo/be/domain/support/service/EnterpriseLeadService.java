@@ -36,6 +36,7 @@ public class EnterpriseLeadService {
   private final TokenGenerator tokenGenerator;
   private final RequestRateLimiter rateLimiter;
   private final Clock clock;
+  private final EnterpriseLeadNotificationService notifications;
 
   public EnterpriseLeadService(
       EnterpriseLeadRepository leadRepository,
@@ -43,13 +44,15 @@ public class EnterpriseLeadService {
       EnterpriseLeadStatusHistoryRepository historyRepository,
       TokenGenerator tokenGenerator,
       RequestRateLimiter rateLimiter,
-      Clock clock) {
+      Clock clock,
+      EnterpriseLeadNotificationService notifications) {
     this.leadRepository = leadRepository;
     this.quoteRepository = quoteRepository;
     this.historyRepository = historyRepository;
     this.tokenGenerator = tokenGenerator;
     this.rateLimiter = rateLimiter;
     this.clock = clock;
+    this.notifications = notifications;
   }
 
   @Transactional
@@ -72,6 +75,7 @@ public class EnterpriseLeadService {
                 HmacSupport.sha256Hex(trackingKey),
                 now));
     historyRepository.save(EnterpriseLeadStatusHistory.received(lead.getId(), now));
+    notifications.enqueue(lead.getId());
     return EnterpriseLeadMapper.toCreate(lead, trackingKey);
   }
 
