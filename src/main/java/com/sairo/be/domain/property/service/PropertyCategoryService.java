@@ -114,8 +114,8 @@ public class PropertyCategoryService {
             "fieldName", request.fieldName(), 1, InputRules.CUSTOM_FIELD_NAME_MAX);
     PropertyCategory category = guard.requireVisibleCategory(principal.officeId(), categoryId);
     advisoryLock.lockForTransaction(fieldLockKey(category.getId()));
-    if (definitionRepository.existsByCategoryIdAndFieldNameAndIdNot(
-        category.getId(), fieldName, NO_EXCLUDE)) {
+    if (definitionRepository.existsVisibleName(
+        category.getId(), principal.officeId(), fieldName, NO_EXCLUDE)) {
       throw new BusinessException(ErrorCode.FIELD_NAME_DUPLICATED);
     }
     requireFieldCapacity(category.getId(), principal.officeId());
@@ -152,8 +152,8 @@ public class PropertyCategoryService {
     }
     advisoryLock.lockForTransaction(fieldLockKey(category.getId()));
     if (fieldName != null && !fieldName.equals(definition.getFieldName())) {
-      if (definitionRepository.existsByCategoryIdAndFieldNameAndIdNot(
-          category.getId(), fieldName, definition.getId())) {
+      if (definitionRepository.existsVisibleName(
+          category.getId(), principal.officeId(), fieldName, definition.getId())) {
         throw new BusinessException(ErrorCode.FIELD_NAME_DUPLICATED);
       }
       definition.rename(fieldName);
