@@ -20,10 +20,8 @@ public interface PropertyRepository extends JpaRepository<Property, Long> {
     String getName();
   }
 
-  @Query(
-      "select p.id as id, p.name as name from Property p where p.officeId = :officeId and p.id in :ids")
-  List<PropertyName> findNames(
-      @Param("officeId") Long officeId, @Param("ids") Collection<Long> ids);
+  @Query("select p.id as id, p.name as name from Property p where p.id in :ids")
+  List<PropertyName> findNames(@Param("ids") Collection<Long> ids);
 
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select p from Property p where p.id = :id and p.officeId = :officeId")

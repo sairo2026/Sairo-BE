@@ -67,12 +67,12 @@ public class PropertyReferenceService {
         .map(property -> summary(property, closedListings(List.of(propertyId))));
   }
 
-  public Map<Long, String> findNames(Long officeId, Collection<Long> propertyIds) {
+  public Map<Long, String> findNamesOfVisibleProperties(Collection<Long> propertyIds) {
     if (propertyIds.isEmpty()) {
       return Map.of();
     }
     Map<Long, String> names = new LinkedHashMap<>();
-    for (var property : propertyRepository.findNames(officeId, propertyIds)) {
+    for (var property : propertyRepository.findNames(propertyIds)) {
       names.put(property.getId(), property.getName());
     }
     return names;

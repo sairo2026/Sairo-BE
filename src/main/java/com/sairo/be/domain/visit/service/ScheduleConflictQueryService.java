@@ -128,8 +128,9 @@ public class ScheduleConflictQueryService {
         conflicts.add(new VisibleHit(candidate.getId(), hit, visible));
       }
     }
+    // 볼 수 있는 조율 건은 협력 사무소의 매물도 후보로 포함할 수 있다.
     Map<Long, String> propertyNames =
-        propertyReferences.findNames(principal.officeId(), visiblePropertyIds);
+        propertyReferences.findNamesOfVisibleProperties(visiblePropertyIds);
     return new ScheduleConflictResponse(
         conflicts.stream()
             .map(
