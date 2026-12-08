@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
+import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.request.RefundRequestCreateRequest;
 import com.sairo.be.domain.billing.entity.RefundReasonCode;
 import com.sairo.be.domain.billing.entity.Subscription;
@@ -37,6 +38,7 @@ import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicyService;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import com.sairo.be.domain.billing.service.RefundRequestService;
+import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.service.OfficeClosureMembershipService;
@@ -145,6 +147,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private LaunchPaidPromotionPolicyService policies;
   @Autowired private LaunchPromotionPolicyService generalPolicies;
   @Autowired private DirectPaymentService directPayment;
+  @Autowired private SubscriptionCurrentService subscriptionCurrent;
   @Autowired private BillingJobService billingJob;
   @Autowired private BillingChargeService chargeService;
   @Autowired private StubPaymentGateway paymentGateway;
@@ -254,7 +257,30 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).isEmpty();
     assertThat(contractId).isEqualTo(ready.contract().contractId().toString());
 
-    directPayment.firstPayment(principal);
+    var current = subscriptionCurrent.current(principal);
+    assertThat(current.nextChargeAmount()).isEqualTo(first);
+    assertThat(current.priceVersion()).isEqualTo("FLAT-" + plan + "-1-LPP50");
+    assertBusiness(() -> directPayment.firstPayment(principal, null), ErrorCode.QUOTE_SUPERSEDED);
+    UUID expectedContract = UUID.fromString(contractId);
+    assertBusiness(
+        () ->
+            directPayment.firstPayment(
+                principal, new FirstPaymentRequest(expectedContract, 1, monthly)),
+        ErrorCode.QUOTE_SUPERSEDED);
+    assertBusiness(
+        () ->
+            directPayment.firstPayment(
+                principal, new FirstPaymentRequest(expectedContract, 2, first)),
+        ErrorCode.QUOTE_SUPERSEDED);
+    assertBusiness(
+        () ->
+            directPayment.firstPayment(
+                principal, new FirstPaymentRequest(UUID.randomUUID(), 1, first)),
+        ErrorCode.QUOTE_SUPERSEDED);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
+
+    firstPayment(principal);
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(paymentGateway.charges().getFirst().amount()).isEqualTo(first);
     Instant paidStart =
@@ -343,7 +369,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     contractAndConsent(office, PlanCode.PRO);
 
     paymentGateway.respondWith(PaymentStatus.FAILED);
-    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.PAYMENT_FAILED);
+    assertBusiness(() -> firstPayment(principal), ErrorCode.PAYMENT_FAILED);
     assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isZero();
     assertThat(
             count(
@@ -353,10 +379,10 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(promotions.status(principal, null).state()).isEqualTo(State.READY_FOR_FIRST_PAYMENT);
 
     paymentGateway.respondWith(PaymentStatus.VERIFYING);
-    directPayment.firstPayment(principal);
+    firstPayment(principal);
     assertThat(promotions.status(principal, null).state()).isEqualTo(State.PAYMENT_VERIFYING);
     assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isZero();
-    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.PAYMENT_VERIFYING);
+    assertBusiness(() -> firstPayment(principal), ErrorCode.PAYMENT_VERIFYING);
 
     String orderId = paymentGateway.charges().getLast().orderId();
     long invoiceId =
@@ -390,7 +416,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     publishPrices();
     Owner first = office();
     contractAndConsent(first, PlanCode.PERSONAL);
-    directPayment.firstPayment(first.principal());
+    firstPayment(first.principal());
 
     PromotionStatus existing = promotions.status(first.principal(), PlanCode.PRO);
     assertThat(existing.state()).isEqualTo(State.PAID_PERIOD);
@@ -1007,8 +1033,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertBusiness(
         () -> promotions.consent(first.principal(), consentRequest(afterWithdrawal), null),
         ErrorCode.INVALID_TRANSITION);
-    assertThatThrownBy(() -> directPayment.firstPayment(first.principal()))
-        .isInstanceOf(BusinessException.class);
+    assertThatThrownBy(() -> firstPayment(first.principal())).isInstanceOf(BusinessException.class);
     assertThat(paymentGateway.charges()).isEmpty();
     assertPostgresRejects(
         () -> jdbcTemplate.update("DELETE FROM billing_launch_paid_promotion_withdrawal"),
@@ -1017,7 +1042,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
     // 첫 할인 결제가 승인된 계약은 철회할 수 없다.
     contractAndConsent(waiting, PlanCode.PRO);
-    directPayment.firstPayment(waiting.principal());
+    firstPayment(waiting.principal());
     UUID paid = promotions.status(waiting.principal(), null).contract().contractId();
     assertBusiness(
         () -> promotions.withdraw(waiting.principal(), new WithdrawRequest(paid, true), null),
@@ -1288,7 +1313,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
     // 첫 결제 결과를 확인하는 중이면 대표도 운영자도 철회할 수 없다.
     paymentGateway.respondWith(PaymentStatus.VERIFYING);
-    directPayment.firstPayment(office.principal());
+    firstPayment(office.principal());
     assertThat(
             count(
                 "SELECT count(*) FROM billing_invoice WHERE office_id = ? AND status = 'VERIFYING'",
@@ -1400,7 +1425,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     publishPrices();
     Owner office = office();
     contractAndConsent(office, PlanCode.PRO);
-    directPayment.firstPayment(office.principal());
+    firstPayment(office.principal());
     long invoiceId =
         jdbcTemplate.queryForObject(
             "SELECT id FROM billing_invoice WHERE status = 'PAID'", Long.class);
@@ -1443,7 +1468,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     PromotionStatus productionStatus =
         transactionTemplate.execute(tx -> production.status(office.principal(), null));
     assertThat(productionStatus.state()).isEqualTo(State.CARD_REQUIRED);
-    assertThatThrownBy(() -> directPayment.firstPayment(office.principal()))
+    assertThatThrownBy(() -> firstPayment(office.principal()))
         .isInstanceOf(BusinessException.class);
     assertThat(paymentGateway.charges()).isEmpty();
   }
@@ -1469,7 +1494,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
           "CREATE TRIGGER test_fail_launch_paid_benefit BEFORE INSERT ON"
               + " billing_launch_paid_promotion_benefit FOR EACH ROW EXECUTE FUNCTION"
               + " test_fail_launch_paid_benefit()");
-      assertThatThrownBy(() -> directPayment.firstPayment(office.principal())).isNotNull();
+      assertThatThrownBy(() -> firstPayment(office.principal())).isNotNull();
       invoiceId = jdbcTemplate.queryForObject("SELECT id FROM billing_invoice", Long.class);
       assertThat(paymentGateway.charges()).hasSize(1);
       assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isZero();
@@ -1835,5 +1860,23 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     StaffPrincipal principal() {
       return owner.principal();
     }
+  }
+
+  private void firstPayment(StaffPrincipal principal) {
+    FirstPaymentRequest confirmation =
+        billingQueries
+            .findFlatRateTerms(principal.officeId())
+            .map(
+                terms ->
+                    new FirstPaymentRequest(
+                        terms.contractId(),
+                        terms.priceRevision(),
+                        billingQueries
+                            .findLaunchPaidPromotionTerms(principal.officeId())
+                            .filter(promotion -> !promotion.benefitRecorded())
+                            .map(promotion -> promotion.firstPaymentAmountWon())
+                            .orElse(terms.monthlyAmountWon())))
+            .orElse(null);
+    directPayment.firstPayment(principal, confirmation);
   }
 }

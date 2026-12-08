@@ -6,6 +6,8 @@ import com.sairo.be.global.error.ErrorCode;
 import jakarta.annotation.PostConstruct;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,6 +24,7 @@ public class LiveChargingGuard {
   private static final long SKIP_WARN_INTERVAL_MILLIS = Duration.ofHours(1).toMillis();
 
   private final boolean liveKey;
+  private final Set<Long> testOfficeIds;
   private final BillingProperties billingProperties;
   private final Clock clock;
   private final AtomicLong lastSkipWarnMillis = new AtomicLong(Long.MIN_VALUE);
@@ -30,14 +33,24 @@ public class LiveChargingGuard {
     this(billingProperties, tossSecretKey, "", clock);
   }
 
+  public LiveChargingGuard(
+      BillingProperties billingProperties,
+      String tossSecretKey,
+      String tossLiveSecretKey,
+      Clock clock) {
+    this(billingProperties, tossSecretKey, tossLiveSecretKey, clock, List.of());
+  }
+
   @Autowired
   public LiveChargingGuard(
       BillingProperties billingProperties,
       @Value("${sairo.toss.secret-key:}") String tossSecretKey,
       @Value("${sairo.toss.live-secret-key:}") String tossLiveSecretKey,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.billing.launch-paid-promotion-test-office-ids:}") List<Long> testOfficeIds) {
     this.billingProperties = billingProperties;
     this.clock = clock;
+    this.testOfficeIds = testOfficeIds == null ? Set.of() : Set.copyOf(testOfficeIds);
     String key = tossSecretKey == null ? "" : tossSecretKey.trim();
     String liveConfigured = tossLiveSecretKey == null ? "" : tossLiveSecretKey.trim();
     this.liveKey =
@@ -66,6 +79,23 @@ public class LiveChargingGuard {
       log.warn("청구 시작 스위치가 꺼져 있어 청구 작업을 건너뜁니다. job={}", jobName);
     }
     return true;
+  }
+
+  public boolean officeAllowed(Long officeId) {
+    return !liveKey
+        || testOfficeIds.isEmpty()
+        || (officeId != null && testOfficeIds.contains(officeId));
+  }
+
+  public void requireOfficeAllowed(Long officeId) {
+    if (!officeAllowed(officeId)) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
+  public void requireChargeAllowed(Long officeId) {
+    requireChargeAllowed();
+    requireOfficeAllowed(officeId);
   }
 
   public void requireChargeAllowed() {

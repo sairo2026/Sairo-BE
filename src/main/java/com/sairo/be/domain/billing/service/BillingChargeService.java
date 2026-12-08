@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.entity.AttemptResult;
 import com.sairo.be.domain.billing.entity.BillingChargeAttempt;
 import com.sairo.be.domain.billing.entity.BillingCustomer;
@@ -12,6 +13,8 @@ import com.sairo.be.domain.billing.repository.BillingChargeAttemptRepository;
 import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
 import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository.FlatRateTerms;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchPaidPromotionTerms;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -110,8 +113,17 @@ public class BillingChargeService {
   }
 
   public ChargeOutcome charge(Long invoiceId) {
+    return charge(invoiceId, false, null);
+  }
+
+  public ChargeOutcome chargeFirstPayment(Long invoiceId, FirstPaymentRequest request) {
+    return charge(invoiceId, true, request);
+  }
+
+  private ChargeOutcome charge(Long invoiceId, boolean firstPayment, FirstPaymentRequest request) {
     liveChargingGuard.requireChargeAllowed();
-    Prepared prepared = transactionTemplate.execute(status -> prepare(invoiceId));
+    Prepared prepared =
+        transactionTemplate.execute(status -> prepare(invoiceId, firstPayment, request));
     PaymentResult result;
     try {
       result = prepared.route().gateway().charge(prepared.command());
@@ -261,7 +273,37 @@ public class BillingChargeService {
                     })));
   }
 
-  private Prepared prepare(Long invoiceId) {
+  void requireConfirmedFirstPayment(
+      Long officeId, BillingInvoice invoice, FirstPaymentRequest request) {
+    Optional<FlatRateTerms> currentContract = queryRepository.findFlatRateTerms(officeId);
+    if (currentContract.isEmpty() && request == null) {
+      return;
+    }
+    FlatRateTerms terms =
+        currentContract.orElseThrow(() -> new BusinessException(ErrorCode.QUOTE_SUPERSEDED));
+    Optional<LaunchPaidPromotionTerms> firstPaymentPromotion =
+        LaunchPaidPromotionService.KIND.equals(terms.kind())
+            ? queryRepository
+                .findLaunchPaidPromotionTerms(officeId)
+                .filter(promotion -> !promotion.benefitRecorded())
+            : Optional.empty();
+    long expectedAmount =
+        firstPaymentPromotion
+            .map(LaunchPaidPromotionTerms::firstPaymentAmountWon)
+            .orElse(terms.monthlyAmountWon());
+    if (request == null
+        || !terms.contractId().equals(request.contractId())
+        || terms.priceRevision() != request.expectedPriceRevision()
+        || expectedAmount != request.expectedAmountWon()
+        || expectedAmount != invoice.getAmount()
+        || !InvoiceIssuer.flatRatePriceVersion(terms, firstPaymentPromotion)
+            .equals(invoice.getPriceVersion())
+        || !queryRepository.isFlatRatePaidConsent(invoice.getPurchaseConsentId())) {
+      throw new BusinessException(ErrorCode.QUOTE_SUPERSEDED);
+    }
+  }
+
+  private Prepared prepare(Long invoiceId, boolean firstPayment, FirstPaymentRequest request) {
     Long subscriptionId =
         queryRepository
             .findInvoiceSubscriptionId(invoiceId)
@@ -271,6 +313,14 @@ public class BillingChargeService {
         invoiceRepository
             .findById(invoiceId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    liveChargingGuard.requireOfficeAllowed(invoice.getOfficeId());
+    if (firstPayment) {
+      if (queryRepository.hasFlatRateContract(invoice.getOfficeId())
+          && !queryRepository.flatRateChargeOpen(invoice.getOfficeId())) {
+        throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+      }
+      requireConfirmedFirstPayment(invoice.getOfficeId(), invoice, request);
+    }
     if (queryRepository.hasLaunchTrialEntitlement(subscriptionId)
         && !queryRepository.isFlatRatePaidConsent(invoice.getPurchaseConsentId())) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
