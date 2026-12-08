@@ -744,7 +744,7 @@ class ScalePerformanceTest {
         });
   }
 
-  private record MixedSample(String kind, int status, double milliseconds) {}
+  private record MixedSample(String kind, String segment, int status, double milliseconds) {}
 
   @Test
   @Order(3)
@@ -800,7 +800,7 @@ class ScalePerformanceTest {
                         List<MixedSample> own = new ArrayList<>();
                         Thread.sleep(user * 30L);
                         for (int n = 0; n < actions; n++) {
-                          own.add(mixedRequest(cookies.get(user), memberId, user, n));
+                          own.add(mixedRequest(cookies.get(user), memberId, user, n, user % 5 == 0));
                           if (n + 1 < actions) {
                             Thread.sleep(2200L + (user * 97L + n * 193L) % 1600L);
                           }
@@ -851,6 +851,19 @@ class ScalePerformanceTest {
                     "- %s %d개, p50 %.1fms, p95 %.1fms, p99 %.1fms, %s",
                     kind, times.size(), p50, p95, p99, within ? "통과" : "목표 미달"));
           }
+          samples.stream()
+              .filter(s -> s.kind().equals("검색") && mixedSucceeded(s))
+              .collect(java.util.stream.Collectors.groupingBy(
+                  MixedSample::segment, java.util.TreeMap::new,
+                  java.util.stream.Collectors.mapping(
+                      MixedSample::milliseconds, java.util.stream.Collectors.toList())))
+              .forEach((segment, raw) -> {
+                var times = raw.stream().sorted().toList();
+                PerfReport.line(String.format(
+                    "- 검색 %s %d개, p50 %.1fms, p95 %.1fms, p99 %.1fms",
+                    segment, times.size(), percentile(times, 0.50),
+                    percentile(times, 0.95), percentile(times, 0.99)));
+              });
           if (!passed) {
             throw new AssertionError("혼합 부하 SLO 미충족");
           }
@@ -861,8 +874,9 @@ class ScalePerformanceTest {
     return sample.status() == (sample.kind().equals("등록") ? 201 : 200);
   }
 
-  private MixedSample mixedRequest(Cookie cookie, long memberId, int user, int n) {
+  private MixedSample mixedRequest(Cookie cookie, long memberId, int user, int n, boolean large) {
     int action = (user + n) % 10;
+    String segment = (action == 7 ? "고객" : "매물") + (large ? " 대형" : " 중형");
     String kind = action < 5 ? "목록" : action < 8 ? "검색" : action == 8 ? "홈" : "등록";
     MockHttpServletRequestBuilder request =
         switch (action) {
@@ -892,9 +906,9 @@ class ScalePerformanceTest {
               .andReturn()
               .getResponse()
               .getStatus();
-      return new MixedSample(kind, status, (System.nanoTime() - started) / 1_000_000.0);
+      return new MixedSample(kind, segment, status, (System.nanoTime() - started) / 1_000_000.0);
     } catch (Exception e) {
-      return new MixedSample(kind, 0, (System.nanoTime() - started) / 1_000_000.0);
+      return new MixedSample(kind, segment, 0, (System.nanoTime() - started) / 1_000_000.0);
     }
   }
 
