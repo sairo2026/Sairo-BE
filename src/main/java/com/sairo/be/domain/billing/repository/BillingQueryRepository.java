@@ -316,6 +316,8 @@ public class BillingQueryRepository {
             SELECT COALESCE((
               SELECT c.agreed AND NOT EXISTS (
                   SELECT FROM billing_flat_rate_paid_consent fp WHERE fp.purchase_consent_id = c.id)
+                AND NOT EXISTS (
+                  SELECT FROM promotion_grant pg WHERE pg.subscription_id = c.subscription_id)
               FROM subscription_purchase_consent c
               WHERE c.subscription_id = :subscription
               ORDER BY c.id DESC

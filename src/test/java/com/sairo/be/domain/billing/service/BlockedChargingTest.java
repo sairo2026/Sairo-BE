@@ -2,11 +2,16 @@ package com.sairo.be.domain.billing.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.entity.SubscriptionStatus;
 import com.sairo.be.domain.billing.repository.BillingChargeAttemptRepository;
 import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
@@ -30,6 +35,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -144,6 +150,31 @@ class BlockedChargingTest {
 
     assertThat(service.rerunWork("billing-renewal", "renewal:1:100", NOW)).isEmpty();
     assertNoRepositoryOrGatewayUse();
+  }
+
+  @Test
+  void isolatedRenewalsAndOperatorRerunsOnlySelectTheAllowedOffice() {
+    LiveChargingGuard guard =
+        new LiveChargingGuard(properties(true), "", "live_sk_example", CLOCK, false, List.of(4L));
+    BillingJobService service = jobService(guard);
+    Subscription allowed = mock(Subscription.class);
+    Subscription outside = mock(Subscription.class);
+    Subscription secondOutside = mock(Subscription.class);
+    when(allowed.getOfficeId()).thenReturn(4L);
+    when(allowed.getCurrentPeriodEnd()).thenReturn(NOW);
+    when(outside.getOfficeId()).thenReturn(5L);
+    when(secondOutside.getOfficeId()).thenReturn(6L);
+    when(subscriptionRepository.findByStatusAndCurrentPeriodEndLessThanEqual(
+            SubscriptionStatus.ACTIVE, NOW))
+        .thenReturn(List.of(outside, allowed, secondOutside));
+
+    service.runRenewals(NOW);
+
+    verify(jobRunService)
+        .runOnce(eq("billing-renewal"), eq(4L), anyString(), eq(NOW), any(Runnable.class));
+    verifyNoMoreInteractions(jobRunService);
+    when(subscriptionRepository.findById(5L)).thenReturn(Optional.of(outside));
+    assertThat(service.rerunWork("billing-renewal", "renewal:5:100", NOW)).isEmpty();
   }
 
   @Test
