@@ -105,8 +105,7 @@ jobs:
         if: ${{ env.MODE != 'current-only' }}
         env:
           SPRING_FLYWAY_TARGET: ${{ inputs.baseline_flyway_target || '19' }}
-          PERF_MIXED_USERS: ${{ inputs.mixed_users || '0' }}
-      PERF_IMPORT_ROWS: ${{ inputs.import_rows || '3000' }}
+          PERF_IMPORT_ROWS: ${{ inputs.import_rows || '3000' }}
           PERF_RESULT_DIR: build/perf-results-baseline
         run: ./gradlew perfTest --no-daemon
 
