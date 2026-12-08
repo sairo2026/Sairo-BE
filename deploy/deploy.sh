@@ -364,13 +364,16 @@ LAUNCH_ENV_LINES=$(jq -er '
          and (.launchPromotionServiceAvailableAt | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
     then .launchPromotionServiceAvailableAt
     else error("launchPromotionServiceAvailableAt must be a UTC instant") end;
-  def test_office_ids:
-    if .launchPaidPromotionTestOfficeIds == null then ""
-    elif (.launchPaidPromotionTestOfficeIds | type) == "array"
-         and (.launchPaidPromotionTestOfficeIds | length) <= 20
-         and (.launchPaidPromotionTestOfficeIds | all(type == "number" and . == floor and . > 0))
-    then (.launchPaidPromotionTestOfficeIds | map(tostring) | join(","))
-    else error("launchPaidPromotionTestOfficeIds must be at most 20 positive integers") end;
+  def test_office_ids($key):
+    if .[$key] == null then ""
+    elif (.[$key] | type) == "array"
+         and (.[$key] | length) <= 20
+         and (.[$key] | all(type == "number" and . == floor and . > 0))
+    then (.[$key] | map(tostring) | join(","))
+    else error($key + " must be at most 20 positive integers") end;
+  if allowed("publicLiveBillingEnabled") and test_office_ids("liveBillingTestOfficeIds") != ""
+  then error("publicLiveBillingEnabled conflicts with liveBillingTestOfficeIds")
+  else . end |
   "SAIRO_LAUNCH_MEMBER_SIGNUP=\(allowed("launchMemberSignup"))",
   "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
   "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",
@@ -385,7 +388,9 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=\(allowed("flatRateGeneralFirstPaidEnabled"))",
   "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=\(allowed("launchPaidPromotionEnabled"))",
   "SAIRO_BILLING_LEGACY_PURCHASE_ENABLED=\(allowed("legacyPurchaseEnabled"))",
-  "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=\(test_office_ids)",
+  "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=\(test_office_ids("launchPaidPromotionTestOfficeIds"))",
+  "SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED=\(allowed("publicLiveBillingEnabled"))",
+  "SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS=\(test_office_ids("liveBillingTestOfficeIds"))",
   "SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=\(promotion_available_at)"
 ' <<<"${APP_SECRETS_JSON}")
 SAIRO_DB_RUNTIME_SPLIT=$(jq -r '

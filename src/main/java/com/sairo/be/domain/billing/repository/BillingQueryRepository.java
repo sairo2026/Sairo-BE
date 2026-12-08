@@ -384,6 +384,23 @@ public class BillingQueryRepository {
         .single();
   }
 
+  public boolean isPaidConsentForContract(Long purchaseConsentId, UUID contractId) {
+    if (purchaseConsentId == null) {
+      return false;
+    }
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT FROM billing_flat_rate_paid_consent
+                WHERE purchase_consent_id = :consent AND contract_id = :contract)
+            """)
+        .param("consent", purchaseConsentId)
+        .param("contract", contractId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean isFlatRatePaidConsent(Long purchaseConsentId) {
     if (purchaseConsentId == null) {
       return false;

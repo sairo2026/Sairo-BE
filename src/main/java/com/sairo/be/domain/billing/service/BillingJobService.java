@@ -374,19 +374,30 @@ public class BillingJobService {
     }
     return switch (jobName) {
       case "billing-first-charge" ->
-          parts[0].equals("first-charge")
+          parts[0].equals("first-charge") && rerunOfficeAllowed(targetId)
               ? Optional.of(() -> firstCharge(targetId, now))
               : Optional.empty();
       case "billing-renewal" ->
-          parts[0].equals("renewal") ? Optional.of(() -> renew(targetId, now)) : Optional.empty();
+          parts[0].equals("renewal") && rerunOfficeAllowed(targetId)
+              ? Optional.of(() -> renew(targetId, now))
+              : Optional.empty();
       case "billing-retry" ->
           parts[0].equals("retry")
               ? invoiceRepository
                   .findById(targetId)
+                  .filter(invoice -> liveChargingGuard.officeAllowed(invoice.getOfficeId()))
                   .map(invoice -> () -> retry(invoice.getId(), invoice.getSubscriptionId()))
               : Optional.empty();
       default -> Optional.empty();
     };
+  }
+
+  private boolean rerunOfficeAllowed(long subscriptionId) {
+    return subscriptionRepository
+        .findById(subscriptionId)
+        .map(Subscription::getOfficeId)
+        .filter(liveChargingGuard::officeAllowed)
+        .isPresent();
   }
 
   /** KST 전일 승인·취소 거래의 PG 대사다. 영업일마다 한 번만 만든다. */
@@ -447,6 +458,10 @@ public class BillingJobService {
                 consentWithdrawals.record(subscription, now);
                 subscription.end(cancellation.get().getEffectiveAt());
                 subscriptionRepository.save(subscription);
+                return ChargeStart.NOT_CHARGED;
+              }
+              if (!invoiceIssuer.subscriptionChargeRouteExists(subscription)) {
+                startPrePayment(subscription, now);
                 return ChargeStart.NOT_CHARGED;
               }
               boolean newPaymentMethod =

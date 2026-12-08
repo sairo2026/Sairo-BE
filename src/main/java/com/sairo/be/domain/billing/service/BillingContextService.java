@@ -103,7 +103,6 @@ public class BillingContextService {
 
   public boolean legacyPurchaseAvailable(Subscription subscription) {
     return (legacyPurchaseEnabled
-            || subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT
             || subscription.getCurrentPeriodStart() != null
             || (subscription.getTrialStartedAt() != null
                 && queryRepository.hasSignedLegacyTrialPurchase(subscription.getId())))

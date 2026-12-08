@@ -59,12 +59,17 @@ public class InvoiceIssuer {
     return queryRepository.launchPaidPromotionApplicable(officeId, now);
   }
 
+  boolean subscriptionChargeRouteExists(Subscription subscription) {
+    return queryRepository.hasFlatRateContract(subscription.getOfficeId())
+        || context.legacyPurchaseAvailable(subscription);
+  }
+
   public Optional<BillingInvoice> issue(
       Subscription subscription, Instant periodStart, Instant periodEnd, Instant dueAt) {
     if (queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
       return issueFlatRate(subscription, periodStart, periodEnd, dueAt);
     }
-    if (queryRepository.hasLaunchTrialEntitlement(subscription.getId())
+    if (!context.legacyPurchaseAvailable(subscription)
         || promotionRepository.requiresReconciliation(subscription.getId())) {
       return Optional.empty();
     }

@@ -52,4 +52,23 @@ class BillingContextServiceLegacyPurchaseTest {
         .doesNotThrowAnyException();
     assertThatCode(() -> open.requirePaidRouteAvailable(subscription)).doesNotThrowAnyException();
   }
+
+  @Test
+  void 보존된_기존_유료_구독은_동의_경로를_유지한다() {
+    when(subscription.getCurrentPeriodStart()).thenReturn(clock.instant().minusSeconds(60));
+    BillingContextService closed = service(false);
+
+    assertThatCode(() -> closed.requireLegacyPurchaseAvailable(subscription))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
+  void 기존_체험_구독의_서명된_구매_동의를_보존한다() {
+    when(subscription.getTrialStartedAt()).thenReturn(clock.instant().minusSeconds(60));
+    when(queries.hasSignedLegacyTrialPurchase(10L)).thenReturn(true);
+    BillingContextService closed = service(false);
+
+    assertThatCode(() -> closed.requireLegacyPurchaseAvailable(subscription))
+        .doesNotThrowAnyException();
+  }
 }

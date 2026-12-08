@@ -273,11 +273,11 @@ public class BillingChargeService {
                     })));
   }
 
-  void requireConfirmedFirstPayment(
-      Long officeId, BillingInvoice invoice, FirstPaymentRequest request) {
+  Optional<ConfirmedFirstPayment> confirmFirstPaymentTerms(
+      Long officeId, FirstPaymentRequest request) {
     Optional<FlatRateTerms> currentContract = queryRepository.findFlatRateTerms(officeId);
     if (currentContract.isEmpty() && request == null) {
-      return;
+      return Optional.empty();
     }
     FlatRateTerms terms =
         currentContract.orElseThrow(() -> new BusinessException(ErrorCode.QUOTE_SUPERSEDED));
@@ -294,13 +294,24 @@ public class BillingChargeService {
     if (request == null
         || !terms.contractId().equals(request.contractId())
         || terms.priceRevision() != request.expectedPriceRevision()
-        || expectedAmount != request.expectedAmountWon()
-        || expectedAmount != invoice.getAmount()
-        || !InvoiceIssuer.flatRatePriceVersion(terms, firstPaymentPromotion)
-            .equals(invoice.getPriceVersion())
-        || !queryRepository.isFlatRatePaidConsent(invoice.getPurchaseConsentId())) {
+        || expectedAmount != request.expectedAmountWon()) {
       throw new BusinessException(ErrorCode.QUOTE_SUPERSEDED);
     }
+    return Optional.of(
+        new ConfirmedFirstPayment(
+            terms.contractId(),
+            expectedAmount,
+            InvoiceIssuer.flatRatePriceVersion(terms, firstPaymentPromotion)));
+  }
+
+  record ConfirmedFirstPayment(java.util.UUID contractId, long amount, String priceVersion) {}
+
+  boolean matchesFirstPaymentInvoice(ConfirmedFirstPayment terms, BillingInvoice invoice) {
+    return "SUBSCRIPTION".equals(invoice.getInvoiceKind())
+        && terms.amount() == invoice.getAmount()
+        && terms.priceVersion().equals(invoice.getPriceVersion())
+        && queryRepository.isPaidConsentForContract(
+            invoice.getPurchaseConsentId(), terms.contractId());
   }
 
   private Prepared prepare(Long invoiceId, boolean firstPayment, FirstPaymentRequest request) {
@@ -319,7 +330,10 @@ public class BillingChargeService {
           && !queryRepository.flatRateChargeOpen(invoice.getOfficeId())) {
         throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
       }
-      requireConfirmedFirstPayment(invoice.getOfficeId(), invoice, request);
+      var confirmed = confirmFirstPaymentTerms(invoice.getOfficeId(), request);
+      if (confirmed.isPresent() && !matchesFirstPaymentInvoice(confirmed.get(), invoice)) {
+        throw new BusinessException(ErrorCode.QUOTE_SUPERSEDED);
+      }
     }
     if (queryRepository.hasLaunchTrialEntitlement(subscriptionId)
         && !queryRepository.isFlatRatePaidConsent(invoice.getPurchaseConsentId())) {
