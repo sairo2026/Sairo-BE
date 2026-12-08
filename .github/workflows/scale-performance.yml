@@ -30,7 +30,7 @@ on:
         required: false
         default: "30"
       mixed_users:
-        description: "Paced users; 0 runs the existing baseline suite"
+        description: "활성 가상 사용자 수. 0은 기존 기준선 시험을 실행"
         required: false
         default: "0"
       import_rows:
@@ -117,6 +117,8 @@ jobs:
           if [[ "$PERF_MIXED_USERS" == "0" ]]; then
             ./gradlew perfTest --no-daemon
           else
+            export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
+            export PERF_ENFORCE=true
             ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
               --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish'
           fi
