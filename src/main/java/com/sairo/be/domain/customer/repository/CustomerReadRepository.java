@@ -268,13 +268,25 @@ public class CustomerReadRepository {
         "c.id IN (SELECT d.customer_id FROM customer_demand_condition d JOIN customer dc ON dc.id ="
             + " d.customer_id WHERE dc.office_id = :officeId UNION ALL SELECT cl.root_id FROM"
             + " closure cl JOIN customer_demand_condition d ON d.customer_id = cl.member_id)";
-    String owner = partyRole("OWNER");
     String occupant = partyRole("OCCUPANT");
     return switch (role) {
       case "DEMAND" -> " AND " + demand;
       case "OWNER" -> " AND " + indexedOwnerRole();
       case "OCCUPANT" -> " AND " + occupant;
-      default -> " AND NOT " + demand + " AND NOT " + owner + " AND NOT " + occupant;
+      default -> """
+           AND NOT EXISTS (
+               SELECT 1 FROM customer_demand_condition d WHERE d.customer_id = c.id)
+           AND NOT EXISTS (
+               SELECT 1 FROM property_owner_occupant oo WHERE oo.customer_id = c.id
+                 AND oo.office_id = :officeId AND oo.role IN ('OWNER', 'OCCUPANT'))
+           AND NOT EXISTS (
+               SELECT 1 FROM closure cl WHERE cl.root_id = c.id AND cl.member_id <> c.id
+                 AND (EXISTS (SELECT 1 FROM customer_demand_condition d
+                               WHERE d.customer_id = cl.member_id)
+                   OR EXISTS (SELECT 1 FROM property_owner_occupant oo
+                               WHERE oo.customer_id = cl.member_id
+                                 AND oo.role IN ('OWNER', 'OCCUPANT'))))
+          """;
     };
   }
 
