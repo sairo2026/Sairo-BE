@@ -262,24 +262,22 @@ public class CustomerReadRepository {
         "c.id IN (SELECT d.customer_id FROM customer_demand_condition d JOIN customer dc ON dc.id ="
             + " d.customer_id WHERE dc.office_id = :officeId UNION ALL SELECT cl.root_id FROM"
             + " closure cl JOIN customer_demand_condition d ON d.customer_id = cl.member_id)";
-    String owner = partyRole("OWNER");
-    String occupant = partyRole("OCCUPANT");
     return switch (role) {
       case "DEMAND" -> " AND " + demand;
       case "OWNER" -> " AND " + indexedOwnerRole();
-      case "OCCUPANT" -> " AND " + occupant;
-      default -> " AND NOT " + demand + " AND NOT " + owner + " AND NOT " + occupant;
+      case "OCCUPANT" -> " AND " + partyRoles("'OCCUPANT'");
+      default -> " AND NOT " + demand + " AND NOT " + partyRoles("'OWNER', 'OCCUPANT'");
     };
   }
 
-  private static String partyRole(String role) {
+  private static String partyRoles(String roles) {
     return "c.id IN (SELECT oo.customer_id FROM property_owner_occupant oo WHERE oo.office_id ="
-        + " :officeId AND oo.role = '"
-        + role
-        + "' UNION ALL SELECT cl.root_id FROM closure cl JOIN property_owner_occupant oo ON"
-        + " oo.customer_id = cl.member_id WHERE oo.role = '"
-        + role
-        + "')";
+        + " :officeId AND oo.role IN ("
+        + roles
+        + ") UNION ALL SELECT cl.root_id FROM closure cl JOIN property_owner_occupant oo ON"
+        + " oo.customer_id = cl.member_id WHERE oo.role IN ("
+        + roles
+        + "))";
   }
 
   private static String indexedOwnerRole() {
