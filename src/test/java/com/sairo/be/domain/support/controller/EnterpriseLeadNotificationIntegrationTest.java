@@ -1,6 +1,7 @@
 package com.sairo.be.domain.support.controller;
 
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
+import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
@@ -10,8 +11,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.support.service.EnterpriseLeadNotificationService;
 import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.stub.StubMailSender;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.support.DeskIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -104,15 +107,55 @@ class EnterpriseLeadNotificationIntegrationTest extends DeskIntegrationTestBase 
     assertThat(leadMailSender.sent()).isEmpty();
   }
 
-  private long submit(String company) throws Exception {
-    String body =
-        """
+  @Test
+  void 같은_문의_요청을_다시_보내도_한_번_접수하고_한_번_알린다() throws Exception {
+    String key = UUID.randomUUID().toString();
+    String body = leadBody("멱등 검증 부동산");
+    var first =
+        mockMvc
+            .perform(jsonPost("/api/enterprise-leads", body).header(IdempotentRequests.HEADER, key))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    var replay =
+        mockMvc
+            .perform(jsonPost("/api/enterprise-leads", body).header(IdempotentRequests.HEADER, key))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    assertThat(replay).isEqualTo(first);
+    assertFieldError(
+        mockMvc.perform(
+            jsonPost("/api/enterprise-leads", leadBody("다른 문의"))
+                .header(IdempotentRequests.HEADER, key)),
+        IdempotentRequests.HEADER,
+        "NOT_ALLOWED");
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM enterprise_lead", Long.class))
+        .isEqualTo(1L);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM enterprise_lead_notification", Long.class))
+        .isEqualTo(1L);
+    notifications.deliverDue();
+    notifications.deliverDue();
+    assertThat(leadMailSender.sent()).hasSize(1);
+  }
+
+  private static String leadBody(String company) {
+    return """
         {"companyName":"%s","contactName":"홍길동","contactEmail":"contact@example.com",
          "contactPhone":"010-0000-0000","branchCount":3,"expectedSeats":12,
          "migrationNeeded":true,"content":"지점 통합 도입 문의","privacyNoticeAcknowledged":true}
         """
-            .formatted(company);
-    mockMvc.perform(jsonPost("/api/enterprise-leads", body)).andExpect(status().isCreated());
+        .formatted(company);
+  }
+
+  private long submit(String company) throws Exception {
+    mockMvc
+        .perform(jsonPost("/api/enterprise-leads", leadBody(company)))
+        .andExpect(status().isCreated());
     return jdbcTemplate.queryForObject("SELECT max(id) FROM enterprise_lead", Long.class);
   }
 }

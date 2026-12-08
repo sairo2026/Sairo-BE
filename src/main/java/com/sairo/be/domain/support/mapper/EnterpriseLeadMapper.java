@@ -5,6 +5,7 @@ import com.sairo.be.domain.support.dto.response.EnterpriseLeadStatusResponse;
 import com.sairo.be.domain.support.dto.response.EnterpriseQuoteDecisionResponse;
 import com.sairo.be.domain.support.entity.EnterpriseLead;
 import com.sairo.be.domain.support.entity.EnterpriseQuote;
+import com.sairo.be.domain.support.entity.LeadStatus;
 import com.sairo.be.global.support.TimeRules;
 
 public final class EnterpriseLeadMapper {
@@ -15,10 +16,10 @@ public final class EnterpriseLeadMapper {
     return new EnterpriseLeadCreateResponse(
         lead.getId(),
         trackingKey,
-        lead.getStatus().name(),
+        LeadStatus.RECEIVED.name(),
         TimeRules.toDisplayOffset(lead.getCreatedAt()),
-        TimeRules.toDisplayOffset(lead.getUpdatedAt()),
-        lead.getVersion());
+        TimeRules.toDisplayOffset(lead.getCreatedAt()),
+        1L);
   }
 
   public static EnterpriseLeadStatusResponse toStatus(EnterpriseLead lead, EnterpriseQuote quote) {
