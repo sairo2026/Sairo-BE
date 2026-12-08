@@ -29,6 +29,10 @@ on:
       iterations:
         required: false
         default: "30"
+      mixed_users:
+        description: "활성 가상 사용자 수. 0은 기존 기준선 시험을 실행"
+        required: false
+        default: "0"
       import_rows:
         required: false
         default: "10000"
@@ -77,6 +81,7 @@ jobs:
       PERF_MID_PROPERTIES: ${{ inputs.mid_properties || '10000' }}
       PERF_MID_CUSTOMERS: ${{ inputs.mid_customers || '10000' }}
       PERF_ITERATIONS: ${{ inputs.iterations || '30' }}
+      PERF_MIXED_USERS: ${{ inputs.mixed_users || '0' }}
       PERF_IMPORT_ROWS: ${{ inputs.import_rows || '10000' }}
 
     steps:
@@ -108,7 +113,15 @@ jobs:
         if: ${{ env.MODE != 'baseline-only' }}
         env:
           PERF_RESULT_DIR: build/perf-results-current
-        run: ./gradlew perfTest --no-daemon
+        run: |
+          if [[ "$PERF_MIXED_USERS" == "0" ]]; then
+            ./gradlew perfTest --no-daemon
+          else
+            export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
+            export PERF_ENFORCE=true
+            ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
+              --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish'
+          fi
 
       - name: Table and index sizes
         if: always()
