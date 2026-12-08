@@ -19,7 +19,11 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @IntegrationTest
-@TestPropertySource(properties = "sairo.support.lead-notify-email=lead-desk@example.invalid")
+@TestPropertySource(
+    properties = {
+      "sairo.support.lead-notify-email=lead-desk@example.invalid",
+      "sairo.batch.enabled=false"
+    })
 class EnterpriseLeadNotificationIntegrationTest extends DeskIntegrationTestBase {
   @MockitoSpyBean private StubMailSender leadMailSender;
   @Autowired private EnterpriseLeadNotificationService notifications;

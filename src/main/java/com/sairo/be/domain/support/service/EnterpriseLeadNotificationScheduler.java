@@ -17,7 +17,10 @@ class EnterpriseLeadNotificationScheduler {
   }
 
   @Scheduled(fixedDelayString = "PT1M")
-  @SchedulerLock(name = "enterprise-lead-notification", lockAtMostFor = "PT5M")
+  @SchedulerLock(
+      name = "enterprise-lead-notification",
+      lockAtMostFor = "PT5M",
+      lockAtLeastFor = "PT5S")
   public void run() {
     delivery.deliverDue();
   }
