@@ -25,6 +25,18 @@ public class PropertyReadRepository {
 
   private static final String ACTIVE_OFFER_STATUSES = "('AVAILABLE','NEGOTIATING')";
 
+  private static final String LIST_COLUMNS =
+      "p.id, p.office_id, p.name, p.address, p.address_detail, p.category_id,"
+          + " c.name AS category_name, p.registration_stage, p.managing_membership_id,"
+          + " u.name AS manager_name, (u.account_status = 'WITHDRAWN') AS manager_withdrawn,"
+          + " m.withdrawn_alias_no, p.occupancy_status, p.reference_lease_end_date,"
+          + " p.reference_lease_end_source, p.memo, p.created_at, p.updated_at, p.version";
+
+  private static final String LIST_JOINS =
+      " FROM property p JOIN property_category c ON c.id = p.category_id"
+          + " LEFT JOIN office_membership m ON m.id = p.managing_membership_id"
+          + " LEFT JOIN app_user u ON u.id = m.user_id";
+
   private final JdbcClient jdbcClient;
 
   public PropertyReadRepository(JdbcClient jdbcClient) {
@@ -117,19 +129,55 @@ public class PropertyReadRepository {
     params.put("limit", limit);
     params.put("offset", offset);
     String sql =
-        "SELECT p.id, p.office_id, p.name, p.address, p.address_detail, p.category_id,"
-            + " c.name AS category_name, p.registration_stage, p.managing_membership_id,"
-            + " u.name AS manager_name, (u.account_status = 'WITHDRAWN') AS manager_withdrawn,"
-            + " m.withdrawn_alias_no, p.occupancy_status, p.reference_lease_end_date,"
-            + " p.reference_lease_end_source, p.memo, p.created_at, p.updated_at, p.version"
-            + " FROM property p JOIN property_category c ON c.id = p.category_id"
-            + " LEFT JOIN office_membership m ON m.id = p.managing_membership_id"
-            + " LEFT JOIN app_user u ON u.id = m.user_id"
+        "SELECT "
+            + LIST_COLUMNS
+            + LIST_JOINS
             + where
             + " ORDER BY "
             + orderBy(filter)
             + " LIMIT :limit OFFSET :offset";
     return jdbcClient.sql(sql).params(params).query(this::mapListRow).list();
+  }
+
+  public record PropertyPage(List<ListRow> rows, long total) {}
+
+  public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+    Map<String, Object> params = new HashMap<>();
+    String where = whereClause(officeId, filter, params);
+    params.put("limit", limit);
+    params.put("offset", offset);
+    String order = orderBy(filter);
+    String sql =
+        "WITH page AS (SELECT p.id, count(*) OVER () AS total FROM property p"
+            + where
+            + " ORDER BY "
+            + order
+            + " LIMIT :limit OFFSET :offset)"
+            + " SELECT "
+            + LIST_COLUMNS
+            + ", page.total"
+            + LIST_JOINS
+            + " JOIN page ON page.id = p.id ORDER BY "
+            + order;
+    PropertyPage page =
+        jdbcClient
+            .sql(sql)
+            .params(params)
+            .query(
+                rs -> {
+                  if (!rs.next()) {
+                    return new PropertyPage(List.of(), 0);
+                  }
+                  long total = rs.getLong("total");
+                  List<ListRow> rows = new ArrayList<>();
+                  do {
+                    rows.add(mapListRow(rs, rows.size()));
+                  } while (rs.next());
+                  return new PropertyPage(rows, total);
+                });
+    return page.rows().isEmpty() && offset > 0
+        ? new PropertyPage(List.of(), countList(officeId, filter))
+        : page;
   }
 
   private static String orderBy(ListFilter filter) {
