@@ -29,6 +29,10 @@ on:
       iterations:
         required: false
         default: "30"
+      mixed_users:
+        description: "Paced users; 0 runs the existing baseline suite"
+        required: false
+        default: "0"
       import_rows:
         required: false
         default: "10000"
@@ -77,6 +81,7 @@ jobs:
       PERF_MID_PROPERTIES: ${{ inputs.mid_properties || '10000' }}
       PERF_MID_CUSTOMERS: ${{ inputs.mid_customers || '10000' }}
       PERF_ITERATIONS: ${{ inputs.iterations || '30' }}
+      PERF_MIXED_USERS: ${{ inputs.mixed_users || '0' }}
       PERF_IMPORT_ROWS: ${{ inputs.import_rows || '10000' }}
 
     steps:
@@ -100,7 +105,8 @@ jobs:
         if: ${{ env.MODE != 'current-only' }}
         env:
           SPRING_FLYWAY_TARGET: ${{ inputs.baseline_flyway_target || '19' }}
-          PERF_IMPORT_ROWS: ${{ inputs.import_rows || '3000' }}
+          PERF_MIXED_USERS: ${{ inputs.mixed_users || '0' }}
+      PERF_IMPORT_ROWS: ${{ inputs.import_rows || '3000' }}
           PERF_RESULT_DIR: build/perf-results-baseline
         run: ./gradlew perfTest --no-daemon
 
@@ -108,7 +114,13 @@ jobs:
         if: ${{ env.MODE != 'baseline-only' }}
         env:
           PERF_RESULT_DIR: build/perf-results-current
-        run: ./gradlew perfTest --no-daemon
+        run: |
+          if [[ "$PERF_MIXED_USERS" == "0" ]]; then
+            ./gradlew perfTest --no-daemon
+          else
+            ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
+              --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish'
+          fi
 
       - name: Table and index sizes
         if: always()

@@ -744,6 +744,160 @@ class ScalePerformanceTest {
         });
   }
 
+  private record MixedSample(String kind, int status, double milliseconds) {}
+
+  @Test
+  @Order(3)
+  void mixedActiveUsers() {
+    int users = intEnv("PERF_MIXED_USERS", 0);
+    if (users == 0) {
+      return;
+    }
+    guard(
+        "mixedActiveUsers",
+        () -> {
+          int actions = Math.max(10, ITERATIONS);
+          var offices =
+              jdbc.queryForList(
+                  "SELECT s.kind, m.office_id, m.id, m.user_id FROM perf_seed_office s"
+                      + " JOIN office_membership m ON m.id = s.first_member_id ORDER BY s.office_id");
+          var large =
+              offices.stream().filter(m -> "LARGE".equals(m.get("kind"))).findFirst().orElseThrow();
+          var other = offices.stream().filter(m -> "MID".equals(m.get("kind"))).toList();
+          SessionTestSupport sessions = new SessionTestSupport(sessionRepository);
+          List<Cookie> cookies = new ArrayList<>();
+          for (int i = 0; i < users; i++) {
+            var office = i % 5 == 0 ? large : other.get(i % other.size());
+            cookies.add(
+                cookie(
+                    sessions,
+                    ((Number) office.get("user_id")).longValue(),
+                    ((Number) office.get("id")).longValue(),
+                    ((Number) office.get("office_id")).longValue(),
+                    StaffRole.OWNER));
+          }
+
+          PerfReport.section("활성 사용자 혼합 부하");
+          PerfReport.line(
+              "- 독립 세션 "
+                  + users
+                  + "개, 대형 사무소 점유 20%, 세션당 "
+                  + actions
+                  + "회, 동작 후 대기 2.2~3.8초. 목록 50%, 검색 30%, 홈 10%, 고객 등록 10%.");
+          PerfReport.line("- Spring MockMvc·격리 PostgreSQL·Redis 측정. 브라우저와 실제 네트워크 지연은 별도.");
+          long began = System.nanoTime();
+          List<MixedSample> samples = new ArrayList<>();
+          ExecutorService workers = Executors.newFixedThreadPool(users);
+          try {
+            List<Future<List<MixedSample>>> futures = new ArrayList<>();
+            for (int i = 0; i < users; i++) {
+              int user = i;
+              var office = i % 5 == 0 ? large : other.get(i % other.size());
+              long memberId = ((Number) office.get("id")).longValue();
+              futures.add(
+                  workers.submit(
+                      () -> {
+                        List<MixedSample> own = new ArrayList<>();
+                        Thread.sleep(user * 30L);
+                        for (int n = 0; n < actions; n++) {
+                          own.add(mixedRequest(cookies.get(user), memberId, user, n));
+                          if (n + 1 < actions) {
+                            Thread.sleep(2200L + (user * 97L + n * 193L) % 1600L);
+                          }
+                        }
+                        return own;
+                      }));
+            }
+            for (var future : futures) {
+              samples.addAll(future.get(6, java.util.concurrent.TimeUnit.MINUTES));
+            }
+          } finally {
+            workers.shutdownNow();
+          }
+
+          double seconds = (System.nanoTime() - began) / 1e9;
+          long success = samples.stream().filter(ScalePerformanceTest::mixedSucceeded).count();
+          var errors =
+              samples.stream()
+                  .filter(s -> !mixedSucceeded(s))
+                  .collect(
+                      java.util.stream.Collectors.groupingBy(
+                          MixedSample::status,
+                          java.util.TreeMap::new,
+                          java.util.stream.Collectors.counting()));
+          PerfReport.line(
+              String.format(
+                  "- 요청 %d개, 성공 %d개, %.1f초, %.2f RPS, 실패 상태별 %s",
+                  samples.size(), success, seconds, samples.size() / seconds, errors));
+          boolean passed =
+              samples.size() == users * actions
+                  && (samples.size() - success) < samples.size() * 0.001;
+          for (String kind : List.of("목록", "검색", "홈", "등록")) {
+            var times =
+                samples.stream()
+                    .filter(s -> kind.equals(s.kind()))
+                    .filter(ScalePerformanceTest::mixedSucceeded)
+                    .map(MixedSample::milliseconds)
+                    .sorted()
+                    .toList();
+            double p50 = times.isEmpty() ? Double.NaN : percentile(times, 0.50);
+            double p95 = times.isEmpty() ? Double.NaN : percentile(times, 0.95);
+            double p99 = times.isEmpty() ? Double.NaN : percentile(times, 0.99);
+            boolean general = kind.equals("목록") || kind.equals("홈");
+            boolean within = p95 <= (general ? 300 : 500) && (!general || p99 <= 1000);
+            passed &= within;
+            PerfReport.line(
+                String.format(
+                    "- %s %d개, p50 %.1fms, p95 %.1fms, p99 %.1fms, %s",
+                    kind, times.size(), p50, p95, p99, within ? "통과" : "목표 미달"));
+          }
+          if (!passed) {
+            throw new AssertionError("혼합 부하 SLO 미충족");
+          }
+        });
+  }
+
+  private static boolean mixedSucceeded(MixedSample sample) {
+    return sample.status() == (sample.kind().equals("등록") ? 201 : 200);
+  }
+
+  private MixedSample mixedRequest(Cookie cookie, long memberId, int user, int n) {
+    int action = (user + n) % 10;
+    String kind = action < 5 ? "목록" : action < 8 ? "검색" : action == 8 ? "홈" : "등록";
+    MockHttpServletRequestBuilder request =
+        switch (action) {
+          case 0, 1, 2 -> as("/api/properties", cookie);
+          case 3, 4 -> as("/api/customers", cookie);
+          case 5, 6 -> as("/api/properties", cookie).param("keyword", "가상매물 " + (n % 20));
+          case 7 -> as("/api/customers", cookie).param("keyword", "가상고객 12").param("role", "OTHER");
+          case 8 -> as("/api/home", cookie);
+          default ->
+              post("/api/customers")
+                  .cookie(cookie, xsrf())
+                  .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(
+                      """
+              {"isCorporation":false,"name":"합성등록 %d-%d","managingMembershipId":%d,
+               "dataSource":"합성 계측","processingBasis":"CONSENT","dataPurpose":"성능 시험",
+               "retentionUntil":"%s"}
+              """
+                          .formatted(user, n, memberId, java.time.LocalDate.now().plusYears(2)));
+        };
+    long started = System.nanoTime();
+    try {
+      int status =
+          mockMvc
+              .perform(request.with(remote("192.0.2." + (1 + user % 250))))
+              .andReturn()
+              .getResponse()
+              .getStatus();
+      return new MixedSample(kind, status, (System.nanoTime() - started) / 1_000_000.0);
+    } catch (Exception e) {
+      return new MixedSample(kind, 0, (System.nanoTime() - started) / 1_000_000.0);
+    }
+  }
+
   private static Cookie xsrf() {
     return new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE);
   }
