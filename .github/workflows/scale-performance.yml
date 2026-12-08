@@ -114,11 +114,11 @@ jobs:
         env:
           PERF_RESULT_DIR: build/perf-results-current
         run: |
+          export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
+          export PERF_ENFORCE=true
           if [[ "$PERF_MIXED_USERS" == "0" ]]; then
             ./gradlew perfTest --no-daemon
           else
-            export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
-            export PERF_ENFORCE=true
             ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
               --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish'
           fi
