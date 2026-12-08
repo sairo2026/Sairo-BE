@@ -20,6 +20,7 @@ import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingContextService;
 import com.sairo.be.domain.billing.service.BillingJobService;
+import com.sairo.be.domain.billing.service.CancellationService;
 import com.sairo.be.domain.billing.service.ConsentChecker;
 import com.sairo.be.domain.billing.service.ConsentWithdrawals;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
@@ -49,6 +50,7 @@ import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.TextCipher;
@@ -90,6 +92,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -143,6 +146,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   private static final String DIRECTIVE = "REPRESENTATIVE_DIRECTIVE_20261206";
 
   @Autowired private OffsetClock offsetClock;
+  @Autowired private CancellationService cancellationService;
+  @Autowired private StepUpState stepUpState;
   @Autowired private LaunchPaidPromotionService promotions;
   @Autowired private LaunchPaidPromotionPolicyService policies;
   @Autowired private LaunchPromotionPolicyService generalPolicies;
@@ -1416,6 +1421,69 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     }
     assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
     assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isEqualTo(1);
+  }
+
+  @Test
+  void concurrentFirstPaymentAndRenewalAfterCancellationDoNotSendExtraCharges() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    contractAndConsent(office, PlanCode.PERSONAL);
+    var terms = billingQueries.findFlatRateTerms(office.officeId()).orElseThrow();
+    FirstPaymentRequest confirmation =
+        new FirstPaymentRequest(terms.contractId(), terms.priceRevision(), 19_500L);
+
+    try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+      CountDownLatch start = new CountDownLatch(1);
+      List<Future<Boolean>> requests =
+          java.util.stream.IntStream.range(0, 2)
+              .mapToObj(
+                  index ->
+                      pool.submit(
+                          () -> {
+                            start.await();
+                            try {
+                              directPayment.firstPayment(office.principal(), confirmation);
+                              return true;
+                            } catch (BusinessException e) {
+                              assertThat(e.getErrorCode())
+                                  .isIn(ErrorCode.PAYMENT_VERIFYING, ErrorCode.INVALID_TRANSITION);
+                              return false;
+                            }
+                          }))
+              .toList();
+      start.countDown();
+      int acknowledged = 0;
+      for (Future<Boolean> request : requests) {
+        if (request.get(30, TimeUnit.SECONDS)) {
+          acknowledged++;
+        }
+      }
+      assertThat(acknowledged).isPositive();
+    }
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE subscription_id = ?",
+                office.subscriptionId()))
+        .isEqualTo(1L);
+
+    MockHttpSession session = new MockHttpSession();
+    stepUpState.grant(session);
+    var cancellation = cancellationService.cancel(office.principal(), session);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(subscriptionCurrent.current(office.principal()).nextChargeAt()).isNull();
+
+    offsetClock.advanceTo(cancellation.effectiveAt().toInstant().plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE subscription_id = ?",
+                office.subscriptionId()))
+        .isEqualTo(1L);
   }
 
   @Test
