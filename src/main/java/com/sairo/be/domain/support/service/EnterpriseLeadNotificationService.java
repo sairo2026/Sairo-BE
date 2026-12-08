@@ -37,7 +37,7 @@ public class EnterpriseLeadNotificationService {
             """
             INSERT INTO enterprise_lead_notification (lead_id, recipient)
             VALUES (:leadId, :recipient)
-            ON CONFLICT (lead_id) DO NOTHING
+            ON CONFLICT DO NOTHING
             """)
         .param("leadId", leadId)
         .param("recipient", recipient)
