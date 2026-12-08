@@ -67,6 +67,17 @@ public class PropertyReferenceService {
         .map(property -> summary(property, closedListings(List.of(propertyId))));
   }
 
+  public Map<Long, String> findNames(Long officeId, Collection<Long> propertyIds) {
+    if (propertyIds.isEmpty()) {
+      return Map.of();
+    }
+    Map<Long, String> names = new LinkedHashMap<>();
+    for (var property : propertyRepository.findNames(officeId, propertyIds)) {
+      names.put(property.getId(), property.getName());
+    }
+    return names;
+  }
+
   public Map<Long, PropertySummary> findAll(Collection<Long> propertyIds) {
     Map<Long, PropertySummary> result = new LinkedHashMap<>();
     List<Property> properties = propertyRepository.findAllById(propertyIds);

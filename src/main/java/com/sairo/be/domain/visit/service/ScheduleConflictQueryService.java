@@ -62,6 +62,8 @@ public class ScheduleConflictQueryService {
     this.propertyReferences = propertyReferences;
   }
 
+  private record VisibleHit(Long candidateId, Hit hit, boolean visible) {}
+
   public ScheduleConflictResponse conflicts(StaffPrincipal principal, Long coordinationId) {
     VisitCoordination coordination = access.view(principal, coordinationId);
     List<VisitCandidateProperty> candidates =
@@ -79,7 +81,8 @@ public class ScheduleConflictQueryService {
         requestRepository.findByCoordinationIdAndStatusOrderBySubmittedAtDescIdDesc(
             coordinationId, RequestStatus.PENDING);
     Map<Long, Optional<Boolean>> visibleCoordinations = new HashMap<>();
-    List<ScheduleConflictResponse.Conflict> result = new ArrayList<>();
+    List<VisibleHit> conflicts = new ArrayList<>();
+    Set<Long> visiblePropertyIds = new LinkedHashSet<>();
     Set<String> seen = new LinkedHashSet<>();
     for (int index = 0; index < candidates.size(); index++) {
       VisitCandidateProperty candidate = candidates.get(index);
@@ -119,23 +122,29 @@ public class ScheduleConflictQueryService {
           continue;
         }
         boolean visible = visible(principal, hit.busy(), visibleCoordinations);
-        result.add(
-            new ScheduleConflictResponse.Conflict(
-                candidate.getId(),
-                hit.kind().name(),
-                hit.busy().itemId(),
-                visible ? hit.busy().coordinationId() : null,
-                TimeRules.toDisplayOffset(hit.busy().startAt()),
-                TimeRules.toDisplayOffset(hit.busy().endAt()),
-                visible
-                    ? propertyReferences
-                        .find(hit.busy().propertyId())
-                        .map(PropertyReferenceService.PropertySummary::name)
-                        .orElse(null)
-                    : null));
+        if (visible) {
+          visiblePropertyIds.add(hit.busy().propertyId());
+        }
+        conflicts.add(new VisibleHit(candidate.getId(), hit, visible));
       }
     }
-    return new ScheduleConflictResponse(result);
+    Map<Long, String> propertyNames =
+        propertyReferences.findNames(principal.officeId(), visiblePropertyIds);
+    return new ScheduleConflictResponse(
+        conflicts.stream()
+            .map(
+                conflict -> {
+                  Hit hit = conflict.hit();
+                  return new ScheduleConflictResponse.Conflict(
+                      conflict.candidateId(),
+                      hit.kind().name(),
+                      hit.busy().itemId(),
+                      conflict.visible() ? hit.busy().coordinationId() : null,
+                      TimeRules.toDisplayOffset(hit.busy().startAt()),
+                      TimeRules.toDisplayOffset(hit.busy().endAt()),
+                      conflict.visible() ? propertyNames.get(hit.busy().propertyId()) : null);
+                })
+            .toList());
   }
 
   private boolean visible(
