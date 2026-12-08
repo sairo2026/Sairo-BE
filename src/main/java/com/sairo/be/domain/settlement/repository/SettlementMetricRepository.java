@@ -416,6 +416,32 @@ public class SettlementMetricRepository {
     return counts;
   }
 
+  public record DetailPage(List<Map<String, Object>> items, long total) {}
+
+  private record CountedItem(Map<String, Object> item, long total) {}
+
+  public DetailPage signedContracts(SettlementWindow window, int limit, long offset) {
+    SettlementMetric metric = SettlementMetric.contractSignedCount;
+    Definition definition = DEFINITIONS.get(metric);
+    List<CountedItem> page =
+        bind(
+                jdbcClient.sql(
+                    "SELECT x.*, count(*) OVER () AS total_rows FROM ("
+                        + definition.sql()
+                        + ") x ORDER BY "
+                        + definition.order()
+                        + " LIMIT :limit OFFSET :offset"),
+                window)
+            .param("limit", limit)
+            .param("offset", offset)
+            .query((rs, rowNum) -> new CountedItem(toItem(rs), rs.getLong("total_rows")))
+            .list();
+    if (page.isEmpty()) {
+      return new DetailPage(List.of(), offset == 0 ? 0 : countRows(metric, window));
+    }
+    return new DetailPage(page.stream().map(CountedItem::item).toList(), page.getFirst().total());
+  }
+
   public long countRows(SettlementMetric metric, SettlementWindow window) {
     Definition definition = DEFINITIONS.get(metric);
     Long value =
@@ -458,7 +484,7 @@ public class SettlementMetricRepository {
     Map<String, Object> item = new LinkedHashMap<>();
     for (int index = 1; index <= meta.getColumnCount(); index++) {
       String column = meta.getColumnLabel(index);
-      if (column.equals("net_amount")) {
+      if (column.equals("net_amount") || column.equals("total_rows")) {
         continue;
       }
       item.put(camel(column), value(rs.getObject(index)));

@@ -206,6 +206,48 @@ class SettlementIntegrationTest extends VisitOutcomeTestBase {
   }
 
   @Test
+  void 체결_계약_상세는_페이지_경계를_넘어도_사무소의_정확한_총계를_유지한다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long property = createProperty(cookie, "체결 계약 페이지 매물", categoryIdOf("APARTMENT"));
+    long first = 0;
+    long last = 0;
+    for (int i = 0; i < 26; i++) {
+      last =
+          contract(
+              owner.office().getId(), property, owner.membership().getId(), "SALE", null, null);
+      if (i == 0) {
+        first = last;
+      }
+    }
+
+    String url = "/api/settlements/" + thisMonth() + "/details?metric=contractSignedCount&size=25";
+    mockMvc
+        .perform(authedGet(url + "&page=0", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(26))
+        .andExpect(jsonPath("$.items.length()").value(25))
+        .andExpect(jsonPath("$.items[0].contractId").value(first))
+        .andExpect(jsonPath("$.items[0].totalRows").doesNotExist());
+    mockMvc
+        .perform(authedGet(url + "&page=1", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(26))
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].contractId").value(last));
+    mockMvc
+        .perform(authedGet(url + "&page=2", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(26))
+        .andExpect(jsonPath("$.items").isEmpty());
+    mockMvc
+        .perform(authedGet(url, cookieOf(newStaff(OfficeMembershipRole.OWNER))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(0))
+        .andExpect(jsonPath("$.items").isEmpty());
+  }
+
+  @Test
   void 현재_달_결산은_사건으로_계산하고_상세와_내보내기가_같은_조건이며_다른_사무소는_보이지_않는다() throws Exception {
     TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
     TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
