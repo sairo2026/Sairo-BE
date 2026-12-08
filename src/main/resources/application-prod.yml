@@ -82,6 +82,7 @@ sairo:
     kakao-key-encryption-secret: ${AUTH_KAKAO_KEY_ENCRYPTION_SECRET}
   billing:
     charging-started: ${SAIRO_BILLING_CHARGING_STARTED:false}
+    legacy-purchase-enabled: ${SAIRO_BILLING_LEGACY_PURCHASE_ENABLED:false}
     key-encryption-secret: ${BILLING_KEY_ENCRYPTION_SECRET}
 
 app:

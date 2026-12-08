@@ -309,6 +309,26 @@ public class BillingQueryRepository {
         .single();
   }
 
+  public boolean hasSignedLegacyTrialPurchase(long subscriptionId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT COALESCE((
+              SELECT c.agreed AND NOT EXISTS (
+                  SELECT FROM billing_flat_rate_paid_consent fp WHERE fp.purchase_consent_id = c.id)
+                AND NOT EXISTS (
+                  SELECT FROM promotion_grant pg WHERE pg.subscription_id = c.subscription_id)
+              FROM subscription_purchase_consent c
+              WHERE c.subscription_id = :subscription
+              ORDER BY c.id DESC
+              LIMIT 1
+            ), false)
+            """)
+        .param("subscription", subscriptionId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean hasFlatRateContract(long officeId) {
     return jdbcClient
         .sql(
@@ -360,6 +380,23 @@ public class BillingQueryRepository {
                 + " pc.purchase_consent_id = :consent"
                 + " AND billing_launch_paid_promotion_withdrawn(pc.contract_id))")
         .param("consent", purchaseConsentId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean isPaidConsentForContract(Long purchaseConsentId, UUID contractId) {
+    if (purchaseConsentId == null) {
+      return false;
+    }
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT FROM billing_flat_rate_paid_consent
+                WHERE purchase_consent_id = :consent AND contract_id = :contract)
+            """)
+        .param("consent", purchaseConsentId)
+        .param("contract", contractId)
         .query(Boolean.class)
         .single();
   }
