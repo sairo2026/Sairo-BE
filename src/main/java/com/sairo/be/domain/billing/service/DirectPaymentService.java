@@ -14,6 +14,7 @@ import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingChargeService.ChargeOutcome;
+import com.sairo.be.domain.billing.service.BillingChargeService.ConfirmedFirstPayment;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -85,10 +86,7 @@ public class DirectPaymentService {
               if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT) {
                 throw new BusinessException(ErrorCode.INVALID_TRANSITION);
               }
-              BillingInvoice invoice = prepareInvoice(subscription);
-              chargeService.requireConfirmedFirstPayment(
-                  subscription.getOfficeId(), invoice, request);
-              return invoice.getId();
+              return prepareInvoice(subscription, true, request).getId();
             });
     return respond(principal.officeId(), chargeService.chargeFirstPayment(invoiceId, request));
   }
@@ -110,7 +108,7 @@ public class DirectPaymentService {
               if (!pastDue && !returnPeriod) {
                 throw new BusinessException(ErrorCode.INVALID_TRANSITION);
               }
-              return prepareInvoice(subscription).getId();
+              return prepareInvoice(subscription, false, null).getId();
             });
     return respond(principal.officeId(), chargeService.charge(invoiceId));
   }
@@ -126,7 +124,8 @@ public class DirectPaymentService {
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
-  private BillingInvoice prepareInvoice(Subscription subscription) {
+  private BillingInvoice prepareInvoice(
+      Subscription subscription, boolean firstPayment, FirstPaymentRequest request) {
     context.requirePaidRouteAvailable(subscription);
     if (!invoiceRepository
         .findBySubscriptionIdAndStatusIn(subscription.getId(), IN_PROGRESS)
@@ -141,8 +140,19 @@ public class DirectPaymentService {
     if (!hasKey) {
       throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
     }
+    Optional<ConfirmedFirstPayment> confirmed =
+        firstPayment
+            ? chargeService.confirmFirstPaymentTerms(subscription.getOfficeId(), request)
+            : Optional.empty();
+    List<BillingInvoice> unpaid =
+        invoiceRepository.findBySubscriptionIdAndStatusIn(subscription.getId(), UNPAID);
+
+    if (confirmed.isPresent()) {
+      cancelSupersededFirstPaymentInvoices(unpaid, confirmed.get());
+    }
     Optional<BillingInvoice> reusable =
-        invoiceRepository.findBySubscriptionIdAndStatusIn(subscription.getId(), UNPAID).stream()
+        unpaid.stream()
+            .filter(BillingInvoice::isUnpaid)
             .max(
                 (first, second) ->
                     first.getBillingPeriodEnd().compareTo(second.getBillingPeriodEnd()));
@@ -156,6 +166,16 @@ public class DirectPaymentService {
     return invoiceIssuer
         .issue(subscription, now, BillingPeriods.boundary(now, 1), now)
         .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED));
+  }
+
+  private void cancelSupersededFirstPaymentInvoices(
+      List<BillingInvoice> unpaid, ConfirmedFirstPayment terms) {
+    for (BillingInvoice invoice : unpaid) {
+      if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())
+          && !chargeService.matchesFirstPaymentInvoice(terms, invoice)) {
+        invoice.markCancelled();
+      }
+    }
   }
 
   private SubscriptionStateResponse respond(Long officeId, ChargeOutcome outcome) {

@@ -86,6 +86,8 @@ sairo:
     flat-rate-general-first-paid-enabled: ${SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED:false}
     launch-paid-promotion-enabled: ${SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED:false}
     launch-paid-promotion-test-office-ids: ${SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS:}
+    public-live-billing-enabled: ${SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED:false}
+    live-billing-test-office-ids: ${SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS:}
     # 확정 가격과 다른 기존 좌석 요금표 구매 경로다. 운영은 배포 스크립트가 비밀 설정(없으면 닫힘)으로 정하고 개발과 시험은 열려 있다.
     legacy-purchase-enabled: ${SAIRO_BILLING_LEGACY_PURCHASE_ENABLED:true}
     launch-promotion-service-available-at: ${SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT:}
