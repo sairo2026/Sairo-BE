@@ -98,7 +98,10 @@ public class BillingContextService {
   }
 
   public boolean legacyPurchaseAvailable(Subscription subscription) {
-    return (legacyPurchaseEnabled || subscription.getCurrentPeriodStart() != null)
+    return (legacyPurchaseEnabled
+            || subscription.getCurrentPeriodStart() != null
+            || (subscription.getTrialStartedAt() != null
+                && queryRepository.hasSignedLegacyTrialPurchase(subscription.getId())))
         && !queryRepository.hasLaunchTrialEntitlement(subscription.getId())
         && !queryRepository.hasFlatRateContract(subscription.getOfficeId());
   }

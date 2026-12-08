@@ -25,6 +25,7 @@ public class LiveChargingGuard {
 
   private final boolean liveKey;
   private final Set<Long> testOfficeIds;
+  private final boolean publicLiveBillingEnabled;
   private final BillingProperties billingProperties;
   private final Clock clock;
   private final AtomicLong lastSkipWarnMillis = new AtomicLong(Long.MIN_VALUE);
@@ -38,7 +39,7 @@ public class LiveChargingGuard {
       String tossSecretKey,
       String tossLiveSecretKey,
       Clock clock) {
-    this(billingProperties, tossSecretKey, tossLiveSecretKey, clock, List.of());
+    this(billingProperties, tossSecretKey, tossLiveSecretKey, clock, false, List.of());
   }
 
   @Autowired
@@ -47,9 +48,11 @@ public class LiveChargingGuard {
       @Value("${sairo.toss.secret-key:}") String tossSecretKey,
       @Value("${sairo.toss.live-secret-key:}") String tossLiveSecretKey,
       Clock clock,
-      @Value("${sairo.billing.launch-paid-promotion-test-office-ids:}") List<Long> testOfficeIds) {
+      @Value("${sairo.billing.public-live-billing-enabled:false}") boolean publicLiveBillingEnabled,
+      @Value("${sairo.billing.live-billing-test-office-ids:}") List<Long> testOfficeIds) {
     this.billingProperties = billingProperties;
     this.clock = clock;
+    this.publicLiveBillingEnabled = publicLiveBillingEnabled;
     this.testOfficeIds = testOfficeIds == null ? Set.of() : Set.copyOf(testOfficeIds);
     String key = tossSecretKey == null ? "" : tossSecretKey.trim();
     String liveConfigured = tossLiveSecretKey == null ? "" : tossLiveSecretKey.trim();
@@ -82,9 +85,12 @@ public class LiveChargingGuard {
   }
 
   public boolean officeAllowed(Long officeId) {
-    return !liveKey
-        || testOfficeIds.isEmpty()
-        || (officeId != null && testOfficeIds.contains(officeId));
+    if (!liveKey) {
+      return true;
+    }
+    return testOfficeIds.isEmpty()
+        ? publicLiveBillingEnabled && officeId != null
+        : officeId != null && testOfficeIds.contains(officeId);
   }
 
   public void requireOfficeAllowed(Long officeId) {

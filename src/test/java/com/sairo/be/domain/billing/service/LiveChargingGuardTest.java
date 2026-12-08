@@ -109,7 +109,7 @@ class LiveChargingGuardTest {
   void isolatedLiveTrialAdmitsOnlyTheConfiguredOffice() {
     LiveChargingGuard guard =
         new LiveChargingGuard(
-            properties(true), "test_sk_example", "live_sk_example", CLOCK, List.of(4L));
+            properties(true), "test_sk_example", "live_sk_example", CLOCK, false, List.of(4L));
 
     guard.requireChargeAllowed(4L);
     assertThatThrownBy(() -> guard.requireChargeAllowed(5L))
@@ -117,6 +117,10 @@ class LiveChargingGuardTest {
         .extracting("errorCode")
         .isEqualTo(ErrorCode.FEATURE_NOT_OPEN);
     assertThat(guard.officeAllowed(null)).isFalse();
-    assertThat(guard(true, "live_sk_example").officeAllowed(5L)).isTrue();
+    assertThat(guard(true, "live_sk_example").officeAllowed(4L)).isFalse();
+    assertThat(
+            new LiveChargingGuard(properties(true), "", "live_sk_example", CLOCK, true, List.of())
+                .officeAllowed(5L))
+        .isTrue();
   }
 }
