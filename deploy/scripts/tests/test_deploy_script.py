@@ -827,6 +827,42 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn(f"SAIRO_CLIENT_IP_EDGE_TOKEN={token}", lines)
         self.assertEqual(sum(line.startswith("SAIRO_OPS_ALERT_EMAIL=") for line in lines), 1)
 
+    def test_support_lead_notify_email_is_delivered_to_app_env(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "supportLeadNotifyEmail": "lead-desk@example.invalid"},
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertEqual(
+            sum(line == "SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL=lead-desk@example.invalid" for line in lines),
+            1,
+        )
+
+    def test_missing_support_lead_notify_email_is_not_written(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(
+            any(line.startswith("SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL") for line in self.read_env_lines())
+        )
+
+    def test_invalid_support_lead_notify_email_stops_the_deploy(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "supportLeadNotifyEmail": "not-an-email"}
+        )
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("supportLeadNotifyEmail must be a single email address", result.stderr)
     def test_missing_ops_alert_email_is_not_written(self):
         self.set_healthy(NEW_TAG)
 
