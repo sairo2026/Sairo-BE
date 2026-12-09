@@ -996,6 +996,7 @@ class ScalePerformanceTest {
             "phase", "격리 HTTP 100세션 동시",
             "device", env("PERF_BROWSER_DEVICE", "Desktop Chrome"),
             "durationMs", 60000,
+            "navigationMode", "client",
             "thinkMs", 1500,
             "tenants", List.of(browserFixture(large, cookies.get(0)), browserFixture(medium, cookies.get(1))));
     Files.writeString(scratch, new ObjectMapper().writeValueAsString(setup));

@@ -143,6 +143,47 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
       }
     }
 
+    async function clientNavigation(name) {
+      const outcome = {
+        at: new Date().toISOString(), tenant: tenant.kind, device, route: name,
+        operation: "client-navigation",
+      };
+      results.push(outcome);
+      const endpoint = "/api/" + name;
+      let apiResponse;
+      const onResponse = response => {
+        const url = new URL(response.url());
+        if (url.origin === origin && url.pathname === endpoint && !url.searchParams.get("keyword")) {
+          apiResponse = response;
+        }
+      };
+      page.on("response", onResponse);
+      const started = performance.now();
+      try {
+        const trial = await page.evaluate(() => performance.timeOrigin);
+        const link = page.locator('a[href="/' + name + '"]').filter({visible:true}).first();
+        await link.click({ timeout });
+        await page.waitForURL(url => url.origin === origin && url.pathname === "/" + name, { timeout });
+        const list = page.getByRole("table", { name: ui[name].table });
+        await list.locator('tbody a[href^="/' + name + '/"]').first().waitFor({ timeout });
+        outcome.visibleMs = +(performance.now() - started).toFixed(1);
+        const documentOrigin = await page.evaluate(() => performance.timeOrigin);
+        assert.equal(documentOrigin, trial, "앱 내부 이동 대상에서 문서가 다시 로드됐습니다");
+        outcome.documentReused = true;
+        outcome.networkRequestObserved = Boolean(apiResponse);
+        if (apiResponse) {
+          outcome.http = apiResponse.status();
+          const request = apiResponse.request();
+          const { requestStart, responseEnd } = request.timing();
+          if (requestStart >= 0 && responseEnd >= requestStart) outcome.httpMs = responseEnd - requestStart;
+        }
+      } catch (error) {
+        outcome.error = error.name;
+      } finally {
+        page.off("response", onResponse);
+      }
+    }
+
     diagnostic.stage = "업무 화면 예열";
     for (const [name] of Object.entries(tenant.queries)) {
       await page.goto(origin + "/" + name, { waitUntil: "domcontentloaded", timeout: 45000 });
@@ -156,9 +197,12 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
     do {
       for (const [name, queries] of Object.entries(tenant.queries)) {
         assert.ok(ui[name] && Array.isArray(queries) && queries.length >= 2, "소량·대량 공통 검색어");
-        await measurement(name, "navigation", { minimum: tenant.counts[name] }, () =>
-          page.goto(origin + "/" + name, { waitUntil: "domcontentloaded", timeout }),
-        );
+        if (config.navigationMode === "client") await clientNavigation(name);
+        else {
+          await measurement(name, "navigation", { minimum: tenant.counts[name] }, () =>
+            page.goto(origin + "/" + name, { waitUntil: "domcontentloaded", timeout }),
+          );
+        }
         for (const raw of queries) {
           const expected = typeof raw === "string" ? { term: raw } : raw;
           assert.ok(typeof expected.term === "string" && expected.term.trim());
@@ -221,14 +265,14 @@ async function main() {
         const values = rows.map(row => row[key]).filter(Number.isFinite).sort((a, b) => a - b);
         return { samples: values.length, p50: percentile(values, 0.50), p95: percentile(values, 0.95), p99: percentile(values, 0.99) };
       };
-      return { group, errors: rows.filter(row => row.http !== 200 || row.error).length, http: stat("httpMs"), display: stat("visibleMs") };
+      return { group, errors: rows.filter(row => (!row.documentReused && row.http !== 200) || row.error || (row.http && row.http !== 200)).length, http: stat("httpMs"), display: stat("visibleMs") };
     });
     await writeFile(output, JSON.stringify({
       feSha: config.feSha, beSha: config.beSha, phase: config.phase,
       utc: new Date().toISOString(), device, browser: browser.version(), thinkMs: config.thinkMs,
       diagnostics, failures, aggregates, results,
     }, null, 2));
-    if (failures.length || !results.length || results.some(row => row.http !== 200 || row.error)) process.exitCode = 1;
+    if (failures.length || !results.length || results.some(row => (!row.documentReused && row.http !== 200) || row.error || (row.http && row.http !== 200))) process.exitCode = 1;
   } finally {
     await browser.close();
   }
