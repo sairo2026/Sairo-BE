@@ -42,6 +42,7 @@ jobs:
       PERF_ITERATIONS: "90"
       PERF_MIXED_USERS: "100"
       PERF_MIXED_HTTP: "true"
+      PERF_ENFORCE: "true"
       PERF_MIXED_IMPORT: "true"
       PERF_IMPORT_ROWS: "10000"
 
