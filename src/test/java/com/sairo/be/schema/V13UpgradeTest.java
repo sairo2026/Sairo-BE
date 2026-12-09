@@ -3,6 +3,8 @@ package com.sairo.be.schema;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -13,6 +15,7 @@ import java.util.List;
 import java.util.TreeSet;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -70,6 +73,69 @@ class V13UpgradeTest {
     }
   }
 
+  @Test
+  void advancesFromV63ThroughV64AndV65AndKeepsExistingLeadCompatible(
+      @TempDir Path previousMigrations) throws Exception {
+    flyway("63").migrate();
+    try (var migrations = Files.list(Path.of("src/main/resources/db/migration"))) {
+      for (Path migration : migrations.toList()) {
+        String name = migration.getFileName().toString();
+        if (name.matches("V[0-9]+__.*")
+            && Integer.parseInt(name.substring(1, name.indexOf("__"))) <= 63) {
+          Files.copy(migration, previousMigrations.resolve(name));
+        }
+      }
+    }
+    try (Connection conn = connect(); Statement sql = conn.createStatement()) {
+      sql.execute("CREATE ROLE sairo_member_runtime NOLOGIN");
+      sql.execute("CREATE ROLE sairo_operator_runtime NOLOGIN");
+      sql.execute(
+          """
+          INSERT INTO enterprise_lead
+            (company_name, contact_name, contact_phone, contact_email, branch_count, expected_seats,
+             migration_needed, content, tracking_key_hash, status)
+          VALUES ('V63 synthetic office', 'Synthetic contact', '010-0000-0000', 'lead@example.com',
+                  1, 3, false, 'Isolated migration fixture', repeat('a', 64), 'RECEIVED')
+          """);
+      String original = text(conn, "SELECT md5(to_jsonb(l)::text) FROM enterprise_lead l");
+      assertThat(flyway("64").migrate().migrationsExecuted).isEqualTo(1);
+      assertThat(publicTables(conn))
+          .contains("visit_contact_record")
+          .doesNotContain("enterprise_lead_notification");
+      assertThat(flyway("65").migrate().migrationsExecuted).isEqualTo(1);
+      assertThat(text(conn, "SELECT md5(to_jsonb(l)::text) FROM enterprise_lead l"))
+          .isEqualTo(original);
+      assertThat(count(conn, "SELECT count(*) FROM enterprise_lead_notification")).isZero();
+
+      sql.execute(Files.readString(Path.of("deploy/db-runtime/apply-v65.sql")));
+      assertThat(
+              text(
+                  conn,
+                  """
+                  SELECT concat_ws(':',
+                       has_table_privilege('sairo_member_runtime', 'enterprise_lead_notification', 'INSERT'),
+                       has_table_privilege('sairo_member_runtime', 'enterprise_lead_notification', 'SELECT'),
+                       has_table_privilege('sairo_operator_runtime', 'enterprise_lead_notification', 'UPDATE'),
+                       has_table_privilege('sairo_operator_runtime', 'enterprise_lead_notification', 'INSERT'))
+                  """))
+          .isEqualTo("true:false:true:false");
+
+      Flyway previous =
+          Flyway.configure()
+              .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
+              .locations("filesystem:" + previousMigrations.toAbsolutePath())
+              .load();
+      assertThatCode(previous::validate).doesNotThrowAnyException();
+      assertThat(text(conn, "SELECT status FROM enterprise_lead")).isEqualTo("RECEIVED");
+      assertThat(
+              text(
+                  conn,
+                  "SELECT string_agg(version, ',' ORDER BY installed_rank) FROM flyway_schema_history"
+                      + " WHERE version IN ('63', '64', '65') AND success"))
+          .isEqualTo("63,64,65");
+    }
+  }
+
   private TreeSet<String> publicTables(Connection conn) throws Exception {
     TreeSet<String> tables = new TreeSet<>();
     try (PreparedStatement ps =
@@ -120,7 +186,7 @@ class V13UpgradeTest {
 
     try (Connection conn = connect()) {
       TreeSet<String> tables = publicTables(conn);
-      assertThat(tables).hasSize(168);
+      assertThat(tables).hasSize(170);
       assertThat(tables)
           .contains(
               "visit_request",
@@ -149,7 +215,8 @@ class V13UpgradeTest {
               "billing_launch_paid_promotion_claim",
               "billing_launch_paid_promotion_benefit",
               "billing_launch_paid_promotion_withdrawal",
-              "billing_launch_paid_promotion_benefit_failure")
+              "billing_launch_paid_promotion_benefit_failure",
+              "enterprise_lead_notification")
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
       assertThat(
@@ -159,9 +226,9 @@ class V13UpgradeTest {
                       + " t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND"
                       + " t.table_type = 'BASE TABLE' WHERE c.table_schema = 'public' AND"
                       + " c.table_name <> 'flyway_schema_history'"))
-          .isEqualTo(2030);
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(168);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(415);
+          .isEqualTo(2050);
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(170);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(419);
     }
   }
 
@@ -366,7 +433,7 @@ class V13UpgradeTest {
     flyway("latest").migrate();
 
     try (Connection conn = connect()) {
-      assertThat(publicTables(conn)).hasSize(168);
+      assertThat(publicTables(conn)).hasSize(170);
 
       assertThat(count(conn, "SELECT count(*) FROM terms_agreement")).isEqualTo(1);
       assertThat(text(conn, "SELECT consent_path FROM terms_agreement")).isEqualTo("UNKNOWN");
