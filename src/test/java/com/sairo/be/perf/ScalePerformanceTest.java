@@ -44,6 +44,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.core.env.Environment;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.support.EncodedResource;
 import org.springframework.http.MediaType;
@@ -92,6 +93,7 @@ class ScalePerformanceTest {
   @Autowired SessionRepository sessionRepository;
   @Autowired PublicLinkTokenGenerator tokenGenerator;
   @Autowired InMemoryObjectStorage objectStorage;
+  @Autowired Environment environment;
   @LocalServerPort int httpPort;
   private final HttpClient http =
       HttpClient.newBuilder()
@@ -826,6 +828,12 @@ class ScalePerformanceTest {
               250,
               TimeUnit.MILLISECONDS);
           boolean withImport = Boolean.parseBoolean(env("PERF_MIXED_IMPORT", "false"));
+          long importPause =
+              environment.getProperty("sairo.migration.chunk-pause-millis", Long.class, 0L);
+          if (importPause != intEnv("PERF_EXPECTED_IMPORT_PAUSE_MS", 0)) {
+            throw new IllegalStateException("격리 작업의 이전 페이싱 설정이 예상값과 다릅니다.");
+          }
+          PerfReport.line("- 100행 저장 단위 대기 " + importPause + "ms");
           long began = System.nanoTime();
           long requestNanos;
           List<MixedSample> samples = new ArrayList<>();

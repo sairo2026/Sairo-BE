@@ -120,7 +120,7 @@ jobs:
 
       - name: Verify frozen integration backend for measurement
         env:
-          FROZEN_BE_SHA: dd11e70834746ebde2f9ccb4e4e0e4af5adda0db
+          FROZEN_BE_SHA: 4abecbe73a43bc893241e18db41f1e99690a5f46
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$FROZEN_BE_SHA"
@@ -146,7 +146,8 @@ jobs:
           if [[ "$PERF_MIXED_USERS" == "0" ]]; then
             ./gradlew perfTest --no-daemon
           else
-            export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
+            export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true},"migration":{"chunk-pause-millis":300}}}'
+            export PERF_EXPECTED_IMPORT_PAUSE_MS=300
             export PERF_ENFORCE=true
             mkdir -p "$PERF_RESULT_DIR"
             PGHOST=localhost PGUSER=postgres PGDATABASE=sairo PGAPPNAME=sairo-perf-wait-sampler \
