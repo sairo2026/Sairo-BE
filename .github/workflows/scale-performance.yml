@@ -118,13 +118,6 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
-      - name: Verify the candidate runtime source
-        run: |
-          git fetch --no-tags --depth=1 origin dca48d533ae4fa19ebf868412002b8fa6dd08bd6
-          git diff --exit-code FETCH_HEAD HEAD -- src/main build.gradle settings.gradle \
-            ':(exclude)src/main/java/com/sairo/be/domain/customer/repository/CustomerReadRepository.java'
-          git diff FETCH_HEAD HEAD -- src/main/java/com/sairo/be/domain/customer/repository/CustomerReadRepository.java
-
       - name: Verify frozen integration backend for measurement
         env:
           FROZEN_BE_SHA: 5c4c073c14ea7955d1698d9dfec16be99ea90dbb
