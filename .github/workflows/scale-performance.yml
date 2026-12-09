@@ -94,8 +94,8 @@ jobs:
       PERF_MIXED_USERS: ${{ inputs.mixed_users || '0' }}
       PERF_MIXED_HTTP: ${{ inputs.mixed_http || 'false' }}
       PERF_BROWSER_DEVICE: ${{ inputs.browser_device }}
-      PERF_BROWSER_BE_SHA: 466c867cd4a9cc1ecb4a4876d0d2348a180fc521
-      PERF_BROWSER_FE_SHA: 1b52fc1b605eafe025b1568016f801d687a74911
+      PERF_BROWSER_BE_SHA: bf5db66493b025942edfa84f80a3fb35334c872a
+      PERF_BROWSER_FE_SHA: 78706d0c7c03b76f249ec93b3dcf5c484ad59b39
       PERF_HTTP_PORT: "18089"
       FRONTEND_BASE_URL: http://127.0.0.1:3100
       PERF_IMPORT_ROWS: ${{ inputs.import_rows || '10000' }}

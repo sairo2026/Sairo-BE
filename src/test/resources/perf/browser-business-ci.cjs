@@ -98,41 +98,94 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
       await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
     }
 
+    const knownResults = new Map();
+
+    function displayedResult({ caption, path, hrefs, count, empty }) {
+      const table = Array.from(document.querySelectorAll("table"))
+        .find(element => element.caption?.textContent === caption);
+      if (!table || table.closest('[aria-busy="true"]')) return false;
+      const visibleHrefs = Array.from(new Set(Array.from(table.querySelectorAll("tbody a[href]"))
+        .map(link => link.getAttribute("href"))
+        .filter(href => href.startsWith(path))));
+      const countText = "총 " + count.toLocaleString("ko-KR") + "건";
+      const resultCountVisible = Array.from(document.querySelectorAll("p"))
+        .some(element => element.textContent === countText && element.getClientRects().length);
+      const emptyVisible = hrefs.length > 0 || Array.from(document.querySelectorAll("p"))
+        .some(element => element.textContent.includes(empty) && element.getClientRects().length);
+      return resultCountVisible && emptyVisible && JSON.stringify(visibleHrefs) === JSON.stringify(hrefs);
+    }
+
     async function measurement(name, operation, expected, perform) {
       const outcome = { at: new Date().toISOString(), tenant: tenant.kind, device, route: name, operation };
       results.push(outcome);
       const { input, table, id, empty } = ui[name];
-      const response = page.waitForResponse((res) => {
-        const url = new URL(res.url());
-        return res.request().method() === "GET" && url.origin === origin && url.pathname === "/api/" + name &&
+      const key = JSON.stringify([name, expected.term || "", expected.params ?? {}]);
+      const cached = expected.term ? knownResults.get(key) : undefined;
+      const alreadyVisible = cached && await page.evaluate(displayedResult, cached);
+      let requestObserved = false;
+      const fits = (request) => {
+        const url = new URL(request.url());
+        return request.method() === "GET" && url.origin === origin && url.pathname === "/api/" + name &&
           (url.searchParams.get("keyword") || "") === (expected.term || "") &&
-          Object.entries(expected.params ?? {}).every(([key, value]) => url.searchParams.get(key) === String(value));
-      }, { timeout });
+          Object.entries(expected.params ?? {}).every(([name, value]) => url.searchParams.get(name) === String(value));
+      };
+      const onRequest = request => {
+        if (fits(request)) requestObserved = true;
+      };
+      page.on("request", onRequest);
+      let acceptResponse;
+      const response = new Promise(resolve => { acceptResponse = resolve; });
+      const onResponse = received => { if (fits(received.request())) acceptResponse(received); };
+      page.on("response", onResponse);
+      let deadline;
+      let phase = "검색 동작";
       const started = performance.now();
       try {
-        const [received] = await Promise.all([response, perform(page.getByRole("searchbox", { name: input }))]);
-        outcome.http = received.status();
-        if (!received.ok()) return;
-        const body = await received.json();
-        assert.ok(Array.isArray(body.items) && Number.isInteger(body.totalElements), "서버 페이지 응답");
-        if (expected.minimum !== undefined) assert.ok(body.totalElements >= expected.minimum, "합성 시드의 전체 건수");
-        if (expected.total !== undefined) assert.equal(body.totalElements, expected.total, "검색 예상 결과 건수");
-        const list = page.getByRole("table", { name: table });
-        if (body.items.length) {
-          for (const item of body.items.slice(0, 3)) {
-            const idPath = "/" + name + "/" + item[id];
-            await list.locator("a[href=" + JSON.stringify(idPath) + "]").first().waitFor({ timeout });
-          }
-        } else {
-          await page.getByText(empty, { exact: false }).first().waitFor({ timeout });
+        await perform(page.getByRole("searchbox", { name: input }));
+        phase = "서버 응답 또는 확인된 캐시 표시";
+        const expired = new Promise((_, reject) => {
+          deadline = setTimeout(() => reject(Object.assign(new Error(phase), { name: "TimeoutError" })), timeout);
+        });
+        let displayed;
+        if (cached && !alreadyVisible && !requestObserved) {
+          displayed = page.waitForFunction(displayedResult, cached, { timeout }).then(() => null);
+        } else if (cached && alreadyVisible && !requestObserved) {
+          outcome.unmeasured = "기존 결과와 일치해 DOM에서 전환을 구별할 수 없음";
+          return;
         }
+        const received = await Promise.race([response, expired, ...(displayed ? [displayed] : [])]);
+        outcome.networkRequestObserved = requestObserved;
+        if (!received && requestObserved) {
+          outcome.unmeasured = "기존 결과가 우선 표시되고 서버 요청도 관측됨";
+          return;
+        }
+        let expectedView = cached;
+        if (received) {
+          outcome.http = received.status();
+          if (!received.ok()) return;
+          phase = "서버 결과 검증";
+          const body = await received.json();
+          assert.ok(Array.isArray(body.items) && Number.isInteger(body.totalElements), "서버 페이지 응답");
+          if (expected.minimum !== undefined) assert.ok(body.totalElements >= expected.minimum, "합성 시드의 전체 건수");
+          if (expected.total !== undefined) assert.equal(body.totalElements, expected.total, "검색 예상 결과 건수");
+          expectedView = {
+            caption: table, path: "/" + name + "/", empty, count: body.totalElements,
+            hrefs: body.items.map(item => "/" + name + "/" + item[id]),
+          };
+        }
+        phase = "응답과 동일한 결과 행 및 전체 건수 표시";
+        await page.waitForFunction(displayedResult, expectedView, { timeout });
+        outcome.source = received ? "network" : "browser-cache";
         outcome.visibleMs = +(performance.now() - started).toFixed(1);
-        const request = received.request();
-        const { requestStart, responseEnd } = request.timing();
-        outcome.httpMs = requestStart >= 0 && responseEnd >= requestStart ? responseEnd - requestStart : null;
-        outcome.responseBytes = (await request.sizes()).responseBodySize;
-        outcome.total = body.totalElements;
-        outcome.returned = body.items.length;
+        outcome.total = expectedView.count;
+        outcome.returned = expectedView.hrefs.length;
+        if (received) {
+          knownResults.set(key, expectedView);
+          const request = received.request();
+          const { requestStart, responseEnd } = request.timing();
+          outcome.httpMs = requestStart >= 0 && responseEnd >= requestStart ? responseEnd - requestStart : null;
+          outcome.responseBytes = (await request.sizes()).responseBodySize;
+        }
         outcome.lab = await page.evaluate(() => ({
           ...window.__sairoWorkMetrics,
           heapUsedBytes: performance.memory?.usedJSHeapSize ?? null,
@@ -140,9 +193,14 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
         }));
       } catch (error) {
         outcome.error = error.name;
+        outcome.errorPhase = phase;
+        outcome.networkRequestObserved = requestObserved;
+      } finally {
+        clearTimeout(deadline);
+        page.off("request", onRequest);
+        page.off("response", onResponse);
       }
     }
-
     async function clientNavigation(name) {
       const outcome = {
         at: new Date().toISOString(), tenant: tenant.kind, device, route: name,
@@ -265,7 +323,15 @@ async function main() {
         const values = rows.map(row => row[key]).filter(Number.isFinite).sort((a, b) => a - b);
         return { samples: values.length, p50: percentile(values, 0.50), p95: percentile(values, 0.95), p99: percentile(values, 0.99) };
       };
-      return { group, errors: rows.filter(row => (!row.documentReused && row.http !== 200) || row.error || (row.http && row.http !== 200)).length, http: stat("httpMs"), display: stat("visibleMs") };
+      const bySource = source => {
+        const values = rows.filter(row => row.source === source).map(row => row.visibleMs).filter(Number.isFinite).sort((a, b) => a - b);
+        return { samples: values.length, p50: percentile(values, 0.50), p95: percentile(values, 0.95), p99: percentile(values, 0.99) };
+      };
+      return {
+        group, errors: rows.filter(row => row.error || (row.http && row.http !== 200)).length,
+        unmeasured: rows.filter(row => row.unmeasured).length, http: stat("httpMs"), display: stat("visibleMs"),
+        networkDisplay: bySource("network"), cacheDisplay: bySource("browser-cache"),
+      };
     });
     await writeFile(output, JSON.stringify({
       feSha: config.feSha, beSha: config.beSha, phase: config.phase,
