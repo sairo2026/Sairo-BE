@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 30
     env:
       CANDIDATE_SHA: cdc6e0f2f2f3a483fe9a996a96657ee54292c7fe
-      PREVIOUS_FE_SHA: 08f6cbe267f6a49d1e8087bdb2c8c912458309c0
+      PREVIOUS_FE_SHA: 32ded794be9e91a382abdf9aee1475643a97a247
       LEAD_BROWSER_FE_CHECKOUT: ${{ github.workspace }}/browser-frontend
       API_PROXY_TARGET: http://127.0.0.1:18089
       NEXT_PUBLIC_API_MOCKING: disabled
