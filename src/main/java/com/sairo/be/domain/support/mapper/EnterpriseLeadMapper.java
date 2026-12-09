@@ -19,7 +19,7 @@ public final class EnterpriseLeadMapper {
         LeadStatus.RECEIVED.name(),
         TimeRules.toDisplayOffset(lead.getCreatedAt()),
         TimeRules.toDisplayOffset(lead.getCreatedAt()),
-        1L);
+        EnterpriseLead.INITIAL_VERSION);
   }
 
   public static EnterpriseLeadStatusResponse toStatus(EnterpriseLead lead, EnterpriseQuote quote) {

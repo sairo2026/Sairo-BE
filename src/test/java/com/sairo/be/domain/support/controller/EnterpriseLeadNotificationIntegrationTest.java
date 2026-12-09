@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.support.service.EnterpriseLeadNotificationService;
@@ -17,6 +19,7 @@ import com.sairo.be.support.IntegrationTest;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -53,7 +56,12 @@ class EnterpriseLeadNotificationIntegrationTest extends DeskIntegrationTestBase 
     assertThat(notice.body())
         .contains("운영 콘솔", Long.toString(leadId))
         .doesNotContain("샘플 부동산", "홍길동", "contact@example.com");
-    assertThat(notice.idempotencyKey()).isEqualTo("sairo-enterprise-lead/" + leadId);
+    String trackingKeyHash =
+        jdbcTemplate.queryForObject(
+            "SELECT tracking_key_hash FROM enterprise_lead WHERE id = ?", String.class, leadId);
+    assertThat(notice.idempotencyKey())
+        .matches("sairo-enterprise-lead/v1/[0-9a-f]{64}")
+        .doesNotContain(trackingKeyHash);
   }
 
   @Test
@@ -79,6 +87,11 @@ class EnterpriseLeadNotificationIntegrationTest extends DeskIntegrationTestBase 
     notifications.deliverDue();
     notifications.deliverDue();
     assertThat(leadMailSender.sent()).hasSize(1);
+    var attempts = ArgumentCaptor.forClass(MailMessage.class);
+    verify(leadMailSender, times(2)).send(attempts.capture());
+    assertThat(attempts.getAllValues())
+        .extracting(MailMessage::idempotencyKey)
+        .containsOnly(leadMailSender.sent().getFirst().idempotencyKey());
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT sent_at IS NOT NULL FROM enterprise_lead_notification WHERE lead_id = ?",

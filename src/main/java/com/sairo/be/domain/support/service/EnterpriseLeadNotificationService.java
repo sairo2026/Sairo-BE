@@ -2,6 +2,8 @@ package com.sairo.be.domain.support.service;
 
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
+import com.sairo.be.global.support.HmacSupport;
+import java.time.OffsetDateTime;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -55,7 +57,7 @@ public class EnterpriseLeadNotificationService {
                 notice.recipient(),
                 "[사이로 도입 문의] #" + notice.leadId(),
                 "도입 문의가 접수되었습니다. 운영 콘솔에서 접수 번호 " + notice.leadId() + "를 확인해 주세요.",
-                "sairo-enterprise-lead/" + notice.leadId()));
+                notice.idempotencyKey()));
         jdbc.sql("UPDATE enterprise_lead_notification SET sent_at = now() WHERE lead_id = :leadId")
             .param("leadId", notice.leadId())
             .update();
@@ -72,18 +74,30 @@ public class EnterpriseLeadNotificationService {
             UPDATE enterprise_lead_notification n
                SET attempt_count = n.attempt_count + 1,
                    retry_at = now() + INTERVAL '15 minutes'
-             WHERE n.lead_id IN (
-               SELECT lead_id FROM enterprise_lead_notification
-                WHERE sent_at IS NULL AND retry_at <= now()
-                  AND attempt_count < :attemptLimit AND created_at > now() - INTERVAL '22 hours'
-                ORDER BY retry_at, lead_id
-                LIMIT 10 FOR UPDATE SKIP LOCKED)
-            RETURNING n.lead_id, n.recipient
+              FROM (
+                SELECT q.lead_id, l.tracking_key_hash
+                  FROM enterprise_lead_notification q
+                  JOIN enterprise_lead l ON l.id = q.lead_id
+                 WHERE q.sent_at IS NULL AND q.retry_at <= now()
+                   AND q.attempt_count < :attemptLimit
+                   AND q.created_at > now() - INTERVAL '22 hours'
+                 ORDER BY q.retry_at, q.lead_id
+                 LIMIT 10 FOR UPDATE OF q SKIP LOCKED
+              ) due
+             WHERE n.lead_id = due.lead_id
+            RETURNING n.lead_id, n.recipient, n.created_at, due.tracking_key_hash
             """)
         .param("attemptLimit", mailSender.supportsIdempotency() ? 8 : 1)
-        .query((rs, row) -> new Notice(rs.getLong("lead_id"), rs.getString("recipient")))
+        .query(
+            (rs, row) -> {
+              long leadId = rs.getLong("lead_id");
+              var createdAt = rs.getObject("created_at", OffsetDateTime.class).toInstant();
+              String identity = leadId + "/" + createdAt + "/" + rs.getString("tracking_key_hash");
+              String key = "sairo-enterprise-lead/v1/" + HmacSupport.sha256Hex(identity);
+              return new Notice(leadId, rs.getString("recipient"), key);
+            })
         .list();
   }
 
-  private record Notice(long leadId, String recipient) {}
+  private record Notice(long leadId, String recipient, String idempotencyKey) {}
 }

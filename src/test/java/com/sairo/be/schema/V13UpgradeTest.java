@@ -103,6 +103,7 @@ class V13UpgradeTest {
       assertThat(publicTables(conn))
           .contains("visit_contact_record")
           .doesNotContain("enterprise_lead_notification");
+      sql.execute(Files.readString(Path.of("deploy/db-runtime/apply-v64.sql")));
       assertThat(flyway("65").migrate().migrationsExecuted).isEqualTo(1);
       assertThat(text(conn, "SELECT md5(to_jsonb(l)::text) FROM enterprise_lead l"))
           .isEqualTo(original);
