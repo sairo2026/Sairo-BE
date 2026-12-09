@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.service;
 
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService.Revision;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService.Snapshot;
@@ -13,6 +14,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -57,8 +59,23 @@ public class LaunchOfferService {
   }
 
   public OfferResponse current() {
-    if (!publish) {
+    List<Plan> plans = publishedPlans().orElseGet(List::of);
+    if (plans.size() != 3) {
       return withheld();
+    }
+    return new OfferResponse(
+        true,
+        plans,
+        true,
+        quoteAcceptanceEnabled,
+        false,
+        promotionEnabled ? policies.publishedGeneralWindow() : null,
+        launchPaidPromotion(plans));
+  }
+
+  Optional<List<Plan>> publishedPlans() {
+    if (!publish) {
+      return Optional.empty();
     }
     String termsVersion =
         terms
@@ -66,13 +83,13 @@ public class LaunchOfferService {
             .map(document -> document.version())
             .orElse(null);
     if (termsVersion == null) {
-      return withheld();
+      return Optional.of(List.of());
     }
     List<Plan> plans =
         jdbc.sql(
                 """
                 SELECT p.plan_code, s.display_name, p.revision, p.member_limit,
-                       p.displayed_monthly_amount_won, p.vat_included
+                       p.displayed_monthly_amount_won, p.vat_included, p.effective_at
                 FROM billing_seat_plan s
                 JOIN LATERAL (
                     SELECT * FROM billing_flat_rate_price_version v
@@ -94,19 +111,10 @@ public class LaunchOfferService {
                         rs.getInt("revision"),
                         rs.getInt("member_limit"),
                         rs.getLong("displayed_monthly_amount_won"),
-                        rs.getBoolean("vat_included")))
+                        rs.getBoolean("vat_included"),
+                        rs.getObject("effective_at", OffsetDateTime.class)))
             .list();
-    if (plans.size() != 3) {
-      return withheld();
-    }
-    return new OfferResponse(
-        true,
-        plans,
-        true,
-        quoteAcceptanceEnabled,
-        false,
-        promotionEnabled ? policies.publishedGeneralWindow() : null,
-        launchPaidPromotion(plans));
+    return Optional.of(plans);
   }
 
   /**
@@ -224,5 +232,6 @@ public class LaunchOfferService {
       int priceRevision,
       int memberLimit,
       long monthlyAmountWon,
-      boolean vatIncluded) {}
+      boolean vatIncluded,
+      @JsonIgnore OffsetDateTime effectiveAt) {}
 }

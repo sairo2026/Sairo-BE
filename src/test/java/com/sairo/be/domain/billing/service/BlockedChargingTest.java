@@ -256,7 +256,8 @@ class BlockedChargingTest {
             mock(TermsCatalogService.class),
             mock(RequestRateLimiter.class),
             properties,
-            CLOCK);
+            CLOCK,
+            mock(LaunchOfferService.class));
     LiveChargingGuard guard = new LiveChargingGuard(properties, "live_sk_example", CLOCK);
 
     assertThat(service.currentPricing("127.0.0.1").provisionalPrice()).isEqualTo(!started);
