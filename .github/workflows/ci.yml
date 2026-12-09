@@ -48,7 +48,8 @@ jobs:
           set -euo pipefail
           git fetch --no-tags --depth=1 origin 5c4c073c14ea7955d1698d9dfec16be99ea90dbb
           ./gradlew spotlessApply --no-daemon
-          git diff --exit-code FETCH_HEAD -- src/main build.gradle settings.gradle Dockerfile
+          git diff --exit-code FETCH_HEAD -- src/main build.gradle settings.gradle Dockerfile \
+            gradle gradlew gradlew.bat gradle.properties src/test/resources
           ./gradlew test --no-daemon -PtestMaxHeapSize=2g \
             --tests '*LaunchScenarioSignupIntegrationTest' \
             --tests '*LaunchPaidPromotionIntegrationTest' --tests '*BlockedChargingTest'
@@ -62,6 +63,7 @@ jobs:
         run: |
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           from pathlib import Path
+          import re
           import xml.etree.ElementTree as et
 
           reports = sorted(Path("build/test-results/test").glob("TEST-*.xml"))
@@ -80,6 +82,14 @@ jobs:
                       print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
                   elif case.find("failure") is None and case.find("error") is None:
                       print(f"- Passed: {case.get('classname')}.{case.get('name')}")
+                  else:
+                      failure = case.find("failure")
+                      if failure is None:
+                          failure = case.find("error")
+                      message = failure.get("message", "")
+                      states = re.search(r"expected:<([A-Z_0-9]+)> but was:<([A-Z_0-9]+)>", message)
+                      values = f" ({states.group(1)} / {states.group(2)})" if states else ""
+                      print(f"- Failed: {case.get('classname')}.{case.get('name')}{values}")
           PY
 
       - name: Build runtime image

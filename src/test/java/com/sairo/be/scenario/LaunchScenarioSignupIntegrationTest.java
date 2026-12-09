@@ -10,12 +10,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
-import com.sairo.be.domain.billing.service.FlatRateQuoteService.PlanCode;
 import com.sairo.be.domain.billing.service.BillingJobService;
+import com.sairo.be.domain.billing.service.FlatRateQuoteService.PlanCode;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.ConsentRequest;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.ContractRequest;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
+import com.sairo.be.domain.auth.entity.AccessCondition;
 import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PaymentGateway;
@@ -83,7 +84,8 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
     properties.add("sairo.billing.legacy-purchase-enabled", () -> false);
     properties.add("sairo.billing.launch-paid-promotion-enabled", () -> false);
     properties.add("sairo.billing.public-live-billing-enabled", () -> false);
-    properties.add("sairo.billing.launch-paid-promotion-test-office-ids", () -> Long.toString(ALLOWED_OFFICE));
+    properties.add(
+        "sairo.billing.launch-paid-promotion-test-office-ids", () -> Long.toString(ALLOWED_OFFICE));
     properties.add("sairo.billing.charging-started", () -> true);
     properties.add("sairo.toss.live-routing-enabled", () -> false);
   }
@@ -93,14 +95,18 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
     @Bean
     @Primary
     LiveChargingGuard isolatedLiveChargingGuard(BillingProperties properties, Clock clock) {
-      return new LiveChargingGuard(properties, "", "synthetic-guard-key", clock, false, List.of(ALLOWED_OFFICE));
+      return new LiveChargingGuard(
+          properties, "", "synthetic-guard-key", clock, false, List.of(ALLOWED_OFFICE));
     }
   }
 
   private static String registrationBody(String license, String businessNumber) {
     return "{\"entityType\":\"INDIVIDUAL\",\"registrationAuthority\":\"서울특별시 종로구\","
-        + "\"realEstateLicenseNumber\":\"" + license + "\",\"businessRegistrationNumber\":\""
-        + businessNumber + "\","
+        + "\"realEstateLicenseNumber\":\""
+        + license
+        + "\",\"businessRegistrationNumber\":\""
+        + businessNumber
+        + "\","
         + "\"requestedOfficeName\":\"사이로공인중개사\",\"requestedRepresentativeName\":\"홍대표\","
         + "\"requestedRepresentativePhone\":\"02-123-4567\",\"requestedAddress\":\"서울 종로구 1\","
         + "\"applicantRegistrationRelation\":\"REPRESENTATIVE\"}";
@@ -146,7 +152,7 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
                 null,
                 "ACTIVE");
 
-    ApprovedOffice office = signupAndApprove(EMAIL, PHONE, "LAUNCH-1", "1234567890");
+    ApprovedOffice office = signupAndApprove(EMAIL, PHONE, "LAUNCH-1", "1234567890", AccessCondition.ACTIVE);
     assertThat(
             jdbcTemplate.queryForMap(
                 "SELECT status, trial_event_id FROM subscription WHERE office_id = ?", office.id()))
@@ -163,9 +169,9 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
         "SELECT setval(pg_get_serial_sequence('office', 'id'), ?, false)",
         Long.class,
         ALLOWED_OFFICE);
-    ApprovedOffice allowed = signupAndApprove(EMAIL, PHONE, "LAUNCH-1", "1234567890");
+    ApprovedOffice allowed = signupAndApprove(EMAIL, PHONE, "LAUNCH-1", "1234567890", AccessCondition.VERIFIED_UNPAID);
     ApprovedOffice other =
-        signupAndApprove("launch-other@example.com", "010-3333-4455", "LAUNCH-2", "1234567891");
+        signupAndApprove("launch-other@example.com", "010-3333-4455", "LAUNCH-2", "1234567891", AccessCondition.VERIFIED_UNPAID);
     assertThat(allowed.id()).isEqualTo(ALLOWED_OFFICE);
     assertThat(other.id()).isNotEqualTo(allowed.id());
     var allowedSession = allowed.session();
@@ -181,7 +187,8 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.unavailableReason").value("FEATURE_OFF"));
     grantStepUp(otherSession);
-    assertError(mockMvc.perform(jsonPost(KEY_SESSION, "{}", otherSession)), ErrorCode.FEATURE_NOT_OPEN);
+    assertError(
+        mockMvc.perform(jsonPost(KEY_SESSION, "{}", otherSession)), ErrorCode.FEATURE_NOT_OPEN);
     assertThat(paymentGateway.charges()).isEmpty();
 
     JsonNode offer =
@@ -196,10 +203,17 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
             .get("offer");
     ContractRequest confirmed =
         new ContractRequest(
-            PlanCode.PERSONAL, offer.get("policyRevisionId").asLong(), 39000L, 19500L,
-            offer.get("discountPercent").asInt(), offer.get("freeMonths").asInt(),
-            offer.get("memberLimit").asInt(), offer.get("termsVersion").asString(),
-            offer.get("termsContentHash").asString(), offer.get("statementHash").asString(), true);
+            PlanCode.PERSONAL,
+            offer.get("policyRevisionId").asLong(),
+            39000L,
+            19500L,
+            offer.get("discountPercent").asInt(),
+            offer.get("freeMonths").asInt(),
+            offer.get("memberLimit").asInt(),
+            offer.get("termsVersion").asString(),
+            offer.get("termsContentHash").asString(),
+            offer.get("statementHash").asString(),
+            true);
     String contractBody = objectMapper.writeValueAsString(confirmed);
     assertError(
         mockMvc.perform(jsonPost(PROMOTION + "/contract", contractBody, otherSession)),
@@ -213,27 +227,56 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
                 .andReturn());
     UUID contractId = UUID.fromString(contracted.get("contract").get("contractId").asString());
     FirstPaymentRequest payment =
-        new FirstPaymentRequest(contractId, contracted.get("contract").get("priceRevision").asInt(), 19500L);
+        new FirstPaymentRequest(
+            contractId, contracted.get("contract").get("priceRevision").asInt(), 19500L);
     String paymentBody = objectMapper.writeValueAsString(payment);
-    assertError(mockMvc.perform(jsonPost(FIRST_PAYMENT, paymentBody, otherSession)), ErrorCode.FEATURE_NOT_OPEN);
+    assertError(
+        mockMvc.perform(jsonPost(FIRST_PAYMENT, paymentBody, otherSession)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertError(
+        mockMvc.perform(jsonPost(FIRST_PAYMENT, paymentBody, allowedSession)),
+        ErrorCode.FEATURE_NOT_OPEN);
 
     grantStepUp(allowedSession);
     JsonNode cardSession =
         AuthFlowSupport.json(
-            mockMvc.perform(jsonPost(KEY_SESSION, "{}", allowedSession)).andExpect(status().isOk()).andReturn());
+            mockMvc
+                .perform(jsonPost(KEY_SESSION, "{}", allowedSession))
+                .andExpect(status().isOk())
+                .andReturn());
     mockMvc
-        .perform(jsonPost("/api/subscriptions/billing-key", objectMapper.writeValueAsString(Map.of(
-            "authKey", "auth-key-1", "customerKey", cardSession.get("customerKey").asString(),
-            "cardNoticeVersion", BillingFixtures.CARD_NOTICE_VERSION)), allowedSession))
+        .perform(
+            jsonPost(
+                "/api/subscriptions/billing-key",
+                objectMapper.writeValueAsString(
+                    Map.of(
+                        "authKey",
+                        "auth-key-1",
+                        "customerKey",
+                        cardSession.get("customerKey").asString(),
+                        "cardNoticeVersion",
+                        BillingFixtures.CARD_NOTICE_VERSION)),
+                allowedSession))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.registered").value(true));
+    assertError(
+        mockMvc.perform(jsonPost(FIRST_PAYMENT, paymentBody, allowedSession)),
+        ErrorCode.FEATURE_NOT_OPEN);
     assertThat(paymentGateway.charges()).isEmpty();
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
     JsonNode consent = contracted.get("consent");
-    ConsentRequest accepted = new ConsentRequest(contractId, consent.get("termsVersion").asString(),
-        39000L, 19500L, consent.get("statementHash").asString(), true);
+    ConsentRequest accepted =
+        new ConsentRequest(
+            contractId,
+            consent.get("termsVersion").asString(),
+            39000L,
+            19500L,
+            consent.get("statementHash").asString(),
+            true);
     mockMvc
-        .perform(jsonPost(PROMOTION + "/consent", objectMapper.writeValueAsString(accepted), allowedSession))
+        .perform(
+            jsonPost(
+                PROMOTION + "/consent", objectMapper.writeValueAsString(accepted), allowedSession))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.state").value("READY_FOR_FIRST_PAYMENT"));
     assertThat(paymentGateway.charges()).isEmpty();
@@ -241,26 +284,44 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
         .perform(jsonPost(FIRST_PAYMENT, paymentBody, allowedSession))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("ACTIVE"));
+    mockMvc
+        .perform(get("/api/auth/context").cookie(allowedSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.accessCondition").value(AccessCondition.ACTIVE.name()));
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(paymentGateway.charges().getFirst().amount()).isEqualTo(19500L);
-    assertThat(count("SELECT count(*) FROM billing_invoice WHERE office_id = ? AND status = 'PAID' AND amount = 19500", allowed.id())).isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE office_id = ? AND status = 'PAID' AND amount = 19500",
+                allowed.id()))
+        .isEqualTo(1);
 
     grantStepUp(allowedSession);
-    JsonNode cancelled = AuthFlowSupport.json(mockMvc
-        .perform(jsonPost("/api/subscriptions/cancel", "{}", allowedSession))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.effectiveAt").exists())
-        .andReturn());
-    billingJobs.runRenewals(OffsetDateTime.parse(cancelled.get("effectiveAt").asString()).plusSeconds(1).toInstant());
+    JsonNode cancelled =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPost("/api/subscriptions/cancel", "{}", allowedSession))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.effectiveAt").exists())
+                .andReturn());
+    OffsetDateTime cancellation = OffsetDateTime.parse(cancelled.get("effectiveAt").asString());
+    billingJobs.runRenewals(cancellation.plusSeconds(1).toInstant());
     assertThat(paymentGateway.charges()).hasSize(1);
     mockMvc
         .perform(get(CURRENT).cookie(allowedSession))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("ENDED"));
-    assertThat(count("SELECT count(*) FROM billing_invoice WHERE office_id = ?", other.id())).isZero();
+    billingJobs.runRenewals(cancellation.plusMonths(4).toInstant());
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(count("SELECT count(*) FROM billing_invoice WHERE office_id = ?", allowed.id()))
+        .isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_invoice WHERE office_id = ?", other.id()))
+        .isZero();
   }
 
-  private ApprovedOffice signupAndApprove(String email, String phone, String license, String businessNumber) throws Exception {
+  private ApprovedOffice signupAndApprove(
+      String email, String phone, String license, String businessNumber,
+      AccessCondition expectedAfterApproval) throws Exception {
     String emailTicket = flow.sendAndVerifyEmail(email);
     String phoneTicket = flow.sendAndVerifyPhone(phone);
     MvcResult signup =
@@ -280,7 +341,11 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
     long registrationId =
         AuthFlowSupport.json(
                 mockMvc
-                    .perform(jsonPost("/api/office-registrations", registrationBody(license, businessNumber), applicant))
+                    .perform(
+                        jsonPost(
+                            "/api/office-registrations",
+                            registrationBody(license, businessNumber),
+                            applicant))
                     .andExpect(status().isCreated())
                     .andExpect(jsonPath("$.status").value("DRAFT"))
                     .andReturn())
@@ -371,7 +436,7 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.officeId").value(officeId))
         .andExpect(jsonPath("$.role").value("OWNER"))
-        .andExpect(jsonPath("$.accessCondition").value("ACTIVE"))
+        .andExpect(jsonPath("$.accessCondition").value(expectedAfterApproval.name()))
         .andExpect(jsonPath("$.pendingRegistrationId").doesNotExist());
     mockMvc
         .perform(get("/api/offices/current").cookie(session))
@@ -385,7 +450,8 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
     var fixtures = new BillingFixtures(jdbcTemplate);
     fixtures.purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
     fixtures.cardNoticeTerms(BillingFixtures.CARD_NOTICE_VERSION);
-    jdbcTemplate.update("""
+    jdbcTemplate.update(
+        """
         INSERT INTO billing_flat_rate_price_version
             (plan_code, revision, member_limit, displayed_monthly_amount_won, vat_included,
              vat_rate_bp, terms_code, terms_version, terms_content_hash, effective_at, approval_reference)
@@ -395,9 +461,11 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
           FROM billing_seat_plan p CROSS JOIN terms_catalog t
          WHERE p.code IN ('PERSONAL', 'PRO', 'BUSINESS') AND t.terms_code = 'SUBSCRIPTION_PURCHASE'
         """);
-    jdbcTemplate.execute("ALTER TABLE billing_launch_paid_promotion_policy_revision DISABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_launch_paid_promotion_policy_revision DISABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
     try {
-      jdbcTemplate.update("""
+      jdbcTemplate.update(
+          """
           INSERT INTO billing_launch_paid_promotion_policy_revision
               (program_code, action, effective_at, application_starts_at, application_ends_at,
                first_payment_discount_percent, free_months_after_first_payment, eligible_plan_codes,
@@ -407,9 +475,11 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
                   now() + interval '30 days', 50, 3, ARRAY['PERSONAL', 'PRO', 'BUSINESS'],
                   true, false, '시험 요금제', '시험 첫 달 반값과 3개월 무료',
                   'REPRESENTATIVE_DIRECTIVE_20261206', now(), now())
-          """, LaunchPaidPromotionPolicyService.DEFAULT_PROGRAM);
+          """,
+          LaunchPaidPromotionPolicyService.DEFAULT_PROGRAM);
     } finally {
-      jdbcTemplate.execute("ALTER TABLE billing_launch_paid_promotion_policy_revision ENABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
+      jdbcTemplate.execute(
+          "ALTER TABLE billing_launch_paid_promotion_policy_revision ENABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
     }
   }
 
