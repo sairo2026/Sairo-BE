@@ -23,6 +23,14 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
   const { origin } = config;
   try {
     const page = await context.newPage();
+    const initialPropertyRequests = [];
+    const recordInitialPropertyRequest = request => {
+      const url = new URL(request.url());
+      if (request.method() === "GET" && url.origin === origin && url.pathname === "/api/properties") {
+        initialPropertyRequests.push({ request, observedAt: Date.now() });
+      }
+    };
+    page.on("request", recordInitialPropertyRequest);
     await page.addInitScript(() => {
       const metrics = {
         lcpMs: null, layoutShift: 0, longestInteractionMs: null,
@@ -99,6 +107,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
     }
 
     const knownResults = new Map();
+    let firstPropertyNavigation = true;
 
     function displayedResult({ caption, path, hrefs, count, empty }) {
       const table = Array.from(document.querySelectorAll("table"))
@@ -202,6 +211,8 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
       }
     }
     async function clientNavigation(name) {
+      const recordPreClick = name === "properties" && firstPropertyNavigation;
+      if (recordPreClick) firstPropertyNavigation = false;
       const outcome = {
         at: new Date().toISOString(), tenant: tenant.kind, device, route: name,
         operation: "client-navigation",
@@ -219,7 +230,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
       page.on("response", onResponse);
       const toolStarted = performance.now();
       try {
-        await page.evaluate(({ path, caption }) => {
+        await page.evaluate(({ path, caption, recordPreClick }) => {
           window.__sairoNavProbe?.stop?.();
           const state = { clickAt: null, result: null, pending: false, documentTime: performance.timeOrigin };
           const longTasks = [];
@@ -253,7 +264,8 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
             requestAnimationFrame(() => requestAnimationFrame(() => {
               const paintedAt = performance.now();
               const startedAt = state.clickAt;
-              const resources = performance.getEntriesByType("resource")
+              const performanceResources = performance.getEntriesByType("resource");
+              const resources = performanceResources
                 .filter(entry => entry.responseEnd >= startedAt && entry.startTime <= paintedAt)
                 .map(entry => {
                   const url = new URL(entry.name);
@@ -276,6 +288,12 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
                 domMs: +(domAt - startedAt).toFixed(1),
                 paintProxyMs: +(paintedAt - startedAt).toFixed(1),
                 documentReused: performance.timeOrigin === state.documentTime,
+                firstClickEpochMs: recordPreClick ? performance.timeOrigin + startedAt : undefined,
+                preClickStatic: recordPreClick ? performanceResources
+                  .filter(entry => entry.startTime < startedAt && entry.name.startsWith(location.origin + "/_next/static/"))
+                  .map(entry => ({ path: new URL(entry.name).pathname,
+                    startMs: +(entry.startTime - startedAt).toFixed(1),
+                    endMs: +(entry.responseEnd - startedAt).toFixed(1), bytes: entry.transferSize })) : undefined,
                 longTaskMs: +longTasks.filter(item => item.startTime < paintedAt && item.startTime + item.duration > startedAt)
                   .reduce((total, item) => total + Math.max(0, Math.min(paintedAt, item.startTime + item.duration) - Math.max(startedAt, item.startTime)), 0)
                   .toFixed(1),
@@ -288,7 +306,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
           changes.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-busy", "href"] });
           document.addEventListener("click", onClick, true);
           window.__sairoNavProbe = { ...state, state, stop };
-        }, { path, caption: ui[name].table });
+        }, { path, caption: ui[name].table, recordPreClick });
 
         const link = page.locator('a[href="' + path + '"]').filter({ visible: true }).first();
         await link.click({ timeout });
@@ -303,6 +321,15 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
         outcome.toolObservedMs = +(performance.now() - toolStarted).toFixed(1);
         outcome.longTaskMs = measured.longTaskMs;
         outcome.resources = measured.resources;
+        if (recordPreClick) {
+          page.off("request", recordInitialPropertyRequest);
+          outcome.preClickStatic = measured.preClickStatic;
+          outcome.initialPropertyListRequests = initialPropertyRequests.map(({ request, observedAt }) => {
+            const requestStart = request.timing().startTime;
+            return { startMs: +((requestStart > 0 ? requestStart : observedAt) - measured.firstClickEpochMs).toFixed(1),
+              browserTiming: requestStart > 0 };
+          });
+        }
         outcome.networkRequestObserved = Boolean(apiResponse);
         if (apiResponse) {
           outcome.http = apiResponse.status();
