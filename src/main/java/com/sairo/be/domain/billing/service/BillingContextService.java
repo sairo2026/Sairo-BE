@@ -96,6 +96,10 @@ public class BillingContextService {
     }
   }
 
+  boolean allowsNewLegacyPurchase() {
+    return legacyPurchaseEnabled;
+  }
+
   public boolean legacyPurchaseAvailable(Subscription subscription) {
     return (legacyPurchaseEnabled
             || subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT
