@@ -537,6 +537,9 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     JsonNode offer =
         json(mockMvc.perform(get(CONTRACT).cookie(trial.session())).andReturn()).get("offer");
     post(CONTRACT, confirmation(offer), trial.session()).andExpect(status().isOk());
+    assertError(
+        mockMvc.perform(get("/api/billing/plans").cookie(trial.session())),
+        ErrorCode.FEATURE_NOT_OPEN);
     StaffPrincipal principal = trial.owner().principal();
     new BillingFixtures(jdbcTemplate)
         .billingCustomerWithKey(
