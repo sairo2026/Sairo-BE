@@ -269,6 +269,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
                   return {
                     type, startMs: +(entry.startTime - startedAt).toFixed(1),
                     endMs: +(entry.responseEnd - startedAt).toFixed(1), bytes: entry.transferSize,
+                    ...(type === "next-asset" && url.origin === location.origin ? { path: url.pathname } : {}),
                   };
                 });
               state.result = {
