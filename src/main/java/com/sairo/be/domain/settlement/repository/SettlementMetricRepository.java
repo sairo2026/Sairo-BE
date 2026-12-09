@@ -157,7 +157,42 @@ public class SettlementMetricRepository {
           + VALID_STATE;
 
   private static final String CONTRACT_SIGNED_ROWS =
-      CONTRACT_HISTORY + " " + CONTRACT_SIGNED_SELECT;
+      """
+      WITH signed_in_period AS (
+        SELECT DISTINCT c.id
+          FROM contract c JOIN contract_status_history h ON h.contract_id = c.id
+         WHERE c.office_id = :office AND c.duplicate_excluded_at IS NULL
+           AND h.track = 'CONTRACT' AND h.to_status = 'SIGNED'
+           AND h.effective_at >= :from AND h.effective_at < :to
+           AND NOT EXISTS (
+               SELECT 1 FROM contract_status_history replacement
+                WHERE replacement.supersedes_history_id = h.id
+           )
+      )
+      SELECT c.id AS contract_id, c.property_id, p.address AS property_address,
+             c.deal_type, c.signed_date, c.balance_due_date, c.balance_due_date_pending_reason
+        FROM signed_in_period candidate
+        JOIN contract c ON c.id = candidate.id
+        JOIN property p ON p.id = c.property_id
+        JOIN LATERAL (
+          SELECT h.to_status FROM contract_status_history h
+           WHERE h.contract_id = c.id AND h.track = 'CONTRACT' AND h.effective_at < :to
+             AND NOT EXISTS (
+                 SELECT 1 FROM contract_status_history replacement
+                  WHERE replacement.supersedes_history_id = h.id
+             )
+           ORDER BY h.effective_at DESC, h.id DESC LIMIT 1
+        ) latest ON latest.to_status IN ('SIGNED', 'ENDED')
+       WHERE NOT EXISTS (
+           SELECT 1 FROM contract_status_history earlier
+            WHERE earlier.contract_id = c.id AND earlier.track = 'CONTRACT'
+              AND earlier.to_status = 'SIGNED' AND earlier.effective_at < :from
+              AND NOT EXISTS (
+                  SELECT 1 FROM contract_status_history replacement
+                   WHERE replacement.supersedes_history_id = earlier.id
+              )
+       )
+      """;
   private static final String LEASE_MATURITY_ROWS = CONTRACT_HISTORY + " " + LEASE_MATURITY_SELECT;
   private static final String AGREED_FEE_ROWS =
       CONTRACT_HISTORY + "," + FEE_REVISION + " " + AGREED_FEE_SELECT;
