@@ -140,7 +140,7 @@ public class PublicPricingService {
             urlOf(TERMS_CODE, "/legal/terms"),
             refund.map(TermsVersionView::documentUrl).orElse("/legal/refund-policy"),
             urlOf(PRIVACY_CODE, "/legal/privacy")),
-        false);
+        !properties.chargingStarted());
   }
 
   private String urlOf(String termsCode, String fallback) {
