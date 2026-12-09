@@ -4,11 +4,14 @@ import java.lang.reflect.Method;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 
 public final class SqlRecorder {
@@ -54,7 +57,22 @@ public final class SqlRecorder {
     }
   }
 
+  private static final Map<String, AtomicInteger> failures = new ConcurrentSkipListMap<>();
   private static volatile Scenario current;
+
+  static void recordFailure(SQLException failure) {
+    String state = failure.getSQLState();
+    String safeState = state != null && state.matches("[A-Z0-9]{5}") ? state : "UNKNOWN";
+    failures.computeIfAbsent(safeState, ignored -> new AtomicInteger()).incrementAndGet();
+  }
+
+  static void clearFailures() {
+    failures.clear();
+  }
+
+  static String failureCounts() {
+    return failures.toString();
+  }
 
   private SqlRecorder() {}
 

@@ -6,6 +6,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
@@ -105,6 +106,9 @@ public class SqlRecordingConfiguration {
               long start = System.nanoTime();
               try {
                 return invoke(target, method, args);
+              } catch (SQLException failure) {
+                SqlRecorder.recordFailure(failure);
+                throw failure;
               } finally {
                 SqlRecorder.record(sql, params, System.nanoTime() - start);
               }
@@ -131,6 +135,9 @@ public class SqlRecordingConfiguration {
               long start = System.nanoTime();
               try {
                 return invoke(target, method, args);
+              } catch (SQLException failure) {
+                SqlRecorder.recordFailure(failure);
+                throw failure;
               } finally {
                 SqlRecorder.record((String) args[0], List.of(), System.nanoTime() - start);
               }

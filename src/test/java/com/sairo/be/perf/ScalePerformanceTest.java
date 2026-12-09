@@ -806,6 +806,7 @@ class ScalePerformanceTest {
               realHttp
                   ? "- 로컬 HTTP 소켓·서블릿 컨테이너·격리 PostgreSQL·Redis 측정. 브라우저와 외부 네트워크 지연은 별도."
                   : "- Spring MockMvc·격리 PostgreSQL·Redis 측정. 브라우저와 실제 네트워크 지연은 별도.");
+          SqlRecorder.clearFailures();
           var dbBefore = databaseLoad();
           var os =
               ManagementFactory.getPlatformMXBean(com.sun.management.OperatingSystemMXBean.class);
@@ -873,6 +874,12 @@ class ScalePerformanceTest {
               samples.size() == users * actions
                   && (samples.size() - success) < samples.size() * 0.001;
           var dbAfter = databaseLoad();
+          PerfReport.line("- 혼합 요청 JDBC 실패 SQLSTATE " + SqlRecorder.failureCounts());
+          for (var sample : samples) {
+            if (!mixedSucceeded(sample)) {
+              PerfReport.line("- HTTP 실패 " + sample.kind() + " / " + sample.segment() + " / " + sample.status());
+            }
+          }
           PerfReport.line(
               String.format(
                   "- JVM CPU %.1f초, CPU 수 %d, Hikari 활성 최대 %d개 및 대기 최대 %d개(250ms 표본)",
