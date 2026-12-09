@@ -25,6 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
       openssl libssl3t64 openssl-provider-legacy \
       libc-bin libc-gconv-modules-extra libc6 locales \
       bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 login mount util-linux \
+      passwd libzstd1 \
     && for package_name in libc-bin libc-gconv-modules-extra libc6 locales; do \
       dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "${package_name}")" ge 2.43-2ubuntu2.8 || exit 1; \
     done \
@@ -47,6 +48,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
     done \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' bsdutils)" ge 1:2.41.3-3ubuntu2.4 \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' login)" ge 1:4.16.0-2+really2.41.3-3ubuntu2.4 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' passwd)" ge 1:4.17.4-2ubuntu3.1 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge 1.5.7+dfsg-3ubuntu0.1 \
     && trust extract --overwrite --format=java-cacerts --filter=ca-anchors \
       --purpose=server-auth "${JAVA_HOME}/lib/security/cacerts" \
     && chmod 644 "${JAVA_HOME}/lib/security/cacerts" \
