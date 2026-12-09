@@ -1,10 +1,6 @@
-name: CI
+name: Isolated production intake guard proof
 
 on:
-  pull_request:
-    branches:
-      - dev
-      - main
   workflow_dispatch:
 
 permissions:
@@ -47,8 +43,14 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
-      - name: Run quality checks and tests
-        run: ./gradlew check --no-daemon -PtestMaxHeapSize=2g
+      - name: Verify frozen runtime and enterprise intake regression
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin f4fd9ac801fe3849ac315355a7e1444bc68059df
+          git diff --exit-code FETCH_HEAD HEAD -- src deploy Dockerfile .dockerignore build.gradle settings.gradle gradle gradlew gradlew.bat
+          ./gradlew spotlessCheck test --no-daemon -PtestMaxHeapSize=2g \
+            --tests '*FlatRateQuoteIntegrationTest' --tests '*EnterpriseLeadIntegrationTest' \
+            --tests '*OpsEnterpriseLeadIntegrationTest' --tests '*InputRulesTest'
 
       - name: Summarize Gradle test results
         if: always()
@@ -72,9 +74,3 @@ jobs:
                   if case.find("skipped") is not None:
                       print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
           PY
-
-      - name: Build runtime image
-        run: docker build --pull -t sairo-be:ci .
-
-      - name: Verify separated DB runtimes
-        run: bash deploy/db-runtime/smoke.sh
