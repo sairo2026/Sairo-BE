@@ -24,6 +24,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
   try {
     const page = await context.newPage();
     await page.addInitScript(() => {
+      performance.setResourceTimingBufferSize(1200);
       const metrics = {
         lcpMs: null, layoutShift: 0, longestInteractionMs: null,
         longTasks: 0, longTaskMs: 0, heapUsedBytes: null,
@@ -262,6 +263,22 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
             requestAnimationFrame(() => requestAnimationFrame(() => {
               const paintedAt = performance.now();
               const startedAt = state.clickAt;
+              const beforeClick = captureFrames
+                ? performance.getEntriesByType("resource")
+                    .filter(entry => entry.responseEnd <= startedAt)
+                    .filter(entry => {
+                      const url = new URL(entry.name);
+                      return url.origin === location.origin &&
+                        url.pathname.startsWith("/_next/static/") && url.pathname.endsWith(".js");
+                    })
+                    .map(entry => ({
+                      path: new URL(entry.name).pathname,
+                      startMs: +(entry.startTime - startedAt).toFixed(1),
+                      endMs: +(entry.responseEnd - startedAt).toFixed(1),
+                      transferBytes: entry.transferSize,
+                      encodedBytes: entry.encodedBodySize,
+                    }))
+                : undefined;
               const resources = performance.getEntriesByType("resource")
                 .filter(entry => entry.responseEnd >= startedAt && entry.startTime <= paintedAt)
                 .map(entry => {
@@ -304,6 +321,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
                   .toFixed(1),
                 resources,
                 scriptTiming,
+                beforeClick,
               };
               stop();
             }));
@@ -328,6 +346,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
         outcome.longTaskMs = measured.longTaskMs;
         outcome.resources = measured.resources;
         outcome.scriptTiming = measured.scriptTiming;
+        outcome.beforeClick = measured.beforeClick;
         outcome.networkRequestObserved = Boolean(apiResponse);
         if (apiResponse) {
           outcome.http = apiResponse.status();
@@ -343,12 +362,16 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
     }
     const routes = ["properties", "customers"];
     diagnostic.stage = "업무 화면 예열";
-    for (const name of routes) {
-      await page.goto(origin + "/" + name, { waitUntil: "domcontentloaded", timeout: 45000 });
-      diagnostic.destination = new URL(page.url()).pathname;
-      await page.getByRole("table", { name: ui[name].table })
-        .locator('tbody a[href^="/' + name + '/"]').first().waitFor({ timeout: 30000 });
-    }
+    await page.goto(origin + "/customers", { waitUntil: "domcontentloaded", timeout: 45000 });
+    diagnostic.destination = new URL(page.url()).pathname;
+    await page.getByRole("table", { name: ui.customers.table })
+      .locator('tbody a[href^="/customers/"]').first().waitFor({ timeout: 30000 });
+    diagnostic.customerInitial = await page.evaluate(() => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve({
+        firstRowObservedMs: +performance.now().toFixed(1),
+        longTaskMs: window.__sairoWorkMetrics.longTaskMs,
+        lcpProxyMs: window.__sairoWorkMetrics.lcpMs,
+      })))));
     diagnostic.stage = "혼합 부하 동시 측정";
     await ready();
     const until = Date.now() + config.durationMs;
