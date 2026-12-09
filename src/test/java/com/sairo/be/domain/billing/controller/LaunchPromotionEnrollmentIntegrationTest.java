@@ -104,7 +104,7 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
     var owner = staff(OfficeMembershipRole.OWNER);
     long officeId = owner.office().getId();
     Instant joinedAt = Instant.parse("2026-12-06T15:10:00Z");
-    Instant availableAt = joinedAt.plusSeconds(86400);
+    Instant availableAt = databaseNow();
     recordVerifiedRegistration(owner, joinedAt);
     var disabled =
         new LaunchPromotionEnrollmentService(
@@ -131,7 +131,7 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
     var owner = staff(OfficeMembershipRole.OWNER);
     long officeId = owner.office().getId();
     Instant joinedAt = Instant.parse("2026-12-06T15:10:00Z");
-    Instant availableAt = joinedAt.plusSeconds(86400);
+    Instant availableAt = databaseNow();
     recordVerifiedRegistration(owner, joinedAt);
     var ready =
         new LaunchPromotionEnrollmentService(
