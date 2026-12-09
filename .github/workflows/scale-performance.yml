@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   measure:
-    name: Pixel 7 기준 고객에서 매물로 이동할 때 사무소 DOM 측정
+    name: Pixel 7 공통 사무소 셸 유지 후보 비교
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     services:
@@ -34,6 +34,7 @@ jobs:
       PERF_BROWSER_BE_SHA: 5c4c073c14ea7955d1698d9dfec16be99ea90dbb
       PERF_AB_HARNESS_SHA: 874d359e91c598e036d449bc71f5e7512aa9aed6
       BASE_FE: 146c61fc098ab2e0c3ac292097202ed7c6671b3f
+      CANDIDATE_FE: 6292a7700e25c023648cd49aded1bfceafac887a
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: ""
       REDIS_HOST: localhost
@@ -65,6 +66,12 @@ jobs:
           ref: 146c61fc098ab2e0c3ac292097202ed7c6671b3f
           path: frontend-a
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sairo2026/Sairo-FE
+          ref: 6292a7700e25c023648cd49aded1bfceafac887a
+          path: frontend-b
+          persist-credentials: false
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
         with:
           distribution: temurin
@@ -80,15 +87,19 @@ jobs:
           git diff --exit-code "$PERF_BROWSER_BE_SHA" HEAD -- src/main Dockerfile .dockerignore deploy build.gradle settings.gradle gradle gradlew gradlew.bat
           git diff --exit-code "$PERF_AB_HARNESS_SHA" HEAD -- src/test ':!src/test/resources/perf/browser-business-ci.cjs'
           test "$(git -C frontend-a rev-parse HEAD)" = "$BASE_FE"
-          (cd frontend-a && npm ci && npm run build)
+          test "$(git -C frontend-b rev-parse HEAD)" = "$CANDIDATE_FE"
+          for variant in frontend-a frontend-b; do
+            (cd "$variant" && npm ci && npm run build)
+          done
           (cd frontend-a && npx playwright install --with-deps chromium)
-      - name: 기준 데이터베이스 시드 준비
+          (cd frontend-b && npx playwright install chromium)
+      - name: 동일한 시드로 데이터베이스 2개 준비
         run: |
           set -euo pipefail
           export PERF_RESULT_DIR="$RUNNER_TEMP/sairo-seed"
           export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo_seed?options=-c%20statement_timeout=20000'
           ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish'
-          for i in 1; do
+          for i in 1 2; do
             psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$i TEMPLATE sairo_seed"
           done
       - name: 고객 화면과 클릭 전후 자원 측정
@@ -98,9 +109,13 @@ jobs:
           printf 'CPU 수 %s\n' "$(nproc)" > publish/환경.txt
           free -m >> publish/환경.txt
           status=0
-          for i in 1; do
-            variant=a
-            export PERF_BROWSER_FE_SHA="$BASE_FE"
+          for i in 1 2; do
+            variant=b
+            export PERF_BROWSER_FE_SHA="$CANDIDATE_FE"
+            if [[ "$i" = 1 ]]; then
+              variant=a
+              export PERF_BROWSER_FE_SHA="$BASE_FE"
+            fi
             export PERF_BROWSER_FRONTEND="$GITHUB_WORKSPACE/frontend-$variant"
             export PERF_RESULT_DIR="$RUNNER_TEMP/sairo-trial-$i"
             export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_$i?options=-c%20statement_timeout=20000"
@@ -122,6 +137,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pixel7-shell-identity-results
+          name: pixel7-shared-shell-results
           path: publish
           if-no-files-found: warn
