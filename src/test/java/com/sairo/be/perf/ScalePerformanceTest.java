@@ -761,7 +761,10 @@ class ScalePerformanceTest {
         });
   }
 
-  private record MixedSample(String kind, String segment, int status, double milliseconds) {}
+  private record MixedSample(
+      String kind, String segment, int status, long startedNanos, double milliseconds) {}
+
+  private record MixedImportTiming(long startedNanos, long finishedNanos) {}
 
   @Test
   @Order(3)
@@ -826,9 +829,10 @@ class ScalePerformanceTest {
           long began = System.nanoTime();
           long requestNanos;
           List<MixedSample> samples = new ArrayList<>();
+          MixedImportTiming importTiming = null;
           ExecutorService workers = Executors.newFixedThreadPool(users + (withImport ? 1 : 0));
           try {
-            Future<Long> importResult =
+            Future<MixedImportTiming> importResult =
                 withImport
                     ? workers.submit(
                         () -> {
@@ -843,8 +847,9 @@ class ScalePerformanceTest {
                               "CUSTOMER",
                               customerMapping(),
                               IMPORT_ROWS);
+                          long finishedAt = System.nanoTime();
                           PerfReport.line("- CSV 동시 작업 UTC 종료 " + Instant.now());
-                          return System.nanoTime() - startedAt;
+                          return new MixedImportTiming(startedAt, finishedAt);
                         })
                     : null;
             List<Future<List<MixedSample>>> futures = new ArrayList<>();
@@ -873,10 +878,13 @@ class ScalePerformanceTest {
             }
             requestNanos = System.nanoTime() - began;
             if (importResult != null) {
-              double importSeconds = importResult.get(3, TimeUnit.MINUTES) / 1e9;
+              importTiming = importResult.get(3, TimeUnit.MINUTES);
+              double importSeconds =
+                  (importTiming.finishedNanos() - importTiming.startedNanos()) / 1e9;
               PerfReport.line(
                   String.format(
-                      "- 대형 사무소 격리 CSV %d행 성공, 준비 포함 %.1f초, 혼합 HTTP 시작 약 3초 뒤 실행. 다른 사무소 HTTP는 동시 측정.",
+                      "- 대형 사무소 격리 CSV %d행 성공, 준비 포함 %.1f초, 혼합 HTTP 시작 약 3초 뒤 실행. 다른 사무소 HTTP는 동시"
+                          + " 측정.",
                       IMPORT_ROWS, importSeconds));
             }
           } finally {
@@ -884,6 +892,7 @@ class ScalePerformanceTest {
             sampler.shutdownNow();
           }
 
+          writeMixedTimeline(samples, began, importTiming);
           double seconds = requestNanos / 1e9;
           long success = samples.stream().filter(ScalePerformanceTest::mixedSucceeded).count();
           var errors =
@@ -992,6 +1001,33 @@ class ScalePerformanceTest {
     return sample.status() == (sample.kind().equals("등록") ? 201 : 200);
   }
 
+  private static void writeMixedTimeline(
+      List<MixedSample> samples, long began, MixedImportTiming importTiming) {
+    var rows = new StringBuilder("kind,segment,status,start_ms,latency_ms\n");
+    for (MixedSample sample : samples) {
+      rows.append(sample.kind())
+          .append(',')
+          .append(sample.segment())
+          .append(',')
+          .append(sample.status())
+          .append(',')
+          .append((sample.startedNanos() - began) / 1_000_000.0)
+          .append(',')
+          .append(sample.milliseconds())
+          .append('\n');
+    }
+    PerfReport.write("mixed-http-timeline.csv", rows.toString());
+    if (importTiming != null) {
+      PerfReport.write(
+          "mixed-import-timing.csv",
+          "start_ms,finish_ms\n"
+              + (importTiming.startedNanos() - began) / 1_000_000.0
+              + ","
+              + (importTiming.finishedNanos() - began) / 1_000_000.0
+              + "\n");
+    }
+  }
+
   private MixedSample mixedRequest(
       Cookie cookie, long memberId, int user, int n, boolean large, boolean realHttp) {
     int action = (user + n) % 10;
@@ -1027,9 +1063,11 @@ class ScalePerformanceTest {
                   .andReturn()
                   .getResponse()
                   .getStatus();
-      return new MixedSample(kind, segment, status, (System.nanoTime() - started) / 1_000_000.0);
+      return new MixedSample(
+          kind, segment, status, started, (System.nanoTime() - started) / 1_000_000.0);
     } catch (Exception e) {
-      return new MixedSample(kind, segment, 0, (System.nanoTime() - started) / 1_000_000.0);
+      return new MixedSample(
+          kind, segment, 0, started, (System.nanoTime() - started) / 1_000_000.0);
     }
   }
 
