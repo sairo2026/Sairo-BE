@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { readFile, writeFile } = require("node:fs/promises");
+const { access, readFile, writeFile } = require("node:fs/promises");
 const { createRequire } = require("node:module");
 const path = require("node:path");
 
@@ -18,11 +18,49 @@ function local(url) {
   return parsed.origin;
 }
 
-async function probe(browser, tenant, config, results, device, devices) {
+async function probe(browser, tenant, config, results, device, devices, diagnostic, ready) {
   const context = await browser.newContext({ ...devices[device], locale: "ko-KR", serviceWorkers: "block" });
   const { origin } = config;
   try {
     const page = await context.newPage();
+    await page.addInitScript(() => {
+      const metrics = {
+        lcpMs: null, layoutShift: 0, longestInteractionMs: null,
+        longTasks: 0, longTaskMs: 0, heapUsedBytes: null,
+      };
+      window.__sairoWorkMetrics = metrics;
+      let shiftStart = -Infinity;
+      let lastShift = -Infinity;
+      let windowScore = 0;
+      const observe = (type, handle, options = {}) => {
+        if (!PerformanceObserver.supportedEntryTypes.includes(type)) return;
+        const observer = new PerformanceObserver(list => {
+          for (const entry of list.getEntries()) handle(entry);
+        });
+        observer.observe({ type, buffered: true, ...options });
+      };
+      observe("largest-contentful-paint", (entry) => { metrics.lcpMs = entry.startTime; });
+      observe("layout-shift", (entry) => {
+        if (entry.hadRecentInput) return;
+        if (entry.startTime - lastShift >= 1000 || entry.startTime - shiftStart >= 5000) {
+          shiftStart = entry.startTime;
+          windowScore = 0;
+        }
+        windowScore += entry.value;
+        lastShift = entry.startTime;
+        metrics.layoutShift = Math.max(metrics.layoutShift, windowScore);
+      });
+      observe("event", (entry) => {
+        if (entry.interactionId > 0) {
+          metrics.longestInteractionMs = Math.max(metrics.longestInteractionMs ?? 0, entry.duration);
+        }
+      }, { durationThreshold: 16 });
+      observe("longtask", (entry) => {
+        metrics.longTasks++;
+        metrics.longTaskMs += entry.duration;
+      });
+    });
+
     await context.route("**/*", (route) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -30,17 +68,26 @@ async function probe(browser, tenant, config, results, device, devices) {
       const login = request.method() === "POST" && url.pathname === "/api/auth/login";
       return url.origin === origin && (read || login) ? route.continue() : route.abort();
     });
-    await page.goto(origin + "/login/email", { waitUntil: "domcontentloaded", timeout });
+    diagnostic.stage = "로그인 폼";
+    await page.goto(origin + "/login/email", { waitUntil: "networkidle", timeout: 45000 });
     await page.getByLabel("이메일 주소").fill(tenant.email);
     await page.locator("input[type=password]").fill(tenant.password);
+    diagnostic.stage = "이메일 로그인 요청";
     const [login] = await Promise.all([
       page.waitForResponse(r => new URL(r.url()).pathname === "/api/auth/login" && r.request().method() === "POST", { timeout }),
       page.getByRole("button", { name: "로그인하기", exact: true }).click({ timeout }),
     ]);
     assert.ok(login.ok(), "격리 로그인");
+    diagnostic.stage = "사무소 접근 상태";
     const auth = await context.request.get(origin + "/api/auth/context", { timeout });
     assert.ok(auth.ok());
-    assert.equal((await auth.json()).officeId, tenant.officeId, "합성 사무소 확인");
+    const identity = await auth.json();
+    diagnostic.officeMatched = identity.officeId === tenant.officeId;
+    diagnostic.access = identity.accessCondition;
+    diagnostic.role = identity.role;
+    diagnostic.reconsentRequired = identity.reconsentRequired === true;
+    assert.ok(diagnostic.officeMatched && identity.accessCondition === "ACTIVE");
+    assert.ok(["OWNER", "AGENT"].includes(identity.role) && !diagnostic.reconsentRequired);
 
     if (device === "Pixel 7") {
       const cdp = await context.newCDPSession(page);
@@ -86,11 +133,25 @@ async function probe(browser, tenant, config, results, device, devices) {
         outcome.responseBytes = (await request.sizes()).responseBodySize;
         outcome.total = body.totalElements;
         outcome.returned = body.items.length;
+        outcome.lab = await page.evaluate(() => ({
+          ...window.__sairoWorkMetrics,
+          heapUsedBytes: performance.memory?.usedJSHeapSize ?? null,
+          resourceEntries: performance.getEntriesByType("resource").length,
+        }));
       } catch (error) {
         outcome.error = error.name;
       }
     }
 
+    diagnostic.stage = "업무 화면 예열";
+    for (const [name] of Object.entries(tenant.queries)) {
+      await page.goto(origin + "/" + name, { waitUntil: "domcontentloaded", timeout: 45000 });
+      diagnostic.destination = new URL(page.url()).pathname;
+      await page.getByRole("table", { name: ui[name].table })
+        .locator('tbody a[href^="/' + name + '/"]').first().waitFor({ timeout: 30000 });
+    }
+    diagnostic.stage = "혼합 부하 동시 측정";
+    await ready();
     const until = Date.now() + config.durationMs;
     do {
       for (const [name, queries] of Object.entries(tenant.queries)) {
@@ -132,10 +193,25 @@ async function main() {
   const device = config.device ?? "Desktop Chrome";
   assert.ok(["Desktop Chrome", "Pixel 7"].includes(device));
   const browser = await chromium.launch();
-  const results = [], failures = [];
+  const results = [], failures = [], diagnostics = [];
+  let prepared = 0;
+  async function ready() {
+    prepared++;
+    if (prepared === config.tenants.length && process.env.SAIRO_BROWSER_READY_FILE) {
+      await writeFile(process.env.SAIRO_BROWSER_READY_FILE, new Date().toISOString());
+    }
+    if (!process.env.SAIRO_BROWSER_START_FILE) return;
+    const expires = Date.now() + 60000;
+    while (Date.now() < expires) {
+      if (await access(process.env.SAIRO_BROWSER_START_FILE).then(() => true, () => false)) return;
+      await pause(200);
+    }
+    throw new Error("동시 부하 시작 표식 시간 초과");
+  }
   try {
     await Promise.all(config.tenants.map(async tenant => {
-      try { await probe(browser, tenant, config, results, device, devices); }
+      const diagnostic = { tenant: tenant.kind }; diagnostics.push(diagnostic);
+      try { await probe(browser, tenant, config, results, device, devices, diagnostic, ready); }
       catch (error) { failures.push({ tenant: tenant.kind, type: error.name }); }
     }));
     const groups = [...new Set(results.map(row => [row.tenant, row.route, row.operation].join("|")))];
@@ -150,7 +226,7 @@ async function main() {
     await writeFile(output, JSON.stringify({
       feSha: config.feSha, beSha: config.beSha, phase: config.phase,
       utc: new Date().toISOString(), device, browser: browser.version(), thinkMs: config.thinkMs,
-      failures, aggregates, results,
+      diagnostics, failures, aggregates, results,
     }, null, 2));
     if (failures.length || !results.length || results.some(row => row.http !== 200 || row.error)) process.exitCode = 1;
   } finally {

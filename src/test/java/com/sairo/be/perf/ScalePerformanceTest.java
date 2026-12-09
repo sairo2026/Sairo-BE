@@ -835,6 +835,9 @@ class ScalePerformanceTest {
           List<MixedSample> samples = new ArrayList<>();
           ExecutorService workers = Executors.newFixedThreadPool(users);
           try {
+            if (browser != null) {
+              Files.writeString(browser.start(), Instant.now().toString());
+            }
             List<Future<List<MixedSample>>> futures = new ArrayList<>();
             for (int i = 0; i < users; i++) {
               int user = i;
@@ -970,7 +973,7 @@ class ScalePerformanceTest {
         (rs, row) -> new DatabaseLoad(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4)));
   }
 
-  private record BrowserRun(Process frontend, Process probe, Path fixture) {}
+  private record BrowserRun(Process frontend, Process probe, Path fixture, Path ready, Path start) {}
 
   private BrowserRun startBrowser(Map<String, Object> large, Map<String, Object> medium, List<Cookie> cookies)
       throws Exception {
@@ -982,6 +985,8 @@ class ScalePerformanceTest {
       throw new IllegalStateException("브라우저 시험 포트가 다릅니다.");
     }
     Path scratch = Files.createTempFile(Path.of(System.getenv("RUNNER_TEMP")), "sairo-browser-", ".json");
+    Path ready = scratch.resolveSibling(scratch.getFileName() + ".ready");
+    Path start = scratch.resolveSibling(scratch.getFileName() + ".start");
     Path results = Path.of(env("PERF_RESULT_DIR", "build/perf-results-current")).toAbsolutePath();
     Files.createDirectories(results);
     var setup =
@@ -1030,7 +1035,17 @@ class ScalePerformanceTest {
               .redirectErrorStream(true)
               .redirectOutput(results.resolve("browser-probe.log").toFile());
       probe.environment().put("SAIRO_FE_CHECKOUT", frontendPath);
-      return new BrowserRun(frontend, probe.start(), scratch);
+      probe.environment().put("SAIRO_BROWSER_READY_FILE", ready.toString());
+      probe.environment().put("SAIRO_BROWSER_START_FILE", start.toString());
+      var browser = new BrowserRun(frontend, probe.start(), scratch, ready, start);
+      for (int i = 0; i < 360 && browser.probe().isAlive() && !Files.isRegularFile(ready); i++) {
+        Thread.sleep(250);
+      }
+      if (!Files.isRegularFile(ready)) {
+        finishBrowser(browser);
+        throw new IllegalStateException("합성 계정으로 업무 목록을 예열하지 못했습니다.");
+      }
+      return browser;
     } catch (Exception error) {
       frontend.descendants().forEach(ProcessHandle::destroy);
       frontend.destroy();
@@ -1103,6 +1118,8 @@ class ScalePerformanceTest {
       browser.frontend().descendants().forEach(ProcessHandle::destroy);
       browser.frontend().destroy();
       Files.deleteIfExists(browser.fixture());
+      Files.deleteIfExists(browser.ready());
+      Files.deleteIfExists(browser.start());
     }
   }
 
