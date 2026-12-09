@@ -207,7 +207,8 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
         operation: "client-navigation",
       };
       results.push(outcome);
-      const endpoint = "/api/" + name;
+      const path = "/" + name;
+      const endpoint = "/api" + path;
       let apiResponse;
       const onResponse = response => {
         const url = new URL(response.url());
@@ -216,32 +217,104 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
         }
       };
       page.on("response", onResponse);
-      const started = performance.now();
+      const toolStarted = performance.now();
       try {
-        const trial = await page.evaluate(() => performance.timeOrigin);
-        const link = page.locator('a[href="/' + name + '"]').filter({visible:true}).first();
+        await page.evaluate(({ path, caption }) => {
+          window.__sairoNavProbe?.stop?.();
+          const state = { clickAt: null, result: null, pending: false, documentTime: performance.timeOrigin };
+          const longTasks = [];
+          const longTaskObserver = new PerformanceObserver(entries => {
+            longTasks.push(...entries.getEntries());
+          });
+          if (PerformanceObserver.supportedEntryTypes.includes("longtask")) {
+            longTaskObserver.observe({ type: "longtask", buffered: false });
+          }
+          function stop() {
+            document.removeEventListener("click", onClick, true);
+            changes.disconnect();
+            longTaskObserver.disconnect();
+          }
+          function onClick(event) {
+            const link = event.target instanceof Element ? event.target.closest("a") : null;
+            if (link && new URL(link.href).pathname === path && state.clickAt === null) {
+              state.clickAt = performance.now();
+            }
+          }
+          function firstUsableRow() {
+            if (state.clickAt === null || state.pending || window.location.pathname !== path) return;
+            const table = Array.from(document.querySelectorAll("main table"))
+              .find(candidate => candidate.caption?.textContent === caption);
+            if (!table || table.closest('[aria-busy="true"]')) return;
+            const first = Array.from(table.querySelectorAll("tbody a[href]"))
+              .find(anchor => anchor.getAttribute("href").startsWith(path + "/"));
+            if (!first || !first.getClientRects().length) return;
+            state.pending = true;
+            const domAt = performance.now();
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              const paintedAt = performance.now();
+              const startedAt = state.clickAt;
+              const resources = performance.getEntriesByType("resource")
+                .filter(entry => entry.responseEnd >= startedAt && entry.startTime <= paintedAt)
+                .map(entry => {
+                  const url = new URL(entry.name);
+                  const type = url.pathname === "/api" + path
+                    ? "list-api"
+                    : url.searchParams.has("_rsc")
+                      ? "route-flight"
+                      : url.pathname.startsWith("/_next/static/")
+                        ? "next-asset"
+                        : url.pathname.startsWith("/api/")
+                          ? "other-api"
+                          : "other";
+                  return {
+                    type, startMs: +(entry.startTime - startedAt).toFixed(1),
+                    endMs: +(entry.responseEnd - startedAt).toFixed(1), bytes: entry.transferSize,
+                  };
+                });
+              state.result = {
+                domMs: +(domAt - startedAt).toFixed(1),
+                paintProxyMs: +(paintedAt - startedAt).toFixed(1),
+                documentReused: performance.timeOrigin === state.documentTime,
+                longTaskMs: +longTasks.filter(item => item.startTime < paintedAt && item.startTime + item.duration > startedAt)
+                  .reduce((total, item) => total + Math.max(0, Math.min(paintedAt, item.startTime + item.duration) - Math.max(startedAt, item.startTime)), 0)
+                  .toFixed(1),
+                resources,
+              };
+              stop();
+            }));
+          }
+          const changes = new MutationObserver(firstUsableRow);
+          changes.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-busy", "href"] });
+          document.addEventListener("click", onClick, true);
+          window.__sairoNavProbe = { ...state, state, stop };
+        }, { path, caption: ui[name].table });
+
+        const link = page.locator('a[href="' + path + '"]').filter({ visible: true }).first();
         await link.click({ timeout });
-        await page.waitForURL(url => url.origin === origin && url.pathname === "/" + name, { timeout });
-        const list = page.getByRole("table", { name: ui[name].table });
-        await list.locator('tbody a[href^="/' + name + '/"]').first().waitFor({ timeout });
-        outcome.visibleMs = +(performance.now() - started).toFixed(1);
-        const documentOrigin = await page.evaluate(() => performance.timeOrigin);
-        assert.equal(documentOrigin, trial, "앱 내부 이동 대상에서 문서가 다시 로드됐습니다");
+        await page.waitForURL(url => url.origin === origin && url.pathname === path, { timeout });
+        const handle = await page.waitForFunction(() => window.__sairoNavProbe?.state.result, undefined, { timeout });
+        const measured = await handle.jsonValue();
+        await handle.dispose();
+        assert.equal(measured.documentReused, true, "앱 내부 이동 대상에서 문서가 다시 로드됐습니다");
         outcome.documentReused = true;
+        outcome.visibleMs = measured.paintProxyMs;
+        outcome.domMs = measured.domMs;
+        outcome.toolObservedMs = +(performance.now() - toolStarted).toFixed(1);
+        outcome.longTaskMs = measured.longTaskMs;
+        outcome.resources = measured.resources;
         outcome.networkRequestObserved = Boolean(apiResponse);
         if (apiResponse) {
           outcome.http = apiResponse.status();
-          const request = apiResponse.request();
-          const { requestStart, responseEnd } = request.timing();
+          const { requestStart, responseEnd } = apiResponse.request().timing();
           if (requestStart >= 0 && responseEnd >= requestStart) outcome.httpMs = responseEnd - requestStart;
         }
       } catch (error) {
         outcome.error = error.name;
       } finally {
+        await page.evaluate(() => window.__sairoNavProbe?.stop?.()).catch(() => undefined);
         page.off("response", onResponse);
       }
     }
-
     diagnostic.stage = "업무 화면 예열";
     for (const [name] of Object.entries(tenant.queries)) {
       await page.goto(origin + "/" + name, { waitUntil: "domcontentloaded", timeout: 45000 });
@@ -341,7 +414,8 @@ async function main() {
     const invalid = results.some(row =>
       row.error || row.unmeasured || !Number.isFinite(row.visibleMs) ||
       (row.http !== undefined && row.http !== 200) ||
-      (row.source === "network" && row.http !== 200)
+      (row.source === "network" && row.http !== 200) ||
+      (row.operation === "client-navigation" && row.documentReused !== true)
     );
     if (failures.length || !results.length || invalid) process.exitCode = 1;
   } finally {
