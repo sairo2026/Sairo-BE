@@ -1,5 +1,6 @@
-param([Parameter(Mandatory=$true)][string]$ImagePath)
+param([string]$ImagePath, [switch]$Server)
 $ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
@@ -20,26 +21,49 @@ function Receive-WinRt($Operation, [type]$ResultType) {
 
 $language = [Windows.Globalization.Language]::new('ko')
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($language)
-if ($null -eq $engine) { throw 'OCR_KOREAN_LANGUAGE_MISSING' }
-$file = Receive-WinRt ([Windows.Storage.StorageFile]::GetFileFromPathAsync($ImagePath)) ([Windows.Storage.StorageFile])
-$stream = Receive-WinRt ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-try {
-    $decoder = Receive-WinRt ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-    if ([Math]::Max($decoder.PixelWidth, $decoder.PixelHeight) -gt [Windows.Media.Ocr.OcrEngine]::MaxImageDimension) {
-        throw 'Image exceeds Windows OCR dimension limit.'
+if ($null -eq $engine) {
+    if ($Server) {
+        [Console]::WriteLine('{"error":"OCR_KOREAN_LANGUAGE_MISSING"}')
+        exit 2
     }
-    $bitmap = Receive-WinRt ($decoder.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,
-        [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied)) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    throw 'OCR_KOREAN_LANGUAGE_MISSING'
+}
+function Read-Page([string]$InputImage) {
+    $file = Receive-WinRt ([Windows.Storage.StorageFile]::GetFileFromPathAsync($InputImage)) ([Windows.Storage.StorageFile])
+    $stream = Receive-WinRt ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
     try {
-        $result = Receive-WinRt ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-        $lines = @($result.Lines | ForEach-Object {
-            $line = $_
-            $words = @($line.Words | ForEach-Object {
-                $rect = $_.BoundingRect
-                [ordered]@{ text=$_.Text; box=@($rect.X,$rect.Y,$rect.Width,$rect.Height) }
+        $decoder = Receive-WinRt ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        if ([Math]::Max($decoder.PixelWidth, $decoder.PixelHeight) -gt [Windows.Media.Ocr.OcrEngine]::MaxImageDimension) {
+            throw 'Image exceeds Windows OCR dimension limit.'
+        }
+        $bitmap = Receive-WinRt ($decoder.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,
+            [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied)) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        try {
+            $result = Receive-WinRt ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+            $lines = @($result.Lines | ForEach-Object {
+                $line = $_
+                $words = @($line.Words | ForEach-Object {
+                    $rect = $_.BoundingRect
+                    [ordered]@{ text=$_.Text; box=@($rect.X,$rect.Y,$rect.Width,$rect.Height) }
+                })
+                [ordered]@{ text=$line.Text; words=$words }
             })
-            [ordered]@{ text=$line.Text; words=$words }
-        })
-        ConvertTo-Json -Depth 7 -Compress -InputObject $lines
-    } finally { $bitmap.Dispose() }
-} finally { $stream.Dispose() }
+            $lines
+        } finally { $bitmap.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
+if ($Server) {
+    [Console]::WriteLine('{"ready":true}')
+    while ($null -ne ($request = [Console]::ReadLine())) {
+        try {
+            $image = ConvertFrom-Json -InputObject $request
+            $response = @{ lines = @(Read-Page $image) }
+            [Console]::WriteLine((ConvertTo-Json -Depth 7 -Compress -InputObject $response))
+        } catch {
+            [Console]::WriteLine('{"error":"OCR_ENGINE_FAILED"}')
+        }
+    }
+} else {
+    ConvertTo-Json -Depth 7 -Compress -InputObject @(Read-Page $ImagePath)
+}

@@ -1,11 +1,12 @@
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw, ImageFilter
 from pypdf import PdfWriter
@@ -133,6 +134,25 @@ class LocalScanIntakeTest(unittest.TestCase):
             entries = list(intake.pages(self.source / "synthetic.pdf", "none", self.work, None))
         self.assertEqual([(1, None, "OCR_REQUIRED", ["IMAGE_WITH_TEXT_LAYER"],
                            {"pdf_text_layer": "page header"})], entries)
+
+    def test_windows_worker_reuses_one_engine_and_closes_on_timeout(self):
+        result = [{"text": "합성", "words": []}]
+        runner = Mock()
+        runner.read.side_effect = [
+            {"ready": True},
+            {"lines": result},
+            {"lines": result},
+            subprocess.TimeoutExpired("local-ocr", 25),
+        ]
+        path = self.work / "합성.png"
+        with patch.object(intake, "OcrProcess", return_value=runner) as start:
+            self.assertEqual(result, intake.windows_ocr(path))
+            self.assertEqual(result, intake.windows_ocr(path))
+            self.assertEqual(1, start.call_count)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                intake.windows_ocr(path)
+            runner.close.assert_called_once()
+            self.assertIsNone(intake._ocr)
 
     def test_blur_heuristic_separates_bounded_synthetic_example(self):
         image = Image.new("RGB", (400, 400), "white")

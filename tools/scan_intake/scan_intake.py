@@ -1,10 +1,14 @@
 """사무소가 선택한 폴더의 스캔 작업을 로컬에서 접수하고 페이지별 검수 자료를 만든다."""
 from collections import Counter
+from contextlib import suppress
 import argparse
+import atexit
 import hashlib
 import json
 import os
 import re
+import queue
+import threading
 import shutil
 import sqlite3
 import subprocess
@@ -81,17 +85,83 @@ def image_review(image):
     return oriented, image_hash, flags
 
 
+
+class OcrEngineError(Exception):
+    def __init__(self, flag):
+        self.flag = flag
+
+
+class OcrProcess:
+    def __init__(self):
+        adapter = Path(__file__).with_name("windows_ocr.ps1")
+        powershell = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        self.responses = queue.Queue()
+        self.process = subprocess.Popen(
+            [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(adapter), "-Server"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="strict", bufsize=1)
+        threading.Thread(target=self.read_responses, daemon=True).start()
+
+    def read_responses(self):
+        try:
+            for line in self.process.stdout:
+                self.responses.put(line)
+        finally:
+            self.responses.put(None)
+
+    def read(self):
+        try:
+            output = self.responses.get(timeout=25)
+        except queue.Empty as error:
+            raise subprocess.TimeoutExpired("local-ocr", 25) from error
+        if output is None:
+            raise OcrEngineError("OCR_PROCESS_EXITED")
+        result = json.loads(output)
+        if not isinstance(result, dict):
+            raise OcrEngineError("OCR_INVALID_RESPONSE")
+        return result
+
+    def close(self):
+        with suppress(OSError):
+            self.process.stdin.close()
+        try:
+            self.process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(timeout=2)
+        self.process.stdout.close()
+
+
+_ocr = None
+
+
+@atexit.register
+def close_ocr():
+    global _ocr
+    worker, _ocr = _ocr, None
+    if worker is not None:
+        worker.close()
+
+
 def windows_ocr(image_path):
-    adapter = Path(__file__).with_name("windows_ocr.ps1")
-    powershell = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    completed = subprocess.run(
-        [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
-         str(adapter), str(image_path)],
-        capture_output=True, encoding="utf-8", errors="strict", timeout=25, check=True,
-    )
-    lines = json.loads(completed.stdout)
+    global _ocr
+    try:
+        if _ocr is None:
+            _ocr = OcrProcess()
+            startup = _ocr.read()
+            if startup == {"error": "OCR_KOREAN_LANGUAGE_MISSING"}:
+                raise OcrEngineError("OCR_KOREAN_LANGUAGE_MISSING")
+            if startup != {"ready": True}:
+                raise OcrEngineError("OCR_PROCESS_START_FAILED")
+        _ocr.process.stdin.write(json.dumps(str(image_path), ensure_ascii=False) + "\n")
+        _ocr.process.stdin.flush()
+        response = _ocr.read()
+    except (OSError, ValueError, subprocess.SubprocessError, OcrEngineError):
+        close_ocr()
+        raise
+    lines = response.get("lines")
     if not isinstance(lines, list):
-        raise ValueError("OCR 응답 형식 오류")
+        raise OcrEngineError("OCR_ENGINE_FAILED")
     return lines
 
 
@@ -103,15 +173,8 @@ def image_result(image, directory, engine):
     try:
         upright.convert("RGB").save(image_path)
         lines = windows_ocr(image_path)
-    except subprocess.CalledProcessError as error:
-        stderr = error.stderr or ""
-        if "OCR_KOREAN_LANGUAGE_MISSING" in stderr:
-            flags.append("OCR_KOREAN_LANGUAGE_MISSING")
-        elif "PSSecurityException" in stderr:
-            flags.append("OCR_SCRIPT_BLOCKED_BY_POLICY")
-        else:
-            flags.append("OCR_ENGINE_FAILED")
-        return image_hash, "OCR_FAILED", flags, {}
+    except OcrEngineError as error:
+        return image_hash, "OCR_FAILED", [*flags, error.flag], {}
     except subprocess.TimeoutExpired:
         return image_hash, "OCR_FAILED", [*flags, "OCR_TIMEOUT"], {}
     except (OSError, ValueError):
