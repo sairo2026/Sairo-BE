@@ -119,6 +119,7 @@ jobs:
         if: ${{ env.MODE != 'baseline-only' }}
         env:
           PERF_RESULT_DIR: build/perf-results-current
+          PERF_MIXED_IMPORT: 'true'
         run: |
           if [[ "$PERF_MIXED_USERS" == "0" ]]; then
             ./gradlew perfTest --no-daemon
