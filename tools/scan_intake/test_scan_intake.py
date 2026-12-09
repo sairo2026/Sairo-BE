@@ -1,0 +1,147 @@
+import json
+import os
+import shutil
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image, ImageDraw, ImageFilter
+from pypdf import PdfWriter
+
+import scan_intake as intake
+
+
+class LocalScanIntakeTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.TemporaryDirectory()
+        self.addCleanup(self.root.cleanup)
+        self.source = Path(self.root.name) / "source"
+        self.work = Path(self.root.name) / "work"
+        self.source.mkdir()
+        self.work.mkdir()
+        self.connection = intake.initialize(self.work / "intake.sqlite3")
+        self.addCleanup(self.connection.close)
+
+    def image_file(self, name):
+        path = self.source / name
+        image = Image.new("RGB", (200, 160), "white")
+        drawing = ImageDraw.Draw(image)
+        drawing.rectangle((10, 10, 80, 40), fill="black")
+        image.save(path)
+        return path
+
+    def test_direct_csv_and_exact_file_duplicate_keep_both_sources(self):
+        first = self.source / "data.csv"
+        first.write_text("주소,금액\n가람로,20000\n", encoding="utf-8")
+        self.assertEqual("TABULAR_CANDIDATE", intake.consume(self.connection, first, "none", self.work))
+        photo = self.image_file("001.png")
+        twin = self.source / "003.png"
+        shutil.copyfile(photo, twin)
+        self.assertEqual("PAGE_REVIEW", intake.consume(self.connection, photo, "none", self.work))
+        self.assertEqual("KNOWN", intake.consume(self.connection, twin, "none", self.work))
+        report = intake.summary(self.connection, 3)
+        self.assertEqual(3, report["sources"])
+        self.assertEqual(1, report["duplicate_files"])
+        self.assertEqual([2], report["missing_numbered_images"])
+        self.assertEqual({"OCR_REQUIRED": 1}, report["page_states"])
+
+    def test_retry_only_failed_pages_and_review_export_preserves_original_reference(self):
+        path = self.image_file("001.png")
+        frame = Image.new("RGB", (200, 160), "white")
+        drawer = ImageDraw.Draw(frame)
+        drawer.rectangle((5, 5, 90, 30), fill="black")
+        multi = self.source / "batch.tif"
+        with Image.open(path) as first:
+            first.save(multi, save_all=True, append_images=[frame])
+        result = [{"text": "합성", "words": [{"text": "합성", "box": [5, 5, 20, 10]}]}]
+        with patch.object(intake, "windows_ocr", side_effect=[result, ValueError()]):
+            self.assertEqual("PAGE_REVIEW", intake.consume(self.connection, multi, "windows-ko", self.work))
+        before = intake.summary(self.connection, None)
+        self.assertEqual({"REVIEW_REQUIRED": 1, "OCR_FAILED": 1}, before["page_states"])
+        with patch.object(intake, "windows_ocr", return_value=result) as recognize:
+            intake.consume(self.connection, multi, "windows-ko", self.work, retry_failed=True)
+            self.assertEqual(1, recognize.call_count)
+        output = self.work / "review.jsonl"
+        intake.export_review(self.connection, output)
+        rows = [json.loads(s) for s in output.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([1, 2], [row["number"] for row in rows])
+        self.assertTrue(all(row["state"] == "REVIEW_REQUIRED" for row in rows))
+        self.assertTrue(all(row["name"] == multi.name for row in rows))
+        self.assertEqual(rows[0]["document_digest"], rows[1]["document_digest"])
+        self.assertIsNone(rows[0]["content"]["confidence"])
+        with self.assertRaises(FileExistsError):
+            intake.export_review(self.connection, output)
+
+    def test_encrypted_pdf_and_incomplete_scanner_write_do_not_create_page_candidates(self):
+        writer = PdfWriter()
+        writer.add_blank_page(width=200, height=200)
+        writer.encrypt("synthetic-only")
+        protected = self.source / "protected.pdf"
+        with protected.open("wb") as handle:
+            writer.write(handle)
+        old = time.time() - 5
+        os.utime(protected, (old, old))
+        self.image_file("001.png")
+        stats, present = intake.scan_once(self.connection, self.source, "none", self.work, False)
+        self.assertEqual({"STILL_WRITING": 1, "FAILED": 1}, stats)
+        self.assertEqual({}, intake.summary(self.connection, None)["page_states"])
+
+    def test_bad_pdf_does_not_stop_later_uploads_or_disappear_from_summary(self):
+        damaged = self.source / "001.pdf"
+        damaged.write_bytes(b"%PDF-malformed synthetic")
+        later = self.source / "002.png"
+        later.write_bytes(b"not an image")
+        tabular = self.source / "003.csv"
+        tabular.write_text("헤더\\n값\\n", encoding="utf-8")
+        unsupported = self.source / "004.heic"
+        unsupported.touch()
+        (self.source / "nested").mkdir()
+        old = time.time() - 5
+        for file in (damaged, later, tabular):
+            os.utime(file, (old, old))
+        with patch.object(intake, "PdfReader", side_effect=KeyError("not a log message")):
+            counts, present = intake.scan_once(self.connection, self.source, "none", self.work, False)
+        self.assertEqual(2, counts["FAILED"])
+        self.assertEqual(1, counts["SUBFOLDER_SKIPPED"])
+        self.assertEqual(1, counts["UNSUPPORTED_FILE"])
+        report = intake.summary(self.connection, 2, present)
+        self.assertEqual({"FAILED": 2, "TABULAR_CANDIDATE": 1}, report["document_states"])
+        self.assertEqual([1, 2], report["missing_numbered_images"])
+        self.assertEqual([2], report["unavailable_numbered_images"])
+
+    def test_numbered_sources_from_previous_scan_do_not_hide_missing_pages(self):
+        first = self.image_file("1.png")
+        twin = self.image_file("001.png")
+        outside = self.image_file("004.png")
+        for image in (first, twin, outside):
+            intake.consume(self.connection, image, "none", self.work)
+        both = intake.summary(self.connection, 3)
+        self.assertEqual([1], both["numbered_image_collisions"])
+        self.assertEqual([4], both["numbered_images_out_of_range"])
+        latest = intake.summary(self.connection, 3, {outside.name})
+        self.assertEqual(2, latest["historical_source_references"])
+        self.assertEqual([1, 2, 3], latest["missing_numbered_images"])
+
+    def test_image_with_text_layer_needs_ocr_instead_of_only_a_header(self):
+        from types import SimpleNamespace
+
+        page = SimpleNamespace(extract_text=lambda: "page header", images=["scan-image"])
+        reader = SimpleNamespace(is_encrypted=False, pages=[page])
+        with patch.object(intake, "PdfReader", return_value=reader):
+            entries = list(intake.pages(self.source / "synthetic.pdf", "none", self.work, None))
+        self.assertEqual([(1, None, "OCR_REQUIRED", ["IMAGE_WITH_TEXT_LAYER"],
+                           {"pdf_text_layer": "page header"})], entries)
+
+    def test_blur_heuristic_separates_bounded_synthetic_example(self):
+        image = Image.new("RGB", (400, 400), "white")
+        ImageDraw.Draw(image).rectangle((35, 35, 170, 55), fill="black")
+        sharp = intake.image_review(image)[2]
+        blurred = intake.image_review(image.filter(ImageFilter.GaussianBlur(12)))[2]
+        self.assertNotIn("POSSIBLE_BLUR", sharp)
+        self.assertIn("POSSIBLE_BLUR", blurred)
+
+
+if __name__ == "__main__":
+    unittest.main()
