@@ -761,7 +761,8 @@ class ScalePerformanceTest {
         });
   }
 
-  private record MixedSample(String kind, String segment, int status, double milliseconds) {}
+  private record MixedSample(
+      String kind, String segment, int status, double milliseconds, Instant finishedAt) {}
 
   @Test
   @Order(3)
@@ -916,6 +917,14 @@ class ScalePerformanceTest {
                   dbAfter.blocksHit() - dbBefore.blocksHit(),
                   dbAfter.tempBytes() - dbBefore.tempBytes(),
                   dbAfter.deadlocks() - dbBefore.deadlocks()));
+          for (MixedSample sample : samples) {
+            if (sample.kind().equals("검색") && sample.segment().equals("고객 대형")) {
+              PerfReport.line(
+                  String.format(
+                      "- 대형 고객 HTTP UTC 종료 %s, 상태 %d, %.1fms",
+                      sample.finishedAt(), sample.status(), sample.milliseconds()));
+            }
+          }
           for (String kind : List.of("목록", "검색", "홈", "등록")) {
             var times =
                 samples.stream()
@@ -1027,9 +1036,11 @@ class ScalePerformanceTest {
                   .andReturn()
                   .getResponse()
                   .getStatus();
-      return new MixedSample(kind, segment, status, (System.nanoTime() - started) / 1_000_000.0);
+      return new MixedSample(
+          kind, segment, status, (System.nanoTime() - started) / 1_000_000.0, Instant.now());
     } catch (Exception e) {
-      return new MixedSample(kind, segment, 0, (System.nanoTime() - started) / 1_000_000.0);
+      return new MixedSample(
+          kind, segment, 0, (System.nanoTime() - started) / 1_000_000.0, Instant.now());
     }
   }
 
@@ -1330,6 +1341,7 @@ class ScalePerformanceTest {
 
   private void timedStage(String name, String note, ThrowingRunnable body) throws Exception {
     SqlRecorder.Scenario scenario = SqlRecorder.begin(name);
+    Instant startedAt = Instant.now();
     long start = System.nanoTime();
     HeapSampler.Peak peak;
     try (HeapSampler sampler = new HeapSampler()) {
@@ -1341,6 +1353,9 @@ class ScalePerformanceTest {
       }
     }
     long millis = (System.nanoTime() - start) / 1_000_000;
+    if (name.startsWith("mixed-customer-csv.")) {
+      PerfReport.line("- " + name + " UTC " + startedAt + " ~ " + Instant.now());
+    }
     PerfReport.line("| " + name + " | " + millis + " | " + peak.describe() + " | " + note + " |");
     if (millis > IMPORT_EXPORT_LIMIT_SECONDS * 1000 || peak.sampledUsedBytes() > HEAP_LIMIT_BYTES) {
       PerfReport.line("> `" + name + "` 기준 초과");

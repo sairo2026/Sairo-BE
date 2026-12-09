@@ -137,6 +137,15 @@ jobs:
           else
             export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
             export PERF_ENFORCE=true
+            PGHOST=localhost PGUSER=postgres PGDATABASE=sairo psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          ALTER DATABASE sairo SET session_preload_libraries TO 'auto_explain';
+          ALTER DATABASE sairo SET auto_explain.log_min_duration TO '200ms';
+          ALTER DATABASE sairo SET auto_explain.log_analyze TO 'on';
+          ALTER DATABASE sairo SET auto_explain.log_buffers TO 'on';
+          ALTER DATABASE sairo SET auto_explain.log_timing TO 'off';
+          ALTER DATABASE sairo SET auto_explain.log_parameter_max_length TO 0;
+          ALTER DATABASE sairo SET log_parameter_max_length_on_error TO 0;
+          SQL
             mkdir -p "$PERF_RESULT_DIR"
             PGHOST=localhost PGUSER=postgres PGDATABASE=sairo PGAPPNAME=sairo-perf-wait-sampler \
               stdbuf -oL -eL psql -X -qAt -F, -v ON_ERROR_STOP=1 \
@@ -155,6 +164,15 @@ jobs:
             ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
               --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish'
           fi
+
+      - name: Collect plans from the isolated PostgreSQL service
+        if: always()
+        env:
+          POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
+        run: |
+          mkdir -p build/perf-results-current
+          [[ "$POSTGRES_SERVICE_ID" =~ ^[[:xdigit:]]{64}$ ]]
+          docker logs --timestamps "$POSTGRES_SERVICE_ID" > build/perf-results-current/postgres-plans.log 2>&1
 
       - name: Table and index sizes
         if: always()
