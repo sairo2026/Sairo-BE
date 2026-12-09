@@ -120,7 +120,7 @@ jobs:
 
       - name: Verify frozen integration backend for measurement
         env:
-          FROZEN_BE_SHA: ad28347b8d5f594ae0c4841d1eda3238dc3c09db
+          FROZEN_BE_SHA: dd11e70834746ebde2f9ccb4e4e0e4af5adda0db
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$FROZEN_BE_SHA"
