@@ -96,7 +96,7 @@ jobs:
             psql -X -At -d postgres -c 'SHOW shared_buffers' > "$PERF_RESULT_DIR/shared-buffers.txt"
             export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_$index?options=-c%20statement_timeout=20000"
             export SPRING_APPLICATION_JSON
-            printf -v SPRING_APPLICATION_JSON '{"spring":{"data":{"redis":{"database":%d}}}}' "$index"
+            printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}},"spring":{"data":{"redis":{"database":%d}}}}' "$index"
             code=0
             ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
               --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish' || code=$?
