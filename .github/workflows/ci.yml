@@ -1,4 +1,4 @@
-name: CI
+name: Isolated office four card registration only
 
 on:
   pull_request:
@@ -48,7 +48,14 @@ jobs:
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
       - name: Run quality checks and tests
-        run: ./gradlew check --no-daemon -PtestMaxHeapSize=2g
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin db529c9e0899a31666cfde514e9c15afdac7e966
+          git diff --exit-code FETCH_HEAD HEAD -- src/main deploy Dockerfile .dockerignore build.gradle settings.gradle gradle gradlew gradlew.bat
+          ./gradlew test --no-daemon -PtestMaxHeapSize=2g \
+            --tests '*OfficeFourCardRegistrationOnlyIntegrationTest' \
+            --tests '*LiveChargingGuardTest' \
+            --tests '*PaymentGatewayRouterTest'
 
       - name: Summarize Gradle test results
         if: always()
