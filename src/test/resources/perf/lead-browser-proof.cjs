@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict");
 const { readFileSync, writeFileSync } = require("node:fs");
+const http = require("node:http");
+const https = require("node:https");
 const { createRequire } = require("node:module");
 const path = require("node:path");
 
@@ -10,9 +12,33 @@ const origin = "http://127.0.0.1:3100";
 const company = "Synthetic lead browser proof";
 let phase = "chromium";
 
+async function startOperatorProxy() {
+  const proxy = https.createServer({
+    key: readFileSync(process.env.LEAD_BROWSER_TLS_KEY),
+    cert: readFileSync(process.env.LEAD_BROWSER_TLS_CERT),
+  }, (incoming, outgoing) => {
+    const upstream = http.request(origin, {
+      path: incoming.url,
+      method: incoming.method,
+      headers: { ...incoming.headers, "x-forwarded-proto": "https" },
+    }, response => {
+      outgoing.writeHead(response.statusCode, response.headers);
+      response.pipe(outgoing);
+    });
+    upstream.on("error", () => outgoing.writeHead(502).end());
+    incoming.pipe(upstream);
+  });
+  await new Promise((resolve, reject) => {
+    proxy.once("error", reject);
+    proxy.listen(0, "127.0.0.1", resolve);
+  });
+  return proxy;
+}
+
 async function run() {
   assert.ok(operatorSession);
   const browser = await chromium.launch();
+  let operatorProxy;
   try {
     const customer = await browser.newContext({ baseURL: origin });
     phase = "offer";
@@ -69,12 +95,21 @@ async function run() {
     assert.equal(repeat.status(), 201);
     assert.equal((await repeat.json()).leadId, leadId);
 
+    phase = "operator-https";
+    operatorProxy = await startOperatorProxy();
+    const operatorOrigin = "https://127.0.0.1:" + operatorProxy.address().port;
     phase = "operator-session";
-    const operator = await browser.newContext({ baseURL: origin });
+    const operator = await browser.newContext({
+      baseURL: operatorOrigin, ignoreHTTPSErrors: true,
+    });
     await operator.addCookies([{
       name: "__Host-sairo_ops_session", value: operatorSession,
-      url: origin, secure: true, httpOnly: true, sameSite: "Lax",
+      url: operatorOrigin + "/", httpOnly: true, sameSite: "Lax",
     }]);
+    const [sessionCookie] = await operator.cookies(operatorOrigin);
+    assert.equal(sessionCookie?.name, "__Host-sairo_ops_session");
+    assert.equal(sessionCookie.secure, true);
+    assert.equal(sessionCookie.path, "/");
     phase = "operator-list";
     const desk = await operator.newPage();
     desk.setDefaultTimeout(12000);
@@ -88,6 +123,7 @@ async function run() {
     writeFileSync(result, String(leadId));
   } finally {
     await browser.close();
+    operatorProxy?.close();
   }
 }
 
