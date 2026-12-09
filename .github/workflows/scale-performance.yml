@@ -43,6 +43,12 @@ on:
         type: choice
         options: [Desktop Chrome, Pixel 7]
         default: Desktop Chrome
+      browser_fe_sha:
+        description: "격리에서 비교하는 고정 FE 커밋"
+        type: choice
+        options: ["a0121ea4412819234dced0ea39bab2d18fa68f00", "351d2ac196ddc10c33dacb68ad9ad410b80ade97"]
+        default: "a0121ea4412819234dced0ea39bab2d18fa68f00"
+
       import_rows:
         required: false
         default: "10000"
@@ -95,7 +101,7 @@ jobs:
       PERF_MIXED_HTTP: ${{ inputs.mixed_http || 'false' }}
       PERF_BROWSER_DEVICE: ${{ inputs.browser_device }}
       PERF_BROWSER_BE_SHA: dca48d533ae4fa19ebf868412002b8fa6dd08bd6
-      PERF_BROWSER_FE_SHA: a0121ea4412819234dced0ea39bab2d18fa68f00
+      PERF_BROWSER_FE_SHA: ${{ inputs.browser_fe_sha }}
       PERF_HTTP_PORT: "18089"
       FRONTEND_BASE_URL: http://127.0.0.1:3100
       PERF_IMPORT_ROWS: ${{ inputs.import_rows || '10000' }}
