@@ -9,12 +9,13 @@ permissions:
 jobs:
   isolated-scan-restart-proof:
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-2025, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
-      SCAN_SHA: 08c590fb883d8ea957d87aed910dad7fdd52c12e
+      SCAN_SHA: 4059e962dd5e223a5f096e1a3dbc6034b9cfa517
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
