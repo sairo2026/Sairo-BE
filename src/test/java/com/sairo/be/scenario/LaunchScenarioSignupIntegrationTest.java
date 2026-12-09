@@ -171,7 +171,7 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
     assertThat(
             count(
                 "SELECT max(version::int) FROM flyway_schema_history WHERE success AND version IS NOT NULL"))
-        .isEqualTo(63L);
+        .isEqualTo(68L);
     assertThat(gateways).containsExactly(paymentGateway);
     paymentGateway.reset();
     publishPreviewPricesAndPolicy();
