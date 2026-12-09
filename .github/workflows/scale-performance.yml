@@ -38,6 +38,17 @@ on:
         required: false
         type: boolean
         default: false
+      browser_device:
+        description: "격리 브라우저 유형"
+        type: choice
+        options: [Desktop Chrome, Pixel 7]
+        default: Desktop Chrome
+      browser_fe_sha:
+        description: "격리에서 비교하는 고정 FE 커밋"
+        type: choice
+        options: ["a0121ea4412819234dced0ea39bab2d18fa68f00", "351d2ac196ddc10c33dacb68da9ad410b80ade97", "2d243a9a92be6addd22a8ded79ac9c1abcbef2b6", "2fb83c38704da161f587b1e40df7f92e2c351d01", "165fee404551af6ab0a6b7ecd26e02438e6e2a8d", "146c61fc098ab2e0c3ac292097202ed7c6671b3f"]
+        default: "a0121ea4412819234dced0ea39bab2d18fa68f00"
+
       import_rows:
         required: false
         default: "10000"
@@ -88,6 +99,11 @@ jobs:
       PERF_ITERATIONS: ${{ inputs.iterations || '30' }}
       PERF_MIXED_USERS: ${{ inputs.mixed_users || '0' }}
       PERF_MIXED_HTTP: ${{ inputs.mixed_http || 'false' }}
+      PERF_BROWSER_DEVICE: ${{ inputs.browser_device }}
+      PERF_BROWSER_BE_SHA: 5c4c073c14ea7955d1698d9dfec16be99ea90dbb
+      PERF_BROWSER_FE_SHA: ${{ inputs.browser_fe_sha }}
+      PERF_HTTP_PORT: "18089"
+      FRONTEND_BASE_URL: http://127.0.0.1:3100
       PERF_IMPORT_ROWS: ${{ inputs.import_rows || '10000' }}
 
     steps:
@@ -107,6 +123,31 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
+      - name: Verify the candidate source and get compatible FE
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$PERF_BROWSER_BE_SHA"
+          git diff --exit-code FETCH_HEAD HEAD -- src/main build.gradle settings.gradle Dockerfile
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sairo2026/Sairo-FE
+          ref: ${{ env.PERF_BROWSER_FE_SHA }}
+          path: browser-frontend
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - name: Build FE and install Chromium for isolated loopback
+        working-directory: browser-frontend
+        env:
+          API_PROXY_TARGET: http://127.0.0.1:18089
+          NEXT_PUBLIC_API_MOCKING: disabled
+          NEXT_PUBLIC_DEMO_MODE: disabled
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium
+
       - name: Measure on the baseline schema
         if: ${{ env.MODE != 'current-only' }}
         env:
@@ -125,8 +166,31 @@ jobs:
           else
             export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
             export PERF_ENFORCE=true
+            export PERF_BROWSER_FRONTEND="$GITHUB_WORKSPACE/browser-frontend"
             ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
               --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish'
+          fi
+
+      - name: Record FE build route and client reference manifests
+        if: always()
+        working-directory: browser-frontend
+        run: |
+          manifests="$GITHUB_WORKSPACE/build/perf-results-current/fe-manifests"
+          mkdir -p "$manifests"
+          for name in build-manifest.json app-build-manifest.json; do
+            if [[ -f ".next/$name" ]]; then cp -- ".next/$name" "$manifests/"; fi
+          done
+          if [[ -d .next/server/app ]]; then
+            for route in properties customers; do
+              index=0
+              while IFS= read -r -d '' manifest; do
+                cp -- "$manifest" "$manifests/$route-$index-${manifest##*/}"
+                index=$((index + 1))
+              done < <(find .next/server/app -type f \( \
+                -path "*/$route/page_client-reference-manifest.js" \
+                -o -path "*/$route/page/build-manifest.json" \
+                -o -path "*/$route/page/app-build-manifest.json" \) -print0)
+            done
           fi
 
       - name: Table and index sizes
