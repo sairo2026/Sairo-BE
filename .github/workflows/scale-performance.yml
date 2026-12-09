@@ -1,72 +1,19 @@
 name: Scale Performance
-
 on:
   workflow_dispatch:
-    inputs:
-      mode:
-        description: "baseline-and-current, current-only, baseline-only"
-        required: false
-        default: "baseline-and-current"
-      baseline_flyway_target:
-        description: "Flyway target version for the baseline schema"
-        required: false
-        default: "19"
-      large_properties:
-        required: false
-        default: "100000"
-      large_customers:
-        required: false
-        default: "100000"
-      mid_offices:
-        required: false
-        default: "10"
-      mid_properties:
-        required: false
-        default: "10000"
-      mid_customers:
-        required: false
-        default: "10000"
-      iterations:
-        required: false
-        default: "30"
-      mixed_users:
-        description: "활성 가상 사용자 수. 0은 기존 기준선 시험을 실행"
-        required: false
-        default: "0"
-      mixed_http:
-        description: "혼합 부하의 실제 HTTP 연결 사용"
-        required: false
-        type: boolean
-        default: false
-      browser_device:
-        description: "격리 브라우저 유형"
-        type: choice
-        options: [Desktop Chrome, Pixel 7]
-        default: Desktop Chrome
-      browser_fe_sha:
-        description: "격리에서 비교하는 고정 FE 커밋"
-        type: choice
-        options: ["a0121ea4412819234dced0ea39bab2d18fa68f00", "351d2ac196ddc10c33dacb68da9ad410b80ade97", "2d243a9a92be6addd22a8ded79ac9c1abcbef2b6", "2fb83c38704da161f587b1e40df7f92e2c351d01", "165fee404551af6ab0a6b7ecd26e02438e6e2a8d", "146c61fc098ab2e0c3ac292097202ed7c6671b3f", "876cfa44327f6310b8d3079c04f8623ca7ec3aeb"]
-        default: "a0121ea4412819234dced0ea39bab2d18fa68f00"
-
-      import_rows:
-        required: false
-        default: "10000"
-
 permissions:
   contents: read
-
 jobs:
   measure:
+    name: 동일 러너 Pixel 7 교차 측정
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
-
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:17
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_DB: sairo
+          POSTGRES_DB: sairo_seed
         ports:
           - 5432:5432
         options: >-
@@ -83,138 +30,113 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
-
     env:
-      MODE: ${{ inputs.mode || 'baseline-and-current' }}
-      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/sairo?options=-c%20statement_timeout=20000
+      PERF_BROWSER_BE_SHA: 5c4c073c14ea7955d1698d9dfec16be99ea90dbb
+      PERF_AB_HARNESS_SHA: 874d359e91c598e036d449bc71f5e7512aa9aed6
+      BASE_FE: 146c61fc098ab2e0c3ac292097202ed7c6671b3f
+      CANDIDATE_FE: 876cfa44327f6310b8d3079c04f8623ca7ec3aeb
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: ""
       REDIS_HOST: localhost
       REDIS_PORT: "6379"
-      PERF_LARGE_PROPERTIES: ${{ inputs.large_properties || '100000' }}
-      PERF_LARGE_CUSTOMERS: ${{ inputs.large_customers || '100000' }}
-      PERF_MID_OFFICES: ${{ inputs.mid_offices || '10' }}
-      PERF_MID_PROPERTIES: ${{ inputs.mid_properties || '10000' }}
-      PERF_MID_CUSTOMERS: ${{ inputs.mid_customers || '10000' }}
-      PERF_ITERATIONS: ${{ inputs.iterations || '30' }}
-      PERF_MIXED_USERS: ${{ inputs.mixed_users || '0' }}
-      PERF_MIXED_HTTP: ${{ inputs.mixed_http || 'false' }}
-      PERF_BROWSER_DEVICE: ${{ inputs.browser_device }}
-      PERF_BROWSER_BE_SHA: 5c4c073c14ea7955d1698d9dfec16be99ea90dbb
-      PERF_BROWSER_FE_SHA: ${{ inputs.browser_fe_sha }}
+      PERF_LARGE_PROPERTIES: "200000"
+      PERF_LARGE_CUSTOMERS: "200000"
+      PERF_MID_OFFICES: "10"
+      PERF_MID_PROPERTIES: "10000"
+      PERF_MID_CUSTOMERS: "10000"
+      PERF_MIXED_USERS: "100"
+      PERF_ITERATIONS: "30"
+      PERF_MIXED_HTTP: "true"
+      PERF_ENFORCE: "true"
+      PERF_BROWSER_DEVICE: Pixel 7
       PERF_HTTP_PORT: "18089"
       FRONTEND_BASE_URL: http://127.0.0.1:3100
-      PERF_IMPORT_ROWS: ${{ inputs.import_rows || '10000' }}
-
+      API_PROXY_TARGET: http://127.0.0.1:18089
+      NEXT_PUBLIC_API_MOCKING: disabled
+      NEXT_PUBLIC_DEMO_MODE: disabled
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sairo2026/Sairo-FE
+          ref: 146c61fc098ab2e0c3ac292097202ed7c6671b3f
+          path: frontend-a
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sairo2026/Sairo-FE
+          ref: 876cfa44327f6310b8d3079c04f8623ca7ec3aeb
+          path: frontend-b
+          persist-credentials: false
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
         with:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
-
-      - name: Verify patched JDK
-        run: |
-          version="$(java -version 2>&1)"
-          printf '%s\n' "$version"
-          grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
-
-      - name: Verify the candidate source and get compatible FE
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$PERF_BROWSER_BE_SHA"
-          git diff --exit-code FETCH_HEAD HEAD -- src/main build.gradle settings.gradle Dockerfile
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: sairo2026/Sairo-FE
-          ref: ${{ env.PERF_BROWSER_FE_SHA }}
-          path: browser-frontend
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "22"
-      - name: Build FE and install Chromium for isolated loopback
-        working-directory: browser-frontend
-        env:
-          API_PROXY_TARGET: http://127.0.0.1:18089
-          NEXT_PUBLIC_API_MOCKING: disabled
-          NEXT_PUBLIC_DEMO_MODE: disabled
+      - name: 동결 소스·빌드 확인
         run: |
           set -euo pipefail
-          npm ci
-          npm run build
-          npx playwright install --with-deps chromium
-
-      - name: Measure on the baseline schema
-        if: ${{ env.MODE != 'current-only' }}
-        env:
-          SPRING_FLYWAY_TARGET: ${{ inputs.baseline_flyway_target || '19' }}
-          PERF_IMPORT_ROWS: ${{ inputs.import_rows || '3000' }}
-          PERF_RESULT_DIR: build/perf-results-baseline
-        run: ./gradlew perfTest --no-daemon
-
-      - name: Measure on the current schema
-        if: ${{ env.MODE != 'baseline-only' }}
-        env:
-          PERF_RESULT_DIR: build/perf-results-current
-        run: |
-          if [[ "$PERF_MIXED_USERS" == "0" ]]; then
-            ./gradlew perfTest --no-daemon
-          else
-            export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
-            export PERF_ENFORCE=true
-            export PERF_BROWSER_FRONTEND="$GITHUB_WORKSPACE/browser-frontend"
-            ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
-              --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish'
-          fi
-
-      - name: Record FE build route and client reference manifests
-        if: always()
-        working-directory: browser-frontend
-        run: |
-          manifests="$GITHUB_WORKSPACE/build/perf-results-current/fe-manifests"
-          mkdir -p "$manifests"
-          for name in build-manifest.json app-build-manifest.json; do
-            if [[ -f ".next/$name" ]]; then cp -- ".next/$name" "$manifests/"; fi
+          git fetch --no-tags --depth=1 origin "$PERF_BROWSER_BE_SHA" "$PERF_AB_HARNESS_SHA"
+          git diff --exit-code "$PERF_BROWSER_BE_SHA" HEAD -- src/main Dockerfile .dockerignore deploy build.gradle settings.gradle gradle gradlew gradlew.bat
+          git diff --exit-code "$PERF_AB_HARNESS_SHA" HEAD -- src/test
+          test "$(git -C frontend-a rev-parse HEAD)" = "$BASE_FE"
+          test "$(git -C frontend-b rev-parse HEAD)" = "$CANDIDATE_FE"
+          for variant in frontend-a frontend-b; do
+            (cd "$variant" && npm ci && npm run build)
           done
-          if [[ -d .next/server/app ]]; then
-            for route in properties customers; do
-              index=0
-              while IFS= read -r -d '' manifest; do
-                cp -- "$manifest" "$manifests/$route-$index-${manifest##*/}"
-                index=$((index + 1))
-              done < <(find .next/server/app -type f \( \
-                -path "*/$route/page_client-reference-manifest.js" \
-                -o -path "*/$route/page/build-manifest.json" \
-                -o -path "*/$route/page/app-build-manifest.json" \) -print0)
-            done
-          fi
-
-      - name: Table and index sizes
-        if: always()
+          (cd frontend-a && npx playwright install --with-deps chromium)
+          (cd frontend-b && npx playwright install chromium)
+      - name: 동일한 시드로 데이터베이스 4개 준비
         run: |
-          mkdir -p build/perf-results-current
-          PGHOST=localhost PGUSER=postgres psql -d sairo -c "SELECT relname, pg_size_pretty(pg_total_relation_size(oid)) AS total, pg_size_pretty(pg_indexes_size(oid)) AS indexes FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace ORDER BY pg_total_relation_size(oid) DESC LIMIT 25" > build/perf-results-current/sizes.txt || true
-
-      - name: Publish summary
-        if: always()
+          set -euo pipefail
+          export PERF_RESULT_DIR="$RUNNER_TEMP/sairo-seed"
+          export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo_seed?options=-c%20statement_timeout=20000'
+          ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish'
+          for i in 1 2 3 4; do
+            psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$i TEMPLATE sairo_seed"
+          done
+      - name: A B B A 순서로 측정
         run: |
-          for dir in build/perf-results-baseline build/perf-results-current; do
-            if [ -f "$dir/summary.md" ]; then
-              echo "# ${dir#build/perf-results-}" >> "$GITHUB_STEP_SUMMARY"
-              cat "$dir/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          mkdir -p publish
+          printf 'CPU 수 %s\n' "$(nproc)" > publish/환경.txt
+          free -m >> publish/환경.txt
+          status=0
+          for i in 1 2 3 4; do
+            variant=b
+            export PERF_BROWSER_FE_SHA="$CANDIDATE_FE"
+            if [[ "$i" = 1 || "$i" = 4 ]]; then
+              variant=a
+              export PERF_BROWSER_FE_SHA="$BASE_FE"
             fi
+            export PERF_BROWSER_FRONTEND="$GITHUB_WORKSPACE/frontend-$variant"
+            export PERF_RESULT_DIR="$RUNNER_TEMP/sairo-trial-$i"
+            export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_$i?options=-c%20statement_timeout=20000"
+            export SPRING_APPLICATION_JSON
+            printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}},"spring":{"data":{"redis":{"database":%d}}}}' "$i"
+            output="$GITHUB_WORKSPACE/publish/$i-$variant"
+            mkdir -p "$output"
+            code=0
+            ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
+              --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish' || code=$?
+            printf '%s\n' "$code" > "$output/exit-code.txt"
+            if [[ "$code" != 0 || ! -f "$PERF_RESULT_DIR/browser-http.json" ]]; then status=1; fi
+            for name in summary.md api-latency.csv browser-http.json; do
+              if [[ -f "$PERF_RESULT_DIR/$name" ]]; then cp -- "$PERF_RESULT_DIR/$name" "$output/"; fi
+            done
           done
-
-      - name: Upload results
+          exit "$status"
+      - name: 비식별 결과 보관
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: scale-performance-results
-          path: |
-            build/perf-results-baseline
-            build/perf-results-current
+          name: pixel7-abba-results
+          path: publish
           if-no-files-found: warn
