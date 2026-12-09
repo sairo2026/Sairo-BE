@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
@@ -24,6 +25,7 @@ import org.springframework.stereotype.Service;
 public class ImportRunService {
 
   private static final int REASON_MAX = 1_000;
+  private static final int ROWS_PER_PAUSE = 100;
 
   private final ImportBatchRepository batchRepository;
   private final ImportRowResultRepository rowResultRepository;
@@ -32,6 +34,7 @@ public class ImportRunService {
   private final ImportRunTransactions transactions;
   private final ImportDuplicateClassifier classifier;
   private final ImportRowCorrectionJdbcRepository correctionRepository;
+  private final long chunkPauseMillis;
 
   public ImportRunService(
       ImportBatchRepository batchRepository,
@@ -40,7 +43,8 @@ public class ImportRunService {
       ImportRowNormalizer normalizer,
       ImportRunTransactions transactions,
       ImportDuplicateClassifier classifier,
-      ImportRowCorrectionJdbcRepository correctionRepository) {
+      ImportRowCorrectionJdbcRepository correctionRepository,
+      @Value("${sairo.migration.chunk-pause-millis:0}") long chunkPauseMillis) {
     this.batchRepository = batchRepository;
     this.rowResultRepository = rowResultRepository;
     this.fileReader = fileReader;
@@ -48,6 +52,7 @@ public class ImportRunService {
     this.transactions = transactions;
     this.classifier = classifier;
     this.correctionRepository = correctionRepository;
+    this.chunkPauseMillis = chunkPauseMillis;
   }
 
   public void run(long batchId, StaffPrincipal principal, boolean retryOnly) {
@@ -80,14 +85,27 @@ public class ImportRunService {
       }
       ImportDuplicateClassifier.Session session =
           classifier.open(batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);
+      int processed = 0;
       for (int index = 0; index < rows.size(); index++) {
         ParsedRow row = rows.get(index);
         if (skip.contains(row.rowNumber())) {
           continue;
         }
         processRow(principal, batch, sourceSystem, row, normalizedRows.get(index), session);
+        processed++;
+        // 각 행의 트랜잭션을 종료한 뒤 다음 청크까지 DB에 작업을 보내지 않는다.
+        if (chunkPauseMillis > 0 && processed % ROWS_PER_PAUSE == 0 && index + 1 < rows.size()) {
+          Thread.sleep(chunkPauseMillis);
+        }
       }
       transactions.finish(batchId);
+    } catch (InterruptedException e) {
+      log.warn("데이터 이전이 대기 중 중단됐습니다. batchId={}", batchId);
+      try {
+        transactions.markFailed(batchId);
+      } finally {
+        Thread.currentThread().interrupt();
+      }
     } catch (RuntimeException e) {
       log.error("데이터 이전 실행이 중단됐습니다. batchId={}", batchId, e);
       transactions.markFailed(batchId);
