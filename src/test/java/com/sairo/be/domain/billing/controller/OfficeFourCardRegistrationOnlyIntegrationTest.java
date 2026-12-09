@@ -36,7 +36,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
     properties = {
       "sairo.toss.live-routing-enabled=true",
       "sairo.toss.live-secret-key=synthetic-live-credential",
-      "sairo.toss.live-client-key=synthetic-live-public-key",
+      "sairo.toss.live-client-key=live_ck_sairo_synthetic_card_only",
+      "sairo.toss.client-key=test_ck_sairo_unused_card_only",
       "sairo.toss.live-merchant-id=synthetic-live-merchant",
       "sairo.toss.base-url=http://127.0.0.1:1",
       "sairo.billing.charging-started=false",
@@ -110,7 +111,7 @@ class OfficeFourCardRegistrationOnlyIntegrationTest extends BillingIntegrationTe
                 mockMvc
                     .perform(postRequest(SESSION, "{}").apply(allowedCookie))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.clientKey").value("synthetic-live-public-key"))
+                    .andExpect(jsonPath("$.clientKey").value("live_ck_sairo_synthetic_card_only"))
                     .andReturn())
             .get("customerKey").asString();
     assertError(
