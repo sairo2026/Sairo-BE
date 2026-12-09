@@ -148,14 +148,16 @@ public class PropertyReadRepository {
     params.put("offset", offset);
     String order = orderBy(filter);
     String sql =
-        "WITH page AS (SELECT p.id, count(*) OVER () AS total FROM property p"
+        "WITH page AS (SELECT p.id FROM property p"
             + where
             + " ORDER BY "
             + order
             + " LIMIT :limit OFFSET :offset)"
             + " SELECT "
             + LIST_COLUMNS
-            + ", page.total"
+            + ", (SELECT count(*) FROM property p"
+            + where
+            + ") AS total"
             + LIST_JOINS
             + " JOIN page ON page.id = p.id ORDER BY "
             + order;
@@ -190,8 +192,7 @@ public class PropertyReadRepository {
     Long count =
         jdbcClient
             .sql(
-                "SELECT count(*) FROM property p JOIN property_category c ON c.id = p.category_id"
-                    + where)
+                    "SELECT count(*) FROM property p" + where)
             .params(params)
             .query(Long.class)
             .single();
