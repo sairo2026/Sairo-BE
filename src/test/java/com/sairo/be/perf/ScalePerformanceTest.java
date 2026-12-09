@@ -822,10 +822,31 @@ class ScalePerformanceTest {
               0,
               250,
               TimeUnit.MILLISECONDS);
+          boolean withImport = Boolean.parseBoolean(env("PERF_MIXED_IMPORT", "false"));
           long began = System.nanoTime();
+          long requestNanos;
           List<MixedSample> samples = new ArrayList<>();
-          ExecutorService workers = Executors.newFixedThreadPool(users);
+          ExecutorService workers = Executors.newFixedThreadPool(users + (withImport ? 1 : 0));
           try {
+            Future<Long> importResult =
+                withImport
+                    ? workers.submit(
+                        () -> {
+                          Thread.sleep(3000);
+                          long startedAt = System.nanoTime();
+                          PerfReport.line("- CSV 동시 작업 UTC 시작 " + Instant.now());
+                          runImport(
+                              "mixed-customer-csv",
+                              ownerLarge,
+                              "혼합부하고객.csv",
+                              csv(customerRows("MIXED-IMP-", 0, IMPORT_ROWS)),
+                              "CUSTOMER",
+                              customerMapping(),
+                              IMPORT_ROWS);
+                          PerfReport.line("- CSV 동시 작업 UTC 종료 " + Instant.now());
+                          return System.nanoTime() - startedAt;
+                        })
+                    : null;
             List<Future<List<MixedSample>>> futures = new ArrayList<>();
             for (int i = 0; i < users; i++) {
               int user = i;
@@ -850,12 +871,20 @@ class ScalePerformanceTest {
             for (var future : futures) {
               samples.addAll(future.get(6, java.util.concurrent.TimeUnit.MINUTES));
             }
+            requestNanos = System.nanoTime() - began;
+            if (importResult != null) {
+              double importSeconds = importResult.get(3, TimeUnit.MINUTES) / 1e9;
+              PerfReport.line(
+                  String.format(
+                      "- 대형 사무소 격리 CSV %d행 성공, 준비 포함 %.1f초, 혼합 HTTP 시작 약 3초 뒤 실행. 다른 사무소 HTTP는 동시 측정.",
+                      IMPORT_ROWS, importSeconds));
+            }
           } finally {
             workers.shutdownNow();
             sampler.shutdownNow();
           }
 
-          double seconds = (System.nanoTime() - began) / 1e9;
+          double seconds = requestNanos / 1e9;
           long success = samples.stream().filter(ScalePerformanceTest::mixedSucceeded).count();
           var errors =
               samples.stream()
