@@ -18,6 +18,7 @@ import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Instant;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,6 +37,7 @@ public class EnterpriseLeadService {
   private final TokenGenerator tokenGenerator;
   private final RequestRateLimiter rateLimiter;
   private final Clock clock;
+  private final boolean intakeEnabled;
 
   public EnterpriseLeadService(
       EnterpriseLeadRepository leadRepository,
@@ -43,17 +45,22 @@ public class EnterpriseLeadService {
       EnterpriseLeadStatusHistoryRepository historyRepository,
       TokenGenerator tokenGenerator,
       RequestRateLimiter rateLimiter,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.support.enterprise-lead-intake-enabled:true}") boolean intakeEnabled) {
     this.leadRepository = leadRepository;
     this.quoteRepository = quoteRepository;
     this.historyRepository = historyRepository;
     this.tokenGenerator = tokenGenerator;
     this.rateLimiter = rateLimiter;
     this.clock = clock;
+    this.intakeEnabled = intakeEnabled;
   }
 
   @Transactional
   public EnterpriseLeadCreateResponse create(JsonNode body, String clientIp) {
+    if (!intakeEnabled) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
     rateLimiter.hit(SupportRateLimits.ENTERPRISE_LEAD_CREATE_IP, clientIp);
     EnterpriseLeadParser.LeadInput input = EnterpriseLeadParser.parse(body);
     String trackingKey = tokenGenerator.randomToken(TRACKING_KEY_BYTES);
