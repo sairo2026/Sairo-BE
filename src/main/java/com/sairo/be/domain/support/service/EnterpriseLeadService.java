@@ -26,6 +26,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -47,6 +48,7 @@ public class EnterpriseLeadService {
   private final EnterpriseLeadNotificationService notifications;
   private final SecurityProperties securityProperties;
   private final AdvisoryLock advisoryLock;
+  private final boolean intakeEnabled;
 
   public EnterpriseLeadService(
       EnterpriseLeadRepository leadRepository,
@@ -57,7 +59,8 @@ public class EnterpriseLeadService {
       Clock clock,
       EnterpriseLeadNotificationService notifications,
       SecurityProperties securityProperties,
-      AdvisoryLock advisoryLock) {
+      AdvisoryLock advisoryLock,
+      @Value("${sairo.support.enterprise-lead-intake-enabled:true}") boolean intakeEnabled) {
     this.leadRepository = leadRepository;
     this.quoteRepository = quoteRepository;
     this.historyRepository = historyRepository;
@@ -67,11 +70,15 @@ public class EnterpriseLeadService {
     this.notifications = notifications;
     this.securityProperties = securityProperties;
     this.advisoryLock = advisoryLock;
+    this.intakeEnabled = intakeEnabled;
   }
 
   @Transactional
   public EnterpriseLeadCreateResponse create(
       JsonNode body, String clientIp, String idempotencyKey) {
+    if (!intakeEnabled) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
     rateLimiter.hit(SupportRateLimits.ENTERPRISE_LEAD_CREATE_IP, clientIp);
     EnterpriseLeadParser.LeadInput input = EnterpriseLeadParser.parse(body);
     String trackingKey =

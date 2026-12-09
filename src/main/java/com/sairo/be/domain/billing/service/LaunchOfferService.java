@@ -31,6 +31,7 @@ public class LaunchOfferService {
   private final LaunchPromotionPolicyService policies;
   private final LaunchPaidPromotionPolicyService paidPolicies;
   private final boolean publish;
+  private final boolean enterpriseLeadIntakeEnabled;
   private final boolean quoteAcceptanceEnabled;
   private final boolean promotionEnabled;
   private final boolean launchPaidPromotionEnabled;
@@ -42,6 +43,8 @@ public class LaunchOfferService {
       LaunchPromotionPolicyService policies,
       LaunchPaidPromotionPolicyService paidPolicies,
       @Value("${sairo.billing.launch-offer-published:false}") boolean publish,
+      @Value("${sairo.support.enterprise-lead-intake-enabled:true}")
+          boolean enterpriseLeadIntakeEnabled,
       @Value("${sairo.billing.flat-rate-quote-acceptance-enabled:false}")
           boolean quoteAcceptanceEnabled,
       @Value("${sairo.billing.launch-promotion-enabled:false}") boolean promotionEnabled,
@@ -53,6 +56,7 @@ public class LaunchOfferService {
     this.policies = policies;
     this.paidPolicies = paidPolicies;
     this.publish = publish;
+    this.enterpriseLeadIntakeEnabled = enterpriseLeadIntakeEnabled;
     this.quoteAcceptanceEnabled = quoteAcceptanceEnabled;
     this.promotionEnabled = promotionEnabled;
     this.launchPaidPromotionEnabled = launchPaidPromotionEnabled;
@@ -66,7 +70,7 @@ public class LaunchOfferService {
     return new OfferResponse(
         true,
         plans,
-        true,
+        enterpriseLeadIntakeEnabled,
         quoteAcceptanceEnabled,
         false,
         promotionEnabled ? policies.publishedGeneralWindow() : null,
