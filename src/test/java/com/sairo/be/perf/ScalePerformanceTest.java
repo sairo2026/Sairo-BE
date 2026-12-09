@@ -893,6 +893,21 @@ class ScalePerformanceTest {
                     percentile(times, 0.99),
                     p95 <= 500 ? "통과" : "목표 미달"));
           }
+          PerfReport.section("대형 사무소 키워드별 실행 계획");
+          measure(
+              new Api(
+                  "mixed.large.property.broad",
+                  "LIST",
+                  200,
+                  i -> as("/api/properties", ownerLarge).param("keyword", "가상매물 1")));
+          measure(
+              new Api(
+                  "mixed.large.property.selective",
+                  "LIST",
+                  200,
+                  i ->
+                      as("/api/properties", ownerLarge)
+                          .param("keyword", "가상매물 1-" + (9990 + i))));
           if (!passed) {
             throw new AssertionError("혼합 부하 SLO 미충족");
           }

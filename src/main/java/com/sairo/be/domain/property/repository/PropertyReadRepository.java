@@ -204,15 +204,11 @@ public class PropertyReadRepository {
     where.append(filter.archived() ? " AND p.deleted_at IS NOT NULL" : " AND p.deleted_at IS NULL");
     if (filter.keyword() != null) {
       params.put("keyword", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
-      // 일치하는 고객부터 찾고 해당 고객의 연결만 색인에서 조회한다.
       where.append(
           """
-           AND p.id IN (
-             SELECT x.id FROM property x
-             WHERE x.office_id = :officeId
-               AND (lower(x.name) LIKE :keyword ESCAPE '\\'
-                 OR lower(coalesce(x.address, '')) LIKE :keyword ESCAPE '\\')
-             UNION
+           AND (lower(p.name) LIKE :keyword ESCAPE '\\'
+             OR lower(coalesce(p.address, '')) LIKE :keyword ESCAPE '\\'
+             OR p.id = ANY(ARRAY(
              SELECT link.property_id
              FROM (
                SELECT cu.id FROM customer cu
@@ -228,7 +224,7 @@ public class PropertyReadRepository {
                WHERE oo.office_id = :officeId AND oo.customer_id = matched_customer.id
                OFFSET 0
              ) link
-           )
+             )))
           """);
     }
     if (filter.categoryId() != null) {
