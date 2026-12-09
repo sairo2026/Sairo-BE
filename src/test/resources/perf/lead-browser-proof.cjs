@@ -1,0 +1,77 @@
+const assert = require("node:assert/strict");
+const { readFileSync, writeFileSync } = require("node:fs");
+const { createRequire } = require("node:module");
+const path = require("node:path");
+
+const [frontend, result] = process.argv.slice(2);
+const operatorSession = readFileSync(0, "utf8").trim();
+const { chromium } = createRequire(path.join(frontend, "package.json"))("playwright");
+const origin = "http://127.0.0.1:3100";
+const company = "Synthetic lead browser proof";
+
+async function run() {
+  assert.ok(operatorSession);
+  const browser = await chromium.launch();
+  try {
+    const customer = await browser.newContext({ baseURL: origin });
+    const page = await customer.newPage();
+    await page.goto("/pricing", { waitUntil: "domcontentloaded" });
+    const confirmation = page.getByText(/도입 문의를 접수했습니다/);
+    const form = page.locator("#pricing-contact form");
+    await page.getByRole("link", { name: "도입 문의 연락처" }).first().click();
+    for (const [label, value] of Object.entries({
+      "회사 또는 사무소 이름": company,
+      "담당자 이름": "Synthetic contact",
+      "담당자 이메일": "lead-test@example.com",
+      "연락처": "010-0000-0000",
+      "사무소 또는 지점 수": "3",
+      "예상 사용자 수": "12",
+      "문의 내용": "Synthetic lead browser fixture",
+    })) {
+      await form.getByLabel(label, { exact: true }).fill(value);
+    }
+    await form.getByLabel("기존 자료 이전이 필요합니다.", { exact: true }).check();
+    await form.getByLabel("문의 접수에 필요한 개인정보 처리 안내를 확인했습니다.", { exact: true }).check();
+    const submitted = page.waitForResponse(response =>
+      response.url() === origin + "/api/enterprise-leads" && response.request().method() === "POST");
+    await form.getByRole("button", { name: "도입 문의 접수", exact: true }).click();
+    const first = await submitted;
+    assert.equal(first.status(), 201);
+    const { leadId } = await first.json();
+    assert.ok(Number.isInteger(leadId) && leadId > 0);
+    await confirmation.waitFor();
+    assert.ok((await confirmation.textContent()).includes(String(leadId)));
+
+    const original = first.request();
+    const headers = await original.allHeaders();
+    const replayHeaders = Object.fromEntries(
+      ["content-type", "idempotency-key", "x-xsrf-token"].map(name => [name, headers[name]]));
+    assert.ok(Object.values(replayHeaders).every(Boolean));
+    const repeat = await customer.request.post("/api/enterprise-leads", {
+      headers: replayHeaders, data: original.postData(),
+    });
+    assert.equal(repeat.status(), 201);
+    assert.equal((await repeat.json()).leadId, leadId);
+
+    const operator = await browser.newContext({ baseURL: origin });
+    await operator.addCookies([{
+      name: "__Host-sairo_ops_session", value: operatorSession,
+      url: origin, secure: true, httpOnly: true, sameSite: "Lax",
+    }]);
+    const desk = await operator.newPage();
+    await desk.goto("/ops/enterprise-leads", { waitUntil: "domcontentloaded" });
+    const table = desk.getByRole("table", { name: "기업 도입 문의 목록" });
+    await table.getByRole("link", { name: company, exact: true }).click();
+    await desk.getByRole("heading", { name: "기업 도입 문의 " + leadId }).waitFor();
+    await desk.getByText("Synthetic lead browser fixture", { exact: true }).waitFor();
+    assert.equal(new URL(desk.url()).pathname, "/ops/enterprise-leads/" + leadId);
+    writeFileSync(result, String(leadId));
+  } finally {
+    await browser.close();
+  }
+}
+
+run().catch(error => {
+  console.error("Isolated lead browser proof failed:", error.name);
+  process.exitCode = 1;
+});
