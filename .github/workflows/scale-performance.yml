@@ -85,7 +85,8 @@ jobs:
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$PERF_BROWSER_BE_SHA" "$PERF_AB_HARNESS_SHA"
           git diff --exit-code "$PERF_BROWSER_BE_SHA" HEAD -- src/main Dockerfile .dockerignore deploy build.gradle settings.gradle gradle gradlew gradlew.bat
-          git diff --exit-code "$PERF_AB_HARNESS_SHA" HEAD -- src/test ':!src/test/resources/perf/browser-business-ci.cjs'
+          git diff --quiet "$PERF_AB_HARNESS_SHA" HEAD -- src/test/java/com/sairo/be/perf src/test/resources/perf ':!src/test/resources/perf/browser-business-ci.cjs'
+          git diff --quiet "$PERF_BROWSER_BE_SHA" HEAD -- src/test ':!src/test/java/com/sairo/be/perf/PerfTest.java' ':!src/test/java/com/sairo/be/perf/ScalePerformanceTest.java' ':!src/test/resources/perf/browser-business-ci.cjs'
           test "$(git -C frontend-a rev-parse HEAD)" = "$BASE_FE"
           test "$(git -C frontend-b rev-parse HEAD)" = "$CANDIDATE_FE"
           for variant in frontend-a frontend-b; do
