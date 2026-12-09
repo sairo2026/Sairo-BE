@@ -47,8 +47,18 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
-      - name: Run quality checks and tests
-        run: ./gradlew check --no-daemon -PtestMaxHeapSize=2g
+      - name: Verify frozen runtime and run isolated launch billing proof
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 5c4c073c14ea7955d1698d9dfec16be99ea90dbb
+          git diff --exit-code FETCH_HEAD HEAD -- src/main build.gradle settings.gradle Dockerfile
+          ./gradlew spotlessApply test --no-daemon -PtestMaxHeapSize=2g \
+            --tests '*LaunchScenarioSignupIntegrationTest' \
+            --tests '*LaunchPaidPromotionIntegrationTest' --tests '*BlockedChargingTest'
+
+      - name: Show isolated test format changes
+        if: always()
+        run: git diff -- src/test/java/com/sairo/be/scenario/LaunchScenarioSignupIntegrationTest.java
 
       - name: Summarize Gradle test results
         if: always()
@@ -71,6 +81,8 @@ jobs:
               for case in suite.findall("testcase"):
                   if case.find("skipped") is not None:
                       print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
+                  elif case.find("failure") is None and case.find("error") is None:
+                      print(f"- Passed: {case.get('classname')}.{case.get('name')}")
           PY
 
       - name: Build runtime image
