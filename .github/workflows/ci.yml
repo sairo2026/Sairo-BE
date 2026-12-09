@@ -57,6 +57,10 @@ jobs:
           for file in sorted(Path("build/test-results/test").glob("TEST-*.xml")):
               root=ElementTree.parse(file).getroot()
               print(root.get("name"), root.get("tests"), root.get("failures"), root.get("skipped"))
+              for channel in ("system-out", "system-err"):
+                  logs = root.findtext(channel, default="")
+                  for diagnostic in re.findall(r"LEAD_PHASE=[a-z-]+ LEAD_EXCEPTION=[A-Za-z]+", logs):
+                      print(diagnostic)
               for test in root.findall("testcase"):
                   failure = test.find("failure")
                   if failure is not None:
