@@ -54,10 +54,11 @@ jobs:
           git diff --exit-code FETCH_HEAD HEAD -- src/main deploy Dockerfile .dockerignore build.gradle settings.gradle gradle gradlew gradlew.bat
           cat > "$RUNNER_TEMP/sairo-central-proof.init.gradle" <<'GRADLE'
           gradle.projectsEvaluated {
-              allprojects {
-                  repositories.exclusiveContent {
+              allprojects { project ->
+                  def repositoryHandler = project.repositories
+                  repositoryHandler.exclusiveContent {
                       forRepository {
-                          maven {
+                          repositoryHandler.maven {
                               name = 'SpringBootCentralMirror'
                               url = 'https://maven-central.storage-download.googleapis.com/maven2/'
                           }
