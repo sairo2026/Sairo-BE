@@ -21,6 +21,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.TestPropertySource;
 
 @IntegrationTest
@@ -36,9 +37,16 @@ import org.springframework.test.context.TestPropertySource;
     })
 class LeadBrowserProofTest extends OpsIntegrationTestBase {
   @Autowired private EnterpriseLeadNotificationService notifications;
+  @LocalServerPort private int backendPort;
 
   @Test
   void browserSavesOneLeadAndAnAllowedOperatorReadsIt(@TempDir Path temporary) throws Exception {
+    assertThat(backendPort).isEqualTo(18089);
+    var client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+    int health = status(client, "http://127.0.0.1:18089/actuator/health");
+    if (health != 200) {
+      throw new IllegalStateException("BE_DIRECT_HEALTH_STATUS=" + health);
+    }
     new BillingFixtures(jdbcTemplate).purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
     jdbcTemplate.update(
         """
@@ -64,7 +72,7 @@ class LeadBrowserProofTest extends OpsIntegrationTestBase {
     next.environment().put("NEXT_PUBLIC_DEMO_MODE", "disabled");
     Process server = next.start();
     try {
-      waitForFrontend();
+      waitForFrontend(client, server, temporary.resolve("next.log"));
       Path script = Path.of("src/test/resources/perf/lead-browser-proof.cjs").toAbsolutePath();
       Path result = temporary.resolve("browser.json");
       var chromium =
@@ -99,24 +107,41 @@ class LeadBrowserProofTest extends OpsIntegrationTestBase {
     }
   }
 
-  private static void waitForFrontend() throws Exception {
-    var client = HttpClient.newHttpClient();
-    var request =
-        HttpRequest.newBuilder(URI.create("http://127.0.0.1:3100/api/public/launch-offer"))
-            .timeout(Duration.ofSeconds(3))
-            .build();
-    Instant deadline = Instant.now().plusSeconds(25);
-    while (Instant.now().isBefore(deadline)) {
-      try {
-        if (client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() == 200) {
+  private static int status(HttpClient client, String url) throws Exception {
+    var request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(4)).build();
+    try {
+      return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+    } catch (java.io.IOException pending) {
+      return 0;
+    }
+  }
+
+  private static void waitForFrontend(HttpClient client, Process server, Path startupLog)
+      throws Exception {
+    Instant deadline = Instant.now().plusSeconds(40);
+    int page = 0;
+    while (server.isAlive() && Instant.now().isBefore(deadline)) {
+      page = status(client, "http://127.0.0.1:3100/login");
+      if (page == 200) {
+        int proxied = status(client, "http://127.0.0.1:3100/api/public/launch-offer");
+        if (proxied == 200) {
           return;
         }
-      } catch (java.io.IOException pending) {
-        // The isolated frontend may still be starting.
+        throw new IllegalStateException("FE_BACKEND_PROXY_STATUS=" + proxied);
       }
       Thread.sleep(300);
     }
-    throw new IllegalStateException("Isolated frontend did not become ready");
+    String log = Files.exists(startupLog) ? Files.readString(startupLog) : "";
+    throw new IllegalStateException(
+        "FE_PAGE_STATUS="
+            + page
+            + " NEXT_RUNNING="
+            + server.isAlive()
+            + " NEXT_ADDRESS_IN_USE="
+            + log.contains("EADDRINUSE")
+            + " NEXT_NO_BUILD="
+            + log.contains("production build")
+            + " NEXT_READY_MARKER="
+            + log.contains("Ready"));
   }
 }
-

@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      CANDIDATE_SHA: b4988ba831ae23f3c6d127b38b30d425aebfa910
+      CANDIDATE_SHA: 72d03eb1998bc7d1ad4e32a8cd1b145248f82180
       PREVIOUS_FE_SHA: e1443491e50f6b7654b111f70b086e96a623b389
       LEAD_BROWSER_FE_CHECKOUT: ${{ github.workspace }}/browser-frontend
       API_PROXY_TARGET: http://127.0.0.1:18089
@@ -51,12 +51,16 @@ jobs:
         if: always()
         run: |
           python3 - <<'PY'
+          import re
           from pathlib import Path
           from xml.etree import ElementTree
           for file in sorted(Path("build/test-results/test").glob("TEST-*.xml")):
               root=ElementTree.parse(file).getroot()
               print(root.get("name"), root.get("tests"), root.get("failures"), root.get("skipped"))
               for test in root.findall("testcase"):
-                  if test.find("failure") is not None:
-                      print("Failed:", test.get("name"))
+                  failure = test.find("failure")
+                  if failure is not None:
+                      reason = failure.get("message") or ""
+                      safe = re.search(r"(?:BE_DIRECT_HEALTH_STATUS|FE_BACKEND_PROXY_STATUS|FE_PAGE_STATUS)=[0-9]+(?: NEXT_[A-Z_]+=(?:true|false))*", reason)
+                      print("Failed:", test.get("name"), safe[0] if safe else failure.get("type"))
           PY
