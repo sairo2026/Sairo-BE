@@ -404,6 +404,13 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         () -> promotions.consent(principal, consentRequest(opens), "lpp-expired-renewal"),
         ErrorCode.CONSENT_TERMS_MISMATCH);
     billingJob.runRenewals(offsetClock.instant());
+    var ended = subscriptionCurrent.current(principal);
+    assertThat(ended.status()).isEqualTo("ENDED");
+    assertThat(ended.nextChargeAt()).isNull();
+    assertThat(ended.nextChargeAmount()).isNull();
+    assertThat(ended.outstandingAmount()).isZero();
+    assertThat(ended.canRetryPayment()).isFalse();
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
     assertThat(
