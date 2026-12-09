@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   measure:
-    name: 50만 합성 매물 동일 러너 검색 인덱스 대조
+    name: 50만 합성 매물 동시 부하 병렬 계획 대조
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     services:
@@ -70,30 +70,27 @@ jobs:
           export PERF_RESULT_DIR="$RUNNER_TEMP/sairo-seed"
           export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo_seed?options=-c%20statement_timeout=20000'
           ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish'
-          for i in 1 2; do
+          for i in 1 2 3; do
             psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$i TEMPLATE sairo_seed"
+            workers=$((3 - i))
+            psql -X -v ON_ERROR_STOP=1 -d postgres -c "ALTER DATABASE sairo_trial_$i SET max_parallel_workers_per_gather = $workers"
           done
           mkdir -p publish
-          psql -X -v ON_ERROR_STOP=1 -d sairo_trial_2 <<'SQL' | tee publish/candidate-build.txt
-          \timing on
-          CREATE INDEX proof_property_active_search_cover
-            ON property (office_id) INCLUDE (id, name, address) WHERE deleted_at IS NULL;
-          SELECT pg_relation_size('proof_property_active_search_cover') AS candidate_bytes;
-          SQL
-      - name: 동일 혼합 HTTP의 기준과 인덱스 후보 측정
+      - name: 병렬 워커 상한 2개와 1개, 0개에서 혼합 HTTP 측정
         run: |
           set -euo pipefail
           mkdir -p publish
           printf 'CPU 수 %s\n' "$(nproc)" > publish/환경.txt
           free -m >> publish/환경.txt
           status=0
-          for i in 1 2; do
+          for i in 1 2 3; do
             export PERF_RESULT_DIR="$RUNNER_TEMP/sairo-trial-$i"
             export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_$i?options=-c%20statement_timeout=20000"
             export SPRING_APPLICATION_JSON
             printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}},"spring":{"data":{"redis":{"database":%d}}}}' "$i"
             output="$GITHUB_WORKSPACE/publish/$i"
             mkdir -p "$output"
+            psql -XAt -v ON_ERROR_STOP=1 -d "sairo_trial_$i" +              -c 'SHOW max_parallel_workers_per_gather' > "$output/parallel-workers.txt"
             code=0
             ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
               --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish' || code=$?
@@ -102,29 +99,15 @@ jobs:
             for name in summary.md api-latency.csv postgres-waits.csv; do
               if [[ -f "$PERF_RESULT_DIR/$name" ]]; then cp -- "$PERF_RESULT_DIR/$name" "$output/"; fi
             done
-            if [[ -d "$PERF_RESULT_DIR/explain" ]]; then
-              cp -r -- "$PERF_RESULT_DIR/explain" "$output/"
+            if [[ -d "$PERF_RESULT_DIR/plans" ]]; then
+              cp -r -- "$PERF_RESULT_DIR/plans" "$output/"
             fi
-            psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_$i" <<'SQL' > "$output/property-write.txt"
-          BEGIN;
-          EXPLAIN (ANALYZE, BUFFERS, WAL)
-          UPDATE property p
-            SET address = left(coalesce(p.address, ''), 298) || ' 검'
-           FROM (
-             SELECT candidate.id FROM property candidate
-              WHERE candidate.office_id = (SELECT office_id FROM perf_seed_office WHERE kind = 'LARGE')
-                AND candidate.deleted_at IS NULL
-              ORDER BY candidate.id LIMIT 5000
-           ) selected
-           WHERE p.id = selected.id;
-          ROLLBACK;
-          SQL
           done
           exit "$status"
       - name: 비식별 결과 보관
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: property-covering-index-results
+          name: property-parallelism-results
           path: publish
           if-no-files-found: warn
