@@ -43,6 +43,11 @@ class ResendMailSender implements MailSender {
   }
 
   @Override
+  public boolean supportsIdempotency() {
+    return true;
+  }
+
+  @Override
   public void send(MailMessage message) {
     String payload =
         MAPPER.writeValueAsString(
@@ -52,15 +57,18 @@ class ResendMailSender implements MailSender {
                 "subject", message.subject(),
                 "html", htmlRenderer.render(message.body()),
                 "text", message.body()));
-    HttpRequest request =
+    HttpRequest.Builder request =
         HttpRequest.newBuilder(endpoint)
             .timeout(Duration.ofSeconds(15))
             .header("Authorization", "Bearer " + apiKey)
             .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(payload))
-            .build();
+            .POST(HttpRequest.BodyPublishers.ofString(payload));
+    if (message.idempotencyKey() != null) {
+      request.header("Idempotency-Key", message.idempotencyKey());
+    }
     try {
-      HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
+      HttpResponse<Void> response =
+          client.send(request.build(), HttpResponse.BodyHandlers.discarding());
       if (response.statusCode() / 100 != 2) {
         throw new IllegalStateException("메일 발송 요청이 거절되었습니다. 상태 " + response.statusCode());
       }

@@ -244,6 +244,37 @@ class PropertyCategoryIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 시스템_카테고리의_사용자_정의_필드_이름은_사무소_범위에서만_중복을_검사한다() throws Exception {
+    Cookie firstOffice = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    Cookie secondOffice = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    Cookie thirdOffice = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long categoryId = categoryIdOf("RETAIL_OFFICE");
+    String path = "/api/property-categories/" + categoryId + "/fields";
+    String sharedName = "실측 조망";
+    long firstField = createField(firstOffice, categoryId, sharedName, "TEXT");
+    long secondField = createField(secondOffice, categoryId, "기존 이름", "BOOLEAN");
+
+    mockMvc
+        .perform(
+            jsonPatchAs(path + "/" + secondField, "{\"fieldName\":\"실측 조망\"}", secondOffice, null))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.fieldName").value(sharedName));
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(path, "{\"fieldName\":\"실측 조망\",\"fieldType\":\"TEXT\"}", firstOffice)),
+        ErrorCode.FIELD_NAME_DUPLICATED);
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(path, "{\"fieldName\":\"해당층\",\"fieldType\":\"TEXT\"}", thirdOffice)),
+        ErrorCode.FIELD_NAME_DUPLICATED);
+    mockMvc
+        .perform(authedGet(path, thirdOffice))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(5));
+    assertThat(secondField).isNotEqualTo(firstField);
+  }
+
+  @Test
   void 필드_이름_중복과_개수_상한은_409이다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long categoryId = createCategory(cookie, "필드 상한");

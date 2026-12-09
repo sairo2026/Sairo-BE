@@ -174,6 +174,9 @@ class SettlementIntegrationTest extends VisitOutcomeTestBase {
         "GET /api/settlements/{ym}/export",
         c -> authedGet("/api/settlements/" + month + "/export", c));
     map.put(
+        "GET /api/settlements/{ym}/export.xlsx",
+        c -> authedGet("/api/settlements/" + month + "/export.xlsx", c));
+    map.put(
         "POST /api/entity-lifecycle-events/{id}/corrections",
         c ->
             jsonPostAs(
@@ -200,6 +203,48 @@ class SettlementIntegrationTest extends VisitOutcomeTestBase {
             count(
                 "SELECT count(*) FROM entity_lifecycle_event WHERE supersedes_event_id IS NOT NULL"))
         .isZero();
+  }
+
+  @Test
+  void 체결_계약_상세는_페이지_경계를_넘어도_사무소의_정확한_총계를_유지한다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long property = createProperty(cookie, "체결 계약 페이지 매물", categoryIdOf("APARTMENT"));
+    long first = 0;
+    long last = 0;
+    for (int i = 0; i < 26; i++) {
+      last =
+          contract(
+              owner.office().getId(), property, owner.membership().getId(), "SALE", null, null);
+      if (i == 0) {
+        first = last;
+      }
+    }
+
+    String url = "/api/settlements/" + thisMonth() + "/details?metric=contractSignedCount&size=25";
+    mockMvc
+        .perform(authedGet(url + "&page=0", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(26))
+        .andExpect(jsonPath("$.items.length()").value(25))
+        .andExpect(jsonPath("$.items[0].contractId").value(first))
+        .andExpect(jsonPath("$.items[0].totalRows").doesNotExist());
+    mockMvc
+        .perform(authedGet(url + "&page=1", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(26))
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].contractId").value(last));
+    mockMvc
+        .perform(authedGet(url + "&page=2", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(26))
+        .andExpect(jsonPath("$.items").isEmpty());
+    mockMvc
+        .perform(authedGet(url, cookieOf(newStaff(OfficeMembershipRole.OWNER))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(0))
+        .andExpect(jsonPath("$.items").isEmpty());
   }
 
   @Test
@@ -310,6 +355,27 @@ class SettlementIntegrationTest extends VisitOutcomeTestBase {
     assertThat(lines[0])
         .endsWith("propertyCountNewMigrated,customerCountNewMigrated,agreedFeeUndatedCount,asOf");
     assertThat(lines[1]).startsWith(month + ",false,2,1,2,1,1,");
+
+    byte[] xlsx =
+        mockMvc
+            .perform(authedGet("/api/settlements/" + month + "/export.xlsx", cookie))
+            .andExpect(status().isOk())
+            .andExpect(
+                content()
+                    .contentTypeCompatibleWith(
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+            .andReturn()
+            .getResponse()
+            .getContentAsByteArray();
+    try (org.apache.poi.xssf.usermodel.XSSFWorkbook workbook =
+        new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(xlsx))) {
+      var sheet = workbook.getSheetAt(0);
+      assertThat(sheet.getRow(0).getCell(0).getStringCellValue()).isEqualTo("yearMonth");
+      assertThat(sheet.getRow(0).getLastCellNum()).isEqualTo((short) lines[0].split(",").length);
+      assertThat(sheet.getRow(1).getCell(0).getStringCellValue()).isEqualTo(month);
+      assertThat(sheet.getRow(1).getCell(2).getNumericCellValue()).isEqualTo(2.0);
+      assertThat(sheet.getRow(1).getCell(3).getNumericCellValue()).isEqualTo(1.0);
+    }
 
     mockMvc
         .perform(authedGet("/api/settlements", cookie))

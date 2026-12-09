@@ -24,6 +24,7 @@ import org.hibernate.type.SqlTypes;
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class EnterpriseLead {
+  public static final long INITIAL_VERSION = 1L;
 
   @Id
   @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -78,7 +79,7 @@ public class EnterpriseLead {
 
   @Version
   @Column(nullable = false)
-  private Long version = 1L;
+  private Long version = INITIAL_VERSION;
 
   @Column(name = "contract_reference", length = 100)
   private String contractReference;

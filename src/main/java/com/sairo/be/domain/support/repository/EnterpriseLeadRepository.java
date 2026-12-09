@@ -10,6 +10,8 @@ import org.springframework.data.repository.query.Param;
 
 public interface EnterpriseLeadRepository extends JpaRepository<EnterpriseLead, Long> {
 
+  Optional<EnterpriseLead> findByTrackingKeyHash(String trackingKeyHash);
+
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select l from EnterpriseLead l where l.id = :id")
   Optional<EnterpriseLead> findForUpdateById(@Param("id") Long id);

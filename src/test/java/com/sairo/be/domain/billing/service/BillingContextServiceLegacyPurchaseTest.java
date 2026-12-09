@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
@@ -14,6 +15,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 class BillingContextServiceLegacyPurchaseTest {
@@ -70,5 +72,20 @@ class BillingContextServiceLegacyPurchaseTest {
 
     assertThatCode(() -> closed.requireLegacyPurchaseAvailable(subscription))
         .doesNotThrowAnyException();
+  }
+
+  @Test
+  void 사무소의_기존_요금_조회도_동일한_구독과_계약_조건을_따른다() {
+    BillingContextService closed = service(false);
+    assertThat(closed.legacyPurchaseAvailable(20L)).isFalse();
+
+    when(subscriptions.findByOfficeId(20L)).thenReturn(Optional.of(subscription));
+    assertThat(closed.legacyPurchaseAvailable(20L)).isFalse();
+
+    when(subscription.getCurrentPeriodStart()).thenReturn(clock.instant().minusSeconds(60));
+    assertThat(closed.legacyPurchaseAvailable(20L)).isTrue();
+
+    when(queries.hasFlatRateContract(20L)).thenReturn(true);
+    assertThat(closed.legacyPurchaseAvailable(20L)).isFalse();
   }
 }

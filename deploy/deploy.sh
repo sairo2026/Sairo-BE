@@ -458,6 +458,11 @@ fi
 SAIRO_BOOTSTRAP_OPERATOR_ENABLED=$(jq -r 'if .bootstrapOperatorEnabled == null then "" else (.bootstrapOperatorEnabled | tostring) end' <<<"${APP_SECRETS_JSON}")
 SAIRO_BOOTSTRAP_OPERATOR_EMAIL=$(jq -r '.bootstrapOperatorEmail // ""' <<<"${APP_SECRETS_JSON}")
 SAIRO_OPS_ALERT_EMAIL=$(jq -r '.opsAlertEmail // "" | tostring' <<<"${APP_SECRETS_JSON}")
+SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL=$(jq -r '.supportLeadNotifyEmail // "" | tostring' <<<"${APP_SECRETS_JSON}")
+if [[ -n "${SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL}" && ! "${SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL}" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+  echo "[deploy] supportLeadNotifyEmail must be a single email address" >&2
+  exit 1
+fi
 if [[ -n "${SAIRO_OPS_ALERT_EMAIL}" && ! "${SAIRO_OPS_ALERT_EMAIL}" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
   echo "[deploy] opsAlertEmail must be a single email address" >&2
   exit 1
@@ -555,6 +560,9 @@ umask 077
   fi
   if [[ -n "${SAIRO_OPS_ALERT_EMAIL}" ]]; then
     echo "SAIRO_OPS_ALERT_EMAIL=${SAIRO_OPS_ALERT_EMAIL}"
+  fi
+  if [[ -n "${SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL}" ]]; then
+    echo "SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL=${SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL}"
   fi
   if [[ ${#COMPANY_ENV_LINES[@]} -gt 0 ]]; then
     printf '%s\n' "${COMPANY_ENV_LINES[@]}"
@@ -735,10 +743,25 @@ db_split_coverage() {
   local result
   result=$(db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<<"${DB_SPLIT_COVERAGE_SQL}" || true)
   if [ "${result}" != "t" ]; then
-    echo "[deploy] the runtime grants do not cover every applied migration; run deploy/db-runtime/split-apply.sh apply first" >&2
+    if [ "${1:-}" != "quiet" ]; then
+      echo "[deploy] the runtime grants do not cover every applied migration; run deploy/db-runtime/split-apply.sh apply first" >&2
+    fi
     return 1
   fi
 }
+
+apply_reviewed_split_grants() (
+  local bundle_dir image_container=""
+  bundle_dir="$(mktemp -d)" || exit 1
+  trap 'if [ -n "${image_container}" ]; then docker rm "${image_container}" >/dev/null 2>&1 || true; fi
+        rm -rf -- "${bundle_dir}"' EXIT
+  image_container="$(docker create --network none "${ECR_REPOSITORY_URI}:${IMAGE_TAG}")" || exit 1
+  docker cp "${image_container}:/app/runtime-grants/." "${bundle_dir}" || exit 1
+  PGHOST="${DB_HOST}" PGPORT="${DB_PORT}" PGDATABASE="${DB_NAME}" PGSSLMODE=require \
+    SAIRO_DB_MIGRATOR_USER="${DB_MIGRATOR_USERNAME}" \
+    SAIRO_DB_MIGRATOR_PASSWORD="${SPLIT_MIGRATOR_PASSWORD}" \
+    bash "${bundle_dir}/split-apply.sh" apply
+)
 
 db_split_preflight() {
   local result
@@ -1420,9 +1443,11 @@ if ! run_migration "${IMAGE_TAG}"; then
   exit 1
 fi
 if [ "${SPLIT_FLOW}" = "split" ]; then
-  if ! db_split_coverage; then
-    echo "[deploy] migration applied, the separated runtimes were not started and current containers are untouched" >&2
-    exit 1
+  if ! db_split_coverage quiet; then
+    if ! apply_reviewed_split_grants || ! db_split_coverage; then
+      echo "[deploy] migration applied, split-apply.sh apply did not establish coverage; current containers are untouched" >&2
+      exit 1
+    fi
   fi
   unset DB_MEMBER_PASSWORD DB_OPERATOR_PASSWORD SPLIT_MIGRATOR_PASSWORD
 fi

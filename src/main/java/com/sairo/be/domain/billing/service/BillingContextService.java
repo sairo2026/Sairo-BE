@@ -110,6 +110,13 @@ public class BillingContextService {
         && !queryRepository.hasFlatRateContract(subscription.getOfficeId());
   }
 
+  public boolean legacyPurchaseAvailable(Long officeId) {
+    return subscriptionRepository
+        .findByOfficeId(officeId)
+        .map(this::legacyPurchaseAvailable)
+        .orElse(legacyPurchaseEnabled);
+  }
+
   public void requirePaidRouteAvailable(Subscription subscription) {
     if (queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
       if (!queryRepository.hasFlatRatePaidConsent(subscription.getOfficeId())

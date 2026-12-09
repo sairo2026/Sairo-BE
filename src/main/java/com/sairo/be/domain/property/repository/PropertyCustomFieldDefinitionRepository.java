@@ -23,5 +23,13 @@ public interface PropertyCustomFieldDefinitionRepository
           + " d.active = true and (d.officeId is null or d.officeId = :officeId)")
   long countVisibleActive(@Param("categoryId") Long categoryId, @Param("officeId") Long officeId);
 
-  boolean existsByCategoryIdAndFieldNameAndIdNot(Long categoryId, String fieldName, Long excludeId);
+  @Query(
+      "select count(d) > 0 from PropertyCustomFieldDefinition d where d.categoryId = :categoryId"
+          + " and (d.officeId is null or d.officeId = :officeId)"
+          + " and d.fieldName = :fieldName and d.id <> :excludeId")
+  boolean existsVisibleName(
+      @Param("categoryId") Long categoryId,
+      @Param("officeId") Long officeId,
+      @Param("fieldName") String fieldName,
+      @Param("excludeId") Long excludeId);
 }

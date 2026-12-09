@@ -73,12 +73,25 @@ case "$*" in
       echo 'JAVA_RUNTIME_VERSION="21.0.13.1+2-LTS"'
     fi ;;
   "pull -q "*) exit 0 ;;
+  "create --network none "*) echo "sairo-runtime-grant-fixture" ;;
+  "cp sairo-runtime-grant-fixture:"*)
+    if [ ! -f "${STUB_DIR}/reviewed-grant-bundle" ]; then exit 1; fi
+    cat > "$3/split-apply.sh" <<'RULE'
+#!/usr/bin/env bash
+set -eu
+[ "$1" = "apply" ]
+[ -n "${SAIRO_DB_MIGRATOR_USER}" ]
+[ -n "${SAIRO_DB_MIGRATOR_PASSWORD}" ]
+test -f "${STUB_DIR}/migrated"
+touch "${STUB_DIR}/reviewed-grants-applied"
+RULE
+    ;;
   "run --rm -i "*)
     cat > "${STUB_DIR}/psql-last-input"
     echo "${PGUSER:-}" >> "${STUB_DIR}/psql-users"
     echo "${PGPASSWORD:-}" >> "${STUB_DIR}/psql-passwords"
     if [ -f "${STUB_DIR}/db-check-fail-${PGUSER:-}" ]; then echo f
-    elif [ -f "${STUB_DIR}/migrated" ] && [ -f "${STUB_DIR}/db-check-fail-after-migrate" ]; then echo f
+    elif [ -f "${STUB_DIR}/migrated" ] && [ -f "${STUB_DIR}/db-check-fail-after-migrate" ] && [ ! -f "${STUB_DIR}/reviewed-grants-applied" ]; then echo f
     else echo t; fi ;;
   *"run --rm migrate"*)
     touch "${STUB_DIR}/migrated"
@@ -852,6 +865,42 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn(f"SAIRO_CLIENT_IP_EDGE_TOKEN={token}", lines)
         self.assertEqual(sum(line.startswith("SAIRO_OPS_ALERT_EMAIL=") for line in lines), 1)
 
+    def test_support_lead_notify_email_is_delivered_to_app_env(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "supportLeadNotifyEmail": "lead-desk@example.invalid"},
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertEqual(
+            sum(line == "SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL=lead-desk@example.invalid" for line in lines),
+            1,
+        )
+
+    def test_missing_support_lead_notify_email_is_not_written(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(
+            any(line.startswith("SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL") for line in self.read_env_lines())
+        )
+
+    def test_invalid_support_lead_notify_email_stops_the_deploy(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "supportLeadNotifyEmail": "not-an-email"}
+        )
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("supportLeadNotifyEmail must be a single email address", result.stderr)
     def test_missing_ops_alert_email_is_not_written(self):
         self.set_healthy(NEW_TAG)
 
@@ -1870,6 +1919,21 @@ class DeployScriptTests(unittest.TestCase):
         self.assertNotIn("up -d", self.docker_log())
         self.assertFalse(self.route_conf().exists())
         self.assertFalse((self.deploy_dir / "env" / "app.env").exists())
+
+    def test_reviewed_grants_cover_migration_before_split_containers_start(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.enable_split()
+        (self.stub / "db-check-fail-after-migrate").touch()
+        (self.stub / "reviewed-grant-bundle").touch()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
+        log = self.docker_log()
+        self.assertLess(log.index("run --rm migrate"), log.index("cp sairo-runtime-grant-fixture:"))
+        self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api"))
 
     def test_split_refuses_an_image_without_the_split_label(self):
         self.prepare_managed_nginx(port="8080")
