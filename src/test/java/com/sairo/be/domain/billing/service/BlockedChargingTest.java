@@ -225,10 +225,31 @@ class BlockedChargingTest {
             mock(TermsCatalogService.class),
             mock(RequestRateLimiter.class),
             properties,
-            CLOCK);
+            CLOCK,
+            mock(LaunchOfferService.class),
+            true);
     LiveChargingGuard guard = new LiveChargingGuard(properties, "live_sk_example", CLOCK);
 
     assertThat(service.currentPricing("127.0.0.1").provisionalPrice()).isEqualTo(!started);
     assertThat(guard.canCharge()).isEqualTo(started);
+  }
+
+  @Test
+  void publicPricingDoesNotExposeLegacyPricesWhenLegacyPurchaseIsDisabled() {
+    PublicPricingService service =
+        new PublicPricingService(
+            queryRepository,
+            mock(TermsCatalogService.class),
+            mock(RequestRateLimiter.class),
+            properties(false),
+            CLOCK,
+            mock(LaunchOfferService.class),
+            false);
+
+    assertThatThrownBy(() -> service.currentPricing("127.0.0.1"))
+        .isInstanceOf(BusinessException.class)
+        .extracting("errorCode")
+        .isEqualTo(ErrorCode.PRICE_SCHEDULE_NOT_PUBLISHED);
+    verifyNoInteractions(queryRepository);
   }
 }
