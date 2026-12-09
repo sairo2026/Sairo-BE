@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      CANDIDATE_SHA: 7568aa57a6cda41a307043fefdc37ff77b3767b5
+      CANDIDATE_SHA: cdc6e0f2f2f3a483fe9a996a96657ee54292c7fe
       PREVIOUS_FE_SHA: e1443491e50f6b7654b111f70b086e96a623b389
       LEAD_BROWSER_FE_CHECKOUT: ${{ github.workspace }}/browser-frontend
       API_PROXY_TARGET: http://127.0.0.1:18089
@@ -51,7 +51,9 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
             -addext subjectAltName=IP:127.0.0.1 -keyout "$tls_dir/key.pem" -out "$tls_dir/cert.pem" 2>/dev/null
           export LEAD_BROWSER_TLS_KEY="$tls_dir/key.pem" LEAD_BROWSER_TLS_CERT="$tls_dir/cert.pem"
-          ./gradlew test --no-daemon --tests '*LeadBrowserProofTest' --tests '*V13UpgradeTest.advancesFromV63ThroughV64AndV65AndKeepsExistingLeadCompatible'
+          ./gradlew test --no-daemon --tests '*LeadBrowserProofTest' \
+            --tests '*EnterpriseLeadIntegrationTest' --tests '*EnterpriseLeadNotificationIntegrationTest' \
+            --tests '*V13UpgradeTest.advancesFromV63ThroughV64AndV65AndKeepsExistingLeadCompatible'
       - name: Record clean-room proof status
         if: always()
         run: |
