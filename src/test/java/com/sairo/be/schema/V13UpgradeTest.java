@@ -86,7 +86,8 @@ class V13UpgradeTest {
         }
       }
     }
-    try (Connection conn = connect(); Statement sql = conn.createStatement()) {
+    try (Connection conn = connect();
+        Statement sql = conn.createStatement()) {
       sql.execute("CREATE ROLE sairo_member_runtime NOLOGIN");
       sql.execute("CREATE ROLE sairo_operator_runtime NOLOGIN");
       sql.execute(
