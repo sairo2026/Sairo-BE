@@ -34,7 +34,26 @@ operator_verifier=$(SAIRO_SCRAM_PASSWORD=isolated-operator python3 "$workdir/scr
     -e SAIRO_OPERATOR_VERIFIER="$operator_verifier" db psql -X -qAt -v ON_ERROR_STOP=1 \
     -h 127.0.0.1 -d boundary_test -U boundary_admin < "$workdir/create-runtime-roles.sql"
 echo "ROLE_PASS runtime roles were provisioned with client-side SCRAM verifiers"
+SAIRO_DB_SMOKE_IMAGE=sairo-be:v63-rollback "${compose[@]}" run --rm --no-deps -T migrate
+[[ $(migrator -c "SELECT max(version::int) FROM flyway_schema_history WHERE success") == 63 ]]
+migrator <<'SQL'
+INSERT INTO enterprise_lead
+  (company_name, contact_name, contact_phone, contact_email, branch_count, expected_seats,
+   migration_needed, content, tracking_key_hash, status)
+VALUES ('V63 rollback synthetic lead', 'Synthetic contact', '010-0000-0000', 'lead@example.com',
+        1, 3, false, 'Isolated migration fixture', repeat('a', 64), 'RECEIVED');
+SQL
+existing_row=$(migrator -c "SELECT md5(to_jsonb(l)::text) FROM enterprise_lead l
+                           WHERE company_name = 'V63 rollback synthetic lead'")
+[[ -n $existing_row ]]
+"${compose[@]}" run --rm --no-deps -e SPRING_FLYWAY_TARGET=64 -T migrate
+[[ $(migrator -c "SELECT max(version::int) FROM flyway_schema_history WHERE success") == 64 ]]
 "${compose[@]}" run --rm --no-deps -T migrate
+[[ $(migrator -c "SELECT max(version::int) FROM flyway_schema_history WHERE success") == 65 ]]
+migrator < "${workdir}/apply-v64.sql"
+migrator < "${workdir}/apply-v65.sql"
+echo "MIGRATION_PASS V63 then immutable V64 and V65, proof database only"
+
 migrator < "$workdir/apply-v52.sql"
 trusted_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history
@@ -219,3 +238,11 @@ issued=$(sql sairo_operator_runtime isolated-operator -c "
        AND NOT EXISTS (SELECT FROM public.subscription_purchase_consent)")
 [[ $issued == t ]]
 echo "SQL_PASS V52 shared readback and no billing side effects"
+
+# Restart the original V63 images against the forward schema without running migrations.
+SAIRO_DB_SMOKE_IMAGE=sairo-be:v63-rollback "${compose[@]}" up -d --no-deps --force-recreate member operator
+"${compose[@]}" run --rm --no-deps -T probe wait-rollback
+[[ $(migrator -c "SELECT max(version::int) FROM flyway_schema_history WHERE success") == 65 ]]
+[[ $(migrator -c "SELECT md5(to_jsonb(l)::text) FROM enterprise_lead l
+                 WHERE company_name = 'V63 rollback synthetic lead'") == "$existing_row" ]]
+echo "ROLLBACK_PASS V63 member and operator healthy on V65, original lead preserved"

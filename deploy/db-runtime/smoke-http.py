@@ -97,7 +97,11 @@ def smoke_http():
 if __name__ == "__main__":
     if sys.argv[1:] == ["wait-member"]:
         wait_for_health("member")
+    elif sys.argv[1:] == ["wait-rollback"]:
+        wait_for_health("member")
+        wait_for_health("operator")
+        Client("member").request("GET", "/api/public/launch-offer")
     elif not sys.argv[1:]:
         smoke_http()
     else:
-        raise SystemExit("Usage: smoke-http.py [wait-member]")
+        raise SystemExit("Usage: smoke-http.py [wait-member|wait-rollback]")

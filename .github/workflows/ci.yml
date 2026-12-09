@@ -1,4 +1,4 @@
-name: Isolated V65 lead browser proof
+name: Isolated V63 and V65 app rollback proof
 
 on:
   workflow_dispatch:
@@ -7,60 +7,27 @@ permissions:
   contents: read
 
 jobs:
-  isolated-v65-lead-browser:
+  isolated-v65-app-rollback:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 38
     env:
       CANDIDATE_SHA: 72d03eb1998bc7d1ad4e32a8cd1b145248f82180
-      PREVIOUS_FE_SHA: e1443491e50f6b7654b111f70b086e96a623b389
-      LEAD_BROWSER_FE_CHECKOUT: ${{ github.workspace }}/browser-frontend
-      API_PROXY_TARGET: http://127.0.0.1:18089
-      NEXT_PUBLIC_API_MOCKING: disabled
-      NEXT_PUBLIC_DEMO_MODE: disabled
+      PREVIOUS_SHA: a163314b79bd2946828c6f38587297126d429e80
+      SAIRO_DB_SMOKE_IMAGE: sairo-be:ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: sairo2026/Sairo-FE
-          ref: ${{ env.PREVIOUS_FE_SHA }}
-          path: browser-frontend
+          ref: ${{ env.PREVIOUS_SHA }}
+          path: frozen-v63
           persist-credentials: false
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
-        with:
-          distribution: temurin
-          java-version: "21.0.13.1+2"
-          cache: gradle
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: "22"
-      - name: Build pinned frontend and install Chromium
-        working-directory: browser-frontend
+      - name: Verify frozen input and build both synthetic test images
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$PREVIOUS_FE_SHA"
-          npm ci
-          npm run build
-          npx playwright install --with-deps chromium
-      - name: Verify runtime identity and run synthetic browser and migration proofs
-        run: |
-          set -euo pipefail
+          test "$(git -C frozen-v63 rev-parse HEAD)" = "$PREVIOUS_SHA"
           git fetch --no-tags --depth=1 origin "$CANDIDATE_SHA"
-          git diff --exit-code FETCH_HEAD HEAD -- src/main deploy Dockerfile build.gradle settings.gradle gradle gradlew gradlew.bat
-          ./gradlew test --no-daemon --tests '*LeadBrowserProofTest' --tests '*V13UpgradeTest.advancesFromV63ThroughV64AndV65AndKeepsExistingLeadCompatible'
-      - name: Record clean-room proof status
-        if: always()
-        run: |
-          python3 - <<'PY'
-          import re
-          from pathlib import Path
-          from xml.etree import ElementTree
-          for file in sorted(Path("build/test-results/test").glob("TEST-*.xml")):
-              root=ElementTree.parse(file).getroot()
-              print(root.get("name"), root.get("tests"), root.get("failures"), root.get("skipped"))
-              for test in root.findall("testcase"):
-                  failure = test.find("failure")
-                  if failure is not None:
-                      reason = failure.get("message") or ""
-                      safe = re.search(r"(?:BE_DIRECT_HEALTH_STATUS|FE_BACKEND_PROXY_STATUS|FE_PAGE_STATUS)=[0-9]+(?: NEXT_[A-Z_]+=(?:true|false))*", reason)
-                      print("Failed:", test.get("name"), safe[0] if safe else failure.get("type"))
-          PY
+          git diff --exit-code FETCH_HEAD HEAD -- src/main Dockerfile gradle build.gradle settings.gradle
+          docker --context default build --tag sairo-be:v63-rollback frozen-v63
+          docker --context default build --tag "${SAIRO_DB_SMOKE_IMAGE}" .
+      - name: Exercise sequential migrations and restart the V63 app with an unchanged V65 database
+        run: bash deploy/db-runtime/smoke.sh
