@@ -235,7 +235,7 @@ class BlockedChargingTest {
   }
 
   @Test
-  void publicPricingDoesNotExposeLegacyPricesWhenLegacyPurchaseIsDisabled() {
+  void publicPricingDoesNotExposeLegacyPricesWhenPublicLegacyPricingIsDisabled() {
     PublicPricingService service =
         new PublicPricingService(
             queryRepository,

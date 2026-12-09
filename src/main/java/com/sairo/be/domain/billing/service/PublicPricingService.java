@@ -39,7 +39,7 @@ public class PublicPricingService {
   private final BillingProperties properties;
   private final Clock clock;
   private final LaunchOfferService launchOfferService;
-  private final boolean legacyPurchaseEnabled;
+  private final boolean legacyPublicPricingEnabled;
 
   public PublicPricingService(
       BillingQueryRepository queryRepository,
@@ -48,14 +48,15 @@ public class PublicPricingService {
       BillingProperties properties,
       Clock clock,
       LaunchOfferService launchOfferService,
-      @Value("${sairo.billing.legacy-purchase-enabled:true}") boolean legacyPurchaseEnabled) {
+      @Value("${sairo.billing.legacy-public-pricing-enabled:${sairo.billing.legacy-purchase-enabled:true}}")
+          boolean legacyPublicPricingEnabled) {
     this.queryRepository = queryRepository;
     this.termsCatalogService = termsCatalogService;
     this.rateLimiter = rateLimiter;
     this.properties = properties;
     this.clock = clock;
     this.launchOfferService = launchOfferService;
-    this.legacyPurchaseEnabled = legacyPurchaseEnabled;
+    this.legacyPublicPricingEnabled = legacyPublicPricingEnabled;
   }
 
   @Transactional(readOnly = true)
@@ -66,7 +67,7 @@ public class PublicPricingService {
     if (publishedPlans.isPresent()) {
       return currentFlatRatePricing(publishedPlans.get());
     }
-    if (!legacyPurchaseEnabled) {
+    if (!legacyPublicPricingEnabled) {
       throw new BusinessException(ErrorCode.PRICE_SCHEDULE_NOT_PUBLISHED);
     }
     PriceScheduleRow price =
