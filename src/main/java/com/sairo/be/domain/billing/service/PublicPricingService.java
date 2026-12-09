@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,6 +39,7 @@ public class PublicPricingService {
   private final BillingProperties properties;
   private final Clock clock;
   private final LaunchOfferService launchOfferService;
+  private final boolean legacyPurchaseEnabled;
 
   public PublicPricingService(
       BillingQueryRepository queryRepository,
@@ -45,13 +47,15 @@ public class PublicPricingService {
       RequestRateLimiter rateLimiter,
       BillingProperties properties,
       Clock clock,
-      LaunchOfferService launchOfferService) {
+      LaunchOfferService launchOfferService,
+      @Value("${sairo.billing.legacy-purchase-enabled:true}") boolean legacyPurchaseEnabled) {
     this.queryRepository = queryRepository;
     this.termsCatalogService = termsCatalogService;
     this.rateLimiter = rateLimiter;
     this.properties = properties;
     this.clock = clock;
     this.launchOfferService = launchOfferService;
+    this.legacyPurchaseEnabled = legacyPurchaseEnabled;
   }
 
   @Transactional(readOnly = true)
@@ -61,6 +65,9 @@ public class PublicPricingService {
     Optional<List<Plan>> publishedPlans = launchOfferService.publishedPlans();
     if (publishedPlans.isPresent()) {
       return currentFlatRatePricing(publishedPlans.get());
+    }
+    if (!legacyPurchaseEnabled) {
+      throw new BusinessException(ErrorCode.PRICE_SCHEDULE_NOT_PUBLISHED);
     }
     PriceScheduleRow price =
         queryRepository
