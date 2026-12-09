@@ -409,6 +409,26 @@ class CustomerRegistrationIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 기타_고객_검색은_병합된_고객으로부터_수요_역할을_물려받은_고객을_제외한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long membershipId = owner.membership().getId();
+    long primary = createCustomer(cookie, "남는고객", "010-1111-1111", membershipId);
+    long merged = createCustomer(cookie, "검색대상 병합고객", "010-2222-2222", membershipId);
+    long other = createCustomer(cookie, "검색대상 기타고객", "010-3333-3333", membershipId);
+    mergeRow(primary, merged, membershipId);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')",
+        merged);
+
+    mockMvc
+        .perform(authedGet("/api/customers", cookie).param("keyword", "검색대상").param("role", "OTHER"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].customerId").value(other));
+  }
+
+  @Test
   void 목록은_병합된_고객을_빼고_원래_이름_연락처로도_검색하고_역할과_보관을_거른다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
