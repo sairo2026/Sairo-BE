@@ -130,8 +130,16 @@ class LocalScanIntakeTest(unittest.TestCase):
 
         page = SimpleNamespace(extract_text=lambda: "page header", images=["scan-image"])
         reader = SimpleNamespace(is_encrypted=False, pages=[page])
-        with patch.object(intake, "PdfReader", return_value=reader):
-            entries = list(intake.pages(self.source / "synthetic.pdf", "none", self.work, None))
+        document = self.source / "synthetic.pdf"
+        document.touch()
+        with patch.object(intake, "PdfReader", return_value=reader) as open_pdf:
+            pages = intake.pages(document, "none", self.work, None)
+            first = next(pages)
+            stream, = open_pdf.call_args.args
+            self.assertEqual("rb", stream.mode)
+            self.assertFalse(stream.closed)
+            entries = [first, *pages]
+            self.assertTrue(stream.closed)
         self.assertEqual([(1, None, "OCR_REQUIRED", ["IMAGE_WITH_TEXT_LAYER"],
                            {"pdf_text_layer": "page header"})], entries)
 
@@ -181,6 +189,20 @@ class LocalScanIntakeTest(unittest.TestCase):
                 self.assertEqual("REVIEW_REQUIRED", intake.image_result(image, self.work, "windows-ko")[1])
         self.assertEqual(2, len(paths))
         self.assertTrue(all(not path.exists() for path in paths))
+
+    def test_document_error_does_not_publish_staged_pages(self):
+        document = self.image_file("001.png")
+
+        def failed_after_page(*args):
+            yield 1, None, "REVIEW_REQUIRED", [], {"text": "synthetic"}
+            raise MemoryError("synthetic failure after a staged page")
+
+        with patch.object(intake, "pages", side_effect=failed_after_page):
+            state = intake.consume(self.connection, document, "none", self.work)
+
+        self.assertEqual("FAILED", state)
+        self.assertEqual({"MemoryError": 1}, intake.summary(self.connection, None)["document_errors"])
+        self.assertEqual([], self.connection.execute("SELECT number FROM page").fetchall())
 
 
 if __name__ == "__main__":

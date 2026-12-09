@@ -220,25 +220,26 @@ def scanned_pdf_page(path, number, directory, engine):
 def pages(path, engine, directory, selected):
     suffix = path.suffix.lower()
     if suffix == ".pdf":
-        pdf = PdfReader(path, strict=True)
-        if pdf.is_encrypted and not pdf.decrypt(""):
-            raise ValueError("PDF 비밀번호 필요")
-        if not 1 <= len(pdf.pages) <= MAX_PAGE_COUNT:
-            raise ValueError("PDF 페이지 한도")
-        for number, page in enumerate(pdf.pages, 1):
-            if selected is not None and number not in selected:
-                continue
-            text = page.extract_text().strip()
-            if len(text) > MAX_PAGE_CHARACTERS:
-                yield number, None, "UNREADABLE", ["OUTPUT_LIMIT"], {}
-            elif text and not len(page.images):
-                yield number, None, "REVIEW_REQUIRED", [], {"engine": "pdf-text", "text": text}
-            else:
-                image_hash, state, flags, content = scanned_pdf_page(path, number, directory, engine)
-                if text:
-                    flags.append("IMAGE_WITH_TEXT_LAYER")
-                    content["pdf_text_layer"] = text
-                yield number, image_hash, state, flags, content
+        with path.open("rb") as document:
+            pdf = PdfReader(document, strict=True)
+            if pdf.is_encrypted and not pdf.decrypt(""):
+                raise ValueError("PDF 비밀번호 필요")
+            if not 1 <= len(pdf.pages) <= MAX_PAGE_COUNT:
+                raise ValueError("PDF 페이지 한도")
+            for number, page in enumerate(pdf.pages, 1):
+                if selected is not None and number not in selected:
+                    continue
+                text = page.extract_text().strip()
+                if len(text) > MAX_PAGE_CHARACTERS:
+                    yield number, None, "UNREADABLE", ["OUTPUT_LIMIT"], {}
+                elif text and not len(page.images):
+                    yield number, None, "REVIEW_REQUIRED", [], {"engine": "pdf-text", "text": text}
+                else:
+                    image_hash, state, flags, content = scanned_pdf_page(path, number, directory, engine)
+                    if text:
+                        flags.append("IMAGE_WITH_TEXT_LAYER")
+                        content["pdf_text_layer"] = text
+                    yield number, image_hash, state, flags, content
     elif suffix in IMAGE_TYPES:
         with Image.open(path, formats=["JPEG", "PNG", "TIFF"]) as source:
             page_count = getattr(source, "n_frames", 1)
@@ -272,42 +273,45 @@ def consume(conn, path, engine, scratch_root, retry_failed=False):
         with conn:
             conn.execute("INSERT OR REPLACE INTO source VALUES (?,?)", (path.name, digest))
         return "KNOWN"
-    try:
-        suffix = path.suffix.lower()
-        if suffix in {".csv", ".xls", ".xlsx"}:
-            state, result, error = "TABULAR_CANDIDATE", [], None
-        else:
-            result, review_size = [], 0
-            with tempfile.TemporaryDirectory(prefix="page-", dir=scratch_root) as temp:
-                for page in pages(path, engine, Path(temp), selected):
-                    review_size += len(json.dumps(page[-1], ensure_ascii=False))
-                    if review_size > MAX_DOCUMENT_REVIEW_CHARACTERS:
-                        raise ValueError("문서별 검수 자료 한도")
-                    result.append(page)
-            state, error = "PAGE_REVIEW", None
-    except Exception as exc:
-        state, result, error = "FAILED", [], type(exc).__name__
-    if before != file_info(path) or digest != file_digest(path):
-        return "STILL_WRITING"
-    if existing is not None and existing["state"] != "FAILED" and state == "FAILED":
-        return "RETRY_FAILED"
-    with conn:
-        conn.execute(
-            """INSERT INTO document VALUES (?,?,?,?,?,?)
-               ON CONFLICT(digest) DO UPDATE SET format=excluded.format, state=excluded.state,
-                 error=excluded.error, engine=excluded.engine, updated_at=excluded.updated_at""",
-            (digest, path.suffix.lower(), state, error, engine, int(time.time())),
-        )
-        conn.execute("INSERT OR REPLACE INTO source VALUES (?,?)", (path.name, digest))
-        if selected is None:
-            conn.execute("DELETE FROM page WHERE document_digest=?", (digest,))
-        conn.executemany("""INSERT INTO page VALUES (?,?,?,?,?,?)
-            ON CONFLICT(document_digest,number) DO UPDATE SET content_hash=excluded.content_hash,
-                state=excluded.state,flags=excluded.flags,content=excluded.content""", [
-            (digest, number, page_hash, page_state, json.dumps(flags),
-             json.dumps(content, ensure_ascii=False))
-            for number, page_hash, page_state, flags, content in result
-        ])
+    suffix = path.suffix.lower()
+    state, error = "TABULAR_CANDIDATE", None
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", dir=scratch_root) as staged:
+        try:
+            if suffix not in {".csv", ".xls", ".xlsx"}:
+                review_size = 0
+                with tempfile.TemporaryDirectory(prefix="page-", dir=scratch_root) as temp:
+                    for number, page_hash, page_state, flags, content in pages(
+                            path, engine, Path(temp), selected):
+                        encoded_content = json.dumps(content, ensure_ascii=False)
+                        review_size += len(encoded_content)
+                        if review_size > MAX_DOCUMENT_REVIEW_CHARACTERS:
+                            raise ValueError("문서별 검수 자료 한도")
+                        row = (digest, number, page_hash, page_state, json.dumps(flags), encoded_content)
+                        staged.write(json.dumps(row, ensure_ascii=False) + "\n")
+                state = "PAGE_REVIEW"
+        except Exception as exc:
+            state, error = "FAILED", type(exc).__name__
+        if before != file_info(path) or digest != file_digest(path):
+            return "STILL_WRITING"
+        if existing is not None and existing["state"] != "FAILED" and state == "FAILED":
+            return "RETRY_FAILED"
+        with conn:
+            conn.execute(
+                """INSERT INTO document VALUES (?,?,?,?,?,?)
+                   ON CONFLICT(digest) DO UPDATE SET format=excluded.format, state=excluded.state,
+                     error=excluded.error, engine=excluded.engine, updated_at=excluded.updated_at""",
+                (digest, suffix, state, error, engine, int(time.time())),
+            )
+            conn.execute("INSERT OR REPLACE INTO source VALUES (?,?)", (path.name, digest))
+            if selected is None:
+                conn.execute("DELETE FROM page WHERE document_digest=?", (digest,))
+            if state == "PAGE_REVIEW":
+                staged.seek(0)
+                conn.executemany("""INSERT INTO page VALUES (?,?,?,?,?,?)
+                    ON CONFLICT(document_digest,number) DO UPDATE SET content_hash=excluded.content_hash,
+                        state=excluded.state,flags=excluded.flags,content=excluded.content""",
+                    (json.loads(line) for line in staged),
+                )
     return state
 
 
