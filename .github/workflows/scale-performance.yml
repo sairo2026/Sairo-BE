@@ -1,221 +1,52 @@
 name: Scale Performance
-
-on:
-  workflow_dispatch:
-    inputs:
-      mode:
-        description: "baseline-and-current, current-only, baseline-only"
-        required: false
-        default: "baseline-and-current"
-      baseline_flyway_target:
-        description: "Flyway target version for the baseline schema"
-        required: false
-        default: "19"
-      large_properties:
-        required: false
-        default: "100000"
-      large_customers:
-        required: false
-        default: "100000"
-      mid_offices:
-        required: false
-        default: "10"
-      mid_properties:
-        required: false
-        default: "10000"
-      mid_customers:
-        required: false
-        default: "10000"
-      iterations:
-        required: false
-        default: "30"
-      mixed_users:
-        description: "활성 가상 사용자 수. 0은 기존 기준선 시험을 실행"
-        required: false
-        default: "0"
-      mixed_http:
-        description: "혼합 부하의 실제 HTTP 연결 사용"
-        required: false
-        type: boolean
-        default: false
-      browser_device:
-        description: "격리 브라우저 유형"
-        type: choice
-        options: [Desktop Chrome, Pixel 7]
-        default: Desktop Chrome
-      browser_fe_sha:
-        description: "격리에서 비교하는 고정 FE 커밋"
-        type: choice
-        options: ["a0121ea4412819234dced0ea39bab2d18fa68f00", "351d2ac196ddc10c33dacb68da9ad410b80ade97", "2d243a9a92be6addd22a8ded79ac9c1abcbef2b6", "2fb83c38704da161f587b1e40df7f92e2c351d01", "9f71b98c6bf838244516d431894c47b3220e76da", "ec2a6167e35b59faa009017e6ce18ccb80a470a3", "a40737131dde410f01d99163de14d8ecf05ed609", "c3fcefa13525167e3333bbd673dac1dfc572fd5c", "ce43226a20174df8133130124ec512da24ac579f", "4dc10e6697a1100a6b0f877648ddd7d3383d1b65", "d96de67a4cbf4cf8731b6c7d3d96fffe739742e3"]
-        default: "a0121ea4412819234dced0ea39bab2d18fa68f00"
-
-      import_rows:
-        required: false
-        default: "10000"
-
+on: workflow_dispatch
 permissions:
   contents: read
-
 jobs:
-  measure:
+  module-map:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
-
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_DB: sairo
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
-      redis:
-        image: redis:7.4-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
-
-    env:
-      MODE: ${{ inputs.mode || 'baseline-and-current' }}
-      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/sairo?options=-c%20statement_timeout=20000
-      SPRING_DATASOURCE_USERNAME: postgres
-      SPRING_DATASOURCE_PASSWORD: ""
-      REDIS_HOST: localhost
-      REDIS_PORT: "6379"
-      PERF_LARGE_PROPERTIES: ${{ inputs.large_properties || '100000' }}
-      PERF_LARGE_CUSTOMERS: ${{ inputs.large_customers || '100000' }}
-      PERF_MID_OFFICES: ${{ inputs.mid_offices || '10' }}
-      PERF_MID_PROPERTIES: ${{ inputs.mid_properties || '10000' }}
-      PERF_MID_CUSTOMERS: ${{ inputs.mid_customers || '10000' }}
-      PERF_ITERATIONS: ${{ inputs.iterations || '30' }}
-      PERF_MIXED_USERS: ${{ inputs.mixed_users || '0' }}
-      PERF_MIXED_HTTP: ${{ inputs.mixed_http || 'false' }}
-      PERF_BROWSER_DEVICE: ${{ inputs.browser_device }}
-      PERF_BROWSER_BE_SHA: 779ca68d970de097765673fe00c2d426ae49c975
-      PERF_BROWSER_FE_SHA: ${{ inputs.browser_fe_sha }}
-      PERF_HTTP_PORT: "18089"
-      FRONTEND_BASE_URL: http://127.0.0.1:3100
-      PERF_IMPORT_ROWS: ${{ inputs.import_rows || '10000' }}
-
+    timeout-minutes: 12
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
-        with:
-          distribution: temurin
-          java-version: "21.0.13.1+2"
-          cache: gradle
-
-      - name: Verify patched JDK
-        run: |
-          version="$(java -version 2>&1)"
-          printf '%s\n' "$version"
-          grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
-
-      - name: Verify the candidate source and get compatible FE
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$PERF_BROWSER_BE_SHA"
-          git diff --exit-code FETCH_HEAD HEAD -- src/main build.gradle settings.gradle
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: sairo2026/Sairo-FE
-          ref: ${{ env.PERF_BROWSER_FE_SHA }}
-          path: browser-frontend
+          ref: ce43226a20174df8133130124ec512da24ac579f
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "22"
-      - name: Build FE and install Chromium for isolated loopback
-        working-directory: browser-frontend
+      - name: 동일 설정으로 FE 빌드
         env:
           API_PROXY_TARGET: http://127.0.0.1:18089
           NEXT_PUBLIC_API_MOCKING: disabled
           NEXT_PUBLIC_DEMO_MODE: disabled
         run: |
-          set -euo pipefail
           npm ci
           npm run build
-          npx playwright install --with-deps chromium
-
-      - name: Measure on the baseline schema
-        if: ${{ env.MODE != 'current-only' }}
-        env:
-          SPRING_FLYWAY_TARGET: ${{ inputs.baseline_flyway_target || '19' }}
-          PERF_IMPORT_ROWS: ${{ inputs.import_rows || '3000' }}
-          PERF_RESULT_DIR: build/perf-results-baseline
-        run: ./gradlew perfTest --no-daemon
-
-      - name: Measure on the current schema
-        if: ${{ env.MODE != 'baseline-only' }}
-        env:
-          PERF_RESULT_DIR: build/perf-results-current
+      - name: 매물 컴포넌트와 정적 청크 연결 확인
         run: |
-          if [[ "$PERF_MIXED_USERS" == "0" ]]; then
-            ./gradlew perfTest --no-daemon
-          else
-            export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
-            export PERF_ENFORCE=true
-            export PERF_BROWSER_FRONTEND="$GITHUB_WORKSPACE/browser-frontend"
-            ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
-              --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish'
-          fi
-
-      - name: Collect route build manifests for separate analysis
-        if: always()
-        working-directory: browser-frontend
-        run: |
-          manifests="$GITHUB_WORKSPACE/build/perf-results-current/fe-manifests"
-          mkdir -p "$manifests"
-          if [[ -d .next ]]; then
-            find .next -type f -iname '*manifest*' | sort > "$manifests/manifest-paths.txt"
-            while IFS= read -r file; do
-              case "$file" in
-                .next/build-manifest.json|.next/app-build-manifest.json|.next/*/properties/*manifest*|.next/*/customers/*manifest*)
-                  cp --parents -t "$manifests" -- "$file"
-                  ;;
-              esac
-            done < "$manifests/manifest-paths.txt"
-            if [[ -d .next/static/chunks ]]; then
-              find .next/static/chunks -name '*.js' -type f -print0 \
-                | sort -z | xargs -0r sha256sum > "$manifests/browser-chunk-digests.txt"
-            fi
-          fi
-
-
-      - name: Table and index sizes
-        if: always()
-        run: |
-          mkdir -p build/perf-results-current
-          PGHOST=localhost PGUSER=postgres psql -d sairo -c "SELECT relname, pg_size_pretty(pg_total_relation_size(oid)) AS total, pg_size_pretty(pg_indexes_size(oid)) AS indexes FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace ORDER BY pg_total_relation_size(oid) DESC LIMIT 25" > build/perf-results-current/sizes.txt || true
-
-      - name: Publish summary
-        if: always()
-        run: |
-          for dir in build/perf-results-baseline build/perf-results-current; do
-            if [ -f "$dir/summary.md" ]; then
-              echo "# ${dir#build/perf-results-}" >> "$GITHUB_STEP_SUMMARY"
-              cat "$dir/summary.md" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done
-
-      - name: Upload results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: scale-performance-results
-          path: |
-            build/perf-results-baseline
-            build/perf-results-current
-          include-hidden-files: true
-          if-no-files-found: warn
+          set -o pipefail
+          node --input-type=module <<'NODE' | tee -a "$GITHUB_STEP_SUMMARY"
+          import { createHash } from "node:crypto";
+          import { readdirSync, readFileSync } from "node:fs";
+          const files = ".next/static/chunks";
+          const dynamicChunk = "438mn23k8n0nh.js";
+          const regularChunk = "0vbknxzdr2f_h.js";
+          const propsManifest = readFileSync(".next/server/app/properties/page_client-reference-manifest.js", "utf8");
+          const json = propsManifest.match(/__RSC_MANIFEST\["[^"]+"\]\s*=\s*(\{[\s\S]*\})\s*;?\s*$/);
+          const refs = Object.entries(JSON.parse(json[1]).clientModules);
+          const component = refs.find(([path]) => path.endsWith("/property-list-screen.tsx"));
+          const moduleId = String(component[1].id);
+          const moduleToken = new RegExp(`(?:^|[,\\[])${moduleId}(?=[,\\]])`, "g");
+          const summaries = [];
+          for (const name of readdirSync(files).filter(name => name.endsWith(".js"))) {
+            const buffer = readFileSync(`${files}/${name}`);
+            const code = buffer.toString("utf8");
+            const referencesCandidate = code.includes(dynamicChunk);
+            if ([dynamicChunk, regularChunk].includes(name) || referencesCandidate) {
+              summaries.push({ file: name, sha256: createHash("sha256").update(buffer).digest("hex"),
+                bytes: buffer.length, moduleTokenOccurrences: [...code.matchAll(moduleToken)].length,
+                referencesCandidate, idleCallback: code.includes("requestIdleCallback") });
+            }
+          }
+          console.log(JSON.stringify({ component, summaries }, null, 2));
+          NODE
