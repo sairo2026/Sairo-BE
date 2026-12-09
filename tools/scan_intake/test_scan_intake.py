@@ -162,6 +162,26 @@ class LocalScanIntakeTest(unittest.TestCase):
         self.assertNotIn("POSSIBLE_BLUR", sharp)
         self.assertIn("POSSIBLE_BLUR", blurred)
 
+    def test_ocr_scratch_uses_a_fresh_path_even_after_a_failed_page(self):
+        paths = []
+
+        def recognize(path):
+            self.assertTrue(path.is_file())
+            self.assertNotIn(path, paths)
+            with Image.open(path) as scratch:
+                self.assertEqual("PNG", scratch.format)
+            paths.append(path)
+            if len(paths) == 1:
+                raise OSError("synthetic read failure")
+            return [{"text": "synthetic", "words": []}]
+
+        with Image.open(self.image_file("001.png")) as image:
+            with patch.object(intake, "windows_ocr", side_effect=recognize):
+                self.assertEqual("OCR_FAILED", intake.image_result(image, self.work, "windows-ko")[1])
+                self.assertEqual("REVIEW_REQUIRED", intake.image_result(image, self.work, "windows-ko")[1])
+        self.assertEqual(2, len(paths))
+        self.assertTrue(all(not path.exists() for path in paths))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -169,9 +169,12 @@ def image_result(image, directory, engine):
     upright, image_hash, flags = image_review(image)
     if engine == "none":
         return image_hash, "OCR_REQUIRED", flags, {}
-    image_path = directory / "page.png"
+    image_path = None
     try:
-        upright.convert("RGB").save(image_path)
+        descriptor, scratch_name = tempfile.mkstemp(prefix="ocr-", suffix=".png", dir=directory)
+        image_path = Path(scratch_name)
+        with os.fdopen(descriptor, "wb") as scratch_file:
+            upright.convert("RGB").save(scratch_file, format="PNG")
         lines = windows_ocr(image_path)
     except OcrEngineError as error:
         return image_hash, "OCR_FAILED", [*flags, error.flag], {}
@@ -179,6 +182,9 @@ def image_result(image, directory, engine):
         return image_hash, "OCR_FAILED", [*flags, "OCR_TIMEOUT"], {}
     except (OSError, ValueError):
         return image_hash, "OCR_FAILED", [*flags, "OCR_INPUT_OR_OUTPUT_FAILED"], {}
+    finally:
+        if image_path is not None:
+            image_path.unlink(missing_ok=True)
     if not lines:
         return image_hash, "UNREADABLE", flags, {}
     content = {"engine": "windows-ko", "confidence": None,
