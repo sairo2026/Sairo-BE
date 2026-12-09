@@ -62,12 +62,26 @@ jobs:
           git fetch --no-tags --depth=1 origin "$CANDIDATE_BE"
           git diff --quiet "$CANDIDATE_BE" HEAD -- src/main deploy Dockerfile .dockerignore build.gradle settings.gradle gradle gradlew gradlew.bat
 
+      - name: 격리 시험의 Maven Central 미러 설정
+        run: |
+          cat > "$RUNNER_TEMP/sairo-maven-central.init.gradle" <<'GRADLE'
+          gradle.projectsEvaluated {
+              allprojects { project ->
+                  project.repositories.withType(MavenArtifactRepository).configureEach { repository ->
+                      if (repository.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repository.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+
       - name: 동일한 합성 스키마와 두 개 DB 준비
         run: |
           set -euo pipefail
           export PERF_RESULT_DIR="$RUNNER_TEMP/sairo-seed"
           export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo?options=-c%20statement_timeout=20000'
-          ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish'
+          ./gradlew --init-script "$RUNNER_TEMP/sairo-maven-central.init.gradle" perfTest --no-daemon --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish'
           for i in 1 2; do
             psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$i TEMPLATE sairo"
           done
@@ -90,7 +104,7 @@ jobs:
             export SPRING_APPLICATION_JSON
             printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true},"migration":{"chunk-pause-millis":%d}},"spring":{"data":{"redis":{"database":%d}}}}' "$pause" "$index"
             code=0
-            ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
+            ./gradlew --init-script "$RUNNER_TEMP/sairo-maven-central.init.gradle" perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
               --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish' || code=$?
             printf '%s\n' "$code" > "$PERF_RESULT_DIR/exit-code.txt"
             if [[ "$code" != 0 || ! -s "$PERF_RESULT_DIR/mixed-http-timeline.csv" ]]; then status=1; fi
