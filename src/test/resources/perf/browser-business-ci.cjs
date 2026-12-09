@@ -296,6 +296,16 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
                 documentReused: performance.timeOrigin === state.documentTime,
                 firstClickEpochMs: recordPreClick ? performance.timeOrigin + startedAt : undefined,
                 originBeforeClick: state.originBeforeClick,
+                propertyRouteFlight: recordPreClick ? performanceResources
+                  .filter(entry => {
+                    const url = new URL(entry.name);
+                    return url.origin === location.origin && url.pathname === "/properties" && url.searchParams.has("_rsc");
+                  })
+                  .map(entry => ({
+                    startMs: +(entry.startTime - startedAt).toFixed(1),
+                    endMs: +(entry.responseEnd - startedAt).toFixed(1),
+                    bytes: entry.transferSize,
+                  })) : undefined,
                 preClickStatic: recordPreClick ? performanceResources
                   .filter(entry => entry.startTime < startedAt && entry.name.startsWith(location.origin + "/_next/static/"))
                   .map(entry => ({ path: new URL(entry.name).pathname,
@@ -331,6 +341,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
         if (recordPreClick) {
           page.off("request", recordInitialPropertyRequest);
           outcome.preClickStatic = measured.preClickStatic;
+          outcome.propertyRouteFlight = measured.propertyRouteFlight;
           outcome.originBeforeClick = measured.originBeforeClick;
           outcome.initialPropertyListRequests = initialPropertyRequests.map(({ request, observedAt }) => {
             const requestStart = request.timing().startTime;
