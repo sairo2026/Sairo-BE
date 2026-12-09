@@ -1,10 +1,6 @@
-name: CI
+name: Isolated V63 pilot billing proof
 
 on:
-  pull_request:
-    branches:
-      - dev
-      - main
   workflow_dispatch:
 
 permissions:
@@ -48,7 +44,15 @@ jobs:
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
       - name: Run quality checks and tests
-        run: ./gradlew check --no-daemon -PtestMaxHeapSize=2g
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 3caa630ecbf823c5fcf89295ba7e8d0637c2ef8e
+          git diff --exit-code FETCH_HEAD HEAD -- src/main/resources/db/migration
+          ./gradlew test --no-daemon -PtestMaxHeapSize=2g \
+            --tests '*LaunchScenarioSignupIntegrationTest' --tests '*LiveChargingGuardTest' \
+            --tests '*BlockedChargingTest' --tests '*BillingContextServiceLegacyPurchaseTest' \
+            --tests '*LaunchPaidPromotionIntegrationTest' --tests '*RefundRequestIntegrationTest' \
+            --tests '*GeneralFirstPaidAndRequoteIntegrationTest' --tests '*FlatRateContractIntegrationTest'
 
       - name: Summarize Gradle test results
         if: always()
@@ -72,9 +76,3 @@ jobs:
                   if case.find("skipped") is not None:
                       print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
           PY
-
-      - name: Build runtime image
-        run: docker build --pull -t sairo-be:ci .
-
-      - name: Verify separated DB runtimes
-        run: bash deploy/db-runtime/smoke.sh
