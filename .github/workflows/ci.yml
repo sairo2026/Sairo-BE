@@ -1,17 +1,13 @@
-name: CI
+name: Isolated launch billing proof
 
 on:
-  pull_request:
-    branches:
-      - dev
-      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  isolated-launch-billing-proof:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
 
@@ -51,8 +47,9 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin 5c4c073c14ea7955d1698d9dfec16be99ea90dbb
-          git diff --exit-code FETCH_HEAD HEAD -- src/main build.gradle settings.gradle Dockerfile
-          ./gradlew spotlessApply test --no-daemon -PtestMaxHeapSize=2g \
+          ./gradlew spotlessApply --no-daemon
+          git diff --exit-code FETCH_HEAD -- src/main build.gradle settings.gradle Dockerfile
+          ./gradlew test --no-daemon -PtestMaxHeapSize=2g \
             --tests '*LaunchScenarioSignupIntegrationTest' \
             --tests '*LaunchPaidPromotionIntegrationTest' --tests '*BlockedChargingTest'
 

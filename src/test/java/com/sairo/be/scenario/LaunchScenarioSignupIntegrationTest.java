@@ -15,7 +15,10 @@ import com.sairo.be.domain.billing.service.BillingJobService;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.ConsentRequest;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.ContractRequest;
+import com.sairo.be.domain.billing.service.LiveChargingGuard;
+import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.support.AuthFlowSupport;
@@ -24,13 +27,19 @@ import com.sairo.be.support.OpsIntegrationTestBase;
 import com.sairo.be.support.fixture.BillingFixtures;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -42,6 +51,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** 개발플로우 4장 시나리오 ①을 실제 엔드포인트로 잇는 출시 검증 시험이다. */
 @IntegrationTest
+@Import(LaunchScenarioSignupIntegrationTest.IsolatedChargingGuard.class)
 class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
 
   private static final String EMAIL = "launch-owner@example.com";
@@ -64,6 +74,7 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
   };
 
   @Autowired private StubPaymentGateway paymentGateway;
+  @Autowired private List<PaymentGateway> gateways;
   @Autowired private BillingJobService billingJobs;
   @Autowired private ObjectMapper objectMapper;
 
@@ -73,10 +84,17 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
     properties.add("sairo.billing.launch-paid-promotion-enabled", () -> false);
     properties.add("sairo.billing.public-live-billing-enabled", () -> false);
     properties.add("sairo.billing.launch-paid-promotion-test-office-ids", () -> Long.toString(ALLOWED_OFFICE));
-    properties.add("sairo.billing.live-billing-test-office-ids", () -> Long.toString(ALLOWED_OFFICE));
     properties.add("sairo.billing.charging-started", () -> true);
     properties.add("sairo.toss.live-routing-enabled", () -> false);
-    properties.add("sairo.toss.live-secret-key", () -> "synthetic-live-guard-key");
+  }
+
+  @TestConfiguration(proxyBeanMethods = false)
+  static class IsolatedChargingGuard {
+    @Bean
+    @Primary
+    LiveChargingGuard isolatedLiveChargingGuard(BillingProperties properties, Clock clock) {
+      return new LiveChargingGuard(properties, "", "synthetic-guard-key", clock, false, List.of(ALLOWED_OFFICE));
+    }
   }
 
   private static String registrationBody(String license, String businessNumber) {
@@ -138,6 +156,7 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
 
   @Test
   void approvedNewOfficeCanPayOnlyTheConsentedPersonalOfferAndCancel() throws Exception {
+    assertThat(gateways).containsExactly(paymentGateway);
     paymentGateway.reset();
     publishPreviewPricesAndPolicy();
     jdbcTemplate.queryForObject(
@@ -234,6 +253,10 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
         .andReturn());
     billingJobs.runRenewals(OffsetDateTime.parse(cancelled.get("effectiveAt").asString()).plusSeconds(1).toInstant());
     assertThat(paymentGateway.charges()).hasSize(1);
+    mockMvc
+        .perform(get(CURRENT).cookie(allowedSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("ENDED"));
     assertThat(count("SELECT count(*) FROM billing_invoice WHERE office_id = ?", other.id())).isZero();
   }
 
