@@ -52,7 +52,22 @@ jobs:
           set -euo pipefail
           git fetch --no-tags --depth=1 origin db529c9e0899a31666cfde514e9c15afdac7e966
           git diff --exit-code FETCH_HEAD HEAD -- src/main deploy Dockerfile .dockerignore build.gradle settings.gradle gradle gradlew gradlew.bat
-          ./gradlew test --no-daemon -PtestMaxHeapSize=2g \
+          cat > "$RUNNER_TEMP/sairo-central-proof.init.gradle" <<'GRADLE'
+          gradle.projectsEvaluated {
+              allprojects {
+                  repositories.exclusiveContent {
+                      forRepository {
+                          maven {
+                              name = 'SpringBootCentralMirror'
+                              url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+                          }
+                      }
+                      filter { includeGroup('org.springframework.boot') }
+                  }
+              }
+          }
+          GRADLE
+          ./gradlew --init-script "$RUNNER_TEMP/sairo-central-proof.init.gradle" test --no-daemon -PtestMaxHeapSize=2g \
             --tests '*OfficeFourCardRegistrationOnlyIntegrationTest' \
             --tests '*LiveChargingGuardTest' \
             --tests '*PaymentGatewayRouterTest'
