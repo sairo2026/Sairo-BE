@@ -753,11 +753,8 @@ db_split_coverage() {
 apply_reviewed_split_grants() (
   local bundle_dir image_container=""
   bundle_dir="$(mktemp -d)" || exit 1
-  cleanup_grant_bundle() {
-    if [ -n "${image_container}" ]; then docker rm "${image_container}" >/dev/null 2>&1 || true; fi
-    rm -rf -- "${bundle_dir}"
-  }
-  trap cleanup_grant_bundle EXIT
+  trap 'if [ -n "${image_container}" ]; then docker rm "${image_container}" >/dev/null 2>&1 || true; fi
+        rm -rf -- "${bundle_dir}"' EXIT
   image_container="$(docker create --network none "${ECR_REPOSITORY_URI}:${IMAGE_TAG}")" || exit 1
   docker cp "${image_container}:/app/runtime-grants/." "${bundle_dir}" || exit 1
   PGHOST="${DB_HOST}" PGPORT="${DB_PORT}" PGDATABASE="${DB_NAME}" PGSSLMODE=require \
