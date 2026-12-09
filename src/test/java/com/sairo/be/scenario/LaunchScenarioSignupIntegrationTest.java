@@ -28,6 +28,7 @@ import com.sairo.be.support.OpsIntegrationTestBase;
 import com.sairo.be.support.fixture.BillingFixtures;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -35,8 +36,10 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
@@ -52,6 +55,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** 개발플로우 4장 시나리오 ①을 실제 엔드포인트로 잇는 출시 검증 시험이다. */
 @IntegrationTest
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
 @Import(LaunchScenarioSignupIntegrationTest.IsolatedChargingGuard.class)
 class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
 
@@ -81,6 +85,8 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
 
   @DynamicPropertySource
   static void testOfficeOnly(DynamicPropertyRegistry properties) {
+    properties.add("server.address", () -> "127.0.0.1");
+    properties.add("server.port", () -> 18089);
     properties.add("sairo.billing.legacy-purchase-enabled", () -> false);
     properties.add("sairo.billing.launch-paid-promotion-enabled", () -> false);
     properties.add("sairo.billing.public-live-billing-enabled", () -> false);
@@ -241,6 +247,8 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
         mockMvc.perform(jsonPost(FIRST_PAYMENT, paymentBody, allowedSession)),
         ErrorCode.FEATURE_NOT_OPEN);
 
+    assertThat(paymentGateway.charges()).isEmpty();
+    browserPhase("blocked", payment);
     grantStepUp(allowedSession);
     JsonNode cardSession =
         AuthFlowSupport.json(
@@ -290,10 +298,7 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.state").value("READY_FOR_FIRST_PAYMENT"));
     assertThat(paymentGateway.charges()).isEmpty();
-    mockMvc
-        .perform(jsonPost(FIRST_PAYMENT, paymentBody, allowedSession))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.status").value("ACTIVE"));
+    browserPhase("charge", payment);
     mockMvc
         .perform(get("/api/auth/context").cookie(allowedSession))
         .andExpect(status().isOk())
@@ -314,6 +319,7 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.effectiveAt").exists())
                 .andReturn());
+    browserPhase("cancellation", payment);
     OffsetDateTime cancellation = OffsetDateTime.parse(cancelled.get("effectiveAt").asString());
     billingJobs.runRenewals(cancellation.plusSeconds(1).toInstant());
     assertThat(paymentGateway.charges()).hasSize(1);
@@ -454,6 +460,28 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
         .andExpect(jsonPath("$.name").value("사이로공인중개사"));
     assertThat(count("SELECT count(*) FROM login_history WHERE user_id = ?", userId)).isPositive();
     return new ApprovedOffice(officeId, session);
+  }
+
+  private void browserPhase(String phase, FirstPaymentRequest payment) throws Exception {
+    Path frontend = Path.of(System.getenv("PILOT_BROWSER_FE_CHECKOUT")).toAbsolutePath();
+    Path probe = Path.of("src/test/resources/perf/pilot-billing-browser-proof.cjs").toAbsolutePath();
+    Process process =
+        new ProcessBuilder("node", probe.toString(), frontend.toString(), phase)
+            .inheritIO()
+            .redirectInput(ProcessBuilder.Redirect.PIPE)
+            .start();
+    try {
+      try (var input = process.getOutputStream()) {
+        input.write(objectMapper.writeValueAsBytes(Map.of(
+            "email", EMAIL, "password", PASSWORD, "payment", payment)));
+      }
+      assertThat(process.waitFor(2, TimeUnit.MINUTES)).isTrue();
+      assertThat(process.exitValue()).isZero();
+    } finally {
+      if (process.isAlive()) {
+        process.destroy();
+      }
+    }
   }
 
   private void publishPreviewPricesAndPolicy() {
