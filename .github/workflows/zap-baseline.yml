@@ -34,7 +34,7 @@ jobs:
       - name: Confirm scanned application sources match the frozen release candidate
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin d28588dbfc6fd035c53f46649cd2671de893d7c3
+          git fetch --no-tags --depth=1 origin ff8e12b0d603bb0d822275447765b0794b3e2c0d
           git diff --exit-code FETCH_HEAD HEAD -- src build.gradle settings.gradle
       - name: Build and start isolated demo
         env:
@@ -79,10 +79,10 @@ jobs:
           jar="$(find build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*-plain.jar' -print -quit)"
           test -n "$jar"
           cp "$jar" release-candidate/app.jar
-          printf '%s\n' d28588dbfc6fd035c53f46649cd2671de893d7c3 > release-candidate/source-sha.txt
+          printf '%s\n' ff8e12b0d603bb0d822275447765b0794b3e2c0d > release-candidate/source-sha.txt
           (cd release-candidate; sha256sum app.jar > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: release-candidate-d28588d
+          name: release-candidate-ff8e12b
           path: release-candidate/
           retention-days: 2
