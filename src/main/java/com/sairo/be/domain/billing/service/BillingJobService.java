@@ -109,6 +109,7 @@ public class BillingJobService {
     recoverInterruptedCharges(now);
     promotions.runDue(now);
     runTrialEndingNotices(now);
+    runLaunchRenewalNotices(now);
     runFirstCharges(now);
     runRenewals(now);
     runRetries(now);
@@ -192,6 +193,39 @@ public class BillingJobService {
             noticeDispatcher.trialEnding(subscription.getOfficeId(), endsAt, days + "일");
           }
         });
+  }
+
+  public void runLaunchRenewalNotices(Instant now) {
+    if (liveChargingGuard.isBlockedForScheduledRun("launch-renewal-consent-notice")) {
+      return;
+    }
+    Duration consentWindow = Duration.ofDays(LaunchPaidPromotionService.RENEWAL_CONSENT_DAYS);
+    for (var target : invoiceIssuer.launchRenewalNotices(now, now.plus(consentWindow))) {
+      if (!liveChargingGuard.officeAllowed(target.officeId())) {
+        continue;
+      }
+      jobRunService.runOnce(
+          "billing-launch-renewal-consent-notice",
+          target.officeId(),
+          "launch-renewal-consent-notice:" + target.subscriptionId() + ":" + target.effectiveAt(),
+          target.effectiveAt().minus(consentWindow),
+          () ->
+              transactionTemplate.executeWithoutResult(
+                  status -> {
+                    Subscription subscription = lockedSubscription(target.subscriptionId());
+                    if (subscription.getStatus() == SubscriptionStatus.ACTIVE
+                        && target.effectiveAt().equals(subscription.getCurrentPeriodEnd())
+                        && cancellationRepository
+                            .findFirstBySubscriptionIdAndRevokedAtIsNullOrderByIdDesc(
+                                target.subscriptionId())
+                            .isEmpty()
+                        && invoiceIssuer.launchRenewalConsentMissing(
+                            target.officeId(), target.effectiveAt())) {
+                      noticeDispatcher.launchRenewalConsent(
+                          target.officeId(), target.effectiveAt(), target.monthlyAmountWon());
+                    }
+                  }));
+    }
   }
 
   public ChargeRunSummary runFirstCharges(Instant now) {
@@ -578,7 +612,7 @@ public class BillingJobService {
                 if (issued.get().isUnpaid()
                     && invoiceIssuer.launchRenewalInvoiceProofMissing(issued.get())) {
                   endWithoutRenewalConsent(subscription, periodStart);
-                  noticeDispatcher.renewalNotProcessedNoConsent(subscription.getOfficeId());
+                  noticeDispatcher.launchRenewalEnded(subscription.getOfficeId());
                   return ChargeStart.NOT_CHARGED;
                 }
                 if (issued.get().getStatus() == InvoiceStatus.UNBILLED
@@ -596,7 +630,7 @@ public class BillingJobService {
               if (invoiceIssuer.launchRenewalConsentMissing(
                   subscription.getOfficeId(), periodStart)) {
                 endWithoutRenewalConsent(subscription, periodStart);
-                noticeDispatcher.renewalNotProcessedNoConsent(subscription.getOfficeId());
+                noticeDispatcher.launchRenewalEnded(subscription.getOfficeId());
                 return ChargeStart.NOT_CHARGED;
               }
               if (endsWithoutPriceConsent(subscription, periodStart, now)) {

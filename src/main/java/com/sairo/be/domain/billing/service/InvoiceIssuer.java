@@ -8,10 +8,12 @@ import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.FlatRateTerms;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchPaidPromotionTerms;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchRenewalNotice;
 import com.sairo.be.domain.billing.repository.PromotionRepository;
 import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -61,6 +63,10 @@ public class InvoiceIssuer {
 
   public boolean launchRenewalConsentMissing(Long officeId, Instant periodStart) {
     return queryRepository.launchRenewalConsentMissing(officeId, periodStart);
+  }
+
+  public List<LaunchRenewalNotice> launchRenewalNotices(Instant now, Instant until) {
+    return queryRepository.launchRenewalNotices(now, until);
   }
 
   public boolean launchRenewalInvoiceProofMissing(BillingInvoice invoice) {

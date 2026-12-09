@@ -390,6 +390,14 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     PromotionStatus opens = promotions.status(principal, null);
     assertThat(opens.reconsentRequired()).isTrue();
     assertThat(opens.schedule().renewalConsentRecorded()).isFalse();
+    billingJob.runLaunchRenewalNotices(offsetClock.instant());
+    billingJob.runLaunchRenewalNotices(offsetClock.instant());
+    assertThat(
+            count(
+                "SELECT count(*) FROM notification WHERE office_id = ?"
+                    + " AND notification_type = 'PLAN_CHANGED' AND message LIKE '%정상 월 요금%'",
+                principal.officeId()))
+        .isEqualTo(1);
 
     offsetClock.advanceTo(freeEnd);
     assertBusiness(

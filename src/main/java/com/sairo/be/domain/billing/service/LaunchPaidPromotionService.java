@@ -77,7 +77,7 @@ public class LaunchPaidPromotionService {
       "POST /api/subscriptions/launch-paid-promotion/consent";
   private static final String WITHDRAW_OPERATION =
       "POST /api/subscriptions/launch-paid-promotion/withdraw";
-  private static final long RENEWAL_CONSENT_DAYS = 30;
+  static final long RENEWAL_CONSENT_DAYS = 30;
 
   private final JdbcClient jdbc;
   private final Clock clock;

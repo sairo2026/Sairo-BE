@@ -512,6 +512,28 @@ public class BillingQueryRepository {
 
   public static final String LAUNCH_RENEWAL_STATEMENT_PREFIX = "최초 정상 월 구독료 전환 동의.";
 
+  public List<LaunchRenewalNotice> launchRenewalNotices(Instant now, Instant until) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT b.subscription_id, b.office_id, b.free_period_ends_at, b.normal_monthly_amount_won
+              FROM billing_launch_paid_promotion_benefit b
+              JOIN subscription s ON s.id = b.subscription_id AND s.office_id = b.office_id
+             WHERE s.status = 'ACTIVE' AND s.current_period_end = b.free_period_ends_at
+               AND b.free_period_ends_at > :now AND b.free_period_ends_at <= :until
+            """)
+        .param("now", java.sql.Timestamp.from(now))
+        .param("until", java.sql.Timestamp.from(until))
+        .query(
+            (rs, row) ->
+                new LaunchRenewalNotice(
+                    rs.getLong(1), rs.getLong(2), rs.getTimestamp(3).toInstant(), rs.getLong(4)))
+        .list();
+  }
+
+  public record LaunchRenewalNotice(
+      long subscriptionId, long officeId, Instant effectiveAt, long monthlyAmountWon) {}
+
   public static boolean hasLaunchRenewalConsent(JdbcClient jdbc, UUID contractId) {
     return hasLaunchRenewalConsent(jdbc, contractId, null);
   }
