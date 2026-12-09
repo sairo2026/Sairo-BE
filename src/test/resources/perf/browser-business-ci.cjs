@@ -315,8 +315,9 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
         page.off("response", onResponse);
       }
     }
+    const routes = ["properties", "customers"];
     diagnostic.stage = "업무 화면 예열";
-    for (const [name] of Object.entries(tenant.queries)) {
+    for (const name of routes) {
       await page.goto(origin + "/" + name, { waitUntil: "domcontentloaded", timeout: 45000 });
       diagnostic.destination = new URL(page.url()).pathname;
       await page.getByRole("table", { name: ui[name].table })
@@ -326,7 +327,8 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
     await ready();
     const until = Date.now() + config.durationMs;
     do {
-      for (const [name, queries] of Object.entries(tenant.queries)) {
+      for (const name of routes) {
+        const queries = tenant.queries[name];
         assert.ok(ui[name] && Array.isArray(queries) && queries.length >= 2, "소량·대량 공통 검색어");
         if (config.navigationMode === "client") await clientNavigation(name);
         else {
