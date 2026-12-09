@@ -1,4 +1,4 @@
-name: Scale Performance
+name: Isolated FE source map diagnostic
 
 on:
   workflow_dispatch:
@@ -144,6 +144,16 @@ jobs:
           NEXT_PUBLIC_DEMO_MODE: disabled
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PERF_BROWSER_FE_SHA"
+          python3 - <<'PY'
+          from pathlib import Path
+          config = Path("next.config.ts")
+          source = config.read_text(encoding="utf-8")
+          marker = "const nextConfig: NextConfig = {"
+          assert source.count(marker) == 1 and "productionBrowserSourceMaps" not in source
+          config.write_text(source.replace(marker, marker + "\n  productionBrowserSourceMaps: true,"), encoding="utf-8")
+          PY
+          test "$(git diff --name-only)" = "next.config.ts"
           npm ci
           npm run build
           npx playwright install --with-deps chromium
@@ -171,34 +181,6 @@ jobs:
               --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish'
           fi
 
-      - name: Record FE build route and client reference manifests
-        if: always()
-        working-directory: browser-frontend
-        run: |
-          manifests="$GITHUB_WORKSPACE/build/perf-results-current/fe-manifests"
-          mkdir -p "$manifests"
-          for name in build-manifest.json app-build-manifest.json; do
-            if [[ -f ".next/$name" ]]; then cp -- ".next/$name" "$manifests/"; fi
-          done
-          if [[ -d .next/server/app ]]; then
-            for route in properties customers; do
-              index=0
-              while IFS= read -r -d '' manifest; do
-                cp -- "$manifest" "$manifests/$route-$index-${manifest##*/}"
-                index=$((index + 1))
-              done < <(find .next/server/app -type f \( \
-                -path "*/$route/page_client-reference-manifest.js" \
-                -o -path "*/$route/page/build-manifest.json" \
-                -o -path "*/$route/page/app-build-manifest.json" \) -print0)
-            done
-          fi
-
-      - name: Table and index sizes
-        if: always()
-        run: |
-          mkdir -p build/perf-results-current
-          PGHOST=localhost PGUSER=postgres psql -d sairo -c "SELECT relname, pg_size_pretty(pg_total_relation_size(oid)) AS total, pg_size_pretty(pg_indexes_size(oid)) AS indexes FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace ORDER BY pg_total_relation_size(oid) DESC LIMIT 25" > build/perf-results-current/sizes.txt || true
-
       - name: Publish summary
         if: always()
         run: |
@@ -209,12 +191,18 @@ jobs:
             fi
           done
 
-      - name: Upload results
+      - name: Map isolated CPU samples
+        if: always()
+        run: |
+          node src/test/resources/perf/browser-source-map-summary.cjs \
+            build/perf-results-current/browser-http.json browser-frontend/.next/static \
+            build/perf-results-current/browser-source-map-summary.json \
+            "$PERF_BROWSER_BE_SHA" "$PERF_BROWSER_FE_SHA"
+
+      - name: Upload bounded source map summary
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: scale-performance-results
-          path: |
-            build/perf-results-baseline
-            build/perf-results-current
-          if-no-files-found: warn
+          name: isolated-fe-source-map-summary
+          path: build/perf-results-current/browser-source-map-summary.json
+          if-no-files-found: error
