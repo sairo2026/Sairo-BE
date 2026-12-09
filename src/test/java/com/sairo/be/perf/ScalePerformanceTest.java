@@ -16,6 +16,7 @@ import com.sairo.be.support.SessionTestSupport;
 import com.sairo.be.support.SpreadsheetFixtures;
 import jakarta.servlet.http.Cookie;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -949,11 +950,15 @@ class ScalePerformanceTest {
 
   private int mixedHttp(MockHttpServletRequestBuilder builder) throws Exception {
     var source = builder.buildRequest(mockMvc.getDispatcherServlet().getServletContext());
-    var uri = new StringBuilder("http://127.0.0.1:").append(httpPort).append(source.getRequestURI());
+    var uri =
+        new StringBuilder("http://127.0.0.1:").append(httpPort).append(source.getRequestURI());
     String delimiter = "?";
     for (var parameter : source.getParameterMap().entrySet()) {
       for (String value : parameter.getValue()) {
-        uri.append(delimiter).append(enc(parameter.getKey())).append('=').append(enc(value));
+        uri.append(delimiter)
+            .append(URLEncoder.encode(parameter.getKey(), StandardCharsets.UTF_8))
+            .append('=')
+            .append(URLEncoder.encode(value, StandardCharsets.UTF_8));
         delimiter = "&";
       }
     }
