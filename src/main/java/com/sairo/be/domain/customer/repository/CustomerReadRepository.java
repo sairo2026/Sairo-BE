@@ -321,13 +321,15 @@ public class CustomerReadRepository {
            AND NOT EXISTS (
                SELECT 1 FROM property_owner_occupant oo WHERE oo.customer_id = c.id
                  AND oo.office_id = :officeId AND oo.role IN ('OWNER', 'OCCUPANT'))
-           AND NOT EXISTS (
-               SELECT 1 FROM closure cl WHERE cl.root_id = c.id AND cl.member_id <> c.id
-                 AND (EXISTS (SELECT 1 FROM customer_demand_condition d
-                               WHERE d.customer_id = cl.member_id)
-                   OR EXISTS (SELECT 1 FROM property_owner_occupant oo
-                               WHERE oo.customer_id = cl.member_id
-                                 AND oo.role IN ('OWNER', 'OCCUPANT'))))
+           AND c.id NOT IN (
+               WITH merged_role_roots AS MATERIALIZED (
+                   SELECT DISTINCT cl.root_id FROM closure cl WHERE cl.member_id <> cl.root_id
+                     AND (EXISTS (SELECT 1 FROM customer_demand_condition d
+                                   WHERE d.customer_id = cl.member_id)
+                       OR EXISTS (SELECT 1 FROM property_owner_occupant oo
+                                   WHERE oo.customer_id = cl.member_id
+                                     AND oo.role IN ('OWNER', 'OCCUPANT'))))
+               SELECT root_id FROM merged_role_roots)
           """;
     };
   }
