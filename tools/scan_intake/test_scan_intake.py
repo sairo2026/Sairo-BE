@@ -209,6 +209,17 @@ class LocalScanIntakeTest(unittest.TestCase):
         path = self.source / "three-pages.tif"
         frames = [Image.new("RGB", (180, 140), color) for color in ("white", "gray", "black")]
         frames[0].save(path, save_all=True, append_images=frames[1:])
+        self.assert_three_page_document_resumes_after_exit(path)
+
+    def test_pdf_resumes_after_process_exit(self):
+        path = self.source / "three-pages.pdf"
+        writer = PdfWriter()
+        for _ in range(3):
+            writer.add_blank_page(width=144, height=144)
+        writer.write(path)
+        self.assert_three_page_document_resumes_after_exit(path)
+
+    def assert_three_page_document_resumes_after_exit(self, path):
         child = """
 import os
 import sys
@@ -254,9 +265,13 @@ with intake.lock_workspace(work), intake.initialize(work / 'intake.sqlite3') as 
             "--source", str(self.source), "--work", str(self.work),
         ]
         with intake.lock_workspace(self.work):
-            blocked = subprocess.run(command, capture_output=True, timeout=15)
+            blocked = subprocess.run(
+                command, capture_output=True, timeout=15,
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            )
             self.assertNotEqual(0, blocked.returncode)
-            self.assertIn(b"lock_workspace", blocked.stderr)
+            self.assertIn("이 작업 폴더", blocked.stderr.decode("utf-8"))
+            self.assertNotIn(b"Traceback", blocked.stderr)
             self.assertEqual(0, self.connection.execute("SELECT count(*) FROM document").fetchone()[0])
 
         for _ in range(2):
@@ -285,9 +300,42 @@ with intake.lock_workspace(work), intake.initialize(work / 'intake.sqlite3') as 
         self.assertEqual("PAGE_REVIEW", intake.consume(self.connection, path, "none", self.work))
         published = self.connection.execute("SELECT document_digest, number FROM page").fetchone()
         self.assertEqual((new_digest, 1), tuple(published))
-        self.assertEqual([(old_digest, 1)], [tuple(row) for row in self.connection.execute(
-            "SELECT document_digest, number FROM page_checkpoint"
-        )])
+        self.assertEqual([], self.connection.execute("SELECT number FROM page_checkpoint").fetchall())
+
+    def test_interrupted_retry_cannot_publish_pages_outside_current_selection(self):
+        path = self.source / "two-pages.pdf"
+        writer = PdfWriter()
+        for _ in range(2):
+            writer.add_blank_page(width=144, height=144)
+        writer.write(path)
+        digest = intake.file_digest(path)
+        with patch.object(intake, "scanned_pdf_page", return_value=(None, "OCR_FAILED", [], {})):
+            self.assertEqual("PAGE_REVIEW", intake.consume(self.connection, path, "windows-ko", self.work))
+        with self.connection:
+            self.connection.execute("UPDATE page SET state='REVIEW_REQUIRED' WHERE number=2")
+
+        def interrupted(*args):
+            yield 1, None, "REVIEW_REQUIRED", [], {"text": "old retry"}
+            raise KeyboardInterrupt
+
+        with patch.object(intake, "pages", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
+            intake.consume(self.connection, path, "windows-ko", self.work, retry_failed=True)
+        with self.connection:
+            self.connection.execute("UPDATE page SET state='OCR_FAILED' WHERE number=2")
+            self.connection.execute(
+                "UPDATE page SET state='REVIEW_REQUIRED', content=? WHERE number=1",
+                (json.dumps({"text": "confirmed original"}),),
+            )
+
+        with patch.object(intake, "scanned_pdf_page",
+                          return_value=(None, "REVIEW_REQUIRED", [], {"text": "new retry"})):
+            self.assertEqual("PAGE_REVIEW", intake.consume(
+                self.connection, path, "windows-ko", self.work, retry_failed=True,
+            ))
+        contents = self.connection.execute(
+            "SELECT content FROM page WHERE document_digest=? ORDER BY number", (digest,),
+        ).fetchall()
+        self.assertEqual(["confirmed original", "new retry"], [json.loads(row[0])["text"] for row in contents])
 
 
 if __name__ == "__main__":
