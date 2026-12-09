@@ -1,0 +1,29 @@
+name: Isolated renewal evidence
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
+        with:
+          distribution: temurin
+          java-version: "21.0.13.1+2"
+          cache: gradle
+      - name: Check production sources and isolate renewal effects
+        env:
+          SAIRO_RENEWAL_EVIDENCE: build/renewal-evidence/renewal.json
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 466c867cd4a9cc1ecb4a4876d0d2348a180fc521
+          git diff --exit-code FETCH_HEAD HEAD -- src/main build.gradle settings.gradle
+          ./gradlew test --no-daemon --tests '*LaunchPaidPromotionIntegrationTest.normalRenewalRequiresSeparateConsentOnlyWithinTheLastThirtyDays'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: isolated-renewal-466c867
+          path: build/renewal-evidence/
+          if-no-files-found: error

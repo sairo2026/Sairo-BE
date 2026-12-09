@@ -60,6 +60,8 @@ import com.sairo.be.support.fixture.AppUserBuilder;
 import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -70,6 +72,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -385,7 +388,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     Instant freeEnd = currentPeriodEnd(office.subscriptionId());
 
     offsetClock.advanceTo(freeEnd.minus(30, ChronoUnit.DAYS).minusSeconds(1));
-    assertThat(promotions.status(principal, null).reconsentRequired()).isFalse();
+    PromotionStatus before = promotions.status(principal, null);
+    assertThat(before.reconsentRequired()).isFalse();
     offsetClock.advanceTo(freeEnd.minus(30, ChronoUnit.DAYS));
     PromotionStatus opens = promotions.status(principal, null);
     assertThat(opens.reconsentRequired()).isTrue();
@@ -403,6 +407,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertBusiness(
         () -> promotions.consent(principal, consentRequest(opens), "lpp-expired-renewal"),
         ErrorCode.CONSENT_TERMS_MISMATCH);
+    PromotionStatus expired = promotions.status(principal, null);
     billingJob.runRenewals(offsetClock.instant());
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
@@ -411,6 +416,23 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                 "SELECT count(*) FROM subscription WHERE id = ? AND status = 'ENDED'",
                 office.subscriptionId()))
         .isEqualTo(1);
+    String evidence = System.getenv("SAIRO_RENEWAL_EVIDENCE");
+    if (evidence != null) {
+      Path output = Path.of(evidence).toAbsolutePath();
+      Files.createDirectories(output.getParent());
+      objectMapper
+          .writerWithDefaultPrettyPrinter()
+          .writeValue(
+              output.toFile(),
+              Map.of(
+                  "beforeWindow", before,
+                  "windowOpen", opens,
+                  "windowExpired", expired,
+                  "afterScheduler", promotions.status(principal, null),
+                  "approvedStubCharges", paymentGateway.charges().size(),
+                  "invoiceCount", count("SELECT count(*) FROM billing_invoice"),
+                  "expiredConsentError", "CONSENT_TERMS_MISMATCH"));
+    }
   }
 
   @Test
