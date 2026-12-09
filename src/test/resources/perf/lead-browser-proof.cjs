@@ -28,17 +28,19 @@ async function run() {
     const confirmation = page.getByText(/도입 문의를 접수했습니다/);
     const form = page.locator("#pricing-contact form");
     await page.getByRole("link", { name: "도입 문의 연락처" }).first().click();
-    phase = "form-fields";
-    for (const [label, value] of Object.entries({
-      "회사 또는 사무소 이름": company,
-      "담당자 이름": "Synthetic contact",
-      "담당자 이메일": "lead-test@example.com",
-      "연락처": "010-0000-0000",
-      "사무소 또는 지점 수": "3",
-      "예상 사용자 수": "12",
-      "문의 내용": "Synthetic lead browser fixture",
-    })) {
-      await form.getByLabel(label, { exact: true }).fill(value);
+    await form.waitFor();
+    for (const [field, label, value] of [
+      ["company", "회사 또는 사무소 이름", company],
+      ["contact", "담당자 이름", "Synthetic contact"],
+      ["email", "담당자 이메일", "lead-test@example.com"],
+      ["phone", "연락처", "010-0000-0000"],
+      ["branches", "사무소 또는 지점 수", "3"],
+      ["seats", "예상 사용자 수", "12"],
+      ["content", "문의 내용", "Synthetic lead browser fixture"],
+    ]) {
+      phase = "form-" + field;
+      const input = form.getByRole("textbox", { name: label, exact: true });
+      await input.fill(value);
     }
     phase = "form-acknowledgment";
     await form.getByLabel("기존 자료 이전이 필요합니다.", { exact: true }).check();
