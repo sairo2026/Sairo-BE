@@ -53,6 +53,8 @@ case "$*" in
     case "$*" in
       *agency.sairo.launch-access-gate*)
         if [ ! -f "${STUB_DIR}/unlabelled-launch-${last##*:}" ]; then echo v1; fi ;;
+      *agency.sairo.runtime-schema-through*)
+        if [ -f "${STUB_DIR}/runtime-schema-${last##*:}" ]; then cat "${STUB_DIR}/runtime-schema-${last##*:}"; fi ;;
       *agency.sairo.db-runtime-split*)
         if [ ! -f "${STUB_DIR}/unlabelled-split-${last##*:}" ]; then echo v1; fi ;;
       *)
@@ -86,11 +88,17 @@ test -f "${STUB_DIR}/migrated"
 touch "${STUB_DIR}/reviewed-grants-applied"
 RULE
     ;;
+  *"ps --all --status "*)
+    for service in api api-alt api-ops; do
+      if [ -f "${STUB_DIR}/running-${service}" ]; then echo "stub-${service}"; fi
+    done ;;
   "run --rm -i "*)
     cat > "${STUB_DIR}/psql-last-input"
     echo "${PGUSER:-}" >> "${STUB_DIR}/psql-users"
     echo "${PGPASSWORD:-}" >> "${STUB_DIR}/psql-passwords"
-    if [ -f "${STUB_DIR}/db-check-fail-${PGUSER:-}" ]; then echo f
+    if grep -qx "SELECT COALESCE(max(version::int), 0) FROM public.flyway_schema_history" "${STUB_DIR}/psql-last-input"; then
+      cat "${STUB_DIR}/flyway-version" 2>/dev/null || echo 63
+    elif [ -f "${STUB_DIR}/db-check-fail-${PGUSER:-}" ]; then echo f
     elif [ -f "${STUB_DIR}/migrated" ] && [ -f "${STUB_DIR}/db-check-fail-after-migrate" ] && [ ! -f "${STUB_DIR}/reviewed-grants-applied" ]; then echo f
     else echo t; fi ;;
   *"run --rm migrate"*)
@@ -1859,7 +1867,7 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(
             self.lines("psql-users"),
-            ["sairo_member_runtime", "sairo_operator_runtime", "user", "user"],
+            ["sairo_member_runtime", "sairo_operator_runtime", "user", "user", "user"],
         )
         self.assertEqual(
             self.lines("aws-secrets.log"),
@@ -1884,6 +1892,52 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn('OPERATOR_PATH_PREFIX = "/api/ops/";', resolver)
         self.assertIn('OPERATOR_ARCHIVE_GRANT_PATH = "/api/archive-grants";', resolver)
         self.assertIn('"POST".equals(request.getMethod()) && OPERATOR_ARCHIVE_GRANT_PATH', resolver)
+
+    def test_v68_migration_refuses_missing_hold_and_running_old_slots(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("68\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("63\n", encoding="utf-8")
+
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("migration-only mode", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+
+        (self.deploy_dir / "api-deploy-disabled").touch()
+        self.assertTrue((self.stub / "running-api").is_file())
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("old API runtime slots are still running", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+        self.assertFalse((self.deploy_dir / "minimum-runtime-schema").exists())
+
+    def test_v68_migration_requires_a_compatible_rollback_after_slots_are_drained(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("68\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("63\n", encoding="utf-8")
+        disabled = self.deploy_dir / "api-deploy-disabled"
+        disabled.touch()
+        for name in ("api", "api-alt", "api-ops"):
+            (self.stub / f"running-{name}").unlink(missing_ok=True)
+
+        migration = self.run_deploy()
+        self.assertEqual(migration.returncode, 0, migration.stderr)
+        self.assertEqual(self.read("minimum-runtime-schema"), "68")
+        self.assertEqual(self.started(), [])
+
+        disabled.unlink()
+        (self.stub / "flyway-version").write_text("68\n", encoding="utf-8")
+        self.set_healthy(OLD_TAG)
+        recovery = self.run_deploy()
+        self.assertEqual(recovery.returncode, 1)
+        self.assertIn("automatic rollback", recovery.stderr)
+        self.assertIn("cannot serve the database runtime schema", recovery.stderr)
+        starts = [line for line in self.docker_lines() if "up -d " in line]
+        self.assertTrue(starts)
+        self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
     def test_split_preflight_failure_stops_before_migration_and_keeps_app_env(self):
         for user in ("sairo_member_runtime", "sairo_operator_runtime", "user"):
