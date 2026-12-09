@@ -351,6 +351,10 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
     current(owner)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.priceVersion").value("2026-12-START"))
+        .andExpect(jsonPath("$.nextChargeAmount").value(nullValue()))
+        .andExpect(jsonPath("$.nextChargeAt").value(nullValue()))
+        .andExpect(jsonPath("$.firstBillingScheduledAt").value(nullValue()))
+        .andExpect(jsonPath("$.readiness.hasValidConsent").value(false))
         .andExpect(jsonPath("$.startCustomer.agreementId").value(agreementId))
         .andExpect(jsonPath("$.startCustomer.priceVersion").value("2026-12-START"))
         .andExpect(jsonPath("$.startCustomer.priceEndsAt").exists());

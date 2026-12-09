@@ -84,6 +84,7 @@ sairo:
     kakao-key-encryption-secret: ${AUTH_KAKAO_KEY_ENCRYPTION_SECRET}
   billing:
     legacy-public-pricing-enabled: false
+    # 운영의 신규 구형 요금 구매는 허용하지 않는다. 기존 유효 계약은 서비스에서 구분한다.
     legacy-purchase-enabled: false
     charging-started: ${SAIRO_BILLING_CHARGING_STARTED:false}
     key-encryption-secret: ${BILLING_KEY_ENCRYPTION_SECRET}

@@ -9,7 +9,7 @@ public record BillingKeySessionResponse(
     OffsetDateTime expiresAt,
     @Schema(
             description =
-                "서버 라우팅과 같은 환경의 토스 공개 키(test_ck_ 또는 live_ck_). LIVE 등록에는 서버가 반환한 LIVE 키가 필요하다."
-                    + " TEST에서만 서버 키가 없을 때 프런트의 TEST 기본 키를 사용할 수 있다.",
+                "서버 라우팅과 같은 환경의 토스 공개 키(test_ck_ 또는 live_ck_). 라우팅이나 공개 키가 없으면 null이다. 운영 LIVE 화면은"
+                    + " 서버의 LIVE 공개 키가 없거나 형식이 다르면 등록창을 열지 않는다. TEST 배포에서는 기존 테스트 기본 키를 사용할 수 있다.",
             nullable = true)
         String clientKey) {}
