@@ -15,12 +15,15 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.billing.legacy-purchase-enabled=false")
 class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
 
   private static final String URL = "/api/subscriptions/current";
+  private static final String LEGACY_PREVIEW = "/api/subscriptions/purchase-consent/preview";
 
   @BeforeEach
   void seedPrice() {
@@ -101,21 +104,73 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
   }
 
   @Test
-  void 결제_전_상태는_결제_전_시작_시각을_주고_예정_청구_시각은_없고_현재_인원_기준_예상_금액을_준다() throws Exception {
+  void prePaymentWithoutAContractOrConsentDoesNotReturnLegacyPrice() throws Exception {
     TestData.Staff owner = owner();
-    fixtures
-        .subscription(owner.office().getId())
-        .status("PRE_PAYMENT")
-        .prePaymentSince(daysFromNow(-3))
-        .insert();
+    long subscriptionId =
+        fixtures
+            .subscription(owner.office().getId())
+            .status("PRE_PAYMENT")
+            .prePaymentSince(daysFromNow(-3))
+            .insert();
     current(owner)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("PRE_PAYMENT"))
         .andExpect(jsonPath("$.prePaymentSince").exists())
         .andExpect(jsonPath("$.nextChargeAt").value(nullValue()))
-        .andExpect(jsonPath("$.nextChargeAmount").value(39_900))
+        .andExpect(jsonPath("$.nextChargeAmount").value(nullValue()))
+        .andExpect(jsonPath("$.priceVersion").value(nullValue()))
+        .andExpect(jsonPath("$.readiness.legacyPurchaseConsentAvailable").value(false))
         .andExpect(jsonPath("$.trialEndsAt").value(nullValue()))
         .andExpect(jsonPath("$.currentPeriodEnd").exists());
+    assertError(
+        mockMvc.perform(getRequest(LEGACY_PREVIEW).apply(cookieOf(owner))),
+        ErrorCode.FEATURE_NOT_OPEN);
+
+    fixtures.consent(
+        subscriptionId, owner.user().getId(), owner.office().getId(), 39_900, 3_627, 39_900);
+    current(owner)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.nextChargeAmount").value(nullValue()))
+        .andExpect(jsonPath("$.readiness.hasValidConsent").value(false))
+        .andExpect(jsonPath("$.readiness.legacyPurchaseConsentAvailable").value(false));
+    assertError(
+        mockMvc.perform(getRequest(LEGACY_PREVIEW).apply(cookieOf(owner))),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertError(
+        mockMvc.perform(postRequest("/api/subscriptions/first-payment", "").apply(cookieOf(owner))),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM billing_invoice WHERE subscription_id = ?",
+                Long.class,
+                subscriptionId))
+        .isZero();
+  }
+
+  @Test
+  void prePaymentWithAnExistingValidLegacyConsentRetainsItsPrice() throws Exception {
+    TestData.Staff owner = owner();
+    long subscriptionId =
+        fixtures
+            .subscription(owner.office().getId())
+            .status("PRE_PAYMENT")
+            .trial(trialEvent(), daysFromNow(-20), daysFromNow(-3))
+            .prePaymentSince(daysFromNow(-3))
+            .insert();
+    fixtures.consent(
+        subscriptionId, owner.user().getId(), owner.office().getId(), 39_900, 3_627, 39_900);
+    current(owner)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("PRE_PAYMENT"))
+        .andExpect(jsonPath("$.nextChargeAmount").value(39_900))
+        .andExpect(jsonPath("$.priceVersion").value("2026-12-STD"))
+        .andExpect(jsonPath("$.readiness.hasValidConsent").value(true))
+        .andExpect(jsonPath("$.readiness.legacyPurchaseConsentAvailable").value(true));
+    mockMvc
+        .perform(getRequest(LEGACY_PREVIEW).apply(cookieOf(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalAmountInclVat").value(39_900));
   }
 
   @Test

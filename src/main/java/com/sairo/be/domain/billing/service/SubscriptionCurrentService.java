@@ -69,12 +69,11 @@ public class SubscriptionCurrentService {
     Subscription subscription = context.requireSubscription(officeId);
     Instant now = context.now();
     int memberCount = context.billableMembers(officeId);
-    Optional<PriceSelection> selection =
-        priceSelector.find(officeId, context.referenceTime(subscription));
     Optional<Instant> cancellation =
         queryRepository.findActiveCancellationEffectiveAt(subscription.getId());
     SubscriptionStatus status = subscription.getStatus();
 
+    boolean legacyPurchaseAvailable = context.legacyPurchaseAvailable(subscription);
     boolean promotionActive = promotionRepository.activeGrantForOffice(officeId).isPresent();
     boolean promotionConversionPending =
         promotionRepository.conversionBoundary(subscription.getId()).isPresent();
@@ -82,9 +81,25 @@ public class SubscriptionCurrentService {
         promotionActive ? null : nextChargeAt(subscription, cancellation.isPresent());
     Optional<Long> contractAmount =
         queryRepository.findFlatRateTerms(officeId).map(terms -> terms.monthlyAmountWon());
+    boolean legacyPriceAvailable = legacyPurchaseAvailable || context.allowsNewLegacyPurchase();
+    boolean hasPrice =
+        status != SubscriptionStatus.PRE_PAYMENT
+            || contractAmount.isPresent()
+            || legacyPriceAvailable;
+    Optional<PriceSelection> selection =
+        hasPrice
+            ? priceSelector.find(officeId, context.referenceTime(subscription))
+            : Optional.empty();
+    Long consentAmount =
+        contractAmount.orElseGet(
+            () ->
+                selection
+                    .map(found -> PriceCalculator.monthlyAmount(found.table(), memberCount))
+                    .orElse(null));
     Long nextChargeAmount =
         status == SubscriptionStatus.PRE_PAYMENT
-            ? contractAmount.orElseGet(() -> prePaymentAmount(officeId, subscription))
+            ? contractAmount.orElseGet(
+                () -> legacyPriceAvailable ? prePaymentAmount(officeId, subscription) : null)
             : nextChargeAt == null
                 ? null
                 : contractAmount.orElseGet(
@@ -153,16 +168,9 @@ public class SubscriptionCurrentService {
             .orElse(null),
         paymentMethod,
         new SubscriptionCurrentResponse.Readiness(
-            hasValidConsent(
-                subscription,
-                contractAmount.orElseGet(
-                    () ->
-                        selection
-                            .map(found -> PriceCalculator.monthlyAmount(found.table(), memberCount))
-                            .orElse(null))),
+            hasPrice && hasValidConsent(subscription, consentAmount),
             hasBillingKey,
-            !queryRepository.hasLaunchTrialEntitlement(subscription.getId())
-                && !queryRepository.hasFlatRateContract(officeId)),
+            legacyPurchaseAvailable),
         inReturnPeriod,
         inReturnPeriod
             ? toDisplayOffset(BillingPeriods.returnPeriodEnd(subscription.getEndedAt()))

@@ -147,6 +147,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     properties.add("sairo.billing.launch-trial-entitlement-enabled", () -> true);
     properties.add("sairo.billing.flat-rate-contract-confirmation-enabled", () -> true);
     properties.add("sairo.billing.flat-rate-paid-conversion-enabled", () -> true);
+    properties.add("sairo.billing.legacy-purchase-enabled", () -> false);
   }
 
   @Test
