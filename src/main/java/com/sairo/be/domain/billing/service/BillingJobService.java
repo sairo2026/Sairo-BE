@@ -204,27 +204,31 @@ public class BillingJobService {
       if (!liveChargingGuard.officeAllowed(target.officeId())) {
         continue;
       }
-      jobRunService.runOnce(
-          "billing-launch-renewal-consent-notice",
-          target.officeId(),
-          "launch-renewal-consent-notice:" + target.subscriptionId() + ":" + target.effectiveAt(),
-          target.effectiveAt().minus(consentWindow),
-          () ->
-              transactionTemplate.executeWithoutResult(
-                  status -> {
-                    Subscription subscription = lockedSubscription(target.subscriptionId());
-                    if (subscription.getStatus() == SubscriptionStatus.ACTIVE
-                        && target.effectiveAt().equals(subscription.getCurrentPeriodEnd())
-                        && cancellationRepository
-                            .findFirstBySubscriptionIdAndRevokedAtIsNullOrderByIdDesc(
-                                target.subscriptionId())
-                            .isEmpty()
-                        && invoiceIssuer.launchRenewalConsentMissing(
-                            target.officeId(), target.effectiveAt())) {
+      transactionTemplate.executeWithoutResult(
+          status -> {
+            Subscription subscription = lockedSubscription(target.subscriptionId());
+            if (subscription.getStatus() == SubscriptionStatus.ACTIVE
+                && target.effectiveAt().equals(subscription.getCurrentPeriodEnd())
+                && cancellationRepository
+                    .findFirstBySubscriptionIdAndRevokedAtIsNullOrderByIdDesc(
+                        target.subscriptionId())
+                    .isEmpty()
+                && invoiceIssuer.launchRenewalConsentMissing(
+                    target.officeId(), target.effectiveAt())) {
+              // 알림과 작업 완료를 같은 트랜잭션에 기록해 재시작 시 중복과 누락을 막는다.
+              jobRunService.runOnce(
+                  "billing-launch-renewal-consent-notice",
+                  target.officeId(),
+                  "launch-renewal-consent-notice:"
+                      + target.subscriptionId()
+                      + ":"
+                      + target.effectiveAt(),
+                  target.effectiveAt().minus(consentWindow),
+                  () ->
                       noticeDispatcher.launchRenewalConsent(
-                          target.officeId(), target.effectiveAt(), target.monthlyAmountWon());
-                    }
-                  }));
+                          target.officeId(), target.effectiveAt(), target.monthlyAmountWon()));
+            }
+          });
     }
   }
 
