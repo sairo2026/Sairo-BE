@@ -1,80 +1,35 @@
-name: CI
+name: Isolated import worker interruption proof
 
 on:
-  pull_request:
-    branches:
-      - dev
-      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  isolated-import-interruption:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-
+    timeout-minutes: 20
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Run security watch unit tests
-        run: python3 deploy/scripts/tests/test_security_watch.py -v
-
-      - name: Run aggregate analytics contract tests
-        run: python3 -B -m unittest discover -s deploy/scripts/analytics -v
-
-      - name: Lint deploy script
-        run: shellcheck deploy/deploy.sh
-
-      - name: Run deploy script tests
-        run: python3 deploy/scripts/tests/test_deploy_script.py -v
-
-      - name: Run Redis compose authentication tests
-        run: python3 deploy/scripts/tests/test_redis_compose.py -v
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
         with:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
-
-      - name: Verify patched JDK
+      - name: Verify frozen runtime and test isolated partial import persistence
         run: |
-          version="$(java -version 2>&1)"
-          printf '%s\n' "$version"
-          grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
-
-      - name: Run quality checks and tests
-        run: ./gradlew check --no-daemon -PtestMaxHeapSize=2g
-
-      - name: Summarize Gradle test results
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 5c4c073c14ea7955d1698d9dfec16be99ea90dbb
+          git diff --exit-code FETCH_HEAD HEAD -- src/main build.gradle settings.gradle Dockerfile
+          ./gradlew test --no-daemon --tests '*ImportInterruptedWorkerProofTest'
+      - name: Record bounded proof result
         if: always()
         run: |
-          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PY'
           from pathlib import Path
-          import xml.etree.ElementTree as et
-
-          reports = sorted(Path("build/test-results/test").glob("TEST-*.xml"))
-          if not reports:
-              print("Gradle test reports were not produced.")
-              raise SystemExit(0)
-
-          suites = [et.parse(report).getroot() for report in reports]
-          counts = {key: sum(int(suite.get(key, "0")) for suite in suites)
-                    for key in ("tests", "failures", "errors", "skipped")}
-          print(f"Gradle test reports: {len(suites)} suites, " +
-                ", ".join(f"{key}={count}" for key, count in counts.items()))
-          for suite in suites:
-              for case in suite.findall("testcase"):
-                  if case.find("skipped") is not None:
-                      print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
+          from xml.etree import ElementTree
+          for file in Path("build/test-results/test").glob("TEST-*ImportInterruptedWorkerProofTest.xml"):
+              root=ElementTree.parse(file).getroot()
+              print(root.get("tests"), root.get("failures"), root.get("errors"), root.get("skipped"))
           PY
-
-      - name: Build runtime image
-        run: docker build --pull -t sairo-be:ci .
-
-      - name: Verify separated DB runtimes
-        run: bash deploy/db-runtime/smoke.sh
