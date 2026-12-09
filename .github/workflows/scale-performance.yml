@@ -167,6 +167,9 @@ jobs:
             export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
             export PERF_ENFORCE=true
             export PERF_BROWSER_FRONTEND="$GITHUB_WORKSPACE/browser-frontend"
+            python3 src/test/resources/perf/runner-cpu-samples.py "$PERF_RESULT_DIR/runner-cpu.csv" &
+            sampler_pid=$!
+            trap 'kill "$sampler_pid" 2>/dev/null || true' EXIT
             ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
               --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish'
           fi
