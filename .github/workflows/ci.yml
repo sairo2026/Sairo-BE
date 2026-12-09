@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      CANDIDATE_SHA: cdc6e0f2f2f3a483fe9a996a96657ee54292c7fe
-      PREVIOUS_FE_SHA: a7a8a8cfd54e82bd13f28f4d321232fd01816658
+      CANDIDATE_SHA: db04f3d5a078ee7b9a71d77dcc48fbb9d42d1442
+      PREVIOUS_FE_SHA: da6cda85a449f0b126150555b06db85c3170e22e
       LEAD_BROWSER_FE_CHECKOUT: ${{ github.workspace }}/browser-frontend
       API_PROXY_TARGET: http://127.0.0.1:18089
       NEXT_PUBLIC_API_MOCKING: disabled
@@ -53,6 +53,7 @@ jobs:
           export LEAD_BROWSER_TLS_KEY="$tls_dir/key.pem" LEAD_BROWSER_TLS_CERT="$tls_dir/cert.pem"
           ./gradlew test --no-daemon --tests '*LeadBrowserProofTest' \
             --tests '*EnterpriseLeadIntegrationTest' --tests '*EnterpriseLeadNotificationIntegrationTest' \
+            --tests '*FlatRateQuoteIntegrationTest.unavailableEnterpriseIntakeBlocksNewDataAndPreservesExistingLookups' \
             --tests '*V13UpgradeTest.advancesFromV63ThroughV64AndV65AndKeepsExistingLeadCompatible'
       - name: Record clean-room proof status
         if: always()
