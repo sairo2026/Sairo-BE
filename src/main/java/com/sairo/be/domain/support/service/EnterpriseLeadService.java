@@ -13,11 +13,19 @@ import com.sairo.be.domain.support.repository.EnterpriseLeadStatusHistoryReposit
 import com.sairo.be.domain.support.repository.EnterpriseQuoteRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.error.FieldErrorItem;
+import com.sairo.be.global.security.SecurityProperties;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.HmacSupport;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.UUID;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,6 +44,9 @@ public class EnterpriseLeadService {
   private final TokenGenerator tokenGenerator;
   private final RequestRateLimiter rateLimiter;
   private final Clock clock;
+  private final EnterpriseLeadNotificationService notifications;
+  private final SecurityProperties securityProperties;
+  private final AdvisoryLock advisoryLock;
 
   public EnterpriseLeadService(
       EnterpriseLeadRepository leadRepository,
@@ -43,21 +54,45 @@ public class EnterpriseLeadService {
       EnterpriseLeadStatusHistoryRepository historyRepository,
       TokenGenerator tokenGenerator,
       RequestRateLimiter rateLimiter,
-      Clock clock) {
+      Clock clock,
+      EnterpriseLeadNotificationService notifications,
+      SecurityProperties securityProperties,
+      AdvisoryLock advisoryLock) {
     this.leadRepository = leadRepository;
     this.quoteRepository = quoteRepository;
     this.historyRepository = historyRepository;
     this.tokenGenerator = tokenGenerator;
     this.rateLimiter = rateLimiter;
     this.clock = clock;
+    this.notifications = notifications;
+    this.securityProperties = securityProperties;
+    this.advisoryLock = advisoryLock;
   }
 
   @Transactional
-  public EnterpriseLeadCreateResponse create(JsonNode body, String clientIp) {
+  public EnterpriseLeadCreateResponse create(
+      JsonNode body, String clientIp, String idempotencyKey) {
     rateLimiter.hit(SupportRateLimits.ENTERPRISE_LEAD_CREATE_IP, clientIp);
     EnterpriseLeadParser.LeadInput input = EnterpriseLeadParser.parse(body);
-    String trackingKey = tokenGenerator.randomToken(TRACKING_KEY_BYTES);
-    Instant now = clock.instant();
+    String trackingKey =
+        idempotencyKey == null
+            ? tokenGenerator.randomToken(TRACKING_KEY_BYTES)
+            : trackingKeyForSubmission(idempotencyKey);
+    String trackingKeyHash = HmacSupport.sha256Hex(trackingKey);
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    if (idempotencyKey != null) {
+      advisoryLock.lockForTransaction("enterprise-lead-submission:" + trackingKeyHash);
+      var existing = leadRepository.findByTrackingKeyHash(trackingKeyHash);
+      if (existing.isPresent()) {
+        EnterpriseLead lead = existing.get();
+        if (!now.isBefore(lead.getCreatedAt().plus(IdempotentRequests.RETENTION))
+            || !input.equals(asInput(lead))) {
+          throw invalidIdempotencyKey(
+              FieldErrorCode.NOT_ALLOWED, "같은 멱등 키는 24시간 이내의 같은 문의에만 사용할 수 있습니다.");
+        }
+        return EnterpriseLeadMapper.toCreate(lead, trackingKey);
+      }
+    }
     EnterpriseLead lead =
         leadRepository.saveAndFlush(
             EnterpriseLead.receive(
@@ -69,10 +104,43 @@ public class EnterpriseLeadService {
                 input.expectedSeats(),
                 input.migrationNeeded(),
                 input.content(),
-                HmacSupport.sha256Hex(trackingKey),
+                trackingKeyHash,
                 now));
     historyRepository.save(EnterpriseLeadStatusHistory.received(lead.getId(), now));
+    notifications.enqueue(lead.getId());
     return EnterpriseLeadMapper.toCreate(lead, trackingKey);
+  }
+
+  private String trackingKeyForSubmission(String key) {
+    UUID uuid;
+    try {
+      uuid = UUID.fromString(key);
+    } catch (IllegalArgumentException e) {
+      throw invalidIdempotencyKey(FieldErrorCode.INVALID_FORMAT, "멱등 키는 표준 UUID v4여야 합니다.");
+    }
+    if (!uuid.toString().equalsIgnoreCase(key) || uuid.version() != 4 || uuid.variant() != 2) {
+      throw invalidIdempotencyKey(FieldErrorCode.INVALID_FORMAT, "멱등 키는 표준 UUID v4여야 합니다.");
+    }
+    return HmacSupport.hmacBase64Url(
+        securityProperties.ticketSecret(), "enterprise-lead-tracking:v1:" + uuid);
+  }
+
+  private static EnterpriseLeadParser.LeadInput asInput(EnterpriseLead lead) {
+    return new EnterpriseLeadParser.LeadInput(
+        lead.getCompanyName(),
+        lead.getContactName(),
+        lead.getContactEmail(),
+        lead.getContactPhone(),
+        lead.getBranchCount(),
+        lead.getExpectedSeats(),
+        lead.isMigrationNeeded(),
+        lead.getContent());
+  }
+
+  private static BusinessException invalidIdempotencyKey(FieldErrorCode reason, String message) {
+    return BusinessException.withFieldErrors(
+        ErrorCode.INVALID_REQUEST,
+        List.of(new FieldErrorItem(IdempotentRequests.HEADER, reason, message)));
   }
 
   @Transactional(readOnly = true)

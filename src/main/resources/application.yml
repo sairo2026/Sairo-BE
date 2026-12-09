@@ -91,6 +91,9 @@ sairo:
   ops:
     # 거래 대사 경보를 받을 운영자 메일 주소다. 비어 있으면 메일은 보내지 않고 오류 로그와 운영 콘솔 장애 목록에만 남긴다.
     alert-email: ${SAIRO_OPS_ALERT_EMAIL:}
+  support:
+    # 도입 문의가 접수되면 알림 메일을 받을 주소다. 비어 있으면 보내지 않는다. 운영 비밀 설정으로만 지정한다.
+    lead-notify-email: ${SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL:}
   bootstrap:
     operator:
       enabled: false
