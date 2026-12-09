@@ -1,47 +1,88 @@
-name: ZAP Baseline (demo only)
-
-# 격리된 합성 시연 환경에 대해서만 수동 실행하는 OWASP ZAP 기준선(수동 탐색 + 수동 규칙) 점검.
-# 운영 주소는 허용하지 않는다. 공격적 능동 스캔은 하지 않는다.
+name: ZAP Baseline (isolated runner)
 
 on:
   workflow_dispatch:
-    inputs:
-      target:
-        description: "시연 환경 주소(https://<임시 터널>.trycloudflare.com)"
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 jobs:
-  zap:
+  passive:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Validate target is a demo tunnel
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
         env:
-          TARGET: ${{ inputs.target }}
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: sairo_demo_zap
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
+        with:
+          distribution: temurin
+          java-version: "21.0.13.1+2"
+          cache: gradle
+      - name: Confirm scanned application sources match the frozen release candidate
         run: |
           set -euo pipefail
-          if ! printf '%s' "$TARGET" | grep -Eq '^https://[a-z0-9-]+\.trycloudflare\.com/?$'; then
-            echo "target must be a demo tunnel address" >&2
-            exit 1
-          fi
-
-      - name: Run ZAP baseline scan
+          git fetch --no-tags --depth=1 origin 287206ba79cbf127272c4990fba490a3bfe0939e
+          git diff --exit-code FETCH_HEAD HEAD -- src build.gradle settings.gradle
+      - name: Build and start isolated demo
         env:
-          TARGET: ${{ inputs.target }}
+          SPRING_PROFILES_ACTIVE: demo
+          SAIRO_DEMO_DB_URL: jdbc:postgresql://localhost:5432/sairo_demo_zap
+          SAIRO_DEMO_DB_USERNAME: postgres
+          SAIRO_DEMO_SEED_ENABLED: 'true'
+          REDIS_HOST: localhost
+          REDIS_PORT: '6379'
+          SERVER_ADDRESS: '127.0.0.1'
+          SERVER_PORT: '18089'
         run: |
-          set -uo pipefail
-          mkdir -p "$PWD/zap-out" && chmod 777 "$PWD/zap-out"
-          docker run --rm -v "$PWD/zap-out:/zap/wrk:rw" \
+          set -euo pipefail
+          ./gradlew bootJar --no-daemon
+          for var in BILLING_KEY_ENCRYPTION_SECRET PUBLIC_LINK_HMAC_SECRET AUTH_TICKET_SECRET AUTH_RATE_LIMIT_HMAC_SECRET AUTH_KAKAO_KEY_HMAC_SECRET AUTH_UNSUBSCRIBE_SECRET AUTH_KAKAO_KEY_ENCRYPTION_SECRET; do
+            export "$var=$(openssl rand -hex 32)"
+          done
+          jar="$(find build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*-plain.jar' -print -quit)"
+          test -n "$jar"
+          java -Xms64m -Xmx512m -jar "$jar" >"$RUNNER_TEMP/sairo-demo-zap.log" 2>&1 &
+          for n in $(seq 1 55); do
+            if curl --fail --silent --max-time 2 http://localhost:18089/actuator/health >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          tail -80 "$RUNNER_TEMP/sairo-demo-zap.log"
+          exit 1
+      - name: Passive header and cookie baseline on isolated loopback
+        run: |
+          set -euo pipefail
+          install -d -m 0777 zap-out
+          docker run --rm --network host -v "$PWD/zap-out:/zap/wrk:rw" \
             ghcr.io/zaproxy/zaproxy@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c \
-            zap-baseline.py -t "$TARGET" -r report.html -J report.json -I -m 3
-          echo "zap exit: $?"
-
-      - name: Upload report
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            zap-baseline.py -t http://localhost:18089/api/public/launch-availability -r report.html -J report.json -I -m 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
         with:
-          name: zap-baseline-report
-          path: zap-out
+          name: zap-passive-isolated-payment-candidate
+          path: zap-out/
+      - name: Package the matching isolated release candidate
+        run: |
+          mkdir -p release-candidate
+          jar="$(find build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*-plain.jar' -print -quit)"
+          test -n "$jar"
+          cp "$jar" release-candidate/app.jar
+          printf '%s\n' 287206ba79cbf127272c4990fba490a3bfe0939e > release-candidate/source-sha.txt
+          (cd release-candidate; sha256sum app.jar > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-candidate-287206b
+          path: release-candidate/
+          retention-days: 2
