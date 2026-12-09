@@ -23,6 +23,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
@@ -31,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -50,11 +53,13 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.session.SessionRepository;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
+import tools.jackson.databind.ObjectMapper;
 
 @PerfTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -92,6 +97,7 @@ class ScalePerformanceTest {
   @Autowired SessionRepository sessionRepository;
   @Autowired PublicLinkTokenGenerator tokenGenerator;
   @Autowired InMemoryObjectStorage objectStorage;
+  @Autowired PasswordEncoder browserPasswordEncoder;
   @LocalServerPort int httpPort;
   private final HttpClient http =
       HttpClient.newBuilder()
@@ -806,6 +812,7 @@ class ScalePerformanceTest {
               realHttp
                   ? "- 로컬 HTTP 소켓·서블릿 컨테이너·격리 PostgreSQL·Redis 측정. 브라우저와 외부 네트워크 지연은 별도."
                   : "- Spring MockMvc·격리 PostgreSQL·Redis 측정. 브라우저와 실제 네트워크 지연은 별도.");
+          BrowserRun browser = startBrowser(large, other.get(1 % other.size()), cookies);
           var dbBefore = databaseLoad();
           var os =
               ManagementFactory.getPlatformMXBean(com.sun.management.OperatingSystemMXBean.class);
@@ -823,6 +830,8 @@ class ScalePerformanceTest {
               250,
               TimeUnit.MILLISECONDS);
           long began = System.nanoTime();
+          long requestElapsed;
+          boolean browserPassed;
           List<MixedSample> samples = new ArrayList<>();
           ExecutorService workers = Executors.newFixedThreadPool(users);
           try {
@@ -851,11 +860,13 @@ class ScalePerformanceTest {
               samples.addAll(future.get(6, java.util.concurrent.TimeUnit.MINUTES));
             }
           } finally {
+            requestElapsed = System.nanoTime() - began;
             workers.shutdownNow();
             sampler.shutdownNow();
+            browserPassed = browser == null || finishBrowser(browser);
           }
 
-          double seconds = (System.nanoTime() - began) / 1e9;
+          double seconds = requestElapsed / 1e9;
           long success = samples.stream().filter(ScalePerformanceTest::mixedSucceeded).count();
           var errors =
               samples.stream()
@@ -942,7 +953,7 @@ class ScalePerformanceTest {
                   "LIST",
                   200,
                   i -> as("/api/properties", ownerLarge).param("keyword", "가상매물 1-" + (9990 + i))));
-          if (!passed) {
+          if (!passed || !browserPassed) {
             throw new AssertionError("혼합 부하 SLO 미충족");
           }
         });
@@ -957,6 +968,142 @@ class ScalePerformanceTest {
           FROM pg_stat_database WHERE datname = current_database()
         """,
         (rs, row) -> new DatabaseLoad(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4)));
+  }
+
+  private record BrowserRun(Process frontend, Process probe, Path fixture) {}
+
+  private BrowserRun startBrowser(Map<String, Object> large, Map<String, Object> medium, List<Cookie> cookies)
+      throws Exception {
+    String frontendPath = System.getenv("PERF_BROWSER_FRONTEND");
+    if (frontendPath == null) {
+      return null;
+    }
+    if (httpPort != 18089) {
+      throw new IllegalStateException("브라우저 시험 포트가 다릅니다.");
+    }
+    Path scratch = Files.createTempFile(Path.of(System.getenv("RUNNER_TEMP")), "sairo-browser-", ".json");
+    Path results = Path.of(env("PERF_RESULT_DIR", "build/perf-results-current")).toAbsolutePath();
+    Files.createDirectories(results);
+    var setup =
+        Map.of(
+            "feSha", System.getenv("PERF_BROWSER_FE_SHA"),
+            "beSha", System.getenv("PERF_BROWSER_BE_SHA"),
+            "phase", "격리 HTTP 100세션 동시",
+            "device", env("PERF_BROWSER_DEVICE", "Desktop Chrome"),
+            "durationMs", 60000,
+            "thinkMs", 1500,
+            "tenants", List.of(browserFixture(large, cookies.get(0)), browserFixture(medium, cookies.get(1))));
+    Files.writeString(scratch, new ObjectMapper().writeValueAsString(setup));
+    var command =
+        new ProcessBuilder("npm", "run", "start", "--", "--hostname", "127.0.0.1", "--port", "3100")
+            .directory(Path.of(frontendPath).toFile())
+            .redirectErrorStream(true)
+            .redirectOutput(results.resolve("browser-next.log").toFile());
+    command.environment().put("API_PROXY_TARGET", "http://127.0.0.1:18089");
+    Process frontend = command.start();
+    try {
+      URI frontendUrl = URI.create("http://127.0.0.1:3100/login/email");
+      boolean healthy = false;
+      for (int i = 0; i < 25 && frontend.isAlive(); i++) {
+        try {
+          healthy =
+              http.send(
+                      HttpRequest.newBuilder(frontendUrl).timeout(Duration.ofSeconds(2)).build(),
+                      HttpResponse.BodyHandlers.discarding())
+                  .statusCode() == 200;
+          if (healthy) {
+            break;
+          }
+        } catch (java.io.IOException ignored) {
+        }
+        Thread.sleep(1000);
+      }
+      if (!healthy) {
+        throw new IllegalStateException("격리 브라우저용 FE가 시작되지 않았습니다.");
+      }
+      var probe =
+          new ProcessBuilder(
+                  "node",
+                  "src/test/resources/perf/browser-business-ci.cjs",
+                  scratch.toString(),
+                  results.resolve("browser-http.json").toString())
+              .redirectErrorStream(true)
+              .redirectOutput(results.resolve("browser-probe.log").toFile());
+      probe.environment().put("SAIRO_FE_CHECKOUT", frontendPath);
+      return new BrowserRun(frontend, probe.start(), scratch);
+    } catch (Exception error) {
+      frontend.descendants().forEach(ProcessHandle::destroy);
+      frontend.destroy();
+      Files.deleteIfExists(scratch);
+      throw error;
+    }
+  }
+
+  private Map<String, Object> browserFixture(Map<String, Object> office, Cookie cookie) throws Exception {
+    long officeId = ((Number) office.get("office_id")).longValue();
+    long userId = ((Number) office.get("user_id")).longValue();
+    String email = "sairo-perf-" + officeId + "@example.invalid";
+    String password = UUID.randomUUID() + "!aA0";
+    jdbc.update(
+        "UPDATE app_user SET email = ?, email_verified_at = now(), password_hash = ?,"
+            + " phone = ?, phone_verified_at = now() WHERE id = ?",
+        email,
+        browserPasswordEncoder.encode(password),
+        String.format("010%08d", userId),
+        userId);
+    jdbc.update(
+        """
+        INSERT INTO terms_agreement (user_id, terms_code, terms_version, agreed, consent_path)
+        SELECT DISTINCT ON (terms_code) ?, terms_code, terms_version, true, 'SIGNUP_EMAIL'
+          FROM terms_catalog
+         WHERE display_context = 'SIGNUP' AND effective_at <= now()
+         ORDER BY terms_code, effective_at DESC
+        """,
+        userId);
+    jdbc.update(
+        "INSERT INTO subscription (office_id, plan, status, current_period_end)"
+            + " VALUES (?, 'TEAM', 'ACTIVE', now() + interval '30 days')",
+        officeId);
+    var auth = AuthFlowSupport.json(mockMvc.perform(as("/api/auth/context", cookie)).andReturn());
+    if (!"ACTIVE".equals(auth.path("accessCondition").asText())
+        || auth.path("reconsentRequired").asBoolean()
+        || auth.path("officeId").asLong() != officeId) {
+      throw new IllegalStateException("브라우저 시험의 합성 사무소 접근 상태가 올바르지 않습니다.");
+    }
+    var counts = new java.util.HashMap<String, Integer>();
+    for (String route : List.of("properties", "customers")) {
+      var body = AuthFlowSupport.json(mockMvc.perform(as("/api/" + route, cookie)).andReturn());
+      if (!body.path("totalElements").isInt()) {
+        throw new IllegalStateException("권한을 가진 합성 계정의 초기 자료 수를 확인할 수 없습니다.");
+      }
+      counts.put(route, body.path("totalElements").asInt());
+    }
+    return Map.of(
+        "kind", office.get("kind"),
+        "officeId", officeId,
+        "email", email,
+        "password", password,
+        "counts", counts,
+        "queries",
+            Map.of(
+                "properties", List.of("가상매물 " + officeId, "가상매물 " + officeId + "-9990"),
+                "customers", List.of("가상고객 1234", "가상고객 1444")));
+  }
+
+  private boolean finishBrowser(BrowserRun browser) throws Exception {
+    try {
+      boolean passed =
+          browser.probe().waitFor(90, java.util.concurrent.TimeUnit.SECONDS)
+              && browser.probe().exitValue() == 0;
+      PerfReport.line(passed ? "- 동시 브라우저 경로 측정 완료" : "- 동시 브라우저 경로 계측 실패");
+      return passed;
+    } finally {
+      browser.probe().descendants().forEach(ProcessHandle::destroy);
+      browser.probe().destroy();
+      browser.frontend().descendants().forEach(ProcessHandle::destroy);
+      browser.frontend().destroy();
+      Files.deleteIfExists(browser.fixture());
+    }
   }
 
   private static boolean mixedSucceeded(MixedSample sample) {
