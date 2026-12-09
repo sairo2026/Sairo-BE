@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   measure:
-    name: 동일 러너 Pixel 7 교차 측정
+    name: 50만 합성 매물 동일 러너 검색 인덱스 대조
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     services:
@@ -33,110 +33,98 @@ jobs:
     env:
       PERF_BROWSER_BE_SHA: 5c4c073c14ea7955d1698d9dfec16be99ea90dbb
       PERF_AB_HARNESS_SHA: 874d359e91c598e036d449bc71f5e7512aa9aed6
-      BASE_FE: 146c61fc098ab2e0c3ac292097202ed7c6671b3f
-      CANDIDATE_FE: 876cfa44327f6310b8d3079c04f8623ca7ec3aeb
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: ""
       REDIS_HOST: localhost
       REDIS_PORT: "6379"
-      PERF_LARGE_PROPERTIES: "200000"
-      PERF_LARGE_CUSTOMERS: "200000"
+      PERF_LARGE_PROPERTIES: "500000"
+      PERF_LARGE_CUSTOMERS: "500000"
       PERF_MID_OFFICES: "10"
       PERF_MID_PROPERTIES: "10000"
       PERF_MID_CUSTOMERS: "10000"
       PERF_MIXED_USERS: "100"
-      PERF_ITERATIONS: "30"
+      PERF_ITERATIONS: "20"
       PERF_MIXED_HTTP: "true"
       PERF_ENFORCE: "true"
-      PERF_BROWSER_DEVICE: Pixel 7
       PERF_HTTP_PORT: "18089"
-      FRONTEND_BASE_URL: http://127.0.0.1:3100
-      API_PROXY_TARGET: http://127.0.0.1:18089
-      NEXT_PUBLIC_API_MOCKING: disabled
-      NEXT_PUBLIC_DEMO_MODE: disabled
       PGHOST: 127.0.0.1
       PGUSER: postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: sairo2026/Sairo-FE
-          ref: 146c61fc098ab2e0c3ac292097202ed7c6671b3f
-          path: frontend-a
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: sairo2026/Sairo-FE
-          ref: 876cfa44327f6310b8d3079c04f8623ca7ec3aeb
-          path: frontend-b
-          persist-credentials: false
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
         with:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: "22"
       - name: 동결 소스·빌드 확인
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$PERF_BROWSER_BE_SHA" "$PERF_AB_HARNESS_SHA"
           git diff --exit-code "$PERF_BROWSER_BE_SHA" HEAD -- src/main Dockerfile .dockerignore deploy build.gradle settings.gradle gradle gradlew gradlew.bat
           git diff --exit-code "$PERF_AB_HARNESS_SHA" HEAD -- src/test
-          test "$(git -C frontend-a rev-parse HEAD)" = "$BASE_FE"
-          test "$(git -C frontend-b rev-parse HEAD)" = "$CANDIDATE_FE"
-          for variant in frontend-a frontend-b; do
-            (cd "$variant" && npm ci && npm run build)
-          done
-          (cd frontend-a && npx playwright install --with-deps chromium)
-          (cd frontend-b && npx playwright install chromium)
-      - name: 동일한 시드로 데이터베이스 4개 준비
+      - name: 동일한 시드로 비교 데이터베이스 준비
         run: |
           set -euo pipefail
           export PERF_RESULT_DIR="$RUNNER_TEMP/sairo-seed"
           export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo_seed?options=-c%20statement_timeout=20000'
           ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish'
-          for i in 1 2 3 4; do
+          for i in 1 2; do
             psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$i TEMPLATE sairo_seed"
           done
-      - name: A B B A 순서로 측정
+          mkdir -p publish
+          psql -X -v ON_ERROR_STOP=1 -d sairo_trial_2 <<'SQL' | tee publish/candidate-build.txt
+          \timing on
+          CREATE INDEX proof_property_active_search_cover
+            ON property (office_id) INCLUDE (id, name, address) WHERE deleted_at IS NULL;
+          SELECT pg_relation_size('proof_property_active_search_cover') AS candidate_bytes;
+          SQL
+      - name: 동일 혼합 HTTP의 기준과 인덱스 후보 측정
         run: |
           set -euo pipefail
           mkdir -p publish
           printf 'CPU 수 %s\n' "$(nproc)" > publish/환경.txt
           free -m >> publish/환경.txt
           status=0
-          for i in 1 2 3 4; do
-            variant=b
-            export PERF_BROWSER_FE_SHA="$CANDIDATE_FE"
-            if [[ "$i" = 1 || "$i" = 4 ]]; then
-              variant=a
-              export PERF_BROWSER_FE_SHA="$BASE_FE"
-            fi
-            export PERF_BROWSER_FRONTEND="$GITHUB_WORKSPACE/frontend-$variant"
+          for i in 1 2; do
             export PERF_RESULT_DIR="$RUNNER_TEMP/sairo-trial-$i"
             export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_$i?options=-c%20statement_timeout=20000"
             export SPRING_APPLICATION_JSON
             printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}},"spring":{"data":{"redis":{"database":%d}}}}' "$i"
-            output="$GITHUB_WORKSPACE/publish/$i-$variant"
+            output="$GITHUB_WORKSPACE/publish/$i"
             mkdir -p "$output"
             code=0
             ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
               --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish' || code=$?
             printf '%s\n' "$code" > "$output/exit-code.txt"
-            if [[ "$code" != 0 || ! -f "$PERF_RESULT_DIR/browser-http.json" ]]; then status=1; fi
-            for name in summary.md api-latency.csv browser-http.json; do
+            if [[ "$code" != 0 || ! -f "$PERF_RESULT_DIR/summary.md" ]]; then status=1; fi
+            for name in summary.md api-latency.csv postgres-waits.csv; do
               if [[ -f "$PERF_RESULT_DIR/$name" ]]; then cp -- "$PERF_RESULT_DIR/$name" "$output/"; fi
             done
+            if [[ -d "$PERF_RESULT_DIR/explain" ]]; then
+              cp -r -- "$PERF_RESULT_DIR/explain" "$output/"
+            fi
+            psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_$i" <<'SQL' > "$output/property-write.txt"
+          BEGIN;
+          EXPLAIN (ANALYZE, BUFFERS, WAL)
+          UPDATE property p
+            SET address = left(coalesce(p.address, ''), 298) || ' 검'
+           FROM (
+             SELECT candidate.id FROM property candidate
+              WHERE candidate.office_id = (SELECT office_id FROM perf_seed_office WHERE kind = 'LARGE')
+                AND candidate.deleted_at IS NULL
+              ORDER BY candidate.id LIMIT 5000
+           ) selected
+           WHERE p.id = selected.id;
+          ROLLBACK;
+          SQL
           done
           exit "$status"
       - name: 비식별 결과 보관
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pixel7-abba-results
+          name: property-covering-index-results
           path: publish
           if-no-files-found: warn
