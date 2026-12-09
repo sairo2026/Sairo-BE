@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 38
     env:
-      CANDIDATE_SHA: 72d03eb1998bc7d1ad4e32a8cd1b145248f82180
+      CANDIDATE_SHA: 7568aa57a6cda41a307043fefdc37ff77b3767b5
       PREVIOUS_SHA: a163314b79bd2946828c6f38587297126d429e80
       SAIRO_DB_SMOKE_IMAGE: sairo-be:ci
     steps:
@@ -26,7 +26,7 @@ jobs:
           set -euo pipefail
           test "$(git -C frozen-v63 rev-parse HEAD)" = "$PREVIOUS_SHA"
           git fetch --no-tags --depth=1 origin "$CANDIDATE_SHA"
-          git diff --exit-code FETCH_HEAD HEAD -- src/main Dockerfile gradle build.gradle settings.gradle
+          git diff --exit-code FETCH_HEAD HEAD -- src/main Dockerfile .dockerignore gradle build.gradle settings.gradle
           docker --context default build --tag sairo-be:v63-rollback frozen-v63
           docker --context default build --tag "${SAIRO_DB_SMOKE_IMAGE}" .
       - name: Exercise sequential migrations and restart the V63 app with an unchanged V65 database
