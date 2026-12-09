@@ -1102,7 +1102,7 @@ class ScalePerformanceTest {
         "counts", counts,
         "queries",
             Map.of(
-                "properties", List.of("가상매물 " + officeId, "가상매물 " + officeId + "-9990"),
+                "properties", List.of("가상매물 " + officeId + "-1", "가상매물 " + officeId + "-327"),
                 "customers", List.of("가상고객 1234", "가상고객 1444")));
   }
 

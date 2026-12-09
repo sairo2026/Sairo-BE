@@ -338,7 +338,12 @@ async function main() {
       utc: new Date().toISOString(), device, browser: browser.version(), thinkMs: config.thinkMs,
       diagnostics, failures, aggregates, results,
     }, null, 2));
-    if (failures.length || !results.length || results.some(row => (!row.documentReused && row.http !== 200) || row.error || (row.http && row.http !== 200))) process.exitCode = 1;
+    const invalid = results.some(row =>
+      row.error || row.unmeasured || !Number.isFinite(row.visibleMs) ||
+      (row.http !== undefined && row.http !== 200) ||
+      (row.source === "network" && row.http !== 200)
+    );
+    if (failures.length || !results.length || invalid) process.exitCode = 1;
   } finally {
     await browser.close();
   }
