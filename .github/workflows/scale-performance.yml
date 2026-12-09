@@ -1,4 +1,4 @@
-name: 격리 고객 검색 동일 러너 지속 비교
+name: 50만 격리 PostgreSQL 설정 비교
 
 on:
   workflow_dispatch:
@@ -17,15 +17,13 @@ jobs:
           POSTGRES_HOST_AUTH_METHOD: trust
           POSTGRES_DB: sairo
         ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+        options: --shm-size 512m --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
       redis:
         image: redis:7.4-alpine
         ports: ["6379:6379"]
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 12
     env:
-      BASE_BE: e01f913b330411834e3fe985be5ca9e7d4489914
       CANDIDATE_BE: dd11e70834746ebde2f9ccb4e4e0e4af5adda0db
-      CUSTOMER_REPOSITORY: src/main/java/com/sairo/be/domain/customer/repository/CustomerReadRepository.java
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: ""
       PGPASSWORD: ""
@@ -34,15 +32,15 @@ jobs:
       PGPORT: "5432"
       REDIS_HOST: localhost
       REDIS_PORT: "6379"
-      PERF_LARGE_PROPERTIES: "200000"
-      PERF_LARGE_CUSTOMERS: "200000"
+      PERF_LARGE_PROPERTIES: "500000"
+      PERF_LARGE_CUSTOMERS: "500000"
       PERF_MID_OFFICES: "10"
       PERF_MID_PROPERTIES: "10000"
       PERF_MID_CUSTOMERS: "10000"
-      PERF_ITERATIONS: "90"
+      PERF_ITERATIONS: "20"
       PERF_MIXED_USERS: "100"
       PERF_MIXED_HTTP: "true"
-      PERF_MIXED_IMPORT: "true"
+      PERF_MIXED_IMPORT: "false"
       PERF_IMPORT_ROWS: "10000"
 
     steps:
@@ -56,25 +54,26 @@ jobs:
           java-version: "21.0.13.1+2"
           cache: gradle
 
-      - name: 두 동결 소스와 경계 확인
+      - name: 동결 소스와 격리 경계 확인
         run: |
           set -euo pipefail
           java -version 2>&1 | grep -Fq 'Temurin-21.0.13.1+2'
-          git fetch --no-tags --depth=1 origin "$BASE_BE" "$CANDIDATE_BE"
+          git fetch --no-tags --depth=1 origin "$CANDIDATE_BE"
           git diff --quiet "$CANDIDATE_BE" HEAD -- src/main deploy Dockerfile .dockerignore build.gradle settings.gradle gradle gradlew gradlew.bat
-          test "$(git diff --name-only "$BASE_BE" "$CANDIDATE_BE" -- src/main deploy Dockerfile .dockerignore build.gradle settings.gradle gradle gradlew gradlew.bat)" = "$CUSTOMER_REPOSITORY"
 
-      - name: 동일한 합성 스키마와 네 개 DB 준비
+      - name: 동일한 합성 스키마와 두 개 DB 준비
         run: |
           set -euo pipefail
           export PERF_RESULT_DIR="$RUNNER_TEMP/sairo-seed"
           export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo?options=-c%20statement_timeout=20000'
           ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish'
-          for i in 1 2 3 4; do
+          for i in 1 2; do
             psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$i TEMPLATE sairo"
           done
 
-      - name: 동일 호스트에서 기준·후보·후보·기준 측정
+      - name: 동일 호스트에서 128MB와 512MB 측정
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           mkdir -p publish
@@ -82,15 +81,19 @@ jobs:
           free -m >> publish/environment.txt
           index=0
           status=0
-          for variant in a b b a; do
+          for buffers in 128MB 512MB; do
             index=$((index+1))
-            sha="$CANDIDATE_BE"
-            if [[ "$variant" = a ]]; then sha="$BASE_BE"; fi
-            git restore --source="$sha" --worktree -- "$CUSTOMER_REPOSITORY"
-            git diff --quiet "$sha" -- src/main deploy Dockerfile .dockerignore build.gradle settings.gradle gradle gradlew gradlew.bat
-            export PERF_RESULT_DIR="$GITHUB_WORKSPACE/publish/${index}-${variant}"
+            psql -X -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET shared_buffers = '$buffers'"
+            docker restart "$POSTGRES_CONTAINER" > /dev/null
+            for attempt in $(seq 1 30); do
+              if pg_isready -q -d postgres; then break; fi
+              sleep 2
+            done
+            test "$(psql -X -At -d postgres -c 'SHOW shared_buffers')" = "$buffers"
+            export PERF_RESULT_DIR="$GITHUB_WORKSPACE/publish/${index}-${buffers}"
             mkdir -p "$PERF_RESULT_DIR"
-            printf '%s\n' "$sha" > "$PERF_RESULT_DIR/sha.txt"
+            printf '%s\n' "$CANDIDATE_BE" > "$PERF_RESULT_DIR/sha.txt"
+            psql -X -At -d postgres -c 'SHOW shared_buffers' > "$PERF_RESULT_DIR/shared-buffers.txt"
             export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_$index?options=-c%20statement_timeout=20000"
             export SPRING_APPLICATION_JSON
             printf -v SPRING_APPLICATION_JSON '{"spring":{"data":{"redis":{"database":%d}}}}' "$index"
@@ -100,13 +103,12 @@ jobs:
             printf '%s\n' "$code" > "$PERF_RESULT_DIR/exit-code.txt"
             if [[ "$code" != 0 || ! -s "$PERF_RESULT_DIR/mixed-http-timeline.csv" ]]; then status=1; fi
           done
-          git restore --source="$CANDIDATE_BE" --worktree -- "$CUSTOMER_REPOSITORY"
           exit "$status"
 
       - name: 비식별 격리 결과 보존
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
         with:
-          name: sustained-search-abba
+          name: scale-500k-buffer-results
           path: publish
           if-no-files-found: warn
