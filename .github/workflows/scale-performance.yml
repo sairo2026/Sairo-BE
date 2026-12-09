@@ -33,6 +33,11 @@ on:
         description: "활성 가상 사용자 수. 0은 기존 기준선 시험을 실행"
         required: false
         default: "0"
+      mixed_http:
+        description: "혼합 부하의 실제 HTTP 연결 사용"
+        required: false
+        type: boolean
+        default: false
       import_rows:
         required: false
         default: "10000"
@@ -82,6 +87,7 @@ jobs:
       PERF_MID_CUSTOMERS: ${{ inputs.mid_customers || '10000' }}
       PERF_ITERATIONS: ${{ inputs.iterations || '30' }}
       PERF_MIXED_USERS: ${{ inputs.mixed_users || '0' }}
+      PERF_MIXED_HTTP: ${{ inputs.mixed_http || 'false' }}
       PERF_IMPORT_ROWS: ${{ inputs.import_rows || '10000' }}
 
     steps:

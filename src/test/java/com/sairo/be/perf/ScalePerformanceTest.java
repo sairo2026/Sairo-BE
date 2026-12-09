@@ -15,7 +15,12 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.SessionTestSupport;
 import com.sairo.be.support.SpreadsheetFixtures;
 import jakarta.servlet.http.Cookie;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneId;
@@ -33,6 +38,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.support.EncodedResource;
 import org.springframework.http.MediaType;
@@ -81,6 +87,12 @@ class ScalePerformanceTest {
   @Autowired SessionRepository sessionRepository;
   @Autowired PublicLinkTokenGenerator tokenGenerator;
   @Autowired InMemoryObjectStorage objectStorage;
+  @LocalServerPort int httpPort;
+  private final HttpClient http =
+      HttpClient.newBuilder()
+          .version(HttpClient.Version.HTTP_1_1)
+          .connectTimeout(Duration.ofSeconds(5))
+          .build();
 
   private static Fixture fixture;
   private static Cookie ownerLarge;
@@ -784,7 +796,11 @@ class ScalePerformanceTest {
                   + "개, 대형 사무소 점유 20%, 세션당 "
                   + actions
                   + "회, 동작 후 대기 2.2~3.8초. 목록 50%, 검색 30%, 홈 10%, 고객 등록 10%.");
-          PerfReport.line("- Spring MockMvc·격리 PostgreSQL·Redis 측정. 브라우저와 실제 네트워크 지연은 별도.");
+          boolean realHttp = Boolean.parseBoolean(env("PERF_MIXED_HTTP", "false"));
+          PerfReport.line(
+              realHttp
+                  ? "- 로컬 HTTP 소켓·서블릿 컨테이너·격리 PostgreSQL·Redis 측정. 브라우저와 외부 네트워크 지연은 별도."
+                  : "- Spring MockMvc·격리 PostgreSQL·Redis 측정. 브라우저와 실제 네트워크 지연은 별도.");
           long began = System.nanoTime();
           List<MixedSample> samples = new ArrayList<>();
           ExecutorService workers = Executors.newFixedThreadPool(users);
@@ -801,7 +817,8 @@ class ScalePerformanceTest {
                         Thread.sleep(user * 30L);
                         for (int n = 0; n < actions; n++) {
                           own.add(
-                              mixedRequest(cookies.get(user), memberId, user, n, user % 5 == 0));
+                              mixedRequest(
+                                  cookies.get(user), memberId, user, n, user % 5 == 0, realHttp));
                           if (n + 1 < actions) {
                             Thread.sleep(2200L + (user * 97L + n * 193L) % 1600L);
                           }
@@ -852,26 +869,29 @@ class ScalePerformanceTest {
                     "- %s %d개, p50 %.1fms, p95 %.1fms, p99 %.1fms, %s",
                     kind, times.size(), p50, p95, p99, within ? "통과" : "목표 미달"));
           }
-          samples.stream()
-              .filter(s -> s.kind().equals("검색") && mixedSucceeded(s))
-              .collect(
-                  java.util.stream.Collectors.groupingBy(
-                      MixedSample::segment,
-                      java.util.TreeMap::new,
-                      java.util.stream.Collectors.mapping(
-                          MixedSample::milliseconds, java.util.stream.Collectors.toList())))
-              .forEach(
-                  (segment, raw) -> {
-                    var times = raw.stream().sorted().toList();
-                    PerfReport.line(
-                        String.format(
-                            "- 검색 %s %d개, p50 %.1fms, p95 %.1fms, p99 %.1fms",
-                            segment,
-                            times.size(),
-                            percentile(times, 0.50),
-                            percentile(times, 0.95),
-                            percentile(times, 0.99)));
-                  });
+          var searches =
+              samples.stream()
+                  .filter(s -> s.kind().equals("검색") && mixedSucceeded(s))
+                  .collect(
+                      java.util.stream.Collectors.groupingBy(
+                          MixedSample::segment,
+                          java.util.TreeMap::new,
+                          java.util.stream.Collectors.mapping(
+                              MixedSample::milliseconds, java.util.stream.Collectors.toList())));
+          for (var search : searches.entrySet()) {
+            var times = search.getValue().stream().sorted().toList();
+            double p95 = percentile(times, 0.95);
+            passed &= p95 <= 500;
+            PerfReport.line(
+                String.format(
+                    "- 검색 %s %d개, p50 %.1fms, p95 %.1fms, p99 %.1fms, %s",
+                    search.getKey(),
+                    times.size(),
+                    percentile(times, 0.50),
+                    p95,
+                    percentile(times, 0.99),
+                    p95 <= 500 ? "통과" : "목표 미달"));
+          }
           if (!passed) {
             throw new AssertionError("혼합 부하 SLO 미충족");
           }
@@ -882,7 +902,8 @@ class ScalePerformanceTest {
     return sample.status() == (sample.kind().equals("등록") ? 201 : 200);
   }
 
-  private MixedSample mixedRequest(Cookie cookie, long memberId, int user, int n, boolean large) {
+  private MixedSample mixedRequest(
+      Cookie cookie, long memberId, int user, int n, boolean large, boolean realHttp) {
     int action = (user + n) % 10;
     String segment = (action == 7 ? "고객" : "매물") + (large ? " 대형" : " 중형");
     String kind = action < 5 ? "목록" : action < 8 ? "검색" : action == 8 ? "홈" : "등록";
@@ -909,11 +930,13 @@ class ScalePerformanceTest {
     long started = System.nanoTime();
     try {
       int status =
-          mockMvc
-              .perform(request.with(remote("192.0.2." + (1 + user % 250))))
-              .andReturn()
-              .getResponse()
-              .getStatus();
+          realHttp
+              ? mixedHttp(request)
+              : mockMvc
+                  .perform(request.with(remote("192.0.2." + (1 + user % 250))))
+                  .andReturn()
+                  .getResponse()
+                  .getStatus();
       return new MixedSample(kind, segment, status, (System.nanoTime() - started) / 1_000_000.0);
     } catch (Exception e) {
       return new MixedSample(kind, segment, 0, (System.nanoTime() - started) / 1_000_000.0);
@@ -922,6 +945,33 @@ class ScalePerformanceTest {
 
   private static Cookie xsrf() {
     return new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE);
+  }
+
+  private int mixedHttp(MockHttpServletRequestBuilder builder) throws Exception {
+    var source = builder.buildRequest(mockMvc.getDispatcherServlet().getServletContext());
+    var uri = new StringBuilder("http://127.0.0.1:").append(httpPort).append(source.getRequestURI());
+    String delimiter = "?";
+    for (var parameter : source.getParameterMap().entrySet()) {
+      for (String value : parameter.getValue()) {
+        uri.append(delimiter).append(enc(parameter.getKey())).append('=').append(enc(value));
+        delimiter = "&";
+      }
+    }
+    var cookieHeader = new java.util.StringJoiner("; ");
+    for (Cookie cookie : source.getCookies()) {
+      cookieHeader.add(cookie.getName() + "=" + cookie.getValue());
+    }
+    var request =
+        HttpRequest.newBuilder(URI.create(uri.toString()))
+            .timeout(Duration.ofSeconds(25))
+            .header("Cookie", cookieHeader.toString());
+    if ("POST".equals(source.getMethod())) {
+      request
+          .header("Content-Type", source.getContentType())
+          .header("X-XSRF-TOKEN", source.getHeader("X-XSRF-TOKEN"))
+          .POST(HttpRequest.BodyPublishers.ofByteArray(source.getContentAsByteArray()));
+    }
+    return http.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
   }
 
   private MvcResult upload(Cookie cookie, String fileName, byte[] content, String targetType)
