@@ -46,7 +46,7 @@ on:
       browser_fe_sha:
         description: "격리에서 비교하는 고정 FE 커밋"
         type: choice
-        options: ["a0121ea4412819234dced0ea39bab2d18fa68f00", "351d2ac196ddc10c33dacb68da9ad410b80ade97", "2d243a9a92be6addd22a8ded79ac9c1abcbef2b6", "2fb83c38704da161f587b1e40df7f92e2c351d01", "9f71b98c6bf838244516d431894c47b3220e76da", "ec2a6167e35b59faa009017e6ce18ccb80a470a3"]
+        options: ["a0121ea4412819234dced0ea39bab2d18fa68f00", "351d2ac196ddc10c33dacb68da9ad410b80ade97", "2d243a9a92be6addd22a8ded79ac9c1abcbef2b6", "2fb83c38704da161f587b1e40df7f92e2c351d01", "9f71b98c6bf838244516d431894c47b3220e76da", "ec2a6167e35b59faa009017e6ce18ccb80a470a3", "a40737131dde410f01d99163de14d8ecf05ed609"]
         default: "a0121ea4412819234dced0ea39bab2d18fa68f00"
 
       import_rows:
@@ -186,6 +186,10 @@ jobs:
                   ;;
               esac
             done < "$manifests/manifest-paths.txt"
+            if [[ -d .next/static/chunks ]]; then
+              find .next/static/chunks -name '*.js' -type f -print0 \
+                | sort -z | xargs -0r sha256sum > "$manifests/browser-chunk-digests.txt"
+            fi
           fi
 
 
