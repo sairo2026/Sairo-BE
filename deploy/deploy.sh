@@ -372,6 +372,9 @@ LAUNCH_ENV_LINES=$(jq -er '
          and (.[$key] | all(type == "number" and . == floor and . > 0))
     then (.[$key] | map(tostring) | join(","))
     else error($key + " must be at most 20 positive integers") end;
+  if allowed("legacyPurchaseEnabled")
+  then error("legacyPurchaseEnabled cannot be true for a production deployment")
+  else . end |
   if allowed("publicLiveBillingEnabled") and test_office_ids("liveBillingTestOfficeIds") != ""
   then error("publicLiveBillingEnabled conflicts with liveBillingTestOfficeIds")
   else . end |
