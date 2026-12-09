@@ -22,7 +22,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
       libkrb5support0 libkrb5-3 libk5crypto3 libgssapi-krb5-2 libexpat1 perl-base \
       libsqlite3-0 libsasl2-2 libsasl2-modules-db ca-certificates libnghttp2-14 \
       openssl libssl3t64 openssl-provider-legacy \
+      libc-bin libc-gconv-modules-extra libc6 locales \
       bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 login mount util-linux \
+    && for package_name in libc-bin libc-gconv-modules-extra libc6 locales; do \
+      dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "${package_name}")" ge 2.43-2ubuntu2.8 || exit 1; \
+    done \
     && for package_name in libkrb5support0 libkrb5-3 libk5crypto3 libgssapi-krb5-2; do \
       dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "${package_name}")" ge 1.22.1-2ubuntu4.3 || exit 1; \
     done \

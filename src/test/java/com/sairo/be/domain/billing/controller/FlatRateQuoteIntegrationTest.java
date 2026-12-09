@@ -69,10 +69,11 @@ class FlatRateQuoteIntegrationTest extends PaymentTestBase {
         .andExpect(jsonPath("$.plans[1].planCode").value("TEAM"))
         .andExpect(jsonPath("$.plans[1].baseAmount").value(59_000))
         .andExpect(jsonPath("$.plans[1].maxMembers").value(3))
+        .andExpect(jsonPath("$.plans[2].planCode").value("TEAM"))
         .andExpect(jsonPath("$.plans[2].baseAmount").value(79_000))
         .andExpect(jsonPath("$.plans[2].maxMembers").value(5))
         .andExpect(jsonPath("$.examples.length()").value(5))
-        .andExpect(jsonPath("$.provisionalPrice").value(false));
+        .andExpect(jsonPath("$.provisionalPrice").value(true));
     mockMvc
         .perform(get("/api/public/launch-promotion-policy"))
         .andExpect(status().isOk())
