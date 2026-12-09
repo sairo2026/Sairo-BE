@@ -223,7 +223,7 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
             mockMvc
                 .perform(jsonPost(PROMOTION + "/contract", contractBody, allowedSession))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.state").value("READY_FOR_CONSENT"))
+                .andExpect(jsonPath("$.state").value("CARD_REQUIRED"))
                 .andReturn());
     UUID contractId = UUID.fromString(contracted.get("contract").get("contractId").asString());
     FirstPaymentRequest payment =
@@ -264,7 +264,13 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
         ErrorCode.FEATURE_NOT_OPEN);
     assertThat(paymentGateway.charges()).isEmpty();
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
-    JsonNode consent = contracted.get("consent");
+    JsonNode consent =
+        AuthFlowSupport.json(
+                mockMvc.perform(get(PROMOTION).cookie(allowedSession))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.state").value("READY_FOR_CONSENT"))
+                    .andReturn())
+            .get("consent");
     ConsentRequest accepted =
         new ConsentRequest(
             contractId,
