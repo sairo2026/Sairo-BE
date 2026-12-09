@@ -204,16 +204,32 @@ public class PropertyReadRepository {
     where.append(filter.archived() ? " AND p.deleted_at IS NOT NULL" : " AND p.deleted_at IS NULL");
     if (filter.keyword() != null) {
       params.put("keyword", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
+      // 일치하는 고객부터 찾고 해당 고객의 연결만 색인에서 조회한다.
       where.append(
-          " AND p.id IN (SELECT x.id FROM property x WHERE x.office_id = :officeId AND"
-              + " (lower(x.name) LIKE :keyword ESCAPE '\\' OR lower(coalesce(x.address, '')) LIKE"
-              + " :keyword ESCAPE '\\') UNION SELECT oo.property_id FROM property_owner_occupant oo"
-              + " JOIN customer cu ON cu.id = oo.customer_id WHERE oo.office_id = :officeId AND"
-              + " lower(cu.name) LIKE :keyword ESCAPE '\\' UNION SELECT oo.property_id FROM"
-              + " property_owner_occupant oo WHERE oo.office_id = :officeId AND oo.customer_id IN"
-              + " (SELECT ml.primary_customer_id FROM customer_merge_log ml JOIN customer mc ON"
-              + " mc.id = ml.merged_customer_id WHERE mc.office_id = :officeId AND"
-              + " lower(mc.name) LIKE :keyword ESCAPE '\\'))");
+          """
+           AND p.id IN (
+             SELECT x.id FROM property x
+             WHERE x.office_id = :officeId
+               AND (lower(x.name) LIKE :keyword ESCAPE '\\'
+                 OR lower(coalesce(x.address, '')) LIKE :keyword ESCAPE '\\')
+             UNION
+             SELECT link.property_id
+             FROM (
+               SELECT cu.id FROM customer cu
+               WHERE cu.office_id = :officeId AND lower(cu.name) LIKE :keyword ESCAPE '\\'
+               UNION
+               SELECT ml.primary_customer_id
+               FROM customer mc
+               JOIN customer_merge_log ml ON ml.merged_customer_id = mc.id
+               WHERE mc.office_id = :officeId AND lower(mc.name) LIKE :keyword ESCAPE '\\'
+             ) matched_customer
+             CROSS JOIN LATERAL (
+               SELECT oo.property_id FROM property_owner_occupant oo
+               WHERE oo.office_id = :officeId AND oo.customer_id = matched_customer.id
+               OFFSET 0
+             ) link
+           )
+          """);
     }
     if (filter.categoryId() != null) {
       params.put("categoryId", filter.categoryId());

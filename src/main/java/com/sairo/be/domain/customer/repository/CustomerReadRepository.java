@@ -289,13 +289,14 @@ public class CustomerReadRepository {
           "lower(%s.name) LIKE :kw ESCAPE '\\' OR lower(coalesce(%s.phone, '')) LIKE :kw ESCAPE"
               + " '\\'"
               + phoneClause;
-      where.append(" AND c.id IN (SELECT m.id FROM customer m WHERE m.office_id = :officeId AND (");
+      where.append(
+          " AND c.id IN (WITH keyword_matches AS MATERIALIZED ("
+              + "SELECT m.id FROM customer m WHERE m.office_id = :officeId AND (");
       where.append(direct.replace("%s", "m"));
       where.append(
-          ") UNION SELECT cl.root_id FROM closure cl JOIN customer m ON m.id = cl.member_id WHERE"
-              + " m.id <> cl.root_id AND (");
-      where.append(direct.replace("%s", "m"));
-      where.append("))");
+          ")) SELECT id FROM keyword_matches UNION"
+              + " SELECT cl.root_id FROM closure cl JOIN keyword_matches m ON m.id = cl.member_id"
+              + " WHERE m.id <> cl.root_id)");
     }
     if (filter.role() != null) {
       where.append(roleClause(filter.role()));
