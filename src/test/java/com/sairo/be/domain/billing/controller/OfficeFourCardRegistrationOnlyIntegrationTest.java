@@ -139,12 +139,17 @@ class OfficeFourCardRegistrationOnlyIntegrationTest extends BillingIntegrationTe
         WHERE office_id = 4 AND status = 'PRE_PAYMENT' AND first_billing_scheduled_at IS NULL
         """)).isEqualTo(1L);
 
+    String firstPayment = """
+        {"contractId":"53662ffc-795d-463d-8e64-89d4ed7100ed",
+         "expectedPriceRevision":1,"expectedAmountWon":19500}
+        """;
     for (Cookie cookie : new Cookie[] {allowedCookie, deniedCookie}) {
-      for (String path : new String[] {"first-payment", "retry-payment"}) {
-        assertError(
-            mockMvc.perform(postRequest("/api/subscriptions/" + path, "{}").apply(cookie)),
-            ErrorCode.INVALID_TRANSITION);
-      }
+      assertError(
+          mockMvc.perform(postRequest("/api/subscriptions/first-payment", firstPayment).apply(cookie)),
+          ErrorCode.INVALID_TRANSITION);
+      assertError(
+          mockMvc.perform(postRequest("/api/subscriptions/retry-payment", "{}").apply(cookie)),
+          ErrorCode.INVALID_TRANSITION);
     }
     Instant due = Instant.now().minusSeconds(60);
     jdbcTemplate.update(
@@ -154,6 +159,8 @@ class OfficeFourCardRegistrationOnlyIntegrationTest extends BillingIntegrationTe
     assertThat(billingJobs.runFirstCharges(now).total()).isZero();
     assertThat(billingJobs.runRenewals(now).total()).isZero();
     billingJobs.runRetries(now);
+    assertThat(billingJobs.rerunWork("billing-first-charge", "first-charge:4:scheduled", now))
+        .isEmpty();
     verify(liveGateway, never()).charge(any());
     verify(liveGateway, never()).confirm(any());
     assertThat(paymentGateway.charges()).isEmpty();
