@@ -211,13 +211,17 @@ public class CustomerReadRepository {
         jdbcClient
             .sql(
                 MERGE_CLOSURE
-                    + "SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
-                    + " c.created_at, c.updated_at, c.version, count(*) OVER () AS matched_total"
+                    + ", keyword_page AS (SELECT c.id, count(*) OVER () AS matched_total"
                     + " FROM customer c"
                     + where
                     + " ORDER BY "
                     + order
-                    + " LIMIT :limit OFFSET :offset")
+                    + " LIMIT :limit OFFSET :offset)"
+                    + " SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
+                    + " c.created_at, c.updated_at, c.version, page.matched_total"
+                    + " FROM keyword_page page JOIN customer c ON c.id = page.id"
+                    + " AND c.office_id = :officeId ORDER BY "
+                    + order)
             .params(params)
             .query(
                 rs -> {
