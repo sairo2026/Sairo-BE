@@ -90,7 +90,7 @@ jobs:
             printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}},"spring":{"data":{"redis":{"database":%d}}}}' "$i"
             output="$GITHUB_WORKSPACE/publish/$i"
             mkdir -p "$output"
-            psql -XAt -v ON_ERROR_STOP=1 -d "sairo_trial_$i" +              -c 'SHOW max_parallel_workers_per_gather' > "$output/parallel-workers.txt"
+            psql -XAt -v ON_ERROR_STOP=1 -d "sairo_trial_$i" -c 'SHOW max_parallel_workers_per_gather' > "$output/parallel-workers.txt"
             code=0
             ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' \
               --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish' || code=$?
