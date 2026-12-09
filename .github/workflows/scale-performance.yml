@@ -113,7 +113,7 @@ jobs:
           for i in 1 2; do
             variant=b
             export PERF_BROWSER_FE_SHA="$CANDIDATE_FE"
-            if [[ "$i" = 1 ]]; then
+            if [[ "$i" = 2 ]]; then
               variant=a
               export PERF_BROWSER_FE_SHA="$BASE_FE"
             fi
