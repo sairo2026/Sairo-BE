@@ -32,6 +32,23 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
     };
     page.on("request", recordInitialPropertyRequest);
     await page.addInitScript(() => {
+      window.__sairoIdleTiming = [];
+      const idle = window.requestIdleCallback?.bind(window);
+      if (idle) {
+        window.requestIdleCallback = (callback, options) => {
+          const entry = { scheduledMs: performance.now(), timeoutMs: options?.timeout ?? null };
+          window.__sairoIdleTiming.push(entry);
+          return idle(deadline => {
+            entry.executedMs = performance.now();
+            entry.timedOut = deadline.didTimeout;
+            try {
+              return callback(deadline);
+            } finally {
+              entry.finishedMs = performance.now();
+            }
+          }, options);
+        };
+      }
       const metrics = {
         lcpMs: null, layoutShift: 0, longestInteractionMs: null,
         longTasks: 0, longTaskMs: 0, heapUsedBytes: null,
@@ -289,6 +306,16 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
                 paintProxyMs: +(paintedAt - startedAt).toFixed(1),
                 documentReused: performance.timeOrigin === state.documentTime,
                 firstClickEpochMs: recordPreClick ? performance.timeOrigin + startedAt : undefined,
+                homeBeforeFirstClick: recordPreClick ? {
+                  readyMs: window.__sairoHomeReadyMs ?? null,
+                  clickedMs: startedAt,
+                  idle: (window.__sairoIdleTiming ?? [])
+                    .filter(entry => entry.scheduledMs <= startedAt)
+                    .map(({ scheduledMs, timeoutMs, executedMs, finishedMs, timedOut }) => ({
+                      scheduledMs, timeoutMs, executedMs, finishedMs, timedOut,
+                    })),
+                  metrics: { ...window.__sairoWorkMetrics },
+                } : undefined,
                 preClickStatic: recordPreClick ? performanceResources
                   .filter(entry => entry.startTime < startedAt && entry.name.startsWith(location.origin + "/_next/static/"))
                   .map(entry => ({ path: new URL(entry.name).pathname,
@@ -324,6 +351,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
         if (recordPreClick) {
           page.off("request", recordInitialPropertyRequest);
           outcome.preClickStatic = measured.preClickStatic;
+          outcome.homeBeforeFirstClick = measured.homeBeforeFirstClick;
           outcome.initialPropertyListRequests = initialPropertyRequests.map(({ request, observedAt }) => {
             const requestStart = request.timing().startTime;
             return { startMs: +((requestStart > 0 ? requestStart : observedAt) - measured.firstClickEpochMs).toFixed(1),
@@ -344,15 +372,15 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
       }
     }
     const routes = ["properties", "customers"];
-    diagnostic.stage = "업무 화면 예열";
-    for (const name of routes) {
-      await page.goto(origin + "/" + name, { waitUntil: "domcontentloaded", timeout: 45000 });
-      diagnostic.destination = new URL(page.url()).pathname;
-      await page.getByRole("table", { name: ui[name].table })
-        .locator('tbody a[href^="/' + name + '/"]').first().waitFor({ timeout: 30000 });
-    }
+    diagnostic.stage = "홈에서 첫 매물 이동 준비";
+    initialPropertyRequests.length = 0;
+    await page.goto(origin + "/", { waitUntil: "domcontentloaded", timeout: 45000 });
+    diagnostic.destination = new URL(page.url()).pathname;
+    await page.locator('a[href="/properties"]').filter({ visible: true }).first().waitFor({ timeout: 30000 });
+    await page.evaluate(() => { window.__sairoHomeReadyMs = performance.now(); });
     diagnostic.stage = "혼합 부하 동시 측정";
     await ready();
+    await pause(config.thinkMs);
     const until = Date.now() + config.durationMs;
     do {
       for (const name of routes) {
