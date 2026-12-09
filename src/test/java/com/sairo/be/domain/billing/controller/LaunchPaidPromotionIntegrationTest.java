@@ -176,7 +176,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private ReconciliationAlertService reconciliationAlerts;
 
   @Autowired
-  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher")
+  private TextCipher billingKeyCipher;
 
   @DynamicPropertySource
   static void enableLaunchPaidPromotion(DynamicPropertyRegistry properties) {
@@ -347,6 +348,15 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                 office.subscriptionId()))
         .isEqualTo(1);
 
+    PromotionStatus renewal = promotions.status(principal, null);
+    assertThat(renewal.reconsentRequired()).isTrue();
+    assertThat(renewal.schedule().renewalConsentRecorded()).isFalse();
+    assertThat(renewal.consent().statement()).contains("최초 정상 월 구독료 전환 동의.");
+    PromotionStatus renewed =
+        promotions.consent(principal, consentRequest(renewal), "lpp-normal-renewal-" + plan);
+    assertThat(renewed.schedule().renewalConsentRecorded()).isTrue();
+    assertThat(paymentGateway.charges()).hasSize(1);
+
     offsetClock.advanceTo(schedule.freePeriodEndsAt().plusSeconds(30));
     billingJob.runRenewals(offsetClock.instant());
     assertThat(paymentGateway.charges()).hasSize(2);
@@ -362,6 +372,38 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                 Timestamp.from(schedule.firstNormalPeriodEndsAt())))
         .isEqualTo(1);
     assertThat(promotions.status(principal, null).state()).isEqualTo(State.NORMAL_BILLING);
+  }
+
+  @Test
+  void normalRenewalRequiresSeparateConsentOnlyWithinTheLastThirtyDays() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    contractAndConsent(office, PlanCode.PERSONAL);
+    firstPayment(principal);
+    Instant freeEnd = currentPeriodEnd(office.subscriptionId());
+
+    offsetClock.advanceTo(freeEnd.minus(30, ChronoUnit.DAYS).minusSeconds(1));
+    assertThat(promotions.status(principal, null).reconsentRequired()).isFalse();
+    offsetClock.advanceTo(freeEnd.minus(30, ChronoUnit.DAYS));
+    PromotionStatus opens = promotions.status(principal, null);
+    assertThat(opens.reconsentRequired()).isTrue();
+    assertThat(opens.schedule().renewalConsentRecorded()).isFalse();
+
+    offsetClock.advanceTo(freeEnd);
+    assertBusiness(
+        () -> promotions.consent(principal, consentRequest(opens), "lpp-expired-renewal"),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription WHERE id = ? AND status = 'ENDED'",
+                office.subscriptionId()))
+        .isEqualTo(1);
   }
 
   @Test
@@ -399,7 +441,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
     assertThat(
             count(
-                "SELECT count(*) FROM billing_launch_paid_promotion_benefit WHERE first_invoice_id = ?",
+                "SELECT count(*) FROM billing_launch_paid_promotion_benefit WHERE first_invoice_id"
+                    + " = ?",
                 invoiceId))
         .isEqualTo(1);
     Instant paidStart =
@@ -902,9 +945,9 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(
             count(
                 "SELECT count(*) FROM ops_audit_log WHERE action_type = 'REPRESENTATIVE_DECISION'"
-                    + " AND operator_account_id = ? AND target_type = 'LAUNCH_PAID_PROMOTION_POLICY'"
-                    + " AND target_id = ?"
-                    + " AND detail LIKE 'action=LAUNCH_PAID_PROMOTION_POLICY_APPROVED%'",
+                    + " AND operator_account_id = ? AND target_type ="
+                    + " 'LAUNCH_PAID_PROMOTION_POLICY' AND target_id = ? AND detail LIKE"
+                    + " 'action=LAUNCH_PAID_PROMOTION_POLICY_APPROVED%'",
                 ceo.id(), policyId))
         .isEqualTo(1);
     assertThat(
@@ -1599,7 +1642,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(
             count(
-                "SELECT count(*) FROM billing_launch_paid_promotion_benefit WHERE first_invoice_id = ?",
+                "SELECT count(*) FROM billing_launch_paid_promotion_benefit WHERE first_invoice_id"
+                    + " = ?",
                 invoiceId))
         .isEqualTo(1);
     assertThat(promotions.status(office.principal(), null).state()).isEqualTo(State.PAID_PERIOD);

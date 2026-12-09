@@ -571,6 +571,12 @@ public class BillingJobService {
                 return ChargeStart.NOT_CHARGED;
               }
               Instant periodStart = subscription.getCurrentPeriodEnd();
+              if (invoiceIssuer.launchRenewalConsentMissing(
+                  subscription.getOfficeId(), periodStart)) {
+                endWithoutRenewalConsent(subscription, periodStart);
+                noticeDispatcher.renewalNotProcessedNoConsent(subscription.getOfficeId());
+                return ChargeStart.NOT_CHARGED;
+              }
               Optional<BillingInvoice> issued =
                   invoiceRepository.findBySubscriptionIdAndBillingPeriodStart(
                       subscriptionId, periodStart);
@@ -753,13 +759,17 @@ public class BillingJobService {
       notice.get().endWithoutConsent(now);
       noticeRepository.save(notice.get());
     }
+    endWithoutRenewalConsent(subscription, periodStart);
+    return true;
+  }
+
+  private void endWithoutRenewalConsent(Subscription subscription, Instant periodStart) {
     List<BillingInvoice> open =
         invoiceRepository.findBySubscriptionIdAndStatusIn(subscription.getId(), UNPAID);
     open.forEach(BillingInvoice::markCancelled);
     invoiceRepository.saveAll(open);
     subscription.end(periodStart);
     subscriptionRepository.save(subscription);
-    return true;
   }
 
   private Optional<SubscriptionCancellation> effectiveCancellation(
@@ -774,7 +784,8 @@ public class BillingJobService {
     if (hasBillingKey(subscription)
         && chargeService.requiresNewPaymentMethod(subscription.getOfficeId())) {
       log.warn(
-          "{} 청구를 보내지 않고 카드 재등록을 안내합니다. subscriptionId={} reason=payment_method_reregistration_required",
+          "{} 청구를 보내지 않고 카드 재등록을 안내합니다. subscriptionId={}"
+              + " reason=payment_method_reregistration_required",
           stage,
           subscription.getId());
     } else if (hasBillingKey(subscription)) {

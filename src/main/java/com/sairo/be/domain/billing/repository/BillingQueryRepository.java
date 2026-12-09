@@ -510,6 +510,43 @@ public class BillingQueryRepository {
         .optional();
   }
 
+  public static final String LAUNCH_RENEWAL_STATEMENT_PREFIX = "최초 정상 월 구독료 전환 동의.";
+
+  public static boolean hasLaunchRenewalConsent(JdbcClient jdbc, UUID contractId) {
+    return Boolean.TRUE.equals(
+        jdbc.sql(
+                """
+                SELECT EXISTS (
+                    SELECT FROM billing_launch_paid_promotion_benefit b
+                    JOIN billing_flat_rate_paid_consent c
+                      ON c.contract_id = b.contract_id AND c.office_id = b.office_id
+                    JOIN billing_customer card ON card.office_id = c.office_id
+                    JOIN office_membership m
+                      ON m.id = c.consented_by_membership_id AND m.office_id = c.office_id
+                    WHERE b.contract_id = :contract
+                      AND m.role = 'OWNER' AND m.status = 'APPROVED'
+                      AND card.billing_key_encrypted IS NOT NULL
+                      AND card.billing_key_pg_environment = c.billing_key_environment
+                      AND c.recorded_at >= card.billing_key_registered_at
+                      AND c.recorded_at >= b.free_period_ends_at - INTERVAL '720 hours'
+                      AND c.recorded_at < b.free_period_ends_at
+                      AND c.statement_version = 'FLAT_RATE_PAID_RECONSENT_V1'
+                      AND starts_with(c.statement_text, :statementPrefix))
+                """)
+            .param("contract", contractId)
+            .param("statementPrefix", LAUNCH_RENEWAL_STATEMENT_PREFIX)
+            .query(Boolean.class)
+            .single());
+  }
+
+  public boolean launchRenewalConsentMissing(long officeId, Instant periodStart) {
+    return findLaunchPaidPromotionTerms(officeId)
+        .filter(LaunchPaidPromotionTerms::benefitRecorded)
+        .filter(terms -> terms.freePeriodEndsAt().equals(periodStart))
+        .filter(terms -> !hasLaunchRenewalConsent(jdbcClient, terms.contractId()))
+        .isPresent();
+  }
+
   /** 출시 유료 프로모션을 신청하고 첫 할인 결제 기한 안에서 결제를 기다리는 사무소인지 본다. */
   public boolean awaitsLaunchPaidPromotionFirstPayment(long officeId) {
     return jdbcClient

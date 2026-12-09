@@ -59,6 +59,10 @@ public class InvoiceIssuer {
     return queryRepository.launchPaidPromotionApplicable(officeId, now);
   }
 
+  public boolean launchRenewalConsentMissing(Long officeId, Instant periodStart) {
+    return queryRepository.launchRenewalConsentMissing(officeId, periodStart);
+  }
+
   boolean subscriptionChargeRouteExists(Subscription subscription) {
     return queryRepository.hasFlatRateContract(subscription.getOfficeId())
         || context.legacyPurchaseAvailable(subscription);
@@ -143,7 +147,8 @@ public class InvoiceIssuer {
       }
       if (promotion.get().benefitRecorded()) {
         // 무료 개월에는 청구서를 만들지 않는다. 정상 요금 갱신은 무료 기간 끝부터다.
-        if (periodStart.isBefore(promotion.get().freePeriodEndsAt())) {
+        if (periodStart.isBefore(promotion.get().freePeriodEndsAt())
+            || queryRepository.launchRenewalConsentMissing(officeId, periodStart)) {
           return Optional.empty();
         }
       } else {

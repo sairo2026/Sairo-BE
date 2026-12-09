@@ -83,9 +83,17 @@ public class SubscriptionCurrentService {
     boolean promotionActive = promotionRepository.activeGrantForOffice(officeId).isPresent();
     boolean promotionConversionPending =
         promotionRepository.conversionBoundary(subscription.getId()).isPresent();
-    Instant nextChargeAt =
+    Instant scheduledChargeAt =
         promotionActive ? null : nextChargeAt(subscription, cancellation.isPresent());
     Optional<FlatRateTerms> contract = queryRepository.findFlatRateTerms(officeId);
+    Instant nextChargeAt =
+        scheduledChargeAt != null
+                && contract
+                    .filter(terms -> LaunchPaidPromotionService.KIND.equals(terms.kind()))
+                    .isPresent()
+                && queryRepository.launchRenewalConsentMissing(officeId, scheduledChargeAt)
+            ? null
+            : scheduledChargeAt;
     Optional<Long> contractAmount = contract.map(FlatRateTerms::monthlyAmountWon);
     Optional<LaunchPaidPromotionTerms> firstPaymentPromotion =
         status == SubscriptionStatus.PRE_PAYMENT
