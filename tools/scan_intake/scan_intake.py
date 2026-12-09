@@ -66,11 +66,15 @@ def file_info(path):
     return stat.st_size, stat.st_mtime_ns
 
 
+class WorkspaceLockError(ValueError):
+    pass
+
+
 @contextmanager
 def lock_workspace(work):
     lock = work / ".intake.lock"
     if lock.is_symlink():
-        raise ValueError("작업 잠금 파일은 심볼릭 링크일 수 없습니다.")
+        raise WorkspaceLockError("작업 잠금 파일은 심볼릭 링크일 수 없습니다.")
     with lock.open("a+b") as handle:
         try:
             if os.name == "nt":
@@ -83,8 +87,15 @@ def lock_workspace(work):
 
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
-            raise ValueError("이 작업 폴더를 다른 실행에서 사용 중이거나 잠글 수 없습니다.") from error
-        yield
+            raise WorkspaceLockError("이 작업 폴더를 다른 실행에서 사용 중이거나 잠글 수 없습니다.") from error
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def file_digest(path):
@@ -301,7 +312,11 @@ def consume(conn, path, engine, scratch_root, retry_failed=False):
             conn.execute("INSERT OR REPLACE INTO source VALUES (?,?)", (path.name, digest))
         return "KNOWN"
     suffix = path.suffix.lower()
-    scope = f"v1:{suffix}:{'retry' if selected is not None else 'full'}"
+    scope = f"v1:{suffix}:full"
+    if selected is not None:
+        selected_numbers = ",".join(str(number) for number in sorted(selected))
+        selection_hash = hashlib.sha256(selected_numbers.encode("ascii")).hexdigest()
+        scope = f"v1:{suffix}:retry:{selection_hash}"
     checkpoint_key = (digest, engine, scope)
     state, error = "TABULAR_CANDIDATE", None
     if suffix == ".pdf" or suffix in IMAGE_TYPES:
@@ -335,7 +350,16 @@ def consume(conn, path, engine, scratch_root, retry_failed=False):
             state = "PAGE_REVIEW"
         except Exception as exc:
             state, error = "FAILED", type(exc).__name__
-    if before != file_info(path) or digest != file_digest(path):
+    try:
+        unchanged = before == file_info(path) and digest == file_digest(path)
+    except FileNotFoundError:
+        unchanged = False
+    if not unchanged:
+        with conn:
+            conn.execute(
+                "DELETE FROM page_checkpoint WHERE document_digest=? AND engine=? AND scope=?",
+                checkpoint_key,
+            )
         return "STILL_WRITING"
     if existing is not None and existing["state"] != "FAILED" and state == "FAILED":
         return "RETRY_FAILED"
@@ -513,4 +537,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except WorkspaceLockError as error:
+        raise SystemExit(str(error)) from None
