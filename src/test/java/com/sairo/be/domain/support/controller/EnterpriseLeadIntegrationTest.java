@@ -120,6 +120,12 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
 
     String key = created.get("trackingKey").asString();
     assertThat(key).hasSize(43);
+    assertThat(created.get("version").asLong())
+        .isEqualTo(
+            jdbcTemplate.queryForObject(
+                "SELECT version FROM enterprise_lead WHERE id = ?",
+                Long.class,
+                created.get("leadId").asLong()));
     String stored =
         jdbcTemplate.queryForObject("SELECT tracking_key_hash FROM enterprise_lead", String.class);
     assertThat(stored).isEqualTo(HmacSupport.sha256Hex(key)).isNotEqualTo(key);
