@@ -87,7 +87,9 @@ public class SubscriptionCurrentService {
             || contractAmount.isPresent()
             || legacyPriceAvailable;
     Optional<PriceSelection> selection =
-        hasPrice ? priceSelector.find(officeId, context.referenceTime(subscription)) : Optional.empty();
+        hasPrice
+            ? priceSelector.find(officeId, context.referenceTime(subscription))
+            : Optional.empty();
     Long consentAmount =
         contractAmount.orElseGet(
             () ->
