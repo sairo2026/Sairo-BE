@@ -1,0 +1,161 @@
+const assert = require("node:assert/strict");
+const { readFile, writeFile } = require("node:fs/promises");
+const { createRequire } = require("node:module");
+const path = require("node:path");
+
+const ui = {
+  properties: { input: "매물 검색", table: "매물 목록", id: "propertyId", empty: "조건에 맞는 매물이 없습니다." },
+  customers: { input: "고객 검색", table: "고객 목록", id: "customerId", empty: "조건에 맞는 고객이 없습니다." },
+};
+const timeout = 18000;
+const percentile = (values, ratio) => values[Math.ceil(values.length * ratio) - 1] ?? null;
+const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+function local(url) {
+  const parsed = new URL(url);
+  assert.ok(parsed.protocol === "http:" && ["localhost", "127.0.0.1"].includes(parsed.hostname));
+  assert.ok(!parsed.username && !parsed.password && !parsed.search && !parsed.hash);
+  return parsed.origin;
+}
+
+async function probe(browser, tenant, config, results, device, devices) {
+  const context = await browser.newContext({ ...devices[device], locale: "ko-KR", serviceWorkers: "block" });
+  const { origin } = config;
+  try {
+    const page = await context.newPage();
+    await context.route("**/*", (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const read = ["GET", "HEAD", "OPTIONS"].includes(request.method());
+      const login = request.method() === "POST" && url.pathname === "/api/auth/login";
+      return url.origin === origin && (read || login) ? route.continue() : route.abort();
+    });
+    await page.goto(origin + "/login/email", { waitUntil: "domcontentloaded", timeout });
+    await page.getByLabel("이메일 주소").fill(tenant.email);
+    await page.locator("input[type=password]").fill(tenant.password);
+    const [login] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === "/api/auth/login" && r.request().method() === "POST", { timeout }),
+      page.getByRole("button", { name: "로그인하기", exact: true }).click({ timeout }),
+    ]);
+    assert.ok(login.ok(), "격리 로그인");
+    const auth = await context.request.get(origin + "/api/auth/context", { timeout });
+    assert.ok(auth.ok());
+    assert.equal((await auth.json()).officeId, tenant.officeId, "합성 사무소 확인");
+
+    if (device === "Pixel 7") {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Network.enable");
+      await cdp.send("Network.emulateNetworkConditions", {
+        offline: false, latency: 150, downloadThroughput: 200000, uploadThroughput: 94000,
+      });
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+    }
+
+    async function measurement(name, operation, expected, perform) {
+      const outcome = { at: new Date().toISOString(), tenant: tenant.kind, device, route: name, operation };
+      results.push(outcome);
+      const { input, table, id, empty } = ui[name];
+      const response = page.waitForResponse((res) => {
+        const url = new URL(res.url());
+        return res.request().method() === "GET" && url.origin === origin && url.pathname === "/api/" + name &&
+          (url.searchParams.get("keyword") || "") === (expected.term || "") &&
+          Object.entries(expected.params ?? {}).every(([key, value]) => url.searchParams.get(key) === String(value));
+      }, { timeout });
+      const started = performance.now();
+      try {
+        const [received] = await Promise.all([response, perform(page.getByRole("searchbox", { name: input }))]);
+        outcome.http = received.status();
+        if (!received.ok()) return;
+        const body = await received.json();
+        assert.ok(Array.isArray(body.items) && Number.isInteger(body.totalElements), "서버 페이지 응답");
+        if (expected.minimum !== undefined) assert.ok(body.totalElements >= expected.minimum, "합성 시드의 전체 건수");
+        if (expected.total !== undefined) assert.equal(body.totalElements, expected.total, "검색 예상 결과 건수");
+        const list = page.getByRole("table", { name: table });
+        if (body.items.length) {
+          for (const item of body.items.slice(0, 3)) {
+            const idPath = "/" + name + "/" + item[id];
+            await list.locator("a[href=" + JSON.stringify(idPath) + "]").first().waitFor({ timeout });
+          }
+        } else {
+          await page.getByText(empty, { exact: false }).first().waitFor({ timeout });
+        }
+        outcome.visibleMs = +(performance.now() - started).toFixed(1);
+        const request = received.request();
+        const { requestStart, responseEnd } = request.timing();
+        outcome.httpMs = requestStart >= 0 && responseEnd >= requestStart ? responseEnd - requestStart : null;
+        outcome.responseBytes = (await request.sizes()).responseBodySize;
+        outcome.total = body.totalElements;
+        outcome.returned = body.items.length;
+      } catch (error) {
+        outcome.error = error.name;
+      }
+    }
+
+    const until = Date.now() + config.durationMs;
+    do {
+      for (const [name, queries] of Object.entries(tenant.queries)) {
+        assert.ok(ui[name] && Array.isArray(queries) && queries.length >= 2, "소량·대량 공통 검색어");
+        await measurement(name, "navigation", { minimum: tenant.counts[name] }, () =>
+          page.goto(origin + "/" + name, { waitUntil: "domcontentloaded", timeout }),
+        );
+        for (const raw of queries) {
+          const expected = typeof raw === "string" ? { term: raw } : raw;
+          assert.ok(typeof expected.term === "string" && expected.term.trim());
+          await measurement(name, expected.select?.length ? "compound-search" : "search", expected, async input => {
+            if (expected.select?.length) {
+              for (const filter of expected.select) {
+                await page.getByLabel(filter.label, { exact: true }).selectOption(filter.value, { timeout });
+              }
+            }
+            await input.fill(expected.term, { timeout });
+            await input.press("Enter", { timeout });
+          });
+          await pause(config.thinkMs);
+        }
+      }
+    } while (Date.now() < until);
+  } finally {
+    await context.close();
+  }
+}
+
+async function main() {
+  const [, , fixtureFile, output] = process.argv;
+  const config = JSON.parse(await readFile(fixtureFile, "utf8"));
+  config.origin = local(process.env.SAIRO_BROWSER_FE_URL ?? "http://127.0.0.1:3100");
+  config.durationMs = config.durationMs ?? 60000;
+  config.thinkMs = config.thinkMs ?? 1500;
+  assert.ok(config.durationMs >= 0 && config.durationMs <= 300000 && config.thinkMs >= 300);
+  assert.ok(Array.isArray(config.tenants) && config.tenants.length > 0 && config.tenants.length <= 4);
+  const load = createRequire(path.resolve(process.env.SAIRO_FE_CHECKOUT ?? process.cwd(), "package.json"));
+  const { chromium, devices } = load("playwright");
+  const device = config.device ?? "Desktop Chrome";
+  assert.ok(["Desktop Chrome", "Pixel 7"].includes(device));
+  const browser = await chromium.launch();
+  const results = [], failures = [];
+  try {
+    await Promise.all(config.tenants.map(async tenant => {
+      try { await probe(browser, tenant, config, results, device, devices); }
+      catch (error) { failures.push({ tenant: tenant.kind, type: error.name }); }
+    }));
+    const groups = [...new Set(results.map(row => [row.tenant, row.route, row.operation].join("|")))];
+    const aggregates = groups.map(group => {
+      const rows = results.filter(row => [row.tenant, row.route, row.operation].join("|") === group);
+      const stat = key => {
+        const values = rows.map(row => row[key]).filter(Number.isFinite).sort((a, b) => a - b);
+        return { samples: values.length, p50: percentile(values, 0.50), p95: percentile(values, 0.95), p99: percentile(values, 0.99) };
+      };
+      return { group, errors: rows.filter(row => row.http !== 200 || row.error).length, http: stat("httpMs"), display: stat("visibleMs") };
+    });
+    await writeFile(output, JSON.stringify({
+      feSha: config.feSha, beSha: config.beSha, phase: config.phase,
+      utc: new Date().toISOString(), device, browser: browser.version(), thinkMs: config.thinkMs,
+      failures, aggregates, results,
+    }, null, 2));
+    if (failures.length || !results.length || results.some(row => row.http !== 200 || row.error)) process.exitCode = 1;
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch(error => { console.error(error.name); process.exitCode = 1; });

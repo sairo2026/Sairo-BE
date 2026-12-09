@@ -16,7 +16,7 @@ import org.springframework.test.context.TestPropertySource;
 @Retention(RetentionPolicy.RUNTIME)
 @Tag("perf")
 @Import(SqlRecordingConfiguration.class)
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
 @AutoConfigureMockMvc
 @TestPropertySource(
     properties = {
@@ -26,6 +26,7 @@ import org.springframework.test.context.TestPropertySource;
       "sairo.migration.import-executor=sync",
       "sairo.support.scan-dispatch=manual",
       "server.address=127.0.0.1",
+      "server.port=${PERF_HTTP_PORT:0}",
       "spring.datasource.hikari.maximum-pool-size=12"
     })
 public @interface PerfTest {}
