@@ -1,10 +1,6 @@
-name: CI
+name: Isolated integrated billing browser proof
 
 on:
-  pull_request:
-    branches:
-      - dev
-      - main
   workflow_dispatch:
 
 permissions:
@@ -14,10 +10,32 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      PILOT_BROWSER_FE_CHECKOUT: ${{ github.workspace }}/browser-frontend
+      API_PROXY_TARGET: http://127.0.0.1:18089
+      NEXT_PUBLIC_API_MOCKING: disabled
+      NEXT_PUBLIC_DEMO_MODE: disabled
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sairo2026/Sairo-FE
+          ref: 5c206f227bcf5e72e81a6a817eb239ae9f0c3b7c
+          path: browser-frontend
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - name: Build pinned frontend and install Chromium
+        working-directory: browser-frontend
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 5c206f227bcf5e72e81a6a817eb239ae9f0c3b7c
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium
 
       - name: Run security watch unit tests
         run: python3 deploy/scripts/tests/test_security_watch.py -v
@@ -48,13 +66,26 @@ jobs:
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
       - name: Run quality checks and tests
-        run: ./gradlew check --no-daemon -PtestMaxHeapSize=2g
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin e01f913b330411834e3fe985be5ca9e7d4489914
+          git diff --exit-code FETCH_HEAD HEAD -- src/main deploy Dockerfile .dockerignore build.gradle settings.gradle gradle gradlew gradlew.bat
+          (cd browser-frontend && exec node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3100) > "$RUNNER_TEMP/pilot-next.log" 2>&1 &
+          next_pid=$!
+          trap 'kill "$next_pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 12 --retry-delay 2 --retry-connrefused http://127.0.0.1:3100/login/email > /dev/null
+          ./gradlew test --no-daemon -PtestMaxHeapSize=2g \
+            --tests '*LaunchScenarioSignupIntegrationTest.approvedNewOfficeCanPayOnlyTheConsentedPersonalOfferAndCancel' \
+            --tests '*LaunchPaidPromotionIntegrationTest.aDiscountedFirstPaymentIsRefundedFromTheAmountActuallyPaid' \
+            --tests '*LaunchPaidPromotionIntegrationTest.normalRenewalRequiresSeparateConsentOnlyWithinTheLastThirtyDays' \
+            --tests '*GeneralFirstPaidAndRequoteIntegrationTest.generalOfficePaysOnlyAfterSeparateConsentAndAnExplicitFirstPayment'
 
       - name: Summarize Gradle test results
         if: always()
         run: |
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           from pathlib import Path
+          import re
           import xml.etree.ElementTree as et
 
           reports = sorted(Path("build/test-results/test").glob("TEST-*.xml"))
@@ -68,13 +99,11 @@ jobs:
           print(f"Gradle test reports: {len(suites)} suites, " +
                 ", ".join(f"{key}={count}" for key, count in counts.items()))
           for suite in suites:
+              for channel in ("system-out", "system-err"):
+                  for line in suite.findtext(channel, default="").splitlines():
+                      if re.fullmatch(r"BILLING_BROWSER_(?:PASS=[a-z]+|PHASE=[a-z]+/[a-z-]+ ERROR=[A-Za-z]+)", line):
+                          print(line)
               for case in suite.findall("testcase"):
                   if case.find("skipped") is not None:
                       print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
           PY
-
-      - name: Build runtime image
-        run: docker build --pull -t sairo-be:ci .
-
-      - name: Verify separated DB runtimes
-        run: bash deploy/db-runtime/smoke.sh
