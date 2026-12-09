@@ -19,11 +19,11 @@ jobs:
           SAIRO_RENEWAL_EVIDENCE: build/renewal-evidence/renewal.json
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin 512f4f40f96cb8d3b03eb97747288b7275ca7df0
+          git fetch --no-tags --depth=1 origin d28588dbfc6fd035c53f46649cd2671de893d7c3
           git diff --exit-code FETCH_HEAD HEAD -- src/main build.gradle settings.gradle
-          ./gradlew test --no-daemon --tests '*LaunchPaidPromotionIntegrationTest.normalRenewalRequiresSeparateConsentOnlyWithinTheLastThirtyDays' --tests '*RedisPasswordConfigurationTest'
+          ./gradlew test --no-daemon --tests '*LaunchPaidPromotionIntegrationTest.normalRenewalRequiresSeparateConsentOnlyWithinTheLastThirtyDays' --tests '*RedisPasswordConfigurationTest' --tests '*PublicPricingIntegrationTest' --tests '*FlatRateQuoteIntegrationTest' --tests '*BlockedChargingTest' --tests '*EnterpriseLead*Test'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: isolated-renewal-512f4f4
+          name: isolated-renewal-d28588d
           path: build/renewal-evidence/
           if-no-files-found: error
