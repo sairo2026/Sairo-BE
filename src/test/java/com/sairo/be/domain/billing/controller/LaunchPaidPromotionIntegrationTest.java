@@ -176,8 +176,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private ReconciliationAlertService reconciliationAlerts;
 
   @Autowired
-  @Qualifier("billingKeyCipher")
-  private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
 
   @DynamicPropertySource
   static void enableLaunchPaidPromotion(DynamicPropertyRegistry properties) {
@@ -403,6 +402,49 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
             count(
                 "SELECT count(*) FROM subscription WHERE id = ? AND status = 'ENDED'",
                 office.subscriptionId()))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void anAuthorizedNormalInvoiceCanBeRetriedWithAReplacementCard() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    contractAndConsent(office, PlanCode.PERSONAL);
+    firstPayment(principal);
+    Instant freeEnd = currentPeriodEnd(office.subscriptionId());
+    offsetClock.advanceTo(freeEnd.minus(7, ChronoUnit.DAYS));
+    PromotionStatus renewal = promotions.status(principal, null);
+    promotions.consent(principal, consentRequest(renewal), "lpp-renew-then-replace-card");
+
+    offsetClock.advanceTo(freeEnd.plusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    billingJob.runRenewals(offsetClock.instant());
+    Long invoiceId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM billing_invoice WHERE subscription_id = ? AND status = 'FAILED'",
+            Long.class,
+            office.subscriptionId());
+    assertThat(invoiceId).isNotNull();
+    assertThat(paymentGateway.charges()).hasSize(2);
+
+    offsetClock.advanceTo(freeEnd.plusSeconds(60));
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET billing_key_registered_at = ?, billing_key_encrypted = ?"
+            + " WHERE office_id = ?",
+        Timestamp.from(offsetClock.instant()),
+        billingKeyCipher.encrypt("synthetic-replacement-key"),
+        principal.officeId());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    chargeService.charge(invoiceId);
+
+    assertThat(paymentGateway.charges()).hasSize(3);
+    assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39000);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE id = ? AND status = 'PAID'", invoiceId))
         .isEqualTo(1);
   }
 

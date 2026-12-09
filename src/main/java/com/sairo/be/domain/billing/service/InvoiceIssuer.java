@@ -63,6 +63,11 @@ public class InvoiceIssuer {
     return queryRepository.launchRenewalConsentMissing(officeId, periodStart);
   }
 
+  public boolean launchRenewalInvoiceProofMissing(BillingInvoice invoice) {
+    return queryRepository.launchRenewalInvoiceProofMissing(
+        invoice.getOfficeId(), invoice.getBillingPeriodStart(), invoice.getPurchaseConsentId());
+  }
+
   boolean subscriptionChargeRouteExists(Subscription subscription) {
     return queryRepository.hasFlatRateContract(subscription.getOfficeId())
         || context.legacyPurchaseAvailable(subscription);
@@ -168,6 +173,8 @@ public class InvoiceIssuer {
         consentChecker.findValid(subscription.getId(), amount);
     if (consent.isEmpty()
         || !queryRepository.flatRatePaidConsentChargeable(consent.get().getId())
+        || queryRepository.launchRenewalInvoiceProofMissing(
+            officeId, periodStart, consent.get().getId())
         || promotionRepository
             .conversionBoundary(subscription.getId())
             .filter(boundary -> !consent.get().getRecordedAt().isAfter(boundary))

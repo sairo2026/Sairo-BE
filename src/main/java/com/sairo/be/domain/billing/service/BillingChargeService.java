@@ -353,8 +353,10 @@ public class BillingChargeService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())
-        && queryRepository.launchRenewalConsentMissing(
-            invoice.getOfficeId(), invoice.getBillingPeriodStart())) {
+        && queryRepository.launchRenewalInvoiceProofMissing(
+            invoice.getOfficeId(),
+            invoice.getBillingPeriodStart(),
+            invoice.getPurchaseConsentId())) {
       throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
     }
     requireSupportedPgAmount(invoice.getAmount());

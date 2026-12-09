@@ -571,16 +571,16 @@ public class BillingJobService {
                 return ChargeStart.NOT_CHARGED;
               }
               Instant periodStart = subscription.getCurrentPeriodEnd();
-              if (invoiceIssuer.launchRenewalConsentMissing(
-                  subscription.getOfficeId(), periodStart)) {
-                endWithoutRenewalConsent(subscription, periodStart);
-                noticeDispatcher.renewalNotProcessedNoConsent(subscription.getOfficeId());
-                return ChargeStart.NOT_CHARGED;
-              }
               Optional<BillingInvoice> issued =
                   invoiceRepository.findBySubscriptionIdAndBillingPeriodStart(
                       subscriptionId, periodStart);
               if (issued.isPresent()) {
+                if (issued.get().isUnpaid()
+                    && invoiceIssuer.launchRenewalInvoiceProofMissing(issued.get())) {
+                  endWithoutRenewalConsent(subscription, periodStart);
+                  noticeDispatcher.renewalNotProcessedNoConsent(subscription.getOfficeId());
+                  return ChargeStart.NOT_CHARGED;
+                }
                 if (issued.get().getStatus() == InvoiceStatus.UNBILLED
                     && invoiceIssuer.flatRateConsentMissing(subscription)) {
                   pastDueWithoutConsent(subscription, periodStart);
@@ -592,6 +592,12 @@ public class BillingJobService {
                   return ChargeStart.PAYMENT_METHOD_REQUIRED;
                 }
                 return ChargeStart.of(resumableInvoiceId(issued.get()));
+              }
+              if (invoiceIssuer.launchRenewalConsentMissing(
+                  subscription.getOfficeId(), periodStart)) {
+                endWithoutRenewalConsent(subscription, periodStart);
+                noticeDispatcher.renewalNotProcessedNoConsent(subscription.getOfficeId());
+                return ChargeStart.NOT_CHARGED;
               }
               if (endsWithoutPriceConsent(subscription, periodStart, now)) {
                 return ChargeStart.NOT_CHARGED;
