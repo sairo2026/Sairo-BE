@@ -1933,7 +1933,7 @@ class DeployScriptTests(unittest.TestCase):
         self.set_healthy(OLD_TAG)
         recovery = self.run_deploy()
         self.assertEqual(recovery.returncode, 1)
-        self.assertIn("automatic rollback", recovery.stderr)
+        self.assertIn("no usable rollback target for api-ops", recovery.stderr)
         self.assertIn("cannot serve the database runtime schema", recovery.stderr)
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(starts)
