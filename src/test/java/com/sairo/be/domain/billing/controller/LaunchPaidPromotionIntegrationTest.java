@@ -390,6 +390,17 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     PromotionStatus opens = promotions.status(principal, null);
     assertThat(opens.reconsentRequired()).isTrue();
     assertThat(opens.schedule().renewalConsentRecorded()).isFalse();
+    MockHttpSession cancellationSession = new MockHttpSession();
+    stepUpState.grant(cancellationSession);
+    cancellationService.cancel(principal, cancellationSession);
+    billingJob.runLaunchRenewalNotices(offsetClock.instant());
+    assertThat(
+            count(
+                "SELECT count(*) FROM system_job_run WHERE office_id = ?"
+                    + " AND job_name = 'billing-launch-renewal-consent-notice'",
+                principal.officeId()))
+        .isZero();
+    cancellationService.withdraw(principal);
     billingJob.runLaunchRenewalNotices(offsetClock.instant());
     billingJob.runLaunchRenewalNotices(offsetClock.instant());
     assertThat(
