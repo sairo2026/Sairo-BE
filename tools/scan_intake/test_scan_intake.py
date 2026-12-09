@@ -246,7 +246,9 @@ with intake.lock_workspace(work), intake.initialize(work / 'intake.sqlite3') as 
         self.assertEqual(0, self.connection.execute("SELECT count(*) FROM page_checkpoint").fetchone()[0])
 
     def test_second_process_cannot_scan_the_same_workspace(self):
-        self.image_file("001.png")
+        image = self.image_file("001.png")
+        stable_time = time.time() - 5
+        os.utime(image, (stable_time, stable_time))
         command = [
             sys.executable, str(Path(intake.__file__).resolve()),
             "--source", str(self.source), "--work", str(self.work),
