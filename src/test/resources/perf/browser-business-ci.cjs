@@ -24,10 +24,17 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
   try {
     const page = await context.newPage();
     const initialPropertyRequests = [];
+    const propertyFlightRequests = [];
     const recordInitialPropertyRequest = request => {
       const url = new URL(request.url());
-      if (request.method() === "GET" && url.origin === origin && url.pathname === "/api/properties") {
+      if (request.method() !== "GET" || url.origin !== origin) return;
+      if (url.pathname === "/api/properties") {
         initialPropertyRequests.push({ request, observedAt: Date.now() });
+      }
+      if (url.pathname === "/properties" && url.searchParams.has("_rsc")) {
+        const prefetch = request.headers()["next-router-prefetch"];
+        const prefetchHeader = prefetch === undefined ? "absent" : prefetch === "1" ? "1" : "other";
+        propertyFlightRequests.push({ request, observedAt: Date.now(), prefetchHeader });
       }
     };
     page.on("request", recordInitialPropertyRequest);
@@ -348,6 +355,11 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
             return { startMs: +((requestStart > 0 ? requestStart : observedAt) - measured.firstClickEpochMs).toFixed(1),
               browserTiming: requestStart > 0 };
           });
+          outcome.propertyFlightRequestMarkers = propertyFlightRequests.map(({ request, observedAt, prefetchHeader }) => {
+            const requestStart = request.timing().startTime;
+            return { startMs: +((requestStart > 0 ? requestStart : observedAt) - measured.firstClickEpochMs).toFixed(1),
+              browserTiming: requestStart > 0, prefetchHeader };
+          });
         }
         outcome.networkRequestObserved = Boolean(apiResponse);
         if (apiResponse) {
@@ -365,7 +377,10 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
     const routes = ["properties", "customers"];
     diagnostic.stage = "업무 화면 예열";
     for (const name of routes) {
-      if (name === "customers") initialPropertyRequests.length = 0;
+      if (name === "customers") {
+        initialPropertyRequests.length = 0;
+        propertyFlightRequests.length = 0;
+      }
       await page.goto(origin + "/" + name, { waitUntil: "domcontentloaded", timeout: 45000 });
       diagnostic.destination = new URL(page.url()).pathname;
       await page.getByRole("table", { name: ui[name].table })
