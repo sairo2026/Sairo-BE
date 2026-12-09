@@ -905,9 +905,7 @@ class ScalePerformanceTest {
                   "mixed.large.property.selective",
                   "LIST",
                   200,
-                  i ->
-                      as("/api/properties", ownerLarge)
-                          .param("keyword", "가상매물 1-" + (9990 + i))));
+                  i -> as("/api/properties", ownerLarge).param("keyword", "가상매물 1-" + (9990 + i))));
           if (!passed) {
             throw new AssertionError("혼합 부하 SLO 미충족");
           }
