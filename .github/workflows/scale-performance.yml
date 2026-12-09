@@ -38,6 +38,12 @@ on:
         required: false
         type: boolean
         default: false
+      parallel_workers_per_gather:
+        description: "격리 PostgreSQL의 쿼리별 병렬 워커 상한"
+        type: choice
+        options: ["2", "0"]
+        default: "2"
+
       import_rows:
         required: false
         default: "10000"
@@ -75,7 +81,7 @@ jobs:
 
     env:
       MODE: ${{ inputs.mode || 'baseline-and-current' }}
-      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/sairo?options=-c%20statement_timeout=20000
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/sairo?options=-c%20statement_timeout=20000%20-c%20max_parallel_workers_per_gather=${{ inputs.parallel_workers_per_gather }}
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: ""
       REDIS_HOST: localhost
