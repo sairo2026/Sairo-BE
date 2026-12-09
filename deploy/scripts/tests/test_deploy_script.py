@@ -686,6 +686,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=", lines)
+        self.assertIn("SAIRO_BILLING_LEGACY_PURCHASE_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=", lines)
 
     def test_launch_paid_promotion_test_offices_are_delivered_without_opening_the_switch(self):
@@ -700,6 +701,27 @@ class DeployScriptTests(unittest.TestCase):
         lines = self.read_env_lines()
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=12,7", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=false", lines)
+
+    def test_live_billing_is_closed_when_only_promotion_test_offices_are_configured(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "launchPaidPromotionTestOfficeIds": [4]}
+        )
+        result = self.run_deploy(NEW_TAG)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS=", lines)
+
+    def test_live_billing_rejects_simultaneous_public_and_trial_scopes(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "publicLiveBillingEnabled": True, "liveBillingTestOfficeIds": [4]},
+        )
+        result = self.run_deploy(NEW_TAG)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("publicLiveBillingEnabled conflicts with liveBillingTestOfficeIds", result.stderr)
 
     def test_launch_paid_promotion_test_offices_reject_invalid_values(self):
         for value in ("12", [0], [-1], [1.5], ["7"], [True], list(range(1, 22))):
@@ -729,6 +751,7 @@ class DeployScriptTests(unittest.TestCase):
                 "flatRatePaidConversionEnabled": True,
                 "flatRateGeneralFirstPaidEnabled": True,
                 "launchPaidPromotionEnabled": True,
+                "legacyPurchaseEnabled": True,
                 "launchPromotionServiceAvailableAt": "2026-12-07T00:00:00Z",
             },
         )
@@ -745,6 +768,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=true", lines)
+        self.assertIn("SAIRO_BILLING_LEGACY_PURCHASE_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_CHARGING_STARTED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=2026-12-07T00:00:00Z", lines)
 
@@ -755,6 +779,7 @@ class DeployScriptTests(unittest.TestCase):
             ("flatRatePaidConversionEnabled", "true", "flatRatePaidConversionEnabled must be a boolean"),
             ("flatRateGeneralFirstPaidEnabled", "true", "flatRateGeneralFirstPaidEnabled must be a boolean"),
             ("launchPaidPromotionEnabled", "true", "launchPaidPromotionEnabled must be a boolean"),
+            ("legacyPurchaseEnabled", "true", "legacyPurchaseEnabled must be a boolean"),
             ("launchPromotionServiceAvailableAt", True, "must be a UTC instant"),
         )
         for field, value, message in cases:

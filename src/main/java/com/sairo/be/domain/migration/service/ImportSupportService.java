@@ -152,6 +152,7 @@ public class ImportSupportService {
   @Transactional
   public ImportSupportQuoteAcceptResponse acceptQuote(StaffPrincipal principal, Long requestId) {
     requirePaymentEnabled();
+    liveChargingGuard.requireOfficeAllowed(principal.officeId());
     ImportSupportRequest request = lock(principal, requestId);
     if (request.getStatus() == ImportSupportStatus.ACCEPTED) {
       return ImportSupportMapper.toQuoteAccept(request);
@@ -164,7 +165,7 @@ public class ImportSupportService {
   public ImportSupportPaymentConfirmResponse confirmPayment(
       StaffPrincipal principal, Long requestId, JsonNode body) {
     requirePaymentEnabled();
-    liveChargingGuard.requireChargeAllowed();
+    liveChargingGuard.requireChargeAllowed(principal.officeId());
     ImportSupportPaymentConfirmRequest command = ImportSupportRequestParser.paymentConfirm(body);
     ImportSupportRequest request = lock(principal, requestId);
     if (request.getStatus() != ImportSupportStatus.ACCEPTED) {
