@@ -228,6 +228,22 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
           const state = { clickAt: null, result: null, pending: false, documentTime: performance.timeOrigin };
           const longTasks = [];
           const longFrames = [];
+          const shell = captureFrames ? [
+            { name: "navigation", selector: 'nav[aria-label="주요 메뉴"]' },
+            { name: "main", selector: "main" },
+          ].map(item => {
+            const initial = document.querySelector(item.selector);
+            return { ...item, initial, last: initial, replacements: 0, missingSnapshots: 0 };
+          }) : [];
+          function recordShell() {
+            if (state.clickAt === null) return;
+            for (const item of shell) {
+              const current = document.querySelector(item.selector);
+              if (!current && item.last) item.missingSnapshots++;
+              if (current && current !== item.last && current !== item.initial) item.replacements++;
+              item.last = current;
+            }
+          }
           const frameObserver = captureFrames && PerformanceObserver.supportedEntryTypes.includes("long-animation-frame")
             ? new PerformanceObserver(entries => longFrames.push(...entries.getEntries()))
             : null;
@@ -263,6 +279,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
             requestAnimationFrame(() => requestAnimationFrame(() => {
               const paintedAt = performance.now();
               const startedAt = state.clickAt;
+              recordShell();
               const beforeClick = captureFrames
                 ? performance.getEntriesByType("resource")
                     .filter(entry => entry.responseEnd <= startedAt)
@@ -322,11 +339,19 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
                 resources,
                 scriptTiming,
                 beforeClick,
+                shell: shell.map(item => ({
+                  name: item.name, initiallyPresent: Boolean(item.initial),
+                  presentAtPaint: Boolean(item.last), sameNode: Boolean(item.initial && item.initial === item.last),
+                  replacements: item.replacements, missingSnapshots: item.missingSnapshots,
+                })),
               };
               stop();
             }));
           }
-          const changes = new MutationObserver(firstUsableRow);
+          const changes = new MutationObserver(() => {
+            recordShell();
+            firstUsableRow();
+          });
           changes.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-busy", "href"] });
           document.addEventListener("click", onClick, true);
           window.__sairoNavProbe = { ...state, state, stop };
@@ -347,6 +372,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
         outcome.resources = measured.resources;
         outcome.scriptTiming = measured.scriptTiming;
         outcome.beforeClick = measured.beforeClick;
+        outcome.shell = measured.shell;
         outcome.networkRequestObserved = Boolean(apiResponse);
         if (apiResponse) {
           outcome.http = apiResponse.status();
