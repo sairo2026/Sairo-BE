@@ -68,7 +68,7 @@ jobs:
       - name: Run quality checks and tests
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin e01f913b330411834e3fe985be5ca9e7d4489914
+          git fetch --no-tags --depth=1 origin dd11e70834746ebde2f9ccb4e4e0e4af5adda0db
           git diff --exit-code FETCH_HEAD HEAD -- src/main deploy Dockerfile .dockerignore build.gradle settings.gradle gradle gradlew gradlew.bat
           (cd browser-frontend && exec node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3100) > "$RUNNER_TEMP/pilot-next.log" 2>&1 &
           next_pid=$!
