@@ -425,6 +425,17 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         .isEqualTo(1);
     String evidence = System.getenv("SAIRO_RENEWAL_EVIDENCE");
     if (evidence != null) {
+      Instant authenticatedAt = offsetClock.instant();
+      Cookie clockSession =
+          sessions.cookie(sessions.createMemberSession(principal, authenticatedAt, authenticatedAt));
+      var currentRequest =
+          mockMvc
+              .perform(get("/api/subscriptions/current").cookie(clockSession))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.status").value("ENDED"))
+              .andExpect(jsonPath("$.canRetryPayment").value(false))
+              .andExpect(jsonPath("$.outstandingAmount").value(0))
+              .andReturn();
       Path output = Path.of(evidence).toAbsolutePath();
       Files.createDirectories(output.getParent());
       objectMapper
@@ -436,6 +447,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                   "windowOpen", opens,
                   "windowExpired", expired,
                   "afterScheduler", promotions.status(principal, null),
+                  "currentSubscriptionAfterScheduler", json(currentRequest),
                   "approvedStubCharges", paymentGateway.charges().size(),
                   "invoiceCount", count("SELECT count(*) FROM billing_invoice"),
                   "expiredConsentError", "CONSENT_TERMS_MISMATCH"));
