@@ -1,6 +1,6 @@
 """사무소가 선택한 폴더의 스캔 작업을 로컬에서 접수하고 페이지별 검수 자료를 만든다."""
 from collections import Counter
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import argparse
 import atexit
 import hashlib
@@ -51,6 +51,12 @@ def initialize(database):
             flags TEXT NOT NULL, content TEXT NOT NULL,
             PRIMARY KEY(document_digest, number)
         );
+        CREATE TABLE IF NOT EXISTS page_checkpoint (
+            document_digest TEXT NOT NULL, engine TEXT NOT NULL, scope TEXT NOT NULL,
+            number INTEGER NOT NULL, content_hash TEXT, state TEXT NOT NULL,
+            flags TEXT NOT NULL, content TEXT NOT NULL,
+            PRIMARY KEY(document_digest, engine, scope, number)
+        );
     """)
     return conn
 
@@ -58,6 +64,27 @@ def initialize(database):
 def file_info(path):
     stat = path.stat()
     return stat.st_size, stat.st_mtime_ns
+
+
+@contextmanager
+def lock_workspace(work):
+    lock = work / ".intake.lock"
+    if lock.is_symlink():
+        raise ValueError("작업 잠금 파일은 심볼릭 링크일 수 없습니다.")
+    with lock.open("a+b") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise ValueError("이 작업 폴더를 다른 실행에서 사용 중이거나 잠글 수 없습니다.") from error
+        yield
 
 
 def file_digest(path):
@@ -274,44 +301,67 @@ def consume(conn, path, engine, scratch_root, retry_failed=False):
             conn.execute("INSERT OR REPLACE INTO source VALUES (?,?)", (path.name, digest))
         return "KNOWN"
     suffix = path.suffix.lower()
+    scope = f"v1:{suffix}:{'retry' if selected is not None else 'full'}"
+    checkpoint_key = (digest, engine, scope)
     state, error = "TABULAR_CANDIDATE", None
-    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", dir=scratch_root) as staged:
+    if suffix == ".pdf" or suffix in IMAGE_TYPES:
         try:
-            if suffix not in {".csv", ".xls", ".xlsx"}:
-                review_size = 0
-                with tempfile.TemporaryDirectory(prefix="page-", dir=scratch_root) as temp:
-                    for number, page_hash, page_state, flags, content in pages(
-                            path, engine, Path(temp), selected):
-                        encoded_content = json.dumps(content, ensure_ascii=False)
-                        review_size += len(encoded_content)
-                        if review_size > MAX_DOCUMENT_REVIEW_CHARACTERS:
-                            raise ValueError("문서별 검수 자료 한도")
-                        row = (digest, number, page_hash, page_state, json.dumps(flags), encoded_content)
-                        staged.write(json.dumps(row, ensure_ascii=False) + "\n")
-                state = "PAGE_REVIEW"
+            with tempfile.TemporaryDirectory(prefix="page-", dir=scratch_root) as temp:
+                directory = Path(temp)
+                snapshot = directory / f"source{suffix}"
+                shutil.copyfile(path, snapshot)
+                if digest != file_digest(snapshot):
+                    return "STILL_WRITING"
+                checkpoints = conn.execute(
+                    """SELECT number, length(content) FROM page_checkpoint
+                       WHERE document_digest=? AND engine=? AND scope=?""", checkpoint_key,
+                ).fetchall()
+                completed = {row[0] for row in checkpoints}
+                review_size = sum(row[1] for row in checkpoints)
+                pending = selected
+                if completed:
+                    wanted = selected if selected is not None else range(1, MAX_PAGE_COUNT + 1)
+                    pending = set(wanted) - completed
+                for number, page_hash, page_state, flags, content in pages(snapshot, engine, directory, pending):
+                    encoded_content = json.dumps(content, ensure_ascii=False)
+                    review_size += len(encoded_content)
+                    if review_size > MAX_DOCUMENT_REVIEW_CHARACTERS:
+                        raise ValueError("문서별 검수 자료 한도")
+                    with conn:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO page_checkpoint VALUES (?,?,?,?,?,?,?,?)",
+                            (*checkpoint_key, number, page_hash, page_state, json.dumps(flags), encoded_content),
+                        )
+            state = "PAGE_REVIEW"
         except Exception as exc:
             state, error = "FAILED", type(exc).__name__
-        if before != file_info(path) or digest != file_digest(path):
-            return "STILL_WRITING"
-        if existing is not None and existing["state"] != "FAILED" and state == "FAILED":
-            return "RETRY_FAILED"
-        with conn:
+    if before != file_info(path) or digest != file_digest(path):
+        return "STILL_WRITING"
+    if existing is not None and existing["state"] != "FAILED" and state == "FAILED":
+        return "RETRY_FAILED"
+    with conn:
+        conn.execute(
+            """INSERT INTO document VALUES (?,?,?,?,?,?)
+               ON CONFLICT(digest) DO UPDATE SET format=excluded.format, state=excluded.state,
+                 error=excluded.error, engine=excluded.engine, updated_at=excluded.updated_at""",
+            (digest, suffix, state, error, engine, int(time.time())),
+        )
+        conn.execute("INSERT OR REPLACE INTO source VALUES (?,?)", (path.name, digest))
+        if selected is None:
+            conn.execute("DELETE FROM page WHERE document_digest=?", (digest,))
+        if state == "PAGE_REVIEW":
             conn.execute(
-                """INSERT INTO document VALUES (?,?,?,?,?,?)
-                   ON CONFLICT(digest) DO UPDATE SET format=excluded.format, state=excluded.state,
-                     error=excluded.error, engine=excluded.engine, updated_at=excluded.updated_at""",
-                (digest, suffix, state, error, engine, int(time.time())),
+                """INSERT INTO page
+                   SELECT document_digest, number, content_hash, state, flags, content
+                   FROM page_checkpoint WHERE document_digest=? AND engine=? AND scope=?
+                   ON CONFLICT(document_digest,number) DO UPDATE SET content_hash=excluded.content_hash,
+                       state=excluded.state,flags=excluded.flags,content=excluded.content""",
+                checkpoint_key,
             )
-            conn.execute("INSERT OR REPLACE INTO source VALUES (?,?)", (path.name, digest))
-            if selected is None:
-                conn.execute("DELETE FROM page WHERE document_digest=?", (digest,))
-            if state == "PAGE_REVIEW":
-                staged.seek(0)
-                conn.executemany("""INSERT INTO page VALUES (?,?,?,?,?,?)
-                    ON CONFLICT(document_digest,number) DO UPDATE SET content_hash=excluded.content_hash,
-                        state=excluded.state,flags=excluded.flags,content=excluded.content""",
-                    (json.loads(line) for line in staged),
-                )
+            conn.execute(
+                "DELETE FROM page_checkpoint WHERE document_digest=? AND engine=? AND scope=?",
+                checkpoint_key,
+            )
     return state
 
 
@@ -441,7 +491,7 @@ def main():
         review = work / name
         if review.exists() or review.is_symlink():
             parser.error("기존 검수 파일 이름은 사용할 수 없습니다.")
-    with initialize(work / "intake.sqlite3") as conn:
+    with lock_workspace(work), initialize(work / "intake.sqlite3") as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS intake_scope (source_root TEXT PRIMARY KEY)")
         existing = conn.execute("SELECT source_root FROM intake_scope").fetchone()
         if existing is not None and existing["source_root"] != os.path.normcase(str(source)):

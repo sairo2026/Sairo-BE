@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -203,6 +204,46 @@ class LocalScanIntakeTest(unittest.TestCase):
         self.assertEqual("FAILED", state)
         self.assertEqual({"MemoryError": 1}, intake.summary(self.connection, None)["document_errors"])
         self.assertEqual([], self.connection.execute("SELECT number FROM page").fetchall())
+
+    def test_restart_resumes_same_document_after_process_exit(self):
+        path = self.source / "three-pages.tif"
+        frames = [Image.new("RGB", (180, 140), color) for color in ("white", "gray", "black")]
+        frames[0].save(path, save_all=True, append_images=frames[1:])
+        child = """
+import os
+import sys
+from pathlib import Path
+import scan_intake as intake
+
+source, work = map(Path, sys.argv[1:])
+read_pages = intake.pages
+def exit_before_second(*args):
+    for page in read_pages(*args):
+        if page[0] == 2:
+            os._exit(23)
+        yield page
+intake.pages = exit_before_second
+with intake.lock_workspace(work), intake.initialize(work / 'intake.sqlite3') as conn:
+    intake.consume(conn, source, 'none', work)
+"""
+        worker = subprocess.run(
+            [sys.executable, "-c", child, str(path), str(self.work)],
+            cwd=Path(intake.__file__).parent, capture_output=True, timeout=15,
+        )
+        self.assertEqual(23, worker.returncode, worker.stderr.decode(errors="replace"))
+        checkpoint = self.connection.execute(
+            "SELECT document_digest, number FROM page_checkpoint"
+        ).fetchone()
+        self.assertEqual((intake.file_digest(path), 1), tuple(checkpoint))
+        self.assertEqual([], self.connection.execute("SELECT number FROM page").fetchall())
+        with intake.lock_workspace(self.work):
+            with patch.object(intake, "pages", wraps=intake.pages) as read_pages:
+                self.assertEqual("PAGE_REVIEW", intake.consume(self.connection, path, "none", self.work))
+                self.assertNotIn(1, read_pages.call_args.args[-1])
+        self.assertEqual([1, 2, 3], [row[0] for row in self.connection.execute(
+            "SELECT number FROM page ORDER BY number"
+        )])
+        self.assertEqual(0, self.connection.execute("SELECT count(*) FROM page_checkpoint").fetchone()[0])
 
 
 if __name__ == "__main__":
