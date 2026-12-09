@@ -171,6 +171,21 @@ jobs:
               --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish'
           fi
 
+      - name: Record FE build route and client reference manifests
+        if: always()
+        working-directory: browser-frontend
+        run: |
+          manifests="$GITHUB_WORKSPACE/build/perf-results-current/fe-manifests"
+          mkdir -p "$manifests"
+          for name in build-manifest.json app-build-manifest.json; do
+            if [[ -f ".next/$name" ]]; then cp -- ".next/$name" "$manifests/"; fi
+          done
+          if [[ -d .next/server/app ]]; then
+            find .next/server/app -type f \( -path '*/properties/page_client-reference-manifest.js' \
+              -o -path '*/customers/page_client-reference-manifest.js' \) \
+              -exec cp --parents -t "$manifests" -- {} +
+          fi
+
       - name: Table and index sizes
         if: always()
         run: |
