@@ -109,17 +109,21 @@ class V13UpgradeTest {
       assertThat(count(conn, "SELECT count(*) FROM enterprise_lead_notification")).isZero();
 
       sql.execute(Files.readString(Path.of("deploy/db-runtime/apply-v65.sql")));
-      assertThat(
-              text(
-                  conn,
-                  """
-                  SELECT concat_ws(':',
-                       has_table_privilege('sairo_member_runtime', 'enterprise_lead_notification', 'INSERT'),
-                       has_table_privilege('sairo_member_runtime', 'enterprise_lead_notification', 'SELECT'),
-                       has_table_privilege('sairo_operator_runtime', 'enterprise_lead_notification', 'UPDATE'),
-                       has_table_privilege('sairo_operator_runtime', 'enterprise_lead_notification', 'INSERT'))
-                  """))
-          .isEqualTo("true:false:true:false");
+      try (ResultSet privileges =
+          sql.executeQuery(
+              """
+              SELECT
+                has_table_privilege('sairo_member_runtime', 'enterprise_lead_notification', 'INSERT'),
+                has_table_privilege('sairo_member_runtime', 'enterprise_lead_notification', 'SELECT'),
+                has_table_privilege('sairo_operator_runtime', 'enterprise_lead_notification', 'UPDATE'),
+                has_table_privilege('sairo_operator_runtime', 'enterprise_lead_notification', 'INSERT')
+              """)) {
+        assertThat(privileges.next()).isTrue();
+        assertThat(privileges.getBoolean(1)).isTrue();
+        assertThat(privileges.getBoolean(2)).isFalse();
+        assertThat(privileges.getBoolean(3)).isTrue();
+        assertThat(privileges.getBoolean(4)).isFalse();
+      }
 
       Flyway previous =
           Flyway.configure()
