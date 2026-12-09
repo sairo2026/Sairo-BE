@@ -437,6 +437,13 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         Timestamp.from(offsetClock.instant()),
         billingKeyCipher.encrypt("synthetic-replacement-key"),
         principal.officeId());
+    jdbcTemplate.update(
+        "UPDATE office_membership SET role = 'DEPUTY' WHERE id = ?", principal.membershipId());
+    assertBusiness(() -> chargeService.charge(invoiceId), ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertThat(paymentGateway.charges()).hasSize(2);
+    jdbcTemplate.update(
+        "UPDATE office_membership SET role = 'OWNER' WHERE id = ?", principal.membershipId());
+
     paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
     chargeService.charge(invoiceId);
 

@@ -525,16 +525,17 @@ public class BillingQueryRepository {
                     SELECT FROM billing_launch_paid_promotion_benefit b
                     JOIN billing_flat_rate_paid_consent c
                       ON c.contract_id = b.contract_id AND c.office_id = b.office_id
-                    LEFT JOIN billing_customer card ON card.office_id = c.office_id
+                    JOIN billing_customer card ON card.office_id = c.office_id
                     JOIN office_membership m
                       ON m.id = c.consented_by_membership_id AND m.office_id = c.office_id
                     WHERE b.contract_id = :contract
+                      AND m.user_id = c.consented_by_user_id
+                      AND m.role = 'OWNER' AND m.status = 'APPROVED'
+                      AND card.billing_key_encrypted IS NOT NULL
+                      AND card.billing_key_pg_environment = c.billing_key_environment
                       AND (
                         c.purchase_consent_id = CAST(:invoiceConsent AS bigint)
                         OR (CAST(:invoiceConsent AS bigint) IS NULL
-                            AND m.role = 'OWNER' AND m.status = 'APPROVED'
-                            AND card.billing_key_encrypted IS NOT NULL
-                            AND card.billing_key_pg_environment = c.billing_key_environment
                             AND c.recorded_at >= card.billing_key_registered_at))
                       AND c.recorded_at >= b.free_period_ends_at - INTERVAL '720 hours'
                       AND c.recorded_at < b.free_period_ends_at
