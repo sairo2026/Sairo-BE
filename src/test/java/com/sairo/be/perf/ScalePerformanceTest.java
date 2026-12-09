@@ -14,7 +14,9 @@ import com.sairo.be.global.support.PublicLinkTokenGenerator;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.SessionTestSupport;
 import com.sairo.be.support.SpreadsheetFixtures;
+import com.zaxxer.hikari.HikariDataSource;
 import jakarta.servlet.http.Cookie;
+import java.lang.management.ManagementFactory;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -32,6 +34,8 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.MethodOrderer;
@@ -772,8 +776,8 @@ class ScalePerformanceTest {
           int actions = Math.max(10, ITERATIONS);
           var offices =
               jdbc.queryForList(
-                  "SELECT s.kind, m.office_id, m.id, m.user_id FROM perf_seed_office s"
-                      + " JOIN office_membership m ON m.id = s.first_member_id ORDER BY s.office_id");
+                  "SELECT s.kind, m.office_id, m.id, m.user_id FROM perf_seed_office s JOIN"
+                      + " office_membership m ON m.id = s.first_member_id ORDER BY s.office_id");
           var large =
               offices.stream().filter(m -> "LARGE".equals(m.get("kind"))).findFirst().orElseThrow();
           var other = offices.stream().filter(m -> "MID".equals(m.get("kind"))).toList();
@@ -802,6 +806,22 @@ class ScalePerformanceTest {
               realHttp
                   ? "- 로컬 HTTP 소켓·서블릿 컨테이너·격리 PostgreSQL·Redis 측정. 브라우저와 외부 네트워크 지연은 별도."
                   : "- Spring MockMvc·격리 PostgreSQL·Redis 측정. 브라우저와 실제 네트워크 지연은 별도.");
+          var dbBefore = databaseLoad();
+          var os =
+              ManagementFactory.getPlatformMXBean(com.sun.management.OperatingSystemMXBean.class);
+          long cpuBefore = os.getProcessCpuTime();
+          var pool = dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean();
+          var pendingPeak = new AtomicInteger();
+          var activePeak = new AtomicInteger();
+          var sampler = Executors.newSingleThreadScheduledExecutor();
+          sampler.scheduleAtFixedRate(
+              () -> {
+                pendingPeak.accumulateAndGet(pool.getThreadsAwaitingConnection(), Math::max);
+                activePeak.accumulateAndGet(pool.getActiveConnections(), Math::max);
+              },
+              0,
+              250,
+              TimeUnit.MILLISECONDS);
           long began = System.nanoTime();
           List<MixedSample> samples = new ArrayList<>();
           ExecutorService workers = Executors.newFixedThreadPool(users);
@@ -832,6 +852,7 @@ class ScalePerformanceTest {
             }
           } finally {
             workers.shutdownNow();
+            sampler.shutdownNow();
           }
 
           double seconds = (System.nanoTime() - began) / 1e9;
@@ -851,6 +872,21 @@ class ScalePerformanceTest {
           boolean passed =
               samples.size() == users * actions
                   && (samples.size() - success) < samples.size() * 0.001;
+          var dbAfter = databaseLoad();
+          PerfReport.line(
+              String.format(
+                  "- JVM CPU %.1f초, CPU 수 %d, Hikari 활성 최대 %d개 및 대기 최대 %d개(250ms 표본)",
+                  (os.getProcessCpuTime() - cpuBefore) / 1e9,
+                  Runtime.getRuntime().availableProcessors(),
+                  activePeak.get(),
+                  pendingPeak.get()));
+          PerfReport.line(
+              String.format(
+                  "- PostgreSQL 블록 읽기 %,d, 버퍼 적중 %,d, 임시 기록 %,d바이트, 교착 %d건",
+                  dbAfter.blocksRead() - dbBefore.blocksRead(),
+                  dbAfter.blocksHit() - dbBefore.blocksHit(),
+                  dbAfter.tempBytes() - dbBefore.tempBytes(),
+                  dbAfter.deadlocks() - dbBefore.deadlocks()));
           for (String kind : List.of("목록", "검색", "홈", "등록")) {
             var times =
                 samples.stream()
@@ -912,6 +948,17 @@ class ScalePerformanceTest {
         });
   }
 
+  private record DatabaseLoad(long blocksRead, long blocksHit, long tempBytes, long deadlocks) {}
+
+  private DatabaseLoad databaseLoad() {
+    return jdbc.queryForObject(
+        """
+        SELECT blks_read, blks_hit, temp_bytes, deadlocks
+          FROM pg_stat_database WHERE datname = current_database()
+        """,
+        (rs, row) -> new DatabaseLoad(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4)));
+  }
+
   private static boolean mixedSucceeded(MixedSample sample) {
     return sample.status() == (sample.kind().equals("등록") ? 201 : 200);
   }
@@ -935,10 +982,10 @@ class ScalePerformanceTest {
                   .contentType(MediaType.APPLICATION_JSON)
                   .content(
                       """
-              {"isCorporation":false,"name":"합성등록 %d-%d","managingMembershipId":%d,
-               "dataSource":"합성 계측","processingBasis":"CONSENT","dataPurpose":"성능 시험",
-               "retentionUntil":"%s"}
-              """
+                      {"isCorporation":false,"name":"합성등록 %d-%d","managingMembershipId":%d,
+                       "dataSource":"합성 계측","processingBasis":"CONSENT","dataPurpose":"성능 시험",
+                       "retentionUntil":"%s"}
+                      """
                           .formatted(user, n, memberId, java.time.LocalDate.now().plusYears(2)));
         };
     long started = System.nanoTime();
