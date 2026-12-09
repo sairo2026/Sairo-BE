@@ -249,6 +249,12 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
             const link = event.target instanceof Element ? event.target.closest("a") : null;
             if (link && new URL(link.href).pathname === path && state.clickAt === null) {
               state.clickAt = performance.now();
+              if (recordPreClick) {
+                state.originBeforeClick = {
+                  path: window.location.pathname,
+                  metrics: { ...window.__sairoWorkMetrics },
+                };
+              }
             }
           }
           function firstUsableRow() {
@@ -289,6 +295,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
                 paintProxyMs: +(paintedAt - startedAt).toFixed(1),
                 documentReused: performance.timeOrigin === state.documentTime,
                 firstClickEpochMs: recordPreClick ? performance.timeOrigin + startedAt : undefined,
+                originBeforeClick: state.originBeforeClick,
                 preClickStatic: recordPreClick ? performanceResources
                   .filter(entry => entry.startTime < startedAt && entry.name.startsWith(location.origin + "/_next/static/"))
                   .map(entry => ({ path: new URL(entry.name).pathname,
@@ -324,6 +331,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
         if (recordPreClick) {
           page.off("request", recordInitialPropertyRequest);
           outcome.preClickStatic = measured.preClickStatic;
+          outcome.originBeforeClick = measured.originBeforeClick;
           outcome.initialPropertyListRequests = initialPropertyRequests.map(({ request, observedAt }) => {
             const requestStart = request.timing().startTime;
             return { startMs: +((requestStart > 0 ? requestStart : observedAt) - measured.firstClickEpochMs).toFixed(1),
@@ -346,6 +354,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
     const routes = ["properties", "customers"];
     diagnostic.stage = "업무 화면 예열";
     for (const name of routes) {
+      if (name === "customers") initialPropertyRequests.length = 0;
       await page.goto(origin + "/" + name, { waitUntil: "domcontentloaded", timeout: 45000 });
       diagnostic.destination = new URL(page.url()).pathname;
       await page.getByRole("table", { name: ui[name].table })
