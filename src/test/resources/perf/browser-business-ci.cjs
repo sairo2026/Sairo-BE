@@ -276,9 +276,12 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
                           ? "other-api"
                           : "other";
                   return {
-                    type, startMs: +(entry.startTime - startedAt).toFixed(1),
+                    type, initiatorType: entry.initiatorType,
+                    startMs: +(entry.startTime - startedAt).toFixed(1),
                     endMs: +(entry.responseEnd - startedAt).toFixed(1), bytes: entry.transferSize,
-                    ...(type === "next-asset" && url.origin === location.origin ? { path: url.pathname } : {}),
+                    ...(url.origin === location.origin && (type === "next-asset" ||
+                      url.pathname === path || /^\/api\/[a-z][a-z/-]*$/.test(url.pathname))
+                      ? { path: url.pathname } : {}),
                   };
                 });
               if (frameObserver) longFrames.push(...frameObserver.takeRecords());

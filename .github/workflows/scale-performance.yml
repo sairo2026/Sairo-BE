@@ -181,9 +181,16 @@ jobs:
             if [[ -f ".next/$name" ]]; then cp -- ".next/$name" "$manifests/"; fi
           done
           if [[ -d .next/server/app ]]; then
-            find .next/server/app -type f \( -path '*/properties/page_client-reference-manifest.js' \
-              -o -path '*/customers/page_client-reference-manifest.js' \) \
-              -exec cp --parents -t "$manifests" -- {} +
+            for route in properties customers; do
+              index=0
+              while IFS= read -r -d '' manifest; do
+                cp -- "$manifest" "$manifests/$route-$index-${manifest##*/}"
+                index=$((index + 1))
+              done < <(find .next/server/app -type f \( \
+                -path "*/$route/page_client-reference-manifest.js" \
+                -o -path "*/$route/page/build-manifest.json" \
+                -o -path "*/$route/page/app-build-manifest.json" \) -print0)
+            done
           fi
 
       - name: Table and index sizes
