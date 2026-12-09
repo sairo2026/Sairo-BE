@@ -728,6 +728,10 @@ prepare_runtime_schema_transition() {
   local planned current running pending status
   runtime_schema_allows "${IMAGE_TAG}" || return 1
   planned="$(runtime_schema_through "${IMAGE_TAG}")"
+  if [ "${planned}" -gt 0 ] && [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" != "1" ]; then
+    echo "[deploy] this runtime schema upgrade requires the default SSM installer with runtime schema protection" >&2
+    return 1
+  fi
   if [ "${SPLIT_FLOW}" != "split" ]; then
     [ "${planned}" -eq 0 ] && return 0
     echo "[deploy] this runtime schema upgrade requires separated database roles" >&2

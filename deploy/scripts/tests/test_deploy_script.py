@@ -1894,20 +1894,36 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn('OPERATOR_ARCHIVE_GRANT_PATH = "/api/archive-grants";', resolver)
         self.assertIn('"POST".equals(request.getMethod()) && OPERATOR_ARCHIVE_GRANT_PATH', resolver)
 
+    def test_v68_migration_requires_the_guarded_installer(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("68\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("63\n", encoding="utf-8")
+        (self.deploy_dir / "api-deploy-disabled").touch()
+        for name in ("api", "api-alt", "api-ops"):
+            (self.stub / f"running-{name}").unlink(missing_ok=True)
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": ""})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("requires the default SSM installer", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+        self.assertFalse((self.deploy_dir / "minimum-runtime-schema").exists())
+
     def test_v68_migration_refuses_missing_hold_and_running_old_slots(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("68\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("63\n", encoding="utf-8")
 
-        result = self.run_deploy()
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
         self.assertEqual(result.returncode, 1)
         self.assertIn("migration-only mode", result.stderr)
         self.assertNotIn("run --rm migrate", self.docker_log())
 
         (self.deploy_dir / "api-deploy-disabled").touch()
         self.assertTrue((self.stub / "running-api").is_file())
-        result = self.run_deploy()
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
         self.assertEqual(result.returncode, 1)
         self.assertIn("old API runtime slots are still running", result.stderr)
         self.assertNotIn("run --rm migrate", self.docker_log())
@@ -1924,7 +1940,7 @@ class DeployScriptTests(unittest.TestCase):
         for name in ("api", "api-alt", "api-ops"):
             (self.stub / f"running-{name}").unlink(missing_ok=True)
 
-        migration = self.run_deploy()
+        migration = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
         self.assertEqual(migration.returncode, 0, migration.stderr)
         self.assertEqual(self.read("minimum-runtime-schema"), "68")
         self.assertEqual(self.started(), [])
@@ -1932,7 +1948,7 @@ class DeployScriptTests(unittest.TestCase):
         disabled.unlink()
         (self.stub / "flyway-version").write_text("68\n", encoding="utf-8")
         self.set_healthy(OLD_TAG)
-        recovery = self.run_deploy()
+        recovery = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
         self.assertEqual(recovery.returncode, 1)
         self.assertIn("no usable rollback target for api-ops", recovery.stderr)
         self.assertIn("cannot serve the database runtime schema", recovery.stderr)
@@ -2242,11 +2258,15 @@ class SsmDocumentTests(unittest.TestCase):
     tag, so nothing is deployed.
     """
 
-    def run_install(self, payload):
+    def run_install(self, payload, *, schema_floor=None):
         tmp = Path(tempfile.mkdtemp(prefix="ssm-install-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         installed = tmp / "deploy.sh"
         installed.write_bytes(b"#!/usr/bin/env bash\necho installed-before\n")
+        installed_compose = tmp / "docker-compose.prod.yml"
+        installed_compose.write_bytes(b"previous compose\n")
+        if schema_floor is not None:
+            (tmp / "minimum-runtime-schema").write_text(f"{schema_floor}\n", encoding="utf-8")
         compose = DEPLOY_SCRIPT.parent / "docker-compose.prod.yml"
         commands = [
             line[len("        - "):]
@@ -2259,7 +2279,7 @@ class SsmDocumentTests(unittest.TestCase):
             f'install_dir="{tmp.as_posix()}"' if c.startswith("install_dir=") else c
             for c in commands
         ]
-        commands[-1] = 'echo "WOULD_EXEC ${install_dir}/deploy.sh {{ imageTag }}"'
+        commands[-1] = 'echo "WOULD_EXEC ${install_dir}/deploy.sh {{ imageTag }} ${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}"'
         script = "docker() { return 0; }\n" + "\n".join(commands) + "\n"
         script = (
             script.replace("{{ imageTag }}", NEW_TAG)
@@ -2275,6 +2295,8 @@ class SsmDocumentTests(unittest.TestCase):
             encoding="utf-8",
             timeout=60,
         )
+        if result.returncode != 0:
+            self.assertEqual(installed_compose.read_bytes(), b"previous compose\n")
         return result, installed.read_bytes()
 
     def test_current_deploy_script_is_installed_and_executed(self):
@@ -2285,7 +2307,26 @@ class SsmDocumentTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(installed, payload)
         self.assertIn("WOULD_EXEC", result.stdout)
-        self.assertIn(NEW_TAG, result.stdout)
+        self.assertIn(f"{NEW_TAG} 1", result.stdout)
+
+    def test_schema_floor_rejects_past_deploy_replay_but_allows_guarded_recovery(self):
+        current = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+        previous = current.replace('RUNTIME_SCHEMA_FLOOR_FILE="${COMPOSE_DIR}/minimum-runtime-schema"', "")
+
+        before_v68, _ = self.run_install(previous.encode("utf-8"))
+        self.assertEqual(before_v68.returncode, 0, before_v68.stderr)
+
+        for outdated in (previous, current.replace('runtime_schema_allows "${ROLLBACK_TAG}"', "true")):
+            result, installed = self.run_install(outdated.encode("utf-8"), schema_floor=68)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("runtime schema deployment and rollback guard", result.stderr)
+            self.assertNotIn("WOULD_EXEC", result.stdout)
+            self.assertEqual(installed, b"#!/usr/bin/env bash\necho installed-before\n")
+
+        recovery, installed = self.run_install(current.encode("utf-8"), schema_floor=68)
+        self.assertEqual(recovery.returncode, 0, recovery.stderr)
+        self.assertIn(f"{NEW_TAG} 1", recovery.stdout)
+        self.assertEqual(installed, current.encode("utf-8"))
 
     def test_deploy_script_without_the_consent_guard_is_refused_and_not_installed(self):
         old_style = DEPLOY_SCRIPT.read_text(encoding="utf-8")
