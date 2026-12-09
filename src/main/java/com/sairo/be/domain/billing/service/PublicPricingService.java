@@ -48,7 +48,8 @@ public class PublicPricingService {
       BillingProperties properties,
       Clock clock,
       LaunchOfferService launchOfferService,
-      @Value("${sairo.billing.legacy-public-pricing-enabled:${sairo.billing.legacy-purchase-enabled:true}}")
+      @Value(
+          "${sairo.billing.legacy-public-pricing-enabled:${sairo.billing.legacy-purchase-enabled:true}}")
           boolean legacyPublicPricingEnabled) {
     this.queryRepository = queryRepository;
     this.termsCatalogService = termsCatalogService;

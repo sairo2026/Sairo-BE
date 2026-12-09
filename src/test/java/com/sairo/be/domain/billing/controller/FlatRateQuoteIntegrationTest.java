@@ -45,8 +45,7 @@ class FlatRateQuoteIntegrationTest extends PaymentTestBase {
         .andExpect(header().string("Cache-Control", "no-store"))
         .andExpect(jsonPath("$.published").value(false))
         .andExpect(jsonPath("$.plans").isEmpty());
-    assertError(
-        mockMvc.perform(get(compatibilityPricing)), ErrorCode.PRICE_SCHEDULE_NOT_PUBLISHED);
+    assertError(mockMvc.perform(get(compatibilityPricing)), ErrorCode.PRICE_SCHEDULE_NOT_PUBLISHED);
 
     publish("BUSINESS", 5, 79000, 1, true, false);
     var publishedOffer =
@@ -70,6 +69,7 @@ class FlatRateQuoteIntegrationTest extends PaymentTestBase {
         .andExpect(jsonPath("$.plans[1].planCode").value("TEAM"))
         .andExpect(jsonPath("$.plans[1].baseAmount").value(59_000))
         .andExpect(jsonPath("$.plans[1].maxMembers").value(3))
+        .andExpect(jsonPath("$.plans[2].planCode").value("TEAM"))
         .andExpect(jsonPath("$.plans[2].baseAmount").value(79_000))
         .andExpect(jsonPath("$.plans[2].maxMembers").value(5))
         .andExpect(jsonPath("$.examples.length()").value(5))
