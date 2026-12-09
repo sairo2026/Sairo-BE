@@ -34,7 +34,7 @@ jobs:
       PERF_BROWSER_BE_SHA: dd11e70834746ebde2f9ccb4e4e0e4af5adda0db
       PERF_AB_HARNESS_SHA: 874d359e91c598e036d449bc71f5e7512aa9aed6
       BASE_FE: 86d717b6c64db408c896f4ee83c6af5607cca51c
-      CANDIDATE_FE: c662968340628da79fcd99baac0aea148925788e
+      CANDIDATE_FE: 4a83158360d19774562e0c01de3c7552df3f3dbf
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: ""
       REDIS_HOST: localhost
@@ -69,7 +69,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: sairo2026/Sairo-FE
-          ref: c662968340628da79fcd99baac0aea148925788e
+          ref: 4a83158360d19774562e0c01de3c7552df3f3dbf
           path: frontend-b
           persist-credentials: false
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
@@ -113,7 +113,7 @@ jobs:
           for i in 1 2; do
             variant=b
             export PERF_BROWSER_FE_SHA="$CANDIDATE_FE"
-            if [[ "$i" = 1 ]]; then
+            if [[ "$i" = 2 ]]; then
               variant=a
               export PERF_BROWSER_FE_SHA="$BASE_FE"
             fi
