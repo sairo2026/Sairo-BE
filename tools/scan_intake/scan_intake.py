@@ -1,0 +1,543 @@
+"""사무소가 선택한 폴더의 스캔 작업을 로컬에서 접수하고 페이지별 검수 자료를 만든다."""
+from collections import Counter
+from contextlib import contextmanager, suppress
+import argparse
+import atexit
+import hashlib
+import json
+import os
+import re
+import queue
+import threading
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import time
+import warnings
+from pathlib import Path
+
+from PIL import Image, ImageFilter, ImageOps, ImageStat
+from pypdf import PdfReader
+
+MAX_FILE_BYTES = 80 * 1024**2
+MAX_PAGE_COUNT = 1000
+MAX_PAGE_CHARACTERS = 60_000
+OCR_MAX_DIMENSION = 2400
+MAX_DOCUMENT_REVIEW_CHARACTERS = 20_000_000
+IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
+INPUT_TYPES = IMAGE_TYPES | {".pdf", ".csv", ".xls", ".xlsx"}
+Image.MAX_IMAGE_PIXELS = 25_000_000
+warnings.filterwarnings("error", category=Image.DecompressionBombWarning)
+
+
+def initialize(database):
+    if not database.parent.is_dir():
+        raise ValueError("작업 DB의 기존 상위 폴더를 지정하세요.")
+    conn = sqlite3.connect(database, timeout=5)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS document (
+            digest TEXT PRIMARY KEY, format TEXT NOT NULL, state TEXT NOT NULL,
+            error TEXT, engine TEXT NOT NULL, updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS source (
+            name TEXT PRIMARY KEY, digest TEXT NOT NULL REFERENCES document(digest)
+        );
+        CREATE TABLE IF NOT EXISTS page (
+            document_digest TEXT NOT NULL REFERENCES document(digest),
+            number INTEGER NOT NULL, content_hash TEXT, state TEXT NOT NULL,
+            flags TEXT NOT NULL, content TEXT NOT NULL,
+            PRIMARY KEY(document_digest, number)
+        );
+        CREATE TABLE IF NOT EXISTS page_checkpoint (
+            document_digest TEXT NOT NULL, engine TEXT NOT NULL, scope TEXT NOT NULL,
+            number INTEGER NOT NULL, content_hash TEXT, state TEXT NOT NULL,
+            flags TEXT NOT NULL, content TEXT NOT NULL,
+            PRIMARY KEY(document_digest, engine, scope, number)
+        );
+    """)
+    return conn
+
+
+def file_info(path):
+    stat = path.stat()
+    return stat.st_size, stat.st_mtime_ns
+
+
+class WorkspaceLockError(ValueError):
+    pass
+
+
+@contextmanager
+def lock_workspace(work):
+    lock = work / ".intake.lock"
+    if lock.is_symlink():
+        raise WorkspaceLockError("작업 잠금 파일은 심볼릭 링크일 수 없습니다.")
+    with lock.open("a+b") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise WorkspaceLockError("이 작업 폴더를 다른 실행에서 사용 중이거나 잠글 수 없습니다.") from error
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def file_digest(path):
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def image_review(image):
+    oriented = ImageOps.exif_transpose(image)
+    oriented.thumbnail((OCR_MAX_DIMENSION, OCR_MAX_DIMENSION))
+    gray = oriented.convert("L")
+    inner = gray.crop((2, 2, gray.width - 2, gray.height - 2)) if min(gray.size) > 4 else gray
+    edges = inner.filter(ImageFilter.Kernel(
+        (3, 3), (0, 1, 0, 1, -4, 1, 0, 1, 0), scale=1, offset=128
+    ))
+    if min(edges.size) > 2:
+        edges = edges.crop((1, 1, edges.width - 1, edges.height - 1))
+    flags = []
+    contrast = ImageStat.Stat(inner).stddev[0]
+    if contrast < 8:
+        flags.append("LOW_CONTRAST")
+    if ImageStat.Stat(edges).stddev[0] < 0.16 * max(1, contrast):
+        flags.append("POSSIBLE_BLUR")
+    image_hash = hashlib.sha256(f"{gray.size}".encode("ascii") + gray.tobytes()).hexdigest()
+    return oriented, image_hash, flags
+
+
+
+class OcrEngineError(Exception):
+    def __init__(self, flag):
+        self.flag = flag
+
+
+class OcrProcess:
+    def __init__(self):
+        adapter = Path(__file__).with_name("windows_ocr.ps1")
+        powershell = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        self.responses = queue.Queue()
+        self.process = subprocess.Popen(
+            [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(adapter), "-Server"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="strict", bufsize=1)
+        threading.Thread(target=self.read_responses, daemon=True).start()
+
+    def read_responses(self):
+        try:
+            for line in self.process.stdout:
+                self.responses.put(line)
+        finally:
+            self.responses.put(None)
+
+    def read(self):
+        try:
+            output = self.responses.get(timeout=25)
+        except queue.Empty as error:
+            raise subprocess.TimeoutExpired("local-ocr", 25) from error
+        if output is None:
+            raise OcrEngineError("OCR_PROCESS_EXITED")
+        result = json.loads(output)
+        if not isinstance(result, dict):
+            raise OcrEngineError("OCR_INVALID_RESPONSE")
+        return result
+
+    def close(self):
+        with suppress(OSError):
+            self.process.stdin.close()
+        try:
+            self.process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(timeout=2)
+        self.process.stdout.close()
+
+
+_ocr = None
+
+
+@atexit.register
+def close_ocr():
+    global _ocr
+    worker, _ocr = _ocr, None
+    if worker is not None:
+        worker.close()
+
+
+def windows_ocr(image_path):
+    global _ocr
+    try:
+        if _ocr is None:
+            _ocr = OcrProcess()
+            startup = _ocr.read()
+            if startup == {"error": "OCR_KOREAN_LANGUAGE_MISSING"}:
+                raise OcrEngineError("OCR_KOREAN_LANGUAGE_MISSING")
+            if startup != {"ready": True}:
+                raise OcrEngineError("OCR_PROCESS_START_FAILED")
+        _ocr.process.stdin.write(json.dumps(str(image_path), ensure_ascii=False) + "\n")
+        _ocr.process.stdin.flush()
+        response = _ocr.read()
+    except (OSError, ValueError, subprocess.SubprocessError, OcrEngineError):
+        close_ocr()
+        raise
+    lines = response.get("lines")
+    if not isinstance(lines, list):
+        raise OcrEngineError("OCR_ENGINE_FAILED")
+    return lines
+
+
+def image_result(image, directory, engine):
+    upright, image_hash, flags = image_review(image)
+    if engine == "none":
+        return image_hash, "OCR_REQUIRED", flags, {}
+    image_path = None
+    try:
+        descriptor, scratch_name = tempfile.mkstemp(prefix="ocr-", suffix=".png", dir=directory)
+        image_path = Path(scratch_name)
+        with os.fdopen(descriptor, "wb") as scratch_file:
+            upright.convert("RGB").save(scratch_file, format="PNG")
+        lines = windows_ocr(image_path)
+    except OcrEngineError as error:
+        return image_hash, "OCR_FAILED", [*flags, error.flag], {}
+    except subprocess.TimeoutExpired:
+        return image_hash, "OCR_FAILED", [*flags, "OCR_TIMEOUT"], {}
+    except (OSError, ValueError):
+        return image_hash, "OCR_FAILED", [*flags, "OCR_INPUT_OR_OUTPUT_FAILED"], {}
+    finally:
+        if image_path is not None:
+            image_path.unlink(missing_ok=True)
+    if not lines:
+        return image_hash, "UNREADABLE", flags, {}
+    content = {"engine": "windows-ko", "confidence": None,
+               "image_width": upright.width, "image_height": upright.height, "lines": lines}
+    if len(json.dumps(content, ensure_ascii=False)) > MAX_PAGE_CHARACTERS:
+        return image_hash, "UNREADABLE", [*flags, "OUTPUT_LIMIT"], {}
+    return image_hash, "REVIEW_REQUIRED", flags, content
+
+
+def scanned_pdf_page(path, number, directory, engine):
+    if engine == "none":
+        return None, "OCR_REQUIRED", [], {}
+    renderer = shutil.which("pdftoppm")
+    if renderer is None:
+        return None, "OCR_FAILED", ["PDF_RENDERER_UNAVAILABLE"], {}
+    renderer = Path(renderer).resolve(strict=True)
+    output = directory / f"page-{number}.png"
+    try:
+        subprocess.run(
+            [str(renderer), "-f", str(number), "-l", str(number), "-scale-to",
+             str(OCR_MAX_DIMENSION), "-png", "-singlefile", str(path), str(output.with_suffix(""))],
+            capture_output=True, timeout=25, check=True,
+        )
+        with Image.open(output) as rendered:
+            return image_result(rendered, directory, engine)
+    except (subprocess.SubprocessError, OSError, ValueError, Image.DecompressionBombError,
+            Image.DecompressionBombWarning):
+        return None, "OCR_FAILED", ["RASTERIZATION_FAILED"], {}
+    finally:
+        output.unlink(missing_ok=True)
+
+
+def pages(path, engine, directory, selected):
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        with path.open("rb") as document:
+            pdf = PdfReader(document, strict=True)
+            if pdf.is_encrypted and not pdf.decrypt(""):
+                raise ValueError("PDF 비밀번호 필요")
+            if not 1 <= len(pdf.pages) <= MAX_PAGE_COUNT:
+                raise ValueError("PDF 페이지 한도")
+            for number, page in enumerate(pdf.pages, 1):
+                if selected is not None and number not in selected:
+                    continue
+                text = page.extract_text().strip()
+                if len(text) > MAX_PAGE_CHARACTERS:
+                    yield number, None, "UNREADABLE", ["OUTPUT_LIMIT"], {}
+                elif text and not len(page.images):
+                    yield number, None, "REVIEW_REQUIRED", [], {"engine": "pdf-text", "text": text}
+                else:
+                    image_hash, state, flags, content = scanned_pdf_page(path, number, directory, engine)
+                    if text:
+                        flags.append("IMAGE_WITH_TEXT_LAYER")
+                        content["pdf_text_layer"] = text
+                    yield number, image_hash, state, flags, content
+    elif suffix in IMAGE_TYPES:
+        with Image.open(path, formats=["JPEG", "PNG", "TIFF"]) as source:
+            page_count = getattr(source, "n_frames", 1)
+            if not 1 <= page_count <= MAX_PAGE_COUNT:
+                raise ValueError("이미지 페이지 한도")
+            for number in range(1, page_count + 1):
+                if selected is not None and number not in selected:
+                    continue
+                source.seek(number - 1)
+                yield number, *image_result(source, directory, engine)
+
+
+def consume(conn, path, engine, scratch_root, retry_failed=False):
+    before = file_info(path)
+    if before[0] == 0 or before[0] > MAX_FILE_BYTES:
+        return "FILE_SIZE"
+    digest = file_digest(path)
+    existing = conn.execute("SELECT state,engine FROM document WHERE digest=?", (digest,)).fetchone()
+    selected = None
+    refresh = existing is None or (existing["state"] == "FAILED" and retry_failed) or (
+        engine != "none" and existing["engine"] != engine
+    )
+    if not refresh and retry_failed and engine != "none":
+        selected = {row[0] for row in conn.execute(
+            "SELECT number FROM page WHERE document_digest=? AND state='OCR_FAILED'", (digest,)
+        )}
+        refresh = bool(selected)
+    if not refresh:
+        if before != file_info(path):
+            return "STILL_WRITING"
+        with conn:
+            conn.execute("INSERT OR REPLACE INTO source VALUES (?,?)", (path.name, digest))
+        return "KNOWN"
+    suffix = path.suffix.lower()
+    scope = f"v1:{suffix}:full"
+    if selected is not None:
+        selected_numbers = ",".join(str(number) for number in sorted(selected))
+        selection_hash = hashlib.sha256(selected_numbers.encode("ascii")).hexdigest()
+        scope = f"v1:{suffix}:retry:{selection_hash}"
+    checkpoint_key = (digest, engine, scope)
+    state, error = "TABULAR_CANDIDATE", None
+    if suffix == ".pdf" or suffix in IMAGE_TYPES:
+        try:
+            with tempfile.TemporaryDirectory(prefix="page-", dir=scratch_root) as temp:
+                directory = Path(temp)
+                snapshot = directory / f"source{suffix}"
+                shutil.copyfile(path, snapshot)
+                if digest != file_digest(snapshot):
+                    return "STILL_WRITING"
+                checkpoints = conn.execute(
+                    """SELECT number, length(content) FROM page_checkpoint
+                       WHERE document_digest=? AND engine=? AND scope=?""", checkpoint_key,
+                ).fetchall()
+                completed = {row[0] for row in checkpoints}
+                review_size = sum(row[1] for row in checkpoints)
+                pending = selected
+                if completed:
+                    wanted = selected if selected is not None else range(1, MAX_PAGE_COUNT + 1)
+                    pending = set(wanted) - completed
+                for number, page_hash, page_state, flags, content in pages(snapshot, engine, directory, pending):
+                    encoded_content = json.dumps(content, ensure_ascii=False)
+                    review_size += len(encoded_content)
+                    if review_size > MAX_DOCUMENT_REVIEW_CHARACTERS:
+                        raise ValueError("문서별 검수 자료 한도")
+                    with conn:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO page_checkpoint VALUES (?,?,?,?,?,?,?,?)",
+                            (*checkpoint_key, number, page_hash, page_state, json.dumps(flags), encoded_content),
+                        )
+            state = "PAGE_REVIEW"
+        except Exception as exc:
+            state, error = "FAILED", type(exc).__name__
+    try:
+        unchanged = before == file_info(path) and digest == file_digest(path)
+    except FileNotFoundError:
+        unchanged = False
+    if not unchanged:
+        with conn:
+            conn.execute(
+                "DELETE FROM page_checkpoint WHERE document_digest=? AND engine=? AND scope=?",
+                checkpoint_key,
+            )
+        return "STILL_WRITING"
+    if existing is not None and existing["state"] != "FAILED" and state == "FAILED":
+        return "RETRY_FAILED"
+    with conn:
+        conn.execute(
+            """INSERT INTO document VALUES (?,?,?,?,?,?)
+               ON CONFLICT(digest) DO UPDATE SET format=excluded.format, state=excluded.state,
+                 error=excluded.error, engine=excluded.engine, updated_at=excluded.updated_at""",
+            (digest, suffix, state, error, engine, int(time.time())),
+        )
+        conn.execute("INSERT OR REPLACE INTO source VALUES (?,?)", (path.name, digest))
+        if selected is None:
+            conn.execute("DELETE FROM page WHERE document_digest=?", (digest,))
+        if state == "PAGE_REVIEW":
+            conn.execute(
+                """INSERT INTO page
+                   SELECT document_digest, number, content_hash, state, flags, content
+                   FROM page_checkpoint WHERE document_digest=? AND engine=? AND scope=?
+                   ON CONFLICT(document_digest,number) DO UPDATE SET content_hash=excluded.content_hash,
+                       state=excluded.state,flags=excluded.flags,content=excluded.content""",
+                checkpoint_key,
+            )
+            conn.execute(
+                "DELETE FROM page_checkpoint WHERE document_digest=? AND engine=? AND scope=?",
+                checkpoint_key,
+            )
+    return state
+
+
+def scan_once(conn, source, engine, scratch_root, retry_failed):
+    counts, present = Counter(), set()
+    for path in sorted(source.iterdir()):
+        suffix = path.suffix.lower()
+        try:
+            if path.is_symlink():
+                outcome = "LINK_SKIPPED"
+            elif path.is_dir():
+                outcome = "SUBFOLDER_SKIPPED"
+            elif not path.is_file() or suffix not in INPUT_TYPES:
+                outcome = "UNSUPPORTED_FILE"
+            elif time.time_ns() - path.stat().st_mtime_ns < 2_000_000_000:
+                outcome = "STILL_WRITING"
+            else:
+                outcome = consume(conn, path, engine, scratch_root, retry_failed)
+                if outcome in {"KNOWN", "PAGE_REVIEW", "TABULAR_CANDIDATE", "FAILED", "RETRY_FAILED"}:
+                    present.add(path.name)
+        except FileNotFoundError:
+            outcome = "STILL_WRITING"
+        except sqlite3.OperationalError:
+            outcome = "WORKSPACE_WRITE_FAILED"
+        except OSError:
+            outcome = "UNREADABLE_FILE"
+        counts[outcome] += 1
+    return dict(counts), present
+
+
+def summary(conn, expected_pages, present=None):
+    rows = conn.execute("""
+        SELECT s.name, s.digest, d.state, d.error, count(p.number) AS pages
+        FROM source s JOIN document d ON d.digest=s.digest
+        LEFT JOIN page p ON p.document_digest=d.digest
+        GROUP BY s.name,s.digest,d.state,d.error ORDER BY s.name
+    """).fetchall()
+    current = [row for row in rows if present is None or row["name"] in present]
+    digests = {row["digest"] for row in current}
+    states, duplicate_groups = Counter(), Counter()
+    flagged = 0
+    for page in conn.execute("SELECT document_digest,state,flags,content_hash FROM page"):
+        if page["document_digest"] not in digests:
+            continue
+        states[page["state"]] += 1
+        flagged += page["flags"] != "[]"
+        if page["content_hash"]:
+            duplicate_groups[page["content_hash"]] += 1
+    numbers, unavailable = Counter(), set()
+    for row in current:
+        name = Path(row["name"])
+        match = re.fullmatch(r"([0-9]{1,8})", name.stem)
+        if name.suffix.lower() not in IMAGE_TYPES or match is None:
+            continue
+        number = int(match.group(1))
+        if row["state"] == "FAILED" or row["pages"] != 1:
+            unavailable.add(number)
+        else:
+            numbers[number] += 1
+    report = {"sources": len(current), "historical_source_references": len(rows) - len(current),
+              "duplicate_files": len(current) - len(digests),
+              "exact_duplicate_page_groups": sum(v > 1 for v in duplicate_groups.values()),
+              "document_states": dict(Counter(row["state"] for row in current)),
+              "document_errors": dict(Counter(row["error"] for row in current if row["error"])),
+              "page_states": dict(states), "total_flags": flagged}
+    if expected_pages is not None:
+        expected = set(range(1, expected_pages + 1))
+        report.update(missing_numbered_images=sorted(expected - numbers.keys()),
+                      unavailable_numbered_images=sorted(unavailable),
+                      numbered_image_collisions=sorted(n for n, count in numbers.items() if count > 1),
+                      numbered_images_out_of_range=sorted((numbers.keys() | unavailable) - expected))
+    return report
+
+
+def export_review(conn, output, present=None):
+    records = conn.execute("""
+        SELECT s.name,p.document_digest,p.number,p.state,p.flags,p.content
+        FROM source s JOIN page p ON p.document_digest=s.digest
+        ORDER BY s.name,p.number
+    """)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent,
+                                         prefix=".scan-review-", delete=False) as out:
+            temporary = Path(out.name)
+            for record in records:
+                if present is not None and record["name"] not in present:
+                    continue
+                item = dict(record)
+                item["flags"] = json.loads(item["flags"])
+                item["content"] = json.loads(item["content"])
+                out.write(json.dumps(item, ensure_ascii=False) + "\n")
+        os.link(temporary, output)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, required=True, help="사용자가 선택한 한 사무소의 스캔 폴더")
+    parser.add_argument("--work", type=Path, required=True, help="접근 제한된 별도 기존 작업 폴더")
+    parser.add_argument("--ocr", choices=("none", "windows-ko"), default="none")
+    parser.add_argument("--expected-numbered-images", type=int, choices=range(1, MAX_PAGE_COUNT + 1),
+                        metavar="1–1000")
+    parser.add_argument("--watch-seconds", type=int, default=0, help="유한 시간 동안 로컬 폴더 확인")
+    parser.add_argument("--retry-failed", action="store_true", help="실패 문서와 OCR 실패 페이지만 다시 처리")
+    parser.add_argument("--write-review", metavar="FILE.jsonl",
+                        help="작업 폴더에 새 원문 검수 파일 작성")
+    args = parser.parse_args()
+    if not 0 <= args.watch_seconds <= 3600:
+        parser.error("감시 시간은 0~3600초여야 합니다.")
+    source, work = args.source.resolve(strict=True), args.work.resolve(strict=True)
+    if not source.is_dir() or not work.is_dir() or source == work or source in work.parents or work in source.parents:
+        parser.error("서로 독립적인 기존 원본 폴더와 작업 폴더를 지정하세요.")
+    sync_roots = [
+        Path(location).resolve() for setting in ("OneDrive", "OneDriveCommercial", "OneDriveConsumer")
+        if (location := os.environ.get(setting))
+    ]
+    if any(work == root or root in work.parents for root in sync_roots):
+        parser.error("동기화 위치 밖의 접근 제한 작업 폴더를 지정하세요.")
+    review = None
+    if args.write_review:
+        name = Path(args.write_review)
+        if name.name != args.write_review or name.suffix.lower() != ".jsonl":
+            parser.error("검수 파일은 경로 없이 새 .jsonl 파일 이름으로 지정하세요.")
+        review = work / name
+        if review.exists() or review.is_symlink():
+            parser.error("기존 검수 파일 이름은 사용할 수 없습니다.")
+    with lock_workspace(work), initialize(work / "intake.sqlite3") as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS intake_scope (source_root TEXT PRIMARY KEY)")
+        existing = conn.execute("SELECT source_root FROM intake_scope").fetchone()
+        if existing is not None and existing["source_root"] != os.path.normcase(str(source)):
+            parser.error("기존 작업 DB는 다른 원본 폴더에 속합니다.")
+        with conn:
+            conn.execute("INSERT OR IGNORE INTO intake_scope VALUES (?)", (os.path.normcase(str(source)),))
+        expires = time.monotonic() + args.watch_seconds
+        retry_failed = args.retry_failed
+        while True:
+            counts, present = scan_once(conn, source, args.ocr, work, retry_failed)
+            retry_failed = False
+            if time.monotonic() >= expires:
+                break
+            time.sleep(min(2, max(0, expires - time.monotonic())))
+        if review is not None:
+            export_review(conn, review, present)
+        print(json.dumps({"last_scan": counts, **summary(conn, args.expected_numbered_images, present)},
+                         ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except WorkspaceLockError as error:
+        raise SystemExit(str(error)) from None
