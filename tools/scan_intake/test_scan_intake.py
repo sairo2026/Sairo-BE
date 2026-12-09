@@ -245,6 +245,48 @@ with intake.lock_workspace(work), intake.initialize(work / 'intake.sqlite3') as 
         )])
         self.assertEqual(0, self.connection.execute("SELECT count(*) FROM page_checkpoint").fetchone()[0])
 
+    def test_second_process_cannot_scan_the_same_workspace(self):
+        self.image_file("001.png")
+        command = [
+            sys.executable, str(Path(intake.__file__).resolve()),
+            "--source", str(self.source), "--work", str(self.work),
+        ]
+        with intake.lock_workspace(self.work):
+            blocked = subprocess.run(command, capture_output=True, timeout=15)
+            self.assertNotEqual(0, blocked.returncode)
+            self.assertIn(b"lock_workspace", blocked.stderr)
+            self.assertEqual(0, self.connection.execute("SELECT count(*) FROM document").fetchone()[0])
+
+        for _ in range(2):
+            resumed = subprocess.run(command, capture_output=True, timeout=15)
+            self.assertEqual(0, resumed.returncode, resumed.stderr.decode(errors="replace"))
+        self.assertEqual(1, self.connection.execute("SELECT count(*) FROM document").fetchone()[0])
+        self.assertEqual(1, self.connection.execute("SELECT count(*) FROM page").fetchone()[0])
+
+    def test_replaced_file_never_publishes_pages_from_the_old_checkpoint(self):
+        path = self.image_file("001.png")
+        old_digest = intake.file_digest(path)
+        replacement = self.source / "replacement.png"
+        Image.new("RGB", (180, 140), "gray").save(replacement)
+        new_digest = intake.file_digest(replacement)
+        read_pages = intake.pages
+
+        def replace_during_scan(snapshot, engine, scratch, pending):
+            self.assertEqual(old_digest, intake.file_digest(snapshot))
+            yield from read_pages(snapshot, engine, scratch, pending)
+            os.replace(replacement, path)
+
+        with patch.object(intake, "pages", side_effect=replace_during_scan):
+            self.assertEqual("STILL_WRITING", intake.consume(self.connection, path, "none", self.work))
+        self.assertEqual([], self.connection.execute("SELECT number FROM page").fetchall())
+
+        self.assertEqual("PAGE_REVIEW", intake.consume(self.connection, path, "none", self.work))
+        published = self.connection.execute("SELECT document_digest, number FROM page").fetchone()
+        self.assertEqual((new_digest, 1), tuple(published))
+        self.assertEqual([(old_digest, 1)], [tuple(row) for row in self.connection.execute(
+            "SELECT document_digest, number FROM page_checkpoint"
+        )])
+
 
 if __name__ == "__main__":
     unittest.main()
