@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: sairo2026/Sairo-FE
-          ref: 5c206f227bcf5e72e81a6a817eb239ae9f0c3b7c
+          ref: 86d717b6c64db408c896f4ee83c6af5607cca51c
           path: browser-frontend
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -32,7 +32,7 @@ jobs:
         working-directory: browser-frontend
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 5c206f227bcf5e72e81a6a817eb239ae9f0c3b7c
+          test "$(git rev-parse HEAD)" = 86d717b6c64db408c896f4ee83c6af5607cca51c
           npm ci
           npm run build
           npx playwright install --with-deps chromium
