@@ -15,6 +15,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PaymentGateway.BillingKeyResult;
 import com.sairo.be.global.port.PgEnvironment;
 import com.sairo.be.global.port.PgProvenance;
+import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.port.toss.TossPaymentGateway;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
@@ -23,10 +24,14 @@ import jakarta.servlet.http.Cookie;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 @IntegrationTest
+@Import(OfficeFourCardRegistrationOnlyIntegrationTest.IsolatedTestGateway.class)
 @TestPropertySource(
     properties = {
       "sairo.toss.live-routing-enabled=true",
@@ -54,6 +59,14 @@ class OfficeFourCardRegistrationOnlyIntegrationTest extends BillingIntegrationTe
   private TossPaymentGateway liveGateway;
 
   @Autowired private BillingJobService billingJobs;
+
+  @TestConfiguration(proxyBeanMethods = false)
+  static class IsolatedTestGateway {
+    @Bean
+    StubPaymentGateway billingTestGateway() {
+      return new StubPaymentGateway();
+    }
+  }
 
   @Test
   void officeFourCanRegisterWithCurrentNoticeWhileEveryChargePathRemainsClosed() throws Exception {

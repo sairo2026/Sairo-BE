@@ -76,6 +76,10 @@ jobs:
                 ", ".join(f"{key}={count}" for key, count in counts.items()))
           for suite in suites:
               for case in suite.findall("testcase"):
+                  for kind in ("failure", "error"):
+                      failure = case.find(kind)
+                      if failure is not None:
+                          print(f"- Failed {case.get('name')}: {failure.get('message', '')[:700]}")
                   if case.find("skipped") is not None:
                       print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
           PY
