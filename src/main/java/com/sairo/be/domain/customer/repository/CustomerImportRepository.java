@@ -92,10 +92,13 @@ public class CustomerImportRepository {
                     + " l.merged_customer_id IN (:ids) UNION ALL SELECT up.start_id,"
                     + " l.primary_customer_id FROM up JOIN customer_merge_log l ON"
                     + " l.merged_customer_id = up.current_id) SELECT up.start_id,"
-                    + " up.current_id, r.deleted_at IS NOT NULL FROM up JOIN customer r ON r.id ="
-                    + " up.current_id WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log p WHERE"
+                    + " up.current_id, r.deleted_at IS NOT NULL FROM up JOIN LATERAL ("
+                    + " SELECT c.deleted_at FROM customer c"
+                    + " WHERE c.office_id = :officeId AND c.id = up.current_id LIMIT 1"
+                    + " ) r ON true WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log p WHERE"
                     + " p.merged_customer_id = up.current_id)")
             .param("ids", rows.stream().map(NamedRow::id).toList())
+            .param("officeId", officeId)
             .query((rs, rowNum) -> new MergeRoot(rs.getLong(1), rs.getLong(2), rs.getBoolean(3)))
             .list()) {
       rootOf.put(root.startId(), root);

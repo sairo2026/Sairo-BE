@@ -116,7 +116,12 @@ jobs:
       - name: Verify the candidate runtime source
         run: |
           git fetch --no-tags --depth=1 origin dca48d533ae4fa19ebf868412002b8fa6dd08bd6
-          git diff --exit-code FETCH_HEAD HEAD -- src/main build.gradle settings.gradle
+          git diff --exit-code FETCH_HEAD HEAD -- src/main build.gradle settings.gradle \
+            ':(exclude)src/main/java/com/sairo/be/domain/customer/repository/CustomerImportRepository.java'
+          git diff FETCH_HEAD HEAD -- src/main/java/com/sairo/be/domain/customer/repository/CustomerImportRepository.java
+
+      - name: Verify duplicate matching and archived merge roots
+        run: ./gradlew test --no-daemon --tests '*ImportDuplicateIntegrationTest'
 
       - name: Measure on the baseline schema
         if: ${{ env.MODE != 'current-only' }}

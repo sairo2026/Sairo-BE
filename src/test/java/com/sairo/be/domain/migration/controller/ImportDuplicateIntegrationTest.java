@@ -177,23 +177,30 @@ class ImportDuplicateIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 다른_고객에_병합된_고객과_같은_행은_병합_대상_고객과_중복이다() throws Exception {
+  void 여러_번_병합된_고객은_최종_보관된_대표_고객과_중복이다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long primary = createCustomer(cookie, "홍길동", "010-1111-1111", owner.membership().getId());
+    long intermediate =
+        createCustomer(cookie, "홍길동", "010-2222-2222", owner.membership().getId());
     long merged = createCustomer(cookie, "홍길동", "010-3333-3333", owner.membership().getId());
     jdbcTemplate.update(
         "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
-            + " executed_by_membership_id) VALUES (?, ?, ?)",
+            + " executed_by_membership_id) VALUES (?, ?, ?), (?, ?, ?)",
         primary,
+        intermediate,
+        owner.membership().getId(),
+        intermediate,
         merged,
         owner.membership().getId());
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", primary);
     long batchId = readyCustomerBatch(cookie, "C-1,홍길동,01033333333,,");
 
     mockMvc
         .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
         .andExpect(jsonPath("$.rows[0].duplicateJudgement").value("DUPLICATE_EXISTING"))
-        .andExpect(jsonPath("$.rows[0].matchedTargetId").value(primary));
+        .andExpect(jsonPath("$.rows[0].matchedTargetId").value(primary))
+        .andExpect(jsonPath("$.duplicateWarnings[0].existingArchived").value(true));
   }
 
   @Test
