@@ -102,6 +102,11 @@ public class BillingContextService {
   }
 
   public boolean legacyPurchaseAvailable(Subscription subscription) {
+    if (!legacyPurchaseEnabled
+        && subscription.getStatus() == SubscriptionStatus.ENDED
+        && !BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now())) {
+      return false;
+    }
     return (legacyPurchaseEnabled
             || subscription.getCurrentPeriodStart() != null
             || (subscription.getTrialStartedAt() != null

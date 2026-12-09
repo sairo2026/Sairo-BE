@@ -7,6 +7,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.sairo.be.domain.billing.entity.Subscription;
+import com.sairo.be.domain.billing.entity.SubscriptionStatus;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.global.error.BusinessException;
@@ -87,5 +88,17 @@ class BillingContextServiceLegacyPurchaseTest {
 
     when(queries.hasFlatRateContract(20L)).thenReturn(true);
     assertThat(closed.legacyPurchaseAvailable(20L)).isFalse();
+  }
+
+  @Test
+  void 종료된_기존_구독은_반환_기간이_지나면_구형_구매_조건을_다시_사용할_수_없다() {
+    BillingContextService closed = service(false);
+    when(subscription.getCurrentPeriodStart()).thenReturn(clock.instant().minusSeconds(600));
+    when(subscription.getStatus()).thenReturn(SubscriptionStatus.ENDED);
+    when(subscription.getEndedAt()).thenReturn(clock.instant().minusSeconds(120));
+    assertThat(closed.legacyPurchaseAvailable(subscription)).isTrue();
+
+    when(subscription.getEndedAt()).thenReturn(clock.instant().minusSeconds(365L * 24 * 60 * 60));
+    assertThat(closed.legacyPurchaseAvailable(subscription)).isFalse();
   }
 }

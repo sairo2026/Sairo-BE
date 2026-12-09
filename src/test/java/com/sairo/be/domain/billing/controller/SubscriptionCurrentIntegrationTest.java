@@ -45,7 +45,7 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
   }
 
   @Test
-  void 무료체험_중이면_체험_종료_시각과_첫_청구_예정_시각과_다음_청구를_준다() throws Exception {
+  void 신규_미동의_무료체험은_체험_종료_시각만_주고_구형_요금과_청구_시각은_주지_않는다() throws Exception {
     TestData.Staff owner = owner();
     Instant ends = daysFromNow(40);
     fixtures
@@ -58,13 +58,13 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
         .andExpect(jsonPath("$.status").value("TRIAL"))
         .andExpect(jsonPath("$.plan").value("SOLO"))
         .andExpect(jsonPath("$.memberCount").value(1))
-        .andExpect(jsonPath("$.priceVersion").value("2026-12-STD"))
+        .andExpect(jsonPath("$.priceVersion").value(nullValue()))
         .andExpect(jsonPath("$.startCustomer").value(nullValue()))
         .andExpect(jsonPath("$.pendingPriceChangeNoticeCount").value(0))
         .andExpect(jsonPath("$.trialEndsAt").exists())
-        .andExpect(jsonPath("$.firstBillingScheduledAt").exists())
-        .andExpect(jsonPath("$.nextChargeAt").exists())
-        .andExpect(jsonPath("$.nextChargeAmount").value(39_900))
+        .andExpect(jsonPath("$.firstBillingScheduledAt").value(nullValue()))
+        .andExpect(jsonPath("$.nextChargeAt").value(nullValue()))
+        .andExpect(jsonPath("$.nextChargeAmount").value(nullValue()))
         .andExpect(jsonPath("$.prePaymentSince").value(nullValue()))
         .andExpect(jsonPath("$.pastDueSince").value(nullValue()))
         .andExpect(jsonPath("$.cancellationEffectiveAt").value(nullValue()))
@@ -94,7 +94,7 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.plan").value("TEAM"))
         .andExpect(jsonPath("$.memberCount").value(2))
-        .andExpect(jsonPath("$.nextChargeAmount").value(49_900));
+        .andExpect(jsonPath("$.nextChargeAmount").value(nullValue()));
     String stored =
         jdbcTemplate.queryForObject(
             "SELECT plan FROM subscription WHERE office_id = ?",

@@ -79,9 +79,11 @@ public class SubscriptionCurrentService {
     boolean promotionActive = promotionRepository.activeGrantForOffice(officeId).isPresent();
     boolean promotionConversionPending =
         promotionRepository.conversionBoundary(subscription.getId()).isPresent();
-    Instant scheduledChargeAt =
-        promotionActive ? null : nextChargeAt(subscription, cancellation.isPresent());
     Optional<FlatRateTerms> contract = queryRepository.findFlatRateTerms(officeId);
+    boolean legacyPriceAvailable = legacyPurchaseAvailable || context.allowsNewLegacyPurchase();
+    boolean hasPrice = contract.isPresent() || legacyPriceAvailable;
+    Instant scheduledChargeAt =
+        promotionActive || !hasPrice ? null : nextChargeAt(subscription, cancellation.isPresent());
     Instant nextChargeAt =
         scheduledChargeAt != null
                 && contract
@@ -91,13 +93,8 @@ public class SubscriptionCurrentService {
             ? null
             : scheduledChargeAt;
     Optional<Long> contractAmount = contract.map(FlatRateTerms::monthlyAmountWon);
-    boolean legacyPriceAvailable = legacyPurchaseAvailable || context.allowsNewLegacyPurchase();
-    boolean hasPrice =
-        status != SubscriptionStatus.PRE_PAYMENT
-            || contractAmount.isPresent()
-            || legacyPriceAvailable;
     Optional<PriceSelection> selection =
-        hasPrice
+        legacyPriceAvailable
             ? priceSelector.find(officeId, context.referenceTime(subscription))
             : Optional.empty();
     Long consentAmount =
@@ -172,7 +169,7 @@ public class SubscriptionCurrentService {
         toDisplayOffset(currentPeriodEnd(subscription)),
         toDisplayOffset(nextChargeAt),
         nextChargeAmount,
-        promotionActive || promotionConversionPending
+        promotionActive || promotionConversionPending || !hasPrice
             ? null
             : toDisplayOffset(subscription.getFirstBillingScheduledAt()),
         toDisplayOffset(subscription.getPrePaymentSince()),

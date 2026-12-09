@@ -9,6 +9,7 @@ public record BillingKeySessionResponse(
     OffsetDateTime expiresAt,
     @Schema(
             description =
-                "카드 등록창에 쓸 토스 공개 클라이언트 키(test_ck_ 또는 live_ck_). 서버 결제 환경과 같은 키이며, 없으면 null이라 프런트의 기본 키를 쓴다.",
+                "서버 라우팅과 같은 환경의 토스 공개 키(test_ck_ 또는 live_ck_). LIVE 등록에는 서버가 반환한 LIVE 키가 필요하다."
+                    + " TEST에서만 서버 키가 없을 때 프런트의 TEST 기본 키를 사용할 수 있다.",
             nullable = true)
         String clientKey) {}
