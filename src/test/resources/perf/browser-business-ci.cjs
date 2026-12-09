@@ -18,6 +18,39 @@ function local(url) {
   return parsed.origin;
 }
 
+async function performanceCounters(cdp) {
+  const { metrics } = await cdp.send("Performance.getMetrics");
+  const supported = new Set(["ScriptDuration", "TaskDuration", "LayoutDuration", "RecalcStyleDuration"]);
+  return Object.fromEntries(metrics.filter(metric => supported.has(metric.name)).map(metric => [metric.name, metric.value]));
+}
+
+function summarizeProfile(profile, start, end, origin) {
+  const nodes = new Map(profile.nodes.map(node => [node.id, node.callFrame]));
+  const samples = new Map();
+  let timestamp = profile.startTime;
+  for (const [index, sample] of (profile.samples ?? []).entries()) {
+    const delta = profile.timeDeltas?.[index] ?? 0;
+    timestamp += delta;
+    const activeDuration = Math.min(timestamp, end) - Math.max(timestamp - delta, start);
+    if (activeDuration <= 0) continue;
+    const frame = nodes.get(sample);
+    if (!frame) continue;
+    const script = frame.url.startsWith(origin + "/_next/static/")
+      ? new URL(frame.url).pathname
+      : frame.url ? "other-script" : "runtime";
+    const functionName = script === "runtime" || script === "other-script"
+      ? (["(idle)", "(program)", "(garbage collector)"].includes(frame.functionName) ? frame.functionName : "other")
+      : frame.functionName || "anonymous";
+    const isStatic = script.startsWith("/_next/static/");
+    const key = JSON.stringify([script, functionName, isStatic ? frame.lineNumber : -1, isStatic ? frame.columnNumber : -1]);
+    samples.set(key, (samples.get(key) ?? 0) + activeDuration);
+  }
+  return [...samples].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([key, micros]) => {
+    const [script, functionName, line, column] = JSON.parse(key);
+    return { script, functionName, line, column, ms: +(micros / 1000).toFixed(1) };
+  });
+}
+
 async function probe(browser, tenant, config, results, device, devices, diagnostic, ready) {
   const context = await browser.newContext({ ...devices[device], locale: "ko-KR", serviceWorkers: "block" });
   const { origin } = config;
@@ -99,6 +132,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
     }
 
     const knownResults = new Map();
+    let zoomedProfileRecorded = false;
 
     function displayedResult({ caption, path, hrefs, count, empty }) {
       const table = Array.from(document.querySelectorAll("table"))
@@ -218,6 +252,11 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
       };
       page.on("response", onResponse);
       const toolStarted = performance.now();
+      let cdp;
+      let beforeCounters;
+      let stopTraceAt;
+      const shouldProfile = device === "Pixel 7" && tenant.kind === "LARGE" &&
+        name === "properties" && !zoomedProfileRecorded;
       try {
         await page.evaluate(({ path, caption }) => {
           window.__sairoNavProbe?.stop?.();
@@ -275,6 +314,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
                 domMs: +(domAt - startedAt).toFixed(1),
                 paintProxyMs: +(paintedAt - startedAt).toFixed(1),
                 documentReused: performance.timeOrigin === state.documentTime,
+                profileTime: { startMs: startedAt, endMs: paintedAt },
                 longTaskMs: +longTasks.filter(item => item.startTime < paintedAt && item.startTime + item.duration > startedAt)
                   .reduce((total, item) => total + Math.max(0, Math.min(paintedAt, item.startTime + item.duration) - Math.max(startedAt, item.startTime)), 0)
                   .toFixed(1),
@@ -290,6 +330,15 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
         }, { path, caption: ui[name].table });
 
         const link = page.locator('a[href="' + path + '"]').filter({ visible: true }).first();
+        if (shouldProfile) {
+          zoomedProfileRecorded = true;
+          cdp = await context.newCDPSession(page);
+          await cdp.send("Performance.enable");
+          await cdp.send("Profiler.enable");
+          await cdp.send("Profiler.setSamplingInterval", { interval: 2000 });
+          beforeCounters = await performanceCounters(cdp);
+          await cdp.send("Profiler.start");
+        }
         await link.click({ timeout });
         await page.waitForURL(url => url.origin === origin && url.pathname === path, { timeout });
         const handle = await page.waitForFunction(() => window.__sairoNavProbe?.state.result, undefined, { timeout });
@@ -302,6 +351,7 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
         outcome.toolObservedMs = +(performance.now() - toolStarted).toFixed(1);
         outcome.longTaskMs = measured.longTaskMs;
         outcome.resources = measured.resources;
+        stopTraceAt = measured.profileTime;
         outcome.networkRequestObserved = Boolean(apiResponse);
         if (apiResponse) {
           outcome.http = apiResponse.status();
@@ -311,6 +361,31 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
       } catch (error) {
         outcome.error = error.name;
       } finally {
+        if (cdp) {
+          try {
+            const { profile } = await cdp.send("Profiler.stop");
+            const after = await performanceCounters(cdp);
+            const { metrics } = await cdp.send("Performance.getMetrics");
+            const navStart = metrics.find(metric => metric.name === "NavigationStart")?.value;
+            const from = (navStart * 1000 + stopTraceAt?.startMs) * 1000;
+            const to = (navStart * 1000 + stopTraceAt?.endMs) * 1000;
+            const sameClock = Number.isFinite(from) && Number.isFinite(to) &&
+              from >= profile.startTime && to <= profile.endTime;
+            outcome.firstPropertyProfile = {
+              sameClock,
+              samplingMs: 2,
+              samples: profile.samples?.length ?? 0,
+              countersMs: Object.fromEntries(Object.entries(after).map(([key, value]) =>
+                [key, +((value - beforeCounters[key]) * 1000).toFixed(1)])),
+              topSelf: summarizeProfile(profile, sameClock ? from : profile.startTime,
+                sameClock ? to : profile.endTime, origin),
+            };
+          } catch (profileError) {
+            outcome.firstPropertyProfile = { error: profileError.name };
+          } finally {
+            await cdp.detach().catch(() => undefined);
+          }
+        }
         await page.evaluate(() => window.__sairoNavProbe?.stop?.()).catch(() => undefined);
         page.off("response", onResponse);
       }
@@ -352,6 +427,11 @@ async function probe(browser, tenant, config, results, device, devices, diagnost
         }
       }
     } while (Date.now() < until);
+    diagnostic.currentDocumentMetrics = await page.evaluate(() => ({
+      path: location.pathname,
+      ...window.__sairoWorkMetrics,
+      heapUsedBytes: performance.memory?.usedJSHeapSize ?? null,
+    }));
   } finally {
     await context.close();
   }
@@ -419,7 +499,9 @@ async function main() {
       (row.source === "network" && row.http !== 200) ||
       (row.operation === "client-navigation" && row.documentReused !== true)
     );
-    if (failures.length || !results.length || invalid) process.exitCode = 1;
+    const missingProfile = device === "Pixel 7" &&
+      !results.some(row => (row.firstPropertyProfile?.samples ?? 0) > 0);
+    if (failures.length || !results.length || invalid || missingProfile) process.exitCode = 1;
   } finally {
     await browser.close();
   }
