@@ -46,7 +46,9 @@ async function run() {
       const promotion = await context.request.get("/api/subscriptions/launch-paid-promotion");
       assert.equal(promotion.status(), 200);
       assert.equal((await promotion.json()).state, "CARD_REQUIRED");
-      await page.getByRole("button", { name: /카드 등록/ }).first().waitFor();
+      const cardRegistration = page.getByRole("link", { name: "카드 등록", exact: true }).first();
+      await cardRegistration.waitFor();
+      assert.equal(await cardRegistration.getAttribute("href"), "/billing/card");
       assert.equal(await page.getByRole("button", { name: /첫 결제.*결제하기/ }).count(), 0);
       assert.equal(paymentRequests, 0);
     } else if (phase === "charge") {
@@ -69,6 +71,7 @@ async function run() {
       const subscription = await context.request.get("/api/subscriptions/current");
       assert.equal(subscription.status(), 200);
       assert.ok((await subscription.json()).cancellationEffectiveAt);
+      await page.getByRole("button", { name: "해지 예약 취소", exact: true }).waitFor();
       assert.equal(paymentRequests, 0);
     }
     console.log("BILLING_BROWSER_PASS=" + phase);
