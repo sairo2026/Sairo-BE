@@ -157,7 +157,42 @@ public class SettlementMetricRepository {
           + VALID_STATE;
 
   private static final String CONTRACT_SIGNED_ROWS =
-      CONTRACT_HISTORY + " " + CONTRACT_SIGNED_SELECT;
+      """
+      WITH signed_in_period AS (
+        SELECT DISTINCT c.id
+          FROM contract c JOIN contract_status_history h ON h.contract_id = c.id
+         WHERE c.office_id = :office AND c.duplicate_excluded_at IS NULL
+           AND h.track = 'CONTRACT' AND h.to_status = 'SIGNED'
+           AND h.effective_at >= :from AND h.effective_at < :to
+           AND NOT EXISTS (
+               SELECT 1 FROM contract_status_history replacement
+                WHERE replacement.supersedes_history_id = h.id
+           )
+      )
+      SELECT c.id AS contract_id, c.property_id, p.address AS property_address,
+             c.deal_type, c.signed_date, c.balance_due_date, c.balance_due_date_pending_reason
+        FROM signed_in_period candidate
+        JOIN contract c ON c.id = candidate.id
+        JOIN property p ON p.id = c.property_id
+        JOIN LATERAL (
+          SELECT h.to_status FROM contract_status_history h
+           WHERE h.contract_id = c.id AND h.track = 'CONTRACT' AND h.effective_at < :to
+             AND NOT EXISTS (
+                 SELECT 1 FROM contract_status_history replacement
+                  WHERE replacement.supersedes_history_id = h.id
+             )
+           ORDER BY h.effective_at DESC, h.id DESC LIMIT 1
+        ) latest ON latest.to_status IN ('SIGNED', 'ENDED')
+       WHERE NOT EXISTS (
+           SELECT 1 FROM contract_status_history earlier
+            WHERE earlier.contract_id = c.id AND earlier.track = 'CONTRACT'
+              AND earlier.to_status = 'SIGNED' AND earlier.effective_at < :from
+              AND NOT EXISTS (
+                  SELECT 1 FROM contract_status_history replacement
+                   WHERE replacement.supersedes_history_id = earlier.id
+              )
+       )
+      """;
   private static final String LEASE_MATURITY_ROWS = CONTRACT_HISTORY + " " + LEASE_MATURITY_SELECT;
   private static final String AGREED_FEE_ROWS =
       CONTRACT_HISTORY + "," + FEE_REVISION + " " + AGREED_FEE_SELECT;
@@ -416,6 +451,32 @@ public class SettlementMetricRepository {
     return counts;
   }
 
+  public record DetailPage(List<Map<String, Object>> items, long total) {}
+
+  private record CountedItem(Map<String, Object> item, long total) {}
+
+  public DetailPage signedContracts(SettlementWindow window, int limit, long offset) {
+    SettlementMetric metric = SettlementMetric.contractSignedCount;
+    Definition definition = DEFINITIONS.get(metric);
+    List<CountedItem> page =
+        bind(
+                jdbcClient.sql(
+                    "SELECT x.*, count(*) OVER () AS total_rows FROM ("
+                        + definition.sql()
+                        + ") x ORDER BY "
+                        + definition.order()
+                        + " LIMIT :limit OFFSET :offset"),
+                window)
+            .param("limit", limit)
+            .param("offset", offset)
+            .query((rs, rowNum) -> new CountedItem(toItem(rs), rs.getLong("total_rows")))
+            .list();
+    if (page.isEmpty()) {
+      return new DetailPage(List.of(), offset == 0 ? 0 : countRows(metric, window));
+    }
+    return new DetailPage(page.stream().map(CountedItem::item).toList(), page.getFirst().total());
+  }
+
   public long countRows(SettlementMetric metric, SettlementWindow window) {
     Definition definition = DEFINITIONS.get(metric);
     Long value =
@@ -458,7 +519,7 @@ public class SettlementMetricRepository {
     Map<String, Object> item = new LinkedHashMap<>();
     for (int index = 1; index <= meta.getColumnCount(); index++) {
       String column = meta.getColumnLabel(index);
-      if (column.equals("net_amount")) {
+      if (column.equals("net_amount") || column.equals("total_rows")) {
         continue;
       }
       item.put(camel(column), value(rs.getObject(index)));

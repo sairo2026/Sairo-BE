@@ -8,10 +8,12 @@ import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.FlatRateTerms;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchPaidPromotionTerms;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchRenewalNotice;
 import com.sairo.be.domain.billing.repository.PromotionRepository;
 import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -59,12 +61,30 @@ public class InvoiceIssuer {
     return queryRepository.launchPaidPromotionApplicable(officeId, now);
   }
 
+  public boolean launchRenewalConsentMissing(Long officeId, Instant periodStart) {
+    return queryRepository.launchRenewalConsentMissing(officeId, periodStart);
+  }
+
+  public List<LaunchRenewalNotice> launchRenewalNotices(Instant now, Instant until) {
+    return queryRepository.launchRenewalNotices(now, until);
+  }
+
+  public boolean launchRenewalInvoiceProofMissing(BillingInvoice invoice) {
+    return queryRepository.launchRenewalInvoiceProofMissing(
+        invoice.getOfficeId(), invoice.getBillingPeriodStart(), invoice.getPurchaseConsentId());
+  }
+
+  boolean subscriptionChargeRouteExists(Subscription subscription) {
+    return queryRepository.hasFlatRateContract(subscription.getOfficeId())
+        || context.legacyPurchaseAvailable(subscription);
+  }
+
   public Optional<BillingInvoice> issue(
       Subscription subscription, Instant periodStart, Instant periodEnd, Instant dueAt) {
     if (queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
       return issueFlatRate(subscription, periodStart, periodEnd, dueAt);
     }
-    if (queryRepository.hasLaunchTrialEntitlement(subscription.getId())
+    if (!context.legacyPurchaseAvailable(subscription)
         || promotionRepository.requiresReconciliation(subscription.getId())) {
       return Optional.empty();
     }
@@ -108,6 +128,14 @@ public class InvoiceIssuer {
     return Optional.of(invoiceRepository.saveAndFlush(invoice));
   }
 
+  static String flatRatePriceVersion(
+      FlatRateTerms terms, Optional<LaunchPaidPromotionTerms> firstPaymentPromotion) {
+    String version = "FLAT-" + terms.planCode() + "-" + terms.priceRevision();
+    return firstPaymentPromotion
+        .map(promotion -> version + "-LPP" + promotion.discountPercent())
+        .orElse(version);
+  }
+
   private Optional<BillingInvoice> issueFlatRate(
       Subscription subscription, Instant periodStart, Instant periodEnd, Instant dueAt) {
     Long officeId = subscription.getOfficeId();
@@ -121,7 +149,7 @@ public class InvoiceIssuer {
     FlatRateTerms terms = found.get();
     long amount = terms.monthlyAmountWon();
     long vat = terms.vatAmountWon();
-    String priceVersion = "FLAT-" + terms.planCode() + "-" + terms.priceRevision();
+    String priceVersion = flatRatePriceVersion(terms, Optional.empty());
     if (LaunchPaidPromotionService.KIND.equals(terms.kind())) {
       Optional<LaunchPaidPromotionTerms> promotion =
           queryRepository.findLaunchPaidPromotionTerms(officeId);
@@ -130,14 +158,15 @@ public class InvoiceIssuer {
       }
       if (promotion.get().benefitRecorded()) {
         // 무료 개월에는 청구서를 만들지 않는다. 정상 요금 갱신은 무료 기간 끝부터다.
-        if (periodStart.isBefore(promotion.get().freePeriodEndsAt())) {
+        if (periodStart.isBefore(promotion.get().freePeriodEndsAt())
+            || queryRepository.launchRenewalConsentMissing(officeId, periodStart)) {
           return Optional.empty();
         }
       } else {
         // 첫 할인 결제는 첫 결제 시각부터 한 달(KST 달력)이다. DB 검사와 같은 경계를 쓰도록 마이크로초로 맞춘다.
         amount = promotion.get().firstPaymentAmountWon();
         vat = promotion.get().firstPaymentVatAmountWon();
-        priceVersion = priceVersion + "-LPP" + promotion.get().discountPercent();
+        priceVersion = flatRatePriceVersion(terms, promotion);
         periodStart = periodStart.truncatedTo(ChronoUnit.MICROS);
         periodEnd = BillingPeriods.boundary(periodStart, 1);
       }
@@ -150,6 +179,8 @@ public class InvoiceIssuer {
         consentChecker.findValid(subscription.getId(), amount);
     if (consent.isEmpty()
         || !queryRepository.flatRatePaidConsentChargeable(consent.get().getId())
+        || queryRepository.launchRenewalInvoiceProofMissing(
+            officeId, periodStart, consent.get().getId())
         || promotionRepository
             .conversionBoundary(subscription.getId())
             .filter(boundary -> !consent.get().getRecordedAt().isAfter(boundary))

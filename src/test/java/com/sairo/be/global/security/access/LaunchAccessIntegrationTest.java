@@ -49,6 +49,7 @@ class LaunchAccessIntegrationTest extends VisitIntegrationTestBase {
         .perform(get("/api/public/launch-availability"))
         .andExpect(status().isOk())
         .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(header().string("Cross-Origin-Resource-Policy", "same-site"))
         .andExpect(jsonPath("$.memberSignup").value(false))
         .andExpect(jsonPath("$.officeAdmission").value(false))
         .andExpect(jsonPath("$.customerIntake").value(false))

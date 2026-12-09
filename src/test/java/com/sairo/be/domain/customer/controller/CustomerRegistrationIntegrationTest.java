@@ -62,6 +62,50 @@ class CustomerRegistrationIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 두_자리_연락처_검색은_구분자와_선행_영을_보존하고_사무소의_총계를_유지한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long memberId = owner.membership().getId();
+    long main = createCustomer(cookie, "기본 연락처", "010-9123-4567", memberId);
+    createCustomer(cookieOf(other), "다른 사무소", "010-9123-4567", other.membership().getId());
+    createCustomer(cookie, "검색 제외", "010-4123-4567", memberId);
+    var secondary =
+        com.sairo.be.support.AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            "/api/customers",
+                            customerBody(
+                                "보조 연락처",
+                                "010-3123-4567",
+                                memberId,
+                                ",\"secondaryPhone\":\"010-9123-4567\""),
+                            cookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("customerId")
+            .asInt();
+    mockMvc
+        .perform(authedGet("/api/customers", cookie).param("keyword", "09").param("role", "OTHER"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(2))
+        .andExpect(
+            jsonPath("$.items[*].customerId")
+                .value(org.hamcrest.Matchers.containsInAnyOrder((int) main, secondary)))
+        .andExpect(jsonPath("$.items[0].matchedTotal").doesNotExist());
+    mockMvc
+        .perform(
+            authedGet("/api/customers", cookie)
+                .param("keyword", "09")
+                .param("role", "OTHER")
+                .param("page", "1"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(2))
+        .andExpect(jsonPath("$.items").isEmpty());
+  }
+
+  @Test
   void 필수값이_없거나_형식이_틀리면_400이다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
@@ -362,6 +406,27 @@ class CustomerRegistrationIntegrationTest extends CustomerIntegrationTestBase {
             authedGet("/api/customers/duplicate-candidates", cookie).param("name", "가")),
         "phone",
         "REQUIRED");
+  }
+
+  @Test
+  void 기타_고객_검색은_병합된_고객으로부터_수요_역할을_물려받은_고객을_제외한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long membershipId = owner.membership().getId();
+    long primary = createCustomer(cookie, "남는고객", "010-1111-1111", membershipId);
+    long merged = createCustomer(cookie, "검색대상 병합고객", "010-2222-2222", membershipId);
+    long other = createCustomer(cookie, "검색대상 기타고객", "010-3333-3333", membershipId);
+    mergeRow(primary, merged, membershipId);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')",
+        merged);
+
+    mockMvc
+        .perform(
+            authedGet("/api/customers", cookie).param("keyword", "검색대상").param("role", "OTHER"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].customerId").value(other));
   }
 
   @Test

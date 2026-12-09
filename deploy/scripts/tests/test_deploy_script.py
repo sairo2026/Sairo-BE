@@ -73,12 +73,25 @@ case "$*" in
       echo 'JAVA_RUNTIME_VERSION="21.0.13.1+2-LTS"'
     fi ;;
   "pull -q "*) exit 0 ;;
+  "create --network none "*) echo "sairo-runtime-grant-fixture" ;;
+  "cp sairo-runtime-grant-fixture:"*)
+    if [ ! -f "${STUB_DIR}/reviewed-grant-bundle" ]; then exit 1; fi
+    cat > "$3/split-apply.sh" <<'RULE'
+#!/usr/bin/env bash
+set -eu
+[ "$1" = "apply" ]
+[ -n "${SAIRO_DB_MIGRATOR_USER}" ]
+[ -n "${SAIRO_DB_MIGRATOR_PASSWORD}" ]
+test -f "${STUB_DIR}/migrated"
+touch "${STUB_DIR}/reviewed-grants-applied"
+RULE
+    ;;
   "run --rm -i "*)
     cat > "${STUB_DIR}/psql-last-input"
     echo "${PGUSER:-}" >> "${STUB_DIR}/psql-users"
     echo "${PGPASSWORD:-}" >> "${STUB_DIR}/psql-passwords"
     if [ -f "${STUB_DIR}/db-check-fail-${PGUSER:-}" ]; then echo f
-    elif [ -f "${STUB_DIR}/migrated" ] && [ -f "${STUB_DIR}/db-check-fail-after-migrate" ]; then echo f
+    elif [ -f "${STUB_DIR}/migrated" ] && [ -f "${STUB_DIR}/db-check-fail-after-migrate" ] && [ ! -f "${STUB_DIR}/reviewed-grants-applied" ]; then echo f
     else echo t; fi ;;
   *"run --rm migrate"*)
     touch "${STUB_DIR}/migrated"
@@ -686,6 +699,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=", lines)
+        self.assertIn("SAIRO_BILLING_LEGACY_PURCHASE_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=", lines)
 
     def test_launch_paid_promotion_test_offices_are_delivered_without_opening_the_switch(self):
@@ -700,6 +714,27 @@ class DeployScriptTests(unittest.TestCase):
         lines = self.read_env_lines()
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=12,7", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=false", lines)
+
+    def test_live_billing_is_closed_when_only_promotion_test_offices_are_configured(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "launchPaidPromotionTestOfficeIds": [4]}
+        )
+        result = self.run_deploy(NEW_TAG)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS=", lines)
+
+    def test_live_billing_rejects_simultaneous_public_and_trial_scopes(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "publicLiveBillingEnabled": True, "liveBillingTestOfficeIds": [4]},
+        )
+        result = self.run_deploy(NEW_TAG)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("publicLiveBillingEnabled conflicts with liveBillingTestOfficeIds", result.stderr)
 
     def test_launch_paid_promotion_test_offices_reject_invalid_values(self):
         for value in ("12", [0], [-1], [1.5], ["7"], [True], list(range(1, 22))):
@@ -729,6 +764,7 @@ class DeployScriptTests(unittest.TestCase):
                 "flatRatePaidConversionEnabled": True,
                 "flatRateGeneralFirstPaidEnabled": True,
                 "launchPaidPromotionEnabled": True,
+                "legacyPurchaseEnabled": True,
                 "launchPromotionServiceAvailableAt": "2026-12-07T00:00:00Z",
             },
         )
@@ -745,6 +781,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=true", lines)
+        self.assertIn("SAIRO_BILLING_LEGACY_PURCHASE_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_CHARGING_STARTED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=2026-12-07T00:00:00Z", lines)
 
@@ -755,6 +792,7 @@ class DeployScriptTests(unittest.TestCase):
             ("flatRatePaidConversionEnabled", "true", "flatRatePaidConversionEnabled must be a boolean"),
             ("flatRateGeneralFirstPaidEnabled", "true", "flatRateGeneralFirstPaidEnabled must be a boolean"),
             ("launchPaidPromotionEnabled", "true", "launchPaidPromotionEnabled must be a boolean"),
+            ("legacyPurchaseEnabled", "true", "legacyPurchaseEnabled must be a boolean"),
             ("launchPromotionServiceAvailableAt", True, "must be a UTC instant"),
         )
         for field, value, message in cases:
@@ -827,6 +865,42 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn(f"SAIRO_CLIENT_IP_EDGE_TOKEN={token}", lines)
         self.assertEqual(sum(line.startswith("SAIRO_OPS_ALERT_EMAIL=") for line in lines), 1)
 
+    def test_support_lead_notify_email_is_delivered_to_app_env(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "supportLeadNotifyEmail": "lead-desk@example.invalid"},
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertEqual(
+            sum(line == "SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL=lead-desk@example.invalid" for line in lines),
+            1,
+        )
+
+    def test_missing_support_lead_notify_email_is_not_written(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(
+            any(line.startswith("SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL") for line in self.read_env_lines())
+        )
+
+    def test_invalid_support_lead_notify_email_stops_the_deploy(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "supportLeadNotifyEmail": "not-an-email"}
+        )
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("supportLeadNotifyEmail must be a single email address", result.stderr)
     def test_missing_ops_alert_email_is_not_written(self):
         self.set_healthy(NEW_TAG)
 
@@ -1845,6 +1919,21 @@ class DeployScriptTests(unittest.TestCase):
         self.assertNotIn("up -d", self.docker_log())
         self.assertFalse(self.route_conf().exists())
         self.assertFalse((self.deploy_dir / "env" / "app.env").exists())
+
+    def test_reviewed_grants_cover_migration_before_split_containers_start(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.enable_split()
+        (self.stub / "db-check-fail-after-migrate").touch()
+        (self.stub / "reviewed-grant-bundle").touch()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
+        log = self.docker_log()
+        self.assertLess(log.index("run --rm migrate"), log.index("cp sairo-runtime-grant-fixture:"))
+        self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api"))
 
     def test_split_refuses_an_image_without_the_split_label(self):
         self.prepare_managed_nginx(port="8080")

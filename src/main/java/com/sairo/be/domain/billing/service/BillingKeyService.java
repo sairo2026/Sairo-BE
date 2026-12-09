@@ -57,6 +57,7 @@ public class BillingKeyService {
   private final TermsCatalogService termsCatalogService;
   private final PaymentGatewayRouter paymentGatewayRouter;
   private final PgClientKeys clientKeys;
+  private final LiveChargingGuard liveChargingGuard;
   private final TextCipher billingKeyCipher;
   private final TokenGenerator tokenGenerator;
   private final StepUpState stepUpState;
@@ -74,6 +75,7 @@ public class BillingKeyService {
       TermsCatalogService termsCatalogService,
       PaymentGatewayRouter paymentGatewayRouter,
       PgClientKeys clientKeys,
+      LiveChargingGuard liveChargingGuard,
       @Qualifier("billingKeyCipher") TextCipher billingKeyCipher,
       TokenGenerator tokenGenerator,
       StepUpState stepUpState,
@@ -89,6 +91,7 @@ public class BillingKeyService {
     this.termsCatalogService = termsCatalogService;
     this.paymentGatewayRouter = paymentGatewayRouter;
     this.clientKeys = clientKeys;
+    this.liveChargingGuard = liveChargingGuard;
     this.billingKeyCipher = billingKeyCipher;
     this.tokenGenerator = tokenGenerator;
     this.stepUpState = stepUpState;
@@ -102,6 +105,7 @@ public class BillingKeyService {
   public BillingKeySessionResponse openSession(StaffPrincipal principal, HttpSession session) {
     stepUpState.require(session);
     Long officeId = principal.officeId();
+    liveChargingGuard.requireOfficeAllowed(officeId);
     String clientKey = currentClientKey();
     return transactionTemplate.execute(
         status -> {
@@ -140,6 +144,7 @@ public class BillingKeyService {
       StaffPrincipal principal, HttpSession session, BillingKeyRegisterRequest request) {
     stepUpState.require(session);
     Long officeId = principal.officeId();
+    liveChargingGuard.requireOfficeAllowed(officeId);
     PgRoute route = paymentGatewayRouter.forNewPayment();
     if (!route.isUsable()) {
       throw new BusinessException(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);

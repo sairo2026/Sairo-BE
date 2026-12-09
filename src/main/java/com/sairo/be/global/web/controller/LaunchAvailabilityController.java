@@ -24,6 +24,7 @@ public class LaunchAvailabilityController {
   public ResponseEntity<LaunchAccess.Availability> availability() {
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
+        .header("Cross-Origin-Resource-Policy", "same-site")
         .body(launchAccess.availability());
   }
 }

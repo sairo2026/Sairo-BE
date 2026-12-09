@@ -51,6 +51,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && useradd --system --gid sairo --no-create-home --shell /usr/sbin/nologin sairo
 WORKDIR /app
 COPY --from=build /app/build/libs/*.jar app.jar
+COPY deploy/db-runtime/ /app/runtime-grants/
 RUN chown sairo:sairo /app/app.jar \
     && mkdir -p /var/sairo/bootstrap \
     && chown sairo:sairo /var/sairo/bootstrap \

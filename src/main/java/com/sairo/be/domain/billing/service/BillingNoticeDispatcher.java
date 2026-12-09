@@ -262,6 +262,17 @@ public class BillingNoticeDispatcher {
         base(officeId));
   }
 
+  public List<Long> launchRenewalConsent(Long officeId, Instant effectiveAt, long amount) {
+    Map<String, String> values = base(officeId);
+    values.put("결제 예정일", format(effectiveAt));
+    values.put("금액", String.format("%,d", amount));
+    return send(officeId, "PLAN_CHANGED", BillingNoticeTemplate.LAUNCH_RENEWAL_CONSENT, values);
+  }
+
+  public List<Long> launchRenewalEnded(Long officeId) {
+    return send(officeId, "PAYMENT", BillingNoticeTemplate.LAUNCH_RENEWAL_ENDED, base(officeId));
+  }
+
   /** 대표 이전으로 구매 동의가 철회된 뒤 새 대표에게 다시 동의를 요청하는 안내(PLAN_CHANGED)다. */
   public List<Long> purchaseConsentReconfirm(Long officeId) {
     return send(

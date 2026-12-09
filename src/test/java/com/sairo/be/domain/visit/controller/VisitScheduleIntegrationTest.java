@@ -323,6 +323,49 @@ class VisitScheduleIntegrationTest extends VisitSelectionTestBase {
   }
 
   @Test
+  void 볼_수_있는_조율의_협력_사무소_매물은_충돌_응답에_이름을_표시한다() throws Exception {
+    SelectionFixture s = selectionFixture();
+    RequestFixture shared = requestFixture();
+    long officeId = s.base().owner().office().getId();
+    long managerId = s.base().owner().membership().getId();
+    long conflictCandidate =
+        insertCoordinationWithCandidate(
+            new TestStaffRef(officeId, managerId),
+            s.base().customer(),
+            shared.propertyId(),
+            shared.owner().office().getId(),
+            "CONFIRMED");
+    long conflictingCoordination = coordinationOfCandidate(conflictCandidate);
+    insertBusyItem(
+        conflictingCoordination,
+        conflictCandidate,
+        officeId,
+        today().plusDays(3),
+        "10:10",
+        "10:40",
+        null);
+    String expectedName =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM property WHERE id = ?", String.class, shared.propertyId());
+
+    JsonNode body =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet(scheduleUrl(s.coordinationId()) + "/conflicts", s.cookie()))
+                .andExpect(status().isOk())
+                .andReturn());
+
+    assertThat((Iterable<JsonNode>) body.get("conflicts"))
+        .anySatisfy(
+            conflict -> {
+              assertThat(conflict.get("conflictingCoordinationId").longValue())
+                  .isEqualTo(conflictingCoordination);
+              assertThat(conflict.get("conflictingPropertyName").asString())
+                  .isEqualTo(expectedName);
+            });
+  }
+
+  @Test
   void 충돌이_없으면_빈_배열이고_권한과_다른_사무소를_검사한다() throws Exception {
     SelectionFixture s = selectionFixture();
     String url = scheduleUrl(s.coordinationId()) + "/conflicts";

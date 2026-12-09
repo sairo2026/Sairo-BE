@@ -11,6 +11,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.entity.AppUser;
+import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingJobService;
@@ -114,6 +116,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
   @Autowired private PromotionService promotions;
   @Autowired private BillingJobService billingJob;
   @Autowired private DirectPaymentService directPayment;
+  @Autowired private BillingQueryRepository billingQueries;
   @Autowired private ConsentWithdrawals consentWithdrawals;
   @Autowired private InvoiceIssuer invoiceIssuer;
   @Autowired private BillingChargeService chargeService;
@@ -534,6 +537,9 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     JsonNode offer =
         json(mockMvc.perform(get(CONTRACT).cookie(trial.session())).andReturn()).get("offer");
     post(CONTRACT, confirmation(offer), trial.session()).andExpect(status().isOk());
+    assertError(
+        mockMvc.perform(get("/api/billing/plans").cookie(trial.session())),
+        ErrorCode.FEATURE_NOT_OPEN);
     StaffPrincipal principal = trial.owner().principal();
     new BillingFixtures(jdbcTemplate)
         .billingCustomerWithKey(
@@ -547,7 +553,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     assertBusiness(
         () -> conversions.consent(principal, consentRequest(early), null),
         ErrorCode.INVALID_TRANSITION);
-    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.INVALID_TRANSITION);
+    assertBusiness(() -> firstPayment(principal), ErrorCode.INVALID_TRANSITION);
     assertPostgresRejects(
         () ->
             new BillingFixtures(jdbcTemplate)
@@ -571,7 +577,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
         .isEqualTo(1);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
     assertThat(paymentGateway.charges()).isEmpty();
-    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.FEATURE_NOT_OPEN);
+    assertBusiness(() -> firstPayment(principal), ErrorCode.FEATURE_NOT_OPEN);
 
     Conversion ready = conversions.status(principal);
     assertThat(ready.state()).isEqualTo(State.READY_FOR_CONSENT);
@@ -632,10 +638,10 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
         "flat rate contract requires a separately approved paid route");
 
     paymentGateway.throwOnNextCharge(new IllegalStateException("gateway timeout"));
-    directPayment.firstPayment(principal);
+    firstPayment(principal);
     assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'VERIFYING'"))
         .isEqualTo(1);
-    assertBusiness(() -> directPayment.firstPayment(principal), ErrorCode.PAYMENT_VERIFYING);
+    assertBusiness(() -> firstPayment(principal), ErrorCode.PAYMENT_VERIFYING);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
     assertThat(
             count(
@@ -1140,4 +1146,22 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
       Instant endsAt,
       long proposerId,
       long reviewerId) {}
+
+  private void firstPayment(StaffPrincipal principal) {
+    FirstPaymentRequest confirmation =
+        billingQueries
+            .findFlatRateTerms(principal.officeId())
+            .map(
+                terms ->
+                    new FirstPaymentRequest(
+                        terms.contractId(),
+                        terms.priceRevision(),
+                        billingQueries
+                            .findLaunchPaidPromotionTerms(principal.officeId())
+                            .filter(promotion -> !promotion.benefitRecorded())
+                            .map(promotion -> promotion.firstPaymentAmountWon())
+                            .orElse(terms.monthlyAmountWon())))
+            .orElse(null);
+    directPayment.firstPayment(principal, confirmation);
+  }
 }

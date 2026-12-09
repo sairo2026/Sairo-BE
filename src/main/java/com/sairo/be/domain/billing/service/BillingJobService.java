@@ -109,6 +109,11 @@ public class BillingJobService {
     recoverInterruptedCharges(now);
     promotions.runDue(now);
     runTrialEndingNotices(now);
+    try {
+      runLaunchRenewalNotices(now);
+    } catch (RuntimeException e) {
+      log.warn("최초 정상 요금 고지 대상을 조회하지 못했습니다.", e);
+    }
     runFirstCharges(now);
     runRenewals(now);
     runRetries(now);
@@ -194,6 +199,47 @@ public class BillingJobService {
         });
   }
 
+  public void runLaunchRenewalNotices(Instant now) {
+    if (liveChargingGuard.isBlockedForScheduledRun("launch-renewal-consent-notice")) {
+      return;
+    }
+    Duration consentWindow = Duration.ofDays(LaunchPaidPromotionService.RENEWAL_CONSENT_DAYS);
+    for (var target : invoiceIssuer.launchRenewalNotices(now, now.plus(consentWindow))) {
+      if (!liveChargingGuard.officeAllowed(target.officeId())) {
+        continue;
+      }
+      try {
+        transactionTemplate.executeWithoutResult(
+            status -> {
+              Subscription subscription = lockedSubscription(target.subscriptionId());
+              if (subscription.getStatus() == SubscriptionStatus.ACTIVE
+                  && target.effectiveAt().equals(subscription.getCurrentPeriodEnd())
+                  && cancellationRepository
+                      .findFirstBySubscriptionIdAndRevokedAtIsNullOrderByIdDesc(
+                          target.subscriptionId())
+                      .isEmpty()
+                  && invoiceIssuer.launchRenewalConsentMissing(
+                      target.officeId(), target.effectiveAt())) {
+                // 알림과 작업 완료를 같은 트랜잭션에 기록해 재시작 시 중복과 누락을 막는다.
+                jobRunService.runOnce(
+                    "billing-launch-renewal-consent-notice",
+                    target.officeId(),
+                    "launch-renewal-consent-notice:"
+                        + target.subscriptionId()
+                        + ":"
+                        + target.effectiveAt(),
+                    target.effectiveAt().minus(consentWindow),
+                    () ->
+                        noticeDispatcher.launchRenewalConsent(
+                            target.officeId(), target.effectiveAt(), target.monthlyAmountWon()));
+              }
+            });
+      } catch (RuntimeException e) {
+        log.warn("최초 정상 요금 고지에 실패했습니다. subscriptionId={}", target.subscriptionId(), e);
+      }
+    }
+  }
+
   public ChargeRunSummary runFirstCharges(Instant now) {
     if (liveChargingGuard.isBlockedForScheduledRun("billing-first-charge")) {
       return ChargeRunSummary.NONE;
@@ -202,6 +248,9 @@ public class BillingJobService {
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndFirstBillingScheduledAtLessThanEqual(
             SubscriptionStatus.TRIAL, now)) {
+      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())) {
+        continue;
+      }
       String key =
           "first-charge:"
               + subscription.getId()
@@ -225,6 +274,9 @@ public class BillingJobService {
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndCurrentPeriodEndLessThanEqual(
             SubscriptionStatus.ACTIVE, now)) {
+      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())) {
+        continue;
+      }
       String key =
           "renewal:"
               + subscription.getId()
@@ -259,6 +311,9 @@ public class BillingJobService {
     }
     for (BillingInvoice invoice :
         invoiceRepository.findByStatusAndNextRetryAtLessThanEqual(InvoiceStatus.FAILED, now)) {
+      if (!liveChargingGuard.officeAllowed(invoice.getOfficeId())) {
+        continue;
+      }
       String key = "retry:" + invoice.getId() + ":" + invoice.getNextRetryAt().getEpochSecond();
       jobRunService.runOnce(
           "billing-retry",
@@ -281,7 +336,7 @@ public class BillingJobService {
         subscriptionRepository.findByStatusIn(
             List.of(SubscriptionStatus.PAST_DUE_GRACE, SubscriptionStatus.PAST_DUE_RESTRICTED))) {
       Instant since = subscription.getPastDueSince();
-      if (since == null) {
+      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId()) || since == null) {
         continue;
       }
       if (!now.isBefore(since.plus(BillingPeriods.PAST_DUE_TERMINATE_AFTER))) {
@@ -315,7 +370,8 @@ public class BillingJobService {
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndPrePaymentSinceLessThanEqual(
             SubscriptionStatus.PRE_PAYMENT, now.minus(BillingPeriods.PRE_PAYMENT_LIMIT))) {
-      if (invoiceIssuer.awaitsLaunchPaidPromotionFirstPayment(subscription.getOfficeId())
+      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())
+          || invoiceIssuer.awaitsLaunchPaidPromotionFirstPayment(subscription.getOfficeId())
           || invoiceIssuer.launchPaidPromotionApplicable(subscription.getOfficeId(), now)) {
         // 출시 유료 프로모션을 신청한 사무소는 계약의 첫 결제 기한까지, 아직 신청하지 않았지만 자격이 있는 사무소는
         // 신청 기간이 끝날 때까지 첫 결제 대기를 끝내지 않는다. 결제 개방이 늦어져 혜택을 잃지 않게 한다.
@@ -364,19 +420,30 @@ public class BillingJobService {
     }
     return switch (jobName) {
       case "billing-first-charge" ->
-          parts[0].equals("first-charge")
+          parts[0].equals("first-charge") && rerunOfficeAllowed(targetId)
               ? Optional.of(() -> firstCharge(targetId, now))
               : Optional.empty();
       case "billing-renewal" ->
-          parts[0].equals("renewal") ? Optional.of(() -> renew(targetId, now)) : Optional.empty();
+          parts[0].equals("renewal") && rerunOfficeAllowed(targetId)
+              ? Optional.of(() -> renew(targetId, now))
+              : Optional.empty();
       case "billing-retry" ->
           parts[0].equals("retry")
               ? invoiceRepository
                   .findById(targetId)
+                  .filter(invoice -> liveChargingGuard.officeAllowed(invoice.getOfficeId()))
                   .map(invoice -> () -> retry(invoice.getId(), invoice.getSubscriptionId()))
               : Optional.empty();
       default -> Optional.empty();
     };
+  }
+
+  private boolean rerunOfficeAllowed(long subscriptionId) {
+    return subscriptionRepository
+        .findById(subscriptionId)
+        .map(Subscription::getOfficeId)
+        .filter(liveChargingGuard::officeAllowed)
+        .isPresent();
   }
 
   /** KST 전일 승인·취소 거래의 PG 대사다. 영업일마다 한 번만 만든다. */
@@ -423,6 +490,7 @@ public class BillingJobService {
         transactionTemplate.execute(
             status -> {
               Subscription subscription = lockedSubscription(subscriptionId);
+              liveChargingGuard.requireOfficeAllowed(subscription.getOfficeId());
               if (promotions.preventsAutomaticCharge(subscriptionId)) {
                 return ChargeStart.NOT_CHARGED;
               }
@@ -436,6 +504,10 @@ public class BillingJobService {
                 consentWithdrawals.record(subscription, now);
                 subscription.end(cancellation.get().getEffectiveAt());
                 subscriptionRepository.save(subscription);
+                return ChargeStart.NOT_CHARGED;
+              }
+              if (!invoiceIssuer.subscriptionChargeRouteExists(subscription)) {
+                startPrePayment(subscription, now);
                 return ChargeStart.NOT_CHARGED;
               }
               boolean newPaymentMethod =
@@ -531,6 +603,7 @@ public class BillingJobService {
         transactionTemplate.execute(
             status -> {
               Subscription subscription = lockedSubscription(subscriptionId);
+              liveChargingGuard.requireOfficeAllowed(subscription.getOfficeId());
               if (subscription.getStatus() != SubscriptionStatus.ACTIVE
                   || subscription.getCurrentPeriodEnd().isAfter(now)) {
                 return ChargeStart.NOT_CHARGED;
@@ -548,6 +621,12 @@ public class BillingJobService {
                   invoiceRepository.findBySubscriptionIdAndBillingPeriodStart(
                       subscriptionId, periodStart);
               if (issued.isPresent()) {
+                if (issued.get().isUnpaid()
+                    && invoiceIssuer.launchRenewalInvoiceProofMissing(issued.get())) {
+                  endWithoutRenewalConsent(subscription, periodStart);
+                  noticeDispatcher.launchRenewalEnded(subscription.getOfficeId());
+                  return ChargeStart.NOT_CHARGED;
+                }
                 if (issued.get().getStatus() == InvoiceStatus.UNBILLED
                     && invoiceIssuer.flatRateConsentMissing(subscription)) {
                   pastDueWithoutConsent(subscription, periodStart);
@@ -559,6 +638,12 @@ public class BillingJobService {
                   return ChargeStart.PAYMENT_METHOD_REQUIRED;
                 }
                 return ChargeStart.of(resumableInvoiceId(issued.get()));
+              }
+              if (invoiceIssuer.launchRenewalConsentMissing(
+                  subscription.getOfficeId(), periodStart)) {
+                endWithoutRenewalConsent(subscription, periodStart);
+                noticeDispatcher.launchRenewalEnded(subscription.getOfficeId());
+                return ChargeStart.NOT_CHARGED;
               }
               if (endsWithoutPriceConsent(subscription, periodStart, now)) {
                 return ChargeStart.NOT_CHARGED;
@@ -649,6 +734,7 @@ public class BillingJobService {
                 status -> {
                   Subscription subscription = lockedSubscription(subscriptionId);
                   BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
+                  liveChargingGuard.requireOfficeAllowed(invoice.getOfficeId());
                   if (invoice.getStatus() != InvoiceStatus.FAILED
                       || (subscription.getStatus() != SubscriptionStatus.PAST_DUE_GRACE
                           && subscription.getStatus() != SubscriptionStatus.PAST_DUE_RESTRICTED)) {
@@ -725,13 +811,17 @@ public class BillingJobService {
       notice.get().endWithoutConsent(now);
       noticeRepository.save(notice.get());
     }
+    endWithoutRenewalConsent(subscription, periodStart);
+    return true;
+  }
+
+  private void endWithoutRenewalConsent(Subscription subscription, Instant periodStart) {
     List<BillingInvoice> open =
         invoiceRepository.findBySubscriptionIdAndStatusIn(subscription.getId(), UNPAID);
     open.forEach(BillingInvoice::markCancelled);
     invoiceRepository.saveAll(open);
     subscription.end(periodStart);
     subscriptionRepository.save(subscription);
-    return true;
   }
 
   private Optional<SubscriptionCancellation> effectiveCancellation(
@@ -746,7 +836,8 @@ public class BillingJobService {
     if (hasBillingKey(subscription)
         && chargeService.requiresNewPaymentMethod(subscription.getOfficeId())) {
       log.warn(
-          "{} 청구를 보내지 않고 카드 재등록을 안내합니다. subscriptionId={} reason=payment_method_reregistration_required",
+          "{} 청구를 보내지 않고 카드 재등록을 안내합니다. subscriptionId={}"
+              + " reason=payment_method_reregistration_required",
           stage,
           subscription.getId());
     } else if (hasBillingKey(subscription)) {

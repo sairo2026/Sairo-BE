@@ -150,6 +150,7 @@ public class FlatRatePaidConversionService {
         contract.contractId(),
         PlanCode.valueOf(contract.planCode()),
         planName,
+        contract.priceRevision(),
         contract.memberLimit(),
         contract.monthlyAmountWon(),
         contract.vatAmountWon(),
@@ -495,6 +496,7 @@ public class FlatRatePaidConversionService {
       UUID contractId,
       PlanCode planCode,
       String planName,
+      Integer priceRevision,
       int memberLimit,
       long monthlyAmountWon,
       long vatAmountWon,
@@ -515,6 +517,7 @@ public class FlatRatePaidConversionService {
       return new Conversion(
           enabled,
           State.NOT_AVAILABLE,
+          null,
           null,
           null,
           null,
