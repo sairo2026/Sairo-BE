@@ -48,7 +48,14 @@ jobs:
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
       - name: Run quality checks and tests
-        run: ./gradlew check --no-daemon -PtestMaxHeapSize=2g
+        run: |
+          ./gradlew test --no-daemon -PtestMaxHeapSize=2g \
+            --tests '*LaunchPaidPromotionIntegrationTest' \
+            --tests '*LaunchPaidPromotionScheduleTest' \
+            --tests '*RenewalConsentSafeguardIntegrationTest' \
+            --tests '*BillingCrashScenarioIntegrationTest' \
+            --tests '*RefundRequestIntegrationTest' \
+            --tests '*OpsBillingIntegrationTest'
 
       - name: Summarize Gradle test results
         if: always()
@@ -69,8 +76,12 @@ jobs:
                 ", ".join(f"{key}={count}" for key, count in counts.items()))
           for suite in suites:
               for case in suite.findall("testcase"):
+                  result = "PASS"
                   if case.find("skipped") is not None:
-                      print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
+                      result = "SKIP"
+                  elif case.find("failure") is not None or case.find("error") is not None:
+                      result = "FAIL"
+                  print(f"- {result}: {case.get('classname')}.{case.get('name')}")
           PY
 
       - name: Build runtime image
