@@ -300,7 +300,8 @@ class TossPaymentGatewayTest {
   }
 
   private static final String ACCESS_DENIED =
-      "{\"code\":\"API_KEY_ACCESS_DENIED\",\"message\":\"API 키 접근 정책에 의해 허용되지 않은 요청입니다. 요청 IP: 203.0.113.7\"}";
+      "{\"code\":\"API_KEY_ACCESS_DENIED\",\"message\":\"API 키 접근 정책에 의해 허용되지 않은 요청입니다. 요청 IP:"
+          + " 203.0.113.7\"}";
 
   @Test
   void API_키_접근_정책_거절은_승인에서_확정_실패가_아니라_확인_중이다() {
@@ -330,6 +331,24 @@ class TossPaymentGatewayTest {
     assertThatThrownBy(() -> gateway.issueBillingKey("auth-1", "customer-key-0000000001"))
         .isInstanceOf(PaymentGatewayUnavailableException.class)
         .hasMessage("API_KEY_ACCESS_DENIED");
+  }
+
+  @Test
+  void 빌링키_발급은_명확한_카드_거절과_발급_결과_미확인을_구분한다() {
+    respond(400, "{\"code\":\"NOT_SUPPORTED_CARD_TYPE\",\"message\":\"provider text\"}");
+    assertThatThrownBy(() -> gateway.issueBillingKey("auth-1", "customer-key-0000000001"))
+        .isInstanceOf(BillingKeyIssueException.class)
+        .hasMessage("NOT_SUPPORTED_CARD_TYPE");
+
+    respond(500, "{\"code\":\"FAILED_INTERNAL_SYSTEM_PROCESSING\"}");
+    assertThatThrownBy(() -> gateway.issueBillingKey("auth-1", "customer-key-0000000001"))
+        .isInstanceOf(PaymentGatewayUnavailableException.class)
+        .hasMessage("BILLING_KEY_ISSUE_UNCONFIRMED");
+
+    respond(200, "{}");
+    assertThatThrownBy(() -> gateway.issueBillingKey("auth-1", "customer-key-0000000001"))
+        .isInstanceOf(PaymentGatewayUnavailableException.class)
+        .hasMessage("BILLING_KEY_ISSUE_UNCONFIRMED");
   }
 
   @Test
@@ -450,8 +469,8 @@ class TossPaymentGatewayTest {
     respond(
         200,
         "{\"paymentKey\":\"pk_1\",\"status\":\"PARTIAL_CANCELED\",\"totalAmount\":30000,"
-            + "\"balanceAmount\":22000,\"cancels\":[{\"cancelAmount\":3000,\"transactionKey\":\"tx_1\","
-            + "\"cancelReason\":\"사이로 구독 이용료 환불 [환불 R1-aaaaaaaa]\",\"cancelStatus\":\"DONE\"},"
+            + "\"balanceAmount\":22000,\"cancels\":[{\"cancelAmount\":3000,\"transactionKey\":\"tx_1\",\"cancelReason\":\"사이로"
+            + " 구독 이용료 환불 [환불 R1-aaaaaaaa]\",\"cancelStatus\":\"DONE\"},"
             + "{\"cancelAmount\":5000,\"transactionKey\":\"tx_2\",\"cancelStatus\":\"DONE\"}]}");
 
     TransactionSnapshot snapshot = gateway.lookup("order-000001");
