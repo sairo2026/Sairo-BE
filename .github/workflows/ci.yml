@@ -68,13 +68,14 @@ jobs:
       - name: Run quality checks and tests
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin dd11e70834746ebde2f9ccb4e4e0e4af5adda0db
+          git fetch --no-tags --depth=1 origin 063dbf199dbadcfab6f3bfbf61365cc95bce9271
           git diff --exit-code FETCH_HEAD HEAD -- src/main deploy Dockerfile .dockerignore build.gradle settings.gradle gradle gradlew gradlew.bat
           (cd browser-frontend && exec node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3100) > "$RUNNER_TEMP/pilot-next.log" 2>&1 &
           next_pid=$!
           trap 'kill "$next_pid" 2>/dev/null || true' EXIT
           curl -fsS --retry 12 --retry-delay 2 --retry-connrefused http://127.0.0.1:3100/login/email > /dev/null
           ./gradlew test --no-daemon -PtestMaxHeapSize=2g \
+            --tests '*TossPaymentGatewayTest' \
             --tests '*LaunchScenarioSignupIntegrationTest.approvedNewOfficeCanPayOnlyTheConsentedPersonalOfferAndCancel' \
             --tests '*LaunchPaidPromotionIntegrationTest.aDiscountedFirstPaymentIsRefundedFromTheAmountActuallyPaid' \
             --tests '*LaunchPaidPromotionIntegrationTest.normalRenewalRequiresSeparateConsentOnlyWithinTheLastThirtyDays' \
