@@ -51,8 +51,10 @@ public class TossPaymentGateway implements PaymentGateway {
 
   private static final Set<String> ACCESS_POLICY_CODES =
       Set.of("API_KEY_ACCESS_DENIED", "UNAUTHORIZED_KEY", "INVALID_API_KEY", "FORBIDDEN_REQUEST");
-  private static final Set<String> BILLING_CARD_REJECTION_CODES =
+  private static final Set<String> BILLING_ISSUE_REJECTION_CODES =
       Set.of(
+          "INVALID_AUTH_KEY",
+          "INVALID_REQUEST",
           "INVALID_CARD_NUMBER",
           "NOT_SUPPORTED_CARD_TYPE",
           "INVALID_CARD_PASSWORD",
@@ -141,9 +143,16 @@ public class TossPaymentGateway implements PaymentGateway {
           ACCESS_POLICY_CODES.contains(code) ? code : "API_KEY_ACCESS_DENIED");
     }
     if (reply.status() != 200 || reply.body().path("billingKey").asString("").isBlank()) {
-      if (reply.status() == 400 && BILLING_CARD_REJECTION_CODES.contains(code)) {
-        log.warn("Toss billing key issuance rejected: status={}, reason={}", reply.status(), code);
-        throw new BillingKeyIssueException(code);
+      if (reply.status() >= 400
+          && reply.status() < 500
+          && reply.status() != 408
+          && reply.status() != 429
+          && !UNDETERMINED_CODES.contains(code)) {
+        String reason =
+            BILLING_ISSUE_REJECTION_CODES.contains(code) ? code : "BILLING_KEY_ISSUE_FAILED";
+        log.warn(
+            "Toss billing key issuance rejected: status={}, reason={}", reply.status(), reason);
+        throw new BillingKeyIssueException(reason);
       }
       log.warn("Toss billing key issuance result unknown: status={}", reply.status());
       throw new PaymentGatewayUnavailableException("BILLING_KEY_ISSUE_UNCONFIRMED");

@@ -340,6 +340,16 @@ class TossPaymentGatewayTest {
         .isInstanceOf(BillingKeyIssueException.class)
         .hasMessage("NOT_SUPPORTED_CARD_TYPE");
 
+    respond(400, "{\"code\":\"UNLISTED_PROVIDER_CODE\",\"message\":\"provider text\"}");
+    assertThatThrownBy(() -> gateway.issueBillingKey("auth-1", "customer-key-0000000001"))
+        .isInstanceOf(BillingKeyIssueException.class)
+        .hasMessage("BILLING_KEY_ISSUE_FAILED");
+
+    respond(429, "{}");
+    assertThatThrownBy(() -> gateway.issueBillingKey("auth-1", "customer-key-0000000001"))
+        .isInstanceOf(PaymentGatewayUnavailableException.class)
+        .hasMessage("BILLING_KEY_ISSUE_UNCONFIRMED");
+
     respond(500, "{\"code\":\"FAILED_INTERNAL_SYSTEM_PROCESSING\"}");
     assertThatThrownBy(() -> gateway.issueBillingKey("auth-1", "customer-key-0000000001"))
         .isInstanceOf(PaymentGatewayUnavailableException.class)
