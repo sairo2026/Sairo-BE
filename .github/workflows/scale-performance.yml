@@ -59,6 +59,11 @@ on:
         required: false
         type: boolean
         default: false
+      pg_host_network:
+        description: "겹침 대조의 PostgreSQL 컨테이너를 호스트 네트워크로 실행해 사용자 영역 포트 프록시를 제거"
+        required: false
+        type: boolean
+        default: false
       vacuum_template:
         description: "겹침 대조 시험 데이터를 만든 뒤 VACUUM ANALYZE를 먼저 실행"
         required: false
@@ -206,6 +211,7 @@ jobs:
       TRIAL_ORDER: ${{ inputs.trial_order }}
       DIAGNOSTICS: ${{ inputs.diagnostics }}
       VACUUM_TEMPLATE: ${{ inputs.vacuum_template }}
+      PG_HOST_NETWORK: ${{ inputs.pg_host_network }}
       ITERATIONS: ${{ inputs.overlap_iterations }}
       USERS: ${{ inputs.overlap_users }}
       IMPORT_ROWS: ${{ inputs.import_rows }}
@@ -229,7 +235,9 @@ jobs:
 
       - name: Start isolated PostgreSQL
         run: |
-          docker run -d --name pgcontainer --shm-size=256m -p 5432:5432 \
+          network=(-p 5432:5432)
+          if [[ "$PG_HOST_NETWORK" == "true" ]]; then network=(--network host); fi
+          docker run -d --name pgcontainer --shm-size=256m "${network[@]}" \
             -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=sairo \
             postgres:17 \
             -c shared_preload_libraries=pg_stat_statements,auto_explain \
