@@ -942,6 +942,24 @@ class ScalePerformanceTest {
                   "LIST",
                   200,
                   i -> as("/api/properties", ownerLarge).param("keyword", "가상매물 1-" + (9990 + i))));
+          for (int variant : List.of(0, 2, 12)) {
+            measure(
+                new Api(
+                    "mixed.large.property.k" + variant,
+                    "LIST",
+                    200,
+                    i -> as("/api/properties", ownerLarge).param("keyword", "가상매물 " + variant)));
+          }
+          measure(
+              new Api(
+                  "mixed.large.customer.other",
+                  "LIST",
+                  200,
+                  i ->
+                      as("/api/customers", ownerLarge)
+                          .param("keyword", "가상고객 12")
+                          .param("role", "OTHER")));
+          measure(new Api("mixed.large.home", "LIST", 200, i -> as("/api/home", ownerLarge)));
           if (!passed) {
             throw new AssertionError("혼합 부하 SLO 미충족");
           }
