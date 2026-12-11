@@ -234,16 +234,17 @@ def command_spec(args):
 
 
 def collect_ids(node, found, depth=0):
-    if depth > 6 or len(found) >= 40:
+    if depth > 6 or len(found) >= 400:
         return
     if isinstance(node, dict):
         for key, value in node.items():
-            if key == "id" and isinstance(value, (int, str)) and not isinstance(value, bool):
-                found.append(str(value))
+            is_key = key == "id" or (key.endswith("Id") and key != "Id")
+            if is_key and isinstance(value, (int, str)) and not isinstance(value, bool):
+                found.append((key, str(value)))
             else:
                 collect_ids(value, found, depth + 1)
     elif isinstance(node, list):
-        for item in node[:40]:
+        for item in node[:60]:
             collect_ids(item, found, depth + 1)
 
 
@@ -252,8 +253,8 @@ def command_tenants(args):
     operations = json.loads(Path(args.operations).read_text(encoding="utf-8"))
     sessions = {persona: login(base, persona) for persona in MEMBER_PERSONAS}
     lists = [op for op in operations if not op["path_parameters"]]
-    details = [op for op in operations if len(op["path_parameters"]) == 1]
-    ids = defaultdict(lambda: defaultdict(set))
+    singles = [op for op in operations if len(op["path_parameters"]) == 1]
+    ids = {"A": defaultdict(set), "B": defaultdict(set)}
     role_matrix = {}
     server_errors = []
     for operation in lists:
@@ -264,63 +265,77 @@ def command_tenants(args):
             if status >= 500:
                 server_errors.append(f"{persona} {operation['path']} {status}")
             if status == 200:
+                found = []
                 try:
-                    found = []
                     collect_ids(json.loads(body), found)
                 except ValueError:
-                    found = []
-                ids[OFFICE_OF[persona]][operation["path"]].update(found)
+                    pass
+                for key, value in found:
+                    ids[OFFICE_OF[persona]][key].add(value)
     violations = []
-    controls = Counter()
+    verified = set()
+    unverified = set()
     checked = 0
-    for operation in details:
+    for operation in singles:
         parameter = operation["path_parameters"][0]
-        prefix = operation["path"].split("{")[0].rstrip("/")
-        list_path = prefix if prefix in {op["path"] for op in lists} else None
-        if list_path is None:
-            continue
         for office, other in (("A", "B"), ("B", "A")):
-            personas = [p for p in MEMBER_PERSONAS if OFFICE_OF[p] == office]
-            foreign_ids = sorted(ids[other][list_path])[:5]
-            own_ids = sorted(ids[office][list_path])[:2]
-            for persona in personas:
-                headers = sessions[persona]
+            foreign_ids = sorted(ids[other][parameter] - ids[office][parameter])[:4]
+            own_ids = sorted(ids[office][parameter])[:3]
+            if not foreign_ids:
+                unverified.add(operation["path"])
+                continue
+            control_ok = False
+            for own in own_ids:
+                owner = "owner" if office == "A" else "paid-owner"
+                status, _, _ = call(
+                    base, render(operation, {parameter: own}), headers=sessions[owner]
+                )
+                control_ok = control_ok or status == 200
+            for persona in [p for p in MEMBER_PERSONAS if OFFICE_OF[p] == office]:
                 for foreign in foreign_ids:
-                    if foreign in ids[office][list_path]:
-                        continue
-                    path = render(operation, {parameter: foreign})
-                    status, _, _ = call(base, path, headers=headers)
+                    status, _, _ = call(
+                        base, render(operation, {parameter: foreign}), headers=sessions[persona]
+                    )
                     checked += 1
                     if status >= 500:
                         server_errors.append(f"{persona} {operation['path']} {status}")
-                    if status not in (400, 401, 403, 404):
+                    if 200 <= status < 300:
                         violations.append(
                             f"{persona}(사무소 {office}) -> 사무소 {other}의 {operation['path']} 상태 {status}"
                         )
-                if persona.endswith("owner"):
-                    for own in own_ids:
-                        path = render(operation, {parameter: own})
-                        status, _, _ = call(base, path, headers=headers)
-                        controls[(operation["path"], status == 200)] += 1
+            (verified if control_ok else unverified).add(operation["path"])
     print("### 사무소 간 격리 탐침(합성 데이터, 읽기 전용 GET)")
-    print(f"- 목록 경로 {len(lists)}개, 상세 경로 {len(details)}개, 다른 사무소 id 요청 {checked}건")
-    controlled = sorted({path for (path, ok), n in controls.items() if ok})
-    print(f"- 본인 id 200 대조가 성공한 상세 경로 {len(controlled)}개")
-    for path in controlled:
+    print(f"- 목록 경로 {len(lists)}개, 단일 id 경로 {len(singles)}개, 다른 사무소 id 요청 {checked}건")
+    print(f"- 본인 id 200 대조까지 성공한 경로 {len(verified)}개, 대조하지 못한 경로 {len(unverified - verified)}개")
+    for path in sorted(verified):
         print(f"  - 대조 성공 {path}")
     for item in violations:
         print(f"- 위반 {item}")
     for item in server_errors:
         print(f"- 서버 오류 {item}")
     if not violations:
-        print("- 다른 사무소 id 요청은 모두 400/401/403/404였다")
+        print("- 다른 사무소 id 요청은 모두 2xx가 아니었다")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     matrix = {f"{persona} {path}": status for (persona, path), status in role_matrix.items()}
     (out / "role-matrix.json").write_text(
         json.dumps(matrix, ensure_ascii=False, indent=1), encoding="utf-8"
     )
-    return 1 if violations else 0
+    (out / "tenant-probe.json").write_text(
+        json.dumps(
+            {
+                "checked": checked,
+                "verified": sorted(verified),
+                "unverified": sorted(unverified - verified),
+                "violations": violations,
+                "serverErrors": server_errors,
+            },
+            ensure_ascii=False,
+            indent=1,
+        ),
+        encoding="utf-8",
+    )
+    return 1 if violations or checked == 0 else 0
 
 
 def command_unauth(args):
