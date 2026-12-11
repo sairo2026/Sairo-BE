@@ -61,10 +61,10 @@ for variant in "${ORDER[@]}"; do
   tweak=""
   case "$variant" in
     e) tweak="fastupdate = off" ;;
-    f) tweak="gin_pending_list_limit = 256" ;;
+    f | h) tweak="gin_pending_list_limit = 256" ;;
     g) tweak="gin_pending_list_limit = 64" ;;
   esac
-  if [[ "$variant" == "a" || "$variant" == "c" || -n "$tweak" ]]; then
+  if [[ "$variant" == "a" || "$variant" == "c" || "$variant" == "e" || "$variant" == "f" || "$variant" == "g" ]]; then
     dir="$BASE_DIR"
     sha="$BASE_SHA"
   else
