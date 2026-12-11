@@ -39,14 +39,13 @@ public class PlanNoticeJobService {
   private final SubscriptionCancellationRepository cancellationRepository;
   private final BillingCustomerRepository customerRepository;
   private final BillingQueryRepository queryRepository;
-  private final PriceScheduleSelector selector;
   private final PriceChangeNoticeIssuer issuer;
   private final BillingContextService context;
   private final BillingNoticeDispatcher noticeDispatcher;
   private final SystemJobRunService jobRunService;
   private final AdvisoryLock advisoryLock;
   private final TransactionTemplate transactionTemplate;
-  private final ConsentChecker consentChecker;
+  private final InvoiceIssuer invoiceIssuer;
   private final LiveChargingGuard liveChargingGuard;
   private final BillingChargeService chargeService;
   private final InternalTestOffices internalTestOffices;
@@ -57,14 +56,13 @@ public class PlanNoticeJobService {
       SubscriptionCancellationRepository cancellationRepository,
       BillingCustomerRepository customerRepository,
       BillingQueryRepository queryRepository,
-      PriceScheduleSelector selector,
       PriceChangeNoticeIssuer issuer,
       BillingContextService context,
       BillingNoticeDispatcher noticeDispatcher,
       SystemJobRunService jobRunService,
       AdvisoryLock advisoryLock,
       TransactionTemplate transactionTemplate,
-      ConsentChecker consentChecker,
+      InvoiceIssuer invoiceIssuer,
       LiveChargingGuard liveChargingGuard,
       BillingChargeService chargeService,
       InternalTestOffices internalTestOffices) {
@@ -73,14 +71,13 @@ public class PlanNoticeJobService {
     this.cancellationRepository = cancellationRepository;
     this.customerRepository = customerRepository;
     this.queryRepository = queryRepository;
-    this.selector = selector;
     this.issuer = issuer;
     this.context = context;
     this.noticeDispatcher = noticeDispatcher;
     this.jobRunService = jobRunService;
     this.advisoryLock = advisoryLock;
     this.transactionTemplate = transactionTemplate;
-    this.consentChecker = consentChecker;
+    this.invoiceIssuer = invoiceIssuer;
     this.liveChargingGuard = liveChargingGuard;
     this.chargeService = chargeService;
     this.internalTestOffices = internalTestOffices;
@@ -214,14 +211,22 @@ public class PlanNoticeJobService {
       if (kind == UpcomingKind.NONE) {
         continue;
       }
-      boolean methodNeeded = kind == UpcomingKind.METHOD_NEEDED;
+      String job =
+          switch (kind) {
+            case METHOD_NEEDED -> "billing-payment-method-needed-notice";
+            case CONSENT_NEEDED -> "billing-purchase-consent-needed-notice";
+            default -> "billing-payment-upcoming-notice";
+          };
+      String keyPrefix =
+          switch (kind) {
+            case METHOD_NEEDED -> "payment-method-needed-notice:";
+            case CONSENT_NEEDED -> "purchase-consent-needed-notice:";
+            default -> "payment-upcoming-notice:";
+          };
       jobRunService.runOnce(
-          methodNeeded ? "billing-payment-method-needed-notice" : "billing-payment-upcoming-notice",
+          job,
           subscription.getOfficeId(),
-          (methodNeeded ? "payment-method-needed-notice:" : "payment-upcoming-notice:")
-              + subscription.getId()
-              + ":"
-              + chargeAt.getEpochSecond(),
+          keyPrefix + subscription.getId() + ":" + chargeAt.getEpochSecond(),
           chargeAt.minus(PAYMENT_NOTICE_BEFORE),
           () -> paymentUpcoming(subscription.getId(), chargeAt, kind));
     }
@@ -289,31 +294,15 @@ public class PlanNoticeJobService {
       return UpcomingPlan.NONE;
     }
     long officeId = subscription.getOfficeId();
-    Optional<BillingQueryRepository.FlatRateTerms> contract =
-        queryRepository.findFlatRateTerms(officeId);
-    if (queryRepository.launchRenewalConsentMissing(officeId, chargeAt)) {
+    InvoiceIssuer.IssueCheck check = invoiceIssuer.check(subscription, chargeAt);
+    if (check.gate() == InvoiceIssuer.IssueGate.BLOCKED) {
       return UpcomingPlan.NONE;
     }
-    int members = context.billableMembers(officeId);
-    long amount;
-    if (contract.isPresent()) {
-      if (members > contract.get().memberLimit()) {
-        return UpcomingPlan.NONE;
-      }
-      amount = contract.get().monthlyAmountWon();
-    } else {
-      if (!context.legacyPurchaseAvailable(subscription)) {
-        return UpcomingPlan.NONE;
-      }
-      Optional<PriceScheduleSelector.PriceSelection> price = selector.find(officeId, chargeAt);
-      if (price.isEmpty()) {
-        return UpcomingPlan.NONE;
-      }
-      amount = PriceCalculator.monthlyAmount(price.get().table(), members);
+    if (check.gate() == InvoiceIssuer.IssueGate.CONSENT_MISSING) {
+      return new UpcomingPlan(UpcomingKind.CONSENT_NEEDED, 0, 0, Optional.empty());
     }
-    if (consentChecker.findValid(subscriptionId, amount).isEmpty()) {
-      return new UpcomingPlan(UpcomingKind.CONSENT_NEEDED, amount, members, contract);
-    }
+    Optional<BillingQueryRepository.FlatRateTerms> contract =
+        queryRepository.findFlatRateTerms(officeId);
     boolean hasMethod =
         customerRepository
                 .findByOfficeId(officeId)
@@ -321,7 +310,10 @@ public class PlanNoticeJobService {
                 .isPresent()
             && !chargeService.requiresNewPaymentMethod(officeId);
     return new UpcomingPlan(
-        hasMethod ? UpcomingKind.UPCOMING : UpcomingKind.METHOD_NEEDED, amount, members, contract);
+        hasMethod ? UpcomingKind.UPCOMING : UpcomingKind.METHOD_NEEDED,
+        check.command().amount(),
+        check.command().memberCount(),
+        contract);
   }
 
   enum UpcomingKind {
