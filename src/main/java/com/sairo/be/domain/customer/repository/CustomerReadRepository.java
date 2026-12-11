@@ -224,8 +224,11 @@ public class CustomerReadRepository {
 
   public record CustomerPage(List<ListRow> rows, long total) {}
 
-  public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+  public void useCustomPlans() {
     KeywordPageProbe.useCustomPlans(jdbcClient);
+  }
+
+  public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("limit", limit);

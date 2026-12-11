@@ -152,8 +152,11 @@ public class PropertyReadRepository {
 
   public record PropertyPage(List<ListRow> rows, long total) {}
 
-  public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+  public void useCustomPlans() {
     KeywordPageProbe.useCustomPlans(jdbcClient);
+  }
+
+  public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
     Map<String, Object> params = new HashMap<>();
     String where = whereClause(officeId, filter, params);
     params.put("limit", limit);
