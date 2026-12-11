@@ -738,7 +738,6 @@ public class RefundProcessingService {
     invoice.applyRefunded(refundRepository.sumCompleted(invoice.getId()));
     invoiceRepository.saveAndFlush(invoice);
     noticeDispatcher.refundCompleted(refund.getOfficeId(), refund.getRefundAmount());
-    subscriptionEnds.afterRefundCompleted(refund.getInvoiceId());
     return new ManualResolution(refund, previous);
   }
 
@@ -791,8 +790,7 @@ public class RefundProcessingService {
     RefundReasonCode reason = refund.getReasonCode();
     return reason == RefundReasonCode.SERVICE_FAILURE
         || reason == RefundReasonCode.LATE_APPROVAL
-        || reason == RefundReasonCode.POLICY_COMPENSATION
-        || reason.isUserRequest();
+        || reason == RefundReasonCode.POLICY_COMPENSATION;
   }
 
   private static BusinessException invalidAmount(FieldErrorCode code, String message) {

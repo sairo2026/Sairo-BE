@@ -710,7 +710,19 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_LAUNCH_CONVERSION_NOTICE_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LEGACY_PURCHASE_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_REFUND_SUBSCRIPTION_END_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_INTERNAL_TEST_OFFICE_CLASSIFIABLE_IDS=", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=", lines)
+
+    def test_internal_test_office_classifiable_ids_are_delivered(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "internalTestOfficeClassifiableIds": [1, 4]}
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_BILLING_INTERNAL_TEST_OFFICE_CLASSIFIABLE_IDS=1,4", self.read_env_lines())
 
     def test_launch_paid_promotion_test_offices_are_delivered_without_opening_the_switch(self):
         self.set_healthy(NEW_TAG)
@@ -745,6 +757,20 @@ class DeployScriptTests(unittest.TestCase):
         result = self.run_deploy(NEW_TAG)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("publicLiveBillingEnabled conflicts with liveBillingTestOfficeIds", result.stderr)
+
+    def test_internal_test_office_classifiable_ids_reject_invalid_values(self):
+        for value in ("12", [0], [-1], [1.5], ["7"], [True], list(range(1, 22))):
+            with self.subTest(value=value):
+                self.write_secret(
+                    "sairo_be_app-secrets",
+                    {**APP_SECRETS, "internalTestOfficeClassifiableIds": value},
+                )
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("internalTestOfficeClassifiableIds", result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
 
     def test_launch_paid_promotion_test_offices_reject_invalid_values(self):
         for value in ("12", [0], [-1], [1.5], ["7"], [True], list(range(1, 22))):

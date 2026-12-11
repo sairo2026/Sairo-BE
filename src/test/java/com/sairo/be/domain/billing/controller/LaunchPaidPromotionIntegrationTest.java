@@ -2098,15 +2098,21 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void aPendingCancellationIsConsumedSafelyAndAnEffectiveOneLeavesTheRuleOut() throws Exception {
+  void anyBookedCancellationLeavesTheSubscriptionAndTheCancellationAsItWas() throws Exception {
     Owner pending = paidOffice();
     insertCancellation(pending, "0 seconds", "20 days");
     long refundId =
         requestRefund(pending, firstInvoiceId(pending), RefundReasonCode.WITHDRAWAL_REQUEST);
     approveRefund(refundId, null, null);
     executeRefund(refundId);
-    assertThat(subscriptionStatus(pending.subscriptionId())).isEqualTo("ENDED");
-    assertThat(closures(pending)).isEqualTo(1L);
+    assertThat(subscriptionStatus(pending.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(closures(pending)).isZero();
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription_cancellation WHERE subscription_id = ? AND"
+                    + " revoked_at IS NULL",
+                pending.subscriptionId()))
+        .isEqualTo(1L);
 
     Owner effective = office();
     contractAndConsent(effective, PlanCode.PRO);
@@ -2119,6 +2125,85 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(subscriptionStatus(effective.subscriptionId())).isEqualTo("ACTIVE");
     assertThat(closures(effective)).isZero();
     assertThat(subscriptionEnds.sweep()).isZero();
+  }
+
+  @Test
+  void partialRefundsThatAddUpToTheWholeInvoiceDoNotEndTheSubscription() throws Exception {
+    Owner office = paidOffice();
+    long invoiceId = firstInvoiceId(office);
+    long first = requestRefund(office, invoiceId, RefundReasonCode.SERVICE_FAILURE);
+    approveRefund(first, 1L, 1000L);
+    executeRefund(first);
+    long rest = requestRefund(office, invoiceId, RefundReasonCode.WITHDRAWAL_REQUEST);
+    approveRefund(rest, null, null);
+    executeRefund(rest);
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM billing_invoice WHERE id = ?", String.class, invoiceId))
+        .isEqualTo("FULLY_REFUNDED");
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(subscriptionEnds.sweep()).isZero();
+    assertThat(closures(office)).isZero();
+  }
+
+  @Test
+  void aRefundClosedByTheOperatorWithoutAGatewayConfirmationDoesNotEndTheSubscription()
+      throws Exception {
+    Owner office = paidOffice();
+    long refundId =
+        requestRefund(office, firstInvoiceId(office), RefundReasonCode.WITHDRAWAL_REQUEST);
+    approveRefund(refundId, null, null);
+    paymentGateway.respondToCancelWith(PaymentStatus.FAILED);
+    executeRefund(refundId);
+    assertThat(refundStatus(refundId)).isEqualTo("FAILED");
+
+    refundProcessing.resolveManually(
+        refundId, new BillingFixtures(jdbcTemplate).creatorOperator(), "REF-1");
+
+    assertThat(refundStatus(refundId)).isEqualTo("COMPLETED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM billing_invoice WHERE office_id = ? AND id = ?",
+                String.class,
+                office.officeId(),
+                firstInvoiceId(office)))
+        .isEqualTo("FULLY_REFUNDED");
+    assertThat(subscriptionEnds.sweep()).isZero();
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(closures(office)).isZero();
+  }
+
+  @Test
+  void theOperatorCannotTypeAPartialAmountForTheNewCustomerReasons() throws Exception {
+    Owner office = paidOffice();
+    long refundId =
+        requestRefund(office, firstInvoiceId(office), RefundReasonCode.LEGAL_WITHDRAWAL);
+
+    assertThatThrownBy(() -> approveRefund(refundId, null, 1000L))
+        .isInstanceOf(BusinessException.class);
+    assertThat(refundStatus(refundId)).isNotEqualTo("APPROVED");
+  }
+
+  @Test
+  void anOfficeClosedByRefundShowsAnEndedPromotionAndNoLongerCountsAsAFlatRateContract()
+      throws Exception {
+    Owner office = paidOffice();
+    long refundId =
+        requestRefund(office, firstInvoiceId(office), RefundReasonCode.FIRST_PAYMENT_FULL_REFUND);
+    approveRefund(refundId, null, null);
+    executeRefund(refundId);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+
+    PromotionStatus status = promotions.status(office.principal(), null);
+
+    assertThat(status.state()).isEqualTo(State.NOT_AVAILABLE);
+    assertThat(status.unavailableReason()).isEqualTo("CLOSED_BY_REFUND");
+    assertThat(status.reconsentRequired()).isFalse();
+    assertThat(billingQueries.hasFlatRateContract(office.officeId())).isFalse();
+    assertThat(billingQueries.findFlatRateTerms(office.officeId())).isEmpty();
+    assertThat(billingQueries.hasFlatRatePaidConsent(office.officeId())).isFalse();
+    assertThat(billingQueries.flatRateChargeOpen(office.officeId())).isFalse();
   }
 
   @ParameterizedTest
@@ -2160,9 +2245,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                   refundId,
                   basis),
           "23514",
-          basis.equals("OWNER_REFUND_REQUEST")
-              ? "withdrawal or full refund reason"
-              : "internal test");
+          basis.equals("OWNER_REFUND_REQUEST") ? "single full withdrawal refund" : "internal test");
     }
   }
 

@@ -41,39 +41,28 @@ public class RefundSubscriptionEndService {
   private static final String CANDIDATES =
       """
       SELECT b.contract_id, b.office_id, b.subscription_id, b.first_invoice_id,
-             (SELECT max(r.id) FROM refund_request r
-               WHERE r.invoice_id = i.id AND r.status = 'COMPLETED') AS refund_id,
-             (SELECT max(r.resolved_at) FROM refund_request r
-               WHERE r.invoice_id = i.id AND r.status = 'COMPLETED') AS completed_at,
-             CASE WHEN EXISTS (
-                      SELECT FROM refund_request r
-                       WHERE r.invoice_id = i.id AND r.status = 'COMPLETED'
-                         AND r.reason_code IN ('WITHDRAWAL_REQUEST', 'LEGAL_WITHDRAWAL',
-                                               'FIRST_PAYMENT_FULL_REFUND'))
-                       AND NOT EXISTS (
-                      SELECT FROM refund_request r
-                       WHERE r.invoice_id = i.id AND r.status = 'COMPLETED'
-                         AND r.reason_code NOT IN ('WITHDRAWAL_REQUEST', 'LEGAL_WITHDRAWAL',
-                                                   'FIRST_PAYMENT_FULL_REFUND'))
+             rr.refund_id, rr.completed_at,
+             CASE WHEN rr.completed_count = 1 AND rr.reason_ok AND rr.full_amount
                   THEN 'OWNER_REFUND_REQUEST' ELSE 'INTERNAL_TEST_OFFICE' END AS basis
         FROM billing_launch_paid_promotion_benefit b
         JOIN billing_invoice i ON i.id = b.first_invoice_id AND i.office_id = b.office_id
         JOIN subscription s ON s.id = b.subscription_id
+        CROSS JOIN LATERAL (
+             SELECT count(*) AS completed_count,
+                    max(r.id) FILTER (WHERE r.pg_refund_id IS NOT NULL
+                                       AND r.pg_refund_id NOT LIKE 'MANUAL:%') AS refund_id,
+                    max(r.resolved_at) AS completed_at,
+                    COALESCE(bool_and(r.reason_code IN ('WITHDRAWAL_REQUEST', 'LEGAL_WITHDRAWAL',
+                                                        'FIRST_PAYMENT_FULL_REFUND')), false) AS reason_ok,
+                    COALESCE(bool_and(r.refund_amount = i.amount), false) AS full_amount
+               FROM refund_request r
+              WHERE r.invoice_id = i.id AND r.status = 'COMPLETED') rr
        WHERE i.invoice_kind = 'SUBSCRIPTION' AND i.status = 'FULLY_REFUNDED'
          AND (CAST(:invoice AS bigint) IS NULL OR i.id = CAST(:invoice AS bigint))
-         AND EXISTS (SELECT FROM refund_request r WHERE r.invoice_id = i.id AND r.status = 'COMPLETED')
-         AND NOT billing_launch_paid_promotion_refund_closed(b.contract_id)
+         AND rr.refund_id IS NOT NULL
          AND (billing_internal_test_office(b.office_id)
-              OR (EXISTS (
-                      SELECT FROM refund_request r
-                       WHERE r.invoice_id = i.id AND r.status = 'COMPLETED'
-                         AND r.reason_code IN ('WITHDRAWAL_REQUEST', 'LEGAL_WITHDRAWAL',
-                                               'FIRST_PAYMENT_FULL_REFUND'))
-                  AND NOT EXISTS (
-                      SELECT FROM refund_request r
-                       WHERE r.invoice_id = i.id AND r.status = 'COMPLETED'
-                         AND r.reason_code NOT IN ('WITHDRAWAL_REQUEST', 'LEGAL_WITHDRAWAL',
-                                                   'FIRST_PAYMENT_FULL_REFUND'))))
+              OR (rr.completed_count = 1 AND rr.reason_ok AND rr.full_amount))
+         AND NOT billing_launch_paid_promotion_refund_closed(b.contract_id)
          AND NOT billing_launch_paid_promotion_withdrawn(b.contract_id)
          AND NOT EXISTS (
              SELECT FROM billing_invoice o
@@ -89,8 +78,7 @@ public class RefundSubscriptionEndService {
                 AND NOT billing_launch_paid_promotion_withdrawn(c.id))
          AND NOT EXISTS (
              SELECT FROM subscription_cancellation sc
-              WHERE sc.subscription_id = s.id AND sc.revoked_at IS NULL
-                AND sc.effective_at <= clock_timestamp())
+              WHERE sc.subscription_id = s.id AND sc.revoked_at IS NULL)
        ORDER BY b.contract_id
       """;
 

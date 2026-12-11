@@ -333,7 +333,8 @@ public class BillingQueryRepository {
     return jdbcClient
         .sql(
             "SELECT EXISTS (SELECT 1 FROM billing_flat_rate_contract c WHERE c.office_id = :office"
-                + " AND NOT billing_launch_paid_promotion_withdrawn(c.id))")
+                + " AND NOT billing_launch_paid_promotion_withdrawn(c.id)"
+                + " AND NOT billing_launch_paid_promotion_refund_closed(c.id))")
         .param("office", officeId)
         .query(Boolean.class)
         .single();
@@ -360,7 +361,8 @@ public class BillingQueryRepository {
     return jdbcClient
         .sql(
             "SELECT EXISTS (SELECT 1 FROM billing_flat_rate_paid_consent pc WHERE pc.office_id ="
-                + " :office AND NOT billing_launch_paid_promotion_withdrawn(pc.contract_id))")
+                + " :office AND NOT billing_launch_paid_promotion_withdrawn(pc.contract_id)"
+                + " AND NOT billing_launch_paid_promotion_refund_closed(pc.contract_id))")
         .param("office", officeId)
         .query(Boolean.class)
         .single();
@@ -422,6 +424,7 @@ public class BillingQueryRepository {
                 SELECT 1 FROM billing_flat_rate_contract c
                  WHERE c.office_id = :office
                    AND NOT billing_launch_paid_promotion_withdrawn(c.id)
+                   AND NOT billing_launch_paid_promotion_refund_closed(c.id)
                    AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION'
                         OR (c.kind = 'GENERAL_FIRST_PAID'
                             AND billing_general_first_paid_open(c.office_id))
@@ -443,6 +446,7 @@ public class BillingQueryRepository {
                   JOIN billing_customer bc ON bc.office_id = pc.office_id
                  WHERE pc.purchase_consent_id = :consent
                    AND NOT billing_launch_paid_promotion_withdrawn(c.id)
+                   AND NOT billing_launch_paid_promotion_refund_closed(c.id)
                    AND bc.billing_key_encrypted IS NOT NULL
                    AND bc.billing_key_pg_environment = pc.billing_key_environment
                    AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION'
@@ -464,6 +468,7 @@ public class BillingQueryRepository {
                    vat_amount_won, vat_rate_bp, terms_version
               FROM billing_flat_rate_contract
              WHERE office_id = :office AND NOT billing_launch_paid_promotion_withdrawn(id)
+               AND NOT billing_launch_paid_promotion_refund_closed(id)
              ORDER BY (kind = 'LAUNCH_TRIAL_CONTINUATION') DESC, id LIMIT 1
             """)
         .param("office", officeId)
@@ -494,6 +499,7 @@ public class BillingQueryRepository {
               LEFT JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = c.id
              WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
                AND NOT billing_launch_paid_promotion_withdrawn(c.id)
+               AND NOT billing_launch_paid_promotion_refund_closed(c.id)
             """)
         .param("office", officeId)
         .query(
@@ -624,6 +630,7 @@ public class BillingQueryRepository {
                 SELECT FROM billing_flat_rate_contract c
                  WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
                    AND NOT billing_launch_paid_promotion_withdrawn(c.id)
+                   AND NOT billing_launch_paid_promotion_refund_closed(c.id)
                    AND NOT EXISTS (
                        SELECT FROM billing_launch_paid_promotion_benefit b
                         WHERE b.contract_id = c.id))

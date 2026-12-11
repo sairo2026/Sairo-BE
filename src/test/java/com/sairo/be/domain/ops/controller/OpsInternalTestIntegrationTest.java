@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.ops.service.OpsInternalTestService;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.support.IntegrationTest;
@@ -18,14 +19,19 @@ import jakarta.servlet.http.Cookie;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @IntegrationTest
 class OpsInternalTestIntegrationTest extends OpsConsoleTestBase {
 
   private static final String ROOT = "/api/ops/billing/internal-test-offices";
   private static final String ANNOTATIONS = "/api/ops/billing/internal-test-annotations";
+
+  @Autowired private OpsInternalTestService internalTests;
 
   private BillingFixtures fixtures;
   private Cookie billing;
@@ -39,6 +45,7 @@ class OpsInternalTestIntegrationTest extends OpsConsoleTestBase {
     billing = sessionOf(operator("박결제", OperatorRole.BILLING));
     owner = staff(OfficeMembershipRole.OWNER);
     officeId = owner.office().getId();
+    ReflectionTestUtils.setField(internalTests, "classifiableOfficeIds", Set.of(officeId));
     fixtures.purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
     Instant now = Instant.now();
     long subscriptionId =
@@ -103,6 +110,16 @@ class OpsInternalTestIntegrationTest extends OpsConsoleTestBase {
             count(
                 "SELECT count(*) FROM billing_invoice WHERE id = ? AND status = 'PAID'", invoiceId))
         .isEqualTo(1L);
+  }
+
+  @Test
+  void 허용_목록에_없는_사무소는_분류할_수_없고_이력도_남지_않는다() throws Exception {
+    ReflectionTestUtils.setField(internalTests, "classifiableOfficeIds", Set.of());
+    stepUp(billing);
+
+    assertError(post(ROOT + "/" + officeId + "/classify", reason(), billing), ErrorCode.FORBIDDEN);
+
+    assertThat(count("SELECT count(*) FROM billing_internal_test_office_event")).isZero();
   }
 
   @Test

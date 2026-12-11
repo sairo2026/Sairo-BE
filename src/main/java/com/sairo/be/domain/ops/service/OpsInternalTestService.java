@@ -15,6 +15,8 @@ import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -34,6 +36,7 @@ public class OpsInternalTestService {
   private final OperatorStepUpState stepUp;
   private final AdvisoryLock advisoryLock;
   private final Clock clock;
+  private final Set<Long> classifiableOfficeIds;
 
   public OpsInternalTestService(
       JdbcClient jdbcClient,
@@ -41,13 +44,17 @@ public class OpsInternalTestService {
       OpsAuditLogRepository auditLog,
       OperatorStepUpState stepUp,
       AdvisoryLock advisoryLock,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.billing.internal-test-office-classifiable-ids:}")
+          List<Long> classifiableOfficeIds) {
     this.jdbcClient = jdbcClient;
     this.internalTestOffices = internalTestOffices;
     this.auditLog = auditLog;
     this.stepUp = stepUp;
     this.advisoryLock = advisoryLock;
     this.clock = clock;
+    this.classifiableOfficeIds =
+        classifiableOfficeIds == null ? Set.of() : Set.copyOf(classifiableOfficeIds);
   }
 
   public record OfficeClassification(
@@ -94,6 +101,9 @@ public class OpsInternalTestService {
       long operatorId, long officeId, String action, String reason, HttpSession session) {
     requireOffice(officeId);
     stepUp.require(session);
+    if ("CLASSIFY".equals(action) && !classifiableOfficeIds.contains(officeId)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
     advisoryLock.lockForTransaction("billing:internal-test-office:" + officeId);
     boolean classified = internalTestOffices.isInternalTest(officeId);
     if (classified == "CLASSIFY".equals(action)) {

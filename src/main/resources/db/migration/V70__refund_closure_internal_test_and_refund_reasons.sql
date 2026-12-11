@@ -30,17 +30,23 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = '23514',
             MESSAGE = 'refund closure requires a fully refunded first payment';
     END IF;
-    IF NEW.basis = 'OWNER_REFUND_REQUEST' AND (
-        NOT EXISTS (
-            SELECT FROM refund_request r
-             WHERE r.id = NEW.refund_request_id
-               AND r.reason_code IN ('WITHDRAWAL_REQUEST', 'LEGAL_WITHDRAWAL', 'FIRST_PAYMENT_FULL_REFUND'))
-        OR EXISTS (
-            SELECT FROM refund_request r
-             WHERE r.invoice_id = NEW.first_invoice_id AND r.status = 'COMPLETED'
-               AND r.reason_code NOT IN ('WITHDRAWAL_REQUEST', 'LEGAL_WITHDRAWAL', 'FIRST_PAYMENT_FULL_REFUND'))) THEN
+    IF NOT EXISTS (
+        SELECT FROM refund_request r
+         WHERE r.id = NEW.refund_request_id AND r.pg_refund_id IS NOT NULL
+           AND r.pg_refund_id NOT LIKE 'MANUAL:%') THEN
         RAISE EXCEPTION USING ERRCODE = '23514',
-            MESSAGE = 'refund closure by owner request requires a withdrawal or full refund reason';
+            MESSAGE = 'refund closure requires a refund confirmed by the payment gateway';
+    END IF;
+    IF NEW.basis = 'OWNER_REFUND_REQUEST' AND NOT EXISTS (
+        SELECT FROM refund_request r JOIN billing_invoice i ON i.id = r.invoice_id
+         WHERE r.id = NEW.refund_request_id
+           AND r.reason_code IN ('WITHDRAWAL_REQUEST', 'LEGAL_WITHDRAWAL', 'FIRST_PAYMENT_FULL_REFUND')
+           AND r.refund_amount = i.amount
+           AND NOT EXISTS (
+               SELECT FROM refund_request o
+                WHERE o.invoice_id = r.invoice_id AND o.status = 'COMPLETED' AND o.id <> r.id)) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514',
+            MESSAGE = 'refund closure by owner request requires a single full withdrawal refund';
     END IF;
     IF NEW.basis = 'INTERNAL_TEST_OFFICE' AND NOT billing_internal_test_office(NEW.office_id) THEN
         RAISE EXCEPTION USING ERRCODE = '23514',
