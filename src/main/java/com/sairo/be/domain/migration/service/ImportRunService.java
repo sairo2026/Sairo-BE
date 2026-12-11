@@ -64,6 +64,7 @@ public class ImportRunService {
               : fileReader.loadWithMapping(batch, mappingVersionId);
       Set<Integer> skip =
           retryOnly ? new HashSet<>(rowResultRepository.findFinishedRowNumbers(batchId)) : Set.of();
+      Set<Integer> recorded = new HashSet<>(rowResultRepository.findRecordedRowNumbers(batchId));
       String sourceSystem = data.mapping().getSourceSystem();
       List<ParsedRow> rows = data.sheet().rows();
       List<NormalizedRow> normalizedRows = new ArrayList<>(rows.size());
@@ -85,7 +86,14 @@ public class ImportRunService {
         if (skip.contains(row.rowNumber())) {
           continue;
         }
-        processRow(principal, batch, sourceSystem, row, normalizedRows.get(index), session);
+        processRow(
+            principal,
+            batch,
+            sourceSystem,
+            row,
+            normalizedRows.get(index),
+            session,
+            recorded.contains(row.rowNumber()));
       }
       transactions.finish(batchId);
     } catch (RuntimeException e) {
@@ -100,28 +108,32 @@ public class ImportRunService {
       String sourceSystem,
       ParsedRow row,
       NormalizedRow normalized,
-      ImportDuplicateClassifier.Session session) {
+      ImportDuplicateClassifier.Session session,
+      boolean resultRecorded) {
     if (normalized.hasError()) {
-      transactions.recordFailure(batch, row.rowNumber(), truncate(normalized.errorSummary()));
+      transactions.recordFailure(
+          batch, row.rowNumber(), truncate(normalized.errorSummary()), resultRecorded);
       return;
     }
     ImportDuplicateClassifier.Judgement judgement = session.judge(normalized);
     if (judgement.skipped()) {
       transactions.recordSkipped(
-          batch, row.rowNumber(), judgement.reason(), judgement.matchedEntityId());
+          batch, row.rowNumber(), judgement.reason(), judgement.matchedEntityId(), resultRecorded);
       return;
     }
     try {
       ImportRunTransactions.RowDisposition disposition =
-          transactions.writeRow(principal, batch, sourceSystem, normalized, row.rowNumber());
+          transactions.writeRow(
+              principal, batch, sourceSystem, normalized, row.rowNumber(), resultRecorded);
       if (disposition == ImportRunTransactions.RowDisposition.CREATED) {
         session.markCreated(normalized);
       }
     } catch (BusinessException e) {
-      transactions.recordFailure(batch, row.rowNumber(), truncate(describe(e)));
+      transactions.recordFailure(batch, row.rowNumber(), truncate(describe(e)), resultRecorded);
     } catch (RuntimeException e) {
       log.warn("데이터 이전 줄 처리에 실패했습니다. batchId={}, row={}", batch.getId(), row.rowNumber(), e);
-      transactions.recordFailure(batch, row.rowNumber(), "SAVE_ERROR: 저장 중 오류가 발생했습니다.");
+      transactions.recordFailure(
+          batch, row.rowNumber(), "SAVE_ERROR: 저장 중 오류가 발생했습니다.", resultRecorded);
     }
   }
 

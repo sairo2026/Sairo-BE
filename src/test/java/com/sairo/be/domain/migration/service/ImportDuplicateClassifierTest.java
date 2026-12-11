@@ -42,12 +42,13 @@ class ImportDuplicateClassifierTest {
     when(linkRepository.findByOfficeIdAndSourceSystemAndSourceTypeAndSourceIdIn(
             anyLong(), any(), any(), anyCollection()))
         .thenReturn(List.of());
-    when(customerImportService.findExistingMatches(anyLong(), anyCollection()))
+    when(customerImportService.findExistingMatches(anyLong(), anyCollection(), anyCollection()))
         .thenReturn(List.of());
 
     classifier.open(1L, ImportTargetType.CUSTOMER, "양셀", rows);
 
-    verify(customerImportService, times(3)).findExistingMatches(anyLong(), anyCollection());
+    verify(customerImportService, times(3))
+        .findExistingMatches(anyLong(), anyCollection(), anyCollection());
     verify(linkRepository, times(3))
         .findByOfficeIdAndSourceSystemAndSourceTypeAndSourceIdIn(
             anyLong(), any(), any(), anyCollection());
@@ -64,7 +65,8 @@ class ImportDuplicateClassifierTest {
     ImportDuplicateClassifier.Session session =
         classifier.open(1L, ImportTargetType.CUSTOMER, "양셀", rows);
 
-    verify(customerImportService, times(0)).findExistingMatches(anyLong(), anyCollection());
+    verify(customerImportService, times(0))
+        .findExistingMatches(anyLong(), anyCollection(), anyCollection());
     assertThat(session.judge(rows.get(0)).skipped()).isFalse();
     assertThat(session.judge(rows.get(1)).skipped()).isFalse();
   }
@@ -76,7 +78,7 @@ class ImportDuplicateClassifierTest {
     when(linkRepository.findByOfficeIdAndSourceSystemAndSourceTypeAndSourceIdIn(
             anyLong(), any(), any(), anyCollection()))
         .thenReturn(List.of());
-    when(customerImportService.findExistingMatches(anyLong(), anyCollection()))
+    when(customerImportService.findExistingMatches(anyLong(), anyCollection(), anyCollection()))
         .thenReturn(List.of());
 
     ImportDuplicateClassifier.Session session =
@@ -99,7 +101,8 @@ class ImportDuplicateClassifierTest {
     ImportDuplicateClassifier.Session session =
         classifier.open(1L, ImportTargetType.PROPERTY, "양셀", List.of(row, row));
 
-    verify(customerImportService, times(0)).findExistingMatches(anyLong(), anyCollection());
+    verify(customerImportService, times(0))
+        .findExistingMatches(anyLong(), anyCollection(), anyCollection());
     session.markCreated(row);
     assertThat(session.judge(customer("P-2", "홍길동", "010-1234-5678")).skipped()).isFalse();
     assertThat(session.judge(row).reason()).isEqualTo(ImportSkipReason.DUPLICATE_IN_FILE);

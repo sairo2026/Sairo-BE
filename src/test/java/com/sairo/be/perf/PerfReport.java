@@ -67,7 +67,7 @@ final class PerfReport {
     write("summary.md", "# 대용량 성능 측정 결과\n" + SUMMARY);
   }
 
-  private static void write(String name, String content) {
+  static void write(String name, String content) {
     try {
       Path target = DIRECTORY.resolve(name);
       Files.createDirectories(target.getParent());

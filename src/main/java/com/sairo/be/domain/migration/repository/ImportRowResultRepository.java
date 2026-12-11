@@ -21,6 +21,9 @@ public interface ImportRowResultRepository extends JpaRepository<ImportRowResult
           + " where r.batchId = :batchId and r.result <> 'FAILED'")
   List<Integer> findFinishedRowNumbers(@Param("batchId") Long batchId);
 
+  @Query("select r.sourceRowNumber from ImportRowResult r where r.batchId = :batchId")
+  List<Integer> findRecordedRowNumbers(@Param("batchId") Long batchId);
+
   @Query(
       "select r.skipReason, count(r) from ImportRowResult r"
           + " where r.batchId = :batchId and r.result = 'SKIPPED' group by r.skipReason")
