@@ -2,6 +2,7 @@ package com.sairo.be.global.support;
 
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.security.SecurityProperties;
+import com.sairo.be.global.web.ClientIpResolver;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
@@ -44,9 +45,10 @@ public class RequestRateLimiter {
   }
 
   public String bucketKey(RateLimitRule rule, String identifier) {
+    String subject = ClientIpResolver.rateLimitSubject(identifier);
     return rule.name()
         + ":"
-        + HmacSupport.hmacHex(properties.rateLimitHmacSecret(), rule.name() + "|" + identifier);
+        + HmacSupport.hmacHex(properties.rateLimitHmacSecret(), rule.name() + "|" + subject);
   }
 
   /** 한도를 넘은 요청은 429로 막는다. 막힌 요청의 증가분은 되돌려 카운터가 한도에 머문다. */

@@ -243,6 +243,40 @@ class TossPaymentGatewayTest {
   }
 
   @Test
+  void 승인_응답의_금액이나_주문번호가_요청과_다르면_성공으로_보지_않고_확인_중으로_둔다() {
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\",\"totalAmount\":1}");
+    PaymentResult charged =
+        gateway.charge(new ChargeCommand("bk", "ck", "order-1", 39_900, "상품", "idem-1"));
+    assertThat(charged.status()).isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"other\",\"totalAmount\":39900}");
+    PaymentResult otherOrder =
+        gateway.charge(new ChargeCommand("bk", "ck", "order-1", 39_900, "상품", "idem-2"));
+    assertThat(otherOrder.status()).isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\",\"totalAmount\":2}");
+    PaymentResult confirmed = gateway.confirm(new ConfirmCommand("pk_1", "order-1", 39_900));
+    assertThat(confirmed.status()).isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\",\"totalAmount\":39900}");
+    assertThat(
+            gateway
+                .charge(new ChargeCommand("bk", "ck", "order-1", 39_900, "상품", "idem-3"))
+                .status())
+        .isEqualTo(PaymentStatus.SUCCEEDED);
+    assertThat(gateway.confirm(new ConfirmCommand("pk_1", "order-1", 39_900)).status())
+        .isEqualTo(PaymentStatus.SUCCEEDED);
+  }
+
+  @Test
   void 승인된_카드_매출전표_링크만_결제_결과에_포함한다() {
     String receipt = "https://dashboard.tosspayments.com/sales-slip?transactionId=example";
     respond(
