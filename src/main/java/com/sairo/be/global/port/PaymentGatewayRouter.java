@@ -90,12 +90,19 @@ public class PaymentGatewayRouter {
   }
 
   public PaymentResult inquire(String orderId, PgProvenance recorded) {
+    return inquire(orderId, recorded, null);
+  }
+
+  public PaymentResult inquire(String orderId, PgProvenance recorded, Long expectedAmount) {
     PgRoute route = forRecorded(recorded, PgAccess.READ);
     if (!route.isUsable()) {
       log.warn("결제 출처와 맞는 자격증명이 없어 주문 조회를 보내지 않습니다. reason={}", route.decision());
       return new PaymentResult(PaymentStatus.VERIFYING, null, null);
     }
-    PaymentResult result = route.gateway().inquire(orderId);
+    PaymentResult result =
+        expectedAmount == null
+            ? route.gateway().inquire(orderId)
+            : route.gateway().inquire(orderId, expectedAmount);
     if (route.provenance().conflictsWithReportedMerchant(result.merchantId())) {
       log.error("주문 조회 응답의 상점이 기록된 결제 출처와 다릅니다. reason=merchant_mismatch");
       SecurityEventLog.of(SecurityEventLog.Type.PG_MERCHANT_MISMATCH).log();

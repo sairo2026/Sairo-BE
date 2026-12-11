@@ -223,13 +223,21 @@ public class BillingChargeService {
                             new InFlight(
                                 attempt.getPgOrderId(),
                                 attempt.getAttemptedAt(),
-                                attempt.provenance())));
+                                attempt.provenance(),
+                                invoiceRepository
+                                    .findById(invoiceId)
+                                    .map(BillingInvoice::getAmount)
+                                    .orElse(null))));
     if (inFlight == null || inFlight.isEmpty()) {
       return Optional.empty();
     }
     PaymentResult result;
     try {
-      result = paymentGatewayRouter.inquire(inFlight.get().orderId(), inFlight.get().provenance());
+      result =
+          paymentGatewayRouter.inquire(
+              inFlight.get().orderId(),
+              inFlight.get().provenance(),
+              inFlight.get().expectedAmount());
     } catch (RuntimeException e) {
       log.warn(
           "확인 중 청구의 주문 조회에 실패했습니다. invoiceId={} reason={}",
@@ -493,7 +501,8 @@ public class BillingChargeService {
 
   private record Prepared(Long attemptId, PgRoute route, ChargeCommand command) {}
 
-  private record InFlight(String orderId, Instant attemptedAt, PgProvenance provenance) {}
+  private record InFlight(
+      String orderId, Instant attemptedAt, PgProvenance provenance, Long expectedAmount) {}
 
   public record ChargeOutcome(
       InvoiceStatus invoiceStatus, FailureCategory category, Long invoiceId) {

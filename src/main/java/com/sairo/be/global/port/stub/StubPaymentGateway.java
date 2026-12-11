@@ -302,6 +302,11 @@ public class StubPaymentGateway implements PaymentGateway {
   }
 
   @Override
+  public PaymentResult inquire(String orderId, long expectedAmount) {
+    return inquire(orderId);
+  }
+
+  @Override
   public TransactionSnapshot lookup(String orderId) {
     PaymentResult found = orders.get(orderId);
     if (found == null) {

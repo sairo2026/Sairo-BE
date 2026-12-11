@@ -2,8 +2,10 @@ package com.sairo.be.domain.billing.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
@@ -53,7 +55,8 @@ class BillingRecoveryScenarioIntegrationTest extends AuthIntegrationTestBase {
   @MockitoSpyBean private SubscriptionTransitions transitions;
 
   @Autowired
-  @Qualifier("billingKeyCipher") private TextCipher cipher;
+  @Qualifier("billingKeyCipher")
+  private TextCipher cipher;
 
   private BillingFixtures fixtures;
   private ExecutorService executor;
@@ -196,6 +199,31 @@ class BillingRecoveryScenarioIntegrationTest extends AuthIntegrationTestBase {
                 String.class,
                 invoiceId))
         .isEqualTo(receipt);
+  }
+
+  @Test
+  void 확인_중_청구의_주문_조회는_청구서_금액을_기대_승인액으로_보낸다() {
+    Due due = activeDue();
+    gateway.respondWith(PaymentStatus.VERIFYING);
+    jobService.runRenewals(Instant.now());
+    long invoiceId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM billing_invoice WHERE subscription_id = ?",
+            Long.class,
+            due.subscriptionId());
+    String orderId =
+        jdbcTemplate.queryForObject(
+            "SELECT pg_order_id FROM billing_charge_attempt WHERE invoice_id = ?",
+            String.class,
+            invoiceId);
+    long amount =
+        jdbcTemplate.queryForObject(
+            "SELECT amount FROM billing_invoice WHERE id = ?", Long.class, invoiceId);
+    gateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+
+    chargeService.reconcile(invoiceId);
+
+    verify(gateway).inquire(eq(orderId), eq(amount));
   }
 
   @Test

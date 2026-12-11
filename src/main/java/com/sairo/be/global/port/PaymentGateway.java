@@ -29,6 +29,11 @@ public interface PaymentGateway {
 
   PaymentResult inquire(String orderId);
 
+  /** 기대 승인액을 알 때의 주문 조회다. 응답 금액을 대조하지 않는 구현은 금액 없는 조회로 대신한다. */
+  default PaymentResult inquire(String orderId, long expectedAmount) {
+    return inquire(orderId);
+  }
+
   /**
    * 대사용 거래 조회다. 승인 여부와 승인액·취소 누계, 완료된 취소 거래 목록을 돌려준다. 금액을 알 수 없는 구현은 금액을 null로 둔다. 전액 취소된 결제도 승인은
    * 있었으므로 승인으로 돌려준다.
