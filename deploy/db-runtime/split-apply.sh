@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=68
+COVERED_THROUGH=69
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -126,6 +126,9 @@ SQL
     fi
     if [ "${max_version}" -ge 68 ]; then
       migrator < "${workdir}/verify-v68.sql"
+    fi
+    if [ "${max_version}" -ge 69 ]; then
+      migrator < "${workdir}/verify-v69.sql"
     fi
     verify
     migrator -v covered="${COVERED_THROUGH}" < "${workdir}/mark-split.sql"

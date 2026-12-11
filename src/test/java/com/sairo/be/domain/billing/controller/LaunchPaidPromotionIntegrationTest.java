@@ -432,6 +432,207 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void theStatementVersionSettingDefaultsToV1AndRejectsUnknownValues() {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+
+    Offer defaults = promotions.status(office.principal(), PlanCode.PERSONAL).offer();
+    assertThat(defaults.statementVersion()).isEqualTo("LAUNCH_PAID_PROMOTION_CONTRACT_V1");
+    Offer blank =
+        serviceWithStatementVersion(" ").status(office.principal(), PlanCode.PERSONAL).offer();
+    assertThat(blank.statementHash()).isEqualTo(defaults.statementHash());
+    assertThatThrownBy(() -> serviceWithStatementVersion("V3"))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> serviceWithStatementVersion("v2"))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void aV1ContractNeedsNoRefundAcknowledgementAndRecordsOneWhenGiven() {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner without = office();
+    Owner with = office();
+
+    promotions.contract(
+        without.principal(), contractRequest(offerFor(without, PlanCode.PERSONAL)), null);
+    promotions.contract(
+        with.principal(), contractRequest(offerFor(with, PlanCode.PERSONAL), true), null);
+
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_flat_rate_contract WHERE office_id = ?"
+                    + " AND statement_version = 'LAUNCH_PAID_PROMOTION_CONTRACT_V1'"
+                    + " AND refund_terms_ack_code IS NULL AND refund_terms_acknowledged_at IS NULL",
+                without.officeId()))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_flat_rate_contract WHERE office_id = ?"
+                    + " AND statement_version = 'LAUNCH_PAID_PROMOTION_CONTRACT_V1'"
+                    + " AND refund_terms_ack_code = 'REFUND_TERMS_ACK_V1'"
+                    + " AND refund_terms_acknowledged_at = confirmed_at",
+                with.officeId()))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void aV2ContractRequiresTheRefundAcknowledgementAndRecordsItImmutably() {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+
+    Offer v1Offer = promotions.status(principal, PlanCode.PERSONAL).offer();
+    Offer offer = v2.status(principal, PlanCode.PERSONAL).offer();
+    assertThat(offer.statementVersion()).isEqualTo("LAUNCH_PAID_PROMOTION_CONTRACT_V2");
+    assertThat(offer.statementHash()).isNotEqualTo(v1Offer.statementHash());
+    assertThat(offer.statement()).contains("지금 승인한다고 가정하면");
+    assertThat(v1Offer.statement()).doesNotContain("지금 승인한다고 가정하면");
+
+    assertBusiness(
+        () -> txContract(v2, principal, contractRequest(offer), "v2-missing"),
+        ErrorCode.INVALID_REQUEST);
+    assertBusiness(
+        () -> txContract(v2, principal, contractRequest(offer, false), "v2-false"),
+        ErrorCode.INVALID_REQUEST);
+    assertBusiness(
+        () -> txContract(v2, principal, contractRequest(v1Offer, true), "v2-v1-hash"),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isZero();
+
+    PromotionStatus contracted = txContract(v2, principal, contractRequest(offer, true), "v2-ok");
+    assertThat(contracted.state()).isEqualTo(State.READY_FOR_CONSENT);
+    assertThat(contracted.contract().statementVersion())
+        .isEqualTo("LAUNCH_PAID_PROMOTION_CONTRACT_V2");
+    PromotionStatus replay = txContract(v2, principal, contractRequest(offer, true), "v2-ok");
+    assertThat(replay.state()).isEqualTo(contracted.state());
+    assertThat(replay.contract().contractId()).isEqualTo(contracted.contract().contractId());
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_flat_rate_contract WHERE office_id = ?"
+                    + " AND statement_version = 'LAUNCH_PAID_PROMOTION_CONTRACT_V2'"
+                    + " AND statement_hash = ? AND refund_terms_ack_code = 'REFUND_TERMS_ACK_V1'"
+                    + " AND refund_terms_acknowledged_at = confirmed_at",
+                office.officeId(),
+                offer.statementHash()))
+        .isEqualTo(1);
+
+    assertThatThrownBy(
+            () ->
+                jdbcTemplate.update(
+                    "UPDATE billing_flat_rate_contract SET refund_terms_ack_code = NULL"
+                        + " WHERE office_id = ?",
+                    office.officeId()))
+        .hasMessageContaining("immutable");
+    assertThatThrownBy(
+            () ->
+                jdbcTemplate.update(
+                    "DELETE FROM billing_flat_rate_contract WHERE office_id = ?",
+                    office.officeId()))
+        .hasMessageContaining("immutable");
+
+    PromotionStatus ready = v2.status(principal, null);
+    assertThat(txConsent(v2, principal, consentRequest(ready), "v2-first-consent").state())
+        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_flat_rate_paid_consent WHERE office_id = ?"
+                    + " AND statement_version = 'LAUNCH_PAID_PROMOTION_CONSENT_V1'"
+                    + " AND refund_terms_ack_code IS NULL",
+                office.officeId()))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void aRequestBodyWithoutTheFieldIsAcceptedByTheDefaultV1Server() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    Offer offer = offerFor(office, PlanCode.PERSONAL);
+
+    JsonNode body = objectMapper.readTree(contractBody(offer));
+    assertThat(body.has("refundTermsAcknowledged")).isFalse();
+    post(ROOT + "/contract", contractBody(offer), office.session())
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.contract.statementVersion").value("LAUNCH_PAID_PROMOTION_CONTRACT_V1"));
+  }
+
+  @Test
+  void aV2RenewalConsentRequiresTheRefundAcknowledgementAndSatisfiesTheChargeGate()
+      throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    contractAndConsent(office, PlanCode.PERSONAL);
+    firstPayment(principal);
+    Instant freeEnd = currentPeriodEnd(office.subscriptionId());
+    offsetClock.advanceTo(freeEnd.minus(7, ChronoUnit.DAYS));
+
+    PromotionStatus v1View = promotions.status(principal, null);
+    PromotionStatus renewal = v2.status(principal, null);
+    assertThat(renewal.consent().statementVersion()).isEqualTo("LAUNCH_RENEWAL_CONSENT_V2");
+    assertThat(renewal.consent().statement()).startsWith("최초 정상 월 구독료 전환 동의.");
+    assertThat(renewal.consent().statementHash()).isNotEqualTo(v1View.consent().statementHash());
+    assertThat(v1View.consent().statementVersion()).isEqualTo("FLAT_RATE_PAID_RECONSENT_V1");
+
+    assertBusiness(
+        () -> txConsent(v2, principal, consentRequest(renewal), "v2-renew-missing"),
+        ErrorCode.INVALID_REQUEST);
+    assertBusiness(
+        () -> txConsent(v2, principal, consentRequest(renewal, false), "v2-renew-false"),
+        ErrorCode.INVALID_REQUEST);
+    assertBusiness(
+        () -> txConsent(v2, principal, consentRequest(v1View, true), "v2-renew-v1-hash"),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_flat_rate_paid_consent WHERE statement_version"
+                    + " = 'LAUNCH_RENEWAL_CONSENT_V2'"))
+        .isZero();
+
+    PromotionStatus renewed =
+        txConsent(v2, principal, consentRequest(renewal, true), "v2-renew-ok");
+    assertThat(renewed.schedule().renewalConsentRecorded()).isTrue();
+    assertThat(txConsent(v2, principal, consentRequest(renewal, true), "v2-renew-ok").state())
+        .isEqualTo(renewed.state());
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_flat_rate_paid_consent WHERE office_id = ?"
+                    + " AND statement_version = 'LAUNCH_RENEWAL_CONSENT_V2'"
+                    + " AND statement_hash = ? AND refund_terms_ack_code = 'REFUND_TERMS_ACK_V1'"
+                    + " AND refund_terms_acknowledged_at = recorded_at",
+                office.officeId(),
+                renewal.consent().statementHash()))
+        .isEqualTo(1);
+    assertThatThrownBy(
+            () ->
+                jdbcTemplate.update(
+                    "UPDATE billing_flat_rate_paid_consent SET refund_terms_acknowledged_at = now()"
+                        + " WHERE office_id = ?",
+                    office.officeId()))
+        .hasMessageContaining("immutable");
+    assertThat(paymentGateway.charges()).hasSize(1);
+
+    offsetClock.advanceTo(freeEnd.plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(promotions.status(principal, null).state()).isEqualTo(State.NORMAL_BILLING);
+  }
+
+  @Test
   void anAuthorizedNormalInvoiceCanBeRetriedWithAReplacementCard() throws Exception {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
@@ -559,7 +760,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                     existing.contract().termsVersion(),
                     "hash",
                     "hash",
-                    true),
+                    true,
+                    null),
                 null),
         ErrorCode.INVALID_TRANSITION);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
@@ -662,7 +864,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                     offer.termsVersion(),
                     offer.termsContentHash(),
                     offer.statementHash(),
-                    true),
+                    true,
+                    null),
                 null),
         ErrorCode.CONSENT_TERMS_MISMATCH);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
@@ -1836,6 +2039,44 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     return service(enabled, requireLiveCard, List.of());
   }
 
+  private PromotionStatus txContract(
+      LaunchPaidPromotionService target,
+      StaffPrincipal principal,
+      ContractRequest request,
+      String key) {
+    return transactionTemplate.execute(tx -> target.contract(principal, request, key));
+  }
+
+  private PromotionStatus txConsent(
+      LaunchPaidPromotionService target,
+      StaffPrincipal principal,
+      ConsentRequest request,
+      String key) {
+    return transactionTemplate.execute(tx -> target.consent(principal, request, key));
+  }
+
+  private LaunchPaidPromotionService serviceWithStatementVersion(String statementVersion) {
+    return new LaunchPaidPromotionService(
+        jdbcClient,
+        offsetClock,
+        advisoryLock,
+        closureMemberships,
+        termsCatalog,
+        termsAgreements,
+        purchaseConsents,
+        billingCustomers,
+        billingContext,
+        gatewayRouter,
+        idempotentRequests,
+        objectMapper,
+        policies,
+        consentWithdrawals,
+        true,
+        false,
+        List.of(),
+        statementVersion);
+  }
+
   private LaunchPaidPromotionService service(
       boolean enabled, boolean requireLiveCard, List<Long> testOfficeIds) {
     return new LaunchPaidPromotionService(
@@ -1876,6 +2117,10 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   private static ContractRequest contractRequest(Offer offer) {
+    return contractRequest(offer, null);
+  }
+
+  private static ContractRequest contractRequest(Offer offer, Boolean refundTermsAcknowledged) {
     return new ContractRequest(
         offer.planCode(),
         offer.policyRevisionId(),
@@ -1887,17 +2132,24 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         offer.termsVersion(),
         offer.termsContentHash(),
         offer.statementHash(),
-        true);
+        true,
+        refundTermsAcknowledged);
   }
 
   private static ConsentRequest consentRequest(PromotionStatus status) {
+    return consentRequest(status, null);
+  }
+
+  private static ConsentRequest consentRequest(
+      PromotionStatus status, Boolean refundTermsAcknowledged) {
     return new ConsentRequest(
         status.contract().contractId(),
         status.consent().termsVersion(),
         status.contract().monthlyAmountWon(),
         status.contract().firstPaymentAmountWon(),
         status.consent().statementHash(),
-        true);
+        true,
+        refundTermsAcknowledged);
   }
 
   private long seedPolicy(Instant startsAt, Instant endsAt, Integer capacity) {

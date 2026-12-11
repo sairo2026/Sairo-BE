@@ -86,6 +86,7 @@ sairo:
     flat-rate-general-first-paid-enabled: ${SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED:false}
     launch-paid-promotion-enabled: ${SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED:false}
     launch-paid-promotion-test-office-ids: ${SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS:}
+    launch-paid-promotion-statement-version: ${SAIRO_BILLING_LAUNCH_PAID_PROMOTION_STATEMENT_VERSION:V1}
     public-live-billing-enabled: ${SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED:false}
     live-billing-test-office-ids: ${SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS:}
     launch-conversion-notice-enabled: ${SAIRO_BILLING_LAUNCH_CONVERSION_NOTICE_ENABLED:false}

@@ -561,7 +561,7 @@ public class BillingQueryRepository {
                             AND c.recorded_at >= card.billing_key_registered_at))
                       AND c.recorded_at >= b.free_period_ends_at - INTERVAL '720 hours'
                       AND c.recorded_at < b.free_period_ends_at
-                      AND c.statement_version = 'FLAT_RATE_PAID_RECONSENT_V1'
+                      AND c.statement_version IN ('FLAT_RATE_PAID_RECONSENT_V1', 'LAUNCH_RENEWAL_CONSENT_V2')
                       AND starts_with(c.statement_text, :statementPrefix))
                 """)
             .param("contract", contractId)
