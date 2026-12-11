@@ -56,7 +56,13 @@ status=0
 index=0
 for variant in "${ORDER[@]}"; do
   index=$((index + 1))
-  if [[ "$variant" == "a" || "$variant" == "c" ]]; then
+  tweak=""
+  case "$variant" in
+    e) tweak="fastupdate = off" ;;
+    f) tweak="gin_pending_list_limit = 256" ;;
+    g) tweak="gin_pending_list_limit = 64" ;;
+  esac
+  if [[ "$variant" == "a" || "$variant" == "c" || -n "$tweak" ]]; then
     dir="$BASE_DIR"
     sha="$BASE_SHA"
   else
@@ -81,6 +87,23 @@ for variant in "${ORDER[@]}"; do
     export PERF_JVM_ARGS="-XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true -Xlog:gc:file=$result/gc.log:time,uptime"
     psql -X -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements' > /dev/null
   fi
+  if [[ -n "$tweak" ]]; then
+    for index_name in ix_customer_name_trgm ix_customer_phone_trgm ix_customer_phone_digits_trgm \
+      ix_customer_secondary_phone_digits_trgm ix_customer_phone_digit_pairs \
+      ix_customer_secondary_phone_digit_pairs ix_property_name_trgm ix_property_address_trgm; do
+      psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" -c "ALTER INDEX $index_name SET ($tweak)"
+    done
+  fi
+  if [[ "$DIAGNOSTICS" == "true" ]]; then
+    psql -X -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pageinspect' > /dev/null
+    (
+      while true; do
+        psql -X -At -F, -d "sairo_trial_${index}" -c "SELECT (extract(epoch from clock_timestamp()) * 1000)::bigint, (gin_metapage_info(get_raw_page('ix_customer_name_trgm', 0))).n_pending_pages, (gin_metapage_info(get_raw_page('ix_customer_name_trgm', 0))).n_pending_heap_tuples" >> "$result/gin-pending.csv" 2>/dev/null
+        sleep 1
+      done
+    ) &
+    pending_sampler=$!
+  fi
   python3 "$HEAD_DIR/.github/scripts/cpu_sampler.py" "$result/cpu.csv" &
   sampler=$!
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -90,6 +113,11 @@ for variant in "${ORDER[@]}"; do
     --tests '*ScalePerformanceTest.finish') || code=$?
   kill "$sampler" 2>/dev/null || true
   wait "$sampler" 2>/dev/null || true
+  if [[ -n "${pending_sampler:-}" ]]; then
+    kill "$pending_sampler" 2>/dev/null || true
+    wait "$pending_sampler" 2>/dev/null || true
+    unset pending_sampler
+  fi
   printf '%s\n' "$code" > "$result/exit-code.txt"
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
