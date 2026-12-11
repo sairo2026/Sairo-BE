@@ -43,6 +43,11 @@ public final class SubprocessingConsentResponses {
       @Schema(description = "기능 플래그. false면 화면을 숨긴다") boolean enabled,
       @Schema(description = "enabled이고 동의 기준 문서가 모두 게시돼 동의를 받을 수 있는 상태") boolean open,
       @Schema(description = "고객 이메일 인증 발송 서버 게이트 적용 여부") boolean customerEmailGateEnforced,
+      @Schema(description = "이행 기간 종료일(서울 기준 날짜). 설정이 없으면 null", nullable = true)
+          java.time.LocalDate graceEndsOn,
+      @Schema(description = "이행 기간 중인지. true인 동안 필수 동의가 없는 사무소의 일반 업무는 막지 않는다") boolean graceActive,
+      @Schema(description = "이행 기간 종료 뒤 정책 설정값. 서버는 값을 내려 주기만 하고 일반 업무를 막지 않는다")
+          String postGracePolicy,
       @Schema(description = "호출자가 동의·철회할 수 있는 대표인지") boolean canManage,
       @Schema(nullable = true) Current current,
       Copy copy,

@@ -4,6 +4,7 @@ import com.sairo.be.global.support.HmacSupport;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -35,17 +36,33 @@ public class SubprocessingConsentPolicy {
   private final Clock clock;
   private final boolean enabled;
   private final boolean customerEmailGate;
+  private final LocalDate graceEndsOn;
+  private final String postGracePolicy;
 
   public SubprocessingConsentPolicy(
       JdbcClient jdbcClient,
       Clock clock,
       @Value("${sairo.privacy.subprocessing-consent.enabled:false}") boolean enabled,
       @Value("${sairo.privacy.subprocessing-consent.customer-email-gate:false}")
-          boolean customerEmailGate) {
+          boolean customerEmailGate,
+      @Value("${sairo.privacy.subprocessing-consent.grace-ends-on:}") String graceEndsOn,
+      @Value("${sairo.privacy.subprocessing-consent.post-grace-policy:UNDECIDED}")
+          String postGracePolicy) {
     this.jdbcClient = jdbcClient;
     this.clock = clock;
     this.enabled = enabled;
     this.customerEmailGate = customerEmailGate;
+    this.graceEndsOn =
+        graceEndsOn == null || graceEndsOn.isBlank() ? null : LocalDate.parse(graceEndsOn.strip());
+    this.postGracePolicy = postGracePolicy;
+  }
+
+  public Optional<LocalDate> graceEndsOn() {
+    return Optional.ofNullable(graceEndsOn);
+  }
+
+  public String postGracePolicy() {
+    return postGracePolicy;
   }
 
   public boolean enabled() {

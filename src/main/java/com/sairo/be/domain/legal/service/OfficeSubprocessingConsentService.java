@@ -222,6 +222,12 @@ public class OfficeSubprocessingConsentService {
         policy.enabled(),
         requirement.isPresent(),
         policy.customerEmailGate(),
+        policy.graceEndsOn().orElse(null),
+        policy
+            .graceEndsOn()
+            .map(end -> !TimeRules.displayDate(clock.instant()).isAfter(end))
+            .orElse(false),
+        policy.postGracePolicy(),
         owner,
         requirement.map(OfficeSubprocessingConsentService::currentOf).orElse(null),
         new Copy(SubprocessingConsentCopy.VERSION, SubprocessingConsentCopy.STATUS),
