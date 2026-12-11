@@ -17,10 +17,10 @@ psql -X -v ON_ERROR_STOP=1 -d sairo -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_s
 
 if [[ "$DIAGNOSTICS" == "true" ]]; then
   psql -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
-ALTER SYSTEM SET auto_explain.log_min_duration = '300ms';
+ALTER SYSTEM SET auto_explain.log_min_duration = '100ms';
 ALTER SYSTEM SET auto_explain.log_analyze = on;
 ALTER SYSTEM SET auto_explain.log_buffers = on;
-ALTER SYSTEM SET auto_explain.log_timing = off;
+ALTER SYSTEM SET auto_explain.log_timing = on;
 ALTER SYSTEM SET auto_explain.log_nested_statements = on;
 ALTER SYSTEM SET log_temp_files = '1MB';
 ALTER SYSTEM SET track_io_timing = on;
@@ -45,7 +45,9 @@ git worktree add --detach "$BASE_DIR" HEAD
 export PERF_RESULT_DIR="$RUNNER_TEMP/seed-result"
 (cd "$BASE_DIR" && ./gradlew perfTest --no-daemon \
   --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish') || exit 1
-psql -X -v ON_ERROR_STOP=1 -d sairo -c 'VACUUM (ANALYZE)'
+if [[ "${VACUUM_TEMPLATE:-true}" == "true" ]]; then
+  psql -X -v ON_ERROR_STOP=1 -d sairo -c 'VACUUM (ANALYZE)'
+fi
 
 IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
 for i in "${!ORDER[@]}"; do

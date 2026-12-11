@@ -59,6 +59,11 @@ on:
         required: false
         type: boolean
         default: false
+      vacuum_template:
+        description: "겹침 대조 시험 데이터를 만든 뒤 VACUUM ANALYZE를 먼저 실행"
+        required: false
+        type: boolean
+        default: true
       overlap_iterations:
         required: false
         default: "45"
@@ -200,6 +205,7 @@ jobs:
       BASE_SHA: ${{ inputs.base_sha }}
       TRIAL_ORDER: ${{ inputs.trial_order }}
       DIAGNOSTICS: ${{ inputs.diagnostics }}
+      VACUUM_TEMPLATE: ${{ inputs.vacuum_template }}
       ITERATIONS: ${{ inputs.overlap_iterations }}
       USERS: ${{ inputs.overlap_users }}
       IMPORT_ROWS: ${{ inputs.import_rows }}
@@ -227,8 +233,7 @@ jobs:
             -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=sairo \
             postgres:17 \
             -c shared_preload_libraries=pg_stat_statements,auto_explain \
-            -c pg_stat_statements.track=all \
-            -c auto_explain.log_min_duration=-1
+            -c pg_stat_statements.track=all
           for attempt in $(seq 1 30); do
             if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo; then exit 0; fi
             sleep 2
