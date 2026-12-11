@@ -7,7 +7,11 @@ public enum RefundReasonCode {
   INCORRECT_CHARGE(RefundEventType.INVOICE),
   SERVICE_FAILURE(RefundEventType.SERVICE_INCIDENT),
   LATE_APPROVAL(RefundEventType.LATE_APPROVAL),
-  POLICY_COMPENSATION(RefundEventType.POLICY_COMPENSATION);
+  POLICY_COMPENSATION(RefundEventType.POLICY_COMPENSATION),
+  WITHDRAWAL_REQUEST(RefundEventType.USER_REQUEST),
+  LEGAL_WITHDRAWAL(RefundEventType.USER_REQUEST),
+  FIRST_PAYMENT_FULL_REFUND(RefundEventType.USER_REQUEST),
+  OTHER(RefundEventType.USER_REQUEST);
 
   private final RefundEventType eventType;
 
@@ -21,5 +25,15 @@ public enum RefundReasonCode {
 
   public boolean isInvoiceEvent() {
     return eventType == RefundEventType.INVOICE;
+  }
+
+  public boolean isUserRequest() {
+    return eventType == RefundEventType.USER_REQUEST;
+  }
+
+  public boolean endsSubscriptionWhenFullFirstPayment() {
+    return this == WITHDRAWAL_REQUEST
+        || this == LEGAL_WITHDRAWAL
+        || this == FIRST_PAYMENT_FULL_REFUND;
   }
 }

@@ -85,6 +85,7 @@ public class RefundProcessingService {
   private final TransactionTemplate transactionTemplate;
   private final BillingNoticeDispatcher noticeDispatcher;
   private final RepresentativeAuthority representatives;
+  private final RefundSubscriptionEndService subscriptionEnds;
   private final Clock clock;
 
   public RefundProcessingService(
@@ -97,6 +98,7 @@ public class RefundProcessingService {
       TransactionTemplate transactionTemplate,
       BillingNoticeDispatcher noticeDispatcher,
       RepresentativeAuthority representatives,
+      RefundSubscriptionEndService subscriptionEnds,
       Clock clock) {
     this.refundRepository = refundRepository;
     this.invoiceRepository = invoiceRepository;
@@ -107,6 +109,7 @@ public class RefundProcessingService {
     this.transactionTemplate = transactionTemplate;
     this.noticeDispatcher = noticeDispatcher;
     this.representatives = representatives;
+    this.subscriptionEnds = subscriptionEnds;
     this.clock = clock;
   }
 
@@ -128,7 +131,11 @@ public class RefundProcessingService {
       noticeDispatcher.refundRejected(rejected.getOfficeId(), command.note());
       return rejected;
     }
-    if (refund.getReasonEventId() == null && command.reasonEventId() == null) {
+    Long suppliedEventId =
+        command.reasonEventId() == null && refund.getReasonCode().isUserRequest()
+            ? refund.getId()
+            : command.reasonEventId();
+    if (refund.getReasonEventId() == null && suppliedEventId == null) {
       throw invalidEvent(FieldErrorCode.REQUIRED, "사유 사건 ID가 없는 신청은 승인할 때 사건 ID를 채워야 합니다.");
     }
     if (refund.getReasonEventId() != null
@@ -139,11 +146,11 @@ public class RefundProcessingService {
     if (refund.getReasonEventId() == null) {
       if (refundRepository
           .findByInvoiceIdAndReasonEventTypeAndReasonEventId(
-              refund.getInvoiceId(), refund.getReasonEventType(), command.reasonEventId())
+              refund.getInvoiceId(), refund.getReasonEventType(), suppliedEventId)
           .isPresent()) {
         throw new BusinessException(ErrorCode.INVALID_TRANSITION);
       }
-      refund.fillReasonEvent(command.reasonEventId());
+      refund.fillReasonEvent(suppliedEventId);
     }
     BillingInvoice invoice = invoiceRepository.findById(refund.getInvoiceId()).orElseThrow();
     long completed = refundRepository.sumCompleted(invoice.getId());
@@ -298,6 +305,7 @@ public class RefundProcessingService {
         invoice.applyRefunded(refundRepository.sumCompleted(invoice.getId()));
         invoiceRepository.saveAndFlush(invoice);
         noticeDispatcher.refundCompleted(refund.getOfficeId(), refund.getRefundAmount());
+        subscriptionEnds.afterRefundCompleted(refund.getInvoiceId());
       }
       case FAILED -> {
         refund.markFailed(failureReason(result.failureCode()), now);
@@ -461,6 +469,7 @@ public class RefundProcessingService {
     invoice.applyRefunded(refundRepository.sumCompleted(invoice.getId()));
     invoiceRepository.saveAndFlush(invoice);
     noticeDispatcher.refundCompleted(refund.getOfficeId(), refund.getRefundAmount());
+    subscriptionEnds.afterRefundCompleted(refund.getInvoiceId());
   }
 
   /** 취소 사유에 이 환불의 이번 요청 참조가 들어 있는 완료 취소다. 멱등키가 없으면 보낸 취소가 없으므로 비어 있다. */
@@ -640,6 +649,7 @@ public class RefundProcessingService {
     invoice.applyRefunded(refundRepository.sumCompleted(invoice.getId()));
     invoiceRepository.saveAndFlush(invoice);
     noticeDispatcher.refundCompleted(refund.getOfficeId(), refund.getRefundAmount());
+    subscriptionEnds.afterRefundCompleted(refund.getInvoiceId());
   }
 
   /**
@@ -728,6 +738,7 @@ public class RefundProcessingService {
     invoice.applyRefunded(refundRepository.sumCompleted(invoice.getId()));
     invoiceRepository.saveAndFlush(invoice);
     noticeDispatcher.refundCompleted(refund.getOfficeId(), refund.getRefundAmount());
+    subscriptionEnds.afterRefundCompleted(refund.getInvoiceId());
     return new ManualResolution(refund, previous);
   }
 
@@ -780,7 +791,8 @@ public class RefundProcessingService {
     RefundReasonCode reason = refund.getReasonCode();
     return reason == RefundReasonCode.SERVICE_FAILURE
         || reason == RefundReasonCode.LATE_APPROVAL
-        || reason == RefundReasonCode.POLICY_COMPENSATION;
+        || reason == RefundReasonCode.POLICY_COMPENSATION
+        || reason.isUserRequest();
   }
 
   private static BusinessException invalidAmount(FieldErrorCode code, String message) {

@@ -261,6 +261,15 @@ public class BillingNoticeDispatcher {
         officeId, "PAYMENT", BillingNoticeTemplate.PAYMENT_METHOD_NEEDED_BEFORE_RENEWAL, values);
   }
 
+  /** 출시 프로모션 첫 결제가 전액 환불되어 구독과 무료 혜택이 종료된 안내(PAYMENT)다. */
+  public List<Long> subscriptionEndedByFullRefund(Long officeId) {
+    return send(
+        officeId,
+        "PAYMENT",
+        BillingNoticeTemplate.SUBSCRIPTION_ENDED_BY_FULL_REFUND,
+        base(officeId));
+  }
+
   /** 갱신 시점에 유효한 구매 동의가 없어 청구서를 만들지 못하고 미납유예로 들어간 안내(PAYMENT)다. */
   public List<Long> renewalNotProcessedNoConsent(Long officeId) {
     return send(

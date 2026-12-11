@@ -193,6 +193,12 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/ops/integrations/{integrationId}/contract-copies", Set.of("200")),
           Map.entry("POST /api/ops/integrations/{integrationId}/contract-copies", Set.of("201")),
           Map.entry("GET /api/ops/billing/invoices", Set.of("200")),
+          Map.entry("GET /api/ops/billing/internal-test-offices", Set.of("200")),
+          Map.entry(
+              "POST /api/ops/billing/internal-test-offices/{officeId}/classify", Set.of("200")),
+          Map.entry(
+              "POST /api/ops/billing/internal-test-offices/{officeId}/release", Set.of("200")),
+          Map.entry("POST /api/ops/billing/internal-test-annotations", Set.of("201")),
           Map.entry("GET /api/ops/billing/invoices/{invoiceId}", Set.of("200")),
           Map.entry("GET /api/ops/refund-requests", Set.of("200")),
           Map.entry("GET /api/ops/refund-requests/{refundId}", Set.of("200")),
@@ -362,6 +368,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/billing/promotion-periods/current", Set.of("200")),
           Map.entry("POST /api/billing/promotion-periods/redeem", Set.of("201")),
           Map.entry("POST /api/refund-requests", Set.of("200", "201")),
+          Map.entry("GET /api/refund-request-reasons", Set.of("200")),
           Map.entry("GET /api/refund-requests", Set.of("200")),
           Map.entry("GET /api/refund-requests/{refundId}", Set.of("200")),
           Map.entry("GET /api/subscriptions/start-customer-agreement", Set.of("200")),

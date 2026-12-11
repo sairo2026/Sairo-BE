@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -48,6 +49,7 @@ public class PlanNoticeJobService {
   private final ConsentChecker consentChecker;
   private final LiveChargingGuard liveChargingGuard;
   private final BillingChargeService chargeService;
+  private final InternalTestOffices internalTestOffices;
 
   public PlanNoticeJobService(
       JdbcClient jdbcClient,
@@ -64,7 +66,8 @@ public class PlanNoticeJobService {
       TransactionTemplate transactionTemplate,
       ConsentChecker consentChecker,
       LiveChargingGuard liveChargingGuard,
-      BillingChargeService chargeService) {
+      BillingChargeService chargeService,
+      InternalTestOffices internalTestOffices) {
     this.jdbcClient = jdbcClient;
     this.subscriptionRepository = subscriptionRepository;
     this.cancellationRepository = cancellationRepository;
@@ -80,6 +83,7 @@ public class PlanNoticeJobService {
     this.consentChecker = consentChecker;
     this.liveChargingGuard = liveChargingGuard;
     this.chargeService = chargeService;
+    this.internalTestOffices = internalTestOffices;
   }
 
   public void runAll(Instant now) {
@@ -196,11 +200,13 @@ public class PlanNoticeJobService {
     if (!liveChargingGuard.canRunScheduledCharges()) {
       return;
     }
+    Set<Long> testOffices = internalTestOffices.ids();
     for (Subscription subscription :
         subscriptionRepository
             .findByStatusAndCurrentPeriodEndGreaterThanAndCurrentPeriodEndLessThanEqual(
                 SubscriptionStatus.ACTIVE, now, now.plus(PAYMENT_NOTICE_BEFORE))) {
-      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())) {
+      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())
+          || testOffices.contains(subscription.getOfficeId())) {
         continue;
       }
       Instant chargeAt = subscription.getCurrentPeriodEnd();

@@ -24,6 +24,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
@@ -63,6 +64,8 @@ public class BillingJobService {
   private final LateApprovalRefunds lateApprovalRefunds;
   private final PromotionService promotions;
   private final RefundProcessingService refundProcessing;
+  private final RefundSubscriptionEndService refundSubscriptionEnds;
+  private final InternalTestOffices internalTestOffices;
 
   public BillingJobService(
       SubscriptionRepository subscriptionRepository,
@@ -83,7 +86,9 @@ public class BillingJobService {
       LiveChargingGuard liveChargingGuard,
       LateApprovalRefunds lateApprovalRefunds,
       PromotionService promotions,
-      RefundProcessingService refundProcessing) {
+      RefundProcessingService refundProcessing,
+      RefundSubscriptionEndService refundSubscriptionEnds,
+      InternalTestOffices internalTestOffices) {
     this.subscriptionRepository = subscriptionRepository;
     this.invoiceRepository = invoiceRepository;
     this.customerRepository = customerRepository;
@@ -103,10 +108,13 @@ public class BillingJobService {
     this.lateApprovalRefunds = lateApprovalRefunds;
     this.promotions = promotions;
     this.refundProcessing = refundProcessing;
+    this.refundSubscriptionEnds = refundSubscriptionEnds;
+    this.internalTestOffices = internalTestOffices;
   }
 
   public void runAll(Instant now) {
     recoverInterruptedCharges(now);
+    runRefundSubscriptionEnds();
     promotions.runDue(now);
     runTrialEndingNotices(now);
     try {
@@ -124,6 +132,18 @@ public class BillingJobService {
     runLateApprovalRefundSweep();
     authSuspensionService.expireSuspensions(now);
     runDailyReconciliation(now);
+  }
+
+  /** 전액 환불이 끝난 출시 프로모션 첫 결제 건을 같은 규칙으로 닫는다. 실패해도 청구 주기는 이어간다. */
+  void runRefundSubscriptionEnds() {
+    try {
+      int ended = refundSubscriptionEnds.sweep();
+      if (ended > 0) {
+        log.warn("전액 환불된 출시 프로모션 구독을 종료했습니다. count={}", ended);
+      }
+    } catch (RuntimeException e) {
+      log.warn("전액 환불 구독 종료 점검에 실패했습니다.", e);
+    }
   }
 
   /**
@@ -150,9 +170,13 @@ public class BillingJobService {
    */
   public void runTrialEndingNotices(Instant now) {
     Instant until = now.plus(Duration.ofDays(TRIAL_ENDING_DAYS.getLast()));
+    Set<Long> testOffices = internalTestOffices.ids();
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndTrialEndsAtGreaterThanAndTrialEndsAtLessThanEqual(
             SubscriptionStatus.TRIAL, now, until)) {
+      if (testOffices.contains(subscription.getOfficeId())) {
+        continue;
+      }
       boolean launchTrial = promotions.preventsAutomaticCharge(subscription.getId());
       if (!launchTrial
           && !(liveChargingGuard.canRunScheduledCharges()
@@ -209,8 +233,10 @@ public class BillingJobService {
       return;
     }
     Duration consentWindow = Duration.ofDays(LaunchPaidPromotionService.RENEWAL_CONSENT_DAYS);
+    Set<Long> testOffices = internalTestOffices.ids();
     for (var target : invoiceIssuer.launchRenewalNotices(now, now.plus(consentWindow))) {
-      if (!liveChargingGuard.officeAllowed(target.officeId())) {
+      if (!liveChargingGuard.officeAllowed(target.officeId())
+          || testOffices.contains(target.officeId())) {
         continue;
       }
       try {
@@ -250,10 +276,12 @@ public class BillingJobService {
       return ChargeRunSummary.NONE;
     }
     ChargeRunTally tally = new ChargeRunTally();
+    Set<Long> testOffices = internalTestOffices.ids();
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndFirstBillingScheduledAtLessThanEqual(
             SubscriptionStatus.TRIAL, now)) {
-      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())) {
+      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())
+          || testOffices.contains(subscription.getOfficeId())) {
         continue;
       }
       String key =
@@ -276,10 +304,12 @@ public class BillingJobService {
       return ChargeRunSummary.NONE;
     }
     ChargeRunTally tally = new ChargeRunTally();
+    Set<Long> testOffices = internalTestOffices.ids();
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndCurrentPeriodEndLessThanEqual(
             SubscriptionStatus.ACTIVE, now)) {
-      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())) {
+      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())
+          || testOffices.contains(subscription.getOfficeId())) {
         continue;
       }
       String key =
@@ -314,9 +344,11 @@ public class BillingJobService {
     if (liveChargingGuard.isBlockedForScheduledRun("billing-retry")) {
       return;
     }
+    Set<Long> testOffices = internalTestOffices.ids();
     for (BillingInvoice invoice :
         invoiceRepository.findByStatusAndNextRetryAtLessThanEqual(InvoiceStatus.FAILED, now)) {
-      if (!liveChargingGuard.officeAllowed(invoice.getOfficeId())) {
+      if (!liveChargingGuard.officeAllowed(invoice.getOfficeId())
+          || testOffices.contains(invoice.getOfficeId())) {
         continue;
       }
       String key = "retry:" + invoice.getId() + ":" + invoice.getNextRetryAt().getEpochSecond();
@@ -337,11 +369,14 @@ public class BillingJobService {
     if (liveChargingGuard.isBlockedForScheduledRun("billing-delinquency")) {
       return;
     }
+    Set<Long> testOffices = internalTestOffices.ids();
     for (Subscription subscription :
         subscriptionRepository.findByStatusIn(
             List.of(SubscriptionStatus.PAST_DUE_GRACE, SubscriptionStatus.PAST_DUE_RESTRICTED))) {
       Instant since = subscription.getPastDueSince();
-      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId()) || since == null) {
+      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())
+          || testOffices.contains(subscription.getOfficeId())
+          || since == null) {
         continue;
       }
       if (!now.isBefore(since.plus(BillingPeriods.PAST_DUE_TERMINATE_AFTER))) {
@@ -372,10 +407,12 @@ public class BillingJobService {
     if (liveChargingGuard.isBlockedForScheduledRun("billing-pre-payment-end")) {
       return;
     }
+    Set<Long> testOffices = internalTestOffices.ids();
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndPrePaymentSinceLessThanEqual(
             SubscriptionStatus.PRE_PAYMENT, now.minus(BillingPeriods.PRE_PAYMENT_LIMIT))) {
       if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())
+          || testOffices.contains(subscription.getOfficeId())
           || invoiceIssuer.awaitsLaunchPaidPromotionFirstPayment(subscription.getOfficeId())
           || invoiceIssuer.launchPaidPromotionApplicable(subscription.getOfficeId(), now)) {
         // 출시 유료 프로모션을 신청한 사무소는 계약의 첫 결제 기한까지, 아직 신청하지 않았지만 자격이 있는 사무소는
@@ -436,7 +473,10 @@ public class BillingJobService {
           parts[0].equals("retry")
               ? invoiceRepository
                   .findById(targetId)
-                  .filter(invoice -> liveChargingGuard.officeAllowed(invoice.getOfficeId()))
+                  .filter(
+                      invoice ->
+                          liveChargingGuard.officeAllowed(invoice.getOfficeId())
+                              && !internalTestOffices.isInternalTest(invoice.getOfficeId()))
                   .map(invoice -> () -> retry(invoice.getId(), invoice.getSubscriptionId()))
               : Optional.empty();
       default -> Optional.empty();
@@ -448,6 +488,7 @@ public class BillingJobService {
         .findById(subscriptionId)
         .map(Subscription::getOfficeId)
         .filter(liveChargingGuard::officeAllowed)
+        .filter(officeId -> !internalTestOffices.isInternalTest(officeId))
         .isPresent();
   }
 
