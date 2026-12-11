@@ -65,7 +65,8 @@ public class ImportRunTransactions {
       ImportBatch batch,
       String sourceSystem,
       NormalizedRow normalized,
-      int rowNumber) {
+      int rowNumber,
+      boolean resultRecorded) {
     ImportTargetType type = batch.getTargetType();
     String sourceId = normalized.sourceId();
     Optional<ImportRecordLink> existing =
@@ -78,26 +79,33 @@ public class ImportRunTransactions {
           ImportRowOutcome.SKIPPED,
           null,
           ImportSkipReason.ALREADY_IMPORTED,
-          existing.get().getTargetEntityId());
+          existing.get().getTargetEntityId(),
+          resultRecorded);
       return RowDisposition.LINKED;
     }
     long targetId = create(principal, type, normalized);
     linkRepository.save(
         ImportRecordLink.of(
             batch.getId(), batch.getOfficeId(), sourceSystem, type, sourceId, targetId));
-    saveResult(batch, rowNumber, ImportRowOutcome.SUCCEEDED, null, null, null);
+    saveResult(batch, rowNumber, ImportRowOutcome.SUCCEEDED, null, null, null, resultRecorded);
     return RowDisposition.CREATED;
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void recordSkipped(
-      ImportBatch batch, int rowNumber, ImportSkipReason reason, Long matchedEntityId) {
-    saveResult(batch, rowNumber, ImportRowOutcome.SKIPPED, null, reason, matchedEntityId);
+      ImportBatch batch,
+      int rowNumber,
+      ImportSkipReason reason,
+      Long matchedEntityId,
+      boolean resultRecorded) {
+    saveResult(
+        batch, rowNumber, ImportRowOutcome.SKIPPED, null, reason, matchedEntityId, resultRecorded);
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void recordFailure(ImportBatch batch, int rowNumber, String reason) {
-    saveResult(batch, rowNumber, ImportRowOutcome.FAILED, reason, null, null);
+  public void recordFailure(
+      ImportBatch batch, int rowNumber, String reason, boolean resultRecorded) {
+    saveResult(batch, rowNumber, ImportRowOutcome.FAILED, reason, null, null, resultRecorded);
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -154,9 +162,14 @@ public class ImportRunTransactions {
       ImportRowOutcome outcome,
       String reason,
       ImportSkipReason skipReason,
-      Long matchedEntityId) {
+      Long matchedEntityId,
+      boolean resultRecorded) {
     ImportRowResult row =
-        rowResultRepository.findByBatchIdAndSourceRowNumber(batch.getId(), rowNumber).orElse(null);
+        resultRecorded
+            ? rowResultRepository
+                .findByBatchIdAndSourceRowNumber(batch.getId(), rowNumber)
+                .orElse(null)
+            : null;
     if (row == null) {
       rowResultRepository.save(
           switch (outcome) {
