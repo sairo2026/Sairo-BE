@@ -582,6 +582,7 @@ class ScalePerformanceTest {
       mockMvc.perform(api.request().apply(-1 - i)).andReturn();
     }
     SqlRecorder.Scenario scenario = SqlRecorder.begin(api.name());
+    long tempBefore = settledTempBytes();
     List<Double> samples = new ArrayList<>();
     int errors = 0;
     long budgetEnd = System.nanoTime() + BUDGET_SECONDS * 1_000_000_000L;
@@ -607,6 +608,10 @@ class ScalePerformanceTest {
       }
     }
     SqlRecorder.end();
+    long tempPerRequest = (settledTempBytes() - tempBefore) / Math.max(1, samples.size());
+    if (tempPerRequest > 0) {
+      PerfReport.line("> `" + api.name() + "` 요청당 임시 파일 기록 " + tempPerRequest + "바이트");
+    }
     Collections.sort(samples);
     double p50 = percentile(samples, 0.50);
     double p95 = percentile(samples, 0.95);
@@ -650,12 +655,13 @@ class ScalePerformanceTest {
 
   private void explainTop(SqlRecorder.Scenario scenario, int requests) {
     int rank = 0;
+    boolean probe = scenario.name.startsWith("mixed.large.");
     for (SqlRecorder.Stat stat : scenario.byTotalTime()) {
-      if (rank >= 3) {
+      if (rank >= (probe ? 8 : 3)) {
         break;
       }
       double perRequest = stat.totalMillis() / Math.max(1, requests);
-      if (perRequest < 8 || !SqlRecorder.explainable(stat.sql)) {
+      if (perRequest < (probe ? 0.5 : 8) || !SqlRecorder.explainable(stat.sql)) {
         continue;
       }
       rank++;
@@ -990,10 +996,60 @@ class ScalePerformanceTest {
                   "LIST",
                   200,
                   i -> as("/api/properties", ownerLarge).param("keyword", "가상매물 1-" + (9990 + i))));
+          for (int variant : List.of(0, 2, 12)) {
+            measure(
+                new Api(
+                    "mixed.large.property.k" + variant,
+                    "LIST",
+                    200,
+                    i -> as("/api/properties", ownerLarge).param("keyword", "가상매물 " + variant)));
+          }
+          measure(
+              new Api(
+                  "mixed.large.customer.other",
+                  "LIST",
+                  200,
+                  i ->
+                      as("/api/customers", ownerLarge)
+                          .param("keyword", "가상고객 12")
+                          .param("role", "OTHER")));
+          measure(new Api("mixed.large.home", "LIST", 200, i -> as("/api/home", ownerLarge)));
+          measure(
+              new Api(
+                  "mixed.large.customer.keyword",
+                  "LIST",
+                  200,
+                  i -> as("/api/customers", ownerLarge).param("keyword", "가상고객 12")));
+          measure(
+              new Api(
+                  "mixed.large.customer.broad",
+                  "LIST",
+                  200,
+                  i -> as("/api/customers", ownerLarge).param("keyword", "가상고객 1")));
+          measure(
+              new Api(
+                  "mixed.large.customer.list", "LIST", 200, i -> as("/api/customers", ownerLarge)));
+          measure(
+              new Api(
+                  "mixed.large.property.list",
+                  "LIST",
+                  200,
+                  i -> as("/api/properties", ownerLarge)));
           if (!passed) {
             throw new AssertionError("혼합 부하 SLO 미충족");
           }
         });
+  }
+
+  private long settledTempBytes() {
+    if (intEnv("PERF_MIXED_USERS", 0) > 0) {
+      try {
+        Thread.sleep(1500);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    }
+    return databaseLoad().tempBytes();
   }
 
   private record DatabaseLoad(long blocksRead, long blocksHit, long tempBytes, long deadlocks) {}
