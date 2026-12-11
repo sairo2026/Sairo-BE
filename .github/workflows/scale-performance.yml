@@ -41,6 +41,10 @@ on:
       import_rows:
         required: false
         default: "10000"
+      postgres_memory:
+        description: "PostgreSQL 컨테이너 메모리 상한. 운영 RDS 사양 모사용"
+        required: false
+        default: "12g"
 
 permissions:
   contents: read
@@ -59,6 +63,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --memory ${{ inputs.postgres_memory || '12g' }}
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
           --health-timeout 5s
