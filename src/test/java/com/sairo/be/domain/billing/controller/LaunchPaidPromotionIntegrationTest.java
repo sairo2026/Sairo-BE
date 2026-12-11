@@ -496,22 +496,22 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(v1Offer.statement()).doesNotContain("지금 승인한다고 가정하면");
 
     assertBusiness(
-        () -> v2.contract(principal, contractRequest(offer), "v2-missing"),
+        () -> txContract(v2, principal, contractRequest(offer), "v2-missing"),
         ErrorCode.INVALID_REQUEST);
     assertBusiness(
-        () -> v2.contract(principal, contractRequest(offer, false), "v2-false"),
+        () -> txContract(v2, principal, contractRequest(offer, false), "v2-false"),
         ErrorCode.INVALID_REQUEST);
     assertBusiness(
-        () -> v2.contract(principal, contractRequest(v1Offer, true), "v2-v1-hash"),
+        () -> txContract(v2, principal, contractRequest(v1Offer, true), "v2-v1-hash"),
         ErrorCode.CONSENT_TERMS_MISMATCH);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
     assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isZero();
 
-    PromotionStatus contracted = v2.contract(principal, contractRequest(offer, true), "v2-ok");
+    PromotionStatus contracted = txContract(v2, principal, contractRequest(offer, true), "v2-ok");
     assertThat(contracted.state()).isEqualTo(State.READY_FOR_CONSENT);
     assertThat(contracted.contract().statementVersion())
         .isEqualTo("LAUNCH_PAID_PROMOTION_CONTRACT_V2");
-    PromotionStatus replay = v2.contract(principal, contractRequest(offer, true), "v2-ok");
+    PromotionStatus replay = txContract(v2, principal, contractRequest(offer, true), "v2-ok");
     assertThat(replay.state()).isEqualTo(contracted.state());
     assertThat(replay.contract().contractId()).isEqualTo(contracted.contract().contractId());
     assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
@@ -540,7 +540,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         .hasMessageContaining("immutable");
 
     PromotionStatus ready = v2.status(principal, null);
-    assertThat(v2.consent(principal, consentRequest(ready), "v2-first-consent").state())
+    assertThat(txConsent(v2, principal, consentRequest(ready), "v2-first-consent").state())
         .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
     assertThat(
             count(
@@ -589,13 +589,13 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(v1View.consent().statementVersion()).isEqualTo("FLAT_RATE_PAID_RECONSENT_V1");
 
     assertBusiness(
-        () -> v2.consent(principal, consentRequest(renewal), "v2-renew-missing"),
+        () -> txConsent(v2, principal, consentRequest(renewal), "v2-renew-missing"),
         ErrorCode.INVALID_REQUEST);
     assertBusiness(
-        () -> v2.consent(principal, consentRequest(renewal, false), "v2-renew-false"),
+        () -> txConsent(v2, principal, consentRequest(renewal, false), "v2-renew-false"),
         ErrorCode.INVALID_REQUEST);
     assertBusiness(
-        () -> v2.consent(principal, consentRequest(v1View, true), "v2-renew-v1-hash"),
+        () -> txConsent(v2, principal, consentRequest(v1View, true), "v2-renew-v1-hash"),
         ErrorCode.CONSENT_TERMS_MISMATCH);
     assertThat(
             count(
@@ -603,9 +603,10 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                     + " = 'LAUNCH_RENEWAL_CONSENT_V2'"))
         .isZero();
 
-    PromotionStatus renewed = v2.consent(principal, consentRequest(renewal, true), "v2-renew-ok");
+    PromotionStatus renewed =
+        txConsent(v2, principal, consentRequest(renewal, true), "v2-renew-ok");
     assertThat(renewed.schedule().renewalConsentRecorded()).isTrue();
-    assertThat(v2.consent(principal, consentRequest(renewal, true), "v2-renew-ok").state())
+    assertThat(txConsent(v2, principal, consentRequest(renewal, true), "v2-renew-ok").state())
         .isEqualTo(renewed.state());
     assertThat(
             count(
@@ -2036,6 +2037,22 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
   private LaunchPaidPromotionService service(boolean enabled, boolean requireLiveCard) {
     return service(enabled, requireLiveCard, List.of());
+  }
+
+  private PromotionStatus txContract(
+      LaunchPaidPromotionService target,
+      StaffPrincipal principal,
+      ContractRequest request,
+      String key) {
+    return transactionTemplate.execute(tx -> target.contract(principal, request, key));
+  }
+
+  private PromotionStatus txConsent(
+      LaunchPaidPromotionService target,
+      StaffPrincipal principal,
+      ConsentRequest request,
+      String key) {
+    return transactionTemplate.execute(tx -> target.consent(principal, request, key));
   }
 
   private LaunchPaidPromotionService serviceWithStatementVersion(String statementVersion) {
