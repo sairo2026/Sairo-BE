@@ -40,7 +40,9 @@ export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
 
 git fetch --no-tags --depth=1 origin "$BASE_SHA"
 git worktree add --detach "$BASE_DIR" HEAD
-(cd "$BASE_DIR" && git rm -rq src/main && git checkout "$BASE_SHA" -- src/main)
+HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)"
+(cd "$BASE_DIR" && git rm -rq src/main src/test && git checkout "$BASE_SHA" -- src/main src/test \
+  && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf)
 
 export PERF_RESULT_DIR="$RUNNER_TEMP/seed-result"
 (cd "$BASE_DIR" && ./gradlew perfTest --no-daemon \
