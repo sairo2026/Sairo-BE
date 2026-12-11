@@ -277,7 +277,7 @@ class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
                                 + "/customer-link/reissue",
                             "",
                             office.staff()))
-                    .andExpect(status().isCreated())
+                    .andExpect(status().isOk())
                     .andReturn())
             .get("token")
             .asString();
