@@ -22,7 +22,16 @@ public class GuestPrivacyIntakeRepository {
       String contactEncrypted,
       String requestNote,
       Instant receivedAt,
-      Instant internalDueAt) {}
+      Instant internalDueAt,
+      String receiptHash) {}
+
+  public record StatusRow(
+      String requestType,
+      String status,
+      String verificationStatus,
+      String officeName,
+      Instant receivedAt,
+      Instant closedAt) {}
 
   public record AckRow(
       Long officeId,
@@ -72,9 +81,10 @@ public class GuestPrivacyIntakeRepository {
             .sql(
                 "INSERT INTO legal_guest_privacy_intake (office_id, link_kind, link_id,"
                     + " request_type, requester_role, contact_channel, contact_encrypted,"
-                    + " request_note, received_at, internal_due_at) VALUES (:officeId, :linkKind,"
-                    + " :linkId, :requestType, :requesterRole, :contactChannel, :contactEncrypted,"
-                    + " :requestNote, :receivedAt, :internalDueAt) RETURNING id")
+                    + " request_note, received_at, internal_due_at, receipt_hash) VALUES"
+                    + " (:officeId, :linkKind, :linkId, :requestType, :requesterRole,"
+                    + " :contactChannel, :contactEncrypted, :requestNote, :receivedAt,"
+                    + " :internalDueAt, :receiptHash) RETURNING id")
             .param("officeId", row.officeId())
             .param("linkKind", row.linkKind())
             .param("linkId", row.linkId())
@@ -85,9 +95,31 @@ public class GuestPrivacyIntakeRepository {
             .param("requestNote", row.requestNote())
             .param("receivedAt", Timestamp.from(row.receivedAt()))
             .param("internalDueAt", Timestamp.from(row.internalDueAt()))
+            .param("receiptHash", row.receiptHash())
             .query(Long.class)
             .single();
     return id == null ? -1 : id;
+  }
+
+  public Optional<StatusRow> statusByReceipt(String receiptHash) {
+    return jdbcClient
+        .sql(
+            "SELECT i.request_type, i.status, i.verification_status, o.name AS office_name,"
+                + " i.received_at, i.closed_at FROM legal_guest_privacy_intake i JOIN office o ON"
+                + " o.id = i.office_id WHERE i.receipt_hash = :hash")
+        .param("hash", receiptHash)
+        .query(
+            (rs, i) ->
+                new StatusRow(
+                    rs.getString("request_type"),
+                    rs.getString("status"),
+                    rs.getString("verification_status"),
+                    rs.getString("office_name"),
+                    rs.getTimestamp("received_at").toInstant(),
+                    rs.getTimestamp("closed_at") == null
+                        ? null
+                        : rs.getTimestamp("closed_at").toInstant()))
+        .optional();
   }
 
   public void insertAck(AckRow row) {

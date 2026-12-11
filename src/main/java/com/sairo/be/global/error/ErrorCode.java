@@ -174,6 +174,7 @@ public enum ErrorCode {
       HttpStatus.UNPROCESSABLE_CONTENT, "입력한 번호가 출입승인의 승인자 연락처와 맞지 않거나 연락처가 없는 출입승인"),
   BULK_LIMIT_EXCEEDED(HttpStatus.UNPROCESSABLE_CONTENT, "일괄 적용 출입승인이 20개를 넘음"),
   FEATURE_NOT_OPEN(HttpStatus.FORBIDDEN, "현재 이용할 수 없는 기능입니다."),
+  GUEST_CONSENT_REQUIRED(HttpStatus.FORBIDDEN, "이메일 인증을 사용하려면 먼저 선택 동의가 필요합니다."),
   RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS, "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요."),
   LOGIN_LOCKED(HttpStatus.TOO_MANY_REQUESTS, "로그인이 일시적으로 제한되었습니다. 잠시 후 다시 시도해 주세요."),
   IMPORT_QUOTA_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "데이터 이전 월 5회 한도 초과"),

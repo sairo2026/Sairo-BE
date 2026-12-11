@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=76
+COVERED_THROUGH=77
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -82,11 +82,12 @@ SELECT COALESCE(max(version::int), 0),
        count(*) FILTER (WHERE version = '62'),
        count(*) FILTER (WHERE version = '64'),
        count(*) FILTER (WHERE version = '65'),
-       count(*) FILTER (WHERE version = '76')
+       count(*) FILTER (WHERE version = '76'),
+       count(*) FILTER (WHERE version = '77')
 FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$';
 SQL
 )
-    IFS='|' read -r max_version commerce paid trusted promotion representative contact_record lead_notification consent_event <<<"${info}"
+    IFS='|' read -r max_version commerce paid trusted promotion representative contact_record lead_notification consent_event guest_consent_event <<<"${info}"
     if [ "${max_version}" -lt 52 ]; then
       echo "[split] V52 must be installed before the split grants" >&2
       exit 1
@@ -97,7 +98,8 @@ SQL
     fi
     if { [ "${max_version}" -ge 53 ] && [ "${trusted}" != 1 ]; }       || { [ "${max_version}" -ge 54 ] && [ "${commerce}" != 3 ]; }       || { [ "${max_version}" -ge 57 ] && [ "${paid}" != 1 ]; }       || { [ "${max_version}" -ge 61 ] && [ "${promotion}" != 1 ]; }       || { [ "${max_version}" -ge 62 ] && [ "${representative}" != 1 ]; } || { [ "${max_version}" -ge 64 ] && [ "${contact_record}" != 1 ]; } \
        || { [ "${max_version}" -ge 65 ] && [ "${lead_notification}" != 1 ]; } \
-       || { [ "${max_version}" -ge 76 ] && [ "${consent_event}" != 1 ]; }; then
+       || { [ "${max_version}" -ge 76 ] && [ "${consent_event}" != 1 ]; } \
+       || { [ "${max_version}" -ge 77 ] && [ "${guest_consent_event}" != 1 ]; }; then
       echo "[split] the Flyway history is missing a version the grant scripts depend on" >&2
       exit 1
     fi
@@ -125,6 +127,9 @@ SQL
     fi
     if [ "${consent_event}" = 1 ]; then
       migrator < "${workdir}/apply-v76.sql"
+    fi
+    if [ "${guest_consent_event}" = 1 ]; then
+      migrator < "${workdir}/apply-v77.sql"
     fi
     if [ "${max_version}" -ge 66 ]; then
       migrator < "${workdir}/verify-v66-v67.sql"

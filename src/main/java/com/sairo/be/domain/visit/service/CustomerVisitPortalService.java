@@ -132,6 +132,9 @@ public class CustomerVisitPortalService {
   private final Clock clock;
   private final LaunchAccess launchAccess;
   private final OfficeSubprocessingGate subprocessingGate;
+  private final GuestConsentGate guestConsentGate;
+  private final GuestConsentSettings guestConsentSettings;
+  private final GuestConsentLedger guestConsentLedger;
 
   public CustomerVisitPortalService(
       PublicLinkResolver resolver,
@@ -154,7 +157,10 @@ public class CustomerVisitPortalService {
       SecurityProperties properties,
       Clock clock,
       LaunchAccess launchAccess,
-      OfficeSubprocessingGate subprocessingGate) {
+      OfficeSubprocessingGate subprocessingGate,
+      GuestConsentGate guestConsentGate,
+      GuestConsentSettings guestConsentSettings,
+      GuestConsentLedger guestConsentLedger) {
     this.resolver = resolver;
     this.coordinations = coordinations;
     this.links = links;
@@ -176,6 +182,9 @@ public class CustomerVisitPortalService {
     this.clock = clock;
     this.launchAccess = launchAccess;
     this.subprocessingGate = subprocessingGate;
+    this.guestConsentGate = guestConsentGate;
+    this.guestConsentSettings = guestConsentSettings;
+    this.guestConsentLedger = guestConsentLedger;
   }
 
   public SendResult sendCode(String linkToken, String clientIp) {
@@ -183,6 +192,7 @@ public class CustomerVisitPortalService {
     Scope scope = scope(linkToken, clientIp, true);
     if (scope.email() == null) throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     subprocessingGate.requireCustomerEmail(scope.officeId());
+    guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
     rateLimiter.hit(SEND_IP, clientIp);
     String recipientKey = scope.officeId() + ":" + scope.customerId();
     rateLimiter.hit(SEND_INTERVAL, recipientKey);
@@ -202,6 +212,7 @@ public class CustomerVisitPortalService {
     redis.expire(key, CODE_TTL);
     try {
       subprocessingGate.requireCustomerEmail(scope.officeId());
+      guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
       mail.send(
           new MailSender.MailMessage(
               scope.email(),
@@ -214,6 +225,10 @@ public class CustomerVisitPortalService {
     int at = scope.email().indexOf('@');
     String masked = scope.email().substring(0, 1) + "***" + scope.email().substring(at);
     return new SendResult(true, masked, (int) CODE_TTL.toSeconds());
+  }
+
+  public void discardPendingCode(String linkToken) {
+    redis.delete(otpKey(linkToken));
   }
 
   @Transactional(readOnly = true)
@@ -353,6 +368,7 @@ public class CustomerVisitPortalService {
         || (weekdays.isEmpty() && input.preferredStartTime() == null)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
+    lockPreferenceConsent(scope);
     Customer customer = lockCustomer(scope);
     CustomerVisitPreference preference =
         preferences.findForUpdate(scope.officeId(), scope.customerId()).orElse(null);
@@ -388,6 +404,7 @@ public class CustomerVisitPortalService {
             CustomerPreferenceNotice.SHA256,
             Math.toIntExact(saved.getVersion()),
             clock.instant()));
+    recordPreferenceConsent(scope);
     return preferenceData(saved, customer.getRetentionUntil(), sessionToken);
   }
 
@@ -398,6 +415,7 @@ public class CustomerVisitPortalService {
     if (!HmacSupport.constantTimeEquals(sessionBinding(sessionToken), expectedSessionBinding)) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     }
+    lockPreferenceConsent(scope);
     Customer customer = lockCustomer(scope);
     LocalDate retentionUntil = preferenceRetention(scope, customer);
     CustomerVisitPreference preference =
@@ -424,8 +442,57 @@ public class CustomerVisitPortalService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     preference.deactivate(clock.instant());
-    return preferenceData(
-        preferences.saveAndFlush(preference), customer.getRetentionUntil(), sessionToken);
+    CustomerVisitPreference deactivated = preferences.saveAndFlush(preference);
+    withdrawPreferenceConsent(scope);
+    return preferenceData(deactivated, customer.getRetentionUntil(), sessionToken);
+  }
+
+  private void lockPreferenceConsent(Scope scope) {
+    if (guestConsentSettings.enabled()) {
+      guestConsentLedger.lock(
+          scope.officeId(),
+          guestConsentLedger.subject(scope.officeId(), scope.customerId()),
+          List.of(GuestConsentPurpose.CUSTOMER_DEFAULT_VISIT_PREFERENCE));
+    }
+  }
+
+  private void recordPreferenceConsent(Scope scope) {
+    if (!guestConsentSettings.enabled()) {
+      return;
+    }
+    var purpose = GuestConsentPurpose.CUSTOMER_DEFAULT_VISIT_PREFERENCE;
+    String subject = guestConsentLedger.subject(scope.officeId(), scope.customerId());
+    var definition = guestConsentLedger.definition(purpose);
+    if (guestConsentLedger.state(
+            guestConsentLedger.latest(scope.officeId(), subject, purpose), definition)
+        != GuestConsentLedger.State.CONSENTED) {
+      guestConsentLedger.appendConsent(
+          scope.officeId(), subject, scope.linkId(), definition, clock.instant());
+    }
+  }
+
+  private void withdrawPreferenceConsent(Scope scope) {
+    if (!guestConsentSettings.enabled()) {
+      return;
+    }
+    var purpose = GuestConsentPurpose.CUSTOMER_DEFAULT_VISIT_PREFERENCE;
+    String subject = guestConsentLedger.subject(scope.officeId(), scope.customerId());
+    var latest = guestConsentLedger.latest(scope.officeId(), subject, purpose);
+    if (latest.isPresent() && "CONSENT".equals(latest.get().eventType())) {
+      var event = latest.get();
+      guestConsentLedger.appendWithdrawal(
+          scope.officeId(),
+          subject,
+          scope.linkId(),
+          new GuestConsentLedger.Definition(
+              purpose,
+              event.copyVersion(),
+              event.copySha256(),
+              event.providerListVersion(),
+              event.providerScope()),
+          "OTP_SESSION",
+          clock.instant());
+    }
   }
 
   private PreferenceData preferenceData(
