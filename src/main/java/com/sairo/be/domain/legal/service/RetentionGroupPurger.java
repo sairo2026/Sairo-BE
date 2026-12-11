@@ -32,6 +32,13 @@ public class RetentionGroupPurger {
   public static final String TAX_DOCUMENT = "TAX_DOCUMENT";
   public static final String AUTHORITY_REQUEST = "AUTHORITY_REQUEST";
   public static final String PROVIDER_CONTRACT_COPY = "PROVIDER_CONTRACT_COPY";
+  public static final String ENTERPRISE_LEAD = "ENTERPRISE_LEAD";
+  public static final String GUEST_CONSENT_EVIDENCE = "GUEST_CONSENT_EVIDENCE";
+  public static final String OFFICE_SUBPROCESSING_CONSENT = "OFFICE_SUBPROCESSING_CONSENT";
+
+  /** 플래그가 켜져 있을 때만 대상이 되는 확장 데이터군이다. */
+  static final Set<String> EXTENDED =
+      Set.of(ENTERPRISE_LEAD, GUEST_CONSENT_EVIDENCE, OFFICE_SUBPROCESSING_CONSENT);
 
   /** 파기 큐 대상 종류와 보관 기간 규칙 코드다. */
   static final Map<String, String> RULE_CODES =
@@ -46,7 +53,10 @@ public class RetentionGroupPurger {
           Map.entry(BILLING_RECORD, "BILLING_RECORD"),
           Map.entry(TAX_DOCUMENT, "TAX_DOCUMENT"),
           Map.entry(AUTHORITY_REQUEST, "AUTHORITY_REQUEST"),
-          Map.entry(PROVIDER_CONTRACT_COPY, "PROVIDER_CONTRACT_COPY"));
+          Map.entry(PROVIDER_CONTRACT_COPY, "PROVIDER_CONTRACT_COPY"),
+          Map.entry(ENTERPRISE_LEAD, "ENTERPRISE_LEAD"),
+          Map.entry(GUEST_CONSENT_EVIDENCE, "GUEST_CONSENT_EVIDENCE"),
+          Map.entry(OFFICE_SUBPROCESSING_CONSENT, "OFFICE_SUBPROCESSING_CONSENT_EVENT"));
 
   public static final Set<String> TYPES = RULE_CODES.keySet();
 
@@ -92,15 +102,38 @@ public class RetentionGroupPurger {
           + " (SELECT 1 FROM billing_reconciliation_entry e WHERE e.invoice_id = i.id AND"
           + " e.resolved_at IS NULL AND e.status <> 'MATCHED')))";
 
+  private static final String LEAD_ELIGIBLE =
+      "SELECT l.id FROM enterprise_lead l WHERE l.status <> 'CONTRACTED' AND l.updated_at <"
+          + " :cutoff AND NOT EXISTS (SELECT 1 FROM enterprise_quote q WHERE q.lead_id = l.id AND"
+          + " q.billing_invoice_id IS NOT NULL)";
+  private static final String GUEST_CONSENT_ELIGIBLE =
+      "SELECT x.id FROM guest_privacy_consent_event x JOIN (SELECT DISTINCT ON (office_id,"
+          + " subject_hmac, purpose_code) office_id, subject_hmac, purpose_code, event_type,"
+          + " recorded_at FROM guest_privacy_consent_event ORDER BY office_id, subject_hmac,"
+          + " purpose_code, id DESC) g ON g.office_id = x.office_id AND g.subject_hmac ="
+          + " x.subject_hmac AND g.purpose_code = x.purpose_code WHERE g.event_type ="
+          + " 'WITHDRAWAL' AND g.recorded_at < :cutoff";
+  private static final String OFFICE_CONSENT_ELIGIBLE =
+      "SELECT x.id FROM office_subprocessing_consent_event x JOIN (SELECT DISTINCT ON (office_id,"
+          + " purpose_code) office_id, purpose_code, event_type, recorded_at FROM"
+          + " office_subprocessing_consent_event ORDER BY office_id, purpose_code, id DESC) g ON"
+          + " g.office_id = x.office_id AND g.purpose_code = x.purpose_code WHERE g.event_type ="
+          + " 'WITHDRAWAL' AND g.recorded_at < :cutoff";
+
   private final JdbcClient jdbcClient;
   private final RetentionRuleLookup ruleLookup;
   private final DeletionObjectCleanup cleanup;
+  private final RetentionExtensionSettings extension;
 
   public RetentionGroupPurger(
-      JdbcClient jdbcClient, RetentionRuleLookup ruleLookup, DeletionObjectCleanup cleanup) {
+      JdbcClient jdbcClient,
+      RetentionRuleLookup ruleLookup,
+      DeletionObjectCleanup cleanup,
+      RetentionExtensionSettings extension) {
     this.jdbcClient = jdbcClient;
     this.ruleLookup = ruleLookup;
     this.cleanup = cleanup;
+    this.extension = extension;
   }
 
   public boolean supports(String targetType) {
@@ -117,7 +150,8 @@ public class RetentionGroupPurger {
     return switch (targetType) {
       case MARKETING_NOTICE_DELIVERY ->
           count(
-              "SELECT count(*) FROM consent_notice_delivery WHERE created_at < :cutoff AND status <> 'PENDING'",
+              "SELECT count(*) FROM consent_notice_delivery WHERE created_at < :cutoff AND status"
+                  + " <> 'PENDING'",
               p);
       case TERMS_AGREEMENT_RETAINED -> count("SELECT count(*) FROM (" + TERMS_ELIGIBLE + ") x", p);
       case OPS_AUDIT_LOG ->
@@ -146,6 +180,11 @@ public class RetentionGroupPurger {
       case AUTHORITY_REQUEST -> count("SELECT count(*) FROM (" + AUTHORITY_ELIGIBLE + ") x", p);
       case PROVIDER_CONTRACT_COPY ->
           count("SELECT count(*) FROM (" + PROVIDER_COPY_ELIGIBLE + ") x", p);
+      case ENTERPRISE_LEAD -> count("SELECT count(*) FROM (" + LEAD_ELIGIBLE + ") x", p);
+      case GUEST_CONSENT_EVIDENCE ->
+          count("SELECT count(*) FROM (" + GUEST_CONSENT_ELIGIBLE + ") x", p);
+      case OFFICE_SUBPROCESSING_CONSENT ->
+          count("SELECT count(*) FROM (" + OFFICE_CONSENT_ELIGIBLE + ") x", p);
       default -> 0L;
     };
   }
@@ -176,8 +215,39 @@ public class RetentionGroupPurger {
       case AUTHORITY_REQUEST ->
           update("DELETE FROM legal_authority_request WHERE id IN (" + AUTHORITY_ELIGIBLE + ")", p);
       case PROVIDER_CONTRACT_COPY -> purgeProviderCopies(p);
+      case ENTERPRISE_LEAD -> purgeEnterpriseLeads(p);
+      case GUEST_CONSENT_EVIDENCE ->
+          update(
+              "DELETE FROM guest_privacy_consent_event WHERE id IN ("
+                  + GUEST_CONSENT_ELIGIBLE
+                  + " ORDER BY x.id LIMIT :cap)",
+              p);
+      case OFFICE_SUBPROCESSING_CONSENT ->
+          update(
+              "DELETE FROM office_subprocessing_consent_event WHERE id IN ("
+                  + OFFICE_CONSENT_ELIGIBLE
+                  + " ORDER BY x.id LIMIT :cap)",
+              p);
       default -> throw new IllegalArgumentException("처리기가 없는 파기 대상 종류다: " + targetType);
     };
+  }
+
+  /** 문의 행의 상태 이력, 견적, 문의 순으로 지운다. 알림 대기열 행은 문의 삭제와 함께 연쇄 삭제된다. 한 번에 상한 건수까지만 지운다. */
+  private long purgeEnterpriseLeads(Params p) {
+    List<Long> ids =
+        jdbcClient
+            .sql(LEAD_ELIGIBLE + " ORDER BY l.id LIMIT :cap")
+            .param("cutoff", p.cutoff())
+            .param("cap", p.cap())
+            .query(Long.class)
+            .list();
+    if (ids.isEmpty()) {
+      return 0;
+    }
+    delete("DELETE FROM enterprise_lead_status_history WHERE lead_id IN (:ids)", ids);
+    delete("DELETE FROM enterprise_quote WHERE lead_id IN (:ids)", ids);
+    delete("DELETE FROM enterprise_lead WHERE id IN (:ids)", ids);
+    return ids.size();
   }
 
   private long purgeOpsAudit(Params p) {
@@ -287,7 +357,8 @@ public class RetentionGroupPurger {
       delete("DELETE FROM billing_charge_attempt WHERE invoice_id IN (:ids)", invoices);
       delete("DELETE FROM refund_request WHERE invoice_id IN (:ids)", invoices);
       delete(
-          "UPDATE enterprise_quote SET billing_invoice_id = NULL WHERE billing_invoice_id IN (:ids)",
+          "UPDATE enterprise_quote SET billing_invoice_id = NULL WHERE billing_invoice_id IN"
+              + " (:ids)",
           invoices);
       delete("DELETE FROM billing_invoice WHERE id IN (:ids)", invoices);
     }
@@ -326,12 +397,16 @@ public class RetentionGroupPurger {
         .sql(sql)
         .param("cutoff", p.cutoff())
         .param("cutoffDate", p.cutoffDate())
-        .param("today", p.today());
+        .param("today", p.today())
+        .param("cap", p.cap());
   }
 
   private Optional<Params> params(String targetType, Instant now) {
     String rule = RULE_CODES.get(targetType);
     if (rule == null) {
+      return Optional.empty();
+    }
+    if (EXTENDED.contains(targetType) && !extension.enabled()) {
       return Optional.empty();
     }
     OptionalInt days = ruleLookup.retentionDays(rule);
@@ -343,8 +418,9 @@ public class RetentionGroupPurger {
         new Params(
             Timestamp.from(cutoff),
             Date.valueOf(com.sairo.be.global.support.TimeRules.displayDate(cutoff)),
-            RetentionDeletionTargets.today(now)));
+            RetentionDeletionTargets.today(now),
+            extension.maxRowsPerRun()));
   }
 
-  private record Params(Timestamp cutoff, Date cutoffDate, Date today) {}
+  private record Params(Timestamp cutoff, Date cutoffDate, Date today, long cap) {}
 }

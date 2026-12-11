@@ -41,8 +41,10 @@ public class RetentionDeletionTargets {
       " FROM visit_customer_link l JOIN visit_coordination c ON c.id = l.coordination_id WHERE"
           + " c.office_id = :office AND l.retention_until < :today";
   private static final String PREFERENCE_WHERE =
-      " FROM customer_visit_preference p JOIN customer c ON c.id = p.customer_id AND c.office_id = p.office_id"
-          + " WHERE p.office_id = :office AND LEAST(p.retention_until, c.retention_until) < :today";
+      " FROM customer_visit_preference p JOIN customer c ON c.id = p.customer_id AND c.office_id ="
+          + " p.office_id WHERE p.office_id = :office AND (LEAST(p.retention_until,"
+          + " c.retention_until) < :today OR (:purgeWithdrawn AND NOT p.active) OR p.updated_at <"
+          + " :idle)";
   private static final String APPROVAL_WHERE =
       " FROM property_access_approval a JOIN property p ON p.id = a.property_id WHERE p.office_id ="
           + " :office AND a.anonymized_at IS NULL AND a.retention_until < :today AND"
@@ -51,12 +53,17 @@ public class RetentionDeletionTargets {
   private final JdbcClient jdbcClient;
   private final RetentionRuleLookup ruleLookup;
   private final RetentionGroupPurger groupPurger;
+  private final RetentionExtensionSettings extension;
 
   public RetentionDeletionTargets(
-      JdbcClient jdbcClient, RetentionRuleLookup ruleLookup, RetentionGroupPurger groupPurger) {
+      JdbcClient jdbcClient,
+      RetentionRuleLookup ruleLookup,
+      RetentionGroupPurger groupPurger,
+      RetentionExtensionSettings extension) {
     this.jdbcClient = jdbcClient;
     this.ruleLookup = ruleLookup;
     this.groupPurger = groupPurger;
+    this.extension = extension;
   }
 
   public boolean supports(String targetType) {
@@ -120,7 +127,9 @@ public class RetentionDeletionTargets {
                     + officeColumn
                     + " ORDER BY "
                     + officeColumn)
-            .param("today", today(now));
+            .param("today", today(now))
+            .param("purgeWithdrawn", extension.enabled())
+            .param("idle", preferenceIdleCutoff(now));
     if (from.contains(":now")) {
       spec = spec.param("now", Timestamp.from(now));
     }
@@ -142,11 +151,14 @@ public class RetentionDeletionTargets {
       case CUSTOMER_VISIT_PREFERENCE ->
           jdbcClient
               .sql(
-                  "DELETE FROM customer_visit_preference p USING customer c WHERE c.id = p.customer_id"
-                      + " AND c.office_id = p.office_id AND p.office_id = :office"
-                      + " AND LEAST(p.retention_until, c.retention_until) < :today")
+                  "DELETE FROM customer_visit_preference p USING customer c WHERE c.id ="
+                      + " p.customer_id AND c.office_id = p.office_id AND p.office_id = :office AND"
+                      + " (LEAST(p.retention_until, c.retention_until) < :today OR (:purgeWithdrawn"
+                      + " AND NOT p.active) OR p.updated_at < :idle)")
               .param("office", targetId)
               .param("today", today(now))
+              .param("purgeWithdrawn", extension.enabled())
+              .param("idle", preferenceIdleCutoff(now))
               .update();
       case APPROVER_PERSONAL -> anonymizeApprovals(targetId, now);
       case LOGIN_HISTORY ->
@@ -202,8 +214,9 @@ public class RetentionDeletionTargets {
         jdbcClient
             .sql(
                 "UPDATE approver_profile_approval SET status = 'UNLINKED', decided_at ="
-                    + " COALESCE(decided_at, :at), unlinked_at = :at WHERE approval_id IN (:ids) AND"
-                    + " status IN ('PENDING_CONFIRM','LINKED') RETURNING profile_id, approval_id")
+                    + " COALESCE(decided_at, :at), unlinked_at = :at WHERE approval_id IN (:ids)"
+                    + " AND status IN ('PENDING_CONFIRM','LINKED') RETURNING profile_id,"
+                    + " approval_id")
             .param("at", at)
             .param("ids", ids)
             .query((rs, i) -> new long[] {rs.getLong("profile_id"), rs.getLong("approval_id")})
@@ -230,11 +243,25 @@ public class RetentionDeletionTargets {
   }
 
   private long officeCount(String sql, long officeId, Instant now) {
-    var spec = jdbcClient.sql(sql).param("office", officeId).param("today", today(now));
+    var spec =
+        jdbcClient
+            .sql(sql)
+            .param("office", officeId)
+            .param("today", today(now))
+            .param("purgeWithdrawn", extension.enabled())
+            .param("idle", preferenceIdleCutoff(now));
     if (sql.contains(":now")) {
       spec = spec.param("now", Timestamp.from(now));
     }
     return spec.query(Long.class).single();
+  }
+
+  /** 확장 플래그가 꺼져 있거나 규칙이 없으면 어떤 행도 미사용으로 보지 않는 아주 이른 시각이다. */
+  private Timestamp preferenceIdleCutoff(Instant now) {
+    if (!extension.enabled()) {
+      return Timestamp.from(Instant.EPOCH);
+    }
+    return cutoff("CUSTOMER_VISIT_PREFERENCE_IDLE", now).orElse(Timestamp.from(Instant.EPOCH));
   }
 
   private java.util.Optional<Timestamp> cutoff(String ruleCode, Instant now) {
