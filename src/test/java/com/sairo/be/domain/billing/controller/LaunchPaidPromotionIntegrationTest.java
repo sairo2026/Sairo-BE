@@ -592,7 +592,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void aV2FirstPurchaseConsentIsNeverBuiltForAPolicyWithoutThreeFreeMonths() {
+  void aV2ContractIsRefusedUpFrontForAPolicyWithoutThreeFreeMonths() {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS),
         Instant.parse("2029-01-01T00:00:00Z"),
@@ -603,9 +603,32 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
     Owner office = office();
     StaffPrincipal principal = office.principal();
-    Offer offer = v2.status(principal, PlanCode.PERSONAL).offer();
-    assertThat(offer.statement()).contains("첫 유료 1개월이 끝나면 이어서").doesNotContain("0개월");
-    txContract(v2, principal, contractRequest(offer, true), "zero-month-contract");
+    Offer v1Offer = promotions.status(principal, PlanCode.PERSONAL).offer();
+    assertThat(v1Offer.statement()).contains("첫 유료 1개월이 끝나면 이어서");
+
+    PromotionStatus v2Status = v2.status(principal, PlanCode.PERSONAL);
+    assertThat(v2Status.offer()).isNull();
+    assertThat(v2Status.offerUnavailableReason()).isEqualTo("FEATURE_NOT_OPEN");
+    assertBusiness(
+        () -> txContract(v2, principal, contractRequest(v1Offer, true), "v2-zero-month"),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+  }
+
+  @Test
+  void aV1ContractWithoutThreeFreeMonthsNeverGetsAV2FirstPurchaseStatementAfterTheSwitch() {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS),
+        Instant.parse("2029-01-01T00:00:00Z"),
+        null,
+        null,
+        0);
+    publishPrices();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    promotions.contract(
+        principal, contractRequest(offerFor(office, PlanCode.PERSONAL)), "zero-month-v1");
 
     PromotionStatus ready = v2.status(principal, null);
     assertThat(ready.consent().statement()).isNull();
@@ -626,6 +649,46 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                 "zero-month-consent"),
         ErrorCode.INTERNAL_ERROR);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
+  }
+
+  @Test
+  void aV2FirstPurchaseConsentWithAnotherStatementHashIsRefusedWithATermsMismatch() {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    txContract(
+        v2,
+        principal,
+        contractRequest(v2.status(principal, PlanCode.PERSONAL).offer(), true),
+        "mismatch-contract");
+    PromotionStatus v2View = v2.status(principal, null);
+    PromotionStatus v1View = promotions.status(principal, null);
+    assertThat(v1View.consent().statementHash()).isNotEqualTo(v2View.consent().statementHash());
+
+    assertBusiness(
+        () -> txConsent(v2, principal, consentRequest(v1View, true), "mismatch-v1-hash"),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertBusiness(
+        () ->
+            txConsent(
+                v2,
+                principal,
+                new ConsentRequest(
+                    v2View.contract().contractId(),
+                    v2View.consent().termsVersion(),
+                    v2View.contract().monthlyAmountWon(),
+                    v2View.contract().firstPaymentAmountWon(),
+                    "0".repeat(64),
+                    true,
+                    true),
+                "mismatch-garbage-hash"),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
+    assertThat(txConsent(v2, principal, consentRequest(v2View, true), "mismatch-ok").state())
+        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
   }
 
   @Test

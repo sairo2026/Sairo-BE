@@ -900,6 +900,15 @@ public class LaunchPaidPromotionService {
 
   private Offer draft(StaffPrincipal owner, PlanCode plan, Revision revision, Instant now) {
     long officeId = owner.officeId();
+    if (statementV2
+        && revision.freeMonths() != LaunchPromotionStatementV2.FIRST_PURCHASE_V2_FREE_MONTHS) {
+      log.warn(
+          "V2 문구는 무료 개월이 {}개월인 정책에서만 계약을 확정할 수 있습니다. revisionId={} freeMonths={}",
+          LaunchPromotionStatementV2.FIRST_PURCHASE_V2_FREE_MONTHS,
+          revision.id(),
+          revision.freeMonths());
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
     String currentTerms =
         terms
             .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
