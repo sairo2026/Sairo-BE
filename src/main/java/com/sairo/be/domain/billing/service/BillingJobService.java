@@ -405,7 +405,7 @@ public class BillingJobService {
    * 키를 해석할 수 없으면 비어 있다.
    */
   public Optional<Runnable> rerunWork(String jobName, String idempotencyKey, Instant now) {
-    if (!liveChargingGuard.canCharge()) {
+    if (!liveChargingGuard.canRunScheduledCharges()) {
       return Optional.empty();
     }
     String[] parts = idempotencyKey.split(":");

@@ -71,15 +71,19 @@ public class LiveChargingGuard {
     return !liveKey || billingProperties.chargingStarted();
   }
 
+  public boolean canRunScheduledCharges() {
+    return !liveKey || (billingProperties.chargingStarted() && publicLiveBillingEnabled);
+  }
+
   public boolean isBlockedForScheduledRun(String jobName) {
-    if (canCharge()) {
+    if (canRunScheduledCharges()) {
       return false;
     }
     long now = clock.millis();
     long last = lastSkipWarnMillis.get();
     if ((last == Long.MIN_VALUE || now - last >= SKIP_WARN_INTERVAL_MILLIS)
         && lastSkipWarnMillis.compareAndSet(last, now)) {
-      log.warn("청구 시작 스위치가 꺼져 있어 청구 작업을 건너뜁니다. job={}", jobName);
+      log.warn("청구 시작 스위치가 꺼져 있거나 전체 개방 전이라 자동 청구 작업을 건너뜁니다. job={}", jobName);
     }
     return true;
   }

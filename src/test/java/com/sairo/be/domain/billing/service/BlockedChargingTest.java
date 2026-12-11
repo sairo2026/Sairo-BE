@@ -73,7 +73,8 @@ class BlockedChargingTest {
   }
 
   private static LiveChargingGuard liveGuard(boolean started) {
-    return new LiveChargingGuard(properties(started), "live_sk_example", CLOCK);
+    return new LiveChargingGuard(
+        properties(started), "", "live_sk_example", CLOCK, true, List.of());
   }
 
   private BillingJobService jobService(LiveChargingGuard guard) {
@@ -155,7 +156,7 @@ class BlockedChargingTest {
   @Test
   void isolatedRenewalsAndOperatorRerunsOnlySelectTheAllowedOffice() {
     LiveChargingGuard guard =
-        new LiveChargingGuard(properties(true), "", "live_sk_example", CLOCK, false, List.of(4L));
+        new LiveChargingGuard(properties(true), "", "live_sk_example", CLOCK, true, List.of(4L));
     BillingJobService service = jobService(guard);
     Subscription allowed = mock(Subscription.class);
     Subscription outside = mock(Subscription.class);

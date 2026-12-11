@@ -56,8 +56,23 @@ class LiveChargingGuardTest {
   void scheduledRunIsNotBlockedWhenChargingAllowed() {
     assertThat(guard(false, "test_sk_example").isBlockedForScheduledRun("billing-renewal"))
         .isFalse();
-    assertThat(guard(true, "live_sk_example").isBlockedForScheduledRun("billing-renewal"))
+    assertThat(
+            new LiveChargingGuard(properties(true), "", "live_sk_example", CLOCK, true, List.of())
+                .isBlockedForScheduledRun("billing-renewal"))
         .isFalse();
+  }
+
+  @Test
+  void liveScheduledRunsStayClosedWhileOnlyTestOfficesAreOpenButDirectChargeIsAllowed() {
+    LiveChargingGuard isolated =
+        new LiveChargingGuard(properties(true), "", "live_sk_example", CLOCK, false, List.of(4L));
+
+    assertThat(isolated.canRunScheduledCharges()).isFalse();
+    assertThat(isolated.isBlockedForScheduledRun("billing-first-charge")).isTrue();
+    assertThat(isolated.isBlockedForScheduledRun("billing-renewal")).isTrue();
+    assertThat(isolated.isBlockedForScheduledRun("billing-retry")).isTrue();
+    isolated.requireChargeAllowed(4L);
+    assertThat(guard(true, "live_sk_example").isBlockedForScheduledRun("billing-renewal")).isTrue();
   }
 
   @Test
