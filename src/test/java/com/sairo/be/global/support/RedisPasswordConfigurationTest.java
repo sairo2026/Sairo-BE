@@ -9,6 +9,7 @@ import org.springframework.boot.test.context.ConfigDataApplicationContextInitial
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
@@ -22,7 +23,8 @@ class RedisPasswordConfigurationTest {
   static final GenericContainer<?> PROTECTED_REDIS =
       new GenericContainer<>(DockerImageName.parse("redis:7.4-alpine"))
           .withCommand("redis-server", "--requirepass", PASSWORD)
-          .withExposedPorts(6379);
+          .withExposedPorts(6379)
+          .waitingFor(Wait.forLogMessage(".*Ready to accept connections.*\\n", 1));
 
   private ApplicationContextRunner runner(String... extra) {
     return new ApplicationContextRunner()
@@ -30,7 +32,9 @@ class RedisPasswordConfigurationTest {
         .withConfiguration(AutoConfigurations.of(DataRedisAutoConfiguration.class))
         .withPropertyValues(
             "REDIS_HOST=" + PROTECTED_REDIS.getHost(),
-            "REDIS_PORT=" + PROTECTED_REDIS.getMappedPort(6379))
+            "REDIS_PORT=" + PROTECTED_REDIS.getMappedPort(6379),
+            "spring.data.redis.connect-timeout=15s",
+            "spring.data.redis.timeout=15s")
         .withPropertyValues(extra);
   }
 
@@ -47,7 +51,7 @@ class RedisPasswordConfigurationTest {
 
   @Test
   void isRejectedByProtectedRedisWhenPasswordIsMissing() {
-    runner()
+    runner("REDIS_PASSWORD=")
         .run(
             context -> {
               StringRedisTemplate template = context.getBean(StringRedisTemplate.class);
@@ -59,7 +63,7 @@ class RedisPasswordConfigurationTest {
 
   @Test
   void emptyPasswordMeansNoAuthentication() {
-    runner()
+    runner("REDIS_PASSWORD=")
         .run(
             context ->
                 assertThat(context.getEnvironment().getProperty("spring.data.redis.password"))

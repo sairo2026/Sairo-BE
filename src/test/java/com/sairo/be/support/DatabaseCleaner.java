@@ -64,7 +64,12 @@ public final class DatabaseCleaner {
           new PathMatchingResourcePatternResolver()
               .getResources("classpath:db/migration/V*__seed_property_default_categories.sql");
       for (Resource seed : seeds) {
-        jdbcTemplate.execute(seed.getContentAsString(StandardCharsets.UTF_8));
+        // V14는 적용 당시 전역 유일 인덱스를 사용한다. 최신 스키마에서 시스템 시드만 다시 넣는다.
+        String sql = seed.getContentAsString(StandardCharsets.UTF_8);
+        jdbcTemplate.execute(
+            sql.replace(
+                "ON CONFLICT (category_id, field_name) DO NOTHING",
+                "ON CONFLICT (category_id, field_name) WHERE office_id IS NULL DO NOTHING"));
       }
     } catch (IOException e) {
       throw new IllegalStateException("기본 카테고리 시드를 읽을 수 없습니다.", e);

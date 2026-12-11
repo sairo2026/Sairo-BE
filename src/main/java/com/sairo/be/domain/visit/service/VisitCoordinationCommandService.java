@@ -177,11 +177,22 @@ public class VisitCoordinationCommandService {
       throw new BusinessException(ErrorCode.CUSTOMER_ARCHIVED);
     }
     requireAssignableManager(principal.officeId(), managerId);
-    List<VisitCandidateProperty> sourceCandidates =
-        candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId);
+    List<VisitCandidateProperty> sourceCandidates = new ArrayList<>();
     List<PropertySummary> properties = new ArrayList<>();
-    for (VisitCandidateProperty candidate : sourceCandidates) {
-      properties.add(candidateAdmission.admit(principal, candidate.getPropertyId()));
+    for (VisitCandidateProperty candidate :
+        candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId)) {
+      try {
+        properties.add(candidateAdmission.admit(principal, candidate.getPropertyId()));
+        sourceCandidates.add(candidate);
+      } catch (BusinessException notAllowed) {
+        // 보관됐거나 계약이 끝난 매물은 복제에서 빼고 나머지로 새 조율을 연다.
+        if (notAllowed.getErrorCode() != ErrorCode.CANDIDATE_NOT_ALLOWED) {
+          throw notAllowed;
+        }
+      }
+    }
+    if (sourceCandidates.isEmpty()) {
+      throw new BusinessException(ErrorCode.CANDIDATE_NOT_ALLOWED);
     }
     assignmentGate.requireAssignedCustomer(
         principal, source.getCustomerId(), customer.customerId());

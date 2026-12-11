@@ -102,12 +102,24 @@ public class BillingContextService {
   }
 
   public boolean legacyPurchaseAvailable(Subscription subscription) {
+    if (!legacyPurchaseEnabled
+        && subscription.getStatus() == SubscriptionStatus.ENDED
+        && !BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now())) {
+      return false;
+    }
     return (legacyPurchaseEnabled
             || subscription.getCurrentPeriodStart() != null
             || (subscription.getTrialStartedAt() != null
                 && queryRepository.hasSignedLegacyTrialPurchase(subscription.getId())))
         && !queryRepository.hasLaunchTrialEntitlement(subscription.getId())
         && !queryRepository.hasFlatRateContract(subscription.getOfficeId());
+  }
+
+  public boolean legacyPurchaseAvailable(Long officeId) {
+    return subscriptionRepository
+        .findByOfficeId(officeId)
+        .map(this::legacyPurchaseAvailable)
+        .orElse(legacyPurchaseEnabled);
   }
 
   public void requirePaidRouteAvailable(Subscription subscription) {

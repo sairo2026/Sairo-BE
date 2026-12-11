@@ -79,17 +79,22 @@ public class SubscriptionCurrentService {
     boolean promotionActive = promotionRepository.activeGrantForOffice(officeId).isPresent();
     boolean promotionConversionPending =
         promotionRepository.conversionBoundary(subscription.getId()).isPresent();
-    Instant nextChargeAt =
-        promotionActive ? null : nextChargeAt(subscription, cancellation.isPresent());
     Optional<FlatRateTerms> contract = queryRepository.findFlatRateTerms(officeId);
-    Optional<Long> contractAmount = contract.map(FlatRateTerms::monthlyAmountWon);
     boolean legacyPriceAvailable = legacyPurchaseAvailable || context.allowsNewLegacyPurchase();
-    boolean hasPrice =
-        status != SubscriptionStatus.PRE_PAYMENT
-            || contractAmount.isPresent()
-            || legacyPriceAvailable;
+    boolean hasPrice = contract.isPresent() || legacyPriceAvailable;
+    Instant scheduledChargeAt =
+        promotionActive || !hasPrice ? null : nextChargeAt(subscription, cancellation.isPresent());
+    Instant nextChargeAt =
+        scheduledChargeAt != null
+                && contract
+                    .filter(terms -> LaunchPaidPromotionService.KIND.equals(terms.kind()))
+                    .isPresent()
+                && queryRepository.launchRenewalConsentMissing(officeId, scheduledChargeAt)
+            ? null
+            : scheduledChargeAt;
+    Optional<Long> contractAmount = contract.map(FlatRateTerms::monthlyAmountWon);
     Optional<PriceSelection> selection =
-        hasPrice
+        legacyPriceAvailable
             ? priceSelector.find(officeId, context.referenceTime(subscription))
             : Optional.empty();
     Long consentAmount =
@@ -107,10 +112,20 @@ public class SubscriptionCurrentService {
                 .findLaunchPaidPromotionTerms(officeId)
                 .filter(terms -> !terms.benefitRecorded())
             : Optional.empty();
+    Optional<ApprovedAgreementRow> agreement = queryRepository.findApprovedAgreement(officeId);
+    Optional<SubscriptionCurrentResponse.StartCustomer> startCustomer =
+        agreement.map(this::toStartCustomer);
+    String approvedAgreementPriceVersion =
+        agreement
+            .filter(row -> !now.isBefore(row.priceStartsAt()) && now.isBefore(row.priceEndsAt()))
+            .flatMap(
+                row -> startCustomer.map(SubscriptionCurrentResponse.StartCustomer::priceVersion))
+            .orElse(null);
     String priceVersion =
         contract
             .map(terms -> InvoiceIssuer.flatRatePriceVersion(terms, firstPaymentPromotion))
-            .orElseGet(() -> selection.map(PriceSelection::version).orElse(null));
+            .orElseGet(
+                () -> selection.map(PriceSelection::version).orElse(approvedAgreementPriceVersion));
     Long nextChargeAmount =
         status == SubscriptionStatus.PRE_PAYMENT
             ? firstPaymentPromotion
@@ -137,7 +152,8 @@ public class SubscriptionCurrentService {
     boolean inReturnPeriod =
         status == SubscriptionStatus.ENDED
             && BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now);
-    boolean retryTarget = pastDue || inReturnPeriod;
+    boolean retryTarget =
+        pastDue || (inReturnPeriod && !queryRepository.launchRenewalConsentMissing(officeId, now));
 
     Optional<BillingCustomer> customer = customerRepository.findByOfficeId(officeId);
     boolean hasBillingKey = customer.map(BillingCustomer::hasBillingKey).orElse(false);
@@ -150,20 +166,19 @@ public class SubscriptionCurrentService {
             : null;
 
     Optional<LatestInvoiceRow> latest = queryRepository.findLatestInvoice(officeId);
-    Optional<ApprovedAgreementRow> agreement = queryRepository.findApprovedAgreement(officeId);
 
     return new SubscriptionCurrentResponse(
         status.name(),
         context.displayPlan(subscription, memberCount).name(),
         memberCount,
         priceVersion,
-        agreement.map(this::toStartCustomer).orElse(null),
+        startCustomer.orElse(null),
         queryRepository.countPendingPriceChangeNotices(officeId),
         status == SubscriptionStatus.TRIAL ? toDisplayOffset(subscription.getTrialEndsAt()) : null,
         toDisplayOffset(currentPeriodEnd(subscription)),
         toDisplayOffset(nextChargeAt),
         nextChargeAmount,
-        promotionActive || promotionConversionPending
+        promotionActive || promotionConversionPending || !hasPrice
             ? null
             : toDisplayOffset(subscription.getFirstBillingScheduledAt()),
         toDisplayOffset(subscription.getPrePaymentSince()),

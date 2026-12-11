@@ -29,6 +29,7 @@ MIGRATE_ENV_FILE="${ENV_DIR}/migrate.env"
 LAST_GOOD_FILE="${COMPOSE_DIR}/last-good-tag"
 VERIFIED_GOOD_FILE="${COMPOSE_DIR}/last-good-verified"
 API_DISABLED_FILE="${COMPOSE_DIR}/api-deploy-disabled"
+RUNTIME_SCHEMA_FLOOR_FILE="${COMPOSE_DIR}/minimum-runtime-schema"
 
 # Purchase consent rule guard. The purchase terms 1.1 revision is in force from
 # 2026-12-01 00:00 KST (migration V40). Images built before the reconsent-aware
@@ -371,6 +372,9 @@ LAUNCH_ENV_LINES=$(jq -er '
          and (.[$key] | all(type == "number" and . == floor and . > 0))
     then (.[$key] | map(tostring) | join(","))
     else error($key + " must be at most 20 positive integers") end;
+  if allowed("legacyPurchaseEnabled")
+  then error("legacyPurchaseEnabled cannot be true for a production deployment")
+  else . end |
   if allowed("publicLiveBillingEnabled") and test_office_ids("liveBillingTestOfficeIds") != ""
   then error("publicLiveBillingEnabled conflicts with liveBillingTestOfficeIds")
   else . end |
@@ -458,6 +462,11 @@ fi
 SAIRO_BOOTSTRAP_OPERATOR_ENABLED=$(jq -r 'if .bootstrapOperatorEnabled == null then "" else (.bootstrapOperatorEnabled | tostring) end' <<<"${APP_SECRETS_JSON}")
 SAIRO_BOOTSTRAP_OPERATOR_EMAIL=$(jq -r '.bootstrapOperatorEmail // ""' <<<"${APP_SECRETS_JSON}")
 SAIRO_OPS_ALERT_EMAIL=$(jq -r '.opsAlertEmail // "" | tostring' <<<"${APP_SECRETS_JSON}")
+SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL=$(jq -r '.supportLeadNotifyEmail // "" | tostring' <<<"${APP_SECRETS_JSON}")
+if [[ -n "${SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL}" && ! "${SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL}" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+  echo "[deploy] supportLeadNotifyEmail must be a single email address" >&2
+  exit 1
+fi
 if [[ -n "${SAIRO_OPS_ALERT_EMAIL}" && ! "${SAIRO_OPS_ALERT_EMAIL}" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
   echo "[deploy] opsAlertEmail must be a single email address" >&2
   exit 1
@@ -555,6 +564,9 @@ umask 077
   fi
   if [[ -n "${SAIRO_OPS_ALERT_EMAIL}" ]]; then
     echo "SAIRO_OPS_ALERT_EMAIL=${SAIRO_OPS_ALERT_EMAIL}"
+  fi
+  if [[ -n "${SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL}" ]]; then
+    echo "SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL=${SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL}"
   fi
   if [[ ${#COMPANY_ENV_LINES[@]} -gt 0 ]]; then
     printf '%s\n' "${COMPANY_ENV_LINES[@]}"
@@ -688,6 +700,77 @@ db_split_allows() {
   fi
 }
 
+runtime_schema_through() {
+  local label
+  label="$(docker image inspect --format '{{index .Config.Labels "agency.sairo.runtime-schema-through"}}' \
+    "${ECR_REPOSITORY_URI}:$1" 2>/dev/null || true)"
+  if [[ "${label}" =~ ^[1-9][0-9]{0,3}$ ]]; then
+    printf '%s\n' "${label}"
+  else
+    printf '0\n'
+  fi
+}
+
+runtime_schema_allows() {
+  local floor
+  if [ ! -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ]; then
+    return 0
+  fi
+  floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" || return 1
+  if ! [[ "${floor}" =~ ^[1-9][0-9]{0,3}$ ]] \
+      || [ "$(runtime_schema_through "$1")" -lt "${floor}" ]; then
+    echo "[deploy] $1 cannot serve the database runtime schema required by this deployment" >&2
+    return 1
+  fi
+}
+
+prepare_runtime_schema_transition() {
+  local planned current running pending status
+  runtime_schema_allows "${IMAGE_TAG}" || return 1
+  planned="$(runtime_schema_through "${IMAGE_TAG}")"
+  if [ "${planned}" -gt 0 ] && [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" != "1" ]; then
+    echo "[deploy] this runtime schema upgrade requires the default SSM installer with runtime schema protection" >&2
+    return 1
+  fi
+  if [ "${SPLIT_FLOW}" != "split" ]; then
+    [ "${planned}" -eq 0 ] && return 0
+    echo "[deploy] this runtime schema upgrade requires separated database roles" >&2
+    return 1
+  fi
+  current="$(db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<'SQL'
+SELECT COALESCE(max(version::int), 0) FROM public.flyway_schema_history
+  WHERE success AND version ~ '^[0-9]+$';
+SQL
+  )" || return 1
+  if ! [[ "${current}" =~ ^(0|[1-9][0-9]{0,3})$ ]]; then
+    echo "[deploy] the current Flyway version is unverified" >&2
+    return 1
+  fi
+  if [ "${planned}" -eq 0 ] && [ "${current}" -lt 66 ]; then
+    return 0
+  fi
+  if [ "${current}" -gt "${planned}" ]; then
+    echo "[deploy] the current Flyway version exceeds the target runtime coverage" >&2
+    return 1
+  fi
+  if [ "${current}" -lt 66 ] && [ "${planned}" -ge 66 ]; then
+    if [ ! -f "${API_DISABLED_FILE}" ]; then
+      echo "[deploy] stop all older API slots and enable migration-only mode before crossing Flyway V66" >&2
+      return 1
+    fi
+    for status in running paused restarting; do
+      running="$(compose_run ps --all --status "${status}" -q \
+        "${SLOT_PRIMARY_SERVICE}" "${SLOT_ALT_SERVICE}" "${OPS_SERVICE}")" || return 1
+      if [ -n "${running}" ]; then
+        echo "[deploy] old API runtime slots are still running, paused or restarting; migration was not started" >&2
+        return 1
+      fi
+    done
+  fi
+  pending="$(mktemp "${RUNTIME_SCHEMA_FLOOR_FILE}.XXXXXX")" || return 1
+  printf '%s\n' "${planned}" > "${pending}" && mv -f "${pending}" "${RUNTIME_SCHEMA_FLOOR_FILE}"
+}
+
 db_split_query() {
   local username="$1" password="$2"
   shift 2
@@ -735,10 +818,25 @@ db_split_coverage() {
   local result
   result=$(db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<<"${DB_SPLIT_COVERAGE_SQL}" || true)
   if [ "${result}" != "t" ]; then
-    echo "[deploy] the runtime grants do not cover every applied migration; run deploy/db-runtime/split-apply.sh apply first" >&2
+    if [ "${1:-}" != "quiet" ]; then
+      echo "[deploy] the runtime grants do not cover every applied migration; run deploy/db-runtime/split-apply.sh apply first" >&2
+    fi
     return 1
   fi
 }
+
+apply_reviewed_split_grants() (
+  local bundle_dir image_container=""
+  bundle_dir="$(mktemp -d)" || exit 1
+  trap 'if [ -n "${image_container}" ]; then docker rm "${image_container}" >/dev/null 2>&1 || true; fi
+        rm -rf -- "${bundle_dir}"' EXIT
+  image_container="$(docker create --network none "${ECR_REPOSITORY_URI}:${IMAGE_TAG}")" || exit 1
+  docker cp "${image_container}:/app/runtime-grants/." "${bundle_dir}" || exit 1
+  PGHOST="${DB_HOST}" PGPORT="${DB_PORT}" PGDATABASE="${DB_NAME}" PGSSLMODE=require \
+    SAIRO_DB_MIGRATOR_USER="${DB_MIGRATOR_USERNAME}" \
+    SAIRO_DB_MIGRATOR_PASSWORD="${SPLIT_MIGRATOR_PASSWORD}" \
+    bash "${bundle_dir}/split-apply.sh" apply
+)
 
 db_split_preflight() {
   local result
@@ -1211,6 +1309,7 @@ abandon_first_split() {
 
 split_rollback_allows() {
   local tag="$1"
+  runtime_schema_allows "${tag}" || return 1
   consent_rule_allows "${tag}" || return 1
   launch_gate_allows "${tag}" || return 1
   if [ "${SPLIT_FLOW}" = "split" ] && [ "${FIRST_SPLIT}" != "true" ]; then
@@ -1415,14 +1514,21 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
   fi
 fi
 
+if ! prepare_runtime_schema_transition; then
+  echo "[deploy] refusing ${IMAGE_TAG} before migration, current database unchanged" >&2
+  exit 1
+fi
+
 if ! run_migration "${IMAGE_TAG}"; then
   echo "[deploy] migration failed for ${IMAGE_TAG}, leaving current api container untouched" >&2
   exit 1
 fi
 if [ "${SPLIT_FLOW}" = "split" ]; then
-  if ! db_split_coverage; then
-    echo "[deploy] migration applied, the separated runtimes were not started and current containers are untouched" >&2
-    exit 1
+  if ! db_split_coverage quiet; then
+    if ! apply_reviewed_split_grants || ! db_split_coverage; then
+      echo "[deploy] migration applied, split-apply.sh apply did not establish coverage; current containers are untouched" >&2
+      exit 1
+    fi
   fi
   unset DB_MEMBER_PASSWORD DB_OPERATOR_PASSWORD SPLIT_MIGRATOR_PASSWORD
 fi
@@ -1541,7 +1647,8 @@ if [ "${USE_BLUE_GREEN}" = "true" ]; then
   exit 1
 fi
 if [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ] \
-  && { ! consent_rule_allows "${ROLLBACK_TAG}" || ! launch_gate_allows "${ROLLBACK_TAG}"; }; then
+  && { ! runtime_schema_allows "${ROLLBACK_TAG}" || ! consent_rule_allows "${ROLLBACK_TAG}" \
+    || ! launch_gate_allows "${ROLLBACK_TAG}"; }; then
   echo "[deploy] automatic rollback to ${ROLLBACK_TAG} refused, ${IMAGE_TAG} is left running for inspection" >&2
   compose_run ps "${TARGET_SERVICE}" >&2 || true
   compose_run logs --tail 80 "${TARGET_SERVICE}" >&2 || true

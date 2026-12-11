@@ -510,6 +510,111 @@ public class BillingQueryRepository {
         .optional();
   }
 
+  public static final String LAUNCH_RENEWAL_STATEMENT_PREFIX = "최초 정상 월 구독료 전환 동의.";
+
+  public List<LaunchRenewalNotice> launchRenewalNotices(Instant now, Instant until) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT b.subscription_id, b.office_id, b.free_period_ends_at, b.normal_monthly_amount_won
+              FROM billing_launch_paid_promotion_benefit b
+              JOIN subscription s ON s.id = b.subscription_id AND s.office_id = b.office_id
+             WHERE s.status = 'ACTIVE' AND s.current_period_end = b.free_period_ends_at
+               AND b.free_period_ends_at > :now AND b.free_period_ends_at <= :until
+            """)
+        .param("now", java.sql.Timestamp.from(now))
+        .param("until", java.sql.Timestamp.from(until))
+        .query(
+            (rs, row) ->
+                new LaunchRenewalNotice(
+                    rs.getLong(1), rs.getLong(2), rs.getTimestamp(3).toInstant(), rs.getLong(4)))
+        .list();
+  }
+
+  public record LaunchRenewalNotice(
+      long subscriptionId, long officeId, Instant effectiveAt, long monthlyAmountWon) {}
+
+  public static boolean hasLaunchRenewalConsent(JdbcClient jdbc, UUID contractId) {
+    return hasLaunchRenewalConsent(jdbc, contractId, null);
+  }
+
+  private static boolean hasLaunchRenewalConsent(
+      JdbcClient jdbc, UUID contractId, Long invoiceConsentId) {
+    return Boolean.TRUE.equals(
+        jdbc.sql(
+                """
+                SELECT EXISTS (
+                    SELECT FROM billing_launch_paid_promotion_benefit b
+                    JOIN billing_flat_rate_paid_consent c
+                      ON c.contract_id = b.contract_id AND c.office_id = b.office_id
+                    JOIN billing_customer card ON card.office_id = c.office_id
+                    JOIN office_membership m
+                      ON m.id = c.consented_by_membership_id AND m.office_id = c.office_id
+                    WHERE b.contract_id = :contract
+                      AND m.user_id = c.consented_by_user_id
+                      AND m.role = 'OWNER' AND m.status = 'APPROVED'
+                      AND card.billing_key_encrypted IS NOT NULL
+                      AND card.billing_key_pg_environment = c.billing_key_environment
+                      AND (
+                        c.purchase_consent_id = CAST(:invoiceConsent AS bigint)
+                        OR (CAST(:invoiceConsent AS bigint) IS NULL
+                            AND c.recorded_at >= card.billing_key_registered_at))
+                      AND c.recorded_at >= b.free_period_ends_at - INTERVAL '720 hours'
+                      AND c.recorded_at < b.free_period_ends_at
+                      AND c.statement_version = 'FLAT_RATE_PAID_RECONSENT_V1'
+                      AND starts_with(c.statement_text, :statementPrefix))
+                """)
+            .param("contract", contractId)
+            .param("statementPrefix", LAUNCH_RENEWAL_STATEMENT_PREFIX)
+            .param("invoiceConsent", invoiceConsentId)
+            .query(Boolean.class)
+            .single());
+  }
+
+  public boolean launchRenewalConsentMissing(long officeId, Instant periodStart) {
+    return findUnsettledLaunchRenewal(officeId, periodStart)
+        .filter(terms -> !hasLaunchRenewalConsent(jdbcClient, terms.contractId()))
+        .isPresent();
+  }
+
+  public boolean launchRenewalInvoiceProofMissing(
+      long officeId, Instant periodStart, Long purchaseConsentId) {
+    return findUnsettledLaunchRenewal(officeId, periodStart)
+        .filter(
+            terms ->
+                purchaseConsentId == null
+                    || !hasLaunchRenewalConsent(jdbcClient, terms.contractId(), purchaseConsentId))
+        .isPresent();
+  }
+
+  private Optional<LaunchPaidPromotionTerms> findUnsettledLaunchRenewal(
+      long officeId, Instant periodStart) {
+    return findLaunchPaidPromotionTerms(officeId)
+        .filter(LaunchPaidPromotionTerms::benefitRecorded)
+        .filter(terms -> !periodStart.isBefore(terms.freePeriodEndsAt()))
+        .filter(
+            terms ->
+                !Boolean.TRUE.equals(
+                    jdbcClient
+                        .sql(
+                            """
+                            SELECT EXISTS (
+                                SELECT FROM billing_invoice i
+                                JOIN billing_launch_paid_promotion_benefit b
+                                  ON b.subscription_id = i.subscription_id
+                                WHERE b.contract_id = :contract AND i.office_id = :office
+                                  AND i.invoice_kind = 'SUBSCRIPTION'
+                                  AND i.billing_period_start >= b.free_period_ends_at
+                                  AND i.billing_period_start < :periodStart
+                                  AND i.status IN ('PAID', 'PARTIALLY_REFUNDED', 'FULLY_REFUNDED'))
+                            """)
+                        .param("contract", terms.contractId())
+                        .param("office", officeId)
+                        .param("periodStart", java.sql.Timestamp.from(periodStart))
+                        .query(Boolean.class)
+                        .single()));
+  }
+
   /** 출시 유료 프로모션을 신청하고 첫 할인 결제 기한 안에서 결제를 기다리는 사무소인지 본다. */
   public boolean awaitsLaunchPaidPromotionFirstPayment(long officeId) {
     return jdbcClient

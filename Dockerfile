@@ -15,6 +15,7 @@ FROM eclipse-temurin:21-jre@sha256:d77e090ae1f6970c047b443c6f0a6c1358b0426d44432
 LABEL agency.sairo.purchase-consent-rule="reconsent-aware"
 LABEL agency.sairo.launch-access-gate="v1"
 LABEL agency.sairo.db-runtime-split="v1"
+LABEL agency.sairo.runtime-schema-through="68"
 # This container starts Java directly; the base image's Pebble supervisor is unused.
 # Build Java's truststore from the system roots so retired roots are removed from both.
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
@@ -58,6 +59,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && useradd --system --gid sairo --no-create-home --shell /usr/sbin/nologin sairo
 WORKDIR /app
 COPY --from=build /app/build/libs/*.jar app.jar
+COPY deploy/db-runtime/ /app/runtime-grants/
 RUN chown sairo:sairo /app/app.jar \
     && mkdir -p /var/sairo/bootstrap \
     && chown sairo:sairo /var/sairo/bootstrap \

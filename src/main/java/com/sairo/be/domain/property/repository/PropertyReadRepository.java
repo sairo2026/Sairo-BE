@@ -25,6 +25,18 @@ public class PropertyReadRepository {
 
   private static final String ACTIVE_OFFER_STATUSES = "('AVAILABLE','NEGOTIATING')";
 
+  private static final String LIST_COLUMNS =
+      "p.id, p.office_id, p.name, p.address, p.address_detail, p.category_id,"
+          + " c.name AS category_name, p.registration_stage, p.managing_membership_id,"
+          + " u.name AS manager_name, (u.account_status = 'WITHDRAWN') AS manager_withdrawn,"
+          + " m.withdrawn_alias_no, p.occupancy_status, p.reference_lease_end_date,"
+          + " p.reference_lease_end_source, p.memo, p.created_at, p.updated_at, p.version";
+
+  private static final String LIST_JOINS =
+      " FROM property p JOIN property_category c ON c.id = p.category_id"
+          + " LEFT JOIN office_membership m ON m.id = p.managing_membership_id"
+          + " LEFT JOIN app_user u ON u.id = m.user_id";
+
   private final JdbcClient jdbcClient;
 
   public PropertyReadRepository(JdbcClient jdbcClient) {
@@ -117,19 +129,57 @@ public class PropertyReadRepository {
     params.put("limit", limit);
     params.put("offset", offset);
     String sql =
-        "SELECT p.id, p.office_id, p.name, p.address, p.address_detail, p.category_id,"
-            + " c.name AS category_name, p.registration_stage, p.managing_membership_id,"
-            + " u.name AS manager_name, (u.account_status = 'WITHDRAWN') AS manager_withdrawn,"
-            + " m.withdrawn_alias_no, p.occupancy_status, p.reference_lease_end_date,"
-            + " p.reference_lease_end_source, p.memo, p.created_at, p.updated_at, p.version"
-            + " FROM property p JOIN property_category c ON c.id = p.category_id"
-            + " LEFT JOIN office_membership m ON m.id = p.managing_membership_id"
-            + " LEFT JOIN app_user u ON u.id = m.user_id"
+        "SELECT "
+            + LIST_COLUMNS
+            + LIST_JOINS
             + where
             + " ORDER BY "
             + orderBy(filter)
             + " LIMIT :limit OFFSET :offset";
     return jdbcClient.sql(sql).params(params).query(this::mapListRow).list();
+  }
+
+  public record PropertyPage(List<ListRow> rows, long total) {}
+
+  public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+    Map<String, Object> params = new HashMap<>();
+    String where = whereClause(officeId, filter, params);
+    params.put("limit", limit);
+    params.put("offset", offset);
+    String order = orderBy(filter);
+    String sql =
+        "WITH page AS (SELECT p.id FROM property p"
+            + where
+            + " ORDER BY "
+            + order
+            + " LIMIT :limit OFFSET :offset)"
+            + " SELECT "
+            + LIST_COLUMNS
+            + ", (SELECT count(*) FROM property p"
+            + where
+            + ") AS total"
+            + LIST_JOINS
+            + " JOIN page ON page.id = p.id ORDER BY "
+            + order;
+    PropertyPage page =
+        jdbcClient
+            .sql(sql)
+            .params(params)
+            .query(
+                rs -> {
+                  if (!rs.next()) {
+                    return new PropertyPage(List.of(), 0);
+                  }
+                  long total = rs.getLong("total");
+                  List<ListRow> rows = new ArrayList<>();
+                  do {
+                    rows.add(mapListRow(rs, rows.size()));
+                  } while (rs.next());
+                  return new PropertyPage(rows, total);
+                });
+    return page.rows().isEmpty() && offset > 0
+        ? new PropertyPage(List.of(), countList(officeId, filter))
+        : page;
   }
 
   private static String orderBy(ListFilter filter) {
@@ -141,9 +191,7 @@ public class PropertyReadRepository {
     String where = whereClause(officeId, filter, params);
     Long count =
         jdbcClient
-            .sql(
-                "SELECT count(*) FROM property p JOIN property_category c ON c.id = p.category_id"
-                    + where)
+            .sql("SELECT count(*) FROM property p" + where)
             .params(params)
             .query(Long.class)
             .single();
@@ -157,15 +205,27 @@ public class PropertyReadRepository {
     if (filter.keyword() != null) {
       params.put("keyword", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
       where.append(
-          " AND p.id IN (SELECT x.id FROM property x WHERE x.office_id = :officeId AND"
-              + " (lower(x.name) LIKE :keyword ESCAPE '\\' OR lower(coalesce(x.address, '')) LIKE"
-              + " :keyword ESCAPE '\\') UNION SELECT oo.property_id FROM property_owner_occupant oo"
-              + " JOIN customer cu ON cu.id = oo.customer_id WHERE oo.office_id = :officeId AND"
-              + " lower(cu.name) LIKE :keyword ESCAPE '\\' UNION SELECT oo.property_id FROM"
-              + " property_owner_occupant oo WHERE oo.office_id = :officeId AND oo.customer_id IN"
-              + " (SELECT ml.primary_customer_id FROM customer_merge_log ml JOIN customer mc ON"
-              + " mc.id = ml.merged_customer_id WHERE mc.office_id = :officeId AND"
-              + " lower(mc.name) LIKE :keyword ESCAPE '\\'))");
+          """
+           AND (lower(p.name) LIKE :keyword ESCAPE '\\'
+             OR lower(coalesce(p.address, '')) LIKE :keyword ESCAPE '\\'
+             OR p.id = ANY(ARRAY(
+             SELECT link.property_id
+             FROM (
+               SELECT cu.id FROM customer cu
+               WHERE cu.office_id = :officeId AND lower(cu.name) LIKE :keyword ESCAPE '\\'
+               UNION
+               SELECT ml.primary_customer_id
+               FROM customer mc
+               JOIN customer_merge_log ml ON ml.merged_customer_id = mc.id
+               WHERE mc.office_id = :officeId AND lower(mc.name) LIKE :keyword ESCAPE '\\'
+             ) matched_customer
+             CROSS JOIN LATERAL (
+               SELECT oo.property_id FROM property_owner_occupant oo
+               WHERE oo.office_id = :officeId AND oo.customer_id = matched_customer.id
+               OFFSET 0
+             ) link
+             )))
+          """);
     }
     if (filter.categoryId() != null) {
       params.put("categoryId", filter.categoryId());
