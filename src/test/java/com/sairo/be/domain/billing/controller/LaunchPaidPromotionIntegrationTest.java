@@ -494,6 +494,11 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(offer.statementHash()).isNotEqualTo(v1Offer.statementHash());
     assertThat(offer.statement()).contains("지금 승인한다고 가정하면");
     assertThat(v1Offer.statement()).doesNotContain("지금 승인한다고 가정하면");
+    assertThat(offer.checkItems())
+        .extracting(LaunchPaidPromotionService.CheckItem::code)
+        .containsExactly("CHECK_FIRST_PAYMENT_V2", "CHECK_REFUND_TERMS_V2");
+    assertThat(v1Offer.checkItems()).isNull();
+    assertThat(objectMapper.valueToTree(v1Offer).has("checkItems")).isFalse();
 
     assertBusiness(
         () -> txContract(v2, principal, contractRequest(offer), "v2-missing"),
@@ -519,8 +524,10 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
             count(
                 "SELECT count(*) FROM billing_flat_rate_contract WHERE office_id = ?"
                     + " AND statement_version = 'LAUNCH_PAID_PROMOTION_CONTRACT_V2'"
-                    + " AND statement_hash = ? AND refund_terms_ack_code = 'REFUND_TERMS_ACK_V1'"
-                    + " AND refund_terms_acknowledged_at = confirmed_at",
+                    + " AND statement_hash = ? AND refund_terms_ack_code = 'CHECK_REFUND_TERMS_V2'"
+                    + " AND refund_terms_acknowledged_at = confirmed_at"
+                    + " AND primary_ack_code = 'CHECK_FIRST_PAYMENT_V2'"
+                    + " AND primary_acknowledged_at = confirmed_at",
                 office.officeId(),
                 offer.statementHash()))
         .isEqualTo(1);
@@ -535,20 +542,76 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThatThrownBy(
             () ->
                 jdbcTemplate.update(
+                    "UPDATE billing_flat_rate_contract SET primary_ack_code = NULL"
+                        + " WHERE office_id = ?",
+                    office.officeId()))
+        .hasMessageContaining("immutable");
+    assertThatThrownBy(
+            () ->
+                jdbcTemplate.update(
                     "DELETE FROM billing_flat_rate_contract WHERE office_id = ?",
                     office.officeId()))
         .hasMessageContaining("immutable");
 
     PromotionStatus ready = v2.status(principal, null);
-    assertThat(txConsent(v2, principal, consentRequest(ready), "v2-first-consent").state())
+    assertThat(ready.consent().statementVersion()).isEqualTo("LAUNCH_PAID_PROMOTION_CONSENT_V2");
+    assertThat(ready.consent().statement())
+        .contains("국민카드 카드 끝 4자리 1234로")
+        .contains("대표가 요청해 첫 결제 금액을 전액 환불받으면");
+    assertThat(ready.consent().checkItems())
+        .extracting(LaunchPaidPromotionService.CheckItem::code)
+        .containsExactly("CHECK_FIRST_PAYMENT_V2", "CHECK_REFUND_TERMS_V2");
+    assertBusiness(
+        () -> txConsent(v2, principal, consentRequest(ready), "v2-first-missing"),
+        ErrorCode.INVALID_REQUEST);
+    assertBusiness(
+        () -> txConsent(v2, principal, consentRequest(ready, false), "v2-first-false"),
+        ErrorCode.INVALID_REQUEST);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
+    assertThat(txConsent(v2, principal, consentRequest(ready, true), "v2-first-consent").state())
         .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
     assertThat(
             count(
                 "SELECT count(*) FROM billing_flat_rate_paid_consent WHERE office_id = ?"
-                    + " AND statement_version = 'LAUNCH_PAID_PROMOTION_CONSENT_V1'"
-                    + " AND refund_terms_ack_code IS NULL",
-                office.officeId()))
+                    + " AND statement_version = 'LAUNCH_PAID_PROMOTION_CONSENT_V2'"
+                    + " AND statement_hash = ?"
+                    + " AND refund_terms_ack_code = 'CHECK_REFUND_TERMS_V2'"
+                    + " AND refund_terms_acknowledged_at = recorded_at"
+                    + " AND primary_ack_code = 'CHECK_FIRST_PAYMENT_V2'"
+                    + " AND primary_acknowledged_at = recorded_at",
+                office.officeId(),
+                ready.consent().statementHash()))
         .isEqualTo(1);
+    assertThatThrownBy(
+            () ->
+                jdbcTemplate.update(
+                    "UPDATE billing_flat_rate_paid_consent SET primary_ack_code = NULL"
+                        + " WHERE office_id = ?",
+                    office.officeId()))
+        .hasMessageContaining("immutable");
+  }
+
+  @Test
+  void aV2FirstPurchaseConsentIsRefusedWhenTheRegisteredCardHasNoIssuerOrLastFourDigits() {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    txContract(
+        v2, principal, contractRequest(v2.status(principal, PlanCode.PERSONAL).offer(), true), "k");
+    PromotionStatus ready = v2.status(principal, null);
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET card_issuer = NULL WHERE office_id = ?", office.officeId());
+
+    PromotionStatus withoutIssuer = v2.status(principal, null);
+    assertThat(withoutIssuer.consent().statement()).isNull();
+    assertThat(withoutIssuer.consent().statementHash()).isNull();
+    assertBusiness(
+        () -> txConsent(v2, principal, consentRequest(ready, true), "v2-no-issuer"),
+        ErrorCode.PAYMENT_METHOD_REQUIRED);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
   }
 
   @Test
@@ -585,6 +648,10 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     PromotionStatus renewal = v2.status(principal, null);
     assertThat(renewal.consent().statementVersion()).isEqualTo("LAUNCH_RENEWAL_CONSENT_V2");
     assertThat(renewal.consent().statement()).startsWith("최초 정상 월 구독료 전환 동의.");
+    assertThat(renewal.consent().checkItems())
+        .extracting(LaunchPaidPromotionService.CheckItem::code)
+        .containsExactly("CHECK_CONVERSION_V2", "CHECK_REFUND_TERMS_V2");
+    assertThat(v1View.consent().checkItems()).isNull();
     assertThat(renewal.consent().statementHash()).isNotEqualTo(v1View.consent().statementHash());
     assertThat(v1View.consent().statementVersion()).isEqualTo("FLAT_RATE_PAID_RECONSENT_V1");
 
@@ -612,8 +679,10 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
             count(
                 "SELECT count(*) FROM billing_flat_rate_paid_consent WHERE office_id = ?"
                     + " AND statement_version = 'LAUNCH_RENEWAL_CONSENT_V2'"
-                    + " AND statement_hash = ? AND refund_terms_ack_code = 'REFUND_TERMS_ACK_V1'"
-                    + " AND refund_terms_acknowledged_at = recorded_at",
+                    + " AND statement_hash = ? AND refund_terms_ack_code = 'CHECK_REFUND_TERMS_V2'"
+                    + " AND refund_terms_acknowledged_at = recorded_at"
+                    + " AND primary_ack_code = 'CHECK_CONVERSION_V2'"
+                    + " AND primary_acknowledged_at = recorded_at",
                 office.officeId(),
                 renewal.consent().statementHash()))
         .isEqualTo(1);

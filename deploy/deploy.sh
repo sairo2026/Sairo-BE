@@ -359,6 +359,10 @@ LAUNCH_ENV_LINES=$(jq -er '
     if .[$key] == null then false
     elif (.[$key] | type) == "boolean" then .[$key]
     else error($key + " must be a boolean") end;
+  def statement_version($key):
+    if .[$key] == null then "V1"
+    elif (.[$key] | type) == "string" and (.[$key] == "V1" or .[$key] == "V2") then .[$key]
+    else error($key + " must be V1 or V2") end;
   def promotion_available_at:
     if .launchPromotionServiceAvailableAt == null then ""
     elif (.launchPromotionServiceAvailableAt | type) == "string"
@@ -396,6 +400,7 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED=\(allowed("publicLiveBillingEnabled"))",
   "SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS=\(test_office_ids("liveBillingTestOfficeIds"))",
   "SAIRO_BILLING_LAUNCH_CONVERSION_NOTICE_ENABLED=\(allowed("launchConversionNoticeEnabled"))",
+  "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_STATEMENT_VERSION=\(statement_version("launchPaidPromotionStatementVersion"))",
   "SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=\(promotion_available_at)"
 ' <<<"${APP_SECRETS_JSON}")
 SAIRO_DB_RUNTIME_SPLIT=$(jq -r '
