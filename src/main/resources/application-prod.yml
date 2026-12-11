@@ -34,6 +34,10 @@ sairo:
     office-admission: ${SAIRO_LAUNCH_OFFICE_ADMISSION:false}
     customer-intake: ${SAIRO_LAUNCH_CUSTOMER_INTAKE:false}
     customer-email-verification: ${SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION:false}
+  privacy:
+    subprocessing-consent:
+      enabled: ${SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED:false}
+      customer-email-gate: ${SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE:false}
   visit:
     review:
       enabled: ${SAIRO_VISIT_REVIEW_ENABLED:false}

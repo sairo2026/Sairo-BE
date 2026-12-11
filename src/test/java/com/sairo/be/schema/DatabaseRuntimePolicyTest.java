@@ -251,6 +251,21 @@ class DatabaseRuntimePolicyTest {
                           + "'public.visit_contact_record', 'id'), 'USAGE')"))
               .isEqualTo("t");
         }
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v76.sql")));
+        for (Connection runtime : new Connection[] {member, operator}) {
+          execute(runtime, "SELECT id FROM public.office_subprocessing_consent_event WHERE false");
+          execute(runtime, "DELETE FROM public.office_subprocessing_consent_event WHERE false");
+          denied(
+              runtime,
+              "UPDATE public.office_subprocessing_consent_event SET purpose_code = 'x' WHERE"
+                  + " false");
+          assertThat(
+                  read(
+                      runtime,
+                      "SELECT has_sequence_privilege(pg_get_serial_sequence("
+                          + "'public.office_subprocessing_consent_event', 'id'), 'USAGE')"))
+              .isEqualTo("t");
+        }
 
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/rollback-v52.sql")));
         denied(member, "SELECT * FROM public.billing_flat_rate_contract");

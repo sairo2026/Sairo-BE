@@ -78,6 +78,7 @@ public class DemoResetRepository {
           "DELETE FROM visit_request_status_history WHERE request_id IN " + REQUESTS,
           "DELETE FROM visit_assistant_notice_log WHERE schedule_item_id IN " + ITEMS,
           "DELETE FROM visit_contact_record WHERE office_id IN (:offices)",
+          "DELETE FROM office_subprocessing_consent_event WHERE office_id IN (:offices)",
           "DELETE FROM visit_schedule_item_result_history WHERE schedule_item_id IN " + ITEMS,
           "DELETE FROM visit_request WHERE id IN " + REQUESTS,
           "DELETE FROM visit_schedule_item WHERE id IN " + ITEMS,

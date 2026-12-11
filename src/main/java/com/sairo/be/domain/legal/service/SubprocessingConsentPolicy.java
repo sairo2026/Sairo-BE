@@ -1,0 +1,89 @@
+package com.sairo.be.domain.legal.service;
+
+import com.sairo.be.global.support.HmacSupport;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Optional;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+
+/**
+ * 재위탁 동의가 지금 요구하는 처리위탁 안내와 수탁사 목록 버전이다. 운영 콘솔로 게시된 시행 중 문서 가운데 재동의가 필요하다고 표시된 최신 버전을 쓴다. 두 문서 중
+ * 하나라도 없으면 동의를 받을 수 없는 상태다.
+ */
+@Profile("!migrate")
+@Component
+public class SubprocessingConsentPolicy {
+
+  public static final String NOTICE_DOC = "PROCESSING_OUTSOURCING";
+  public static final String PROVIDER_LIST_DOC = "SUBPROCESSORS";
+
+  public record DocumentVersion(String version, String body, String sha256, Instant effectiveAt) {}
+
+  public record Requirement(DocumentVersion notice, DocumentVersion providerList) {
+
+    public boolean matches(String noticeVersion, String providerListVersion) {
+      return notice.version().equals(noticeVersion)
+          && providerList.version().equals(providerListVersion);
+    }
+  }
+
+  private final JdbcClient jdbcClient;
+  private final Clock clock;
+  private final boolean enabled;
+  private final boolean customerEmailGate;
+
+  public SubprocessingConsentPolicy(
+      JdbcClient jdbcClient,
+      Clock clock,
+      @Value("${sairo.privacy.subprocessing-consent.enabled:false}") boolean enabled,
+      @Value("${sairo.privacy.subprocessing-consent.customer-email-gate:false}")
+          boolean customerEmailGate) {
+    this.jdbcClient = jdbcClient;
+    this.clock = clock;
+    this.enabled = enabled;
+    this.customerEmailGate = customerEmailGate;
+  }
+
+  public boolean enabled() {
+    return enabled;
+  }
+
+  public boolean customerEmailGate() {
+    return customerEmailGate;
+  }
+
+  public Optional<Requirement> current() {
+    if (!enabled) {
+      return Optional.empty();
+    }
+    Instant now = clock.instant();
+    Optional<DocumentVersion> notice = latest(NOTICE_DOC, now);
+    Optional<DocumentVersion> providers = latest(PROVIDER_LIST_DOC, now);
+    if (notice.isEmpty() || providers.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(new Requirement(notice.get(), providers.get()));
+  }
+
+  private Optional<DocumentVersion> latest(String docType, Instant now) {
+    return jdbcClient
+        .sql(
+            "SELECT version, body, effective_at FROM policy_document WHERE doc_type = :type"
+                + " AND status = 'PUBLISHED' AND requires_consent AND effective_at <= :now"
+                + " ORDER BY effective_at DESC, id DESC LIMIT 1")
+        .param("type", docType)
+        .param("now", Timestamp.from(now))
+        .query(
+            (rs, i) ->
+                new DocumentVersion(
+                    rs.getString("version"),
+                    rs.getString("body"),
+                    HmacSupport.sha256Hex(rs.getString("body")),
+                    rs.getTimestamp("effective_at").toInstant()))
+        .optional();
+  }
+}
