@@ -582,7 +582,7 @@ class ScalePerformanceTest {
       mockMvc.perform(api.request().apply(-1 - i)).andReturn();
     }
     SqlRecorder.Scenario scenario = SqlRecorder.begin(api.name());
-    long tempBefore = databaseLoad().tempBytes();
+    long tempBefore = settledTempBytes();
     List<Double> samples = new ArrayList<>();
     int errors = 0;
     long budgetEnd = System.nanoTime() + BUDGET_SECONDS * 1_000_000_000L;
@@ -608,7 +608,7 @@ class ScalePerformanceTest {
       }
     }
     SqlRecorder.end();
-    long tempPerRequest = (databaseLoad().tempBytes() - tempBefore) / Math.max(1, samples.size());
+    long tempPerRequest = (settledTempBytes() - tempBefore) / Math.max(1, samples.size());
     if (tempPerRequest > 0) {
       PerfReport.line("> `" + api.name() + "` 요청당 임시 파일 기록 " + tempPerRequest + "바이트");
     }
@@ -990,6 +990,17 @@ class ScalePerformanceTest {
             throw new AssertionError("혼합 부하 SLO 미충족");
           }
         });
+  }
+
+  private long settledTempBytes() {
+    if (intEnv("PERF_MIXED_USERS", 0) > 0) {
+      try {
+        Thread.sleep(1500);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    }
+    return databaseLoad().tempBytes();
   }
 
   private record DatabaseLoad(long blocksRead, long blocksHit, long tempBytes, long deadlocks) {}

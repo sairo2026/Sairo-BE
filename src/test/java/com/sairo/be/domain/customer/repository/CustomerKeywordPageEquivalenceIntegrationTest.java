@@ -49,12 +49,12 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
     jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archived);
     createCustomer(cookieOf(other), "대상 타사무소", "010-1000-0000", other.membership().getId());
 
-    var sparse = new CustomerReadRepository(jdbcClient, Long.MAX_VALUE);
+    var sparse = new CustomerReadRepository(jdbcClient, 1_000_000);
     var dense = new CustomerReadRepository(jdbcClient, 0);
     List<ListSort> sorts =
         Arrays.asList(null, new ListSort("c.name", true), new ListSort("c.created_at", false));
     int nonEmpty = 0;
-    for (String keyword : List.of("대상", "병합", "0001", "10", "010", "없는검색어")) {
+    for (String keyword : List.of("대상", "병합", "0001", "10", "x10", "010", "없는검색어")) {
       for (String role : Arrays.asList(null, "DEMAND", "OWNER", "OCCUPANT", "OTHER")) {
         for (boolean archivedOnly : List.of(false, true)) {
           for (ListSort sort : sorts) {
@@ -74,6 +74,11 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
     assertThat(nonEmpty).isGreaterThan(20);
     var all = new CustomerReadRepository.ListFilter("대상", null, false, null);
     assertThat(sparse.findKeywordPage(office, all, 25, 0).total()).isEqualTo(11);
+    var pair = new CustomerReadRepository.ListFilter("x10", null, false, null);
+    var pairPage = sparse.findKeywordPage(office, pair, 25, 0);
+    assertThat(pairPage.rows())
+        .extracting(CustomerReadRepository.ListRow::customerId)
+        .contains(primary);
     var otherRole = new CustomerReadRepository.ListFilter("대상", "OTHER", false, null);
     assertThat(sparse.findKeywordPage(office, otherRole, 25, 0).total()).isEqualTo(7);
   }

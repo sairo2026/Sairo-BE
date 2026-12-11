@@ -48,7 +48,7 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
     archive(archived);
     createProperty(cookieOf(other), "대상 타사무소", category);
 
-    var sparse = new PropertyReadRepository(jdbcClient, Long.MAX_VALUE);
+    var sparse = new PropertyReadRepository(jdbcClient, 1_000_000);
     var dense = new PropertyReadRepository(jdbcClient, 0);
     List<ListSort> sorts =
         Arrays.asList(null, new ListSort("p.name", true), new ListSort("p.created_at", false));

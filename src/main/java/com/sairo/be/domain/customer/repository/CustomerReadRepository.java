@@ -1,5 +1,6 @@
 package com.sairo.be.domain.customer.repository;
 
+import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
@@ -226,44 +227,69 @@ public class CustomerReadRepository {
   public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
-    String branches = keywordBranches(filter, params, "c.id, c.updated_at, c.created_at, c.name");
-    Long counted =
-        jdbcClient
-            .sql(closureWith(filter) + "SELECT count(*) FROM (" + branches + ") hits")
-            .params(params)
-            .query(Long.class)
-            .single();
-    long total = counted == null ? 0 : counted;
-    if (total == 0 || offset >= total) {
-      return new CustomerPage(List.of(), total);
-    }
     params.put("limit", limit);
     params.put("offset", offset);
+    params.put("probe", materializedPageLimit + 1);
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
-    // 일치 행이 적으면 모아서 정렬하고, 많으면 정렬 색인을 따라 읽어 첫 쪽에서 멈춘다.
-    String pageIds =
-        total <= materializedPageLimit
-            ? ", hits AS MATERIALIZED ("
-                + branches
-                + "), page AS (SELECT c.id FROM hits c ORDER BY "
-                + order
-                + " LIMIT :limit OFFSET :offset)"
-            : ", page AS (SELECT c.id FROM customer c"
-                + listWhere(officeId, filter, params)
-                + " ORDER BY "
-                + order
-                + " LIMIT :limit OFFSET :offset)";
-    List<ListRow> rows =
+    String branches =
+        keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
+    // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
+    KeywordPageProbe probe =
         jdbcClient
             .sql(
                 closureWith(filter)
-                    + pageIds
-                    + " SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
-                    + " c.created_at, c.updated_at, c.version FROM page JOIN customer c ON c.id ="
-                    + " page.id AND c.office_id = :officeId ORDER BY "
-                    + order)
+                    + ", hits AS MATERIALIZED ("
+                    + branches
+                    + " LIMIT :probe), page AS (SELECT c.id FROM hits c ORDER BY "
+                    + order
+                    + " LIMIT :limit OFFSET :offset) SELECT (SELECT count(*) FROM hits) AS total,"
+                    + " ARRAY(SELECT id FROM page) AS ids")
             .params(params)
+            .query((rs, rowNum) -> KeywordPageProbe.read(rs))
+            .single();
+    long total = probe.total();
+    List<Long> ids = probe.ids();
+    if (total > materializedPageLimit) {
+      Long counted =
+          jdbcClient
+              .sql(
+                  closureWith(filter)
+                      + "SELECT count(*) FROM ("
+                      + keywordBranches(filter, params, "c.id")
+                      + ") hits")
+              .params(params)
+              .query(Long.class)
+              .single();
+      total = counted == null ? 0 : counted;
+      if (total == 0 || offset >= total) {
+        return new CustomerPage(List.of(), total);
+      }
+      ids =
+          jdbcClient
+              .sql(
+                  closureWith(filter)
+                      + "SELECT c.id FROM customer c"
+                      + listWhere(officeId, filter, params)
+                      + " ORDER BY "
+                      + order
+                      + " LIMIT :limit OFFSET :offset")
+              .params(params)
+              .query(Long.class)
+              .list();
+    }
+    if (ids.isEmpty()) {
+      return new CustomerPage(List.of(), total);
+    }
+    List<ListRow> rows =
+        jdbcClient
+            .sql(
+                "SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
+                    + " c.created_at, c.updated_at, c.version FROM customer c WHERE c.id IN (:ids)"
+                    + " AND c.office_id = :officeId ORDER BY "
+                    + order)
+            .param("ids", ids)
+            .param("officeId", officeId)
             .query((rs, rowNum) -> mapListRow(rs))
             .list();
     return new CustomerPage(rows, total);
@@ -303,7 +329,7 @@ public class CustomerReadRepository {
     where.append(filter.archived() ? " AND c.deleted_at IS NOT NULL" : " AND c.deleted_at IS NULL");
     if (filter.keyword() != null) {
       where.append(" AND (");
-      where.append(directKeyword(filter, params, "c"));
+      where.append(directKeyword(filter, params, "c", true));
       where.append(" OR c.id IN (").append(mergedMemberRoots(filter, params)).append("))");
     }
     if (filter.role() != null) {
@@ -320,7 +346,8 @@ public class CustomerReadRepository {
 
   private String keywordBranches(ListFilter filter, Map<String, Object> params, String columns) {
     String base = baseWhere(filter);
-    String direct = directKeyword(filter, params, "c");
+    String direct = directKeyword(filter, params, "c", true);
+    String scanned = directKeyword(filter, params, "c", false);
     String role = filter.role() == null ? "" : roleClause(filter.role());
     return "SELECT "
         + columns
@@ -335,7 +362,7 @@ public class CustomerReadRepository {
         + " FROM customer c"
         + base
         + " AND ("
-        + direct
+        + scanned
         + ") IS NOT TRUE AND c.id IN ("
         + mergedMemberRoots(filter, params)
         + ")"
@@ -345,15 +372,16 @@ public class CustomerReadRepository {
   private String mergedMemberRoots(ListFilter filter, Map<String, Object> params) {
     return "SELECT cl.root_id FROM closure cl JOIN customer m ON m.id = cl.member_id WHERE"
         + " m.office_id = :officeId AND cl.member_id <> cl.root_id AND ("
-        + directKeyword(filter, params, "m")
+        + directKeyword(filter, params, "m", false)
         + ")";
   }
 
-  private String directKeyword(ListFilter filter, Map<String, Object> params, String alias) {
+  private String directKeyword(
+      ListFilter filter, Map<String, Object> params, String alias, boolean indexed) {
     params.put("kw", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
     String digits = filter.keyword().replaceAll("\\D", "");
     String phoneClause = "";
-    if (digits.length() == 2 && filter.keyword().length() >= 3) {
+    if (indexed && digits.length() == 2 && filter.keyword().length() >= 3) {
       params.put("digitPair", Integer.parseInt(digits));
       phoneClause =
           " OR customer_phone_digit_pairs(%s.phone) @> ARRAY[CAST(:digitPair AS smallint)]"
@@ -389,7 +417,7 @@ public class CustomerReadRepository {
                SELECT 1 FROM customer_demand_condition d WHERE d.customer_id = c.id)
            AND NOT EXISTS (
                SELECT 1 FROM property_owner_occupant oo WHERE oo.customer_id = c.id
-                 AND oo.office_id = :officeId AND oo.role IN ('OWNER', 'OCCUPANT'))
+                 AND oo.role IN ('OWNER', 'OCCUPANT'))
            AND c.id NOT IN (SELECT root_id FROM merged_role_roots)
           """;
     };

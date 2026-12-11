@@ -3,6 +3,7 @@ package com.sairo.be.domain.property.repository;
 import com.sairo.be.domain.property.entity.AreaType;
 import com.sairo.be.domain.property.entity.DealType;
 import com.sairo.be.domain.property.entity.RegistrationStage;
+import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
@@ -154,36 +155,53 @@ public class PropertyReadRepository {
   public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
     Map<String, Object> params = new HashMap<>();
     String where = whereClause(officeId, filter, params);
-    long total = countMatches(where, params);
-    if (total == 0 || offset >= total) {
-      return new PropertyPage(List.of(), total);
-    }
     params.put("limit", limit);
     params.put("offset", offset);
+    params.put("probe", materializedPageLimit + 1);
     String order = orderBy(filter);
-    // 일치 행이 적으면 모아서 정렬하고, 많으면 정렬 색인을 따라 읽어 첫 쪽에서 멈춘다.
-    String pageIds =
-        total <= materializedPageLimit
-            ? "WITH hits AS MATERIALIZED (SELECT p.id, p.updated_at, p.created_at, p.name FROM"
-                + " property p"
-                + where
-                + ") SELECT p.id FROM hits p ORDER BY "
-                + order
-                + " LIMIT :limit OFFSET :offset"
-            : "SELECT p.id FROM property p"
-                + where
-                + " ORDER BY "
-                + order
-                + " LIMIT :limit OFFSET :offset";
-    String sql =
-        "WITH page AS ("
-            + pageIds
-            + ") SELECT "
-            + LIST_COLUMNS
-            + LIST_JOINS
-            + " JOIN page ON page.id = p.id ORDER BY "
-            + order;
-    List<ListRow> rows = jdbcClient.sql(sql).params(params).query(this::mapListRow).list();
+    // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
+    KeywordPageProbe probe =
+        jdbcClient
+            .sql(
+                "WITH hits AS MATERIALIZED (SELECT "
+                    + KeywordPageProbe.sortColumns("p", filter.sort())
+                    + " FROM property p"
+                    + where
+                    + " LIMIT :probe), page AS (SELECT p.id FROM hits p ORDER BY "
+                    + order
+                    + " LIMIT :limit OFFSET :offset) SELECT (SELECT count(*) FROM hits) AS total,"
+                    + " ARRAY(SELECT id FROM page) AS ids")
+            .params(params)
+            .query((rs, rowNum) -> KeywordPageProbe.read(rs))
+            .single();
+    long total = probe.total();
+    List<Long> ids = probe.ids();
+    if (total > materializedPageLimit) {
+      total = countMatches(where, params);
+      if (total == 0 || offset >= total) {
+        return new PropertyPage(List.of(), total);
+      }
+      ids =
+          jdbcClient
+              .sql(
+                  "SELECT p.id FROM property p"
+                      + where
+                      + " ORDER BY "
+                      + order
+                      + " LIMIT :limit OFFSET :offset")
+              .params(params)
+              .query(Long.class)
+              .list();
+    }
+    if (ids.isEmpty()) {
+      return new PropertyPage(List.of(), total);
+    }
+    List<ListRow> rows =
+        jdbcClient
+            .sql("SELECT " + LIST_COLUMNS + LIST_JOINS + " WHERE p.id IN (:ids) ORDER BY " + order)
+            .param("ids", ids)
+            .query(this::mapListRow)
+            .list();
     return new PropertyPage(rows, total);
   }
 
