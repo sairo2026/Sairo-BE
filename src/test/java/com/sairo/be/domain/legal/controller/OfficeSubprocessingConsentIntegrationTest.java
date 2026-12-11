@@ -193,6 +193,9 @@ class OfficeSubprocessingConsentIntegrationTest extends PropertyIntegrationTestB
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.enabled").value(true))
         .andExpect(jsonPath("$.open").value(false))
+        .andExpect(jsonPath("$.graceActive").value(false))
+        .andExpect(jsonPath("$.graceEndsOn").doesNotExist())
+        .andExpect(jsonPath("$.postGracePolicy").value("UNDECIDED"))
         .andExpect(jsonPath("$.current").doesNotExist());
     assertError(
         mockMvc.perform(jsonPostAs(URL, consentBody(BOTH), cookie)), ErrorCode.FEATURE_NOT_OPEN);
