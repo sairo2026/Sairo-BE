@@ -45,8 +45,7 @@ class OpsSystemIntegrationTest extends OpsConsoleTestBase {
   @Autowired private StubPaymentGateway gateway;
 
   @Autowired
-  @Qualifier("billingKeyCipher")
-  private TextCipher cipher;
+  @Qualifier("billingKeyCipher") private TextCipher cipher;
 
   private Operator ops;
   private Cookie opsSession;
