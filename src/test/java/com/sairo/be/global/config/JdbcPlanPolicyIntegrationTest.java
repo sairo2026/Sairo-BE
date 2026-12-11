@@ -22,6 +22,10 @@ class JdbcPlanPolicyIntegrationTest {
     return jdbcClient.sql("SHOW plan_cache_mode").query(String.class).single();
   }
 
+  private String outside() {
+    return transactionTemplate.execute(status -> planCacheMode());
+  }
+
   @Test
   void 매물_키워드_조회는_해당_트랜잭션에서만_값에_맞는_계획을_쓴다() {
     var filter =
@@ -34,7 +38,7 @@ class JdbcPlanPolicyIntegrationTest {
               return planCacheMode();
             });
     assertThat(inside).isEqualTo("force_custom_plan");
-    assertThat(transactionTemplate.execute(status -> planCacheMode())).isEqualTo("auto");
+    assertThat(outside()).isEqualTo("auto");
   }
 
   @Test
@@ -47,6 +51,6 @@ class JdbcPlanPolicyIntegrationTest {
               return planCacheMode();
             });
     assertThat(inside).isEqualTo("force_custom_plan");
-    assertThat(transactionTemplate.execute(status -> planCacheMode())).isEqualTo("auto");
+    assertThat(outside()).isEqualTo("auto");
   }
 }
