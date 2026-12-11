@@ -69,7 +69,7 @@ class NotificationEmailFreshnessTest {
           "REFUND_APPROVED",
           "REFUND_COMPLETED",
           "REFUND_FAILED",
-          "SUBSCRIPTION_ENDED",
+          "SUBSCRIPTION_ENDED_BY_FULL_REFUND",
           "PAYMENT_SUCCEEDED_FIRST",
           "PAYMENT_RESULT_PENDING"
         }) {

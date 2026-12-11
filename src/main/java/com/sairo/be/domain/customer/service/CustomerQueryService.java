@@ -82,6 +82,7 @@ public class CustomerQueryService {
     LocalDate today = TimeRules.displayDate(clock.instant());
     long officeId = principal.officeId();
     long offset = (long) page.page() * page.size();
+    readRepository.useCustomPlans();
     CustomerReadRepository.CustomerPage result =
         filter.keyword() == null
             ? new CustomerReadRepository.CustomerPage(

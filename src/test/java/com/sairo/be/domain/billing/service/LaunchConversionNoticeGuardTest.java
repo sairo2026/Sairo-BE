@@ -94,6 +94,8 @@ class LaunchConversionNoticeGuardTest {
         mock(LateApprovalRefunds.class),
         promotions,
         mock(RefundProcessingService.class),
+        mock(RefundSubscriptionEndService.class),
+        mock(InternalTestOffices.class),
         noticeEnabled);
   }
 

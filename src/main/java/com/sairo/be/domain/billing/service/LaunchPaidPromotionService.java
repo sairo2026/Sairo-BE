@@ -768,7 +768,15 @@ public class LaunchPaidPromotionService {
     State state;
     Reason reason = null;
     ScheduleView schedule;
-    if (contract.benefitRecorded()) {
+    if (contract.closedByRefund()) {
+      schedule =
+          contract.benefitRecorded()
+              ? ScheduleView.confirmed(contract, false)
+              : ScheduleView.preview(
+                  LaunchPaidPromotionSchedule.schedule(now, contract.freeMonths()));
+      state = State.NOT_AVAILABLE;
+      reason = Reason.CLOSED_BY_REFUND;
+    } else if (contract.benefitRecorded()) {
       schedule = ScheduleView.confirmed(contract, renewalConsentRecorded);
       if (now.isBefore(contract.paidPeriodEndsAt())) {
         state = State.PAID_PERIOD;
@@ -813,7 +821,7 @@ public class LaunchPaidPromotionService {
         consentView,
         schedule,
         cardReady,
-        reconsent && !consentCurrent,
+        reconsent && !consentCurrent && !contract.closedByRefund(),
         true);
   }
 
@@ -1013,11 +1021,12 @@ public class LaunchPaidPromotionService {
                    b.paid_period_starts_at, b.paid_period_ends_at, b.free_period_ends_at,
                    billing_launch_paid_promotion_first_payment_deadline(c.id)
                        AS first_payment_deadline_at,
-                   w.withdrawn_at
+                   w.withdrawn_at, x.closed_at
               FROM billing_flat_rate_contract c
               JOIN billing_seat_plan sp ON sp.code = c.plan_code
               LEFT JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = c.id
               LEFT JOIN billing_launch_paid_promotion_withdrawal w ON w.contract_id = c.id
+              LEFT JOIN billing_launch_paid_promotion_refund_closure x ON x.contract_id = c.id
              WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
             """)
         .param("office", officeId)
@@ -1046,7 +1055,8 @@ public class LaunchPaidPromotionService {
                     instant(rs, "paid_period_ends_at"),
                     instant(rs, "free_period_ends_at"),
                     instant(rs, "first_payment_deadline_at"),
-                    instant(rs, "withdrawn_at")))
+                    instant(rs, "withdrawn_at"),
+                    instant(rs, "closed_at")))
         .optional();
   }
 
@@ -1415,7 +1425,8 @@ public class LaunchPaidPromotionService {
     SUBSCRIPTION_NOT_ELIGIBLE,
     PLAN_NOT_ELIGIBLE,
     FIRST_PAYMENT_CLOSED,
-    WITHDRAWN
+    WITHDRAWN,
+    CLOSED_BY_REFUND
   }
 
   /** 철회 주체다. 대표 요청이면 소속·사용자, 운영자 결정이면 운영자와 사유를 담는다. */
@@ -1460,7 +1471,12 @@ public class LaunchPaidPromotionService {
       Instant paidPeriodEndsAt,
       Instant freePeriodEndsAt,
       Instant firstPaymentDeadlineAt,
-      Instant withdrawnAt) {
+      Instant withdrawnAt,
+      Instant closedAt) {
+
+    boolean closedByRefund() {
+      return closedAt != null;
+    }
 
     boolean benefitRecorded() {
       return paidPeriodStartsAt != null;

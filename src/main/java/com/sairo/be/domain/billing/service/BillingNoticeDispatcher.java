@@ -138,14 +138,6 @@ public class BillingNoticeDispatcher {
         officeId, "PLAN_CHANGED", BillingNoticeTemplate.LAUNCH_RENEWAL_CONSENT_RECORDED, values);
   }
 
-  /** 구독 종료 안내(PAYMENT)다. 미납과 인증 중단 종료는 각자의 안내가 따로 있고, 환불 완료 뒤 종료 같은 나머지 종료에 쓴다. */
-  public List<Long> subscriptionEnded(Long officeId, Instant endedAt, Instant returnEndsAt) {
-    Map<String, String> values = base(officeId);
-    values.put("종료 일시", format(endedAt));
-    values.put("반환 기간 종료 일시", format(returnEndsAt));
-    return send(officeId, "PAYMENT", BillingNoticeTemplate.SUBSCRIPTION_ENDED, values);
-  }
-
   /** 무료 이용 종료 안내(TRIAL_ENDING)다. remainingLabel은 "7일" 같은 남은 기간이다. */
   public List<Long> trialEnding(Long officeId, Instant trialEndsAt, String remainingLabel) {
     Map<String, String> values = base(officeId);
@@ -370,6 +362,23 @@ public class BillingNoticeDispatcher {
         "PLAN_CHANGED",
         BillingNoticeTemplate.PURCHASE_CONSENT_NEEDED_BEFORE_RENEWAL,
         values);
+  }
+
+  /** 갱신 7일 전에 사용할 결제수단이 없을 때 결제 예정 안내 대신 보내는 결제수단 등록 안내(PAYMENT)다. */
+  public List<Long> paymentMethodNeededBeforeRenewal(Long officeId, Instant chargeAt) {
+    Map<String, String> values = base(officeId);
+    values.put("결제 예정일", format(chargeAt));
+    return send(
+        officeId, "PAYMENT", BillingNoticeTemplate.PAYMENT_METHOD_NEEDED_BEFORE_RENEWAL, values);
+  }
+
+  /** 출시 프로모션 첫 결제가 전액 환불되어 구독과 무료 혜택이 종료된 안내(PAYMENT)다. */
+  public List<Long> subscriptionEndedByFullRefund(Long officeId) {
+    return send(
+        officeId,
+        "PAYMENT",
+        BillingNoticeTemplate.SUBSCRIPTION_ENDED_BY_FULL_REFUND,
+        base(officeId));
   }
 
   /** 갱신 시점에 유효한 구매 동의가 없어 청구서를 만들지 못하고 미납유예로 들어간 안내(PAYMENT)다. */

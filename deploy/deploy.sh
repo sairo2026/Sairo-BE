@@ -412,6 +412,8 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=\(test_office_ids("launchPaidPromotionTestOfficeIds"))",
   "SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED=\(allowed("publicLiveBillingEnabled"))",
   "SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS=\(test_office_ids("liveBillingTestOfficeIds"))",
+  "SAIRO_BILLING_REFUND_SUBSCRIPTION_END_ENABLED=\(allowed("refundSubscriptionEndEnabled"))",
+  "SAIRO_BILLING_INTERNAL_TEST_OFFICE_CLASSIFIABLE_IDS=\(test_office_ids("internalTestOfficeClassifiableIds"))",
   "SAIRO_BILLING_LAUNCH_CONVERSION_NOTICE_ENABLED=\(allowed("launchConversionNoticeEnabled"))",
   "SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=\(promotion_available_at)"
 ' <<<"${APP_SECRETS_JSON}")

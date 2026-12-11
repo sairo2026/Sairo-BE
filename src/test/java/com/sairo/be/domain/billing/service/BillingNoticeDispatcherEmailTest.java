@@ -144,12 +144,12 @@ class BillingNoticeDispatcherEmailTest {
   }
 
   @Test
-  void 구독_종료_안내는_종료와_자료_조회_기간을_알린다() {
-    dispatcher.subscriptionEnded(OFFICE, START, END);
+  void 전액_환불_종료_안내는_종료와_정상_요금_미청구를_알린다() {
+    dispatcher.subscriptionEndedByFullRefund(OFFICE);
 
     Notice notice = published();
-    assertThat(notice.eventCode()).isEqualTo("SUBSCRIPTION_ENDED");
-    assertThat(notice.emailSubject()).isEqualTo("[사이로] 구독 종료와 자료 조회 기간 안내");
-    assertThat(notice.emailBody()).contains("샘플 사무소").contains("자료를 조회하고 내려받을 수");
+    assertThat(notice.eventCode()).isEqualTo("SUBSCRIPTION_ENDED_BY_FULL_REFUND");
+    assertThat(notice.emailSubject()).isEqualTo("[사이로] 전액 환불로 구독이 종료되었습니다");
+    assertThat(notice.emailBody()).contains("샘플 사무소").contains("정상 요금은 청구하지 않습니다");
   }
 }
