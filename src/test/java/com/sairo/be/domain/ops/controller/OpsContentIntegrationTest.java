@@ -48,7 +48,18 @@ class OpsContentIntegrationTest extends OpsConsoleTestBase {
     opsSession = sessionOf(ops);
     reviewer = operator("한운영", OperatorRole.OPS);
     reviewerSession = sessionOf(reviewer);
+    stepUp(opsSession);
+    stepUp(reviewerSession);
     now = Instant.now();
+  }
+
+  @Test
+  void 정책_문서_게시는_재인증이_없거나_만료되면_STEP_UP_REQUIRED다() throws Exception {
+    expireStepUp(opsSession);
+    assertError(post(POLICIES + "/999999/publish", "", opsSession), ErrorCode.STEP_UP_REQUIRED);
+
+    stepUp(opsSession);
+    assertError(post(POLICIES + "/999999/publish", "", opsSession), ErrorCode.RESOURCE_NOT_FOUND);
   }
 
   private static String at(Instant instant) {

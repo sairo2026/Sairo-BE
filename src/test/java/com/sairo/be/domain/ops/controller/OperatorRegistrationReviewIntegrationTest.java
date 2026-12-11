@@ -56,6 +56,7 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
   void createReviewer() {
     reviewer = createOperator("8001001", "김심사", OperatorRole.REVIEW);
     reviewSession = operatorSession(reviewer);
+    stepUp(reviewSession);
   }
 
   private long submittedRegistration(long applicantId, String status) {
@@ -188,6 +189,34 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
     assertError(
         mockMvc.perform(get("/api/ops/office-registrations?size=7").cookie(reviewSession)),
         ErrorCode.INVALID_REQUEST);
+  }
+
+  @Test
+  void 승인_반려_회수는_재인증이_없거나_만료되면_STEP_UP_REQUIRED이고_상태는_그대로다() throws Exception {
+    long id = submittedRegistration(applicant().getId(), "PENDING_REVIEW");
+    expireStepUp(reviewSession);
+
+    assertError(
+        post("/api/ops/office-registrations/" + id + "/approve", "", reviewSession),
+        ErrorCode.STEP_UP_REQUIRED);
+    assertError(
+        post(
+            "/api/ops/office-registrations/" + id + "/reject",
+            "{\"reason\":\"사유\"}",
+            reviewSession),
+        ErrorCode.STEP_UP_REQUIRED);
+    assertError(
+        post("/api/ops/offices/1/revoke", "{\"reason\":\"사유\"}", reviewSession),
+        ErrorCode.STEP_UP_REQUIRED);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_registration WHERE id = ?", String.class, id))
+        .isEqualTo("PENDING_REVIEW");
+
+    stepUp(reviewSession);
+    assertError(
+        post("/api/ops/offices/99999/revoke", "{\"reason\":\"사유\"}", reviewSession),
+        ErrorCode.RESOURCE_NOT_FOUND);
   }
 
   @Test

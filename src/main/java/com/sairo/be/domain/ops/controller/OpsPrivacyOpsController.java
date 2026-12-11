@@ -13,6 +13,7 @@ import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.ReturnGrantTr
 import com.sairo.be.domain.ops.service.OpsPrivacyOpsService;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresOperatorRole;
@@ -43,10 +44,15 @@ import org.springframework.web.bind.annotation.RestController;
 public class OpsPrivacyOpsController {
 
   private final OpsPrivacyOpsService service;
+  private final OperatorStepUpState stepUp;
 
-  public OpsPrivacyOpsController(OpsPrivacyOpsService service) {
+  public OpsPrivacyOpsController(OpsPrivacyOpsService service, OperatorStepUpState stepUp) {
     this.service = service;
+    this.stepUp = stepUp;
   }
+
+  private static final java.util.Set<String> STEP_UP_ACTIONS =
+      java.util.Set.of("APPROVE", "RESTRICT", "EXECUTE", "REJECT", "COMPLETE");
 
   @Operation(
       summary = "개인정보 권리 요청 큐",
@@ -81,13 +87,18 @@ public class OpsPrivacyOpsController {
   @Operation(
       summary = "개인정보 권리 요청 처리 기록",
       description =
-          "전달·협조요청·보완·승인·제한·거절·실행·완료를 기록한다. If-Match에 상세의 version을 보내고 다르면 409 VERSION_CONFLICT다. 보완 대기는 법정 기한을 멈추지 않는다.")
+          "전달·협조요청·보완·승인·제한·거절·실행·완료를 기록한다. 승인·제한·거절·실행·완료는 5분 재인증이 필요하다. If-Match에 상세의 version을"
+              + " 보내고 다르면 409 VERSION_CONFLICT다. 보완 대기는 법정 기한을 멈추지 않는다.")
   @PostMapping("/privacy-requests/{requestId}/process")
   public PrivacyRequestProcessResponse process(
       @PathVariable Long requestId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @Valid @RequestBody PrivacyRequestProcessRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    if (STEP_UP_ACTIONS.contains(request.action())) {
+      stepUp.require(session);
+    }
     return service.process(
         principal.operatorId(), requestId, IfMatchVersion.parse(ifMatch), request);
   }

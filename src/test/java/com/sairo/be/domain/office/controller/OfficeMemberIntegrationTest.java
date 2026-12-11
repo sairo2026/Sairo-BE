@@ -521,6 +521,7 @@ class OfficeMemberIntegrationTest extends OpsIntegrationTestBase {
     Cookie agentCookie = cookieOf(agent);
     post("/api/owner-transfers/" + id + "/accept", "", agentCookie);
     Cookie operator = operatorSession(createOperator("9001001", "김심사", OperatorRole.REVIEW));
+    stepUp(operator);
     post("/api/ops/owner-transfers/" + id + "/approve", "", operator)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("COMPLETED"))
@@ -555,6 +556,7 @@ class OfficeMemberIntegrationTest extends OpsIntegrationTestBase {
     var agent = staffIn(OfficeMembershipRole.AGENT);
     long id = transferTo(agent);
     Cookie operator = operatorSession(createOperator("9001002", "김심사", OperatorRole.REVIEW));
+    stepUp(operator);
     Cookie supportOperator =
         operatorSession(createOperator("9001003", "김지원", OperatorRole.SUPPORT));
     String url = "/api/ops/owner-transfers/" + id + "/approve";
@@ -600,6 +602,7 @@ class OfficeMemberIntegrationTest extends OpsIntegrationTestBase {
     long id = transferTo(agent);
     post("/api/owner-transfers/" + id + "/accept", "", cookieOf(agent));
     Cookie operator = operatorSession(createOperator(operatorNo, "김심사", OperatorRole.REVIEW));
+    stepUp(operator);
     post("/api/ops/owner-transfers/" + id + "/approve", "", operator).andExpect(status().isOk());
   }
 

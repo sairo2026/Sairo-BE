@@ -133,6 +133,7 @@ class LaunchScenarioSignupIntegrationTest extends OpsIntegrationTestBase {
     // 3. 심사 운영자가 목록에서 신청을 찾고 확인 항목을 채운 뒤 승인
     Operator reviewer = createOperator("launch-review", "김심사", OperatorRole.REVIEW);
     Cookie review = operatorSession(reviewer);
+    stepUp(review);
     mockMvc
         .perform(get("/api/ops/office-registrations").cookie(review))
         .andExpect(status().isOk())

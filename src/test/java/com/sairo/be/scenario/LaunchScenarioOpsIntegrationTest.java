@@ -131,6 +131,7 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
             .longValue();
     String customerToken = issueToken(cookie, coordinationId);
     Ops privacy = operator("최개인", OperatorRole.PRIVACY);
+    stepUp(privacy);
 
     // 1. 고객 링크로 비회원 권리 요청을 접수한다.
     JsonNode received =
@@ -218,7 +219,8 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
         "REQUIRED");
     opsProcess(
             process,
-            "{\"action\":\"COMPLETE\",\"note\":\"열람 자료 제공\",\"evidenceReference\":\"PRV-2026-001\"}",
+            "{\"action\":\"COMPLETE\",\"note\":\"열람 자료"
+                + " 제공\",\"evidenceReference\":\"PRV-2026-001\"}",
             privacy)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("COMPLETED"));
@@ -244,7 +246,8 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
         opsProcess(process, "{\"action\":\"FORWARD\"}", privacy), ErrorCode.INVALID_TRANSITION);
     assertThat(
             count(
-                "SELECT count(*) FROM ops_audit_log WHERE action_type = 'PRIVACY_REQUEST_PROCESSED'"))
+                "SELECT count(*) FROM ops_audit_log WHERE action_type ="
+                    + " 'PRIVACY_REQUEST_PROCESSED'"))
         .isEqualTo(6);
     // 요청자 알림·처리 결과 통지는 기능이 없어 확인하지 않는다(ALIGN66 남은 문제 3번).
   }
@@ -370,7 +373,8 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
     assertThat(
             count(
                 "SELECT count(*) FROM pricing_change_notice WHERE id = ? AND effective_at >="
-                    + " notified_at + interval '30 days' AND applies_from_period_start >= effective_at",
+                    + " notified_at + interval '30 days' AND applies_from_period_start >="
+                    + " effective_at",
                 noticeId))
         .isEqualTo(1);
     JsonNode preview =
@@ -417,12 +421,11 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
 
     // 3. 회사 정보 작성 → 다른 운영자의 문의 수신 시험 성공(게시) → 출시 준비 판정.
     String infoBody =
-        "{\"businessName\":\"사이로\",\"representativeName\":\"대표자\",\"businessNumber\":\"000-00-00000\","
-            + "\"address\":\"사업장 주소\",\"contactPhone\":\"02-0000-0000\",\"ecommerceNotice\":null,"
-            + "\"supportEmail\":\"support@example.com\",\"supportHours\":\"평일 09:00-18:00\","
-            + "\"emergencyContact\":\"02-0000-0001\",\"privacyOfficer\":\"개인정보 담당\","
-            + "\"privacyContact\":\"privacy@example.com\",\"privacyRequestPath\":\"설정 > 개인정보 요청\","
-            + "\"cancellationPath\":\"설정 > 구독 > 해지 예약\"}";
+        "{\"businessName\":\"사이로\",\"representativeName\":\"대표자\",\"businessNumber\":\"000-00-00000\",\"address\":\"사업장"
+            + " 주소\",\"contactPhone\":\"02-0000-0000\",\"ecommerceNotice\":null,\"supportEmail\":\"support@example.com\",\"supportHours\":\"평일"
+            + " 09:00-18:00\",\"emergencyContact\":\"02-0000-0001\",\"privacyOfficer\":\"개인정보"
+            + " 담당\",\"privacyContact\":\"privacy@example.com\",\"privacyRequestPath\":\"설정 > 개인정보"
+            + " 요청\",\"cancellationPath\":\"설정 > 구독 > 해지 예약\"}";
     long infoId =
         json(opsPost("/api/ops/company-service-info", infoBody, ops)
                 .andExpect(status().isCreated())
@@ -571,8 +574,8 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
     assertThat(count("SELECT count(*) FROM visit_customer_link WHERE id = ?", linkId)).isZero();
     assertThat(
             count(
-                "SELECT count(*) FROM property_access_approval WHERE id = ? AND anonymized_at IS NOT"
-                    + " NULL",
+                "SELECT count(*) FROM property_access_approval WHERE id = ? AND anonymized_at IS"
+                    + " NOT NULL",
                 approvalId))
         .isEqualTo(1);
     assertThat(count("SELECT count(*) FROM login_history WHERE user_id = ?", userId)).isEqualTo(1);
@@ -599,8 +602,8 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
     assertThat(coordinationStatus(visit.coordinationId())).isEqualTo("CONFIRMED");
     assertThat(
             count(
-                "SELECT count(*) FROM ops_audit_log WHERE action_type IN ('DELETION_QUEUE_EXECUTED',"
-                    + " 'DELETION_QUEUE_VERIFIED')"))
+                "SELECT count(*) FROM ops_audit_log WHERE action_type IN"
+                    + " ('DELETION_QUEUE_EXECUTED', 'DELETION_QUEUE_VERIFIED')"))
         .isEqualTo(4);
     assertThat(
             jdbcTemplate.queryForObject(

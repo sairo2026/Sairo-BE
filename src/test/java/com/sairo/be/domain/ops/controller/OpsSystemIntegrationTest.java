@@ -45,7 +45,8 @@ class OpsSystemIntegrationTest extends OpsConsoleTestBase {
   @Autowired private StubPaymentGateway gateway;
 
   @Autowired
-  @Qualifier("billingKeyCipher") private TextCipher cipher;
+  @Qualifier("billingKeyCipher")
+  private TextCipher cipher;
 
   private Operator ops;
   private Cookie opsSession;
@@ -126,6 +127,9 @@ class OpsSystemIntegrationTest extends OpsConsoleTestBase {
   }
 
   private ResultActions rerun(String jobName, long runId, Cookie cookie) throws Exception {
+    if (cookie != null) {
+      stepUp(cookie);
+    }
     return post(JOBS + "/" + jobName + "/rerun", "{\"runId\":" + runId + "}", cookie);
   }
 
@@ -622,6 +626,22 @@ class OpsSystemIntegrationTest extends OpsConsoleTestBase {
     assertFieldError(
         post(JOBS + "/billing-retry/rerun", "{}", billingSession), "runId", "REQUIRED");
     assertThat(auditCount("SYSTEM_JOB_RERUN")).isEqualTo(2);
+  }
+
+  @Test
+  void 시스템_작업_재실행은_재인증이_없거나_만료되면_STEP_UP_REQUIRED이고_실행_기록은_그대로다() throws Exception {
+    long failedRun = insertFailedRun("ops-integration-check", "stepup-" + System.nanoTime());
+    String body = "{\"runId\":" + failedRun + "}";
+    String path = JOBS + "/ops-integration-check/rerun";
+
+    assertError(post(path, body, opsSession), ErrorCode.STEP_UP_REQUIRED);
+    stepUp(opsSession);
+    expireStepUp(opsSession);
+    assertError(post(path, body, opsSession), ErrorCode.STEP_UP_REQUIRED);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM system_job_run WHERE id = ?", String.class, failedRun))
+        .isEqualTo("FAILED");
   }
 
   @Test
