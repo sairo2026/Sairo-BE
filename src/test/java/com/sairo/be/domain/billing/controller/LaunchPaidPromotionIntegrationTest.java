@@ -176,8 +176,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private ReconciliationAlertService reconciliationAlerts;
 
   @Autowired
-  @Qualifier("billingKeyCipher")
-  private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
 
   @DynamicPropertySource
   static void enableLaunchPaidPromotion(DynamicPropertyRegistry properties) {
