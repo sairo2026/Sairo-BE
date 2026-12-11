@@ -253,6 +253,14 @@ public class BillingNoticeDispatcher {
         values);
   }
 
+  /** 갱신 7일 전에 사용할 결제수단이 없을 때 결제 예정 안내 대신 보내는 결제수단 등록 안내(PAYMENT)다. */
+  public List<Long> paymentMethodNeededBeforeRenewal(Long officeId, Instant chargeAt) {
+    Map<String, String> values = base(officeId);
+    values.put("결제 예정일", format(chargeAt));
+    return send(
+        officeId, "PAYMENT", BillingNoticeTemplate.PAYMENT_METHOD_NEEDED_BEFORE_RENEWAL, values);
+  }
+
   /** 갱신 시점에 유효한 구매 동의가 없어 청구서를 만들지 못하고 미납유예로 들어간 안내(PAYMENT)다. */
   public List<Long> renewalNotProcessedNoConsent(Long officeId) {
     return send(

@@ -46,6 +46,8 @@ public class PlanNoticeJobService {
   private final AdvisoryLock advisoryLock;
   private final TransactionTemplate transactionTemplate;
   private final ConsentChecker consentChecker;
+  private final LiveChargingGuard liveChargingGuard;
+  private final BillingChargeService chargeService;
 
   public PlanNoticeJobService(
       JdbcClient jdbcClient,
@@ -60,7 +62,9 @@ public class PlanNoticeJobService {
       SystemJobRunService jobRunService,
       AdvisoryLock advisoryLock,
       TransactionTemplate transactionTemplate,
-      ConsentChecker consentChecker) {
+      ConsentChecker consentChecker,
+      LiveChargingGuard liveChargingGuard,
+      BillingChargeService chargeService) {
     this.jdbcClient = jdbcClient;
     this.subscriptionRepository = subscriptionRepository;
     this.cancellationRepository = cancellationRepository;
@@ -74,6 +78,8 @@ public class PlanNoticeJobService {
     this.advisoryLock = advisoryLock;
     this.transactionTemplate = transactionTemplate;
     this.consentChecker = consentChecker;
+    this.liveChargingGuard = liveChargingGuard;
+    this.chargeService = chargeService;
   }
 
   public void runAll(Instant now) {
@@ -182,79 +188,150 @@ public class PlanNoticeJobService {
         });
   }
 
-  /** 자동 갱신 7일 전 결제 사전 안내다. 해지 예약이 있거나 인상 동의가 없어 끝날 회차에는 보내지 않는다. */
+  /**
+   * 자동 갱신 7일 전 안내다. 그 시각에 실제로 청구될 수 있을 때만 결제 예정을 알린다. 청구가 닫혀 있거나 사무소가 개방 대상이 아니면 아무것도 보내지 않고, 해지
+   * 예약·인상 미동의· 구매 동의 없음이면 결제 예정 대신 해당 안내만 보낸다. 사용할 결제수단이 없으면 결제 예정 대신 결제수단 등록 안내를 따로 한 번 보낸다.
+   */
   public void runPaymentUpcomingNotices(Instant now) {
+    if (!liveChargingGuard.canRunScheduledCharges()) {
+      return;
+    }
     for (Subscription subscription :
         subscriptionRepository
             .findByStatusAndCurrentPeriodEndGreaterThanAndCurrentPeriodEndLessThanEqual(
                 SubscriptionStatus.ACTIVE, now, now.plus(PAYMENT_NOTICE_BEFORE))) {
+      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())) {
+        continue;
+      }
       Instant chargeAt = subscription.getCurrentPeriodEnd();
+      UpcomingKind kind = plan(subscription, chargeAt).kind();
+      if (kind == UpcomingKind.NONE) {
+        continue;
+      }
+      boolean methodNeeded = kind == UpcomingKind.METHOD_NEEDED;
       jobRunService.runOnce(
-          "billing-payment-upcoming-notice",
+          methodNeeded ? "billing-payment-method-needed-notice" : "billing-payment-upcoming-notice",
           subscription.getOfficeId(),
-          "payment-upcoming-notice:" + subscription.getId() + ":" + chargeAt.getEpochSecond(),
+          (methodNeeded ? "payment-method-needed-notice:" : "payment-upcoming-notice:")
+              + subscription.getId()
+              + ":"
+              + chargeAt.getEpochSecond(),
           chargeAt.minus(PAYMENT_NOTICE_BEFORE),
-          () -> paymentUpcoming(subscription.getId(), chargeAt));
+          () -> paymentUpcoming(subscription.getId(), chargeAt, kind));
     }
   }
 
-  private void paymentUpcoming(long subscriptionId, Instant chargeAt) {
+  private void paymentUpcoming(long subscriptionId, Instant chargeAt, UpcomingKind expected) {
     transactionTemplate.executeWithoutResult(
         status -> {
           advisoryLock.lockForTransaction("billing:subscription:" + subscriptionId);
           Subscription subscription = subscriptionRepository.findById(subscriptionId).orElseThrow();
-          if (subscription.getStatus() != SubscriptionStatus.ACTIVE
-              || !chargeAt.equals(subscription.getCurrentPeriodEnd())
-              || cancellationRepository
-                  .findFirstBySubscriptionIdAndRevokedAtIsNullOrderByIdDesc(subscriptionId)
-                  .isPresent()
-              || endsWithoutConsent(subscriptionId, chargeAt)) {
+          if (!liveChargingGuard.canRunScheduledCharges()
+              || !liveChargingGuard.officeAllowed(subscription.getOfficeId())) {
+            return;
+          }
+          UpcomingPlan plan = plan(subscription, chargeAt);
+          if (plan.kind() != expected) {
             return;
           }
           long officeId = subscription.getOfficeId();
-          int members = context.billableMembers(officeId);
-          Optional<BillingQueryRepository.FlatRateTerms> contract =
-              queryRepository.findFlatRateTerms(officeId);
-          long amount;
-          if (contract.isPresent()) {
-            amount = contract.get().monthlyAmountWon();
-          } else {
-            Optional<PriceScheduleSelector.PriceSelection> price =
-                selector.find(officeId, chargeAt);
-            if (price.isEmpty()) {
-              return;
-            }
-            amount = PriceCalculator.monthlyAmount(price.get().table(), members);
-          }
-          if (consentChecker.findValid(subscriptionId, amount).isEmpty()) {
-            noticeDispatcher.purchaseConsentNeededBeforeRenewal(officeId, chargeAt);
-            return;
-          }
           Optional<BillingCustomer> customer =
               customerRepository.findByOfficeId(officeId).filter(BillingCustomer::hasBillingKey);
-          if (contract.isPresent()) {
-            noticeDispatcher.paymentUpcomingFlatRate(
-                officeId,
-                chargeAt,
-                amount,
-                jdbcClient
-                    .sql("SELECT display_name FROM billing_seat_plan WHERE code = :code")
-                    .param("code", contract.get().planCode())
-                    .query(String.class)
-                    .single(),
-                contract.get().memberLimit(),
-                customer.map(BillingCustomer::getCardIssuer).orElse(null),
-                customer.map(BillingCustomer::getCardLast4).orElse(null));
-            return;
+          switch (plan.kind()) {
+            case CONSENT_NEEDED ->
+                noticeDispatcher.purchaseConsentNeededBeforeRenewal(officeId, chargeAt);
+            case METHOD_NEEDED ->
+                noticeDispatcher.paymentMethodNeededBeforeRenewal(officeId, chargeAt);
+            case UPCOMING -> sendUpcoming(officeId, chargeAt, plan, customer);
+            case NONE -> {}
           }
-          noticeDispatcher.paymentUpcoming(
-              officeId,
-              chargeAt,
-              amount,
-              members,
-              customer.map(BillingCustomer::getCardIssuer).orElse(null),
-              customer.map(BillingCustomer::getCardLast4).orElse(null));
         });
+  }
+
+  private void sendUpcoming(
+      long officeId, Instant chargeAt, UpcomingPlan plan, Optional<BillingCustomer> customer) {
+    String cardIssuer = customer.map(BillingCustomer::getCardIssuer).orElse(null);
+    String last4 = customer.map(BillingCustomer::getCardLast4).orElse(null);
+    if (plan.contract().isPresent()) {
+      BillingQueryRepository.FlatRateTerms contract = plan.contract().get();
+      noticeDispatcher.paymentUpcomingFlatRate(
+          officeId,
+          chargeAt,
+          plan.amount(),
+          jdbcClient
+              .sql("SELECT display_name FROM billing_seat_plan WHERE code = :code")
+              .param("code", contract.planCode())
+              .query(String.class)
+              .single(),
+          contract.memberLimit(),
+          cardIssuer,
+          last4);
+      return;
+    }
+    noticeDispatcher.paymentUpcoming(
+        officeId, chargeAt, plan.amount(), plan.members(), cardIssuer, last4);
+  }
+
+  private UpcomingPlan plan(Subscription subscription, Instant chargeAt) {
+    long subscriptionId = subscription.getId();
+    if (subscription.getStatus() != SubscriptionStatus.ACTIVE
+        || !chargeAt.equals(subscription.getCurrentPeriodEnd())
+        || cancellationRepository
+            .findFirstBySubscriptionIdAndRevokedAtIsNullOrderByIdDesc(subscriptionId)
+            .isPresent()
+        || endsWithoutConsent(subscriptionId, chargeAt)) {
+      return UpcomingPlan.NONE;
+    }
+    long officeId = subscription.getOfficeId();
+    Optional<BillingQueryRepository.FlatRateTerms> contract =
+        queryRepository.findFlatRateTerms(officeId);
+    if (queryRepository.launchRenewalConsentMissing(officeId, chargeAt)) {
+      return UpcomingPlan.NONE;
+    }
+    int members = context.billableMembers(officeId);
+    long amount;
+    if (contract.isPresent()) {
+      if (members > contract.get().memberLimit()) {
+        return UpcomingPlan.NONE;
+      }
+      amount = contract.get().monthlyAmountWon();
+    } else {
+      if (!context.legacyPurchaseAvailable(subscription)) {
+        return UpcomingPlan.NONE;
+      }
+      Optional<PriceScheduleSelector.PriceSelection> price = selector.find(officeId, chargeAt);
+      if (price.isEmpty()) {
+        return UpcomingPlan.NONE;
+      }
+      amount = PriceCalculator.monthlyAmount(price.get().table(), members);
+    }
+    if (consentChecker.findValid(subscriptionId, amount).isEmpty()) {
+      return new UpcomingPlan(UpcomingKind.CONSENT_NEEDED, amount, members, contract);
+    }
+    boolean hasMethod =
+        customerRepository
+                .findByOfficeId(officeId)
+                .filter(BillingCustomer::hasBillingKey)
+                .isPresent()
+            && !chargeService.requiresNewPaymentMethod(officeId);
+    return new UpcomingPlan(
+        hasMethod ? UpcomingKind.UPCOMING : UpcomingKind.METHOD_NEEDED, amount, members, contract);
+  }
+
+  enum UpcomingKind {
+    NONE,
+    CONSENT_NEEDED,
+    METHOD_NEEDED,
+    UPCOMING
+  }
+
+  private record UpcomingPlan(
+      UpcomingKind kind,
+      long amount,
+      int members,
+      Optional<BillingQueryRepository.FlatRateTerms> contract) {
+
+    static final UpcomingPlan NONE = new UpcomingPlan(UpcomingKind.NONE, 0, 0, Optional.empty());
   }
 
   private boolean endsWithoutConsent(long subscriptionId, Instant periodStart) {
