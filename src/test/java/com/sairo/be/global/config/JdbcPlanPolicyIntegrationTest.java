@@ -2,26 +2,51 @@ package com.sairo.be.global.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.sairo.be.domain.customer.repository.CustomerReadRepository;
+import com.sairo.be.domain.property.repository.PropertyReadRepository;
 import com.sairo.be.support.IntegrationTest;
-import com.zaxxer.hikari.HikariDataSource;
-import java.sql.Connection;
-import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class JdbcPlanPolicyIntegrationTest {
 
-  @Autowired private DataSource dataSource;
+  @Autowired private JdbcClient jdbcClient;
+  @Autowired private TransactionTemplate transactionTemplate;
+  @Autowired private PropertyReadRepository propertyReadRepository;
+  @Autowired private CustomerReadRepository customerReadRepository;
+
+  private String planCacheMode() {
+    return jdbcClient.sql("SHOW plan_cache_mode").query(String.class).single();
+  }
 
   @Test
-  void 서버_준비_구문의_범용_계획_전환을_끈다() throws Exception {
-    var properties = dataSource.unwrap(HikariDataSource.class).getDataSourceProperties();
-    assertThat(String.valueOf(properties.get("prepareThreshold"))).isEqualTo("0");
-    try (Connection connection = dataSource.getConnection()) {
-      Class<?> pgConnection = Class.forName("org.postgresql.PGConnection");
-      Object unwrapped = connection.unwrap(pgConnection);
-      assertThat(pgConnection.getMethod("getPrepareThreshold").invoke(unwrapped)).isEqualTo(0);
-    }
+  void 매물_키워드_조회는_해당_트랜잭션에서만_값에_맞는_계획을_쓴다() {
+    var filter =
+        new PropertyReadRepository.ListFilter(
+            "가", null, null, null, null, null, null, null, null, null, false, null);
+    String inside =
+        transactionTemplate.execute(
+            status -> {
+              propertyReadRepository.findKeywordPage(1L, filter, 3, 0);
+              return planCacheMode();
+            });
+    assertThat(inside).isEqualTo("force_custom_plan");
+    assertThat(transactionTemplate.execute(status -> planCacheMode())).isEqualTo("auto");
+  }
+
+  @Test
+  void 고객_키워드_조회는_해당_트랜잭션에서만_값에_맞는_계획을_쓴다() {
+    var filter = new CustomerReadRepository.ListFilter("가", null, false, null);
+    String inside =
+        transactionTemplate.execute(
+            status -> {
+              customerReadRepository.findKeywordPage(1L, filter, 3, 0);
+              return planCacheMode();
+            });
+    assertThat(inside).isEqualTo("force_custom_plan");
+    assertThat(transactionTemplate.execute(status -> planCacheMode())).isEqualTo("auto");
   }
 }
