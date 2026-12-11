@@ -4,6 +4,7 @@ import com.sairo.be.domain.ops.service.OperatorInvitationAuthService;
 import com.sairo.be.domain.ops.service.TotpService;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.support.TextCipher;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
@@ -48,6 +49,16 @@ public abstract class OpsIntegrationTestBase extends AuthIntegrationTestBase {
           role.name());
     }
     return new Operator(id, kakaoKey, name, secret, roles);
+  }
+
+  protected void stepUp(Cookie cookie) {
+    setSessionAttribute(
+        cookie, OperatorStepUpState.STEP_UP_UNTIL_ATTRIBUTE, Instant.now().plusSeconds(300));
+  }
+
+  protected void expireStepUp(Cookie cookie) {
+    setSessionAttribute(
+        cookie, OperatorStepUpState.STEP_UP_UNTIL_ATTRIBUTE, Instant.now().minusSeconds(1));
   }
 
   protected Cookie operatorSession(Operator operator) {
@@ -122,8 +133,8 @@ public abstract class OpsIntegrationTestBase extends AuthIntegrationTestBase {
           jdbcTemplate.queryForObject(
               "INSERT INTO operator_invitation (invitee_name, invitee_email, token_hash, status,"
                   + " invited_by_operator_id, expires_at, created_at, accepted_operator_id,"
-                  + " accepted_at) VALUES (?, ?, ?, 'ACCEPTED', ?, now() + (? || ' hours')::interval,"
-                  + " now() - (? || ' hours')::interval, ?, now()) RETURNING id",
+                  + " accepted_at) VALUES (?, ?, ?, 'ACCEPTED', ?, now() + (? || '"
+                  + " hours')::interval, now() - (? || ' hours')::interval, ?, now()) RETURNING id",
               Long.class,
               name,
               token + "@example.com",

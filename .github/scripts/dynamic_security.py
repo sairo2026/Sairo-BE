@@ -26,12 +26,35 @@ OFFICE_OF = {
 }
 
 
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def require_loopback(url, label="대상"):
+    parsed = urllib.parse.urlparse(url)
+    try:
+        host = parsed.hostname
+        parsed.port
+    except ValueError:
+        host = None
+    if (
+        parsed.scheme not in ("http", "https")
+        or host not in LOOPBACK_HOSTS
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        sys.stderr.write(f"{label} 주소가 loopback이 아니어서 요청 없이 종료합니다: host={host}\n")
+        raise SystemExit(2)
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
 def call(base, path, headers=None, proxy=None, method="GET", timeout=20):
+    require_loopback(base + path)
+    if proxy:
+        require_loopback(proxy, "프록시")
     handlers = [NoRedirect()]
     handlers.append(
         urllib.request.ProxyHandler({"http": proxy}) if proxy else urllib.request.ProxyHandler({})
@@ -135,6 +158,7 @@ def summarize_spec(spec):
 
 
 def zap_api(zap, path):
+    require_loopback(zap + path, "ZAP")
     with urllib.request.urlopen(zap + path, timeout=60) as response:
         return json.loads(response.read())
 
@@ -387,6 +411,9 @@ def main():
         if name == "closed":
             command.add_argument("paths", nargs="+")
     args = parser.parse_args()
+    require_loopback(args.target)
+    if getattr(args, "zap", None):
+        require_loopback(args.zap, "ZAP")
     handler = {
         "spec": command_spec,
         "scan": command_scan,

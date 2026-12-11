@@ -6,7 +6,6 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.global.security.OperatorRole;
-import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
@@ -28,16 +27,6 @@ public abstract class OpsConsoleTestBase extends OpsIntegrationTestBase {
   protected Operator operator(String name, OperatorRole... roles) {
     sequence++;
     return createOperator("ops-" + System.nanoTime() + "-" + sequence, name, roles);
-  }
-
-  protected void stepUp(Cookie cookie) {
-    setSessionAttribute(
-        cookie, OperatorStepUpState.STEP_UP_UNTIL_ATTRIBUTE, Instant.now().plusSeconds(300));
-  }
-
-  protected void expireStepUp(Cookie cookie) {
-    setSessionAttribute(
-        cookie, OperatorStepUpState.STEP_UP_UNTIL_ATTRIBUTE, Instant.now().minusSeconds(1));
   }
 
   protected TestData.Staff staff(OfficeMembershipRole role) {

@@ -14,6 +14,7 @@ import com.sairo.be.domain.ops.dto.response.OpsRegistrationResponse;
 import com.sairo.be.domain.ops.service.OperatorRegistrationReviewService;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
@@ -23,6 +24,7 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -44,9 +46,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class OperatorRegistrationReviewController {
 
   private final OperatorRegistrationReviewService reviewService;
+  private final OperatorStepUpState stepUp;
 
-  public OperatorRegistrationReviewController(OperatorRegistrationReviewService reviewService) {
+  public OperatorRegistrationReviewController(
+      OperatorRegistrationReviewService reviewService, OperatorStepUpState stepUp) {
     this.reviewService = reviewService;
+    this.stepUp = stepUp;
   }
 
   @Operation(summary = "인증심사 대기 목록", description = "status를 생략하면 심사 중 신청만 오래된 순으로 돌려준다.")
@@ -73,11 +78,16 @@ public class OperatorRegistrationReviewController {
     return reviewService.updateChecklist(principal.operatorId(), registrationId, request);
   }
 
-  @Operation(summary = "인증 신청 승인", description = "필수 확인 항목이 모두 끝난 신청만 승인하고 사무소와 대표 소속을 만든다.")
+  @Operation(
+      summary = "인증 신청 승인",
+      description = "5분 재인증이 필요하다. 필수 확인 항목이 모두 끝난 신청만 승인하고 사무소와 대표 소속을 만든다.")
   @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/office-registrations/{registrationId}/approve")
   public OpsRegistrationResponse approve(
-      @PathVariable Long registrationId, @AuthenticationPrincipal OperatorPrincipal principal) {
+      @PathVariable Long registrationId,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    stepUp.require(session);
     return reviewService.approve(principal.operatorId(), registrationId);
   }
 
@@ -100,21 +110,25 @@ public class OperatorRegistrationReviewController {
         principal.operatorId(), registrationId, request.evidenceType());
   }
 
-  @Operation(summary = "인증 신청 반려", description = "고객에게 공개되는 사유가 필요하다.")
+  @Operation(summary = "인증 신청 반려", description = "5분 재인증이 필요하다. 고객에게 공개되는 사유가 필요하다.")
   @PostMapping("/office-registrations/{registrationId}/reject")
   public OpsRegistrationResponse reject(
       @PathVariable Long registrationId,
       @Valid @RequestBody OpsRegistrationRejectRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    stepUp.require(session);
     return reviewService.reject(principal.operatorId(), registrationId, request);
   }
 
-  @Operation(summary = "인증 완료 사무소 회수", description = "회수 즉시 해당 사무소 구성원의 세션을 종료한다.")
+  @Operation(summary = "인증 완료 사무소 회수", description = "5분 재인증이 필요하다. 회수 즉시 해당 사무소 구성원의 세션을 종료한다.")
   @PostMapping("/offices/{officeId}/revoke")
   public OpsOfficeRevokeResponse revoke(
       @PathVariable Long officeId,
       @Valid @RequestBody OpsOfficeRevokeRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    stepUp.require(session);
     return reviewService.revokeOffice(principal.operatorId(), officeId, request);
   }
 }
