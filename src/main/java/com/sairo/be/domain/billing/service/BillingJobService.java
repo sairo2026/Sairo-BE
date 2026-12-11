@@ -26,6 +26,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -63,6 +65,7 @@ public class BillingJobService {
   private final LateApprovalRefunds lateApprovalRefunds;
   private final PromotionService promotions;
   private final RefundProcessingService refundProcessing;
+  private final boolean launchConversionNoticeEnabled;
 
   public BillingJobService(
       SubscriptionRepository subscriptionRepository,
@@ -84,6 +87,53 @@ public class BillingJobService {
       LateApprovalRefunds lateApprovalRefunds,
       PromotionService promotions,
       RefundProcessingService refundProcessing) {
+    this(
+        subscriptionRepository,
+        invoiceRepository,
+        customerRepository,
+        cancellationRepository,
+        noticeRepository,
+        invoiceIssuer,
+        consentChecker,
+        consentWithdrawals,
+        chargeService,
+        jobRunService,
+        advisoryLock,
+        transactionTemplate,
+        authSuspensionService,
+        noticeDispatcher,
+        reconciliationService,
+        liveChargingGuard,
+        lateApprovalRefunds,
+        promotions,
+        refundProcessing,
+        false);
+  }
+
+  @Autowired
+  public BillingJobService(
+      SubscriptionRepository subscriptionRepository,
+      BillingInvoiceRepository invoiceRepository,
+      BillingCustomerRepository customerRepository,
+      SubscriptionCancellationRepository cancellationRepository,
+      PriceChangeNoticeRepository noticeRepository,
+      InvoiceIssuer invoiceIssuer,
+      ConsentChecker consentChecker,
+      ConsentWithdrawals consentWithdrawals,
+      BillingChargeService chargeService,
+      SystemJobRunService jobRunService,
+      AdvisoryLock advisoryLock,
+      TransactionTemplate transactionTemplate,
+      AuthSuspensionService authSuspensionService,
+      BillingNoticeDispatcher noticeDispatcher,
+      BillingReconciliationService reconciliationService,
+      LiveChargingGuard liveChargingGuard,
+      LateApprovalRefunds lateApprovalRefunds,
+      PromotionService promotions,
+      RefundProcessingService refundProcessing,
+      @Value("${sairo.billing.launch-conversion-notice-enabled:false}")
+          boolean launchConversionNoticeEnabled) {
+    this.launchConversionNoticeEnabled = launchConversionNoticeEnabled;
     this.subscriptionRepository = subscriptionRepository;
     this.invoiceRepository = invoiceRepository;
     this.customerRepository = customerRepository;
@@ -200,12 +250,13 @@ public class BillingJobService {
   }
 
   public void runLaunchRenewalNotices(Instant now) {
-    if (liveChargingGuard.isBlockedForScheduledRun("launch-renewal-consent-notice")) {
+    if (!launchConversionNoticeEnabled
+        && liveChargingGuard.isBlockedForScheduledRun("launch-renewal-consent-notice")) {
       return;
     }
     Duration consentWindow = Duration.ofDays(LaunchPaidPromotionService.RENEWAL_CONSENT_DAYS);
     for (var target : invoiceIssuer.launchRenewalNotices(now, now.plus(consentWindow))) {
-      if (!liveChargingGuard.officeAllowed(target.officeId())) {
+      if (!launchConversionNoticeEnabled && !liveChargingGuard.officeAllowed(target.officeId())) {
         continue;
       }
       try {
