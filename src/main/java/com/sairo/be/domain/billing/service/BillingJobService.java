@@ -204,6 +204,11 @@ public class BillingJobService {
         subscriptionRepository.findByStatusAndTrialEndsAtGreaterThanAndTrialEndsAtLessThanEqual(
             SubscriptionStatus.TRIAL, now, until)) {
       boolean launchTrial = promotions.preventsAutomaticCharge(subscription.getId());
+      if (!launchTrial
+          && !(liveChargingGuard.canRunScheduledCharges()
+              && liveChargingGuard.officeAllowed(subscription.getOfficeId()))) {
+        continue;
+      }
       Instant endsAt = subscription.getTrialEndsAt();
       Duration remaining = Duration.between(now, endsAt);
       Integer days =
