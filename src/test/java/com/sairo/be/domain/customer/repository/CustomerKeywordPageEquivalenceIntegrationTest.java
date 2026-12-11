@@ -82,4 +82,45 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
     var otherRole = new CustomerReadRepository.ListFilter("대상", "OTHER", false, null);
     assertThat(sparse.findKeywordPage(office, otherRole, 25, 0).total()).isEqualTo(7);
   }
+
+  @Test
+  void 두_자리_연락처_조각_색인식과_숫자_부분_문자열_식은_모든_조각에서_같은_결과를_낸다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    List<String> phones =
+        Arrays.asList(
+            "010-0012-3405",
+            "02-05-00",
+            "+82 10 9900 0011",
+            "0100000000",
+            "010-1111-1111",
+            "(031) 123-4567",
+            "9",
+            "",
+            null);
+    for (int i = 0; i < phones.size(); i++) {
+      long id = insertCustomer(office, member, "조각 시험" + i);
+      jdbcTemplate.update(
+          "UPDATE customer SET phone = ?, secondary_phone = ? WHERE id = ?",
+          phones.get(i),
+          phones.get((i + 3) % phones.size()),
+          id);
+    }
+    for (int pair = 0; pair < 100; pair++) {
+      Long mismatches =
+          jdbcTemplate.queryForObject(
+              "SELECT count(*) FROM customer WHERE (customer_phone_digit_pairs(phone) @>"
+                  + " ARRAY[CAST(? AS smallint)] OR customer_phone_digit_pairs(secondary_phone) @>"
+                  + " ARRAY[CAST(? AS smallint)]) IS DISTINCT FROM"
+                  + " (regexp_replace(coalesce(phone, ''), '\\D', '', 'g') LIKE ?"
+                  + " OR regexp_replace(coalesce(secondary_phone, ''), '\\D', '', 'g') LIKE ?)",
+              Long.class,
+              pair,
+              pair,
+              "%" + String.format("%02d", pair) + "%",
+              "%" + String.format("%02d", pair) + "%");
+      assertThat(mismatches).as("조각 " + pair).isZero();
+    }
+  }
 }
