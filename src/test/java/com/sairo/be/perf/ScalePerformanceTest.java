@@ -838,6 +838,7 @@ class ScalePerformanceTest {
                 withImport
                     ? workers.submit(
                         () -> {
+                          Thread.currentThread().setName("perf-import");
                           Thread.sleep(3000);
                           Map<String, long[]> stages = new java.util.LinkedHashMap<>();
                           long startedAt = System.nanoTime();
@@ -1484,6 +1485,7 @@ class ScalePerformanceTest {
     }
     String label = name.substring(name.indexOf('.') + 1);
     long start = System.nanoTime();
+    long cpuStart = ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime();
     if (Boolean.parseBoolean(env("PERF_IMPORT_RECORDER", "false"))) {
       try {
         timedStage(name, note, body);
@@ -1497,8 +1499,18 @@ class ScalePerformanceTest {
     } finally {
       long end = System.nanoTime();
       stages.put(label, new long[] {start, end});
+      long cpuMillis =
+          (ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime() - cpuStart) / 1_000_000;
       PerfReport.line(
-          "| " + name + " | " + (end - start) / 1_000_000 + " | 격리 계측 없음 | " + note + " |");
+          "| "
+              + name
+              + " | "
+              + (end - start) / 1_000_000
+              + " | 격리 계측 없음 | 반입 스레드 CPU "
+              + cpuMillis
+              + "ms "
+              + note
+              + " |");
       pgStatStatementsDump(label);
     }
   }
