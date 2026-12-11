@@ -71,8 +71,7 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
 
   @Autowired
-  @Qualifier("billingKeyCipher")
-  private TextCipher cipher;
+  @Qualifier("billingKeyCipher") private TextCipher cipher;
 
   private BillingFixtures fixtures;
   private ExecutorService executor;
@@ -330,8 +329,7 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     assertThat(notices(due)).isEqualTo(before + 1);
     assertThat(
             count(
-                "SELECT count(*) FROM system_job_run WHERE job_name ="
-                    + " 'billing-delinquency-restrict'"))
+                "SELECT count(*) FROM system_job_run WHERE job_name = 'billing-delinquency-restrict'"))
         .isEqualTo(1);
 
     chargeService.charge(invoiceId);
@@ -546,9 +544,8 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
           .until(
               () ->
                   count(
-                          "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT"
-                              + " granted AND database = (SELECT oid FROM pg_database WHERE datname"
-                              + " = current_database())")
+                          "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                              + " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")
                       > 0);
     } finally {
       allowApproval.countDown();
@@ -734,8 +731,8 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     assertThat(lateRefunds()).isEqualTo(1);
     assertThat(
             count(
-                "SELECT count(*) FROM system_job_run WHERE job_name ="
-                    + " 'billing-late-approval-refund' AND status = 'SUCCESS'"))
+                "SELECT count(*) FROM system_job_run WHERE job_name = 'billing-late-approval-refund'"
+                    + " AND status = 'SUCCESS'"))
         .isEqualTo(1);
     assertThat(subscriptionStatus(due)).isEqualTo("ENDED");
     assertThat(gateway.cancels()).isEmpty();
