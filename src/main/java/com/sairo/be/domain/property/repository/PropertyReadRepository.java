@@ -37,6 +37,8 @@ public class PropertyReadRepository {
           + " LEFT JOIN office_membership m ON m.id = p.managing_membership_id"
           + " LEFT JOIN app_user u ON u.id = m.user_id";
 
+  private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
+
   private final JdbcClient jdbcClient;
 
   public PropertyReadRepository(JdbcClient jdbcClient) {
@@ -144,42 +146,47 @@ public class PropertyReadRepository {
   public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
     Map<String, Object> params = new HashMap<>();
     String where = whereClause(officeId, filter, params);
+    long total = countMatches(where, params);
+    if (total == 0 || offset >= total) {
+      return new PropertyPage(List.of(), total);
+    }
     params.put("limit", limit);
     params.put("offset", offset);
     String order = orderBy(filter);
+    // 일치 행이 적으면 모아서 정렬하고, 많으면 정렬 색인을 따라 읽어 첫 쪽에서 멈춘다.
+    String pageIds =
+        total <= MATERIALIZED_PAGE_LIMIT
+            ? "WITH hits AS MATERIALIZED (SELECT p.id, p.updated_at, p.created_at, p.name FROM"
+                + " property p"
+                + where
+                + ") SELECT p.id FROM hits p ORDER BY "
+                + order
+                + " LIMIT :limit OFFSET :offset"
+            : "SELECT p.id FROM property p"
+                + where
+                + " ORDER BY "
+                + order
+                + " LIMIT :limit OFFSET :offset";
     String sql =
-        "WITH page AS (SELECT p.id FROM property p"
-            + where
-            + " ORDER BY "
-            + order
-            + " LIMIT :limit OFFSET :offset)"
-            + " SELECT "
+        "WITH page AS ("
+            + pageIds
+            + ") SELECT "
             + LIST_COLUMNS
-            + ", (SELECT count(*) FROM property p"
-            + where
-            + ") AS total"
             + LIST_JOINS
             + " JOIN page ON page.id = p.id ORDER BY "
             + order;
-    PropertyPage page =
+    List<ListRow> rows = jdbcClient.sql(sql).params(params).query(this::mapListRow).list();
+    return new PropertyPage(rows, total);
+  }
+
+  private long countMatches(String where, Map<String, Object> params) {
+    Long count =
         jdbcClient
-            .sql(sql)
+            .sql("SELECT count(*) FROM property p" + where)
             .params(params)
-            .query(
-                rs -> {
-                  if (!rs.next()) {
-                    return new PropertyPage(List.of(), 0);
-                  }
-                  long total = rs.getLong("total");
-                  List<ListRow> rows = new ArrayList<>();
-                  do {
-                    rows.add(mapListRow(rs, rows.size()));
-                  } while (rs.next());
-                  return new PropertyPage(rows, total);
-                });
-    return page.rows().isEmpty() && offset > 0
-        ? new PropertyPage(List.of(), countList(officeId, filter))
-        : page;
+            .query(Long.class)
+            .single();
+    return count == null ? 0 : count;
   }
 
   private static String orderBy(ListFilter filter) {
@@ -188,14 +195,7 @@ public class PropertyReadRepository {
 
   public long countList(long officeId, ListFilter filter) {
     Map<String, Object> params = new HashMap<>();
-    String where = whereClause(officeId, filter, params);
-    Long count =
-        jdbcClient
-            .sql("SELECT count(*) FROM property p" + where)
-            .params(params)
-            .query(Long.class)
-            .single();
-    return count == null ? 0 : count;
+    return countMatches(whereClause(officeId, filter, params), params);
   }
 
   private String whereClause(long officeId, ListFilter filter, Map<String, Object> params) {

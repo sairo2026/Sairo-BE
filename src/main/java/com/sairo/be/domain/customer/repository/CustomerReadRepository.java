@@ -36,6 +36,8 @@ public class CustomerReadRepository {
           + " cl.root_id, l.merged_customer_id FROM closure cl JOIN customer_merge_log l ON"
           + " l.primary_customer_id = cl.member_id) ";
 
+  private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
+
   private final JdbcClient jdbcClient;
 
   public CustomerReadRepository(JdbcClient jdbcClient) {
@@ -202,42 +204,48 @@ public class CustomerReadRepository {
 
   public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
     Map<String, Object> params = new HashMap<>();
-    String where = listWhere(officeId, filter, params);
+    params.put("officeId", officeId);
+    String branches = keywordBranches(filter, params, "c.id, c.updated_at, c.created_at, c.name");
+    Long counted =
+        jdbcClient
+            .sql(MERGE_CLOSURE + "SELECT count(*) FROM (" + branches + ") hits")
+            .params(params)
+            .query(Long.class)
+            .single();
+    long total = counted == null ? 0 : counted;
+    if (total == 0 || offset >= total) {
+      return new CustomerPage(List.of(), total);
+    }
     params.put("limit", limit);
     params.put("offset", offset);
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
-    CustomerPage page =
+    // 일치 행이 적으면 모아서 정렬하고, 많으면 정렬 색인을 따라 읽어 첫 쪽에서 멈춘다.
+    String pageIds =
+        total <= MATERIALIZED_PAGE_LIMIT
+            ? ", hits AS MATERIALIZED ("
+                + branches
+                + "), page AS (SELECT c.id FROM hits c ORDER BY "
+                + order
+                + " LIMIT :limit OFFSET :offset)"
+            : ", page AS (SELECT c.id FROM customer c"
+                + listWhere(officeId, filter, params)
+                + " ORDER BY "
+                + order
+                + " LIMIT :limit OFFSET :offset)";
+    List<ListRow> rows =
         jdbcClient
             .sql(
                 MERGE_CLOSURE
-                    + ", keyword_page AS (SELECT c.id, count(*) OVER () AS matched_total"
-                    + " FROM customer c"
-                    + where
-                    + " ORDER BY "
-                    + order
-                    + " LIMIT :limit OFFSET :offset)"
+                    + pageIds
                     + " SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
-                    + " c.created_at, c.updated_at, c.version, page.matched_total"
-                    + " FROM keyword_page page JOIN customer c ON c.id = page.id"
-                    + " AND c.office_id = :officeId ORDER BY "
+                    + " c.created_at, c.updated_at, c.version FROM page JOIN customer c ON c.id ="
+                    + " page.id AND c.office_id = :officeId ORDER BY "
                     + order)
             .params(params)
-            .query(
-                rs -> {
-                  if (!rs.next()) {
-                    return new CustomerPage(List.of(), 0);
-                  }
-                  long total = rs.getLong("matched_total");
-                  List<ListRow> rows = new ArrayList<>();
-                  do {
-                    rows.add(mapListRow(rs));
-                  } while (rs.next());
-                  return new CustomerPage(rows, total);
-                });
-    return page.rows().isEmpty() && offset > 0
-        ? new CustomerPage(List.of(), countList(officeId, filter))
-        : page;
+            .query((rs, rowNum) -> mapListRow(rs))
+            .list();
+    return new CustomerPage(rows, total);
   }
 
   private static ListRow mapListRow(ResultSet rs) throws SQLException {
@@ -273,39 +281,75 @@ public class CustomerReadRepository {
                 + " WHERE l.merged_customer_id = c.id)");
     where.append(filter.archived() ? " AND c.deleted_at IS NOT NULL" : " AND c.deleted_at IS NULL");
     if (filter.keyword() != null) {
-      params.put("kw", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
-      String digits = filter.keyword().replaceAll("\\D", "");
-      String phoneClause = "";
-      if (digits.length() == 2 && filter.keyword().length() >= 3) {
-        params.put("digitPair", Integer.parseInt(digits));
-        phoneClause =
-            " OR customer_phone_digit_pairs(%s.phone) @> ARRAY[CAST(:digitPair AS smallint)]"
-                + " OR customer_phone_digit_pairs(%s.secondary_phone) @>"
-                + " ARRAY[CAST(:digitPair AS smallint)]";
-      } else if (!digits.isEmpty()) {
-        params.put("kwDigits", "%" + digits + "%");
-        phoneClause =
-            " OR regexp_replace(coalesce(%s.phone, ''), '\\D', '', 'g') LIKE :kwDigits"
-                + " OR regexp_replace(coalesce(%s.secondary_phone, ''), '\\D', '', 'g') LIKE"
-                + " :kwDigits";
-      }
-      String direct =
-          "lower(%s.name) LIKE :kw ESCAPE '\\' OR lower(coalesce(%s.phone, '')) LIKE :kw ESCAPE"
-              + " '\\'"
-              + phoneClause;
-      where.append(
-          " AND c.id IN (WITH keyword_matches AS MATERIALIZED ("
-              + "SELECT m.id FROM customer m WHERE m.office_id = :officeId AND (");
-      where.append(direct.replace("%s", "m"));
-      where.append(
-          ")) SELECT id FROM keyword_matches UNION"
-              + " SELECT cl.root_id FROM closure cl JOIN keyword_matches m ON m.id = cl.member_id"
-              + " WHERE m.id <> cl.root_id)");
+      where.append(" AND (");
+      where.append(directKeyword(filter, params, "c"));
+      where.append(" OR c.id IN (").append(mergedMemberRoots(filter, params)).append("))");
     }
     if (filter.role() != null) {
       where.append(roleClause(filter.role()));
     }
     return where.toString();
+  }
+
+  private String baseWhere(ListFilter filter) {
+    return " WHERE c.office_id = :officeId AND NOT EXISTS (SELECT 1 FROM customer_merge_log l"
+        + " WHERE l.merged_customer_id = c.id)"
+        + (filter.archived() ? " AND c.deleted_at IS NOT NULL" : " AND c.deleted_at IS NULL");
+  }
+
+  private String keywordBranches(ListFilter filter, Map<String, Object> params, String columns) {
+    String base = baseWhere(filter);
+    String direct = directKeyword(filter, params, "c");
+    String role = filter.role() == null ? "" : roleClause(filter.role());
+    return "SELECT "
+        + columns
+        + " FROM customer c"
+        + base
+        + " AND ("
+        + direct
+        + ")"
+        + role
+        + " UNION ALL SELECT "
+        + columns
+        + " FROM customer c"
+        + base
+        + " AND ("
+        + direct
+        + ") IS NOT TRUE AND c.id IN ("
+        + mergedMemberRoots(filter, params)
+        + ")"
+        + role;
+  }
+
+  private String mergedMemberRoots(ListFilter filter, Map<String, Object> params) {
+    return "SELECT cl.root_id FROM closure cl JOIN customer m ON m.id = cl.member_id WHERE"
+        + " m.office_id = :officeId AND cl.member_id <> cl.root_id AND ("
+        + directKeyword(filter, params, "m")
+        + ")";
+  }
+
+  private String directKeyword(ListFilter filter, Map<String, Object> params, String alias) {
+    params.put("kw", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
+    String digits = filter.keyword().replaceAll("\\D", "");
+    String phoneClause = "";
+    if (digits.length() == 2 && filter.keyword().length() >= 3) {
+      params.put("digitPair", Integer.parseInt(digits));
+      phoneClause =
+          " OR customer_phone_digit_pairs(%s.phone) @> ARRAY[CAST(:digitPair AS smallint)]"
+              + " OR customer_phone_digit_pairs(%s.secondary_phone) @>"
+              + " ARRAY[CAST(:digitPair AS smallint)]";
+    } else if (!digits.isEmpty()) {
+      params.put("kwDigits", "%" + digits + "%");
+      phoneClause =
+          " OR regexp_replace(coalesce(%s.phone, ''), '\\D', '', 'g') LIKE :kwDigits"
+              + " OR regexp_replace(coalesce(%s.secondary_phone, ''), '\\D', '', 'g') LIKE"
+              + " :kwDigits";
+    }
+    String direct =
+        "lower(%s.name) LIKE :kw ESCAPE '\\' OR lower(coalesce(%s.phone, '')) LIKE :kw ESCAPE"
+            + " '\\'"
+            + phoneClause;
+    return direct.replace("%s", alias);
   }
 
   private static String roleClause(String role) {
