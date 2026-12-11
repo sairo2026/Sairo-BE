@@ -9,6 +9,7 @@ import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.domain.auth.repository.EmailVerificationTokenRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.security.SignedTicketService;
 import com.sairo.be.global.security.SignedTicketService.IssuedTicket;
 import com.sairo.be.global.security.TicketType;
@@ -79,7 +80,14 @@ public class EmailVerificationService {
       throw new BusinessException(ErrorCode.EMAIL_ALREADY_REGISTERED);
     }
     String token = tokenIssuer.issue(userId, email, purpose);
-    mailComposer.sendVerificationLink(email, purpose, token);
+    try {
+      mailComposer.sendVerificationLink(email, purpose, token);
+    } catch (MailDeliveryException e) {
+      if (!recoveryOnly) {
+        throw e;
+      }
+      log.warn("계정 찾기 인증 메일 발송 실패 permanent={} code={}", e.isPermanent(), e.code());
+    }
     return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
   }
 

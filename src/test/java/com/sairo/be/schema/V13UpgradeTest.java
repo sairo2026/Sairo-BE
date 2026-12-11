@@ -160,7 +160,7 @@ class V13UpgradeTest {
                       + " t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND"
                       + " t.table_type = 'BASE TABLE' WHERE c.table_schema = 'public' AND"
                       + " c.table_name <> 'flyway_schema_history'"))
-          .isEqualTo(2054);
+          .isEqualTo(2057);
       assertThat(count(conn, constraintCountSql("p"))).isEqualTo(170);
       assertThat(count(conn, constraintCountSql("f"))).isEqualTo(419);
     }
@@ -300,7 +300,7 @@ class V13UpgradeTest {
                   conn,
                   "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public'"
                       + " AND table_name = 'notification_delivery'"))
-          .isEqualTo(11);
+          .isEqualTo(14);
       assertThat(
               text(
                   conn,

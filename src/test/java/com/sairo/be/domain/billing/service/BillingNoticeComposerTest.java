@@ -39,7 +39,17 @@ class BillingNoticeComposerTest {
           "끝4자리",
           "지원 이메일",
           "요금제",
-          "정원"
+          "정원",
+          "부가세",
+          "약관 버전",
+          "계약 확인 문구",
+          "첫 결제 가능 일시",
+          "무료 시작 일시",
+          "정상 금액",
+          "이용 시작 일시",
+          "이용 종료 일시",
+          "다음 결제일",
+          "종료 일시"
         }) {
       values.put(key, "[" + key + "]");
     }
@@ -55,6 +65,59 @@ class BillingNoticeComposerTest {
       assertThat(notice.emailBody()).as(template.name()).doesNotContain("{").doesNotContain("}");
       assertThat(notice.emailBody()).as(template.name()).endsWith("이 메일은 서비스 이용에 필요한 안내입니다.");
     }
+  }
+
+  @Test
+  void 모든_값이_있으면_본문의_어떤_줄도_빠지지_않는다() {
+    for (BillingNoticeTemplate template : BillingNoticeTemplate.values()) {
+      BillingNotice notice = BillingNoticeComposer.compose(template, allValues());
+
+      assertThat(notice.body().split("\n").length)
+          .as(template.name())
+          .isEqualTo(template.body().strip().split("\n").length);
+      assertThat(notice.emailFooter().split("\n").length)
+          .as(template.name())
+          .isEqualTo(BillingNoticeTemplate.COMMON_FOOTER.strip().split("\n").length);
+    }
+  }
+
+  @Test
+  void 사건마다_메일_제목이_서로_다르다() {
+    java.util.Map<String, java.util.List<String>> byTitle = new java.util.HashMap<>();
+    for (BillingNoticeTemplate template : BillingNoticeTemplate.values()) {
+      String title = BillingNoticeComposer.compose(template, allValues()).title();
+      byTitle.computeIfAbsent(title, key -> new java.util.ArrayList<>()).add(template.name());
+      assertThat(title).as(template.name()).isNotEqualTo("[사이로] 결제·환불 안내");
+    }
+    byTitle.values().removeIf(names -> names.size() == 1);
+    assertThat(byTitle.values())
+        .containsExactlyInAnyOrder(
+            java.util.List.of("TRIAL_ENDING", "LAUNCH_TRIAL_ENDING"),
+            java.util.List.of("PAYMENT_UPCOMING", "PAYMENT_UPCOMING_FLAT_RATE"));
+  }
+
+  @Test
+  void 환불_검토_승인과_카드_승인_취소_완료는_다른_사실로_구분해_쓴다() {
+    BillingNotice approved =
+        BillingNoticeComposer.compose(BillingNoticeTemplate.REFUND_APPROVED, allValues());
+    BillingNotice completed =
+        BillingNoticeComposer.compose(BillingNoticeTemplate.REFUND_COMPLETED, allValues());
+
+    assertThat(approved.body()).contains("아직 카드 승인 취소가 끝난 것은 아닙니다");
+    assertThat(approved.title()).doesNotContain("취소가 완료");
+    assertThat(completed.title()).contains("카드 승인 취소가 완료");
+  }
+
+  @Test
+  void 결제_결과_확인_중과_무료_이용_시작_안내는_결제_완료로_읽히지_않는다() {
+    BillingNotice pending =
+        BillingNoticeComposer.compose(BillingNoticeTemplate.PAYMENT_RESULT_PENDING, allValues());
+    BillingNotice free =
+        BillingNoticeComposer.compose(BillingNoticeTemplate.FREE_PERIOD_STARTED, allValues());
+
+    assertThat(pending.emailBody()).contains("완료된 것으로 처리하지 않습니다");
+    assertThat(free.emailBody()).contains("자동으로 결제되거나 유료 구독으로 전환되지 않습니다");
+    assertThat(free.title()).doesNotContain("결제가 완료");
   }
 
   @Test

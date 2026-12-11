@@ -284,9 +284,22 @@ AUTH_KAKAO_KEY_HMAC_SECRET=$(jq -r .authKakaoKeyHmacSecret <<<"${APP_SECRETS_JSO
 AUTH_UNSUBSCRIBE_SECRET=$(jq -r .authUnsubscribeSecret <<<"${APP_SECRETS_JSON}")
 AUTH_KAKAO_KEY_ENCRYPTION_SECRET=$(jq -r .authKakaoKeyEncryptionSecret <<<"${APP_SECRETS_JSON}")
 BILLING_KEY_ENCRYPTION_SECRET=$(jq -r .billingKeyEncryptionSecret <<<"${APP_SECRETS_JSON}")
-SAIRO_MAIL_PROVIDER=$(jq -r '.mailProvider // "ses"' <<<"${APP_SECRETS_JSON}")
+SAIRO_MAIL_PROVIDER=$(jq -r '.mailProvider // "ses" | tostring' <<<"${APP_SECRETS_JSON}")
+SAIRO_MAIL_SES_CONFIGURATION_SET=$(jq -r '.mailSesConfigurationSet // "sairo-transactional" | tostring' <<<"${APP_SECRETS_JSON}")
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
 RESEND_API_KEY=$(jq -r '.resendApiKey // ""' <<<"${APP_SECRETS_JSON}")
+if [[ "${SAIRO_MAIL_PROVIDER}" != "ses" && "${SAIRO_MAIL_PROVIDER}" != "resend" ]]; then
+  echo "[deploy] mailProvider must be ses or resend" >&2
+  exit 1
+fi
+if [[ "${SAIRO_MAIL_PROVIDER}" == "resend" && -z "${RESEND_API_KEY}" ]]; then
+  echo "[deploy] mailProvider resend requires resendApiKey" >&2
+  exit 1
+fi
+if [[ ! "${SAIRO_MAIL_SES_CONFIGURATION_SET}" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+  echo "[deploy] mailSesConfigurationSet must be 1 to 64 letters, digits, underscore or hyphen" >&2
+  exit 1
+fi
 SOLAPI_API_KEY=$(jq -r '.solapiApiKey // ""' <<<"${APP_SECRETS_JSON}")
 SOLAPI_API_SECRET=$(jq -r '.solapiApiSecret // ""' <<<"${APP_SECRETS_JSON}")
 SOLAPI_SENDER_NUMBER=$(jq -r '.solapiSenderNumber // ""' <<<"${APP_SECRETS_JSON}")
@@ -523,6 +536,7 @@ umask 077
   echo "AUTH_KAKAO_KEY_ENCRYPTION_SECRET=${AUTH_KAKAO_KEY_ENCRYPTION_SECRET}"
   echo "BILLING_KEY_ENCRYPTION_SECRET=${BILLING_KEY_ENCRYPTION_SECRET}"
   echo "SAIRO_MAIL_PROVIDER=${SAIRO_MAIL_PROVIDER}"
+  echo "SAIRO_MAIL_SES_CONFIGURATION_SET=${SAIRO_MAIL_SES_CONFIGURATION_SET}"
   echo "SAIRO_SMS_PROVIDER=${SAIRO_SMS_PROVIDER}"
   echo "RESEND_API_KEY=${RESEND_API_KEY}"
   echo "SOLAPI_API_KEY=${SOLAPI_API_KEY}"

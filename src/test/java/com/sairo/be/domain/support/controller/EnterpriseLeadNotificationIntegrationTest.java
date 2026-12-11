@@ -52,7 +52,7 @@ class EnterpriseLeadNotificationIntegrationTest extends DeskIntegrationTestBase 
     assertThat(leadMailSender.sent()).hasSize(1);
     MailMessage notice = leadMailSender.sent().getFirst();
     assertThat(notice.to()).isEqualTo("lead-desk@example.invalid");
-    assertThat(notice.subject()).isEqualTo("[사이로 도입 문의] #" + leadId);
+    assertThat(notice.subject()).isEqualTo("[사이로] 신규 도입 문의가 접수되었습니다 (접수 번호 " + leadId + ")");
     assertThat(notice.body())
         .contains("운영 콘솔", Long.toString(leadId))
         .doesNotContain("샘플 부동산", "홍길동", "contact@example.com");
@@ -110,7 +110,8 @@ class EnterpriseLeadNotificationIntegrationTest extends DeskIntegrationTestBase 
     long exhausted = submit("횟수 만료 표본");
     doReturn(true).when(leadMailSender).supportsIdempotency();
     jdbcTemplate.update(
-        "UPDATE enterprise_lead_notification SET created_at = now() - INTERVAL '23 hours' WHERE lead_id = ?",
+        "UPDATE enterprise_lead_notification SET created_at = now() - INTERVAL '23 hours' WHERE"
+            + " lead_id = ?",
         expired);
     jdbcTemplate.update(
         "UPDATE enterprise_lead_notification SET attempt_count = 8 WHERE lead_id = ?", exhausted);
@@ -158,10 +159,10 @@ class EnterpriseLeadNotificationIntegrationTest extends DeskIntegrationTestBase 
 
   private static String leadBody(String company) {
     return """
-        {"companyName":"%s","contactName":"홍길동","contactEmail":"contact@example.com",
-         "contactPhone":"010-0000-0000","branchCount":3,"expectedSeats":12,
-         "migrationNeeded":true,"content":"지점 통합 도입 문의","privacyNoticeAcknowledged":true}
-        """
+    {"companyName":"%s","contactName":"홍길동","contactEmail":"contact@example.com",
+     "contactPhone":"010-0000-0000","branchCount":3,"expectedSeats":12,
+     "migrationNeeded":true,"content":"지점 통합 도입 문의","privacyNoticeAcknowledged":true}
+    """
         .formatted(company);
   }
 

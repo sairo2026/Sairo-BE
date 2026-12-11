@@ -18,6 +18,7 @@ import com.sairo.be.domain.visit.repository.VisitCustomerTimeSlotRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.MailSender;
+import com.sairo.be.global.port.OfficeDirectory;
 import com.sairo.be.global.security.SecurityProperties;
 import com.sairo.be.global.security.access.LaunchAccess;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
@@ -124,6 +125,7 @@ public class CustomerVisitPortalService {
   private final PublicConfirmedScheduleService confirmedService;
   private final StringRedisTemplate redis;
   private final MailSender mail;
+  private final OfficeDirectory officeDirectory;
   private final RequestRateLimiter rateLimiter;
   private final TokenGenerator tokens;
   private final PublicLinkTokenGenerator linkTokens;
@@ -146,6 +148,7 @@ public class CustomerVisitPortalService {
       PublicConfirmedScheduleService confirmedService,
       StringRedisTemplate redis,
       MailSender mail,
+      OfficeDirectory officeDirectory,
       RequestRateLimiter rateLimiter,
       TokenGenerator tokens,
       PublicLinkTokenGenerator linkTokens,
@@ -166,6 +169,7 @@ public class CustomerVisitPortalService {
     this.confirmedService = confirmedService;
     this.redis = redis;
     this.mail = mail;
+    this.officeDirectory = officeDirectory;
     this.rateLimiter = rateLimiter;
     this.tokens = tokens;
     this.linkTokens = linkTokens;
@@ -199,8 +203,8 @@ public class CustomerVisitPortalService {
       mail.send(
           new MailSender.MailMessage(
               scope.email(),
-              "SAIRO visit verification code",
-              "Your SAIRO visit verification code: " + code + "\nValid for 5 minutes."));
+              VISIT_CODE_SUBJECT,
+              visitCodeBody(officeName(scope.officeId()), code)));
     } catch (RuntimeException e) {
       redis.delete(key);
       throw e;
@@ -208,6 +212,27 @@ public class CustomerVisitPortalService {
     int at = scope.email().indexOf('@');
     String masked = scope.email().substring(0, 1) + "***" + scope.email().substring(at);
     return new SendResult(true, masked, (int) CODE_TTL.toSeconds());
+  }
+
+  static final String VISIT_CODE_SUBJECT = "[사이로] 방문 일정 확인 인증번호";
+
+  static String visitCodeBody(String officeName, String code) {
+    return officeName
+        + "에서 방문 일정 확인을 위해 요청한 이메일 인증번호입니다.\n인증번호 "
+        + code
+        + "\n인증번호는 "
+        + CODE_TTL.toMinutes()
+        + "분 동안만 사용할 수 있습니다. 본인이 요청하지 않았다면 이 메일을 무시하고 "
+        + officeName
+        + "에 알려 주세요.";
+  }
+
+  private String officeName(Long officeId) {
+    return officeDirectory
+        .find(officeId)
+        .map(OfficeDirectory.OfficeSummary::name)
+        .filter(name -> name != null && !name.isBlank())
+        .orElse("방문을 조율하는 사무소");
   }
 
   @Transactional(readOnly = true)
