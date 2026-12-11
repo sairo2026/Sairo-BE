@@ -66,6 +66,17 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
               assertThat(actual.total()).as(label).isEqualTo(expected.total());
               assertThat(actual.rows()).as(label).isEqualTo(expected.rows());
               nonEmpty += expected.rows().isEmpty() ? 0 : 1;
+              for (long edge :
+                  List.of(expected.total() - 1, expected.total(), expected.total() + 1)) {
+                if (edge < 0) {
+                  continue;
+                }
+                var bounded =
+                    new CustomerReadRepository(jdbcClient, edge)
+                        .findKeywordPage(office, filter, 3, offset);
+                assertThat(bounded.total()).as(label + "/상한 " + edge).isEqualTo(expected.total());
+                assertThat(bounded.rows()).as(label + "/상한 " + edge).isEqualTo(expected.rows());
+              }
             }
           }
         }
