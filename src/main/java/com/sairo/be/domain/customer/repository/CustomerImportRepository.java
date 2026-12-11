@@ -24,6 +24,8 @@ public class CustomerImportRepository {
       String secondaryPhoneDigits,
       boolean archived) {}
 
+  public record ContactKey(String normalizedName, String phoneDigits) {}
+
   private record NamedRow(long id, String name, String phone, String secondary, boolean archived) {}
 
   private record MergeRoot(long startId, long rootId, boolean archived) {}
@@ -34,21 +36,26 @@ public class CustomerImportRepository {
     this.jdbcClient = jdbcClient;
   }
 
-  public List<MatchRow> findMatchCandidates(long officeId, Collection<String> normalizedNames) {
+  public List<MatchRow> findMatchCandidates(
+      long officeId, Collection<String> normalizedNames, int perNameLimit) {
     if (normalizedNames.isEmpty()) {
       return List.of();
     }
     return jdbcClient
         .sql(
-            "SELECT c.id, lower(regexp_replace(c.name, '\\s+', '', 'g')),"
-                + " regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g'),"
-                + " regexp_replace(coalesce(c.secondary_phone, ''), '\\D', '', 'g')"
-                + " FROM customer c WHERE c.office_id = :officeId AND c.deleted_at IS NULL"
-                + " AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id"
-                + " = c.id) AND lower(regexp_replace(c.name, '\\s+', '', 'g')) IN (:names)"
-                + " ORDER BY c.id")
+            "SELECT ranked.id, ranked.name_key, ranked.phone_digits, ranked.secondary_digits FROM"
+                + " (SELECT c.id, lower(regexp_replace(c.name, '\\s+', '', 'g')) AS name_key,"
+                + " regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g') AS phone_digits,"
+                + " regexp_replace(coalesce(c.secondary_phone, ''), '\\D', '', 'g') AS"
+                + " secondary_digits, row_number() OVER (PARTITION BY lower(regexp_replace(c.name,"
+                + " '\\s+', '', 'g')) ORDER BY c.id) AS name_rank FROM customer c WHERE"
+                + " c.office_id = :officeId AND c.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM"
+                + " customer_merge_log l WHERE l.merged_customer_id = c.id) AND"
+                + " lower(regexp_replace(c.name, '\\s+', '', 'g')) IN (:names)) ranked WHERE"
+                + " ranked.name_rank <= :perNameLimit ORDER BY ranked.id")
         .param("officeId", officeId)
         .param("names", normalizedNames)
+        .param("perNameLimit", perNameLimit)
         .query(
             (rs, rowNum) ->
                 new MatchRow(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4)))
@@ -56,10 +63,12 @@ public class CustomerImportRepository {
   }
 
   public List<ExistingMatchRow> findExistingMatches(
-      long officeId, Collection<String> normalizedNames) {
-    if (normalizedNames.isEmpty()) {
+      long officeId, Collection<String> normalizedNames, Collection<ContactKey> contactKeys) {
+    if (normalizedNames.isEmpty() || contactKeys.isEmpty()) {
       return List.of();
     }
+    String[] keyNames = contactKeys.stream().map(ContactKey::normalizedName).toArray(String[]::new);
+    String[] keyPhones = contactKeys.stream().map(ContactKey::phoneDigits).toArray(String[]::new);
     List<NamedRow> rows =
         jdbcClient
             .sql(
@@ -68,9 +77,16 @@ public class CustomerImportRepository {
                     + " regexp_replace(coalesce(c.secondary_phone, ''), '\\D', '', 'g'),"
                     + " c.deleted_at IS NOT NULL FROM customer c WHERE c.office_id = :officeId"
                     + " AND lower(regexp_replace(c.name, '\\s+', '', 'g')) IN (:names)"
+                    + " AND EXISTS (SELECT 1 FROM unnest(CAST(:keyNames AS text[]),"
+                    + " CAST(:keyPhones AS text[])) AS k(name_key, phone_digits) WHERE k.name_key ="
+                    + " lower(regexp_replace(c.name, '\\s+', '', 'g')) AND k.phone_digits IN"
+                    + " (regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g'),"
+                    + " regexp_replace(coalesce(c.secondary_phone, ''), '\\D', '', 'g')))"
                     + " ORDER BY c.id")
             .param("officeId", officeId)
             .param("names", normalizedNames)
+            .param("keyNames", keyNames)
+            .param("keyPhones", keyPhones)
             .query(
                 (rs, rowNum) ->
                     new NamedRow(
