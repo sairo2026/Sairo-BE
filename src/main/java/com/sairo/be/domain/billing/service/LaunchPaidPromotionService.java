@@ -43,6 +43,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -55,6 +56,7 @@ import tools.jackson.databind.ObjectMapper;
  * 출시 유료 프로모션 신청·동의 흐름이다. 금액과 일정은 모두 서버가 정한다. 첫 할인 결제는 대표가 기존 첫 결제 요청 API로 직접 승인하고, 결제 성공과 혜택 기록은 결제
  * 반영 트랜잭션에서 함께 일어난다({@link LaunchPaidPromotionBenefits}).
  */
+@Slf4j
 @Profile("!migrate")
 @Service
 public class LaunchPaidPromotionService {
@@ -340,11 +342,16 @@ public class LaunchPaidPromotionService {
     return acknowledged(refundTermsAcknowledged) ? REFUND_TERMS_ACK_CODE : null;
   }
 
-  private static boolean hasCardLabels(BillingCustomer customer) {
-    return customer.getCardIssuer() != null
-        && !customer.getCardIssuer().isBlank()
-        && customer.getCardLast4() != null
-        && !customer.getCardLast4().isBlank();
+  private static boolean hasCardLast4(BillingCustomer customer) {
+    return customer.getCardLast4() != null && !customer.getCardLast4().isBlank();
+  }
+
+  private static boolean blank(String value) {
+    return value == null || value.isBlank();
+  }
+
+  private static boolean firstPurchaseFreeMonthsSupported(StoredContract contract) {
+    return contract.freeMonths() == LaunchPromotionStatementV2.FIRST_PURCHASE_V2_FREE_MONTHS;
   }
 
   private static Instant previewFirstNormalChargeAt(Instant now, int freeMonths) {
@@ -633,8 +640,16 @@ public class LaunchPaidPromotionService {
     if (v2Checks && !acknowledged(request.refundTermsAcknowledged())) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
-    if (v2Checks && !hasCardLabels(customer)) {
+    if (v2Checks && !hasCardLast4(customer)) {
       throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
+    }
+    if (firstPurchaseV2 && !firstPurchaseFreeMonthsSupported(contract)) {
+      log.error(
+          "최초 구매 동의 V2 문구는 무료 개월이 {}개월인 계약만 만들 수 있습니다. contractId={} freeMonths={}",
+          LaunchPromotionStatementV2.FIRST_PURCHASE_V2_FREE_MONTHS,
+          contract.contractId(),
+          contract.freeMonths());
+      throw new BusinessException(ErrorCode.INTERNAL_ERROR);
     }
     String statement;
     if (renewalV2) {
@@ -784,7 +799,7 @@ public class LaunchPaidPromotionService {
     if (renewalStatement && statementV2) {
       statement =
           readyCard
-              .filter(LaunchPaidPromotionService::hasCardLabels)
+              .filter(LaunchPaidPromotionService::hasCardLast4)
               .map(
                   card ->
                       renewalConsentStatementV2(
@@ -799,7 +814,8 @@ public class LaunchPaidPromotionService {
     } else if (firstPurchaseV2) {
       statement =
           readyCard
-              .filter(LaunchPaidPromotionService::hasCardLabels)
+              .filter(card -> firstPurchaseFreeMonthsSupported(contract))
+              .filter(LaunchPaidPromotionService::hasCardLast4)
               .map(
                   card ->
                       consentStatementV2(
@@ -1261,12 +1277,15 @@ public class LaunchPaidPromotionService {
       String cardIssuer,
       String cardLast4,
       Instant firstNormalChargeAt) {
+    if (!firstPurchaseFreeMonthsSupported(contract)) {
+      throw new IllegalStateException("first purchase consent V2 requires 3 free months");
+    }
     return LaunchPromotionStatementV2.render(
-        LaunchPromotionStatementV2.FIRST_PURCHASE_CONSENT_V2_TEMPLATE,
+        LaunchPromotionStatementV2.firstPurchaseTemplate(!blank(cardIssuer)),
         Map.ofEntries(
             Map.entry("요금제명", contract.planName()),
             Map.entry("정원", String.valueOf(contract.memberLimit())),
-            Map.entry("카드사", cardIssuer),
+            Map.entry("카드사", blank(cardIssuer) ? "" : cardIssuer),
             Map.entry("끝 4자리", cardLast4),
             Map.entry("첫 결제 금액", won(contract.firstPaymentAmountWon())),
             Map.entry("첫 결제 VAT", won(contract.firstPaymentVatAmountWon())),
@@ -1390,7 +1409,7 @@ public class LaunchPaidPromotionService {
     ZonedDateTime deadline = toDisplay(contract.freePeriodEndsAt());
     long previousAmount = contract.freeMonths() == 0 ? contract.firstPaymentAmountWon() : 0L;
     return LaunchPromotionStatementV2.render(
-        LaunchPromotionStatementV2.RENEWAL_CONVERSION_CONSENT_V2_TEMPLATE,
+        LaunchPromotionStatementV2.renewalTemplate(!blank(cardIssuer)),
         Map.ofEntries(
             Map.entry("요금제명", contract.planName()),
             Map.entry("정원", String.valueOf(contract.memberLimit())),
@@ -1399,7 +1418,7 @@ public class LaunchPaidPromotionService {
             Map.entry("직전 이용료", won(previousAmount)),
             Map.entry("정상가", won(contract.monthlyAmountWon())),
             Map.entry("정상가 VAT", won(contract.vatAmountWon())),
-            Map.entry("카드사", cardIssuer),
+            Map.entry("카드사", blank(cardIssuer) ? "" : cardIssuer),
             Map.entry("끝 4자리", cardLast4),
             Map.entry("해지·환불 고지", CANCELLATION_REFUND_NOTICE),
             Map.entry("약관 버전", termsVersion),

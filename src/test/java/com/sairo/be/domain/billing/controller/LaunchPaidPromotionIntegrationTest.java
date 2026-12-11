@@ -592,7 +592,75 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void aV2FirstPurchaseConsentIsRefusedWhenTheRegisteredCardHasNoIssuerOrLastFourDigits() {
+  void aV2FirstPurchaseConsentIsNeverBuiltForAPolicyWithoutThreeFreeMonths() {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS),
+        Instant.parse("2029-01-01T00:00:00Z"),
+        null,
+        null,
+        0);
+    publishPrices();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    Offer offer = v2.status(principal, PlanCode.PERSONAL).offer();
+    assertThat(offer.statement()).contains("첫 유료 1개월이 끝나면 이어서").doesNotContain("0개월");
+    txContract(v2, principal, contractRequest(offer, true), "zero-month-contract");
+
+    PromotionStatus ready = v2.status(principal, null);
+    assertThat(ready.consent().statement()).isNull();
+    assertThat(ready.consent().statementHash()).isNull();
+    assertBusiness(
+        () ->
+            txConsent(
+                v2,
+                principal,
+                new ConsentRequest(
+                    ready.contract().contractId(),
+                    ready.consent().termsVersion(),
+                    ready.contract().monthlyAmountWon(),
+                    ready.contract().firstPaymentAmountWon(),
+                    "x",
+                    true,
+                    true),
+                "zero-month-consent"),
+        ErrorCode.INTERNAL_ERROR);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
+  }
+
+  @Test
+  void aV2FirstPurchaseConsentWithoutAnIssuerNameUsesTheRegisteredCardWording() {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    txContract(
+        v2,
+        principal,
+        contractRequest(v2.status(principal, PlanCode.PERSONAL).offer(), true),
+        "no-issuer-contract");
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET card_issuer = NULL WHERE office_id = ?", office.officeId());
+
+    PromotionStatus ready = v2.status(principal, null);
+    assertThat(ready.consent().statement()).contains("등록된 카드 끝 4자리 1234로");
+    assertThat(txConsent(v2, principal, consentRequest(ready, true), "no-issuer-consent").state())
+        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_flat_rate_paid_consent WHERE office_id = ?"
+                    + " AND statement_version = 'LAUNCH_PAID_PROMOTION_CONSENT_V2'"
+                    + " AND position('등록된 카드 끝 4자리 1234로' IN statement_text) > 0"
+                    + " AND statement_hash = ?",
+                office.officeId(),
+                ready.consent().statementHash()))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void aV2FirstPurchaseConsentIsRefusedWhenTheRegisteredCardHasNoLastFourDigits() {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
     publishPrices();
@@ -603,13 +671,13 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         v2, principal, contractRequest(v2.status(principal, PlanCode.PERSONAL).offer(), true), "k");
     PromotionStatus ready = v2.status(principal, null);
     jdbcTemplate.update(
-        "UPDATE billing_customer SET card_issuer = NULL WHERE office_id = ?", office.officeId());
+        "UPDATE billing_customer SET card_last4 = NULL WHERE office_id = ?", office.officeId());
 
-    PromotionStatus withoutIssuer = v2.status(principal, null);
-    assertThat(withoutIssuer.consent().statement()).isNull();
-    assertThat(withoutIssuer.consent().statementHash()).isNull();
+    PromotionStatus withoutLast4 = v2.status(principal, null);
+    assertThat(withoutLast4.consent().statement()).isNull();
+    assertThat(withoutLast4.consent().statementHash()).isNull();
     assertBusiness(
-        () -> txConsent(v2, principal, consentRequest(ready, true), "v2-no-issuer"),
+        () -> txConsent(v2, principal, consentRequest(ready, true), "v2-no-last4"),
         ErrorCode.PAYMENT_METHOD_REQUIRED);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
   }
@@ -2227,6 +2295,15 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
   private long seedPolicy(
       Instant startsAt, Instant endsAt, Integer capacity, Instant firstPaymentDeadlineAt) {
+    return seedPolicy(startsAt, endsAt, capacity, firstPaymentDeadlineAt, 3);
+  }
+
+  private long seedPolicy(
+      Instant startsAt,
+      Instant endsAt,
+      Integer capacity,
+      Instant firstPaymentDeadlineAt,
+      int freeMonths) {
     jdbcTemplate.execute(
         "ALTER TABLE billing_launch_paid_promotion_policy_revision"
             + " DISABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
@@ -2239,7 +2316,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                eligible_plan_codes, capacity, first_payment_deadline_at, exclude_special_targets,
                public_visible, public_title, public_description, evidence_reference, proposed_at,
                approved_at)
-          VALUES (?, 'SCHEDULE', now() - interval '2 days', ?, ?, 50, 3,
+          VALUES (?, 'SCHEDULE', now() - interval '2 days', ?, ?, 50, ?,
                   ARRAY['PERSONAL', 'PRO', 'BUSINESS'], ?, ?, true, true, '출시 유료 혜택',
                   '첫 달 반값, 이후 3개월 무료', ?, now(), now())
           RETURNING id
@@ -2248,6 +2325,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
           PROGRAM,
           Timestamp.from(startsAt),
           Timestamp.from(endsAt),
+          freeMonths,
           capacity,
           firstPaymentDeadlineAt == null ? null : Timestamp.from(firstPaymentDeadlineAt),
           DIRECTIVE);

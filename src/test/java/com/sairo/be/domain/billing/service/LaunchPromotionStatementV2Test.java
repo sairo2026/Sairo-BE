@@ -260,6 +260,71 @@ class LaunchPromotionStatementV2Test {
   }
 
   @Test
+  void 카드사가_없으면_최초_구매_동의는_등록된_카드_끝_4자리로_치환한다() {
+    for (String issuer : new String[] {null, "", "  "}) {
+      String statement =
+          LaunchPaidPromotionService.consentStatementV2(
+              contract(3), "1.1", issuer, "1234", FIRST_NORMAL);
+
+      assertThat(statement)
+          .contains("첫 결제를 직접 승인하면 등록된 카드 끝 4자리 1234로 19,500원")
+          .doesNotContain("null")
+          .doesNotContain("  카드")
+          .doesNotContain("{");
+    }
+    assertThat(consentV2(3)).contains("국민카드 카드 끝 4자리 1234로").doesNotContain("등록된 카드");
+  }
+
+  @Test
+  void 카드사가_없으면_전환_동의는_등록한_카드_끝_4자리만_보인다() {
+    for (String issuer : new String[] {null, "", "  "}) {
+      String statement =
+          LaunchPaidPromotionService.renewalConsentStatementV2(contract(3), "1.1", issuer, "1234");
+
+      assertThat(statement)
+          .contains("결제 수단은 등록한 카드(끝 4자리 1234)입니다.")
+          .doesNotContain("null")
+          .doesNotContain("(, ")
+          .doesNotContain("{");
+    }
+    assertThat(renewalV2()).contains("결제 수단은 등록한 카드(국민카드, 끝 4자리 1234)입니다.");
+  }
+
+  @Test
+  void 카드사_치환은_템플릿_상수와_해시를_바꾸지_않는다() {
+    String before =
+        LaunchPromotionStatementV2.templateBodySha256(
+            LaunchPromotionStatementV2.FIRST_PURCHASE_CONSENT_V2_TEMPLATE);
+    LaunchPaidPromotionService.consentStatementV2(contract(3), "1.1", null, "1234", FIRST_NORMAL);
+    LaunchPaidPromotionService.renewalConsentStatementV2(contract(3), "1.1", null, "1234");
+
+    assertThat(LaunchPromotionStatementV2.FIRST_PURCHASE_CONSENT_V2_TEMPLATE)
+        .contains("{카드사} 카드 끝 4자리 {끝 4자리}로");
+    assertThat(LaunchPromotionStatementV2.RENEWAL_CONVERSION_CONSENT_V2_TEMPLATE)
+        .contains("등록한 카드({카드사}, 끝 4자리 {끝 4자리})");
+    assertThat(
+            LaunchPromotionStatementV2.templateBodySha256(
+                LaunchPromotionStatementV2.FIRST_PURCHASE_CONSENT_V2_TEMPLATE))
+        .isEqualTo(before)
+        .isEqualTo("32113cd169069f6a986971580b5d17cf09fbf3e93f3ca48d98b1175ae02d2148");
+  }
+
+  @Test
+  void 최초_구매_동의_V2는_무료_개월이_3이_아니면_문구를_만들지_않는다() {
+    for (int freeMonths : new int[] {0, 1, 2, 4, 12}) {
+      assertThatThrownBy(() -> consentV2(freeMonths)).isInstanceOf(IllegalStateException.class);
+    }
+    assertThat(consentV2(3)).contains("이어지는 3개월은");
+  }
+
+  @Test
+  void 계약_V2의_무료_0개월_분기는_그대로_두고_0개월_문장은_최초_구매_동의에_나오지_않는다() {
+    assertThat(contractV2(0)).contains("첫 유료 1개월이 끝나면 이어서").doesNotContain("0개월");
+    assertThat(contractV2(3)).contains("이어지는 3개월은");
+    assertThat(LaunchPromotionStatementV2.FIRST_PURCHASE_V2_FREE_MONTHS).isEqualTo(3);
+  }
+
+  @Test
   void 알_수_없는_자리표시는_예외로_드러난다() {
     assertThatThrownBy(() -> LaunchPromotionStatementV2.render("{없는 값}", Map.of()))
         .isInstanceOf(IllegalStateException.class);

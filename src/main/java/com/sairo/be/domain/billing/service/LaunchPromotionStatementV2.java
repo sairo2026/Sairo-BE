@@ -111,9 +111,23 @@ final class LaunchPromotionStatementV2 {
           + RENEWAL_CONVERSION_CONSENT_V2_INSERT
           + " 구독 구매 약관 {약관 버전}에 동의합니다.";
 
+  static final int FIRST_PURCHASE_V2_FREE_MONTHS = 3;
+
   private static final Pattern PLACEHOLDER = Pattern.compile("\\{([^{}]+)\\}");
 
   private LaunchPromotionStatementV2() {}
+
+  static String firstPurchaseTemplate(boolean hasCardIssuer) {
+    return hasCardIssuer
+        ? FIRST_PURCHASE_CONSENT_V2_TEMPLATE
+        : FIRST_PURCHASE_CONSENT_V2_TEMPLATE.replace("{카드사} 카드", "등록된 카드");
+  }
+
+  static String renewalTemplate(boolean hasCardIssuer) {
+    return hasCardIssuer
+        ? RENEWAL_CONVERSION_CONSENT_V2_TEMPLATE
+        : RENEWAL_CONVERSION_CONSENT_V2_TEMPLATE.replace("({카드사}, 끝 4자리", "(끝 4자리");
+  }
 
   static String render(String template, Map<String, String> values) {
     Matcher matcher = PLACEHOLDER.matcher(template);
