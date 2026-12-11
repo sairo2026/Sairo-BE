@@ -146,6 +146,25 @@ class BlockedChargingTest {
   }
 
   @Test
+  void scheduledChargeJobsStayClosedWhileOnlyTestOfficesAreOpen() {
+    LiveChargingGuard guard =
+        new LiveChargingGuard(properties(true), "", "live_sk_example", CLOCK, false, List.of(4L));
+    BillingJobService service = jobService(guard);
+
+    service.runFirstCharges(NOW);
+    service.runRenewals(NOW);
+    service.runRetries(NOW);
+    service.runDelinquency(NOW);
+    service.runPrePaymentExpiry(NOW);
+    service.runLaunchRenewalNotices(NOW);
+
+    assertThat(service.rerunWork("billing-first-charge", "first:4:100", NOW)).isEmpty();
+    assertThat(service.rerunWork("billing-renewal", "renewal:4:100", NOW)).isEmpty();
+    assertThat(service.rerunWork("billing-retry", "retry:4:100", NOW)).isEmpty();
+    assertNoRepositoryOrGatewayUse();
+  }
+
+  @Test
   void rerunWorkIsEmptyWhileBlocked() {
     BillingJobService service = jobService(liveGuard(false));
 

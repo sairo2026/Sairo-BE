@@ -65,6 +65,9 @@ public class LiveChargingGuard {
     if (!canCharge()) {
       log.warn("라이브 결제 키가 설정되어 있으나 청구 시작 스위치가 꺼져 있어 모든 실결제가 차단됩니다.");
     }
+    if (canCharge() && !canRunScheduledCharges()) {
+      log.warn("라이브 결제 키가 설정되어 있고 전체 개방 전이라 자동 청구 배치는 닫혀 있고 수동 결제만 허용됩니다.");
+    }
   }
 
   public boolean canCharge() {
