@@ -20,9 +20,7 @@ public final class OpsInternalTestRequests {
       @Schema(
               description = "주석 대상 종류",
               allowableValues = {"INVOICE", "REFUND"})
-          @NotBlank
-          @Pattern(regexp = "INVOICE|REFUND")
-          String targetType,
+          @NotBlank @Pattern(regexp = "INVOICE|REFUND") String targetType,
       @Schema(description = "청구서 ID 또는 환불 신청 ID") @NotNull Long targetId,
       @Schema(description = "주석 내용") @NotBlank @PlainText(max = 500) String note) {}
 }
