@@ -575,6 +575,22 @@ class OfficeMemberIntegrationTest extends OpsIntegrationTestBase {
   }
 
   @Test
+  void 운영자_최종_승인은_재인증이_없거나_만료되면_STEP_UP_REQUIRED이고_이전_상태는_그대로다() throws Exception {
+    var agent = staffIn(OfficeMembershipRole.AGENT);
+    long id = transferTo(agent);
+    post("/api/owner-transfers/" + id + "/accept", "", cookieOf(agent));
+    String before = transferStatus(id);
+    Cookie operator = operatorSession(createOperator("9001004", "김재인증", OperatorRole.REVIEW));
+    String url = "/api/ops/owner-transfers/" + id + "/approve";
+
+    assertError(post(url, "", operator), ErrorCode.STEP_UP_REQUIRED);
+    stepUp(operator);
+    expireStepUp(operator);
+    assertError(post(url, "", operator), ErrorCode.STEP_UP_REQUIRED);
+    assertThat(transferStatus(id)).isEqualTo(before);
+  }
+
+  @Test
   void 후보가_탈퇴하면_진행_중인_대표_이전은_거절_처리된다() throws Exception {
     var agent = staffIn(OfficeMembershipRole.AGENT);
     long id = transferTo(agent);
