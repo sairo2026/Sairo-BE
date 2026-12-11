@@ -9,4 +9,10 @@ public record SecurityProperties(
     String kakaoKeyHmacSecret,
     int kakaoKeyHmacVersion,
     String unsubscribeSecret,
-    String kakaoKeyEncryptionSecret) {}
+    String kakaoKeyEncryptionSecret) {
+
+  @Override
+  public String toString() {
+    return "SecurityProperties[***]";
+  }
+}

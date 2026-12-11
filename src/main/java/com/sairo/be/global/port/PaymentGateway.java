@@ -77,6 +77,11 @@ public interface PaymentGateway {
     public BillingKeyResult(String billingKey, String cardIssuer, String maskedCardNumber) {
       this(billingKey, cardIssuer, maskedCardNumber, null);
     }
+
+    @Override
+    public String toString() {
+      return "BillingKeyResult[***]";
+    }
   }
 
   record ChargeCommand(
@@ -85,7 +90,13 @@ public interface PaymentGateway {
       String orderId,
       long amount,
       String orderName,
-      String idempotencyKey) {}
+      String idempotencyKey) {
+
+    @Override
+    public String toString() {
+      return "ChargeCommand[orderId=" + orderId + ", amount=" + amount + "]";
+    }
+  }
 
   record ConfirmCommand(String paymentKey, String orderId, long amount) {}
 

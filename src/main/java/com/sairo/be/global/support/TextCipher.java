@@ -47,7 +47,7 @@ public class TextCipher {
       Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
       cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
       byte[] encrypted = cipher.doFinal(plain.getBytes(StandardCharsets.UTF_8));
-      byte[] joined = new byte[iv.length + encrypted.length];
+      byte[] joined = new byte[Math.addExact(iv.length, encrypted.length)];
       System.arraycopy(iv, 0, joined, 0, iv.length);
       System.arraycopy(encrypted, 0, joined, iv.length, encrypted.length);
       return Base64.getEncoder().encodeToString(joined);

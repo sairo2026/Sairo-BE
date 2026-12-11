@@ -199,6 +199,11 @@ public class TossPaymentGateway implements PaymentGateway {
     if (reply.status() == 200) {
       String paymentKey = reply.body().path("paymentKey").asString(null);
       if ("DONE".equals(reply.body().path("status").asString(""))) {
+        if (!matchesRequest(reply.body(), command.orderId(), command.amount())) {
+          log.warn("Toss approval response differs from the request: operation=charge");
+          return new PaymentResult(
+              PaymentStatus.VERIFYING, paymentKey, null, null, merchantId(reply.body()));
+        }
         return new PaymentResult(
             PaymentStatus.SUCCEEDED,
             paymentKey,
@@ -223,6 +228,11 @@ public class TossPaymentGateway implements PaymentGateway {
     if (reply.status() == 200) {
       String paymentKey = reply.body().path("paymentKey").asString(command.paymentKey());
       if ("DONE".equals(reply.body().path("status").asString(""))) {
+        if (!matchesRequest(reply.body(), command.orderId(), command.amount())) {
+          log.warn("Toss approval response differs from the request: operation=confirm");
+          return new PaymentResult(
+              PaymentStatus.VERIFYING, paymentKey, null, null, merchantId(reply.body()));
+        }
         return new PaymentResult(
             PaymentStatus.SUCCEEDED,
             paymentKey,
@@ -237,6 +247,15 @@ public class TossPaymentGateway implements PaymentGateway {
       return inquire(command.orderId());
     }
     return failureOrVerifying("confirm", reply, command.paymentKey());
+  }
+
+  private static boolean matchesRequest(JsonNode body, String orderId, long amount) {
+    JsonNode responseOrderId = body.path("orderId");
+    if (responseOrderId.isString() && !responseOrderId.asString().equals(orderId)) {
+      return false;
+    }
+    JsonNode totalAmount = body.path("totalAmount");
+    return !totalAmount.isNumber() || totalAmount.asLong() == amount;
   }
 
   @Override

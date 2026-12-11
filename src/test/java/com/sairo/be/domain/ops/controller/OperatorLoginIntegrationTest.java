@@ -166,6 +166,21 @@ class OperatorLoginIntegrationTest extends OpsIntegrationTestBase {
   }
 
   @Test
+  void 이미_쓴_코드는_같은_구간_안에서_다시_쓸_수_없다() throws Exception {
+    var operator = createOperator(KAKAO_ID, "김운영", OperatorRole.OPS);
+    String code = otp(operator);
+
+    assertThat(verify(pendingCookie(KAKAO_ID), code).getResponse().getStatus()).isEqualTo(200);
+    assertError(
+        mockMvc.perform(
+            jsonPost(
+                "/api/ops/auth/mfa/verify",
+                "{\"otpCode\":\"" + code + "\"}",
+                pendingCookie(KAKAO_ID))),
+        ErrorCode.MFA_CODE_INVALID);
+  }
+
+  @Test
   void 틀린_코드는_401이고_5번_연속_틀리면_잠겨_429이며_잠금_중에는_맞아도_거절된다() throws Exception {
     var operator = createOperator(KAKAO_ID, "김운영", OperatorRole.OPS);
     Cookie pending = pendingCookie(KAKAO_ID);
