@@ -207,8 +207,8 @@ class NotificationDeliveryServiceTest {
     service.deliverDue();
 
     verify(repository).markTerminal(7L, "FAILED", 1, NOW, "MessageRejectedException");
+    verify(repository).recordAbandoned(7L, NOW, "DELIVERY_REJECTED");
     verify(repository, never()).markRetry(any(), anyInt(), any(), any(), any());
-    verify(repository, never()).recordAbandoned(any(), any(), any());
   }
 
   @Test
@@ -221,6 +221,17 @@ class NotificationDeliveryServiceTest {
     service.deliverDue();
 
     verify(repository).markRetry(7L, 1, NOW, NOW.plus(Duration.ofMinutes(5)), "SES_429");
+  }
+
+  @Test
+  void 행_임대는_스케줄러_잠금_최대_유지_시간보다_길다() throws Exception {
+    var lock =
+        NotificationDeliveryScheduler.class
+            .getMethod("run")
+            .getAnnotation(net.javacrumbs.shedlock.spring.annotation.SchedulerLock.class);
+
+    assertThat(NotificationDeliveryRepository.CLAIM_LEASE)
+        .isGreaterThan(Duration.parse(lock.lockAtMostFor()));
   }
 
   @Test

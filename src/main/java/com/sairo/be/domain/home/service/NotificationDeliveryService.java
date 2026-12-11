@@ -127,6 +127,7 @@ public class NotificationDeliveryService {
     String code = errorCode(e);
     if (e instanceof MailDeliveryException delivery && delivery.isPermanent()) {
       repository.markTerminal(row.id(), "FAILED", attempt, now, code);
+      repository.recordAbandoned(row.id(), now, "DELIVERY_REJECTED");
       return;
     }
     Optional<Duration> delay = delayAfterFailure(attempt);

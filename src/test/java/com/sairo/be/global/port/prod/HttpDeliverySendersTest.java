@@ -185,4 +185,15 @@ class HttpDeliverySendersTest {
                 () -> sender.send(new MailMessage("to@example.test", "제목", "본문")))
             .isPermanent());
   }
+
+  @Test
+  void resendKeyRevokedResponsesAreTransientSoRetryAndAlertStay() {
+    for (int revoked : new int[] {401, 403}) {
+      MailDeliveryException failure = ResendMailSender.classify(revoked);
+      assertFalse(failure.isPermanent(), "status " + revoked);
+      assertEquals("RESEND_" + revoked, failure.code());
+    }
+    assertTrue(ResendMailSender.classify(400).isPermanent());
+    assertTrue(ResendMailSender.classify(422).isPermanent());
+  }
 }

@@ -82,7 +82,13 @@ class ResendMailSender implements MailSender {
   }
 
   static MailDeliveryException classify(int status) {
-    boolean retryable = status == 408 || status == 409 || status == 425 || status == 429;
+    boolean retryable =
+        status == 401
+            || status == 403
+            || status == 408
+            || status == 409
+            || status == 425
+            || status == 429;
     boolean permanent = status / 100 == 4 && !retryable;
     return new MailDeliveryException(permanent, true, "RESEND_" + status);
   }

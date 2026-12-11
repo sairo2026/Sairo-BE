@@ -284,7 +284,11 @@ AUTH_KAKAO_KEY_HMAC_SECRET=$(jq -r .authKakaoKeyHmacSecret <<<"${APP_SECRETS_JSO
 AUTH_UNSUBSCRIBE_SECRET=$(jq -r .authUnsubscribeSecret <<<"${APP_SECRETS_JSON}")
 AUTH_KAKAO_KEY_ENCRYPTION_SECRET=$(jq -r .authKakaoKeyEncryptionSecret <<<"${APP_SECRETS_JSON}")
 BILLING_KEY_ENCRYPTION_SECRET=$(jq -r .billingKeyEncryptionSecret <<<"${APP_SECRETS_JSON}")
-SAIRO_MAIL_PROVIDER=$(jq -r '.mailProvider // "ses" | tostring' <<<"${APP_SECRETS_JSON}")
+if ! jq -e 'has("mailProvider")' <<<"${APP_SECRETS_JSON}" >/dev/null; then
+  echo "[deploy] mailProvider is required in the app secret (ses or resend)" >&2
+  exit 1
+fi
+SAIRO_MAIL_PROVIDER=$(jq -r '.mailProvider | tostring' <<<"${APP_SECRETS_JSON}")
 SAIRO_MAIL_SES_CONFIGURATION_SET=$(jq -r '.mailSesConfigurationSet // "sairo-transactional" | tostring' <<<"${APP_SECRETS_JSON}")
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
 RESEND_API_KEY=$(jq -r '.resendApiKey // ""' <<<"${APP_SECRETS_JSON}")

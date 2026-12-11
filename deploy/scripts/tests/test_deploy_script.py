@@ -210,6 +210,7 @@ APP_SECRETS = {
     "authKakaoKeyEncryptionSecret": "k",
     "billingKeyEncryptionSecret": "k",
     "redisPassword": "Zy9_-" * 8,
+    "mailProvider": "ses",
 }
 
 
@@ -914,7 +915,18 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("supportLeadNotifyEmail must be a single email address", result.stderr)
-    def test_mail_provider_defaults_to_ses_with_the_transactional_configuration_set(self):
+    def test_missing_mail_provider_key_stops_the_deploy_instead_of_defaulting(self):
+        self.set_healthy(NEW_TAG)
+        without = {k: v for k, v in APP_SECRETS.items() if k != "mailProvider"}
+        self.write_secret("sairo_be_app-secrets", without)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("mailProvider is required", result.stderr)
+        self.assertNotIn("up -d api", self.docker_log())
+
+    def test_mail_provider_ses_uses_the_transactional_configuration_set_by_default(self):
         self.set_healthy(NEW_TAG)
 
         result = self.run_deploy()

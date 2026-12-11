@@ -30,7 +30,7 @@ public class NotificationDeliveryRepository {
 
   public record SubscriptionState(String status, boolean cancellationScheduled) {}
 
-  static final Duration CLAIM_LEASE = Duration.ofMinutes(10);
+  public static final Duration CLAIM_LEASE = Duration.ofMinutes(30);
 
   private final JdbcClient jdbcClient;
 
@@ -60,7 +60,10 @@ public class NotificationDeliveryRepository {
         .update();
   }
 
-  /** 전달할 행을 한 문장으로 잡으면서 다음 시도 시각을 임대 기간만큼 미뤄 두어, 보낸 뒤 기록이 유실돼도 한 행만 다시 보내진다. */
+  /**
+   * 전달할 행을 한 문장으로 잡으면서 다음 시도 시각을 임대 기간만큼 미뤄 두어, 보낸 뒤 기록이 유실돼도 한 행만 다시 보내진다. 임대(30분)는 스케줄러 잠금 최대 유지
+   * 시간(10분)보다 길어야 느린 공급자에서 뒤쪽 행을 다른 인스턴스가 중복으로 잡지 않는다.
+   */
   public List<DueRow> claimDue(Instant now, int limit) {
     return jdbcClient
         .sql(
