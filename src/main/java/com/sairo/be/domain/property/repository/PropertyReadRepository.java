@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -40,9 +41,16 @@ public class PropertyReadRepository {
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
 
   private final JdbcClient jdbcClient;
+  private final long materializedPageLimit;
 
+  @Autowired
   public PropertyReadRepository(JdbcClient jdbcClient) {
+    this(jdbcClient, MATERIALIZED_PAGE_LIMIT);
+  }
+
+  PropertyReadRepository(JdbcClient jdbcClient, long materializedPageLimit) {
     this.jdbcClient = jdbcClient;
+    this.materializedPageLimit = materializedPageLimit;
   }
 
   public record ListFilter(
@@ -155,7 +163,7 @@ public class PropertyReadRepository {
     String order = orderBy(filter);
     // 일치 행이 적으면 모아서 정렬하고, 많으면 정렬 색인을 따라 읽어 첫 쪽에서 멈춘다.
     String pageIds =
-        total <= MATERIALIZED_PAGE_LIMIT
+        total <= materializedPageLimit
             ? "WITH hits AS MATERIALIZED (SELECT p.id, p.updated_at, p.created_at, p.name FROM"
                 + " property p"
                 + where

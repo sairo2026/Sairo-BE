@@ -973,6 +973,12 @@ class ScalePerformanceTest {
                   i -> as("/api/customers", ownerLarge).param("keyword", "가상고객 12")));
           measure(
               new Api(
+                  "mixed.large.customer.broad",
+                  "LIST",
+                  200,
+                  i -> as("/api/customers", ownerLarge).param("keyword", "가상고객 1")));
+          measure(
+              new Api(
                   "mixed.large.customer.list", "LIST", 200, i -> as("/api/customers", ownerLarge)));
           measure(
               new Api(

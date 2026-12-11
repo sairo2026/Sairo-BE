@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -38,10 +39,30 @@ public class CustomerReadRepository {
 
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
 
-  private final JdbcClient jdbcClient;
+  private static final String MERGED_ROLE_ROOTS =
+      ", merged_role_roots AS MATERIALIZED (SELECT DISTINCT cl.root_id FROM closure cl WHERE"
+          + " cl.member_id <> cl.root_id AND (EXISTS (SELECT 1 FROM customer_demand_condition d"
+          + " WHERE d.customer_id = cl.member_id) OR EXISTS (SELECT 1 FROM property_owner_occupant"
+          + " oo WHERE oo.customer_id = cl.member_id AND oo.role IN ('OWNER', 'OCCUPANT')))) ";
 
+  private final JdbcClient jdbcClient;
+  private final long materializedPageLimit;
+
+  @Autowired
   public CustomerReadRepository(JdbcClient jdbcClient) {
+    this(jdbcClient, MATERIALIZED_PAGE_LIMIT);
+  }
+
+  CustomerReadRepository(JdbcClient jdbcClient, long materializedPageLimit) {
     this.jdbcClient = jdbcClient;
+    this.materializedPageLimit = materializedPageLimit;
+  }
+
+  private static String closureWith(ListFilter filter) {
+    String role = filter.role();
+    boolean otherRole =
+        role != null && !role.equals("DEMAND") && !role.equals("OWNER") && !role.equals("OCCUPANT");
+    return otherRole ? MERGE_CLOSURE + MERGED_ROLE_ROOTS : MERGE_CLOSURE;
   }
 
   public record ListFilter(String keyword, String role, boolean archived, ListSort sort) {}
@@ -186,7 +207,7 @@ public class CustomerReadRepository {
     params.put("offset", offset);
     return jdbcClient
         .sql(
-            MERGE_CLOSURE
+            closureWith(filter)
                 + "SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
                 + " c.created_at, c.updated_at, c.version FROM customer c"
                 + where
@@ -208,7 +229,7 @@ public class CustomerReadRepository {
     String branches = keywordBranches(filter, params, "c.id, c.updated_at, c.created_at, c.name");
     Long counted =
         jdbcClient
-            .sql(MERGE_CLOSURE + "SELECT count(*) FROM (" + branches + ") hits")
+            .sql(closureWith(filter) + "SELECT count(*) FROM (" + branches + ") hits")
             .params(params)
             .query(Long.class)
             .single();
@@ -222,7 +243,7 @@ public class CustomerReadRepository {
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
     // 일치 행이 적으면 모아서 정렬하고, 많으면 정렬 색인을 따라 읽어 첫 쪽에서 멈춘다.
     String pageIds =
-        total <= MATERIALIZED_PAGE_LIMIT
+        total <= materializedPageLimit
             ? ", hits AS MATERIALIZED ("
                 + branches
                 + "), page AS (SELECT c.id FROM hits c ORDER BY "
@@ -236,7 +257,7 @@ public class CustomerReadRepository {
     List<ListRow> rows =
         jdbcClient
             .sql(
-                MERGE_CLOSURE
+                closureWith(filter)
                     + pageIds
                     + " SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
                     + " c.created_at, c.updated_at, c.version FROM page JOIN customer c ON c.id ="
@@ -266,7 +287,7 @@ public class CustomerReadRepository {
     String where = listWhere(officeId, filter, params);
     Long count =
         jdbcClient
-            .sql(MERGE_CLOSURE + "SELECT count(*) FROM customer c" + where)
+            .sql(closureWith(filter) + "SELECT count(*) FROM customer c" + where)
             .params(params)
             .query(Long.class)
             .single();
@@ -369,15 +390,7 @@ public class CustomerReadRepository {
            AND NOT EXISTS (
                SELECT 1 FROM property_owner_occupant oo WHERE oo.customer_id = c.id
                  AND oo.office_id = :officeId AND oo.role IN ('OWNER', 'OCCUPANT'))
-           AND c.id NOT IN (
-               WITH merged_role_roots AS MATERIALIZED (
-                   SELECT DISTINCT cl.root_id FROM closure cl WHERE cl.member_id <> cl.root_id
-                     AND (EXISTS (SELECT 1 FROM customer_demand_condition d
-                                   WHERE d.customer_id = cl.member_id)
-                       OR EXISTS (SELECT 1 FROM property_owner_occupant oo
-                                   WHERE oo.customer_id = cl.member_id
-                                     AND oo.role IN ('OWNER', 'OCCUPANT'))))
-               SELECT root_id FROM merged_role_roots)
+           AND c.id NOT IN (SELECT root_id FROM merged_role_roots)
           """;
     };
   }
