@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service;
 
+import com.sairo.be.domain.customer.repository.CustomerImportRepository;
 import com.sairo.be.domain.customer.service.CustomerImportService;
 import com.sairo.be.domain.migration.entity.ImportRecordLink;
 import com.sairo.be.domain.migration.entity.ImportSkipReason;
@@ -8,6 +9,7 @@ import com.sairo.be.domain.migration.repository.ImportRecordLinkRepository;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -100,19 +102,32 @@ public class ImportDuplicateClassifier {
 
   private Map<String, ExistingCustomer> loadExistingCustomers(
       Long officeId, List<NormalizedRow> rows) {
-    Set<String> names = new LinkedHashSet<>();
+    Map<String, List<CustomerImportRepository.ContactKey>> keysByName = new LinkedHashMap<>();
     for (NormalizedRow row : rows) {
-      if (row.hasError() || customerKeys(row).isEmpty()) {
+      if (row.hasError()) {
         continue;
       }
-      names.add(compact(row.values().get(ImportTargetFields.CUSTOMER_NAME)));
+      String name = compact(row.values().get(ImportTargetFields.CUSTOMER_NAME));
+      for (String field :
+          List.of(ImportTargetFields.CUSTOMER_PHONE, ImportTargetFields.CUSTOMER_SECONDARY_PHONE)) {
+        String phone = digits(row.values().get(field));
+        if (!name.isEmpty() && !phone.isEmpty()) {
+          keysByName
+              .computeIfAbsent(name, key -> new ArrayList<>())
+              .add(new CustomerImportRepository.ContactKey(name, phone));
+        }
+      }
     }
     Map<String, ExistingCustomer> existing = new HashMap<>();
-    List<String> nameList = new ArrayList<>(names);
+    List<String> nameList = new ArrayList<>(keysByName.keySet());
     for (int start = 0; start < nameList.size(); start += LOOKUP_CHUNK) {
+      List<String> chunk = nameList.subList(start, Math.min(start + LOOKUP_CHUNK, nameList.size()));
+      Set<CustomerImportRepository.ContactKey> keys = new LinkedHashSet<>();
+      for (String name : chunk) {
+        keys.addAll(keysByName.get(name));
+      }
       for (CustomerImportService.ExistingMatch match :
-          customerImportService.findExistingMatches(
-              officeId, nameList.subList(start, Math.min(start + LOOKUP_CHUNK, nameList.size())))) {
+          customerImportService.findExistingMatches(officeId, chunk, keys)) {
         for (String phone : List.of(match.phoneDigits(), match.secondaryPhoneDigits())) {
           if (!phone.isEmpty()) {
             existing.putIfAbsent(
