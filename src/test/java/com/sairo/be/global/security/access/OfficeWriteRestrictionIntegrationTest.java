@@ -140,8 +140,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "/api/customer-consultations/1", "{}");
 
   @Autowired
-  @Qualifier("requestMappingHandlerMapping")
-  private RequestMappingHandlerMapping handlerMapping;
+  @Qualifier("requestMappingHandlerMapping") private RequestMappingHandlerMapping handlerMapping;
 
   private static String taskBody(long assignee) {
     return "{\"title\":\"제한 시험\",\"assigneeMembershipId\":"
