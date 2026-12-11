@@ -66,7 +66,11 @@ for variant in "${ORDER[@]}"; do
     f | h) tweak="gin_pending_list_limit = 256" ;;
     g) tweak="gin_pending_list_limit = 64" ;;
   esac
-  if [[ "$variant" == "a" || "$variant" == "c" || "$variant" == "e" || "$variant" == "f" || "$variant" == "g" ]]; then
+  export PERF_IMPORT_DELAY_MS=3000
+  if [[ "$variant" == "w" || "$variant" == "x" ]]; then
+    export PERF_IMPORT_DELAY_MS=30000
+  fi
+  if [[ "$variant" == "a" || "$variant" == "c" || "$variant" == "e" || "$variant" == "f" || "$variant" == "g" || "$variant" == "w" ]]; then
     dir="$BASE_DIR"
     sha="$BASE_SHA"
   else

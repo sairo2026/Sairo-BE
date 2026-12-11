@@ -839,7 +839,7 @@ class ScalePerformanceTest {
                     ? workers.submit(
                         () -> {
                           Thread.currentThread().setName("perf-import");
-                          Thread.sleep(3000);
+                          Thread.sleep(intEnv("PERF_IMPORT_DELAY_MS", 3000));
                           Map<String, long[]> stages = new java.util.LinkedHashMap<>();
                           long startedAt = System.nanoTime();
                           pgStatStatementsDump("pre-import");
@@ -890,9 +890,9 @@ class ScalePerformanceTest {
                   (importTiming.finishedNanos() - importTiming.startedNanos()) / 1e9;
               PerfReport.line(
                   String.format(
-                      "- 대형 사무소 격리 CSV %d행 성공, 준비 포함 %.1f초, 혼합 HTTP 시작 약 3초 뒤 실행. 다른 사무소 HTTP는 동시"
+                      "- 대형 사무소 격리 CSV %d행 성공, 준비 포함 %.1f초, 혼합 HTTP 시작 %d밀리초 뒤 실행. 다른 사무소 HTTP는 동시"
                           + " 측정.",
-                      IMPORT_ROWS, importSeconds));
+                      IMPORT_ROWS, importSeconds, intEnv("PERF_IMPORT_DELAY_MS", 3000)));
             }
           } finally {
             workers.shutdownNow();
