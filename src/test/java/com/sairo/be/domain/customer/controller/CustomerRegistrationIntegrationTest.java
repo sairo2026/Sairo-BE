@@ -52,6 +52,43 @@ class CustomerRegistrationIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 본문에_사무소_번호와_서버_관리_값을_넣어도_저장되지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    int status =
+        mockMvc
+            .perform(
+                jsonPostAs(
+                    "/api/customers",
+                    customerBody(
+                        "주입시험",
+                        "01055556666",
+                        owner.membership().getId(),
+                        ",\"officeId\":"
+                            + other.office().getId()
+                            + ",\"version\":99,\"deletedAt\":\"2020-01-01T00:00:00Z\","
+                            + "\"createdAt\":\"2000-01-01T00:00:00Z\""),
+                    cookieOf(owner)))
+            .andReturn()
+            .getResponse()
+            .getStatus();
+
+    assertThat(status).isIn(201, 400);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM customer WHERE office_id = ?",
+                Long.class,
+                other.office().getId()))
+        .isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM customer WHERE version <> 1 OR deleted_at IS NOT NULL"
+                    + " OR created_at < now() - interval '1 day'",
+                Long.class))
+        .isZero();
+  }
+
+  @Test
   void 같은_이름과_전화번호가_있어도_자동_병합하지_않고_신규_등록한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
@@ -530,8 +567,8 @@ class CustomerRegistrationIntegrationTest extends CustomerIntegrationTestBase {
     long property = createProperty(cookie, "계약 매물", categoryIdOf("OFFICETEL"));
     long open =
         jdbcTemplate.queryForObject(
-            "INSERT INTO contract (office_id, property_id, deal_type, managing_membership_id) VALUES"
-                + " (?, ?, 'SALE', ?) RETURNING id",
+            "INSERT INTO contract (office_id, property_id, deal_type, managing_membership_id)"
+                + " VALUES (?, ?, 'SALE', ?) RETURNING id",
             Long.class,
             officeId,
             property,

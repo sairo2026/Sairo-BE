@@ -22,6 +22,7 @@ import com.sairo.be.domain.ops.service.OpsIntegrationService;
 import com.sairo.be.domain.ops.service.OpsSystemJobService;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresOperatorRole;
@@ -53,14 +54,17 @@ public class OpsSystemController {
   private final OpsSystemJobService jobService;
   private final OpsIncidentService incidentService;
   private final OpsIntegrationService integrationService;
+  private final OperatorStepUpState stepUp;
 
   public OpsSystemController(
       OpsSystemJobService jobService,
       OpsIncidentService incidentService,
-      OpsIntegrationService integrationService) {
+      OpsIntegrationService integrationService,
+      OperatorStepUpState stepUp) {
     this.jobService = jobService;
     this.incidentService = incidentService;
     this.integrationService = integrationService;
+    this.stepUp = stepUp;
   }
 
   @Operation(
@@ -86,7 +90,7 @@ public class OpsSystemController {
 
   @Operation(
       summary = "시스템 작업 재실행",
-      description = "작업 종류별 역할만 한다. 실패한 실행만 원래 멱등키로 다시 실행하고 작업이 현재 상태를 다시 검사한다.")
+      description = "5분 재인증이 필요하다. 작업 종류별 역할만 한다. 실패한 실행만 원래 멱등키로 다시 실행하고 작업이 현재 상태를 다시 검사한다.")
   @PostMapping("/system-jobs/{jobName}/rerun")
   @ResponseStatus(HttpStatus.ACCEPTED)
   @RequiresOperatorRole({
@@ -98,7 +102,9 @@ public class OpsSystemController {
   public SystemJobRerunResponse rerun(
       @PathVariable String jobName,
       @Valid @RequestBody SystemJobRerunRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    stepUp.require(session);
     return jobService.rerun(principal, jobName, request.runId());
   }
 
@@ -150,8 +156,8 @@ public class OpsSystemController {
   @Operation(
       summary = "연동 설정 변경",
       description =
-          "꺼진 연동을 켜는 요청은 5분 안의 재인증이 필요하다. 운영 환경 활성화와 공급자·처리지역 변경은 계약·동의·고지 점검과 회사 정보 출시 준비가 끝나야 하고 변경한"
-              + " 운영자를 승인자로 기록한다.")
+          "꺼진 연동을 켜는 요청은 5분 안의 재인증이 필요하다. 운영 환경 활성화와 공급자·처리지역 변경은 계약·동의·고지 점검과 회사 정보 출시 준비가 끝나야 하고"
+              + " 변경한 운영자를 승인자로 기록한다.")
   @PatchMapping("/integrations/{integrationId}")
   @RequiresOperatorRole(OperatorRole.OPS)
   public IntegrationUpdateResponse updateIntegration(

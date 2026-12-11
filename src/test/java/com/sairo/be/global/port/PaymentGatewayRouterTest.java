@@ -160,6 +160,21 @@ class PaymentGatewayRouterTest {
   }
 
   @Test
+  void 기대_승인액을_알면_금액을_함께_보내는_조회를_쓰고_모르면_기존_조회를_쓴다() {
+    PaymentGateway test = gateway(TEST);
+    when(test.inquire("order-1", 39_900L))
+        .thenReturn(new PaymentResult(PaymentStatus.VERIFYING, "pay-1", null));
+    when(test.inquire("order-2"))
+        .thenReturn(new PaymentResult(PaymentStatus.SUCCEEDED, "pay-2", null));
+    PaymentGatewayRouter router = new PaymentGatewayRouter(List.of(test), false);
+
+    assertThat(router.inquire("order-1", TEST, 39_900L).status())
+        .isEqualTo(PaymentStatus.VERIFYING);
+    assertThat(router.inquire("order-2", TEST, null).status()).isEqualTo(PaymentStatus.SUCCEEDED);
+    verify(test, never()).inquire("order-1");
+  }
+
+  @Test
   void 맞는_자격증명이_없으면_조회를_보내지_않고_확인_중으로_둔다() {
     PaymentGateway test = gateway(TEST);
     PaymentGatewayRouter router = new PaymentGatewayRouter(List.of(test), false);

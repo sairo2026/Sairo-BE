@@ -5,12 +5,14 @@ import com.sairo.be.domain.ops.dto.response.OpsOwnerTransferListResponse;
 import com.sairo.be.domain.ops.service.OperatorOwnerTransferService;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresOperatorRole;
 import com.sairo.be.global.support.PageQuery;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpSession;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,9 +30,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class OperatorOwnerTransferController {
 
   private final OperatorOwnerTransferService transferService;
+  private final OperatorStepUpState stepUp;
 
-  public OperatorOwnerTransferController(OperatorOwnerTransferService transferService) {
+  public OperatorOwnerTransferController(
+      OperatorOwnerTransferService transferService, OperatorStepUpState stepUp) {
     this.transferService = transferService;
+    this.stepUp = stepUp;
   }
 
   @Operation(
@@ -46,11 +51,16 @@ public class OperatorOwnerTransferController {
     return transferService.list(status, officeId, PageQuery.of(page, size));
   }
 
-  @Operation(summary = "대표 이전 최종 승인", description = "전제 조건을 다시 확인하고 기존 대표를 소속공인중개사로, 후보를 대표로 바꾼다.")
+  @Operation(
+      summary = "대표 이전 최종 승인",
+      description = "5분 재인증이 필요하다. 전제 조건을 다시 확인하고 기존 대표를 소속공인중개사로, 후보를 대표로 바꾼다.")
   @PostMapping("/{transferId}/approve")
   @RequiresOperatorRole(OperatorRole.REVIEW)
   public OwnerTransferResponse approve(
-      @PathVariable Long transferId, @AuthenticationPrincipal OperatorPrincipal principal) {
+      @PathVariable Long transferId,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    stepUp.require(session);
     return transferService.approve(principal.operatorId(), transferId);
   }
 }

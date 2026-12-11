@@ -1,0 +1,200 @@
+name: Dynamic Security (local synthetic app)
+
+# Actions 러너 안의 합성 데이터 앱(localhost)에만 요청한다. 운영 주소는 대상이 아니다.
+# ZAP은 데몬으로 띄워 요청을 중계받아 패시브 규칙만 적용하고 능동 공격 스캔은 시작하지 않는다.
+# 요청은 GET만 보낸다. 사무소 간 격리 탐침은 다른 합성 사무소의 id로 읽기 요청만 보낸다.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/dynamic-security.yml"
+      - ".github/scripts/dynamic_security.py"
+      - ".github/scripts/tests/**"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dynamic-security-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZAP_IMAGE: ghcr.io/zaproxy/zaproxy@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c
+  PROD_PORT: "18090"
+  DEMO_PORT: "18089"
+  ZAP_PORT: "18091"
+
+jobs:
+  local-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: sairo_demo_zap
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Prove the loopback-only guard
+        run: python3 -B .github/scripts/tests/test_dynamic_security_guard.py
+
+      - name: Set up Java
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "21.0.13.1+2"
+          cache: gradle
+
+      - name: Build application jar
+        run: ./gradlew bootJar --no-daemon
+
+      - name: Prepare synthetic secrets
+        run: |
+          set -euo pipefail
+          for var in BILLING_KEY_ENCRYPTION_SECRET PUBLIC_LINK_HMAC_SECRET AUTH_TICKET_SECRET AUTH_RATE_LIMIT_HMAC_SECRET AUTH_KAKAO_KEY_HMAC_SECRET AUTH_UNSUBSCRIBE_SECRET AUTH_KAKAO_KEY_ENCRYPTION_SECRET; do
+            value="$(openssl rand -hex 32)"
+            echo "::add-mask::$value"
+            echo "$var=$value" >> "$GITHUB_ENV"
+          done
+          tokens=""
+          for persona in owner agent agent2 assistant paid-owner paid-agent ops billing; do
+            value="$(openssl rand -hex 16)"
+            echo "::add-mask::$value"
+            tokens="${tokens}${persona}=${value},"
+          done
+          echo "SAIRO_DEMO_LOGIN_TOKENS=${tokens%,}" >> "$GITHUB_ENV"
+          mkdir -p zap-out
+          chmod 777 zap-out
+
+      - name: Migrate the production-like database
+        env:
+          SPRING_PROFILES_ACTIVE: migrate
+          DB_HOST: localhost
+          DB_NAME: sairo_prod_like
+          DB_SSL_MODE: disable
+          DB_MIGRATOR_USERNAME: postgres
+          DB_MIGRATOR_PASSWORD: unused
+        run: |
+          set -euo pipefail
+          psql -U postgres -h localhost -c 'create database sairo_prod_like'
+          jar="$(find build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*-plain.jar' -print -quit)"
+          java -Xmx512m -jar "$jar"
+
+      - name: Start production-profile app and demo app
+        run: |
+          set -euo pipefail
+          jar="$(find build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*-plain.jar' -print -quit)"
+          env \
+            SPRING_PROFILES_ACTIVE=prod \
+            SERVER_ADDRESS=127.0.0.1 SERVER_PORT="$PROD_PORT" \
+            DB_HOST=localhost DB_NAME=sairo_prod_like DB_SSL_MODE=disable \
+            DB_APP_USERNAME=postgres DB_APP_PASSWORD=unused \
+            REDIS_HOST=localhost REDIS_PORT=6379 \
+            KAKAO_REDIRECT_URI_PROD=https://kauth.stub.invalid/callback \
+            KAKAO_STEP_UP_REDIRECT_URI=https://kauth.stub.invalid/step-up \
+            KAKAO_LINK_REDIRECT_URI=https://kauth.stub.invalid/link \
+            KAKAO_OPERATOR_REDIRECT_URI=https://kauth.stub.invalid/operator \
+            KAKAO_OPERATOR_INVITATION_REDIRECT_URI=https://kauth.stub.invalid/invitation \
+            SAIRO_MAIL_FROM=noreply@example.invalid \
+            SAIRO_STORAGE_BUCKET=sairo-local-synthetic \
+            SAIRO_BATCH_ENABLED=false \
+            AWS_REGION=ap-northeast-2 AWS_EC2_METADATA_DISABLED=true \
+            AWS_ACCESS_KEY_ID=synthetic AWS_SECRET_ACCESS_KEY=synthetic \
+            java -Xms64m -Xmx512m -jar "$jar" >"$RUNNER_TEMP/prod-like.log" 2>&1 &
+          env \
+            SPRING_PROFILES_ACTIVE=demo \
+            SERVER_ADDRESS=127.0.0.1 SERVER_PORT="$DEMO_PORT" \
+            SAIRO_DEMO_DB_URL=jdbc:postgresql://localhost:5432/sairo_demo_zap \
+            SAIRO_DEMO_DB_USERNAME=postgres SAIRO_DEMO_SEED_ENABLED=true \
+            REDIS_HOST=localhost REDIS_PORT=6379 \
+            SPRINGDOC_API_DOCS_ENABLED=true \
+            java -Xms64m -Xmx512m -jar "$jar" >"$RUNNER_TEMP/demo.log" 2>&1 &
+          for port in "$PROD_PORT" "$DEMO_PORT"; do
+            ok=0
+            for n in $(seq 1 90); do
+              if curl --fail --silent --max-time 2 "http://127.0.0.1:${port}/actuator/health" >/dev/null; then ok=1; break; fi
+              sleep 2
+            done
+            if [ "$ok" != 1 ]; then
+              echo "port $port did not become healthy" >&2
+              tail -60 "$RUNNER_TEMP/prod-like.log" "$RUNNER_TEMP/demo.log" >&2 || true
+              exit 1
+            fi
+          done
+          seeded=0
+          for n in $(seq 1 90); do
+            if grep -q "시연 데이터 준비 결과" "$RUNNER_TEMP/demo.log"; then seeded=1; break; fi
+            sleep 2
+          done
+          if [ "$seeded" != 1 ]; then
+            echo "demo seed did not finish" >&2
+            tail -60 "$RUNNER_TEMP/demo.log" >&2 || true
+            exit 1
+          fi
+
+      - name: Start ZAP daemon
+        run: |
+          set -euo pipefail
+          docker run -d --name zap --network host -v "$PWD/zap-out:/zap/wrk:rw" "$ZAP_IMAGE" \
+            zap.sh -daemon -host 127.0.0.1 -port "$ZAP_PORT" -config api.disablekey=true
+          for n in $(seq 1 60); do
+            if curl --fail --silent --max-time 2 "http://127.0.0.1:${ZAP_PORT}/JSON/core/view/version/"; then echo; exit 0; fi
+            sleep 3
+          done
+          docker logs zap | tail -50 >&2
+          exit 1
+
+      - name: Run passive scans and isolation probes
+        shell: bash
+        run: |
+          set +e
+          status=0
+          py="python3 -B .github/scripts/dynamic_security.py"
+          demo="http://127.0.0.1:${DEMO_PORT}"
+          prod="http://127.0.0.1:${PROD_PORT}"
+          zap="http://127.0.0.1:${ZAP_PORT}"
+          run() {
+            "$@" | tee -a "$GITHUB_STEP_SUMMARY"
+            code=${PIPESTATUS[0]}
+            if [ "$code" != 0 ]; then echo "- 실패(exit $code): $*" | tee -a "$GITHUB_STEP_SUMMARY"; status=1; fi
+          }
+          echo "## 동적 보안 점검(로컬 합성 앱)" >> "$GITHUB_STEP_SUMMARY"
+          run $py spec --target "$demo"
+          run $py closed --target "$prod" /v3/api-docs /swagger-ui/index.html /actuator/env /actuator/beans /actuator/heapdump
+          run $py unauth --target "$prod"
+          run $py scan --target "$prod" --zap "$zap" --label prod-profile-anonymous
+          run $py scan --target "$demo" --zap "$zap" --label demo-anonymous
+          for persona in owner agent assistant paid-owner ops billing; do
+            run $py scan --target "$demo" --zap "$zap" --label "demo-$persona" --persona "$persona"
+          done
+          run $py tenants --target "$demo"
+          exit $status
+
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p zap-out/logs
+          cp "$RUNNER_TEMP"/prod-like.log "$RUNNER_TEMP"/demo.log zap-out/logs/ || true
+          docker logs zap > zap-out/logs/zap.log 2>&1 || true
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dynamic-security-reports
+          path: zap-out
+          retention-days: 30

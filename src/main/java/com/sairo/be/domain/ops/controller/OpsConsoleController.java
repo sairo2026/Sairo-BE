@@ -11,6 +11,7 @@ import com.sairo.be.domain.ops.service.OpsHomeService;
 import com.sairo.be.domain.ops.service.OpsMemberService;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresOperatorRole;
@@ -18,6 +19,7 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -38,10 +40,13 @@ public class OpsConsoleController {
 
   private final OpsHomeService homeService;
   private final OpsMemberService memberService;
+  private final OperatorStepUpState stepUp;
 
-  public OpsConsoleController(OpsHomeService homeService, OpsMemberService memberService) {
+  public OpsConsoleController(
+      OpsHomeService homeService, OpsMemberService memberService, OperatorStepUpState stepUp) {
     this.homeService = homeService;
     this.memberService = memberService;
+    this.stepUp = stepUp;
   }
 
   @Operation(
@@ -120,13 +125,15 @@ public class OpsConsoleController {
 
   @Operation(
       summary = "회원 긴급 접근 중단",
-      description = "대상 세션을 즉시 끝내고 소속 사무소 대표에게 알린다. 회원 계정 상태는 바꾸지 않는다.")
+      description = "5분 재인증이 필요하다. 대상 세션을 즉시 끝내고 소속 사무소 대표에게 알린다. 회원 계정 상태는 바꾸지 않는다.")
   @PostMapping("/members/{userId}/emergency-suspend")
   @RequiresOperatorRole(OperatorRole.SECURITY_ADMIN)
   public MemberEmergencySuspendResponse emergencySuspend(
       @PathVariable Long userId,
       @Valid @RequestBody MemberEmergencySuspendRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    stepUp.require(session);
     return memberService.emergencySuspend(principal.operatorId(), userId, request);
   }
 }
