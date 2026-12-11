@@ -80,6 +80,10 @@ tasks.register('perfTest', Test) {
         includeTags 'perf'
     }
     maxHeapSize = '1g'
+    def extraJvmArgs = System.getenv('PERF_JVM_ARGS')
+    if (extraJvmArgs) {
+        jvmArgs extraJvmArgs.split(' ')
+    }
     outputs.upToDateWhen { false }
     testLogging {
         events 'failed'

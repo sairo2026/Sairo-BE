@@ -761,7 +761,11 @@ class ScalePerformanceTest {
         });
   }
 
-  private record MixedSample(String kind, String segment, int status, double milliseconds) {}
+  private record MixedSample(
+      String kind, String segment, int status, long startedNanos, double milliseconds) {}
+
+  private record MixedImportTiming(
+      long startedNanos, long finishedNanos, Map<String, long[]> stages) {}
 
   @Test
   @Order(3)
@@ -822,10 +826,37 @@ class ScalePerformanceTest {
               0,
               250,
               TimeUnit.MILLISECONDS);
+          boolean withImport = Boolean.parseBoolean(env("PERF_MIXED_IMPORT", "false"));
+          long beganEpochMillis = System.currentTimeMillis();
           long began = System.nanoTime();
+          long requestNanos;
           List<MixedSample> samples = new ArrayList<>();
-          ExecutorService workers = Executors.newFixedThreadPool(users);
+          MixedImportTiming importTiming = null;
+          ExecutorService workers = Executors.newFixedThreadPool(users + (withImport ? 1 : 0));
           try {
+            Future<MixedImportTiming> importResult =
+                withImport
+                    ? workers.submit(
+                        () -> {
+                          Thread.sleep(3000);
+                          Map<String, long[]> stages = new java.util.LinkedHashMap<>();
+                          long startedAt = System.nanoTime();
+                          pgStatStatementsDump("pre-import");
+                          PerfReport.line("- CSV 동시 작업 UTC 시작 " + Instant.now());
+                          runImport(
+                              "mixed-customer-csv",
+                              ownerLarge,
+                              "혼합부하고객.csv",
+                              csv(customerRows("MIXED-IMP-", 0, IMPORT_ROWS)),
+                              "CUSTOMER",
+                              customerMapping(),
+                              IMPORT_ROWS,
+                              stages);
+                          long finishedAt = System.nanoTime();
+                          PerfReport.line("- CSV 동시 작업 UTC 종료 " + Instant.now());
+                          return new MixedImportTiming(startedAt, finishedAt, stages);
+                        })
+                    : null;
             List<Future<List<MixedSample>>> futures = new ArrayList<>();
             for (int i = 0; i < users; i++) {
               int user = i;
@@ -850,12 +881,25 @@ class ScalePerformanceTest {
             for (var future : futures) {
               samples.addAll(future.get(6, java.util.concurrent.TimeUnit.MINUTES));
             }
+            requestNanos = System.nanoTime() - began;
+            pgStatStatementsDump("post-import-remainder");
+            if (importResult != null) {
+              importTiming = importResult.get(3, TimeUnit.MINUTES);
+              double importSeconds =
+                  (importTiming.finishedNanos() - importTiming.startedNanos()) / 1e9;
+              PerfReport.line(
+                  String.format(
+                      "- 대형 사무소 격리 CSV %d행 성공, 준비 포함 %.1f초, 혼합 HTTP 시작 약 3초 뒤 실행. 다른 사무소 HTTP는 동시"
+                          + " 측정.",
+                      IMPORT_ROWS, importSeconds));
+            }
           } finally {
             workers.shutdownNow();
             sampler.shutdownNow();
           }
 
-          double seconds = (System.nanoTime() - began) / 1e9;
+          writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
+          double seconds = requestNanos / 1e9;
           long success = samples.stream().filter(ScalePerformanceTest::mixedSucceeded).count();
           var errors =
               samples.stream()
@@ -929,6 +973,9 @@ class ScalePerformanceTest {
                     percentile(times, 0.99),
                     p95 <= 500 ? "통과" : "목표 미달"));
           }
+          if (importTiming != null) {
+            passed &= reportOverlapPhases(samples, importTiming);
+          }
           PerfReport.section("대형 사무소 키워드별 실행 계획");
           measure(
               new Api(
@@ -961,6 +1008,115 @@ class ScalePerformanceTest {
 
   private static boolean mixedSucceeded(MixedSample sample) {
     return sample.status() == (sample.kind().equals("등록") ? 201 : 200);
+  }
+
+  private static void writeMixedTimeline(
+      List<MixedSample> samples, long began, long beganEpochMillis, MixedImportTiming timing) {
+    var rows = new StringBuilder("kind,segment,status,start_ms,latency_ms\n");
+    for (MixedSample sample : samples) {
+      rows.append(sample.kind())
+          .append(',')
+          .append(sample.segment())
+          .append(',')
+          .append(sample.status())
+          .append(',')
+          .append((sample.startedNanos() - began) / 1_000_000.0)
+          .append(',')
+          .append(sample.milliseconds())
+          .append('\n');
+    }
+    PerfReport.write("mixed-http-timeline.csv", rows.toString());
+    if (timing != null) {
+      StringBuilder stages =
+          new StringBuilder("began_epoch_ms," + beganEpochMillis + "\nstage,start_ms,finish_ms\n");
+      stages
+          .append("import,")
+          .append((timing.startedNanos() - began) / 1_000_000.0)
+          .append(',')
+          .append((timing.finishedNanos() - began) / 1_000_000.0)
+          .append('\n');
+      timing
+          .stages()
+          .forEach(
+              (name, window) ->
+                  stages
+                      .append(name)
+                      .append(',')
+                      .append((window[0] - began) / 1_000_000.0)
+                      .append(',')
+                      .append((window[1] - began) / 1_000_000.0)
+                      .append('\n'));
+      PerfReport.write("mixed-import-stages.csv", stages.toString());
+    }
+  }
+
+  private static double nearestRank(List<Double> sorted, double quantile) {
+    if (sorted.isEmpty()) {
+      return Double.NaN;
+    }
+    int index = (int) Math.ceil(quantile * sorted.size()) - 1;
+    return sorted.get(Math.max(0, Math.min(sorted.size() - 1, index)));
+  }
+
+  private boolean reportOverlapPhases(List<MixedSample> samples, MixedImportTiming timing) {
+    PerfReport.section("대형 사무소 CSV 반입 겹침 구간");
+    PerfReport.line("- 구간은 요청 시작 시각 기준이며, 겹침은 반입 업로드 시작부터 실행 종료까지다. 분위수는 최근접 순위법.");
+    PerfReport.line(
+        "| 구간 | 종류 | 대상 | 요청 | 실패 | p50(ms) | p95(ms) | p99(ms) | 판정 |\n"
+            + "|---|---|---|---|---|---|---|---|---|");
+    boolean passed = true;
+    var json = new StringBuilder("[\n");
+    boolean first = true;
+    for (String phase : List.of("before", "overlap", "after")) {
+      for (String kind : List.of("목록", "검색", "홈", "등록")) {
+        for (String scope : List.of("대형", "전체")) {
+          var group =
+              samples.stream()
+                  .filter(s -> s.kind().equals(kind))
+                  .filter(s -> scope.equals("전체") || s.segment().endsWith("대형"))
+                  .filter(
+                      s -> {
+                        long at = s.startedNanos();
+                        String p =
+                            at < timing.startedNanos()
+                                ? "before"
+                                : at <= timing.finishedNanos() ? "overlap" : "after";
+                        return p.equals(phase);
+                      })
+                  .toList();
+          if (group.isEmpty()) {
+            continue;
+          }
+          long failed = group.stream().filter(s -> !mixedSucceeded(s)).count();
+          var times =
+              group.stream()
+                  .filter(ScalePerformanceTest::mixedSucceeded)
+                  .map(MixedSample::milliseconds)
+                  .sorted()
+                  .toList();
+          double p50 = nearestRank(times, 0.50);
+          double p95 = nearestRank(times, 0.95);
+          double p99 = nearestRank(times, 0.99);
+          boolean within = failed < group.size() * 0.001 && p95 <= 500 && p99 <= 1000;
+          if (phase.equals("overlap") && scope.equals("전체")) {
+            passed &= within;
+          }
+          PerfReport.line(
+              String.format(
+                  "| %s | %s | %s | %d | %d | %.1f | %.1f | %.1f | %s |",
+                  phase, kind, scope, group.size(), failed, p50, p95, p99, within ? "통과" : "미달"));
+          json.append(first ? "" : ",\n")
+              .append(
+                  String.format(
+                      "{\"phase\":\"%s\",\"kind\":\"%s\",\"scope\":\"%s\",\"requests\":%d,"
+                          + "\"errors\":%d,\"p50_ms\":%.1f,\"p95_ms\":%.1f,\"p99_ms\":%.1f}",
+                      phase, kind, scope, group.size(), failed, p50, p95, p99));
+          first = false;
+        }
+      }
+    }
+    PerfReport.write("mixed-overlap-summary.json", json.append("\n]\n").toString());
+    return passed || !Boolean.parseBoolean(env("PERF_OVERLAP_ENFORCE", "false"));
   }
 
   private MixedSample mixedRequest(
@@ -998,9 +1154,11 @@ class ScalePerformanceTest {
                   .andReturn()
                   .getResponse()
                   .getStatus();
-      return new MixedSample(kind, segment, status, (System.nanoTime() - started) / 1_000_000.0);
+      return new MixedSample(
+          kind, segment, status, started, (System.nanoTime() - started) / 1_000_000.0);
     } catch (Exception e) {
-      return new MixedSample(kind, segment, 0, (System.nanoTime() - started) / 1_000_000.0);
+      return new MixedSample(
+          kind, segment, 0, started, (System.nanoTime() - started) / 1_000_000.0);
     }
   }
 
@@ -1186,8 +1344,22 @@ class ScalePerformanceTest {
       String mapping,
       int expectedSucceeded)
       throws Exception {
+    runImport(name, cookie, fileName, content, type, mapping, expectedSucceeded, null);
+  }
+
+  private void runImport(
+      String name,
+      Cookie cookie,
+      String fileName,
+      byte[] content,
+      String type,
+      String mapping,
+      int expectedSucceeded,
+      Map<String, long[]> stages)
+      throws Exception {
     long[] batch = new long[1];
-    timedStage(
+    stage(
+        stages,
         name + ".upload",
         "파일 " + content.length / 1024 + "KB",
         () -> {
@@ -1195,7 +1367,8 @@ class ScalePerformanceTest {
           require(result, 200);
           batch[0] = AuthFlowSupport.json(result).get("batchId").longValue();
         });
-    timedStage(
+    stage(
+        stages,
         name + ".mapping-suggestion",
         "",
         () ->
@@ -1204,7 +1377,8 @@ class ScalePerformanceTest {
                     .perform(as("/api/import-batches/" + batch[0] + "/mapping-suggestion", cookie))
                     .andReturn(),
                 200));
-    timedStage(
+    stage(
+        stages,
         name + ".confirm-mapping",
         "",
         () ->
@@ -1219,7 +1393,8 @@ class ScalePerformanceTest {
                                 .cookie(cookie)))
                     .andReturn(),
                 200));
-    timedStage(
+    stage(
+        stages,
         name + ".preview-page0",
         "",
         () ->
@@ -1229,7 +1404,8 @@ class ScalePerformanceTest {
                         as("/api/import-batches/" + batch[0] + "/preview?page=0&size=100", cookie))
                     .andReturn(),
                 200));
-    timedStage(
+    stage(
+        stages,
         name + ".preview-last",
         "",
         () ->
@@ -1245,7 +1421,8 @@ class ScalePerformanceTest {
                             cookie))
                     .andReturn(),
                 200));
-    timedStage(
+    stage(
+        stages,
         name + ".execute",
         "",
         () -> {
@@ -1296,6 +1473,69 @@ class ScalePerformanceTest {
               + result.getResponse().getStatus()
               + ": "
               + abbreviate(result.getResponse().getContentAsString()));
+    }
+  }
+
+  private void stage(Map<String, long[]> stages, String name, String note, ThrowingRunnable body)
+      throws Exception {
+    if (stages == null) {
+      timedStage(name, note, body);
+      return;
+    }
+    String label = name.substring(name.indexOf('.') + 1);
+    long start = System.nanoTime();
+    try {
+      body.run();
+    } finally {
+      long end = System.nanoTime();
+      stages.put(label, new long[] {start, end});
+      PerfReport.line(
+          "| " + name + " | " + (end - start) / 1_000_000 + " | 격리 계측 없음 | " + note + " |");
+      pgStatStatementsDump(label);
+    }
+  }
+
+  private void pgStatStatementsDump(String label) {
+    if (!Boolean.parseBoolean(env("PERF_PGSS", "false"))) {
+      return;
+    }
+    try {
+      StringBuilder out =
+          new StringBuilder(
+              "calls,total_ms,mean_ms,max_ms,rows,shared_hit,shared_read,temp_written_blks,"
+                  + "wal_bytes,query\n");
+      jdbc.query(
+          "SELECT calls, total_exec_time, mean_exec_time, max_exec_time, rows,"
+              + " shared_blks_hit, shared_blks_read, temp_blks_written, wal_bytes,"
+              + " regexp_replace(left(query, 400), '\\s+', ' ', 'g') FROM pg_stat_statements"
+              + " WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())"
+              + " ORDER BY total_exec_time DESC LIMIT 40",
+          rs -> {
+            out.append(rs.getLong(1))
+                .append(',')
+                .append(String.format("%.1f", rs.getDouble(2)))
+                .append(',')
+                .append(String.format("%.2f", rs.getDouble(3)))
+                .append(',')
+                .append(String.format("%.1f", rs.getDouble(4)))
+                .append(',')
+                .append(rs.getLong(5))
+                .append(',')
+                .append(rs.getLong(6))
+                .append(',')
+                .append(rs.getLong(7))
+                .append(',')
+                .append(rs.getLong(8))
+                .append(',')
+                .append(rs.getLong(9))
+                .append(",\"")
+                .append(rs.getString(10).replace("\"", "'"))
+                .append("\"\n");
+          });
+      PerfReport.write("pgss-" + label + ".csv", out.toString());
+      jdbc.execute("SELECT pg_stat_statements_reset()");
+    } catch (RuntimeException e) {
+      PerfReport.line("- pg_stat_statements 수집 실패: " + e.getMessage());
     }
   }
 

@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+HEAD_DIR="$GITHUB_WORKSPACE"
+BASE_DIR="$RUNNER_TEMP/base-source"
+PUBLISH="$GITHUB_WORKSPACE/publish"
+mkdir -p "$PUBLISH"
+export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=""
+
+{
+  printf 'CPU %s\n' "$(nproc)"
+  free -m
+  psql -X -At -d postgres -c 'select version()'
+} > "$PUBLISH/environment.txt"
+
+psql -X -v ON_ERROR_STOP=1 -d sairo -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
+
+if [[ "$DIAGNOSTICS" == "true" ]]; then
+  psql -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
+ALTER SYSTEM SET auto_explain.log_min_duration = '300ms';
+ALTER SYSTEM SET auto_explain.log_analyze = on;
+ALTER SYSTEM SET auto_explain.log_buffers = on;
+ALTER SYSTEM SET auto_explain.log_timing = off;
+ALTER SYSTEM SET auto_explain.log_nested_statements = on;
+ALTER SYSTEM SET log_temp_files = '1MB';
+ALTER SYSTEM SET track_io_timing = on;
+SELECT pg_reload_conf();
+SQL
+fi
+
+export SPRING_DATASOURCE_USERNAME=postgres SPRING_DATASOURCE_PASSWORD=""
+export REDIS_HOST=localhost REDIS_PORT=6379
+export PERF_LARGE_PROPERTIES=200000 PERF_LARGE_CUSTOMERS=200000
+export PERF_MID_OFFICES=10 PERF_MID_PROPERTIES=10000 PERF_MID_CUSTOMERS=10000
+export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
+export PERF_ENFORCE=false PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
+export PERF_OVERLAP_ENFORCE=false
+export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo?options=-c%20statement_timeout=20000'
+export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
+
+git fetch --no-tags --depth=1 origin "$BASE_SHA"
+git worktree add --detach "$BASE_DIR" HEAD
+(cd "$BASE_DIR" && git rm -rq src/main && git checkout "$BASE_SHA" -- src/main)
+
+export PERF_RESULT_DIR="$RUNNER_TEMP/seed-result"
+(cd "$BASE_DIR" && ./gradlew perfTest --no-daemon \
+  --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish') || exit 1
+psql -X -v ON_ERROR_STOP=1 -d sairo -c 'VACUUM (ANALYZE)'
+
+IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
+for i in "${!ORDER[@]}"; do
+  psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE sairo"
+done
+
+status=0
+index=0
+for variant in "${ORDER[@]}"; do
+  index=$((index + 1))
+  if [[ "$variant" == "a" ]]; then
+    dir="$BASE_DIR"
+    sha="$BASE_SHA"
+  else
+    dir="$HEAD_DIR"
+    sha="$(git -C "$HEAD_DIR" rev-parse HEAD)"
+  fi
+  result="$PUBLISH/${index}-${variant}"
+  mkdir -p "$result"
+  printf '%s\n' "$sha" > "$result/sha.txt"
+  export PERF_RESULT_DIR="$result"
+  export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?options=-c%20statement_timeout=20000"
+  export SPRING_APPLICATION_JSON
+  printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}},"spring":{"data":{"redis":{"database":%d}}}}' "$index"
+  export PERF_PGSS=false
+  unset PERF_JVM_ARGS
+  if [[ "$DIAGNOSTICS" == "true" ]]; then
+    export PERF_PGSS=true
+    export PERF_JVM_ARGS="-XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true -Xlog:gc:file=$result/gc.log:time,uptime"
+    psql -X -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements' > /dev/null
+  fi
+  python3 "$HEAD_DIR/.github/scripts/cpu_sampler.py" "$result/cpu.csv" &
+  sampler=$!
+  started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  code=0
+  (cd "$dir" && ./gradlew perfTest --no-daemon \
+    --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.mixedActiveUsers' \
+    --tests '*ScalePerformanceTest.finish') || code=$?
+  kill "$sampler" 2>/dev/null || true
+  wait "$sampler" 2>/dev/null || true
+  printf '%s\n' "$code" > "$result/exit-code.txt"
+  if [[ "$DIAGNOSTICS" == "true" ]]; then
+    docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
+    if [[ -s "$result/profile.jfr" ]] && [[ -s "$result/mixed-import-stages.csv" ]]; then
+      python3 "$HEAD_DIR/.github/scripts/jfr_hot.py" "$result/profile.jfr" "$result/mixed-import-stages.csv" > "$result/jfr-hot.txt" 2>&1 || true
+      rm -f "$result/profile.jfr"
+    fi
+  fi
+  psql -X -d postgres -c "SELECT pg_size_pretty(pg_database_size('sairo_trial_${index}'))" > "$result/dbsize.txt" || true
+  if [[ ! -s "$result/mixed-http-timeline.csv" ]]; then
+    status=1
+  fi
+done
+
+python3 "$HEAD_DIR/.github/scripts/overlap_compare.py" "$PUBLISH" > "$PUBLISH/compare.md" || true
+cat "$PUBLISH/compare.md" >> "$GITHUB_STEP_SUMMARY" || true
+exit "$status"
