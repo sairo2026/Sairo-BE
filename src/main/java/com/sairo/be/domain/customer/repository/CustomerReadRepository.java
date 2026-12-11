@@ -276,7 +276,13 @@ public class CustomerReadRepository {
       params.put("kw", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
       String digits = filter.keyword().replaceAll("\\D", "");
       String phoneClause = "";
-      if (!digits.isEmpty()) {
+      if (digits.length() == 2 && filter.keyword().length() >= 3) {
+        params.put("digitPair", Integer.parseInt(digits));
+        phoneClause =
+            " OR customer_phone_digit_pairs(%s.phone) @> ARRAY[CAST(:digitPair AS smallint)]"
+                + " OR customer_phone_digit_pairs(%s.secondary_phone) @>"
+                + " ARRAY[CAST(:digitPair AS smallint)]";
+      } else if (!digits.isEmpty()) {
         params.put("kwDigits", "%" + digits + "%");
         phoneClause =
             " OR regexp_replace(coalesce(%s.phone, ''), '\\D', '', 'g') LIKE :kwDigits"
