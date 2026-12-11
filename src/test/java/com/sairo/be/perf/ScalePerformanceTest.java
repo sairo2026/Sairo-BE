@@ -655,12 +655,13 @@ class ScalePerformanceTest {
 
   private void explainTop(SqlRecorder.Scenario scenario, int requests) {
     int rank = 0;
+    boolean probe = scenario.name.startsWith("mixed.large.");
     for (SqlRecorder.Stat stat : scenario.byTotalTime()) {
-      if (rank >= 3) {
+      if (rank >= (probe ? 8 : 3)) {
         break;
       }
       double perRequest = stat.totalMillis() / Math.max(1, requests);
-      if (perRequest < 8 || !SqlRecorder.explainable(stat.sql)) {
+      if (perRequest < (probe ? 0.5 : 8) || !SqlRecorder.explainable(stat.sql)) {
         continue;
       }
       rank++;
