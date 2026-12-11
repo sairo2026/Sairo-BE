@@ -1484,6 +1484,14 @@ class ScalePerformanceTest {
     }
     String label = name.substring(name.indexOf('.') + 1);
     long start = System.nanoTime();
+    if (Boolean.parseBoolean(env("PERF_IMPORT_RECORDER", "false"))) {
+      try {
+        timedStage(name, note, body);
+      } finally {
+        stages.put(label, new long[] {start, System.nanoTime()});
+      }
+      return;
+    }
     try {
       body.run();
     } finally {

@@ -56,12 +56,16 @@ status=0
 index=0
 for variant in "${ORDER[@]}"; do
   index=$((index + 1))
-  if [[ "$variant" == "a" ]]; then
+  if [[ "$variant" == "a" || "$variant" == "c" ]]; then
     dir="$BASE_DIR"
     sha="$BASE_SHA"
   else
     dir="$HEAD_DIR"
     sha="$(git -C "$HEAD_DIR" rev-parse HEAD)"
+  fi
+  export PERF_IMPORT_RECORDER=false
+  if [[ "$variant" == "c" || "$variant" == "d" ]]; then
+    export PERF_IMPORT_RECORDER=true
   fi
   result="$PUBLISH/${index}-${variant}"
   mkdir -p "$result"

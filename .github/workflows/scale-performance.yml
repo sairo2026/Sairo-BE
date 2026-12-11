@@ -51,7 +51,7 @@ on:
         required: false
         default: "c2ac222087d96cafe42eb5bce74a5265684aad46"
       trial_order:
-        description: "겹침 대조 시도 순서. a는 기준 소스, b는 이 브랜치 소스"
+        description: "겹침 대조 시도 순서. a는 기준 소스, b는 이 브랜치 소스, c와 d는 각각 단계별 SQL 기록과 EXPLAIN을 켠 이전 방식 계측"
         required: false
         default: "a,b,b,a"
       diagnostics:
