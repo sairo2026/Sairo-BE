@@ -54,7 +54,7 @@ class EnterpriseLeadNotificationIntegrationTest extends DeskIntegrationTestBase 
     assertThat(notice.to()).isEqualTo("lead-desk@example.invalid");
     assertThat(notice.subject()).isEqualTo("[사이로 도입 문의] #" + leadId);
     assertThat(notice.body())
-        .contains("운영 콘솔", Long.toString(leadId))
+        .isEqualTo("새 도입 문의가 접수되었습니다. 접수 번호 " + leadId + ", 운영 화면에서 확인하세요.")
         .doesNotContain("샘플 부동산", "홍길동", "contact@example.com");
     String trackingKeyHash =
         jdbcTemplate.queryForObject(
