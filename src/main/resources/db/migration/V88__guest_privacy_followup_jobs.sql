@@ -21,3 +21,17 @@ CREATE TABLE guest_privacy_followup (
     PRIMARY KEY (intake_id, action),
     CHECK (recorded_at >= scheduled_at)
 );
+
+CREATE TABLE guest_privacy_notice_confirmation (
+    intake_id bigint,
+    action text CHECK (action IN ('LATE_REQUESTER', 'DUE_REQUESTER')),
+    operator_id bigint NOT NULL REFERENCES operator_account(id),
+    channel text NOT NULL CHECK (channel IN ('EMAIL', 'PHONE')),
+    notified_at timestamptz NOT NULL,
+    recorded_at timestamptz NOT NULL CHECK (recorded_at >= notified_at),
+    PRIMARY KEY (intake_id, action),
+    FOREIGN KEY (intake_id, action) REFERENCES guest_privacy_followup(intake_id, action)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX ix_guest_privacy_followup_request ON guest_privacy_followup(privacy_request_id);

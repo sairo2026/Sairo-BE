@@ -2,12 +2,14 @@ package com.sairo.be.domain.visit.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.ops.service.GuestPrivacyFollowupService;
+import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
@@ -321,6 +323,33 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
     lookup(receipt)
         .andExpect(jsonPath("$.followupCode").value("DUE_REQUESTER"))
         .andExpect(jsonPath("$.requestScope").doesNotExist());
+
+    long operator =
+        jdbcTemplate.queryForObject(
+            """
+        INSERT INTO operator_account
+          (kakao_provider_key, name, status, mfa_enabled, totp_secret_encrypted)
+        VALUES ('guest-notice-test-operator', '담당자', 'ACTIVE', true, 'unused-fixture') RETURNING id
+        """,
+            Long.class);
+    var pending = followup.requesterNotices(request);
+    assertThat(pending).hasSize(2).allSatisfy(notice -> assertThat(notice.notifiedAt()).isNull());
+    assertThatThrownBy(
+            () ->
+                followup.confirmRequesterNotice(
+                    operator, request, "DUE_REQUESTER", "EMAIL", now, false))
+        .isInstanceOf(BusinessException.class);
+    var confirmed =
+        followup.confirmRequesterNotice(operator, request, "DUE_REQUESTER", "EMAIL", now, true);
+    assertThat(confirmed.channel()).isEqualTo("EMAIL");
+    assertThat(
+            followup.confirmRequesterNotice(operator, request, "DUE_REQUESTER", "EMAIL", now, true))
+        .isEqualTo(confirmed);
+    assertThatThrownBy(
+            () ->
+                followup.confirmRequesterNotice(
+                    operator, request, "DUE_REQUESTER", "PHONE", now, true))
+        .isInstanceOf(BusinessException.class);
   }
 
   @Test

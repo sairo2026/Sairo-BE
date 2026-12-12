@@ -1,10 +1,15 @@
 package com.sairo.be.domain.ops.service;
 
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -18,16 +23,126 @@ public class GuestPrivacyFollowupService {
 
   private final JdbcClient jdbc;
   private final NotificationPublisher notifications;
+  private final Clock clock;
   private final boolean enabled;
 
   public GuestPrivacyFollowupService(
       JdbcClient jdbc,
       NotificationPublisher notifications,
+      Clock clock,
       @Value("${sairo.privacy.guest-followup.enabled:false}") boolean enabled) {
     this.jdbc = jdbc;
     this.notifications = notifications;
+    this.clock = clock;
     this.enabled = enabled;
   }
+
+  @Transactional(readOnly = true)
+  public List<RequesterNotice> requesterNotices(long requestId) {
+    requireEnabled();
+    return jdbc.sql(
+            """
+            SELECT f.action, f.scheduled_at, c.channel, c.notified_at, c.recorded_at
+              FROM guest_privacy_followup f
+              LEFT JOIN guest_privacy_notice_confirmation c
+                ON c.intake_id = f.intake_id AND c.action = f.action
+             WHERE f.privacy_request_id = :request
+               AND f.action IN ('LATE_REQUESTER','DUE_REQUESTER')
+             ORDER BY f.scheduled_at, f.action
+            """)
+        .param("request", requestId)
+        .query(
+            (rs, row) ->
+                new RequesterNotice(
+                    rs.getString("action"),
+                    rs.getTimestamp("scheduled_at").toInstant(),
+                    rs.getString("channel"),
+                    optionalInstant(rs.getTimestamp("notified_at")),
+                    optionalInstant(rs.getTimestamp("recorded_at"))))
+        .list();
+  }
+
+  @Transactional
+  public RequesterNotice confirmRequesterNotice(
+      long operatorId,
+      long requestId,
+      String action,
+      String channel,
+      Instant notifiedAt,
+      boolean verifiedChannel) {
+    requireEnabled();
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    Instant reported = notifiedAt.truncatedTo(ChronoUnit.MICROS);
+    if (!verifiedChannel
+        || !List.of("EMAIL", "PHONE").contains(channel)
+        || reported.isAfter(now)
+        || !List.of("LATE_REQUESTER", "DUE_REQUESTER").contains(action)) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    var eligible =
+        jdbc.sql(
+                """
+            SELECT f.intake_id, f.scheduled_at, i.contact_channel
+              FROM guest_privacy_followup f
+              JOIN legal_guest_privacy_intake i ON i.id = f.intake_id
+                   AND i.office_id = f.office_id AND i.privacy_request_id = f.privacy_request_id
+             WHERE f.privacy_request_id = :request AND f.action = :action
+               AND i.status = 'CONVERTED' AND i.verification_status = 'VERIFIED'
+               AND i.contact_encrypted IS NOT NULL
+             FOR UPDATE OF i
+            """)
+            .param("request", requestId)
+            .param("action", action)
+            .query(
+                (rs, row) ->
+                    new NoticeTarget(
+                        rs.getLong("intake_id"),
+                        rs.getTimestamp("scheduled_at").toInstant(),
+                        rs.getString("contact_channel")))
+            .optional()
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (!channel.equals(eligible.channel()) || reported.isBefore(eligible.scheduledAt())) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    jdbc.sql(
+            """
+            INSERT INTO guest_privacy_notice_confirmation
+                   (intake_id, action, operator_id, channel, notified_at, recorded_at)
+            VALUES (:intake, :action, :actor, :channel, :notified, :recorded)
+            ON CONFLICT (intake_id, action) DO NOTHING
+            """)
+        .param("intake", eligible.intakeId())
+        .param("action", action)
+        .param("actor", operatorId)
+        .param("channel", channel)
+        .param("notified", Timestamp.from(reported))
+        .param("recorded", Timestamp.from(now))
+        .update();
+    var confirmed =
+        requesterNotices(requestId).stream()
+            .filter(item -> action.equals(item.action()))
+            .findFirst()
+            .orElseThrow();
+    if (!channel.equals(confirmed.channel()) || !reported.equals(confirmed.notifiedAt())) {
+      throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+    }
+    return confirmed;
+  }
+
+  private void requireEnabled() {
+    if (!enabled) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
+  private static Instant optionalInstant(Timestamp timestamp) {
+    return timestamp == null ? null : timestamp.toInstant();
+  }
+
+  public record RequesterNotice(
+      String action, Instant scheduledAt, String channel, Instant notifiedAt, Instant recordedAt) {}
+
+  private record NoticeTarget(long intakeId, Instant scheduledAt, String channel) {}
 
   @Transactional
   public int runDue(Instant now) {
