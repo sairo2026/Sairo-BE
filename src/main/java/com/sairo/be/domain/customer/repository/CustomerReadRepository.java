@@ -237,7 +237,9 @@ public class CustomerReadRepository {
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
     String branches =
-        keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
+        String.join(
+            " UNION ALL ",
+            keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort())));
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
     KeywordPageProbe probe =
         jdbcClient
@@ -259,9 +261,9 @@ public class CustomerReadRepository {
           jdbcClient
               .sql(
                   closureWith(filter)
-                      + "SELECT count(*) FROM ("
-                      + keywordBranches(filter, params, "c.id")
-                      + ") hits")
+                      + "SELECT ("
+                      + String.join(") + (", keywordBranches(filter, params, "count(*)"))
+                      + ")")
               .params(params)
               .query(Long.class)
               .single();
@@ -348,29 +350,21 @@ public class CustomerReadRepository {
         + (filter.archived() ? " AND c.deleted_at IS NOT NULL" : " AND c.deleted_at IS NULL");
   }
 
-  private String keywordBranches(ListFilter filter, Map<String, Object> params, String columns) {
+  private List<String> keywordBranches(
+      ListFilter filter, Map<String, Object> params, String columns) {
     String base = baseWhere(filter);
     String direct = directKeyword(filter, params, "c", true);
     String scanned = directKeyword(filter, params, "c", false);
     String role = filter.role() == null ? "" : roleClause(filter.role());
-    return "SELECT "
-        + columns
-        + " FROM customer c"
-        + base
-        + " AND ("
-        + direct
-        + ")"
-        + role
-        + " UNION ALL SELECT "
-        + columns
-        + " FROM customer c"
-        + base
-        + " AND ("
-        + scanned
-        + ") IS NOT TRUE AND c.id IN ("
-        + mergedMemberRoots(filter, params)
-        + ")"
-        + role;
+    String select = "SELECT " + columns + " FROM customer c" + base + " AND (";
+    return List.of(
+        select + direct + ")" + role,
+        select
+            + scanned
+            + ") IS NOT TRUE AND c.id IN ("
+            + mergedMemberRoots(filter, params)
+            + ")"
+            + role);
   }
 
   private String mergedMemberRoots(ListFilter filter, Map<String, Object> params) {
