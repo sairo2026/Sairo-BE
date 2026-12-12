@@ -333,7 +333,6 @@ public class CustomerVisitPortalService {
 
   private void lockEmailConsent(Scope scope) {
     if (guestConsentLedger.subjectKeyConfigured()) {
-      // Keep OTP issuance and session creation ordered with this subject's consent changes.
       guestConsentLedger.lock(
           scope.officeId(),
           guestConsentLedger.subject(scope.officeId(), scope.customerId()),
