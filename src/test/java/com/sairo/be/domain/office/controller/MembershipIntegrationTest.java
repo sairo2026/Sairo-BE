@@ -17,6 +17,7 @@ import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.domain.office.service.MembershipExpiryService;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.AppUserBuilder;
@@ -56,6 +57,10 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     owner = data().approvedStaff(OfficeMembershipRole.OWNER);
     office = owner.office();
     ownerCookie = cookieOf(owner);
+    registerOffice(owner);
+  }
+
+  private void registerOffice(TestData.Staff officeOwner) {
     jdbcTemplate.update(
         "INSERT INTO office_registration (applicant_user_id, status, entity_type,"
             + " registration_authority, real_estate_license_number, business_registration_number,"
@@ -65,8 +70,8 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
             + " registration_authority, real_estate_license_number, business_registration_number,"
             + " name, representative_name, representative_phone, address, '대표', id, now()"
             + " FROM office WHERE id = ?",
-        owner.user().getId(),
-        office.getId());
+        officeOwner.user().getId(),
+        officeOwner.office().getId());
   }
 
   private TestData data() {
@@ -849,6 +854,50 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     assertError(
         post("/api/memberships/me/leave", "", plainCookie(plainUser())), ErrorCode.FORBIDDEN);
     assertError(post("/api/memberships/me/leave", ""), ErrorCode.UNAUTHENTICATED);
+  }
+
+  @Test
+  void 자진_종료한_직원은_이전_소속_권한_없이_새_사무소에_참여하고_그_대표가_승인한다() throws Exception {
+    var agent = staffIn(OfficeMembershipRole.AGENT);
+    Cookie agentCookie = cookieOf(agent);
+    var destination = data().approvedStaff(OfficeMembershipRole.OWNER);
+    registerOffice(destination);
+    var thirdOffice = data().approvedStaff(OfficeMembershipRole.OWNER);
+    registerOffice(thirdOffice);
+    String apply = "/api/offices/" + destination.office().getId() + "/memberships";
+    String otherApplication = "/api/offices/" + thirdOffice.office().getId() + "/memberships";
+
+    assertError(post(apply, AGENT_BODY, agentCookie), ErrorCode.PENDING_MEMBERSHIP_EXISTS);
+    post("/api/memberships/me/leave", "", agentCookie).andExpect(status().isNoContent());
+    mockMvc
+        .perform(get("/api/auth/context").cookie(agentCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.accessCondition").value("REMOVED"))
+        .andExpect(jsonPath("$.removalReason").value("RESIGNED"))
+        .andExpect(jsonPath("$.officeId").doesNotExist());
+
+    var application =
+        post(apply, AGENT_BODY, agentCookie)
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.status").value("PENDING"))
+            .andReturn();
+    long membershipId = AuthFlowSupport.json(application).get("membershipId").longValue();
+    String approval = "/api/memberships/" + membershipId + "/approve";
+    assertError(
+        post(otherApplication, AGENT_BODY, agentCookie), ErrorCode.PENDING_MEMBERSHIP_EXISTS);
+    assertError(post(approval, "", ownerCookie), ErrorCode.RESOURCE_NOT_FOUND);
+    post(approval, "", cookieOf(destination))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPROVED"));
+    assertError(
+        post(otherApplication, AGENT_BODY, agentCookie), ErrorCode.PENDING_MEMBERSHIP_EXISTS);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT office_id FROM office_membership WHERE user_id = ? AND status = 'APPROVED'",
+                Long.class,
+                agent.user().getId()))
+        .isEqualTo(destination.office().getId());
+    assertThat(statusOf(agent.membership().getId())).isEqualTo("REVOKED");
   }
 
   @Test

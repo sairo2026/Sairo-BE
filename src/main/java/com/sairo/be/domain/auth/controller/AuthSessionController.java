@@ -5,6 +5,7 @@ import com.sairo.be.domain.auth.dto.request.EmailVerifyRequest;
 import com.sairo.be.domain.auth.dto.request.LoginRequest;
 import com.sairo.be.domain.auth.dto.request.PhoneVerificationSendRequest;
 import com.sairo.be.domain.auth.dto.request.PhoneVerifyRequest;
+import com.sairo.be.domain.auth.dto.request.RecoveryOptionsRequest;
 import com.sairo.be.domain.auth.dto.request.SignupEmailRequest;
 import com.sairo.be.domain.auth.dto.request.SignupKakaoRequest;
 import com.sairo.be.domain.auth.dto.response.AccessConditionResponse;
@@ -214,7 +215,10 @@ public class AuthSessionController {
     return AuthMapper.toAccessCondition(accessContextService.judge(completed.userId()));
   }
 
-  @Operation(summary = "계정 복구 안내", description = "소유가 확인된 이메일 또는 휴대폰 티켓으로 기존 계정의 로그인·복구 경로를 안내한다.")
+  @Operation(
+      summary = "계정 복구 안내",
+      description = "소유가 확인된 이메일 또는 휴대폰 티켓으로 기존 계정의 로그인·복구 경로를 안내한다.",
+      deprecated = true)
   @RequiresAccess(AccessPermission.PUBLIC)
   @GetMapping("/recovery-options")
   public RecoveryOptionsResponse recoveryOptions(
@@ -223,5 +227,16 @@ public class AuthSessionController {
       HttpServletRequest httpRequest) {
     return recoveryOptionsService.find(
         verifiedEmailTicket, verifiedPhoneTicket, ClientRequestInfo.from(httpRequest).ipAddress());
+  }
+
+  @Operation(summary = "계정 복구 안내", description = "소유가 확인된 인증 티켓을 요청 본문으로 받는다.")
+  @RequiresAccess(AccessPermission.PUBLIC)
+  @PostMapping("/recovery-options")
+  public RecoveryOptionsResponse recoveryOptions(
+      @Valid @RequestBody RecoveryOptionsRequest request, HttpServletRequest httpRequest) {
+    return recoveryOptionsService.find(
+        request.verifiedEmailTicket(),
+        request.verifiedPhoneTicket(),
+        ClientRequestInfo.from(httpRequest).ipAddress());
   }
 }

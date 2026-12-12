@@ -194,6 +194,7 @@ public class CustomerVisitPortalService {
     this.guestConsentLedger = guestConsentLedger;
   }
 
+  @Transactional(isolation = Isolation.READ_COMMITTED)
   public SendResult sendCode(String linkToken, String clientIp) {
     launchAccess.require(Feature.CUSTOMER_EMAIL_VERIFICATION);
     Scope scope = scope(linkToken, clientIp, true);
@@ -204,6 +205,8 @@ public class CustomerVisitPortalService {
     String recipientKey = scope.officeId() + ":" + scope.customerId();
     rateLimiter.hit(SEND_INTERVAL, recipientKey);
     rateLimiter.hit(SEND_LINK, recipientKey);
+    lockEmailConsent(scope);
+    guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
     String code = tokens.numericCode(6);
     String key = otpKey(linkToken);
     redis.delete(key);
@@ -271,7 +274,7 @@ public class CustomerVisitPortalService {
         .orElse("방문을 조율하는 사무소");
   }
 
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
   public String verifyCode(String linkToken, String code, String clientIp) {
     Scope scope = scope(linkToken, clientIp, true);
     if (scope.email() == null) throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
@@ -279,6 +282,7 @@ public class CustomerVisitPortalService {
       throw new BusinessException(ErrorCode.TOKEN_INVALID);
     }
     rateLimiter.hit(VERIFY_IP, clientIp);
+    lockEmailConsent(scope);
     String key = otpKey(linkToken);
     Map<Object, Object> state = redis.opsForHash().entries(key);
     if (state.isEmpty()) {
@@ -325,6 +329,15 @@ public class CustomerVisitPortalService {
       throw e;
     }
     return sessionToken;
+  }
+
+  private void lockEmailConsent(Scope scope) {
+    if (guestConsentLedger.subjectKeyConfigured()) {
+      guestConsentLedger.lock(
+          scope.officeId(),
+          guestConsentLedger.subject(scope.officeId(), scope.customerId()),
+          List.of(GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION));
+    }
   }
 
   @Transactional(readOnly = true)

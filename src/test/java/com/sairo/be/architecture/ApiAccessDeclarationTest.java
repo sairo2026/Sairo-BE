@@ -2,11 +2,13 @@ package com.sairo.be.architecture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.sairo.be.SairoBeApplication;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresOperatorRole;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
@@ -21,6 +23,7 @@ import org.springframework.util.ClassUtils;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 
 /**
  * 모든 HTTP 핸들러가 접근 권한 인터셉터의 경로(/api/**) 안에 있고 경로 영역과 권한 값이 맞는지 정적으로 검사한다. 인터셉터는 /api/** 에만 걸리므로 그 밖의
@@ -60,7 +63,7 @@ class ApiAccessDeclarationTest {
     handlers = new ArrayList<>();
     for (BeanDefinition definition : scanner.findCandidateComponents(BASE)) {
       Class<?> type = ClassUtils.forName(definition.getBeanClassName(), null);
-      if (type.getName().contains(".support.") || !type.getName().contains(".domain.")) {
+      if (!isApplicationClass(type)) {
         continue;
       }
       controllerClasses.add(type);
@@ -83,11 +86,16 @@ class ApiAccessDeclarationTest {
         }
         boolean role =
             classRole || AnnotatedElementUtils.hasAnnotation(method, RequiresOperatorRole.class);
-        String verb = mapping.method().length == 0 ? "ANY" : mapping.method()[0].name();
+        List<String> verbs =
+            mapping.method().length == 0
+                ? List.of("ANY")
+                : Arrays.stream(mapping.method()).map(RequestMethod::name).toList();
         for (String base : bases) {
           for (String path : paths(mapping)) {
-            handlers.add(
-                new Handler(verb, base + path, access == null ? null : access.value(), role));
+            for (String verb : verbs) {
+              handlers.add(
+                  new Handler(verb, base + path, access == null ? null : access.value(), role));
+            }
           }
         }
       }
@@ -99,6 +107,14 @@ class ApiAccessDeclarationTest {
     return paths.length == 0 ? new String[] {""} : paths;
   }
 
+  private static boolean isApplicationClass(Class<?> type) {
+    return SairoBeApplication.class
+        .getProtectionDomain()
+        .getCodeSource()
+        .getLocation()
+        .equals(type.getProtectionDomain().getCodeSource().getLocation());
+  }
+
   private static List<Handler> where(java.util.function.Predicate<Handler> filter) {
     return handlers.stream().filter(filter).toList();
   }
@@ -107,6 +123,9 @@ class ApiAccessDeclarationTest {
   void 핸들러를_빠짐없이_찾는다() {
     assertThat(controllerClasses).hasSizeGreaterThan(50);
     assertThat(handlers).hasSizeGreaterThan(400);
+    assertThat(handlers).anyMatch(handler -> handler.path().equals("/api/enterprise-leads"));
+    assertThat(handlers)
+        .anyMatch(handler -> handler.path().equals("/api/public/launch-availability"));
   }
 
   @Test
@@ -205,8 +224,9 @@ class ApiAccessDeclarationTest {
     scanner.addIncludeFilter(new AnnotationTypeFilter(ControllerAdvice.class));
     List<String> advices = new ArrayList<>();
     for (BeanDefinition definition : scanner.findCandidateComponents(BASE)) {
-      if (!definition.getBeanClassName().contains(".support.")) {
-        advices.add(definition.getBeanClassName());
+      Class<?> type = ClassUtils.forName(definition.getBeanClassName(), null);
+      if (isApplicationClass(type)) {
+        advices.add(type.getName());
       }
     }
     assertThat(advices).containsExactly(BASE + ".global.error.GlobalExceptionHandler");

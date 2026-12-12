@@ -24,6 +24,8 @@ public interface AppUserRepository extends JpaRepository<AppUser, Long> {
 
   boolean existsByEmail(String email);
 
+  boolean existsByEmailAndAccountStatus(String email, AccountStatus accountStatus);
+
   boolean existsByEmailAndEmailVerifiedAtIsNotNullAndAccountStatus(
       String email, AccountStatus accountStatus);
 

@@ -1,5 +1,8 @@
 package com.sairo.be.global.security.access;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
+import static com.sairo.be.global.port.OfficeConsentRestriction.NEW_VISIT_LINK;
+
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
@@ -7,7 +10,6 @@ import com.sairo.be.global.port.OfficeWriteRestriction;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
@@ -55,26 +57,6 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
           .stream()
           .map(PARSER::parse)
           .toList();
-
-  public static final String CUSTOMER_DATA_SAVE = "CUSTOMER_DATA_SAVE";
-  public static final String NEW_VISIT_LINK = "NEW_VISIT_LINK";
-  public static final String CONSENT_PATH = "/api/offices/current/subprocessing-consent";
-  public static final List<String> ALLOWED_TASKS =
-      List.of(
-          "VIEW",
-          "EXPORT",
-          "RETURN",
-          "PRIVACY_REQUEST",
-          "CORRECTION",
-          "DELETION",
-          "LINK_REVOKE",
-          "LINK_REISSUE",
-          "VISIT_CANCEL",
-          "CONSENT_WITHDRAWAL",
-          "SUBSCRIPTION_BILLING",
-          "CONSENT_SCREEN",
-          "SUPPORT_INQUIRY",
-          "EXISTING_LINK_RESPONSE");
 
   private record ConsentRule(String method, PathPattern pattern, String kind) {}
 
@@ -151,15 +133,7 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
     if (restrictedPath && writeRestriction.businessDataWriteBlocked(subject.officeId())) {
       throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
     }
-    if (consentKind.isPresent()
-        && consentRestriction.customerDataWriteBlocked(subject.officeId())) {
-      throw BusinessException.withDetails(
-          ErrorCode.SUBPROCESSING_CONSENT_REQUIRED,
-          Map.of(
-              "restrictedKind", consentKind.get(),
-              "consentPath", CONSENT_PATH,
-              "allowedTasks", ALLOWED_TASKS));
-    }
+    consentKind.ifPresent(kind -> consentRestriction.requireWriteAllowed(subject.officeId(), kind));
     return true;
   }
 }

@@ -1,5 +1,6 @@
 package com.sairo.be.global.port.prod;
 
+import java.time.Duration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -25,6 +26,7 @@ class ProductionPortConfig {
 
   static ClientOverrideConfiguration sesOverrides() {
     return ClientOverrideConfiguration.builder()
+        .apiCallTimeout(Duration.ofSeconds(10))
         .retryStrategy(AwsRetryStrategy.doNotRetry())
         .build();
   }

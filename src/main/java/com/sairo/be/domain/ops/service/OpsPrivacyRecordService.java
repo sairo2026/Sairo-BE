@@ -185,14 +185,18 @@ public class OpsPrivacyRecordService {
       return new GuestPrivacyIntakeResolveResponse(
           intakeId, "CLOSED", body.verificationResult(), null, body.closeReason());
     }
+    Instant latestLegalDueAt = intake.receivedAt().plus(GUEST_LEGAL_DUE);
     Instant legalDueAt =
-        body.legalDueAt() == null
-            ? intake.receivedAt().plus(GUEST_LEGAL_DUE)
-            : body.legalDueAt().toInstant();
+        body.legalDueAt() == null ? latestLegalDueAt : body.legalDueAt().toInstant();
+    if (legalDueAt.isAfter(latestLegalDueAt)) {
+      throw OpsQueryParams.invalid(
+          "legalDueAt", FieldErrorCode.OUT_OF_RANGE, "법정 기한은 최초 접수 후 10일을 넘길 수 없습니다.");
+    }
+    Instant conversionDueAt = now.plus(GUEST_INTERNAL_DUE);
+    Instant latestInternalDueAt =
+        conversionDueAt.isBefore(legalDueAt) ? conversionDueAt : legalDueAt;
     Instant internalDueAt =
-        body.internalDueAt() == null
-            ? intake.receivedAt().plus(GUEST_INTERNAL_DUE)
-            : body.internalDueAt().toInstant();
+        body.internalDueAt() == null ? latestInternalDueAt : body.internalDueAt().toInstant();
     if (internalDueAt.isBefore(intake.receivedAt())) {
       throw OpsQueryParams.invalid(
           "internalDueAt", FieldErrorCode.OUT_OF_RANGE, "내부 기한은 접수 시각 이후여야 합니다.");
@@ -200,6 +204,10 @@ public class OpsPrivacyRecordService {
     if (internalDueAt.isAfter(legalDueAt)) {
       throw OpsQueryParams.invalid(
           "legalDueAt", FieldErrorCode.OUT_OF_RANGE, "법정 기한은 내부 기한 이후여야 합니다.");
+    }
+    if (internalDueAt.isAfter(latestInternalDueAt)) {
+      throw OpsQueryParams.invalid(
+          "internalDueAt", FieldErrorCode.OUT_OF_RANGE, "내부 기한은 정식 전환 후 7일을 넘길 수 없습니다.");
     }
     Long requestId =
         privacyRequests.receiveFromGuestIntake(

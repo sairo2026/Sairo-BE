@@ -118,7 +118,7 @@ public class GuestConsentService {
         changed = true;
       }
     }
-    if (purposes.contains(GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION)) {
+    if (changed && purposes.contains(GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION)) {
       portal.discardPendingCodes(subject.officeId(), subject.customerId());
     }
     return new Change(changed, build(subject));
