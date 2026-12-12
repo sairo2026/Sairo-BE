@@ -245,10 +245,11 @@ public class CustomerReadRepository {
                 closureWith(filter)
                     + ", hits AS MATERIALIZED ("
                     + branches
-                    + " LIMIT :probe), page AS (SELECT c.id FROM hits c ORDER BY "
+                    + " LIMIT :probe) SELECT count.total, CASE WHEN count.total < :probe THEN"
+                    + " ARRAY(SELECT c.id FROM hits c ORDER BY "
                     + order
-                    + " LIMIT :limit OFFSET :offset) SELECT (SELECT count(*) FROM hits) AS total,"
-                    + " ARRAY(SELECT id FROM page) AS ids")
+                    + " LIMIT :limit OFFSET :offset) ELSE ARRAY[]::bigint[] END AS ids"
+                    + " FROM (SELECT count(*) AS total FROM hits) count")
             .params(params)
             .query((rs, rowNum) -> KeywordPageProbe.read(rs))
             .single();

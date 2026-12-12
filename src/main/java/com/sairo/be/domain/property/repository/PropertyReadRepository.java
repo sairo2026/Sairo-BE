@@ -171,10 +171,11 @@ public class PropertyReadRepository {
                     + KeywordPageProbe.sortColumns("p", filter.sort())
                     + " FROM property p"
                     + where
-                    + " LIMIT :probe), page AS (SELECT p.id FROM hits p ORDER BY "
+                    + " LIMIT :probe) SELECT count.total, CASE WHEN count.total < :probe THEN"
+                    + " ARRAY(SELECT p.id FROM hits p ORDER BY "
                     + order
-                    + " LIMIT :limit OFFSET :offset) SELECT (SELECT count(*) FROM hits) AS total,"
-                    + " ARRAY(SELECT id FROM page) AS ids")
+                    + " LIMIT :limit OFFSET :offset) ELSE ARRAY[]::bigint[] END AS ids"
+                    + " FROM (SELECT count(*) AS total FROM hits) count")
             .params(params)
             .query((rs, rowNum) -> KeywordPageProbe.read(rs))
             .single();
