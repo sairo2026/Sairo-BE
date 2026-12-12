@@ -414,6 +414,10 @@ LAUNCH_ENV_LINES=$(jq -er '
   if allowed("publicLiveBillingEnabled") and test_office_ids("liveBillingTestOfficeIds") != ""
   then error("publicLiveBillingEnabled conflicts with liveBillingTestOfficeIds")
   else . end |
+  if allowed("privacyGuestConsentEnabled")
+     and (((.guestConsentSubjectHmacSecret // "") | tostring | gsub("\\s"; "")) == "")
+  then error("privacyGuestConsentEnabled requires guestConsentSubjectHmacSecret")
+  else . end |
   "SAIRO_LAUNCH_MEMBER_SIGNUP=\(allowed("launchMemberSignup"))",
   "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
   "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",

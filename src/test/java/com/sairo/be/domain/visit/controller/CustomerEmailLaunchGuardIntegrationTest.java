@@ -39,4 +39,27 @@ class CustomerEmailLaunchGuardIntegrationTest extends VisitIntegrationTestBase {
 
     assertThat(mailSender.sent().stream().filter(m -> EMAIL.equals(m.to())).count()).isZero();
   }
+
+  @Test
+  void 대기_중_인증번호가_없으면_인증번호_확인은_기존처럼_TOKEN_INVALID로_답한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long customerId =
+        createCustomer(cookie, "Guard QA", "010-5555-7778", owner.membership().getId());
+    jdbcTemplate.update("UPDATE customer SET email = ? WHERE id = ?", EMAIL, customerId);
+    LocalDate start = today().plusDays(10);
+    long coordinationId =
+        createCoordination(cookie, customerId, null, start, start.plusDays(3), newProperty(cookie))
+            .get("coordinationId")
+            .longValue();
+    String token = issueToken(cookie, coordinationId);
+
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/public/customer-visit-links/" + token + "/portal/verify",
+                "{\"code\":\"123456\"}",
+                null)),
+        ErrorCode.TOKEN_INVALID);
+  }
 }
