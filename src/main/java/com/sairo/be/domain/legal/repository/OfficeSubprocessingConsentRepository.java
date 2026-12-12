@@ -81,6 +81,17 @@ public class OfficeSubprocessingConsentRepository {
         .single();
   }
 
+  public Optional<java.time.LocalDate> officeCreatedDate(Long officeId) {
+    return jdbcClient
+        .sql("SELECT created_at FROM office WHERE id = :office")
+        .param("office", officeId)
+        .query(
+            (rs, i) ->
+                com.sairo.be.global.support.TimeRules.displayDate(
+                    rs.getTimestamp("created_at").toInstant()))
+        .optional();
+  }
+
   public Optional<Event> latest(Long officeId, String purposeCode) {
     return jdbcClient
         .sql(

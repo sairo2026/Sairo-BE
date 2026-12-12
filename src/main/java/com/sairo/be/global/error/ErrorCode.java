@@ -175,6 +175,7 @@ public enum ErrorCode {
   BULK_LIMIT_EXCEEDED(HttpStatus.UNPROCESSABLE_CONTENT, "일괄 적용 출입승인이 20개를 넘음"),
   FEATURE_NOT_OPEN(HttpStatus.FORBIDDEN, "현재 이용할 수 없는 기능입니다."),
   GUEST_CONSENT_REQUIRED(HttpStatus.FORBIDDEN, "이메일 인증을 사용하려면 먼저 선택 동의가 필요합니다."),
+  SUBPROCESSING_CONSENT_REQUIRED(HttpStatus.FORBIDDEN, "재위탁 필수 동의가 없어 고객 개인정보 신규 저장·수정이 제한됨"),
   RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS, "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요."),
   LOGIN_LOCKED(HttpStatus.TOO_MANY_REQUESTS, "로그인이 일시적으로 제한되었습니다. 잠시 후 다시 시도해 주세요."),
   IMPORT_QUOTA_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "데이터 이전 월 5회 한도 초과"),

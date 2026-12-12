@@ -2,10 +2,13 @@ package com.sairo.be.global.security.access;
 
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.server.PathContainer;
@@ -53,10 +56,77 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
           .map(PARSER::parse)
           .toList();
 
-  private final OfficeWriteRestriction writeRestriction;
+  public static final String CUSTOMER_DATA_SAVE = "CUSTOMER_DATA_SAVE";
+  public static final String NEW_VISIT_LINK = "NEW_VISIT_LINK";
+  public static final String CONSENT_PATH = "/api/offices/current/subprocessing-consent";
+  public static final List<String> ALLOWED_TASKS =
+      List.of(
+          "VIEW",
+          "EXPORT",
+          "RETURN",
+          "PRIVACY_REQUEST",
+          "CORRECTION",
+          "DELETION",
+          "LINK_REVOKE",
+          "LINK_REISSUE",
+          "VISIT_CANCEL",
+          "CONSENT_WITHDRAWAL",
+          "SUBSCRIPTION_BILLING",
+          "CONSENT_SCREEN",
+          "SUPPORT_INQUIRY",
+          "EXISTING_LINK_RESPONSE");
 
-  public OfficeWriteRestrictionInterceptor(OfficeWriteRestriction writeRestriction) {
+  private record ConsentRule(String method, PathPattern pattern, String kind) {}
+
+  private static ConsentRule rule(String method, String pattern, String kind) {
+    return new ConsentRule(method, PARSER.parse(pattern), kind);
+  }
+
+  private static final List<ConsentRule> CONSENT_RULES =
+      List.of(
+          rule("POST", "/api/customers", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/customers/{id}/consultations", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/customers/{id}/demand-conditions", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/customers/{id}/property-interests", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/customers/{id}/restore", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/properties/{id}/owner-occupants", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/properties/{id}/access-approvals", CUSTOMER_DATA_SAVE),
+          rule(
+              "PUT",
+              "/api/properties/{id}/access-approvals/{approvalId}/approver-conditions/proxy",
+              CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/properties/{id}/contracts", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/properties/{id}/contracts/drafts", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/contracts/{id}/renew", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/contracts/{id}/documents", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/contracts/{id}/documents/{documentId}/revision", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/import-batches", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/import-batches/{id}/execute", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/import-batches/{id}/retry-failed", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/import-support-requests", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/visit-coordinations", NEW_VISIT_LINK),
+          rule("POST", "/api/visit-coordinations/{id}/clone", NEW_VISIT_LINK),
+          rule("POST", "/api/visit-coordinations/{id}/customer-link", NEW_VISIT_LINK),
+          rule(
+              "POST",
+              "/api/properties/{id}/access-approvals/{approvalId}/approver-property-link",
+              NEW_VISIT_LINK));
+
+  private final OfficeWriteRestriction writeRestriction;
+  private final OfficeConsentRestriction consentRestriction;
+
+  public OfficeWriteRestrictionInterceptor(
+      OfficeWriteRestriction writeRestriction, OfficeConsentRestriction consentRestriction) {
     this.writeRestriction = writeRestriction;
+    this.consentRestriction = consentRestriction;
+  }
+
+  public static Optional<String> consentRestrictedKind(String method, String path) {
+    PathContainer container = PathContainer.parsePath(path);
+    return CONSENT_RULES.stream()
+        .filter(r -> r.method().equalsIgnoreCase(method) && r.pattern().matches(container))
+        .map(ConsentRule::kind)
+        .findFirst();
   }
 
   public static boolean isRestrictedPath(String method, String path) {
@@ -67,7 +137,10 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
   @Override
   public boolean preHandle(
       HttpServletRequest request, HttpServletResponse response, Object handler) {
-    if (!isRestrictedPath(request.getMethod(), request.getRequestURI())) {
+    boolean restrictedPath = isRestrictedPath(request.getMethod(), request.getRequestURI());
+    Optional<String> consentKind =
+        consentRestrictedKind(request.getMethod(), request.getRequestURI());
+    if (!restrictedPath && consentKind.isEmpty()) {
       return true;
     }
     AccessSubject subject =
@@ -75,8 +148,17 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
     if (!subject.hasApprovedMembership()) {
       return true;
     }
-    if (writeRestriction.businessDataWriteBlocked(subject.officeId())) {
+    if (restrictedPath && writeRestriction.businessDataWriteBlocked(subject.officeId())) {
       throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
+    }
+    if (consentKind.isPresent()
+        && consentRestriction.customerDataWriteBlocked(subject.officeId())) {
+      throw BusinessException.withDetails(
+          ErrorCode.SUBPROCESSING_CONSENT_REQUIRED,
+          Map.of(
+              "restrictedKind", consentKind.get(),
+              "consentPath", CONSENT_PATH,
+              "allowedTasks", ALLOWED_TASKS));
     }
     return true;
   }
