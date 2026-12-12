@@ -9,6 +9,7 @@ import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.PhoneNumbers;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.text.Normalizer;
 import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -39,6 +40,9 @@ public class ImportRowNormalizer {
   private static final Pattern DATE_PARTS =
       Pattern.compile("^(\\d{4})\\s*[-./년]\\s*(\\d{1,2})\\s*[-./월]\\s*(\\d{1,2})\\s*일?$");
   private static final Pattern DATE_COMPACT = Pattern.compile("^(\\d{4})(\\d{2})(\\d{2})$");
+  private static final Pattern PROPERTY_UNIT_SUFFIX =
+      Pattern.compile(
+          "^(.+[0-9](?:\\h*\\([^()]{1,80}\\))?)[,\\h]+([0-9０-９]{1,6})\\h*동\\h*([0-9０-９]{1,6})\\h*호(?:실)?$");
 
   private static final Map<String, Integer> MAX_LENGTH =
       Map.ofEntries(
@@ -106,6 +110,9 @@ public class ImportRowNormalizer {
           };
       values.put(field, value);
     }
+    if (type == ImportTargetType.PROPERTY) {
+      splitExplicitPropertyUnit(values, warnings);
+    }
     crossCheck(values, warnings);
     Object sourceId = sourceIdField == null ? null : values.get(sourceIdField);
     if (sourceId != null
@@ -121,6 +128,29 @@ public class ImportRowNormalizer {
     }
     return new NormalizedRow(
         values, conversions, warnings, sourceId == null ? null : sourceId.toString());
+  }
+
+  private static void splitExplicitPropertyUnit(
+      Map<String, Object> values, List<RowWarning> warnings) {
+    if (values.get(ImportTargetFields.PROPERTY_ADDRESS_DETAIL) != null
+        || !(values.get(ImportTargetFields.PROPERTY_ADDRESS) instanceof String address)) {
+      return;
+    }
+    Matcher matcher = PROPERTY_UNIT_SUFFIX.matcher(address);
+    if (matcher.matches()) {
+      String unit =
+          Normalizer.normalize(matcher.group(2), Normalizer.Form.NFKC)
+              + "동 "
+              + Normalizer.normalize(matcher.group(3), Normalizer.Form.NFKC)
+              + "호";
+      values.put(ImportTargetFields.PROPERTY_ADDRESS, matcher.group(1));
+      values.put(ImportTargetFields.PROPERTY_ADDRESS_DETAIL, unit);
+      warnings.add(
+          warning(
+              "ADDRESS_UNIT_SEPARATED",
+              ImportTargetFields.PROPERTY_ADDRESS_DETAIL,
+              "주소에 적힌 동·호를 상세 주소로 옮겼습니다."));
+    }
   }
 
   private Object text(String field, String raw, List<RowWarning> warnings) {
