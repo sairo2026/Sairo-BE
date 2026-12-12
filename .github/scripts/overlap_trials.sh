@@ -6,9 +6,15 @@ BASE_DIR="$RUNNER_TEMP/base-source"
 PUBLISH="$GITHUB_WORKSPACE/publish"
 mkdir -p "$PUBLISH"
 export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=""
+large_rows="${LARGE_ROWS:-200000}"
+if [[ ! "$large_rows" =~ ^([1-9][0-9]{0,5}|1000000)$ ]]; then
+  echo '대형 사무소 행 수는 1에서 100만 사이여야 합니다.' >&2
+  exit 1
+fi
 
 {
   printf 'CPU %s\n' "$(nproc)"
+  printf 'Large office properties and customers: %s each\n' "$large_rows"
   free -m
   psql -X -At -d postgres -c 'select version()'
 } > "$PUBLISH/environment.txt"
@@ -30,7 +36,7 @@ fi
 
 export SPRING_DATASOURCE_USERNAME=postgres SPRING_DATASOURCE_PASSWORD=""
 export REDIS_HOST=localhost REDIS_PORT=6379
-export PERF_LARGE_PROPERTIES=200000 PERF_LARGE_CUSTOMERS=200000
+export PERF_LARGE_PROPERTIES="$large_rows" PERF_LARGE_CUSTOMERS="$large_rows"
 export PERF_MID_OFFICES=10 PERF_MID_PROPERTIES=10000 PERF_MID_CUSTOMERS=10000
 export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
 export PERF_ENFORCE=false PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
