@@ -78,9 +78,11 @@ jobs:
           else
             image="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
 
+            mkdir -p build/image-context/app/build/libs
+            cp build/libs/*.jar build/image-context/app/build/libs/
             docker build \
               --pull \
-              --build-context application-artifact=./build/libs \
+              --build-context build=./build/image-context \
               --label "org.opencontainers.image.revision=${IMAGE_TAG}" \
               -t "${image}" \
               .

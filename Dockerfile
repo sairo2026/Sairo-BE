@@ -8,10 +8,6 @@ RUN chmod +x gradlew
 COPY src src
 RUN ./gradlew bootJar --no-daemon
 
-# CI supplies this context from the Gradle invocation that ran its tests.
-FROM scratch AS application-artifact
-COPY --from=build /app/build/libs/*.jar /
-
 FROM eclipse-temurin:21-jre@sha256:d77e090ae1f6970c047b443c6f0a6c1358b0426d44432bb5a7753408cd43de0d
 # Marks images whose purchase consent check accepts an earlier consent when no
 # later in-force revision requires reconsent. deploy/deploy.sh refuses images
@@ -62,7 +58,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && groupadd --system sairo \
     && useradd --system --gid sairo --no-create-home --shell /usr/sbin/nologin sairo
 WORKDIR /app
-COPY --from=application-artifact /*.jar app.jar
+COPY --from=build /app/build/libs/*.jar app.jar
 COPY deploy/db-runtime/ /app/runtime-grants/
 RUN chown sairo:sairo /app/app.jar \
     && mkdir -p /var/sairo/bootstrap \
