@@ -34,7 +34,9 @@ public class OpsPrivacyOpsRepository {
       String assignedOperatorName,
       Instant completedAt,
       String handlerType,
-      long version) {}
+      long version,
+      boolean verifiedGuestIntake,
+      Instant firstForwardedAt) {}
 
   public record EventRow(
       long id,
@@ -71,9 +73,13 @@ public class OpsPrivacyOpsRepository {
       "SELECT r.id, r.office_id, r.request_type, r.identity_status, r.status, r.received_at,"
           + " r.legal_basis, r.request_scope, r.legal_due_at, r.internal_due_at,"
           + " r.decision_reason, r.completion_evidence, r.assigned_operator_id, a.name AS"
-          + " operator_name, r.completed_at, r.handler_type, r.version FROM privacy_request r LEFT"
-          + " JOIN"
-          + " operator_account a ON a.id = r.assigned_operator_id";
+          + " operator_name, r.completed_at, r.handler_type, r.version, g.id IS NOT NULL"
+          + " AS verified_guest_intake, CASE WHEN g.id IS NOT NULL AND r.status = 'FORWARDED'"
+          + " THEN (SELECT min(e.occurred_at) FROM privacy_request_event e"
+          + " WHERE e.privacy_request_id = r.id AND e.event_type = 'FORWARD') END AS first_forwarded_at"
+          + " FROM privacy_request r LEFT JOIN operator_account a ON a.id = r.assigned_operator_id"
+          + " LEFT JOIN legal_guest_privacy_intake g ON g.privacy_request_id = r.id"
+          + " AND g.status = 'CONVERTED' AND g.verification_status = 'VERIFIED'";
 
   private final JdbcClient jdbcClient;
 
@@ -355,7 +361,9 @@ public class OpsPrivacyOpsRepository {
         rs.getString("operator_name"),
         instant(rs, "completed_at"),
         rs.getString("handler_type"),
-        rs.getLong("version"));
+        rs.getLong("version"),
+        rs.getBoolean("verified_guest_intake"),
+        instant(rs, "first_forwarded_at"));
   }
 
   private static GrantRow mapGrant(ResultSet rs, int rowNum) throws SQLException {
