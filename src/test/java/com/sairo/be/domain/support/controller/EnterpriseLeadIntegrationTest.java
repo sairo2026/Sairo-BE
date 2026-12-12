@@ -141,6 +141,19 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
                     + " FROM enterprise_lead_status_history",
                 String.class))
         .isEqualTo("RECEIVED:CUSTOMER:RECEIVED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT privacy_notice_code || ':' || privacy_notice_version || ':'"
+                    + " || privacy_notice_sha256 FROM enterprise_lead",
+                String.class))
+        .isEqualTo(
+            "ENTERPRISE_LEAD_NOTICE:1:"
+                + com.sairo.be.domain.support.service.EnterpriseLeadNotice.SHA256);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT privacy_notice_acknowledged_at IS NOT NULL FROM enterprise_lead",
+                Boolean.class))
+        .isTrue();
   }
 
   @Test

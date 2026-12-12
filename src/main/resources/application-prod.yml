@@ -46,6 +46,10 @@ sairo:
       enabled: ${SAIRO_PRIVACY_GUEST_CONSENT_ENABLED:false}
       customer-email-gate: ${SAIRO_PRIVACY_GUEST_CONSENT_CUSTOMER_EMAIL_GATE:false}
       subject-hmac-secret: ${SAIRO_PRIVACY_GUEST_CONSENT_SUBJECT_HMAC_SECRET:}
+    retention:
+      extended-targets:
+        enabled: ${SAIRO_PRIVACY_RETENTION_EXTENDED_TARGETS_ENABLED:false}
+      max-rows-per-run: ${SAIRO_PRIVACY_RETENTION_MAX_ROWS_PER_RUN:10000}
   visit:
     review:
       enabled: ${SAIRO_VISIT_REVIEW_ENABLED:false}

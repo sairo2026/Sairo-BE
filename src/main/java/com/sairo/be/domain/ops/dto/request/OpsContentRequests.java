@@ -37,7 +37,8 @@ public final class OpsContentRequests {
           @NotNull String docType,
       @Schema(description = "버전") @PlainText(max = 20) String version,
       @Schema(description = "본문") @PlainText(max = 200_000) String body,
-      @Schema(description = "이전 버전과 달라진 내용") @PlainText(max = 2_000) String changeSummary,
+      @Schema(description = "이전 버전과 달라진 내용. 이름·연락처·카드 정보를 쓰지 마세요") @PlainText(max = 2_000)
+          String changeSummary,
       @Schema(description = "공지 시각. PRICING은 시행 30일 전 이전") @NotNull OffsetDateTime noticeAt,
       @Schema(description = "새 버전 적용의 명시적 동의 필요 여부") @NotNull Boolean requiresConsent,
       @Schema(description = "시행 시각") @NotNull OffsetDateTime effectiveAt) {}
