@@ -120,7 +120,9 @@ public class RetentionGroupPurger {
           + " AND "
           + LEAD_DUE
           + " AND (l.company_name <> '' OR l.contact_name <> '' OR l.contact_phone <> '' OR"
-          + " l.contact_email <> '' OR l.content <> '' OR l.closed_note IS NOT NULL)";
+          + " l.contact_email <> '' OR l.content <> '' OR l.closed_note IS NOT NULL"
+          + " OR EXISTS (SELECT 1 FROM enterprise_lead_status_history h"
+          + " WHERE h.lead_id = l.id AND h.reason IS NOT NULL))";
   private static final String GUEST_CONSENT_ELIGIBLE =
       "SELECT x.id FROM guest_privacy_consent_event x WHERE EXISTS (SELECT 1 FROM office o WHERE"
           + " o.id = x.office_id AND o.closed_at IS NOT NULL AND o.closed_at < :cutoff) OR EXISTS"

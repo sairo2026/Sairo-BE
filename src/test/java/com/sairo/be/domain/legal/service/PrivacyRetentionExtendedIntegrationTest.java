@@ -188,6 +188,14 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
     assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
     assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
     assertBlank(contracted);
+
+    jdbcTemplate.update(
+        "UPDATE enterprise_lead_status_history SET reason = '이력만 복원' WHERE lead_id = ?",
+        contracted);
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
+    assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
+    assertBlank(contracted);
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isZero();
   }
 
   @Test
