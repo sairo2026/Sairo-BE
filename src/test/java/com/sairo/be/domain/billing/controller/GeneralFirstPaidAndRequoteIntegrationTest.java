@@ -231,7 +231,8 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     Conversion ready = conversions.status(principal);
     assertThat(ready.state()).isEqualTo(State.READY_FOR_CONSENT);
     assertThat(ready.statementVersion()).isEqualTo("FLAT_RATE_PAID_CONVERSION_V2");
-    assertThat(ready.statement()).contains("39,000원", "3,545원", "첫 결제가 성공하면");
+    assertThat(ready.statement())
+        .contains("39,000원", "3,545원", "첫 결제를 직접 승인하고 결제가 성공하면");
     assertBusiness(
         () ->
             conversions.consent(
