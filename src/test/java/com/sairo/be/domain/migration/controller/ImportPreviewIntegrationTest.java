@@ -133,6 +133,11 @@ class ImportPreviewIntegrationTest extends ImportIntegrationTestBase {
         .perform(authedGet(url, cookie).param("page", "5"))
         .andExpect(jsonPath("$.rows", hasSize(0)))
         .andExpect(jsonPath("$.totalElements").value(30));
+    mockMvc
+        .perform(authedGet(url, cookie).param("page", "2147483647").param("size", "50"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows", hasSize(0)))
+        .andExpect(jsonPath("$.totalElements").value(30));
     assertFieldError(
         mockMvc.perform(authedGet(url, cookie).param("size", "30")), "size", "NOT_ALLOWED");
     assertFieldError(
