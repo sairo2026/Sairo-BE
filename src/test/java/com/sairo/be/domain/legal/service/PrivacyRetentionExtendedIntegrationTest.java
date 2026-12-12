@@ -6,6 +6,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.DeskIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,6 +31,7 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
     for (Object[] rule :
         new Object[][] {
           {"ENTERPRISE_LEAD", 365, "LAST_RESPONSE_AT"},
+          {"ENTERPRISE_LEAD_CLOSED", 5, "CLOSED_AT"},
           {"CUSTOMER_VISIT_PREFERENCE_IDLE", 365, "LAST_USED_AT"},
           {"GUEST_CONSENT_EVIDENCE", 1095, "WITHDRAWN_AT"},
           {"OFFICE_SUBPROCESSING_CONSENT_EVENT", 1095, "WITHDRAWN_AT"}
@@ -49,7 +51,8 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
             Long.class);
   }
 
-  private long lead(String status, int daysSinceUpdate, String contractRef) {
+  private long lead(
+      String status, int daysSinceResponse, Integer closedDaysAgo, String contractRef) {
     long id =
         jdbcTemplate.queryForObject(
             "INSERT INTO enterprise_lead (company_name, contact_name, contact_phone,"
@@ -57,8 +60,8 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
                 + " tracking_key_hash, status, assigned_operator_id, contract_reference,"
                 + " contracted_at, closed_reason, closed_from_status, closed_at, created_at,"
                 + " updated_at) VALUES ('시험사', '담당', '010-0000-0000', 'lead@example.test', 1, 1,"
-                + " false, '내용', ?, ?, ?, ?, ?, ?, ?, ?, now() - interval '2000 days',"
-                + " now() - (? * interval '1 day')) RETURNING id",
+                + " false, '내용', ?, ?, ?, ?, ?, ?, ?, ?, now() - interval '2000 days', now())"
+                + " RETURNING id",
             Long.class,
             "h" + System.nanoTime() + "0".repeat(40),
             status,
@@ -67,12 +70,15 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
             contractRef == null ? null : java.sql.Timestamp.from(Instant.now()),
             "CLOSED".equals(status) ? "OTHER" : null,
             "CLOSED".equals(status) ? "RECEIVED" : null,
-            "CLOSED".equals(status) ? java.sql.Timestamp.from(Instant.now()) : null,
-            daysSinceUpdate);
+            "CLOSED".equals(status)
+                ? java.sql.Timestamp.from(Instant.now().minus(closedDaysAgo, ChronoUnit.DAYS))
+                : null);
     jdbcTemplate.update(
         "INSERT INTO enterprise_lead_status_history (lead_id, event_type, from_status, to_status,"
-            + " actor_type) VALUES (?, 'RECEIVED', NULL, 'RECEIVED', 'CUSTOMER')",
-        id);
+            + " actor_type, created_at) VALUES (?, 'RECEIVED', NULL, 'RECEIVED', 'CUSTOMER',"
+            + " now() - (? * interval '1 day'))",
+        id,
+        daysSinceResponse);
     jdbcTemplate.update(
         "INSERT INTO enterprise_lead_notification (lead_id, recipient) VALUES (?,"
             + " 'ops@example.test')",
@@ -80,37 +86,70 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
     return id;
   }
 
+  private void acceptedQuote(long leadId) {
+    jdbcTemplate.update(
+        "INSERT INTO enterprise_quote (lead_id, version_no, office_count, seat_count, amount,"
+            + " service_scope, tax_amount, delivery_due_at, payment_method, refund_terms,"
+            + " expires_at, accepted_at, issued_by_operator_id) VALUES (?, 1, 1, 1, 0, '범위', 0,"
+            + " current_date, 'CARD', '환불', now() + interval '1 day', now(), ?)",
+        leadId,
+        operatorId);
+  }
+
   @Test
-  void 도입_문의는_마지막_응대_1년_뒤_이력과_알림_대기열까지_지우고_계약_건과_최근_건은_남긴다() {
-    lead("CLOSED", 400, null);
-    lead("RECEIVED", 400, null);
-    long recent = lead("RECEIVED", 10, null);
-    long contracted = lead("CONTRACTED", 400, "C-1");
+  void 도입_문의는_종료_5일_뒤와_마지막_응대_1년_뒤_이력과_알림_대기열까지_지우고_계약_수락_최근_건은_남긴다() {
+    lead("CLOSED", 3000, 10, null);
+    long closedRecent = lead("CLOSED", 3000, 2, null);
+    lead("RECEIVED", 400, null, null);
+    long recent = lead("RECEIVED", 10, null, null);
+    long contracted = lead("CONTRACTED", 400, null, "C-1");
+    long accepted = lead("ACCEPTED", 400, null, null);
+    long closedWithAcceptedQuote = lead("CLOSED", 3000, 30, null);
+    acceptedQuote(closedWithAcceptedQuote);
 
     assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(2);
     assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(2);
 
     assertThat(jdbcTemplate.queryForList("SELECT id FROM enterprise_lead ORDER BY id", Long.class))
-        .containsExactly(recent, contracted);
+        .containsExactlyInAnyOrder(
+            closedRecent, recent, contracted, accepted, closedWithAcceptedQuote);
     assertThat(
             jdbcTemplate.queryForList(
-                "SELECT lead_id FROM enterprise_lead_status_history ORDER BY lead_id", Long.class))
-        .containsExactly(recent, contracted);
+                "SELECT DISTINCT lead_id FROM enterprise_lead_status_history ORDER BY lead_id",
+                Long.class))
+        .containsExactlyInAnyOrder(
+            closedRecent, recent, contracted, accepted, closedWithAcceptedQuote);
     assertThat(
             jdbcTemplate.queryForList(
                 "SELECT lead_id FROM enterprise_lead_notification ORDER BY lead_id", Long.class))
-        .containsExactly(recent, contracted);
+        .containsExactlyInAnyOrder(
+            closedRecent, recent, contracted, accepted, closedWithAcceptedQuote);
   }
 
   @Test
-  void 한_번에_지우는_행_수는_상한까지이고_나머지는_다음_실행이_지운다() {
-    lead("RECEIVED", 400, null);
-    lead("RECEIVED", 401, null);
-    lead("RECEIVED", 402, null);
+  void 마지막_응대_기준은_문의_행의_갱신_시각이_아니라_상태_이력이다() {
+    long id = lead("RECEIVED", 10, null, null);
+    jdbcTemplate.update(
+        "UPDATE enterprise_lead SET updated_at = now() - interval '900 days' WHERE id = ?", id);
 
-    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(3);
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isZero();
+    jdbcTemplate.update(
+        "UPDATE enterprise_lead_status_history SET created_at = now() - interval '400 days'"
+            + " WHERE lead_id = ?",
+        id);
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
+  }
+
+  @Test
+  void 한_번에_지우는_행_수는_상한까지이고_미리보기_건수와_같으며_나머지는_다음_실행이_지운다() {
+    lead("RECEIVED", 400, null, null);
+    lead("RECEIVED", 401, null, null);
+    lead("RECEIVED", 402, null, null);
+
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(2);
     assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(2);
     assertThat(count("enterprise_lead")).isEqualTo(1);
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
     assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
     assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isZero();
     assertThat(count("enterprise_lead")).isZero();
@@ -214,6 +253,29 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
         .containsExactly(active.office().getId());
   }
 
+  @Test
+  void 사무소가_종료된_지_보관_기간이_지나면_유효한_동의_증거도_지운다() {
+    var closed = newStaff(OfficeMembershipRole.OWNER);
+    var open = newStaff(OfficeMembershipRole.OWNER);
+    guestEvent(closed.office().getId(), "1", "CUSTOMER_EMAIL_VERIFICATION", "CONSENT", 10);
+    guestEvent(open.office().getId(), "2", "CUSTOMER_EMAIL_VERIFICATION", "CONSENT", 10);
+    officeEvent(
+        closed.office().getId(), closed.membership().getId(), closed.user().getId(), "CONSENT", 10);
+    jdbcTemplate.update(
+        "UPDATE office SET closed_at = now() - interval '1200 days' WHERE id = ?",
+        closed.office().getId());
+
+    assertThat(purger.execute(RetentionGroupPurger.GUEST_CONSENT_EVIDENCE, Instant.now()))
+        .isEqualTo(1);
+    assertThat(purger.execute(RetentionGroupPurger.OFFICE_SUBPROCESSING_CONSENT, Instant.now()))
+        .isEqualTo(1);
+
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT office_id FROM guest_privacy_consent_event", Long.class))
+        .containsExactly(open.office().getId());
+  }
+
   private void preference(long officeId, long customerId, boolean active, int daysSinceUpdate) {
     jdbcTemplate.update(
         "INSERT INTO customer_visit_preference (office_id, customer_id, preferred_weekdays,"
@@ -251,5 +313,30 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
             jdbcTemplate.queryForList(
                 "SELECT customer_id FROM customer_visit_preference", Long.class))
         .containsExactly(fresh);
+  }
+
+  @Test
+  void 방문_선호_파기도_상한을_지키고_미리보기_건수가_실제_삭제_건수와_같다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    long membershipId = owner.membership().getId();
+    for (String name : new String[] {"가", "나", "다"}) {
+      preference(officeId, insertCustomer(officeId, membershipId, name), false, 1);
+    }
+
+    long preview =
+        targets.dueCount(
+            RetentionDeletionTargets.CUSTOMER_VISIT_PREFERENCE, officeId, Instant.now());
+    long deleted =
+        targets.execute(
+            RetentionDeletionTargets.CUSTOMER_VISIT_PREFERENCE, officeId, Instant.now());
+
+    assertThat(preview).isEqualTo(2);
+    assertThat(deleted).isEqualTo(preview);
+    assertThat(count("customer_visit_preference")).isEqualTo(1);
+    assertThat(
+            targets.dueOffices(RetentionDeletionTargets.CUSTOMER_VISIT_PREFERENCE, Instant.now()))
+        .extracting(RetentionDeletionTargets.OfficeDue::count)
+        .containsExactly(1L);
   }
 }

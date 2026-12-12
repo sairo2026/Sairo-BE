@@ -112,6 +112,9 @@ public class EnterpriseLeadService {
                 input.migrationNeeded(),
                 input.content(),
                 trackingKeyHash,
+                EnterpriseLeadNotice.CODE,
+                EnterpriseLeadNotice.VERSION,
+                EnterpriseLeadNotice.SHA256,
                 now));
     historyRepository.save(EnterpriseLeadStatusHistory.received(lead.getId(), now));
     notifications.enqueue(lead.getId());

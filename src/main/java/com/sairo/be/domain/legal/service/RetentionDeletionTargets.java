@@ -45,6 +45,8 @@ public class RetentionDeletionTargets {
           + " p.office_id WHERE p.office_id = :office AND (LEAST(p.retention_until,"
           + " c.retention_until) < :today OR (:purgeWithdrawn AND NOT p.active) OR p.updated_at <"
           + " :idle)";
+  private static final String PREFERENCE_CAPPED =
+      "SELECT p.id" + PREFERENCE_WHERE + " ORDER BY p.id LIMIT :cap";
   private static final String APPROVAL_WHERE =
       " FROM property_access_approval a JOIN property p ON p.id = a.property_id WHERE p.office_id ="
           + " :office AND a.anonymized_at IS NULL AND a.retention_until < :today AND"
@@ -75,7 +77,7 @@ public class RetentionDeletionTargets {
     return switch (targetType) {
       case GUEST_LINK_INPUT -> officeCount("SELECT count(*)" + GUEST_LINK_WHERE, targetId, now);
       case CUSTOMER_VISIT_PREFERENCE ->
-          officeCount("SELECT count(*)" + PREFERENCE_WHERE, targetId, now);
+          officeCount("SELECT count(*) FROM (" + PREFERENCE_CAPPED + ") c", targetId, now);
       case APPROVER_PERSONAL -> officeCount("SELECT count(*)" + APPROVAL_WHERE, targetId, now);
       case LOGIN_HISTORY ->
           cutoff("LOGIN_HISTORY", now)
@@ -121,7 +123,11 @@ public class RetentionDeletionTargets {
             .sql(
                 "SELECT "
                     + officeColumn
-                    + " AS office_id, count(*) AS due"
+                    + " AS office_id, "
+                    + (CUSTOMER_VISIT_PREFERENCE.equals(targetType)
+                        ? "LEAST(count(*), :cap)"
+                        : "count(*)")
+                    + " AS due"
                     + from
                     + " GROUP BY "
                     + officeColumn
@@ -129,7 +135,8 @@ public class RetentionDeletionTargets {
                     + officeColumn)
             .param("today", today(now))
             .param("purgeWithdrawn", extension.enabled())
-            .param("idle", preferenceIdleCutoff(now));
+            .param("idle", preferenceIdleCutoff(now))
+            .param("cap", rowCap());
     if (from.contains(":now")) {
       spec = spec.param("now", Timestamp.from(now));
     }
@@ -150,15 +157,12 @@ public class RetentionDeletionTargets {
               .update();
       case CUSTOMER_VISIT_PREFERENCE ->
           jdbcClient
-              .sql(
-                  "DELETE FROM customer_visit_preference p USING customer c WHERE c.id ="
-                      + " p.customer_id AND c.office_id = p.office_id AND p.office_id = :office AND"
-                      + " (LEAST(p.retention_until, c.retention_until) < :today OR (:purgeWithdrawn"
-                      + " AND NOT p.active) OR p.updated_at < :idle)")
+              .sql("DELETE FROM customer_visit_preference WHERE id IN (" + PREFERENCE_CAPPED + ")")
               .param("office", targetId)
               .param("today", today(now))
               .param("purgeWithdrawn", extension.enabled())
               .param("idle", preferenceIdleCutoff(now))
+              .param("cap", rowCap())
               .update();
       case APPROVER_PERSONAL -> anonymizeApprovals(targetId, now);
       case LOGIN_HISTORY ->
@@ -249,11 +253,16 @@ public class RetentionDeletionTargets {
             .param("office", officeId)
             .param("today", today(now))
             .param("purgeWithdrawn", extension.enabled())
-            .param("idle", preferenceIdleCutoff(now));
+            .param("idle", preferenceIdleCutoff(now))
+            .param("cap", rowCap());
     if (sql.contains(":now")) {
       spec = spec.param("now", Timestamp.from(now));
     }
     return spec.query(Long.class).single();
+  }
+
+  private long rowCap() {
+    return extension.enabled() ? extension.maxRowsPerRun() : Long.MAX_VALUE;
   }
 
   /** 확장 플래그가 꺼져 있거나 규칙이 없으면 어떤 행도 미사용으로 보지 않는 아주 이른 시각이다. */

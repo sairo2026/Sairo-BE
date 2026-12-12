@@ -12,6 +12,7 @@ import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 보관 기간 규칙 표의 나머지 데이터군 처리기다(기술설계 3.18). 전체 단위(대상 ID 0) 파기 큐 행 하나가 한 데이터군이다. 기한이 지났더라도 다른 규칙의 행이
@@ -35,6 +36,7 @@ public class RetentionGroupPurger {
   public static final String ENTERPRISE_LEAD = "ENTERPRISE_LEAD";
   public static final String GUEST_CONSENT_EVIDENCE = "GUEST_CONSENT_EVIDENCE";
   public static final String OFFICE_SUBPROCESSING_CONSENT = "OFFICE_SUBPROCESSING_CONSENT";
+  static final String LEAD_CLOSED_RULE = "ENTERPRISE_LEAD_CLOSED";
 
   /** 플래그가 켜져 있을 때만 대상이 되는 확장 데이터군이다. */
   static final Set<String> EXTENDED =
@@ -103,22 +105,26 @@ public class RetentionGroupPurger {
           + " e.resolved_at IS NULL AND e.status <> 'MATCHED')))";
 
   private static final String LEAD_ELIGIBLE =
-      "SELECT l.id FROM enterprise_lead l WHERE l.status <> 'CONTRACTED' AND l.updated_at <"
-          + " :cutoff AND NOT EXISTS (SELECT 1 FROM enterprise_quote q WHERE q.lead_id = l.id AND"
-          + " q.billing_invoice_id IS NOT NULL)";
+      "SELECT l.id FROM enterprise_lead l WHERE l.status NOT IN ('CONTRACTED','ACCEPTED') AND"
+          + " ((l.status = 'CLOSED' AND l.closed_at < :closedCutoff) OR (l.status <> 'CLOSED' AND"
+          + " COALESCE((SELECT max(h.created_at) FROM enterprise_lead_status_history h WHERE"
+          + " h.lead_id = l.id), l.created_at) < :cutoff)) AND NOT EXISTS (SELECT 1 FROM"
+          + " enterprise_quote q WHERE q.lead_id = l.id AND (q.billing_invoice_id IS NOT NULL OR"
+          + " q.accepted_at IS NOT NULL))";
   private static final String GUEST_CONSENT_ELIGIBLE =
-      "SELECT x.id FROM guest_privacy_consent_event x JOIN (SELECT DISTINCT ON (office_id,"
-          + " subject_hmac, purpose_code) office_id, subject_hmac, purpose_code, event_type,"
-          + " recorded_at FROM guest_privacy_consent_event ORDER BY office_id, subject_hmac,"
-          + " purpose_code, id DESC) g ON g.office_id = x.office_id AND g.subject_hmac ="
-          + " x.subject_hmac AND g.purpose_code = x.purpose_code WHERE g.event_type ="
-          + " 'WITHDRAWAL' AND g.recorded_at < :cutoff";
+      "SELECT x.id FROM guest_privacy_consent_event x WHERE EXISTS (SELECT 1 FROM office o WHERE"
+          + " o.id = x.office_id AND o.closed_at IS NOT NULL AND o.closed_at < :cutoff) OR EXISTS"
+          + " (SELECT 1 FROM (SELECT g.event_type, g.recorded_at FROM guest_privacy_consent_event"
+          + " g WHERE g.office_id = x.office_id AND g.subject_hmac = x.subject_hmac AND"
+          + " g.purpose_code = x.purpose_code ORDER BY g.id DESC LIMIT 1) lt WHERE lt.event_type ="
+          + " 'WITHDRAWAL' AND lt.recorded_at < :cutoff)";
   private static final String OFFICE_CONSENT_ELIGIBLE =
-      "SELECT x.id FROM office_subprocessing_consent_event x JOIN (SELECT DISTINCT ON (office_id,"
-          + " purpose_code) office_id, purpose_code, event_type, recorded_at FROM"
-          + " office_subprocessing_consent_event ORDER BY office_id, purpose_code, id DESC) g ON"
-          + " g.office_id = x.office_id AND g.purpose_code = x.purpose_code WHERE g.event_type ="
-          + " 'WITHDRAWAL' AND g.recorded_at < :cutoff";
+      "SELECT x.id FROM office_subprocessing_consent_event x WHERE EXISTS (SELECT 1 FROM office o"
+          + " WHERE o.id = x.office_id AND o.closed_at IS NOT NULL AND o.closed_at < :cutoff) OR"
+          + " EXISTS (SELECT 1 FROM (SELECT g.event_type, g.recorded_at FROM"
+          + " office_subprocessing_consent_event g WHERE g.office_id = x.office_id AND"
+          + " g.purpose_code = x.purpose_code ORDER BY g.id DESC LIMIT 1) lt WHERE lt.event_type ="
+          + " 'WITHDRAWAL' AND lt.recorded_at < :cutoff)";
 
   private final JdbcClient jdbcClient;
   private final RetentionRuleLookup ruleLookup;
@@ -180,16 +186,22 @@ public class RetentionGroupPurger {
       case AUTHORITY_REQUEST -> count("SELECT count(*) FROM (" + AUTHORITY_ELIGIBLE + ") x", p);
       case PROVIDER_CONTRACT_COPY ->
           count("SELECT count(*) FROM (" + PROVIDER_COPY_ELIGIBLE + ") x", p);
-      case ENTERPRISE_LEAD -> count("SELECT count(*) FROM (" + LEAD_ELIGIBLE + ") x", p);
+      case ENTERPRISE_LEAD ->
+          count("SELECT count(*) FROM (" + LEAD_ELIGIBLE + " ORDER BY l.id LIMIT :cap) c", p);
       case GUEST_CONSENT_EVIDENCE ->
-          count("SELECT count(*) FROM (" + GUEST_CONSENT_ELIGIBLE + ") x", p);
+          count(
+              "SELECT count(*) FROM (" + GUEST_CONSENT_ELIGIBLE + " ORDER BY x.id LIMIT :cap) c",
+              p);
       case OFFICE_SUBPROCESSING_CONSENT ->
-          count("SELECT count(*) FROM (" + OFFICE_CONSENT_ELIGIBLE + ") x", p);
+          count(
+              "SELECT count(*) FROM (" + OFFICE_CONSENT_ELIGIBLE + " ORDER BY x.id LIMIT :cap) c",
+              p);
       default -> 0L;
     };
   }
 
-  /** 기한이 지난 행을 지우고 지운 행 수를 돌려준다. 호출한 쪽 트랜잭션에서 실행한다. */
+  /** 기한이 지난 행을 지우고 지운 행 수를 돌려준다. 호출한 쪽 트랜잭션에 합류하고 없으면 새로 연다. */
+  @Transactional
   public long execute(String targetType, Instant now) {
     Optional<Params> params = params(targetType, now);
     if (params.isEmpty()) {
@@ -216,29 +228,40 @@ public class RetentionGroupPurger {
           update("DELETE FROM legal_authority_request WHERE id IN (" + AUTHORITY_ELIGIBLE + ")", p);
       case PROVIDER_CONTRACT_COPY -> purgeProviderCopies(p);
       case ENTERPRISE_LEAD -> purgeEnterpriseLeads(p);
-      case GUEST_CONSENT_EVIDENCE ->
-          update(
-              "DELETE FROM guest_privacy_consent_event WHERE id IN ("
-                  + GUEST_CONSENT_ELIGIBLE
-                  + " ORDER BY x.id LIMIT :cap)",
-              p);
-      case OFFICE_SUBPROCESSING_CONSENT ->
-          update(
-              "DELETE FROM office_subprocessing_consent_event WHERE id IN ("
-                  + OFFICE_CONSENT_ELIGIBLE
-                  + " ORDER BY x.id LIMIT :cap)",
-              p);
+      case GUEST_CONSENT_EVIDENCE -> {
+        allowEvidencePurge();
+        yield update(
+            "DELETE FROM guest_privacy_consent_event WHERE id IN ("
+                + GUEST_CONSENT_ELIGIBLE
+                + " ORDER BY x.id LIMIT :cap)",
+            p);
+      }
+      case OFFICE_SUBPROCESSING_CONSENT -> {
+        allowEvidencePurge();
+        yield update(
+            "DELETE FROM office_subprocessing_consent_event WHERE id IN ("
+                + OFFICE_CONSENT_ELIGIBLE
+                + " ORDER BY x.id LIMIT :cap)",
+            p);
+      }
       default -> throw new IllegalArgumentException("처리기가 없는 파기 대상 종류다: " + targetType);
     };
   }
 
-  /** 문의 행의 상태 이력, 견적, 문의 순으로 지운다. 알림 대기열 행은 문의 삭제와 함께 연쇄 삭제된다. 한 번에 상한 건수까지만 지운다. */
+  private void allowEvidencePurge() {
+    jdbcClient
+        .sql("SELECT set_config('sairo.privacy_evidence_purge', 'on', true)")
+        .query(String.class)
+        .single();
+  }
+
+  /**
+   * 문의 행을 잠근 채 같은 조건을 다시 적용해 고른 뒤 상태 이력, 견적, 문의 순으로 지운다. 알림 대기열 행은 문의 삭제와 함께 연쇄 삭제된다. 한 번에 상한 건수까지만
+   * 지운다.
+   */
   private long purgeEnterpriseLeads(Params p) {
     List<Long> ids =
-        jdbcClient
-            .sql(LEAD_ELIGIBLE + " ORDER BY l.id LIMIT :cap")
-            .param("cutoff", p.cutoff())
-            .param("cap", p.cap())
+        named(LEAD_ELIGIBLE + " ORDER BY l.id LIMIT :cap FOR UPDATE OF l", p)
             .query(Long.class)
             .list();
     if (ids.isEmpty()) {
@@ -396,6 +419,7 @@ public class RetentionGroupPurger {
     return jdbcClient
         .sql(sql)
         .param("cutoff", p.cutoff())
+        .param("closedCutoff", p.closedCutoff())
         .param("cutoffDate", p.cutoffDate())
         .param("today", p.today())
         .param("cap", p.cap());
@@ -414,13 +438,20 @@ public class RetentionGroupPurger {
       return Optional.empty();
     }
     Instant cutoff = now.minus(Duration.ofDays(days.getAsInt()));
+    OptionalInt closedDays = ruleLookup.retentionDays(LEAD_CLOSED_RULE);
+    Timestamp closedCutoff =
+        closedDays.isPresent()
+            ? Timestamp.from(now.minus(Duration.ofDays(closedDays.getAsInt())))
+            : Timestamp.from(Instant.EPOCH);
     return Optional.of(
         new Params(
             Timestamp.from(cutoff),
+            closedCutoff,
             Date.valueOf(com.sairo.be.global.support.TimeRules.displayDate(cutoff)),
             RetentionDeletionTargets.today(now),
             extension.maxRowsPerRun()));
   }
 
-  private record Params(Timestamp cutoff, Date cutoffDate, Date today, long cap) {}
+  private record Params(
+      Timestamp cutoff, Timestamp closedCutoff, Date cutoffDate, Date today, long cap) {}
 }
