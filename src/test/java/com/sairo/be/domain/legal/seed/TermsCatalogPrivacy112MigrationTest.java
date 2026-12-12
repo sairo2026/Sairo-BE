@@ -117,9 +117,9 @@ class TermsCatalogPrivacy112MigrationTest extends AuthIntegrationTestBase {
     assertThat(((java.sql.Timestamp) added.get("effective_at")).toInstant())
         .isEqualTo(V1_1_2_EFFECTIVE);
     assertThat((String) added.get("change_summary"))
-        .contains("정정본")
-        .contains("이메일 발송 공급자")
-        .doesNotContain("법률 검토");
+        .isEqualTo(
+            "개인정보처리방침 1.1.2는 정정본입니다. 이메일 발송 업체를 서울 리전의 서비스로 바꾼 사실에 맞춰"
+                + " 바로잡았습니다. 이미 이루어진 처리는 이 정정으로 소급해 달라지지 않습니다.");
     assertThat(
             jdbcTemplate.queryForList(
                 "SELECT terms_version FROM terms_catalog WHERE terms_code = 'PRIVACY'"
