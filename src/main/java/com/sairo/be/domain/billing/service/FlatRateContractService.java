@@ -3,7 +3,11 @@ package com.sairo.be.domain.billing.service;
 import static com.sairo.be.global.support.TimeRules.displayDate;
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sairo.be.domain.billing.service.FlatRateQuoteService.PlanCode;
+import com.sairo.be.domain.billing.service.GeneralFlatRateEvidence.Acknowledgement;
+import com.sairo.be.domain.billing.service.GeneralFlatRateEvidence.CheckItem;
+import com.sairo.be.domain.billing.service.GeneralFlatRateEvidence.Statement;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.office.service.OfficeClosureMembershipService;
 import com.sairo.be.global.error.BusinessException;
@@ -24,6 +28,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
@@ -51,6 +56,7 @@ public class FlatRateContractService {
   private final IdempotentRequests idempotency;
   private final ObjectMapper mapper;
   private final BillingNoticeDispatcher noticeDispatcher;
+  private final GeneralFlatRateEvidence generalEvidence;
   private final boolean enabled;
   private final boolean generalFirstPaidEnabled;
 
@@ -63,6 +69,7 @@ public class FlatRateContractService {
       IdempotentRequests idempotency,
       ObjectMapper mapper,
       BillingNoticeDispatcher noticeDispatcher,
+      GeneralFlatRateEvidence generalEvidence,
       @Value("${sairo.billing.flat-rate-contract-confirmation-enabled:false}") boolean enabled,
       @Value("${sairo.billing.flat-rate-general-first-paid-enabled:false}")
           boolean generalFirstPaidEnabled) {
@@ -74,6 +81,7 @@ public class FlatRateContractService {
     this.idempotency = idempotency;
     this.mapper = mapper;
     this.noticeDispatcher = noticeDispatcher;
+    this.generalEvidence = generalEvidence;
     this.enabled = enabled;
     this.generalFirstPaidEnabled = generalFirstPaidEnabled;
   }
@@ -174,6 +182,10 @@ public class FlatRateContractService {
             toInstant(request.firstChargeEligibleAt()), toInstant(offer.firstChargeEligibleAt()))) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
+    if (!offer.checkItems().isEmpty()) {
+      GeneralFlatRateEvidence.requireChecks(offer.checkItems(), request.acknowledgedCheckItems());
+    }
+    UUID contractId = UUID.randomUUID();
     jdbc.sql(
             """
             INSERT INTO billing_flat_rate_contract (id, office_id, kind, quote_id,
@@ -191,7 +203,7 @@ public class FlatRateContractService {
                 ON (p.plan_code, p.revision) = (q.plan_code, q.price_revision)
              WHERE q.id = :quote AND q.office_id = :office
             """)
-        .param("id", UUID.randomUUID())
+        .param("id", contractId)
         .param("office", officeId)
         .param("kind", offer.kind().name())
         .param("quote", offer.quoteId())
@@ -206,14 +218,29 @@ public class FlatRateContractService {
         .param("now", Timestamp.from(now))
         .param("status", offer.status())
         .update();
+    if (!offer.checkItems().isEmpty()) {
+      generalEvidence.record(
+          owner,
+          contractId,
+          null,
+          subscriptionId,
+          offer.termsVersion(),
+          offer.monthlyAmountWon(),
+          now,
+          null,
+          new Statement(
+              offer.statementVersion(),
+              offer.statement(),
+              offer.statementHash(),
+              offer.checkItems()));
+    }
     Contract confirmed =
         stored(officeId)
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION))
             .contract();
     noticeDispatcher.contractConfirmed(
         officeId,
-        offer.kind() == Kind.GENERAL_FIRST_PAID
-            && STATEMENT_VERSION.equals(offer.statementVersion()),
+        offer.kind() == Kind.GENERAL_FIRST_PAID,
         offer.planName(),
         offer.memberLimit(),
         offer.monthlyAmountWon(),
@@ -284,6 +311,7 @@ public class FlatRateContractService {
     boolean afterFree = binding != null && binding.afterFreePeriod();
     String statementVersion;
     String statement;
+    List<CheckItem> checkItems = List.of();
     if (kind == Kind.LAUNCH_TRIAL_CONTINUATION && trialQuote) {
       statementVersion = STATEMENT_VERSION;
       statement =
@@ -306,24 +334,19 @@ public class FlatRateContractService {
               displayDate(eligibleAt),
               afterFree,
               quote.termsVersion());
-    } else if (generalFirstPaidEnabled) {
-      statementVersion = CURRENT_TERMS_STATEMENT_VERSION;
-      statement =
-          generalFirstPaidStatement(
-              quote.planName(),
-              quote.memberLimit(),
-              quote.monthlyAmountWon(),
-              quote.vatAmountWon(),
-              quote.termsVersion());
     } else {
-      statementVersion = STATEMENT_VERSION;
-      statement =
-          generalStatement(
+      Statement general =
+          generalEvidence.contract(
+              officeId,
               quote.planName(),
               quote.memberLimit(),
               quote.monthlyAmountWon(),
               quote.vatAmountWon(),
-              quote.termsVersion());
+              quote.termsVersion(),
+              now);
+      statementVersion = general.version();
+      statement = general.text();
+      checkItems = general.checkItems();
     }
     return new Draft(
         seatRevision,
@@ -348,7 +371,8 @@ public class FlatRateContractService {
             sha256(statement),
             binding != null && !binding.quoteId().equals(quoteId),
             afterFree,
-            trialAmount));
+            trialAmount,
+            checkItems));
   }
 
   private Optional<TrialBinding> trialBinding(long officeId, Instant now, String inForceTerms) {
@@ -738,7 +762,31 @@ public class FlatRateContractService {
       int memberLimit,
       OffsetDateTime firstChargeEligibleAt,
       String statementHash,
-      boolean confirmed) {}
+      boolean confirmed,
+      @JsonInclude(JsonInclude.Include.NON_NULL) List<Acknowledgement> acknowledgedCheckItems) {
+    public ConfirmRequest(
+        UUID quoteId,
+        String termsVersion,
+        String termsContentHash,
+        long monthlyAmountWon,
+        long vatAmountWon,
+        int memberLimit,
+        OffsetDateTime firstChargeEligibleAt,
+        String statementHash,
+        boolean confirmed) {
+      this(
+          quoteId,
+          termsVersion,
+          termsContentHash,
+          monthlyAmountWon,
+          vatAmountWon,
+          memberLimit,
+          firstChargeEligibleAt,
+          statementHash,
+          confirmed,
+          null);
+    }
+  }
 
   public record Offer(
       Kind kind,
@@ -761,7 +809,8 @@ public class FlatRateContractService {
       String statementHash,
       boolean currentPriceRequote,
       boolean freePeriodEnded,
-      Long trialQuoteMonthlyAmountWon) {}
+      Long trialQuoteMonthlyAmountWon,
+      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<CheckItem> checkItems) {}
 
   public record Contract(
       UUID contractId,
