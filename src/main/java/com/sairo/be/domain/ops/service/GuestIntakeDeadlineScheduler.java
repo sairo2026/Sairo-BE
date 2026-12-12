@@ -34,7 +34,7 @@ public class GuestIntakeDeadlineScheduler {
   }
 
   @Scheduled(cron = "0 */15 * * * *", zone = "Asia/Seoul")
-  @SchedulerLock(name = "guest-privacy-followup", lockAtMostFor = "PT12M")
+  @SchedulerLock(name = "guest-privacy-followup", lockAtMostFor = "PT12M", lockAtLeastFor = "PT1M")
   public void notifyFollowups() {
     followup.runDue(clock.instant());
   }

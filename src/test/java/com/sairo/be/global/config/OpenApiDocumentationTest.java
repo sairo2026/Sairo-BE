@@ -258,6 +258,10 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/ops/import-support-requests/{requestId}/deliver", Set.of("200")),
           Map.entry("GET /api/ops/privacy-requests", Set.of("200")),
           Map.entry("GET /api/ops/privacy-requests/{requestId}", Set.of("200")),
+          Map.entry("GET /api/ops/privacy-requests/{requestId}/requester-notices", Set.of("200")),
+          Map.entry(
+              "POST /api/ops/privacy-requests/{requestId}/requester-notices/{action}",
+              Set.of("200")),
           Map.entry("POST /api/ops/privacy-requests/{requestId}/process", Set.of("200")),
           Map.entry("GET /api/ops/return-grants", Set.of("200")),
           Map.entry("GET /api/ops/archive-grants", Set.of("200")),
