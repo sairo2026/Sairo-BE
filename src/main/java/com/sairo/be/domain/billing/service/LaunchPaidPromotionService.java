@@ -103,6 +103,7 @@ public class LaunchPaidPromotionService {
   private final boolean requireLiveCard;
   private final Set<Long> testOfficeIds;
   private final boolean statementV2;
+  private BillingNoticeDispatcher noticeDispatcher;
 
   public LaunchPaidPromotionService(
       JdbcClient jdbc,
@@ -693,7 +694,16 @@ public class LaunchPaidPromotionService {
             java.sql.Types.TIMESTAMP)
         .update();
     subscription.markEventRecorded(now);
+    if (renewalConsentWindow && noticeDispatcher != null) {
+      noticeDispatcher.launchRenewalConsentRecorded(
+          officeId, contract.freePeriodEndsAt(), contract.monthlyAmountWon());
+    }
     return status(owner, null);
+  }
+
+  @Autowired(required = false)
+  void setNoticeDispatcher(BillingNoticeDispatcher noticeDispatcher) {
+    this.noticeDispatcher = noticeDispatcher;
   }
 
   private String consentStatementVersion(boolean reconsent, boolean renewalConsentWindow) {
