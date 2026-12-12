@@ -47,8 +47,8 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
-      - name: Run quality checks and tests
-        run: ./gradlew check --no-daemon -PtestMaxHeapSize=2g
+      - name: Run quality checks, tests and package application
+        run: ./gradlew check bootJar --no-daemon -PtestMaxHeapSize=2g
 
       - name: Summarize Gradle test results
         if: always()
@@ -74,7 +74,10 @@ jobs:
           PY
 
       - name: Build runtime image
-        run: docker build --pull -t sairo-be:ci .
+        run: |
+          mkdir -p build/image-context/app/build/libs
+          cp build/libs/*.jar build/image-context/app/build/libs/
+          docker build --pull --build-context build=./build/image-context -t sairo-be:ci .
 
       - name: Verify separated DB runtimes
         run: bash deploy/db-runtime/smoke.sh
