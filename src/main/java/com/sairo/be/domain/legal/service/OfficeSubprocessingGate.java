@@ -34,7 +34,8 @@ public class OfficeSubprocessingGate {
     if (policy.launchGuard() && !(policy.enabled() && policy.customerEmailGate())) {
       return false;
     }
-    if (policy.launchGuard() && !"ses".equals(mailProvider)) {
+    if (policy.launchGuard()
+        && !"ses".equalsIgnoreCase(mailProvider == null ? "" : mailProvider.strip())) {
       return false;
     }
     if (!policy.customerEmailGate()) {
