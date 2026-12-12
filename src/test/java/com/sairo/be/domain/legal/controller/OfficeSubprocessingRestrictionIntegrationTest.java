@@ -9,6 +9,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.LocalDate;
 import org.junit.jupiter.api.BeforeEach;
@@ -72,9 +73,67 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
         .andExpect(status().is(expected));
   }
 
+  private TestData.Staff approvedStaff(String reviewedAtSql) {
+    var staff = newStaff(OfficeMembershipRole.OWNER);
+    insertRegistration(staff, "APPROVED", reviewedAtSql);
+    return staff;
+  }
+
+  private void insertRegistration(TestData.Staff staff, String status, String reviewedAtSql) {
+    jdbcTemplate.update(
+        "INSERT INTO office_registration (applicant_user_id, status, entity_type,"
+            + " registration_authority, real_estate_license_number, business_registration_number,"
+            + " requested_office_name, requested_representative_name,"
+            + " requested_representative_phone, requested_address,"
+            + " applicant_registration_relation, resulting_office_id, reviewed_at)"
+            + " VALUES (?, ?, 'INDIVIDUAL', '서울', ?, '1234567890', '사무소', '홍대표',"
+            + " '010-0000-0000', '서울', '대표', ?, "
+            + reviewedAtSql
+            + ")",
+        staff.user().getId(),
+        status,
+        "LIC-" + staff.office().getId(),
+        staff.office().getId());
+  }
+
+  private void assertRestricted(TestData.Staff staff, boolean restricted) throws Exception {
+    mockMvc
+        .perform(authedGet(URL, cookieOf(staff)))
+        .andExpect(jsonPath("$.restricted").value(restricted));
+  }
+
+  @Test
+  void 시행_전에_등록했어도_시행_뒤_승인됐으면_신규로_보아_제한한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    jdbcTemplate.update(
+        "UPDATE office SET created_at = now() - interval '200 days' WHERE id = ?",
+        owner.office().getId());
+    insertRegistration(owner, "APPROVED", "now() - interval '2 days'");
+
+    assertRestricted(owner, true);
+    createCustomerRaw(cookieOf(owner), owner.membership().getId(), 403);
+  }
+
+  @Test
+  void 시행_전에_승인된_사무소는_등록이_최근이어도_유예를_따른다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    insertRegistration(owner, "APPROVED", "now() - interval '100 days'");
+
+    assertRestricted(owner, false);
+    createCustomerRaw(cookieOf(owner), owner.membership().getId(), 201);
+  }
+
+  @Test
+  void 승인_기록이_없는_사무소는_신규로_보지_않고_유예를_따른다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+
+    assertRestricted(owner, false);
+    createCustomerRaw(cookieOf(owner), owner.membership().getId(), 201);
+  }
+
   @Test
   void 시행일_뒤_승인된_신규_사무소는_동의_전까지_고객_쓰기가_403이고_조회와_동의_화면은_열려_있다() throws Exception {
-    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var owner = approvedStaff("now()");
     Cookie cookie = cookieOf(owner);
     long managerId = owner.membership().getId();
 
@@ -99,7 +158,7 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
 
   @Test
   void 경로를_바꿔도_제한을_우회하지_못한다() throws Exception {
-    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var owner = approvedStaff("now()");
     Cookie cookie = cookieOf(owner);
     String body = customerBody("제한 시험", "010-7777-0009", owner.membership().getId(), "");
     long before = jdbcTemplate.queryForObject("SELECT count(*) FROM customer", Long.class);
@@ -119,12 +178,9 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
 
   @Test
   void 이행_기간_안의_기존_사무소는_동의_없이도_쓸_수_있고_필수_철회는_즉시_제한한다() throws Exception {
-    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var owner = approvedStaff("now() - interval '100 days'");
     Cookie cookie = cookieOf(owner);
     long managerId = owner.membership().getId();
-    jdbcTemplate.update(
-        "UPDATE office SET created_at = now() - interval '100 days' WHERE id = ?",
-        owner.office().getId());
 
     createCustomerRaw(cookie, managerId, 201);
 
@@ -151,8 +207,8 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
 
   @Test
   void 다른_사무소의_동의는_이_사무소의_제한을_풀지_않는다() throws Exception {
-    var consented = newStaff(OfficeMembershipRole.OWNER);
-    var other = newStaff(OfficeMembershipRole.OWNER);
+    var consented = approvedStaff("now()");
+    var other = approvedStaff("now()");
     mockMvc
         .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookieOf(consented)))
         .andExpect(status().isOk());
@@ -231,7 +287,7 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
 
   @Test
   void 승인된_제한_목록의_쓰기만_403과_허용_업무_안내를_돌려주고_나머지는_막지_않는다() throws Exception {
-    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var owner = approvedStaff("now()");
     Cookie cookie = cookieOf(owner);
 
     for (Endpoint endpoint : RESTRICTED) {
@@ -259,7 +315,7 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
 
   @Test
   void 동의하면_제한_목록의_쓰기도_재위탁_제한_없이_처리한다() throws Exception {
-    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var owner = approvedStaff("now()");
     Cookie cookie = cookieOf(owner);
     mockMvc
         .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookie))
