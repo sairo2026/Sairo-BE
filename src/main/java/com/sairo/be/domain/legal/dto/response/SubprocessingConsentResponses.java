@@ -48,6 +48,9 @@ public final class SubprocessingConsentResponses {
       @Schema(description = "이행 기간 중인지. true인 동안 필수 동의가 없는 사무소의 일반 업무는 막지 않는다") boolean graceActive,
       @Schema(description = "이행 기간 종료 뒤 정책 설정값. 서버는 값을 내려 주기만 하고 일반 업무를 막지 않는다")
           String postGracePolicy,
+      @Schema(description = "지금 이 사무소의 고객 개인정보 신규 저장이 재위탁 동의 부족으로 막혀 있는지") boolean restricted,
+      @Schema(description = "신규 승인 사무소에 제한을 적용하는 시행일(서울 기준 날짜). 설정이 없으면 null", nullable = true)
+          java.time.LocalDate effectiveOn,
       @Schema(description = "호출자가 동의·철회할 수 있는 대표인지") boolean canManage,
       @Schema(nullable = true) Current current,
       Copy copy,

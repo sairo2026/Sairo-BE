@@ -171,27 +171,55 @@ class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
   }
 
   @Test
-  void 같은_정보주체의_동의_철회_쓰기는_한도를_넘으면_429로_막는다() throws Exception {
+  void 새_동의_쓰기만_한도가_있고_철회는_한도_뒤에도_된다() throws Exception {
     Office office = office(EMAIL);
-    int accepted = 0;
-    for (int i = 0; i < 30; i++) {
-      String path =
-          i % 2 == 0 ? consents(office.token()) : consents(office.token()) + "/withdrawals";
-      String body =
-          i % 2 == 0
-              ? recordBody("[\"" + EMAIL_PURPOSE + "\"]")
-              : withdrawBody("[\"" + EMAIL_PURPOSE + "\"]");
-      int status =
-          mockMvc.perform(jsonPostAs(path, body, null)).andReturn().getResponse().getStatus();
-      if (status == 200) {
-        accepted++;
-      } else {
-        assertThat(status).isEqualTo(429);
-        break;
+    for (int i = 0; i < 20; i++) {
+      record(office.token());
+      if (i < 19) {
+        withdraw(office.token(), EMAIL_PURPOSE);
       }
     }
-    assertThat(accepted).isEqualTo(20);
-    assertThat(events(office.officeId(), EMAIL_PURPOSE)).hasSize(20);
+    assertThat(events(office.officeId(), EMAIL_PURPOSE)).hasSize(39);
+
+    withdraw(office.token(), EMAIL_PURPOSE);
+
+    List<Map<String, Object>> events = events(office.officeId(), EMAIL_PURPOSE);
+    assertThat(events).hasSize(40);
+    assertThat(events.get(39).get("event_type")).isEqualTo("WITHDRAWAL");
+    mockMvc
+        .perform(
+            jsonPostAs(consents(office.token()), recordBody("[\"" + EMAIL_PURPOSE + "\"]"), null))
+        .andExpect(status().isTooManyRequests());
+    assertThat(events(office.officeId(), EMAIL_PURPOSE)).hasSize(40);
+  }
+
+  @Test
+  void 철회_뒤에는_다른_링크에서_받아_둔_인증번호로_세션을_만들_수_없다() throws Exception {
+    Office first = office(EMAIL);
+    Office second =
+        coordinate(first.staff(), first.officeId(), first.membershipId(), first.customerId());
+    record(first.token());
+    mockMvc.perform(jsonPostAs(otp(second.token()), "{}", null)).andExpect(status().isOk());
+    var matcher = CODE.matcher(mailSender.sent().get(mailSender.sent().size() - 1).body());
+    assertThat(matcher.find()).isTrue();
+
+    withdraw(first.token(), EMAIL_PURPOSE);
+
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/public/customer-visit-links/" + second.token() + "/portal/verify",
+                "{\"code\":\"" + matcher.group(1) + "\"}",
+                null)),
+        ErrorCode.GUEST_CONSENT_REQUIRED);
+    record(first.token());
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/public/customer-visit-links/" + second.token() + "/portal/verify",
+                "{\"code\":\"" + matcher.group(1) + "\"}",
+                null)),
+        ErrorCode.TOKEN_INVALID);
   }
 
   @Test
