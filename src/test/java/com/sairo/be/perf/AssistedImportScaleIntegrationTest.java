@@ -79,20 +79,20 @@ class AssistedImportScaleIntegrationTest extends SupportIntegrationTestBase {
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM customer WHERE office_id <> ?", Long.class, officeId))
         .isZero();
-    assertThat(
-            jdbcTemplate.queryForObject(
-                """
-        SELECT count(*), count(DISTINCT link.source_id), count(DISTINCT c.id)
-        FROM import_record_link link
-        JOIN customer c ON c.id = link.target_entity_id AND c.office_id = link.office_id
-        JOIN import_support_request support
-          ON support.import_batch_id = link.batch_id AND support.office_id = link.office_id
-        WHERE link.office_id = ? AND link.target_entity_type = 'CUSTOMER'
-          AND support.status = 'DELIVERED'
-        """,
-                (row, index) -> List.of(row.getLong(1), row.getLong(2), row.getLong(3)),
-                officeId))
-        .containsExactly((long) total, (long) total, (long) total);
+    List<Long> reconciledCounts =
+        jdbcTemplate.queryForObject(
+            """
+            SELECT count(*), count(DISTINCT link.source_id), count(DISTINCT c.id)
+            FROM import_record_link link
+            JOIN customer c ON c.id = link.target_entity_id AND c.office_id = link.office_id
+            JOIN import_support_request support
+              ON support.import_batch_id = link.batch_id AND support.office_id = link.office_id
+            WHERE link.office_id = ? AND link.target_entity_type = 'CUSTOMER'
+              AND support.status = 'DELIVERED'
+            """,
+            (row, index) -> List.of(row.getLong(1), row.getLong(2), row.getLong(3)),
+            officeId);
+    assertThat(reconciledCounts).containsExactly((long) total, (long) total, (long) total);
     PerfReport.line(
         "- 승인된 합성 이전 지원 %,d행 저장부터 납품까지 %d밀리초."
             .formatted(total, Duration.between(started, Instant.now()).toMillis()));
