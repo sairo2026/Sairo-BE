@@ -9,6 +9,7 @@ import com.sairo.be.domain.billing.service.ReconciliationAlertService.Type;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
+import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.stub.StubMailSender;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
@@ -20,6 +21,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -165,6 +167,32 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
     assertThat(again.opened()).isZero();
     assertThat(mailSender.sent()).hasSize(1);
     assertThat(openIncidents()).isEqualTo(1);
+  }
+
+  @Test
+  void 대사_경보의_발송_결과가_불명이면_같은_알림을_재실행하지_않는다() {
+    entry("AMOUNT_MISMATCH", "ORDER-UNKNOWN", null, 33_000, 30_000);
+    AtomicInteger sends = new AtomicInteger();
+    var uncertain =
+        new ReconciliationAlertService(
+            jdbcClient,
+            jobRunService,
+            message -> {
+              sends.incrementAndGet();
+              throw MailDeliveryException.uncertainProviderOutcome("SES_500");
+            },
+            "ops@sairo.test");
+
+    assertThat(uncertain.scan(NOW).sent()).isZero();
+    assertThat(uncertain.scan(NOW.plusSeconds(1)).sent()).isZero();
+    assertThat(sends.get()).isEqualTo(1);
+    String key =
+        jdbcTemplate.queryForObject(
+            "SELECT idempotency_key FROM system_job_run WHERE error_code = 'ALERT_MAIL_OUTCOME_UNKNOWN'",
+            String.class);
+    assertThat(jobRunService.rerunFailed(key, sends::incrementAndGet))
+        .isEqualTo(SystemJobRunService.RerunOutcome.NOT_STARTED);
+    assertThat(sends.get()).isEqualTo(1);
   }
 
   @Test

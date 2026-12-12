@@ -65,9 +65,9 @@ public class AuthMailComposer {
             null));
   }
 
-  public void sendNotice(String email, String subject, String body) {
+  public void sendNotice(String email, String subject, String body, String eventCode) {
     try {
-      mailSender.send(new MailMessage(email, subject, body));
+      mailSender.send(new MailMessage(email, subject, body).withEventCode(eventCode));
     } catch (RuntimeException e) {
       log.warn("안내 메일 발송 실패 reason={}", e.getClass().getSimpleName());
     }

@@ -81,6 +81,10 @@ class SesMailSender implements MailSender {
     try {
       var response = client.sendEmail(request);
       String messageId = response == null ? null : response.messageId();
+      if (messageId == null || messageId.isBlank()) {
+        completeApplicationMail(applicationId, null, false, true);
+        throw MailDeliveryException.uncertainProviderOutcome("SES_RESPONSE_MISSING_MESSAGE_ID");
+      }
       completeApplicationMail(applicationId, messageId, true, false);
       return messageId;
     } catch (SdkException e) {
@@ -172,6 +176,9 @@ class SesMailSender implements MailSender {
       return new MailDeliveryException(true, true, e.getClass().getSimpleName());
     }
     if (e instanceof SesV2Exception ses) {
+      if (ses.statusCode() >= 500) {
+        return MailDeliveryException.uncertainProviderOutcome("SES_" + ses.statusCode());
+      }
       return new MailDeliveryException(false, true, "SES_" + ses.statusCode());
     }
     return new MailDeliveryException(

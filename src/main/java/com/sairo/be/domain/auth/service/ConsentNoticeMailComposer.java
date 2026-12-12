@@ -63,7 +63,8 @@ public class ConsentNoticeMailComposer {
     if (agreed) {
       appendUnsubscribe(body, userId);
     }
-    return new MailMessage(email, RESULT_SUBJECT, body.toString());
+    return new MailMessage(email, RESULT_SUBJECT, body.toString())
+        .withEventCode("CONSENT_NOTICE_RESULT");
   }
 
   public MailMessage reconfirm(String email, Long userId, String name, Instant agreedAt) {
@@ -76,7 +77,8 @@ public class ConsentNoticeMailComposer {
         .append(" 철회에는 비용이 들지 않습니다. ")
         .append(sender());
     appendUnsubscribe(body, userId);
-    return new MailMessage(email, RECONFIRM_SUBJECT, body.toString());
+    return new MailMessage(email, RECONFIRM_SUBJECT, body.toString())
+        .withEventCode("CONSENT_NOTICE_RECONFIRM");
   }
 
   private void appendUnsubscribe(StringBuilder body, Long userId) {

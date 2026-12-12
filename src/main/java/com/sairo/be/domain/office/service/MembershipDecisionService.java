@@ -309,14 +309,15 @@ public class MembershipDecisionService {
             .single();
     MailMessage message =
         new MailMessage(
-            email,
-            "[사이로] " + officeName + " 사무소에서 초대를 보냈습니다",
-            officeName
-                + " 사무소가 구성원으로 초대했습니다. 로그인한 뒤 "
-                + frontendBaseUrl
-                + "/memberships 에서 "
-                + MembershipRules.INVITATION_VALIDITY.toDays()
-                + "일 안에 수락해 주세요.");
+                email,
+                "[사이로] " + officeName + " 사무소에서 초대를 보냈습니다",
+                officeName
+                    + " 사무소가 구성원으로 초대했습니다. 로그인한 뒤 "
+                    + frontendBaseUrl
+                    + "/memberships 에서 "
+                    + MembershipRules.INVITATION_VALIDITY.toDays()
+                    + "일 안에 수락해 주세요.")
+            .withEventCode("OFFICE_MEMBERSHIP_INVITATION");
     AfterCommit.run(() -> mailSender.send(message));
   }
 

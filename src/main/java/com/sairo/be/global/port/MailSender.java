@@ -23,6 +23,11 @@ public interface MailSender {
       UUID feedbackId,
       String eventCode,
       Long notificationDeliveryId) {
+    public MailMessage withEventCode(String code) {
+      return new MailMessage(
+          to, subject, body, idempotencyKey, feedbackId, code, notificationDeliveryId);
+    }
+
     public MailMessage(String to, String subject, String body) {
       this(to, subject, body, null);
     }

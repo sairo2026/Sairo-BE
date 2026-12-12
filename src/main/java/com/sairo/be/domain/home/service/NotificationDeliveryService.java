@@ -142,7 +142,7 @@ public class NotificationDeliveryService {
               row.emailBody() != null ? row.emailBody() : row.message() + FOOTER,
               IDEMPOTENCY_PREFIX + row.id(),
               null,
-              row.eventCode(),
+              row.eventCode() == null ? row.type() : row.eventCode(),
               row.id()));
     } catch (RuntimeException e) {
       recordFailure(row, attempt, now, e);
