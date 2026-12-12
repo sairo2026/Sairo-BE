@@ -183,7 +183,8 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
                     + " AND p.handler_type = 'OFFICE' AND p.identity_status = 'VERIFIED' AND"
                     + " p.office_id = ? AND p.request_type = 'ACCESS' AND p.received_at ="
                     + " g.received_at AND p.legal_due_at = g.received_at + interval '10 days' AND"
-                    + " p.internal_due_at = g.received_at + interval '7 days'",
+                    + " p.internal_due_at = (SELECT occurred_at + interval '7 days'"
+                    + " FROM privacy_request_event WHERE privacy_request_id = p.id AND event_type = 'RECEIVED')",
                 id,
                 owner.office().getId()))
         .isEqualTo(1);
@@ -245,6 +246,35 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
     mockMvc
         .perform(get(endpoint + "/" + requestId).cookie(securitySession))
         .andExpect(status().isForbidden());
+  }
+
+  @Test
+  void 비회원_접수를_늦게_전환해도_최초_접수_후_10일을_넘지_않는다() throws Exception {
+    long id = intake("EMAIL", "requester@example.com", 2);
+    jdbcTemplate.update(
+        "UPDATE legal_guest_privacy_intake SET received_at = now() - interval '5 days' WHERE id = ?",
+        id);
+    String path = INTAKES + "/" + id + "/resolve";
+    String conversion =
+        "\"verificationResult\":\"VERIFIED\",\"action\":\"CONVERT\","
+            + "\"legalBasis\":\"검토 중\",\"requestScope\":\"범위\"";
+    assertFieldError(
+        post(
+            path,
+            "{" + conversion + ",\"legalDueAt\":\"2999-01-01T00:00:00+09:00\"}",
+            privacySession),
+        "legalDueAt",
+        "OUT_OF_RANGE");
+    post(path, "{" + conversion + "}", privacySession).andExpect(status().isOk());
+
+    assertThat(
+            count(
+                "SELECT count(*) FROM privacy_request p JOIN legal_guest_privacy_intake g"
+                    + " ON g.privacy_request_id = p.id WHERE g.id = ?"
+                    + " AND p.internal_due_at = p.legal_due_at"
+                    + " AND p.legal_due_at = g.received_at + interval '10 days'",
+                id))
+        .isEqualTo(1);
   }
 
   @Test
