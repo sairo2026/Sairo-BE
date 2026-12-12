@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "baseline-and-current, current-only, baseline-only"
+        description: "baseline-and-current, current-only, baseline-only, assisted-import"
         required: false
         default: "baseline-and-current"
       baseline_flyway_target:
@@ -143,7 +143,7 @@ jobs:
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
       - name: Measure on the baseline schema
-        if: ${{ env.MODE != 'current-only' }}
+        if: ${{ env.MODE != 'current-only' && env.MODE != 'assisted-import' }}
         env:
           SPRING_FLYWAY_TARGET: ${{ inputs.baseline_flyway_target || '19' }}
           PERF_IMPORT_ROWS: ${{ inputs.import_rows || '3000' }}
@@ -151,7 +151,7 @@ jobs:
         run: ./gradlew perfTest --no-daemon
 
       - name: Measure on the current schema
-        if: ${{ env.MODE != 'baseline-only' }}
+        if: ${{ env.MODE != 'baseline-only' && env.MODE != 'assisted-import' }}
         env:
           PERF_RESULT_DIR: build/perf-results-current
         run: |
@@ -164,8 +164,20 @@ jobs:
               --tests '*ScalePerformanceTest.mixedActiveUsers' --tests '*ScalePerformanceTest.finish'
           fi
 
+      - name: Measure approved assisted import
+        if: ${{ env.MODE == 'assisted-import' }}
+        env:
+          PERF_ASSISTED_IMPORT_ROWS: ${{ inputs.import_rows || '10000' }}
+          PERF_RESULT_DIR: build/perf-results-current
+        run: |
+          if [[ ! "$PERF_ASSISTED_IMPORT_ROWS" =~ ^([1-9][0-9]{0,5}|1000000)$ ]]; then
+            echo 'Assisted import requires between 1 and 1000000 synthetic rows.' >&2
+            exit 1
+          fi
+          ./gradlew perfTest --no-daemon --tests '*AssistedImportScaleIntegrationTest'
+
       - name: Table and index sizes
-        if: always()
+        if: ${{ always() && env.MODE != 'assisted-import' }}
         run: |
           mkdir -p build/perf-results-current
           PGHOST=localhost PGUSER=postgres psql -d sairo -c "SELECT relname, pg_size_pretty(pg_total_relation_size(oid)) AS total, pg_size_pretty(pg_indexes_size(oid)) AS indexes FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace ORDER BY pg_total_relation_size(oid) DESC LIMIT 25" > build/perf-results-current/sizes.txt || true
