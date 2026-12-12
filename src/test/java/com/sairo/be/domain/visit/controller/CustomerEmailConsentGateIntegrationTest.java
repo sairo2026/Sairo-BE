@@ -159,6 +159,64 @@ class CustomerEmailConsentGateIntegrationTest extends VisitIntegrationTestBase {
   }
 
   @Test
+  void 이전_문구_버전으로_한_동의로는_발송하지_않고_현재_문구로_다시_동의하면_보낸다() throws Exception {
+    Office office = office(EMAIL);
+    var member =
+        jdbcTemplate.queryForMap(
+            "SELECT id, user_id, office_id FROM office_membership WHERE role = 'OWNER' ORDER BY id"
+                + " DESC LIMIT 1");
+    for (String purpose : List.of("SERVICE_INFRA", "CUSTOMER_EMAIL_VERIFICATION")) {
+      jdbcTemplate.update(
+          "INSERT INTO office_subprocessing_consent_event (office_id, purpose_code,"
+              + " requirement_type, event_type, notice_version, provider_list_version,"
+              + " notice_sha256, provider_list_sha256, copy_version, copy_sha256,"
+              + " recorded_by_user_id, recorded_by_membership_id, recorded_role, recorded_at)"
+              + " VALUES (?, ?, ?, 'CONSENT', '2.0', '2.0', ?, ?, 'SUBPROC-COPY-C1', ?, ?, ?,"
+              + " 'OWNER', now())",
+          member.get("office_id"),
+          purpose,
+          "SERVICE_INFRA".equals(purpose) ? "REQUIRED" : "OPTIONAL",
+          "a".repeat(64),
+          "b".repeat(64),
+          "c".repeat(64),
+          member.get("user_id"),
+          member.get("id"));
+    }
+
+    assertError(
+        mockMvc.perform(jsonPostAs(otpUrl(office.token()), "{}", null)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(mailsTo(EMAIL)).isZero();
+
+    consent(office.owner(), "[\"SERVICE_INFRA\",\"CUSTOMER_EMAIL_VERIFICATION\"]");
+    mockMvc.perform(jsonPostAs(otpUrl(office.token()), "{}", null)).andExpect(status().isOk());
+    assertThat(mailsTo(EMAIL)).isEqualTo(1);
+  }
+
+  @Test
+  void 필수를_철회했다가_필수만_다시_동의해도_선택은_되살아나지_않아_발송하지_않는다() throws Exception {
+    Office office = office(EMAIL);
+    consent(office.owner(), "[\"SERVICE_INFRA\",\"CUSTOMER_EMAIL_VERIFICATION\"]");
+    mockMvc
+        .perform(
+            jsonPostAs(
+                CONSENT_URL + "/withdrawals",
+                "{\"purposeCodes\":[\"SERVICE_INFRA\"]}",
+                office.owner()))
+        .andExpect(status().isOk());
+    consent(office.owner(), "[\"SERVICE_INFRA\"]");
+
+    assertError(
+        mockMvc.perform(jsonPostAs(otpUrl(office.token()), "{}", null)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(mailsTo(EMAIL)).isZero();
+
+    consent(office.owner(), "[\"SERVICE_INFRA\",\"CUSTOMER_EMAIL_VERIFICATION\"]");
+    mockMvc.perform(jsonPostAs(otpUrl(office.token()), "{}", null)).andExpect(status().isOk());
+    assertThat(mailsTo(EMAIL)).isEqualTo(1);
+  }
+
+  @Test
   void 수탁사_목록이_새_버전이_되면_기존_동의로는_발송하지_않는다() throws Exception {
     Office office = office(EMAIL);
     consent(office.owner(), "[\"SERVICE_INFRA\",\"CUSTOMER_EMAIL_VERIFICATION\"]");

@@ -101,6 +101,10 @@ public class GuestConsentService {
     boolean changed = false;
     for (GuestConsentPurpose purpose : purposes) {
       Definition definition = ledger.definition(purpose);
+      if (purpose == GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION
+          && definition.providerListVersion() == null) {
+        throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+      }
       if (!definition.copyVersion().equals(copyVersion)) {
         throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
       }

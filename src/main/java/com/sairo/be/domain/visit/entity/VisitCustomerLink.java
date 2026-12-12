@@ -79,6 +79,12 @@ public class VisitCustomerLink {
     }
   }
 
+  public void shortenRetention(LocalDate candidate) {
+    if (candidate.isBefore(retentionUntil)) {
+      retentionUntil = candidate;
+    }
+  }
+
   public boolean isRevoked() {
     return revokedAt != null;
   }

@@ -281,6 +281,7 @@ PUBLIC_LINK_HMAC_SECRET=$(jq -r .hmacSecret <<<"${APP_SECRETS_JSON}")
 AUTH_TICKET_SECRET=$(jq -r .authTicketSecret <<<"${APP_SECRETS_JSON}")
 AUTH_RATE_LIMIT_HMAC_SECRET=$(jq -r .authRateLimitHmacSecret <<<"${APP_SECRETS_JSON}")
 AUTH_KAKAO_KEY_HMAC_SECRET=$(jq -r .authKakaoKeyHmacSecret <<<"${APP_SECRETS_JSON}")
+GUEST_CONSENT_SUBJECT_HMAC_SECRET=$(jq -r '.guestConsentSubjectHmacSecret // ""' <<<"${APP_SECRETS_JSON}")
 AUTH_UNSUBSCRIBE_SECRET=$(jq -r .authUnsubscribeSecret <<<"${APP_SECRETS_JSON}")
 AUTH_KAKAO_KEY_ENCRYPTION_SECRET=$(jq -r .authKakaoKeyEncryptionSecret <<<"${APP_SECRETS_JSON}")
 BILLING_KEY_ENCRYPTION_SECRET=$(jq -r .billingKeyEncryptionSecret <<<"${APP_SECRETS_JSON}")
@@ -372,6 +373,18 @@ LAUNCH_ENV_LINES=$(jq -er '
          and (.[$key] | all(type == "number" and . == floor and . > 0))
     then (.[$key] | map(tostring) | join(","))
     else error($key + " must be at most 20 positive integers") end;
+  def privacy_grace_ends_on:
+    if .privacySubprocessingGraceEndsOn == null then ""
+    elif (.privacySubprocessingGraceEndsOn | type) == "string"
+         and (.privacySubprocessingGraceEndsOn | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+    then .privacySubprocessingGraceEndsOn
+    else error("privacySubprocessingGraceEndsOn must be a date") end;
+  def privacy_post_grace_policy:
+    if .privacySubprocessingPostGracePolicy == null then "UNDECIDED"
+    elif (.privacySubprocessingPostGracePolicy | type) == "string"
+         and (.privacySubprocessingPostGracePolicy | test("^[A-Z_]{1,60}$"))
+    then .privacySubprocessingPostGracePolicy
+    else error("privacySubprocessingPostGracePolicy must be an upper-case code") end;
   if allowed("legacyPurchaseEnabled")
   then error("legacyPurchaseEnabled cannot be true for a production deployment")
   else . end |
@@ -382,6 +395,12 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
   "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",
   "SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION=\(allowed("launchCustomerEmailVerification"))",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED=\(allowed("privacySubprocessingConsentEnabled"))",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE=\(allowed("privacySubprocessingCustomerEmailGate"))",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_GRACE_ENDS_ON=\(privacy_grace_ends_on)",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_POST_GRACE_POLICY=\(privacy_post_grace_policy)",
+  "SAIRO_PRIVACY_GUEST_CONSENT_ENABLED=\(allowed("privacyGuestConsentEnabled"))",
+  "SAIRO_PRIVACY_GUEST_CONSENT_CUSTOMER_EMAIL_GATE=\(allowed("privacyGuestConsentCustomerEmailGate"))",
   "APP_OPS_TRUSTED_DEVICE_ENABLED=\(allowed("operatorTrustedDeviceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=\(allowed("flatRateQuoteAcceptanceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_CONTRACT_CONFIRMATION_ENABLED=\(allowed("flatRateContractConfirmationEnabled"))",
@@ -518,6 +537,7 @@ umask 077
   echo "PUBLIC_LINK_HMAC_SECRET=${PUBLIC_LINK_HMAC_SECRET}"
   echo "AUTH_TICKET_SECRET=${AUTH_TICKET_SECRET}"
   echo "AUTH_RATE_LIMIT_HMAC_SECRET=${AUTH_RATE_LIMIT_HMAC_SECRET}"
+  echo "SAIRO_PRIVACY_GUEST_CONSENT_SUBJECT_HMAC_SECRET=${GUEST_CONSENT_SUBJECT_HMAC_SECRET}"
   echo "AUTH_KAKAO_KEY_HMAC_SECRET=${AUTH_KAKAO_KEY_HMAC_SECRET}"
   echo "AUTH_UNSUBSCRIBE_SECRET=${AUTH_UNSUBSCRIBE_SECRET}"
   echo "AUTH_KAKAO_KEY_ENCRYPTION_SECRET=${AUTH_KAKAO_KEY_ENCRYPTION_SECRET}"
@@ -623,7 +643,7 @@ chmod 600 "${REDIS_ENV_FILE}"
 
 unset REDIS_PASSWORD APP_SECRET_JSON MIGRATOR_SECRET_JSON APP_SECRETS_JSON DB_APP_PASSWORD DB_MIGRATOR_PASSWORD \
   KAKAO_REST_API_KEY KAKAO_CLIENT_SECRET KAKAO_ADMIN_KEY KAKAO_APP_ID PUBLIC_LINK_HMAC_SECRET \
-  AUTH_TICKET_SECRET AUTH_RATE_LIMIT_HMAC_SECRET AUTH_KAKAO_KEY_HMAC_SECRET \
+  AUTH_TICKET_SECRET AUTH_RATE_LIMIT_HMAC_SECRET AUTH_KAKAO_KEY_HMAC_SECRET GUEST_CONSENT_SUBJECT_HMAC_SECRET \
   AUTH_UNSUBSCRIBE_SECRET AUTH_KAKAO_KEY_ENCRYPTION_SECRET BILLING_KEY_ENCRYPTION_SECRET \
   RESEND_API_KEY SOLAPI_API_KEY SOLAPI_API_SECRET SOLAPI_SENDER_NUMBER \
   TOSS_SECRET_KEY TOSS_WEBHOOK_SECRET TOSS_LIVE_SECRET_KEY TOSS_LIVE_MERCHANT_ID TOSS_LIVE_ROUTING_ENABLED TOSS_CLIENT_KEY TOSS_LIVE_CLIENT_KEY \

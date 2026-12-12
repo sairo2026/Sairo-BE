@@ -254,7 +254,6 @@ class DatabaseRuntimePolicyTest {
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v76.sql")));
         for (Connection runtime : new Connection[] {member, operator}) {
           execute(runtime, "SELECT id FROM public.office_subprocessing_consent_event WHERE false");
-          execute(runtime, "DELETE FROM public.office_subprocessing_consent_event WHERE false");
           denied(
               runtime,
               "UPDATE public.office_subprocessing_consent_event SET purpose_code = 'x' WHERE"
@@ -266,10 +265,11 @@ class DatabaseRuntimePolicyTest {
                           + "'public.office_subprocessing_consent_event', 'id'), 'USAGE')"))
               .isEqualTo("t");
         }
+        denied(member, "DELETE FROM public.office_subprocessing_consent_event WHERE false");
+        execute(operator, "DELETE FROM public.office_subprocessing_consent_event WHERE false");
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v77.sql")));
         for (Connection runtime : new Connection[] {member, operator}) {
           execute(runtime, "SELECT id FROM public.guest_privacy_consent_event WHERE false");
-          execute(runtime, "DELETE FROM public.guest_privacy_consent_event WHERE false");
           denied(
               runtime,
               "UPDATE public.guest_privacy_consent_event SET purpose_code = 'x' WHERE false");
@@ -280,6 +280,8 @@ class DatabaseRuntimePolicyTest {
                           + "'public.guest_privacy_consent_event', 'id'), 'USAGE')"))
               .isEqualTo("t");
         }
+        denied(member, "DELETE FROM public.guest_privacy_consent_event WHERE false");
+        execute(operator, "DELETE FROM public.guest_privacy_consent_event WHERE false");
 
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/rollback-v52.sql")));
         denied(member, "SELECT * FROM public.billing_flat_rate_contract");

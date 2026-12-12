@@ -5,6 +5,7 @@ import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 @Profile("demo")
 @Repository
@@ -190,7 +191,11 @@ public class DemoResetRepository {
         .list();
   }
 
+  @Transactional
   public void deleteWorkspace(Collection<Long> officeIds) {
+    jdbc.sql("SELECT set_config('sairo.privacy_evidence_purge', 'on', true)")
+        .query(String.class)
+        .single();
     for (String statement : STATEMENTS) {
       jdbc.sql(statement).param("offices", officeIds).update();
     }
