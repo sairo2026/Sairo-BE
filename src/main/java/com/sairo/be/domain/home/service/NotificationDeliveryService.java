@@ -91,7 +91,7 @@ public class NotificationDeliveryService {
       try {
         deliver(row, now);
       } catch (RuntimeException e) {
-        log.error("알림 이메일 전달 기록 실패 deliveryId={}", row.id(), e);
+        log.error("알림 이메일 전달 기록 실패 deliveryId={} 유형={}", row.id(), e.getClass().getSimpleName());
       }
     }
     return due.size();
@@ -154,9 +154,10 @@ public class NotificationDeliveryService {
 
   private void markOutcomeUnknown(DueRow row, int attempt, Instant now) {
     log.warn("알림 이메일 발송 결과 확인 불가 deliveryId={} attempt={}", row.id(), attempt);
-    repository.markTerminal(
-        row.id(), "ABANDONED", attempt, now, NotificationDeliveryCodes.OUTCOME_UNKNOWN);
-    repository.recordAbandoned(row.id(), now, "DELIVERY_OUTCOME_UNKNOWN");
+    if (repository.markTerminal(
+        row.id(), "ABANDONED", attempt, now, NotificationDeliveryCodes.OUTCOME_UNKNOWN)) {
+      repository.recordAbandoned(row.id(), now, "DELIVERY_OUTCOME_UNKNOWN");
+    }
   }
 
   private void recordFailure(DueRow row, int attempt, Instant now, RuntimeException e) {
@@ -164,8 +165,9 @@ public class NotificationDeliveryService {
     String code = errorCode(e);
     if (e instanceof MailDeliveryException delivery) {
       if (delivery.isPermanent()) {
-        repository.markTerminal(row.id(), "FAILED", attempt, now, code);
-        repository.recordAbandoned(row.id(), now, "DELIVERY_REJECTED");
+        if (repository.markTerminal(row.id(), "FAILED", attempt, now, code)) {
+          repository.recordAbandoned(row.id(), now, "DELIVERY_REJECTED");
+        }
         return;
       }
       if (delivery.outcomeUnknown() && !mailSender.supportsIdempotency()) {
@@ -176,8 +178,7 @@ public class NotificationDeliveryService {
     Optional<Duration> delay = delayAfterFailure(attempt);
     if (delay.isPresent()) {
       repository.markRetry(row.id(), attempt, now, now.plus(delay.get()), code);
-    } else {
-      repository.markTerminal(row.id(), "ABANDONED", attempt, now, code);
+    } else if (repository.markTerminal(row.id(), "ABANDONED", attempt, now, code)) {
       repository.recordAbandoned(row.id(), now, "DELIVERY_ABANDONED");
     }
   }

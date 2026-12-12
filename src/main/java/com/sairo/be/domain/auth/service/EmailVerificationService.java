@@ -76,7 +76,8 @@ public class EmailVerificationService {
           email, AccountStatus.ACTIVE)) {
         return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
       }
-    } else if (appUserRepository.existsByEmail(email)) {
+    } else if (purpose != EmailVerificationPurpose.SIGNUP
+        && appUserRepository.existsByEmail(email)) {
       throw new BusinessException(ErrorCode.EMAIL_ALREADY_REGISTERED);
     }
     String token = tokenIssuer.issue(userId, email, purpose);
@@ -131,13 +132,19 @@ public class EmailVerificationService {
     if (tokenRepository.consume(stored.getId(), clock.instant()) != 1) {
       throw new BusinessException(ErrorCode.TOKEN_INVALID);
     }
+    boolean signup = purpose == EmailVerificationPurpose.SIGNUP;
     IssuedTicket ticket =
         ticketService.issue(
             TicketType.EMAIL,
             stored.getEmail(),
             purpose.name(),
-            purpose == EmailVerificationPurpose.SIGNUP ? null : userId,
+            signup ? null : userId,
             TICKET_VALIDITY);
-    return new EmailVerifyResponse(ticket.token());
+    Boolean existingAccountFound =
+        signup
+            ? appUserRepository.existsByEmailAndAccountStatus(
+                stored.getEmail(), AccountStatus.ACTIVE)
+            : null;
+    return new EmailVerifyResponse(ticket.token(), existingAccountFound);
   }
 }
