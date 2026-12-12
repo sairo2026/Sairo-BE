@@ -236,8 +236,10 @@ public class CustomerReadRepository {
     params.put("probe", materializedPageLimit + 1);
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
+    KeywordSources sources = keywordSources(filter, params);
+    String columns = KeywordPageProbe.sortColumns("c", filter.sort());
     String branches =
-        keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
+        "SELECT " + columns + sources.direct() + " UNION ALL SELECT " + columns + sources.merged();
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
     KeywordPageProbe probe =
         jdbcClient
@@ -260,9 +262,11 @@ public class CustomerReadRepository {
           jdbcClient
               .sql(
                   closureWith(filter)
-                      + "SELECT count(*) FROM ("
-                      + keywordBranches(filter, params, "c.id")
-                      + ") hits")
+                      + "SELECT (SELECT count(*)"
+                      + sources.direct()
+                      + ") + (SELECT count(*)"
+                      + sources.merged()
+                      + ")")
               .params(params)
               .query(Long.class)
               .single();
@@ -349,29 +353,22 @@ public class CustomerReadRepository {
         + (filter.archived() ? " AND c.deleted_at IS NOT NULL" : " AND c.deleted_at IS NULL");
   }
 
-  private String keywordBranches(ListFilter filter, Map<String, Object> params, String columns) {
+  private record KeywordSources(String direct, String merged) {}
+
+  private KeywordSources keywordSources(ListFilter filter, Map<String, Object> params) {
     String base = baseWhere(filter);
     String direct = directKeyword(filter, params, "c", true);
     String scanned = directKeyword(filter, params, "c", false);
     String role = filter.role() == null ? "" : roleClause(filter.role());
-    return "SELECT "
-        + columns
-        + " FROM customer c"
-        + base
-        + " AND ("
-        + direct
-        + ")"
-        + role
-        + " UNION ALL SELECT "
-        + columns
-        + " FROM customer c"
-        + base
-        + " AND ("
-        + scanned
-        + ") IS NOT TRUE AND c.id IN ("
-        + mergedMemberRoots(filter, params)
-        + ")"
-        + role;
+    String activeRoots = " FROM customer c" + base + " AND (";
+    return new KeywordSources(
+        activeRoots + direct + ")" + role,
+        activeRoots
+            + scanned
+            + ") IS NOT TRUE AND c.id IN ("
+            + mergedMemberRoots(filter, params)
+            + ")"
+            + role);
   }
 
   private String mergedMemberRoots(ListFilter filter, Map<String, Object> params) {
@@ -385,14 +382,17 @@ public class CustomerReadRepository {
       ListFilter filter, Map<String, Object> params, String alias, boolean indexed) {
     params.put("kw", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
     String digits = filter.keyword().replaceAll("\\D", "");
-    String phoneClause = "";
+    String textClause =
+        "lower(%s.name) LIKE :kw ESCAPE '\\' OR lower(coalesce(%s.phone, '')) LIKE :kw ESCAPE '\\'";
     if (digits.length() == 1) {
-      // Removing separators cannot change whether a single digit appears in the phone.
-      params.put("kwDigits", "%" + digits + "%");
-      phoneClause =
-          " OR coalesce(%s.phone, '') LIKE :kwDigits"
-              + " OR coalesce(%s.secondary_phone, '') LIKE :kwDigits";
-    } else if (indexed && digits.length() == 2 && filter.keyword().length() >= 3) {
+      params.put("kwDigit", digits);
+      return ("strpos(coalesce(%s.phone, ''), :kwDigit) > 0"
+              + " OR strpos(coalesce(%s.secondary_phone, ''), :kwDigit) > 0 OR "
+              + textClause)
+          .replace("%s", alias);
+    }
+    String phoneClause = "";
+    if (indexed && digits.length() == 2 && filter.keyword().length() >= 3) {
       params.put("digitPair", Integer.parseInt(digits));
       phoneClause =
           " OR customer_phone_digit_pairs(%s.phone) @> ARRAY[CAST(:digitPair AS smallint)]"
@@ -405,11 +405,7 @@ public class CustomerReadRepository {
               + " OR regexp_replace(coalesce(%s.secondary_phone, ''), '\\D', '', 'g') LIKE"
               + " :kwDigits";
     }
-    String direct =
-        "lower(%s.name) LIKE :kw ESCAPE '\\' OR lower(coalesce(%s.phone, '')) LIKE :kw ESCAPE"
-            + " '\\'"
-            + phoneClause;
-    return direct.replace("%s", alias);
+    return (textClause + phoneClause).replace("%s", alias);
   }
 
   private static String roleClause(String role) {
