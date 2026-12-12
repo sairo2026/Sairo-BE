@@ -181,7 +181,7 @@ class TermsHashHttpSourceIntegrationTest extends OpsConsoleTestBase {
     assertThat(
             jdbcTemplate.queryForList(
                 "SELECT last_hash_check_result FROM terms_catalog", String.class))
-        .hasSize(11)
+        .hasSize(12)
         .containsOnly("MATCH");
   }
 

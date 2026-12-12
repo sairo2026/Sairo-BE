@@ -11,6 +11,8 @@ import tools.jackson.databind.JsonNode;
 public final class EnterpriseLeadParser {
 
   public static final int COUNT_MAX = 100_000;
+  static final String ACK_VERSION = "acknowledgedNoticeVersion";
+  static final String ACK_HASH = "acknowledgedNoticeHash";
 
   private static final Set<String> KEYS =
       Set.of(
@@ -22,7 +24,8 @@ public final class EnterpriseLeadParser {
           "expectedSeats",
           "migrationNeeded",
           "content",
-          "privacyNoticeAcknowledged");
+          ACK_VERSION,
+          ACK_HASH);
   private static final Pattern EMAIL = Pattern.compile("^[^@\\s]+@[^@\\s.]+(\\.[^@\\s.]+)+$");
   private static final Pattern PHONE = Pattern.compile("^[0-9+()\\- ]{7,30}$");
 
@@ -54,11 +57,7 @@ public final class EnterpriseLeadParser {
     int expectedSeats = count(body, "expectedSeats");
     boolean migrationNeeded = CustomerInput.requiredBoolean(body, "migrationNeeded");
     String content = CustomerInput.requiredText(body, "content", InputRules.BODY_MEMO_MAX, false);
-    Boolean acknowledged = CustomerInput.requiredBoolean(body, "privacyNoticeAcknowledged");
-    if (!acknowledged) {
-      throw CustomerInput.invalid(
-          "privacyNoticeAcknowledged", FieldErrorCode.INVALID_VALUE, "개인정보 고지를 확인해야 접수할 수 있습니다.");
-    }
+    requiredAcknowledgement(body);
     return new LeadInput(
         companyName,
         contactName,
@@ -68,6 +67,14 @@ public final class EnterpriseLeadParser {
         expectedSeats,
         migrationNeeded,
         content);
+  }
+
+  public record Acknowledgement(String version, String hash) {}
+
+  public static Acknowledgement requiredAcknowledgement(JsonNode body) {
+    return new Acknowledgement(
+        CustomerInput.requiredText(body, ACK_VERSION, 20, false),
+        CustomerInput.requiredText(body, ACK_HASH, 64, false));
   }
 
   public static void requireEmptyBody(JsonNode body) {

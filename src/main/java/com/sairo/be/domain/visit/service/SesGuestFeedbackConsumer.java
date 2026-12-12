@@ -117,7 +117,7 @@ class SesGuestFeedbackConsumer {
                   request ->
                       request
                           .queueUrl(queue)
-                          .maxNumberOfMessages(5)
+                          .maxNumberOfMessages(1)
                           .waitTimeSeconds(20)
                           .visibilityTimeout(90))
               .messages();

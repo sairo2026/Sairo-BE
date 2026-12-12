@@ -7,6 +7,8 @@ import com.sairo.be.support.DeskIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -96,8 +98,40 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
         operatorId);
   }
 
+  private List<Map<String, Object>> identity(long id) {
+    return jdbcTemplate.queryForList(
+        "SELECT company_name, contact_name, contact_phone, contact_email, content, closed_note,"
+            + " status, contract_reference, tracking_key_hash FROM enterprise_lead WHERE id = ?",
+        id);
+  }
+
+  private void assertBlank(long id) {
+    Map<String, Object> row = identity(id).get(0);
+    assertThat(row.get("company_name")).isEqualTo("");
+    assertThat(row.get("contact_name")).isEqualTo("");
+    assertThat(row.get("contact_phone")).isEqualTo("");
+    assertThat(row.get("contact_email")).isEqualTo("");
+    assertThat(row.get("content")).isEqualTo("");
+    assertThat(row.get("closed_note")).isNull();
+    assertThat(row.get("contract_reference")).isIn(null, "");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM enterprise_lead_status_history WHERE lead_id = ? AND reason"
+                    + " IS NOT NULL",
+                Long.class,
+                id))
+        .isZero();
+  }
+
+  private void assertIntact(long id) {
+    Map<String, Object> row = identity(id).get(0);
+    assertThat(row.get("company_name")).isEqualTo("시험사");
+    assertThat(row.get("contact_email")).isEqualTo("lead@example.test");
+    assertThat(row.get("content")).isEqualTo("내용");
+  }
+
   @Test
-  void 도입_문의는_종료_5일_뒤와_마지막_응대_1년_뒤_이력과_알림_대기열까지_지우고_계약_수락_최근_건은_남긴다() {
+  void 도입_문의는_종료_5일_뒤와_마지막_응대_1년_뒤_지우고_계약_수락_건은_식별정보만_비운다() {
     lead("CLOSED", 3000, 10, null);
     long closedRecent = lead("CLOSED", 3000, 2, null);
     lead("RECEIVED", 400, null, null);
@@ -106,24 +140,73 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
     long accepted = lead("ACCEPTED", 400, null, null);
     long closedWithAcceptedQuote = lead("CLOSED", 3000, 30, null);
     acceptedQuote(closedWithAcceptedQuote);
+    long recentContracted = lead("CONTRACTED", 10, null, "C-2");
 
-    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(2);
-    assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(2);
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(4);
+    assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(4);
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
+    assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
 
     assertThat(jdbcTemplate.queryForList("SELECT id FROM enterprise_lead ORDER BY id", Long.class))
         .containsExactlyInAnyOrder(
-            closedRecent, recent, contracted, accepted, closedWithAcceptedQuote);
+            closedRecent, recent, contracted, accepted, closedWithAcceptedQuote, recentContracted);
+    for (long id : new long[] {contracted, accepted, closedWithAcceptedQuote}) {
+      assertBlank(id);
+    }
+    for (long id : new long[] {closedRecent, recent, recentContracted}) {
+      assertIntact(id);
+    }
+    Map<String, Object> kept = identity(contracted).get(0);
+    assertThat(kept.get("status")).isEqualTo("CONTRACTED");
+    assertThat(kept.get("contract_reference")).isEqualTo("");
+    assertThat(kept.get("tracking_key_hash")).isNotNull();
+    assertThat(count("enterprise_quote")).isEqualTo(1);
     assertThat(
             jdbcTemplate.queryForList(
                 "SELECT DISTINCT lead_id FROM enterprise_lead_status_history ORDER BY lead_id",
                 Long.class))
         .containsExactlyInAnyOrder(
-            closedRecent, recent, contracted, accepted, closedWithAcceptedQuote);
-    assertThat(
-            jdbcTemplate.queryForList(
-                "SELECT lead_id FROM enterprise_lead_notification ORDER BY lead_id", Long.class))
-        .containsExactlyInAnyOrder(
-            closedRecent, recent, contracted, accepted, closedWithAcceptedQuote);
+            closedRecent, recent, contracted, accepted, closedWithAcceptedQuote, recentContracted);
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isZero();
+    assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isZero();
+  }
+
+  @Test
+  void 백업_복원으로_식별정보가_돌아오면_같은_조건으로_다시_비운다() {
+    long contracted = lead("CONTRACTED", 400, null, "C-3");
+    jdbcTemplate.update("UPDATE enterprise_lead SET closed_note = NULL WHERE id = ?", contracted);
+    purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now());
+    assertBlank(contracted);
+
+    jdbcTemplate.update(
+        "UPDATE enterprise_lead SET company_name = '복원사', contact_name = '복원', contact_phone ="
+            + " '010-1111-2222', contact_email = 'restored@example.test', content = '복원 내용'"
+            + " WHERE id = ?",
+        contracted);
+    jdbcTemplate.update(
+        "UPDATE enterprise_lead_status_history SET reason = '복원 사유' WHERE lead_id = ?", contracted);
+    jdbcTemplate.update(
+        "UPDATE enterprise_lead SET contract_reference = '홍길동 010-1111-2222' WHERE id = ?",
+        contracted);
+
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
+    assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
+    assertBlank(contracted);
+    assertThat(identity(contracted).get(0).get("contract_reference")).isEqualTo("");
+
+    jdbcTemplate.update(
+        "UPDATE enterprise_lead SET contract_reference = 'C-2026-0042' WHERE id = ?", contracted);
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
+    assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
+    assertBlank(contracted);
+
+    jdbcTemplate.update(
+        "UPDATE enterprise_lead_status_history SET reason = '이력만 복원' WHERE lead_id = ?",
+        contracted);
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
+    assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
+    assertBlank(contracted);
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isZero();
   }
 
   @Test
