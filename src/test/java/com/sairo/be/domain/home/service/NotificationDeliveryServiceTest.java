@@ -38,6 +38,7 @@ class NotificationDeliveryServiceTest {
 
   {
     when(repository.markSending(any(), any(), any())).thenReturn(true);
+    when(repository.markTerminal(any(), any(), anyInt(), any(), any())).thenReturn(true);
   }
 
   private static DueRow row(int attempts) {
