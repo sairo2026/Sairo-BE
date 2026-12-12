@@ -8,4 +8,5 @@ public record GuestPrivacyIntakeResponse(
     OffsetDateTime resultDueAt,
     String contactChannel,
     String maskedContact,
-    @JsonInclude(JsonInclude.Include.NON_NULL) String receiptCode) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL) String receiptCode,
+    @JsonInclude(JsonInclude.Include.NON_NULL) OffsetDateTime receiptExpiresAt) {}
