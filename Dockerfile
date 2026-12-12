@@ -25,7 +25,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
       openssl libssl3t64 openssl-provider-legacy \
       libc-bin libc-gconv-modules-extra libc6 locales \
       bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 login mount util-linux \
-      passwd libzstd1 \
+      passwd libzstd1 gcc-16-base libgcc-s1 libstdc++6 tar \
+    && for package_name in gcc-16-base libgcc-s1 libstdc++6; do \
+      dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "${package_name}")" ge 16-20260322-1ubuntu1.1 || exit 1; \
+    done \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' tar)" ge 1.35+dfsg-4ubuntu0.5 \
     && for package_name in libc-bin libc-gconv-modules-extra libc6 locales; do \
       dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "${package_name}")" ge 2.43-2ubuntu2.8 || exit 1; \
     done \
