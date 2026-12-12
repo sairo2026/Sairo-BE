@@ -97,6 +97,27 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 합쳐진_동호는_미리보기와_저장에_같이_반영된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batchId = readyPropertyBatch(cookie, "P1,시험 매물,서울 강남구 테스트로 1 101동 303호,,30,5,2026.3.5,공실");
+
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows[0].normalizedValues.propertyAddress").value("서울 강남구 테스트로 1"))
+        .andExpect(jsonPath("$.rows[0].normalizedValues.propertyAddressDetail").value("101동 303호"));
+
+    executeBatch(cookie, batchId);
+    assertThat(
+            jdbcTemplate.queryForMap(
+                "SELECT address, address_detail FROM property WHERE office_id = ?",
+                owner.office().getId()))
+        .containsEntry("address", "서울 강남구 테스트로 1")
+        .containsEntry("address_detail", "101동 303호");
+  }
+
+  @Test
   void 새_매물은_초안으로_만들고_단위를_변환해_저장하며_IMPORT_생성_사건을_남긴다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
