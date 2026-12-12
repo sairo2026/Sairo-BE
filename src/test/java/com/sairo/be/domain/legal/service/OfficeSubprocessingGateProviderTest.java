@@ -40,6 +40,24 @@ class OfficeSubprocessingGateProviderTest {
   }
 
   @Test
+  void 메일_공급자_이름은_대소문자와_앞뒤_공백을_무시하고_ses로_본다() {
+    for (String provider : new String[] {"SES", "Ses", " ses "}) {
+      SubprocessingConsentPolicy policy = openPolicy();
+      var gate =
+          new OfficeSubprocessingGate(
+              mock(OfficeSubprocessingConsentRepository.class), policy, provider);
+
+      assertThat(gate.customerEmailAllowed(1L)).isFalse();
+      verify(policy).current();
+    }
+    assertThat(
+            new OfficeSubprocessingGate(
+                    mock(OfficeSubprocessingConsentRepository.class), openPolicy(), "RESEND")
+                .customerEmailAllowed(1L))
+        .isFalse();
+  }
+
+  @Test
   void 메일_공급자가_ses이면_다음_동의_검사로_넘어간다() {
     SubprocessingConsentPolicy policy = openPolicy();
     var gate =

@@ -118,6 +118,9 @@ public class GuestConsentService {
         changed = true;
       }
     }
+    if (purposes.contains(GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION)) {
+      portal.discardPendingCodes(subject.officeId(), subject.customerId());
+    }
     return new Change(changed, build(subject));
   }
 
@@ -152,6 +155,7 @@ public class GuestConsentService {
       }
       if (purpose == GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION) {
         portal.discardPendingCode(token);
+        portal.discardPendingCodes(subject.officeId(), subject.customerId());
       }
     }
     return new Change(changed, build(subject));

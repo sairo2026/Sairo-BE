@@ -217,6 +217,9 @@ public class CustomerVisitPortalService {
                 "attempts", "0",
                 "issuedAt", String.valueOf(clock.instant().getEpochSecond())));
     redis.expire(key, CODE_TTL);
+    String indexKey = otpIndexKey(scope.officeId(), scope.customerId());
+    redis.opsForSet().add(indexKey, key);
+    redis.expire(indexKey, CODE_TTL);
     try {
       subprocessingGate.requireCustomerEmail(scope.officeId());
       guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
@@ -236,6 +239,15 @@ public class CustomerVisitPortalService {
 
   public void discardPendingCode(String linkToken) {
     redis.delete(otpKey(linkToken));
+  }
+
+  public void discardPendingCodes(Long officeId, Long customerId) {
+    String indexKey = otpIndexKey(officeId, customerId);
+    Set<String> keys = redis.opsForSet().members(indexKey);
+    if (keys != null && !keys.isEmpty()) {
+      redis.delete(keys);
+    }
+    redis.delete(indexKey);
   }
 
   static final String VISIT_CODE_SUBJECT = "[사이로] 방문 일정 확인 인증번호";
@@ -268,16 +280,16 @@ public class CustomerVisitPortalService {
     }
     rateLimiter.hit(VERIFY_IP, clientIp);
     String key = otpKey(linkToken);
+    Map<Object, Object> state = redis.opsForHash().entries(key);
+    if (state.isEmpty()) {
+      throw new BusinessException(ErrorCode.TOKEN_INVALID);
+    }
     try {
       subprocessingGate.requireCustomerEmail(scope.officeId());
       guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
     } catch (BusinessException e) {
       redis.delete(key);
       throw e;
-    }
-    Map<Object, Object> state = redis.opsForHash().entries(key);
-    if (state.isEmpty()) {
-      throw new BusinessException(ErrorCode.TOKEN_INVALID);
     }
     if (!HmacSupport.constantTimeEquals(
         emailHash(scope.email()), (String) state.get("emailHash"))) {
@@ -299,16 +311,13 @@ public class CustomerVisitPortalService {
       if (attempts >= MAX_ATTEMPTS) redis.delete(key);
       throw new BusinessException(ErrorCode.TOKEN_INVALID);
     }
+    String sessionValue =
+        sessionValue(scope.officeId(), scope.customerId(), emailHash(scope.email()));
     if (!Boolean.TRUE.equals(redis.delete(key))) {
       throw new BusinessException(ErrorCode.TOKEN_INVALID);
     }
     String sessionToken = tokens.randomToken();
-    redis
-        .opsForValue()
-        .set(
-            sessionKey(sessionToken),
-            sessionValue(scope.officeId(), scope.customerId(), emailHash(scope.email())),
-            SESSION_TTL);
+    redis.opsForValue().set(sessionKey(sessionToken), sessionValue, SESSION_TTL);
     try {
       redis.opsForValue().set(sessionLinkKey(sessionToken), scope.linkId().toString(), SESSION_TTL);
     } catch (RuntimeException e) {
@@ -895,6 +904,10 @@ public class CustomerVisitPortalService {
         .latest(officeId, guestConsentLedger.subject(officeId, customerId), purpose)
         .map(event -> String.valueOf(event.id()))
         .orElse("0");
+  }
+
+  private String otpIndexKey(Long officeId, Long customerId) {
+    return OTP_PREFIX + "customer:" + officeId + ":" + customerId;
   }
 
   private String otpKey(String linkToken) {

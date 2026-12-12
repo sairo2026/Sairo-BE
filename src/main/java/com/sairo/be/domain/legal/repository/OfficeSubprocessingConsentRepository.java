@@ -81,14 +81,16 @@ public class OfficeSubprocessingConsentRepository {
         .single();
   }
 
-  public Optional<java.time.LocalDate> officeCreatedDate(Long officeId) {
+  public Optional<java.time.LocalDate> officeApprovedDate(Long officeId) {
     return jdbcClient
-        .sql("SELECT created_at FROM office WHERE id = :office")
+        .sql(
+            "SELECT reviewed_at FROM office_registration WHERE resulting_office_id = :office"
+                + " AND status IN ('APPROVED','REVOKED') AND reviewed_at IS NOT NULL")
         .param("office", officeId)
         .query(
             (rs, i) ->
                 com.sairo.be.global.support.TimeRules.displayDate(
-                    rs.getTimestamp("created_at").toInstant()))
+                    rs.getTimestamp("reviewed_at").toInstant()))
         .optional();
   }
 
