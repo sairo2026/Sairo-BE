@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.service;
 
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sairo.be.domain.auth.entity.ConsentPath;
 import com.sairo.be.domain.auth.entity.TermsAgreement;
 import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
@@ -15,6 +16,9 @@ import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.FlatRateTerms;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.billing.service.FlatRateQuoteService.PlanCode;
+import com.sairo.be.domain.billing.service.GeneralFlatRateEvidence.Acknowledgement;
+import com.sairo.be.domain.billing.service.GeneralFlatRateEvidence.CheckItem;
+import com.sairo.be.domain.billing.service.GeneralFlatRateEvidence.Statement;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.legal.service.TermsVersionView;
 import com.sairo.be.domain.office.service.OfficeClosureMembershipService;
@@ -31,6 +35,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
@@ -62,6 +67,7 @@ public class FlatRatePaidConversionService {
   private final PaymentGatewayRouter router;
   private final IdempotentRequests idempotency;
   private final ObjectMapper mapper;
+  private final GeneralFlatRateEvidence generalEvidence;
   private final boolean enabled;
   private final boolean requireLiveCard;
   private final boolean generalFirstPaidEnabled;
@@ -80,6 +86,7 @@ public class FlatRatePaidConversionService {
       PaymentGatewayRouter router,
       IdempotentRequests idempotency,
       ObjectMapper mapper,
+      GeneralFlatRateEvidence generalEvidence,
       @Value("${sairo.billing.flat-rate-paid-conversion-enabled:false}") boolean enabled,
       @Value("#{environment.acceptsProfiles(T(org.springframework.core.env.Profiles).of('prod'))}")
           boolean requireLiveCard,
@@ -98,6 +105,7 @@ public class FlatRatePaidConversionService {
     this.router = router;
     this.idempotency = idempotency;
     this.mapper = mapper;
+    this.generalEvidence = generalEvidence;
     this.enabled = enabled;
     this.requireLiveCard = requireLiveCard;
     this.generalFirstPaidEnabled = generalFirstPaidEnabled;
@@ -117,7 +125,12 @@ public class FlatRatePaidConversionService {
     Optional<PaidConsent> consent = latestConsent(contract.contractId());
     Optional<BillingCustomer> customer =
         customers.findByOfficeId(owner.officeId()).filter(BillingCustomer::hasBillingKey);
-    boolean cardReady = customer.isPresent() && chargeable(customer.get());
+    boolean general = GENERAL_KIND.equals(contract.kind());
+    boolean cardReady =
+        customer
+            .filter(this::chargeable)
+            .filter(value -> !general || value.getBillingKeyRegisteredAt() != null)
+            .isPresent();
     String planName = planName(contract.planCode());
     boolean paidStatus = paidStatus(subscription);
     String termsVersion =
@@ -125,7 +138,22 @@ public class FlatRatePaidConversionService {
             .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
             .map(TermsVersionView::version)
             .orElse(contract.termsVersion());
-    String statement = statement(planName, contract, termsVersion, paidStatus);
+    Statement generalStatement =
+        general && cardReady
+            ? generalPaymentStatement(
+                owner.officeId(),
+                contract,
+                subscription,
+                termsVersion,
+                customer.orElseThrow(),
+                paidStatus,
+                now)
+            : null;
+    String termsContentHash = general ? generalEvidence.termsHash(termsVersion) : null;
+    String statement =
+        general
+            ? (generalStatement == null ? null : generalStatement.text())
+            : statement(planName, contract, termsVersion, paidStatus);
     State state;
     String unavailableReason = null;
     if (subscription.getStatus() == SubscriptionStatus.TRIAL
@@ -137,10 +165,15 @@ public class FlatRatePaidConversionService {
     } else if (GENERAL_KIND.equals(contract.kind()) && !generalOpen(owner.officeId())) {
       state = State.NOT_AVAILABLE;
       unavailableReason = ELIGIBILITY_UNDER_REVIEW;
-    } else if (consent.filter(c -> current(subscription, c, chargeNotBefore)).isPresent()) {
+    } else if (consent
+        .filter(
+            c -> (!general || c.independentEvidence()) && current(subscription, c, chargeNotBefore))
+        .isPresent()) {
       state = paidStatus ? State.PAID : State.CONSENTED;
     } else if (!cardReady) {
       state = State.CARD_REQUIRED;
+    } else if (general && generalStatement == null) {
+      state = State.NOT_AVAILABLE;
     } else {
       state = State.READY_FOR_CONSENT;
     }
@@ -159,13 +192,20 @@ public class FlatRatePaidConversionService {
         toDisplayOffset(chargeNotBefore),
         cardReady,
         statement,
-        FlatRateContractService.sha256(statement),
-        statementVersion(paidStatus),
+        statement == null ? null : FlatRateContractService.sha256(statement),
+        general
+            ? (paidStatus ? GeneralFlatRateEvidence.RECONSENT : GeneralFlatRateEvidence.CONVERSION)
+            : statementVersion(paidStatus),
         consent.map(PaidConsent::recordedAt).map(r -> toDisplayOffset(r)).orElse(null),
         state == State.CONSENTED,
         true,
         contract.kind(),
-        unavailableReason);
+        unavailableReason,
+        termsContentHash,
+        generalStatement == null ? List.of() : generalStatement.checkItems(),
+        generalStatement == null
+            ? null
+            : toDisplayOffset(customer.orElseThrow().getBillingKeyRegisteredAt()));
   }
 
   private boolean routeOpen(FlatRateTerms contract) {
@@ -231,7 +271,9 @@ public class FlatRatePaidConversionService {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
     Optional<PaidConsent> existing = latestConsent(contract.contractId());
+    boolean general = GENERAL_KIND.equals(contract.kind());
     if (existing.isPresent()
+        && !general
         && current(subscription, existing.get(), chargeNotBefore(officeId))
         && existing.get().termsVersion().equals(request.termsVersion())) {
       return status(owner);
@@ -253,15 +295,7 @@ public class FlatRatePaidConversionService {
         || !termsCoverContract(inForce.version(), contract.termsVersion())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    String planName = planName(contract.planCode());
     boolean reconsent = paidStatus(subscription);
-    String statement = statement(planName, contract, inForce.version(), reconsent);
-    if (request.monthlyAmountWon() != contract.monthlyAmountWon()
-        || request.vatAmountWon() != contract.vatAmountWon()
-        || request.memberLimit() != contract.memberLimit()
-        || !FlatRateContractService.sha256(statement).equals(request.statementHash())) {
-      throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
-    }
     BillingCustomer customer =
         customers
             .findByOfficeId(officeId)
@@ -269,6 +303,47 @@ public class FlatRatePaidConversionService {
             .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED));
     if (!chargeable(customer)) {
       throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
+    }
+    Statement generalStatement =
+        general
+            ? generalPaymentStatement(
+                officeId, contract, subscription, inForce.version(), customer, reconsent, now)
+            : null;
+    String statementVersion = statementVersion(reconsent);
+    String statement;
+    if (general) {
+      if (generalStatement == null
+          || request.expectedCardRegisteredAt() == null
+          || !request
+              .expectedCardRegisteredAt()
+              .toInstant()
+              .equals(customer.getBillingKeyRegisteredAt())
+          || !generalEvidence.termsHash(inForce.version()).equals(request.termsContentHash())) {
+        throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
+      }
+      GeneralFlatRateEvidence.requireChecks(
+          generalStatement.checkItems(), request.acknowledgedCheckItems());
+      statementVersion = generalStatement.version();
+      statement = generalStatement.text();
+    } else {
+      statement = statement(planName(contract.planCode()), contract, inForce.version(), reconsent);
+    }
+    if (request.monthlyAmountWon() != contract.monthlyAmountWon()
+        || request.vatAmountWon() != contract.vatAmountWon()
+        || request.memberLimit() != contract.memberLimit()
+        || !FlatRateContractService.sha256(statement).equals(request.statementHash())) {
+      throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
+    }
+    if (general
+        && existing
+            .filter(
+                c ->
+                    c.independentEvidence()
+                        && current(subscription, c, chargeNotBefore)
+                        && c.termsVersion().equals(request.termsVersion())
+                        && c.statementHash().equals(request.statementHash()))
+            .isPresent()) {
+      return status(owner);
     }
     int members = context.billableMembers(officeId);
     if (members > contract.memberLimit()) {
@@ -301,6 +376,7 @@ public class FlatRatePaidConversionService {
                 periodEnd,
                 true,
                 now));
+    UUID paidConsentId = UUID.randomUUID();
     jdbc.sql(
             """
             INSERT INTO billing_flat_rate_paid_consent (id, contract_id, office_id, subscription_id,
@@ -310,7 +386,7 @@ public class FlatRatePaidConversionService {
             VALUES (:id, :contract, :office, :subscription, :membership, :user, :agreement,
                 :legacy, :environment, :version, :statement, :hash, :notBefore, :now)
             """)
-        .param("id", UUID.randomUUID())
+        .param("id", paidConsentId)
         .param("contract", contract.contractId())
         .param("office", officeId)
         .param("subscription", subscription.getId())
@@ -319,12 +395,24 @@ public class FlatRatePaidConversionService {
         .param("agreement", agreement.getId())
         .param("legacy", legacy.getId())
         .param("environment", customer.billingKeyProvenance().environment().name())
-        .param("version", statementVersion(reconsent))
+        .param("version", statementVersion)
         .param("statement", statement)
         .param("hash", FlatRateContractService.sha256(statement))
         .param("notBefore", Timestamp.from(chargeNotBefore))
         .param("now", Timestamp.from(now))
         .update();
+    if (generalStatement != null) {
+      generalEvidence.record(
+          owner,
+          contract.contractId(),
+          paidConsentId,
+          subscription.getId(),
+          inForce.version(),
+          contract.monthlyAmountWon(),
+          now,
+          customer.getBillingKeyRegisteredAt(),
+          generalStatement);
+    }
     subscription.markEventRecorded(now);
     return status(owner);
   }
@@ -333,6 +421,33 @@ public class FlatRatePaidConversionService {
     return subscription.getStatus() == SubscriptionStatus.ACTIVE
         || subscription.getStatus() == SubscriptionStatus.PAST_DUE_GRACE
         || subscription.getStatus() == SubscriptionStatus.PAST_DUE_RESTRICTED;
+  }
+
+  private Statement generalPaymentStatement(
+      long officeId,
+      FlatRateTerms contract,
+      Subscription subscription,
+      String termsVersion,
+      BillingCustomer customer,
+      boolean reconsent,
+      Instant now) {
+    Instant scheduled = subscription.getCurrentPeriodEnd();
+    if (reconsent && (scheduled == null || !now.isBefore(scheduled))) {
+      if (subscription.getStatus() == SubscriptionStatus.ACTIVE) {
+        return null;
+      }
+      scheduled = null;
+    }
+    return generalEvidence.payment(
+        officeId,
+        planName(contract.planCode()),
+        contract.memberLimit(),
+        contract.monthlyAmountWon(),
+        contract.vatAmountWon(),
+        termsVersion,
+        reconsent,
+        scheduled,
+        customer.getCardLast4());
   }
 
   private boolean chargeable(BillingCustomer customer) {
@@ -367,7 +482,8 @@ public class FlatRatePaidConversionService {
   private Optional<PaidConsent> latestConsent(UUID contractId) {
     return jdbc.sql(
             """
-            SELECT pc.purchase_consent_id, pc.recorded_at, ta.terms_version
+            SELECT pc.purchase_consent_id, pc.recorded_at, pc.statement_hash, ta.terms_version,
+                   billing_flat_rate_ack_applies(pc.id) AS independent_evidence
               FROM billing_flat_rate_paid_consent pc
               JOIN terms_agreement ta ON ta.id = pc.terms_agreement_id
              WHERE pc.contract_id = :contract
@@ -379,7 +495,9 @@ public class FlatRatePaidConversionService {
                 new PaidConsent(
                     rs.getLong("purchase_consent_id"),
                     rs.getTimestamp("recorded_at").toInstant(),
-                    rs.getString("terms_version")))
+                    rs.getString("terms_version"),
+                    rs.getString("statement_hash").trim(),
+                    rs.getBoolean("independent_evidence")))
         .optional();
   }
 
@@ -480,7 +598,12 @@ public class FlatRatePaidConversionService {
     PAID
   }
 
-  private record PaidConsent(long purchaseConsentId, Instant recordedAt, String termsVersion) {}
+  private record PaidConsent(
+      long purchaseConsentId,
+      Instant recordedAt,
+      String termsVersion,
+      String statementHash,
+      boolean independentEvidence) {}
 
   public record ConsentRequest(
       UUID contractId,
@@ -489,7 +612,31 @@ public class FlatRatePaidConversionService {
       long vatAmountWon,
       int memberLimit,
       String statementHash,
-      boolean confirmed) {}
+      boolean confirmed,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String termsContentHash,
+      @JsonInclude(JsonInclude.Include.NON_NULL) List<Acknowledgement> acknowledgedCheckItems,
+      @JsonInclude(JsonInclude.Include.NON_NULL) OffsetDateTime expectedCardRegisteredAt) {
+    public ConsentRequest(
+        UUID contractId,
+        String termsVersion,
+        long monthlyAmountWon,
+        long vatAmountWon,
+        int memberLimit,
+        String statementHash,
+        boolean confirmed) {
+      this(
+          contractId,
+          termsVersion,
+          monthlyAmountWon,
+          vatAmountWon,
+          memberLimit,
+          statementHash,
+          confirmed,
+          null,
+          null,
+          null);
+    }
+  }
 
   public record Conversion(
       boolean enabled,
@@ -512,7 +659,10 @@ public class FlatRatePaidConversionService {
       boolean firstPaymentAvailable,
       boolean firstPaymentRequiresExplicitAction,
       String contractKind,
-      String unavailableReason) {
+      String unavailableReason,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String termsContentHash,
+      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<CheckItem> checkItems,
+      @JsonInclude(JsonInclude.Include.NON_NULL) OffsetDateTime cardRegisteredAt) {
 
     static Conversion unavailable(boolean enabled) {
       return new Conversion(
@@ -536,6 +686,9 @@ public class FlatRatePaidConversionService {
           false,
           true,
           null,
+          null,
+          null,
+          List.of(),
           null);
     }
   }

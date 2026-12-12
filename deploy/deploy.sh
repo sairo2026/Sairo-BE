@@ -299,6 +299,9 @@ SAIRO_MAIL_FEEDBACK_TOPIC_ARN=$(jq -r '.mailFeedbackTopicArn // ""' <<<"${APP_SE
 SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED=$(jq -er 'if has("mailApplicationFeedbackEnabled") then
   (.mailApplicationFeedbackEnabled | if type == "boolean" then tostring else error("mailApplicationFeedbackEnabled must be a boolean") end)
   else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=$(jq -er 'if has("privacyGuestFollowupEnabled") then
+  (.privacyGuestFollowupEnabled | if type == "boolean" then tostring else error("privacyGuestFollowupEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
 RESEND_API_KEY=$(jq -r '.resendApiKey // ""' <<<"${APP_SECRETS_JSON}")
 if [[ "${SAIRO_MAIL_PROVIDER}" != "ses" && "${SAIRO_MAIL_PROVIDER}" != "resend" ]]; then
@@ -489,6 +492,10 @@ if [[ "${SAIRO_MAIL_FEEDBACK_ENABLED}" == "true" && "${SAIRO_DB_RUNTIME_SPLIT}" 
   echo "[deploy] SES feedback requires the separated member runtime" >&2
   exit 1
 fi
+if [[ "${SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED}" == "true" && "${SAIRO_DB_RUNTIME_SPLIT}" != "true" ]]; then
+  echo "[deploy] guest privacy follow-ups require the separated database runtimes" >&2
+  exit 1
+fi
 if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
   MEMBER_SECRET_JSON=$(aws secretsmanager get-secret-value --region "${AWS_REGION}" \
     --secret-id sairo/db/member-runtime --query SecretString --output text)
@@ -611,6 +618,7 @@ umask 077
   echo "SAIRO_MAIL_SES_CONFIGURATION_SET=${SAIRO_MAIL_SES_CONFIGURATION_SET}"
   echo "SAIRO_MAIL_FEEDBACK_ENABLED=${SAIRO_MAIL_FEEDBACK_ENABLED}"
   echo "SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED=${SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED}"
+  echo "SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=${SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED}"
   echo "SAIRO_MAIL_FEEDBACK_QUEUE_URL=${SAIRO_MAIL_FEEDBACK_QUEUE_URL}"
   echo "SAIRO_MAIL_FEEDBACK_TOPIC_ARN=${SAIRO_MAIL_FEEDBACK_TOPIC_ARN}"
   echo "SAIRO_SMS_PROVIDER=${SAIRO_SMS_PROVIDER}"

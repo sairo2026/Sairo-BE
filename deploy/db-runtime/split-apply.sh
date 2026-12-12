@@ -163,6 +163,12 @@ SQL
     if [ "${max_version}" -ge 86 ]; then
       migrator < "${workdir}/apply-v86.sql"
     fi
+    if [ "${max_version}" -ge 87 ]; then
+      migrator < "${workdir}/apply-v87.sql"
+    fi
+    if [ "${max_version}" -ge 88 ]; then
+      migrator < "${workdir}/apply-v88.sql"
+    fi
     if [ "${max_version}" -ge 89 ]; then
       migrator < "${workdir}/apply-v89.sql"
     fi

@@ -2,6 +2,7 @@ package com.sairo.be.domain.ops.controller;
 
 import com.sairo.be.domain.ops.dto.request.OpsPrivacyOpsRequests.ArchiveGrantTransferRequest;
 import com.sairo.be.domain.ops.dto.request.OpsPrivacyOpsRequests.PrivacyRequestProcessRequest;
+import com.sairo.be.domain.ops.dto.request.OpsPrivacyOpsRequests.RequesterNoticeConfirmation;
 import com.sairo.be.domain.ops.dto.request.OpsPrivacyOpsRequests.ReturnGrantTransferRequest;
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.ArchiveGrantItem;
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.ArchiveGrantTransferResponse;
@@ -10,6 +11,8 @@ import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.PrivacyReques
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.PrivacyRequestProcessResponse;
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.ReturnGrantItem;
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.ReturnGrantTransferResponse;
+import com.sairo.be.domain.ops.service.GuestPrivacyFollowupService;
+import com.sairo.be.domain.ops.service.GuestPrivacyFollowupService.RequesterNotice;
 import com.sairo.be.domain.ops.service.OpsPrivacyOpsService;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
@@ -24,6 +27,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
+import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -45,10 +49,15 @@ public class OpsPrivacyOpsController {
 
   private final OpsPrivacyOpsService service;
   private final OperatorStepUpState stepUp;
+  private final GuestPrivacyFollowupService followup;
 
-  public OpsPrivacyOpsController(OpsPrivacyOpsService service, OperatorStepUpState stepUp) {
+  public OpsPrivacyOpsController(
+      OpsPrivacyOpsService service,
+      OperatorStepUpState stepUp,
+      GuestPrivacyFollowupService followup) {
     this.service = service;
     this.stepUp = stepUp;
+    this.followup = followup;
   }
 
   private static final java.util.Set<String> STEP_UP_ACTIONS =
@@ -82,6 +91,32 @@ public class OpsPrivacyOpsController {
   public PrivacyRequestDetailResponse request(
       @PathVariable Long requestId, @AuthenticationPrincipal OperatorPrincipal principal) {
     return service.request(principal.operatorId(), requestId);
+  }
+
+  @Operation(summary = "비회원 권리 요청의 후속 안내 일정과 담당자 확인 내역")
+  @GetMapping("/privacy-requests/{requestId}/requester-notices")
+  public List<RequesterNotice> requesterNotices(@PathVariable Long requestId) {
+    return followup.requesterNotices(requestId);
+  }
+
+  @Operation(
+      summary = "비회원 권리 요청의 실제 안내 수행 기록",
+      description = "확인한 이메일 또는 전화로 안내를 마친 뒤 기록한다. 5분 재인증이 필요하다.")
+  @PostMapping("/privacy-requests/{requestId}/requester-notices/{action}")
+  public RequesterNotice confirmRequesterNotice(
+      @PathVariable Long requestId,
+      @PathVariable String action,
+      @Valid @RequestBody RequesterNoticeConfirmation confirmation,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    stepUp.require(session);
+    return followup.confirmRequesterNotice(
+        principal.operatorId(),
+        requestId,
+        action,
+        confirmation.channel(),
+        confirmation.notifiedAt().toInstant(),
+        confirmation.verifiedChannel());
   }
 
   @Operation(

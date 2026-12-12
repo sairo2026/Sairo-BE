@@ -31,7 +31,8 @@ public class GuestPrivacyIntakeRepository {
       String verificationStatus,
       String officeName,
       Instant receivedAt,
-      Instant closedAt) {}
+      Instant closedAt,
+      String followupCode) {}
 
   public record AckRow(
       Long officeId,
@@ -101,13 +102,41 @@ public class GuestPrivacyIntakeRepository {
     return id == null ? -1 : id;
   }
 
-  public Optional<StatusRow> statusByReceipt(String receiptHash) {
+  public Optional<StatusRow> statusByReceipt(String receiptHash, Instant receivedAfter) {
     return jdbcClient
         .sql(
-            "SELECT i.request_type, i.status, i.verification_status, o.name AS office_name,"
-                + " i.received_at, i.closed_at FROM legal_guest_privacy_intake i JOIN office o ON"
-                + " o.id = i.office_id WHERE i.receipt_hash = :hash")
+            """
+            SELECT i.request_type,
+                   CASE WHEN p.status IN ('COMPLETED', 'REJECTED')
+                        THEN 'CLOSED' ELSE i.status END AS status,
+                   i.verification_status, o.name AS office_name, i.received_at,
+                   CASE p.status
+                       WHEN 'COMPLETED' THEN p.completed_at
+                       WHEN 'REJECTED' THEN (
+                           SELECT max(e.occurred_at)
+                           FROM privacy_request_event e
+                           WHERE e.privacy_request_id = p.id AND e.new_status = 'REJECTED'
+                       )
+                       ELSE i.closed_at
+                   END AS closed_at,
+                   CASE WHEN p.status IN ('RECEIVED','FORWARDED','WAITING_FOR_INFO','REVIEWING')
+                        THEN (
+                            SELECT f.action FROM guest_privacy_followup f
+                             WHERE f.intake_id = i.id AND f.office_id = i.office_id
+                               AND f.privacy_request_id = p.id
+                               AND f.action IN ('LATE_REQUESTER','DUE_REQUESTER')
+                             ORDER BY f.scheduled_at DESC, f.action ASC LIMIT 1
+                        )
+                   END AS followup_code
+            FROM legal_guest_privacy_intake i
+            JOIN office o ON o.id = i.office_id
+            LEFT JOIN privacy_request p ON i.status = 'CONVERTED'
+                AND p.id = i.privacy_request_id AND p.office_id = i.office_id
+                AND p.handler_type = 'OFFICE'
+            WHERE i.receipt_hash = :hash AND i.received_at > :receivedAfter
+            """)
         .param("hash", receiptHash)
+        .param("receivedAfter", Timestamp.from(receivedAfter))
         .query(
             (rs, i) ->
                 new StatusRow(
@@ -118,7 +147,8 @@ public class GuestPrivacyIntakeRepository {
                     rs.getTimestamp("received_at").toInstant(),
                     rs.getTimestamp("closed_at") == null
                         ? null
-                        : rs.getTimestamp("closed_at").toInstant()))
+                        : rs.getTimestamp("closed_at").toInstant(),
+                    rs.getString("followup_code")))
         .optional();
   }
 

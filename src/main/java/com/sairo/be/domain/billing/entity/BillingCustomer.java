@@ -11,6 +11,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -115,7 +116,11 @@ public class BillingCustomer {
       this.replacedAt = registeredAt;
     }
     this.billingKeyEncrypted = encryptedKey;
-    this.billingKeyRegisteredAt = registeredAt;
+    Instant registration = registeredAt.truncatedTo(ChronoUnit.MICROS);
+    this.billingKeyRegisteredAt =
+        billingKeyRegisteredAt != null && !registration.isAfter(billingKeyRegisteredAt)
+            ? billingKeyRegisteredAt.plus(1, ChronoUnit.MICROS)
+            : registration;
     this.cardIssuer = issuer;
     this.cardLast4 = last4;
     this.customerKeyIssuedAt = null;
