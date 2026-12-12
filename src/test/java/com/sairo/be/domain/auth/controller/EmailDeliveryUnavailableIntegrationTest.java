@@ -42,16 +42,20 @@ class EmailDeliveryUnavailableIntegrationTest extends AuthIntegrationTestBase {
       saveEmailUser(existing, null);
       doThrow(failure).when(stubMail).send(any());
       String existingResponse =
-          mockMvc.perform(
-                  jsonPost("/api/auth/signup/email/verification", "{\"email\":\"" + existing + "\"}"))
+          mockMvc
+              .perform(
+                  jsonPost(
+                      "/api/auth/signup/email/verification", "{\"email\":\"" + existing + "\"}"))
               .andExpect(status().isAccepted())
               .andExpect(jsonPath("$.accepted").value(true))
               .andReturn()
               .getResponse()
               .getContentAsString();
       String unknownResponse =
-          mockMvc.perform(
-                  jsonPost("/api/auth/signup/email/verification", "{\"email\":\"" + unknown + "\"}"))
+          mockMvc
+              .perform(
+                  jsonPost(
+                      "/api/auth/signup/email/verification", "{\"email\":\"" + unknown + "\"}"))
               .andExpect(status().isAccepted())
               .andExpect(jsonPath("$.accepted").value(true))
               .andReturn()

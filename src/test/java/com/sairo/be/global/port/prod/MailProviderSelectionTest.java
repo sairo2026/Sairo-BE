@@ -65,10 +65,11 @@ class MailProviderSelectionTest {
 
   @Test
   void 서비스_메일_추적을_켜면_피드백_큐와_발송_기록_저장소가_모두_필요하다() {
-    ApplicationContextRunner tracking = runner(
-        "sairo.delivery.mail.from=noreply@example.test",
-        "sairo.delivery.mail.ses-configuration-set=transactional-set",
-        "sairo.delivery.mail.application-feedback.enabled=true");
+    ApplicationContextRunner tracking =
+        runner(
+            "sairo.delivery.mail.from=noreply@example.test",
+            "sairo.delivery.mail.ses-configuration-set=transactional-set",
+            "sairo.delivery.mail.application-feedback.enabled=true");
     tracking.run(
         context ->
             assertThat(context.getStartupFailure())
@@ -80,7 +81,8 @@ class MailProviderSelectionTest {
             assertThat(context.getStartupFailure())
                 .hasRootCauseMessage("서비스 이메일 전달 추적에는 발송 기록 저장소가 필요합니다."));
     withQueue
-        .withBean(ApplicationMailFeedbackJournal.class, () -> mock(ApplicationMailFeedbackJournal.class))
+        .withBean(
+            ApplicationMailFeedbackJournal.class, () -> mock(ApplicationMailFeedbackJournal.class))
         .run(context -> assertThat(context).hasSingleBean(SesMailSender.class));
   }
 
