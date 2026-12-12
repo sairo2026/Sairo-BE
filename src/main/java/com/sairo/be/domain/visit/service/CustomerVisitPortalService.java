@@ -5,6 +5,7 @@ import com.sairo.be.domain.customer.repository.CustomerRepository;
 import com.sairo.be.domain.legal.service.OfficeSubprocessingGate;
 import com.sairo.be.domain.visit.dto.response.ConfirmedScheduleResponses.PublicConfirmedVisitResponse;
 import com.sairo.be.domain.visit.dto.response.CustomerAvailableTimesResponse;
+import com.sairo.be.domain.visit.dto.response.GuestConsentResponses;
 import com.sairo.be.domain.visit.dto.response.PublicVisitLinkResponse;
 import com.sairo.be.domain.visit.entity.ConsentGuestNoticeAck;
 import com.sairo.be.domain.visit.entity.CustomerVisitPreference;
@@ -78,7 +79,8 @@ public class CustomerVisitPortalService {
       LocalTime preferredEndTime,
       String acknowledgedNoticeVersion,
       String acknowledgedPreferenceDisclosureVersion,
-      String sessionBinding) {}
+      String sessionBinding,
+      String acknowledgedConsentCopyVersion) {}
 
   public record PreferenceData(
       boolean exists,
@@ -91,7 +93,8 @@ public class CustomerVisitPortalService {
       String noticeVersion,
       String preferenceDisclosureVersion,
       String preferenceDisclosureText,
-      String sessionBinding) {}
+      String sessionBinding,
+      GuestConsentResponses.Copy consentCopy) {}
 
   private record Scope(Long officeId, Long customerId, String email, Long linkId) {}
 
@@ -134,6 +137,9 @@ public class CustomerVisitPortalService {
   private final Clock clock;
   private final LaunchAccess launchAccess;
   private final OfficeSubprocessingGate subprocessingGate;
+  private final GuestConsentGate guestConsentGate;
+  private final GuestConsentSettings guestConsentSettings;
+  private final GuestConsentLedger guestConsentLedger;
 
   public CustomerVisitPortalService(
       PublicLinkResolver resolver,
@@ -157,7 +163,10 @@ public class CustomerVisitPortalService {
       SecurityProperties properties,
       Clock clock,
       LaunchAccess launchAccess,
-      OfficeSubprocessingGate subprocessingGate) {
+      OfficeSubprocessingGate subprocessingGate,
+      GuestConsentGate guestConsentGate,
+      GuestConsentSettings guestConsentSettings,
+      GuestConsentLedger guestConsentLedger) {
     this.resolver = resolver;
     this.coordinations = coordinations;
     this.links = links;
@@ -180,6 +189,9 @@ public class CustomerVisitPortalService {
     this.clock = clock;
     this.launchAccess = launchAccess;
     this.subprocessingGate = subprocessingGate;
+    this.guestConsentGate = guestConsentGate;
+    this.guestConsentSettings = guestConsentSettings;
+    this.guestConsentLedger = guestConsentLedger;
   }
 
   public SendResult sendCode(String linkToken, String clientIp) {
@@ -187,6 +199,7 @@ public class CustomerVisitPortalService {
     Scope scope = scope(linkToken, clientIp, true);
     if (scope.email() == null) throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     subprocessingGate.requireCustomerEmail(scope.officeId());
+    guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
     rateLimiter.hit(SEND_IP, clientIp);
     String recipientKey = scope.officeId() + ":" + scope.customerId();
     rateLimiter.hit(SEND_INTERVAL, recipientKey);
@@ -206,6 +219,7 @@ public class CustomerVisitPortalService {
     redis.expire(key, CODE_TTL);
     try {
       subprocessingGate.requireCustomerEmail(scope.officeId());
+      guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
       mail.send(
           new MailSender.MailMessage(
               scope.email(),
@@ -218,6 +232,10 @@ public class CustomerVisitPortalService {
     int at = scope.email().indexOf('@');
     String masked = scope.email().substring(0, 1) + "***" + scope.email().substring(at);
     return new SendResult(true, masked, (int) CODE_TTL.toSeconds());
+  }
+
+  public void discardPendingCode(String linkToken) {
+    redis.delete(otpKey(linkToken));
   }
 
   static final String VISIT_CODE_SUBJECT = "[사이로] 방문 일정 확인 인증번호";
@@ -250,6 +268,13 @@ public class CustomerVisitPortalService {
     }
     rateLimiter.hit(VERIFY_IP, clientIp);
     String key = otpKey(linkToken);
+    try {
+      subprocessingGate.requireCustomerEmail(scope.officeId());
+      guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
+    } catch (BusinessException e) {
+      redis.delete(key);
+      throw e;
+    }
     Map<Object, Object> state = redis.opsForHash().entries(key);
     if (state.isEmpty()) {
       throw new BusinessException(ErrorCode.TOKEN_INVALID);
@@ -282,7 +307,7 @@ public class CustomerVisitPortalService {
         .opsForValue()
         .set(
             sessionKey(sessionToken),
-            scope.officeId() + ":" + scope.customerId() + ":" + emailHash(scope.email()),
+            sessionValue(scope.officeId(), scope.customerId(), emailHash(scope.email())),
             SESSION_TTL);
     try {
       redis.opsForValue().set(sessionLinkKey(sessionToken), scope.linkId().toString(), SESSION_TTL);
@@ -341,7 +366,8 @@ public class CustomerVisitPortalService {
                     noticeProvider.current().noticeVersion(),
                     PREFERENCE_DISCLOSURE_VERSION,
                     CustomerPreferenceNotice.TEXT,
-                    sessionBinding(sessionToken)));
+                    sessionBinding(sessionToken),
+                    preferenceConsentCopy()));
   }
 
   @Transactional
@@ -361,6 +387,10 @@ public class CustomerVisitPortalService {
     if (!PREFERENCE_DISCLOSURE_VERSION.equals(input.acknowledgedPreferenceDisclosureVersion())) {
       throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
     }
+    if (guestConsentSettings.enabled()
+        && !GuestConsentCopy.PREFERENCE_VERSION.equals(input.acknowledgedConsentCopyVersion())) {
+      throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
+    }
     if (input.preferredWeekdays() != null && input.preferredWeekdays().contains(null)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
@@ -378,6 +408,7 @@ public class CustomerVisitPortalService {
         || (weekdays.isEmpty() && input.preferredStartTime() == null)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
+    lockPreferenceConsent(scope);
     Customer customer = lockCustomer(scope);
     CustomerVisitPreference preference =
         preferences.findForUpdate(scope.officeId(), scope.customerId()).orElse(null);
@@ -413,6 +444,7 @@ public class CustomerVisitPortalService {
             CustomerPreferenceNotice.SHA256,
             Math.toIntExact(saved.getVersion()),
             clock.instant()));
+    recordPreferenceConsent(scope);
     return preferenceData(saved, customer.getRetentionUntil(), sessionToken);
   }
 
@@ -423,6 +455,7 @@ public class CustomerVisitPortalService {
     if (!HmacSupport.constantTimeEquals(sessionBinding(sessionToken), expectedSessionBinding)) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     }
+    lockPreferenceConsent(scope);
     Customer customer = lockCustomer(scope);
     LocalDate retentionUntil = preferenceRetention(scope, customer);
     CustomerVisitPreference preference =
@@ -443,14 +476,64 @@ public class CustomerVisitPortalService {
           noticeProvider.current().noticeVersion(),
           PREFERENCE_DISCLOSURE_VERSION,
           CustomerPreferenceNotice.TEXT,
-          sessionBinding(sessionToken));
+          sessionBinding(sessionToken),
+          preferenceConsentCopy());
     }
     if (preference.getVersion() != expectedVersion) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     preference.deactivate(clock.instant());
-    return preferenceData(
-        preferences.saveAndFlush(preference), customer.getRetentionUntil(), sessionToken);
+    CustomerVisitPreference deactivated = preferences.saveAndFlush(preference);
+    withdrawPreferenceConsent(scope);
+    return preferenceData(deactivated, customer.getRetentionUntil(), sessionToken);
+  }
+
+  private void lockPreferenceConsent(Scope scope) {
+    if (guestConsentSettings.enabled()) {
+      guestConsentLedger.lock(
+          scope.officeId(),
+          guestConsentLedger.subject(scope.officeId(), scope.customerId()),
+          List.of(GuestConsentPurpose.CUSTOMER_DEFAULT_VISIT_PREFERENCE));
+    }
+  }
+
+  private void recordPreferenceConsent(Scope scope) {
+    if (!guestConsentSettings.enabled()) {
+      return;
+    }
+    var purpose = GuestConsentPurpose.CUSTOMER_DEFAULT_VISIT_PREFERENCE;
+    String subject = guestConsentLedger.subject(scope.officeId(), scope.customerId());
+    var definition = guestConsentLedger.definition(purpose);
+    if (guestConsentLedger.state(
+            guestConsentLedger.latest(scope.officeId(), subject, purpose), definition)
+        != GuestConsentLedger.State.CONSENTED) {
+      guestConsentLedger.appendConsent(
+          scope.officeId(), subject, scope.linkId(), definition, clock.instant());
+    }
+  }
+
+  private void withdrawPreferenceConsent(Scope scope) {
+    if (!guestConsentSettings.enabled()) {
+      return;
+    }
+    var purpose = GuestConsentPurpose.CUSTOMER_DEFAULT_VISIT_PREFERENCE;
+    String subject = guestConsentLedger.subject(scope.officeId(), scope.customerId());
+    var latest = guestConsentLedger.latest(scope.officeId(), subject, purpose);
+    if (latest.isPresent() && "CONSENT".equals(latest.get().eventType())) {
+      var event = latest.get();
+      guestConsentLedger.appendWithdrawal(
+          scope.officeId(),
+          subject,
+          scope.linkId(),
+          new GuestConsentLedger.Definition(
+              purpose,
+              event.copyVersion(),
+              event.copySha256(),
+              event.providerListVersion(),
+              event.providerScope()),
+          "OTP_SESSION",
+          clock.instant());
+    }
   }
 
   private PreferenceData preferenceData(
@@ -473,7 +556,19 @@ public class CustomerVisitPortalService {
         noticeProvider.current().noticeVersion(),
         PREFERENCE_DISCLOSURE_VERSION,
         CustomerPreferenceNotice.TEXT,
-        sessionBinding(sessionToken));
+        sessionBinding(sessionToken),
+        preferenceConsentCopy());
+  }
+
+  private GuestConsentResponses.Copy preferenceConsentCopy() {
+    if (!guestConsentSettings.enabled()) {
+      return null;
+    }
+    return new GuestConsentResponses.Copy(
+        GuestConsentCopy.PREFERENCE_VERSION,
+        GuestConsentCopy.STATUS,
+        GuestConsentCopy.PREFERENCE_TEXT,
+        GuestConsentCopy.PREFERENCE_SHA256);
   }
 
   private String sessionBinding(String sessionToken) {
@@ -693,7 +788,7 @@ public class CustomerVisitPortalService {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     }
     String stored = redis.opsForValue().get(sessionKey(sessionToken));
-    String expected = scope.officeId() + ":" + scope.customerId() + ":" + emailHash(scope.email());
+    String expected = sessionValue(scope.officeId(), scope.customerId(), emailHash(scope.email()));
     if (!HmacSupport.constantTimeEquals(expected, stored)) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     }
@@ -743,11 +838,8 @@ public class CustomerVisitPortalService {
     }
     String canonicalEmail = email.trim().toLowerCase(java.util.Locale.ROOT);
     String expected =
-        coordination.getOfficeId()
-            + ":"
-            + coordination.getCustomerId()
-            + ":"
-            + emailHash(canonicalEmail);
+        sessionValue(
+            coordination.getOfficeId(), coordination.getCustomerId(), emailHash(canonicalEmail));
     if (!HmacSupport.constantTimeEquals(expected, value)) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     }
@@ -782,6 +874,27 @@ public class CustomerVisitPortalService {
             ? email.trim().toLowerCase(java.util.Locale.ROOT)
             : null,
         link.getId());
+  }
+
+  private String sessionValue(Long officeId, Long customerId, String emailHash) {
+    return officeId
+        + ":"
+        + customerId
+        + ":"
+        + emailHash
+        + ":"
+        + emailConsentMarker(officeId, customerId);
+  }
+
+  private String emailConsentMarker(Long officeId, Long customerId) {
+    if (!guestConsentSettings.enabled()) {
+      return "0";
+    }
+    var purpose = GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION;
+    return guestConsentLedger
+        .latest(officeId, guestConsentLedger.subject(officeId, customerId), purpose)
+        .map(event -> String.valueOf(event.id()))
+        .orElse("0");
   }
 
   private String otpKey(String linkToken) {

@@ -341,6 +341,11 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/privacy-requests/me", Set.of("200")),
           Map.entry("GET /api/privacy-requests/{requestId}", Set.of("200")),
           Map.entry("POST /api/public/privacy-intakes", Set.of("201")),
+          Map.entry("POST /api/public/privacy-intakes/status", Set.of("200")),
+          Map.entry("GET /api/public/customer-visit-links/{token}/consents", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/{token}/consents", Set.of("200")),
+          Map.entry(
+              "POST /api/public/customer-visit-links/{token}/consents/withdrawals", Set.of("200")),
           Map.entry("GET /api/billing/plans", Set.of("200")),
           Map.entry("GET /api/billing/seat-plan-preview", Set.of("200")),
           Map.entry("GET /api/subscriptions/seat-capacity", Set.of("200")),

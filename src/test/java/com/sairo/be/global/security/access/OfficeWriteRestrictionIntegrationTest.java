@@ -63,6 +63,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "PublicApproverRequestController",
           "PublicApproverReviewController",
           "PublicCustomerVisitLinkController",
+          "PublicGuestConsentController",
           "CustomerVisitPortalController",
           "CustomerVisitPortalIndexController",
           "PublicPrivacyIntakeController",
