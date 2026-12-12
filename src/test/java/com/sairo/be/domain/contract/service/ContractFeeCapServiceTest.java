@@ -104,6 +104,26 @@ class ContractFeeCapServiceTest {
         .isInstanceOf(BusinessException.class);
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "부산광역시 중구 테스트로 1, BUSAN, 2022-02-16",
+    "인천광역시 중구 테스트로 1, INCHEON, 2022-04-21",
+    "세종특별자치시 테스트로 1, SEJONG, 2023-04-17"
+  })
+  void 지자체별_확인된_시행일과_요율을_적용한다(String officeAddress, String region, LocalDate effectiveSince) {
+    var sale = values(DealType.SALE, 450_000_000L, null, null);
+    var result =
+        ContractFeeCapService.calculate(sale, officeAddress, effectiveSince, AssetKind.HOUSING);
+    assertThat(result.jurisdiction()).isEqualTo(region);
+    assertThat(result.effectiveSince()).isEqualTo(effectiveSince);
+    assertThat(result.statutoryCapExcludingVatWon()).isEqualTo(1_800_000L);
+    assertThatThrownBy(
+            () ->
+                ContractFeeCapService.calculate(
+                    sale, officeAddress, effectiveSince.minusDays(1), AssetKind.HOUSING))
+        .isInstanceOf(BusinessException.class);
+  }
+
   private static ContractValues values(DealType deal, Long sale, Long deposit, Long rent) {
     return new ContractValues(deal, null, null, sale, deposit, rent, null, null, null, null, null);
   }

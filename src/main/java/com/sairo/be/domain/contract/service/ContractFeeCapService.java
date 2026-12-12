@@ -42,6 +42,19 @@ public class ContractFeeCapService {
   private static final Schedule GYEONGGI =
       new Schedule(
           "GYEONGGI", LocalDate.of(2022, 3, 4), "https://map.gg.go.kr/reb/selectRebInfoView.do");
+  private static final Schedule BUSAN =
+      new Schedule(
+          "BUSAN", LocalDate.of(2022, 2, 16), "https://www.busan.go.kr/depart/ahestateprice");
+  private static final Schedule INCHEON =
+      new Schedule(
+          "INCHEON",
+          LocalDate.of(2022, 4, 21),
+          "https://www.law.go.kr/LSW/ordinInfoP.do?ordinSeq=1701965");
+  private static final Schedule SEJONG =
+      new Schedule(
+          "SEJONG",
+          LocalDate.of(2023, 4, 17),
+          "https://www.law.go.kr/LSW/ordinInfoP.do?ordinSeq=1802169");
   private static final Schedule NATIONAL =
       new Schedule(
           "NATIONAL",
@@ -167,6 +180,9 @@ public class ContractFeeCapService {
     return switch (region) {
       case "서울", "서울시", "서울특별시" -> SEOUL;
       case "경기", "경기도" -> GYEONGGI;
+      case "부산", "부산시", "부산광역시" -> BUSAN;
+      case "인천", "인천시", "인천광역시" -> INCHEON;
+      case "세종", "세종시", "세종특별자치시" -> SEJONG;
       default ->
           throw CustomerInput.invalid(
               "officeAddress", FieldErrorCode.INVALID_VALUE, "등록 사무소 소재지의 중개보수 기준을 확인할 수 없습니다.");
