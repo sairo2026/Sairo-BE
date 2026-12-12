@@ -89,4 +89,13 @@ class MailNetworkFailureTest {
     assertThat(b.outcomeUnknown()).isTrue();
     assertThat(a.getCause()).isNull();
   }
+
+  @Test
+  void 연결_풀_대기_시간_초과는_보내지_않았음으로_분류한다() {
+    class ConnectTimeoutException extends IOException {}
+    class ConnectionPoolTimeoutException extends ConnectTimeoutException {}
+
+    assertThat(MailNetworkFailure.requestNotSent(wrapping(new ConnectionPoolTimeoutException())))
+        .isTrue();
+  }
 }

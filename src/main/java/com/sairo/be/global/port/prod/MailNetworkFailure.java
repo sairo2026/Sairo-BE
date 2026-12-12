@@ -35,8 +35,15 @@ final class MailNetworkFailure {
   }
 
   private static boolean isConnectTimeout(Throwable t) {
-    return t.getClass().getSimpleName().equals("ConnectTimeoutException")
-        || t.getClass().getSimpleName().equals("HttpConnectTimeoutException");
+    for (Class<?> type = t.getClass(); type != null; type = type.getSuperclass()) {
+      String name = type.getSimpleName();
+      if (name.equals("ConnectTimeoutException")
+          || name.equals("HttpConnectTimeoutException")
+          || name.equals("ConnectionPoolTimeoutException")) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static boolean raisedWhileResolvingCredentials(Throwable t) {
