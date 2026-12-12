@@ -1,6 +1,7 @@
 package com.sairo.be.domain.support.controller;
 
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -10,7 +11,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.support.service.EnterpriseLeadNotice;
 import com.sairo.be.domain.support.service.EnterpriseLeadNotificationService;
+import com.sairo.be.domain.support.service.EnterpriseLeadService;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.stub.StubMailSender;
 import com.sairo.be.global.support.IdempotentRequests;
@@ -23,6 +27,8 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @IntegrationTest
 @TestPropertySource(
@@ -33,6 +39,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 class EnterpriseLeadNotificationIntegrationTest extends DeskIntegrationTestBase {
   @MockitoSpyBean private StubMailSender leadMailSender;
   @Autowired private EnterpriseLeadNotificationService notifications;
+  @Autowired private EnterpriseLeadService leadService;
 
   @BeforeEach
   void prepare() {
@@ -155,6 +162,102 @@ class EnterpriseLeadNotificationIntegrationTest extends DeskIntegrationTestBase 
     notifications.deliverDue();
     notifications.deliverDue();
     assertThat(leadMailSender.sent()).hasSize(1);
+  }
+
+  @Test
+  void 응답이_유실된_뒤_고지가_바뀌어도_같은_키와_같은_요청은_기존_결과를_돌려준다() throws Exception {
+    String key = UUID.randomUUID().toString();
+    String oldHash = "0".repeat(64);
+    String body =
+        leadBody("고지 변경 표본")
+            .replace(
+                "\"acknowledgedNoticeVersion\":\"" + EnterpriseLeadNotice.VERSION + "\"",
+                "\"acknowledgedNoticeVersion\":\"old-version\"")
+            .replace(EnterpriseLeadNotice.SHA256, oldHash);
+    long leadId = submitWithStoredNotice(body, key, "old-version", oldHash);
+
+    var replay =
+        mockMvc
+            .perform(jsonPost("/api/enterprise-leads", body).header(IdempotentRequests.HEADER, key))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+
+    assertThat(replay).contains("\"leadId\":" + leadId);
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM enterprise_lead", Long.class))
+        .isEqualTo(1L);
+    assertError(
+        mockMvc.perform(
+            jsonPost("/api/enterprise-leads", body)
+                .header(IdempotentRequests.HEADER, UUID.randomUUID().toString())),
+        ErrorCode.NOTICE_VERSION_CHANGED);
+    assertFieldError(
+        mockMvc.perform(
+            jsonPost("/api/enterprise-leads", leadBody("고지 변경 표본"))
+                .header(IdempotentRequests.HEADER, key)),
+        IdempotentRequests.HEADER,
+        "NOT_ALLOWED");
+  }
+
+  @Test
+  void 응답이_유실된_뒤_접수_창구가_닫혀도_같은_키와_같은_요청은_기존_결과를_돌려준다() throws Exception {
+    String key = UUID.randomUUID().toString();
+    String body = leadBody("창구 종료 표본");
+    var first =
+        mockMvc
+            .perform(jsonPost("/api/enterprise-leads", body).header(IdempotentRequests.HEADER, key))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    EnterpriseLeadService target = AopTestUtils.getTargetObject(leadService);
+    ReflectionTestUtils.setField(target, "intakeEnabled", false);
+    try {
+      var replay =
+          mockMvc
+              .perform(
+                  jsonPost("/api/enterprise-leads", body).header(IdempotentRequests.HEADER, key))
+              .andExpect(status().isCreated())
+              .andReturn()
+              .getResponse()
+              .getContentAsString();
+      assertThat(replay).isEqualTo(first);
+      assertError(
+          mockMvc.perform(
+              jsonPost("/api/enterprise-leads", body)
+                  .header(IdempotentRequests.HEADER, UUID.randomUUID().toString())),
+          ErrorCode.FEATURE_NOT_OPEN);
+      assertError(
+          mockMvc.perform(jsonPost("/api/enterprise-leads", body)), ErrorCode.FEATURE_NOT_OPEN);
+    } finally {
+      ReflectionTestUtils.setField(target, "intakeEnabled", true);
+    }
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM enterprise_lead", Long.class))
+        .isEqualTo(1L);
+  }
+
+  private long submitWithStoredNotice(String body, String key, String version, String hash)
+      throws Exception {
+    EnterpriseLeadService target = AopTestUtils.getTargetObject(leadService);
+    ReflectionTestUtils.setField(target, "intakeEnabled", true);
+    String currentBody =
+        body.replace(
+                "\"acknowledgedNoticeVersion\":\"old-version\"",
+                "\"acknowledgedNoticeVersion\":\"" + EnterpriseLeadNotice.VERSION + "\"")
+            .replace("0".repeat(64), EnterpriseLeadNotice.SHA256);
+    mockMvc
+        .perform(
+            jsonPost("/api/enterprise-leads", currentBody).header(IdempotentRequests.HEADER, key))
+        .andExpect(status().isCreated());
+    long leadId = jdbcTemplate.queryForObject("SELECT max(id) FROM enterprise_lead", Long.class);
+    jdbcTemplate.update(
+        "UPDATE enterprise_lead SET privacy_notice_version = ?, privacy_notice_sha256 = ? WHERE id"
+            + " = ?",
+        version,
+        hash,
+        leadId);
+    return leadId;
   }
 
   private static String leadBody(String company) {
