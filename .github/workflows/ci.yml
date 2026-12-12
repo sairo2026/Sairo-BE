@@ -74,7 +74,10 @@ jobs:
           PY
 
       - name: Build runtime image
-        run: docker build --pull --build-context application-artifact=./build/libs -t sairo-be:ci .
+        run: |
+          mkdir -p build/image-context/app/build/libs
+          cp build/libs/*.jar build/image-context/app/build/libs/
+          docker build --pull --build-context build=./build/image-context -t sairo-be:ci .
 
       - name: Verify separated DB runtimes
         run: bash deploy/db-runtime/smoke.sh
