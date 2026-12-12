@@ -94,7 +94,10 @@ class VerifiedEmailRequiredIntegrationTest extends OpsConsoleTestBase {
   void 인증된_이메일_대표에게_다른_오류가_나오는_기존_흐름은_그대로다() throws Exception {
     TestData.Staff owner = verifiedStaff(OfficeMembershipRole.OWNER);
 
-    post(CONTRACT, "{\"quoteId\":\"" + UUID.randomUUID() + "\",\"confirmed\":false}", memberSession(owner))
+    post(
+            CONTRACT,
+            "{\"quoteId\":\"" + UUID.randomUUID() + "\",\"confirmed\":false}",
+            memberSession(owner))
         .andExpect(status().isBadRequest());
   }
 }

@@ -33,7 +33,8 @@ class TermsNoticeDuplicateIntegrationTest extends OpsIntegrationTestBase {
   @BeforeEach
   void setUpTerms() {
     appUserRepository.saveAndFlush(AppUserBuilder.anAppUser().build());
-    operatorId = createOperator("terms-dup-" + System.nanoTime(), "운영자", OperatorRole.SECURITY_ADMIN).id();
+    operatorId =
+        createOperator("terms-dup-" + System.nanoTime(), "운영자", OperatorRole.SECURITY_ADMIN).id();
     TermsFixtures.insert(
         jdbcTemplate,
         "TOS",
