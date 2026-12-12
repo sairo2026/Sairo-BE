@@ -378,6 +378,12 @@ LAUNCH_ENV_LINES=$(jq -er '
          and (.privacySubprocessingGraceEndsOn | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
     then .privacySubprocessingGraceEndsOn
     else error("privacySubprocessingGraceEndsOn must be a date") end;
+  def privacy_effective_on:
+    if .privacySubprocessingEffectiveOn == null then ""
+    elif (.privacySubprocessingEffectiveOn | type) == "string"
+         and (.privacySubprocessingEffectiveOn | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+    then .privacySubprocessingEffectiveOn
+    else error("privacySubprocessingEffectiveOn must be a date") end;
   def privacy_post_grace_policy:
     if .privacySubprocessingPostGracePolicy == null then "UNDECIDED"
     elif (.privacySubprocessingPostGracePolicy | type) == "string"
@@ -397,6 +403,7 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED=\(allowed("privacySubprocessingConsentEnabled"))",
   "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE=\(allowed("privacySubprocessingCustomerEmailGate"))",
   "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_GRACE_ENDS_ON=\(privacy_grace_ends_on)",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_EFFECTIVE_ON=\(privacy_effective_on)",
   "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_POST_GRACE_POLICY=\(privacy_post_grace_policy)",
   "APP_OPS_TRUSTED_DEVICE_ENABLED=\(allowed("operatorTrustedDeviceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=\(allowed("flatRateQuoteAcceptanceEnabled"))",

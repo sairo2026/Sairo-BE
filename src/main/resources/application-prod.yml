@@ -41,6 +41,7 @@ sairo:
       grace-ends-on: ${SAIRO_PRIVACY_SUBPROCESSING_CONSENT_GRACE_ENDS_ON:}
       post-grace-policy: ${SAIRO_PRIVACY_SUBPROCESSING_CONSENT_POST_GRACE_POLICY:UNDECIDED}
       launch-guard: true
+      effective-on: ${SAIRO_PRIVACY_SUBPROCESSING_CONSENT_EFFECTIVE_ON:}
   visit:
     review:
       enabled: ${SAIRO_VISIT_REVIEW_ENABLED:false}
