@@ -55,7 +55,10 @@ public final class OpsSupportRequests {
 
   @Schema(description = "기업 도입 계약 체결 기록")
   public record OpsEnterpriseLeadContractRequest(
-      @Schema(description = "계약서 번호") @NotBlank @PlainText(max = 100) String contractReference,
+      @Schema(description = "계약서 번호. 영문 문자로 시작하고 하이픈으로 구분한 문서 번호만 허용(예: C-2026-0042)")
+          @NotBlank @PlainText(max = 100)
+          @Pattern(regexp = "^[A-Za-z][A-Za-z0-9]{0,9}(-[A-Za-z0-9]{1,30}){1,5}$")
+          String contractReference,
       @Schema(description = "계약 체결 일시(현재 시각 이전)") @NotNull OffsetDateTime contractedAt) {}
 
   @Schema(description = "기업 도입 문의 종료")

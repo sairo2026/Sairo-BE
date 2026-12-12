@@ -121,6 +121,7 @@ public class RetentionGroupPurger {
           + LEAD_DUE
           + " AND (l.company_name <> '' OR l.contact_name <> '' OR l.contact_phone <> '' OR"
           + " l.contact_email <> '' OR l.content <> '' OR l.closed_note IS NOT NULL"
+          + " OR (l.contract_reference IS NOT NULL AND l.contract_reference <> '')"
           + " OR EXISTS (SELECT 1 FROM enterprise_lead_status_history h"
           + " WHERE h.lead_id = l.id AND h.reason IS NOT NULL))";
   private static final String GUEST_CONSENT_ELIGIBLE =
@@ -304,7 +305,9 @@ public class RetentionGroupPurger {
     jdbcClient
         .sql(
             "UPDATE enterprise_lead SET company_name = '', contact_name = '', contact_phone = '',"
-                + " contact_email = '', content = '', closed_note = NULL, updated_at = now(),"
+                + " contact_email = '', content = '', closed_note = NULL,"
+                + " contract_reference = CASE WHEN contract_reference IS NULL THEN NULL ELSE '' END,"
+                + " updated_at = now(),"
                 + " version = version + 1 WHERE id IN (:ids)")
         .param("ids", ids)
         .update();
