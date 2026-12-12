@@ -231,8 +231,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     Conversion ready = conversions.status(principal);
     assertThat(ready.state()).isEqualTo(State.READY_FOR_CONSENT);
     assertThat(ready.statementVersion()).isEqualTo("FLAT_RATE_PAID_CONVERSION_V2");
-    assertThat(ready.statement())
-        .contains("39,000원", "3,545원", "첫 결제를 직접 승인하고 결제가 성공하면");
+    assertThat(ready.statement()).contains("39,000원", "3,545원", "첫 결제를 직접 승인하고 결제가 성공하면");
     assertBusiness(
         () ->
             conversions.consent(
@@ -246,7 +245,8 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
                     ready.statementHash(),
                     true,
                     ready.termsContentHash(),
-                    java.util.List.of(consentRequest(ready).acknowledgedCheckItems().getFirst())),
+                    java.util.List.of(consentRequest(ready).acknowledgedCheckItems().getFirst()),
+                    ready.cardRegisteredAt()),
                 null),
         ErrorCode.CONSENT_TERMS_MISMATCH);
     billingJob.runFirstCharges(offsetClock.instant());
@@ -379,12 +379,13 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     StaffPrincipal principal = office.owner().principal();
     confirmGeneral(office);
     registerCard(office.officeId());
-    conversions.consent(principal, consentRequest(conversions.status(principal)), null);
+    Conversion original = conversions.status(principal);
+    conversions.consent(principal, consentRequest(original), null);
     assertThat(conversions.status(principal).state()).isEqualTo(State.CONSENTED);
 
     jdbcTemplate.update(
         "UPDATE billing_customer SET billing_key_registered_at = billing_key_registered_at"
-            + " + interval '1 second', card_last4 = '9797' WHERE office_id = ?",
+            + " + interval '1 second' WHERE office_id = ?",
         office.officeId());
     assertBusiness(() -> firstPayment(principal), ErrorCode.FEATURE_NOT_OPEN);
     assertThat(paymentGateway.charges()).isEmpty();
@@ -392,7 +393,11 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
 
     Conversion replacement = conversions.status(principal);
     assertThat(replacement.state()).isEqualTo(State.READY_FOR_CONSENT);
-    assertThat(replacement.statement()).contains("9797");
+    assertThat(replacement.statementHash()).isEqualTo(original.statementHash());
+    assertThat(replacement.cardRegisteredAt()).isAfter(original.cardRegisteredAt());
+    assertBusiness(
+        () -> conversions.consent(principal, consentRequest(original), null),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
     conversions.consent(principal, consentRequest(replacement), null);
     assertThat(conversions.status(principal).state()).isEqualTo(State.CONSENTED);
     assertThat(
@@ -832,7 +837,8 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
         conversion.termsContentHash(),
         conversion.checkItems().stream()
             .map(item -> new Acknowledgement(item.code(), item.sha256()))
-            .toList());
+            .toList(),
+        conversion.cardRegisteredAt());
   }
 
   private static ConfirmRequest confirmRequest(Offer offer) {

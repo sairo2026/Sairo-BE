@@ -125,10 +125,14 @@ public class FlatRatePaidConversionService {
     Optional<PaidConsent> consent = latestConsent(contract.contractId());
     Optional<BillingCustomer> customer =
         customers.findByOfficeId(owner.officeId()).filter(BillingCustomer::hasBillingKey);
-    boolean cardReady = customer.isPresent() && chargeable(customer.get());
+    boolean general = GENERAL_KIND.equals(contract.kind());
+    boolean cardReady =
+        customer
+            .filter(this::chargeable)
+            .filter(value -> !general || value.getBillingKeyRegisteredAt() != null)
+            .isPresent();
     String planName = planName(contract.planCode());
     boolean paidStatus = paidStatus(subscription);
-    boolean general = GENERAL_KIND.equals(contract.kind());
     String termsVersion =
         terms
             .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
@@ -198,7 +202,10 @@ public class FlatRatePaidConversionService {
         contract.kind(),
         unavailableReason,
         termsContentHash,
-        generalStatement == null ? List.of() : generalStatement.checkItems());
+        generalStatement == null ? List.of() : generalStatement.checkItems(),
+        generalStatement == null
+            ? null
+            : toDisplayOffset(customer.orElseThrow().getBillingKeyRegisteredAt()));
   }
 
   private boolean routeOpen(FlatRateTerms contract) {
@@ -306,6 +313,11 @@ public class FlatRatePaidConversionService {
     String statement;
     if (general) {
       if (generalStatement == null
+          || request.expectedCardRegisteredAt() == null
+          || !request
+              .expectedCardRegisteredAt()
+              .toInstant()
+              .equals(customer.getBillingKeyRegisteredAt())
           || !generalEvidence.termsHash(inForce.version()).equals(request.termsContentHash())) {
         throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
       }
@@ -602,7 +614,8 @@ public class FlatRatePaidConversionService {
       String statementHash,
       boolean confirmed,
       @JsonInclude(JsonInclude.Include.NON_NULL) String termsContentHash,
-      @JsonInclude(JsonInclude.Include.NON_NULL) List<Acknowledgement> acknowledgedCheckItems) {
+      @JsonInclude(JsonInclude.Include.NON_NULL) List<Acknowledgement> acknowledgedCheckItems,
+      @JsonInclude(JsonInclude.Include.NON_NULL) OffsetDateTime expectedCardRegisteredAt) {
     public ConsentRequest(
         UUID contractId,
         String termsVersion,
@@ -619,6 +632,7 @@ public class FlatRatePaidConversionService {
           memberLimit,
           statementHash,
           confirmed,
+          null,
           null,
           null);
     }
@@ -647,7 +661,8 @@ public class FlatRatePaidConversionService {
       String contractKind,
       String unavailableReason,
       @JsonInclude(JsonInclude.Include.NON_NULL) String termsContentHash,
-      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<CheckItem> checkItems) {
+      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<CheckItem> checkItems,
+      @JsonInclude(JsonInclude.Include.NON_NULL) OffsetDateTime cardRegisteredAt) {
 
     static Conversion unavailable(boolean enabled) {
       return new Conversion(
@@ -673,7 +688,8 @@ public class FlatRatePaidConversionService {
           null,
           null,
           null,
-          List.of());
+          List.of(),
+          null);
     }
   }
 }
