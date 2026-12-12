@@ -1,6 +1,7 @@
 package com.sairo.be.domain.billing.controller;
 
 import com.sairo.be.domain.billing.dto.request.BillingKeyRegisterRequest;
+import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.request.RefundRequestCreateRequest;
 import com.sairo.be.domain.billing.dto.request.SubscriptionPurchaseConsentRequest;
 import com.sairo.be.domain.billing.dto.request.TaxRecipientUpsertRequest;
@@ -13,6 +14,7 @@ import com.sairo.be.domain.billing.dto.response.BillingPlanListResponse;
 import com.sairo.be.domain.billing.dto.response.PriceChangeNoticeDeclineResponse;
 import com.sairo.be.domain.billing.dto.response.PriceChangeNoticeItemResponse;
 import com.sairo.be.domain.billing.dto.response.PurchaseConsentPreviewResponse;
+import com.sairo.be.domain.billing.dto.response.RefundReasonOptionsResponse;
 import com.sairo.be.domain.billing.dto.response.RefundRequestCreateResponse;
 import com.sairo.be.domain.billing.dto.response.RefundRequestItemResponse;
 import com.sairo.be.domain.billing.dto.response.RefundRequestStatusResponse;
@@ -214,6 +216,15 @@ public class BillingController {
         .body(result.body());
   }
 
+  @Operation(
+      summary = "환불 신청 사유 목록",
+      description = "대표가 환불을 신청할 때 고를 수 있는 사유 분류다. 사유는 신청 분류일 뿐 환불 가능 여부와 금액은 운영자 검토에서 따로 정해진다.")
+  @GetMapping("/refund-request-reasons")
+  @RequiresAccess(AccessPermission.OWNER)
+  public RefundReasonOptionsResponse refundRequestReasons() {
+    return RefundReasonOptionsResponse.customerSelectable();
+  }
+
   @Operation(summary = "환불 신청 목록", description = "청구서·상태로 걸러 최근 신청부터 돌려준다.")
   @GetMapping("/refund-requests")
   @RequiresAccess(AccessPermission.OWNER)
@@ -289,8 +300,10 @@ public class BillingController {
       description = "결제 전 상태의 대표가 첫 결제를 요청한다. 유효한 동의와 등록 카드가 없으면 청구하지 않는다.")
   @PostMapping("/subscriptions/first-payment")
   @RequiresAccess(AccessPermission.OWNER)
-  public SubscriptionStateResponse firstPayment(@AuthenticationPrincipal StaffPrincipal principal) {
-    return directPaymentService.firstPayment(principal);
+  public SubscriptionStateResponse firstPayment(
+      @AuthenticationPrincipal StaffPrincipal principal,
+      @Valid @RequestBody(required = false) FirstPaymentRequest request) {
+    return directPaymentService.firstPayment(principal, request);
   }
 
   @Operation(summary = "지금 재결제", description = "미납 또는 반환기간 중 대표가 원청구 금액으로 재결제한다.")

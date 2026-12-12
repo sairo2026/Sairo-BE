@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.entity.AttemptResult;
 import com.sairo.be.domain.billing.entity.BillingChargeAttempt;
 import com.sairo.be.domain.billing.entity.BillingCustomer;
@@ -12,6 +13,8 @@ import com.sairo.be.domain.billing.repository.BillingChargeAttemptRepository;
 import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
 import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository.FlatRateTerms;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchPaidPromotionTerms;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -110,8 +113,17 @@ public class BillingChargeService {
   }
 
   public ChargeOutcome charge(Long invoiceId) {
+    return charge(invoiceId, false, null);
+  }
+
+  public ChargeOutcome chargeFirstPayment(Long invoiceId, FirstPaymentRequest request) {
+    return charge(invoiceId, true, request);
+  }
+
+  private ChargeOutcome charge(Long invoiceId, boolean firstPayment, FirstPaymentRequest request) {
     liveChargingGuard.requireChargeAllowed();
-    Prepared prepared = transactionTemplate.execute(status -> prepare(invoiceId));
+    Prepared prepared =
+        transactionTemplate.execute(status -> prepare(invoiceId, firstPayment, request));
     PaymentResult result;
     try {
       result = prepared.route().gateway().charge(prepared.command());
@@ -211,13 +223,21 @@ public class BillingChargeService {
                             new InFlight(
                                 attempt.getPgOrderId(),
                                 attempt.getAttemptedAt(),
-                                attempt.provenance())));
+                                attempt.provenance(),
+                                invoiceRepository
+                                    .findById(invoiceId)
+                                    .map(BillingInvoice::getAmount)
+                                    .orElse(null))));
     if (inFlight == null || inFlight.isEmpty()) {
       return Optional.empty();
     }
     PaymentResult result;
     try {
-      result = paymentGatewayRouter.inquire(inFlight.get().orderId(), inFlight.get().provenance());
+      result =
+          paymentGatewayRouter.inquire(
+              inFlight.get().orderId(),
+              inFlight.get().provenance(),
+              inFlight.get().expectedAmount());
     } catch (RuntimeException e) {
       log.warn(
           "확인 중 청구의 주문 조회에 실패했습니다. invoiceId={} reason={}",
@@ -261,7 +281,48 @@ public class BillingChargeService {
                     })));
   }
 
-  private Prepared prepare(Long invoiceId) {
+  Optional<ConfirmedFirstPayment> confirmFirstPaymentTerms(
+      Long officeId, FirstPaymentRequest request) {
+    Optional<FlatRateTerms> currentContract = queryRepository.findFlatRateTerms(officeId);
+    if (currentContract.isEmpty() && request == null) {
+      return Optional.empty();
+    }
+    FlatRateTerms terms =
+        currentContract.orElseThrow(() -> new BusinessException(ErrorCode.QUOTE_SUPERSEDED));
+    Optional<LaunchPaidPromotionTerms> firstPaymentPromotion =
+        LaunchPaidPromotionService.KIND.equals(terms.kind())
+            ? queryRepository
+                .findLaunchPaidPromotionTerms(officeId)
+                .filter(promotion -> !promotion.benefitRecorded())
+            : Optional.empty();
+    long expectedAmount =
+        firstPaymentPromotion
+            .map(LaunchPaidPromotionTerms::firstPaymentAmountWon)
+            .orElse(terms.monthlyAmountWon());
+    if (request == null
+        || !terms.contractId().equals(request.contractId())
+        || terms.priceRevision() != request.expectedPriceRevision()
+        || expectedAmount != request.expectedAmountWon()) {
+      throw new BusinessException(ErrorCode.QUOTE_SUPERSEDED);
+    }
+    return Optional.of(
+        new ConfirmedFirstPayment(
+            terms.contractId(),
+            expectedAmount,
+            InvoiceIssuer.flatRatePriceVersion(terms, firstPaymentPromotion)));
+  }
+
+  record ConfirmedFirstPayment(java.util.UUID contractId, long amount, String priceVersion) {}
+
+  boolean matchesFirstPaymentInvoice(ConfirmedFirstPayment terms, BillingInvoice invoice) {
+    return "SUBSCRIPTION".equals(invoice.getInvoiceKind())
+        && terms.amount() == invoice.getAmount()
+        && terms.priceVersion().equals(invoice.getPriceVersion())
+        && queryRepository.isPaidConsentForContract(
+            invoice.getPurchaseConsentId(), terms.contractId());
+  }
+
+  private Prepared prepare(Long invoiceId, boolean firstPayment, FirstPaymentRequest request) {
     Long subscriptionId =
         queryRepository
             .findInvoiceSubscriptionId(invoiceId)
@@ -271,6 +332,17 @@ public class BillingChargeService {
         invoiceRepository
             .findById(invoiceId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    liveChargingGuard.requireOfficeAllowed(invoice.getOfficeId());
+    if (firstPayment) {
+      if (queryRepository.hasFlatRateContract(invoice.getOfficeId())
+          && !queryRepository.flatRateChargeOpen(invoice.getOfficeId())) {
+        throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+      }
+      var confirmed = confirmFirstPaymentTerms(invoice.getOfficeId(), request);
+      if (confirmed.isPresent() && !matchesFirstPaymentInvoice(confirmed.get(), invoice)) {
+        throw new BusinessException(ErrorCode.QUOTE_SUPERSEDED);
+      }
+    }
     if (queryRepository.hasLaunchTrialEntitlement(subscriptionId)
         && !queryRepository.isFlatRatePaidConsent(invoice.getPurchaseConsentId())) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
@@ -287,6 +359,13 @@ public class BillingChargeService {
     }
     if (!invoice.isUnpaid()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())
+        && queryRepository.launchRenewalInvoiceProofMissing(
+            invoice.getOfficeId(),
+            invoice.getBillingPeriodStart(),
+            invoice.getPurchaseConsentId())) {
+      throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
     }
     requireSupportedPgAmount(invoice.getAmount());
     Optional<BillingChargeAttempt> last =
@@ -388,6 +467,9 @@ public class BillingChargeService {
           transitions.onPaid(subscription, invoice);
           // 출시 유료 프로모션 첫 할인 결제면 같은 트랜잭션에서 혜택 일정을 기록하고 무료 기간 끝까지 이용 기간을 늘린다.
           launchPaidPromotionBenefits.recordOnPaid(subscription, invoice, now);
+          if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())) {
+            notifyPaid(subscription, invoice);
+          }
         }
       }
       case FAILED -> {
@@ -412,17 +494,50 @@ public class BillingChargeService {
         }
       }
       case VERIFYING -> {
+        boolean newlyVerifying = invoice.getStatus() != InvoiceStatus.VERIFYING;
         attempt.markVerifying(result.paymentKey());
         invoice.markVerifying();
+        if (newlyVerifying && "SUBSCRIPTION".equals(invoice.getInvoiceKind())) {
+          notifyPending(invoice);
+        }
       }
     }
     subscription.markEventRecorded(now);
     return new ChargeOutcome(invoice.getStatus(), category, invoiceId);
   }
 
+  private void notifyPaid(Subscription subscription, BillingInvoice invoice) {
+    try {
+      noticeDispatcher.paymentSucceeded(
+          invoice.getOfficeId(),
+          subscription.getId(),
+          invoice.getId(),
+          invoice.getAmount(),
+          invoice.getBillingPeriodStart(),
+          invoice.getBillingPeriodEnd());
+    } catch (IllegalArgumentException | IllegalStateException e) {
+      log.error(
+          "결제 성공 안내를 만들지 못했습니다. invoiceId={} reason={}",
+          invoice.getId(),
+          e.getClass().getSimpleName());
+    }
+  }
+
+  private void notifyPending(BillingInvoice invoice) {
+    try {
+      noticeDispatcher.paymentResultPending(invoice.getOfficeId(), invoice.getAmount());
+    } catch (IllegalArgumentException | IllegalStateException e) {
+      log.error(
+          "결제 확인 중 안내를 만들지 못했습니다. invoiceId={} reason={}",
+          invoice.getId(),
+          e.getClass().getSimpleName());
+    }
+  }
+
   private record Prepared(Long attemptId, PgRoute route, ChargeCommand command) {}
 
-  private record InFlight(String orderId, Instant attemptedAt, PgProvenance provenance) {}
+  private record InFlight(
+      String orderId, Instant attemptedAt, PgProvenance provenance, Long expectedAmount) {}
 
   public record ChargeOutcome(
       InvoiceStatus invoiceStatus, FailureCategory category, Long invoiceId) {

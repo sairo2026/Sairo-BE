@@ -50,6 +50,7 @@ public class FlatRateContractService {
   private final TermsCatalogService terms;
   private final IdempotentRequests idempotency;
   private final ObjectMapper mapper;
+  private final BillingNoticeDispatcher noticeDispatcher;
   private final boolean enabled;
   private final boolean generalFirstPaidEnabled;
 
@@ -61,6 +62,7 @@ public class FlatRateContractService {
       TermsCatalogService terms,
       IdempotentRequests idempotency,
       ObjectMapper mapper,
+      BillingNoticeDispatcher noticeDispatcher,
       @Value("${sairo.billing.flat-rate-contract-confirmation-enabled:false}") boolean enabled,
       @Value("${sairo.billing.flat-rate-general-first-paid-enabled:false}")
           boolean generalFirstPaidEnabled) {
@@ -71,6 +73,7 @@ public class FlatRateContractService {
     this.terms = terms;
     this.idempotency = idempotency;
     this.mapper = mapper;
+    this.noticeDispatcher = noticeDispatcher;
     this.enabled = enabled;
     this.generalFirstPaidEnabled = generalFirstPaidEnabled;
   }
@@ -154,6 +157,7 @@ public class FlatRateContractService {
       return record.contract();
     }
 
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     Instant now = now();
     Draft draft = requireDraft(owner, request.quoteId(), now);
     Offer offer = draft.offer();
@@ -202,9 +206,22 @@ public class FlatRateContractService {
         .param("now", Timestamp.from(now))
         .param("status", offer.status())
         .update();
-    return stored(officeId)
-        .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION))
-        .contract();
+    Contract confirmed =
+        stored(officeId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION))
+            .contract();
+    noticeDispatcher.contractConfirmed(
+        officeId,
+        offer.kind() == Kind.GENERAL_FIRST_PAID
+            && STATEMENT_VERSION.equals(offer.statementVersion()),
+        offer.planName(),
+        offer.memberLimit(),
+        offer.monthlyAmountWon(),
+        offer.vatAmountWon(),
+        toInstant(offer.firstChargeEligibleAt()),
+        offer.termsVersion(),
+        offer.statement());
+    return confirmed;
   }
 
   private Draft requireDraft(StaffPrincipal owner, UUID requestedQuote, Instant now) {

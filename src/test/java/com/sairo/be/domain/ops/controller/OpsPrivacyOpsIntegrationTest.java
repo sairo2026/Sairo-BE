@@ -162,6 +162,16 @@ class OpsPrivacyOpsIntegrationTest extends OpsConsoleTestBase {
     long requestId = insertRequest(staff.user().getId(), "PENDING", "RECEIVED", "10 days");
     String path = "/api/ops/privacy-requests/" + requestId + "/process";
 
+    assertError(
+        post(path, process("REJECT", "요청 범위가 불명확합니다", null), cookie), ErrorCode.STEP_UP_REQUIRED);
+    assertError(
+        post(path, process("APPROVE", "열람 범위 확인", null), cookie), ErrorCode.STEP_UP_REQUIRED);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM privacy_request WHERE id = ?", String.class, requestId))
+        .isEqualTo("RECEIVED");
+    stepUp(cookie);
+
     assertFieldError(post(path, "{\"action\":\"HOLD\"}", cookie), "action", "INVALID_FORMAT");
     assertFieldError(post(path, process("REJECT", null, null), cookie), "note", "REQUIRED");
     assertFieldError(
@@ -185,7 +195,8 @@ class OpsPrivacyOpsIntegrationTest extends OpsConsoleTestBase {
         json(
             post(
                     path,
-                    "{\"action\":\"APPROVE\",\"identityStatus\":\"VERIFIED\",\"note\":\"열람 범위 확인\"}",
+                    "{\"action\":\"APPROVE\",\"identityStatus\":\"VERIFIED\",\"note\":\"열람 범위"
+                        + " 확인\"}",
                     cookie)
                 .andExpect(status().isOk())
                 .andReturn());
@@ -301,9 +312,9 @@ class OpsPrivacyOpsIntegrationTest extends OpsConsoleTestBase {
     assertThat(result.get("expiresAt").isNull()).isFalse();
     assertThat(
             count(
-                "SELECT count(*) FROM archive_grant n JOIN archive_grant o ON o.replaced_by_grant_id"
-                    + " = n.id WHERE n.id = ? AND n.contract_reference = 'ARC-2' AND n.expires_at ="
-                    + " o.expires_at AND o.terminated_at IS NOT NULL",
+                "SELECT count(*) FROM archive_grant n JOIN archive_grant o ON"
+                    + " o.replaced_by_grant_id = n.id WHERE n.id = ? AND n.contract_reference ="
+                    + " 'ARC-2' AND n.expires_at = o.expires_at AND o.terminated_at IS NOT NULL",
                 newId))
         .isEqualTo(1);
     JsonNode list = json(read("/api/ops/archive-grants?activeOnly=true", cookie).andReturn());
@@ -327,6 +338,7 @@ class OpsPrivacyOpsIntegrationTest extends OpsConsoleTestBase {
   void 본인확인_결과를_함께_보내면_대기_중인_회원_요청을_승인하거나_제한할_수_있다() throws Exception {
     TestData.Staff staff = staff(OfficeMembershipRole.OWNER);
     Cookie cookie = sessionOf(operator("개인정보담당", OperatorRole.PRIVACY));
+    stepUp(cookie);
     long restricted = insertRequest(staff.user().getId(), "PENDING", "RECEIVED", "10 days");
     String path = "/api/ops/privacy-requests/" + restricted + "/process";
     String restrict = "{\"action\":\"RESTRICT\",\"identityStatus\":\"%s\",\"note\":\"일부 범위만 제공\"}";

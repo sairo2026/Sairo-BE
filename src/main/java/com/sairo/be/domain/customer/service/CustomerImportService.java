@@ -44,8 +44,9 @@ public class CustomerImportService {
   }
 
   @Transactional(readOnly = true)
-  public List<MatchCandidate> findMatchCandidates(long officeId, Collection<String> names) {
-    return importRepository.findMatchCandidates(officeId, names).stream()
+  public List<MatchCandidate> findMatchCandidates(
+      long officeId, Collection<String> names, int perNameLimit) {
+    return importRepository.findMatchCandidates(officeId, names, perNameLimit).stream()
         .map(
             row ->
                 new MatchCandidate(
@@ -57,8 +58,11 @@ public class CustomerImportService {
   }
 
   @Transactional(readOnly = true)
-  public List<ExistingMatch> findExistingMatches(long officeId, Collection<String> names) {
-    return importRepository.findExistingMatches(officeId, names).stream()
+  public List<ExistingMatch> findExistingMatches(
+      long officeId,
+      Collection<String> names,
+      Collection<CustomerImportRepository.ContactKey> contactKeys) {
+    return importRepository.findExistingMatches(officeId, names, contactKeys).stream()
         .map(
             row ->
                 new ExistingMatch(

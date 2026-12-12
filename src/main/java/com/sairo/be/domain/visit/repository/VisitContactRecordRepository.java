@@ -77,14 +77,16 @@ public class VisitContactRecordRepository {
         .list();
   }
 
-  public boolean isCandidate(Long coordinationId, Long propertyId) {
+  public boolean isCandidate(Long coordinationId, Long propertyId, Long officeId) {
     Integer count =
         jdbcClient
             .sql(
-                "SELECT count(*) FROM visit_candidate_property WHERE coordination_id ="
-                    + " :coordination AND property_id = :property")
+                "SELECT count(*) FROM visit_candidate_property c JOIN property p ON p.id ="
+                    + " c.property_id WHERE c.coordination_id = :coordination AND c.property_id ="
+                    + " :property AND p.office_id = :office")
             .param("coordination", coordinationId)
             .param("property", propertyId)
+            .param("office", officeId)
             .query(Integer.class)
             .single();
     return count != null && count > 0;

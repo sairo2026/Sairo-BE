@@ -139,6 +139,25 @@ class ClientIpResolverTest {
   }
 
   @Test
+  void rateLimitSubjectGroupsIpv6AddressesInTheSame64Prefix() {
+    String first = ClientIpResolver.rateLimitSubject("2001:db8:1:2:aaaa:bbbb:cccc:dddd");
+    String second = ClientIpResolver.rateLimitSubject("2001:db8:1:2::1");
+    String otherPrefix = ClientIpResolver.rateLimitSubject("2001:db8:1:3::1");
+
+    assertThat(first).isEqualTo(second).isEqualTo("20010db800010002::/64");
+    assertThat(otherPrefix).isNotEqualTo(first);
+  }
+
+  @Test
+  void rateLimitSubjectLeavesIpv4AndNonAddressValuesUnchanged() {
+    assertThat(ClientIpResolver.rateLimitSubject("203.0.113.7")).isEqualTo("203.0.113.7");
+    assertThat(ClientIpResolver.rateLimitSubject("agent@example.com"))
+        .isEqualTo("agent@example.com");
+    assertThat(ClientIpResolver.rateLimitSubject("unknown")).isEqualTo("unknown");
+    assertThat(ClientIpResolver.rateLimitSubject(null)).isNull();
+  }
+
+  @Test
   void filterPublishesResolvedAddressToClientRequestInfo() throws Exception {
     ClientIpFilter filter = new ClientIpFilter(TRUSTED, "");
     MockHttpServletRequest request = request("172.18.0.1");

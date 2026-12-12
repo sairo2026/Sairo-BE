@@ -11,7 +11,8 @@ public final class LogMasking {
   private static final Pattern PHONE_PATTERN =
       Pattern.compile("(?<![0-9])01[016789][- ]?[0-9]{3,4}[- ]?([0-9]{4})(?![0-9])");
   private static final Pattern SECRET_PARAMETER_PATTERN =
-      Pattern.compile("(?i)(token|ticket|code|password|newPassword|secret)=([^&\\s\"]+)");
+      Pattern.compile(
+          "(?i)(token|ticket|code|password|newPassword|secret|billingKey|authKey|paymentKey|secretKey|apiKey)=([^&\\s\"]+)");
 
   private static final Pattern LINK_PATH_TOKEN_PATTERN =
       Pattern.compile(

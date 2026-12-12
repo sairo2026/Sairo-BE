@@ -97,9 +97,19 @@ public class SettlementService {
                                     : FieldErrorCode.NOT_ALLOWED,
                                 "metric은 결산 지표 이름 중 하나여야 합니다."))));
     SettlementWindow window = SettlementPeriods.window(principal.officeId(), month, now);
+    long offset = (long) page.page() * page.size();
+    if (metric == SettlementMetric.contractSignedCount) {
+      var result = metricRepository.signedContracts(window, page.size(), offset);
+      return new SettlementDetailsResponse(
+          metric.name(),
+          month.toString(),
+          result.items(),
+          page.page(),
+          page.size(),
+          result.total());
+    }
     long total = metricRepository.countRows(metric, window);
-    List<Map<String, Object>> items =
-        metricRepository.rows(metric, window, page.size(), (long) page.page() * (long) page.size());
+    List<Map<String, Object>> items = metricRepository.rows(metric, window, page.size(), offset);
     return new SettlementDetailsResponse(
         metric.name(), month.toString(), items, page.page(), page.size(), total);
   }

@@ -24,6 +24,7 @@ import org.hibernate.type.SqlTypes;
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class EnterpriseLead {
+  public static final long INITIAL_VERSION = 1L;
 
   @Id
   @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -78,13 +79,26 @@ public class EnterpriseLead {
 
   @Version
   @Column(nullable = false)
-  private Long version = 1L;
+  private Long version = INITIAL_VERSION;
 
   @Column(name = "contract_reference", length = 100)
   private String contractReference;
 
   @Column(name = "contracted_at")
   private Instant contractedAt;
+
+  @Column(name = "privacy_notice_code", length = 40, updatable = false)
+  private String privacyNoticeCode;
+
+  @Column(name = "privacy_notice_version", length = 20, updatable = false)
+  private String privacyNoticeVersion;
+
+  @JdbcTypeCode(SqlTypes.CHAR)
+  @Column(name = "privacy_notice_sha256", length = 64, updatable = false)
+  private String privacyNoticeSha256;
+
+  @Column(name = "privacy_notice_acknowledged_at", updatable = false)
+  private Instant privacyNoticeAcknowledgedAt;
 
   @Column(name = "closed_reason", length = 20)
   private String closedReason;
@@ -109,6 +123,9 @@ public class EnterpriseLead {
       boolean migrationNeeded,
       String content,
       String trackingKeyHash,
+      String noticeCode,
+      String noticeVersion,
+      String noticeSha256,
       Instant now) {
     Instant at = now.truncatedTo(ChronoUnit.MICROS);
     EnterpriseLead lead = new EnterpriseLead();
@@ -121,6 +138,10 @@ public class EnterpriseLead {
     lead.migrationNeeded = migrationNeeded;
     lead.content = content;
     lead.trackingKeyHash = trackingKeyHash;
+    lead.privacyNoticeCode = noticeCode;
+    lead.privacyNoticeVersion = noticeVersion;
+    lead.privacyNoticeSha256 = noticeSha256;
+    lead.privacyNoticeAcknowledgedAt = at;
     lead.status = LeadStatus.RECEIVED;
     lead.createdAt = at;
     lead.updatedAt = at;

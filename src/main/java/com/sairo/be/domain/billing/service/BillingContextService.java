@@ -26,6 +26,7 @@ public class BillingContextService {
   private final boolean generalFirstPaidEnabled;
   private final boolean launchPaidPromotionEnabled;
   private final Set<Long> launchPaidPromotionTestOfficeIds;
+  private final boolean legacyPurchaseEnabled;
 
   public BillingContextService(
       SubscriptionRepository subscriptionRepository,
@@ -42,6 +43,23 @@ public class BillingContextService {
         List.of());
   }
 
+  public BillingContextService(
+      SubscriptionRepository subscriptionRepository,
+      BillingQueryRepository queryRepository,
+      Clock clock,
+      boolean generalFirstPaidEnabled,
+      boolean launchPaidPromotionEnabled,
+      List<Long> launchPaidPromotionTestOfficeIds) {
+    this(
+        subscriptionRepository,
+        queryRepository,
+        clock,
+        generalFirstPaidEnabled,
+        launchPaidPromotionEnabled,
+        launchPaidPromotionTestOfficeIds,
+        true);
+  }
+
   @Autowired
   public BillingContextService(
       SubscriptionRepository subscriptionRepository,
@@ -52,7 +70,8 @@ public class BillingContextService {
       @Value("${sairo.billing.launch-paid-promotion-enabled:false}")
           boolean launchPaidPromotionEnabled,
       @Value("${sairo.billing.launch-paid-promotion-test-office-ids:}")
-          List<Long> launchPaidPromotionTestOfficeIds) {
+          List<Long> launchPaidPromotionTestOfficeIds,
+      @Value("${sairo.billing.legacy-purchase-enabled:true}") boolean legacyPurchaseEnabled) {
     this.subscriptionRepository = subscriptionRepository;
     this.queryRepository = queryRepository;
     this.clock = clock;
@@ -62,6 +81,7 @@ public class BillingContextService {
         launchPaidPromotionTestOfficeIds == null
             ? Set.of()
             : Set.copyOf(launchPaidPromotionTestOfficeIds);
+    this.legacyPurchaseEnabled = legacyPurchaseEnabled;
   }
 
   public Subscription requireSubscription(Long officeId) {
@@ -70,11 +90,36 @@ public class BillingContextService {
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
+  /** 확정 가격과 다른 기존 좌석 요금표 구매 경로다. 운영에서는 설정으로 닫고 계약 기반 경로만 연다. */
   public void requireLegacyPurchaseAvailable(Subscription subscription) {
-    if (queryRepository.hasLaunchTrialEntitlement(subscription.getId())
-        || queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
+    if (!legacyPurchaseAvailable(subscription)) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
+  }
+
+  boolean allowsNewLegacyPurchase() {
+    return legacyPurchaseEnabled;
+  }
+
+  public boolean legacyPurchaseAvailable(Subscription subscription) {
+    if (!legacyPurchaseEnabled
+        && subscription.getStatus() == SubscriptionStatus.ENDED
+        && !BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now())) {
+      return false;
+    }
+    return (legacyPurchaseEnabled
+            || subscription.getCurrentPeriodStart() != null
+            || (subscription.getTrialStartedAt() != null
+                && queryRepository.hasSignedLegacyTrialPurchase(subscription.getId())))
+        && !queryRepository.hasLaunchTrialEntitlement(subscription.getId())
+        && !queryRepository.hasFlatRateContract(subscription.getOfficeId());
+  }
+
+  public boolean legacyPurchaseAvailable(Long officeId) {
+    return subscriptionRepository
+        .findByOfficeId(officeId)
+        .map(this::legacyPurchaseAvailable)
+        .orElse(legacyPurchaseEnabled);
   }
 
   public void requirePaidRouteAvailable(Subscription subscription) {

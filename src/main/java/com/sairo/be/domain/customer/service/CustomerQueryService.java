@@ -80,10 +80,16 @@ public class CustomerQueryService {
             Boolean.TRUE.equals(archived),
             ListSort.parse(sort, SORT_COLUMNS));
     LocalDate today = TimeRules.displayDate(clock.instant());
-    long total = readRepository.countList(principal.officeId(), filter);
-    List<CustomerReadRepository.ListRow> rows =
-        readRepository.findListRows(
-            principal.officeId(), filter, today, page.size(), (long) page.page() * page.size());
+    long officeId = principal.officeId();
+    long offset = (long) page.page() * page.size();
+    readRepository.useCustomPlans();
+    CustomerReadRepository.CustomerPage result =
+        filter.keyword() == null
+            ? new CustomerReadRepository.CustomerPage(
+                readRepository.findListRows(officeId, filter, today, page.size(), offset),
+                readRepository.countList(officeId, filter))
+            : readRepository.findKeywordPage(officeId, filter, page.size(), offset);
+    List<CustomerReadRepository.ListRow> rows = result.rows();
     Map<Long, CustomerReadRepository.RoleFlags> roles =
         readRepository.findRoles(
             principal.officeId(),
@@ -104,7 +110,7 @@ public class CustomerQueryService {
                         TimeRules.toDisplayOffset(row.createdAt()),
                         row.version()))
             .toList();
-    return PageResponse.of(items, page.page(), page.size(), total);
+    return PageResponse.of(items, page.page(), page.size(), result.total());
   }
 
   public CustomerDetailResponse detail(StaffPrincipal principal, Long customerId) {

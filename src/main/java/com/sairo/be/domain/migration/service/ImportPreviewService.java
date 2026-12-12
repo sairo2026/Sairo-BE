@@ -260,7 +260,9 @@ public class ImportPreviewService {
     for (int start = 0; start < nameList.size(); start += LOOKUP_CHUNK) {
       for (CustomerImportService.MatchCandidate candidate :
           customerImportService.findMatchCandidates(
-              officeId, nameList.subList(start, Math.min(start + LOOKUP_CHUNK, nameList.size())))) {
+              officeId,
+              nameList.subList(start, Math.min(start + LOOKUP_CHUNK, nameList.size())),
+              MAX_MATCHES_PER_ROW + 1)) {
         byName.computeIfAbsent(candidate.normalizedName(), key -> new ArrayList<>()).add(candidate);
       }
     }

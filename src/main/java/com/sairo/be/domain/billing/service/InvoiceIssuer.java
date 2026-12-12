@@ -8,10 +8,13 @@ import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.FlatRateTerms;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchPaidPromotionTerms;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchRenewalNotice;
 import com.sairo.be.domain.billing.repository.PromotionRepository;
 import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
+import com.sairo.be.global.error.BusinessException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -59,14 +62,71 @@ public class InvoiceIssuer {
     return queryRepository.launchPaidPromotionApplicable(officeId, now);
   }
 
+  public boolean launchRenewalConsentMissing(Long officeId, Instant periodStart) {
+    return queryRepository.launchRenewalConsentMissing(officeId, periodStart);
+  }
+
+  public List<LaunchRenewalNotice> launchRenewalNotices(Instant now, Instant until) {
+    return queryRepository.launchRenewalNotices(now, until);
+  }
+
+  public boolean launchRenewalInvoiceProofMissing(BillingInvoice invoice) {
+    return queryRepository.launchRenewalInvoiceProofMissing(
+        invoice.getOfficeId(), invoice.getBillingPeriodStart(), invoice.getPurchaseConsentId());
+  }
+
+  boolean subscriptionChargeRouteExists(Subscription subscription) {
+    return queryRepository.hasFlatRateContract(subscription.getOfficeId())
+        || context.legacyPurchaseAvailable(subscription);
+  }
+
+  public enum IssueGate {
+    READY,
+    CONSENT_MISSING,
+    BLOCKED
+  }
+
+  public record IssueCheck(IssueGate gate, IssueCommand command) {
+
+    static IssueCheck blocked() {
+      return new IssueCheck(IssueGate.BLOCKED, null);
+    }
+
+    static IssueCheck consentMissing() {
+      return new IssueCheck(IssueGate.CONSENT_MISSING, null);
+    }
+
+    static IssueCheck ready(IssueCommand command) {
+      return new IssueCheck(IssueGate.READY, command);
+    }
+  }
+
+  /** 청구서를 만들 때와 같은 판정을 부작용 없이 돌린다. 사전 안내가 실제 청구 가능 여부를 같은 기준으로 가른다. */
+  public IssueCheck check(Subscription subscription, Instant periodStart) {
+    try {
+      return prepare(subscription, periodStart, periodStart, periodStart);
+    } catch (BusinessException e) {
+      return IssueCheck.blocked();
+    }
+  }
+
   public Optional<BillingInvoice> issue(
       Subscription subscription, Instant periodStart, Instant periodEnd, Instant dueAt) {
-    if (queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
-      return issueFlatRate(subscription, periodStart, periodEnd, dueAt);
-    }
-    if (queryRepository.hasLaunchTrialEntitlement(subscription.getId())
-        || promotionRepository.requiresReconciliation(subscription.getId())) {
+    IssueCheck check = prepare(subscription, periodStart, periodEnd, dueAt);
+    if (check.gate() != IssueGate.READY) {
       return Optional.empty();
+    }
+    return Optional.of(invoiceRepository.saveAndFlush(BillingInvoice.issue(check.command())));
+  }
+
+  private IssueCheck prepare(
+      Subscription subscription, Instant periodStart, Instant periodEnd, Instant dueAt) {
+    if (queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
+      return prepareFlatRate(subscription, periodStart, periodEnd, dueAt);
+    }
+    if (!context.legacyPurchaseAvailable(subscription)
+        || promotionRepository.requiresReconciliation(subscription.getId())) {
+      return IssueCheck.blocked();
     }
     Long officeId = subscription.getOfficeId();
     PriceSelection selection = priceSelector.select(officeId, periodStart);
@@ -77,104 +137,113 @@ public class InvoiceIssuer {
     Optional<SubscriptionPurchaseConsent> consent =
         consentChecker.findValid(subscription.getId(), amount);
     if (consent.isEmpty()) {
-      return Optional.empty();
+      return IssueCheck.consentMissing();
     }
     if (promotionRepository
         .conversionBoundary(subscription.getId())
         .filter(boundary -> !consent.get().getRecordedAt().isAfter(boundary))
         .isPresent()) {
-      return Optional.empty();
+      return IssueCheck.blocked();
     }
     long vat = vatCalculator.vatAmount(amount);
-    BillingInvoice invoice =
-        BillingInvoice.issue(
-            new IssueCommand(
-                officeId,
-                subscription.getId(),
-                periodStart,
-                periodEnd,
-                amount,
-                memberCount,
-                selection.version(),
-                consentChecker.consentVersion(consent.get()).orElse(null),
-                consent.get().getAmountLimit(),
-                consent.get().getRecordedAt(),
-                consent.get().getId(),
-                dueAt,
-                amount - vat,
-                vat,
-                vatCalculator.rateBp(),
-                queryRepository.findPublishedSupplierVersion().orElse(null)));
-    return Optional.of(invoiceRepository.saveAndFlush(invoice));
+    return IssueCheck.ready(
+        new IssueCommand(
+            officeId,
+            subscription.getId(),
+            periodStart,
+            periodEnd,
+            amount,
+            memberCount,
+            selection.version(),
+            consentChecker.consentVersion(consent.get()).orElse(null),
+            consent.get().getAmountLimit(),
+            consent.get().getRecordedAt(),
+            consent.get().getId(),
+            dueAt,
+            amount - vat,
+            vat,
+            vatCalculator.rateBp(),
+            queryRepository.findPublishedSupplierVersion().orElse(null)));
   }
 
-  private Optional<BillingInvoice> issueFlatRate(
+  static String flatRatePriceVersion(
+      FlatRateTerms terms, Optional<LaunchPaidPromotionTerms> firstPaymentPromotion) {
+    String version = "FLAT-" + terms.planCode() + "-" + terms.priceRevision();
+    return firstPaymentPromotion
+        .map(promotion -> version + "-LPP" + promotion.discountPercent())
+        .orElse(version);
+  }
+
+  private IssueCheck prepareFlatRate(
       Subscription subscription, Instant periodStart, Instant periodEnd, Instant dueAt) {
     Long officeId = subscription.getOfficeId();
     if (promotionRepository.requiresReconciliation(subscription.getId())) {
-      return Optional.empty();
+      return IssueCheck.blocked();
     }
     Optional<FlatRateTerms> found = queryRepository.findFlatRateTerms(officeId);
     if (found.isEmpty() || !queryRepository.hasFlatRatePaidConsent(officeId)) {
-      return Optional.empty();
+      return IssueCheck.blocked();
     }
     FlatRateTerms terms = found.get();
     long amount = terms.monthlyAmountWon();
     long vat = terms.vatAmountWon();
-    String priceVersion = "FLAT-" + terms.planCode() + "-" + terms.priceRevision();
+    String priceVersion = flatRatePriceVersion(terms, Optional.empty());
     if (LaunchPaidPromotionService.KIND.equals(terms.kind())) {
       Optional<LaunchPaidPromotionTerms> promotion =
           queryRepository.findLaunchPaidPromotionTerms(officeId);
       if (promotion.isEmpty()) {
-        return Optional.empty();
+        return IssueCheck.blocked();
       }
       if (promotion.get().benefitRecorded()) {
         // 무료 개월에는 청구서를 만들지 않는다. 정상 요금 갱신은 무료 기간 끝부터다.
-        if (periodStart.isBefore(promotion.get().freePeriodEndsAt())) {
-          return Optional.empty();
+        if (periodStart.isBefore(promotion.get().freePeriodEndsAt())
+            || queryRepository.launchRenewalConsentMissing(officeId, periodStart)) {
+          return IssueCheck.blocked();
         }
       } else {
         // 첫 할인 결제는 첫 결제 시각부터 한 달(KST 달력)이다. DB 검사와 같은 경계를 쓰도록 마이크로초로 맞춘다.
         amount = promotion.get().firstPaymentAmountWon();
         vat = promotion.get().firstPaymentVatAmountWon();
-        priceVersion = priceVersion + "-LPP" + promotion.get().discountPercent();
+        priceVersion = flatRatePriceVersion(terms, promotion);
         periodStart = periodStart.truncatedTo(ChronoUnit.MICROS);
         periodEnd = BillingPeriods.boundary(periodStart, 1);
       }
     }
     BillingChargeService.requireSupportedPgAmount(amount);
     if (context.billableMembers(officeId) > terms.memberLimit()) {
-      return Optional.empty();
+      return IssueCheck.blocked();
     }
     Optional<SubscriptionPurchaseConsent> consent =
         consentChecker.findValid(subscription.getId(), amount);
-    if (consent.isEmpty()
-        || !queryRepository.flatRatePaidConsentChargeable(consent.get().getId())
+    if (consent.isEmpty()) {
+      return IssueCheck.consentMissing();
+    }
+    if (!queryRepository.flatRatePaidConsentChargeable(consent.get().getId())
+        || queryRepository.launchRenewalInvoiceProofMissing(
+            officeId, periodStart, consent.get().getId())
         || promotionRepository
             .conversionBoundary(subscription.getId())
             .filter(boundary -> !consent.get().getRecordedAt().isAfter(boundary))
             .isPresent()) {
-      return Optional.empty();
+      return IssueCheck.blocked();
     }
-    BillingInvoice invoice =
-        BillingInvoice.issue(
-            new IssueCommand(
-                officeId,
-                subscription.getId(),
-                periodStart,
-                periodEnd,
-                amount,
-                terms.memberLimit(),
-                priceVersion,
-                consentChecker.consentVersion(consent.get()).orElse(null),
-                consent.get().getAmountLimit(),
-                consent.get().getRecordedAt(),
-                consent.get().getId(),
-                dueAt,
-                amount - vat,
-                vat,
-                terms.vatRateBp(),
-                queryRepository.findPublishedSupplierVersion().orElse(null)));
-    return Optional.of(invoiceRepository.saveAndFlush(invoice));
+    return IssueCheck.ready(
+        new IssueCommand(
+            officeId,
+            subscription.getId(),
+            periodStart,
+            periodEnd,
+            amount,
+            terms.memberLimit(),
+            priceVersion,
+            consentChecker.consentVersion(consent.get()).orElse(null),
+            consent.get().getAmountLimit(),
+            consent.get().getRecordedAt(),
+            consent.get().getId(),
+            dueAt,
+            amount - vat,
+            vat,
+            terms.vatRateBp(),
+            queryRepository.findPublishedSupplierVersion().orElse(null)));
   }
 }

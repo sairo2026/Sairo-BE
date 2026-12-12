@@ -230,7 +230,7 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
         .isEqualTo(2);
     assertThat(invoiceStatus()).isEqualTo("PAID");
     assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
-    assertThat(notices(due)).isEqualTo(before + 1);
+    assertThat(notices(due)).isEqualTo(before + 2);
   }
 
   @Test

@@ -110,7 +110,20 @@ jobs:
           tar -xzf /tmp/trivy.tgz -C /tmp trivy
 
       - name: Scan dependencies in the built jar
-        run: /tmp/trivy fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 build/libs
+        shell: bash
+        run: |
+          set -uo pipefail
+          /tmp/trivy rootfs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --list-all-pkgs --format json --output /tmp/trivy-jar.json --exit-code 1 build/libs
+          code=$?
+          packages=$(jq '[.Results[]? | select(.Type == "jar") | .Packages[]?] | length' /tmp/trivy-jar.json)
+          echo "scanned jar packages: ${packages}"
+          if [ "${packages}" -lt 50 ]; then
+            echo "jar 안의 라이브러리를 읽지 못해 의존성 검사가 비어 있습니다." >&2
+            exit 2
+          fi
+          jq -r '.Results[]? | select(.Vulnerabilities != null) | .Vulnerabilities[] | "\(.Severity) \(.VulnerabilityID) \(.PkgName) \(.InstalledVersion) fixed=\(.FixedVersion)"' /tmp/trivy-jar.json
+          exit "${code}"
 
       - name: Scan repository for misconfiguration
         run: /tmp/trivy config --severity HIGH,CRITICAL --exit-code 1 .

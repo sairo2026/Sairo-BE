@@ -61,6 +61,17 @@ class GlobalExceptionHandlerTest {
   }
 
   @Test
+  void 메일_공급자_거절은_공급자_문구와_주소_없이_503_고정_코드로_응답한다() throws Exception {
+    mockMvc
+        .perform(get("/mail-rejected"))
+        .andExpect(status().isServiceUnavailable())
+        .andExpect(jsonPath("$.code").value("EMAIL_DELIVERY_UNAVAILABLE"))
+        .andExpect(jsonPath("$.message").value("이메일을 보내지 못했습니다. 잠시 후 다시 시도해 주세요."))
+        .andExpect(jsonPath("$.message").value(not(containsString("example.invalid"))))
+        .andExpect(jsonPath("$.message").value(not(containsString("MessageRejected"))));
+  }
+
+  @Test
   void 요청_제한_응답은_retryAfterSeconds를_본문과_헤더에_담는다() throws Exception {
     mockMvc
         .perform(get("/rate-limited"))
@@ -314,6 +325,12 @@ class GlobalExceptionHandlerTest {
     @GetMapping("/business")
     void business(@RequestParam ErrorCode code) {
       throw new BusinessException(code);
+    }
+
+    @GetMapping("/mail-rejected")
+    void mailRejected() {
+      throw new com.sairo.be.global.port.MailDeliveryException(
+          true, true, "MessageRejectedException");
     }
 
     @GetMapping("/rate-limited")

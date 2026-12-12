@@ -154,9 +154,9 @@ public final class PhotoSanitizer {
       pos = (int) chunkEnd;
     }
     byte[] body = chunks.toByteArray();
-    ByteArrayOutputStream out = new ByteArrayOutputStream(body.length + 12);
+    ByteArrayOutputStream out = new ByteArrayOutputStream(Math.addExact(body.length, 12));
     out.write(data, 0, 4);
-    writeIntLittleEndian(out, body.length + 4);
+    writeIntLittleEndian(out, Math.addExact(body.length, 4));
     out.write(data, 8, 4);
     out.write(body, 0, body.length);
     return out.toByteArray();

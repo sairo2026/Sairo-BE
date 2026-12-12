@@ -521,6 +521,7 @@ class OfficeMemberIntegrationTest extends OpsIntegrationTestBase {
     Cookie agentCookie = cookieOf(agent);
     post("/api/owner-transfers/" + id + "/accept", "", agentCookie);
     Cookie operator = operatorSession(createOperator("9001001", "김심사", OperatorRole.REVIEW));
+    stepUp(operator);
     post("/api/ops/owner-transfers/" + id + "/approve", "", operator)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("COMPLETED"))
@@ -555,6 +556,7 @@ class OfficeMemberIntegrationTest extends OpsIntegrationTestBase {
     var agent = staffIn(OfficeMembershipRole.AGENT);
     long id = transferTo(agent);
     Cookie operator = operatorSession(createOperator("9001002", "김심사", OperatorRole.REVIEW));
+    stepUp(operator);
     Cookie supportOperator =
         operatorSession(createOperator("9001003", "김지원", OperatorRole.SUPPORT));
     String url = "/api/ops/owner-transfers/" + id + "/approve";
@@ -570,6 +572,22 @@ class OfficeMemberIntegrationTest extends OpsIntegrationTestBase {
         post("/api/ops/owner-transfers/99999/approve", "", operator), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(post(url, "", ownerCookie), ErrorCode.UNAUTHENTICATED);
     assertError(post(url, ""), ErrorCode.UNAUTHENTICATED);
+  }
+
+  @Test
+  void 운영자_최종_승인은_재인증이_없거나_만료되면_STEP_UP_REQUIRED이고_이전_상태는_그대로다() throws Exception {
+    var agent = staffIn(OfficeMembershipRole.AGENT);
+    long id = transferTo(agent);
+    post("/api/owner-transfers/" + id + "/accept", "", cookieOf(agent));
+    String before = transferStatus(id);
+    Cookie operator = operatorSession(createOperator("9001004", "김재인증", OperatorRole.REVIEW));
+    String url = "/api/ops/owner-transfers/" + id + "/approve";
+
+    assertError(post(url, "", operator), ErrorCode.STEP_UP_REQUIRED);
+    stepUp(operator);
+    expireStepUp(operator);
+    assertError(post(url, "", operator), ErrorCode.STEP_UP_REQUIRED);
+    assertThat(transferStatus(id)).isEqualTo(before);
   }
 
   @Test
@@ -600,6 +618,7 @@ class OfficeMemberIntegrationTest extends OpsIntegrationTestBase {
     long id = transferTo(agent);
     post("/api/owner-transfers/" + id + "/accept", "", cookieOf(agent));
     Cookie operator = operatorSession(createOperator(operatorNo, "김심사", OperatorRole.REVIEW));
+    stepUp(operator);
     post("/api/ops/owner-transfers/" + id + "/approve", "", operator).andExpect(status().isOk());
   }
 

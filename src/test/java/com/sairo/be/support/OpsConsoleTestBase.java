@@ -6,7 +6,6 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.global.security.OperatorRole;
-import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
@@ -30,19 +29,23 @@ public abstract class OpsConsoleTestBase extends OpsIntegrationTestBase {
     return createOperator("ops-" + System.nanoTime() + "-" + sequence, name, roles);
   }
 
-  protected void stepUp(Cookie cookie) {
-    setSessionAttribute(
-        cookie, OperatorStepUpState.STEP_UP_UNTIL_ATTRIBUTE, Instant.now().plusSeconds(300));
-  }
-
-  protected void expireStepUp(Cookie cookie) {
-    setSessionAttribute(
-        cookie, OperatorStepUpState.STEP_UP_UNTIL_ATTRIBUTE, Instant.now().minusSeconds(1));
-  }
-
   protected TestData.Staff staff(OfficeMembershipRole role) {
     return new TestData(appUserRepository, officeRepository, officeMembershipRepository)
         .approvedStaff(role);
+  }
+
+  protected TestData.Staff verifiedStaff(OfficeMembershipRole role) {
+    TestData.Staff staff = staff(role);
+    verifyEmail(staff.user().getId());
+    return staff;
+  }
+
+  protected void verifyEmail(Long userId) {
+    jdbcTemplate.update(
+        "UPDATE app_user SET email = ?, password_hash = 'test-password-hash',"
+            + " email_verified_at = now() WHERE id = ?",
+        "verified-" + userId + "@example.test",
+        userId);
   }
 
   protected Cookie memberSession(TestData.Staff staff) {

@@ -1,0 +1,76 @@
+package com.sairo.be.domain.legal.dto.response;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import java.time.OffsetDateTime;
+import java.util.List;
+
+public final class SubprocessingConsentResponses {
+
+  private SubprocessingConsentResponses() {}
+
+  @Schema(description = "동의가 기준으로 삼는 처리위탁 안내와 수탁사 목록. 화면에는 이 본문만 표시한다")
+  public record Current(
+      String noticeVersion,
+      String noticeBody,
+      String noticeSha256,
+      OffsetDateTime noticeEffectiveAt,
+      String providerListVersion,
+      String providerListBody,
+      String providerListSha256,
+      OffsetDateTime providerListEffectiveAt) {}
+
+  @Schema(description = "체크 항목 문구와 승인 상태. INTERNAL_CONFIRMED는 내부 확정이며 외부 법률 검토 완료가 아니다")
+  public record Copy(String version, String status) {}
+
+  @Schema(description = "목적별 동의 상태")
+  public record PurposeState(
+      String purposeCode,
+      @Schema(description = "REQUIRED 필수, OPTIONAL 선택") String requirement,
+      String label,
+      @Schema(
+              description =
+                  "NOT_CONSENTED, CONSENTED, WITHDRAWN, RECONSENT_REQUIRED(동의했지만 요구 버전이 바뀜)")
+          String state,
+      @Schema(description = "지금 이 동의로 기능을 쓸 수 있는지. CONSENTED이고 동의 접수가 열려 있을 때만 true")
+          boolean effective,
+      String consentedNoticeVersion,
+      String consentedProviderListVersion,
+      OffsetDateTime recordedAt,
+      @Schema(description = "기록한 대표의 표시 이름. 대표가 아닌 구성원에게는 null", nullable = true)
+          String recordedByName) {}
+
+  public record Status(
+      @Schema(description = "기능 플래그. false면 화면을 숨긴다") boolean enabled,
+      @Schema(description = "enabled이고 동의 기준 문서가 모두 게시돼 동의를 받을 수 있는 상태") boolean open,
+      @Schema(description = "고객 이메일 인증 발송 서버 게이트 적용 여부") boolean customerEmailGateEnforced,
+      @Schema(description = "이행 기간 종료일(서울 기준 날짜). 설정이 없으면 null", nullable = true)
+          java.time.LocalDate graceEndsOn,
+      @Schema(description = "이행 기간 중인지. true인 동안 필수 동의가 없는 사무소의 일반 업무는 막지 않는다") boolean graceActive,
+      @Schema(description = "이행 기간 종료 뒤 정책 설정값. 서버는 값을 내려 주기만 하고 일반 업무를 막지 않는다")
+          String postGracePolicy,
+      @Schema(description = "지금 이 사무소의 고객 개인정보 신규 저장이 재위탁 동의 부족으로 막혀 있는지") boolean restricted,
+      @Schema(description = "신규 승인 사무소에 제한을 적용하는 시행일(서울 기준 날짜). 설정이 없으면 null", nullable = true)
+          java.time.LocalDate effectiveOn,
+      @Schema(description = "호출자가 동의·철회할 수 있는 대표인지") boolean canManage,
+      @Schema(nullable = true) Current current,
+      Copy copy,
+      List<PurposeState> purposes) {}
+
+  public record Change(
+      @Schema(description = "이번 요청으로 새 기록이 생겼는지. 이미 같은 상태면 false") boolean changed,
+      Status status) {}
+
+  public record EventItem(
+      Long id,
+      String purposeCode,
+      String requirementType,
+      @Schema(description = "CONSENT 또는 WITHDRAWAL") String eventType,
+      String noticeVersion,
+      String providerListVersion,
+      String copyVersion,
+      Long recordedByMembershipId,
+      String recordedByName,
+      OffsetDateTime recordedAt) {}
+
+  public record Events(List<EventItem> items) {}
+}

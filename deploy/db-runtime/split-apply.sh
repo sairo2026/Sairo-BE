@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=64
+COVERED_THROUGH=78
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -80,11 +80,15 @@ SELECT COALESCE(max(version::int), 0),
        count(*) FILTER (WHERE script = 'V' || version || '__operator_trusted_devices.sql'),
        count(*) FILTER (WHERE version = '61'),
        count(*) FILTER (WHERE version = '62'),
-       count(*) FILTER (WHERE version = '64')
+       count(*) FILTER (WHERE version = '64'),
+       count(*) FILTER (WHERE version = '65'),
+       count(*) FILTER (WHERE version = '70'),
+       count(*) FILTER (WHERE version = '76'),
+       count(*) FILTER (WHERE version = '77')
 FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$';
 SQL
 )
-    IFS='|' read -r max_version commerce paid trusted promotion representative contact_record <<<"${info}"
+    IFS='|' read -r max_version commerce paid trusted promotion representative contact_record lead_notification refund_closure consent_event guest_consent_event <<<"${info}"
     if [ "${max_version}" -lt 52 ]; then
       echo "[split] V52 must be installed before the split grants" >&2
       exit 1
@@ -93,7 +97,11 @@ SQL
       echo "[split] V${max_version} is newer than the reviewed grants (V${COVERED_THROUGH}); add its grant script first" >&2
       exit 1
     fi
-    if { [ "${max_version}" -ge 53 ] && [ "${trusted}" != 1 ]; }       || { [ "${max_version}" -ge 54 ] && [ "${commerce}" != 3 ]; }       || { [ "${max_version}" -ge 57 ] && [ "${paid}" != 1 ]; }       || { [ "${max_version}" -ge 61 ] && [ "${promotion}" != 1 ]; }       || { [ "${max_version}" -ge 62 ] && [ "${representative}" != 1 ]; } || { [ "${max_version}" -ge 64 ] && [ "${contact_record}" != 1 ]; }; then
+    if { [ "${max_version}" -ge 53 ] && [ "${trusted}" != 1 ]; }       || { [ "${max_version}" -ge 54 ] && [ "${commerce}" != 3 ]; }       || { [ "${max_version}" -ge 57 ] && [ "${paid}" != 1 ]; }       || { [ "${max_version}" -ge 61 ] && [ "${promotion}" != 1 ]; }       || { [ "${max_version}" -ge 62 ] && [ "${representative}" != 1 ]; } || { [ "${max_version}" -ge 64 ] && [ "${contact_record}" != 1 ]; } \
+       || { [ "${max_version}" -ge 65 ] && [ "${lead_notification}" != 1 ]; } \
+       || { [ "${max_version}" -ge 70 ] && [ "${refund_closure}" != 1 ]; } \
+       || { [ "${max_version}" -ge 76 ] && [ "${consent_event}" != 1 ]; } \
+       || { [ "${max_version}" -ge 77 ] && [ "${guest_consent_event}" != 1 ]; }; then
       echo "[split] the Flyway history is missing a version the grant scripts depend on" >&2
       exit 1
     fi
@@ -116,8 +124,35 @@ SQL
     if [ "${contact_record}" = 1 ]; then
       migrator < "${workdir}/apply-v64.sql"
     fi
-    migrator -v covered="${COVERED_THROUGH}" < "${workdir}/mark-split.sql"
+    if [ "${lead_notification}" = 1 ]; then
+      migrator < "${workdir}/apply-v65.sql"
+    fi
+    if [ "${refund_closure}" = 1 ]; then
+      migrator < "${workdir}/apply-v70.sql"
+    fi
+    if [ "${consent_event}" = 1 ]; then
+      migrator < "${workdir}/apply-v76.sql"
+    fi
+    if [ "${guest_consent_event}" = 1 ]; then
+      migrator < "${workdir}/apply-v77.sql"
+    fi
+    if [ "${max_version}" -ge 66 ]; then
+      migrator < "${workdir}/verify-v66-v67.sql"
+    fi
+    if [ "${max_version}" -ge 68 ]; then
+      migrator < "${workdir}/verify-v68.sql"
+    fi
+    if [ "${max_version}" -ge 69 ]; then
+      migrator < "${workdir}/verify-v69.sql"
+    fi
+    if [ "${max_version}" -ge 73 ]; then
+      migrator < "${workdir}/verify-v73.sql"
+    fi
+    if [ "${max_version}" -ge 74 ]; then
+      migrator < "${workdir}/verify-v74.sql"
+    fi
     verify
+    migrator -v covered="${COVERED_THROUGH}" < "${workdir}/mark-split.sql"
     echo "[split] grants applied through V${max_version}"
     ;;
   verify)

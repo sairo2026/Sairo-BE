@@ -1,5 +1,6 @@
 package com.sairo.be.global.error;
 
+import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.support.LogMasking;
 import com.sairo.be.global.support.SecurityEventLog;
 import jakarta.servlet.http.HttpServletRequest;
@@ -53,6 +54,12 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
       builder.header(HttpHeaders.RETRY_AFTER, String.valueOf(retryAfter));
     }
     return builder.body(ErrorResponse.of(exception, TraceIds.currentOrNew()));
+  }
+
+  @ExceptionHandler(MailDeliveryException.class)
+  public ResponseEntity<ErrorResponse> handleMailDelivery(MailDeliveryException exception) {
+    log.warn("메일 발송 거절 permanent={} code={}", exception.isPermanent(), exception.code());
+    return respond(ErrorCode.EMAIL_DELIVERY_UNAVAILABLE);
   }
 
   @ExceptionHandler(AuthenticationException.class)

@@ -43,7 +43,11 @@ public class PasswordResetTokenIssuer {
     Optional<AppUser> user =
         appUserRepository
             .findByEmail(email)
-            .filter(found -> found.isActive() && found.hasEmailLogin());
+            .filter(
+                found ->
+                    found.isActive()
+                        && found.hasEmailLogin()
+                        && found.getEmailVerifiedAt() != null);
     if (user.isEmpty()) {
       return Optional.empty();
     }

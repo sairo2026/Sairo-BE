@@ -44,6 +44,9 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
   @Autowired private MembershipExpiryService expiryService;
 
+  @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+  private com.sairo.be.global.port.stub.StubMailSender stubMail;
+
   private TestData.Staff owner;
   private Cookie ownerCookie;
   private Office office;
@@ -311,7 +314,8 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     assertError(post(url, "", cookie), ErrorCode.INVALID_TRANSITION);
     assertThat(
             jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM office_membership_status_history WHERE to_status = 'CANCELLED'",
+                "SELECT count(*) FROM office_membership_status_history WHERE to_status ="
+                    + " 'CANCELLED'",
                 Long.class))
         .isEqualTo(1L);
   }
@@ -361,7 +365,8 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     long expired = invitation(plainUser(), true, -1);
     long done = pendingRequest(plainUser(), "AGENT");
     jdbcTemplate.update(
-        "UPDATE office_membership SET status = 'CANCELLED', cancelled_at = now(), resolved_at = now() WHERE id = ?",
+        "UPDATE office_membership SET status = 'CANCELLED', cancelled_at = now(), resolved_at ="
+            + " now() WHERE id = ?",
         done);
     for (long id : new long[] {unaccepted, expired, done}) {
       assertError(
@@ -472,6 +477,31 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     assertError(
         post("/api/memberships/" + pending + "/reapplication-start", AGENT_BODY),
         ErrorCode.UNAUTHENTICATED);
+  }
+
+  @Test
+  void 초대_메일_발송이_실패하면_커밋된_초대를_남기고_503을_돌려주며_재발송으로_다시_보낼_수_있다() throws Exception {
+    AppUser target = plainUser();
+    String invite = "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}";
+    org.mockito.Mockito.doThrow(
+            new com.sairo.be.global.port.MailDeliveryException(false, true, "SES_503"))
+        .when(stubMail)
+        .send(org.mockito.ArgumentMatchers.any());
+
+    assertError(
+        post("/api/offices/current/memberships/invite", invite, ownerCookie),
+        ErrorCode.EMAIL_DELIVERY_UNAVAILABLE);
+
+    Long id =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM office_membership WHERE user_id = ? AND status = 'PENDING'",
+            Long.class,
+            target.getId());
+    assertThat(id).isNotNull();
+    org.mockito.Mockito.reset(stubMail);
+    post("/api/memberships/" + id + "/invitation/resend", "", ownerCookie)
+        .andExpect(status().isOk());
+    assertThat(mailSender.sent()).anyMatch(mail -> mail.to().equals(target.getEmail()));
   }
 
   @Test
@@ -592,7 +622,8 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     assertThat(mailSender.sent()).hasSize(1);
     assertThat(
             jdbcTemplate.queryForObject(
-                "SELECT invitation_expires_at > now() + interval '6 days' FROM office_membership WHERE id = ?",
+                "SELECT invitation_expires_at > now() + interval '6 days' FROM office_membership"
+                    + " WHERE id = ?",
                 Boolean.class,
                 id))
         .isTrue();
@@ -748,7 +779,8 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
         .andExpect(status().isNoContent());
     assertThat(
             jdbcTemplate.queryForMap(
-                "SELECT status, revoked_by_type, revocation_reason FROM office_membership WHERE id = ?",
+                "SELECT status, revoked_by_type, revocation_reason FROM office_membership WHERE id"
+                    + " = ?",
                 id))
         .containsEntry("status", "REVOKED")
         .containsEntry("revoked_by_type", "OWNER")
@@ -1141,6 +1173,68 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
             "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}",
             ownerCookie),
         ErrorCode.PENDING_MEMBERSHIP_EXISTS);
+  }
+
+  @Test
+  void 다른_사무소_대표는_구성원_관리_모든_경로에서_404이고_상태는_그대로다() throws Exception {
+    var agent = staffIn(OfficeMembershipRole.AGENT);
+    long id = agent.membership().getId();
+    long pending = pendingRequest(plainUser(), "AGENT");
+    Cookie otherOwner = cookieOf(data().approvedStaff(OfficeMembershipRole.OWNER));
+    grantStepUp(otherOwner);
+
+    assertError(
+        post("/api/memberships/" + pending + "/reject", "{\"reason\":\"x\"}", otherOwner),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        post("/api/memberships/" + id + "/suspend", "{\"reason\":\"x\"}", otherOwner),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        post("/api/memberships/" + id + "/reinstate", "", otherOwner),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        post("/api/memberships/" + id + "/invitation/resend", "", otherOwner),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        roleRequest("/api/memberships/" + id + "/role", "DEPUTY", versionOf(id), otherOwner),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        mockMvc.perform(deleteWithBody("/api/memberships/" + id, "{\"reason\":\"x\"}", otherOwner)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+
+    assertThat(statusOf(id)).isEqualTo("APPROVED");
+    assertThat(statusOf(pending)).isEqualTo("PENDING");
+  }
+
+  @Test
+  void 대표가_아닌_구성원은_구성원_관리_경로에_접근하면_403이다() throws Exception {
+    long id = staffIn(OfficeMembershipRole.AGENT).membership().getId();
+    long pending = pendingRequest(plainUser(), "AGENT");
+    for (OfficeMembershipRole role :
+        new OfficeMembershipRole[] {OfficeMembershipRole.AGENT, OfficeMembershipRole.DEPUTY}) {
+      Cookie member = cookieOf(staffIn(role));
+      assertError(
+          post("/api/memberships/" + pending + "/reject", "{\"reason\":\"x\"}", member),
+          ErrorCode.FORBIDDEN);
+      assertError(
+          post("/api/memberships/" + id + "/suspend", "{\"reason\":\"x\"}", member),
+          ErrorCode.FORBIDDEN);
+      assertError(post("/api/memberships/" + id + "/reinstate", "", member), ErrorCode.FORBIDDEN);
+      assertError(
+          post("/api/memberships/" + id + "/invitation/resend", "", member), ErrorCode.FORBIDDEN);
+      assertError(
+          post("/api/memberships/" + id + "/invitation/cancel", "", member), ErrorCode.FORBIDDEN);
+      assertError(
+          mockMvc.perform(get("/api/memberships/" + id).cookie(member)), ErrorCode.FORBIDDEN);
+      assertError(
+          roleRequest("/api/memberships/" + id + "/role", "DEPUTY", versionOf(id), member),
+          ErrorCode.FORBIDDEN);
+      assertError(
+          mockMvc.perform(deleteWithBody("/api/memberships/" + id, "{\"reason\":\"x\"}", member)),
+          ErrorCode.FORBIDDEN);
+    }
+    assertThat(statusOf(id)).isEqualTo("APPROVED");
+    assertThat(statusOf(pending)).isEqualTo("PENDING");
   }
 
   @Test

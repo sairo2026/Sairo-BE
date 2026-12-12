@@ -622,6 +622,48 @@ class VisitOutcomeIntegrationTest extends VisitOutcomeTestBase {
         mockMvc.perform(jsonPostAs(url, body, cookieOf(stranger))), ErrorCode.RESOURCE_NOT_FOUND);
   }
 
+  private void setOffer(long propertyId, String status) {
+    jdbcTemplate.update("DELETE FROM property_offer WHERE property_id = ?", propertyId);
+    jdbcTemplate.update(
+        "INSERT INTO property_offer (property_id, deal_type, status, deposit_amount) VALUES (?,"
+            + " 'JEONSE', ?, 300000000)",
+        propertyId,
+        status);
+  }
+
+  @Test
+  void 복제할_때_계약이_끝난_매물은_빼고_모두_끝났으면_거절한다() throws Exception {
+    SelectionFixture s = confirmed();
+    long extra = newProperty(s.cookie());
+    jdbcTemplate.update(
+        "INSERT INTO visit_candidate_property (coordination_id, office_id, property_id,"
+            + " property_office_id, sort_order) VALUES (?, ?, ?, ?, 2)",
+        s.coordinationId(),
+        s.base().owner().office().getId(),
+        extra,
+        s.base().owner().office().getId());
+    cancel(s.cookie(), s.coordinationId(), "{}").andExpect(status().isOk());
+    setOffer(s.base().propertyId(), "COMPLETED");
+    setOffer(extra, "AVAILABLE");
+    String url = coordinationUrl(s.coordinationId()) + "/clone";
+    String body =
+        "{\"periodStartDate\":\""
+            + today().plusDays(1)
+            + "\",\"periodEndDate\":\""
+            + today().plusDays(8)
+            + "\"}";
+
+    mockMvc
+        .perform(jsonPostAs(url, body, s.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.candidateProperties.length()").value(1))
+        .andExpect(jsonPath("$.candidateProperties[0].propertyId").value(extra));
+
+    setOffer(extra, "COMPLETED");
+    assertError(
+        mockMvc.perform(jsonPostAs(url, body, s.cookie())), ErrorCode.CANDIDATE_NOT_ALLOWED);
+  }
+
   @Test
   void 결과가_기록된_방문이_있으면_나머지_방문만_변경_확정되고_결과가_기록된_방문의_일정과_결과와_확정_신청은_그대로다() throws Exception {
     TwoVisits two = twoConfirmed();

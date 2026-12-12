@@ -29,6 +29,7 @@ MIGRATE_ENV_FILE="${ENV_DIR}/migrate.env"
 LAST_GOOD_FILE="${COMPOSE_DIR}/last-good-tag"
 VERIFIED_GOOD_FILE="${COMPOSE_DIR}/last-good-verified"
 API_DISABLED_FILE="${COMPOSE_DIR}/api-deploy-disabled"
+RUNTIME_SCHEMA_FLOOR_FILE="${COMPOSE_DIR}/minimum-runtime-schema"
 
 # Purchase consent rule guard. The purchase terms 1.1 revision is in force from
 # 2026-12-01 00:00 KST (migration V40). Images built before the reconsent-aware
@@ -280,12 +281,30 @@ PUBLIC_LINK_HMAC_SECRET=$(jq -r .hmacSecret <<<"${APP_SECRETS_JSON}")
 AUTH_TICKET_SECRET=$(jq -r .authTicketSecret <<<"${APP_SECRETS_JSON}")
 AUTH_RATE_LIMIT_HMAC_SECRET=$(jq -r .authRateLimitHmacSecret <<<"${APP_SECRETS_JSON}")
 AUTH_KAKAO_KEY_HMAC_SECRET=$(jq -r .authKakaoKeyHmacSecret <<<"${APP_SECRETS_JSON}")
+GUEST_CONSENT_SUBJECT_HMAC_SECRET=$(jq -r '.guestConsentSubjectHmacSecret // ""' <<<"${APP_SECRETS_JSON}")
 AUTH_UNSUBSCRIBE_SECRET=$(jq -r .authUnsubscribeSecret <<<"${APP_SECRETS_JSON}")
 AUTH_KAKAO_KEY_ENCRYPTION_SECRET=$(jq -r .authKakaoKeyEncryptionSecret <<<"${APP_SECRETS_JSON}")
 BILLING_KEY_ENCRYPTION_SECRET=$(jq -r .billingKeyEncryptionSecret <<<"${APP_SECRETS_JSON}")
-SAIRO_MAIL_PROVIDER=$(jq -r '.mailProvider // "ses"' <<<"${APP_SECRETS_JSON}")
+if ! jq -e 'has("mailProvider")' <<<"${APP_SECRETS_JSON}" >/dev/null; then
+  echo "[deploy] mailProvider is required in the app secret (ses or resend)" >&2
+  exit 1
+fi
+SAIRO_MAIL_PROVIDER=$(jq -r '.mailProvider | tostring' <<<"${APP_SECRETS_JSON}")
+SAIRO_MAIL_SES_CONFIGURATION_SET=$(jq -r '.mailSesConfigurationSet // "sairo-transactional" | tostring' <<<"${APP_SECRETS_JSON}")
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
 RESEND_API_KEY=$(jq -r '.resendApiKey // ""' <<<"${APP_SECRETS_JSON}")
+if [[ "${SAIRO_MAIL_PROVIDER}" != "ses" && "${SAIRO_MAIL_PROVIDER}" != "resend" ]]; then
+  echo "[deploy] mailProvider must be ses or resend" >&2
+  exit 1
+fi
+if [[ "${SAIRO_MAIL_PROVIDER}" == "resend" && -z "${RESEND_API_KEY}" ]]; then
+  echo "[deploy] mailProvider resend requires resendApiKey" >&2
+  exit 1
+fi
+if [[ ! "${SAIRO_MAIL_SES_CONFIGURATION_SET}" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+  echo "[deploy] mailSesConfigurationSet must be 1 to 64 letters, digits, underscore or hyphen" >&2
+  exit 1
+fi
 SOLAPI_API_KEY=$(jq -r '.solapiApiKey // ""' <<<"${APP_SECRETS_JSON}")
 SOLAPI_API_SECRET=$(jq -r '.solapiApiSecret // ""' <<<"${APP_SECRETS_JSON}")
 SOLAPI_SENDER_NUMBER=$(jq -r '.solapiSenderNumber // ""' <<<"${APP_SECRETS_JSON}")
@@ -364,17 +383,52 @@ LAUNCH_ENV_LINES=$(jq -er '
          and (.launchPromotionServiceAvailableAt | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
     then .launchPromotionServiceAvailableAt
     else error("launchPromotionServiceAvailableAt must be a UTC instant") end;
-  def test_office_ids:
-    if .launchPaidPromotionTestOfficeIds == null then ""
-    elif (.launchPaidPromotionTestOfficeIds | type) == "array"
-         and (.launchPaidPromotionTestOfficeIds | length) <= 20
-         and (.launchPaidPromotionTestOfficeIds | all(type == "number" and . == floor and . > 0))
-    then (.launchPaidPromotionTestOfficeIds | map(tostring) | join(","))
-    else error("launchPaidPromotionTestOfficeIds must be at most 20 positive integers") end;
+  def test_office_ids($key):
+    if .[$key] == null then ""
+    elif (.[$key] | type) == "array"
+         and (.[$key] | length) <= 20
+         and (.[$key] | all(type == "number" and . == floor and . > 0))
+    then (.[$key] | map(tostring) | join(","))
+    else error($key + " must be at most 20 positive integers") end;
+  def privacy_grace_ends_on:
+    if .privacySubprocessingGraceEndsOn == null then ""
+    elif (.privacySubprocessingGraceEndsOn | type) == "string"
+         and (.privacySubprocessingGraceEndsOn | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+    then .privacySubprocessingGraceEndsOn
+    else error("privacySubprocessingGraceEndsOn must be a date") end;
+  def privacy_effective_on:
+    if .privacySubprocessingEffectiveOn == null then ""
+    elif (.privacySubprocessingEffectiveOn | type) == "string"
+         and (.privacySubprocessingEffectiveOn | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+    then .privacySubprocessingEffectiveOn
+    else error("privacySubprocessingEffectiveOn must be a date") end;
+  def privacy_post_grace_policy:
+    if .privacySubprocessingPostGracePolicy == null then "UNDECIDED"
+    elif (.privacySubprocessingPostGracePolicy | type) == "string"
+         and (.privacySubprocessingPostGracePolicy | test("^[A-Z_]{1,60}$"))
+    then .privacySubprocessingPostGracePolicy
+    else error("privacySubprocessingPostGracePolicy must be an upper-case code") end;
+  if allowed("legacyPurchaseEnabled")
+  then error("legacyPurchaseEnabled cannot be true for a production deployment")
+  else . end |
+  if allowed("publicLiveBillingEnabled") and test_office_ids("liveBillingTestOfficeIds") != ""
+  then error("publicLiveBillingEnabled conflicts with liveBillingTestOfficeIds")
+  else . end |
+  if allowed("privacyGuestConsentEnabled")
+     and (((.guestConsentSubjectHmacSecret // "") | tostring | gsub("\\s"; "")) == "")
+  then error("privacyGuestConsentEnabled requires guestConsentSubjectHmacSecret")
+  else . end |
   "SAIRO_LAUNCH_MEMBER_SIGNUP=\(allowed("launchMemberSignup"))",
   "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
   "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",
   "SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION=\(allowed("launchCustomerEmailVerification"))",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED=\(allowed("privacySubprocessingConsentEnabled"))",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE=\(allowed("privacySubprocessingCustomerEmailGate"))",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_GRACE_ENDS_ON=\(privacy_grace_ends_on)",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_EFFECTIVE_ON=\(privacy_effective_on)",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_POST_GRACE_POLICY=\(privacy_post_grace_policy)",
+  "SAIRO_PRIVACY_GUEST_CONSENT_ENABLED=\(allowed("privacyGuestConsentEnabled"))",
+  "SAIRO_PRIVACY_GUEST_CONSENT_CUSTOMER_EMAIL_GATE=\(allowed("privacyGuestConsentCustomerEmailGate"))",
   "APP_OPS_TRUSTED_DEVICE_ENABLED=\(allowed("operatorTrustedDeviceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=\(allowed("flatRateQuoteAcceptanceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_CONTRACT_CONFIRMATION_ENABLED=\(allowed("flatRateContractConfirmationEnabled"))",
@@ -384,7 +438,13 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=\(allowed("flatRatePaidConversionEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=\(allowed("flatRateGeneralFirstPaidEnabled"))",
   "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=\(allowed("launchPaidPromotionEnabled"))",
-  "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=\(test_office_ids)",
+  "SAIRO_BILLING_LEGACY_PURCHASE_ENABLED=\(allowed("legacyPurchaseEnabled"))",
+  "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=\(test_office_ids("launchPaidPromotionTestOfficeIds"))",
+  "SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED=\(allowed("publicLiveBillingEnabled"))",
+  "SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS=\(test_office_ids("liveBillingTestOfficeIds"))",
+  "SAIRO_BILLING_REFUND_SUBSCRIPTION_END_ENABLED=\(allowed("refundSubscriptionEndEnabled"))",
+  "SAIRO_BILLING_INTERNAL_TEST_OFFICE_CLASSIFIABLE_IDS=\(test_office_ids("internalTestOfficeClassifiableIds"))",
+  "SAIRO_BILLING_LAUNCH_CONVERSION_NOTICE_ENABLED=\(allowed("launchConversionNoticeEnabled"))",
   "SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=\(promotion_available_at)"
 ' <<<"${APP_SECRETS_JSON}")
 SAIRO_DB_RUNTIME_SPLIT=$(jq -r '
@@ -452,6 +512,11 @@ fi
 SAIRO_BOOTSTRAP_OPERATOR_ENABLED=$(jq -r 'if .bootstrapOperatorEnabled == null then "" else (.bootstrapOperatorEnabled | tostring) end' <<<"${APP_SECRETS_JSON}")
 SAIRO_BOOTSTRAP_OPERATOR_EMAIL=$(jq -r '.bootstrapOperatorEmail // ""' <<<"${APP_SECRETS_JSON}")
 SAIRO_OPS_ALERT_EMAIL=$(jq -r '.opsAlertEmail // "" | tostring' <<<"${APP_SECRETS_JSON}")
+SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL=$(jq -r '.supportLeadNotifyEmail // "" | tostring' <<<"${APP_SECRETS_JSON}")
+if [[ -n "${SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL}" && ! "${SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL}" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+  echo "[deploy] supportLeadNotifyEmail must be a single email address" >&2
+  exit 1
+fi
 if [[ -n "${SAIRO_OPS_ALERT_EMAIL}" && ! "${SAIRO_OPS_ALERT_EMAIL}" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
   echo "[deploy] opsAlertEmail must be a single email address" >&2
   exit 1
@@ -503,11 +568,13 @@ umask 077
   echo "PUBLIC_LINK_HMAC_SECRET=${PUBLIC_LINK_HMAC_SECRET}"
   echo "AUTH_TICKET_SECRET=${AUTH_TICKET_SECRET}"
   echo "AUTH_RATE_LIMIT_HMAC_SECRET=${AUTH_RATE_LIMIT_HMAC_SECRET}"
+  echo "SAIRO_PRIVACY_GUEST_CONSENT_SUBJECT_HMAC_SECRET=${GUEST_CONSENT_SUBJECT_HMAC_SECRET}"
   echo "AUTH_KAKAO_KEY_HMAC_SECRET=${AUTH_KAKAO_KEY_HMAC_SECRET}"
   echo "AUTH_UNSUBSCRIBE_SECRET=${AUTH_UNSUBSCRIBE_SECRET}"
   echo "AUTH_KAKAO_KEY_ENCRYPTION_SECRET=${AUTH_KAKAO_KEY_ENCRYPTION_SECRET}"
   echo "BILLING_KEY_ENCRYPTION_SECRET=${BILLING_KEY_ENCRYPTION_SECRET}"
   echo "SAIRO_MAIL_PROVIDER=${SAIRO_MAIL_PROVIDER}"
+  echo "SAIRO_MAIL_SES_CONFIGURATION_SET=${SAIRO_MAIL_SES_CONFIGURATION_SET}"
   echo "SAIRO_SMS_PROVIDER=${SAIRO_SMS_PROVIDER}"
   echo "RESEND_API_KEY=${RESEND_API_KEY}"
   echo "SOLAPI_API_KEY=${SOLAPI_API_KEY}"
@@ -549,6 +616,9 @@ umask 077
   fi
   if [[ -n "${SAIRO_OPS_ALERT_EMAIL}" ]]; then
     echo "SAIRO_OPS_ALERT_EMAIL=${SAIRO_OPS_ALERT_EMAIL}"
+  fi
+  if [[ -n "${SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL}" ]]; then
+    echo "SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL=${SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL}"
   fi
   if [[ ${#COMPANY_ENV_LINES[@]} -gt 0 ]]; then
     printf '%s\n' "${COMPANY_ENV_LINES[@]}"
@@ -605,7 +675,7 @@ chmod 600 "${REDIS_ENV_FILE}"
 
 unset REDIS_PASSWORD APP_SECRET_JSON MIGRATOR_SECRET_JSON APP_SECRETS_JSON DB_APP_PASSWORD DB_MIGRATOR_PASSWORD \
   KAKAO_REST_API_KEY KAKAO_CLIENT_SECRET KAKAO_ADMIN_KEY KAKAO_APP_ID PUBLIC_LINK_HMAC_SECRET \
-  AUTH_TICKET_SECRET AUTH_RATE_LIMIT_HMAC_SECRET AUTH_KAKAO_KEY_HMAC_SECRET \
+  AUTH_TICKET_SECRET AUTH_RATE_LIMIT_HMAC_SECRET AUTH_KAKAO_KEY_HMAC_SECRET GUEST_CONSENT_SUBJECT_HMAC_SECRET \
   AUTH_UNSUBSCRIBE_SECRET AUTH_KAKAO_KEY_ENCRYPTION_SECRET BILLING_KEY_ENCRYPTION_SECRET \
   RESEND_API_KEY SOLAPI_API_KEY SOLAPI_API_SECRET SOLAPI_SENDER_NUMBER \
   TOSS_SECRET_KEY TOSS_WEBHOOK_SECRET TOSS_LIVE_SECRET_KEY TOSS_LIVE_MERCHANT_ID TOSS_LIVE_ROUTING_ENABLED TOSS_CLIENT_KEY TOSS_LIVE_CLIENT_KEY \
@@ -682,6 +752,77 @@ db_split_allows() {
   fi
 }
 
+runtime_schema_through() {
+  local label
+  label="$(docker image inspect --format '{{index .Config.Labels "agency.sairo.runtime-schema-through"}}' \
+    "${ECR_REPOSITORY_URI}:$1" 2>/dev/null || true)"
+  if [[ "${label}" =~ ^[1-9][0-9]{0,3}$ ]]; then
+    printf '%s\n' "${label}"
+  else
+    printf '0\n'
+  fi
+}
+
+runtime_schema_allows() {
+  local floor
+  if [ ! -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ]; then
+    return 0
+  fi
+  floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" || return 1
+  if ! [[ "${floor}" =~ ^[1-9][0-9]{0,3}$ ]] \
+      || [ "$(runtime_schema_through "$1")" -lt "${floor}" ]; then
+    echo "[deploy] $1 cannot serve the database runtime schema required by this deployment" >&2
+    return 1
+  fi
+}
+
+prepare_runtime_schema_transition() {
+  local planned current running pending status
+  runtime_schema_allows "${IMAGE_TAG}" || return 1
+  planned="$(runtime_schema_through "${IMAGE_TAG}")"
+  if [ "${planned}" -gt 0 ] && [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" != "1" ]; then
+    echo "[deploy] this runtime schema upgrade requires the default SSM installer with runtime schema protection" >&2
+    return 1
+  fi
+  if [ "${SPLIT_FLOW}" != "split" ]; then
+    [ "${planned}" -eq 0 ] && return 0
+    echo "[deploy] this runtime schema upgrade requires separated database roles" >&2
+    return 1
+  fi
+  current="$(db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<'SQL'
+SELECT COALESCE(max(version::int), 0) FROM public.flyway_schema_history
+  WHERE success AND version ~ '^[0-9]+$';
+SQL
+  )" || return 1
+  if ! [[ "${current}" =~ ^(0|[1-9][0-9]{0,3})$ ]]; then
+    echo "[deploy] the current Flyway version is unverified" >&2
+    return 1
+  fi
+  if [ "${planned}" -eq 0 ] && [ "${current}" -lt 66 ]; then
+    return 0
+  fi
+  if [ "${current}" -gt "${planned}" ]; then
+    echo "[deploy] the current Flyway version exceeds the target runtime coverage" >&2
+    return 1
+  fi
+  if [ "${current}" -lt 66 ] && [ "${planned}" -ge 66 ]; then
+    if [ ! -f "${API_DISABLED_FILE}" ]; then
+      echo "[deploy] stop all older API slots and enable migration-only mode before crossing Flyway V66" >&2
+      return 1
+    fi
+    for status in running paused restarting; do
+      running="$(compose_run ps --all --status "${status}" -q \
+        "${SLOT_PRIMARY_SERVICE}" "${SLOT_ALT_SERVICE}" "${OPS_SERVICE}")" || return 1
+      if [ -n "${running}" ]; then
+        echo "[deploy] old API runtime slots are still running, paused or restarting; migration was not started" >&2
+        return 1
+      fi
+    done
+  fi
+  pending="$(mktemp "${RUNTIME_SCHEMA_FLOOR_FILE}.XXXXXX")" || return 1
+  printf '%s\n' "${planned}" > "${pending}" && mv -f "${pending}" "${RUNTIME_SCHEMA_FLOOR_FILE}"
+}
+
 db_split_query() {
   local username="$1" password="$2"
   shift 2
@@ -729,10 +870,25 @@ db_split_coverage() {
   local result
   result=$(db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<<"${DB_SPLIT_COVERAGE_SQL}" || true)
   if [ "${result}" != "t" ]; then
-    echo "[deploy] the runtime grants do not cover every applied migration; run deploy/db-runtime/split-apply.sh apply first" >&2
+    if [ "${1:-}" != "quiet" ]; then
+      echo "[deploy] the runtime grants do not cover every applied migration; run deploy/db-runtime/split-apply.sh apply first" >&2
+    fi
     return 1
   fi
 }
+
+apply_reviewed_split_grants() (
+  local bundle_dir image_container=""
+  bundle_dir="$(mktemp -d)" || exit 1
+  trap 'if [ -n "${image_container}" ]; then docker rm "${image_container}" >/dev/null 2>&1 || true; fi
+        rm -rf -- "${bundle_dir}"' EXIT
+  image_container="$(docker create --network none "${ECR_REPOSITORY_URI}:${IMAGE_TAG}")" || exit 1
+  docker cp "${image_container}:/app/runtime-grants/." "${bundle_dir}" || exit 1
+  PGHOST="${DB_HOST}" PGPORT="${DB_PORT}" PGDATABASE="${DB_NAME}" PGSSLMODE=require \
+    SAIRO_DB_MIGRATOR_USER="${DB_MIGRATOR_USERNAME}" \
+    SAIRO_DB_MIGRATOR_PASSWORD="${SPLIT_MIGRATOR_PASSWORD}" \
+    bash "${bundle_dir}/split-apply.sh" apply
+)
 
 db_split_preflight() {
   local result
@@ -1205,6 +1361,7 @@ abandon_first_split() {
 
 split_rollback_allows() {
   local tag="$1"
+  runtime_schema_allows "${tag}" || return 1
   consent_rule_allows "${tag}" || return 1
   launch_gate_allows "${tag}" || return 1
   if [ "${SPLIT_FLOW}" = "split" ] && [ "${FIRST_SPLIT}" != "true" ]; then
@@ -1409,14 +1566,21 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
   fi
 fi
 
+if ! prepare_runtime_schema_transition; then
+  echo "[deploy] refusing ${IMAGE_TAG} before migration, current database unchanged" >&2
+  exit 1
+fi
+
 if ! run_migration "${IMAGE_TAG}"; then
   echo "[deploy] migration failed for ${IMAGE_TAG}, leaving current api container untouched" >&2
   exit 1
 fi
 if [ "${SPLIT_FLOW}" = "split" ]; then
-  if ! db_split_coverage; then
-    echo "[deploy] migration applied, the separated runtimes were not started and current containers are untouched" >&2
-    exit 1
+  if ! db_split_coverage quiet; then
+    if ! apply_reviewed_split_grants || ! db_split_coverage; then
+      echo "[deploy] migration applied, split-apply.sh apply did not establish coverage; current containers are untouched" >&2
+      exit 1
+    fi
   fi
   unset DB_MEMBER_PASSWORD DB_OPERATOR_PASSWORD SPLIT_MIGRATOR_PASSWORD
 fi
@@ -1535,7 +1699,8 @@ if [ "${USE_BLUE_GREEN}" = "true" ]; then
   exit 1
 fi
 if [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ] \
-  && { ! consent_rule_allows "${ROLLBACK_TAG}" || ! launch_gate_allows "${ROLLBACK_TAG}"; }; then
+  && { ! runtime_schema_allows "${ROLLBACK_TAG}" || ! consent_rule_allows "${ROLLBACK_TAG}" \
+    || ! launch_gate_allows "${ROLLBACK_TAG}"; }; then
   echo "[deploy] automatic rollback to ${ROLLBACK_TAG} refused, ${IMAGE_TAG} is left running for inspection" >&2
   compose_run ps "${TARGET_SERVICE}" >&2 || true
   compose_run logs --tail 80 "${TARGET_SERVICE}" >&2 || true

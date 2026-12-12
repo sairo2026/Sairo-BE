@@ -52,14 +52,17 @@ public class PropertyQueryService {
 
   public PageResponse<PropertyListItemResponse> list(
       StaffPrincipal principal, PropertyListRequest request, PageQuery pageQuery) {
+    readRepository.useCustomPlans();
     PropertyReadRepository.ListFilter filter = toFilter(request);
-    long total = readRepository.countList(principal.officeId(), filter);
-    List<PropertyReadRepository.ListRow> rows =
-        readRepository.findListRows(
-            principal.officeId(),
-            filter,
-            pageQuery.size(),
-            (long) pageQuery.page() * pageQuery.size());
+    long officeId = principal.officeId();
+    long offset = (long) pageQuery.page() * pageQuery.size();
+    PropertyReadRepository.PropertyPage page =
+        filter.keyword() == null
+            ? new PropertyReadRepository.PropertyPage(
+                readRepository.findListRows(officeId, filter, pageQuery.size(), offset),
+                readRepository.countList(officeId, filter))
+            : readRepository.findKeywordPage(officeId, filter, pageQuery.size(), offset);
+    List<PropertyReadRepository.ListRow> rows = page.rows();
     List<Long> ids = rows.stream().map(PropertyReadRepository.ListRow::propertyId).toList();
     LocalDate today = TimeRules.displayDate(clock.instant());
     Map<Long, List<String>> owners = readRepository.findCurrentPartyNames(ids, "OWNER", today);
@@ -78,7 +81,7 @@ public class PropertyQueryService {
                         offers.getOrDefault(row.propertyId(), List.of()),
                         leaseEnds.get(row.propertyId())))
             .toList();
-    return PageResponse.of(items, pageQuery.page(), pageQuery.size(), total);
+    return PageResponse.of(items, pageQuery.page(), pageQuery.size(), page.total());
   }
 
   public PropertyDetailResponse detail(StaffPrincipal principal, Long propertyId) {

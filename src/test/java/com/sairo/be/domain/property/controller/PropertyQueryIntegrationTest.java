@@ -73,6 +73,8 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
     long merged = insertCustomer(owner.office().getId(), owner.membership().getId(), "박이전");
     linkOwnerOccupant(owner.office().getId(), byCustomer, hong, "OWNER", "2024-01-01");
     linkOwnerOccupant(owner.office().getId(), byMerged, primary, "OWNER", "2024-01-01");
+    linkOwnerOccupant(owner.office().getId(), byName, hong, "OWNER", "2024-01-01");
+    linkOwnerOccupant(owner.office().getId(), byName, hong, "OCCUPANT", "2024-01-01");
     jdbcTemplate.update(
         "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
             + " executed_by_membership_id) VALUES (?, ?, ?)",
@@ -81,9 +83,24 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
         owner.membership().getId());
     assertIds(cookie, "래미안", byName);
     assertIds(cookie, "반포대로", byAddress);
-    assertIds(cookie, "홍길", byCustomer);
+    assertIds(cookie, "홍길", byName, byCustomer);
     assertIds(cookie, "박이전", byMerged);
     assertIds(cookie, "100%_없음", new long[0]);
+  }
+
+  @Test
+  void 키워드_검색_페이지가_비어도_같은_사무소의_일치_건수는_유지한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long categoryId = categoryIdOf("APARTMENT");
+    createProperty(cookie, "검색 대상", categoryId);
+    createProperty(cookieOf(other), "검색 대상", categoryId);
+    mockMvc
+        .perform(authedGet("/api/properties", cookie).param("keyword", "검색").param("page", "1"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items").isEmpty());
   }
 
   private void assertIds(Cookie cookie, String keyword, long... expected) throws Exception {
