@@ -26,6 +26,12 @@ CREATE INDEX idx_office_subprocessing_consent_event_latest
 
 CREATE FUNCTION office_subprocessing_consent_event_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+    IF TG_OP = 'DELETE' THEN
+        IF current_setting('sairo.privacy_evidence_purge', true) IS DISTINCT FROM 'on' THEN
+            RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'office subprocessing consent event is append-only';
+        END IF;
+        RETURN OLD;
+    END IF;
     IF TG_OP <> 'INSERT' THEN
         RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'office subprocessing consent event is immutable';
     END IF;
@@ -41,10 +47,10 @@ END;
 $$;
 
 CREATE TRIGGER trg_office_subprocessing_consent_event_guard
-    BEFORE INSERT OR UPDATE ON office_subprocessing_consent_event
+    BEFORE INSERT OR UPDATE OR DELETE ON office_subprocessing_consent_event
     FOR EACH ROW EXECUTE FUNCTION office_subprocessing_consent_event_guard();
 
-COMMENT ON TABLE office_subprocessing_consent_event IS '사무소 대표의 재위탁 동의·철회 이벤트 로그. 추가만 가능하고 수정할 수 없다. 현재 상태는 (office_id, purpose_code)별 id가 가장 큰 행이 CONSENT인지로 판단하며, 동의 때의 처리위탁 안내·수탁사 목록 버전이 지금 요구하는 버전과 다르면 다시 동의해야 한다. 이용약관 동의나 안내 페이지 열람으로 소급해 만들지 않는다';
+COMMENT ON TABLE office_subprocessing_consent_event IS '사무소 대표의 재위탁 동의·철회 이벤트 로그. 추가만 가능하고 수정할 수 없다. 현재 상태는 (office_id, purpose_code)별 id가 가장 큰 행이 CONSENT인지로 판단하며, 동의 때의 처리위탁 안내·수탁사 목록 버전이 지금 요구하는 버전과 다르면 다시 동의해야 한다. 이용약관 동의나 안내 페이지 열람으로 소급해 만들지 않는다. 삭제는 보관 기간이 지난 기록의 파기와 시연 초기화처럼 트랜잭션 설정 sairo.privacy_evidence_purge=on을 켠 경로만 할 수 있다';
 COMMENT ON COLUMN office_subprocessing_consent_event.purpose_code IS 'SERVICE_INFRA 서비스 운영 인프라 재위탁(필수), CUSTOMER_EMAIL_VERIFICATION 고객 이메일 인증 재위탁(선택)';
 COMMENT ON COLUMN office_subprocessing_consent_event.requirement_type IS '목적의 필수·선택 구분. 목적 코드와 항상 일치한다';
 COMMENT ON COLUMN office_subprocessing_consent_event.event_type IS 'CONSENT 동의, WITHDRAWAL 철회. 재동의는 새 CONSENT 행이다';
