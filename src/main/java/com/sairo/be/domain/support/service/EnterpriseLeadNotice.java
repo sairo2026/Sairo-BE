@@ -1,17 +1,25 @@
 package com.sairo.be.domain.support.service;
 
 import com.sairo.be.global.support.HmacSupport;
+import java.text.Normalizer;
 
-/** 도입 문의 접수 때 보여 주는 개인정보 안내의 키·버전·본문 해시다. 본문은 DOCS가 확정 문구를 주기 전까지 후보이며 확정되면 버전을 올린다. */
+/**
+ * 도입 문의 접수 때 보여 주는 개인정보 안내다. 내부 확정 문구이며 외부 법률 검토 완료를 뜻하지 않는다. 해시는 본문을 NFC·LF·앞뒤 공백 제거한 UTF-8
+ * SHA-256이다.
+ */
 public final class EnterpriseLeadNotice {
 
   public static final String CODE = "ENTERPRISE_LEAD_NOTICE";
-  public static final String VERSION = "v1";
-  public static final String STATUS = "CANDIDATE_PENDING_DOCS";
+  public static final String VERSION = "1";
+  public static final String STATUS = "INTERNAL_CONFIRMED";
   public static final String TEXT =
-      "수집 항목: 회사명, 담당자 이름·연락처·이메일, 문의 내용. 이용 목적: 도입 문의 응대와 견적. "
-          + "문의가 끝나면 5일 안에 파기하고, 응대가 이어지는 동안에도 마지막 응대 후 1년을 넘기지 않습니다.";
-  public static final String SHA256 = HmacSupport.sha256Hex(CODE + "|" + VERSION + "|" + TEXT);
+      "도입 상담과 견적 안내를 위해 회사·사무소 이름, 담당자 이름, 이메일, 연락처, 문의 내용을 받습니다. "
+          + "이 정보는 상담이 끝나면 지체 없이 삭제하며 마지막 응대 후 1년을 넘겨 보관하지 않습니다. "
+          + "광고에는 쓰지 않습니다. 필수 항목을 입력하지 않으면 문의를 접수할 수 없습니다. "
+          + "자세한 내용은 개인정보처리방침에서 확인할 수 있습니다.";
+  public static final String SHA256 =
+      HmacSupport.sha256Hex(
+          Normalizer.normalize(TEXT, Normalizer.Form.NFC).replace("\r\n", "\n").strip());
 
   private EnterpriseLeadNotice() {}
 }

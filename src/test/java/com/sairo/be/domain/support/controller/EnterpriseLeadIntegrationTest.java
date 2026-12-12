@@ -147,7 +147,7 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
                     + " || privacy_notice_sha256 FROM enterprise_lead",
                 String.class))
         .isEqualTo(
-            "ENTERPRISE_LEAD_NOTICE:v1:"
+            "ENTERPRISE_LEAD_NOTICE:1:"
                 + com.sairo.be.domain.support.service.EnterpriseLeadNotice.SHA256);
     assertThat(
             jdbcTemplate.queryForObject(
