@@ -398,6 +398,7 @@ public class FlatRatePaidConversionService {
           inForce.version(),
           contract.monthlyAmountWon(),
           now,
+          customer.getBillingKeyRegisteredAt(),
           generalStatement);
     }
     subscription.markEventRecorded(now);
@@ -470,8 +471,7 @@ public class FlatRatePaidConversionService {
     return jdbc.sql(
             """
             SELECT pc.purchase_consent_id, pc.recorded_at, pc.statement_hash, ta.terms_version,
-                   EXISTS (SELECT FROM billing_general_flat_rate_evidence e
-                            WHERE e.paid_consent_id = pc.id AND e.office_id = pc.office_id) AS independent_evidence
+                   billing_flat_rate_ack_applies(pc.id) AS independent_evidence
               FROM billing_flat_rate_paid_consent pc
               JOIN terms_agreement ta ON ta.id = pc.terms_agreement_id
              WHERE pc.contract_id = :contract

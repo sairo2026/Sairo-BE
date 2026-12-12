@@ -227,6 +227,7 @@ public class FlatRateContractService {
           offer.termsVersion(),
           offer.monthlyAmountWon(),
           now,
+          null,
           new Statement(
               offer.statementVersion(),
               offer.statement(),

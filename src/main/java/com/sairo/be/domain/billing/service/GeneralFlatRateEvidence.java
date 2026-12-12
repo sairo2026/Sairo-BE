@@ -196,6 +196,7 @@ public class GeneralFlatRateEvidence {
       String termsVersion,
       long amount,
       Instant now,
+      Instant billingKeyRegisteredAt,
       Statement statement) {
     int inserted =
         jdbc.sql(
@@ -203,10 +204,10 @@ public class GeneralFlatRateEvidence {
             INSERT INTO billing_general_flat_rate_evidence
               (contract_id, paid_consent_id, subscription_id, office_id, membership_id, user_id,
                terms_version, terms_hash, amount_limit, statement_version, statement_text,
-               statement_hash, check_items, acknowledged_at)
+               statement_hash, check_items, acknowledged_at, billing_key_registered_at)
             SELECT :contract, CAST(:consent AS uuid), :subscription, :office, :membership, :user,
                    t.terms_version, t.content_hash, :amount, :version, :text, :hash,
-                   CAST(:checks AS jsonb), :at
+                   CAST(:checks AS jsonb), :at, :keyRegisteredAt
               FROM terms_catalog t
              WHERE t.terms_code = :code AND t.terms_version = :terms
             """)
@@ -224,6 +225,12 @@ public class GeneralFlatRateEvidence {
             .param("hash", statement.hash())
             .param("checks", mapper.writeValueAsString(statement.checkItems()))
             .param("at", Timestamp.from(now))
+            .param(
+                "keyRegisteredAt",
+                billingKeyRegisteredAt == null
+                    ? null
+                    : TimeRules.toDisplayOffset(billingKeyRegisteredAt),
+                Types.TIMESTAMP_WITH_TIMEZONE)
             .update();
     if (inserted != 1) {
       throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
