@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
+import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
 import com.sairo.be.domain.settlement.repository.SettlementMetricRepository;
 import com.sairo.be.domain.settlement.service.SettlementPeriods;
@@ -88,6 +89,7 @@ class ScalePerformanceTest {
 
   @Autowired MockMvc mockMvc;
   @Autowired JdbcTemplate jdbc;
+  @Autowired CustomerReadRepository customerReads;
   @Autowired SettlementMetricRepository settlementMetrics;
   @Autowired DataSource dataSource;
   @Autowired SessionRepository sessionRepository;
@@ -890,8 +892,8 @@ class ScalePerformanceTest {
                   (importTiming.finishedNanos() - importTiming.startedNanos()) / 1e9;
               PerfReport.line(
                   String.format(
-                      "- 대형 사무소 격리 CSV %d행, %d개 반입 완료. 준비 포함 %.1f초, 혼합 HTTP 시작 %d밀리초 뒤 실행. 다른 사무소 HTTP는 동시"
-                          + " 측정.",
+                      "- 대형 사무소 격리 CSV %d행, %d개 반입 완료. 준비 포함 %.1f초, 혼합 HTTP 시작 %d밀리초 뒤 실행. 다른 사무소"
+                          + " HTTP는 동시 측정.",
                       IMPORT_ROWS, batches, importSeconds, intEnv("PERF_IMPORT_DELAY_MS", 3000)));
             }
           } finally {
@@ -1033,6 +1035,32 @@ class ScalePerformanceTest {
             throw new AssertionError("혼합 부하 SLO 미충족");
           }
         });
+  }
+
+  @Test
+  @Order(4)
+  void checkSyntheticPhoneCounts() {
+    if (!Boolean.parseBoolean(env("PERF_CUSTOMER_PHONE_DIGIT_COUNTS", "false"))) {
+      return;
+    }
+    var offices =
+        jdbc.queryForList(
+            "SELECT DISTINCT office_id FROM office_membership ORDER BY office_id LIMIT 3",
+            Long.class);
+    for (long officeId : offices) {
+      for (String keyword : List.of("가상고객 1", "1", "가상고객 2")) {
+        for (boolean archived : List.of(true, false)) {
+          var filter = new CustomerReadRepository.ListFilter(keyword, null, archived, null);
+          long expectedCount = customerReads.countList(officeId, filter);
+          var page = customerReads.findKeywordPage(officeId, filter, 25, 0L);
+          var expectedRows = customerReads.findListRows(officeId, filter, 25, 0L);
+          if (page.total() != expectedCount || !page.rows().equals(expectedRows)) {
+            throw new AssertionError("합성 시험의 전화번호 검색 총건수 또는 정렬 순서가 다릅니다.");
+          }
+        }
+      }
+    }
+    PerfReport.line("- 세 사무소의 검색 총건수와 정렬 결과가 기준 조회와 일치했습니다.");
   }
 
   private long settledTempBytes() {

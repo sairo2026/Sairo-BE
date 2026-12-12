@@ -39,6 +39,8 @@ public class CustomerReadRepository {
           + " l.primary_customer_id = cl.member_id) ";
 
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
+  private static final boolean SYNTHETIC_PHONE_COUNTS =
+      Boolean.parseBoolean(System.getenv("PERF_CUSTOMER_PHONE_DIGIT_COUNTS"));
 
   private static final String MERGED_ROLE_ROOTS =
       ", merged_role_roots AS MATERIALIZED (SELECT DISTINCT cl.root_id FROM closure cl WHERE"
@@ -236,6 +238,12 @@ public class CustomerReadRepository {
     params.put("probe", materializedPageLimit + 1);
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
+    if (SYNTHETIC_PHONE_COUNTS && filter.role() == null) {
+      String digit = filter.keyword().replaceAll("\\D", "");
+      if (digit.length() == 1) {
+        return syntheticPhoneCountPage(officeId, filter, params, order, offset, digit);
+      }
+    }
     String branches =
         keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
@@ -282,6 +290,71 @@ public class CustomerReadRepository {
               .query(Long.class)
               .list();
     }
+    return readCustomerPage(officeId, order, ids, total);
+  }
+
+  private CustomerPage syntheticPhoneCountPage(
+      long officeId,
+      ListFilter filter,
+      Map<String, Object> params,
+      String order,
+      long offset,
+      String digit) {
+    params.put("syntheticDigit", digit);
+    params.put("syntheticDigitNumber", Integer.parseInt(digit));
+    params.put("syntheticArchived", filter.archived());
+    String status =
+        filter.archived() ? " AND c.deleted_at IS NOT NULL" : " AND c.deleted_at IS NULL";
+    String phoneMatch = "strpos(concat(c.phone, c.secondary_phone), :syntheticDigit) > 0";
+    String direct = directKeyword(filter, params, "c", false);
+    String historicalRoots = mergedMemberRoots(filter, params);
+    long total =
+        jdbcClient
+            .sql(
+                closureWith(filter)
+                    + " SELECT COALESCE((SELECT sum(total) FROM perf_customer_phone_digit_count"
+                    + " WHERE office_id = :officeId AND archived = :syntheticArchived"
+                    + " AND digit = :syntheticDigitNumber), 0)::bigint"
+                    + " - (SELECT count(DISTINCT c.id) FROM customer_merge_log l JOIN customer c"
+                    + " ON c.id = l.merged_customer_id WHERE c.office_id = :officeId"
+                    + status
+                    + " AND "
+                    + phoneMatch
+                    + ")"
+                    + " + (SELECT count(*) FROM customer c"
+                    + baseWhere(filter)
+                    + " AND lower(c.name) LIKE :kw ESCAPE '\\' AND NOT ("
+                    + phoneMatch
+                    + "))"
+                    + " + (SELECT count(*) FROM customer c"
+                    + baseWhere(filter)
+                    + " AND c.id IN ("
+                    + historicalRoots
+                    + ") AND ("
+                    + direct
+                    + ") IS NOT TRUE)")
+            .params(params)
+            .query(Long.class)
+            .single();
+    if (offset >= total) {
+      return new CustomerPage(List.of(), total);
+    }
+    List<Long> ids =
+        jdbcClient
+            .sql(
+                closureWith(filter)
+                    + "SELECT c.id FROM customer c"
+                    + listWhere(officeId, filter, params)
+                    + " ORDER BY "
+                    + order
+                    + " LIMIT :limit OFFSET :offset")
+            .params(params)
+            .query(Long.class)
+            .list();
+    return readCustomerPage(officeId, order, ids, total);
+  }
+
+  private CustomerPage readCustomerPage(long officeId, String order, List<Long> ids, long total) {
     if (ids.isEmpty()) {
       return new CustomerPage(List.of(), total);
     }

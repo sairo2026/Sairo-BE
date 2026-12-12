@@ -94,6 +94,12 @@ for variant in "${ORDER[@]}"; do
   export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?options=-c%20statement_timeout=20000"
   export SPRING_APPLICATION_JSON
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}},"spring":{"data":{"redis":{"database":%d}}}}' "$index"
+  export PERF_CUSTOMER_PHONE_DIGIT_COUNTS=false
+  if [[ "$variant" == "b" ]]; then
+    psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" \
+      -f "$HEAD_DIR/.github/scripts/synthetic_customer_phone_counts.sql" || exit 1
+    export PERF_CUSTOMER_PHONE_DIGIT_COUNTS=true
+  fi
   export PERF_PGSS=false
   unset PERF_JVM_ARGS
   if [[ "$DIAGNOSTICS" == "true" ]]; then
@@ -124,6 +130,7 @@ for variant in "${ORDER[@]}"; do
   code=0
   (cd "$dir" && ./gradlew perfTest --no-daemon \
     --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.mixedActiveUsers' \
+    --tests '*ScalePerformanceTest.checkSyntheticPhoneCounts' \
     --tests '*ScalePerformanceTest.finish') || code=$?
   kill "$sampler" 2>/dev/null || true
   wait "$sampler" 2>/dev/null || true
@@ -141,7 +148,7 @@ for variant in "${ORDER[@]}"; do
     fi
   fi
   psql -X -d postgres -c "SELECT pg_size_pretty(pg_database_size('sairo_trial_${index}'))" > "$result/dbsize.txt" || true
-  if [[ ! -s "$result/mixed-http-timeline.csv" ]]; then
+  if [[ "$code" -ne 0 || ! -s "$result/mixed-http-timeline.csv" ]]; then
     status=1
   fi
 done
