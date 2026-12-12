@@ -4,6 +4,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.SecurityProperties;
 import com.sairo.be.global.support.HmacSupport;
+import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Clock;
@@ -43,8 +44,6 @@ public class GuestEmailFeedbackStore {
     }
   }
 
-  private static final String ACTIVE_SUBJECT =
-      "c.id = :customer AND c.office_id = :office AND c.deleted_at IS NULL AND o.closed_at IS NULL";
   private static final Duration RETENTION = Duration.ofDays(90);
 
   private final JdbcClient jdbc;
@@ -75,6 +74,7 @@ public class GuestEmailFeedbackStore {
       return Optional.empty();
     }
     UUID id = UUID.randomUUID();
+    Instant now = clock.instant();
     int inserted =
         jdbc.sql(
                 """
@@ -82,11 +82,13 @@ public class GuestEmailFeedbackStore {
                     (id, office_id, customer_id, link_id, recipient_hash, created_at, updated_at)
                 SELECT :id, c.office_id, c.id, :link, :recipient, :now, :now
                 FROM customer c JOIN office o ON o.id = c.office_id
-                WHERE
-                """
-                    + ACTIVE_SUBJECT
-                    + """
-                    AND NOT EXISTS (
+                JOIN visit_coordination vc ON vc.office_id = c.office_id AND vc.customer_id = c.id
+                JOIN visit_customer_link l ON l.coordination_id = vc.id AND l.id = :link
+                WHERE c.id = :customer AND c.office_id = :office AND c.deleted_at IS NULL
+                  AND o.closed_at IS NULL AND c.retention_until >= :today
+                  AND lower(btrim(c.email)) = :currentEmail
+                  AND l.revoked_at IS NULL AND l.expires_at > :now
+                  AND NOT EXISTS (
                       SELECT 1 FROM guest_email_suppression s
                       WHERE s.office_id = c.office_id AND s.customer_id = c.id
                         AND s.recipient_hash = :recipient
@@ -97,7 +99,9 @@ public class GuestEmailFeedbackStore {
             .param("customer", customer)
             .param("link", link)
             .param("recipient", recipientHash(office, customer, recipient))
-            .param("now", Timestamp.from(clock.instant()))
+            .param("currentEmail", recipient.strip().toLowerCase(Locale.ROOT))
+            .param("today", TimeRules.displayDate(now))
+            .param("now", Timestamp.from(now))
             .update();
     if (inserted != 1) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
