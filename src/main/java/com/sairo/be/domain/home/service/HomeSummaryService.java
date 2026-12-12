@@ -11,6 +11,7 @@ import com.sairo.be.domain.home.dto.response.HomeSummaryResponse.VisitRequestSum
 import com.sairo.be.domain.home.repository.HomeSummaryRepository;
 import com.sairo.be.domain.home.repository.HomeSummaryRepository.DayCount;
 import com.sairo.be.domain.home.repository.NotificationRepository;
+import com.sairo.be.domain.visit.entity.CoordinationStatus;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -113,6 +114,11 @@ public class HomeSummaryService {
             .toList();
 
     Map<String, Long> counts = repository.coordinationStatusCounts(officeId, scope);
+    long activeCoordinationCount =
+        counts.entrySet().stream()
+            .filter(entry -> !CoordinationStatus.valueOf(entry.getKey()).isFinished())
+            .mapToLong(Map.Entry::getValue)
+            .sum();
     List<StatusCount> statusCounts =
         COORDINATION_STATUSES.stream()
             .map(status -> new StatusCount(status, counts.getOrDefault(status, 0L)))
@@ -128,7 +134,7 @@ public class HomeSummaryService {
     return new HomeSummaryResponse(
         visits,
         followups,
-        repository.activeCoordinations(officeId, scope),
+        activeCoordinationCount,
         openTasks,
         notificationRepository.count(principal.userId(), officeId, true),
         repository.unreadVisitRequestNotices(principal.membershipId()),
