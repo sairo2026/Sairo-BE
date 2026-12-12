@@ -49,6 +49,7 @@ public class OfficeSubprocessingConsentService {
 
   private final OfficeSubprocessingConsentRepository repository;
   private final SubprocessingConsentPolicy policy;
+  private final OfficeSubprocessingRestriction restriction;
   private final ManagingMemberDirectory memberDirectory;
   private final AdvisoryLock advisoryLock;
   private final Clock clock;
@@ -56,11 +57,13 @@ public class OfficeSubprocessingConsentService {
   public OfficeSubprocessingConsentService(
       OfficeSubprocessingConsentRepository repository,
       SubprocessingConsentPolicy policy,
+      OfficeSubprocessingRestriction restriction,
       ManagingMemberDirectory memberDirectory,
       AdvisoryLock advisoryLock,
       Clock clock) {
     this.repository = repository;
     this.policy = policy;
+    this.restriction = restriction;
     this.memberDirectory = memberDirectory;
     this.advisoryLock = advisoryLock;
     this.clock = clock;
@@ -235,6 +238,8 @@ public class OfficeSubprocessingConsentService {
             .map(end -> !TimeRules.displayDate(clock.instant()).isAfter(end))
             .orElse(false),
         policy.postGracePolicy(),
+        restriction.customerDataWriteBlocked(principal.officeId()),
+        policy.effectiveOn().orElse(null),
         owner,
         requirement.map(OfficeSubprocessingConsentService::currentOf).orElse(null),
         new Copy(SubprocessingConsentCopy.VERSION, SubprocessingConsentCopy.STATUS),

@@ -84,12 +84,40 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
                 "/api/customers", customerBody("제한 시험", "010-7777-0001", managerId, ""), cookie)),
         ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
     mockMvc.perform(authedGet("/api/customers", cookie)).andExpect(status().isOk());
-    mockMvc.perform(authedGet(URL, cookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(authedGet(URL, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.restricted").value(true))
+        .andExpect(jsonPath("$.effectiveOn").value(LocalDate.now().minusDays(10).toString()));
 
     mockMvc
         .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookie))
         .andExpect(status().isOk());
     createCustomerRaw(cookie, managerId, 201);
+    mockMvc.perform(authedGet(URL, cookie)).andExpect(jsonPath("$.restricted").value(false));
+  }
+
+  @Test
+  void 경로를_바꿔도_제한을_우회하지_못한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    String body = customerBody("제한 시험", "010-7777-0009", owner.membership().getId(), "");
+    long before = jdbcTemplate.queryForObject("SELECT count(*) FROM customer", Long.class);
+
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/%63ustomers", body, cookie)),
+        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/customers;x=1", body, cookie)),
+        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+    for (String path : new String[] {"/api/customers/", "/API/customers", "/api/Customers"}) {
+      int code =
+          mockMvc.perform(jsonPostAs(path, body, cookie)).andReturn().getResponse().getStatus();
+      assertThat(code).isBetween(400, 499);
+    }
+
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM customer", Long.class))
+        .isEqualTo(before);
   }
 
   @Test
