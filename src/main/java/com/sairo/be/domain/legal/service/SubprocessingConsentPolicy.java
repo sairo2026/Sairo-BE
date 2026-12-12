@@ -5,7 +5,9 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -22,6 +24,8 @@ public class SubprocessingConsentPolicy {
   public static final String NOTICE_DOC = "PROCESSING_OUTSOURCING";
   public static final String PROVIDER_LIST_DOC = "SUBPROCESSORS";
   public static final String RESTRICT_POLICY = "RESTRICT_NEW_CUSTOMER_DATA_WRITES";
+  public static final String UNDECIDED_POLICY = "UNDECIDED";
+  private static final Set<String> ALLOWED_POLICIES = Set.of(UNDECIDED_POLICY, RESTRICT_POLICY);
 
   public record DocumentVersion(String version, String body, String sha256, Instant effectiveAt) {}
 
@@ -57,12 +61,31 @@ public class SubprocessingConsentPolicy {
     this.clock = clock;
     this.enabled = enabled;
     this.customerEmailGate = customerEmailGate;
-    this.graceEndsOn =
-        graceEndsOn == null || graceEndsOn.isBlank() ? null : LocalDate.parse(graceEndsOn.strip());
     this.postGracePolicy = postGracePolicy;
     this.launchGuard = launchGuard;
-    this.effectiveOn =
-        effectiveOn == null || effectiveOn.isBlank() ? null : LocalDate.parse(effectiveOn.strip());
+    if (enabled && !ALLOWED_POLICIES.contains(postGracePolicy)) {
+      throw new IllegalStateException("재위탁 동의 post-grace-policy 값이 올바르지 않습니다.");
+    }
+    boolean restrict = enabled && RESTRICT_POLICY.equals(postGracePolicy);
+    this.graceEndsOn = parseDate(graceEndsOn, "grace-ends-on", enabled, restrict);
+    this.effectiveOn = parseDate(effectiveOn, "effective-on", enabled, restrict);
+  }
+
+  private static LocalDate parseDate(String value, String name, boolean enabled, boolean required) {
+    if (value == null || value.isBlank()) {
+      if (required) {
+        throw new IllegalStateException("재위탁 동의 제한 정책에는 " + name + " 설정이 필요합니다.");
+      }
+      return null;
+    }
+    try {
+      return LocalDate.parse(value.strip());
+    } catch (DateTimeParseException e) {
+      if (enabled) {
+        throw new IllegalStateException("재위탁 동의 " + name + " 형식이 올바르지 않습니다.", e);
+      }
+      return null;
+    }
   }
 
   public Optional<LocalDate> effectiveOn() {

@@ -5,6 +5,7 @@ import com.sairo.be.domain.legal.service.SubprocessingConsentPolicy.Requirement;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import java.util.Optional;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -18,15 +19,22 @@ public class OfficeSubprocessingGate {
 
   private final OfficeSubprocessingConsentRepository repository;
   private final SubprocessingConsentPolicy policy;
+  private final String mailProvider;
 
   public OfficeSubprocessingGate(
-      OfficeSubprocessingConsentRepository repository, SubprocessingConsentPolicy policy) {
+      OfficeSubprocessingConsentRepository repository,
+      SubprocessingConsentPolicy policy,
+      @Value("${sairo.delivery.mail.provider:ses}") String mailProvider) {
     this.repository = repository;
     this.policy = policy;
+    this.mailProvider = mailProvider;
   }
 
   public boolean customerEmailAllowed(Long officeId) {
     if (policy.launchGuard() && !(policy.enabled() && policy.customerEmailGate())) {
+      return false;
+    }
+    if (policy.launchGuard() && !"ses".equals(mailProvider)) {
       return false;
     }
     if (!policy.customerEmailGate()) {
