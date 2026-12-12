@@ -76,7 +76,7 @@ for variant in "${ORDER[@]}"; do
   if [[ "$variant" == "w" || "$variant" == "x" ]]; then
     export PERF_IMPORT_DELAY_MS=30000
   fi
-  if [[ "$variant" == "a" || "$variant" == "c" || "$variant" == "e" || "$variant" == "f" || "$variant" == "g" || "$variant" == "w" ]]; then
+  if [[ "$variant" == "a" || "$variant" == "c" || "$variant" == "e" || "$variant" == "f" || "$variant" == "g" || "$variant" == "i" || "$variant" == "w" ]]; then
     dir="$BASE_DIR"
     sha="$BASE_SHA"
   else
@@ -89,6 +89,16 @@ for variant in "${ORDER[@]}"; do
   fi
   result="$PUBLISH/${index}-${variant}"
   mkdir -p "$result"
+  if [[ "$variant" == "i" ]]; then
+    psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" <<'SQL' || exit 1
+CREATE INDEX ix_perf_customer_active_search_values ON public.customer (office_id, id)
+    INCLUDE (name, phone, secondary_phone) WHERE deleted_at IS NULL;
+ANALYZE public.customer;
+SQL
+    psql -X -At -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" \
+      -c "SELECT pg_relation_size('public.ix_perf_customer_active_search_values')" \
+      > "$result/cover-index-bytes.txt" || exit 1
+  fi
   printf '%s\n' "$sha" > "$result/sha.txt"
   export PERF_RESULT_DIR="$result"
   export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?options=-c%20statement_timeout=20000"
