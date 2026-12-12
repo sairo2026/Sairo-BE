@@ -29,12 +29,18 @@ CREATE INDEX idx_guest_privacy_consent_event_latest
 
 CREATE FUNCTION guest_privacy_consent_event_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+    IF TG_OP = 'DELETE' THEN
+        IF current_setting('sairo.privacy_evidence_purge', true) IS DISTINCT FROM 'on' THEN
+            RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'guest privacy consent event is append-only';
+        END IF;
+        RETURN OLD;
+    END IF;
     RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'guest privacy consent event is immutable';
 END;
 $$;
 
 CREATE TRIGGER trg_guest_privacy_consent_event_immutable
-    BEFORE UPDATE ON guest_privacy_consent_event
+    BEFORE UPDATE OR DELETE ON guest_privacy_consent_event
     FOR EACH ROW EXECUTE FUNCTION guest_privacy_consent_event_guard();
 
 COMMENT ON TABLE guest_privacy_consent_event IS '비회원 고객의 선택 동의·철회·재동의 증거. 추가만 가능하고 수정할 수 없다. 현재 상태는 (office_id, subject_hmac, purpose_code)별 id가 가장 큰 행이 CONSENT인지로 판단하며 문구 버전이나 공급자 목록 버전이 현재와 다르면 다시 동의해야 한다. 방문 조율 기본 기능은 동의 없이 쓰므로 이 표에 행이 없어도 이용할 수 있다';

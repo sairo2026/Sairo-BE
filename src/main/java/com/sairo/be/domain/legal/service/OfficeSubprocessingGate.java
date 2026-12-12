@@ -1,7 +1,6 @@
 package com.sairo.be.domain.legal.service;
 
 import com.sairo.be.domain.legal.repository.OfficeSubprocessingConsentRepository;
-import com.sairo.be.domain.legal.repository.OfficeSubprocessingConsentRepository.Event;
 import com.sairo.be.domain.legal.service.SubprocessingConsentPolicy.Requirement;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -27,6 +26,9 @@ public class OfficeSubprocessingGate {
   }
 
   public boolean customerEmailAllowed(Long officeId) {
+    if (policy.launchGuard() && !(policy.enabled() && policy.customerEmailGate())) {
+      return false;
+    }
     if (!policy.customerEmailGate()) {
       return true;
     }
@@ -45,9 +47,7 @@ public class OfficeSubprocessingGate {
   }
 
   private boolean effective(Long officeId, SubprocessingPurpose purpose, Requirement requirement) {
-    Optional<Event> latest = repository.latest(officeId, purpose.name());
-    return latest.isPresent()
-        && "CONSENT".equals(latest.get().eventType())
-        && requirement.matches(latest.get().noticeVersion(), latest.get().providerListVersion());
+    return OfficeSubprocessingConsentService.isEffectiveConsent(
+        repository.latest(officeId, purpose.name()), requirement);
   }
 }

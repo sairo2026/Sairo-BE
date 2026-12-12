@@ -372,6 +372,18 @@ LAUNCH_ENV_LINES=$(jq -er '
          and (.[$key] | all(type == "number" and . == floor and . > 0))
     then (.[$key] | map(tostring) | join(","))
     else error($key + " must be at most 20 positive integers") end;
+  def privacy_grace_ends_on:
+    if .privacySubprocessingGraceEndsOn == null then ""
+    elif (.privacySubprocessingGraceEndsOn | type) == "string"
+         and (.privacySubprocessingGraceEndsOn | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+    then .privacySubprocessingGraceEndsOn
+    else error("privacySubprocessingGraceEndsOn must be a date") end;
+  def privacy_post_grace_policy:
+    if .privacySubprocessingPostGracePolicy == null then "UNDECIDED"
+    elif (.privacySubprocessingPostGracePolicy | type) == "string"
+         and (.privacySubprocessingPostGracePolicy | test("^[A-Z_]{1,60}$"))
+    then .privacySubprocessingPostGracePolicy
+    else error("privacySubprocessingPostGracePolicy must be an upper-case code") end;
   if allowed("legacyPurchaseEnabled")
   then error("legacyPurchaseEnabled cannot be true for a production deployment")
   else . end |
@@ -382,6 +394,10 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
   "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",
   "SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION=\(allowed("launchCustomerEmailVerification"))",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED=\(allowed("privacySubprocessingConsentEnabled"))",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE=\(allowed("privacySubprocessingCustomerEmailGate"))",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_GRACE_ENDS_ON=\(privacy_grace_ends_on)",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_POST_GRACE_POLICY=\(privacy_post_grace_policy)",
   "APP_OPS_TRUSTED_DEVICE_ENABLED=\(allowed("operatorTrustedDeviceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=\(allowed("flatRateQuoteAcceptanceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_CONTRACT_CONFIRMATION_ENABLED=\(allowed("flatRateContractConfirmationEnabled"))",

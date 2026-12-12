@@ -12,6 +12,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
+import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,8 +23,11 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 @TestPropertySource(properties = "sairo.privacy.subprocessing-consent.enabled=true")
@@ -31,6 +35,8 @@ class OfficeSubprocessingConsentIntegrationTest extends PropertyIntegrationTestB
 
   private static final String URL = "/api/offices/current/subprocessing-consent";
   private static final String BOTH = "[\"SERVICE_INFRA\",\"CUSTOMER_EMAIL_VERIFICATION\"]";
+
+  @Autowired private PlatformTransactionManager transactionManager;
 
   private long operatorId;
 
@@ -102,7 +108,7 @@ class OfficeSubprocessingConsentIntegrationTest extends PropertyIntegrationTestB
         .andExpect(jsonPath("$.status.canManage").value(true))
         .andExpect(jsonPath("$.status.current.noticeVersion").value("2.0"))
         .andExpect(jsonPath("$.status.current.providerListBody").value("SUBPROCESSORS 2.0 본문"))
-        .andExpect(jsonPath("$.status.copy.status").value("CANDIDATE_UNAPPROVED"))
+        .andExpect(jsonPath("$.status.copy.status").value("INTERNAL_CONFIRMED"))
         .andExpect(jsonPath("$.status.purposes[0].purposeCode").value("SERVICE_INFRA"))
         .andExpect(jsonPath("$.status.purposes[0].requirement").value("REQUIRED"))
         .andExpect(jsonPath("$.status.purposes[0].state").value("CONSENTED"))
@@ -314,16 +320,108 @@ class OfficeSubprocessingConsentIntegrationTest extends PropertyIntegrationTestB
   }
 
   @Test
-  void 필수_동의를_철회하면_선택_동의도_효력이_없다() throws Exception {
+  void 필수_동의를_철회하면_같은_트랜잭션에서_선택_동의도_철회_행이_남고_필수만_재동의해도_되살아나지_않는다() throws Exception {
     publishCurrent();
-    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
     mockMvc.perform(jsonPostAs(URL, consentBody(BOTH), cookie)).andExpect(status().isOk());
 
     mockMvc
         .perform(jsonPostAs(URL + "/withdrawals", "{\"purposeCodes\":[\"SERVICE_INFRA\"]}", cookie))
+        .andExpect(jsonPath("$.changed").value(true))
         .andExpect(jsonPath("$.status.purposes[0].state").value("WITHDRAWN"))
-        .andExpect(jsonPath("$.status.purposes[1].state").value("CONSENTED"))
+        .andExpect(jsonPath("$.status.purposes[1].state").value("WITHDRAWN"))
         .andExpect(jsonPath("$.status.purposes[1].effective").value(false));
+    assertThat(events(owner.office().getId())).isEqualTo(4);
+
+    mockMvc
+        .perform(jsonPostAs(URL, consentBody("[\"SERVICE_INFRA\"]"), cookie))
+        .andExpect(jsonPath("$.changed").value(true))
+        .andExpect(jsonPath("$.status.purposes[0].state").value("CONSENTED"))
+        .andExpect(jsonPath("$.status.purposes[0].effective").value(true))
+        .andExpect(jsonPath("$.status.purposes[1].state").value("WITHDRAWN"))
+        .andExpect(jsonPath("$.status.purposes[1].effective").value(false));
+
+    mockMvc
+        .perform(jsonPostAs(URL, consentBody(BOTH), cookie))
+        .andExpect(jsonPath("$.status.purposes[1].state").value("CONSENTED"))
+        .andExpect(jsonPath("$.status.purposes[1].effective").value(true));
+  }
+
+  @Test
+  void 이전_문구_버전으로_한_동의는_현재_문구에_유효하지_않고_다시_동의하면_새_행이_쌓인다() throws Exception {
+    publishCurrent();
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    for (String purpose : List.of("SERVICE_INFRA", "CUSTOMER_EMAIL_VERIFICATION")) {
+      insertEvent(owner, purpose, "SUBPROC-COPY-C1");
+    }
+
+    mockMvc
+        .perform(authedGet(URL, cookie))
+        .andExpect(jsonPath("$.purposes[0].state").value("RECONSENT_REQUIRED"))
+        .andExpect(jsonPath("$.purposes[0].effective").value(false))
+        .andExpect(jsonPath("$.purposes[1].state").value("RECONSENT_REQUIRED"))
+        .andExpect(jsonPath("$.purposes[1].effective").value(false));
+
+    mockMvc
+        .perform(jsonPostAs(URL, consentBody(BOTH), cookie))
+        .andExpect(jsonPath("$.changed").value(true))
+        .andExpect(jsonPath("$.status.purposes[0].state").value("CONSENTED"))
+        .andExpect(jsonPath("$.status.purposes[1].effective").value(true));
+    assertThat(events(owner.office().getId())).isEqualTo(4);
+  }
+
+  @Test
+  void 기준_문서가_없으면_동의_행이_있어도_상태의_유효가_거짓이다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    for (String purpose : List.of("SERVICE_INFRA", "CUSTOMER_EMAIL_VERIFICATION")) {
+      insertEvent(owner, purpose, SubprocessingConsentCopy.VERSION);
+    }
+
+    mockMvc
+        .perform(authedGet(URL, cookieOf(owner)))
+        .andExpect(jsonPath("$.open").value(false))
+        .andExpect(jsonPath("$.purposes[0].effective").value(false))
+        .andExpect(jsonPath("$.purposes[1].effective").value(false));
+  }
+
+  @Test
+  void 동의_이력은_데이터베이스에서도_삭제할_수_없고_파기_경로만_지울_수_있다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    insertEvent(owner, "SERVICE_INFRA", SubprocessingConsentCopy.VERSION);
+
+    assertThatThrownBy(() -> jdbcTemplate.update("DELETE FROM office_subprocessing_consent_event"))
+        .isInstanceOf(DataAccessException.class)
+        .hasMessageContaining("append-only");
+    assertThat(events(owner.office().getId())).isEqualTo(1);
+
+    new TransactionTemplate(transactionManager)
+        .executeWithoutResult(
+            status -> {
+              jdbcTemplate.queryForObject(
+                  "SELECT set_config('sairo.privacy_evidence_purge', 'on', true)", String.class);
+              jdbcTemplate.update("DELETE FROM office_subprocessing_consent_event");
+            });
+    assertThat(events(owner.office().getId())).isZero();
+  }
+
+  private void insertEvent(TestData.Staff owner, String purpose, String copyVersion) {
+    jdbcTemplate.update(
+        "INSERT INTO office_subprocessing_consent_event (office_id, purpose_code,"
+            + " requirement_type, event_type, notice_version, provider_list_version,"
+            + " notice_sha256, provider_list_sha256, copy_version, copy_sha256,"
+            + " recorded_by_user_id, recorded_by_membership_id, recorded_role, recorded_at)"
+            + " VALUES (?, ?, ?, 'CONSENT', '2.0', '2.0', ?, ?, ?, ?, ?, ?, 'OWNER', now())",
+        owner.office().getId(),
+        purpose,
+        "SERVICE_INFRA".equals(purpose) ? "REQUIRED" : "OPTIONAL",
+        "a".repeat(64),
+        "b".repeat(64),
+        copyVersion,
+        "c".repeat(64),
+        owner.user().getId(),
+        owner.membership().getId());
   }
 
   @Test

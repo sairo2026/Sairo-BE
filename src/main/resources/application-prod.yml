@@ -40,6 +40,7 @@ sairo:
       customer-email-gate: ${SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE:false}
       grace-ends-on: ${SAIRO_PRIVACY_SUBPROCESSING_CONSENT_GRACE_ENDS_ON:}
       post-grace-policy: ${SAIRO_PRIVACY_SUBPROCESSING_CONSENT_POST_GRACE_POLICY:UNDECIDED}
+      launch-guard: true
     guest-consent:
       enabled: ${SAIRO_PRIVACY_GUEST_CONSENT_ENABLED:false}
       customer-email-gate: ${SAIRO_PRIVACY_GUEST_CONSENT_CUSTOMER_EMAIL_GATE:false}

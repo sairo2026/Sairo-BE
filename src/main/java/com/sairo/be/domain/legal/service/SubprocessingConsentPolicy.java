@@ -38,6 +38,7 @@ public class SubprocessingConsentPolicy {
   private final boolean customerEmailGate;
   private final LocalDate graceEndsOn;
   private final String postGracePolicy;
+  private final boolean launchGuard;
 
   public SubprocessingConsentPolicy(
       JdbcClient jdbcClient,
@@ -47,7 +48,8 @@ public class SubprocessingConsentPolicy {
           boolean customerEmailGate,
       @Value("${sairo.privacy.subprocessing-consent.grace-ends-on:}") String graceEndsOn,
       @Value("${sairo.privacy.subprocessing-consent.post-grace-policy:UNDECIDED}")
-          String postGracePolicy) {
+          String postGracePolicy,
+      @Value("${sairo.privacy.subprocessing-consent.launch-guard:false}") boolean launchGuard) {
     this.jdbcClient = jdbcClient;
     this.clock = clock;
     this.enabled = enabled;
@@ -55,6 +57,11 @@ public class SubprocessingConsentPolicy {
     this.graceEndsOn =
         graceEndsOn == null || graceEndsOn.isBlank() ? null : LocalDate.parse(graceEndsOn.strip());
     this.postGracePolicy = postGracePolicy;
+    this.launchGuard = launchGuard;
+  }
+
+  public boolean launchGuard() {
+    return launchGuard;
   }
 
   public Optional<LocalDate> graceEndsOn() {

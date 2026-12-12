@@ -129,6 +129,10 @@ public class OfficeSubprocessingConsentService {
     List<SubprocessingPurpose> purposes = parsePurposes(body);
 
     lock(principal.officeId());
+    if (purposes.contains(SubprocessingPurpose.SERVICE_INFRA)
+        && !purposes.contains(SubprocessingPurpose.CUSTOMER_EMAIL_VERIFICATION)) {
+      purposes.add(SubprocessingPurpose.CUSTOMER_EMAIL_VERIFICATION);
+    }
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     boolean changed = false;
     for (SubprocessingPurpose purpose : purposes) {
@@ -185,6 +189,7 @@ public class OfficeSubprocessingConsentService {
 
   static boolean isEffectiveConsent(Event latest, Requirement requirement) {
     return "CONSENT".equals(latest.eventType())
+        && SubprocessingConsentCopy.VERSION.equals(latest.copyVersion())
         && requirement.matches(latest.noticeVersion(), latest.providerListVersion());
   }
 
@@ -195,8 +200,9 @@ public class OfficeSubprocessingConsentService {
     for (SubprocessingPurpose purpose : SubprocessingPurpose.values()) {
       latest.put(purpose, repository.latest(principal.officeId(), purpose.name()));
     }
+    boolean usable = policy.enabled() && requirement.isPresent();
     boolean requiredEffective =
-        requirement.isPresent()
+        usable
             && isEffectiveConsent(
                 latest.get(SubprocessingPurpose.SERVICE_INFRA), requirement.get());
     List<PurposeState> purposes = new ArrayList<>();
@@ -204,7 +210,8 @@ public class OfficeSubprocessingConsentService {
       Optional<Event> event = latest.get(purpose);
       String state = stateOf(event, requirement);
       boolean effective =
-          "CONSENTED".equals(state)
+          usable
+              && "CONSENTED".equals(state)
               && (purpose == SubprocessingPurpose.SERVICE_INFRA || requiredEffective);
       purposes.add(
           new PurposeState(
@@ -241,10 +248,11 @@ public class OfficeSubprocessingConsentService {
     if ("WITHDRAWAL".equals(event.get().eventType())) {
       return "WITHDRAWN";
     }
-    if (requirement.isPresent() && !isEffectiveConsent(event.get(), requirement.get())) {
-      return "RECONSENT_REQUIRED";
-    }
-    return "CONSENTED";
+    boolean stale =
+        requirement.isPresent()
+            ? !isEffectiveConsent(event.get(), requirement.get())
+            : !SubprocessingConsentCopy.VERSION.equals(event.get().copyVersion());
+    return stale ? "RECONSENT_REQUIRED" : "CONSENTED";
   }
 
   private static Current currentOf(Requirement requirement) {
