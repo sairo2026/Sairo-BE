@@ -75,6 +75,10 @@ on:
       overlap_users:
         required: false
         default: "100"
+      overlap_large_rows:
+        description: "겹침 시험 대형 사무소의 매물과 고객 각 행 수"
+        required: false
+        default: "200000"
 
 permissions:
   contents: read
@@ -227,6 +231,7 @@ jobs:
       ITERATIONS: ${{ inputs.overlap_iterations }}
       USERS: ${{ inputs.overlap_users }}
       IMPORT_ROWS: ${{ inputs.import_rows }}
+      LARGE_ROWS: ${{ inputs.overlap_large_rows }}
 
     steps:
       - name: Checkout
