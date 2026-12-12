@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
+import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
 import com.sairo.be.domain.settlement.repository.SettlementMetricRepository;
 import com.sairo.be.domain.settlement.service.SettlementPeriods;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
@@ -850,15 +851,7 @@ class ScalePerformanceTest {
                           long startedAt = System.nanoTime();
                           pgStatStatementsDump("pre-import");
                           PerfReport.line("- CSV 동시 작업 UTC 시작 " + Instant.now());
-                          runImport(
-                              "mixed-customer-csv",
-                              ownerLarge,
-                              "혼합부하고객.csv",
-                              csv(customerRows("MIXED-IMP-", 0, IMPORT_ROWS)),
-                              "CUSTOMER",
-                              customerMapping(),
-                              IMPORT_ROWS,
-                              stages);
+                          runMixedCustomerImports(ownerLarge, stages);
                           long finishedAt = System.nanoTime();
                           PerfReport.line("- CSV 동시 작업 UTC 종료 " + Instant.now());
                           return new MixedImportTiming(startedAt, finishedAt, stages);
@@ -891,14 +884,15 @@ class ScalePerformanceTest {
             requestNanos = System.nanoTime() - began;
             pgStatStatementsDump("post-import-remainder");
             if (importResult != null) {
-              importTiming = importResult.get(3, TimeUnit.MINUTES);
+              int batches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
+              importTiming = importResult.get(3L * batches, TimeUnit.MINUTES);
               double importSeconds =
                   (importTiming.finishedNanos() - importTiming.startedNanos()) / 1e9;
               PerfReport.line(
                   String.format(
-                      "- 대형 사무소 격리 CSV %d행 성공, 준비 포함 %.1f초, 혼합 HTTP 시작 %d밀리초 뒤 실행. 다른 사무소 HTTP는 동시"
+                      "- 대형 사무소 격리 CSV %d행, %d개 반입 완료. 준비 포함 %.1f초, 혼합 HTTP 시작 %d밀리초 뒤 실행. 다른 사무소 HTTP는 동시"
                           + " 측정.",
-                      IMPORT_ROWS, importSeconds, intEnv("PERF_IMPORT_DELAY_MS", 3000)));
+                      IMPORT_ROWS, batches, importSeconds, intEnv("PERF_IMPORT_DELAY_MS", 3000)));
             }
           } finally {
             workers.shutdownNow();
@@ -1401,7 +1395,27 @@ class ScalePerformanceTest {
       String mapping,
       int expectedSucceeded)
       throws Exception {
-    runImport(name, cookie, fileName, content, type, mapping, expectedSucceeded, null);
+    runImport(name, cookie, fileName, content, type, mapping, IMPORT_ROWS, expectedSucceeded, null);
+  }
+
+  private void runMixedCustomerImports(Cookie cookie, Map<String, long[]> stages) throws Exception {
+    for (int offset = 0; offset < IMPORT_ROWS; offset += SpreadsheetParser.MAX_ROWS) {
+      int rows = Math.min(SpreadsheetParser.MAX_ROWS, IMPORT_ROWS - offset);
+      String suffix =
+          IMPORT_ROWS > SpreadsheetParser.MAX_ROWS
+              ? "-" + (offset / SpreadsheetParser.MAX_ROWS + 1)
+              : "";
+      runImport(
+          "mixed-customer-csv" + suffix,
+          cookie,
+          "혼합부하고객" + suffix + ".csv",
+          csv(customerRows("MIXED-IMP-", offset, rows)),
+          "CUSTOMER",
+          customerMapping(),
+          rows,
+          rows,
+          stages);
+    }
   }
 
   private void runImport(
@@ -1411,6 +1425,7 @@ class ScalePerformanceTest {
       byte[] content,
       String type,
       String mapping,
+      int inputRows,
       int expectedSucceeded,
       Map<String, long[]> stages)
       throws Exception {
@@ -1473,7 +1488,7 @@ class ScalePerformanceTest {
                             "/api/import-batches/"
                                 + batch[0]
                                 + "/preview?page="
-                                + (IMPORT_ROWS / 100 - 1)
+                                + ((inputRows - 1) / 100)
                                 + "&size=100",
                             cookie))
                     .andReturn(),
@@ -1517,7 +1532,7 @@ class ScalePerformanceTest {
           if (!"COMPLETED".equals(row.get("status"))
               || !Integer.valueOf(expectedSucceeded).equals(row.get("succeeded_count"))
               || !Integer.valueOf(0).equals(row.get("failed_count"))
-              || skipped != IMPORT_ROWS - expectedSucceeded) {
+              || skipped != inputRows - expectedSucceeded) {
             throw new IllegalStateException("이전 결과가 준비한 신규·중복 행 구성과 다릅니다.");
           }
         });
@@ -1539,7 +1554,8 @@ class ScalePerformanceTest {
       timedStage(name, note, body);
       return;
     }
-    String label = name.substring(name.indexOf('.') + 1);
+    String label =
+        IMPORT_ROWS > SpreadsheetParser.MAX_ROWS ? name : name.substring(name.indexOf('.') + 1);
     long start = System.nanoTime();
     long cpuStart = ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime();
     if (Boolean.parseBoolean(env("PERF_IMPORT_RECORDER", "false"))) {
