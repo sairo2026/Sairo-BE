@@ -1,8 +1,12 @@
 package com.sairo.be.domain.auth.service;
 
 import com.sairo.be.domain.auth.entity.EmailVerificationPurpose;
+import com.sairo.be.domain.auth.entity.EmailVerificationToken;
+import com.sairo.be.domain.auth.entity.PasswordResetToken;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -10,6 +14,8 @@ import org.springframework.stereotype.Component;
 @Profile("!migrate")
 @Component
 public class AuthMailComposer {
+
+  private static final Logger log = LoggerFactory.getLogger(AuthMailComposer.class);
 
   private final MailSender mailSender;
   private final String frontendBaseUrl;
@@ -33,7 +39,10 @@ public class AuthMailComposer {
         new MailMessage(
             email,
             "[사이로] 이메일 인증 링크",
-            "아래 링크로 이메일 인증을 완료해 주세요. 링크는 30분 동안 한 번만 사용할 수 있습니다.\n" + link));
+            "아래 링크로 이메일 인증을 완료해 주세요. 링크는 "
+                + EmailVerificationToken.VALIDITY.toMinutes()
+                + "분 동안 한 번만 사용할 수 있습니다.\n"
+                + link));
   }
 
   public void sendPasswordResetLink(String email, String token) {
@@ -42,10 +51,17 @@ public class AuthMailComposer {
         new MailMessage(
             email,
             "[사이로] 비밀번호 재설정 링크",
-            "아래 링크로 비밀번호를 다시 설정해 주세요. 링크는 30분 동안 한 번만 사용할 수 있습니다.\n" + link));
+            "아래 링크로 비밀번호를 다시 설정해 주세요. 링크는 "
+                + PasswordResetToken.VALIDITY.toMinutes()
+                + "분 동안 한 번만 사용할 수 있습니다.\n"
+                + link));
   }
 
   public void sendNotice(String email, String subject, String body) {
-    mailSender.send(new MailMessage(email, subject, body));
+    try {
+      mailSender.send(new MailMessage(email, subject, body));
+    } catch (RuntimeException e) {
+      log.warn("안내 메일 발송 실패 reason={}", e.getClass().getSimpleName());
+    }
   }
 }

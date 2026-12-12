@@ -19,7 +19,7 @@ public class GuestLinkAuthenticationFilter extends OncePerRequestFilter {
   private static final Pattern LINK_PATH =
       Pattern.compile(
           "^/api/public/(?:(?:customer-visit-links|approver-property-links)/([^/]{1,512})(/.*)?"
-              + "|privacy-intakes)$");
+              + "|privacy-intakes(?:/status)?)$");
 
   @Override
   protected boolean shouldNotFilter(HttpServletRequest request) {

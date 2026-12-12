@@ -5,6 +5,7 @@ import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 @Profile("demo")
 @Repository
@@ -78,6 +79,8 @@ public class DemoResetRepository {
           "DELETE FROM visit_request_status_history WHERE request_id IN " + REQUESTS,
           "DELETE FROM visit_assistant_notice_log WHERE schedule_item_id IN " + ITEMS,
           "DELETE FROM visit_contact_record WHERE office_id IN (:offices)",
+          "DELETE FROM office_subprocessing_consent_event WHERE office_id IN (:offices)",
+          "DELETE FROM guest_privacy_consent_event WHERE office_id IN (:offices)",
           "DELETE FROM visit_schedule_item_result_history WHERE schedule_item_id IN " + ITEMS,
           "DELETE FROM visit_request WHERE id IN " + REQUESTS,
           "DELETE FROM visit_schedule_item WHERE id IN " + ITEMS,
@@ -188,7 +191,11 @@ public class DemoResetRepository {
         .list();
   }
 
+  @Transactional
   public void deleteWorkspace(Collection<Long> officeIds) {
+    jdbc.sql("SELECT set_config('sairo.privacy_evidence_purge', 'on', true)")
+        .query(String.class)
+        .single();
     for (String statement : STATEMENTS) {
       jdbc.sql(statement).param("offices", officeIds).update();
     }

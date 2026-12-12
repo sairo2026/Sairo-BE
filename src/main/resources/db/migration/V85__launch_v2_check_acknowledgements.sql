@@ -27,8 +27,8 @@ ALTER TABLE billing_flat_rate_contract
                  AND primary_acknowledged_at = confirmed_at))),
     ADD CONSTRAINT ck_billing_flat_rate_contract_check_pair CHECK (
         (statement_version = 'LAUNCH_PAID_PROMOTION_CONTRACT_V2'
-         AND primary_ack_code = 'CHECK_FIRST_PAYMENT_V2'
-         AND refund_terms_ack_code = 'CHECK_REFUND_TERMS_V2')
+         AND primary_ack_code IS NOT DISTINCT FROM 'CHECK_FIRST_PAYMENT_V2'
+         AND refund_terms_ack_code IS NOT DISTINCT FROM 'CHECK_REFUND_TERMS_V2')
         OR (statement_version <> 'LAUNCH_PAID_PROMOTION_CONTRACT_V2'
             AND primary_ack_code IS NULL
             AND refund_terms_ack_code IS DISTINCT FROM 'CHECK_REFUND_TERMS_V2')) NOT VALID;
@@ -58,11 +58,11 @@ ALTER TABLE billing_flat_rate_paid_consent
                  AND primary_acknowledged_at = recorded_at))),
     ADD CONSTRAINT ck_billing_flat_rate_paid_consent_check_pair CHECK (
         (statement_version = 'LAUNCH_PAID_PROMOTION_CONSENT_V2'
-         AND primary_ack_code = 'CHECK_FIRST_PAYMENT_V2'
-         AND refund_terms_ack_code = 'CHECK_REFUND_TERMS_V2')
+         AND primary_ack_code IS NOT DISTINCT FROM 'CHECK_FIRST_PAYMENT_V2'
+         AND refund_terms_ack_code IS NOT DISTINCT FROM 'CHECK_REFUND_TERMS_V2')
         OR (statement_version = 'LAUNCH_RENEWAL_CONSENT_V2'
-            AND primary_ack_code = 'CHECK_CONVERSION_V2'
-            AND refund_terms_ack_code = 'CHECK_REFUND_TERMS_V2')
+            AND primary_ack_code IS NOT DISTINCT FROM 'CHECK_CONVERSION_V2'
+            AND refund_terms_ack_code IS NOT DISTINCT FROM 'CHECK_REFUND_TERMS_V2')
         OR (statement_version NOT IN ('LAUNCH_PAID_PROMOTION_CONSENT_V2',
                                       'LAUNCH_RENEWAL_CONSENT_V2')
             AND primary_ack_code IS NULL

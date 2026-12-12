@@ -28,6 +28,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class NotificationPublisherService implements NotificationPublisher {
 
   static final int MESSAGE_MAX = 500;
+  static final int SUBJECT_MAX = 200;
+  static final int EMAIL_BODY_MAX = 8000;
 
   private static final Logger log = LoggerFactory.getLogger(NotificationPublisherService.class);
 
@@ -74,7 +76,13 @@ public class NotificationPublisherService implements NotificationPublisher {
             notice.targetId(),
             clock.instant());
     if (type.deliversByEmail()) {
-      deliveryRepository.enqueue(id, NotificationDeliveryService.EMAIL, clock.instant());
+      deliveryRepository.enqueue(
+          id,
+          NotificationDeliveryService.EMAIL,
+          clock.instant(),
+          notice.eventCode(),
+          emailSubject(notice.emailSubject()),
+          emailBody(notice.emailBody()));
     }
     Delivery delivery = new Delivery(id, notice.recipientUserId(), type.name(), message);
     AfterCommit.run(() -> deliver(delivery));
@@ -95,7 +103,10 @@ public class NotificationPublisherService implements NotificationPublisher {
                         notice.type(),
                         notice.message(),
                         notice.targetType(),
-                        notice.targetId())));
+                        notice.targetId(),
+                        notice.eventCode(),
+                        notice.emailSubject(),
+                        notice.emailBody())));
   }
 
   @Override
@@ -110,7 +121,10 @@ public class NotificationPublisherService implements NotificationPublisher {
                   notice.type(),
                   notice.message(),
                   notice.targetType(),
-                  notice.targetId()))
+                  notice.targetId(),
+                  notice.eventCode(),
+                  notice.emailSubject(),
+                  notice.emailBody()))
           .ifPresent(ids::add);
     }
     return ids;
@@ -132,6 +146,22 @@ public class NotificationPublisherService implements NotificationPublisher {
     } catch (RuntimeException e) {
       log.warn("알림 외부 전달 실패 notificationId={}", delivery.notificationId(), e);
     }
+  }
+
+  static String emailSubject(String subject) {
+    if (subject == null || subject.isBlank()) {
+      return null;
+    }
+    String single = subject.replaceAll("\\s+", " ").strip();
+    return single.length() <= SUBJECT_MAX ? single : single.substring(0, SUBJECT_MAX);
+  }
+
+  static String emailBody(String body) {
+    if (body == null || body.isBlank()) {
+      return null;
+    }
+    String value = body.strip();
+    return value.length() <= EMAIL_BODY_MAX ? value : value.substring(0, EMAIL_BODY_MAX);
   }
 
   private static String trim(String message) {

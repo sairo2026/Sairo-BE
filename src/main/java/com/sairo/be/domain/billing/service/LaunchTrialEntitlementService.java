@@ -44,6 +44,7 @@ public class LaunchTrialEntitlementService {
   private final SubscriptionCancellationRepository cancellations;
   private final BillingQueryRepository billingQueries;
   private final TermsCatalogService terms;
+  private final BillingNoticeDispatcher noticeDispatcher;
   private final boolean enabled;
 
   public LaunchTrialEntitlementService(
@@ -56,6 +57,7 @@ public class LaunchTrialEntitlementService {
       SubscriptionCancellationRepository cancellations,
       BillingQueryRepository billingQueries,
       TermsCatalogService terms,
+      BillingNoticeDispatcher noticeDispatcher,
       @Value("${sairo.billing.launch-trial-entitlement-enabled:false}") boolean enabled) {
     this.jdbc = jdbc;
     this.clock = clock;
@@ -66,6 +68,7 @@ public class LaunchTrialEntitlementService {
     this.cancellations = cancellations;
     this.billingQueries = billingQueries;
     this.terms = terms;
+    this.noticeDispatcher = noticeDispatcher;
     this.enabled = enabled;
   }
 
@@ -181,6 +184,8 @@ public class LaunchTrialEntitlementService {
         priceVersion(quote.planCode(), quote.priceRevision()),
         occupied,
         quote.planCode().name());
+    noticeDispatcher.freePeriodStarted(
+        officeId, quote.planCode().name(), quote.memberLimit(), quote.monthlyAmountWon(), now, end);
     return new Entitlement(
         quoteId, quote.planCode(), quote.memberLimit(), quote.monthlyAmountWon(), 0, now, end);
   }

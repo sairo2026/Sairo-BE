@@ -331,6 +331,25 @@ class PublicPrivacyIntakeIntegrationTest extends DeskIntegrationTestBase {
   }
 
   @Test
+  void 선택_동의_기능이_꺼져_있으면_동의_철회_접수와_상태_조회는_403이고_접수_응답에_확인_코드가_없다() throws Exception {
+    Links links = links();
+
+    assertError(
+        sendCustomer(links.customerToken(), Map.of("requestType", "\"CONSENT_WITHDRAWAL\"")),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertError(
+        mockMvc.perform(
+            AuthFlowSupport.jsonPost(URL + "/status", "{\"receiptCode\":\"anything\"}")),
+        ErrorCode.FEATURE_NOT_OPEN);
+    sendCustomer(links.customerToken(), Map.of())
+        .andExpect(jsonPath("$.receiptCode").doesNotExist());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT receipt_hash FROM legal_guest_privacy_intake", String.class))
+        .isNull();
+  }
+
+  @Test
   void 화면이_보여_준_안내_버전이_시행_버전과_다르면_409이고_아무것도_남기지_않는다() throws Exception {
     Links links = links();
 

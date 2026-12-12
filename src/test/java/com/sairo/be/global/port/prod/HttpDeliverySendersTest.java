@@ -1,9 +1,11 @@
 package com.sairo.be.global.port.prod;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.SmsSender.SmsMessage;
 import com.sun.net.httpserver.HttpServer;
@@ -122,20 +124,76 @@ class HttpDeliverySendersTest {
 
   @Test
   void providerGuardRequiresCredentialsForSelectedProvider() {
-    DeliveryProviderGuard.validate("ses", "", "aws", true);
-    DeliveryProviderGuard.validate("resend", "key", "solapi", false);
-    DeliveryProviderGuard.validate("ses", "", "none", true);
+    DeliveryProviderGuard.validate("ses", "", "from@example.test", "set", "aws", true);
+    DeliveryProviderGuard.validate("resend", "key", "from@example.test", "", "solapi", false);
+    DeliveryProviderGuard.validate("ses", "", "from@example.test", "set", "none", true);
     assertThrows(
         IllegalStateException.class,
-        () -> DeliveryProviderGuard.validate("resend", "", "aws", true));
+        () -> DeliveryProviderGuard.validate("resend", "", "from@example.test", "", "aws", true));
     assertThrows(
         IllegalStateException.class,
-        () -> DeliveryProviderGuard.validate("ses", "", "solapi", true));
+        () ->
+            DeliveryProviderGuard.validate("ses", "", "from@example.test", "set", "solapi", true));
     assertThrows(
         IllegalStateException.class,
-        () -> DeliveryProviderGuard.validate("other", "", "aws", true));
+        () -> DeliveryProviderGuard.validate("other", "", "from@example.test", "set", "aws", true));
     assertThrows(
         IllegalStateException.class,
-        () -> DeliveryProviderGuard.validate("ses", "", "other", true));
+        () -> DeliveryProviderGuard.validate("ses", "", "from@example.test", "set", "other", true));
+  }
+
+  @Test
+  void sesProviderRequiresFromAddressAndConfigurationSet() {
+    assertThrows(
+        IllegalStateException.class,
+        () -> DeliveryProviderGuard.validate("ses", "", "from@example.test", "", "none", false));
+    assertThrows(
+        IllegalStateException.class,
+        () -> DeliveryProviderGuard.validate("ses", "", "from@example.test", "  ", "none", false));
+    assertThrows(
+        IllegalStateException.class,
+        () -> DeliveryProviderGuard.validate("ses", "", "", "set", "none", false));
+    assertThrows(
+        IllegalStateException.class,
+        () -> DeliveryProviderGuard.validate("ses", "", "  ", "set", "none", false));
+    assertThrows(
+        IllegalStateException.class,
+        () -> DeliveryProviderGuard.validate("resend", "key", "", "", "none", false));
+  }
+
+  @Test
+  void resendRejectionClassifiesPermanentAndTransientWithoutProviderText() {
+    status = 422;
+    ResendMailSender sender =
+        new ResendMailSender(baseUrl(), "test-key", "from@example.test", "", renderer);
+    MailDeliveryException permanent =
+        assertThrows(
+            MailDeliveryException.class,
+            () -> sender.send(new MailMessage("to@example.test", "제목", "본문")));
+    assertTrue(permanent.isPermanent());
+    assertEquals("RESEND_422", permanent.code());
+    status = 429;
+    assertFalse(
+        assertThrows(
+                MailDeliveryException.class,
+                () -> sender.send(new MailMessage("to@example.test", "제목", "본문")))
+            .isPermanent());
+    status = 503;
+    assertFalse(
+        assertThrows(
+                MailDeliveryException.class,
+                () -> sender.send(new MailMessage("to@example.test", "제목", "본문")))
+            .isPermanent());
+  }
+
+  @Test
+  void resendKeyRevokedResponsesAreTransientSoRetryAndAlertStay() {
+    for (int revoked : new int[] {401, 403}) {
+      MailDeliveryException failure = ResendMailSender.classify(revoked);
+      assertFalse(failure.isPermanent(), "status " + revoked);
+      assertEquals("RESEND_" + revoked, failure.code());
+    }
+    assertTrue(ResendMailSender.classify(400).isPermanent());
+    assertTrue(ResendMailSender.classify(422).isPermanent());
   }
 }

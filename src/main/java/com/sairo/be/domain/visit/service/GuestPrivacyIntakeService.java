@@ -1,11 +1,14 @@
 package com.sairo.be.domain.visit.service;
 
+import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.legal.service.RetentionRuleLookup;
 import com.sairo.be.domain.visit.dto.response.GuestPrivacyIntakeResponse;
+import com.sairo.be.domain.visit.dto.response.GuestPrivacyIntakeStatusResponse;
 import com.sairo.be.domain.visit.repository.GuestPrivacyIntakeRepository;
 import com.sairo.be.domain.visit.repository.GuestPrivacyIntakeRepository.AccessLogRow;
 import com.sairo.be.domain.visit.repository.GuestPrivacyIntakeRepository.AckRow;
 import com.sairo.be.domain.visit.repository.GuestPrivacyIntakeRepository.IntakeRow;
+import com.sairo.be.domain.visit.repository.GuestPrivacyIntakeRepository.StatusRow;
 import com.sairo.be.domain.visit.repository.VisitApproverPropertyLinkRepository;
 import com.sairo.be.domain.visit.repository.VisitCustomerLinkRepository;
 import com.sairo.be.domain.visit.service.GuestPrivacyIntakeParser.Intake;
@@ -18,10 +21,12 @@ import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -50,6 +55,8 @@ public class GuestPrivacyIntakeService {
   private final RequestRateLimiter rateLimiter;
   private final TextCipher cipher;
   private final SecurityProperties securityProperties;
+  private final GuestConsentSettings consentSettings;
+  private final TokenGenerator tokens;
   private final Clock clock;
 
   public GuestPrivacyIntakeService(
@@ -63,6 +70,8 @@ public class GuestPrivacyIntakeService {
       RequestRateLimiter rateLimiter,
       TextCipher cipher,
       SecurityProperties securityProperties,
+      GuestConsentSettings consentSettings,
+      TokenGenerator tokens,
       Clock clock) {
     this.customerResolver = customerResolver;
     this.approverResolver = approverResolver;
@@ -74,12 +83,15 @@ public class GuestPrivacyIntakeService {
     this.rateLimiter = rateLimiter;
     this.cipher = cipher;
     this.securityProperties = securityProperties;
+    this.consentSettings = consentSettings;
+    this.tokens = tokens;
     this.clock = clock;
   }
 
   @Transactional
   public GuestPrivacyIntakeResponse receive(JsonNode body, String clientIp, String userAgent) {
     Intake intake = GuestPrivacyIntakeParser.parse(body);
+    requireOpenType(intake);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     Resolved link = resolve(intake, clientIp, now);
     return record(intake, intake.linkKind().name(), link, clientIp, userAgent, now);
@@ -93,6 +105,7 @@ public class GuestPrivacyIntakeService {
   public GuestPrivacyIntakeResponse receiveFromPortal(
       Long profileId, JsonNode body, String clientIp, String userAgent) {
     PortalIntake portal = GuestPrivacyIntakeParser.parsePortal(body);
+    requireOpenType(portal.intake());
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     portalAccess.linked(profileId, portal.approvalId());
     Long officeId =
@@ -112,6 +125,7 @@ public class GuestPrivacyIntakeService {
     rateLimiter.hit(VisitRateLimits.PRIVACY_INTAKE_LINK, kind + ":" + link.linkId());
     rateLimiter.hit(VisitRateLimits.PRIVACY_INTAKE_IP, clientIp);
 
+    String receiptCode = consentSettings.enabled() ? tokens.randomToken(16) : null;
     repository.insertIntake(
         new IntakeRow(
             link.officeId(),
@@ -123,7 +137,8 @@ public class GuestPrivacyIntakeService {
             cipher.encrypt(intake.contact()),
             intake.requestNote(),
             now,
-            now.plus(Duration.ofDays(INTERNAL_DUE_DAYS))));
+            now.plus(Duration.ofDays(INTERNAL_DUE_DAYS)),
+            receiptCode == null ? null : HmacSupport.sha256Hex(receiptCode)));
     repository.insertAck(
         new AckRow(
             link.officeId(), kind, link.linkId(), link.noticeCode(), link.noticeVersion(), now));
@@ -144,14 +159,18 @@ public class GuestPrivacyIntakeService {
         TimeRules.toDisplayOffset(now),
         TimeRules.toDisplayOffset(now.plus(Duration.ofDays(RESULT_DUE_DAYS))),
         intake.contactChannel().name(),
-        GuestPrivacyIntakeParser.mask(intake.contactChannel(), intake.contact()));
+        GuestPrivacyIntakeParser.mask(intake.contactChannel(), intake.contact()),
+        receiptCode);
   }
 
   private Resolved resolve(Intake intake, String clientIp, Instant now) {
     if (intake.linkKind() == LinkKind.CUSTOMER) {
+      boolean rightsPath = consentSettings.enabled();
       VisitCustomerLinkRepository.LinkHead head =
-          customerResolver.resolve(intake.token(), clientIp);
-      if (!now.isBefore(head.getExpiresAt())) {
+          rightsPath
+              ? customerResolver.resolveIncludingRevoked(intake.token(), clientIp)
+              : customerResolver.resolve(intake.token(), clientIp);
+      if (!rightsPath && !now.isBefore(head.getExpiresAt())) {
         throw new BusinessException(ErrorCode.PUBLIC_LINK_EXPIRED);
       }
       Long officeId =
@@ -162,13 +181,49 @@ public class GuestPrivacyIntakeService {
       return new Resolved(head.getId(), officeId, notice.noticeCode(), notice.noticeVersion());
     }
     VisitApproverPropertyLinkRepository.LinkHead head =
-        approverResolver.resolve(intake.token(), clientIp);
+        consentSettings.enabled()
+            ? approverResolver.resolveAny(intake.token(), clientIp)
+            : approverResolver.resolve(intake.token(), clientIp);
     Long officeId =
         repository
             .officeOfApproval(head.getApprovalId())
             .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
     ApproverLinkNoticeProvider.Notice notice = approverNotice.current();
     return new Resolved(head.getId(), officeId, notice.noticeCode(), notice.noticeVersion());
+  }
+
+  private static final Set<String> STATUS_KEYS = Set.of("receiptCode");
+
+  /** 접수 확인 코드로 요청자가 처리 상태를 조회한다. 코드는 접수 때 한 번만 보여 주고 해시만 저장한다. */
+  @Transactional(readOnly = true)
+  public GuestPrivacyIntakeStatusResponse status(JsonNode body, String clientIp) {
+    if (!consentSettings.enabled()) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+    CustomerInput.requireObject(body, STATUS_KEYS);
+    String code = CustomerInput.requiredText(body, "receiptCode", 64, false);
+    rateLimiter.hit(VisitRateLimits.PRIVACY_STATUS_IP, clientIp);
+    String hash = HmacSupport.sha256Hex(code);
+    rateLimiter.hit(VisitRateLimits.PRIVACY_STATUS_CODE, hash);
+    StatusRow row =
+        repository
+            .statusByReceipt(hash)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    return new GuestPrivacyIntakeStatusResponse(
+        row.requestType(),
+        row.status(),
+        row.verificationStatus(),
+        row.officeName(),
+        TimeRules.toDisplayOffset(row.receivedAt()),
+        TimeRules.toDisplayOffset(row.receivedAt().plus(Duration.ofDays(RESULT_DUE_DAYS))),
+        row.closedAt() == null ? null : TimeRules.toDisplayOffset(row.closedAt()));
+  }
+
+  private void requireOpenType(Intake intake) {
+    if (intake.requestType() == GuestPrivacyIntakeParser.RequestType.CONSENT_WITHDRAWAL
+        && !consentSettings.enabled()) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
   }
 
   private int accessLogDays() {

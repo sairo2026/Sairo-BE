@@ -36,6 +36,7 @@ class LaunchPaidPromotionStatementGoldenTest {
         Instant.parse("2027-01-20T01:00:00Z"),
         Instant.parse("2027-04-20T01:00:00Z"),
         null,
+        null,
         null);
   }
 

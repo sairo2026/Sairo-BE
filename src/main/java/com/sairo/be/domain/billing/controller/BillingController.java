@@ -14,6 +14,7 @@ import com.sairo.be.domain.billing.dto.response.BillingPlanListResponse;
 import com.sairo.be.domain.billing.dto.response.PriceChangeNoticeDeclineResponse;
 import com.sairo.be.domain.billing.dto.response.PriceChangeNoticeItemResponse;
 import com.sairo.be.domain.billing.dto.response.PurchaseConsentPreviewResponse;
+import com.sairo.be.domain.billing.dto.response.RefundReasonOptionsResponse;
 import com.sairo.be.domain.billing.dto.response.RefundRequestCreateResponse;
 import com.sairo.be.domain.billing.dto.response.RefundRequestItemResponse;
 import com.sairo.be.domain.billing.dto.response.RefundRequestStatusResponse;
@@ -213,6 +214,15 @@ public class BillingController {
     CreateResult result = refundService.create(principal, request);
     return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK)
         .body(result.body());
+  }
+
+  @Operation(
+      summary = "환불 신청 사유 목록",
+      description = "대표가 환불을 신청할 때 고를 수 있는 사유 분류다. 사유는 신청 분류일 뿐 환불 가능 여부와 금액은 운영자 검토에서 따로 정해진다.")
+  @GetMapping("/refund-request-reasons")
+  @RequiresAccess(AccessPermission.OWNER)
+  public RefundReasonOptionsResponse refundRequestReasons() {
+    return RefundReasonOptionsResponse.customerSelectable();
   }
 
   @Operation(summary = "환불 신청 목록", description = "청구서·상태로 걸러 최근 신청부터 돌려준다.")

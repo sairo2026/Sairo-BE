@@ -467,6 +467,9 @@ public class BillingChargeService {
           transitions.onPaid(subscription, invoice);
           // 출시 유료 프로모션 첫 할인 결제면 같은 트랜잭션에서 혜택 일정을 기록하고 무료 기간 끝까지 이용 기간을 늘린다.
           launchPaidPromotionBenefits.recordOnPaid(subscription, invoice, now);
+          if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())) {
+            notifyPaid(subscription, invoice);
+          }
         }
       }
       case FAILED -> {
@@ -491,12 +494,44 @@ public class BillingChargeService {
         }
       }
       case VERIFYING -> {
+        boolean newlyVerifying = invoice.getStatus() != InvoiceStatus.VERIFYING;
         attempt.markVerifying(result.paymentKey());
         invoice.markVerifying();
+        if (newlyVerifying && "SUBSCRIPTION".equals(invoice.getInvoiceKind())) {
+          notifyPending(invoice);
+        }
       }
     }
     subscription.markEventRecorded(now);
     return new ChargeOutcome(invoice.getStatus(), category, invoiceId);
+  }
+
+  private void notifyPaid(Subscription subscription, BillingInvoice invoice) {
+    try {
+      noticeDispatcher.paymentSucceeded(
+          invoice.getOfficeId(),
+          subscription.getId(),
+          invoice.getId(),
+          invoice.getAmount(),
+          invoice.getBillingPeriodStart(),
+          invoice.getBillingPeriodEnd());
+    } catch (IllegalArgumentException | IllegalStateException e) {
+      log.error(
+          "결제 성공 안내를 만들지 못했습니다. invoiceId={} reason={}",
+          invoice.getId(),
+          e.getClass().getSimpleName());
+    }
+  }
+
+  private void notifyPending(BillingInvoice invoice) {
+    try {
+      noticeDispatcher.paymentResultPending(invoice.getOfficeId(), invoice.getAmount());
+    } catch (IllegalArgumentException | IllegalStateException e) {
+      log.error(
+          "결제 확인 중 안내를 만들지 못했습니다. invoiceId={} reason={}",
+          invoice.getId(),
+          e.getClass().getSimpleName());
+    }
   }
 
   private record Prepared(Long attemptId, PgRoute route, ChargeCommand command) {}

@@ -281,12 +281,30 @@ PUBLIC_LINK_HMAC_SECRET=$(jq -r .hmacSecret <<<"${APP_SECRETS_JSON}")
 AUTH_TICKET_SECRET=$(jq -r .authTicketSecret <<<"${APP_SECRETS_JSON}")
 AUTH_RATE_LIMIT_HMAC_SECRET=$(jq -r .authRateLimitHmacSecret <<<"${APP_SECRETS_JSON}")
 AUTH_KAKAO_KEY_HMAC_SECRET=$(jq -r .authKakaoKeyHmacSecret <<<"${APP_SECRETS_JSON}")
+GUEST_CONSENT_SUBJECT_HMAC_SECRET=$(jq -r '.guestConsentSubjectHmacSecret // ""' <<<"${APP_SECRETS_JSON}")
 AUTH_UNSUBSCRIBE_SECRET=$(jq -r .authUnsubscribeSecret <<<"${APP_SECRETS_JSON}")
 AUTH_KAKAO_KEY_ENCRYPTION_SECRET=$(jq -r .authKakaoKeyEncryptionSecret <<<"${APP_SECRETS_JSON}")
 BILLING_KEY_ENCRYPTION_SECRET=$(jq -r .billingKeyEncryptionSecret <<<"${APP_SECRETS_JSON}")
-SAIRO_MAIL_PROVIDER=$(jq -r '.mailProvider // "ses"' <<<"${APP_SECRETS_JSON}")
+if ! jq -e 'has("mailProvider")' <<<"${APP_SECRETS_JSON}" >/dev/null; then
+  echo "[deploy] mailProvider is required in the app secret (ses or resend)" >&2
+  exit 1
+fi
+SAIRO_MAIL_PROVIDER=$(jq -r '.mailProvider | tostring' <<<"${APP_SECRETS_JSON}")
+SAIRO_MAIL_SES_CONFIGURATION_SET=$(jq -r '.mailSesConfigurationSet // "sairo-transactional" | tostring' <<<"${APP_SECRETS_JSON}")
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
 RESEND_API_KEY=$(jq -r '.resendApiKey // ""' <<<"${APP_SECRETS_JSON}")
+if [[ "${SAIRO_MAIL_PROVIDER}" != "ses" && "${SAIRO_MAIL_PROVIDER}" != "resend" ]]; then
+  echo "[deploy] mailProvider must be ses or resend" >&2
+  exit 1
+fi
+if [[ "${SAIRO_MAIL_PROVIDER}" == "resend" && -z "${RESEND_API_KEY}" ]]; then
+  echo "[deploy] mailProvider resend requires resendApiKey" >&2
+  exit 1
+fi
+if [[ ! "${SAIRO_MAIL_SES_CONFIGURATION_SET}" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+  echo "[deploy] mailSesConfigurationSet must be 1 to 64 letters, digits, underscore or hyphen" >&2
+  exit 1
+fi
 SOLAPI_API_KEY=$(jq -r '.solapiApiKey // ""' <<<"${APP_SECRETS_JSON}")
 SOLAPI_API_SECRET=$(jq -r '.solapiApiSecret // ""' <<<"${APP_SECRETS_JSON}")
 SOLAPI_SENDER_NUMBER=$(jq -r '.solapiSenderNumber // ""' <<<"${APP_SECRETS_JSON}")
@@ -376,16 +394,45 @@ LAUNCH_ENV_LINES=$(jq -er '
          and (.[$key] | all(type == "number" and . == floor and . > 0))
     then (.[$key] | map(tostring) | join(","))
     else error($key + " must be at most 20 positive integers") end;
+  def privacy_grace_ends_on:
+    if .privacySubprocessingGraceEndsOn == null then ""
+    elif (.privacySubprocessingGraceEndsOn | type) == "string"
+         and (.privacySubprocessingGraceEndsOn | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+    then .privacySubprocessingGraceEndsOn
+    else error("privacySubprocessingGraceEndsOn must be a date") end;
+  def privacy_effective_on:
+    if .privacySubprocessingEffectiveOn == null then ""
+    elif (.privacySubprocessingEffectiveOn | type) == "string"
+         and (.privacySubprocessingEffectiveOn | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+    then .privacySubprocessingEffectiveOn
+    else error("privacySubprocessingEffectiveOn must be a date") end;
+  def privacy_post_grace_policy:
+    if .privacySubprocessingPostGracePolicy == null then "UNDECIDED"
+    elif (.privacySubprocessingPostGracePolicy | type) == "string"
+         and (.privacySubprocessingPostGracePolicy | test("^[A-Z_]{1,60}$"))
+    then .privacySubprocessingPostGracePolicy
+    else error("privacySubprocessingPostGracePolicy must be an upper-case code") end;
   if allowed("legacyPurchaseEnabled")
   then error("legacyPurchaseEnabled cannot be true for a production deployment")
   else . end |
   if allowed("publicLiveBillingEnabled") and test_office_ids("liveBillingTestOfficeIds") != ""
   then error("publicLiveBillingEnabled conflicts with liveBillingTestOfficeIds")
   else . end |
+  if allowed("privacyGuestConsentEnabled")
+     and (((.guestConsentSubjectHmacSecret // "") | tostring | gsub("\\s"; "")) == "")
+  then error("privacyGuestConsentEnabled requires guestConsentSubjectHmacSecret")
+  else . end |
   "SAIRO_LAUNCH_MEMBER_SIGNUP=\(allowed("launchMemberSignup"))",
   "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
   "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",
   "SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION=\(allowed("launchCustomerEmailVerification"))",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED=\(allowed("privacySubprocessingConsentEnabled"))",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE=\(allowed("privacySubprocessingCustomerEmailGate"))",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_GRACE_ENDS_ON=\(privacy_grace_ends_on)",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_EFFECTIVE_ON=\(privacy_effective_on)",
+  "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_POST_GRACE_POLICY=\(privacy_post_grace_policy)",
+  "SAIRO_PRIVACY_GUEST_CONSENT_ENABLED=\(allowed("privacyGuestConsentEnabled"))",
+  "SAIRO_PRIVACY_GUEST_CONSENT_CUSTOMER_EMAIL_GATE=\(allowed("privacyGuestConsentCustomerEmailGate"))",
   "APP_OPS_TRUSTED_DEVICE_ENABLED=\(allowed("operatorTrustedDeviceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=\(allowed("flatRateQuoteAcceptanceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_CONTRACT_CONFIRMATION_ENABLED=\(allowed("flatRateContractConfirmationEnabled"))",
@@ -399,6 +446,8 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=\(test_office_ids("launchPaidPromotionTestOfficeIds"))",
   "SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED=\(allowed("publicLiveBillingEnabled"))",
   "SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS=\(test_office_ids("liveBillingTestOfficeIds"))",
+  "SAIRO_BILLING_REFUND_SUBSCRIPTION_END_ENABLED=\(allowed("refundSubscriptionEndEnabled"))",
+  "SAIRO_BILLING_INTERNAL_TEST_OFFICE_CLASSIFIABLE_IDS=\(test_office_ids("internalTestOfficeClassifiableIds"))",
   "SAIRO_BILLING_LAUNCH_CONVERSION_NOTICE_ENABLED=\(allowed("launchConversionNoticeEnabled"))",
   "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_STATEMENT_VERSION=\(statement_version("launchPaidPromotionStatementVersion"))",
   "SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=\(promotion_available_at)"
@@ -524,11 +573,13 @@ umask 077
   echo "PUBLIC_LINK_HMAC_SECRET=${PUBLIC_LINK_HMAC_SECRET}"
   echo "AUTH_TICKET_SECRET=${AUTH_TICKET_SECRET}"
   echo "AUTH_RATE_LIMIT_HMAC_SECRET=${AUTH_RATE_LIMIT_HMAC_SECRET}"
+  echo "SAIRO_PRIVACY_GUEST_CONSENT_SUBJECT_HMAC_SECRET=${GUEST_CONSENT_SUBJECT_HMAC_SECRET}"
   echo "AUTH_KAKAO_KEY_HMAC_SECRET=${AUTH_KAKAO_KEY_HMAC_SECRET}"
   echo "AUTH_UNSUBSCRIBE_SECRET=${AUTH_UNSUBSCRIBE_SECRET}"
   echo "AUTH_KAKAO_KEY_ENCRYPTION_SECRET=${AUTH_KAKAO_KEY_ENCRYPTION_SECRET}"
   echo "BILLING_KEY_ENCRYPTION_SECRET=${BILLING_KEY_ENCRYPTION_SECRET}"
   echo "SAIRO_MAIL_PROVIDER=${SAIRO_MAIL_PROVIDER}"
+  echo "SAIRO_MAIL_SES_CONFIGURATION_SET=${SAIRO_MAIL_SES_CONFIGURATION_SET}"
   echo "SAIRO_SMS_PROVIDER=${SAIRO_SMS_PROVIDER}"
   echo "RESEND_API_KEY=${RESEND_API_KEY}"
   echo "SOLAPI_API_KEY=${SOLAPI_API_KEY}"
@@ -629,7 +680,7 @@ chmod 600 "${REDIS_ENV_FILE}"
 
 unset REDIS_PASSWORD APP_SECRET_JSON MIGRATOR_SECRET_JSON APP_SECRETS_JSON DB_APP_PASSWORD DB_MIGRATOR_PASSWORD \
   KAKAO_REST_API_KEY KAKAO_CLIENT_SECRET KAKAO_ADMIN_KEY KAKAO_APP_ID PUBLIC_LINK_HMAC_SECRET \
-  AUTH_TICKET_SECRET AUTH_RATE_LIMIT_HMAC_SECRET AUTH_KAKAO_KEY_HMAC_SECRET \
+  AUTH_TICKET_SECRET AUTH_RATE_LIMIT_HMAC_SECRET AUTH_KAKAO_KEY_HMAC_SECRET GUEST_CONSENT_SUBJECT_HMAC_SECRET \
   AUTH_UNSUBSCRIBE_SECRET AUTH_KAKAO_KEY_ENCRYPTION_SECRET BILLING_KEY_ENCRYPTION_SECRET \
   RESEND_API_KEY SOLAPI_API_KEY SOLAPI_API_SECRET SOLAPI_SENDER_NUMBER \
   TOSS_SECRET_KEY TOSS_WEBHOOK_SECRET TOSS_LIVE_SECRET_KEY TOSS_LIVE_MERCHANT_ID TOSS_LIVE_ROUTING_ENABLED TOSS_CLIENT_KEY TOSS_LIVE_CLIENT_KEY \

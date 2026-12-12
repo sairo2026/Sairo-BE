@@ -136,7 +136,7 @@ public class ContactChangeService {
     if (appUserRepository.existsByEmail(email)) {
       throw new BusinessException(ErrorCode.EMAIL_ALREADY_REGISTERED);
     }
-    String previous = user.getEmail();
+    String previous = user.getEmailVerifiedAt() != null ? user.getEmail() : null;
     Instant now = clock.instant();
     try {
       user.changeEmail(email, now);

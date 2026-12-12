@@ -31,16 +31,7 @@ public class PublicApproverLinkResolver {
   }
 
   public LinkHead resolve(String token, String clientIp) {
-    rateLimiter.hit(VisitRateLimits.PUBLIC_LINK_IP, clientIp);
-    if (token == null || token.isBlank() || token.length() > PublicLinkResolver.TOKEN_MAX_LENGTH) {
-      throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
-    }
-    String hash = tokenGenerator.hash(token);
-    rateLimiter.hit(VisitRateLimits.PUBLIC_LINK_TOKEN, hash);
-    LinkHead link =
-        linkRepository
-            .findHeadByTokenHash(hash)
-            .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
+    LinkHead link = resolveAny(token, clientIp);
     if (link.getRevokedAt() != null) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     }
@@ -48,5 +39,18 @@ public class PublicApproverLinkResolver {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_EXPIRED);
     }
     return link;
+  }
+
+  /** 개인정보 권리 행사는 폐기·만료된 링크로도 할 수 있어 상태 판단을 호출한 쪽에 맡긴다. */
+  public LinkHead resolveAny(String token, String clientIp) {
+    rateLimiter.hit(VisitRateLimits.PUBLIC_LINK_IP, clientIp);
+    if (token == null || token.isBlank() || token.length() > PublicLinkResolver.TOKEN_MAX_LENGTH) {
+      throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
+    }
+    String hash = tokenGenerator.hash(token);
+    rateLimiter.hit(VisitRateLimits.PUBLIC_LINK_TOKEN, hash);
+    return linkRepository
+        .findHeadByTokenHash(hash)
+        .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
   }
 }

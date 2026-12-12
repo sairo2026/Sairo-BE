@@ -29,9 +29,23 @@ class ErrorCodeTest {
 
   @Test
   void 문서가_정한_오류_코드를_모두_정의한다() {
-    assertThat(ErrorCode.values()).hasSize(159);
+    assertThat(ErrorCode.values()).hasSize(163);
     assertThat(Arrays.stream(ErrorCode.values()).filter(c -> c != ErrorCode.INTERNAL_ERROR))
-        .hasSize(158);
+        .hasSize(162);
+  }
+
+  @Test
+  void 이메일_발송_불가_사용자_문구는_정해진_한_문장이다() {
+    assertThat(ErrorCode.EMAIL_DELIVERY_UNAVAILABLE.getMessage())
+        .isEqualTo("이메일을 보내지 못했습니다. 잠시 후 다시 시도해 주세요.");
+    assertThat(ErrorCode.EMAIL_DELIVERY_UNAVAILABLE.getStatus())
+        .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+  }
+
+  @Test
+  void 인증된_이메일_필요_오류는_422다() {
+    assertThat(ErrorCode.VERIFIED_EMAIL_REQUIRED.getStatus())
+        .isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
   }
 
   @Test
@@ -57,6 +71,8 @@ class ErrorCodeTest {
         .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
     assertThat(ErrorCode.INTERNAL_ERROR.getStatus()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
     assertThat(ErrorCode.SMS_UNAVAILABLE.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    assertThat(ErrorCode.EMAIL_DELIVERY_UNAVAILABLE.getStatus())
+        .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
     assertThat(ErrorCode.SESSION_STORE_UNAVAILABLE.getStatus())
         .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
   }
@@ -69,7 +85,7 @@ class ErrorCodeTest {
     assertThat(countOf(HttpStatus.TOO_MANY_REQUESTS)).isEqualTo(5);
     assertThat(countOf(HttpStatus.CONTENT_TOO_LARGE)).isEqualTo(1);
     assertThat(countOf(HttpStatus.GONE)).isEqualTo(1);
-    assertThat(countOf(HttpStatus.SERVICE_UNAVAILABLE)).isEqualTo(3);
+    assertThat(countOf(HttpStatus.SERVICE_UNAVAILABLE)).isEqualTo(4);
   }
 
   private long countOf(HttpStatus status) {

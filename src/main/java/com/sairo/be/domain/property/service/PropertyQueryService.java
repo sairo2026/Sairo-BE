@@ -52,6 +52,7 @@ public class PropertyQueryService {
 
   public PageResponse<PropertyListItemResponse> list(
       StaffPrincipal principal, PropertyListRequest request, PageQuery pageQuery) {
+    readRepository.useCustomPlans();
     PropertyReadRepository.ListFilter filter = toFilter(request);
     long officeId = principal.officeId();
     long offset = (long) pageQuery.page() * pageQuery.size();

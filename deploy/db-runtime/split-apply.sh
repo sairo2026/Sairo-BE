@@ -81,11 +81,14 @@ SELECT COALESCE(max(version::int), 0),
        count(*) FILTER (WHERE version = '61'),
        count(*) FILTER (WHERE version = '62'),
        count(*) FILTER (WHERE version = '64'),
-       count(*) FILTER (WHERE version = '65')
+       count(*) FILTER (WHERE version = '65'),
+       count(*) FILTER (WHERE version = '70'),
+       count(*) FILTER (WHERE version = '76'),
+       count(*) FILTER (WHERE version = '77')
 FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$';
 SQL
 )
-    IFS='|' read -r max_version commerce paid trusted promotion representative contact_record lead_notification <<<"${info}"
+    IFS='|' read -r max_version commerce paid trusted promotion representative contact_record lead_notification refund_closure consent_event guest_consent_event <<<"${info}"
     if [ "${max_version}" -lt 52 ]; then
       echo "[split] V52 must be installed before the split grants" >&2
       exit 1
@@ -95,7 +98,10 @@ SQL
       exit 1
     fi
     if { [ "${max_version}" -ge 53 ] && [ "${trusted}" != 1 ]; }       || { [ "${max_version}" -ge 54 ] && [ "${commerce}" != 3 ]; }       || { [ "${max_version}" -ge 57 ] && [ "${paid}" != 1 ]; }       || { [ "${max_version}" -ge 61 ] && [ "${promotion}" != 1 ]; }       || { [ "${max_version}" -ge 62 ] && [ "${representative}" != 1 ]; } || { [ "${max_version}" -ge 64 ] && [ "${contact_record}" != 1 ]; } \
-       || { [ "${max_version}" -ge 65 ] && [ "${lead_notification}" != 1 ]; }; then
+       || { [ "${max_version}" -ge 65 ] && [ "${lead_notification}" != 1 ]; } \
+       || { [ "${max_version}" -ge 70 ] && [ "${refund_closure}" != 1 ]; } \
+       || { [ "${max_version}" -ge 76 ] && [ "${consent_event}" != 1 ]; } \
+       || { [ "${max_version}" -ge 77 ] && [ "${guest_consent_event}" != 1 ]; }; then
       echo "[split] the Flyway history is missing a version the grant scripts depend on" >&2
       exit 1
     fi
@@ -121,6 +127,15 @@ SQL
     if [ "${lead_notification}" = 1 ]; then
       migrator < "${workdir}/apply-v65.sql"
     fi
+    if [ "${refund_closure}" = 1 ]; then
+      migrator < "${workdir}/apply-v70.sql"
+    fi
+    if [ "${consent_event}" = 1 ]; then
+      migrator < "${workdir}/apply-v76.sql"
+    fi
+    if [ "${guest_consent_event}" = 1 ]; then
+      migrator < "${workdir}/apply-v77.sql"
+    fi
     if [ "${max_version}" -ge 66 ]; then
       migrator < "${workdir}/verify-v66-v67.sql"
     fi
@@ -129,6 +144,12 @@ SQL
     fi
     if [ "${max_version}" -ge 69 ]; then
       migrator < "${workdir}/verify-v69.sql"
+    fi
+    if [ "${max_version}" -ge 73 ]; then
+      migrator < "${workdir}/verify-v73.sql"
+    fi
+    if [ "${max_version}" -ge 74 ]; then
+      migrator < "${workdir}/verify-v74.sql"
     fi
     if [ "${max_version}" -ge 85 ]; then
       migrator < "${workdir}/verify-v85.sql"

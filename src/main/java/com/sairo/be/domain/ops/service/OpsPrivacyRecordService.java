@@ -206,7 +206,7 @@ public class OpsPrivacyRecordService {
             new PrivacyRequestService.GuestConversion(
                 intakeId,
                 intake.officeId(),
-                PrivacyRequestType.valueOf(intake.requestType()),
+                privacyRequestType(intake.requestType()),
                 scope,
                 legalBasis,
                 intake.receivedAt(),
@@ -488,5 +488,11 @@ public class OpsPrivacyRecordService {
 
   private static String blankToNull(String value) {
     return value == null || value.isBlank() ? null : value.strip();
+  }
+
+  private static PrivacyRequestType privacyRequestType(String intakeRequestType) {
+    return "CONSENT_WITHDRAWAL".equals(intakeRequestType)
+        ? PrivacyRequestType.WITHDRAWAL
+        : PrivacyRequestType.valueOf(intakeRequestType);
   }
 }
