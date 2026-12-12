@@ -189,10 +189,20 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
     assertThat(
             Duration.between(receivedAt, OffsetDateTime.parse(opened.get("legalDueAt").asString())))
         .isEqualTo(Duration.ofDays(10));
-    assertThat(
-            Duration.between(
-                receivedAt, OffsetDateTime.parse(opened.get("internalDueAt").asString())))
-        .isEqualTo(Duration.ofDays(7));
+    OffsetDateTime convertedAt =
+        jdbcTemplate.queryForObject(
+            """
+            SELECT created_at FROM ops_audit_log
+            WHERE action_type = 'GUEST_PRIVACY_INTAKE_CONVERTED'
+              AND target_type = 'GUEST_PRIVACY_INTAKE' AND target_id = ?
+            """,
+            (row, index) -> row.getObject(1, OffsetDateTime.class),
+            intakeId);
+    Instant expectedInternalDueAt = convertedAt.toInstant().plus(Duration.ofDays(7));
+    Instant actualInternalDueAt =
+        OffsetDateTime.parse(opened.get("internalDueAt").asString()).toInstant();
+    assertThat(Duration.between(expectedInternalDueAt, actualInternalDueAt).abs())
+        .isLessThanOrEqualTo(Duration.ofNanos(1_000));
     assertThat(opened.get("status").asString()).isEqualTo("RECEIVED");
 
     // 3. 전달 → 보완 → 협조 → 결정 → 실행 → 증빙과 함께 완료.

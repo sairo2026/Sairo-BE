@@ -194,7 +194,7 @@ class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
   }
 
   @Test
-  void 재동의_기록_뒤에도_다른_링크에서_받아_둔_인증번호는_폐기된다() throws Exception {
+  void 동의_중복_요청으로_다른_링크에서_받아_둔_인증번호가_폐기되지_않는다() throws Exception {
     Office first = office(EMAIL);
     Office second =
         coordinate(first.staff(), first.officeId(), first.membershipId(), first.customerId());
@@ -205,13 +205,13 @@ class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
 
     record(first.token());
 
-    assertError(
-        mockMvc.perform(
+    mockMvc
+        .perform(
             jsonPostAs(
                 "/api/public/customer-visit-links/" + second.token() + "/portal/verify",
                 "{\"code\":\"" + matcher.group(1) + "\"}",
-                null)),
-        ErrorCode.TOKEN_INVALID);
+                null))
+        .andExpect(status().isOk());
   }
 
   @Test

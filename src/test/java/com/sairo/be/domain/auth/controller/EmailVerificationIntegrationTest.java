@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.auth.service.AuthRateLimits;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.RequestRateLimiter;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import java.sql.Timestamp;
@@ -72,13 +73,33 @@ class EmailVerificationIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 이미_가입된_이메일은_409다() throws Exception {
+  void 가입된_주소와_새_주소는_인증_이전까지_같은_응답을_받는다() throws Exception {
     saveEmailUser(EMAIL, null);
+    String newEmail = "new-agent@example.com";
 
-    assertError(
-        mockMvc.perform(
-            jsonPost("/api/auth/signup/email/verification", "{\"email\":\"" + EMAIL + "\"}")),
-        ErrorCode.EMAIL_ALREADY_REGISTERED);
+    for (String email : new String[] {EMAIL, newEmail}) {
+      mockMvc
+          .perform(jsonPost("/api/auth/signup/email/verification", "{\"email\":\"" + email + "\"}"))
+          .andExpect(status().isAccepted())
+          .andExpect(jsonPath("$.accepted").value(true))
+          .andExpect(jsonPath("$.resendAfterSeconds").value(60));
+
+      String token = flow.lastMailToken(email);
+      var verified =
+          mockMvc
+              .perform(jsonPost("/api/auth/signup/email/verify", "{\"token\":\"" + token + "\"}"))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.verifiedEmailTicket").isNotEmpty())
+              .andExpect(jsonPath("$.existingAccountFound").value(EMAIL.equals(email)))
+              .andReturn();
+      String ticket = AuthFlowSupport.json(verified).get("verifiedEmailTicket").asString();
+      mockMvc
+          .perform(
+              jsonPost(
+                  "/api/auth/recovery-options", "{\"verifiedEmailTicket\":\"" + ticket + "\"}"))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.existingAccountFound").value(EMAIL.equals(email)));
+    }
   }
 
   @Test
