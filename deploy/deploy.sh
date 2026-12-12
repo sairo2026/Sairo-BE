@@ -296,6 +296,9 @@ SAIRO_MAIL_FEEDBACK_ENABLED=$(jq -er 'if has("mailFeedbackEnabled") then
   else "false" end' <<<"${APP_SECRETS_JSON}")
 SAIRO_MAIL_FEEDBACK_QUEUE_URL=$(jq -r '.mailFeedbackQueueUrl // ""' <<<"${APP_SECRETS_JSON}")
 SAIRO_MAIL_FEEDBACK_TOPIC_ARN=$(jq -r '.mailFeedbackTopicArn // ""' <<<"${APP_SECRETS_JSON}")
+SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED=$(jq -er 'if has("mailApplicationFeedbackEnabled") then
+  (.mailApplicationFeedbackEnabled | if type == "boolean" then tostring else error("mailApplicationFeedbackEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
 RESEND_API_KEY=$(jq -r '.resendApiKey // ""' <<<"${APP_SECRETS_JSON}")
 if [[ "${SAIRO_MAIL_PROVIDER}" != "ses" && "${SAIRO_MAIL_PROVIDER}" != "resend" ]]; then
@@ -318,6 +321,10 @@ if [[ "${SAIRO_MAIL_FEEDBACK_ENABLED}" == "true" ]] &&
   exit 1
 fi
 if [[ "${SAIRO_MAIL_FEEDBACK_ENABLED}" == "false" ]]; then
+  if [[ "${SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED}" == "true" ]]; then
+    echo "[deploy] application mail tracking requires the SES feedback consumer" >&2
+    exit 1
+  fi
   SAIRO_MAIL_FEEDBACK_QUEUE_URL=""
   SAIRO_MAIL_FEEDBACK_TOPIC_ARN=""
 fi
@@ -603,6 +610,7 @@ umask 077
   echo "SAIRO_MAIL_PROVIDER=${SAIRO_MAIL_PROVIDER}"
   echo "SAIRO_MAIL_SES_CONFIGURATION_SET=${SAIRO_MAIL_SES_CONFIGURATION_SET}"
   echo "SAIRO_MAIL_FEEDBACK_ENABLED=${SAIRO_MAIL_FEEDBACK_ENABLED}"
+  echo "SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED=${SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED}"
   echo "SAIRO_MAIL_FEEDBACK_QUEUE_URL=${SAIRO_MAIL_FEEDBACK_QUEUE_URL}"
   echo "SAIRO_MAIL_FEEDBACK_TOPIC_ARN=${SAIRO_MAIL_FEEDBACK_TOPIC_ARN}"
   echo "SAIRO_SMS_PROVIDER=${SAIRO_SMS_PROVIDER}"

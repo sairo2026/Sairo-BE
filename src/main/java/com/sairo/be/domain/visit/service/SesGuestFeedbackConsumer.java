@@ -1,5 +1,6 @@
 package com.sairo.be.domain.visit.service;
 
+import com.sairo.be.domain.home.service.ApplicationMailFeedbackStore;
 import com.sairo.be.domain.visit.service.GuestEmailFeedbackStore.Outcome;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -36,10 +37,12 @@ class SesGuestFeedbackConsumer {
       Pattern.compile(
           "https://sqs\\.ap-northeast-2\\.amazonaws\\.com/([0-9]{12})/([A-Za-z0-9_-]{1,80})");
   private static final String FEEDBACK_TAG = "sairo-guest-feedback";
+  private static final String APPLICATION_TAG = "sairo-application-feedback";
 
   private final SqsClient sqs;
   private final ObjectMapper mapper;
   private final GuestEmailFeedbackStore store;
+  private final ApplicationMailFeedbackStore applicationStore;
   private final Clock clock;
   private final String queue;
   private final String topic;
@@ -48,6 +51,7 @@ class SesGuestFeedbackConsumer {
   SesGuestFeedbackConsumer(
       ObjectMapper mapper,
       GuestEmailFeedbackStore store,
+      ApplicationMailFeedbackStore applicationStore,
       Clock clock,
       @Value("${sairo.delivery.mail.feedback.queue-url:}") String queue,
       @Value("${sairo.delivery.mail.feedback.topic-arn:}") String topic) {
@@ -60,6 +64,7 @@ class SesGuestFeedbackConsumer {
     }
     this.mapper = mapper;
     this.store = store;
+    this.applicationStore = applicationStore;
     this.clock = clock;
     this.queue = queue;
     this.topic = topic;
@@ -129,21 +134,23 @@ class SesGuestFeedbackConsumer {
       try {
         List<Feedback> events = parse(mapper, topic, message.body());
         if (!events.isEmpty()) {
-          store.recordFromQueue(
-              () ->
-                  events.forEach(
-                      feedback ->
-                          store.record(
-                              feedback.id(),
-                              feedback.messageId(),
-                              feedback.recipient(),
-                              feedback.outcome())));
+          store.recordFromQueue(() -> events.forEach(this::record));
         }
         sqs.deleteMessage(
             request -> request.queueUrl(queue).receiptHandle(message.receiptHandle()));
       } catch (RuntimeException e) {
         log.warn("서울 SES 피드백 처리 실패 유형={}", e.getClass().getSimpleName());
       }
+    }
+  }
+
+  private void record(Feedback event) {
+    if (event.applicationId() == null) {
+      store.record(event.id(), event.messageId(), event.recipient(), event.outcome());
+    }
+    if (event.id() == null) {
+      applicationStore.record(
+          event.applicationId(), event.messageId(), event.recipient(), event.outcome().name());
     }
   }
 
@@ -181,8 +188,12 @@ class SesGuestFeedbackConsumer {
     }
     JsonNode mail = event.path("mail");
     String messageId = mail.path("messageId").asText("");
-    JsonNode tags = mail.path("tags").path(FEEDBACK_TAG);
-    UUID id = tags.isMissingNode() ? null : UUID.fromString(tags.path(0).asText(""));
+    JsonNode tags = mail.path("tags");
+    UUID id = feedbackId(tags.path(FEEDBACK_TAG));
+    UUID applicationId = feedbackId(tags.path(APPLICATION_TAG));
+    if (id != null && applicationId != null) {
+      throw new IllegalArgumentException("SES 피드백 연결 유형이 둘 이상입니다.");
+    }
     if (messageId.isBlank() || messageId.length() > 255) {
       throw new IllegalArgumentException("SES 피드백 메시지 식별값 형식 오류");
     }
@@ -197,11 +208,22 @@ class SesGuestFeedbackConsumer {
       String email =
           recipient.isTextual() ? recipient.asText() : recipient.path("emailAddress").asText();
       if (!email.isBlank() && email.length() <= 254) {
-        feedback.add(new Feedback(id, messageId, email, outcome));
+        feedback.add(new Feedback(id, applicationId, messageId, email, outcome));
       }
     }
     return List.copyOf(feedback);
   }
 
-  record Feedback(UUID id, String messageId, String recipient, Outcome outcome) {}
+  private static UUID feedbackId(JsonNode tag) {
+    if (tag.isMissingNode()) {
+      return null;
+    }
+    if (!tag.isArray() || tag.size() != 1) {
+      throw new IllegalArgumentException("SES 피드백 태그 형식 오류");
+    }
+    return UUID.fromString(tag.path(0).asText(""));
+  }
+
+  record Feedback(
+      UUID id, UUID applicationId, String messageId, String recipient, Outcome outcome) {}
 }

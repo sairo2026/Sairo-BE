@@ -16,13 +16,24 @@ public interface MailSender {
   }
 
   record MailMessage(
-      String to, String subject, String body, String idempotencyKey, UUID feedbackId) {
+      String to,
+      String subject,
+      String body,
+      String idempotencyKey,
+      UUID feedbackId,
+      String eventCode,
+      Long notificationDeliveryId) {
     public MailMessage(String to, String subject, String body) {
       this(to, subject, body, null);
     }
 
     public MailMessage(String to, String subject, String body, String idempotencyKey) {
       this(to, subject, body, idempotencyKey, null);
+    }
+
+    public MailMessage(
+        String to, String subject, String body, String idempotencyKey, UUID feedbackId) {
+      this(to, subject, body, idempotencyKey, feedbackId, null, null);
     }
   }
 }

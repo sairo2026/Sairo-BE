@@ -25,6 +25,20 @@ SELECT count(*) = 2
                OR has_table_privilege(r.oid, to_regclass(tables.name), 'DELETE')
                    <> (r.rolname = 'sairo_member_runtime')
                OR has_table_privilege(r.oid, to_regclass(tables.name), 'TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+           ))
+       AND NOT EXISTS (
+           SELECT
+           FROM (VALUES ('public.application_mail_feedback', true),
+                        ('public.application_mail_suppression', false)) AS tables(name, is_feedback)
+           WHERE to_regclass(tables.name) IS NOT NULL AND (
+               NOT has_table_privilege(r.oid, to_regclass(tables.name), 'SELECT')
+               OR has_table_privilege(r.oid, to_regclass(tables.name), 'INSERT')
+                   <> (r.rolname = 'sairo_member_runtime' OR tables.is_feedback)
+               OR has_table_privilege(r.oid, to_regclass(tables.name), 'UPDATE')
+                   <> (r.rolname = 'sairo_member_runtime' OR tables.is_feedback)
+               OR has_table_privilege(r.oid, to_regclass(tables.name), 'DELETE')
+                   <> (r.rolname = 'sairo_member_runtime')
+               OR has_table_privilege(r.oid, to_regclass(tables.name), 'TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
            )))
    AND NOT has_database_privilege('public', current_database(), 'CREATE,TEMP')
    AND NOT has_schema_privilege('public', 'public', 'CREATE')

@@ -140,7 +140,10 @@ public class NotificationDeliveryService {
               email.get(),
               row.emailSubject() != null ? row.emailSubject() : subjectOf(row.type()),
               row.emailBody() != null ? row.emailBody() : row.message() + FOOTER,
-              IDEMPOTENCY_PREFIX + row.id()));
+              IDEMPOTENCY_PREFIX + row.id(),
+              null,
+              row.eventCode(),
+              row.id()));
     } catch (RuntimeException e) {
       recordFailure(row, attempt, now, e);
       return;

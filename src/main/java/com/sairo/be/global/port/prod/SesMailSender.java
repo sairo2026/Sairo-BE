@@ -1,7 +1,11 @@
 package com.sairo.be.global.port.prod;
 
+import com.sairo.be.domain.home.service.ApplicationMailFeedbackStore;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender;
+import java.util.UUID;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
@@ -20,6 +24,7 @@ import software.amazon.awssdk.services.sesv2.model.SendEmailRequest;
 import software.amazon.awssdk.services.sesv2.model.SesV2Exception;
 
 @Component
+@Slf4j
 @Profile("prod")
 @ConditionalOnProperty(
     name = "sairo.delivery.mail.provider",
@@ -30,17 +35,34 @@ class SesMailSender implements MailSender {
   private final String from;
   private final String configurationSet;
   private final HtmlMailRenderer htmlRenderer;
+  private final boolean applicationFeedbackEnabled;
+  private final ApplicationMailFeedbackStore applicationFeedback;
 
+  @Autowired
   SesMailSender(
       SesV2Client client,
       @Value("${sairo.delivery.mail.from}") String from,
       @Value("${sairo.delivery.mail.from-name:사이로(SAIRO)}") String fromName,
       @Value("${sairo.delivery.mail.ses-configuration-set:}") String configurationSet,
-      HtmlMailRenderer htmlRenderer) {
+      HtmlMailRenderer htmlRenderer,
+      @Value("${sairo.delivery.mail.application-feedback.enabled:false}")
+          boolean applicationFeedbackEnabled,
+      ApplicationMailFeedbackStore applicationFeedback) {
     this.client = client;
     this.htmlRenderer = htmlRenderer;
     this.from = MailFromFormatter.asciiDisplay(from, fromName);
     this.configurationSet = configurationSet == null ? "" : configurationSet.strip();
+    this.applicationFeedbackEnabled = applicationFeedbackEnabled;
+    this.applicationFeedback = applicationFeedback;
+  }
+
+  SesMailSender(
+      SesV2Client client,
+      String from,
+      String fromName,
+      String configurationSet,
+      HtmlMailRenderer htmlRenderer) {
+    this(client, from, fromName, configurationSet, htmlRenderer, false, null);
   }
 
   @Override
@@ -50,16 +72,52 @@ class SesMailSender implements MailSender {
 
   @Override
   public String sendTracked(MailMessage message) {
-    SendEmailRequest request = request(message);
+    UUID applicationId = reserveApplicationMail(message);
+    SendEmailRequest request = request(message, applicationId);
     try {
       var response = client.sendEmail(request);
-      return response == null ? null : response.messageId();
+      String messageId = response == null ? null : response.messageId();
+      completeApplicationMail(applicationId, messageId, true, false);
+      return messageId;
     } catch (SdkException e) {
-      throw classify(e);
+      MailDeliveryException error = classify(e);
+      completeApplicationMail(applicationId, null, false, error.outcomeUnknown());
+      throw error;
     }
   }
 
   SendEmailRequest request(MailMessage message) {
+    return request(message, null);
+  }
+
+  private UUID reserveApplicationMail(MailMessage message) {
+    if (!applicationFeedbackEnabled || message.feedbackId() != null) {
+      return null;
+    }
+    try {
+      return applicationFeedback.reserve(
+          message.to(), message.eventCode(), message.notificationDeliveryId());
+    } catch (MailDeliveryException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      log.warn("메일 피드백 사전 기록 실패 유형={}", e.getClass().getSimpleName());
+      throw new MailDeliveryException(false, false, true, "APPLICATION_FEEDBACK_UNAVAILABLE");
+    }
+  }
+
+  private void completeApplicationMail(
+      UUID id, String providerMessageId, boolean submitted, boolean unknown) {
+    if (id == null) {
+      return;
+    }
+    try {
+      applicationFeedback.complete(id, providerMessageId, submitted, unknown);
+    } catch (RuntimeException e) {
+      log.warn("메일 피드백 결과 기록 실패 유형={}", e.getClass().getSimpleName());
+    }
+  }
+
+  private SendEmailRequest request(MailMessage message, UUID applicationId) {
     SendEmailRequest.Builder builder =
         SendEmailRequest.builder()
             .fromEmailAddress(from)
@@ -93,6 +151,12 @@ class SesMailSender implements MailSender {
           MessageTag.builder()
               .name("sairo-guest-feedback")
               .value(message.feedbackId().toString())
+              .build());
+    } else if (applicationId != null) {
+      builder.emailTags(
+          MessageTag.builder()
+              .name("sairo-application-feedback")
+              .value(applicationId.toString())
               .build());
     }
     return builder.build();
