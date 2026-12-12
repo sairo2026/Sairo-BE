@@ -232,6 +232,38 @@ class PurchaseConsentIntegrationTest extends BillingIntegrationTestBase {
   }
 
   @Test
+  void 인증된_로그인_이메일이_없으면_동의를_거절하고_이미_저장된_동의의_재전송은_통과시킨다() throws Exception {
+    TestData.Staff owner = trialOwner(Instant.now().plus(40, ChronoUnit.DAYS));
+    Cookie cookie = cookieOf(owner);
+    JsonNode preview = preview(cookie);
+    String body = consentBody(preview);
+
+    jdbcTemplate.update(
+        "UPDATE app_user SET email_verified_at = NULL WHERE id = ?", owner.user().getId());
+    assertError(
+        mockMvc.perform(
+            postRequest(CONSENT_URL, body)
+                .apply(cookie)
+                .header("Idempotency-Key", "gate-purchase")),
+        ErrorCode.VERIFIED_EMAIL_REQUIRED);
+    assertNoConsentSaved();
+
+    jdbcTemplate.update(
+        "UPDATE app_user SET email_verified_at = now() WHERE id = ?", owner.user().getId());
+    mockMvc
+        .perform(
+            postRequest(CONSENT_URL, body).apply(cookie).header("Idempotency-Key", "gate-purchase"))
+        .andExpect(status().isOk());
+
+    jdbcTemplate.update(
+        "UPDATE app_user SET email_verified_at = NULL WHERE id = ?", owner.user().getId());
+    mockMvc
+        .perform(
+            postRequest(CONSENT_URL, body).apply(cookie).header("Idempotency-Key", "gate-purchase"))
+        .andExpect(status().isOk());
+  }
+
+  @Test
   void 동의를_저장하면_동의_이벤트와_구매_동의_행을_함께_만들고_구독_버전을_올린다() throws Exception {
     TestData.Staff owner = trialOwner(Instant.now().plus(40, ChronoUnit.DAYS));
     Cookie cookie = cookieOf(owner);

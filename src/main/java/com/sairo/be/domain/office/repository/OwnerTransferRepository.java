@@ -12,6 +12,8 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class OwnerTransferRepository {
 
+  public static final java.time.Duration ACCEPT_WINDOW = java.time.Duration.ofDays(7);
+
   public record Row(
       long id,
       long officeId,
@@ -88,7 +90,7 @@ public class OwnerTransferRepository {
         .param("from", fromMembershipId)
         .param("to", toMembershipId)
         .param("requested", Timestamp.from(requestedAt))
-        .param("deadline", Timestamp.from(requestedAt.plus(java.time.Duration.ofDays(7))))
+        .param("deadline", Timestamp.from(requestedAt.plus(ACCEPT_WINDOW)))
         .query(Long.class)
         .single();
   }

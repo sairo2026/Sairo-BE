@@ -144,7 +144,11 @@ public class MembershipController {
     return decisionService.reject(principal, membershipId, request.reason());
   }
 
-  @Operation(summary = "구성원 초대", description = "사이로에 가입된 계정의 이메일로 대기 소속을 만들고 안내 메일을 보낸다.")
+  @Operation(
+      summary = "구성원 초대",
+      description =
+          "사이로에 가입된 계정의 이메일로 대기 소속을 만들고 안내 메일을 보낸다. 메일은 저장 후 발송하므로 발송에 실패하면 초대는 저장된 채 503(EMAIL_DELIVERY_UNAVAILABLE)을"
+              + " 돌려주며, 이때는 재발송을 사용한다.")
   @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/offices/current/memberships/invite")
   @RequiresAccess(AccessPermission.OWNER)
@@ -163,7 +167,10 @@ public class MembershipController {
     return decisionService.cancelInvitation(principal, membershipId);
   }
 
-  @Operation(summary = "초대 재발송", description = "만료 시각을 새로 7일로 갱신하고 안내 메일을 다시 보낸다.")
+  @Operation(
+      summary = "초대 재발송",
+      description =
+          "만료 시각을 새로 7일로 갱신하고 안내 메일을 다시 보낸다. 발송에 실패하면 갱신은 저장된 채 503(EMAIL_DELIVERY_UNAVAILABLE)을 돌려준다.")
   @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/memberships/{membershipId}/invitation/resend")
   @RequiresAccess(AccessPermission.OWNER)

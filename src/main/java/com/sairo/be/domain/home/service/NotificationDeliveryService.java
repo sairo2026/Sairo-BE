@@ -1,5 +1,6 @@
 package com.sairo.be.domain.home.service;
 
+import com.sairo.be.domain.home.entity.NotificationDeliveryCodes;
 import com.sairo.be.domain.home.entity.NotificationType;
 import com.sairo.be.domain.home.repository.NotificationDeliveryRepository;
 import com.sairo.be.domain.home.repository.NotificationDeliveryRepository.DueRow;
@@ -21,7 +22,9 @@ import org.springframework.stereotype.Service;
 
 /**
  * 알림의 이메일 전달을 맡는다. 전달 대기 행을 잡아 한 건씩 보내고 일시 실패는 5분, 30분, 2시간 뒤에 다시 시도하며 재시도해도 소용없는 거절은 바로 실패로 끝낸다. 세
- * 번의 재시도가 모두 실패하면 전달 포기로 두고 시스템 작업 실패 행을 남긴다. 전달 완료는 공급자가 발송 요청을 받아들였다는 뜻이며 수신 확인이 아니다.
+ * 번의 재시도가 모두 실패하면 전달 포기로 두고 시스템 작업 실패 행을 남긴다. 전달 완료는 공급자가 발송 요청을 받아들였다는 뜻이며 수신 확인이 아니다. 인증된 로그인
+ * 이메일이 없거나 수신 자격을 잃었으면 보내지 않고 사유 코드로 남긴다. 공급자 응답을 받지 못했고 멱등 키를 지원하지 않으면 같은 메일이 두 번 나갈 수 있어 다시 보내지
+ * 않고 확인 불가로 끝낸다.
  */
 @Profile("!migrate")
 @Service
@@ -100,12 +103,35 @@ public class NotificationDeliveryService {
         && row.eventCode() != null
         && NotificationEmailFreshness.isStale(
             row.eventCode(), repository.subscriptionState(row.officeId()))) {
-      repository.markTerminal(row.id(), "FAILED", row.attemptCount(), now, "SUPERSEDED");
+      repository.markTerminal(
+          row.id(), "FAILED", row.attemptCount(), now, NotificationDeliveryCodes.SUPERSEDED);
+      return;
+    }
+    if (repository.recipientLostAuthority(
+        row.recipientUserId(), row.officeId(), ownerOnly(row.type()))) {
+      repository.markTerminal(
+          row.id(), "FAILED", attempt, now, NotificationDeliveryCodes.RECIPIENT_NOT_AUTHORIZED);
       return;
     }
     Optional<String> email = repository.recipientEmail(row.recipientUserId());
     if (email.isEmpty() || email.get().isBlank()) {
-      repository.markTerminal(row.id(), "FAILED", attempt, now, "NO_RECIPIENT_EMAIL");
+      String reason = repository.emailBlockReason(row.recipientUserId());
+      repository.markTerminal(
+          row.id(),
+          "FAILED",
+          attempt,
+          now,
+          reason == null ? NotificationDeliveryCodes.NO_RECIPIENT_EMAIL : reason);
+      return;
+    }
+    if (NotificationDeliveryCodes.SEND_IN_PROGRESS.equals(row.previousErrorCode())
+        && !mailSender.supportsIdempotency()) {
+      markOutcomeUnknown(row, attempt, now);
+      return;
+    }
+    if (!repository.markSending(
+        row.id(), now.plus(NotificationDeliveryRepository.CLAIM_LEASE), now)) {
+      log.warn("알림 이메일 임대를 잃어 발송을 건너뜀 deliveryId={}", row.id());
       return;
     }
     try {
@@ -122,13 +148,30 @@ public class NotificationDeliveryService {
     repository.markDelivered(row.id(), attempt, now);
   }
 
+  private static boolean ownerOnly(String type) {
+    return !NotificationType.OWNER_TRANSFER.name().equals(type);
+  }
+
+  private void markOutcomeUnknown(DueRow row, int attempt, Instant now) {
+    log.warn("알림 이메일 발송 결과 확인 불가 deliveryId={} attempt={}", row.id(), attempt);
+    repository.markTerminal(
+        row.id(), "ABANDONED", attempt, now, NotificationDeliveryCodes.OUTCOME_UNKNOWN);
+    repository.recordAbandoned(row.id(), now, "DELIVERY_OUTCOME_UNKNOWN");
+  }
+
   private void recordFailure(DueRow row, int attempt, Instant now, RuntimeException e) {
     log.warn("알림 이메일 전달 실패 deliveryId={} attempt={}", row.id(), attempt);
     String code = errorCode(e);
-    if (e instanceof MailDeliveryException delivery && delivery.isPermanent()) {
-      repository.markTerminal(row.id(), "FAILED", attempt, now, code);
-      repository.recordAbandoned(row.id(), now, "DELIVERY_REJECTED");
-      return;
+    if (e instanceof MailDeliveryException delivery) {
+      if (delivery.isPermanent()) {
+        repository.markTerminal(row.id(), "FAILED", attempt, now, code);
+        repository.recordAbandoned(row.id(), now, "DELIVERY_REJECTED");
+        return;
+      }
+      if (delivery.outcomeUnknown() && !mailSender.supportsIdempotency()) {
+        markOutcomeUnknown(row, attempt, now);
+        return;
+      }
     }
     Optional<Duration> delay = delayAfterFailure(attempt);
     if (delay.isPresent()) {

@@ -53,6 +53,13 @@ import tools.jackson.databind.JsonNode;
 @IntegrationTest
 class LaunchScenarioBillingIntegrationTest extends OpsConsoleTestBase {
 
+  @Override
+  protected TestData.Staff staff(OfficeMembershipRole role) {
+    TestData.Staff staff = super.staff(role);
+    verifyEmail(staff.user().getId());
+    return staff;
+  }
+
   private static final String CURRENT = "/api/subscriptions/current";
   private static final String KEY_SESSION = "/api/subscriptions/billing-key/session";
   private static final String KEY = "/api/subscriptions/billing-key";
