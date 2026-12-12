@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.billing.service.BillingNoticeDispatcher;
+import com.sairo.be.domain.home.repository.NotificationDeliveryRepository;
 import com.sairo.be.domain.home.service.NotificationDeliveryService;
 import com.sairo.be.domain.office.entity.Office;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -34,6 +35,7 @@ class NotificationEmailRecipientIntegrationTest extends AuthIntegrationTestBase 
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
   @Autowired private NotificationPublisher publisher;
   @Autowired private NotificationDeliveryService deliveryService;
+  @Autowired private NotificationDeliveryRepository deliveryRepository;
   @Autowired private BillingNoticeDispatcher dispatcher;
 
   private TestData data;
@@ -212,6 +214,33 @@ class NotificationEmailRecipientIntegrationTest extends AuthIntegrationTestBase 
     deliveryService.deliverDue();
 
     assertThat(delivery()).containsEntry("last_error_code", null);
+  }
+
+  @Test
+  void 이전_임대_작업자는_새_임대로_넘어간_발송_결과를_덮어쓸_수_없다() {
+    verifiedOwner();
+    publishPaymentNotice();
+    Instant first = Instant.now().plusSeconds(1);
+    Instant next = first.plus(NotificationDeliveryRepository.CLAIM_LEASE).plusSeconds(1);
+    long id = deliveryRepository.claimDue(first, 1).getFirst().id();
+    assertThat(
+            deliveryRepository.markSending(
+                id, first.plus(NotificationDeliveryRepository.CLAIM_LEASE), first))
+        .isTrue();
+    assertThat(deliveryRepository.claimDue(next, 1).getFirst().id()).isEqualTo(id);
+
+    deliveryRepository.markDelivered(id, 1, first);
+    deliveryRepository.markRetry(id, 1, first, first.plusSeconds(15), "OLD");
+    assertThat(deliveryRepository.markTerminal(id, "FAILED", 1, first, "OLD")).isFalse();
+    assertThat(delivery())
+        .containsEntry("status", "PENDING")
+        .containsEntry("last_error_code", "SEND_IN_PROGRESS");
+
+    assertThat(deliveryRepository.markTerminal(id, "ABANDONED", 1, next, "OUTCOME_UNKNOWN"))
+        .isTrue();
+    assertThat(delivery())
+        .containsEntry("status", "ABANDONED")
+        .containsEntry("last_error_code", "OUTCOME_UNKNOWN");
   }
 
   @Test
