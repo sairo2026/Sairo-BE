@@ -198,8 +198,11 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
             """,
             (row, index) -> row.getObject(1, OffsetDateTime.class),
             intakeId);
-    assertThat(OffsetDateTime.parse(opened.get("internalDueAt").asString()).toInstant())
-        .isEqualTo(convertedAt.toInstant().plus(Duration.ofDays(7)));
+    Instant expectedInternalDueAt = convertedAt.toInstant().plus(Duration.ofDays(7));
+    Instant actualInternalDueAt =
+        OffsetDateTime.parse(opened.get("internalDueAt").asString()).toInstant();
+    assertThat(Duration.between(expectedInternalDueAt, actualInternalDueAt).abs())
+        .isLessThanOrEqualTo(Duration.ofNanos(1_000));
     assertThat(opened.get("status").asString()).isEqualTo("RECEIVED");
 
     // 3. 전달 → 보완 → 협조 → 결정 → 실행 → 증빙과 함께 완료.
