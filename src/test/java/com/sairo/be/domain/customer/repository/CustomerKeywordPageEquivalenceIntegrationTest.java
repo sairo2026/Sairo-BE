@@ -54,7 +54,7 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
     List<ListSort> sorts =
         Arrays.asList(null, new ListSort("c.name", true), new ListSort("c.created_at", false));
     int nonEmpty = 0;
-    for (String keyword : List.of("대상", "병합", "0001", "10", "x10", "010", "없는검색어")) {
+    for (String keyword : List.of("대상", "병합", "0001", "10", "x10", "010", "x1", "없는검색어")) {
       for (String role : Arrays.asList(null, "DEMAND", "OWNER", "OCCUPANT", "OTHER")) {
         for (boolean archivedOnly : List.of(false, true)) {
           for (ListSort sort : sorts) {
