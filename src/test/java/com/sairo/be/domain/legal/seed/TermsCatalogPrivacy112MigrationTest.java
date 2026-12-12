@@ -41,7 +41,7 @@ class TermsCatalogPrivacy112MigrationTest extends AuthIntegrationTestBase {
       "db/migration/V79__add_terms_catalog_privacy_1_1_2.sql";
 
   private static final String FRONTEND_HASH =
-      "82cd25daa6d9cd244fde7205b8a4d3d21178ff61186f7e921a23a011b4998336";
+      "d487034ab5325a256672c7f1f54c47eae20c3b59f47f904e25d1940bc283535b";
   private static final String PRIVACY_1_1_1_HASH =
       "3422afb570e7775a61ef15977d444163e5c8ced1da773519f5e292dc4063c162";
   private static final String PRIVACY_1_1_HASH =

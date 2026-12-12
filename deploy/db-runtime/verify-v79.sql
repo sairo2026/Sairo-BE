@@ -6,7 +6,7 @@ BEGIN
     ) OR NOT EXISTS (
         SELECT FROM public.terms_catalog
         WHERE terms_code = 'PRIVACY' AND terms_version = '1.1.2'
-          AND content_hash = '82cd25daa6d9cd244fde7205b8a4d3d21178ff61186f7e921a23a011b4998336'
+          AND content_hash = 'd487034ab5325a256672c7f1f54c47eae20c3b59f47f904e25d1940bc283535b'
     ) THEN
         RAISE EXCEPTION 'V79 privacy 1.1.2 terms catalog row is missing or has an unexpected hash';
     END IF;
