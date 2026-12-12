@@ -223,6 +223,51 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
         ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
   }
 
+  @Test
+  void 제한_중_기존_연락처_정정과_삭제는_허용하고_새_연락처_저장은_막는다() throws Exception {
+    var owner = approvedStaff("now() - interval '100 days'");
+    Cookie cookie = cookieOf(owner);
+    long id = createCustomer(cookie, "정정 시험", "010-7777-0191", owner.membership().getId());
+    String path = "/api/customers/" + id;
+    mockMvc
+        .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookie))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(jsonPostAs(URL + "/withdrawals", "{\"purposeCodes\":[\"SERVICE_INFRA\"]}", cookie))
+        .andExpect(status().isOk());
+
+    assertError(
+            mockMvc.perform(
+                jsonPatchAs(
+                    path, "{\"email\":\"new@example.invalid\"}", cookie, customerVersion(id))),
+            ErrorCode.SUBPROCESSING_CONSENT_REQUIRED)
+        .andExpect(jsonPath("$.restrictedKind").value("CUSTOMER_DATA_SAVE"));
+    mockMvc
+        .perform(jsonPatchAs(path, "{\"phone\":\"010-7777-0192\"}", cookie, customerVersion(id)))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(jsonPatchAs(path, "{\"phone\":null}", cookie, customerVersion(id)))
+        .andExpect(status().isOk());
+    assertThat(jdbcTemplate.queryForMap("SELECT phone, email FROM customer WHERE id = ?", id))
+        .containsEntry("phone", null)
+        .containsEntry("email", null);
+  }
+
+  @Test
+  void 필수_동의_문서가_없어도_신규_사무소_제한을_유지한다() throws Exception {
+    var owner = approvedStaff("now()");
+    jdbcTemplate.update("DELETE FROM policy_document WHERE doc_type = 'SUBPROCESSORS'");
+    Cookie cookie = cookieOf(owner);
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/customers",
+                customerBody("제한 시험", null, owner.membership().getId(), ""),
+                cookie)),
+        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+    mockMvc.perform(authedGet("/api/customers", cookie)).andExpect(status().isOk());
+  }
+
   private record Endpoint(String method, String path) {}
 
   private static final java.util.List<Endpoint> RESTRICTED =

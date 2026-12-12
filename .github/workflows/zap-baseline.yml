@@ -30,17 +30,20 @@ jobs:
           fi
 
       - name: Run ZAP baseline scan
+        id: scan
         env:
           TARGET: ${{ inputs.target }}
         run: |
-          set -uo pipefail
-          mkdir -p "$PWD/zap-out" && chmod 777 "$PWD/zap-out"
+          set -euo pipefail
+          mkdir -p "$PWD/zap-out"
+          chmod 777 "$PWD/zap-out"
           docker run --rm -v "$PWD/zap-out:/zap/wrk:rw" \
             ghcr.io/zaproxy/zaproxy@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c \
             zap-baseline.py -t "$TARGET" -r report.html -J report.json -I -m 3
-          echo "zap exit: $?"
+          test -s "$PWD/zap-out/report.json"
 
       - name: Upload report
+        if: always() && steps.scan.outcome != 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zap-baseline-report
