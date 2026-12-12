@@ -318,6 +318,7 @@ public class LaunchPaidPromotionService {
         || (statementV2 && !acknowledged(request.refundTermsAcknowledged()))) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     return idempotency.execute(
         owner,
         CONTRACT_OPERATION,
@@ -550,6 +551,7 @@ public class LaunchPaidPromotionService {
     if (request == null || request.contractId() == null || !request.confirmed()) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     return idempotency.execute(
         owner,
         CONSENT_OPERATION,

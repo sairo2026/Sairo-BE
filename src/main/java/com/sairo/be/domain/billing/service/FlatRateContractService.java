@@ -120,6 +120,7 @@ public class FlatRateContractService {
     if (request == null || request.quoteId() == null || !request.confirmed()) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     return idempotency.execute(
         owner,
         OPERATION,

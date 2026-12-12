@@ -111,6 +111,13 @@ import tools.jackson.databind.ObjectMapper;
 @Import(LaunchPaidPromotionIntegrationTest.OffsetClockConfig.class)
 class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
+  @Override
+  protected TestData.Staff staff(OfficeMembershipRole role) {
+    TestData.Staff staff = super.staff(role);
+    verifyEmail(staff.user().getId());
+    return staff;
+  }
+
   static final class OffsetClock extends Clock {
     private volatile Duration offset = Duration.ZERO;
 

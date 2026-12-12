@@ -155,4 +155,27 @@ class TermsEffectiveNoticeServiceTest {
     assertThat(TermsEffectiveNoticeService.message(terms("TOS", true)))
         .contains("시행 후 첫 로그인 때 변경 내용을 확인하고 동의해 주세요");
   }
+
+  @Test
+  void 같은_시행일의_게시_시점_안내를_이미_보냈으면_시행_전_안내를_다시_보내지_않는다() {
+    when(repository.upcomingTerms(NOW, EFFECTIVE)).thenReturn(List.of(terms("TOS", false)));
+    when(repository.termsChangeNoticeSent("TOS", EFFECTIVE)).thenReturn(true);
+
+    service.sendDue(NOW);
+
+    verify(jobRunService, never()).runOnce(any(), any(), any(), any(), any());
+    verify(publisher, never()).publish(any());
+  }
+
+  @Test
+  void 구독_구매_약관은_게시_시점_안내와_무관하게_시행_전_안내를_보낸다() {
+    when(repository.upcomingTerms(NOW, EFFECTIVE))
+        .thenReturn(List.of(terms("SUBSCRIPTION_PURCHASE", true)));
+    when(repository.termsChangeNoticeSent("SUBSCRIPTION_PURCHASE", EFFECTIVE)).thenReturn(true);
+    when(repository.officeIdsWithOpenSubscription()).thenReturn(List.of(3L));
+
+    service.sendDue(NOW);
+
+    verify(publisher).publishToOwners(eq(3L), any());
+  }
 }

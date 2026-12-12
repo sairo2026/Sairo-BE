@@ -340,7 +340,7 @@ public enum BillingNoticeTemplate {
 
   public static final String COMMON_FOOTER =
       """
-      보낸 곳 사이로(SAIRO) 대표 김태환 / 사업자등록번호 704-16-02872 / 문의 {지원 이메일}
+      보낸 곳 {발신자 정보}
       이 메일은 서비스 이용에 필요한 안내입니다.
       """;
 

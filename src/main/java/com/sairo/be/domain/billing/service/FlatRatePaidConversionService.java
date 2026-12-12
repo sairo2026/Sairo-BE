@@ -207,6 +207,7 @@ public class FlatRatePaidConversionService {
     if (request == null || request.contractId() == null || !request.confirmed()) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     return idempotency.execute(
         owner,
         OPERATION,
