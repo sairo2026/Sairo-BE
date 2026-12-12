@@ -377,6 +377,12 @@ LAUNCH_ENV_LINES=$(jq -er '
     if .[$key] == null then false
     elif (.[$key] | type) == "boolean" then .[$key]
     else error($key + " must be a boolean") end;
+  def statement_version($key):
+    if .[$key] == null then "V1"
+    elif .[$key] == "V2" and (allowed("refundSubscriptionEndEnabled") | not)
+    then error("launchPaidPromotionStatementVersion V2 requires refundSubscriptionEndEnabled")
+    elif (.[$key] | type) == "string" and (.[$key] == "V1" or .[$key] == "V2") then .[$key]
+    else error($key + " must be V1 or V2") end;
   def promotion_available_at:
     if .launchPromotionServiceAvailableAt == null then ""
     elif (.launchPromotionServiceAvailableAt | type) == "string"
@@ -445,6 +451,7 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_BILLING_REFUND_SUBSCRIPTION_END_ENABLED=\(allowed("refundSubscriptionEndEnabled"))",
   "SAIRO_BILLING_INTERNAL_TEST_OFFICE_CLASSIFIABLE_IDS=\(test_office_ids("internalTestOfficeClassifiableIds"))",
   "SAIRO_BILLING_LAUNCH_CONVERSION_NOTICE_ENABLED=\(allowed("launchConversionNoticeEnabled"))",
+  "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_STATEMENT_VERSION=\(statement_version("launchPaidPromotionStatementVersion"))",
   "SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=\(promotion_available_at)"
 ' <<<"${APP_SECRETS_JSON}")
 SAIRO_DB_RUNTIME_SPLIT=$(jq -r '
