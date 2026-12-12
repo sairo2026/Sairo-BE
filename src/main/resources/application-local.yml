@@ -24,3 +24,7 @@ sairo:
     office-admission: ${SAIRO_LAUNCH_OFFICE_ADMISSION:true}
     customer-intake: ${SAIRO_LAUNCH_CUSTOMER_INTAKE:true}
     customer-email-verification: ${SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION:true}
+  privacy:
+    subprocessing-consent:
+      enabled: ${SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED:true}
+      customer-email-gate: ${SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE:false}

@@ -2,6 +2,7 @@ package com.sairo.be.domain.visit.service;
 
 import com.sairo.be.domain.customer.entity.Customer;
 import com.sairo.be.domain.customer.repository.CustomerRepository;
+import com.sairo.be.domain.legal.service.OfficeSubprocessingGate;
 import com.sairo.be.domain.visit.dto.response.ConfirmedScheduleResponses.PublicConfirmedVisitResponse;
 import com.sairo.be.domain.visit.dto.response.CustomerAvailableTimesResponse;
 import com.sairo.be.domain.visit.dto.response.PublicVisitLinkResponse;
@@ -132,6 +133,7 @@ public class CustomerVisitPortalService {
   private final SecurityProperties properties;
   private final Clock clock;
   private final LaunchAccess launchAccess;
+  private final OfficeSubprocessingGate subprocessingGate;
 
   public CustomerVisitPortalService(
       PublicLinkResolver resolver,
@@ -154,7 +156,8 @@ public class CustomerVisitPortalService {
       PublicLinkTokenGenerator linkTokens,
       SecurityProperties properties,
       Clock clock,
-      LaunchAccess launchAccess) {
+      LaunchAccess launchAccess,
+      OfficeSubprocessingGate subprocessingGate) {
     this.resolver = resolver;
     this.coordinations = coordinations;
     this.links = links;
@@ -176,12 +179,14 @@ public class CustomerVisitPortalService {
     this.properties = properties;
     this.clock = clock;
     this.launchAccess = launchAccess;
+    this.subprocessingGate = subprocessingGate;
   }
 
   public SendResult sendCode(String linkToken, String clientIp) {
     launchAccess.require(Feature.CUSTOMER_EMAIL_VERIFICATION);
     Scope scope = scope(linkToken, clientIp, true);
     if (scope.email() == null) throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
+    subprocessingGate.requireCustomerEmail(scope.officeId());
     rateLimiter.hit(SEND_IP, clientIp);
     String recipientKey = scope.officeId() + ":" + scope.customerId();
     rateLimiter.hit(SEND_INTERVAL, recipientKey);
@@ -200,6 +205,7 @@ public class CustomerVisitPortalService {
                 "issuedAt", String.valueOf(clock.instant().getEpochSecond())));
     redis.expire(key, CODE_TTL);
     try {
+      subprocessingGate.requireCustomerEmail(scope.officeId());
       mail.send(
           new MailSender.MailMessage(
               scope.email(),

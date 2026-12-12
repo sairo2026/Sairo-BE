@@ -692,6 +692,59 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertNotIn("fakeKey", result.stdout + result.stderr)
                 self.assertNotIn("up -d api", self.docker_log())
 
+    def test_privacy_subprocessing_controls_default_to_closed(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED=false", lines)
+        self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE=false", lines)
+        self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_GRACE_ENDS_ON=", lines)
+        self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_EFFECTIVE_ON=", lines)
+        self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_POST_GRACE_POLICY=UNDECIDED", lines)
+
+    def test_privacy_subprocessing_controls_are_delivered_when_configured(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {
+                **APP_SECRETS,
+                "privacySubprocessingConsentEnabled": True,
+                "privacySubprocessingCustomerEmailGate": True,
+                "privacySubprocessingGraceEndsOn": "2027-01-31",
+                "privacySubprocessingEffectiveOn": "2027-01-01",
+                "privacySubprocessingPostGracePolicy": "RESTRICT_NEW_CUSTOMER_DATA_WRITES",
+            },
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED=true", lines)
+        self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE=true", lines)
+        self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_GRACE_ENDS_ON=2027-01-31", lines)
+        self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_EFFECTIVE_ON=2027-01-01", lines)
+        self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_POST_GRACE_POLICY=RESTRICT_NEW_CUSTOMER_DATA_WRITES", lines)
+
+    def test_privacy_subprocessing_controls_reject_malformed_values(self):
+        for key, value in (
+            ("privacySubprocessingConsentEnabled", "yes"),
+            ("privacySubprocessingGraceEndsOn", "2027/01/31"),
+            ("privacySubprocessingEffectiveOn", "soon"),
+            ("privacySubprocessingPostGracePolicy", "block"),
+        ):
+            with self.subTest(key=key):
+                self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, key: value})
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(key, result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
+
     def test_new_billing_launch_controls_default_to_closed(self):
         self.set_healthy(NEW_TAG)
 
@@ -2322,6 +2375,69 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.read("minimum-runtime-schema"), "74")
+        self.assertIn("cannot serve the database runtime schema", result.stderr)
+        starts = [line for line in self.docker_lines() if "up -d " in line]
+        self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
+
+    def test_v76_first_deploy_from_a_v74_database_prepares_migrates_and_applies_grants(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("76\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("74\n", encoding="utf-8")
+        (self.stub / "db-check-fail-after-migrate").touch()
+        (self.stub / "reviewed-grant-bundle").touch()
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("minimum-runtime-schema"), "76")
+        self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
+        log = self.docker_log()
+        self.assertLess(log.index("run --rm migrate"), log.index("cp sairo-runtime-grant-fixture:"))
+        self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api"))
+
+    def test_v76_image_can_be_redeployed_once_the_database_is_at_v76(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("76\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("76\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("76\n", encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("minimum-runtime-schema"), "76")
+
+    def test_v74_labelled_image_is_refused_once_the_database_is_at_v76(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("74\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("76\n", encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("exceeds the target runtime coverage", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+
+    def test_rollback_to_a_v74_image_is_refused_after_the_v76_floor_is_recorded(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("76\n", encoding="utf-8")
+        (self.stub / f"runtime-schema-{OLD_TAG}").write_text("74\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("74\n", encoding="utf-8")
+        self.set_healthy(OLD_TAG)
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.read("minimum-runtime-schema"), "76")
         self.assertIn("cannot serve the database runtime schema", result.stderr)
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))

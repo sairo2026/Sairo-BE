@@ -103,6 +103,8 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/offices/current/employment-roster",
           "POST /api/offices/current/memberships/invite",
           "POST /api/offices/current/owner-transfer",
+          "POST /api/offices/current/subprocessing-consent",
+          "POST /api/offices/current/subprocessing-consent/withdrawals",
           "POST /api/owner-transfers/{transferId}/accept",
           "POST /api/owner-transfers/{transferId}/reject",
           "POST /api/owner-transfers/{transferId}/withdraw",
