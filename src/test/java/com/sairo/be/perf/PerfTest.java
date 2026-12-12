@@ -26,6 +26,6 @@ import org.springframework.test.context.TestPropertySource;
       "sairo.migration.import-executor=sync",
       "sairo.support.scan-dispatch=manual",
       "server.address=127.0.0.1",
-      "spring.datasource.hikari.maximum-pool-size=12"
+      "spring.datasource.hikari.maximum-pool-size=${PERF_HIKARI_MAX:12}"
     })
 public @interface PerfTest {}

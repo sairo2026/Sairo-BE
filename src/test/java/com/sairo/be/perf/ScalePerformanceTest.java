@@ -821,7 +821,13 @@ class ScalePerformanceTest {
           var os =
               ManagementFactory.getPlatformMXBean(com.sun.management.OperatingSystemMXBean.class);
           long cpuBefore = os.getProcessCpuTime();
-          var pool = dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean();
+          var hikari = dataSource.unwrap(HikariDataSource.class);
+          int expectedPoolSize = intEnv("PERF_HIKARI_MAX", 12);
+          if (hikari.getMaximumPoolSize() != expectedPoolSize) {
+            throw new IllegalStateException("격리 부하 시험의 DB 연결 풀 크기가 입력과 다릅니다.");
+          }
+          PerfReport.line("- DB 연결 풀 최대 " + hikari.getMaximumPoolSize() + "개.");
+          var pool = hikari.getHikariPoolMXBean();
           var pendingPeak = new AtomicInteger();
           var activePeak = new AtomicInteger();
           var sampler = Executors.newSingleThreadScheduledExecutor();
