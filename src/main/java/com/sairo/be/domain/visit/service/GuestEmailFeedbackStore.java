@@ -152,6 +152,13 @@ public class GuestEmailFeedbackStore {
         .update();
   }
 
+  @Transactional(timeout = 15)
+  public void recordFromQueue(Runnable writeFeedback) {
+    jdbc.sql("SET LOCAL lock_timeout = '2500ms'").update();
+    jdbc.sql("SET LOCAL statement_timeout = '5s'").update();
+    writeFeedback.run();
+  }
+
   @Transactional
   public void record(UUID id, String messageId, String recipient, Outcome outcome) {
     String match = id == null ? "d.message_hash = :messageHash" : "d.id = :id";

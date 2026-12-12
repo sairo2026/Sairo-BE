@@ -13,6 +13,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -27,6 +28,38 @@ class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
   @DynamicPropertySource
   static void enableTracking(DynamicPropertyRegistry registry) {
     registry.add("sairo.delivery.mail.feedback.enabled", () -> true);
+  }
+
+  @Test
+  void queueFeedbackUsesLocalTimeoutsAndRollsBackTheWholeMessage() throws Exception {
+    Subject subject = subject();
+    UUID send =
+        store.reserve(subject.office(), subject.customer(), subject.link(), ADDRESS).orElseThrow();
+    store.completeSafely(send, "queue-timeout-test", Outcome.ACCEPTED);
+
+    assertThatThrownBy(
+            () ->
+                store.recordFromQueue(
+                    () -> {
+                      assertThat(jdbcTemplate.queryForObject("SHOW lock_timeout", String.class))
+                          .isEqualTo("2500ms");
+                      assertThat(
+                              jdbcTemplate.queryForObject("SHOW statement_timeout", String.class))
+                          .isEqualTo("5s");
+                      store.record(send, "queue-timeout-test", ADDRESS, Outcome.PERMANENT_BOUNCE);
+                      jdbcTemplate.execute("SET LOCAL statement_timeout = '1ms'");
+                      jdbcTemplate.execute("SELECT pg_sleep(0.1)");
+                    }))
+        .isInstanceOf(DataAccessException.class);
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM guest_email_suppression", Long.class))
+        .isZero();
+
+    store.recordFromQueue(
+        () -> store.record(send, "queue-timeout-test", ADDRESS, Outcome.PERMANENT_BOUNCE));
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM guest_email_suppression", Long.class))
+        .isEqualTo(1);
   }
 
   @Test

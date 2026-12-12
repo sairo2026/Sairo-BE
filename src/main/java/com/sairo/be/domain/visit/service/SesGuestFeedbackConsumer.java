@@ -127,9 +127,17 @@ class SesGuestFeedbackConsumer {
     }
     for (Message message : messages) {
       try {
-        for (Feedback feedback : parse(mapper, topic, message.body())) {
-          store.record(
-              feedback.id(), feedback.messageId(), feedback.recipient(), feedback.outcome());
+        List<Feedback> events = parse(mapper, topic, message.body());
+        if (!events.isEmpty()) {
+          store.recordFromQueue(
+              () ->
+                  events.forEach(
+                      feedback ->
+                          store.record(
+                              feedback.id(),
+                              feedback.messageId(),
+                              feedback.recipient(),
+                              feedback.outcome())));
         }
         sqs.deleteMessage(
             request -> request.queueUrl(queue).receiptHandle(message.receiptHandle()));
