@@ -1,6 +1,6 @@
 """사무소가 선택한 폴더의 스캔 작업을 로컬에서 접수하고 페이지별 검수 자료를 만든다."""
 from collections import Counter
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 import argparse
 import atexit
 import hashlib
@@ -11,6 +11,7 @@ import queue
 import threading
 import shutil
 import sqlite3
+import stat
 import subprocess
 import tempfile
 import time
@@ -31,9 +32,32 @@ Image.MAX_IMAGE_PIXELS = 25_000_000
 warnings.filterwarnings("error", category=Image.DecompressionBombWarning)
 
 
+class WorkspaceLockError(ValueError):
+    pass
+
+
+def linked_file(info):
+    return (
+        stat.S_ISLNK(info.st_mode)
+        or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        or (stat.S_ISREG(info.st_mode) and info.st_nlink != 1)
+    )
+
+
+def check_workspace_file(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if linked_file(info) or not stat.S_ISREG(info.st_mode):
+        raise WorkspaceLockError(f"작업 폴더의 {path.name} 항목은 독립된 일반 파일이어야 합니다.")
+
+
 def initialize(database):
     if not database.parent.is_dir():
         raise ValueError("작업 DB의 기존 상위 폴더를 지정하세요.")
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        check_workspace_file(database.with_name(database.name + suffix))
     conn = sqlite3.connect(database, timeout=5)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
@@ -62,19 +86,14 @@ def initialize(database):
 
 
 def file_info(path):
-    stat = path.stat()
-    return stat.st_size, stat.st_mtime_ns
-
-
-class WorkspaceLockError(ValueError):
-    pass
+    info = path.stat()
+    return info.st_size, info.st_mtime_ns
 
 
 @contextmanager
 def lock_workspace(work):
     lock = work / ".intake.lock"
-    if lock.is_symlink():
-        raise WorkspaceLockError("작업 잠금 파일은 심볼릭 링크일 수 없습니다.")
+    check_workspace_file(lock)
     with lock.open("a+b") as handle:
         try:
             if os.name == "nt":
@@ -394,13 +413,14 @@ def scan_once(conn, source, engine, scratch_root, retry_failed):
     for path in sorted(source.iterdir()):
         suffix = path.suffix.lower()
         try:
-            if path.is_symlink():
+            info = path.lstat()
+            if linked_file(info):
                 outcome = "LINK_SKIPPED"
-            elif path.is_dir():
+            elif stat.S_ISDIR(info.st_mode):
                 outcome = "SUBFOLDER_SKIPPED"
-            elif not path.is_file() or suffix not in INPUT_TYPES:
+            elif not stat.S_ISREG(info.st_mode) or suffix not in INPUT_TYPES:
                 outcome = "UNSUPPORTED_FILE"
-            elif time.time_ns() - path.stat().st_mtime_ns < 2_000_000_000:
+            elif time.time_ns() - info.st_mtime_ns < 2_000_000_000:
                 outcome = "STILL_WRITING"
             else:
                 outcome = consume(conn, path, engine, scratch_root, retry_failed)
@@ -516,7 +536,7 @@ def main():
         review = work / name
         if review.exists() or review.is_symlink():
             parser.error("기존 검수 파일 이름은 사용할 수 없습니다.")
-    with lock_workspace(work), initialize(work / "intake.sqlite3") as conn:
+    with lock_workspace(work), closing(initialize(work / "intake.sqlite3")) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS intake_scope (source_root TEXT PRIMARY KEY)")
         existing = conn.execute("SELECT source_root FROM intake_scope").fetchone()
         if existing is not None and existing["source_root"] != os.path.normcase(str(source)):

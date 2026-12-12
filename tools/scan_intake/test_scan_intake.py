@@ -298,6 +298,33 @@ with intake.lock_workspace(work), intake.initialize(work / 'intake.sqlite3') as 
         self.assertFalse((synced / "intake.sqlite3").exists())
         self.assertEqual(0, self.connection.execute("SELECT count(*) FROM source").fetchone()[0])
 
+    def test_database_and_sidecars_must_be_independent_regular_files(self):
+        database = self.work / "other.sqlite3"
+        fixture = Path(self.root.name) / "fixture"
+        fixture.touch()
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            with self.subTest(suffix=suffix):
+                candidate = database.with_name(database.name + suffix)
+                os.link(fixture, candidate)
+                try:
+                    with patch.object(intake.sqlite3, "connect") as connect:
+                        with self.assertRaises(intake.WorkspaceLockError):
+                            intake.initialize(database)
+                        connect.assert_not_called()
+                finally:
+                    candidate.unlink()
+
+    def test_workspace_locks_and_scan_inputs_reject_linked_files(self):
+        fixture = self.image_file("001.png")
+        lock = self.work / ".intake.lock"
+        os.link(fixture, lock)
+        with self.assertRaises(intake.WorkspaceLockError), intake.lock_workspace(self.work):
+            self.fail("a linked lock file was accepted")
+        self.assertEqual(
+            ({"LINK_SKIPPED": 1}, set()),
+            intake.scan_once(self.connection, self.source, "none", self.work, False),
+        )
+
     def test_replaced_file_never_publishes_pages_from_the_old_checkpoint(self):
         path = self.image_file("001.png")
         old_digest = intake.file_digest(path)
