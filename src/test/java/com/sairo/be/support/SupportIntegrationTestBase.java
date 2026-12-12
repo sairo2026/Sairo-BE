@@ -91,8 +91,15 @@ public abstract class SupportIntegrationTestBase extends ImportIntegrationTestBa
 
   protected JsonNode confirmPayment(Cookie cookie, long requestId, JsonNode order)
       throws Exception {
+    return confirmPayment(cookie, requestId, order, "toss_key_1");
+  }
+
+  protected JsonNode confirmPayment(
+      Cookie cookie, long requestId, JsonNode order, String paymentKey) throws Exception {
     String body =
-        "{\"paymentKey\":\"toss_key_1\",\"orderId\":\""
+        "{\"paymentKey\":\""
+            + paymentKey
+            + "\",\"orderId\":\""
             + order.get("paymentOrderId").asString()
             + "\",\"amount\":"
             + order.get("paymentAmount").longValue()
