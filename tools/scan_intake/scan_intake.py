@@ -532,7 +532,7 @@ def main():
     parser.add_argument("--ocr", choices=("none", "windows-ko", "rapid-ko"), default="none")
     parser.add_argument("--rapid-model-dir", type=Path, help="검증된 RapidOCR 모델을 보관한 로컬 폴더")
     parser.add_argument("--expected-numbered-images", type=int, choices=range(1, MAX_PAGE_COUNT + 1),
-                        metavar="1–1000")
+                        metavar="1-1000")
     parser.add_argument("--watch-seconds", type=int, default=0, help="유한 시간 동안 로컬 폴더 확인")
     parser.add_argument("--retry-failed", action="store_true", help="실패 문서와 OCR 실패 페이지만 다시 처리")
     parser.add_argument("--write-review", metavar="FILE.jsonl",
