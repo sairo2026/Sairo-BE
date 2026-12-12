@@ -584,4 +584,55 @@ class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
         .perform(authedGet(consents(office.token()), null))
         .andExpect(jsonPath("$.purposes[1].state").value("WITHDRAWN"));
   }
+
+  @Test
+  void 동의_기록이_없는_기존_저장_선호도_저장_자료_표시로_알리고_링크_화면에서_철회된다() throws Exception {
+    Office office = office(EMAIL);
+    jdbcTemplate.update(
+        "INSERT INTO customer_visit_preference (office_id, customer_id, preferred_weekdays,"
+            + " preferred_start_time, preferred_end_time, active, retention_until, confirmed_at,"
+            + " updated_at, version) VALUES (?, ?, 'MONDAY', '10:00', '18:00', true,"
+            + " CURRENT_DATE + 30, now(), now(), 1)",
+        office.officeId(),
+        office.customerId());
+
+    mockMvc
+        .perform(authedGet(consents(office.token()), null))
+        .andExpect(jsonPath("$.purposes[0].hasStoredData").value(false))
+        .andExpect(jsonPath("$.purposes[1].state").value("NOT_CONSENTED"))
+        .andExpect(jsonPath("$.purposes[1].hasStoredData").value(true));
+    assertThat(events(office.officeId(), PREFERENCE_PURPOSE)).isEmpty();
+
+    withdraw(office.token(), PREFERENCE_PURPOSE);
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT active FROM customer_visit_preference WHERE customer_id = ?",
+                Boolean.class,
+                office.customerId()))
+        .isFalse();
+    assertThat(events(office.officeId(), PREFERENCE_PURPOSE))
+        .extracting(row -> row.get("event_type"))
+        .containsExactly("WITHDRAWAL");
+    mockMvc
+        .perform(authedGet(consents(office.token()), null))
+        .andExpect(jsonPath("$.purposes[1].state").value("WITHDRAWN"))
+        .andExpect(jsonPath("$.purposes[1].hasStoredData").value(false));
+  }
+
+  @Test
+  void 세션_선호_조회는_선호_동의_문구와_버전을_함께_내린다() throws Exception {
+    Office office = office(EMAIL);
+    record(office.token());
+    Cookie session = verifiedSession(office);
+
+    mockMvc
+        .perform(
+            authedGet("/api/public/customer-visit-links/portal/preferences", null).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.consentCopy.version").value(GuestConsentCopy.PREFERENCE_VERSION))
+        .andExpect(jsonPath("$.consentCopy.status").value("INTERNAL_CONFIRMED"))
+        .andExpect(jsonPath("$.consentCopy.text").value(GuestConsentCopy.PREFERENCE_TEXT))
+        .andExpect(jsonPath("$.consentCopy.sha256").value(GuestConsentCopy.PREFERENCE_SHA256));
+  }
 }

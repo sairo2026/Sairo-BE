@@ -5,6 +5,7 @@ import com.sairo.be.domain.customer.repository.CustomerRepository;
 import com.sairo.be.domain.legal.service.OfficeSubprocessingGate;
 import com.sairo.be.domain.visit.dto.response.ConfirmedScheduleResponses.PublicConfirmedVisitResponse;
 import com.sairo.be.domain.visit.dto.response.CustomerAvailableTimesResponse;
+import com.sairo.be.domain.visit.dto.response.GuestConsentResponses;
 import com.sairo.be.domain.visit.dto.response.PublicVisitLinkResponse;
 import com.sairo.be.domain.visit.entity.ConsentGuestNoticeAck;
 import com.sairo.be.domain.visit.entity.CustomerVisitPreference;
@@ -92,7 +93,8 @@ public class CustomerVisitPortalService {
       String noticeVersion,
       String preferenceDisclosureVersion,
       String preferenceDisclosureText,
-      String sessionBinding) {}
+      String sessionBinding,
+      GuestConsentResponses.Copy consentCopy) {}
 
   private record Scope(Long officeId, Long customerId, String email, Long linkId) {}
 
@@ -357,7 +359,8 @@ public class CustomerVisitPortalService {
                     noticeProvider.current().noticeVersion(),
                     PREFERENCE_DISCLOSURE_VERSION,
                     CustomerPreferenceNotice.TEXT,
-                    sessionBinding(sessionToken)));
+                    sessionBinding(sessionToken),
+                    preferenceConsentCopy()));
   }
 
   @Transactional
@@ -466,7 +469,8 @@ public class CustomerVisitPortalService {
           noticeProvider.current().noticeVersion(),
           PREFERENCE_DISCLOSURE_VERSION,
           CustomerPreferenceNotice.TEXT,
-          sessionBinding(sessionToken));
+          sessionBinding(sessionToken),
+          preferenceConsentCopy());
     }
     if (preference.getVersion() != expectedVersion) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -545,7 +549,19 @@ public class CustomerVisitPortalService {
         noticeProvider.current().noticeVersion(),
         PREFERENCE_DISCLOSURE_VERSION,
         CustomerPreferenceNotice.TEXT,
-        sessionBinding(sessionToken));
+        sessionBinding(sessionToken),
+        preferenceConsentCopy());
+  }
+
+  private GuestConsentResponses.Copy preferenceConsentCopy() {
+    if (!guestConsentSettings.enabled()) {
+      return null;
+    }
+    return new GuestConsentResponses.Copy(
+        GuestConsentCopy.PREFERENCE_VERSION,
+        GuestConsentCopy.STATUS,
+        GuestConsentCopy.PREFERENCE_TEXT,
+        GuestConsentCopy.PREFERENCE_SHA256);
   }
 
   private String sessionBinding(String sessionToken) {

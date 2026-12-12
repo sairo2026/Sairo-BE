@@ -25,7 +25,9 @@ public final class GuestConsentResponses {
       @Schema(description = "동의 기준 수탁사 목록 버전. 외부 공급자 처리가 없으면 null", nullable = true)
           String providerListVersion,
       @Schema(description = "OFFICE_CUSTOMER_EMAIL_ONLY 또는 NONE") String providerScope,
-      @Schema(description = "마지막 동의 또는 철회 기록 시각", nullable = true) OffsetDateTime recordedAt) {}
+      @Schema(description = "마지막 동의 또는 철회 기록 시각", nullable = true) OffsetDateTime recordedAt,
+      @Schema(description = "이 목적으로 저장된 활성 자료가 있는지. 동의 기록이 없는 기존 저장분도 true이며 이 화면에서 철회할 수 있다")
+          boolean hasStoredData) {}
 
   public record Status(
       @Schema(description = "기능 플래그. false면 동의 화면을 숨긴다") boolean enabled,
