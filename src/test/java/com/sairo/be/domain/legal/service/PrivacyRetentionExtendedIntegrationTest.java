@@ -113,6 +113,7 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
     assertThat(row.get("contact_email")).isEqualTo("");
     assertThat(row.get("content")).isEqualTo("");
     assertThat(row.get("closed_note")).isNull();
+    assertThat(row.get("contract_reference")).isIn(null, "");
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM enterprise_lead_status_history WHERE lead_id = ? AND reason"
@@ -157,7 +158,7 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
     }
     Map<String, Object> kept = identity(contracted).get(0);
     assertThat(kept.get("status")).isEqualTo("CONTRACTED");
-    assertThat(kept.get("contract_reference")).isEqualTo("C-1");
+    assertThat(kept.get("contract_reference")).isEqualTo("");
     assertThat(kept.get("tracking_key_hash")).isNotNull();
     assertThat(count("enterprise_quote")).isEqualTo(1);
     assertThat(
@@ -184,7 +185,17 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
         contracted);
     jdbcTemplate.update(
         "UPDATE enterprise_lead_status_history SET reason = '복원 사유' WHERE lead_id = ?", contracted);
+    jdbcTemplate.update(
+        "UPDATE enterprise_lead SET contract_reference = '홍길동 010-1111-2222' WHERE id = ?",
+        contracted);
 
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
+    assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
+    assertBlank(contracted);
+    assertThat(identity(contracted).get(0).get("contract_reference")).isEqualTo("");
+
+    jdbcTemplate.update(
+        "UPDATE enterprise_lead SET contract_reference = 'C-2026-0042' WHERE id = ?", contracted);
     assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
     assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
     assertBlank(contracted);
