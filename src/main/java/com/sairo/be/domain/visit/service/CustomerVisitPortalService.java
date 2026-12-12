@@ -77,7 +77,8 @@ public class CustomerVisitPortalService {
       LocalTime preferredEndTime,
       String acknowledgedNoticeVersion,
       String acknowledgedPreferenceDisclosureVersion,
-      String sessionBinding) {}
+      String sessionBinding,
+      String acknowledgedConsentCopyVersion) {}
 
   public record PreferenceData(
       boolean exists,
@@ -272,7 +273,7 @@ public class CustomerVisitPortalService {
         .opsForValue()
         .set(
             sessionKey(sessionToken),
-            scope.officeId() + ":" + scope.customerId() + ":" + emailHash(scope.email()),
+            sessionValue(scope.officeId(), scope.customerId(), emailHash(scope.email())),
             SESSION_TTL);
     try {
       redis.opsForValue().set(sessionLinkKey(sessionToken), scope.linkId().toString(), SESSION_TTL);
@@ -349,6 +350,10 @@ public class CustomerVisitPortalService {
       throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
     }
     if (!PREFERENCE_DISCLOSURE_VERSION.equals(input.acknowledgedPreferenceDisclosureVersion())) {
+      throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
+    }
+    if (guestConsentSettings.enabled()
+        && !GuestConsentCopy.PREFERENCE_VERSION.equals(input.acknowledgedConsentCopyVersion())) {
       throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
     }
     if (input.preferredWeekdays() != null && input.preferredWeekdays().contains(null)) {
@@ -735,7 +740,7 @@ public class CustomerVisitPortalService {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     }
     String stored = redis.opsForValue().get(sessionKey(sessionToken));
-    String expected = scope.officeId() + ":" + scope.customerId() + ":" + emailHash(scope.email());
+    String expected = sessionValue(scope.officeId(), scope.customerId(), emailHash(scope.email()));
     if (!HmacSupport.constantTimeEquals(expected, stored)) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     }
@@ -785,11 +790,8 @@ public class CustomerVisitPortalService {
     }
     String canonicalEmail = email.trim().toLowerCase(java.util.Locale.ROOT);
     String expected =
-        coordination.getOfficeId()
-            + ":"
-            + coordination.getCustomerId()
-            + ":"
-            + emailHash(canonicalEmail);
+        sessionValue(
+            coordination.getOfficeId(), coordination.getCustomerId(), emailHash(canonicalEmail));
     if (!HmacSupport.constantTimeEquals(expected, value)) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     }
@@ -824,6 +826,27 @@ public class CustomerVisitPortalService {
             ? email.trim().toLowerCase(java.util.Locale.ROOT)
             : null,
         link.getId());
+  }
+
+  private String sessionValue(Long officeId, Long customerId, String emailHash) {
+    return officeId
+        + ":"
+        + customerId
+        + ":"
+        + emailHash
+        + ":"
+        + emailConsentMarker(officeId, customerId);
+  }
+
+  private String emailConsentMarker(Long officeId, Long customerId) {
+    if (!guestConsentSettings.enabled()) {
+      return "0";
+    }
+    var purpose = GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION;
+    return guestConsentLedger
+        .latest(officeId, guestConsentLedger.subject(officeId, customerId), purpose)
+        .map(event -> String.valueOf(event.id()))
+        .orElse("0");
   }
 
   private String otpKey(String linkToken) {

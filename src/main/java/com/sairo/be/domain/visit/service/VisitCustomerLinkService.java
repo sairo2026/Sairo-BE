@@ -80,7 +80,9 @@ public class VisitCustomerLinkService {
         linkRepository
             .findFirstByCoordinationIdAndRevokedAtIsNull(coordinationId)
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
-    previous.revoke(clock.instant());
+    Instant revokedAt = clock.instant();
+    previous.revoke(revokedAt);
+    previous.shortenRetention(TimeRules.displayDate(revokedAt).plusDays(retentionDays()));
     linkRepository.saveAndFlush(previous);
 
     Issued created = create(coordination);

@@ -8,7 +8,7 @@ public final class GuestConsentResponses {
 
   private GuestConsentResponses() {}
 
-  @Schema(description = "고객에게 보여 줄 체크 항목 문구. CANDIDATE_UNAPPROVED는 법률 검토 전 후보다")
+  @Schema(description = "고객에게 보여 줄 체크 항목 문구. INTERNAL_CONFIRMED는 내부 확정이며 외부 법률 검토 완료가 아니다")
   public record Copy(String version, String status, String text, String sha256) {}
 
   @Schema(description = "목적별 동의 상태. 비회원 기능은 모두 선택 동의이며 동의하지 않아도 방문 조율 기본 기능은 쓴다")

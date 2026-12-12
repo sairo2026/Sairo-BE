@@ -691,6 +691,31 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertNotIn("fakeKey", result.stdout + result.stderr)
                 self.assertNotIn("up -d api", self.docker_log())
 
+    def test_guest_consent_controls_default_to_closed_and_deliver_the_subject_key_only_when_set(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_PRIVACY_GUEST_CONSENT_ENABLED=false", lines)
+        self.assertIn("SAIRO_PRIVACY_GUEST_CONSENT_CUSTOMER_EMAIL_GATE=false", lines)
+        self.assertIn("SAIRO_PRIVACY_GUEST_CONSENT_SUBJECT_HMAC_SECRET=", lines)
+
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {
+                **APP_SECRETS,
+                "privacyGuestConsentEnabled": True,
+                "guestConsentSubjectHmacSecret": "guest-subject-key",
+            },
+        )
+        result = self.run_deploy(NEW_TAG)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_PRIVACY_GUEST_CONSENT_ENABLED=true", lines)
+        self.assertIn("SAIRO_PRIVACY_GUEST_CONSENT_SUBJECT_HMAC_SECRET=guest-subject-key", lines)
+
     def test_privacy_subprocessing_controls_default_to_closed(self):
         self.set_healthy(NEW_TAG)
 

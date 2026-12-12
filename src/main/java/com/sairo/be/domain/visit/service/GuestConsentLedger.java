@@ -4,9 +4,11 @@ import com.sairo.be.domain.legal.service.SubprocessingConsentPolicy;
 import com.sairo.be.domain.visit.repository.GuestConsentRepository;
 import com.sairo.be.domain.visit.repository.GuestConsentRepository.Event;
 import com.sairo.be.domain.visit.repository.GuestConsentRepository.NewEvent;
-import com.sairo.be.global.security.SecurityProperties;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.HmacSupport;
+import com.sairo.be.global.support.RequestRateLimiter;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,25 +44,30 @@ public class GuestConsentLedger {
   private final SubprocessingConsentPolicy subprocessingPolicy;
   private final CustomerLinkNoticeProvider noticeProvider;
   private final AdvisoryLock advisoryLock;
-  private final SecurityProperties securityProperties;
+  private final GuestConsentSettings settings;
+  private final RequestRateLimiter rateLimiter;
 
   public GuestConsentLedger(
       GuestConsentRepository repository,
       SubprocessingConsentPolicy subprocessingPolicy,
       CustomerLinkNoticeProvider noticeProvider,
       AdvisoryLock advisoryLock,
-      SecurityProperties securityProperties) {
+      GuestConsentSettings settings,
+      RequestRateLimiter rateLimiter) {
     this.repository = repository;
     this.subprocessingPolicy = subprocessingPolicy;
     this.noticeProvider = noticeProvider;
     this.advisoryLock = advisoryLock;
-    this.securityProperties = securityProperties;
+    this.settings = settings;
+    this.rateLimiter = rateLimiter;
   }
 
   public String subject(Long officeId, Long customerId) {
+    if (settings.subjectHmacSecret().isEmpty()) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
     return HmacSupport.hmacHex(
-        securityProperties.rateLimitHmacSecret(),
-        "guest-consent|CUSTOMER|" + officeId + ":" + customerId);
+        settings.subjectHmacSecret(), "guest-consent|CUSTOMER|" + officeId + ":" + customerId);
   }
 
   public Definition definition(GuestConsentPurpose purpose) {
@@ -112,6 +119,7 @@ public class GuestConsentLedger {
 
   public void appendConsent(
       Long officeId, String subject, Long linkId, Definition definition, Instant now) {
+    rateLimiter.hit(VisitRateLimits.GUEST_CONSENT_WRITE_SUBJECT, subject);
     repository.insert(event(officeId, subject, linkId, definition, "CONSENT", null, now));
   }
 
@@ -122,6 +130,7 @@ public class GuestConsentLedger {
       Definition definition,
       String channel,
       Instant now) {
+    rateLimiter.hit(VisitRateLimits.GUEST_CONSENT_WRITE_SUBJECT, subject);
     repository.insert(event(officeId, subject, linkId, definition, "WITHDRAWAL", channel, now));
   }
 

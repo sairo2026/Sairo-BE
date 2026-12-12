@@ -18,6 +18,8 @@ public final class VisitRateLimits {
       RateLimitRule.of("visit-privacy-status-ip", 30, Duration.ofHours(1));
   public static final RateLimitRule PRIVACY_STATUS_CODE =
       RateLimitRule.of("visit-privacy-status-code", 10, Duration.ofHours(1));
+  public static final RateLimitRule GUEST_CONSENT_WRITE_SUBJECT =
+      RateLimitRule.of("visit-guest-consent-write-subject", 20, Duration.ofHours(1));
   public static final RateLimitRule REQUEST_SUBMIT_MEMBER =
       RateLimitRule.of("visit-request-submit-member", 20, Duration.ofSeconds(60));
 

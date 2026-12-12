@@ -19,7 +19,7 @@ public final class SubprocessingConsentResponses {
       String providerListSha256,
       OffsetDateTime providerListEffectiveAt) {}
 
-  @Schema(description = "체크 항목 문구와 승인 상태. CANDIDATE_UNAPPROVED는 법률 검토 전 후보다")
+  @Schema(description = "체크 항목 문구와 승인 상태. INTERNAL_CONFIRMED는 내부 확정이며 외부 법률 검토 완료가 아니다")
   public record Copy(String version, String status) {}
 
   @Schema(description = "목적별 동의 상태")

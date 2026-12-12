@@ -22,6 +22,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.regex.Pattern;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.TestPropertySource;
 
@@ -29,7 +30,9 @@ import org.springframework.test.context.TestPropertySource;
 @TestPropertySource(
     properties = {
       "sairo.privacy.guest-consent.enabled=true",
-      "sairo.privacy.guest-consent.customer-email-gate=true"
+      "sairo.privacy.guest-consent.customer-email-gate=true",
+      "sairo.privacy.guest-consent.subject-hmac-secret=guest-consent-test-subject-secret-0123456789",
+      "sairo.privacy.subprocessing-consent.enabled=true"
     })
 class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
 
@@ -38,6 +41,28 @@ class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
   private static final String EMAIL_PURPOSE = "CUSTOMER_EMAIL_VERIFICATION";
   private static final String PREFERENCE_PURPOSE = "CUSTOMER_DEFAULT_VISIT_PREFERENCE";
   private static final Pattern CODE = Pattern.compile("([0-9]{6})");
+
+  @BeforeEach
+  void publishSubprocessorDocuments() {
+    long operatorId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO operator_account (kakao_provider_key, name, status, mfa_enabled,"
+                + " totp_secret_encrypted) VALUES ('guest-consent-op', '운영자', 'ACTIVE', true, 'x')"
+                + " RETURNING id",
+            Long.class);
+    for (String docType : List.of("PROCESSING_OUTSOURCING", "SUBPROCESSORS")) {
+      jdbcTemplate.update(
+          "INSERT INTO policy_document (doc_type, version, status, body, change_summary,"
+              + " requires_consent, effective_at, published_at, created_by_operator_id,"
+              + " reviewed_by_operator_id, published_by_operator_id) VALUES (?, '2.0',"
+              + " 'PUBLISHED', ?, '요약', true, now() - interval '2 hours', now(), ?, ?, ?)",
+          docType,
+          docType + " 2.0 본문",
+          operatorId,
+          operatorId,
+          operatorId);
+    }
+  }
 
   private record Office(
       Cookie staff,
@@ -138,11 +163,35 @@ class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
         .andExpect(jsonPath("$.purposes[0].requirement").value("OPTIONAL"))
         .andExpect(jsonPath("$.purposes[0].state").value("NOT_CONSENTED"))
         .andExpect(jsonPath("$.purposes[0].effective").value(false))
-        .andExpect(jsonPath("$.purposes[0].copy.status").value("CANDIDATE_UNAPPROVED"))
+        .andExpect(jsonPath("$.purposes[0].copy.status").value("INTERNAL_CONFIRMED"))
         .andExpect(jsonPath("$.purposes[0].providerScope").value("OFFICE_CUSTOMER_EMAIL_ONLY"))
         .andExpect(jsonPath("$.purposes[1].purposeCode").value(PREFERENCE_PURPOSE))
         .andExpect(jsonPath("$.purposes[1].state").value("NOT_CONSENTED"));
     assertThat(events(office.officeId(), EMAIL_PURPOSE)).isEmpty();
+  }
+
+  @Test
+  void 같은_정보주체의_동의_철회_쓰기는_한도를_넘으면_429로_막는다() throws Exception {
+    Office office = office(EMAIL);
+    int accepted = 0;
+    for (int i = 0; i < 30; i++) {
+      String path =
+          i % 2 == 0 ? consents(office.token()) : consents(office.token()) + "/withdrawals";
+      String body =
+          i % 2 == 0
+              ? recordBody("[\"" + EMAIL_PURPOSE + "\"]")
+              : withdrawBody("[\"" + EMAIL_PURPOSE + "\"]");
+      int status =
+          mockMvc.perform(jsonPostAs(path, body, null)).andReturn().getResponse().getStatus();
+      if (status == 200) {
+        accepted++;
+      } else {
+        assertThat(status).isEqualTo(429);
+        break;
+      }
+    }
+    assertThat(accepted).isEqualTo(20);
+    assertThat(events(office.officeId(), EMAIL_PURPOSE)).hasSize(20);
   }
 
   @Test
@@ -431,6 +480,41 @@ class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
     assertThat(mailsTo(EMAIL)).isEqualTo(consented ? 1 : 0);
   }
 
+  private Cookie verifiedSession(Office office) throws Exception {
+    mockMvc.perform(jsonPostAs(otp(office.token()), "{}", null)).andExpect(status().isOk());
+    var matcher = CODE.matcher(mailSender.sent().get(mailSender.sent().size() - 1).body());
+    assertThat(matcher.find()).isTrue();
+    return mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/public/customer-visit-links/" + office.token() + "/portal/verify",
+                "{\"code\":\"" + matcher.group(1) + "\"}",
+                null))
+        .andExpect(status().isOk())
+        .andReturn()
+        .getResponse()
+        .getCookie("SAIRO_CUSTOMER_PORTAL");
+  }
+
+  @Test
+  void 이메일_인증_동의를_철회하면_그_고객의_인증_세션이_바로_무효가_되고_재동의해도_되살아나지_않는다() throws Exception {
+    Office office = office(EMAIL);
+    record(office.token());
+    Cookie session = verifiedSession(office);
+    String endpoint = "/api/public/customer-visit-links/portal/preferences";
+    mockMvc.perform(authedGet(endpoint, null).cookie(session)).andExpect(status().isOk());
+
+    withdraw(office.token(), EMAIL_PURPOSE);
+
+    assertError(
+        mockMvc.perform(authedGet(endpoint, null).cookie(session)),
+        ErrorCode.PUBLIC_LINK_NOT_FOUND);
+    record(office.token());
+    assertError(
+        mockMvc.perform(authedGet(endpoint, null).cookie(session)),
+        ErrorCode.PUBLIC_LINK_NOT_FOUND);
+  }
+
   @Test
   void 선호_저장은_동의로_철회는_철회로_남기고_링크_화면_철회는_저장된_선호를_지운다() throws Exception {
     Office office = office(EMAIL);
@@ -465,6 +549,15 @@ class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
             + NOTICE_VERSION
             + "\",\"acknowledgedPreferenceDisclosureVersion\":\"1.0\",\"sessionBinding\":\""
             + binding.group(1)
+            + "\"";
+    assertError(
+        mockMvc.perform(jsonPutAs(endpoint, body + "}", session, null)),
+        ErrorCode.NOTICE_VERSION_CHANGED);
+    assertThat(events(office.officeId(), PREFERENCE_PURPOSE)).isEmpty();
+    body =
+        body
+            + ",\"acknowledgedConsentCopyVersion\":\""
+            + GuestConsentCopy.PREFERENCE_VERSION
             + "\"}";
     mockMvc.perform(jsonPutAs(endpoint, body, session, null)).andExpect(status().isOk());
 

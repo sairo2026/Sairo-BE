@@ -23,7 +23,11 @@ import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
-@TestPropertySource(properties = "sairo.privacy.guest-consent.enabled=true")
+@TestPropertySource(
+    properties = {
+      "sairo.privacy.guest-consent.enabled=true",
+      "sairo.privacy.guest-consent.subject-hmac-secret=guest-consent-test-subject-secret-0123456789"
+    })
 class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
 
   private static final String URL = "/api/public/privacy-intakes";
