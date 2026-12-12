@@ -75,6 +75,8 @@ public class ContractFeeCapService {
           "https://www.law.go.kr/LSW/flDownload.do?flSeq=168170299");
   private static final Set<String> HOUSING_CATEGORIES =
       Set.of("APARTMENT", "DETACHED_MULTI", "ROWHOUSE_MULTI");
+  private static final Set<String> OTHER_CATEGORIES =
+      Set.of("COMMERCIAL_BUILDING", "LAND", "RETAIL_OFFICE", "FACTORY_WAREHOUSE", "LODGING");
 
   private static final List<Bracket> HOUSING_SALE =
       List.of(
@@ -132,12 +134,21 @@ public class ContractFeeCapService {
       throw CustomerInput.invalid(
           "assetKind", FieldErrorCode.INVALID_VALUE, "분양권 거래는 계약 당시 납부액과 프리미엄을 확인해 주세요.");
     }
-    if ((HOUSING_CATEGORIES.contains(code) && kind != AssetKind.HOUSING)
-        || (kind == AssetKind.HOUSING && ("OFFICETEL".equals(code) || "LAND".equals(code)))
-        || (kind == AssetKind.QUALIFIED_OFFICETEL
-            && (!"OFFICETEL".equals(code)
-                || facts.exclusiveArea() == null
-                || facts.exclusiveArea().compareTo(BigDecimal.valueOf(85)) > 0))) {
+    boolean matches =
+        switch (kind) {
+          case HOUSING -> HOUSING_CATEGORIES.contains(code);
+          case QUALIFIED_OFFICETEL ->
+              "OFFICETEL".equals(code)
+                  && facts.exclusiveArea() != null
+                  && facts.exclusiveArea().signum() > 0
+                  && facts.exclusiveArea().compareTo(BigDecimal.valueOf(85)) <= 0;
+          case OTHER ->
+              OTHER_CATEGORIES.contains(code)
+                  || ("OFFICETEL".equals(code)
+                      && facts.exclusiveArea() != null
+                      && facts.exclusiveArea().compareTo(BigDecimal.valueOf(85)) > 0);
+        };
+    if (!matches) {
       throw CustomerInput.invalid(
           "assetKind", FieldErrorCode.INVALID_VALUE, "등록한 매물 분류와 전용면적을 확인해 주세요.");
     }

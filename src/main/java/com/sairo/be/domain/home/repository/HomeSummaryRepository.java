@@ -237,7 +237,6 @@ public class HomeSummaryRepository {
 
   /** 기간 안 확정 방문(취소 제외)을 Asia/Seoul 날짜별로 센다. */
   public List<DayCount> visitDays(Long officeId, Long manager, Instant from, Instant to) {
-    // The schedule's composite foreign key already guarantees a same-office coordination.
     String managerJoin =
         manager == null
             ? ""
