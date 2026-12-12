@@ -268,6 +268,13 @@ public class CustomerVisitPortalService {
     }
     rateLimiter.hit(VERIFY_IP, clientIp);
     String key = otpKey(linkToken);
+    try {
+      subprocessingGate.requireCustomerEmail(scope.officeId());
+      guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
+    } catch (BusinessException e) {
+      redis.delete(key);
+      throw e;
+    }
     Map<Object, Object> state = redis.opsForHash().entries(key);
     if (state.isEmpty()) {
       throw new BusinessException(ErrorCode.TOKEN_INVALID);

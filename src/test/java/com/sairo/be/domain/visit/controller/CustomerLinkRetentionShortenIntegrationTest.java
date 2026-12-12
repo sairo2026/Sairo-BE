@@ -19,7 +19,7 @@ class CustomerLinkRetentionShortenIntegrationTest extends VisitIntegrationTestBa
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie staff = cookieOf(owner);
     long customerId = createCustomer(staff, "보관 QA", "010-3333-4444", owner.membership().getId());
-    LocalDate start = today().plusDays(30);
+    LocalDate start = today().plusDays(10);
     long coordinationId =
         createCoordination(staff, customerId, null, start, start.plusDays(3), newProperty(staff))
             .get("coordinationId")

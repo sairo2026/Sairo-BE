@@ -76,7 +76,7 @@ public class GuestConsentService {
 
   @Transactional(readOnly = true)
   public Status status(String token, String clientIp) {
-    Subject subject = subject(token, clientIp, false);
+    Subject subject = subject(token, clientIp, false, settings.enabled());
     return build(subject);
   }
 
@@ -94,7 +94,7 @@ public class GuestConsentService {
       throw CustomerInput.invalid(
           "purposeCodes", FieldErrorCode.NOT_ALLOWED, "이 화면에서는 이메일 인증 동의만 기록할 수 있습니다.");
     }
-    Subject subject = subject(token, clientIp, true);
+    Subject subject = subject(token, clientIp, true, true);
     if (!noticeProvider.current().noticeVersion().equals(noticeVersion)) {
       throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
     }
@@ -125,17 +125,25 @@ public class GuestConsentService {
   public Change withdraw(String token, JsonNode body, String clientIp) {
     CustomerInput.requireObject(body, WITHDRAW_KEYS);
     List<GuestConsentPurpose> purposes = parsePurposes(body);
-    Subject subject = subject(token, clientIp, false);
-    ledger.lock(subject.officeId(), subject.subject(), purposes);
+    Subject subject = subject(token, clientIp, false, false);
+    boolean evidence = subject.subject() != null;
+    if (evidence) {
+      ledger.lock(subject.officeId(), subject.subject(), purposes);
+    }
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     boolean changed = false;
     for (GuestConsentPurpose purpose : purposes) {
-      Optional<Event> latest = ledger.latest(subject.officeId(), subject.subject(), purpose);
+      Optional<Event> latest =
+          evidence
+              ? ledger.latest(subject.officeId(), subject.subject(), purpose)
+              : Optional.empty();
       boolean consented = latest.isPresent() && "CONSENT".equals(latest.get().eventType());
       boolean preferenceDeactivated =
           purpose == GuestConsentPurpose.CUSTOMER_DEFAULT_VISIT_PREFERENCE
               && deactivatePreference(subject, now);
-      if (consented || preferenceDeactivated) {
+      if (!evidence) {
+        changed |= preferenceDeactivated;
+      } else if (consented || preferenceDeactivated) {
         Definition definition =
             consented ? definitionOf(purpose, latest.get()) : ledger.definition(purpose);
         ledger.appendWithdrawal(
@@ -169,7 +177,8 @@ public class GuestConsentService {
         event.providerScope());
   }
 
-  private Subject subject(String token, String clientIp, boolean requireUnexpired) {
+  private Subject subject(
+      String token, String clientIp, boolean requireUnexpired, boolean requireKey) {
     LinkHead link = resolver.resolve(token, clientIp);
     if (requireUnexpired && !clock.instant().isBefore(link.getExpiresAt())) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_EXPIRED);
@@ -178,16 +187,16 @@ public class GuestConsentService {
         repository
             .coordinationOwner(link.getCoordinationId())
             .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
-    return new Subject(
-        owner.officeId(),
-        owner.customerId(),
-        link.getId(),
-        ledger.subject(owner.officeId(), owner.customerId()));
+    String subjectKey =
+        requireKey || ledger.subjectKeyConfigured()
+            ? ledger.subject(owner.officeId(), owner.customerId())
+            : null;
+    return new Subject(owner.officeId(), owner.customerId(), link.getId(), subjectKey);
   }
 
   private Status build(Subject subject) {
     String noticeVersion = noticeProvider.current().noticeVersion();
-    if (!settings.enabled()) {
+    if (!settings.enabled() || subject.subject() == null) {
       return new Status(false, settings.customerEmailGate(), noticeVersion, List.of());
     }
     List<PurposeState> states = new ArrayList<>();

@@ -62,6 +62,10 @@ public class GuestConsentLedger {
     this.rateLimiter = rateLimiter;
   }
 
+  public boolean subjectKeyConfigured() {
+    return !settings.subjectHmacSecret().isEmpty();
+  }
+
   public String subject(Long officeId, Long customerId) {
     if (settings.subjectHmacSecret().isEmpty()) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
@@ -130,7 +134,6 @@ public class GuestConsentLedger {
       Definition definition,
       String channel,
       Instant now) {
-    rateLimiter.hit(VisitRateLimits.GUEST_CONSENT_WRITE_SUBJECT, subject);
     repository.insert(event(officeId, subject, linkId, definition, "WITHDRAWAL", channel, now));
   }
 
