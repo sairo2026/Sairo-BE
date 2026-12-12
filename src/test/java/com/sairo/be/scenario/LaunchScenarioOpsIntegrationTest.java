@@ -263,6 +263,11 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
     fixtures.purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
     fixtures.standardPrice("LAUNCH-OLD-STD", now.minus(Duration.ofDays(100)));
     TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    jdbcTemplate.update(
+        "UPDATE app_user SET email = ?, password_hash = 'test-password-hash',"
+            + " email_verified_at = now() WHERE id = ?",
+        "verified-" + owner.user().getId() + "@example.test",
+        owner.user().getId());
     fixtures
         .subscription(owner.office().getId())
         .status("ACTIVE")

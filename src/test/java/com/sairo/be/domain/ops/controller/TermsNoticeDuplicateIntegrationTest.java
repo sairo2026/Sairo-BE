@@ -2,7 +2,6 @@ package com.sairo.be.domain.ops.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.sairo.be.domain.ops.repository.OpsContentRepository;
 import com.sairo.be.domain.ops.repository.OpsContentRepository.PolicyRow;
 import com.sairo.be.domain.ops.service.TermsChangeNoticeService;
 import com.sairo.be.domain.ops.service.TermsEffectiveNoticeService;
@@ -26,7 +25,6 @@ class TermsNoticeDuplicateIntegrationTest extends OpsIntegrationTestBase {
 
   @Autowired private TermsEffectiveNoticeService effectiveNotice;
   @Autowired private TermsChangeNoticeService changeNotice;
-  @Autowired private OpsContentRepository contentRepository;
 
   private long operatorId;
 
@@ -48,14 +46,19 @@ class TermsNoticeDuplicateIntegrationTest extends OpsIntegrationTestBase {
   }
 
   private PolicyRow publishPolicy(String docType, Instant effectiveAt) {
+    return publishPolicy(docType, "2027-01-05", effectiveAt);
+  }
+
+  private PolicyRow publishPolicy(String docType, String version, Instant effectiveAt) {
     Long id =
         jdbcTemplate.queryForObject(
             "INSERT INTO policy_document (doc_type, version, status, body, change_summary,"
                 + " requires_consent, effective_at, published_at, created_by_operator_id,"
-                + " reviewed_by_operator_id, published_by_operator_id) VALUES (?, '2027-01-05',"
+                + " reviewed_by_operator_id, published_by_operator_id) VALUES (?, ?,"
                 + " 'PUBLISHED', '본문', '문구를 고쳤습니다.', false, ?, now(), ?, ?, ?) RETURNING id",
             Long.class,
             docType,
+            version,
             Timestamp.from(effectiveAt),
             operatorId,
             operatorId,
@@ -63,7 +66,7 @@ class TermsNoticeDuplicateIntegrationTest extends OpsIntegrationTestBase {
     return new PolicyRow(
         id,
         docType,
-        "2027-01-05",
+        version,
         "PUBLISHED",
         "본문",
         "문구를 고쳤습니다.",
@@ -89,7 +92,6 @@ class TermsNoticeDuplicateIntegrationTest extends OpsIntegrationTestBase {
     changeNotice.sendOnce(publishPolicy("TERMS", EFFECTIVE), NOW);
 
     assertThat(termsNotices()).isEqualTo(1);
-    assertThat(contentRepository.termsEffectiveNoticeSent("TERMS", EFFECTIVE)).isTrue();
   }
 
   @Test
@@ -100,7 +102,6 @@ class TermsNoticeDuplicateIntegrationTest extends OpsIntegrationTestBase {
     effectiveNotice.sendDue(NOW);
 
     assertThat(termsNotices()).isEqualTo(1);
-    assertThat(contentRepository.termsChangeNoticeSent("TOS", EFFECTIVE)).isTrue();
   }
 
   @Test
@@ -121,5 +122,26 @@ class TermsNoticeDuplicateIntegrationTest extends OpsIntegrationTestBase {
     effectiveNotice.sendDue(NOW);
 
     assertThat(termsNotices()).isEqualTo(2);
+  }
+
+  @Test
+  void 같은_시행일이어도_버전이_다른_정정판은_다시_안내한다() {
+    changeNotice.sendOnce(publishPolicy("TERMS", EFFECTIVE), NOW);
+    assertThat(termsNotices()).isEqualTo(1);
+
+    changeNotice.sendOnce(publishPolicy("TERMS", "2027-01-05-1", EFFECTIVE), NOW);
+
+    assertThat(termsNotices()).isEqualTo(2);
+  }
+
+  @Test
+  void 같은_사건을_두_번_시도해도_한_번만_나간다() {
+    PolicyRow policy = publishPolicy("TERMS", EFFECTIVE);
+
+    changeNotice.sendOnce(policy, NOW);
+    effectiveNotice.sendDue(NOW);
+    changeNotice.sendOnce(policy, NOW);
+
+    assertThat(termsNotices()).isEqualTo(1);
   }
 }

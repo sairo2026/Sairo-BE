@@ -181,14 +181,17 @@ public class NotificationDeliveryRepository {
             .single());
   }
 
-  public void markSending(Long id, Instant now) {
-    jdbcClient
-        .sql(
-            "UPDATE notification_delivery SET last_error_code = 'SEND_IN_PROGRESS',"
-                + " last_attempted_at = :now, updated_at = :now WHERE id = :id")
-        .param("id", id)
-        .param("now", Timestamp.from(now))
-        .update();
+  public boolean markSending(Long id, Instant lease, Instant now) {
+    return jdbcClient
+            .sql(
+                "UPDATE notification_delivery SET last_error_code = 'SEND_IN_PROGRESS',"
+                    + " last_attempted_at = :now, updated_at = :now WHERE id = :id AND status ="
+                    + " 'PENDING' AND next_attempt_at = :lease")
+            .param("id", id)
+            .param("now", Timestamp.from(now))
+            .param("lease", Timestamp.from(lease))
+            .update()
+        > 0;
   }
 
   public void markDelivered(Long id, int attemptCount, Instant now) {

@@ -13,9 +13,8 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 /**
- * 약관 카탈로그에 시행 시각이 정해진 새 버전이 있으면 시행 14일 전에 한 번 알린다. 이용약관과 개인정보처리방침은 탈퇴하지 않은 모든 회원의 알림함에 남기고, 구독 구매
- * 약관은 끝나지 않은 구독이 있는 사무소의 대표에게 남긴다. 시행까지 14일보다 적게 남은 상태에서 처음 확인하면 그때 바로 보낸다. 같은 약관의 같은 시행일에 대한 게시 시점
- * 변경 안내를 이미 보냈으면 같은 사건이므로 다시 보내지 않는다.
+ * 약관 카탈로그에 시행 시각이 정해진 새 버전이 있으면 시행 14일 전에 한 번 알린다. 이용약관과 개인정보처리방침은 모든 회원 알림함에, 구독 구매 약관은 끝나지 않은 구독이
+ * 있는 사무소 대표에게 남긴다. 14일보다 적게 남은 상태에서 처음 확인하면 바로 보내고, 같은 버전·시행일의 게시 시점 안내를 먼저 보냈으면 보내지 않는다.
  */
 @Profile("!migrate")
 @Service
@@ -41,17 +40,26 @@ public class TermsEffectiveNoticeService {
 
   public void sendDue(Instant now) {
     for (UpcomingTerms terms : repository.upcomingTerms(now, now.plus(LEAD))) {
-      if (!PURCHASE_TERMS_CODE.equals(terms.termsCode())
-          && repository.termsChangeNoticeSent(terms.termsCode(), terms.effectiveAt())) {
-        continue;
-      }
       jobRunService.runOnce(
           JOB_NAME,
           null,
           KEY_PREFIX + terms.termsCode() + ":" + terms.termsVersion(),
           terms.effectiveAt().minus(LEAD),
-          () -> notify(terms));
+          () -> notifyOnce(terms, now));
     }
+  }
+
+  private void notifyOnce(UpcomingTerms terms, Instant now) {
+    if (PURCHASE_TERMS_CODE.equals(terms.termsCode())) {
+      notify(terms);
+      return;
+    }
+    String docKind = "TOS".equals(terms.termsCode()) ? "TERMS" : terms.termsCode();
+    TermsNoticeEvent.sendOnce(
+        jobRunService,
+        TermsNoticeEvent.key(docKind, terms.termsVersion(), terms.effectiveAt()),
+        now,
+        () -> notify(terms));
   }
 
   private void notify(UpcomingTerms terms) {

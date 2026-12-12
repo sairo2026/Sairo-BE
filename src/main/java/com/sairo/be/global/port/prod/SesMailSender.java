@@ -92,6 +92,7 @@ class SesMailSender implements MailSender {
     if (e instanceof SesV2Exception ses) {
       return new MailDeliveryException(false, true, "SES_" + ses.statusCode());
     }
-    return new MailDeliveryException(false, false, e.getClass().getSimpleName());
+    return new MailDeliveryException(
+        false, false, MailNetworkFailure.requestNotSent(e), e.getClass().getSimpleName());
   }
 }

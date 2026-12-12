@@ -175,6 +175,14 @@ public class SystemJobRunService {
         == 1;
   }
 
+  public Optional<String> statusOf(String idempotencyKey) {
+    return jdbcClient
+        .sql("SELECT status FROM system_job_run WHERE idempotency_key = :key")
+        .param("key", idempotencyKey)
+        .query(String.class)
+        .optional();
+  }
+
   private Optional<Integer> tryStart(
       String jobName, Long officeId, String key, Instant scheduledAt) {
     return jdbcClient

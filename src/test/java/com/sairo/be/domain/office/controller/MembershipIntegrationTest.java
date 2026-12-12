@@ -44,6 +44,9 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
   @Autowired private MembershipExpiryService expiryService;
 
+  @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+  private com.sairo.be.global.port.stub.StubMailSender stubMail;
+
   private TestData.Staff owner;
   private Cookie ownerCookie;
   private Office office;
@@ -474,6 +477,31 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     assertError(
         post("/api/memberships/" + pending + "/reapplication-start", AGENT_BODY),
         ErrorCode.UNAUTHENTICATED);
+  }
+
+  @Test
+  void 초대_메일_발송이_실패하면_커밋된_초대를_남기고_503을_돌려주며_재발송으로_다시_보낼_수_있다() throws Exception {
+    AppUser target = plainUser();
+    String invite = "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}";
+    org.mockito.Mockito.doThrow(
+            new com.sairo.be.global.port.MailDeliveryException(false, true, "SES_503"))
+        .when(stubMail)
+        .send(org.mockito.ArgumentMatchers.any());
+
+    assertError(
+        post("/api/offices/current/memberships/invite", invite, ownerCookie),
+        ErrorCode.EMAIL_DELIVERY_UNAVAILABLE);
+
+    Long id =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM office_membership WHERE user_id = ? AND status = 'PENDING'",
+            Long.class,
+            target.getId());
+    assertThat(id).isNotNull();
+    org.mockito.Mockito.reset(stubMail);
+    post("/api/memberships/" + id + "/invitation/resend", "", ownerCookie)
+        .andExpect(status().isOk());
+    assertThat(mailSender.sent()).anyMatch(mail -> mail.to().equals(target.getEmail()));
   }
 
   @Test

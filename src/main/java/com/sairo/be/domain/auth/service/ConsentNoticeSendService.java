@@ -88,7 +88,7 @@ public class ConsentNoticeSendService {
         log.warn("수신 설정 통지 발송 실패 noticeId={} attempt={}", notice.id(), attempt);
         if (e instanceof MailDeliveryException delivery
             && !delivery.isPermanent()
-            && !delivery.providerResponded()
+            && delivery.outcomeUnknown()
             && !mailSender.supportsIdempotency()) {
           repository.markClosed(notice.id(), "FAILED", attempt, OUTCOME_UNKNOWN);
           closed++;

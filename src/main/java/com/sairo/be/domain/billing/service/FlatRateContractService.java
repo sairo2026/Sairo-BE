@@ -120,7 +120,6 @@ public class FlatRateContractService {
     if (request == null || request.quoteId() == null || !request.confirmed()) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
-    VerifiedEmailRequirement.require(jdbc, owner.userId());
     return idempotency.execute(
         owner,
         OPERATION,
@@ -158,6 +157,7 @@ public class FlatRateContractService {
       return record.contract();
     }
 
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     Instant now = now();
     Draft draft = requireDraft(owner, request.quoteId(), now);
     Offer offer = draft.offer();

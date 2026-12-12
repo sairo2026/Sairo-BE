@@ -2,11 +2,7 @@ package com.sairo.be.domain.home.entity;
 
 import java.util.Set;
 
-/**
- * 알림 이메일 전달 행의 상태(status)와 사유 코드(last_error_code)를 해석하는 기준이다. 상태 값은 표 제약 때문에 PENDING, DELIVERED,
- * FAILED, ABANDONED 넷뿐이라 FAILED와 ABANDONED가 담는 서로 다른 뜻은 사유 코드로 구분한다. DELIVERED는 메일 공급자가 발송 요청을
- * 받아들였다는 뜻이며 받는 사람이 받았다는 확인이 아니다. 반송과 수신 확인은 이 서버가 받지 않으므로 확인 불가다.
- */
+/** 알림 이메일 전달 행의 상태와 사유 코드(last_error_code)를 해석하는 기준이며, DELIVERED는 공급자 접수일 뿐 수신 확인이 아니다. */
 public final class NotificationDeliveryCodes {
 
   public static final String SUPERSEDED = "SUPERSEDED";

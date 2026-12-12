@@ -318,7 +318,6 @@ public class LaunchPaidPromotionService {
         || (statementV2 && !acknowledged(request.refundTermsAcknowledged()))) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
-    VerifiedEmailRequirement.require(jdbc, owner.userId());
     return idempotency.execute(
         owner,
         CONTRACT_OPERATION,
@@ -352,6 +351,7 @@ public class LaunchPaidPromotionService {
       }
       return status(owner, null);
     }
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     Instant now = now();
     Snapshot snapshot = policies.snapshot(now);
     Revision revision = snapshot.revision();
@@ -551,7 +551,6 @@ public class LaunchPaidPromotionService {
     if (request == null || request.contractId() == null || !request.confirmed()) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
-    VerifiedEmailRequirement.require(jdbc, owner.userId());
     return idempotency.execute(
         owner,
         CONSENT_OPERATION,
@@ -628,6 +627,7 @@ public class LaunchPaidPromotionService {
             || BillingQueryRepository.hasLaunchRenewalConsent(jdbc, contract.contractId()))) {
       return status(owner, null);
     }
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     int members = context.billableMembers(officeId);
     if (members > contract.memberLimit()) {
       throw new BusinessException(ErrorCode.OFFICE_SEAT_LIMIT_EXCEEDED);

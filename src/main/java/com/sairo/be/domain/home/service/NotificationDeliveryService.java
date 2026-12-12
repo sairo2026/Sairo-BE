@@ -129,7 +129,11 @@ public class NotificationDeliveryService {
       markOutcomeUnknown(row, attempt, now);
       return;
     }
-    repository.markSending(row.id(), now);
+    if (!repository.markSending(
+        row.id(), now.plus(NotificationDeliveryRepository.CLAIM_LEASE), now)) {
+      log.warn("알림 이메일 임대를 잃어 발송을 건너뜀 deliveryId={}", row.id());
+      return;
+    }
     try {
       mailSender.send(
           new MailMessage(
@@ -164,7 +168,7 @@ public class NotificationDeliveryService {
         repository.recordAbandoned(row.id(), now, "DELIVERY_REJECTED");
         return;
       }
-      if (!delivery.providerResponded() && !mailSender.supportsIdempotency()) {
+      if (delivery.outcomeUnknown() && !mailSender.supportsIdempotency()) {
         markOutcomeUnknown(row, attempt, now);
         return;
       }

@@ -607,6 +607,14 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
         ErrorCode.CONSENT_TERMS_MISMATCH);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
 
+    setEmailVerified(principal.userId(), false);
+    assertBusiness(
+        () -> conversions.consent(principal, consentRequest(ready), "gate-key"),
+        ErrorCode.VERIFIED_EMAIL_REQUIRED);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
+    assertThat(count("SELECT count(*) FROM subscription_purchase_consent")).isZero();
+    setEmailVerified(principal.userId(), true);
+
     ExecutorService pool = Executors.newFixedThreadPool(2);
     try {
       List<Callable<Conversion>> races =
@@ -623,6 +631,12 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     assertThat(count("SELECT count(*) FROM subscription_purchase_consent")).isEqualTo(1);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
     assertThat(paymentGateway.charges()).isEmpty();
+    setEmailVerified(principal.userId(), false);
+    assertThat(conversions.consent(principal, consentRequest(ready), "race-a").state())
+        .isEqualTo(State.CONSENTED);
+    assertThat(conversions.consent(principal, consentRequest(ready), null).state())
+        .isEqualTo(State.CONSENTED);
+    setEmailVerified(principal.userId(), true);
     assertThat(conversions.status(principal).state()).isEqualTo(State.CONSENTED);
     var current = subscriptionCurrent.current(principal);
     assertThat(current.nextChargeAmount()).isEqualTo(39000L);
@@ -897,6 +911,50 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                     + " AND status = 'CONVERSION_PENDING'",
                 trial.officeId()))
         .isEqualTo(1);
+  }
+
+  private void setEmailVerified(Long userId, boolean verified) {
+    jdbcTemplate.update(
+        "UPDATE app_user SET email_verified_at = "
+            + (verified ? "now()" : "NULL")
+            + " WHERE id = ?",
+        userId);
+  }
+
+  @Test
+  void 인증된_이메일이_없으면_계약_확정을_거절하고_이미_만든_계약의_재호출은_통과시킨다() throws Exception {
+    Trial trial = issueTrial();
+    Cookie session = trial.session();
+    JsonNode offer = json(mockMvc.perform(get(CONTRACT).cookie(session)).andReturn()).get("offer");
+    String body = confirmation(offer);
+    Long userId = trial.owner().user().getId();
+
+    setEmailVerified(userId, false);
+    assertError(
+        mockMvc.perform(
+            jsonPost(CONTRACT, body, session).header("Idempotency-Key", "gate-contract")),
+        ErrorCode.VERIFIED_EMAIL_REQUIRED);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+
+    setEmailVerified(userId, true);
+    JsonNode first =
+        json(
+            mockMvc
+                .perform(
+                    jsonPost(CONTRACT, body, session).header("Idempotency-Key", "gate-contract"))
+                .andExpect(status().isOk())
+                .andReturn());
+
+    setEmailVerified(userId, false);
+    mockMvc
+        .perform(jsonPost(CONTRACT, body, session).header("Idempotency-Key", "gate-contract"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractId").value(first.get("contractId").asString()));
+    post(CONTRACT, body, session)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractId").value(first.get("contractId").asString()));
+    mockMvc.perform(get(CONTRACT).cookie(session)).andExpect(status().isOk());
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
   }
 
   private static ConsentRequest consentRequest(Conversion conversion) {

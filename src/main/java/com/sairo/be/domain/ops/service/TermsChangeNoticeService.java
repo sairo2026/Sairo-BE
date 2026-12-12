@@ -13,8 +13,8 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 /**
- * 약관과 개인정보처리방침의 게시본이 생길 때 탈퇴하지 않은 모든 회원에게 변경을 알린다. 수신 설정과 무관하게 보내며 문서마다 한 번만 보내며 같은 약관의 같은 시행일에 대한
- * 시행 전 안내를 이미 보냈으면 같은 사건이므로 보내지 않는다.
+ * 약관과 개인정보처리방침의 게시본이 생길 때 탈퇴하지 않은 모든 회원에게 변경을 알린다. 수신 설정과 무관하게 문서마다 한 번만 보내고, 같은 버전·시행일의 시행 전 안내를
+ * 먼저 보냈으면 보내지 않는다.
  */
 @Profile("!migrate")
 @Service
@@ -38,8 +38,7 @@ public class TermsChangeNoticeService {
   }
 
   public void sendOnce(PolicyRow policy, Instant now) {
-    if (!NOTICE_DOC_TYPES.contains(policy.docType())
-        || repository.termsEffectiveNoticeSent(policy.docType(), policy.effectiveAt())) {
+    if (!NOTICE_DOC_TYPES.contains(policy.docType())) {
       return;
     }
     String message = message(policy);
@@ -48,21 +47,26 @@ public class TermsChangeNoticeService {
         null,
         KEY_PREFIX + policy.id(),
         now,
-        () -> {
-          for (Long userId : repository.activeUserIds()) {
-            publisher.publish(
-                new Notice(
-                    null,
-                    userId,
-                    "TERMS_CHANGED",
-                    message,
-                    "NONE",
-                    null,
-                    eventCode(policy),
-                    subject(policy),
-                    message + NotificationPublisher.EMAIL_FOOTER));
-          }
-        });
+        () ->
+            TermsNoticeEvent.sendOnce(
+                jobRunService,
+                TermsNoticeEvent.key(policy.docType(), policy.version(), policy.effectiveAt()),
+                now,
+                () -> {
+                  for (Long userId : repository.activeUserIds()) {
+                    publisher.publish(
+                        new Notice(
+                            null,
+                            userId,
+                            "TERMS_CHANGED",
+                            message,
+                            "NONE",
+                            null,
+                            eventCode(policy),
+                            subject(policy),
+                            message + NotificationPublisher.EMAIL_FOOTER));
+                  }
+                }));
   }
 
   static String subject(PolicyRow policy) {

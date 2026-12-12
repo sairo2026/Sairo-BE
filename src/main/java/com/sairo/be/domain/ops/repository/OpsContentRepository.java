@@ -400,40 +400,6 @@ public class OpsContentRepository {
         .list();
   }
 
-  /**
-   * 같은 약관의 같은 시행일에 대한 게시 시점 변경 안내가 이미 끝났는지 본다. 게시본과 카탈로그는 버전 표기가 달라 문서 종류와 서울 기준 시행일로 같은 사건을 가린다.
-   * 카탈로그 약관 코드 TOS는 게시본 종류 TERMS와 같은 문서다.
-   */
-  public boolean termsChangeNoticeSent(String termsCode, Instant effectiveAt) {
-    return jdbcClient
-        .sql(
-            "SELECT EXISTS (SELECT 1 FROM system_job_run j JOIN policy_document p ON"
-                + " j.idempotency_key = 'terms-change-notice:' || p.id::text WHERE j.job_name ="
-                + " 'terms-change-notice' AND j.status = 'SUCCESS' AND p.doc_type = :docType AND"
-                + " (p.effective_at AT TIME ZONE 'Asia/Seoul')::date = (CAST(:effective AS"
-                + " timestamptz) AT TIME ZONE 'Asia/Seoul')::date)")
-        .param("docType", "TOS".equals(termsCode) ? "TERMS" : termsCode)
-        .param("effective", Timestamp.from(effectiveAt))
-        .query(Boolean.class)
-        .single();
-  }
-
-  /** 같은 약관의 같은 시행일에 대한 시행 전 안내가 이미 끝났는지 본다. 게시본 종류 TERMS는 카탈로그 약관 코드 TOS와 같은 문서다. */
-  public boolean termsEffectiveNoticeSent(String docType, Instant effectiveAt) {
-    return jdbcClient
-        .sql(
-            "SELECT EXISTS (SELECT 1 FROM system_job_run j JOIN terms_catalog c ON"
-                + " j.idempotency_key = 'terms-effective-notice:' || c.terms_code || ':' ||"
-                + " c.terms_version WHERE j.job_name = 'terms-effective-notice' AND j.status ="
-                + " 'SUCCESS' AND c.terms_code = :termsCode AND (c.effective_at AT TIME ZONE"
-                + " 'Asia/Seoul')::date = (CAST(:effective AS timestamptz) AT TIME ZONE"
-                + " 'Asia/Seoul')::date)")
-        .param("termsCode", "TERMS".equals(docType) ? "TOS" : docType)
-        .param("effective", Timestamp.from(effectiveAt))
-        .query(Boolean.class)
-        .single();
-  }
-
   /** 끝나지 않은 구독이 있는 사무소 ID다. */
   public List<Long> officeIdsWithOpenSubscription() {
     return jdbcClient

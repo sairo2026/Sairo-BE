@@ -202,6 +202,14 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     properties.add("sairo.billing.refund-subscription-end-enabled", () -> true);
   }
 
+  private void setEmailVerified(Long userId, boolean verified) {
+    jdbcTemplate.update(
+        "UPDATE app_user SET email_verified_at = "
+            + (verified ? "now()" : "NULL")
+            + " WHERE id = ?",
+        userId);
+  }
+
   @BeforeEach
   void resetGateway() {
     paymentGateway.reset();
@@ -248,6 +256,13 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         .contains("50% 할인", String.format("%,d원", first), "3개월은 이용료를 청구하지 않고", "결제가 실행되지 않습니다");
     assertThat(eligible.schedule().confirmed()).isFalse();
 
+    setEmailVerified(principal.userId(), false);
+    assertBusiness(
+        () -> promotions.contract(principal, contractRequest(offer), "lpp-gate-" + plan),
+        ErrorCode.VERIFIED_EMAIL_REQUIRED);
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isZero();
+    setEmailVerified(principal.userId(), true);
+
     String contractId;
     if (firstPaymentAt == null) {
       JsonNode contracted =
@@ -273,10 +288,22 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     PromotionStatus ready = promotions.status(principal, null);
     assertThat(ready.consent().statement())
         .contains(String.format("%,d원", first), String.format("%,d원", monthly), "3개월");
+    setEmailVerified(principal.userId(), false);
+    assertBusiness(
+        () -> promotions.consent(principal, consentRequest(ready), "lpp-gate-consent-" + plan),
+        ErrorCode.VERIFIED_EMAIL_REQUIRED);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
+    setEmailVerified(principal.userId(), true);
     assertThat(promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan).state())
         .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
     assertThat(promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan).state())
         .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    setEmailVerified(principal.userId(), false);
+    assertThat(promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan).state())
+        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    assertThat(promotions.consent(principal, consentRequest(ready), null).state())
+        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    setEmailVerified(principal.userId(), true);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(1);
     assertThat(paymentGateway.charges()).isEmpty();
     assertThat(contractId).isEqualTo(ready.contract().contractId().toString());

@@ -207,7 +207,6 @@ public class FlatRatePaidConversionService {
     if (request == null || request.contractId() == null || !request.confirmed()) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
-    VerifiedEmailRequirement.require(jdbc, owner.userId());
     return idempotency.execute(
         owner,
         OPERATION,
@@ -237,6 +236,7 @@ public class FlatRatePaidConversionService {
         && existing.get().termsVersion().equals(request.termsVersion())) {
       return status(owner);
     }
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     Instant now = now();
     Instant chargeNotBefore = chargeNotBefore(officeId);
     if ((subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT && !paidStatus(subscription))

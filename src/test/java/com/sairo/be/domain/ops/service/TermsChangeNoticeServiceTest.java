@@ -62,19 +62,66 @@ class TermsChangeNoticeServiceTest {
       new TermsChangeNoticeService(repository, publisher, jobRunService);
 
   @Test
-  void 같은_시행일의_시행_전_안내를_이미_보냈으면_게시_시점_안내를_보내지_않는다() {
-    when(repository.termsEffectiveNoticeSent("TERMS", EFFECTIVE)).thenReturn(true);
+  void 같은_버전과_시행일의_시행_전_안내가_이미_잡혔으면_게시_시점_안내를_보내지_않는다() {
+    when(jobRunService.runOnce(any(), any(), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              if (!"terms-notice-event".equals(invocation.getArgument(0))) {
+                invocation.<Runnable>getArgument(4).run();
+                return true;
+              }
+              return false;
+            });
+    when(jobRunService.statusOf(any())).thenReturn(java.util.Optional.of("RUNNING"));
 
     service.sendOnce(policy("TERMS", true), EFFECTIVE);
 
-    verify(jobRunService, never()).runOnce(any(), any(), any(), any(), any());
+    verify(publisher, never()).publish(any());
   }
 
   @Test
-  void 시행_전_안내가_없으면_게시_시점_안내를_문서마다_한_번_보낸다() {
+  void 게시_시점_안내는_문서마다_한_번이고_선점_키에_버전이_들어간다() {
+    when(jobRunService.runOnce(any(), any(), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              invocation.<Runnable>getArgument(4).run();
+              return true;
+            });
+    when(repository.activeUserIds()).thenReturn(java.util.List.of(5L));
+
     service.sendOnce(policy("TERMS", true), EFFECTIVE);
 
     verify(jobRunService)
         .runOnce(eq("terms-change-notice"), eq(null), eq("terms-change-notice:1"), any(), any());
+    verify(jobRunService)
+        .runOnce(
+            eq("terms-notice-event"),
+            eq(null),
+            eq("terms-notice-event:TERMS:2026-12-01:2026-12-01"),
+            any(),
+            any());
+    verify(publisher).publish(any());
+  }
+
+  @Test
+  void 같은_시행일이어도_버전이_다른_정정판은_다른_사건이다() {
+    PolicyRow corrected =
+        new PolicyRow(
+            2L,
+            "TERMS",
+            "2026-12-02",
+            "PUBLISHED",
+            "본문",
+            "정정",
+            null,
+            false,
+            EFFECTIVE,
+            EFFECTIVE,
+            1L,
+            2L,
+            1L);
+
+    assertThat(TermsNoticeEvent.key("TERMS", corrected.version(), corrected.effectiveAt()))
+        .isNotEqualTo(TermsNoticeEvent.key("TERMS", "2026-12-01", EFFECTIVE));
   }
 }
