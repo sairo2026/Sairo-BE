@@ -19,6 +19,8 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -206,9 +208,21 @@ public class GuestConsentService {
                   definition.copySha256()),
               definition.providerListVersion(),
               definition.providerScope(),
-              latest.map(event -> TimeRules.toDisplayOffset(event.recordedAt())).orElse(null)));
+              latest.map(event -> TimeRules.toDisplayOffset(event.recordedAt())).orElse(null),
+              hasStoredData(subject, purpose)));
     }
     return new Status(true, settings.customerEmailGate(), noticeVersion, states);
+  }
+
+  private boolean hasStoredData(Subject subject, GuestConsentPurpose purpose) {
+    if (purpose != GuestConsentPurpose.CUSTOMER_DEFAULT_VISIT_PREFERENCE) {
+      return false;
+    }
+    LocalDate today = LocalDate.now(clock.withZone(ZoneId.of("Asia/Seoul")));
+    return preferences
+        .findByOfficeIdAndCustomerId(subject.officeId(), subject.customerId())
+        .filter(saved -> saved.isActive() && !saved.getRetentionUntil().isBefore(today))
+        .isPresent();
   }
 
   private static List<GuestConsentPurpose> parsePurposes(JsonNode body) {

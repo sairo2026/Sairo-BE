@@ -1,6 +1,8 @@
 package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.billing.service.BillingNoticeComposer.BillingNotice;
+import com.sairo.be.domain.billing.service.BillingNoticeFacts.PaymentContext;
+import com.sairo.be.global.config.CompanyProperties;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.port.OfficeDirectory;
@@ -28,10 +30,112 @@ public class BillingNoticeDispatcher {
 
   private final NotificationPublisher publisher;
   private final OfficeDirectory officeDirectory;
+  private final BillingNoticeFacts facts;
+  private final CompanyProperties company;
 
-  public BillingNoticeDispatcher(NotificationPublisher publisher, OfficeDirectory officeDirectory) {
+  public BillingNoticeDispatcher(
+      NotificationPublisher publisher,
+      OfficeDirectory officeDirectory,
+      BillingNoticeFacts facts,
+      CompanyProperties company) {
     this.publisher = publisher;
     this.officeDirectory = officeDirectory;
+    this.facts = facts;
+    this.company = company;
+  }
+
+  /** 유료 이용 계약 확정(또는 첫 유료 계약 신청 접수) 안내(PLAN_CHANGED)다. 계약 확정 때 서버가 저장한 값과 문구를 그대로 쓴다. */
+  public List<Long> contractConfirmed(
+      Long officeId,
+      boolean requestOnly,
+      String planName,
+      int memberLimit,
+      long monthlyAmount,
+      long vatAmount,
+      Instant firstChargeEligibleAt,
+      String termsVersion,
+      String statement) {
+    Map<String, String> values = base(officeId);
+    values.put("요금제", planName);
+    values.put("정원", String.valueOf(memberLimit));
+    values.put("금액", String.format("%,d", monthlyAmount));
+    values.put("부가세", String.format("%,d", vatAmount));
+    values.put("첫 결제 가능 일시", format(firstChargeEligibleAt));
+    values.put("약관 버전", termsVersion);
+    values.put("계약 확인 문구", statement);
+    return send(
+        officeId,
+        "PLAN_CHANGED",
+        requestOnly
+            ? BillingNoticeTemplate.PURCHASE_REQUESTED
+            : BillingNoticeTemplate.CONTRACT_CONFIRMED,
+        values);
+  }
+
+  /** 출시 무료 이용 시작 안내(TRIAL_ENDING)다. */
+  public List<Long> freePeriodStarted(
+      Long officeId,
+      String planCode,
+      int memberLimit,
+      long normalMonthlyAmount,
+      Instant startsAt,
+      Instant endsAt) {
+    Map<String, String> values = base(officeId);
+    values.put("요금제", facts.planDisplayName(planCode).orElse(null));
+    values.put("정원", String.valueOf(memberLimit));
+    values.put("정상 금액", String.format("%,d", normalMonthlyAmount));
+    values.put("무료 시작 일시", format(startsAt));
+    values.put("무료 종료 일시", format(endsAt));
+    return send(officeId, "TRIAL_ENDING", BillingNoticeTemplate.FREE_PERIOD_STARTED, values);
+  }
+
+  /** 결제 성공 안내(PAYMENT)다. 첫 결제인지 갱신인지, 계약·혜택·결제수단은 DB의 확정 값으로 정한다. */
+  public List<Long> paymentSucceeded(
+      Long officeId,
+      Long subscriptionId,
+      Long invoiceId,
+      long amount,
+      Instant periodStart,
+      Instant periodEnd) {
+    PaymentContext context = facts.payment(officeId, subscriptionId, invoiceId);
+    Map<String, String> values = base(officeId);
+    values.put("금액", String.format("%,d", amount));
+    values.put("요금제", context.planName());
+    values.put("정원", context.memberLimit() == null ? null : String.valueOf(context.memberLimit()));
+    values.put("이용 시작 일시", format(periodStart));
+    values.put("이용 종료 일시", format(periodEnd));
+    values.put("카드사", context.cardIssuer());
+    values.put("끝4자리", context.cardLast4());
+    boolean promotion = context.freeEndsAt() != null;
+    if (promotion) {
+      values.put("무료 종료 일시", format(context.freeEndsAt()));
+      values.put("정상 금액", String.format("%,d", context.normalMonthlyAmount()));
+    } else if (!context.cancellationScheduled()) {
+      values.put("다음 결제일", format(periodEnd));
+    }
+    return send(
+        officeId,
+        "PAYMENT",
+        context.firstPayment()
+            ? BillingNoticeTemplate.PAYMENT_SUCCEEDED_FIRST
+            : BillingNoticeTemplate.PAYMENT_SUCCEEDED_RENEWAL,
+        values);
+  }
+
+  /** 결제 결과를 아직 확인하지 못한 안내(PAYMENT)다. */
+  public List<Long> paymentResultPending(Long officeId, long amount) {
+    Map<String, String> values = base(officeId);
+    values.put("금액", String.format("%,d", amount));
+    return send(officeId, "PAYMENT", BillingNoticeTemplate.PAYMENT_RESULT_PENDING, values);
+  }
+
+  /** 정상 월 요금 전환 동의 완료 안내(PLAN_CHANGED)다. */
+  public List<Long> launchRenewalConsentRecorded(Long officeId, Instant effectiveAt, long amount) {
+    Map<String, String> values = base(officeId);
+    values.put("결제 예정일", format(effectiveAt));
+    values.put("금액", String.format("%,d", amount));
+    return send(
+        officeId, "PLAN_CHANGED", BillingNoticeTemplate.LAUNCH_RENEWAL_CONSENT_RECORDED, values);
   }
 
   /** 무료 이용 종료 안내(TRIAL_ENDING)다. remainingLabel은 "7일" 같은 남은 기간이다. */
@@ -208,7 +312,14 @@ public class BillingNoticeDispatcher {
     String inApp = notice.inAppText() != null ? notice.inAppText() : notice.body();
     return publisher.publishToOwners(
         officeId,
-        new Notice(officeId, null, "OFFICE_REVIEW", inApp, "OFFICE_REGISTRATION", registrationId));
+        notice(
+            officeId,
+            "OFFICE_REVIEW",
+            inApp,
+            "OFFICE_REGISTRATION",
+            registrationId,
+            BillingNoticeTemplate.AUTH_SUSPENDED,
+            notice));
   }
 
   /** 사무소 인증 중단 해제 안내(OFFICE_REVIEW)다. */
@@ -253,6 +364,23 @@ public class BillingNoticeDispatcher {
         values);
   }
 
+  /** 갱신 7일 전에 사용할 결제수단이 없을 때 결제 예정 안내 대신 보내는 결제수단 등록 안내(PAYMENT)다. */
+  public List<Long> paymentMethodNeededBeforeRenewal(Long officeId, Instant chargeAt) {
+    Map<String, String> values = base(officeId);
+    values.put("결제 예정일", format(chargeAt));
+    return send(
+        officeId, "PAYMENT", BillingNoticeTemplate.PAYMENT_METHOD_NEEDED_BEFORE_RENEWAL, values);
+  }
+
+  /** 출시 프로모션 첫 결제가 전액 환불되어 구독과 무료 혜택이 종료된 안내(PAYMENT)다. */
+  public List<Long> subscriptionEndedByFullRefund(Long officeId) {
+    return send(
+        officeId,
+        "PAYMENT",
+        BillingNoticeTemplate.SUBSCRIPTION_ENDED_BY_FULL_REFUND,
+        base(officeId));
+  }
+
   /** 갱신 시점에 유효한 구매 동의가 없어 청구서를 만들지 못하고 미납유예로 들어간 안내(PAYMENT)다. */
   public List<Long> renewalNotProcessedNoConsent(Long officeId) {
     return send(
@@ -291,7 +419,14 @@ public class BillingNoticeDispatcher {
     String inApp = notice.inAppText() != null ? notice.inAppText() : inAppTitle(notice.title());
     return publisher.publishToOwners(
         officeId,
-        new Notice(officeId, null, "OFFICE_REVIEW", inApp, "OFFICE_REGISTRATION", registrationId));
+        notice(
+            officeId,
+            "OFFICE_REVIEW",
+            inApp,
+            "OFFICE_REGISTRATION",
+            registrationId,
+            template,
+            notice));
   }
 
   private List<Long> send(
@@ -299,7 +434,27 @@ public class BillingNoticeDispatcher {
     BillingNotice notice = BillingNoticeComposer.compose(template, values);
     String message = notice.inAppText() != null ? notice.inAppText() : inAppTitle(notice.title());
     return publisher.publishToOwners(
-        officeId, new Notice(officeId, null, type, message, "SUBSCRIPTION", null));
+        officeId, notice(officeId, type, message, "SUBSCRIPTION", null, template, notice));
+  }
+
+  private static Notice notice(
+      Long officeId,
+      String type,
+      String message,
+      String targetType,
+      Long targetId,
+      BillingNoticeTemplate template,
+      BillingNotice composed) {
+    return new Notice(
+        officeId,
+        null,
+        type,
+        message,
+        targetType,
+        targetId,
+        template.name(),
+        composed.title(),
+        composed.emailBody());
   }
 
   static String inAppTitle(String title) {
@@ -316,6 +471,9 @@ public class BillingNoticeDispatcher {
                 values.put("사무소명", office.name());
               }
             });
+    if (company.supportEmail() != null && !company.supportEmail().isBlank()) {
+      values.put("지원 이메일", company.supportEmail().strip());
+    }
     return values;
   }
 

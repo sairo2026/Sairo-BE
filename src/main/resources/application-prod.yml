@@ -67,6 +67,7 @@ sairo:
     mail:
       provider: ${SAIRO_MAIL_PROVIDER:ses}
       from: ${SAIRO_MAIL_FROM}
+      ses-configuration-set: ${SAIRO_MAIL_SES_CONFIGURATION_SET:}
       from-name: ${SAIRO_MAIL_FROM_NAME:사이로(SAIRO)}
       logo-url: ${SAIRO_MAIL_LOGO_URL:https://app.sairo.agency/email/sairo-logo.png}
       resend:

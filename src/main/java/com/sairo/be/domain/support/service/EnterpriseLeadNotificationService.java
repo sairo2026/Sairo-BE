@@ -1,5 +1,6 @@
 package com.sairo.be.domain.support.service;
 
+import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.support.HmacSupport;
@@ -55,16 +56,45 @@ public class EnterpriseLeadNotificationService {
         mailSender.send(
             new MailMessage(
                 notice.recipient(),
-                "[사이로 도입 문의] #" + notice.leadId(),
-                "새 도입 문의가 접수되었습니다. 접수 번호 " + notice.leadId() + ", 운영 화면에서 확인하세요.",
+                subject(notice.leadId()),
+                body(notice.leadId()),
                 notice.idempotencyKey()));
         jdbc.sql("UPDATE enterprise_lead_notification SET sent_at = now() WHERE lead_id = :leadId")
             .param("leadId", notice.leadId())
             .update();
+      } catch (MailDeliveryException e) {
+        log.warn(
+            "도입 문의 알림 발송 거절 leadId={} permanent={} code={}",
+            notice.leadId(),
+            e.isPermanent(),
+            e.code());
+        settleAfterRejection(notice.leadId(), e);
       } catch (RuntimeException e) {
         log.warn(
             "도입 문의 알림 발송 확인 실패 leadId={} reason={}", notice.leadId(), e.getClass().getSimpleName());
       }
+    }
+  }
+
+  static String subject(long leadId) {
+    return "[사이로] 신규 도입 문의가 접수되었습니다 (접수 번호 " + leadId + ")";
+  }
+
+  static String body(long leadId) {
+    return "신규 도입 문의가 접수되었습니다. 접수 번호 " + leadId + ". 문의자 정보와 문의 내용은 메일에 담지 않으니 운영 콘솔에서 확인해 주세요.";
+  }
+
+  private void settleAfterRejection(long leadId, MailDeliveryException e) {
+    if (e.isPermanent()) {
+      jdbc.sql("UPDATE enterprise_lead_notification SET attempt_count = 8 WHERE lead_id = :leadId")
+          .param("leadId", leadId)
+          .update();
+    } else if (e.providerResponded()) {
+      jdbc.sql(
+              "UPDATE enterprise_lead_notification SET attempt_count = GREATEST(attempt_count - 1,"
+                  + " 0) WHERE lead_id = :leadId")
+          .param("leadId", leadId)
+          .update();
     }
   }
 

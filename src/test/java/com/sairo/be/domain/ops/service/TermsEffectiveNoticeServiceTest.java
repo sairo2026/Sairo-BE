@@ -65,6 +65,21 @@ class TermsEffectiveNoticeServiceTest {
     assertThat(captor.getValue().message())
         .isEqualTo("2026년 12월 16일부터 사이로 이용약관이 바뀝니다. 주요 변경 내용 문구를 실제 처리에 맞게 고쳤습니다.");
     verify(publisher, never()).publishToOwners(any(), any());
+    assertThat(captor.getValue().emailSubject()).isEqualTo("[사이로] 이용약관 변경 안내");
+    assertThat(captor.getValue().eventCode()).isEqualTo("TERMS_EFFECTIVE_TOS");
+    assertThat(captor.getValue().emailBody()).startsWith(captor.getValue().message());
+  }
+
+  @Test
+  void 약관_종류와_재동의_여부마다_메일_제목이_다르다() {
+    assertThat(TermsEffectiveNoticeService.subject(terms("TOS", true)))
+        .isEqualTo("[사이로] 이용약관 변경에 따른 재동의 안내");
+    assertThat(TermsEffectiveNoticeService.subject(terms("PRIVACY", false)))
+        .isEqualTo("[사이로] 개인정보처리방침 변경 안내");
+    assertThat(TermsEffectiveNoticeService.subject(terms("SUBSCRIPTION_PURCHASE", true)))
+        .isEqualTo("[사이로] 구독·결제 약관 변경에 따른 재동의 안내");
+    assertThat(TermsEffectiveNoticeService.subject(terms("SUBSCRIPTION_PURCHASE", false)))
+        .isEqualTo("[사이로] 구독·결제 약관 변경 안내");
   }
 
   @Test

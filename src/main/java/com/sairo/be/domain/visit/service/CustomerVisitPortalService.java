@@ -5,6 +5,7 @@ import com.sairo.be.domain.customer.repository.CustomerRepository;
 import com.sairo.be.domain.legal.service.OfficeSubprocessingGate;
 import com.sairo.be.domain.visit.dto.response.ConfirmedScheduleResponses.PublicConfirmedVisitResponse;
 import com.sairo.be.domain.visit.dto.response.CustomerAvailableTimesResponse;
+import com.sairo.be.domain.visit.dto.response.GuestConsentResponses;
 import com.sairo.be.domain.visit.dto.response.PublicVisitLinkResponse;
 import com.sairo.be.domain.visit.entity.ConsentGuestNoticeAck;
 import com.sairo.be.domain.visit.entity.CustomerVisitPreference;
@@ -19,6 +20,7 @@ import com.sairo.be.domain.visit.repository.VisitCustomerTimeSlotRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.MailSender;
+import com.sairo.be.global.port.OfficeDirectory;
 import com.sairo.be.global.security.SecurityProperties;
 import com.sairo.be.global.security.access.LaunchAccess;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
@@ -91,7 +93,8 @@ public class CustomerVisitPortalService {
       String noticeVersion,
       String preferenceDisclosureVersion,
       String preferenceDisclosureText,
-      String sessionBinding) {}
+      String sessionBinding,
+      GuestConsentResponses.Copy consentCopy) {}
 
   private record Scope(Long officeId, Long customerId, String email, Long linkId) {}
 
@@ -126,6 +129,7 @@ public class CustomerVisitPortalService {
   private final PublicConfirmedScheduleService confirmedService;
   private final StringRedisTemplate redis;
   private final MailSender mail;
+  private final OfficeDirectory officeDirectory;
   private final RequestRateLimiter rateLimiter;
   private final TokenGenerator tokens;
   private final PublicLinkTokenGenerator linkTokens;
@@ -152,6 +156,7 @@ public class CustomerVisitPortalService {
       PublicConfirmedScheduleService confirmedService,
       StringRedisTemplate redis,
       MailSender mail,
+      OfficeDirectory officeDirectory,
       RequestRateLimiter rateLimiter,
       TokenGenerator tokens,
       PublicLinkTokenGenerator linkTokens,
@@ -176,6 +181,7 @@ public class CustomerVisitPortalService {
     this.confirmedService = confirmedService;
     this.redis = redis;
     this.mail = mail;
+    this.officeDirectory = officeDirectory;
     this.rateLimiter = rateLimiter;
     this.tokens = tokens;
     this.linkTokens = linkTokens;
@@ -217,8 +223,8 @@ public class CustomerVisitPortalService {
       mail.send(
           new MailSender.MailMessage(
               scope.email(),
-              "SAIRO visit verification code",
-              "Your SAIRO visit verification code: " + code + "\nValid for 5 minutes."));
+              VISIT_CODE_SUBJECT,
+              visitCodeBody(officeName(scope.officeId()), code)));
     } catch (RuntimeException e) {
       redis.delete(key);
       throw e;
@@ -230,6 +236,27 @@ public class CustomerVisitPortalService {
 
   public void discardPendingCode(String linkToken) {
     redis.delete(otpKey(linkToken));
+  }
+
+  static final String VISIT_CODE_SUBJECT = "[사이로] 방문 일정 확인 인증번호";
+
+  static String visitCodeBody(String officeName, String code) {
+    return officeName
+        + "에서 방문 일정 확인을 위해 요청한 이메일 인증번호입니다.\n인증번호 "
+        + code
+        + "\n인증번호는 "
+        + CODE_TTL.toMinutes()
+        + "분 동안만 사용할 수 있습니다. 본인이 요청하지 않았다면 이 메일을 무시하고 "
+        + officeName
+        + "에 알려 주세요.";
+  }
+
+  private String officeName(Long officeId) {
+    return officeDirectory
+        .find(officeId)
+        .map(OfficeDirectory.OfficeSummary::name)
+        .filter(name -> name != null && !name.isBlank())
+        .orElse("방문을 조율하는 사무소");
   }
 
   @Transactional(readOnly = true)
@@ -332,7 +359,8 @@ public class CustomerVisitPortalService {
                     noticeProvider.current().noticeVersion(),
                     PREFERENCE_DISCLOSURE_VERSION,
                     CustomerPreferenceNotice.TEXT,
-                    sessionBinding(sessionToken)));
+                    sessionBinding(sessionToken),
+                    preferenceConsentCopy()));
   }
 
   @Transactional
@@ -441,7 +469,8 @@ public class CustomerVisitPortalService {
           noticeProvider.current().noticeVersion(),
           PREFERENCE_DISCLOSURE_VERSION,
           CustomerPreferenceNotice.TEXT,
-          sessionBinding(sessionToken));
+          sessionBinding(sessionToken),
+          preferenceConsentCopy());
     }
     if (preference.getVersion() != expectedVersion) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -520,7 +549,19 @@ public class CustomerVisitPortalService {
         noticeProvider.current().noticeVersion(),
         PREFERENCE_DISCLOSURE_VERSION,
         CustomerPreferenceNotice.TEXT,
-        sessionBinding(sessionToken));
+        sessionBinding(sessionToken),
+        preferenceConsentCopy());
+  }
+
+  private GuestConsentResponses.Copy preferenceConsentCopy() {
+    if (!guestConsentSettings.enabled()) {
+      return null;
+    }
+    return new GuestConsentResponses.Copy(
+        GuestConsentCopy.PREFERENCE_VERSION,
+        GuestConsentCopy.STATUS,
+        GuestConsentCopy.PREFERENCE_TEXT,
+        GuestConsentCopy.PREFERENCE_SHA256);
   }
 
   private String sessionBinding(String sessionToken) {

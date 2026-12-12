@@ -106,7 +106,10 @@ class RenewalConsentSafeguardIntegrationTest extends PaymentTestBase {
                 Long.class,
                 consented.subscriptionId()))
         .isEqualTo(1L);
-    assertThat(noticeCount(consented.owner().user().getId())).isZero();
+    List<String> consentedNotices = messages(consented.owner().user().getId(), "PAYMENT");
+    assertThat(consentedNotices).hasSize(1);
+    assertThat(consentedNotices.getFirst()).contains("완료되었습니다").doesNotContain("구매 동의");
+    assertThat(noticeCount(consented.owner().user().getId())).isEqualTo(1L);
 
     Ready noKey =
         ready(
