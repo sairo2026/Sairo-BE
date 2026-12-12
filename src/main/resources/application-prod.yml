@@ -68,6 +68,11 @@ sairo:
       provider: ${SAIRO_MAIL_PROVIDER:ses}
       from: ${SAIRO_MAIL_FROM}
       ses-configuration-set: ${SAIRO_MAIL_SES_CONFIGURATION_SET:}
+      feedback:
+        required: true
+        enabled: ${SAIRO_MAIL_FEEDBACK_ENABLED:false}
+        queue-url: ${SAIRO_MAIL_FEEDBACK_QUEUE_URL:}
+        topic-arn: ${SAIRO_MAIL_FEEDBACK_TOPIC_ARN:}
       from-name: ${SAIRO_MAIL_FROM_NAME:사이로(SAIRO)}
       logo-url: ${SAIRO_MAIL_LOGO_URL:https://app.sairo.agency/email/sairo-logo.png}
       resend:

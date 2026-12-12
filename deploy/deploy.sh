@@ -291,6 +291,11 @@ if ! jq -e 'has("mailProvider")' <<<"${APP_SECRETS_JSON}" >/dev/null; then
 fi
 SAIRO_MAIL_PROVIDER=$(jq -r '.mailProvider | tostring' <<<"${APP_SECRETS_JSON}")
 SAIRO_MAIL_SES_CONFIGURATION_SET=$(jq -r '.mailSesConfigurationSet // "sairo-transactional" | tostring' <<<"${APP_SECRETS_JSON}")
+SAIRO_MAIL_FEEDBACK_ENABLED=$(jq -er 'if has("mailFeedbackEnabled") then
+  (.mailFeedbackEnabled | if type == "boolean" then tostring else error("mailFeedbackEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_MAIL_FEEDBACK_QUEUE_URL=$(jq -r '.mailFeedbackQueueUrl // ""' <<<"${APP_SECRETS_JSON}")
+SAIRO_MAIL_FEEDBACK_TOPIC_ARN=$(jq -r '.mailFeedbackTopicArn // ""' <<<"${APP_SECRETS_JSON}")
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
 RESEND_API_KEY=$(jq -r '.resendApiKey // ""' <<<"${APP_SECRETS_JSON}")
 if [[ "${SAIRO_MAIL_PROVIDER}" != "ses" && "${SAIRO_MAIL_PROVIDER}" != "resend" ]]; then
@@ -304,6 +309,17 @@ fi
 if [[ ! "${SAIRO_MAIL_SES_CONFIGURATION_SET}" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
   echo "[deploy] mailSesConfigurationSet must be 1 to 64 letters, digits, underscore or hyphen" >&2
   exit 1
+fi
+if [[ "${SAIRO_MAIL_FEEDBACK_ENABLED}" == "true" ]] &&
+  { [[ "${SAIRO_MAIL_PROVIDER}" != "ses" ]] ||
+    [[ ! "${SAIRO_MAIL_FEEDBACK_QUEUE_URL}" =~ ^https://sqs\.ap-northeast-2\.amazonaws\.com/[0-9]{12}/[A-Za-z0-9_-]{1,80}$ ]] ||
+    [[ ! "${SAIRO_MAIL_FEEDBACK_TOPIC_ARN}" =~ ^arn:aws:sns:ap-northeast-2:[0-9]{12}:[A-Za-z0-9_-]{1,80}$ ]]; }; then
+  echo "[deploy] SES feedback requires a Seoul queue and topic" >&2
+  exit 1
+fi
+if [[ "${SAIRO_MAIL_FEEDBACK_ENABLED}" == "false" ]]; then
+  SAIRO_MAIL_FEEDBACK_QUEUE_URL=""
+  SAIRO_MAIL_FEEDBACK_TOPIC_ARN=""
 fi
 SOLAPI_API_KEY=$(jq -r '.solapiApiKey // ""' <<<"${APP_SECRETS_JSON}")
 SOLAPI_API_SECRET=$(jq -r '.solapiApiSecret // ""' <<<"${APP_SECRETS_JSON}")
@@ -455,6 +471,10 @@ SAIRO_DB_RUNTIME_SPLIT=$(jq -r '
   echo "[deploy] dbRuntimeSplit must be a boolean" >&2
   exit 1
 }
+if [[ "${SAIRO_MAIL_FEEDBACK_ENABLED}" == "true" && "${SAIRO_DB_RUNTIME_SPLIT}" != "true" ]]; then
+  echo "[deploy] SES feedback requires the separated member runtime" >&2
+  exit 1
+fi
 if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
   MEMBER_SECRET_JSON=$(aws secretsmanager get-secret-value --region "${AWS_REGION}" \
     --secret-id sairo/db/member-runtime --query SecretString --output text)
@@ -575,6 +595,9 @@ umask 077
   echo "BILLING_KEY_ENCRYPTION_SECRET=${BILLING_KEY_ENCRYPTION_SECRET}"
   echo "SAIRO_MAIL_PROVIDER=${SAIRO_MAIL_PROVIDER}"
   echo "SAIRO_MAIL_SES_CONFIGURATION_SET=${SAIRO_MAIL_SES_CONFIGURATION_SET}"
+  echo "SAIRO_MAIL_FEEDBACK_ENABLED=${SAIRO_MAIL_FEEDBACK_ENABLED}"
+  echo "SAIRO_MAIL_FEEDBACK_QUEUE_URL=${SAIRO_MAIL_FEEDBACK_QUEUE_URL}"
+  echo "SAIRO_MAIL_FEEDBACK_TOPIC_ARN=${SAIRO_MAIL_FEEDBACK_TOPIC_ARN}"
   echo "SAIRO_SMS_PROVIDER=${SAIRO_SMS_PROVIDER}"
   echo "RESEND_API_KEY=${RESEND_API_KEY}"
   echo "SOLAPI_API_KEY=${SOLAPI_API_KEY}"
