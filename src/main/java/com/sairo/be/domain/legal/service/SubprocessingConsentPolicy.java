@@ -21,6 +21,7 @@ public class SubprocessingConsentPolicy {
 
   public static final String NOTICE_DOC = "PROCESSING_OUTSOURCING";
   public static final String PROVIDER_LIST_DOC = "SUBPROCESSORS";
+  public static final String RESTRICT_POLICY = "RESTRICT_NEW_CUSTOMER_DATA_WRITES";
 
   public record DocumentVersion(String version, String body, String sha256, Instant effectiveAt) {}
 
@@ -39,6 +40,7 @@ public class SubprocessingConsentPolicy {
   private final LocalDate graceEndsOn;
   private final String postGracePolicy;
   private final boolean launchGuard;
+  private final LocalDate effectiveOn;
 
   public SubprocessingConsentPolicy(
       JdbcClient jdbcClient,
@@ -49,7 +51,8 @@ public class SubprocessingConsentPolicy {
       @Value("${sairo.privacy.subprocessing-consent.grace-ends-on:}") String graceEndsOn,
       @Value("${sairo.privacy.subprocessing-consent.post-grace-policy:UNDECIDED}")
           String postGracePolicy,
-      @Value("${sairo.privacy.subprocessing-consent.launch-guard:false}") boolean launchGuard) {
+      @Value("${sairo.privacy.subprocessing-consent.launch-guard:false}") boolean launchGuard,
+      @Value("${sairo.privacy.subprocessing-consent.effective-on:}") String effectiveOn) {
     this.jdbcClient = jdbcClient;
     this.clock = clock;
     this.enabled = enabled;
@@ -58,6 +61,16 @@ public class SubprocessingConsentPolicy {
         graceEndsOn == null || graceEndsOn.isBlank() ? null : LocalDate.parse(graceEndsOn.strip());
     this.postGracePolicy = postGracePolicy;
     this.launchGuard = launchGuard;
+    this.effectiveOn =
+        effectiveOn == null || effectiveOn.isBlank() ? null : LocalDate.parse(effectiveOn.strip());
+  }
+
+  public Optional<LocalDate> effectiveOn() {
+    return Optional.ofNullable(effectiveOn);
+  }
+
+  public boolean restrictsCustomerDataWrites() {
+    return enabled && RESTRICT_POLICY.equals(postGracePolicy);
   }
 
   public boolean launchGuard() {
