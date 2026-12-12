@@ -1,6 +1,7 @@
 package com.sairo.be.domain.support.service;
 
 import com.sairo.be.domain.support.dto.response.EnterpriseLeadCreateResponse;
+import com.sairo.be.domain.support.dto.response.EnterpriseLeadNoticeResponse;
 import com.sairo.be.domain.support.dto.response.EnterpriseLeadStatusResponse;
 import com.sairo.be.domain.support.dto.response.EnterpriseQuoteDecisionResponse;
 import com.sairo.be.domain.support.entity.EnterpriseLead;
@@ -76,11 +77,16 @@ public class EnterpriseLeadService {
   @Transactional
   public EnterpriseLeadCreateResponse create(
       JsonNode body, String clientIp, String idempotencyKey) {
-    if (!intakeEnabled) {
-      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    if (idempotencyKey == null) {
+      requireIntakeOpen();
     }
     rateLimiter.hit(SupportRateLimits.ENTERPRISE_LEAD_CREATE_IP, clientIp);
     EnterpriseLeadParser.LeadInput input = EnterpriseLeadParser.parse(body);
+    EnterpriseLeadParser.Acknowledgement acknowledgement =
+        EnterpriseLeadParser.requiredAcknowledgement(body);
+    if (idempotencyKey == null) {
+      requireCurrentNotice(acknowledgement);
+    }
     String trackingKey =
         idempotencyKey == null
             ? tokenGenerator.randomToken(TRACKING_KEY_BYTES)
@@ -93,12 +99,16 @@ public class EnterpriseLeadService {
       if (existing.isPresent()) {
         EnterpriseLead lead = existing.get();
         if (!now.isBefore(lead.getCreatedAt().plus(IdempotentRequests.RETENTION))
-            || !input.equals(asInput(lead))) {
+            || !input.equals(asInput(lead))
+            || !acknowledgement.version().equals(lead.getPrivacyNoticeVersion())
+            || !acknowledgement.hash().equals(lead.getPrivacyNoticeSha256())) {
           throw invalidIdempotencyKey(
               FieldErrorCode.NOT_ALLOWED, "같은 멱등 키는 24시간 이내의 같은 문의에만 사용할 수 있습니다.");
         }
         return EnterpriseLeadMapper.toCreate(lead, trackingKey);
       }
+      requireIntakeOpen();
+      requireCurrentNotice(acknowledgement);
     }
     EnterpriseLead lead =
         leadRepository.saveAndFlush(
@@ -113,12 +123,35 @@ public class EnterpriseLeadService {
                 input.content(),
                 trackingKeyHash,
                 EnterpriseLeadNotice.CODE,
-                EnterpriseLeadNotice.VERSION,
-                EnterpriseLeadNotice.SHA256,
+                acknowledgement.version(),
+                acknowledgement.hash(),
                 now));
     historyRepository.save(EnterpriseLeadStatusHistory.received(lead.getId(), now));
     notifications.enqueue(lead.getId());
     return EnterpriseLeadMapper.toCreate(lead, trackingKey);
+  }
+
+  private void requireIntakeOpen() {
+    if (!intakeEnabled) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
+  private static void requireCurrentNotice(EnterpriseLeadParser.Acknowledgement acknowledgement) {
+    if (!EnterpriseLeadNotice.VERSION.equals(acknowledgement.version())
+        || !EnterpriseLeadNotice.SHA256.equals(acknowledgement.hash())) {
+      throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
+    }
+  }
+
+  public EnterpriseLeadNoticeResponse notice() {
+    return new EnterpriseLeadNoticeResponse(
+        EnterpriseLeadNotice.CODE,
+        EnterpriseLeadNotice.VERSION,
+        EnterpriseLeadNotice.STATUS,
+        EnterpriseLeadNotice.TEXT,
+        EnterpriseLeadNotice.SHA256,
+        intakeEnabled);
   }
 
   private String trackingKeyForSubmission(String key) {

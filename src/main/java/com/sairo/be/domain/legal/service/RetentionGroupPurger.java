@@ -104,13 +104,25 @@ public class RetentionGroupPurger {
           + " (SELECT 1 FROM billing_reconciliation_entry e WHERE e.invoice_id = i.id AND"
           + " e.resolved_at IS NULL AND e.status <> 'MATCHED')))";
 
-  private static final String LEAD_ELIGIBLE =
-      "SELECT l.id FROM enterprise_lead l WHERE l.status NOT IN ('CONTRACTED','ACCEPTED') AND"
-          + " ((l.status = 'CLOSED' AND l.closed_at < :closedCutoff) OR (l.status <> 'CLOSED' AND"
+  private static final String LEAD_DUE =
+      "((l.status = 'CLOSED' AND l.closed_at < :closedCutoff) OR (l.status <> 'CLOSED' AND"
           + " COALESCE((SELECT max(h.created_at) FROM enterprise_lead_status_history h WHERE"
-          + " h.lead_id = l.id), l.created_at) < :cutoff)) AND NOT EXISTS (SELECT 1 FROM"
-          + " enterprise_quote q WHERE q.lead_id = l.id AND (q.billing_invoice_id IS NOT NULL OR"
-          + " q.accepted_at IS NOT NULL))";
+          + " h.lead_id = l.id), l.created_at) < :cutoff))";
+  private static final String LEAD_LINKED =
+      "(l.status IN ('CONTRACTED','ACCEPTED') OR EXISTS (SELECT 1 FROM enterprise_quote q WHERE"
+          + " q.lead_id = l.id AND (q.billing_invoice_id IS NOT NULL OR q.accepted_at IS NOT"
+          + " NULL)))";
+  private static final String LEAD_ELIGIBLE =
+      "SELECT l.id FROM enterprise_lead l WHERE NOT " + LEAD_LINKED + " AND " + LEAD_DUE;
+  private static final String LEAD_ANONYMIZE_ELIGIBLE =
+      "SELECT l.id FROM enterprise_lead l WHERE "
+          + LEAD_LINKED
+          + " AND "
+          + LEAD_DUE
+          + " AND (l.company_name <> '' OR l.contact_name <> '' OR l.contact_phone <> '' OR"
+          + " l.contact_email <> '' OR l.content <> '' OR l.closed_note IS NOT NULL"
+          + " OR EXISTS (SELECT 1 FROM enterprise_lead_status_history h"
+          + " WHERE h.lead_id = l.id AND h.reason IS NOT NULL))";
   private static final String GUEST_CONSENT_ELIGIBLE =
       "SELECT x.id FROM guest_privacy_consent_event x WHERE EXISTS (SELECT 1 FROM office o WHERE"
           + " o.id = x.office_id AND o.closed_at IS NOT NULL AND o.closed_at < :cutoff) OR EXISTS"
@@ -187,7 +199,12 @@ public class RetentionGroupPurger {
       case PROVIDER_CONTRACT_COPY ->
           count("SELECT count(*) FROM (" + PROVIDER_COPY_ELIGIBLE + ") x", p);
       case ENTERPRISE_LEAD ->
-          count("SELECT count(*) FROM (" + LEAD_ELIGIBLE + " ORDER BY l.id LIMIT :cap) c", p);
+          count("SELECT count(*) FROM (" + LEAD_ELIGIBLE + " ORDER BY l.id LIMIT :cap) c", p)
+              + count(
+                  "SELECT count(*) FROM ("
+                      + LEAD_ANONYMIZE_ELIGIBLE
+                      + " ORDER BY l.id LIMIT :cap) c",
+                  p);
       case GUEST_CONSENT_EVIDENCE ->
           count(
               "SELECT count(*) FROM (" + GUEST_CONSENT_ELIGIBLE + " ORDER BY x.id LIMIT :cap) c",
@@ -264,12 +281,37 @@ public class RetentionGroupPurger {
         named(LEAD_ELIGIBLE + " ORDER BY l.id LIMIT :cap FOR UPDATE OF l", p)
             .query(Long.class)
             .list();
+    if (!ids.isEmpty()) {
+      delete("DELETE FROM enterprise_lead_status_history WHERE lead_id IN (:ids)", ids);
+      delete("DELETE FROM enterprise_quote WHERE lead_id IN (:ids)", ids);
+      delete("DELETE FROM enterprise_lead WHERE id IN (:ids)", ids);
+    }
+    return ids.size() + anonymizeLinkedEnterpriseLeads(p);
+  }
+
+  /**
+   * 계약·수락 견적·청구서와 연결된 문의는 행을 지우지 않고 신청자 이름·이메일·연락처·회사명·문의 본문과 자유 입력 메모를 비운다. 연결 키(조회키 해시·계약 참조)와
+   * 상태·시각·견적은 남긴다. 이미 비운 행은 다시 고르지 않고, 백업 복원으로 값이 돌아오면 같은 조건으로 다시 비운다.
+   */
+  private long anonymizeLinkedEnterpriseLeads(Params p) {
+    List<Long> ids =
+        named(LEAD_ANONYMIZE_ELIGIBLE + " ORDER BY l.id LIMIT :cap FOR UPDATE OF l", p)
+            .query(Long.class)
+            .list();
     if (ids.isEmpty()) {
       return 0;
     }
-    delete("DELETE FROM enterprise_lead_status_history WHERE lead_id IN (:ids)", ids);
-    delete("DELETE FROM enterprise_quote WHERE lead_id IN (:ids)", ids);
-    delete("DELETE FROM enterprise_lead WHERE id IN (:ids)", ids);
+    jdbcClient
+        .sql(
+            "UPDATE enterprise_lead SET company_name = '', contact_name = '', contact_phone = '',"
+                + " contact_email = '', content = '', closed_note = NULL, updated_at = now(),"
+                + " version = version + 1 WHERE id IN (:ids)")
+        .param("ids", ids)
+        .update();
+    jdbcClient
+        .sql("UPDATE enterprise_lead_status_history SET reason = NULL WHERE lead_id IN (:ids)")
+        .param("ids", ids)
+        .update();
     return ids.size();
   }
 
