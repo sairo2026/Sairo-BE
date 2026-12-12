@@ -333,6 +333,7 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/support-inquiries/{inquiryId}/attachments", Set.of("201")),
           Map.entry(
               "GET /api/support-inquiries/{inquiryId}/attachments/{attachmentId}", Set.of("200")),
+          Map.entry("GET /api/enterprise-leads/notice", Set.of("200")),
           Map.entry("POST /api/enterprise-leads", Set.of("201")),
           Map.entry("GET /api/enterprise-leads/{leadId}", Set.of("200")),
           Map.entry("POST /api/enterprise-leads/{leadId}/quotes/{quoteId}/accept", Set.of("200")),

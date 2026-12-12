@@ -141,8 +141,10 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
     acceptedQuote(closedWithAcceptedQuote);
     long recentContracted = lead("CONTRACTED", 10, null, "C-2");
 
-    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(5);
-    assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(5);
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(4);
+    assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(4);
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
+    assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, Instant.now())).isEqualTo(1);
 
     assertThat(jdbcTemplate.queryForList("SELECT id FROM enterprise_lead ORDER BY id", Long.class))
         .containsExactlyInAnyOrder(

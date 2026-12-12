@@ -58,7 +58,7 @@ class EnterpriseLeadRetentionNotesMigrationTest {
 
   @Test
   void V80은_식별정보를_비우는_설명으로_바꾸고_운영자가_고친_설명은_그대로_둔다() throws Exception {
-    flyway("79").migrate();
+    flyway("78").migrate();
     try (Connection conn = connect()) {
       assertThat(note(conn, "ENTERPRISE_LEAD_CLOSED")).contains("지우지 않는다");
       try (Statement st = conn.createStatement()) {
