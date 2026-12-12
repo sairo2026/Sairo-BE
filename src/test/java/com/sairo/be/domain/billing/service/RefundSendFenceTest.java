@@ -95,6 +95,7 @@ class RefundSendFenceTest {
             transactionTemplate,
             mock(BillingNoticeDispatcher.class),
             mock(RepresentativeAuthority.class),
+            mock(RefundSubscriptionEndService.class),
             clock);
   }
 

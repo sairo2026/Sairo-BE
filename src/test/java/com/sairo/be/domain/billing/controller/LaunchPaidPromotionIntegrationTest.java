@@ -4,6 +4,8 @@ import static com.sairo.be.support.AuthFlowSupport.json;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doNothing;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -38,7 +40,10 @@ import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.WithdrawRe
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicyService;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
+import com.sairo.be.domain.billing.service.RefundProcessingService;
+import com.sairo.be.domain.billing.service.RefundProcessingService.ReviewCommand;
 import com.sairo.be.domain.billing.service.RefundRequestService;
+import com.sairo.be.domain.billing.service.RefundSubscriptionEndService;
 import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -84,6 +89,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -95,6 +101,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -174,6 +182,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private ConsentWithdrawals consentWithdrawals;
   @Autowired private ConsentChecker consentChecker;
   @Autowired private ReconciliationAlertService reconciliationAlerts;
+  @Autowired private RefundProcessingService refundProcessing;
+  @MockitoSpyBean private RefundSubscriptionEndService subscriptionEnds;
 
   @Autowired
   @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
@@ -182,6 +192,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   static void enableLaunchPaidPromotion(DynamicPropertyRegistry properties) {
     properties.add("sairo.billing.launch-paid-promotion-enabled", () -> true);
     properties.add("sairo.billing.launch-offer-published", () -> true);
+    properties.add("sairo.billing.refund-subscription-end-enabled", () -> true);
   }
 
   @BeforeEach
@@ -191,6 +202,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
   @AfterEach
   void restore() {
+    ReflectionTestUtils.setField(subscriptionEnds, "enabled", true);
     offsetClock.reset();
     paymentGateway.reset();
   }
@@ -1829,6 +1841,487 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                 Long.class,
                 invoiceId))
         .isEqualTo(29500L);
+  }
+
+  private Owner paidOffice() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    contractAndConsent(office, PlanCode.PRO);
+    firstPayment(office.principal());
+    return office;
+  }
+
+  private long firstInvoiceId(Owner office) {
+    return jdbcTemplate.queryForObject(
+        "SELECT id FROM billing_invoice WHERE office_id = ? AND status IN ('PAID',"
+            + " 'PARTIALLY_REFUNDED', 'FULLY_REFUNDED')",
+        Long.class,
+        office.officeId());
+  }
+
+  private long requestRefund(Owner office, long invoiceId, RefundReasonCode reason) {
+    return refundRequests
+        .create(office.principal(), new RefundRequestCreateRequest(invoiceId, reason, null, null))
+        .body()
+        .refundId();
+  }
+
+  private void approveRefund(long refundId, Long eventId, Long amount) {
+    refundProcessing.review(
+        refundId,
+        new BillingFixtures(jdbcTemplate).creatorOperator(),
+        new ReviewCommand(true, null, eventId, amount));
+  }
+
+  private void executeRefund(long refundId) {
+    refundProcessing.execute(refundId, new BillingFixtures(jdbcTemplate).creatorOperator());
+  }
+
+  private long closures(Owner office) {
+    return count(
+        "SELECT count(*) FROM billing_launch_paid_promotion_refund_closure WHERE office_id = ?",
+        office.officeId());
+  }
+
+  private long endNotices(Owner office) {
+    return count(
+        "SELECT count(*) FROM notification WHERE office_id = ? AND message LIKE"
+            + " '%전액 환불되어 구독이 종료%'",
+        office.officeId());
+  }
+
+  private String refundStatus(long refundId) {
+    return jdbcTemplate.queryForObject(
+        "SELECT status FROM refund_request WHERE id = ?", String.class, refundId);
+  }
+
+  private void insertCancellation(Owner office, String requestedAt, String effectiveAt) {
+    jdbcTemplate.update(
+        "INSERT INTO subscription_cancellation (subscription_id, requested_at, effective_at,"
+            + " cancelled_by_membership_id) VALUES (?, now() + CAST(? AS interval),"
+            + " now() + CAST(? AS interval), ?)",
+        office.subscriptionId(),
+        requestedAt,
+        effectiveAt,
+        office.owner().membership().getId());
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = RefundReasonCode.class,
+      names = {"WITHDRAWAL_REQUEST", "LEGAL_WITHDRAWAL", "FIRST_PAYMENT_FULL_REFUND"})
+  void aFullRefundOfTheFirstPaymentRequestedByTheOwnerEndsTheSubscriptionAndClosesTheBenefit(
+      RefundReasonCode reason) throws Exception {
+    Owner office = paidOffice();
+    long invoiceId = firstInvoiceId(office);
+
+    long refundId = requestRefund(office, invoiceId, reason);
+    approveRefund(refundId, null, null);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(closures(office)).isZero();
+    executeRefund(refundId);
+
+    assertThat(refundStatus(refundId)).isEqualTo("COMPLETED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM billing_invoice WHERE id = ?", String.class, invoiceId))
+        .isEqualTo("FULLY_REFUNDED");
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT ended_at IS NOT NULL FROM subscription WHERE id = ?",
+                Boolean.class,
+                office.subscriptionId()))
+        .isTrue();
+    assertThat(closures(office)).isEqualTo(1L);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT reason_code FROM billing_launch_paid_promotion_refund_closure"
+                    + " WHERE office_id = ?",
+                String.class,
+                office.officeId()))
+        .isEqualTo("REFUND_FULL_FIRST_PAYMENT");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT basis FROM billing_launch_paid_promotion_refund_closure"
+                    + " WHERE office_id = ?",
+                String.class,
+                office.officeId()))
+        .isEqualTo("OWNER_REFUND_REQUEST");
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isEqualTo(1L);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT billing_launch_paid_promotion_open(?)", Boolean.class, office.officeId()))
+        .isFalse();
+    assertThat(endNotices(office)).isEqualTo(1L);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT clock_timestamp() < ended_at + interval '30 days' FROM subscription"
+                    + " WHERE id = ?",
+                Boolean.class,
+                office.subscriptionId()))
+        .isTrue();
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE office_id = ? AND status IN"
+                    + " ('UNBILLED', 'FAILED', 'PROCESSING', 'VERIFYING')",
+                office.officeId()))
+        .isZero();
+  }
+
+  @Test
+  void aPartialRefundKeepsTheSubscriptionAndTheBenefit() throws Exception {
+    Owner office = paidOffice();
+    long invoiceId = firstInvoiceId(office);
+
+    long refundId = requestRefund(office, invoiceId, RefundReasonCode.SERVICE_FAILURE);
+    approveRefund(refundId, 1L, 1000L);
+    executeRefund(refundId);
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM billing_invoice WHERE id = ?", String.class, invoiceId))
+        .isEqualTo("PARTIALLY_REFUNDED");
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(closures(office)).isZero();
+    assertThat(subscriptionEnds.sweep()).isZero();
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void anApprovedOrUnconfirmedRefundDoesNotEndTheSubscription() throws Exception {
+    Owner office = paidOffice();
+    long invoiceId = firstInvoiceId(office);
+
+    long refundId = requestRefund(office, invoiceId, RefundReasonCode.WITHDRAWAL_REQUEST);
+    approveRefund(refundId, null, null);
+    assertThat(subscriptionEnds.sweep()).isZero();
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+
+    paymentGateway.respondToCancelWith(PaymentStatus.VERIFYING);
+    executeRefund(refundId);
+    assertThat(refundStatus(refundId)).isNotEqualTo("COMPLETED");
+    assertThat(subscriptionEnds.sweep()).isZero();
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(closures(office)).isZero();
+  }
+
+  @Test
+  void theSweepClosesAnAlreadyCompletedRefundOnceAndRepeatsAreNoOps() throws Exception {
+    doNothing().when(subscriptionEnds).afterRefundCompleted(anyLong());
+    Owner office = paidOffice();
+    long refundId =
+        requestRefund(office, firstInvoiceId(office), RefundReasonCode.WITHDRAWAL_REQUEST);
+    approveRefund(refundId, null, null);
+    executeRefund(refundId);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+
+    assertThat(subscriptionEnds.sweep()).isEqualTo(1);
+    Timestamp endedAt =
+        jdbcTemplate.queryForObject(
+            "SELECT ended_at FROM subscription WHERE id = ?",
+            Timestamp.class,
+            office.subscriptionId());
+    assertThat(subscriptionEnds.sweep()).isZero();
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT ended_at FROM subscription WHERE id = ?",
+                Timestamp.class,
+                office.subscriptionId()))
+        .isEqualTo(endedAt);
+    assertThat(closures(office)).isEqualTo(1L);
+    assertThat(
+            count(
+                "SELECT count(*) FROM system_job_run WHERE job_name ="
+                    + " 'billing-refund-subscription-end' AND status = 'SUCCESS'"))
+        .isEqualTo(1L);
+    assertThat(endNotices(office)).isEqualTo(1L);
+  }
+
+  @Test
+  void concurrentInlineAndSweepEndingsProduceTheSameSingleResult() throws Exception {
+    doNothing().when(subscriptionEnds).afterRefundCompleted(anyLong());
+    Owner office = paidOffice();
+    long invoiceId = firstInvoiceId(office);
+    long refundId = requestRefund(office, invoiceId, RefundReasonCode.WITHDRAWAL_REQUEST);
+    approveRefund(refundId, null, null);
+    executeRefund(refundId);
+
+    ExecutorService pool = Executors.newFixedThreadPool(6);
+    CountDownLatch start = new CountDownLatch(1);
+    try {
+      List<Future<Object>> results = new java.util.ArrayList<>();
+      for (int i = 0; i < 6; i++) {
+        boolean inline = i % 2 == 0;
+        results.add(
+            pool.submit(
+                () -> {
+                  start.await();
+                  return inline
+                      ? (Object) subscriptionEnds.endForInvoice(invoiceId, false)
+                      : (Object) subscriptionEnds.sweep();
+                }));
+      }
+      start.countDown();
+      for (Future<Object> result : results) {
+        result.get(30, TimeUnit.SECONDS);
+      }
+    } finally {
+      pool.shutdownNow();
+    }
+
+    assertThat(closures(office)).isEqualTo(1L);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(endNotices(office)).isEqualTo(1L);
+  }
+
+  @Test
+  void withTheSwitchOffACompletedFullRefundLeavesTheSubscriptionAsItWas() throws Exception {
+    ReflectionTestUtils.setField(subscriptionEnds, "enabled", false);
+    Owner office = paidOffice();
+    long refundId =
+        requestRefund(office, firstInvoiceId(office), RefundReasonCode.WITHDRAWAL_REQUEST);
+    approveRefund(refundId, null, null);
+    executeRefund(refundId);
+
+    assertThat(subscriptionEnds.sweep()).isZero();
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(closures(office)).isZero();
+    assertThat(
+            count(
+                "SELECT count(*) FROM system_job_run WHERE job_name ="
+                    + " 'billing-refund-subscription-end'"))
+        .isZero();
+  }
+
+  @Test
+  void anyBookedCancellationLeavesTheSubscriptionAndTheCancellationAsItWas() throws Exception {
+    Owner pending = paidOffice();
+    insertCancellation(pending, "0 seconds", "20 days");
+    long refundId =
+        requestRefund(pending, firstInvoiceId(pending), RefundReasonCode.WITHDRAWAL_REQUEST);
+    approveRefund(refundId, null, null);
+    executeRefund(refundId);
+    assertThat(subscriptionStatus(pending.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(closures(pending)).isZero();
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription_cancellation WHERE subscription_id = ? AND"
+                    + " revoked_at IS NULL",
+                pending.subscriptionId()))
+        .isEqualTo(1L);
+
+    Owner effective = office();
+    contractAndConsent(effective, PlanCode.PRO);
+    firstPayment(effective.principal());
+    insertCancellation(effective, "-2 days", "-1 minute");
+    long second =
+        requestRefund(effective, firstInvoiceId(effective), RefundReasonCode.WITHDRAWAL_REQUEST);
+    approveRefund(second, null, null);
+    executeRefund(second);
+    assertThat(subscriptionStatus(effective.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(closures(effective)).isZero();
+    assertThat(subscriptionEnds.sweep()).isZero();
+  }
+
+  @Test
+  void partialRefundsThatAddUpToTheWholeInvoiceDoNotEndTheSubscription() throws Exception {
+    Owner office = paidOffice();
+    long invoiceId = firstInvoiceId(office);
+    long first = requestRefund(office, invoiceId, RefundReasonCode.SERVICE_FAILURE);
+    approveRefund(first, 1L, 1000L);
+    executeRefund(first);
+    long rest = requestRefund(office, invoiceId, RefundReasonCode.WITHDRAWAL_REQUEST);
+    approveRefund(rest, null, null);
+    executeRefund(rest);
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM billing_invoice WHERE id = ?", String.class, invoiceId))
+        .isEqualTo("FULLY_REFUNDED");
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(subscriptionEnds.sweep()).isZero();
+    assertThat(closures(office)).isZero();
+  }
+
+  @Test
+  void aRefundClosedByTheOperatorWithoutAGatewayConfirmationDoesNotEndTheSubscription()
+      throws Exception {
+    Owner office = paidOffice();
+    long refundId =
+        requestRefund(office, firstInvoiceId(office), RefundReasonCode.WITHDRAWAL_REQUEST);
+    approveRefund(refundId, null, null);
+    paymentGateway.respondToCancelWith(PaymentStatus.FAILED);
+    executeRefund(refundId);
+    assertThat(refundStatus(refundId)).isEqualTo("FAILED");
+
+    refundProcessing.resolveManually(
+        refundId, new BillingFixtures(jdbcTemplate).creatorOperator(), "REF-1");
+
+    assertThat(refundStatus(refundId)).isEqualTo("COMPLETED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM billing_invoice WHERE office_id = ? AND id = ?",
+                String.class,
+                office.officeId(),
+                firstInvoiceId(office)))
+        .isEqualTo("FULLY_REFUNDED");
+    assertThat(subscriptionEnds.sweep()).isZero();
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(closures(office)).isZero();
+  }
+
+  @Test
+  void theOperatorCannotTypeAPartialAmountForTheNewCustomerReasons() throws Exception {
+    Owner office = paidOffice();
+    long refundId =
+        requestRefund(office, firstInvoiceId(office), RefundReasonCode.LEGAL_WITHDRAWAL);
+
+    assertThatThrownBy(() -> approveRefund(refundId, null, 1000L))
+        .isInstanceOf(BusinessException.class);
+    assertThat(refundStatus(refundId)).isNotEqualTo("APPROVED");
+  }
+
+  @Test
+  void anOfficeClosedByRefundShowsAnEndedPromotionAndNoLongerCountsAsAFlatRateContract()
+      throws Exception {
+    Owner office = paidOffice();
+    long refundId =
+        requestRefund(office, firstInvoiceId(office), RefundReasonCode.FIRST_PAYMENT_FULL_REFUND);
+    approveRefund(refundId, null, null);
+    executeRefund(refundId);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+
+    PromotionStatus status = promotions.status(office.principal(), null);
+
+    assertThat(status.state()).isEqualTo(State.NOT_AVAILABLE);
+    assertThat(status.unavailableReason()).isEqualTo("CLOSED_BY_REFUND");
+    assertThat(status.reconsentRequired()).isFalse();
+    assertThat(billingQueries.hasFlatRateContract(office.officeId())).isFalse();
+    assertThat(billingQueries.findFlatRateTerms(office.officeId())).isEmpty();
+    assertThat(billingQueries.hasFlatRatePaidConsent(office.officeId())).isFalse();
+    assertThat(billingQueries.flatRateChargeOpen(office.officeId())).isFalse();
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = RefundReasonCode.class,
+      names = {"INCORRECT_CHARGE", "DUPLICATE_CHARGE"})
+  void aFullRefundThatCorrectsAChargeKeepsTheSubscriptionAndTheDatabaseRefusesToCloseIt(
+      RefundReasonCode reason) throws Exception {
+    Owner office = paidOffice();
+    long invoiceId = firstInvoiceId(office);
+    UUID contract =
+        jdbcTemplate.queryForObject(
+            "SELECT contract_id FROM billing_launch_paid_promotion_benefit WHERE office_id = ?",
+            UUID.class,
+            office.officeId());
+    long refundId = requestRefund(office, invoiceId, reason);
+    approveRefund(refundId, null, null);
+    executeRefund(refundId);
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM billing_invoice WHERE id = ?", String.class, invoiceId))
+        .isEqualTo("FULLY_REFUNDED");
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(subscriptionEnds.sweep()).isZero();
+    assertThat(closures(office)).isZero();
+    for (String basis : List.of("OWNER_REFUND_REQUEST", "INTERNAL_TEST_OFFICE")) {
+      assertPostgresRejects(
+          () ->
+              jdbcTemplate.update(
+                  "INSERT INTO billing_launch_paid_promotion_refund_closure (contract_id,"
+                      + " office_id, subscription_id, first_invoice_id, refund_request_id,"
+                      + " reason_code, basis) VALUES (?, ?, ?, ?, ?, 'REFUND_FULL_FIRST_PAYMENT',"
+                      + " ?)",
+                  contract,
+                  office.officeId(),
+                  office.subscriptionId(),
+                  invoiceId,
+                  refundId,
+                  basis),
+          "23514",
+          basis.equals("OWNER_REFUND_REQUEST") ? "single full withdrawal refund" : "internal test");
+    }
+  }
+
+  @Test
+  void aFullRefundOnAnInternalTestOfficeClosesTheSubscriptionWhateverTheReasonWas()
+      throws Exception {
+    Owner office = paidOffice();
+    jdbcTemplate.update(
+        "INSERT INTO billing_internal_test_office_event (office_id, action, operator_id, reason)"
+            + " VALUES (?, 'CLASSIFY', ?, '시험')",
+        office.officeId(),
+        new BillingFixtures(jdbcTemplate).creatorOperator());
+    long refundId =
+        requestRefund(office, firstInvoiceId(office), RefundReasonCode.INCORRECT_CHARGE);
+    approveRefund(refundId, null, null);
+    executeRefund(refundId);
+
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT basis FROM billing_launch_paid_promotion_refund_closure"
+                    + " WHERE office_id = ?",
+                String.class,
+                office.officeId()))
+        .isEqualTo("INTERNAL_TEST_OFFICE");
+    assertThat(endNotices(office)).isEqualTo(1L);
+  }
+
+  @Test
+  void theRefundReasonListOffersTheSevenCustomerChoices() throws Exception {
+    Owner office = office();
+    mockMvc
+        .perform(get("/api/refund-request-reasons").cookie(office.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.reasons.length()").value(7))
+        .andExpect(jsonPath("$.reasons[0].code").value("WITHDRAWAL_REQUEST"))
+        .andExpect(jsonPath("$.reasons[1].code").value("LEGAL_WITHDRAWAL"))
+        .andExpect(jsonPath("$.reasons[2].code").value("FIRST_PAYMENT_FULL_REFUND"));
+  }
+
+  @Test
+  void theClosureRecordIsDurableAndOnlyAcceptsAFullyRefundedFirstPayment() throws Exception {
+    Owner office = paidOffice();
+    long invoiceId = firstInvoiceId(office);
+    UUID contract =
+        jdbcTemplate.queryForObject(
+            "SELECT contract_id FROM billing_launch_paid_promotion_benefit WHERE office_id = ?",
+            UUID.class,
+            office.officeId());
+    long refundId = requestRefund(office, invoiceId, RefundReasonCode.WITHDRAWAL_REQUEST);
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                "INSERT INTO billing_launch_paid_promotion_refund_closure (contract_id, office_id,"
+                    + " subscription_id, first_invoice_id, refund_request_id, reason_code, basis)"
+                    + " VALUES (?, ?, ?, ?, ?, 'REFUND_FULL_FIRST_PAYMENT',"
+                    + " 'OWNER_REFUND_REQUEST')",
+                contract,
+                office.officeId(),
+                office.subscriptionId(),
+                invoiceId,
+                refundId),
+        "23514",
+        "fully refunded first payment");
+    approveRefund(refundId, null, null);
+    executeRefund(refundId);
+    assertPostgresRejects(
+        () ->
+            jdbcTemplate.update(
+                "UPDATE billing_launch_paid_promotion_refund_closure SET closed_at = now()"),
+        "55000",
+        "durable");
+    assertPostgresRejects(
+        () -> jdbcTemplate.update("DELETE FROM billing_launch_paid_promotion_refund_closure"),
+        "55000",
+        "durable");
   }
 
   @Test

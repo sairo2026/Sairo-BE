@@ -46,9 +46,30 @@ public class TermsChangeNoticeService {
         now,
         () -> {
           for (Long userId : repository.activeUserIds()) {
-            publisher.publish(new Notice(null, userId, "TERMS_CHANGED", message, "NONE", null));
+            publisher.publish(
+                new Notice(
+                    null,
+                    userId,
+                    "TERMS_CHANGED",
+                    message,
+                    "NONE",
+                    null,
+                    eventCode(policy),
+                    subject(policy),
+                    message + NotificationPublisher.EMAIL_FOOTER));
           }
         });
+  }
+
+  static String subject(PolicyRow policy) {
+    if (policy.docType().equals("TERMS")) {
+      return policy.requiresConsent() ? "[사이로] 이용약관 변경에 따른 재동의 안내" : "[사이로] 이용약관 변경 안내";
+    }
+    return "[사이로] 개인정보처리방침 변경 안내";
+  }
+
+  static String eventCode(PolicyRow policy) {
+    return policy.docType().equals("TERMS") ? "TERMS_CHANGE_TOS" : "TERMS_CHANGE_PRIVACY";
   }
 
   static String message(PolicyRow policy) {
@@ -58,7 +79,8 @@ public class TermsChangeNoticeService {
       String text = date + "부터 사이로 이용약관이 바뀝니다. 주요 변경 내용 " + summary + ".";
       if (policy.requiresConsent()) {
         text +=
-            " 시행 후 첫 로그인 때 변경 내용을 확인하고 동의해 주세요. 동의하지 않으면 서비스를 계속 이용할 수 없으며 이용을 멈추려면 회원 탈퇴를 할 수 있습니다.";
+            " 시행 후 첫 로그인 때 변경 내용을 확인하고 동의해 주세요. 동의하지 않으면 서비스를 계속 이용할 수 없으며 이용을 멈추려면 회원 탈퇴를 할 수"
+                + " 있습니다.";
       }
       return text;
     }

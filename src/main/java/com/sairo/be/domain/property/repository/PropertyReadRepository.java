@@ -3,6 +3,7 @@ package com.sairo.be.domain.property.repository;
 import com.sairo.be.domain.property.entity.AreaType;
 import com.sairo.be.domain.property.entity.DealType;
 import com.sairo.be.domain.property.entity.RegistrationStage;
+import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
@@ -15,6 +16,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -37,10 +39,19 @@ public class PropertyReadRepository {
           + " LEFT JOIN office_membership m ON m.id = p.managing_membership_id"
           + " LEFT JOIN app_user u ON u.id = m.user_id";
 
-  private final JdbcClient jdbcClient;
+  private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
 
+  private final JdbcClient jdbcClient;
+  private final long materializedPageLimit;
+
+  @Autowired
   public PropertyReadRepository(JdbcClient jdbcClient) {
+    this(jdbcClient, MATERIALIZED_PAGE_LIMIT);
+  }
+
+  PropertyReadRepository(JdbcClient jdbcClient, long materializedPageLimit) {
     this.jdbcClient = jdbcClient;
+    this.materializedPageLimit = materializedPageLimit;
   }
 
   public record ListFilter(
@@ -141,45 +152,71 @@ public class PropertyReadRepository {
 
   public record PropertyPage(List<ListRow> rows, long total) {}
 
+  public void useCustomPlans() {
+    KeywordPageProbe.useCustomPlans(jdbcClient);
+  }
+
   public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
     Map<String, Object> params = new HashMap<>();
     String where = whereClause(officeId, filter, params);
     params.put("limit", limit);
     params.put("offset", offset);
+    params.put("probe", materializedPageLimit + 1);
     String order = orderBy(filter);
-    String sql =
-        "WITH page AS (SELECT p.id FROM property p"
-            + where
-            + " ORDER BY "
-            + order
-            + " LIMIT :limit OFFSET :offset)"
-            + " SELECT "
-            + LIST_COLUMNS
-            + ", (SELECT count(*) FROM property p"
-            + where
-            + ") AS total"
-            + LIST_JOINS
-            + " JOIN page ON page.id = p.id ORDER BY "
-            + order;
-    PropertyPage page =
+    // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
+    KeywordPageProbe probe =
         jdbcClient
-            .sql(sql)
+            .sql(
+                "WITH hits AS MATERIALIZED (SELECT "
+                    + KeywordPageProbe.sortColumns("p", filter.sort())
+                    + " FROM property p"
+                    + where
+                    + " LIMIT :probe), page AS (SELECT p.id FROM hits p ORDER BY "
+                    + order
+                    + " LIMIT :limit OFFSET :offset) SELECT (SELECT count(*) FROM hits) AS total,"
+                    + " ARRAY(SELECT id FROM page) AS ids")
             .params(params)
-            .query(
-                rs -> {
-                  if (!rs.next()) {
-                    return new PropertyPage(List.of(), 0);
-                  }
-                  long total = rs.getLong("total");
-                  List<ListRow> rows = new ArrayList<>();
-                  do {
-                    rows.add(mapListRow(rs, rows.size()));
-                  } while (rs.next());
-                  return new PropertyPage(rows, total);
-                });
-    return page.rows().isEmpty() && offset > 0
-        ? new PropertyPage(List.of(), countList(officeId, filter))
-        : page;
+            .query((rs, rowNum) -> KeywordPageProbe.read(rs))
+            .single();
+    long total = probe.total();
+    List<Long> ids = probe.ids();
+    if (total > materializedPageLimit) {
+      total = countMatches(where, params);
+      if (total == 0 || offset >= total) {
+        return new PropertyPage(List.of(), total);
+      }
+      ids =
+          jdbcClient
+              .sql(
+                  "SELECT p.id FROM property p"
+                      + where
+                      + " ORDER BY "
+                      + order
+                      + " LIMIT :limit OFFSET :offset")
+              .params(params)
+              .query(Long.class)
+              .list();
+    }
+    if (ids.isEmpty()) {
+      return new PropertyPage(List.of(), total);
+    }
+    List<ListRow> rows =
+        jdbcClient
+            .sql("SELECT " + LIST_COLUMNS + LIST_JOINS + " WHERE p.id IN (:ids) ORDER BY " + order)
+            .param("ids", ids)
+            .query(this::mapListRow)
+            .list();
+    return new PropertyPage(rows, total);
+  }
+
+  private long countMatches(String where, Map<String, Object> params) {
+    Long count =
+        jdbcClient
+            .sql("SELECT count(*) FROM property p" + where)
+            .params(params)
+            .query(Long.class)
+            .single();
+    return count == null ? 0 : count;
   }
 
   private static String orderBy(ListFilter filter) {
@@ -188,14 +225,7 @@ public class PropertyReadRepository {
 
   public long countList(long officeId, ListFilter filter) {
     Map<String, Object> params = new HashMap<>();
-    String where = whereClause(officeId, filter, params);
-    Long count =
-        jdbcClient
-            .sql("SELECT count(*) FROM property p" + where)
-            .params(params)
-            .query(Long.class)
-            .single();
-    return count == null ? 0 : count;
+    return countMatches(whereClause(officeId, filter, params), params);
   }
 
   private String whereClause(long officeId, ListFilter filter, Map<String, Object> params) {
