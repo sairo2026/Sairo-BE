@@ -108,7 +108,9 @@ class ContractFeeCapServiceTest {
   @CsvSource({
     "부산광역시 중구 테스트로 1, BUSAN, 2022-02-16",
     "인천광역시 중구 테스트로 1, INCHEON, 2022-04-21",
-    "세종특별자치시 테스트로 1, SEJONG, 2023-04-17"
+    "세종특별자치시 테스트로 1, SEJONG, 2023-04-17",
+    "대전광역시 동구 테스트로 1, DAEJEON, 2024-05-17",
+    "울산광역시 남구 테스트로 1, ULSAN, 2025-07-03"
   })
   void 지자체별_확인된_시행일과_요율을_적용한다(String officeAddress, String region, LocalDate effectiveSince) {
     var sale = values(DealType.SALE, 450_000_000L, null, null);

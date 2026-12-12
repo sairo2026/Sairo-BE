@@ -55,6 +55,14 @@ public class ContractFeeCapService {
           "SEJONG",
           LocalDate.of(2023, 4, 17),
           "https://www.law.go.kr/LSW/ordinInfoP.do?ordinSeq=1802169");
+  private static final Schedule DAEJEON =
+      new Schedule(
+          "DAEJEON", LocalDate.of(2024, 5, 17), "https://www.law.go.kr/자치법규/대전광역시주택의중개보수등에관한조례");
+  private static final Schedule ULSAN =
+      new Schedule(
+          "ULSAN",
+          LocalDate.of(2025, 7, 3),
+          "https://www.ulsan.go.kr/u/metro/contents.ulsan?mId=001005011001001000");
   private static final Schedule NATIONAL =
       new Schedule(
           "NATIONAL",
@@ -120,12 +128,16 @@ public class ContractFeeCapService {
 
   private static void requireMatchingAssetKind(AssetKind kind, FeeFacts facts) {
     String code = facts.categoryCode();
+    if ("PRESALE_RIGHT".equals(code)) {
+      throw CustomerInput.invalid(
+          "assetKind", FieldErrorCode.INVALID_VALUE, "분양권 거래는 계약 당시 납부액과 프리미엄을 확인해 주세요.");
+    }
     if ((HOUSING_CATEGORIES.contains(code) && kind != AssetKind.HOUSING)
         || (kind == AssetKind.HOUSING && ("OFFICETEL".equals(code) || "LAND".equals(code)))
         || (kind == AssetKind.QUALIFIED_OFFICETEL
             && (!"OFFICETEL".equals(code)
-                || (facts.exclusiveArea() != null
-                    && facts.exclusiveArea().compareTo(BigDecimal.valueOf(85)) > 0)))) {
+                || facts.exclusiveArea() == null
+                || facts.exclusiveArea().compareTo(BigDecimal.valueOf(85)) > 0))) {
       throw CustomerInput.invalid(
           "assetKind", FieldErrorCode.INVALID_VALUE, "등록한 매물 분류와 전용면적을 확인해 주세요.");
     }
@@ -183,6 +195,8 @@ public class ContractFeeCapService {
       case "부산", "부산시", "부산광역시" -> BUSAN;
       case "인천", "인천시", "인천광역시" -> INCHEON;
       case "세종", "세종시", "세종특별자치시" -> SEJONG;
+      case "대전", "대전시", "대전광역시" -> DAEJEON;
+      case "울산", "울산시", "울산광역시" -> ULSAN;
       default ->
           throw CustomerInput.invalid(
               "officeAddress", FieldErrorCode.INVALID_VALUE, "등록 사무소 소재지의 중개보수 기준을 확인할 수 없습니다.");
