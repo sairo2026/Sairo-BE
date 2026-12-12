@@ -27,7 +27,11 @@ public final class OpsPrivacyOpsResponses {
       @Schema(nullable = true) Long assignedOperatorId,
       @Schema(nullable = true) String assignedOperatorName,
       @Schema(nullable = true) OffsetDateTime completedAt,
-      String handlerType) {}
+      String handlerType,
+      List<PrivacyFollowupAction> dueFollowups) {}
+
+  @Schema(description = "본인 확인된 비회원 요청의 기한이 도래한 후속 처리 항목")
+  public record PrivacyFollowupAction(String action, OffsetDateTime dueAt) {}
 
   @Schema(description = "개인정보 권리 요청 처리 이력")
   public record PrivacyRequestEventItem(
@@ -60,6 +64,7 @@ public final class OpsPrivacyOpsResponses {
       List<PrivacyRequestEventItem> events,
       @Schema(description = "권리 요청의 변경 번호. 처리 요청의 If-Match에 보내고 처리마다 1씩 오른다") Long version,
       String handlerType,
+      List<PrivacyFollowupAction> dueFollowups,
       @Schema(description = "지금 상태에서 받을 수 있는 처리 단계") List<String> allowedActions) {}
 
   @Schema(description = "개인정보 권리 요청 처리 결과")

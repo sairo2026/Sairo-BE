@@ -14,6 +14,7 @@ import com.sairo.be.domain.ops.dto.request.OpsPrivacyOpsRequests.PrivacyRequestP
 import com.sairo.be.domain.ops.dto.request.OpsPrivacyOpsRequests.ReturnGrantTransferRequest;
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.ArchiveGrantItem;
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.ArchiveGrantTransferResponse;
+import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.PrivacyFollowupAction;
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.PrivacyRequestDetailResponse;
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.PrivacyRequestEventItem;
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.PrivacyRequestItem;
@@ -40,6 +41,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -151,6 +153,7 @@ public class OpsPrivacyOpsService {
         events,
         row.version(),
         row.handlerType(),
+        dueFollowups(row, clock.instant()),
         allowed);
   }
 
@@ -347,7 +350,40 @@ public class OpsPrivacyOpsService {
         row.assignedOperatorId(),
         row.assignedOperatorName(),
         toDisplayOffset(row.completedAt()),
-        row.handlerType());
+        row.handlerType(),
+        dueFollowups(row, now));
+  }
+
+  static List<PrivacyFollowupAction> dueFollowups(RequestRow row, Instant now) {
+    if (!row.verifiedGuestIntake()
+        || !"VERIFIED".equals(row.identityStatus())
+        || !"OFFICE".equals(row.handlerType())
+        || "COMPLETED".equals(row.status())
+        || "REJECTED".equals(row.status())) {
+      return List.of();
+    }
+    List<PrivacyFollowupAction> actions = new ArrayList<>();
+    Instant receivedAt = row.receivedAt();
+    if ("RECEIVED".equals(row.status())) {
+      includeDue(actions, "OFFICE_FORWARD", receivedAt.plus(Duration.ofDays(3)), now);
+    }
+    if ("FORWARDED".equals(row.status()) && row.firstForwardedAt() != null) {
+      includeDue(
+          actions,
+          "REQUESTER_DELAY_NOTICE_AND_OFFICE_REMINDER",
+          row.firstForwardedAt().plus(Duration.ofDays(5)),
+          now);
+      includeDue(actions, "OFFICE_FINAL_REMINDER", receivedAt.plus(Duration.ofDays(8)), now);
+    }
+    includeDue(actions, "REQUESTER_DEADLINE_NOTICE", receivedAt.plus(Duration.ofDays(10)), now);
+    return List.copyOf(actions);
+  }
+
+  private static void includeDue(
+      List<PrivacyFollowupAction> actions, String action, Instant dueAt, Instant now) {
+    if (!now.isBefore(dueAt)) {
+      actions.add(new PrivacyFollowupAction(action, toDisplayOffset(dueAt)));
+    }
   }
 
   private static void requireTransferable(GrantRow current, Instant now) {
