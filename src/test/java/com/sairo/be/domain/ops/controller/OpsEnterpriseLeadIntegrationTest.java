@@ -246,6 +246,64 @@ class OpsEnterpriseLeadIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void 견적_문구에_문의자의_연락처나_식별정보가_있으면_거절한다() throws Exception {
+    long id = consulting();
+    String[] leaks = {
+      "문의자 contact@example.com 로 회신",
+      "담당 홍길동 님과 협의",
+      "연락처 01000000000 로 안내",
+      "다른 담당 02-1234-5678",
+      "다른 메일 other@sample.kr",
+      "주민번호 900101-1234567",
+      "(주)샘플부동산 전용 구성",
+      "샘플 부동산 도입",
+      "샘플부동산과 협의",
+      "국제 +82 10 1234 5678 안내",
+      "국제 +82-10-1234-5678 안내",
+      "전각 ０１０－１２３４－５６７８ 번호",
+      "전각 ａ＠ｂ．ｃｏｍ 주소",
+      "공백 0 1 0 0 0 0 0 0 0 0 0 번호"
+    };
+    for (String leak : leaks) {
+      assertFieldError(
+          act(id, "quote", QUOTE.replace("3개 지점 통합", leak), supportSession),
+          "serviceScope",
+          "NOT_ALLOWED");
+      assertFieldError(
+          act(id, "quote", QUOTE.replace("계약서 별도 조항", leak), supportSession),
+          "refundTerms",
+          "NOT_ALLOWED");
+    }
+    assertThat(count("SELECT count(*) FROM enterprise_quote WHERE lead_id = ?", id)).isZero();
+    act(id, "quote", QUOTE, supportSession).andExpect(status().isCreated());
+  }
+
+  @Test
+  void 계약서_번호는_문서_번호_형식만_받고_자유_문장이나_연락처는_거절한다() throws Exception {
+    long id = consulting();
+    String quote =
+        act(id, "quote", QUOTE, supportSession).andReturn().getResponse().getContentAsString();
+    jdbcTemplate.update(
+        "UPDATE enterprise_quote SET accepted_at = now() WHERE id = ?", quoteId(quote));
+    jdbcTemplate.update("UPDATE enterprise_lead SET status = 'ACCEPTED' WHERE id = ?", id);
+    String template =
+        "{\"contractReference\":\"%s\",\"contractedAt\":\"2026-01-01T09:00:00+09:00\"}";
+    for (String bad :
+        new String[] {
+          "010-1234-5678", "홍길동 계약", "hong@example.com", "C 2026 0042", "C-2026-0042 홍길동", "C"
+        }) {
+      assertFieldError(
+          act(id, "contract", template.formatted(bad), supportSession),
+          "contractReference",
+          "INVALID_FORMAT");
+    }
+    assertThat(leadStatus(id)).isEqualTo("ACCEPTED");
+    act(id, "contract", template.formatted("SC-2027-003"), supportSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractReference").value("SC-2027-003"));
+  }
+
+  @Test
   void 종료와_재개는_직전_단계로_돌아가고_견적_단계면_상담으로_돌아간다() throws Exception {
     long received = lead();
     assertFieldError(
