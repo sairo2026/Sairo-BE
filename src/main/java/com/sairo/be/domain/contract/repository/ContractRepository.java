@@ -6,6 +6,7 @@ import com.sairo.be.domain.contract.entity.ContractValues;
 import com.sairo.be.domain.contract.entity.DealType;
 import com.sairo.be.domain.contract.entity.LeasePeriodStatus;
 import com.sairo.be.domain.contract.entity.SettlementStatus;
+import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -25,6 +26,12 @@ import org.springframework.stereotype.Repository;
 public class ContractRepository {
 
   public record PropertyRef(Long id, String address, String name, boolean archived) {}
+
+  public record FeeFacts(
+      String officeAddress,
+      String categoryCode,
+      BigDecimal exclusiveArea,
+      boolean addressChanged) {}
 
   /** 양측 첫 당사자의 이름·연락처다. 체결 상태로 바로 만들 때 표 제약을 맞추려고 함께 넣는다. */
   public record PartySnapshot(
@@ -194,6 +201,33 @@ public class ContractRepository {
             .param("office", officeId)
             .query(Boolean.class)
             .single());
+  }
+
+  public Optional<FeeFacts> findFeeFacts(Long officeId, Long propertyId, Instant asOf) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT o.address, pc.code, p.exclusive_area_sqm, EXISTS (
+                SELECT 1 FROM office_change_request r
+                WHERE r.office_id = o.id AND r.change_type = 'ADDRESS'
+                  AND r.status = 'APPROVED' AND r.reviewed_at >= :asOf
+            ) AS address_changed
+            FROM property p JOIN office o ON o.id = p.office_id
+            JOIN property_category pc ON pc.id = p.category_id
+                AND (pc.office_id IS NULL OR pc.office_id = p.office_id)
+            WHERE p.office_id = :officeId AND p.id = :propertyId
+            """)
+        .param("officeId", officeId)
+        .param("propertyId", propertyId)
+        .param("asOf", Timestamp.from(asOf))
+        .query(
+            (rs, row) ->
+                new FeeFacts(
+                    rs.getString("address"),
+                    rs.getString("code"),
+                    rs.getBigDecimal("exclusive_area_sqm"),
+                    rs.getBoolean("address_changed")))
+        .optional();
   }
 
   public Optional<PropertyRef> lockProperty(Long officeId, Long propertyId) {

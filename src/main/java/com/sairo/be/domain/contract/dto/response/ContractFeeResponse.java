@@ -9,6 +9,19 @@ import java.util.List;
 public record ContractFeeResponse(
     Long feeId, Long contractId, Long payerPartyId, long totalAmount, Long officeId, long version) {
 
+  @Schema(description = "계약 한쪽의 중개보수 상한 미리보기. 금액은 원 단위이며 상한에 부가세를 포함하지 않는다.")
+  public record CapPreview(
+      String assetKind,
+      String dealType,
+      LocalDate calculationDate,
+      String jurisdiction,
+      LocalDate effectiveSince,
+      String sourceUrl,
+      long transactionValueWon,
+      int maximumRatePermille,
+      Long fixedCapWon,
+      long statutoryCapExcludingVatWon) {}
+
   @Schema(description = "약정보수 조정·정정 결과(ContractFeeRevisionResponse)다.")
   public record FeeRevisionResult(
       Long revisionId,
