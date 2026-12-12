@@ -237,11 +237,17 @@ public class HomeSummaryRepository {
 
   /** 기간 안 확정 방문(취소 제외)을 Asia/Seoul 날짜별로 센다. */
   public List<DayCount> visitDays(Long officeId, Long manager, Instant from, Instant to) {
+    // The schedule's composite foreign key already guarantees a same-office coordination.
+    String managerJoin =
+        manager == null
+            ? ""
+            : " JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id = si.office_id";
     return jdbcClient
         .sql(
             "SELECT (si.scheduled_start_at AT TIME ZONE 'Asia/Seoul')::date AS day, count(*) AS"
-                + " cnt FROM visit_schedule_item si JOIN visit_coordination vc ON vc.id ="
-                + " si.coordination_id WHERE si.office_id = :office AND si.result <> 'CANCELLED'"
+                + " cnt FROM visit_schedule_item si"
+                + managerJoin
+                + " WHERE si.office_id = :office AND si.result <> 'CANCELLED'"
                 + " AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
                 + managerClause(manager)
                 + " GROUP BY day")
