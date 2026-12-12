@@ -504,6 +504,8 @@ class OpsPricingIntegrationTest extends OpsConsoleTestBase {
         39_900,
         3_627,
         39_900);
+    fixtures.billingCustomerWithKey(
+        renewOwner.office().getId(), "customer-key-" + renewOwner.office().getId(), "enc-key");
     planNoticeJobs.runPaymentUpcomingNotices(now);
     planNoticeJobs.runPaymentUpcomingNotices(now);
     List<String> renewMessages =

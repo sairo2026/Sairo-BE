@@ -1,5 +1,6 @@
 package com.sairo.be.global.port.prod;
 
+import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender;
 import java.io.IOException;
 import java.net.URI;
@@ -70,13 +71,25 @@ class ResendMailSender implements MailSender {
       HttpResponse<Void> response =
           client.send(request.build(), HttpResponse.BodyHandlers.discarding());
       if (response.statusCode() / 100 != 2) {
-        throw new IllegalStateException("메일 발송 요청이 거절되었습니다. 상태 " + response.statusCode());
+        throw classify(response.statusCode());
       }
     } catch (IOException e) {
-      throw new IllegalStateException("메일 발송 서비스에 연결할 수 없습니다.", e);
+      throw new MailDeliveryException(false, false, "RESEND_IO");
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      throw new IllegalStateException("메일 발송이 중단되었습니다.", e);
+      throw new MailDeliveryException(false, false, "RESEND_INTERRUPTED");
     }
+  }
+
+  static MailDeliveryException classify(int status) {
+    boolean retryable =
+        status == 401
+            || status == 403
+            || status == 408
+            || status == 409
+            || status == 425
+            || status == 429;
+    boolean permanent = status / 100 == 4 && !retryable;
+    return new MailDeliveryException(permanent, true, "RESEND_" + status);
   }
 }

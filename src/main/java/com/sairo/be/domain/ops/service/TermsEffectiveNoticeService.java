@@ -54,13 +54,50 @@ public class TermsEffectiveNoticeService {
     if (PURCHASE_TERMS_CODE.equals(terms.termsCode())) {
       for (Long officeId : repository.officeIdsWithOpenSubscription()) {
         publisher.publishToOwners(
-            officeId, new Notice(officeId, null, "PLAN_CHANGED", message, "SUBSCRIPTION", null));
+            officeId,
+            new Notice(
+                officeId,
+                null,
+                "PLAN_CHANGED",
+                message,
+                "SUBSCRIPTION",
+                null,
+                eventCode(terms),
+                subject(terms),
+                message + NotificationPublisher.EMAIL_FOOTER));
       }
       return;
     }
     for (Long userId : repository.activeUserIds()) {
-      publisher.publish(new Notice(null, userId, "TERMS_CHANGED", message, "NONE", null));
+      publisher.publish(
+          new Notice(
+              null,
+              userId,
+              "TERMS_CHANGED",
+              message,
+              "NONE",
+              null,
+              eventCode(terms),
+              subject(terms),
+              message + NotificationPublisher.EMAIL_FOOTER));
     }
+  }
+
+  static String subject(UpcomingTerms terms) {
+    String reconsent = terms.reconsentRequired() ? "변경에 따른 재동의 안내" : "변경 안내";
+    return switch (terms.termsCode()) {
+      case "TOS" -> "[사이로] 이용약관 " + reconsent;
+      case "PRIVACY" -> "[사이로] 개인정보처리방침 변경 안내";
+      default -> "[사이로] 구독·결제 약관 " + reconsent;
+    };
+  }
+
+  static String eventCode(UpcomingTerms terms) {
+    return switch (terms.termsCode()) {
+      case "TOS" -> "TERMS_EFFECTIVE_TOS";
+      case "PRIVACY" -> "TERMS_EFFECTIVE_PRIVACY";
+      default -> "TERMS_EFFECTIVE_PURCHASE";
+    };
   }
 
   static String message(UpcomingTerms terms) {
@@ -71,7 +108,8 @@ public class TermsEffectiveNoticeService {
         String text = date + "부터 사이로 이용약관이 바뀝니다. 주요 변경 내용 " + summary + ".";
         if (terms.reconsentRequired()) {
           text +=
-              " 시행 후 첫 로그인 때 변경 내용을 확인하고 동의해 주세요. 동의하지 않으면 서비스를 계속 이용할 수 없으며 이용을 멈추려면 회원 탈퇴를 할 수 있습니다.";
+              " 시행 후 첫 로그인 때 변경 내용을 확인하고 동의해 주세요. 동의하지 않으면 서비스를 계속 이용할 수 없으며 이용을 멈추려면 회원 탈퇴를 할 수"
+                  + " 있습니다.";
         }
         yield text;
       }
