@@ -165,7 +165,7 @@ public class ExportJobJdbcRepository {
       Long creatorMembershipId,
       Collection<String> statuses,
       Instant now,
-      int offset,
+      long offset,
       int limit) {
     return jdbcClient
         .sql(

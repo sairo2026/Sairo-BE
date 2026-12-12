@@ -645,6 +645,16 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(jsonPath("$.openTasks.length()").value(0))
         .andExpect(jsonPath("$.calendarDays.length()").value(0))
         .andExpect(jsonPath("$.leaseExpiringWithin90DaysCount").value(0));
+
+    jdbcTemplate.update(
+        "UPDATE visit_coordination SET status = 'VISIT_COMPLETED' WHERE id = ?", s.coordinationId());
+    mockMvc
+        .perform(authedGet("/api/home", s.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.activeCoordinationCount").value(0))
+        .andExpect(jsonPath("$.coordinationStatusCounts[4].count").value(0))
+        .andExpect(jsonPath("$.coordinationStatusCounts[6].status").value("VISIT_COMPLETED"))
+        .andExpect(jsonPath("$.coordinationStatusCounts[6].count").value(1));
   }
 
   @Test
