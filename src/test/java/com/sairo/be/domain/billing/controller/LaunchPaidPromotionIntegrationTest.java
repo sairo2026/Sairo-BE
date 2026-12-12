@@ -693,7 +693,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                     true,
                     true),
                 "zero-month-consent"),
-        ErrorCode.INTERNAL_ERROR);
+        ErrorCode.CONSENT_TERMS_MISMATCH);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
   }
 

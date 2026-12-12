@@ -642,20 +642,15 @@ public class LaunchPaidPromotionService {
     }
     boolean renewalV2 = renewalConsentWindow && statementV2;
     boolean firstPurchaseV2 = !reconsent && statementV2;
+    if (firstPurchaseV2 && !firstPurchaseFreeMonthsSupported(contract)) {
+      throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
+    }
     boolean v2Checks = renewalV2 || firstPurchaseV2;
     if (v2Checks && !acknowledged(request.refundTermsAcknowledged())) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
     if (v2Checks && !hasCardLast4(customer)) {
       throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
-    }
-    if (firstPurchaseV2 && !firstPurchaseFreeMonthsSupported(contract)) {
-      log.error(
-          "최초 구매 동의 V2 문구는 무료 개월이 {}개월인 계약만 만들 수 있습니다. contractId={} freeMonths={}",
-          LaunchPromotionStatementV2.FIRST_PURCHASE_V2_FREE_MONTHS,
-          contract.contractId(),
-          contract.freeMonths());
-      throw new BusinessException(ErrorCode.INTERNAL_ERROR);
     }
     String statement;
     if (renewalV2) {
