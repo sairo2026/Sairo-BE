@@ -4,17 +4,19 @@ import com.sairo.be.domain.contract.dto.response.ContractFeeResponse.CapPreview;
 import com.sairo.be.domain.contract.entity.ContractValues;
 import com.sairo.be.domain.contract.entity.DealType;
 import com.sairo.be.domain.contract.repository.ContractRepository;
+import com.sairo.be.domain.contract.repository.ContractRepository.FeeFacts;
 import com.sairo.be.domain.customer.service.CustomerInput;
-import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.TimeRules;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,6 +47,13 @@ public class ContractFeeCapService {
           "NATIONAL",
           LocalDate.of(2015, 1, 6),
           "https://www.law.go.kr/LSW/lsLinkCommonInfo.do?lsJoLnkSeq=1013419503");
+  private static final Schedule OFFICETEL =
+      new Schedule(
+          "NATIONAL",
+          LocalDate.of(2015, 1, 6),
+          "https://www.law.go.kr/LSW/flDownload.do?flSeq=168170299");
+  private static final Set<String> HOUSING_CATEGORIES =
+      Set.of("APARTMENT", "DETACHED_MULTI", "ROWHOUSE_MULTI");
 
   private static final List<Bracket> HOUSING_SALE =
       List.of(
@@ -64,13 +73,10 @@ public class ContractFeeCapService {
           new Bracket(0, 5, 200_000L));
 
   private final ContractRepository contracts;
-  private final OfficeRepository offices;
   private final Clock clock;
 
-  public ContractFeeCapService(
-      ContractRepository contracts, OfficeRepository offices, Clock clock) {
+  public ContractFeeCapService(ContractRepository contracts, Clock clock) {
     this.contracts = contracts;
-    this.offices = offices;
     this.clock = clock;
   }
 
@@ -80,20 +86,46 @@ public class ContractFeeCapService {
         contracts
             .find(principal.officeId(), contractId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    var office =
-        offices
-            .findById(contract.officeId())
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     LocalDate asOf = contract.values().signedDate();
     if (asOf == null) {
       asOf = ContractSupport.today(clock.instant());
     }
-    return calculate(contract.values(), office.getAddress(), asOf, assetKind);
+    FeeFacts facts =
+        contracts
+            .findFeeFacts(
+                contract.officeId(), contract.propertyId(), TimeRules.startOfDisplayDay(asOf))
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    requireMatchingAssetKind(assetKind, facts);
+    if (assetKind == AssetKind.HOUSING
+        && contract.values().signedDate() != null
+        && facts.addressChanged()) {
+      throw CustomerInput.invalid(
+          "officeAddress", FieldErrorCode.INVALID_VALUE, "체결 당시 사무소의 소재지를 확인해 주세요.");
+    }
+    return calculate(contract.values(), facts.officeAddress(), asOf, assetKind);
+  }
+
+  private static void requireMatchingAssetKind(AssetKind kind, FeeFacts facts) {
+    String code = facts.categoryCode();
+    if ((HOUSING_CATEGORIES.contains(code) && kind != AssetKind.HOUSING)
+        || (kind == AssetKind.HOUSING && ("OFFICETEL".equals(code) || "LAND".equals(code)))
+        || (kind == AssetKind.QUALIFIED_OFFICETEL
+            && (!"OFFICETEL".equals(code)
+                || (facts.exclusiveArea() != null
+                    && facts.exclusiveArea().compareTo(BigDecimal.valueOf(85)) > 0)))) {
+      throw CustomerInput.invalid(
+          "assetKind", FieldErrorCode.INVALID_VALUE, "등록한 매물 분류와 전용면적을 확인해 주세요.");
+    }
   }
 
   static CapPreview calculate(
       ContractValues values, String officeAddress, LocalDate asOf, AssetKind assetKind) {
-    Schedule schedule = assetKind == AssetKind.HOUSING ? housingSchedule(officeAddress) : NATIONAL;
+    Schedule schedule =
+        switch (assetKind) {
+          case HOUSING -> housingSchedule(officeAddress);
+          case QUALIFIED_OFFICETEL -> OFFICETEL;
+          case OTHER -> NATIONAL;
+        };
     if (asOf.isBefore(schedule.effectiveSince())) {
       throw CustomerInput.invalid(
           "signedDate", FieldErrorCode.OUT_OF_RANGE, "확인된 중개보수 기준의 시행일 이전 계약입니다.");
@@ -133,7 +165,7 @@ public class ContractFeeCapService {
   private static Schedule housingSchedule(String address) {
     String region = address == null ? "" : address.strip().split("\\s+", 2)[0];
     return switch (region) {
-      case "서울", "서울특별시" -> SEOUL;
+      case "서울", "서울시", "서울특별시" -> SEOUL;
       case "경기", "경기도" -> GYEONGGI;
       default ->
           throw CustomerInput.invalid(

@@ -463,6 +463,24 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
         .andExpect(jsonPath("$.transactionValueWon").value(500_000_000))
         .andExpect(jsonPath("$.maximumRatePermille").value(4))
         .andExpect(jsonPath("$.statutoryCapExcludingVatWon").value(2_000_000));
+    assertError(
+        mockMvc.perform(
+            authedGet("/api/contracts/" + id + "/fees/preview", ownerCookie)
+                .param("assetKind", "OTHER")),
+        ErrorCode.INVALID_REQUEST);
+    jdbcTemplate.update(
+        """
+        INSERT INTO office_change_request
+            (office_id, requested_by_membership_id, change_type, requested_values, status, reviewed_at)
+        VALUES (?, ?, 'ADDRESS', '{}', 'APPROVED', now())
+        """,
+        officeId,
+        ownerMembership);
+    assertError(
+        mockMvc.perform(
+            authedGet("/api/contracts/" + id + "/fees/preview", ownerCookie)
+                .param("assetKind", "HOUSING")),
+        ErrorCode.INVALID_REQUEST);
     assertThat(longValue("SELECT count(*) FROM contract_fee WHERE contract_id = ?", id)).isZero();
     assertThat(contractVersion(id)).isEqualTo(version);
   }
