@@ -15,6 +15,7 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.HashSet;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -96,8 +97,15 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
     json.propertyNames().forEach(keys::add);
     assertThat(keys)
         .containsExactlyInAnyOrder(
-            "receivedAt", "resultDueAt", "contactChannel", "maskedContact", "receiptCode");
+            "receivedAt",
+            "resultDueAt",
+            "contactChannel",
+            "maskedContact",
+            "receiptCode",
+            "receiptExpiresAt");
     String code = json.get("receiptCode").asString();
+    assertThat(OffsetDateTime.parse(json.get("receiptExpiresAt").asString()))
+        .isEqualTo(OffsetDateTime.parse(json.get("receivedAt").asString()).plusDays(30));
 
     String stored =
         jdbcTemplate.queryForObject(
@@ -159,6 +167,90 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
                 "SELECT count(*) FROM legal_guest_privacy_intake WHERE status = 'RECEIVED'",
                 Integer.class))
         .isEqualTo(1);
+  }
+
+  @Test
+  void 유효기간이_지난_코드는_접수_기록을_유지한_채_조회할_수_없다() throws Exception {
+    Links links = links();
+    String code = receiptOf(send(body("CUSTOMER", links.customerToken(), "ACCESS")));
+    String hash = HmacSupport.sha256Hex(code);
+    jdbcTemplate.update(
+        "UPDATE legal_guest_privacy_intake SET received_at = now() - interval '29 days'"
+            + " WHERE receipt_hash = ?",
+        hash);
+    lookup(code).andExpect(status().isOk());
+
+    jdbcTemplate.update(
+        "UPDATE legal_guest_privacy_intake SET received_at = now() - interval '31 days'"
+            + " WHERE receipt_hash = ?",
+        hash);
+    assertError(lookup(code), ErrorCode.RESOURCE_NOT_FOUND);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM legal_guest_privacy_intake WHERE receipt_hash = ?",
+                String.class,
+                hash))
+        .isEqualTo("RECEIVED");
+  }
+
+  @Test
+  void 같은_사무소의_정식_요청만_접수_상태에_반영한다() throws Exception {
+    Links links = links();
+    var otherOffice = newStaff(OfficeMembershipRole.OWNER).office().getId();
+    String code = receiptOf(send(body("CUSTOMER", links.customerToken(), "ACCESS")));
+    String hash = HmacSupport.sha256Hex(code);
+    Long requestId =
+        jdbcTemplate.queryForObject(
+            """
+        INSERT INTO privacy_request
+            (office_id, request_type, identity_status, legal_basis, legal_due_at, internal_due_at,
+             request_scope, status, handler_type)
+        VALUES (?, 'ACCESS', 'VERIFIED', 'test basis', now(), now(),
+                'internal test scope', 'REVIEWING', 'OFFICE')
+        RETURNING id
+        """,
+            Long.class,
+            links.owner().office().getId());
+    jdbcTemplate.update(
+        "UPDATE legal_guest_privacy_intake SET status = 'CONVERTED',"
+            + " verification_status = 'VERIFIED', privacy_request_id = ? WHERE receipt_hash = ?",
+        requestId,
+        hash);
+    lookup(code)
+        .andExpect(jsonPath("$.status").value("CONVERTED"))
+        .andExpect(jsonPath("$.closedAt").doesNotExist());
+    jdbcTemplate.update(
+        "UPDATE privacy_request SET office_id = ?, status = 'COMPLETED', completed_at = now()"
+            + " WHERE id = ?",
+        otherOffice,
+        requestId);
+    lookup(code)
+        .andExpect(jsonPath("$.status").value("CONVERTED"))
+        .andExpect(jsonPath("$.closedAt").doesNotExist());
+
+    jdbcTemplate.update(
+        "UPDATE privacy_request SET office_id = ? WHERE id = ?",
+        links.owner().office().getId(),
+        requestId);
+    lookup(code)
+        .andExpect(jsonPath("$.status").value("CLOSED"))
+        .andExpect(jsonPath("$.closedAt").exists())
+        .andExpect(jsonPath("$.requestScope").doesNotExist());
+
+    jdbcTemplate.update(
+        "UPDATE privacy_request SET status = 'REJECTED', completed_at = NULL WHERE id = ?",
+        requestId);
+    jdbcTemplate.update(
+        """
+        INSERT INTO privacy_request_event
+            (privacy_request_id, event_type, new_status, action_detail)
+        VALUES (?, 'REJECT', 'REJECTED', 'internal test decision')
+        """,
+        requestId);
+    lookup(code)
+        .andExpect(jsonPath("$.status").value("CLOSED"))
+        .andExpect(jsonPath("$.closedAt").exists())
+        .andExpect(jsonPath("$.actionDetail").doesNotExist());
   }
 
   @Test
