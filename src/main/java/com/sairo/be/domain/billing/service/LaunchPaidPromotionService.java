@@ -206,8 +206,7 @@ public class LaunchPaidPromotionService {
       @Value("#{environment.acceptsProfiles(T(org.springframework.core.env.Profiles).of('prod'))}")
           boolean requireLiveCard,
       @Value("${sairo.billing.launch-paid-promotion-test-office-ids:}") List<Long> testOfficeIds,
-      @Value("${sairo.billing.launch-paid-promotion-statement-version:V1}")
-          String statementVersion,
+      @Value("${sairo.billing.launch-paid-promotion-statement-version:V1}") String statementVersion,
       @Value("${sairo.billing.refund-subscription-end-enabled:false}") boolean refundEndEnabled) {
     this.statementV2 = parseStatementVersion(statementVersion);
     if (statementV2 && !refundEndEnabled) {
