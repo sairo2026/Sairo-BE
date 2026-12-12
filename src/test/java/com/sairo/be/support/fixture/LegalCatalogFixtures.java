@@ -22,7 +22,8 @@ public final class LegalCatalogFixtures {
       List.of(
           "db/migration/V15__seed_terms_catalog_and_legal_retention_rules.sql",
           "db/migration/V30__add_terms_catalog_tos_privacy_1_1.sql",
-          "db/migration/V31__add_terms_catalog_subscription_purchase_1_1.sql");
+          "db/migration/V31__add_terms_catalog_subscription_purchase_1_1.sql",
+          "db/migration/V74__add_terms_catalog_privacy_1_1_1.sql");
   private static final String CORRECTION =
       "db/migration/V32__correct_terms_catalog_1_1_content_hash.sql";
   private static final Pattern INSERT_ROW =
