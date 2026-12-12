@@ -951,6 +951,8 @@ class DeployScriptTests(unittest.TestCase):
                 secrets = dict(APP_SECRETS)
                 if value is not None:
                     secrets["launchPaidPromotionStatementVersion"] = value
+                if value == "V2":
+                    secrets["refundSubscriptionEndEnabled"] = True
                 self.write_secret("sairo_be_app-secrets", secrets)
 
                 result = self.run_deploy()
@@ -960,6 +962,18 @@ class DeployScriptTests(unittest.TestCase):
                     f"SAIRO_BILLING_LAUNCH_PAID_PROMOTION_STATEMENT_VERSION={expected}",
                     self.read_env_lines(),
                 )
+
+    def test_launch_paid_promotion_v2_requires_refund_subscription_end(self):
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "launchPaidPromotionStatementVersion": "V2"},
+        )
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("V2 requires refundSubscriptionEndEnabled", result.stderr)
+        self.assertNotIn("up -d api", self.docker_log())
 
     def test_launch_paid_promotion_statement_version_rejects_anything_but_v1_or_v2(self):
         for value in ("", "v2", "V3", "V2 ", 2, True, ["V2"], {"v": "V2"}):

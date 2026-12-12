@@ -2801,7 +2801,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         true,
         false,
         List.of(),
-        statementVersion);
+        statementVersion,
+        true);
   }
 
   private LaunchPaidPromotionService service(

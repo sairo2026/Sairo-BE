@@ -182,7 +182,8 @@ public class LaunchPaidPromotionService {
         enabled,
         requireLiveCard,
         testOfficeIds,
-        "V1");
+        "V1",
+        false);
   }
 
   @Autowired
@@ -206,8 +207,12 @@ public class LaunchPaidPromotionService {
           boolean requireLiveCard,
       @Value("${sairo.billing.launch-paid-promotion-test-office-ids:}") List<Long> testOfficeIds,
       @Value("${sairo.billing.launch-paid-promotion-statement-version:V1}")
-          String statementVersion) {
+          String statementVersion,
+      @Value("${sairo.billing.refund-subscription-end-enabled:false}") boolean refundEndEnabled) {
     this.statementV2 = parseStatementVersion(statementVersion);
+    if (statementV2 && !refundEndEnabled) {
+      throw new IllegalStateException("V2 문구를 적용하려면 첫 결제 전액 환불 후 구독 종료 기능을 켜야 합니다.");
+    }
     this.testOfficeIds = testOfficeIds == null ? Set.of() : Set.copyOf(testOfficeIds);
     this.jdbc = jdbc;
     this.clock = clock;

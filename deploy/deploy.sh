@@ -379,6 +379,8 @@ LAUNCH_ENV_LINES=$(jq -er '
     else error($key + " must be a boolean") end;
   def statement_version($key):
     if .[$key] == null then "V1"
+    elif .[$key] == "V2" and (allowed("refundSubscriptionEndEnabled") | not)
+    then error("launchPaidPromotionStatementVersion V2 requires refundSubscriptionEndEnabled")
     elif (.[$key] | type) == "string" and (.[$key] == "V1" or .[$key] == "V2") then .[$key]
     else error($key + " must be V1 or V2") end;
   def promotion_available_at:
