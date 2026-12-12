@@ -109,7 +109,8 @@ class FlatRateQuoteIntegrationTest extends PaymentTestBase {
                 {"companyName":"Synthetic new office","contactName":"Contact",
                  "contactPhone":"010-0000-0000","contactEmail":"lead@example.invalid",
                  "branchCount":1,"expectedSeats":3,"migrationNeeded":false,
-                 "content":"Synthetic grant check","privacyNoticeAcknowledged":true}
+                 "content":"Synthetic grant check","acknowledgedNoticeVersion":"1",
+                 "acknowledgedNoticeHash":"0"}
                 """)),
         ErrorCode.FEATURE_NOT_OPEN);
     assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM enterprise_lead", Long.class))

@@ -1,6 +1,7 @@
 package com.sairo.be.domain.support.service;
 
 import com.sairo.be.domain.support.dto.response.EnterpriseLeadCreateResponse;
+import com.sairo.be.domain.support.dto.response.EnterpriseLeadNoticeResponse;
 import com.sairo.be.domain.support.dto.response.EnterpriseLeadStatusResponse;
 import com.sairo.be.domain.support.dto.response.EnterpriseQuoteDecisionResponse;
 import com.sairo.be.domain.support.entity.EnterpriseLead;
@@ -81,6 +82,12 @@ public class EnterpriseLeadService {
     }
     rateLimiter.hit(SupportRateLimits.ENTERPRISE_LEAD_CREATE_IP, clientIp);
     EnterpriseLeadParser.LeadInput input = EnterpriseLeadParser.parse(body);
+    EnterpriseLeadParser.Acknowledgement acknowledgement =
+        EnterpriseLeadParser.requiredAcknowledgement(body);
+    if (!EnterpriseLeadNotice.VERSION.equals(acknowledgement.version())
+        || !EnterpriseLeadNotice.SHA256.equals(acknowledgement.hash())) {
+      throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
+    }
     String trackingKey =
         idempotencyKey == null
             ? tokenGenerator.randomToken(TRACKING_KEY_BYTES)
@@ -113,12 +120,22 @@ public class EnterpriseLeadService {
                 input.content(),
                 trackingKeyHash,
                 EnterpriseLeadNotice.CODE,
-                EnterpriseLeadNotice.VERSION,
-                EnterpriseLeadNotice.SHA256,
+                acknowledgement.version(),
+                acknowledgement.hash(),
                 now));
     historyRepository.save(EnterpriseLeadStatusHistory.received(lead.getId(), now));
     notifications.enqueue(lead.getId());
     return EnterpriseLeadMapper.toCreate(lead, trackingKey);
+  }
+
+  public EnterpriseLeadNoticeResponse notice() {
+    return new EnterpriseLeadNoticeResponse(
+        EnterpriseLeadNotice.CODE,
+        EnterpriseLeadNotice.VERSION,
+        EnterpriseLeadNotice.STATUS,
+        EnterpriseLeadNotice.TEXT,
+        EnterpriseLeadNotice.SHA256,
+        intakeEnabled);
   }
 
   private String trackingKeyForSubmission(String key) {

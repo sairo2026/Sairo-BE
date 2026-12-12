@@ -161,9 +161,13 @@ class EnterpriseLeadNotificationIntegrationTest extends DeskIntegrationTestBase 
     return """
     {"companyName":"%s","contactName":"홍길동","contactEmail":"contact@example.com",
      "contactPhone":"010-0000-0000","branchCount":3,"expectedSeats":12,
-     "migrationNeeded":true,"content":"지점 통합 도입 문의","privacyNoticeAcknowledged":true}
+     "migrationNeeded":true,"content":"지점 통합 도입 문의",
+     "acknowledgedNoticeVersion":"%s","acknowledgedNoticeHash":"%s"}
     """
-        .formatted(company);
+        .formatted(
+            company,
+            com.sairo.be.domain.support.service.EnterpriseLeadNotice.VERSION,
+            com.sairo.be.domain.support.service.EnterpriseLeadNotice.SHA256);
   }
 
   private long submit(String company) throws Exception {
