@@ -1554,7 +1554,8 @@ class ScalePerformanceTest {
       timedStage(name, note, body);
       return;
     }
-    String label = name.substring(name.indexOf('.') + 1);
+    String label =
+        IMPORT_ROWS > SpreadsheetParser.MAX_ROWS ? name : name.substring(name.indexOf('.') + 1);
     long start = System.nanoTime();
     long cpuStart = ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime();
     if (Boolean.parseBoolean(env("PERF_IMPORT_RECORDER", "false"))) {
