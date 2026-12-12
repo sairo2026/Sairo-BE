@@ -12,4 +12,5 @@ public record GuestPrivacyIntakeStatusResponse(
     String officeName,
     OffsetDateTime receivedAt,
     OffsetDateTime resultDueAt,
-    @Schema(nullable = true) OffsetDateTime closedAt) {}
+    @Schema(nullable = true) OffsetDateTime closedAt,
+    @Schema(nullable = true, description = "공개 처리 상태 화면에 게시된 지연 또는 10일 안내") String followupCode) {}

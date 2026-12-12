@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.ops.service.GuestPrivacyFollowupService;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
@@ -14,11 +15,13 @@ import com.sairo.be.support.DeskIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.HashSet;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
@@ -27,11 +30,13 @@ import tools.jackson.databind.JsonNode;
 @TestPropertySource(
     properties = {
       "sairo.privacy.guest-consent.enabled=true",
+      "sairo.privacy.guest-followup.enabled=true",
       "sairo.privacy.guest-consent.subject-hmac-secret=guest-consent-test-subject-secret-0123456789"
     })
 class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
 
   private static final String URL = "/api/public/privacy-intakes";
+  @Autowired private GuestPrivacyFollowupService followup;
 
   private record Links(TestData.Staff owner, String customerToken, String approverToken) {}
 
@@ -251,6 +256,71 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
         .andExpect(jsonPath("$.status").value("CLOSED"))
         .andExpect(jsonPath("$.closedAt").exists())
         .andExpect(jsonPath("$.actionDetail").doesNotExist());
+  }
+
+  @Test
+  void 기한에_따라_같은_사무소_대표에게_안내하고_요청자_상태에_게시한다() throws Exception {
+    Links links = links();
+    Links unrelated = links();
+    String receipt = receiptOf(send(body("CUSTOMER", links.customerToken(), "ACCESS")));
+    String hash = HmacSupport.sha256Hex(receipt);
+    long office = links.owner().office().getId();
+    Long request =
+        jdbcTemplate.queryForObject(
+            """
+        INSERT INTO privacy_request
+            (office_id, request_type, identity_status, received_at, legal_basis, legal_due_at,
+             internal_due_at, request_scope, status, handler_type)
+        VALUES (?, 'ACCESS', 'VERIFIED', now() - interval '11 days', 'test basis',
+                now() - interval '1 day', now() - interval '1 day',
+                'private test scope', 'FORWARDED', 'OFFICE') RETURNING id
+        """,
+            Long.class,
+            office);
+    jdbcTemplate.update(
+        """
+        UPDATE legal_guest_privacy_intake SET status = 'CONVERTED', verification_status = 'VERIFIED',
+            privacy_request_id = ?, received_at = now() - interval '11 days'
+        WHERE receipt_hash = ?
+        """,
+        request,
+        hash);
+    jdbcTemplate.update(
+        """
+        INSERT INTO privacy_request_event
+              (privacy_request_id, event_type, new_status, action_detail, occurred_at)
+        VALUES (?, 'FORWARD', 'FORWARDED', 'private test forwarding', now() - interval '8 days')
+        """,
+        request);
+    Instant now = Instant.now();
+    assertThat(followup.runDue(now)).isEqualTo(5);
+    assertThat(followup.runDue(now.plusSeconds(60))).isZero();
+
+    var notices =
+        jdbcTemplate.queryForList(
+            "SELECT recipient_user_id, office_id, message FROM notification"
+                + " WHERE notification_type = 'PRIVACY_REQUEST'");
+    assertThat(notices)
+        .hasSize(3)
+        .allSatisfy(
+            row -> {
+              assertThat(row.get("recipient_user_id")).isEqualTo(links.owner().user().getId());
+              assertThat(row.get("office_id"))
+                  .isEqualTo(office)
+                  .isNotEqualTo(unrelated.owner().office().getId());
+              assertThat(row.get("message").toString())
+                  .contains("열람")
+                  .doesNotContain("private", "@");
+            });
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM notification_delivery d JOIN notification n ON n.id=d.notification_id"
+                    + " WHERE n.notification_type='PRIVACY_REQUEST'",
+                Integer.class))
+        .isZero();
+    lookup(receipt)
+        .andExpect(jsonPath("$.followupCode").value("DUE_REQUESTER"))
+        .andExpect(jsonPath("$.requestScope").doesNotExist());
   }
 
   @Test

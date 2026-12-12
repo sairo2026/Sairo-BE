@@ -46,6 +46,8 @@ sairo:
       enabled: ${SAIRO_PRIVACY_GUEST_CONSENT_ENABLED:false}
       customer-email-gate: ${SAIRO_PRIVACY_GUEST_CONSENT_CUSTOMER_EMAIL_GATE:false}
       subject-hmac-secret: ${SAIRO_PRIVACY_GUEST_CONSENT_SUBJECT_HMAC_SECRET:}
+    guest-followup:
+      enabled: ${SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED:false}
     retention:
       extended-targets:
         enabled: ${SAIRO_PRIVACY_RETENTION_EXTENDED_TARGETS_ENABLED:false}

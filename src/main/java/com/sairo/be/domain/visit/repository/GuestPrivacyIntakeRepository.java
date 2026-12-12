@@ -31,7 +31,8 @@ public class GuestPrivacyIntakeRepository {
       String verificationStatus,
       String officeName,
       Instant receivedAt,
-      Instant closedAt) {}
+      Instant closedAt,
+      String followupCode) {}
 
   public record AckRow(
       Long officeId,
@@ -117,7 +118,16 @@ public class GuestPrivacyIntakeRepository {
                            WHERE e.privacy_request_id = p.id AND e.new_status = 'REJECTED'
                        )
                        ELSE i.closed_at
-                   END AS closed_at
+                   END AS closed_at,
+                   CASE WHEN p.status IN ('RECEIVED','FORWARDED','WAITING_FOR_INFO','REVIEWING')
+                        THEN (
+                            SELECT f.action FROM guest_privacy_followup f
+                             WHERE f.intake_id = i.id AND f.office_id = i.office_id
+                               AND f.privacy_request_id = p.id
+                               AND f.action IN ('LATE_REQUESTER','DUE_REQUESTER')
+                             ORDER BY f.scheduled_at DESC, f.action ASC LIMIT 1
+                        )
+                   END AS followup_code
             FROM legal_guest_privacy_intake i
             JOIN office o ON o.id = i.office_id
             LEFT JOIN privacy_request p ON i.status = 'CONVERTED'
@@ -137,7 +147,8 @@ public class GuestPrivacyIntakeRepository {
                     rs.getTimestamp("received_at").toInstant(),
                     rs.getTimestamp("closed_at") == null
                         ? null
-                        : rs.getTimestamp("closed_at").toInstant()))
+                        : rs.getTimestamp("closed_at").toInstant(),
+                    rs.getString("followup_code")))
         .optional();
   }
 
