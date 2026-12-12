@@ -647,7 +647,8 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(jsonPath("$.leaseExpiringWithin90DaysCount").value(0));
 
     jdbcTemplate.update(
-        "UPDATE visit_coordination SET status = 'VISIT_COMPLETED' WHERE id = ?", s.coordinationId());
+        "UPDATE visit_coordination SET status = 'VISIT_COMPLETED' WHERE id = ?",
+        s.coordinationId());
     mockMvc
         .perform(authedGet("/api/home", s.cookie()))
         .andExpect(status().isOk())
