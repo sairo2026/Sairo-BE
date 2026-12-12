@@ -18,7 +18,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 @IntegrationTest
 @Tag("perf")
-@EnabledIfEnvironmentVariable(named = "PERF_ASSISTED_IMPORT_ROWS", matches = "[1-9][0-9]{0,5}")
+@EnabledIfEnvironmentVariable(named = "PERF_ASSISTED_IMPORT_ROWS", matches = "[1-9][0-9]{0,5}|1000000")
 class AssistedImportScaleIntegrationTest extends SupportIntegrationTestBase {
   @Test
   void 대표가_승인한_이전_지원_배치를_같은_사무소에_저장하고_재조회한다() throws Exception {
