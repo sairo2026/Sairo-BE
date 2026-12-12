@@ -227,7 +227,7 @@ def local_ocr(image_path, engine, command):
                 raise OcrEngineError(startup["error"])
             if startup != {"ready": True}:
                 raise OcrEngineError("OCR_PROCESS_START_FAILED")
-        worker.process.stdin.write(json.dumps(str(image_path), ensure_ascii=False) + "\n")
+        worker.process.stdin.write(json.dumps(str(image_path), ensure_ascii=True) + "\n")
         worker.process.stdin.flush()
         response = worker.read()
     except (OSError, ValueError, subprocess.SubprocessError, OcrEngineError):

@@ -206,6 +206,19 @@ class LocalScanIntakeTest(unittest.TestCase):
             [{"text": "서울", "box": [4, 6, 86, 19], "words": []}],
             content["lines"])
 
+    def test_local_worker_round_trips_korean_path_with_cp949_standard_input(self):
+        path = self.work / "한글 작업" / "페이지.png"
+        worker_code = (
+            "import json, sys\n"
+            "print(json.dumps({'ready': True}), flush=True)\n"
+            "received = json.loads(sys.stdin.readline())\n"
+            "print(json.dumps({'lines': [received]}), flush=True)\n"
+        )
+        self.addCleanup(intake.close_ocr)
+        with patch.dict(os.environ, {"PYTHONIOENCODING": "cp949:strict"}):
+            lines = intake.local_ocr(path, "test-cp949", [sys.executable, "-u", "-c", worker_code])
+        self.assertEqual([str(path)], lines)
+
     def test_rapid_local_worker_refuses_unverified_model(self):
         (self.work / "ppocrv5-det.onnx").write_bytes(b"unverified test model")
         worker = subprocess.run(
