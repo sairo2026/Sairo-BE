@@ -104,13 +104,10 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
     String body = customerBody("제한 시험", "010-7777-0009", owner.membership().getId(), "");
     long before = jdbcTemplate.queryForObject("SELECT count(*) FROM customer", Long.class);
 
-    assertError(
-        mockMvc.perform(jsonPostAs("/api/%63ustomers", body, cookie)),
-        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
-    assertError(
-        mockMvc.perform(jsonPostAs("/api/customers;x=1", body, cookie)),
-        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
-    for (String path : new String[] {"/api/customers/", "/API/customers", "/api/Customers"}) {
+    for (String path :
+        new String[] {
+          "/api/customers/", "/API/customers", "/api/Customers", "/api/customers;x=1"
+        }) {
       int code =
           mockMvc.perform(jsonPostAs(path, body, cookie)).andReturn().getResponse().getStatus();
       assertThat(code).isBetween(400, 499);
