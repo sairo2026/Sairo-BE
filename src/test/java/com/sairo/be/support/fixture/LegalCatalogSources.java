@@ -1346,6 +1346,7 @@ public final class LegalCatalogSources {
           Map.entry("MARKETING:1.0", MARKETING_1_0),
           Map.entry("PRIVACY:1.0", PRIVACY_1_0),
           Map.entry("PRIVACY:1.1", PRIVACY_1_1),
+          Map.entry("PRIVACY:1.1.1", PRIVACY_1_1_1),
           Map.entry("SUBSCRIPTION_PURCHASE:1.0", SUBSCRIPTION_PURCHASE_1_0),
           Map.entry("SUBSCRIPTION_PURCHASE:1.1", SUBSCRIPTION_PURCHASE_1_1),
           Map.entry("TOS:1.0", TOS_1_0),

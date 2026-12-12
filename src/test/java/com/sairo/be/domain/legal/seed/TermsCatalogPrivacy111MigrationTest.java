@@ -5,8 +5,6 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sairo.be.domain.legal.entity.TermsDisplayContext;
 import com.sairo.be.domain.legal.repository.TermsCatalogRepository;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
@@ -26,13 +24,14 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.test.web.servlet.MvcResult;
+import tools.jackson.databind.ObjectMapper;
 
+@SuppressWarnings({"rawtypes", "unchecked"})
 @IntegrationTest
 class TermsCatalogPrivacy111MigrationTest extends AuthIntegrationTestBase {
 
@@ -252,8 +251,9 @@ class TermsCatalogPrivacy111MigrationTest extends AuthIntegrationTestBase {
             .andReturn();
 
     String json = result.getResponse().getContentAsString(StandardCharsets.UTF_8);
-    JsonNode root = objectMapper.readTree(json);
-    assertThat(fieldNames(root.get("items").get(0)))
+    Map<String, Object> root = objectMapper.readValue(json, Map.class);
+    List<Map<String, Object>> items = (List<Map<String, Object>>) root.get("items");
+    assertThat(items.get(0).keySet())
         .containsExactlyInAnyOrder(
             "termsCode",
             "version",
@@ -263,13 +263,7 @@ class TermsCatalogPrivacy111MigrationTest extends AuthIntegrationTestBase {
             "category",
             "reconsentRequired",
             "changeSummary");
-    assertThat(fieldNames(root)).containsExactlyInAnyOrder("items", "phoneVerificationRequired");
+    assertThat(root.keySet()).containsExactlyInAnyOrder("items", "phoneVerificationRequired");
     assertThat(json).doesNotContain("Resend", "Amazon SES", "발송 업체");
-  }
-
-  private static Set<String> fieldNames(JsonNode node) {
-    Set<String> names = new java.util.HashSet<>();
-    node.fieldNames().forEachRemaining(names::add);
-    return names;
   }
 }
