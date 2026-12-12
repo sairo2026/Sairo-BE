@@ -21,7 +21,7 @@ class ApplicationMailFeedbackRetention {
 
   @Scheduled(initialDelayString = "PT5M", fixedDelayString = "PT1H")
   @SchedulerLock(name = "applicationMailFeedbackRetention", lockAtMostFor = "PT2M")
-  void purgeExpiredFeedback() {
+  public void purgeExpiredFeedback() {
     store.purge(clock.instant());
   }
 }

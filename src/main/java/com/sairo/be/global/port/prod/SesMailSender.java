@@ -47,7 +47,11 @@ class SesMailSender implements MailSender {
       HtmlMailRenderer htmlRenderer,
       @Value("${sairo.delivery.mail.application-feedback.enabled:false}")
           boolean applicationFeedbackEnabled,
+      @Value("${sairo.delivery.mail.feedback.enabled:false}") boolean queueFeedbackEnabled,
       ApplicationMailFeedbackStore applicationFeedback) {
+    if (applicationFeedbackEnabled && !queueFeedbackEnabled) {
+      throw new IllegalStateException("서비스 이메일 전달 추적에는 SES 피드백 큐가 필요합니다.");
+    }
     this.client = client;
     this.htmlRenderer = htmlRenderer;
     this.from = MailFromFormatter.asciiDisplay(from, fromName);
@@ -62,7 +66,7 @@ class SesMailSender implements MailSender {
       String fromName,
       String configurationSet,
       HtmlMailRenderer htmlRenderer) {
-    this(client, from, fromName, configurationSet, htmlRenderer, false, null);
+    this(client, from, fromName, configurationSet, htmlRenderer, false, false, null);
   }
 
   @Override
