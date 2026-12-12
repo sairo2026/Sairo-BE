@@ -54,7 +54,7 @@ class TermsCatalogPrivacy112MigrationTest extends AuthIntegrationTestBase {
 
   private static final Instant V1_1_EFFECTIVE = Instant.parse("2026-11-30T15:00:00Z");
   private static final Instant V1_1_1_EFFECTIVE = Instant.parse("2026-12-11T15:00:00Z");
-  private static final Instant V1_1_2_EFFECTIVE = Instant.parse("2026-12-11T15:01:00Z");
+  private static final Instant V1_1_2_EFFECTIVE = Instant.parse("2026-12-12T07:28:20.479Z");
 
   @Autowired private TermsCatalogRepository termsCatalogRepository;
   @Autowired private OpsLegalOpsRepository opsLegalOpsRepository;

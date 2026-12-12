@@ -7,8 +7,9 @@ BEGIN
         SELECT FROM public.terms_catalog
         WHERE terms_code = 'PRIVACY' AND terms_version = '1.1.2'
           AND content_hash = 'd487034ab5325a256672c7f1f54c47eae20c3b59f47f904e25d1940bc283535b'
+          AND effective_at = TIMESTAMPTZ '2026-12-12 07:28:20.479+00'
     ) THEN
-        RAISE EXCEPTION 'V79 privacy 1.1.2 terms catalog row is missing or has an unexpected hash';
+        RAISE EXCEPTION 'V79 privacy 1.1.2 hash or publication time does not match';
     END IF;
     IF NOT has_table_privilege('sairo_member_runtime', 'public.terms_catalog', 'SELECT')
        OR NOT has_table_privilege('sairo_operator_runtime', 'public.terms_catalog', 'SELECT')
