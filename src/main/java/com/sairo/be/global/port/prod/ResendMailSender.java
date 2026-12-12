@@ -74,7 +74,8 @@ class ResendMailSender implements MailSender {
         throw classify(response.statusCode());
       }
     } catch (IOException e) {
-      throw new MailDeliveryException(false, false, "RESEND_IO");
+      throw new MailDeliveryException(
+          false, false, MailNetworkFailure.requestNotSent(e), "RESEND_IO");
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new MailDeliveryException(false, false, "RESEND_INTERRUPTED");

@@ -33,6 +33,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
@@ -54,6 +55,7 @@ public class PurchaseConsentService {
   private final IdempotentRequests idempotentRequests;
   private final ObjectMapper objectMapper;
   private final Clock clock;
+  private final JdbcClient jdbc;
 
   public PurchaseConsentService(
       BillingContextService context,
@@ -65,7 +67,9 @@ public class PurchaseConsentService {
       AdvisoryLock advisoryLock,
       IdempotentRequests idempotentRequests,
       ObjectMapper objectMapper,
-      Clock clock) {
+      Clock clock,
+      JdbcClient jdbc) {
+    this.jdbc = jdbc;
     this.context = context;
     this.quoteService = quoteService;
     this.termsCatalogService = termsCatalogService;
@@ -154,6 +158,7 @@ public class PurchaseConsentService {
             ? quoteService.quote(officeId, subscription)
             : quoteService.quoteForNotice(officeId, subscription, notice);
     verifyMatchesQuote(request, quote);
+    VerifiedEmailRequirement.require(jdbc, principal.userId());
 
     Instant now = clock.instant();
     TermsAgreement agreement =

@@ -37,7 +37,7 @@ class BillingNoticeComposerTest {
           "결제 예정일",
           "카드사",
           "끝4자리",
-          "지원 이메일",
+          "발신자 정보",
           "요금제",
           "정원",
           "부가세",
@@ -145,10 +145,7 @@ class BillingNoticeComposerTest {
         .contains("준비 상태 [결제수단 등록 여부], [구독 구매 동의 여부]");
     assertThat(notice.actionLabel()).isEqualTo("구독 화면 열기");
     assertThat(notice.inAppText()).isEqualTo("무료 이용이 [남은 기간] 뒤 끝납니다. 구독 화면에서 결제 준비를 확인해 주세요.");
-    assertThat(notice.emailFooter())
-        .isEqualTo(
-            "보낸 곳 사이로(SAIRO) 대표 김태환 / 사업자등록번호 704-16-02872 / 문의 [지원 이메일]\n"
-                + "이 메일은 서비스 이용에 필요한 안내입니다.");
+    assertThat(notice.emailFooter()).isEqualTo("보낸 곳 [발신자 정보]\n" + "이 메일은 서비스 이용에 필요한 안내입니다.");
   }
 
   @Test
@@ -156,7 +153,7 @@ class BillingNoticeComposerTest {
     Map<String, String> values = allValues();
     values.remove("첫 결제일");
     values.remove("결제수단 등록 여부");
-    values.remove("지원 이메일");
+    values.remove("발신자 정보");
 
     BillingNotice notice =
         BillingNoticeComposer.compose(BillingNoticeTemplate.TRIAL_ENDING, values);

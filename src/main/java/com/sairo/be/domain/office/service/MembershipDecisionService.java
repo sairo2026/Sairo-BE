@@ -135,7 +135,7 @@ public class MembershipDecisionService {
         jdbcClient
             .sql(
                 "SELECT id FROM app_user WHERE lower(email) = lower(:email) AND account_status ="
-                    + " 'ACTIVE'")
+                    + " 'ACTIVE' AND email_verified_at IS NOT NULL")
             .param("email", request.email().strip())
             .query(Long.class)
             .optional()
@@ -212,7 +212,9 @@ public class MembershipDecisionService {
     repository.extendInvitation(membershipId, now.plus(MembershipRules.INVITATION_VALIDITY), now);
     String email =
         jdbcClient
-            .sql("SELECT email FROM app_user WHERE id = :id")
+            .sql(
+                "SELECT email FROM app_user WHERE id = :id AND account_status = 'ACTIVE' AND"
+                    + " email_verified_at IS NOT NULL")
             .param("id", row.userId())
             .query(String.class)
             .optional()
@@ -312,7 +314,9 @@ public class MembershipDecisionService {
             officeName
                 + " 사무소가 구성원으로 초대했습니다. 로그인한 뒤 "
                 + frontendBaseUrl
-                + "/memberships 에서 7일 안에 수락해 주세요.");
+                + "/memberships 에서 "
+                + MembershipRules.INVITATION_VALIDITY.toDays()
+                + "일 안에 수락해 주세요.");
     AfterCommit.run(() -> mailSender.send(message));
   }
 

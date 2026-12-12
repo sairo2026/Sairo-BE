@@ -66,6 +66,7 @@ class GlobalExceptionHandlerTest {
         .perform(get("/mail-rejected"))
         .andExpect(status().isServiceUnavailable())
         .andExpect(jsonPath("$.code").value("EMAIL_DELIVERY_UNAVAILABLE"))
+        .andExpect(jsonPath("$.message").value("이메일을 보내지 못했습니다. 잠시 후 다시 시도해 주세요."))
         .andExpect(jsonPath("$.message").value(not(containsString("example.invalid"))))
         .andExpect(jsonPath("$.message").value(not(containsString("MessageRejected"))));
   }
