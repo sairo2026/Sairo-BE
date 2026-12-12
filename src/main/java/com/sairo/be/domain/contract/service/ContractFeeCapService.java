@@ -1,0 +1,168 @@
+package com.sairo.be.domain.contract.service;
+
+import com.sairo.be.domain.contract.dto.response.ContractFeeResponse.CapPreview;
+import com.sairo.be.domain.contract.entity.ContractValues;
+import com.sairo.be.domain.contract.entity.DealType;
+import com.sairo.be.domain.contract.repository.ContractRepository;
+import com.sairo.be.domain.customer.service.CustomerInput;
+import com.sairo.be.domain.office.repository.OfficeRepository;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.security.StaffPrincipal;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.util.List;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Profile("!migrate")
+@Service
+public class ContractFeeCapService {
+  public enum AssetKind {
+    HOUSING,
+    QUALIFIED_OFFICETEL,
+    OTHER
+  }
+
+  private record Bracket(long from, int permille, Long fixedCapWon) {}
+
+  private record Schedule(String jurisdiction, LocalDate effectiveSince, String sourceUrl) {}
+
+  private static final Schedule SEOUL =
+      new Schedule(
+          "SEOUL",
+          LocalDate.of(2021, 12, 30),
+          "https://land.seoul.go.kr/land/broker/brokerageCommission.do");
+  private static final Schedule GYEONGGI =
+      new Schedule(
+          "GYEONGGI", LocalDate.of(2022, 3, 4), "https://map.gg.go.kr/reb/selectRebInfoView.do");
+  private static final Schedule NATIONAL =
+      new Schedule(
+          "NATIONAL",
+          LocalDate.of(2015, 1, 6),
+          "https://www.law.go.kr/LSW/lsLinkCommonInfo.do?lsJoLnkSeq=1013419503");
+
+  private static final List<Bracket> HOUSING_SALE =
+      List.of(
+          new Bracket(1_500_000_000L, 7, null),
+          new Bracket(1_200_000_000L, 6, null),
+          new Bracket(900_000_000L, 5, null),
+          new Bracket(200_000_000L, 4, null),
+          new Bracket(50_000_000L, 5, 800_000L),
+          new Bracket(0, 6, 250_000L));
+  private static final List<Bracket> HOUSING_LEASE =
+      List.of(
+          new Bracket(1_500_000_000L, 6, null),
+          new Bracket(1_200_000_000L, 5, null),
+          new Bracket(600_000_000L, 4, null),
+          new Bracket(100_000_000L, 3, null),
+          new Bracket(50_000_000L, 4, 300_000L),
+          new Bracket(0, 5, 200_000L));
+
+  private final ContractRepository contracts;
+  private final OfficeRepository offices;
+  private final Clock clock;
+
+  public ContractFeeCapService(
+      ContractRepository contracts, OfficeRepository offices, Clock clock) {
+    this.contracts = contracts;
+    this.offices = offices;
+    this.clock = clock;
+  }
+
+  @Transactional(readOnly = true)
+  public CapPreview preview(StaffPrincipal principal, Long contractId, AssetKind assetKind) {
+    var contract =
+        contracts
+            .find(principal.officeId(), contractId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    var office =
+        offices
+            .findById(contract.officeId())
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    LocalDate asOf = contract.values().signedDate();
+    if (asOf == null) {
+      asOf = ContractSupport.today(clock.instant());
+    }
+    return calculate(contract.values(), office.getAddress(), asOf, assetKind);
+  }
+
+  static CapPreview calculate(
+      ContractValues values, String officeAddress, LocalDate asOf, AssetKind assetKind) {
+    Schedule schedule = assetKind == AssetKind.HOUSING ? housingSchedule(officeAddress) : NATIONAL;
+    if (asOf.isBefore(schedule.effectiveSince())) {
+      throw CustomerInput.invalid(
+          "signedDate", FieldErrorCode.OUT_OF_RANGE, "확인된 중개보수 기준의 시행일 이전 계약입니다.");
+    }
+    long transactionValue = transactionValue(values);
+    Bracket bracket =
+        switch (assetKind) {
+          case HOUSING ->
+              (values.dealType() == DealType.SALE ? HOUSING_SALE : HOUSING_LEASE)
+                  .stream()
+                      .filter(item -> transactionValue >= item.from())
+                      .findFirst()
+                      .orElseThrow();
+          case QUALIFIED_OFFICETEL ->
+              new Bracket(0, values.dealType() == DealType.SALE ? 5 : 4, null);
+          case OTHER -> new Bracket(0, 9, null);
+        };
+    long fee =
+        BigDecimal.valueOf(transactionValue)
+            .multiply(BigDecimal.valueOf(bracket.permille()))
+            .divide(BigDecimal.valueOf(1_000), 0, RoundingMode.DOWN)
+            .longValueExact();
+    long cap = bracket.fixedCapWon() == null ? fee : Math.min(fee, bracket.fixedCapWon());
+    return new CapPreview(
+        assetKind.name(),
+        values.dealType().name(),
+        asOf,
+        schedule.jurisdiction(),
+        schedule.effectiveSince(),
+        schedule.sourceUrl(),
+        transactionValue,
+        bracket.permille(),
+        bracket.fixedCapWon(),
+        cap);
+  }
+
+  private static Schedule housingSchedule(String address) {
+    String region = address == null ? "" : address.strip().split("\\s+", 2)[0];
+    return switch (region) {
+      case "서울", "서울특별시" -> SEOUL;
+      case "경기", "경기도" -> GYEONGGI;
+      default ->
+          throw CustomerInput.invalid(
+              "officeAddress", FieldErrorCode.INVALID_VALUE, "등록 사무소 소재지의 중개보수 기준을 확인할 수 없습니다.");
+    };
+  }
+
+  private static long transactionValue(ContractValues values) {
+    return switch (values.dealType()) {
+      case SALE -> amount(values.salePrice(), "salePrice");
+      case JEONSE -> amount(values.depositAmount(), "depositAmount");
+      case MONTHLY -> {
+        long deposit = amount(values.depositAmount(), "depositAmount");
+        long rent = amount(values.monthlyRentAmount(), "monthlyRentAmount");
+        try {
+          long base = Math.addExact(deposit, Math.multiplyExact(rent, 100));
+          yield base < 50_000_000L ? deposit + rent * 70 : base;
+        } catch (ArithmeticException e) {
+          throw CustomerInput.invalid(
+              "monthlyRentAmount", FieldErrorCode.OUT_OF_RANGE, "환산 거래금액이 지원 범위를 초과합니다.");
+        }
+      }
+    };
+  }
+
+  private static long amount(Long value, String field) {
+    if (value == null || value < 0) {
+      throw CustomerInput.invalid(field, FieldErrorCode.INVALID_VALUE, "계약의 거래금액을 확인해 주세요.");
+    }
+    return value;
+  }
+}

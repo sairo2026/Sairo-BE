@@ -177,6 +177,8 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
     map.put("POST fees", c -> jsonPostAs(base + "/fees", "{}", c));
     map.put("GET fees", c -> authedGet(base + "/fees", c));
     map.put(
+        "GET fee preview", c -> authedGet(base + "/fees/preview", c).param("assetKind", "HOUSING"));
+    map.put(
         "POST fee revisions",
         c -> jsonPostAs("/api/contract-fees/" + feeId + "/revisions", "{}", c));
     map.put(
@@ -234,7 +236,7 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
     long taskId =
         longValue("SELECT id FROM contract_followup_task WHERE contract_id = ?", contractId);
     var map = endpoints(contractId, documentId, feeId, scheduleId, taskId);
-    assertThat(map).hasSize(12);
+    assertThat(map).hasSize(13);
 
     Cookie plain = kakaoSessionFor(saveEmailUser("record-plain@example.com", "010-4545-3434"));
     Cookie deputy = cookieOf(staffIn(owner.office(), OfficeMembershipRole.DEPUTY));
@@ -439,6 +441,30 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
 
   private static byte[] pngBytes() {
     return new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3};
+  }
+
+  @Test
+  void 중개보수_미리보기는_사무소와_체결일의_상한을_반환하고_청구를_만들지_않는다() throws Exception {
+    jdbcTemplate.update("UPDATE office SET address = ? WHERE id = ?", "서울특별시 중구 테스트로 1", officeId);
+    var signed = today().minusDays(3);
+    long id =
+        create(property, sale(ownerMembership, signed, ""), ownerCookie)
+            .get("contractId")
+            .longValue();
+    long version = contractVersion(id);
+
+    mockMvc
+        .perform(
+            authedGet("/api/contracts/" + id + "/fees/preview", ownerCookie)
+                .param("assetKind", "HOUSING"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.jurisdiction").value("SEOUL"))
+        .andExpect(jsonPath("$.calculationDate").value(signed.toString()))
+        .andExpect(jsonPath("$.transactionValueWon").value(500_000_000))
+        .andExpect(jsonPath("$.maximumRatePermille").value(4))
+        .andExpect(jsonPath("$.statutoryCapExcludingVatWon").value(2_000_000));
+    assertThat(longValue("SELECT count(*) FROM contract_fee WHERE contract_id = ?", id)).isZero();
+    assertThat(contractVersion(id)).isEqualTo(version);
   }
 
   @Test
