@@ -15,11 +15,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
   private static final String ADDRESS = "feedback@example.invalid";
   @Autowired private GuestEmailFeedbackStore store;
+  @Autowired private PlatformTransactionManager transactions;
 
   @DynamicPropertySource
   static void enableTracking(DynamicPropertyRegistry registry) {
@@ -87,6 +90,32 @@ class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
             Long.class,
             coordination);
     return new Subject(owner.office().getId(), customer, link);
+  }
+
+  @Test
+  void unconfirmedDeliverySurvivesCallerRollbackAndBlocksAnImmediateReservation() throws Exception {
+    var subject = subject();
+    UUID id =
+        store.reserve(subject.office(), subject.customer(), subject.link(), ADDRESS).orElseThrow();
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              store.completeSafely(id, null, Outcome.UNKNOWN);
+              status.setRollbackOnly();
+            });
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT outcome FROM guest_email_delivery_feedback WHERE id = ?",
+                Integer.class,
+                id))
+        .isEqualTo(2);
+    assertThatThrownBy(
+            () -> store.reserve(subject.office(), subject.customer(), subject.link(), ADDRESS))
+        .isInstanceOf(BusinessException.class);
+
+    store.record(id, "isolated-feedback", ADDRESS, Outcome.DELIVERED);
+    assertThat(store.reserve(subject.office(), subject.customer(), subject.link(), ADDRESS))
+        .isPresent();
   }
 
   private record Subject(long office, long customer, long link) {}

@@ -19,8 +19,12 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Profile("!migrate")
 @Service
@@ -45,17 +49,20 @@ public class GuestEmailFeedbackStore {
   }
 
   private static final Duration RETENTION = Duration.ofDays(90);
+  private static final Duration UNCONFIRMED_RETRY_INTERVAL = Duration.ofMinutes(5);
 
   private final JdbcClient jdbc;
   private final SecurityProperties security;
   private final Clock clock;
   private final boolean required;
   private final boolean enabled;
+  private final TransactionTemplate completion;
 
   public GuestEmailFeedbackStore(
       JdbcClient jdbc,
       SecurityProperties security,
       Clock clock,
+      PlatformTransactionManager transactions,
       @Value("${sairo.delivery.mail.feedback.required:false}") boolean required,
       @Value("${sairo.delivery.mail.feedback.enabled:false}") boolean enabled) {
     this.jdbc = jdbc;
@@ -63,6 +70,8 @@ public class GuestEmailFeedbackStore {
     this.clock = clock;
     this.required = required;
     this.enabled = enabled;
+    this.completion = new TransactionTemplate(transactions);
+    this.completion.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -93,6 +102,12 @@ public class GuestEmailFeedbackStore {
                       WHERE s.office_id = c.office_id AND s.customer_id = c.id
                         AND s.recipient_hash = :recipient
                     )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM guest_email_delivery_feedback d
+                      WHERE d.office_id = c.office_id AND d.customer_id = c.id
+                        AND d.recipient_hash = :recipient AND d.created_at > :retryCutoff
+                        AND d.outcome IN (:requested, :unknown)
+                    )
                     """)
             .param("id", id)
             .param("office", office)
@@ -102,6 +117,9 @@ public class GuestEmailFeedbackStore {
             .param("currentEmail", recipient.strip().toLowerCase(Locale.ROOT))
             .param("today", TimeRules.displayDate(now))
             .param("now", Timestamp.from(now))
+            .param("retryCutoff", Timestamp.from(now.minus(UNCONFIRMED_RETRY_INTERVAL)))
+            .param("requested", Outcome.REQUESTED.rank)
+            .param("unknown", Outcome.UNKNOWN.rank)
             .update();
     if (inserted != 1) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
@@ -111,8 +129,8 @@ public class GuestEmailFeedbackStore {
 
   void completeSafely(UUID id, String messageId, Outcome outcome) {
     try {
-      sent(id, messageId, outcome);
-    } catch (DataAccessException e) {
+      completion.executeWithoutResult(status -> sent(id, messageId, outcome));
+    } catch (DataAccessException | TransactionException e) {
       log.warn("고객 이메일 발송 결과 기록 실패 유형={}", e.getClass().getSimpleName());
     }
   }
