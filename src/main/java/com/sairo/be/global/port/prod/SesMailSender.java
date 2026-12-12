@@ -1,8 +1,9 @@
 package com.sairo.be.global.port.prod;
 
-import com.sairo.be.domain.home.service.ApplicationMailFeedbackStore;
+import com.sairo.be.global.port.ApplicationMailFeedbackJournal;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender;
+import java.util.Optional;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,8 +36,7 @@ class SesMailSender implements MailSender {
   private final String from;
   private final String configurationSet;
   private final HtmlMailRenderer htmlRenderer;
-  private final boolean applicationFeedbackEnabled;
-  private final ApplicationMailFeedbackStore applicationFeedback;
+  private final ApplicationMailFeedbackJournal applicationFeedback;
 
   @Autowired
   SesMailSender(
@@ -48,7 +48,7 @@ class SesMailSender implements MailSender {
       @Value("${sairo.delivery.mail.application-feedback.enabled:false}")
           boolean applicationFeedbackEnabled,
       @Value("${sairo.delivery.mail.feedback.enabled:false}") boolean queueFeedbackEnabled,
-      ApplicationMailFeedbackStore applicationFeedback) {
+      Optional<ApplicationMailFeedbackJournal> applicationFeedback) {
     if (applicationFeedbackEnabled && !queueFeedbackEnabled) {
       throw new IllegalStateException("서비스 이메일 전달 추적에는 SES 피드백 큐가 필요합니다.");
     }
@@ -56,8 +56,11 @@ class SesMailSender implements MailSender {
     this.htmlRenderer = htmlRenderer;
     this.from = MailFromFormatter.asciiDisplay(from, fromName);
     this.configurationSet = configurationSet == null ? "" : configurationSet.strip();
-    this.applicationFeedbackEnabled = applicationFeedbackEnabled;
-    this.applicationFeedback = applicationFeedback;
+    this.applicationFeedback =
+        applicationFeedbackEnabled
+            ? applicationFeedback.orElseThrow(
+                () -> new IllegalStateException("서비스 이메일 전달 추적에는 발송 기록 저장소가 필요합니다."))
+            : null;
   }
 
   SesMailSender(
@@ -66,7 +69,7 @@ class SesMailSender implements MailSender {
       String fromName,
       String configurationSet,
       HtmlMailRenderer htmlRenderer) {
-    this(client, from, fromName, configurationSet, htmlRenderer, false, false, null);
+    this(client, from, fromName, configurationSet, htmlRenderer, false, false, Optional.empty());
   }
 
   @Override
@@ -99,7 +102,7 @@ class SesMailSender implements MailSender {
   }
 
   private UUID reserveApplicationMail(MailMessage message) {
-    if (!applicationFeedbackEnabled || message.feedbackId() != null) {
+    if (applicationFeedback == null || message.feedbackId() != null) {
       return null;
     }
     try {

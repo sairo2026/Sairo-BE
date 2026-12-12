@@ -1,5 +1,6 @@
 package com.sairo.be.domain.home.service;
 
+import com.sairo.be.global.port.ApplicationMailFeedbackJournal;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.security.SecurityProperties;
 import com.sairo.be.global.support.HmacSupport;
@@ -20,7 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Component
 @Profile("!migrate")
-public class ApplicationMailFeedbackStore {
+public class ApplicationMailFeedbackStore implements ApplicationMailFeedbackJournal {
   private static final Duration RETENTION = Duration.ofDays(90);
   private static final Map<String, Integer> PROVIDER_STATES =
       Map.of("DELIVERED", 4, "TEMPORARY_BOUNCE", 5, "PERMANENT_BOUNCE", 6, "COMPLAINT", 7);
@@ -34,6 +35,7 @@ public class ApplicationMailFeedbackStore {
     this.secret = security.ticketSecret();
   }
 
+  @Override
   @Transactional(propagation = Propagation.REQUIRES_NEW, timeout = 8)
   public UUID reserve(String recipient, String eventCode, Long notificationDeliveryId) {
     String recipientHash = recipientHash(recipient);
@@ -69,6 +71,7 @@ public class ApplicationMailFeedbackStore {
     return id;
   }
 
+  @Override
   @Transactional(propagation = Propagation.REQUIRES_NEW, timeout = 8)
   public void complete(UUID id, String providerMessageId, boolean submitted, boolean uncertain) {
     int outcome = submitted ? 3 : (uncertain ? 1 : 2);

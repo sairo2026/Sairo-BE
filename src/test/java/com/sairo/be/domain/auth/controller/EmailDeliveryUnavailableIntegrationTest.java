@@ -1,15 +1,15 @@
 package com.sairo.be.domain.auth.controller;
 
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
-import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.service.AuthRateLimits;
-import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.stub.StubMailSender;
 import com.sairo.be.global.support.RequestRateLimiter;
@@ -35,19 +35,32 @@ class EmailDeliveryUnavailableIntegrationTest extends AuthIntegrationTestBase {
           new MailDeliveryException(false, false, false, "SdkClientException"));
 
   @Test
-  void 회원가입_인증_메일은_영구_일시_요청전_불명확_실패_모두_503으로_같은_문구를_돌려준다() throws Exception {
+  void 회원가입_인증_메일은_발송_실패와_가입_여부에_관계없이_같은_접수_응답을_준다() throws Exception {
     for (MailDeliveryException failure : FAILURES) {
+      String existing = "existing" + failure.code().length() + "@example.test";
+      String unknown = "new" + failure.code().length() + "@example.test";
+      saveEmailUser(existing, null);
       doThrow(failure).when(stubMail).send(any());
-      assertError(
+      String existingResponse =
           mockMvc.perform(
-              jsonPost(
-                  "/api/auth/signup/email/verification",
-                  "{\"email\":\"new" + failure.code().length() + "@example.test\"}")),
-          ErrorCode.EMAIL_DELIVERY_UNAVAILABLE);
+                  jsonPost("/api/auth/signup/email/verification", "{\"email\":\"" + existing + "\"}"))
+              .andExpect(status().isAccepted())
+              .andExpect(jsonPath("$.accepted").value(true))
+              .andReturn()
+              .getResponse()
+              .getContentAsString();
+      String unknownResponse =
+          mockMvc.perform(
+                  jsonPost("/api/auth/signup/email/verification", "{\"email\":\"" + unknown + "\"}"))
+              .andExpect(status().isAccepted())
+              .andExpect(jsonPath("$.accepted").value(true))
+              .andReturn()
+              .getResponse()
+              .getContentAsString();
+      assertThat(existingResponse).isEqualTo(unknownResponse).doesNotContain(failure.code());
+      verify(stubMail, times(2)).send(any());
       org.mockito.Mockito.reset(stubMail);
     }
-    assertThat(ErrorCode.EMAIL_DELIVERY_UNAVAILABLE.getMessage())
-        .isEqualTo("이메일을 보내지 못했습니다. 잠시 후 다시 시도해 주세요.");
   }
 
   @Test
