@@ -165,6 +165,9 @@ public enum ErrorCode {
   PRICE_NOTICE_PERIOD_TOO_SHORT(
       HttpStatus.UNPROCESSABLE_CONTENT, "새 요금표 효력 시각이 안내 시각 30일 뒤 이전(30일 뒤 정각은 허용)"),
   MARKETING_EMAIL_REQUIRED(HttpStatus.UNPROCESSABLE_CONTENT, "인증된 로그인 이메일이 없는 계정의 이메일 광고 수신 동의"),
+  VERIFIED_EMAIL_REQUIRED(
+      HttpStatus.UNPROCESSABLE_CONTENT,
+      "필수 안내를 받을 인증된 로그인 이메일이 없어 진행할 수 없습니다. 이메일 인증을 먼저 완료해 주세요."),
   GUEST_CONTACT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "비회원 권리 요청의 연락처 형식 오류"),
   TAX_RECIPIENT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "세금계산서 수신 정보의 사업자등록번호·이메일 형식 오류"),
   APPLY_GRANT_TARGET_INVALID(
@@ -184,8 +187,7 @@ public enum ErrorCode {
       HttpStatus.TOO_MANY_REQUESTS, "구성원 또는 출입승인의 동시 신청(신청 대기와 선택됨) 한도 초과"),
   INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "일시적인 오류가 발생했습니다."),
   SMS_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "문자 발송 수단이 구성되지 않아 휴대폰 인증번호를 보낼 수 없음"),
-  EMAIL_DELIVERY_UNAVAILABLE(
-      HttpStatus.SERVICE_UNAVAILABLE, "이메일을 보낼 수 없습니다. 이메일 주소를 확인하거나 잠시 후 다시 시도해 주세요."),
+  EMAIL_DELIVERY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "이메일을 보내지 못했습니다. 잠시 후 다시 시도해 주세요."),
   PAYMENT_SYSTEM_UNAVAILABLE(
       HttpStatus.SERVICE_UNAVAILABLE, "결제 시스템 점검 중이라 카드 등록을 처리할 수 없음. 잠시 뒤 다시 시도"),
   SESSION_STORE_UNAVAILABLE(

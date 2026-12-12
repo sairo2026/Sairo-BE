@@ -100,7 +100,10 @@ public class OwnerTransferService {
     notify(
         target.id(),
         owner.officeId(),
-        displayName(owner.membershipId()) + "님이 대표 이전을 요청했습니다. 7일 안에 수락 여부를 정해 주세요.");
+        displayName(owner.membershipId())
+            + "님이 대표 이전을 요청했습니다. "
+            + OwnerTransferRepository.ACCEPT_WINDOW.toDays()
+            + "일 안에 수락 여부를 정해 주세요.");
     return response(transferRepository.find(id).orElseThrow());
   }
 
