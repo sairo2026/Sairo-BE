@@ -505,8 +505,9 @@ def main():
         Path(location).resolve() for setting in ("OneDrive", "OneDriveCommercial", "OneDriveConsumer")
         if (location := os.environ.get(setting))
     ]
-    if any(work == root or root in work.parents for root in sync_roots):
-        parser.error("동기화 위치 밖의 접근 제한 작업 폴더를 지정하세요.")
+    if any(folder == root or root in folder.parents
+           for root in sync_roots for folder in (source, work)):
+        parser.error("동기화 위치 밖에 원본과 접근 제한 작업 폴더를 각각 지정하세요.")
     review = None
     if args.write_review:
         name = Path(args.write_review)

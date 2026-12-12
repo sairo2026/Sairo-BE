@@ -280,6 +280,24 @@ with intake.lock_workspace(work), intake.initialize(work / 'intake.sqlite3') as 
         self.assertEqual(1, self.connection.execute("SELECT count(*) FROM document").fetchone()[0])
         self.assertEqual(1, self.connection.execute("SELECT count(*) FROM page").fetchone()[0])
 
+    def test_sync_root_cannot_hold_document_sources_or_review_workspace(self):
+        sync_root = Path(self.root.name) / "simulated-sync"
+        synced = sync_root / "documents"
+        synced.mkdir(parents=True)
+        scenarios = ((synced, self.work), (self.source, synced))
+        environment = {**os.environ, "OneDrive": str(sync_root), "PYTHONIOENCODING": "utf-8"}
+        for source, work in scenarios:
+            with self.subTest(source=source, work=work):
+                completed = subprocess.run(
+                    [sys.executable, str(Path(intake.__file__).resolve()),
+                     "--source", str(source), "--work", str(work)],
+                    capture_output=True, timeout=15, env=environment,
+                )
+                self.assertEqual(2, completed.returncode)
+                self.assertIn("동기화 위치 밖에", completed.stderr.decode("utf-8"))
+        self.assertFalse((synced / "intake.sqlite3").exists())
+        self.assertEqual(0, self.connection.execute("SELECT count(*) FROM source").fetchone()[0])
+
     def test_replaced_file_never_publishes_pages_from_the_old_checkpoint(self):
         path = self.image_file("001.png")
         old_digest = intake.file_digest(path)
