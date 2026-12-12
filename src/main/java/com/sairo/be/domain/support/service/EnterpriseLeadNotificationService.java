@@ -81,7 +81,7 @@ public class EnterpriseLeadNotificationService {
   }
 
   static String body(long leadId) {
-    return "신규 도입 문의가 접수되었습니다. 접수 번호 " + leadId + ". 문의자 정보와 문의 내용은 메일에 담지 않으니 운영 콘솔에서 확인해 주세요.";
+    return "새 도입 문의가 접수되었습니다. 접수 번호 " + leadId + ", 운영 화면에서 확인하세요.";
   }
 
   private void settleAfterRejection(long leadId, MailDeliveryException e) {
