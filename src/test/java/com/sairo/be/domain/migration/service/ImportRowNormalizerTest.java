@@ -35,6 +35,37 @@ class ImportRowNormalizerTest {
   }
 
   @Test
+  void 도로명과_지번_주소의_명시된_동호를_상세_주소로_분리한다() {
+    for (String address : new String[] {"서울특별시 강남구 테스트로 12-3 (테스트)", "경기도 고양시 테스트동 12-3"}) {
+      NormalizedRow row = property(ImportTargetFields.PROPERTY_ADDRESS, address + " １０１ 동 ３０３호실");
+      assertThat(row.values())
+          .containsEntry(ImportTargetFields.PROPERTY_ADDRESS, address)
+          .containsEntry(ImportTargetFields.PROPERTY_ADDRESS_DETAIL, "101동 303호");
+      assertThat(warning(row, "ADDRESS_UNIT_SEPARATED").severity()).isEqualTo(Severity.WARNING);
+    }
+  }
+
+  @Test
+  void 입력된_상세_주소와_유닛이_불분명한_주소를_보존한다() {
+    String address = "서울 강남구 테스트로 25 101동 101호";
+    NormalizedRow existing =
+        property(
+            ImportTargetFields.PROPERTY_ADDRESS,
+            address,
+            ImportTargetFields.PROPERTY_ADDRESS_DETAIL,
+            "정정된 동·호");
+    assertThat(existing.values())
+        .containsEntry(ImportTargetFields.PROPERTY_ADDRESS, address)
+        .containsEntry(ImportTargetFields.PROPERTY_ADDRESS_DETAIL, "정정된 동·호");
+
+    String ambiguous = "서울 강남구 101동 101호";
+    NormalizedRow unresolved = property(ImportTargetFields.PROPERTY_ADDRESS, ambiguous);
+    assertThat(unresolved.values())
+        .containsEntry(ImportTargetFields.PROPERTY_ADDRESS, ambiguous)
+        .doesNotContainKey(ImportTargetFields.PROPERTY_ADDRESS_DETAIL);
+  }
+
+  @Test
   void 평_단위_면적은_제곱미터로_바꾸고_변환_내역을_남긴다() {
     NormalizedRow row =
         property(
