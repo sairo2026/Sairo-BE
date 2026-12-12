@@ -11,6 +11,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.TestData;
@@ -196,6 +197,54 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
         .isEqualTo(1);
     assertThat(auditCount("GUEST_PRIVACY_INTAKE_CONVERTED")).isEqualTo(1);
     assertError(post(path, convert, privacySession), ErrorCode.GUEST_INTAKE_ALREADY_CONVERTED);
+  }
+
+  @Test
+  void 검증된_비회원_권리_요청의_기한_경과_후속_항목을_운영_상세와_큐에_보인다() throws Exception {
+    long intakeId = intake("EMAIL", "requester@example.com", 2);
+    jdbcTemplate.update(
+        "UPDATE legal_guest_privacy_intake SET received_at = now() - interval '11 days' WHERE id = ?",
+        intakeId);
+    var converted =
+        post(
+                INTAKES + "/" + intakeId + "/resolve",
+                "{\"verificationResult\":\"VERIFIED\",\"action\":\"CONVERT\",\"legalBasis\":\"권리 요청\",\"requestScope\":\"자료 열람\"}",
+                privacySession)
+            .andExpect(status().isOk())
+            .andReturn();
+    long requestId = AuthFlowSupport.json(converted).get("privacyRequestId").longValue();
+    String endpoint = "/api/ops/privacy-requests";
+    mockMvc
+        .perform(get(endpoint + "/" + requestId).cookie(privacySession))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath(
+                "$.dueFollowups[*].action",
+                Matchers.contains("OFFICE_FORWARD", "REQUESTER_DEADLINE_NOTICE")));
+
+    jdbcTemplate.update("UPDATE privacy_request SET status = 'FORWARDED' WHERE id = ?", requestId);
+    jdbcTemplate.update(
+        """
+        INSERT INTO privacy_request_event
+          (privacy_request_id, event_type, previous_status, new_status, action_detail, actor_operator_id, occurred_at)
+        VALUES (?, 'FORWARD', 'RECEIVED', 'FORWARDED', '대표에게 전달', ?, now() - interval '6 days')
+        """,
+        requestId,
+        privacy.id());
+    mockMvc
+        .perform(get(endpoint).cookie(privacySession))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath(
+                "$.items[0].dueFollowups[*].action",
+                Matchers.contains(
+                    "REQUESTER_DELAY_NOTICE_AND_OFFICE_REMINDER",
+                    "OFFICE_FINAL_REMINDER",
+                    "REQUESTER_DEADLINE_NOTICE")))
+        .andExpect(jsonPath("$.items[0].requesterEmail").doesNotExist());
+    mockMvc
+        .perform(get(endpoint + "/" + requestId).cookie(securitySession))
+        .andExpect(status().isForbidden());
   }
 
   @Test
