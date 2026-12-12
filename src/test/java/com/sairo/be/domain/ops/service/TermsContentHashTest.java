@@ -28,6 +28,7 @@ class TermsContentHashTest {
             "PRIVACY:1.0",
             "PRIVACY:1.1",
             "PRIVACY:1.1.1",
+            "PRIVACY:1.1.2",
             "MARKETING:1.0",
             "CARD_REGISTRATION:1.0",
             "SUBSCRIPTION_PURCHASE:1.0",
