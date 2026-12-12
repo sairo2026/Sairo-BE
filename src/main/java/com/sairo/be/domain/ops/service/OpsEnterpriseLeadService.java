@@ -295,6 +295,9 @@ public class OpsEnterpriseLeadService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     requireAssignee(lead, operatorId);
+    QuoteTextGuard.require(lead, "serviceScope", body.serviceScope());
+    QuoteTextGuard.require(lead, "refundTerms", body.refundTerms());
+    QuoteTextGuard.require(lead, "paymentMethod", body.paymentMethod());
     Instant now = clock.instant();
     EnterpriseQuote previous = quotes.findFirstByLeadIdOrderByVersionNoDesc(leadId).orElse(null);
     Long supersededId = null;

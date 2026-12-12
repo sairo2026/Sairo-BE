@@ -381,7 +381,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                 .andExpect(jsonPath("$.chargeEnabled").value(false))
                 .andReturn())
             .get("offer");
-    assertThat(offer.get("statement").asString()).contains("첫 유료 계약을 신청합니다", "결제가 실행되지 않으며");
+    assertThat(offer.get("statement").asString()).contains("일반 정액제 계약을 확정합니다", "이 확정으로 결제되지는 않습니다");
     String body = confirmation(offer);
     assertError(
         post(
@@ -1130,7 +1130,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
   private static String confirmation(JsonNode offer) {
     JsonNode eligibleAt = offer.path("firstChargeEligibleAt");
     return """
-    {"quoteId":%s,"termsVersion":%s,"termsContentHash":%s,"monthlyAmountWon":%d,"vatAmountWon":%d,"memberLimit":%d,"firstChargeEligibleAt":%s,"statementHash":%s,"confirmed":true}
+    {"quoteId":%s,"termsVersion":%s,"termsContentHash":%s,"monthlyAmountWon":%d,"vatAmountWon":%d,"memberLimit":%d,"firstChargeEligibleAt":%s,"statementHash":%s,"confirmed":true,"acknowledgedCheckItems":%s}
     """
         .formatted(
             quote(offer.get("quoteId").asString()),
@@ -1142,7 +1142,8 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
             eligibleAt.isNull() || eligibleAt.isMissingNode()
                 ? "null"
                 : quote(eligibleAt.asString()),
-            quote(offer.get("statementHash").asString()));
+            quote(offer.get("statementHash").asString()),
+            GeneralFirstPaidAndRequoteIntegrationTest.acknowledgedChecks(offer));
   }
 
   private Instant databaseNow() {

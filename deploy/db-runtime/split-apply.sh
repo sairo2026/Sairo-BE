@@ -154,6 +154,18 @@ SQL
     if [ "${max_version}" -ge 79 ]; then
       migrator < "${workdir}/verify-v79.sql"
     fi
+    if [ "${max_version}" -ge 80 ]; then
+      migrator < "${workdir}/verify-v80.sql"
+    fi
+    if [ "${max_version}" -ge 85 ]; then
+      migrator < "${workdir}/verify-v85.sql"
+    fi
+    if [ "${max_version}" -ge 86 ]; then
+      migrator < "${workdir}/apply-v86.sql"
+    fi
+    if [ "${max_version}" -ge 87 ]; then
+      migrator < "${workdir}/apply-v87.sql"
+    fi
     if [ "${max_version}" -ge 88 ]; then
       migrator < "${workdir}/apply-v88.sql"
     fi
