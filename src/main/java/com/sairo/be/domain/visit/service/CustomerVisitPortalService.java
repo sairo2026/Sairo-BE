@@ -19,6 +19,7 @@ import com.sairo.be.domain.visit.repository.VisitCustomerLinkRepository;
 import com.sairo.be.domain.visit.repository.VisitCustomerTimeSlotRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.OfficeDirectory;
 import com.sairo.be.global.security.SecurityProperties;
@@ -129,6 +130,7 @@ public class CustomerVisitPortalService {
   private final PublicConfirmedScheduleService confirmedService;
   private final StringRedisTemplate redis;
   private final MailSender mail;
+  private final GuestEmailFeedbackStore emailFeedback;
   private final OfficeDirectory officeDirectory;
   private final RequestRateLimiter rateLimiter;
   private final TokenGenerator tokens;
@@ -156,6 +158,7 @@ public class CustomerVisitPortalService {
       PublicConfirmedScheduleService confirmedService,
       StringRedisTemplate redis,
       MailSender mail,
+      GuestEmailFeedbackStore emailFeedback,
       OfficeDirectory officeDirectory,
       RequestRateLimiter rateLimiter,
       TokenGenerator tokens,
@@ -181,6 +184,7 @@ public class CustomerVisitPortalService {
     this.confirmedService = confirmedService;
     this.redis = redis;
     this.mail = mail;
+    this.emailFeedback = emailFeedback;
     this.officeDirectory = officeDirectory;
     this.rateLimiter = rateLimiter;
     this.tokens = tokens;
@@ -206,7 +210,10 @@ public class CustomerVisitPortalService {
     rateLimiter.hit(SEND_INTERVAL, recipientKey);
     rateLimiter.hit(SEND_LINK, recipientKey);
     lockEmailConsent(scope);
+    subprocessingGate.requireCustomerEmail(scope.officeId());
     guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
+    var feedback =
+        emailFeedback.reserve(scope.officeId(), scope.customerId(), scope.linkId(), scope.email());
     String code = tokens.numericCode(6);
     String key = otpKey(linkToken);
     redis.delete(key);
@@ -223,18 +230,46 @@ public class CustomerVisitPortalService {
     String indexKey = otpIndexKey(scope.officeId(), scope.customerId());
     redis.opsForSet().add(indexKey, key);
     redis.expire(indexKey, CODE_TTL);
+    String messageId;
     try {
       subprocessingGate.requireCustomerEmail(scope.officeId());
       guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
-      mail.send(
+      var message =
           new MailSender.MailMessage(
               scope.email(),
               VISIT_CODE_SUBJECT,
-              visitCodeBody(officeName(scope.officeId()), code)));
+              visitCodeBody(officeName(scope.officeId()), code),
+              null,
+              feedback.orElse(null));
+      if (feedback.isPresent()) {
+        messageId = mail.sendTracked(message);
+      } else {
+        mail.send(message);
+        messageId = null;
+      }
     } catch (RuntimeException e) {
-      redis.delete(key);
+      boolean unknown = e instanceof MailDeliveryException delivery && delivery.outcomeUnknown();
+      feedback.ifPresent(
+          id ->
+              emailFeedback.completeSafely(
+                  id,
+                  null,
+                  unknown
+                      ? GuestEmailFeedbackStore.Outcome.UNKNOWN
+                      : GuestEmailFeedbackStore.Outcome.FAILED));
+      if (!unknown) {
+        redis.delete(key);
+      }
       throw e;
     }
+    feedback.ifPresent(
+        id ->
+            emailFeedback.completeSafely(
+                id,
+                messageId,
+                messageId == null
+                    ? GuestEmailFeedbackStore.Outcome.UNKNOWN
+                    : GuestEmailFeedbackStore.Outcome.ACCEPTED));
     int at = scope.email().indexOf('@');
     String masked = scope.email().substring(0, 1) + "***" + scope.email().substring(at);
     return new SendResult(true, masked, (int) CODE_TTL.toSeconds());

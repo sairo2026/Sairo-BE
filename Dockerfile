@@ -15,7 +15,7 @@ FROM eclipse-temurin:21-jre@sha256:d77e090ae1f6970c047b443c6f0a6c1358b0426d44432
 LABEL agency.sairo.purchase-consent-rule="reconsent-aware"
 LABEL agency.sairo.launch-access-gate="v1"
 LABEL agency.sairo.db-runtime-split="v1"
-LABEL agency.sairo.runtime-schema-through="79"
+LABEL agency.sairo.runtime-schema-through="86"
 # This container starts Java directly; the base image's Pebble supervisor is unused.
 # Build Java's truststore from the system roots so retired roots are removed from both.
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
@@ -25,7 +25,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
       openssl libssl3t64 openssl-provider-legacy \
       libc-bin libc-gconv-modules-extra libc6 locales \
       bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 login mount util-linux \
-      passwd libzstd1 \
+      passwd libzstd1 gcc-16-base libgcc-s1 libstdc++6 tar \
+    && for package_name in gcc-16-base libgcc-s1 libstdc++6; do \
+      dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "${package_name}")" ge 16-20260322-1ubuntu1.1 || exit 1; \
+    done \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' tar)" ge 1.35+dfsg-4ubuntu0.5 \
     && for package_name in libc-bin libc-gconv-modules-extra libc6 locales; do \
       dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "${package_name}")" ge 2.43-2ubuntu2.8 || exit 1; \
     done \

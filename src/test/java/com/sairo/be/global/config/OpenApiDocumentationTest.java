@@ -334,6 +334,7 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/support-inquiries/{inquiryId}/attachments", Set.of("201")),
           Map.entry(
               "GET /api/support-inquiries/{inquiryId}/attachments/{attachmentId}", Set.of("200")),
+          Map.entry("GET /api/enterprise-leads/notice", Set.of("200")),
           Map.entry("POST /api/enterprise-leads", Set.of("201")),
           Map.entry("GET /api/enterprise-leads/{leadId}", Set.of("200")),
           Map.entry("POST /api/enterprise-leads/{leadId}/quotes/{quoteId}/accept", Set.of("200")),
@@ -686,6 +687,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/contracts/{contractId}/documents/{documentId}", Set.of("200")),
           Map.entry("POST /api/contracts/{contractId}/fees", Set.of("201")),
           Map.entry("GET /api/contracts/{contractId}/fees", Set.of("200")),
+          Map.entry("GET /api/contracts/{contractId}/fees/preview", Set.of("200")),
           Map.entry("POST /api/contract-fees/{feeId}/revisions", Set.of("201")),
           Map.entry("POST /api/contract-fees/{feeId}/transactions", Set.of("201")),
           Map.entry("POST /api/contracts/{contractId}/payment-schedules", Set.of("201")),

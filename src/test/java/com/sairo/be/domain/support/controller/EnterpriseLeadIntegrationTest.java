@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.support.service.EnterpriseLeadNotice;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
@@ -24,7 +25,11 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
       "{\"companyName\":\"(주)샘플부동산\",\"contactName\":\"홍길동\","
           + "\"contactEmail\":\"contact@example.com\",\"contactPhone\":\"010-0000-0000\","
           + "\"branchCount\":3,\"expectedSeats\":12,\"migrationNeeded\":true,"
-          + "\"content\":\"지점 3곳 통합 도입을 검토 중입니다.\",\"privacyNoticeAcknowledged\":true}";
+          + "\"content\":\"지점 3곳 통합 도입을 검토 중입니다.\",\"acknowledgedNoticeVersion\":\""
+          + EnterpriseLeadNotice.VERSION
+          + "\",\"acknowledgedNoticeHash\":\""
+          + EnterpriseLeadNotice.SHA256
+          + "\"}";
 
   private record Lead(long id, String key) {}
 
@@ -146,9 +151,7 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
                 "SELECT privacy_notice_code || ':' || privacy_notice_version || ':'"
                     + " || privacy_notice_sha256 FROM enterprise_lead",
                 String.class))
-        .isEqualTo(
-            "ENTERPRISE_LEAD_NOTICE:1:"
-                + com.sairo.be.domain.support.service.EnterpriseLeadNotice.SHA256);
+        .isEqualTo("ENTERPRISE_LEAD_NOTICE:1:" + EnterpriseLeadNotice.SHA256);
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT privacy_notice_acknowledged_at IS NOT NULL FROM enterprise_lead",
@@ -181,15 +184,45 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
         "migrationNeeded",
         "TYPE_MISMATCH");
     assertFieldError(
+        freshLead(LEAD_BODY.replace("\"acknowledgedNoticeVersion\"", "\"x\"")), "x", "NOT_ALLOWED");
+    assertFieldError(
         freshLead(
             LEAD_BODY.replace(
-                "\"privacyNoticeAcknowledged\":true", "\"privacyNoticeAcknowledged\":false")),
-        "privacyNoticeAcknowledged",
-        "INVALID_VALUE");
+                ",\"acknowledgedNoticeHash\":\"" + EnterpriseLeadNotice.SHA256 + "\"", "")),
+        "acknowledgedNoticeHash",
+        "REQUIRED");
     assertFieldError(
         freshLead(LEAD_BODY.replace("\"content\"", "\"trackingKey\":\"x\",\"content\"")),
         "trackingKey",
         "NOT_ALLOWED");
+    assertThat(count("enterprise_lead")).isZero();
+  }
+
+  @Test
+  void 공개_조회가_접수_고지의_키_버전_본문_해시를_내려_준다() throws Exception {
+    mockMvc
+        .perform(get("/api/enterprise-leads/notice"))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.noticeKey").value(EnterpriseLeadNotice.CODE))
+        .andExpect(jsonPath("$.version").value(EnterpriseLeadNotice.VERSION))
+        .andExpect(jsonPath("$.status").value("INTERNAL_CONFIRMED"))
+        .andExpect(jsonPath("$.text").value(EnterpriseLeadNotice.TEXT))
+        .andExpect(jsonPath("$.sha256").value(EnterpriseLeadNotice.SHA256))
+        .andExpect(jsonPath("$.intakeOpen").value(true));
+  }
+
+  @Test
+  void 안내_버전이나_해시가_서버_값과_다르면_409로_거절하고_기록하지_않는다() throws Exception {
+    assertError(
+        freshLead(
+            LEAD_BODY.replace(
+                "\"acknowledgedNoticeVersion\":\"" + EnterpriseLeadNotice.VERSION + "\"",
+                "\"acknowledgedNoticeVersion\":\"0\"")),
+        ErrorCode.NOTICE_VERSION_CHANGED);
+    assertError(
+        freshLead(LEAD_BODY.replace(EnterpriseLeadNotice.SHA256, "0".repeat(64))),
+        ErrorCode.NOTICE_VERSION_CHANGED);
     assertThat(count("enterprise_lead")).isZero();
   }
 

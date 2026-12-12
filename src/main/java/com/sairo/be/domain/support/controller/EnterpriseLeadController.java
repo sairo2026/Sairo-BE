@@ -1,6 +1,7 @@
 package com.sairo.be.domain.support.controller;
 
 import com.sairo.be.domain.support.dto.response.EnterpriseLeadCreateResponse;
+import com.sairo.be.domain.support.dto.response.EnterpriseLeadNoticeResponse;
 import com.sairo.be.domain.support.dto.response.EnterpriseLeadStatusResponse;
 import com.sairo.be.domain.support.dto.response.EnterpriseQuoteDecisionResponse;
 import com.sairo.be.domain.support.service.EnterpriseLeadService;
@@ -42,9 +43,18 @@ public class EnterpriseLeadController {
   }
 
   @Operation(
+      summary = "도입 문의 개인정보 안내 조회",
+      description = "접수 화면이 보여 줄 안내 키·버전·본문·해시를 내려 준다. 접수 요청에는 이 버전과 해시를 그대로 보낸다.")
+  @GetMapping("/notice")
+  @RequiresAccess(AccessPermission.PUBLIC)
+  public ResponseEntity<EnterpriseLeadNoticeResponse> notice() {
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(leadService.notice());
+  }
+
+  @Operation(
       summary = "기업 도입 문의 접수",
       description =
-          "로그인 없이 접수한다. 선택적으로 Idempotency-Key에 UUID v4를 보내면 24시간 동안 같은 요청 결과를 다시 받을 수 있다. 서버는 조회키 해시만 저장한다.")
+          "로그인 없이 접수한다. 요청에 acknowledgedNoticeVersion과 acknowledgedNoticeHash를 보내야 하며 서버의 현재 안내와 다르면 409 NOTICE_VERSION_CHANGED다. 선택적으로 Idempotency-Key에 UUID v4를 보내면 24시간 동안 같은 요청 결과를 다시 받을 수 있다. 서버는 조회키 해시만 저장한다.")
   @PostMapping
   @ResponseStatus(HttpStatus.CREATED)
   @RequiresAccess(AccessPermission.PUBLIC)

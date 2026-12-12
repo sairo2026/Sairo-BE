@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.sesv2.model.Destination;
 import software.amazon.awssdk.services.sesv2.model.EmailContent;
 import software.amazon.awssdk.services.sesv2.model.Message;
 import software.amazon.awssdk.services.sesv2.model.MessageRejectedException;
+import software.amazon.awssdk.services.sesv2.model.MessageTag;
 import software.amazon.awssdk.services.sesv2.model.SendEmailRequest;
 import software.amazon.awssdk.services.sesv2.model.SesV2Exception;
 
@@ -44,9 +45,15 @@ class SesMailSender implements MailSender {
 
   @Override
   public void send(MailMessage message) {
+    sendTracked(message);
+  }
+
+  @Override
+  public String sendTracked(MailMessage message) {
     SendEmailRequest request = request(message);
     try {
-      client.sendEmail(request);
+      var response = client.sendEmail(request);
+      return response == null ? null : response.messageId();
     } catch (SdkException e) {
       throw classify(e);
     }
@@ -80,6 +87,13 @@ class SesMailSender implements MailSender {
                     .build());
     if (!configurationSet.isEmpty()) {
       builder.configurationSetName(configurationSet);
+    }
+    if (message.feedbackId() != null) {
+      builder.emailTags(
+          MessageTag.builder()
+              .name("sairo-guest-feedback")
+              .value(message.feedbackId().toString())
+              .build());
     }
     return builder.build();
   }
