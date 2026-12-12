@@ -712,7 +712,7 @@ class DeployScriptTests(unittest.TestCase):
                 "privacySubprocessingConsentEnabled": True,
                 "privacySubprocessingCustomerEmailGate": True,
                 "privacySubprocessingGraceEndsOn": "2027-01-31",
-                "privacySubprocessingPostGracePolicy": "BLOCK_EMAIL_ONLY",
+                "privacySubprocessingPostGracePolicy": "RESTRICT_NEW_CUSTOMER_DATA_WRITES",
             },
         )
 
@@ -723,7 +723,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED=true", lines)
         self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE=true", lines)
         self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_GRACE_ENDS_ON=2027-01-31", lines)
-        self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_POST_GRACE_POLICY=BLOCK_EMAIL_ONLY", lines)
+        self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_POST_GRACE_POLICY=RESTRICT_NEW_CUSTOMER_DATA_WRITES", lines)
 
     def test_privacy_subprocessing_controls_reject_malformed_values(self):
         for key, value in (

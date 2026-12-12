@@ -10,7 +10,7 @@ class SubprocessingConsentCopyTest {
   void 이메일_발송_항목은_수탁자_서비스_처리_위치_국가를_적고_문구와_해시가_고정이다() {
     String label = SubprocessingConsentCopy.label(SubprocessingPurpose.CUSTOMER_EMAIL_VERIFICATION);
 
-    assertThat(SubprocessingConsentCopy.VERSION).isEqualTo("SUBPROC-COPY-C2");
+    assertThat(SubprocessingConsentCopy.VERSION).isEqualTo("SUBPROC-COPY-C3");
     assertThat(label)
         .contains("Amazon Web Services Korea LLC")
         .contains("Amazon SES")
@@ -19,9 +19,9 @@ class SubprocessingConsentCopyTest {
         .endsWith("처리 국가: 대한민국");
     assertThat(
             SubprocessingConsentCopy.labelSha256(SubprocessingPurpose.CUSTOMER_EMAIL_VERIFICATION))
-        .isEqualTo("75cd9aba4a5e59f5bc6685930074360116f30e1b3731edc8fc213d475c053364");
+        .isEqualTo("4362af0e6271a093eaf56a181d61820f4df93fab10f4cd7da851087493f8007a");
     assertThat(SubprocessingConsentCopy.labelSha256(SubprocessingPurpose.SERVICE_INFRA))
-        .isEqualTo("4adf6ac1b5a1fb80bd327041c9278bf4125e6741f2e4bf6a2414a2ff7c8dd735");
+        .isEqualTo("44b27cf62470d166e253705f6c1b3ad8b409a23f522d7c2a73caef4d2b34e2e1");
   }
 
   @Test

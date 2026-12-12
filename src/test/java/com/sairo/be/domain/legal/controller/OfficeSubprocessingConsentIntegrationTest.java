@@ -108,7 +108,7 @@ class OfficeSubprocessingConsentIntegrationTest extends PropertyIntegrationTestB
         .andExpect(jsonPath("$.status.canManage").value(true))
         .andExpect(jsonPath("$.status.current.noticeVersion").value("2.0"))
         .andExpect(jsonPath("$.status.current.providerListBody").value("SUBPROCESSORS 2.0 본문"))
-        .andExpect(jsonPath("$.status.copy.status").value("CANDIDATE_UNAPPROVED"))
+        .andExpect(jsonPath("$.status.copy.status").value("INTERNAL_CONFIRMED"))
         .andExpect(jsonPath("$.status.purposes[0].purposeCode").value("SERVICE_INFRA"))
         .andExpect(jsonPath("$.status.purposes[0].requirement").value("REQUIRED"))
         .andExpect(jsonPath("$.status.purposes[0].state").value("CONSENTED"))

@@ -381,7 +381,7 @@ LAUNCH_ENV_LINES=$(jq -er '
   def privacy_post_grace_policy:
     if .privacySubprocessingPostGracePolicy == null then "UNDECIDED"
     elif (.privacySubprocessingPostGracePolicy | type) == "string"
-         and (.privacySubprocessingPostGracePolicy | test("^[A-Z_]{1,30}$"))
+         and (.privacySubprocessingPostGracePolicy | test("^[A-Z_]{1,60}$"))
     then .privacySubprocessingPostGracePolicy
     else error("privacySubprocessingPostGracePolicy must be an upper-case code") end;
   if allowed("legacyPurchaseEnabled")
