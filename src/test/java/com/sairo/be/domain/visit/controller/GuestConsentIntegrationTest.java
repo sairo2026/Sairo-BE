@@ -330,13 +330,12 @@ class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
 
     withdraw(office.token(), EMAIL_PURPOSE);
 
+    String verify = "/api/public/customer-visit-links/" + office.token() + "/portal/verify";
+    String verifyBody = "{\"code\":\"" + matcher.group(1) + "\"}";
     assertError(
-        mockMvc.perform(
-            jsonPostAs(
-                "/api/public/customer-visit-links/" + office.token() + "/portal/verify",
-                "{\"code\":\"" + matcher.group(1) + "\"}",
-                null)),
-        ErrorCode.TOKEN_INVALID);
+        mockMvc.perform(jsonPostAs(verify, verifyBody, null)), ErrorCode.GUEST_CONSENT_REQUIRED);
+    record(office.token());
+    assertError(mockMvc.perform(jsonPostAs(verify, verifyBody, null)), ErrorCode.TOKEN_INVALID);
   }
 
   @Test
