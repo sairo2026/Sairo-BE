@@ -1,0 +1,199 @@
+package com.sairo.be.domain.visit.service;
+
+import com.sairo.be.domain.visit.service.GuestEmailFeedbackStore.Outcome;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.scheduling.support.CronTrigger;
+import org.springframework.stereotype.Component;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+@Slf4j
+@Profile("prod")
+@Component
+@ConditionalOnProperty(name = "sairo.delivery.mail.feedback.enabled", havingValue = "true")
+@ConditionalOnProperty(name = "sairo.db.runtime-mode", havingValue = "MEMBER")
+class SesGuestFeedbackConsumer {
+  private static final Pattern TOPIC =
+      Pattern.compile("arn:aws:sns:ap-northeast-2:([0-9]{12}):([A-Za-z0-9_-]{1,80})");
+  private static final Pattern QUEUE =
+      Pattern.compile(
+          "https://sqs\\.ap-northeast-2\\.amazonaws\\.com/([0-9]{12})/([A-Za-z0-9_-]{1,80})");
+  private static final String FEEDBACK_TAG = "sairo-guest-feedback";
+
+  private final SqsClient sqs;
+  private final ObjectMapper mapper;
+  private final GuestEmailFeedbackStore store;
+  private final Clock clock;
+  private final String queue;
+  private final String topic;
+  private final ThreadPoolTaskScheduler executor = new ThreadPoolTaskScheduler();
+
+  SesGuestFeedbackConsumer(
+      ObjectMapper mapper,
+      GuestEmailFeedbackStore store,
+      Clock clock,
+      @Value("${sairo.delivery.mail.feedback.queue-url:}") String queue,
+      @Value("${sairo.delivery.mail.feedback.topic-arn:}") String topic) {
+    var topicMatch = TOPIC.matcher(topic);
+    var queueMatch = QUEUE.matcher(queue);
+    if (!topicMatch.matches()
+        || !queueMatch.matches()
+        || !topicMatch.group(1).equals(queueMatch.group(1))) {
+      throw new IllegalStateException("서울 SES 피드백 주제와 큐 설정을 확인하세요.");
+    }
+    this.mapper = mapper;
+    this.store = store;
+    this.clock = clock;
+    this.queue = queue;
+    this.topic = topic;
+    this.sqs =
+        SqsClient.builder()
+            .region(Region.AP_NORTHEAST_2)
+            .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(26)))
+            .build();
+    try {
+      requireRedrive(queueMatch.group(1));
+    } catch (RuntimeException e) {
+      sqs.close();
+      throw new IllegalStateException("서울 SES 피드백 큐를 사용할 수 없습니다.");
+    }
+  }
+
+  private void requireRedrive(String account) {
+    var attributes =
+        sqs.getQueueAttributes(
+                request ->
+                    request
+                        .queueUrl(queue)
+                        .attributeNames(
+                            QueueAttributeName.REDRIVE_POLICY,
+                            QueueAttributeName.SQS_MANAGED_SSE_ENABLED,
+                            QueueAttributeName.KMS_MASTER_KEY_ID))
+            .attributes();
+    JsonNode redrive =
+        mapper.readTree(attributes.getOrDefault(QueueAttributeName.REDRIVE_POLICY, "{}"));
+    if (!redrive
+            .path("deadLetterTargetArn")
+            .asText("")
+            .matches("arn:aws:sqs:ap-northeast-2:" + account + ":[A-Za-z0-9_-]{1,80}")
+        || redrive.path("maxReceiveCount").asInt(0) < 1
+        || (!"true".equals(attributes.get(QueueAttributeName.SQS_MANAGED_SSE_ENABLED))
+            && !attributes.containsKey(QueueAttributeName.KMS_MASTER_KEY_ID))) {
+      throw new IllegalStateException("피드백 큐의 서울 DLQ 또는 저장 암호화가 필요합니다.");
+    }
+  }
+
+  @PostConstruct
+  void schedule() {
+    executor.setThreadNamePrefix("ses-guest-feedback-");
+    executor.setErrorHandler(e -> log.warn("고객 이메일 피드백 작업 실패 유형={}", e.getClass().getSimpleName()));
+    executor.initialize();
+    executor.scheduleWithFixedDelay(this::poll, Duration.ofSeconds(10));
+    executor.schedule(this::purge, new CronTrigger("0 32 * * * *", ZoneId.of("Asia/Seoul")));
+  }
+
+  private void poll() {
+    List<Message> messages;
+    try {
+      messages =
+          sqs.receiveMessage(
+                  request ->
+                      request
+                          .queueUrl(queue)
+                          .maxNumberOfMessages(5)
+                          .waitTimeSeconds(20)
+                          .visibilityTimeout(90))
+              .messages();
+    } catch (RuntimeException e) {
+      log.warn("서울 SES 피드백 큐 조회 실패 유형={}", e.getClass().getSimpleName());
+      return;
+    }
+    for (Message message : messages) {
+      try {
+        for (Feedback feedback : parse(mapper, topic, message.body())) {
+          store.record(
+              feedback.id(), feedback.messageId(), feedback.recipient(), feedback.outcome());
+        }
+        sqs.deleteMessage(
+            request -> request.queueUrl(queue).receiptHandle(message.receiptHandle()));
+      } catch (RuntimeException e) {
+        log.warn("서울 SES 피드백 처리 실패 유형={}", e.getClass().getSimpleName());
+      }
+    }
+  }
+
+  private void purge() {
+    store.purge(clock.instant());
+  }
+
+  @PreDestroy
+  void close() {
+    executor.destroy();
+    sqs.close();
+  }
+
+  static List<Feedback> parse(ObjectMapper mapper, String expectedTopic, String body) {
+    JsonNode envelope = mapper.readTree(body);
+    if (!"Notification".equals(envelope.path("Type").asText())
+        || !expectedTopic.equals(envelope.path("TopicArn").asText())
+        || !envelope.path("Message").isTextual()) {
+      throw new IllegalArgumentException("SES 피드백 알림 형식 오류");
+    }
+    JsonNode event = mapper.readTree(envelope.path("Message").asText());
+    String type = event.path("eventType").asText(event.path("notificationType").asText(""));
+    Outcome outcome =
+        switch (type) {
+          case "Delivery" -> Outcome.DELIVERED;
+          case "Complaint" -> Outcome.COMPLAINT;
+          case "Bounce" ->
+              "Permanent".equals(event.path("bounce").path("bounceType").asText())
+                  ? Outcome.PERMANENT_BOUNCE
+                  : Outcome.TEMPORARY_BOUNCE;
+          default -> null;
+        };
+    if (outcome == null) {
+      return List.of();
+    }
+    JsonNode mail = event.path("mail");
+    String messageId = mail.path("messageId").asText("");
+    JsonNode tags = mail.path("tags").path(FEEDBACK_TAG);
+    UUID id = tags.isMissingNode() ? null : UUID.fromString(tags.path(0).asText(""));
+    if (messageId.isBlank() || messageId.length() > 255) {
+      throw new IllegalArgumentException("SES 피드백 메시지 식별값 형식 오류");
+    }
+    JsonNode recipients =
+        switch (type) {
+          case "Delivery" -> event.path("delivery").path("recipients");
+          case "Complaint" -> event.path("complaint").path("complainedRecipients");
+          default -> event.path("bounce").path("bouncedRecipients");
+        };
+    List<Feedback> feedback = new ArrayList<>();
+    for (JsonNode recipient : recipients) {
+      String email =
+          recipient.isTextual() ? recipient.asText() : recipient.path("emailAddress").asText();
+      if (!email.isBlank() && email.length() <= 254) {
+        feedback.add(new Feedback(id, messageId, email, outcome));
+      }
+    }
+    return List.copyOf(feedback);
+  }
+
+  record Feedback(UUID id, String messageId, String recipient, Outcome outcome) {}
+}

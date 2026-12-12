@@ -1,0 +1,233 @@
+package com.sairo.be.domain.visit.service;
+
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.SecurityProperties;
+import com.sairo.be.global.support.HmacSupport;
+import java.sql.Timestamp;
+import java.sql.Types;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Profile("!migrate")
+@Service
+@Slf4j
+public class GuestEmailFeedbackStore {
+
+  enum Outcome {
+    REQUESTED(0),
+    FAILED(1),
+    UNKNOWN(2),
+    ACCEPTED(3),
+    TEMPORARY_BOUNCE(4),
+    DELIVERED(5),
+    PERMANENT_BOUNCE(6),
+    COMPLAINT(7);
+
+    private final int rank;
+
+    Outcome(int rank) {
+      this.rank = rank;
+    }
+  }
+
+  private static final String ACTIVE_SUBJECT =
+      "c.id = :customer AND c.office_id = :office AND c.deleted_at IS NULL AND o.closed_at IS NULL";
+  private static final Duration RETENTION = Duration.ofDays(90);
+
+  private final JdbcClient jdbc;
+  private final SecurityProperties security;
+  private final Clock clock;
+  private final boolean required;
+  private final boolean enabled;
+
+  public GuestEmailFeedbackStore(
+      JdbcClient jdbc,
+      SecurityProperties security,
+      Clock clock,
+      @Value("${sairo.delivery.mail.feedback.required:false}") boolean required,
+      @Value("${sairo.delivery.mail.feedback.enabled:false}") boolean enabled) {
+    this.jdbc = jdbc;
+    this.security = security;
+    this.clock = clock;
+    this.required = required;
+    this.enabled = enabled;
+  }
+
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public Optional<UUID> reserve(Long office, Long customer, Long link, String recipient) {
+    if (!enabled) {
+      if (required) {
+        throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+      }
+      return Optional.empty();
+    }
+    UUID id = UUID.randomUUID();
+    int inserted =
+        jdbc.sql(
+                """
+                INSERT INTO guest_email_delivery_feedback
+                    (id, office_id, customer_id, link_id, recipient_hash, created_at, updated_at)
+                SELECT :id, c.office_id, c.id, :link, :recipient, :now, :now
+                FROM customer c JOIN office o ON o.id = c.office_id
+                WHERE
+                """
+                    + ACTIVE_SUBJECT
+                    + """
+                    AND NOT EXISTS (
+                      SELECT 1 FROM guest_email_suppression s
+                      WHERE s.office_id = c.office_id AND s.customer_id = c.id
+                        AND s.recipient_hash = :recipient
+                    )
+                    """)
+            .param("id", id)
+            .param("office", office)
+            .param("customer", customer)
+            .param("link", link)
+            .param("recipient", recipientHash(office, customer, recipient))
+            .param("now", Timestamp.from(clock.instant()))
+            .update();
+    if (inserted != 1) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+    return Optional.of(id);
+  }
+
+  void completeSafely(UUID id, String messageId, Outcome outcome) {
+    try {
+      sent(id, messageId, outcome);
+    } catch (DataAccessException e) {
+      log.warn("고객 이메일 발송 결과 기록 실패 유형={}", e.getClass().getSimpleName());
+    }
+  }
+
+  private void sent(UUID id, String messageId, Outcome outcome) {
+    jdbc.sql(
+            """
+            UPDATE guest_email_delivery_feedback
+            SET message_hash = COALESCE(message_hash, :messageHash),
+                outcome = GREATEST(outcome, :outcome), updated_at = :now
+            WHERE id = :id
+              AND (outcome < :outcome OR (message_hash IS NULL AND :messageHash IS NOT NULL))
+            """)
+        .param(
+            "messageHash", messageId == null ? null : HmacSupport.sha256Hex(messageId), Types.CHAR)
+        .param("outcome", outcome.rank)
+        .param("now", Timestamp.from(clock.instant()))
+        .param("id", id)
+        .update();
+  }
+
+  @Transactional
+  public void record(UUID id, String messageId, String recipient, Outcome outcome) {
+    String match = id == null ? "d.message_hash = :messageHash" : "d.id = :id";
+    var query =
+        jdbc.sql(
+            """
+            SELECT d.id, d.office_id, d.customer_id, d.recipient_hash FROM guest_email_delivery_feedback d
+            JOIN customer c ON c.id = d.customer_id AND c.office_id = d.office_id
+            JOIN office o ON o.id = d.office_id
+            WHERE c.deleted_at IS NULL AND o.closed_at IS NULL
+              AND
+            """
+                + match
+                + " FOR UPDATE OF c");
+    if (id == null) {
+      query.param("messageHash", HmacSupport.sha256Hex(messageId));
+    } else {
+      query.param("id", id);
+    }
+    query
+        .query(
+            (rs, row) ->
+                new Target(
+                    rs.getObject("id", UUID.class),
+                    rs.getLong("office_id"),
+                    rs.getLong("customer_id"),
+                    rs.getString("recipient_hash")))
+        .optional()
+        .filter(
+            target ->
+                HmacSupport.constantTimeEquals(
+                    target.recipientHash(),
+                    recipientHash(target.office(), target.customer(), recipient)))
+        .ifPresent(
+            target -> {
+              sent(target.id(), messageId, outcome);
+              if (outcome.rank >= Outcome.PERMANENT_BOUNCE.rank) {
+                suppress(target, outcome);
+              }
+            });
+  }
+
+  private void suppress(Target target, Outcome outcome) {
+    jdbc.sql(
+            """
+            INSERT INTO guest_email_suppression
+                (office_id, customer_id, recipient_hash, cause, recorded_at)
+            VALUES (:office, :customer, :recipient, :cause, :now)
+            ON CONFLICT (office_id, customer_id, recipient_hash) DO UPDATE
+                SET cause = EXCLUDED.cause
+                WHERE guest_email_suppression.cause < EXCLUDED.cause
+            """)
+        .param("office", target.office())
+        .param("customer", target.customer())
+        .param("recipient", target.recipientHash())
+        .param("cause", outcome.rank)
+        .param("now", Timestamp.from(clock.instant()))
+        .update();
+  }
+
+  @Transactional
+  public void purge(Instant cutoff) {
+    Instant due = cutoff.minus(RETENTION);
+    jdbc.sql(
+            """
+            DELETE FROM guest_email_delivery_feedback WHERE id IN (
+              SELECT d.id FROM guest_email_delivery_feedback d
+              JOIN customer c ON c.id = d.customer_id AND c.office_id = d.office_id
+              JOIN office o ON o.id = c.office_id
+              WHERE d.created_at <= :due OR c.deleted_at IS NOT NULL OR o.closed_at IS NOT NULL
+              ORDER BY d.created_at, d.id LIMIT 1000
+            )
+            """)
+        .param("due", Timestamp.from(due))
+        .update();
+    jdbc.sql(
+            """
+            DELETE FROM guest_email_suppression WHERE (office_id, customer_id, recipient_hash) IN (
+              SELECT s.office_id, s.customer_id, s.recipient_hash FROM guest_email_suppression s
+              JOIN customer c ON c.id = s.customer_id AND c.office_id = s.office_id
+              JOIN office o ON o.id = c.office_id
+              WHERE c.deleted_at IS NOT NULL OR o.closed_at IS NOT NULL
+              ORDER BY s.recorded_at LIMIT 1000
+            )
+            """)
+        .update();
+  }
+
+  private String recipientHash(long office, long customer, String email) {
+    return HmacSupport.hmacHex(
+        security.ticketSecret(),
+        "guest-email-feedback|"
+            + office
+            + "|"
+            + customer
+            + "|"
+            + email.strip().toLowerCase(Locale.ROOT));
+  }
+
+  private record Target(UUID id, long office, long customer, String recipientHash) {}
+}
