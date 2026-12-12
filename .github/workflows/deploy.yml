@@ -41,8 +41,8 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
-      - name: Run tests
-        run: ./gradlew test --no-daemon -PtestMaxHeapSize=2g
+      - name: Run tests and package application
+        run: ./gradlew test bootJar --no-daemon -PtestMaxHeapSize=2g
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
@@ -80,6 +80,7 @@ jobs:
 
             docker build \
               --pull \
+              --build-context application-artifact=./build/libs \
               --label "org.opencontainers.image.revision=${IMAGE_TAG}" \
               -t "${image}" \
               .
