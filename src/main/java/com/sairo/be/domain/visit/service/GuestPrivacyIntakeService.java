@@ -218,7 +218,8 @@ public class GuestPrivacyIntakeService {
         row.officeName(),
         TimeRules.toDisplayOffset(row.receivedAt()),
         TimeRules.toDisplayOffset(row.receivedAt().plus(Duration.ofDays(RESULT_DUE_DAYS))),
-        row.closedAt() == null ? null : TimeRules.toDisplayOffset(row.closedAt()));
+        row.closedAt() == null ? null : TimeRules.toDisplayOffset(row.closedAt()),
+        row.followupCode());
   }
 
   private void requireOpenType(Intake intake) {
