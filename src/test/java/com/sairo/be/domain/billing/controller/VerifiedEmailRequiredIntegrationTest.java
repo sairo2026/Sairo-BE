@@ -2,7 +2,6 @@ package com.sairo.be.domain.billing.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
@@ -35,14 +34,43 @@ class VerifiedEmailRequiredIntegrationTest extends OpsConsoleTestBase {
 
   private static List<String[]> steps() {
     String id = UUID.randomUUID().toString();
+    String hash = "0".repeat(64);
+    String flat =
+        "\"termsVersion\":\"v1\",\"monthlyAmountWon\":39000,\"vatAmountWon\":3545,\"memberLimit\":1,"
+            + "\"statementHash\":\""
+            + hash
+            + "\",\"confirmed\":true";
     return List.of(
-        new String[] {CONTRACT, "{\"quoteId\":\"" + id + "\",\"confirmed\":true}"},
-        new String[] {PAID_CONVERSION, "{\"contractId\":\"" + id + "\",\"confirmed\":true}"},
+        new String[] {
+          CONTRACT,
+          "{\"quoteId\":\""
+              + id
+              + "\",\"termsContentHash\":\""
+              + hash
+              + "\",\"firstChargeEligibleAt\":\"2027-01-01T00:00:00+09:00\","
+              + flat
+              + "}"
+        },
+        new String[] {PAID_CONVERSION, "{\"contractId\":\"" + id + "\"," + flat + "}"},
         new String[] {
           LAUNCH_CONTRACT,
-          "{\"planCode\":\"PERSONAL\",\"confirmed\":true,\"refundTermsAcknowledged\":true}"
+          "{\"planCode\":\"PERSONAL\",\"policyRevisionId\":1,\"monthlyAmountWon\":39000,"
+              + "\"firstPaymentAmountWon\":0,\"discountPercent\":0,\"freeMonths\":0,\"memberLimit\":1,"
+              + "\"termsVersion\":\"v1\",\"termsContentHash\":\""
+              + hash
+              + "\",\"statementHash\":\""
+              + hash
+              + "\",\"confirmed\":true,\"refundTermsAcknowledged\":true}"
         },
-        new String[] {LAUNCH_CONSENT, "{\"contractId\":\"" + id + "\",\"confirmed\":true}"});
+        new String[] {
+          LAUNCH_CONSENT,
+          "{\"contractId\":\""
+              + id
+              + "\",\"termsVersion\":\"v1\",\"monthlyAmountWon\":39000,"
+              + "\"firstPaymentAmountWon\":0,\"statementHash\":\""
+              + hash
+              + "\",\"confirmed\":true,\"refundTermsAcknowledged\":true}"
+        });
   }
 
   private long paidRows() {
@@ -91,13 +119,13 @@ class VerifiedEmailRequiredIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void 인증된_이메일_대표에게_다른_오류가_나오는_기존_흐름은_그대로다() throws Exception {
-    TestData.Staff owner = verifiedStaff(OfficeMembershipRole.OWNER);
+  void 요청_형식_검증은_이메일_검사보다_먼저라서_기존_응답이_그대로다() throws Exception {
+    Cookie cookie = memberSession(staff(OfficeMembershipRole.OWNER));
 
-    post(
-            CONTRACT,
-            "{\"quoteId\":\"" + UUID.randomUUID() + "\",\"confirmed\":false}",
-            memberSession(owner))
-        .andExpect(status().isBadRequest());
+    for (String[] step : steps()) {
+      assertError(
+          post(step[0], step[1].replace("\"confirmed\":true", "\"confirmed\":false"), cookie),
+          ErrorCode.INVALID_REQUEST);
+    }
   }
 }
