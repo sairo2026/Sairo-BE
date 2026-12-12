@@ -157,6 +157,7 @@ public class FlatRateContractService {
       return record.contract();
     }
 
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     Instant now = now();
     Draft draft = requireDraft(owner, request.quoteId(), now);
     Offer offer = draft.offer();

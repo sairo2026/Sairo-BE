@@ -10,6 +10,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.sairo.be.domain.home.entity.NotificationDeliveryCodes;
 import com.sairo.be.domain.home.entity.NotificationType;
 import com.sairo.be.domain.home.repository.NotificationDeliveryRepository;
 import com.sairo.be.domain.home.repository.NotificationDeliveryRepository.DueRow;
@@ -34,6 +35,10 @@ class NotificationDeliveryServiceTest {
   private final MailSender mailSender = mock(MailSender.class);
   private final NotificationDeliveryService service =
       new NotificationDeliveryService(repository, mailSender, Clock.fixed(NOW, ZoneOffset.UTC));
+
+  {
+    when(repository.markSending(any(), any(), any())).thenReturn(true);
+  }
 
   private static DueRow row(int attempts) {
     return new DueRow(
@@ -246,6 +251,250 @@ class NotificationDeliveryServiceTest {
 
     service.deliverDue();
 
+    verify(repository).markDelivered(9L, 1, NOW);
+  }
+
+  private static DueRow sendingRow(String previousErrorCode) {
+    return new DueRow(
+        7L,
+        70L,
+        "EMAIL",
+        1,
+        3L,
+        null,
+        "TERMS_CHANGED",
+        "약관이 바뀝니다.",
+        null,
+        null,
+        null,
+        previousErrorCode);
+  }
+
+  private void claim(DueRow row) {
+    when(repository.claimDue(NOW, NotificationDeliveryService.BATCH_LIMIT))
+        .thenReturn(List.of(row));
+  }
+
+  @Test
+  void 인증되지_않은_이메일만_있으면_보내지_않고_인증_안_됨_사유를_남긴다() {
+    claim(row(0));
+    when(repository.recipientEmail(3L)).thenReturn(Optional.empty());
+    when(repository.emailBlockReason(3L)).thenReturn("EMAIL_NOT_VERIFIED");
+
+    service.deliverDue();
+
+    verify(mailSender, never()).send(any());
+    verify(repository).markTerminal(7L, "FAILED", 1, NOW, "EMAIL_NOT_VERIFIED");
+    verify(repository, never()).markRetry(any(), anyInt(), any(), any(), any());
+    verify(repository, never()).recordAbandoned(any(), any(), any());
+  }
+
+  @Test
+  void 사무소_수신_자격을_잃은_수신자에게는_보내지_않고_자격_없음_사유를_남긴다() {
+    DueRow billing = composedRow("PAYMENT_SUCCEEDED_FIRST");
+    claim(billing);
+    when(repository.subscriptionState(5L)).thenReturn(Optional.empty());
+    when(repository.recipientLostAuthority(3L, 5L, true)).thenReturn(true);
+    when(repository.recipientEmail(3L)).thenReturn(Optional.of("user@example.com"));
+
+    service.deliverDue();
+
+    verify(mailSender, never()).send(any());
+    verify(repository).markTerminal(8L, "FAILED", 1, NOW, "RECIPIENT_NOT_AUTHORIZED");
+    verify(repository, never()).recordAbandoned(any(), any(), any());
+  }
+
+  @Test
+  void 대표_이전_알림은_대표가_아닌_구성원도_받을_수_있어_대표_한정_검사를_하지_않는다() {
+    DueRow transfer =
+        new DueRow(9L, 90L, "EMAIL", 0, 3L, 5L, "OWNER_TRANSFER", "대표 이전", null, null, null);
+    claim(transfer);
+    when(repository.recipientEmail(3L)).thenReturn(Optional.of("user@example.com"));
+
+    service.deliverDue();
+
+    verify(repository).recipientLostAuthority(3L, 5L, false);
+    verify(mailSender).send(any());
+  }
+
+  @Test
+  void 사건이_달라져_보내지_않은_행과_수신자_없음은_운영_실패_기록을_만들지_않는다() {
+    claim(composedRow("PAYMENT_UPCOMING"));
+    when(repository.subscriptionState(5L))
+        .thenReturn(Optional.of(new SubscriptionState("ACTIVE", true)));
+
+    service.deliverDue();
+
+    verify(repository, never()).recordAbandoned(any(), any(), any());
+  }
+
+  @Test
+  void 공급자_응답을_받지_못했고_멱등을_지원하지_않으면_다시_보내지_않고_확인_불가로_끝낸다() {
+    claim(row(0));
+    when(repository.recipientEmail(3L)).thenReturn(Optional.of("user@example.com"));
+    doThrow(new MailDeliveryException(false, false, "SdkClientException"))
+        .when(mailSender)
+        .send(any());
+
+    service.deliverDue();
+
+    verify(repository).markTerminal(7L, "ABANDONED", 1, NOW, "OUTCOME_UNKNOWN");
+    verify(repository).recordAbandoned(7L, NOW, "DELIVERY_OUTCOME_UNKNOWN");
+    verify(repository, never()).markRetry(any(), anyInt(), any(), any(), any());
+  }
+
+  @Test
+  void 공급자_응답을_받지_못해도_멱등을_지원하면_같은_키로_다시_시도한다() {
+    claim(row(0));
+    when(mailSender.supportsIdempotency()).thenReturn(true);
+    when(repository.recipientEmail(3L)).thenReturn(Optional.of("user@example.com"));
+    doThrow(new MailDeliveryException(false, false, "RESEND_IO")).when(mailSender).send(any());
+
+    service.deliverDue();
+
+    verify(repository).markRetry(7L, 1, NOW, NOW.plus(Duration.ofMinutes(5)), "RESEND_IO");
+    verify(repository, never()).recordAbandoned(any(), any(), any());
+  }
+
+  @Test
+  void 공급자가_일시_오류로_응답했으면_멱등을_지원하지_않아도_다시_시도한다() {
+    claim(row(0));
+    when(repository.recipientEmail(3L)).thenReturn(Optional.of("user@example.com"));
+    doThrow(new MailDeliveryException(false, true, "SES_503")).when(mailSender).send(any());
+
+    service.deliverDue();
+
+    verify(repository).markRetry(7L, 1, NOW, NOW.plus(Duration.ofMinutes(5)), "SES_503");
+  }
+
+  @Test
+  void 보내기_직전에_시도_표식을_남긴다() {
+    claim(row(0));
+    when(repository.recipientEmail(3L)).thenReturn(Optional.of("user@example.com"));
+
+    service.deliverDue();
+
+    var order = org.mockito.Mockito.inOrder(repository, mailSender);
+    order
+        .verify(repository)
+        .markSending(7L, NOW.plus(NotificationDeliveryRepository.CLAIM_LEASE), NOW);
+    order.verify(mailSender).send(any());
+    order.verify(repository).markDelivered(7L, 1, NOW);
+  }
+
+  @Test
+  void 이전_전송이_끝났는지_알_수_없는_행은_멱등을_지원하지_않으면_다시_보내지_않는다() {
+    claim(sendingRow("SEND_IN_PROGRESS"));
+    when(repository.recipientEmail(3L)).thenReturn(Optional.of("user@example.com"));
+
+    service.deliverDue();
+
+    verify(mailSender, never()).send(any());
+    verify(repository).markTerminal(7L, "ABANDONED", 2, NOW, "OUTCOME_UNKNOWN");
+    verify(repository).recordAbandoned(7L, NOW, "DELIVERY_OUTCOME_UNKNOWN");
+  }
+
+  @Test
+  void 이전_전송이_끝났는지_알_수_없는_행도_멱등을_지원하면_같은_키로_다시_보낸다() {
+    claim(sendingRow("SEND_IN_PROGRESS"));
+    when(mailSender.supportsIdempotency()).thenReturn(true);
+    when(repository.recipientEmail(3L)).thenReturn(Optional.of("user@example.com"));
+
+    service.deliverDue();
+
+    verify(mailSender).send(any());
+    verify(repository).markDelivered(7L, 2, NOW);
+  }
+
+  @Test
+  void 이전_시도가_오류로_끝난_행은_정상_재시도로_보낸다() {
+    claim(sendingRow("SES_503"));
+    when(repository.recipientEmail(3L)).thenReturn(Optional.of("user@example.com"));
+
+    service.deliverDue();
+
+    verify(mailSender).send(any());
+  }
+
+  @Test
+  void 전달_행의_큰_분류는_공급자_접수와_정책상_미발송과_확인_불가와_실패를_구분한다() {
+    assertThat(NotificationDeliveryCodes.kindOf("PENDING", null))
+        .isEqualTo(NotificationDeliveryCodes.Kind.PENDING);
+    assertThat(NotificationDeliveryCodes.kindOf("DELIVERED", null))
+        .isEqualTo(NotificationDeliveryCodes.Kind.ACCEPTED_BY_PROVIDER);
+    for (String code :
+        List.of(
+            "SUPERSEDED", "NO_RECIPIENT_EMAIL", "EMAIL_NOT_VERIFIED", "RECIPIENT_NOT_AUTHORIZED")) {
+      assertThat(NotificationDeliveryCodes.kindOf("FAILED", code))
+          .as(code)
+          .isEqualTo(NotificationDeliveryCodes.Kind.NOT_SENT_BY_POLICY);
+    }
+    assertThat(NotificationDeliveryCodes.kindOf("ABANDONED", "OUTCOME_UNKNOWN"))
+        .isEqualTo(NotificationDeliveryCodes.Kind.OUTCOME_UNKNOWN);
+    assertThat(NotificationDeliveryCodes.kindOf("FAILED", "MessageRejectedException"))
+        .isEqualTo(NotificationDeliveryCodes.Kind.FAILED);
+    assertThat(NotificationDeliveryCodes.kindOf("ABANDONED", "SES_503"))
+        .isEqualTo(NotificationDeliveryCodes.Kind.FAILED);
+  }
+
+  @Test
+  void 임대를_잃은_행은_보내지_않고_건너뛴다() {
+    claim(row(0));
+    when(repository.recipientEmail(3L)).thenReturn(Optional.of("user@example.com"));
+    when(repository.markSending(7L, NOW.plus(NotificationDeliveryRepository.CLAIM_LEASE), NOW))
+        .thenReturn(false);
+
+    service.deliverDue();
+
+    verify(mailSender, never()).send(any());
+    verify(repository, never()).markDelivered(any(), anyInt(), any());
+    verify(repository, never()).markRetry(any(), anyInt(), any(), any(), any());
+    verify(repository, never()).markTerminal(any(), any(), anyInt(), any(), any());
+  }
+
+  @Test
+  void 요청이_서버로_가지_않은_실패는_멱등을_지원하지_않아도_재시도한다() {
+    claim(row(0));
+    when(repository.recipientEmail(3L)).thenReturn(Optional.of("user@example.com"));
+    doThrow(new MailDeliveryException(false, false, true, "UnknownHostException"))
+        .when(mailSender)
+        .send(any());
+
+    service.deliverDue();
+
+    verify(repository)
+        .markRetry(7L, 1, NOW, NOW.plus(Duration.ofMinutes(5)), "UnknownHostException");
+    verify(repository, never()).recordAbandoned(any(), any(), any());
+  }
+
+  @Test
+  void 요청이_간_뒤_응답이_없으면_확인_불가로_종결한다() {
+    claim(row(0));
+    when(repository.recipientEmail(3L)).thenReturn(Optional.of("user@example.com"));
+    doThrow(new MailDeliveryException(false, false, false, "SdkClientException"))
+        .when(mailSender)
+        .send(any());
+
+    service.deliverDue();
+
+    verify(repository).markTerminal(7L, "ABANDONED", 1, NOW, "OUTCOME_UNKNOWN");
+  }
+
+  @Test
+  void 짧은_네트워크_단절_한_번에_배치_전체가_종결되지_않는다() {
+    DueRow second =
+        new DueRow(9L, 90L, "EMAIL", 0, 4L, null, "TERMS_CHANGED", "둘째", null, null, null);
+    when(repository.claimDue(any(), anyInt())).thenReturn(List.of(row(0), second));
+    when(repository.recipientEmail(any())).thenReturn(Optional.of("user@example.com"));
+    doThrow(new MailDeliveryException(false, false, true, "ConnectException"))
+        .doNothing()
+        .when(mailSender)
+        .send(any());
+
+    service.deliverDue();
+
+    verify(repository, never()).markTerminal(any(), eq("ABANDONED"), anyInt(), any(), any());
+    verify(repository).markRetry(7L, 1, NOW, NOW.plus(Duration.ofMinutes(5)), "ConnectException");
     verify(repository).markDelivered(9L, 1, NOW);
   }
 }

@@ -34,6 +34,20 @@ public abstract class OpsConsoleTestBase extends OpsIntegrationTestBase {
         .approvedStaff(role);
   }
 
+  protected TestData.Staff verifiedStaff(OfficeMembershipRole role) {
+    TestData.Staff staff = staff(role);
+    verifyEmail(staff.user().getId());
+    return staff;
+  }
+
+  protected void verifyEmail(Long userId) {
+    jdbcTemplate.update(
+        "UPDATE app_user SET email = ?, password_hash = 'test-password-hash',"
+            + " email_verified_at = now() WHERE id = ?",
+        "verified-" + userId + "@example.test",
+        userId);
+  }
+
   protected Cookie memberSession(TestData.Staff staff) {
     return sessions.cookie(
         sessions.createMemberSession(staff.principal(), Instant.now(), Instant.now()));

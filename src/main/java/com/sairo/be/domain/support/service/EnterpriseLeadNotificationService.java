@@ -89,7 +89,7 @@ public class EnterpriseLeadNotificationService {
       jdbc.sql("UPDATE enterprise_lead_notification SET attempt_count = 8 WHERE lead_id = :leadId")
           .param("leadId", leadId)
           .update();
-    } else if (e.providerResponded()) {
+    } else if (!e.outcomeUnknown()) {
       jdbc.sql(
               "UPDATE enterprise_lead_notification SET attempt_count = GREATEST(attempt_count - 1,"
                   + " 0) WHERE lead_id = :leadId")

@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.billing.service.BillingNoticeComposer.BillingNotice;
 import com.sairo.be.domain.billing.service.BillingNoticeFacts.PaymentContext;
+import com.sairo.be.domain.legal.service.CompanyMailIdentity;
 import com.sairo.be.global.config.CompanyProperties;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
@@ -12,6 +13,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -32,6 +35,7 @@ public class BillingNoticeDispatcher {
   private final OfficeDirectory officeDirectory;
   private final BillingNoticeFacts facts;
   private final CompanyProperties company;
+  private CompanyMailIdentity mailIdentity;
 
   public BillingNoticeDispatcher(
       NotificationPublisher publisher,
@@ -42,6 +46,11 @@ public class BillingNoticeDispatcher {
     this.officeDirectory = officeDirectory;
     this.facts = facts;
     this.company = company;
+  }
+
+  @Autowired(required = false)
+  void setMailIdentity(CompanyMailIdentity mailIdentity) {
+    this.mailIdentity = mailIdentity;
   }
 
   /** 유료 이용 계약 확정(또는 첫 유료 계약 신청 접수) 안내(PLAN_CHANGED)다. 계약 확정 때 서버가 저장한 값과 문구를 그대로 쓴다. */
@@ -471,9 +480,11 @@ public class BillingNoticeDispatcher {
                 values.put("사무소명", office.name());
               }
             });
-    if (company.supportEmail() != null && !company.supportEmail().isBlank()) {
-      values.put("지원 이메일", company.supportEmail().strip());
-    }
+    Optional<String> sender =
+        mailIdentity != null
+            ? mailIdentity.senderLine()
+            : CompanyMailIdentity.fromProperties(company);
+    sender.ifPresent(line -> values.put("발신자 정보", line));
     return values;
   }
 

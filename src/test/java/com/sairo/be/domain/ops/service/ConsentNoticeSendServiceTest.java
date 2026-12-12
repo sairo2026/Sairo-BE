@@ -90,6 +90,54 @@ class ConsentNoticeSendServiceTest {
     verify(repository).reschedule(eq(7L), eq(1), eq(due), any());
   }
 
+  private void failMail(com.sairo.be.global.port.MailDeliveryException failure) {
+    when(composer.result(any(), any(), any(), any(), anyBoolean(), anyBoolean()))
+        .thenReturn(new MailMessage("a@example.com", "s", "b"));
+    doThrow(failure).when(mailSender).send(any());
+  }
+
+  @Test
+  void 응답을_받지_못했고_멱등을_지원하지_않으면_다시_보내지_않고_확인_불가로_닫는다() {
+    when(repository.claimDue(eq(NOW), anyInt()))
+        .thenReturn(List.of(notice(0, NOW.plus(Duration.ofDays(14)))));
+    failMail(
+        new com.sairo.be.global.port.MailDeliveryException(false, false, "SdkClientException"));
+
+    var result = service.sendDue();
+
+    assertThat(result.closed()).isEqualTo(1);
+    verify(repository)
+        .markClosed(eq(7L), eq("FAILED"), eq(1), eq(ConsentNoticeSendService.OUTCOME_UNKNOWN));
+    verify(repository, org.mockito.Mockito.never())
+        .reschedule(org.mockito.ArgumentMatchers.anyLong(), anyInt(), any(), any());
+  }
+
+  @Test
+  void 요청이_가지_않은_실패는_멱등을_지원하지_않아도_목표_시각을_미룬다() {
+    when(repository.claimDue(eq(NOW), anyInt()))
+        .thenReturn(List.of(notice(0, NOW.plus(Duration.ofDays(14)))));
+    failMail(
+        new com.sairo.be.global.port.MailDeliveryException(
+            false, false, true, "UnknownHostException"));
+
+    var result = service.sendDue();
+
+    assertThat(result.retried()).isEqualTo(1);
+    verify(repository).reschedule(eq(7L), eq(1), eq(NOW.plus(Duration.ofMinutes(10))), any());
+  }
+
+  @Test
+  void 응답을_받지_못했어도_멱등을_지원하면_같은_키로_다시_시도한다() {
+    when(repository.claimDue(eq(NOW), anyInt()))
+        .thenReturn(List.of(notice(0, NOW.plus(Duration.ofDays(14)))));
+    when(mailSender.supportsIdempotency()).thenReturn(true);
+    failMail(new com.sairo.be.global.port.MailDeliveryException(false, false, "RESEND_IO"));
+
+    var result = service.sendDue();
+
+    assertThat(result.retried()).isEqualTo(1);
+  }
+
   @Test
   void 기한이_지난_뒤에도_실패하면_실패로_닫는다() {
     when(repository.claimDue(eq(NOW), anyInt()))

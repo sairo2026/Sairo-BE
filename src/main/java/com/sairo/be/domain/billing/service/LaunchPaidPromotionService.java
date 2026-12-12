@@ -351,6 +351,7 @@ public class LaunchPaidPromotionService {
       }
       return status(owner, null);
     }
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     Instant now = now();
     Snapshot snapshot = policies.snapshot(now);
     Revision revision = snapshot.revision();
@@ -626,6 +627,7 @@ public class LaunchPaidPromotionService {
             || BillingQueryRepository.hasLaunchRenewalConsent(jdbc, contract.contractId()))) {
       return status(owner, null);
     }
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     int members = context.billableMembers(officeId);
     if (members > contract.memberLimit()) {
       throw new BusinessException(ErrorCode.OFFICE_SEAT_LIMIT_EXCEEDED);

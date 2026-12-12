@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.auth.service.AuthRateLimits;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.RequestRateLimiter;
@@ -80,6 +81,23 @@ class PasswordResetIntegrationTest extends AuthIntegrationTestBase {
         .andExpect(status().isOk());
 
     assertThat(mailSender.sent()).isEmpty();
+  }
+
+  @Test
+  void 인증되지_않은_로그인_이메일에는_링크를_보내지_않고_같은_응답을_돌려준다() throws Exception {
+    AppUser user = saveEmailUser(EMAIL, null);
+    jdbcTemplate.update("UPDATE app_user SET email_verified_at = NULL WHERE id = ?", user.getId());
+
+    var response =
+        mockMvc
+            .perform(jsonPost("/api/auth/password/reset-request", requestBody(EMAIL)))
+            .andExpect(status().isOk())
+            .andReturn();
+
+    assertThat(response.getResponse().getContentAsString()).isEqualTo("{\"accepted\":true}");
+    assertThat(mailSender.sent()).isEmpty();
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM password_reset_token", Long.class))
+        .isZero();
   }
 
   @Test

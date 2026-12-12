@@ -58,7 +58,13 @@ abstract class BillingIntegrationTestBase extends AuthIntegrationTestBase {
   }
 
   protected TestData.Staff owner() {
-    return data().approvedStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff staff = data().approvedStaff(OfficeMembershipRole.OWNER);
+    jdbcTemplate.update(
+        "UPDATE app_user SET email = ?, password_hash = 'test-password-hash',"
+            + " email_verified_at = now() WHERE id = ?",
+        "verified-" + staff.user().getId() + "@example.test",
+        staff.user().getId());
+    return staff;
   }
 
   protected TestData.Staff memberIn(TestData.Staff owner, OfficeMembershipRole role) {
