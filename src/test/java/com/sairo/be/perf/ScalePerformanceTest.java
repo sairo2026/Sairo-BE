@@ -27,6 +27,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -1053,7 +1054,9 @@ class ScalePerformanceTest {
           var filter = new CustomerReadRepository.ListFilter(keyword, null, archived, null);
           long expectedCount = customerReads.countList(officeId, filter);
           var page = customerReads.findKeywordPage(officeId, filter, 25, 0L);
-          var expectedRows = customerReads.findListRows(officeId, filter, 25, 0L);
+          var expectedRows =
+              customerReads.findListRows(
+                  officeId, filter, LocalDate.now(ZoneId.of("Asia/Seoul")), 25, 0L);
           if (page.total() != expectedCount || !page.rows().equals(expectedRows)) {
             throw new AssertionError("합성 시험의 전화번호 검색 총건수 또는 정렬 순서가 다릅니다.");
           }
