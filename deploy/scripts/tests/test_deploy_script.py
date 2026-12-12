@@ -2631,6 +2631,69 @@ class DeployScriptTests(unittest.TestCase):
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
+    def test_v79_first_deploy_from_a_v78_database_prepares_migrates_and_applies_grants(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("79\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("78\n", encoding="utf-8")
+        (self.stub / "db-check-fail-after-migrate").touch()
+        (self.stub / "reviewed-grant-bundle").touch()
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("minimum-runtime-schema"), "79")
+        self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
+        log = self.docker_log()
+        self.assertLess(log.index("run --rm migrate"), log.index("cp sairo-runtime-grant-fixture:"))
+        self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api"))
+
+    def test_v79_image_can_be_redeployed_once_the_database_is_at_v79(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("79\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("79\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("79\n", encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("minimum-runtime-schema"), "79")
+
+    def test_v78_labelled_image_is_refused_once_the_database_is_at_v79(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("78\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("79\n", encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("exceeds the target runtime coverage", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+
+    def test_rollback_to_a_v78_image_is_refused_after_the_v79_floor_is_recorded(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("79\n", encoding="utf-8")
+        (self.stub / f"runtime-schema-{OLD_TAG}").write_text("78\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("78\n", encoding="utf-8")
+        self.set_healthy(OLD_TAG)
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.read("minimum-runtime-schema"), "79")
+        self.assertIn("cannot serve the database runtime schema", result.stderr)
+        starts = [line for line in self.docker_lines() if "up -d " in line]
+        self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
+
     def test_split_preflight_failure_stops_before_migration_and_keeps_app_env(self):
         for user in ("sairo_member_runtime", "sairo_operator_runtime", "user"):
             with self.subTest(user=user):

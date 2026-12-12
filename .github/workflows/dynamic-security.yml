@@ -110,6 +110,7 @@ jobs:
             KAKAO_OPERATOR_REDIRECT_URI=https://kauth.stub.invalid/operator \
             KAKAO_OPERATOR_INVITATION_REDIRECT_URI=https://kauth.stub.invalid/invitation \
             SAIRO_MAIL_FROM=noreply@example.invalid \
+            SAIRO_MAIL_SES_CONFIGURATION_SET=local-security-fixture \
             SAIRO_STORAGE_BUCKET=sairo-local-synthetic \
             SAIRO_BATCH_ENABLED=false \
             AWS_REGION=ap-northeast-2 AWS_EC2_METADATA_DISABLED=true \
@@ -131,7 +132,7 @@ jobs:
             done
             if [ "$ok" != 1 ]; then
               echo "port $port did not become healthy" >&2
-              tail -60 "$RUNNER_TEMP/prod-like.log" "$RUNNER_TEMP/demo.log" >&2 || true
+              tail -n 60 -- "$RUNNER_TEMP/prod-like.log" "$RUNNER_TEMP/demo.log" >&2 || true
               exit 1
             fi
           done
@@ -142,7 +143,7 @@ jobs:
           done
           if [ "$seeded" != 1 ]; then
             echo "demo seed did not finish" >&2
-            tail -60 "$RUNNER_TEMP/demo.log" >&2 || true
+            tail -n 60 -- "$RUNNER_TEMP/demo.log" >&2 || true
             exit 1
           fi
 

@@ -199,10 +199,12 @@ public class NotificationDeliveryRepository {
         .sql(
             "UPDATE notification_delivery SET status = 'DELIVERED', attempt_count = :attempt,"
                 + " last_attempted_at = :now, delivered_at = :now, next_attempt_at = NULL,"
-                + " last_error_code = NULL, updated_at = :now WHERE id = :id")
+                + " last_error_code = NULL, updated_at = :now WHERE id = :id"
+                + " AND status = 'PENDING' AND next_attempt_at = :lease")
         .param("id", id)
         .param("attempt", attemptCount)
         .param("now", Timestamp.from(now))
+        .param("lease", Timestamp.from(now.plus(CLAIM_LEASE)))
         .update();
   }
 
@@ -211,27 +213,32 @@ public class NotificationDeliveryRepository {
         .sql(
             "UPDATE notification_delivery SET status = 'PENDING', attempt_count = :attempt,"
                 + " last_attempted_at = :now, next_attempt_at = :next, last_error_code = :code,"
-                + " updated_at = :now WHERE id = :id")
+                + " updated_at = :now WHERE id = :id"
+                + " AND status = 'PENDING' AND next_attempt_at = :lease")
         .param("id", id)
         .param("attempt", attemptCount)
         .param("now", Timestamp.from(now))
         .param("next", Timestamp.from(next))
         .param("code", errorCode)
+        .param("lease", Timestamp.from(now.plus(CLAIM_LEASE)))
         .update();
   }
 
-  public void markTerminal(Long id, String status, int attemptCount, Instant now, String code) {
-    jdbcClient
-        .sql(
-            "UPDATE notification_delivery SET status = :status, attempt_count = :attempt,"
-                + " last_attempted_at = :now, next_attempt_at = NULL, last_error_code = :code,"
-                + " updated_at = :now WHERE id = :id")
-        .param("id", id)
-        .param("status", status)
-        .param("attempt", attemptCount)
-        .param("now", Timestamp.from(now))
-        .param("code", code)
-        .update();
+  public boolean markTerminal(Long id, String status, int attemptCount, Instant now, String code) {
+    return jdbcClient
+            .sql(
+                "UPDATE notification_delivery SET status = :status, attempt_count = :attempt,"
+                    + " last_attempted_at = :now, next_attempt_at = NULL, last_error_code = :code,"
+                    + " updated_at = :now WHERE id = :id"
+                    + " AND status = 'PENDING' AND next_attempt_at = :lease")
+            .param("id", id)
+            .param("status", status)
+            .param("attempt", attemptCount)
+            .param("now", Timestamp.from(now))
+            .param("code", code)
+            .param("lease", Timestamp.from(now.plus(CLAIM_LEASE)))
+            .update()
+        == 1;
   }
 
   public void recordAbandoned(Long deliveryId, Instant now, String errorCode) {

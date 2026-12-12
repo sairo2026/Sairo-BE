@@ -2,6 +2,7 @@ package com.sairo.be.domain.customer.service;
 
 import static com.sairo.be.domain.customer.service.CustomerInput.has;
 import static com.sairo.be.domain.customer.service.CustomerInput.isNull;
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
 
 import com.sairo.be.domain.customer.dto.response.CustomerCreateResponse;
 import com.sairo.be.domain.customer.dto.response.CustomerDetailResponse;
@@ -17,6 +18,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.PhoneNumbers;
@@ -73,6 +75,7 @@ public class CustomerCommandService {
   private final CustomerDetailAssembler assembler;
   private final NotificationPublisher notificationPublisher;
   private final IdempotentRequests idempotentRequests;
+  private final OfficeConsentRestriction consentRestriction;
   private final Clock clock;
 
   public CustomerCommandService(
@@ -83,6 +86,7 @@ public class CustomerCommandService {
       CustomerDetailAssembler assembler,
       NotificationPublisher notificationPublisher,
       IdempotentRequests idempotentRequests,
+      OfficeConsentRestriction consentRestriction,
       Clock clock) {
     this.customerRepository = customerRepository;
     this.readRepository = readRepository;
@@ -91,6 +95,7 @@ public class CustomerCommandService {
     this.assembler = assembler;
     this.notificationPublisher = notificationPublisher;
     this.idempotentRequests = idempotentRequests;
+    this.consentRestriction = consentRestriction;
     this.clock = clock;
   }
 
@@ -185,6 +190,12 @@ public class CustomerCommandService {
     guard.requireNotMerged(customerId);
     guard.requireNotArchived(customer);
     guard.requireVersion(customer, expectedVersion);
+    if (addsValue(customer.getPhone(), phone)
+        || addsValue(customer.getSecondaryPhone(), secondary)
+        || addsValue(customer.getEmail(), email)
+        || addsValue(customer.getMemo(), memo)) {
+      consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
+    }
     if (!Objects.equals(phone, customer.getPhone())) {
       requireContactFormat("phone", phone);
     }
@@ -224,6 +235,10 @@ public class CustomerCommandService {
         purpose != null ? purpose : customer.getDataPurpose(),
         retention != null ? retention : customer.getRetentionUntil());
     return assembler.assemble(customerRepository.saveAndFlush(customer));
+  }
+
+  private static boolean addsValue(String current, String next) {
+    return next != null && !next.isBlank() && (current == null || current.isBlank());
   }
 
   @Transactional
