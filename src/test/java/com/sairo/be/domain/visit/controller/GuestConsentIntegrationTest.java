@@ -194,6 +194,27 @@ class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
   }
 
   @Test
+  void 재동의_기록_뒤에도_다른_링크에서_받아_둔_인증번호는_폐기된다() throws Exception {
+    Office first = office(EMAIL);
+    Office second =
+        coordinate(first.staff(), first.officeId(), first.membershipId(), first.customerId());
+    record(first.token());
+    mockMvc.perform(jsonPostAs(otp(second.token()), "{}", null)).andExpect(status().isOk());
+    var matcher = CODE.matcher(mailSender.sent().get(mailSender.sent().size() - 1).body());
+    assertThat(matcher.find()).isTrue();
+
+    record(first.token());
+
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/public/customer-visit-links/" + second.token() + "/portal/verify",
+                "{\"code\":\"" + matcher.group(1) + "\"}",
+                null)),
+        ErrorCode.TOKEN_INVALID);
+  }
+
+  @Test
   void 철회_뒤에는_다른_링크에서_받아_둔_인증번호로_세션을_만들_수_없다() throws Exception {
     Office first = office(EMAIL);
     Office second =
@@ -211,7 +232,7 @@ class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
                 "/api/public/customer-visit-links/" + second.token() + "/portal/verify",
                 "{\"code\":\"" + matcher.group(1) + "\"}",
                 null)),
-        ErrorCode.GUEST_CONSENT_REQUIRED);
+        ErrorCode.TOKEN_INVALID);
     record(first.token());
     assertError(
         mockMvc.perform(
@@ -332,8 +353,7 @@ class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
 
     String verify = "/api/public/customer-visit-links/" + office.token() + "/portal/verify";
     String verifyBody = "{\"code\":\"" + matcher.group(1) + "\"}";
-    assertError(
-        mockMvc.perform(jsonPostAs(verify, verifyBody, null)), ErrorCode.GUEST_CONSENT_REQUIRED);
+    assertError(mockMvc.perform(jsonPostAs(verify, verifyBody, null)), ErrorCode.TOKEN_INVALID);
     record(office.token());
     assertError(mockMvc.perform(jsonPostAs(verify, verifyBody, null)), ErrorCode.TOKEN_INVALID);
   }
