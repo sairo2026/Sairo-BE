@@ -5,6 +5,8 @@ import com.sairo.be.domain.contract.dto.response.ContractFeeResponse;
 import com.sairo.be.domain.contract.dto.response.ContractFollowupTaskResponse;
 import com.sairo.be.domain.contract.dto.response.ContractPaymentScheduleResponse;
 import com.sairo.be.domain.contract.service.ContractDocumentService;
+import com.sairo.be.domain.contract.service.ContractFeeCapService;
+import com.sairo.be.domain.contract.service.ContractFeeCapService.AssetKind;
 import com.sairo.be.domain.contract.service.ContractFeeService;
 import com.sairo.be.domain.contract.service.ContractFollowupService;
 import com.sairo.be.domain.contract.service.ContractPaymentService;
@@ -43,16 +45,19 @@ public class ContractRecordController {
 
   private final ContractDocumentService documentService;
   private final ContractFeeService feeService;
+  private final ContractFeeCapService feeCapService;
   private final ContractPaymentService paymentService;
   private final ContractFollowupService followupService;
 
   public ContractRecordController(
       ContractDocumentService documentService,
       ContractFeeService feeService,
+      ContractFeeCapService feeCapService,
       ContractPaymentService paymentService,
       ContractFollowupService followupService) {
     this.documentService = documentService;
     this.feeService = feeService;
+    this.feeCapService = feeCapService;
     this.paymentService = paymentService;
     this.followupService = followupService;
   }
@@ -114,6 +119,18 @@ public class ContractRecordController {
   public ContractFeeResponse.FeeList fees(
       @PathVariable Long contractId, @AuthenticationPrincipal StaffPrincipal principal) {
     return feeService.list(principal, contractId);
+  }
+
+  @Operation(
+      summary = "중개보수 법정 상한 미리보기",
+      description =
+          "승인된 사무소 소재지와 계약일·거래금액을 기준으로 한다. QUALIFIED_OFFICETEL은 전용면적 85㎡ 이하 및 전용 시설 요건을 모두 확인한 물건이다.")
+  @GetMapping("/api/contracts/{contractId}/fees/preview")
+  public ContractFeeResponse.CapPreview previewFeeCap(
+      @PathVariable Long contractId,
+      @RequestParam AssetKind assetKind,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return feeCapService.preview(principal, contractId, assetKind);
   }
 
   @Operation(

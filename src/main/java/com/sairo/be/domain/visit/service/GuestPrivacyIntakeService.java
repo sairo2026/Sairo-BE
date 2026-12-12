@@ -39,6 +39,7 @@ public class GuestPrivacyIntakeService {
   static final int RESULT_DUE_DAYS = 10;
   static final int INTERNAL_DUE_DAYS = 3;
   static final int ACCESS_LOG_DEFAULT_DAYS = 365;
+  private static final Duration RECEIPT_VALIDITY = Duration.ofDays(30);
   static final int HMAC_KEY_VERSION = 1;
   static final String ACCESS_LOG_RULE = "GUEST_LINK_ACCESS_LOG";
   static final String PORTAL_KIND = "APPROVER_PORTAL";
@@ -160,7 +161,8 @@ public class GuestPrivacyIntakeService {
         TimeRules.toDisplayOffset(now.plus(Duration.ofDays(RESULT_DUE_DAYS))),
         intake.contactChannel().name(),
         GuestPrivacyIntakeParser.mask(intake.contactChannel(), intake.contact()),
-        receiptCode);
+        receiptCode,
+        receiptCode == null ? null : TimeRules.toDisplayOffset(now.plus(RECEIPT_VALIDITY)));
   }
 
   private Resolved resolve(Intake intake, String clientIp, Instant now) {
@@ -207,7 +209,7 @@ public class GuestPrivacyIntakeService {
     rateLimiter.hit(VisitRateLimits.PRIVACY_STATUS_CODE, hash);
     StatusRow row =
         repository
-            .statusByReceipt(hash)
+            .statusByReceipt(hash, clock.instant().minus(RECEIPT_VALIDITY))
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     return new GuestPrivacyIntakeStatusResponse(
         row.requestType(),
