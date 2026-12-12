@@ -21,12 +21,14 @@ import com.sairo.be.domain.ops.dto.response.OpsContentResponses.PolicyDocumentSu
 import com.sairo.be.domain.ops.service.OpsContentService;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresOperatorRole;
 import com.sairo.be.global.support.PageQuery;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
@@ -48,9 +50,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class OpsContentController {
 
   private final OpsContentService service;
+  private final OperatorStepUpState stepUp;
 
-  public OpsContentController(OpsContentService service) {
+  public OpsContentController(OpsContentService service, OperatorStepUpState stepUp) {
     this.service = service;
+    this.stepUp = stepUp;
   }
 
   @Operation(summary = "공지 목록", description = "본문·대상·마케팅 여부·이전 버전을 작성 최근 순으로 보인다. status로 거른다.")
@@ -150,11 +154,16 @@ public class OpsContentController {
     return service.submitPolicyReview(principal.operatorId(), documentId);
   }
 
-  @Operation(summary = "정책 문서 게시", description = "검토 단계에서만 게시한다. 요금 정책은 시행 30일 전까지만 게시할 수 있다.")
+  @Operation(
+      summary = "정책 문서 게시",
+      description = "5분 재인증이 필요하다. 검토 단계에서만 게시한다. 요금 정책은 시행 30일 전까지만 게시할 수 있다.")
   @PostMapping("/policy-documents/{documentId}/publish")
   @RequiresOperatorRole(OperatorRole.OPS)
   public PolicyDocumentPublishResponse publishPolicy(
-      @PathVariable Long documentId, @AuthenticationPrincipal OperatorPrincipal principal) {
+      @PathVariable Long documentId,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    stepUp.require(session);
     return service.publishPolicy(principal.operatorId(), documentId);
   }
 

@@ -65,6 +65,21 @@ class TermsEffectiveNoticeServiceTest {
     assertThat(captor.getValue().message())
         .isEqualTo("2026년 12월 16일부터 사이로 이용약관이 바뀝니다. 주요 변경 내용 문구를 실제 처리에 맞게 고쳤습니다.");
     verify(publisher, never()).publishToOwners(any(), any());
+    assertThat(captor.getValue().emailSubject()).isEqualTo("[사이로] 이용약관 변경 안내");
+    assertThat(captor.getValue().eventCode()).isEqualTo("TERMS_EFFECTIVE_TOS");
+    assertThat(captor.getValue().emailBody()).startsWith(captor.getValue().message());
+  }
+
+  @Test
+  void 약관_종류와_재동의_여부마다_메일_제목이_다르다() {
+    assertThat(TermsEffectiveNoticeService.subject(terms("TOS", true)))
+        .isEqualTo("[사이로] 이용약관 변경에 따른 재동의 안내");
+    assertThat(TermsEffectiveNoticeService.subject(terms("PRIVACY", false)))
+        .isEqualTo("[사이로] 개인정보처리방침 변경 안내");
+    assertThat(TermsEffectiveNoticeService.subject(terms("SUBSCRIPTION_PURCHASE", true)))
+        .isEqualTo("[사이로] 구독·결제 약관 변경에 따른 재동의 안내");
+    assertThat(TermsEffectiveNoticeService.subject(terms("SUBSCRIPTION_PURCHASE", false)))
+        .isEqualTo("[사이로] 구독·결제 약관 변경 안내");
   }
 
   @Test
@@ -139,5 +154,58 @@ class TermsEffectiveNoticeServiceTest {
   void 재동의가_필요한_이용약관_안내에는_동의_안내가_붙는다() {
     assertThat(TermsEffectiveNoticeService.message(terms("TOS", true)))
         .contains("시행 후 첫 로그인 때 변경 내용을 확인하고 동의해 주세요");
+  }
+
+  @Test
+  void 같은_버전과_시행일의_게시_시점_안내가_이미_잡혔으면_시행_전_안내를_보내지_않는다() {
+    when(repository.upcomingTerms(NOW, EFFECTIVE)).thenReturn(List.of(terms("TOS", false)));
+    org.mockito.Mockito.doReturn(false)
+        .when(jobRunService)
+        .runOnce(eq("terms-notice-event"), any(), any(), any(), any());
+    when(jobRunService.statusOf(any())).thenReturn(java.util.Optional.of("SUCCESS"));
+
+    service.sendDue(NOW);
+
+    verify(publisher, never()).publish(any());
+  }
+
+  @Test
+  void 선점한_쪽이_실패로_남았으면_다음_주기에_다시_하도록_실패로_남긴다() {
+    when(repository.upcomingTerms(NOW, EFFECTIVE)).thenReturn(List.of(terms("TOS", false)));
+    org.mockito.Mockito.doReturn(false)
+        .when(jobRunService)
+        .runOnce(eq("terms-notice-event"), any(), any(), any(), any());
+    when(jobRunService.statusOf(any())).thenReturn(java.util.Optional.of("FAILED"));
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.sendDue(NOW))
+        .isInstanceOf(com.sairo.be.domain.billing.service.SystemJobFailure.class);
+  }
+
+  @Test
+  void 같은_사건의_선점_키는_문서_종류와_버전과_시행일로_정한다() {
+    when(repository.upcomingTerms(NOW, EFFECTIVE)).thenReturn(List.of(terms("TOS", false)));
+    when(repository.activeUserIds()).thenReturn(List.of(7L));
+
+    service.sendDue(NOW);
+
+    verify(jobRunService)
+        .runOnce(
+            eq("terms-notice-event"),
+            any(),
+            eq("terms-notice-event:TERMS:1.1:2026-12-16"),
+            any(),
+            any());
+  }
+
+  @Test
+  void 구독_구매_약관은_게시_시점_안내가_없어_선점_키를_쓰지_않는다() {
+    when(repository.upcomingTerms(NOW, EFFECTIVE))
+        .thenReturn(List.of(terms("SUBSCRIPTION_PURCHASE", true)));
+    when(repository.officeIdsWithOpenSubscription()).thenReturn(List.of(3L));
+
+    service.sendDue(NOW);
+
+    verify(jobRunService, never()).runOnce(eq("terms-notice-event"), any(), any(), any(), any());
+    verify(publisher).publishToOwners(eq(3L), any());
   }
 }

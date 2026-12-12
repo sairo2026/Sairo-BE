@@ -241,4 +241,41 @@ class VisitContactRecordIntegrationTest extends VisitIntegrationTestBase {
         .andExpect(jsonPath("$.items[0].recordKind").value("PHONE_AGREED"))
         .andExpect(jsonPath("$.items[2].recordKind").value("EMERGENCY"));
   }
+
+  @Test
+  void 중개보조원은_승인자_동의를_스스로_기록할_수_없고_시간_안_방문은_기록한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    addAgentToRoster(owner.office().getId());
+    Cookie ownerCookie = cookieOf(owner);
+    Cookie deputyCookie = cookieOf(deputy);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "이수요");
+    long id =
+        createCoordination(
+                ownerCookie,
+                customer,
+                deputy.membership().getId(),
+                today(),
+                today().plusDays(5),
+                newProperty(ownerCookie))
+            .get("coordinationId")
+            .longValue();
+    String consent =
+        ",\"approverConsentMethod\":\"PHONE\",\"approverConsentedAt\":\""
+            + Instant.now().minus(5, ChronoUnit.MINUTES).truncatedTo(ChronoUnit.SECONDS)
+            + "\"";
+
+    assertError(
+        mockMvc.perform(jsonPostAs(url(id), body("EMERGENCY", true, consent), deputyCookie)),
+        ErrorCode.FORBIDDEN);
+    assertError(
+        mockMvc.perform(jsonPostAs(url(id), body("WALK_IN", false, consent), deputyCookie)),
+        ErrorCode.FORBIDDEN);
+    assertThat(count(id)).isZero();
+
+    mockMvc
+        .perform(jsonPostAs(url(id), body("WALK_IN", false, ""), deputyCookie))
+        .andExpect(status().isCreated());
+    assertThat(count(id)).isEqualTo(1);
+  }
 }

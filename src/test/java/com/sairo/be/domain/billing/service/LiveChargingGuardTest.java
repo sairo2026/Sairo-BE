@@ -10,6 +10,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
@@ -55,8 +56,23 @@ class LiveChargingGuardTest {
   void scheduledRunIsNotBlockedWhenChargingAllowed() {
     assertThat(guard(false, "test_sk_example").isBlockedForScheduledRun("billing-renewal"))
         .isFalse();
-    assertThat(guard(true, "live_sk_example").isBlockedForScheduledRun("billing-renewal"))
+    assertThat(
+            new LiveChargingGuard(properties(true), "", "live_sk_example", CLOCK, true, List.of())
+                .isBlockedForScheduledRun("billing-renewal"))
         .isFalse();
+  }
+
+  @Test
+  void liveScheduledRunsStayClosedWhileOnlyTestOfficesAreOpenButDirectChargeIsAllowed() {
+    LiveChargingGuard isolated =
+        new LiveChargingGuard(properties(true), "", "live_sk_example", CLOCK, false, List.of(4L));
+
+    assertThat(isolated.canRunScheduledCharges()).isFalse();
+    assertThat(isolated.isBlockedForScheduledRun("billing-first-charge")).isTrue();
+    assertThat(isolated.isBlockedForScheduledRun("billing-renewal")).isTrue();
+    assertThat(isolated.isBlockedForScheduledRun("billing-retry")).isTrue();
+    isolated.requireChargeAllowed(4L);
+    assertThat(guard(true, "live_sk_example").isBlockedForScheduledRun("billing-renewal")).isTrue();
   }
 
   @Test
@@ -101,6 +117,25 @@ class LiveChargingGuardTest {
   @Test
   void scheduledRunIsBlockedWhenLiveKeyWithoutSwitch() {
     assertThat(guard(false, "live_sk_example").isBlockedForScheduledRun("billing-renewal"))
+        .isTrue();
+  }
+
+  @Test
+  void isolatedLiveTrialAdmitsOnlyTheConfiguredOffice() {
+    LiveChargingGuard guard =
+        new LiveChargingGuard(
+            properties(true), "test_sk_example", "live_sk_example", CLOCK, false, List.of(4L));
+
+    guard.requireChargeAllowed(4L);
+    assertThatThrownBy(() -> guard.requireChargeAllowed(5L))
+        .isInstanceOf(BusinessException.class)
+        .extracting("errorCode")
+        .isEqualTo(ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(guard.officeAllowed(null)).isFalse();
+    assertThat(guard(true, "live_sk_example").officeAllowed(4L)).isFalse();
+    assertThat(
+            new LiveChargingGuard(properties(true), "", "live_sk_example", CLOCK, true, List.of())
+                .officeAllowed(5L))
         .isTrue();
   }
 }

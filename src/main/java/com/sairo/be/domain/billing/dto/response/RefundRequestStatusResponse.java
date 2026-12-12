@@ -7,7 +7,21 @@ import java.time.OffsetDateTime;
 public record RefundRequestStatusResponse(
     Long refundId,
     Long invoiceId,
-    String status,
+    @Schema(
+            description =
+                "RECEIVED 접수, REVIEWING 검토 중, APPROVED 검토 승인(PG 취소 전), PROCESSING 취소 요청 중,"
+                    + " VERIFYING 취소 결과 확인 중, COMPLETED PG 취소 완료, REJECTED 승인 거절, FAILED 처리 실패",
+            allowableValues = {
+              "RECEIVED",
+              "REVIEWING",
+              "APPROVED",
+              "PROCESSING",
+              "VERIFYING",
+              "COMPLETED",
+              "REJECTED",
+              "FAILED"
+            })
+        String status,
     String reasonCode,
     Long entitlementAmount,
     long previousRefundAmount,

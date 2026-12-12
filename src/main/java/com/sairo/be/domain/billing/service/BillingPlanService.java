@@ -3,6 +3,8 @@ package com.sairo.be.domain.billing.service;
 import com.sairo.be.domain.billing.dto.response.BillingPlanListResponse;
 import com.sairo.be.domain.billing.mapper.BillingMapper;
 import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import java.time.Instant;
 import org.springframework.context.annotation.Profile;
@@ -24,6 +26,9 @@ public class BillingPlanService {
 
   public BillingPlanListResponse plans(StaffPrincipal principal) {
     Long officeId = principal.officeId();
+    if (!context.legacyPurchaseAvailable(officeId)) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
     int memberCount = context.billableMembers(officeId);
     Instant reference = context.referenceTimeFor(officeId);
     PriceSelection selection = priceSelector.select(officeId, reference);

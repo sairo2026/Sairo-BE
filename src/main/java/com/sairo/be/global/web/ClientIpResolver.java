@@ -87,6 +87,15 @@ public class ClientIpResolver {
     return peer;
   }
 
+  /** 요청 한도 키로 쓸 주소다. IPv6는 같은 /64 안의 주소를 한 키로 묶어 주소를 바꿔 한도를 피하지 못하게 한다. */
+  public static String rateLimitSubject(String address) {
+    byte[] bytes = parseLiteral(address);
+    if (bytes == null || bytes.length != 16) {
+      return address;
+    }
+    return java.util.HexFormat.of().formatHex(bytes, 0, 8) + "::/64";
+  }
+
   private static String single(HttpServletRequest request, String name) {
     Enumeration<String> values = request.getHeaders(name);
     if (values == null || !values.hasMoreElements()) {

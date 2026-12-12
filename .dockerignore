@@ -4,7 +4,13 @@ build
 .idea
 .vscode
 .github
-deploy
+deploy/*
+!deploy/db-runtime/
+deploy/db-runtime/*
+!deploy/db-runtime/split-apply.sh
+!deploy/db-runtime/apply-*.sql
+!deploy/db-runtime/verify-*.sql
+!deploy/db-runtime/mark-split.sql
 *.md
 
 **/.env

@@ -23,7 +23,8 @@ public final class GuestPrivacyIntakeParser {
     ACCESS,
     CORRECTION,
     DELETION,
-    SUSPENSION
+    SUSPENSION,
+    CONSENT_WITHDRAWAL
   }
 
   public enum RequesterRole {

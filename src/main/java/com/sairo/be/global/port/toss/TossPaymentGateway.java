@@ -51,6 +51,19 @@ public class TossPaymentGateway implements PaymentGateway {
 
   private static final Set<String> ACCESS_POLICY_CODES =
       Set.of("API_KEY_ACCESS_DENIED", "UNAUTHORIZED_KEY", "INVALID_API_KEY", "FORBIDDEN_REQUEST");
+  private static final Set<String> BILLING_ISSUE_REJECTION_CODES =
+      Set.of(
+          "INVALID_AUTH_KEY",
+          "INVALID_REQUEST",
+          "INVALID_CARD_NUMBER",
+          "NOT_SUPPORTED_CARD_TYPE",
+          "INVALID_CARD_PASSWORD",
+          "INVALID_CARD_EXPIRATION",
+          "INVALID_CARD_IDENTITY",
+          "INVALID_REJECT_CARD",
+          "INVALID_STOPPED_CARD",
+          "INVALID_BIRTH_DAY_FORMAT",
+          "NOT_REGISTERED_CARD_COMPANY");
 
   private final HttpClient httpClient;
   private final Duration connectTimeout;
@@ -116,13 +129,33 @@ public class TossPaymentGateway implements PaymentGateway {
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("authKey", authKey);
     body.put("customerKey", customerKey);
-    Reply reply = post("/v1/billing/authorizations/issue", body, null, requestTimeout);
+    Reply reply;
+    try {
+      reply = post("/v1/billing/authorizations/issue", body, null, requestTimeout);
+    } catch (TossGatewayException e) {
+      log.warn("Toss billing key issuance result unknown: reason=TRANSPORT_FAILURE");
+      throw new PaymentGatewayUnavailableException("BILLING_KEY_ISSUE_UNCONFIRMED");
+    }
+    String code = reply.code("");
     if (reply.isAccessPolicyDenied()) {
       logAccessPolicyDenied("issueBillingKey", reply);
-      throw new PaymentGatewayUnavailableException(reply.code("API_KEY_ACCESS_DENIED"));
+      throw new PaymentGatewayUnavailableException(
+          ACCESS_POLICY_CODES.contains(code) ? code : "API_KEY_ACCESS_DENIED");
     }
     if (reply.status() != 200 || reply.body().path("billingKey").asString("").isBlank()) {
-      throw new BillingKeyIssueException(reply.code("BILLING_KEY_ISSUE_FAILED"));
+      if (reply.status() >= 400
+          && reply.status() < 500
+          && reply.status() != 408
+          && reply.status() != 429
+          && !UNDETERMINED_CODES.contains(code)) {
+        String reason =
+            BILLING_ISSUE_REJECTION_CODES.contains(code) ? code : "BILLING_KEY_ISSUE_FAILED";
+        log.warn(
+            "Toss billing key issuance rejected: status={}, reason={}", reply.status(), reason);
+        throw new BillingKeyIssueException(reason);
+      }
+      log.warn("Toss billing key issuance result unknown: status={}", reply.status());
+      throw new PaymentGatewayUnavailableException("BILLING_KEY_ISSUE_UNCONFIRMED");
     }
     JsonNode card = reply.body().path("card");
     String issuer = card.path("issuerCode").asString("");
@@ -166,6 +199,11 @@ public class TossPaymentGateway implements PaymentGateway {
     if (reply.status() == 200) {
       String paymentKey = reply.body().path("paymentKey").asString(null);
       if ("DONE".equals(reply.body().path("status").asString(""))) {
+        if (!matchesRequest(reply.body(), command.orderId(), command.amount())) {
+          log.error("Toss approval response differs from the request: operation=charge");
+          return new PaymentResult(
+              PaymentStatus.VERIFYING, paymentKey, null, null, merchantId(reply.body()));
+        }
         return new PaymentResult(
             PaymentStatus.SUCCEEDED,
             paymentKey,
@@ -190,6 +228,11 @@ public class TossPaymentGateway implements PaymentGateway {
     if (reply.status() == 200) {
       String paymentKey = reply.body().path("paymentKey").asString(command.paymentKey());
       if ("DONE".equals(reply.body().path("status").asString(""))) {
+        if (!matchesRequest(reply.body(), command.orderId(), command.amount())) {
+          log.error("Toss approval response differs from the request: operation=confirm");
+          return new PaymentResult(
+              PaymentStatus.VERIFYING, paymentKey, null, null, merchantId(reply.body()));
+        }
         return new PaymentResult(
             PaymentStatus.SUCCEEDED,
             paymentKey,
@@ -201,9 +244,21 @@ public class TossPaymentGateway implements PaymentGateway {
           PaymentStatus.VERIFYING, paymentKey, null, null, merchantId(reply.body()));
     }
     if ("ALREADY_PROCESSED_PAYMENT".equals(reply.code(""))) {
-      return inquire(command.orderId());
+      return inquire(command.orderId(), command.amount());
     }
     return failureOrVerifying("confirm", reply, command.paymentKey());
+  }
+
+  private static boolean matchesRequest(JsonNode body, String orderId, Long amount) {
+    JsonNode responseOrderId = body.path("orderId");
+    if (!responseOrderId.isString() || !responseOrderId.asString().equals(orderId)) {
+      return false;
+    }
+    if (amount == null) {
+      return true;
+    }
+    JsonNode totalAmount = body.path("totalAmount");
+    return totalAmount.isIntegralNumber() && totalAmount.asLong() == amount;
   }
 
   @Override
@@ -236,6 +291,15 @@ public class TossPaymentGateway implements PaymentGateway {
 
   @Override
   public PaymentResult inquire(String orderId) {
+    return inquireChecked(orderId, null);
+  }
+
+  @Override
+  public PaymentResult inquire(String orderId, long expectedAmount) {
+    return inquireChecked(orderId, expectedAmount);
+  }
+
+  private PaymentResult inquireChecked(String orderId, Long expectedAmount) {
     Reply reply = send(newRequest("/v1/payments/orders/" + encode(orderId), requestTimeout).GET());
     if (reply.status() == 404) {
       return new PaymentResult(PaymentStatus.FAILED, null, ORDER_NOT_FOUND);
@@ -247,6 +311,10 @@ public class TossPaymentGateway implements PaymentGateway {
     String paymentKey = reply.body().path("paymentKey").asString(null);
     String merchantId = merchantId(reply.body());
     if ("DONE".equals(status)) {
+      if (!matchesRequest(reply.body(), orderId, expectedAmount)) {
+        log.error("Toss approval response differs from the request: operation=inquire");
+        return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null, null, merchantId);
+      }
       return new PaymentResult(
           PaymentStatus.SUCCEEDED, paymentKey, null, receiptUrl(reply.body()), merchantId);
     }
@@ -404,11 +472,10 @@ public class TossPaymentGateway implements PaymentGateway {
 
   private static void logAccessPolicyDenied(String operation, Reply reply) {
     log.error(
-        "Toss API key access policy denied: operation={}, status={}, reason={}, message={}",
+        "Toss API key access policy denied: operation={}, status={}, reason={}",
         operation,
         reply.status(),
-        reply.code("UNKNOWN"),
-        reply.body().path("message").asString(""));
+        ACCESS_POLICY_CODES.contains(reply.code("")) ? reply.code("") : "UNKNOWN");
   }
 
   private Reply post(String path, Object body, String idempotencyKey, Duration timeout) {

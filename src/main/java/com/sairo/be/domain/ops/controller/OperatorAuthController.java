@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.time.Clock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -119,8 +120,8 @@ public class OperatorAuthController {
           trustedDevices.enroll(operatorId, OperatorDeviceLabel.of(agent), agent, previousToken);
       OperatorTrustedDeviceState.bind(session, credential.deviceId());
       OperatorTrustedDeviceController.issueCookie(response, credential, clock);
-    } catch (BusinessException limitReached) {
-      // 기기 수 한도 등으로 등록하지 못해도 방금 통과한 로그인 자체는 유지한다.
+    } catch (BusinessException | DataAccessException unavailable) {
+      // 기기 수 한도나 일시적인 DB 오류로 등록하지 못해도 방금 통과한 로그인 자체는 유지한다.
     }
   }
 

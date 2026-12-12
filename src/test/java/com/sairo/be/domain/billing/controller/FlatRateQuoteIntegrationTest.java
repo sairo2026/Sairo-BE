@@ -1,6 +1,7 @@
 package com.sairo.be.domain.billing.controller;
 
 import static com.sairo.be.support.AuthFlowSupport.json;
+import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -11,8 +12,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -29,11 +32,14 @@ class FlatRateQuoteIntegrationTest extends PaymentTestBase {
   static void enableQuoteAcceptanceOnly(DynamicPropertyRegistry registry) {
     registry.add("sairo.billing.flat-rate-quote-acceptance-enabled", () -> true);
     registry.add("sairo.billing.launch-offer-published", () -> true);
+    registry.add("sairo.support.enterprise-lead-intake-enabled", () -> false);
   }
 
   @Test
   void publicOfferRequiresAllApprovedPricesAndDoesNotEnablePurchases() throws Exception {
     String publicOffer = "/api/public/launch-offer";
+    String compatibilityPricing = "/api/public/pricing";
+    fixtures.standardPrice("LEGACY-V", Instant.now().minusSeconds(3600));
     publish("PERSONAL", 1, 39000, 1, true, false);
     publish("PRO", 3, 59000, 1, true, false);
     mockMvc
@@ -42,6 +48,7 @@ class FlatRateQuoteIntegrationTest extends PaymentTestBase {
         .andExpect(header().string("Cache-Control", "no-store"))
         .andExpect(jsonPath("$.published").value(false))
         .andExpect(jsonPath("$.plans").isEmpty());
+    assertError(mockMvc.perform(get(compatibilityPricing)), ErrorCode.PRICE_SCHEDULE_NOT_PUBLISHED);
 
     publish("BUSINESS", 5, 79000, 1, true, false);
     var publishedOffer =
@@ -53,15 +60,68 @@ class FlatRateQuoteIntegrationTest extends PaymentTestBase {
             .andExpect(jsonPath("$.plans[1].monthlyAmountWon").value(59000))
             .andExpect(jsonPath("$.plans[2].monthlyAmountWon").value(79000))
             .andExpect(jsonPath("$.plans[2].vatIncluded").value(true))
-            .andExpect(jsonPath("$.businessMaxAvailableForInquiry").value(true))
+            .andExpect(jsonPath("$.businessMaxAvailableForInquiry").value(false))
             .andExpect(jsonPath("$.purchaseEnabled").value(false));
     publishedOffer.andExpect(jsonPath("$.plannedGeneralPromotion").doesNotExist());
+    mockMvc
+        .perform(get(compatibilityPricing))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.priceVersion").value("flat-rate-1-1-1"))
+        .andExpect(jsonPath("$.plans[0].planCode").value("SOLO"))
+        .andExpect(jsonPath("$.plans[0].baseAmount").value(39_000))
+        .andExpect(jsonPath("$.plans[1].planCode").value("TEAM"))
+        .andExpect(jsonPath("$.plans[1].baseAmount").value(59_000))
+        .andExpect(jsonPath("$.plans[1].maxMembers").value(3))
+        .andExpect(jsonPath("$.plans[2].planCode").value("TEAM"))
+        .andExpect(jsonPath("$.plans[2].baseAmount").value(79_000))
+        .andExpect(jsonPath("$.plans[2].maxMembers").value(5))
+        .andExpect(jsonPath("$.examples.length()").value(5))
+        .andExpect(jsonPath("$.provisionalPrice").value(true));
     mockMvc
         .perform(get("/api/public/launch-promotion-policy"))
         .andExpect(status().isOk())
         .andExpect(header().string("Cache-Control", "no-store"))
         .andExpect(jsonPath("$.status").value("NOT_SCHEDULED"))
         .andExpect(jsonPath("$.freeCalendarMonths").doesNotExist());
+  }
+
+  @Test
+  void unavailableEnterpriseIntakeBlocksNewDataAndPreservesExistingLookups() throws Exception {
+    String trackingKey = UUID.randomUUID().toString();
+    Long leadId =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO enterprise_lead
+              (company_name, contact_name, contact_phone, contact_email, branch_count,
+               expected_seats, migration_needed, content, tracking_key_hash, status)
+            VALUES ('Synthetic office', 'Contact', '010-0000-0000', 'lead@example.invalid',
+                    1, 3, false, 'Existing synthetic inquiry', ?, 'RECEIVED')
+            RETURNING id
+            """,
+            Long.class,
+            HmacSupport.sha256Hex(trackingKey));
+
+    assertError(
+        mockMvc.perform(
+            jsonPost(
+                "/api/enterprise-leads",
+                """
+                {"companyName":"Synthetic new office","contactName":"Contact",
+                 "contactPhone":"010-0000-0000","contactEmail":"lead@example.invalid",
+                 "branchCount":1,"expectedSeats":3,"migrationNeeded":false,
+                 "content":"Synthetic grant check","privacyNoticeAcknowledged":true}
+                """)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM enterprise_lead", Long.class))
+        .isEqualTo(1L);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM enterprise_lead_status_history", Long.class))
+        .isZero();
+    mockMvc
+        .perform(get("/api/enterprise-leads/" + leadId).header("X-Tracking-Key", trackingKey))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("RECEIVED"));
   }
 
   @Test

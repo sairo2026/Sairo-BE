@@ -16,7 +16,7 @@ import org.springframework.test.context.TestPropertySource;
 @Retention(RetentionPolicy.RUNTIME)
 @Tag("perf")
 @Import(SqlRecordingConfiguration.class)
-@SpringBootTest
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
 @TestPropertySource(
     properties = {
@@ -25,6 +25,7 @@ import org.springframework.test.context.TestPropertySource;
       "kakao.app-id=1234567",
       "sairo.migration.import-executor=sync",
       "sairo.support.scan-dispatch=manual",
+      "server.address=127.0.0.1",
       "spring.datasource.hikari.maximum-pool-size=12"
     })
 public @interface PerfTest {}

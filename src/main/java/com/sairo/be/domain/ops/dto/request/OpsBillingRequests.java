@@ -19,7 +19,8 @@ public final class OpsBillingRequests {
               description = "검토 결과",
               allowableValues = {"APPROVE", "REJECT"})
           @NotBlank @Pattern(regexp = "APPROVE|REJECT") String decision,
-      @Schema(description = "검토 메모. 거절이면 필수이며 대표에게 거절 사유로 보인다") @PlainText(min = 0, max = 1000)
+      @Schema(description = "검토 메모. 거절이면 필수이며 대표에게 거절 사유로 보인다. 이름·연락처·카드 정보를 쓰지 마세요")
+          @PlainText(min = 0, max = 1000)
           String note,
       @Schema(description = "환불 사유 사건 ID. 신청에 사건 ID가 없을 때 승인에서 필수")
           @Pattern(regexp = "^[1-9][0-9]{0,17}$") String reasonEventId,

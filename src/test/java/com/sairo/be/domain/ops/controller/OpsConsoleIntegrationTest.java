@@ -278,6 +278,14 @@ class OpsConsoleIntegrationTest extends OpsConsoleTestBase {
 
     assertError(
         post(
+            path, "{\"reason\":\"탈취 의심\",\"scope\":\"ALL_SESSIONS\"," + review + "}", adminSession),
+        ErrorCode.STEP_UP_REQUIRED);
+    assertThat(sessions.exists(first)).isTrue();
+    assertThat(sessions.exists(second)).isTrue();
+    stepUp(adminSession);
+
+    assertError(
+        post(
             path,
             "{\"reason\":\"탈취 의심\",\"scope\":\"SPECIFIC_SESSION\"," + review + "}",
             adminSession),
@@ -293,7 +301,8 @@ class OpsConsoleIntegrationTest extends OpsConsoleTestBase {
     assertError(
         post(
             path,
-            "{\"reason\":\"탈취 의심\",\"scope\":\"ALL_SESSIONS\",\"reviewAt\":\"2020-01-01T00:00:00Z\"}",
+            "{\"reason\":\"탈취"
+                + " 의심\",\"scope\":\"ALL_SESSIONS\",\"reviewAt\":\"2020-01-01T00:00:00Z\"}",
             adminSession),
         ErrorCode.INVALID_REQUEST);
     assertError(

@@ -120,6 +120,12 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
 
     String key = created.get("trackingKey").asString();
     assertThat(key).hasSize(43);
+    assertThat(created.get("version").asLong())
+        .isEqualTo(
+            jdbcTemplate.queryForObject(
+                "SELECT version FROM enterprise_lead WHERE id = ?",
+                Long.class,
+                created.get("leadId").asLong()));
     String stored =
         jdbcTemplate.queryForObject("SELECT tracking_key_hash FROM enterprise_lead", String.class);
     assertThat(stored).isEqualTo(HmacSupport.sha256Hex(key)).isNotEqualTo(key);
@@ -135,6 +141,19 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
                     + " FROM enterprise_lead_status_history",
                 String.class))
         .isEqualTo("RECEIVED:CUSTOMER:RECEIVED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT privacy_notice_code || ':' || privacy_notice_version || ':'"
+                    + " || privacy_notice_sha256 FROM enterprise_lead",
+                String.class))
+        .isEqualTo(
+            "ENTERPRISE_LEAD_NOTICE:1:"
+                + com.sairo.be.domain.support.service.EnterpriseLeadNotice.SHA256);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT privacy_notice_acknowledged_at IS NOT NULL FROM enterprise_lead",
+                Boolean.class))
+        .isTrue();
   }
 
   @Test

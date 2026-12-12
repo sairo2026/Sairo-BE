@@ -12,6 +12,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Duration;
@@ -124,7 +125,11 @@ public class VisitContactRecordService {
     if (coordination.getStatus() == CoordinationStatus.CANCELLED) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    if (propertyId != null && !repository.isCandidate(coordinationId, propertyId)) {
+    if (principal.role() == StaffRole.DEPUTY && (outside || consentMethod != null)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+    if (propertyId != null
+        && !repository.isCandidate(coordinationId, propertyId, principal.officeId())) {
       throw CustomerInput.invalid("propertyId", FieldErrorCode.INVALID_VALUE, "이 조율의 후보 매물이 아닙니다.");
     }
     Row saved =

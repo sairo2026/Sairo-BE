@@ -337,12 +337,9 @@ public class ImportRowResultService {
       return false;
     }
     char first = text.charAt(0);
-    if (first == '=' || first == '@' || first == '\t' || first == '\r') {
-      return true;
+    if ((first == '+' || first == '-') && PLAIN_NUMBER.matcher(text).matches()) {
+      return false;
     }
-    if (first == '+' || first == '-') {
-      return !PLAIN_NUMBER.matcher(text).matches();
-    }
-    return false;
+    return ExportGenerationService.startsLikeFormula(text);
   }
 }

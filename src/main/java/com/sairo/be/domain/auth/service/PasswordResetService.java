@@ -7,6 +7,7 @@ import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.domain.auth.repository.PasswordResetTokenRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.security.SessionTerminator;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.HmacSupport;
@@ -14,12 +15,14 @@ import com.sairo.be.global.support.RequestRateLimiter;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
 @Service
+@Slf4j
 public class PasswordResetService {
 
   private final AppUserRepository appUserRepository;
@@ -65,7 +68,14 @@ public class PasswordResetService {
     rateLimiter.hit(AuthRateLimits.PASSWORD_RESET_INTERVAL, email);
     rateLimiter.hit(AuthRateLimits.PASSWORD_RESET_HOURLY, email);
     Optional<String> token = tokenIssuer.issueToken(email);
-    token.ifPresent(value -> mailComposer.sendPasswordResetLink(email, value));
+    token.ifPresent(
+        value -> {
+          try {
+            mailComposer.sendPasswordResetLink(email, value);
+          } catch (MailDeliveryException e) {
+            log.warn("비밀번호 재설정 메일 발송 실패 permanent={} code={}", e.isPermanent(), e.code());
+          }
+        });
     return new PasswordResetLinkResponse(true);
   }
 

@@ -16,7 +16,7 @@ public final class InputRules {
   public static final int CUSTOM_FIELD_NAME_MAX = 50;
   public static final int WORK_MEMO_MAX = 2_000;
 
-  private static final Pattern HTML_MARKUP = Pattern.compile("<\\s*[/!?]?\\s*[a-zA-Z]|<\\s*[/!?]");
+  private static final Pattern HTML_MARKUP = Pattern.compile("<\\s*+[/!?a-zA-Z]");
   private static final int AREA_MAX_SCALE = 2;
 
   private InputRules() {}

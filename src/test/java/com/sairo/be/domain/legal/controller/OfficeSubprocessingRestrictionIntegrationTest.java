@@ -1,0 +1,330 @@
+package com.sairo.be.domain.legal.controller;
+
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.TestData;
+import jakarta.servlet.http.Cookie;
+import java.time.LocalDate;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+@IntegrationTest
+class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationTestBase {
+
+  private static final String URL = "/api/offices/current/subprocessing-consent";
+
+  @DynamicPropertySource
+  static void restrictionPolicy(DynamicPropertyRegistry registry) {
+    LocalDate today = LocalDate.now();
+    registry.add("sairo.privacy.subprocessing-consent.enabled", () -> true);
+    registry.add(
+        "sairo.privacy.subprocessing-consent.post-grace-policy",
+        () -> "RESTRICT_NEW_CUSTOMER_DATA_WRITES");
+    registry.add(
+        "sairo.privacy.subprocessing-consent.effective-on", () -> today.minusDays(10).toString());
+    registry.add(
+        "sairo.privacy.subprocessing-consent.grace-ends-on", () -> today.plusDays(20).toString());
+  }
+
+  @BeforeEach
+  void publishDocuments() {
+    long operatorId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO operator_account (kakao_provider_key, name, status, mfa_enabled,"
+                + " totp_secret_encrypted) VALUES ('restrict-op', '운영자', 'ACTIVE', true, 'x')"
+                + " RETURNING id",
+            Long.class);
+    for (String docType : new String[] {"PROCESSING_OUTSOURCING", "SUBPROCESSORS"}) {
+      jdbcTemplate.update(
+          "INSERT INTO policy_document (doc_type, version, status, body, change_summary,"
+              + " requires_consent, effective_at, published_at, created_by_operator_id,"
+              + " reviewed_by_operator_id, published_by_operator_id) VALUES (?, '2.0',"
+              + " 'PUBLISHED', ?, '요약', true, now() - interval '2 hours', now(), ?, ?, ?)",
+          docType,
+          docType + " 2.0 본문",
+          operatorId,
+          operatorId,
+          operatorId);
+    }
+  }
+
+  private static String consent(String purposes) {
+    return "{\"noticeVersion\":\"2.0\",\"providerListVersion\":\"2.0\",\"copyVersion\":\""
+        + com.sairo.be.domain.legal.service.SubprocessingConsentCopy.VERSION
+        + "\",\"purposeCodes\":"
+        + purposes
+        + "}";
+  }
+
+  private void createCustomerRaw(Cookie cookie, long managerId, int expected) throws Exception {
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/customers", customerBody("제한 시험", "010-7777-0001", managerId, ""), cookie))
+        .andExpect(status().is(expected));
+  }
+
+  private TestData.Staff approvedStaff(String reviewedAtSql) {
+    var staff = newStaff(OfficeMembershipRole.OWNER);
+    insertRegistration(staff, "APPROVED", reviewedAtSql);
+    return staff;
+  }
+
+  private void insertRegistration(TestData.Staff staff, String status, String reviewedAtSql) {
+    jdbcTemplate.update(
+        "INSERT INTO office_registration (applicant_user_id, status, entity_type,"
+            + " registration_authority, real_estate_license_number, business_registration_number,"
+            + " requested_office_name, requested_representative_name,"
+            + " requested_representative_phone, requested_address,"
+            + " applicant_registration_relation, resulting_office_id, reviewed_at)"
+            + " VALUES (?, ?, 'INDIVIDUAL', '서울', ?, '1234567890', '사무소', '홍대표',"
+            + " '010-0000-0000', '서울', '대표', ?, "
+            + reviewedAtSql
+            + ")",
+        staff.user().getId(),
+        status,
+        "LIC-" + staff.office().getId(),
+        staff.office().getId());
+  }
+
+  private void assertRestricted(TestData.Staff staff, boolean restricted) throws Exception {
+    mockMvc
+        .perform(authedGet(URL, cookieOf(staff)))
+        .andExpect(jsonPath("$.restricted").value(restricted));
+  }
+
+  @Test
+  void 시행_전에_등록했어도_시행_뒤_승인됐으면_신규로_보아_제한한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    jdbcTemplate.update(
+        "UPDATE office SET created_at = now() - interval '200 days' WHERE id = ?",
+        owner.office().getId());
+    insertRegistration(owner, "APPROVED", "now() - interval '2 days'");
+
+    assertRestricted(owner, true);
+    createCustomerRaw(cookieOf(owner), owner.membership().getId(), 403);
+  }
+
+  @Test
+  void 시행_전에_승인된_사무소는_등록이_최근이어도_유예를_따른다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    insertRegistration(owner, "APPROVED", "now() - interval '100 days'");
+
+    assertRestricted(owner, false);
+    createCustomerRaw(cookieOf(owner), owner.membership().getId(), 201);
+  }
+
+  @Test
+  void 승인_기록이_없는_사무소는_신규로_보지_않고_유예를_따른다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+
+    assertRestricted(owner, false);
+    createCustomerRaw(cookieOf(owner), owner.membership().getId(), 201);
+  }
+
+  @Test
+  void 시행일_뒤_승인된_신규_사무소는_동의_전까지_고객_쓰기가_403이고_조회와_동의_화면은_열려_있다() throws Exception {
+    var owner = approvedStaff("now()");
+    Cookie cookie = cookieOf(owner);
+    long managerId = owner.membership().getId();
+
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/customers", customerBody("제한 시험", "010-7777-0001", managerId, ""), cookie)),
+        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+    mockMvc.perform(authedGet("/api/customers", cookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(authedGet(URL, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.restricted").value(true))
+        .andExpect(jsonPath("$.effectiveOn").value(LocalDate.now().minusDays(10).toString()));
+
+    mockMvc
+        .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookie))
+        .andExpect(status().isOk());
+    createCustomerRaw(cookie, managerId, 201);
+    mockMvc.perform(authedGet(URL, cookie)).andExpect(jsonPath("$.restricted").value(false));
+  }
+
+  @Test
+  void 경로를_바꿔도_제한을_우회하지_못한다() throws Exception {
+    var owner = approvedStaff("now()");
+    Cookie cookie = cookieOf(owner);
+    String body = customerBody("제한 시험", "010-7777-0009", owner.membership().getId(), "");
+    long before = jdbcTemplate.queryForObject("SELECT count(*) FROM customer", Long.class);
+
+    for (String path :
+        new String[] {
+          "/api/customers/", "/API/customers", "/api/Customers", "/api/customers;x=1"
+        }) {
+      int code =
+          mockMvc.perform(jsonPostAs(path, body, cookie)).andReturn().getResponse().getStatus();
+      assertThat(code).isBetween(400, 499);
+    }
+
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM customer", Long.class))
+        .isEqualTo(before);
+  }
+
+  @Test
+  void 이행_기간_안의_기존_사무소는_동의_없이도_쓸_수_있고_필수_철회는_즉시_제한한다() throws Exception {
+    var owner = approvedStaff("now() - interval '100 days'");
+    Cookie cookie = cookieOf(owner);
+    long managerId = owner.membership().getId();
+
+    createCustomerRaw(cookie, managerId, 201);
+
+    mockMvc
+        .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookie))
+        .andExpect(status().isOk());
+    createCustomerRaw(cookie, managerId, 201);
+
+    mockMvc
+        .perform(jsonPostAs(URL + "/withdrawals", "{\"purposeCodes\":[\"SERVICE_INFRA\"]}", cookie))
+        .andExpect(status().isOk());
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/customers", customerBody("제한 시험", "010-7777-0002", managerId, ""), cookie)),
+        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+    mockMvc.perform(authedGet("/api/customers", cookie)).andExpect(status().isOk());
+
+    mockMvc
+        .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookie))
+        .andExpect(status().isOk());
+    createCustomerRaw(cookie, managerId, 201);
+  }
+
+  @Test
+  void 다른_사무소의_동의는_이_사무소의_제한을_풀지_않는다() throws Exception {
+    var consented = approvedStaff("now()");
+    var other = approvedStaff("now()");
+    mockMvc
+        .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookieOf(consented)))
+        .andExpect(status().isOk());
+
+    createCustomerRaw(cookieOf(consented), consented.membership().getId(), 201);
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/customers",
+                customerBody("제한 시험", "010-7777-0003", other.membership().getId(), ""),
+                cookieOf(other))),
+        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+  }
+
+  private record Endpoint(String method, String path) {}
+
+  private static final java.util.List<Endpoint> RESTRICTED =
+      java.util.List.of(
+          new Endpoint("POST", "/api/customers"),
+          new Endpoint("POST", "/api/customers/1/consultations"),
+          new Endpoint("POST", "/api/customers/1/demand-conditions"),
+          new Endpoint("POST", "/api/customers/1/property-interests"),
+          new Endpoint("POST", "/api/customers/1/restore"),
+          new Endpoint("POST", "/api/properties/1/owner-occupants"),
+          new Endpoint("POST", "/api/properties/1/access-approvals"),
+          new Endpoint("PUT", "/api/properties/1/access-approvals/1/approver-conditions/proxy"),
+          new Endpoint("POST", "/api/properties/1/contracts"),
+          new Endpoint("POST", "/api/properties/1/contracts/drafts"),
+          new Endpoint("POST", "/api/contracts/1/renew"),
+          new Endpoint("POST", "/api/import-batches/1/execute"),
+          new Endpoint("POST", "/api/import-batches/1/retry-failed"),
+          new Endpoint("POST", "/api/import-support-requests"),
+          new Endpoint("POST", "/api/visit-coordinations"),
+          new Endpoint("POST", "/api/visit-coordinations/1/clone"),
+          new Endpoint("POST", "/api/visit-coordinations/1/customer-link"),
+          new Endpoint("POST", "/api/properties/1/access-approvals/1/approver-property-link"));
+
+  private static final java.util.List<Endpoint> ALLOWED =
+      java.util.List.of(
+          new Endpoint("PATCH", "/api/customers/1"),
+          new Endpoint("PATCH", "/api/customer-consultations/1"),
+          new Endpoint("PATCH", "/api/contracts/1/draft"),
+          new Endpoint("DELETE", "/api/customers/1"),
+          new Endpoint("POST", "/api/customers/merge"),
+          new Endpoint("POST", "/api/properties"),
+          new Endpoint("POST", "/api/visit-coordinations/1/customer-link/reissue"),
+          new Endpoint("DELETE", "/api/properties/1/access-approvals/1/approver-property-link"),
+          new Endpoint("POST", "/api/visit-coordinations/1/cancel"),
+          new Endpoint("POST", "/api/visit-coordinations/1/visit-requests"),
+          new Endpoint("POST", "/api/visit-coordinations/1/confirmation-deliveries"),
+          new Endpoint("POST", "/api/visit-coordinations/1/contact-records"),
+          new Endpoint("POST", "/api/contracts/1/sign"),
+          new Endpoint("POST", "/api/import-batches/1/cancel"));
+
+  private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request(
+      Endpoint endpoint, Cookie cookie) {
+    return switch (endpoint.method()) {
+      case "PUT" -> jsonPutAs(endpoint.path(), "{}", cookie, null);
+      case "PATCH" -> jsonPatchAs(endpoint.path(), "{}", cookie, 1);
+      case "DELETE" -> deleteAs(endpoint.path(), cookie);
+      default -> jsonPostAs(endpoint.path(), "{}", cookie);
+    };
+  }
+
+  private org.springframework.test.web.servlet.RequestBuilder upload(String path, Cookie cookie) {
+    var builder =
+        org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart(path)
+            .file(
+                new org.springframework.mock.web.MockMultipartFile(
+                    "file", "a.pdf", "application/pdf", new byte[] {1}))
+            .cookie(cookie)
+            .cookie(new Cookie("XSRF-TOKEN", com.sairo.be.support.AuthFlowSupport.CSRF_VALUE))
+            .header("X-XSRF-TOKEN", com.sairo.be.support.AuthFlowSupport.CSRF_VALUE);
+    return builder;
+  }
+
+  @Test
+  void 승인된_제한_목록의_쓰기만_403과_허용_업무_안내를_돌려주고_나머지는_막지_않는다() throws Exception {
+    var owner = approvedStaff("now()");
+    Cookie cookie = cookieOf(owner);
+
+    for (Endpoint endpoint : RESTRICTED) {
+      assertError(
+              mockMvc.perform(request(endpoint, cookie)), ErrorCode.SUBPROCESSING_CONSENT_REQUIRED)
+          .andExpect(jsonPath("$.consentPath").value("/api/offices/current/subprocessing-consent"))
+          .andExpect(jsonPath("$.restrictedKind").exists())
+          .andExpect(jsonPath("$.allowedTasks").isArray())
+          .andExpect(jsonPath("$.allowedTasks[?(@ == 'VIEW')]").exists());
+    }
+    for (String path :
+        new String[] {
+          "/api/contracts/1/documents",
+          "/api/contracts/1/documents/1/revision",
+          "/api/import-batches"
+        }) {
+      assertError(mockMvc.perform(upload(path, cookie)), ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+    }
+    for (Endpoint endpoint : ALLOWED) {
+      String body =
+          mockMvc.perform(request(endpoint, cookie)).andReturn().getResponse().getContentAsString();
+      assertThat(body).as(endpoint.toString()).doesNotContain("SUBPROCESSING_CONSENT_REQUIRED");
+    }
+  }
+
+  @Test
+  void 동의하면_제한_목록의_쓰기도_재위탁_제한_없이_처리한다() throws Exception {
+    var owner = approvedStaff("now()");
+    Cookie cookie = cookieOf(owner);
+    mockMvc
+        .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookie))
+        .andExpect(status().isOk());
+
+    for (Endpoint endpoint : RESTRICTED) {
+      String body =
+          mockMvc.perform(request(endpoint, cookie)).andReturn().getResponse().getContentAsString();
+      assertThat(body).as(endpoint.toString()).doesNotContain("SUBPROCESSING_CONSENT_REQUIRED");
+    }
+  }
+}

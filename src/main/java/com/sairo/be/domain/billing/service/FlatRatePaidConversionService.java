@@ -150,6 +150,7 @@ public class FlatRatePaidConversionService {
         contract.contractId(),
         PlanCode.valueOf(contract.planCode()),
         planName,
+        contract.priceRevision(),
         contract.memberLimit(),
         contract.monthlyAmountWon(),
         contract.vatAmountWon(),
@@ -235,6 +236,7 @@ public class FlatRatePaidConversionService {
         && existing.get().termsVersion().equals(request.termsVersion())) {
       return status(owner);
     }
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     Instant now = now();
     Instant chargeNotBefore = chargeNotBefore(officeId);
     if ((subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT && !paidStatus(subscription))
@@ -495,6 +497,7 @@ public class FlatRatePaidConversionService {
       UUID contractId,
       PlanCode planCode,
       String planName,
+      Integer priceRevision,
       int memberLimit,
       long monthlyAmountWon,
       long vatAmountWon,
@@ -515,6 +518,7 @@ public class FlatRatePaidConversionService {
       return new Conversion(
           enabled,
           State.NOT_AVAILABLE,
+          null,
           null,
           null,
           null,

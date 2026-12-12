@@ -28,6 +28,12 @@ public class MemberSessionRefresher {
       if (stored == null) {
         continue;
       }
+      Object current =
+          stored.getAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY);
+      if (!(current instanceof SecurityContext existing)
+          || !(existing.getAuthentication() instanceof StaffAuthentication)) {
+        continue;
+      }
       SecurityContext context = SecurityContextHolder.createEmptyContext();
       context.setAuthentication(new StaffAuthentication(principal));
       stored.setAttribute(

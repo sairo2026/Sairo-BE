@@ -1,7 +1,9 @@
 package com.sairo.be.domain.billing.service;
 
+import static com.sairo.be.global.support.TimeRules.toDisplay;
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sairo.be.domain.auth.entity.ConsentPath;
 import com.sairo.be.domain.auth.entity.TermsAgreement;
 import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
@@ -11,6 +13,7 @@ import com.sairo.be.domain.billing.entity.SubscriptionPlan;
 import com.sairo.be.domain.billing.entity.SubscriptionPurchaseConsent;
 import com.sairo.be.domain.billing.entity.SubscriptionStatus;
 import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.billing.service.FlatRateQuoteService.PlanCode;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService.Revision;
@@ -32,6 +35,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
@@ -68,6 +72,9 @@ public class LaunchPaidPromotionService {
 
   public static final String CONTRACT_STATEMENT_VERSION = "LAUNCH_PAID_PROMOTION_CONTRACT_V1";
   public static final String CONSENT_STATEMENT_VERSION = "LAUNCH_PAID_PROMOTION_CONSENT_V1";
+  public static final String CONTRACT_STATEMENT_VERSION_V2 = "LAUNCH_PAID_PROMOTION_CONTRACT_V2";
+  public static final String RENEWAL_CONSENT_STATEMENT_VERSION_V2 = "LAUNCH_RENEWAL_CONSENT_V2";
+  public static final String REFUND_TERMS_ACK_CODE = "REFUND_TERMS_ACK_V1";
   public static final String RECONSENT_STATEMENT_VERSION =
       FlatRatePaidConversionService.RECONSENT_STATEMENT_VERSION;
   private static final String CONTRACT_OPERATION =
@@ -76,6 +83,7 @@ public class LaunchPaidPromotionService {
       "POST /api/subscriptions/launch-paid-promotion/consent";
   private static final String WITHDRAW_OPERATION =
       "POST /api/subscriptions/launch-paid-promotion/withdraw";
+  static final long RENEWAL_CONSENT_DAYS = 30;
 
   private final JdbcClient jdbc;
   private final Clock clock;
@@ -94,6 +102,8 @@ public class LaunchPaidPromotionService {
   private final boolean enabled;
   private final boolean requireLiveCard;
   private final Set<Long> testOfficeIds;
+  private final boolean statementV2;
+  private BillingNoticeDispatcher noticeDispatcher;
 
   public LaunchPaidPromotionService(
       JdbcClient jdbc,
@@ -132,6 +142,45 @@ public class LaunchPaidPromotionService {
         List.of());
   }
 
+  public LaunchPaidPromotionService(
+      JdbcClient jdbc,
+      Clock clock,
+      AdvisoryLock locks,
+      OfficeClosureMembershipService memberships,
+      TermsCatalogService terms,
+      TermsAgreementRepository termsAgreements,
+      SubscriptionPurchaseConsentRepository consents,
+      BillingCustomerRepository customers,
+      BillingContextService context,
+      PaymentGatewayRouter router,
+      IdempotentRequests idempotency,
+      ObjectMapper mapper,
+      LaunchPaidPromotionPolicyService policies,
+      ConsentWithdrawals consentWithdrawals,
+      boolean enabled,
+      boolean requireLiveCard,
+      List<Long> testOfficeIds) {
+    this(
+        jdbc,
+        clock,
+        locks,
+        memberships,
+        terms,
+        termsAgreements,
+        consents,
+        customers,
+        context,
+        router,
+        idempotency,
+        mapper,
+        policies,
+        consentWithdrawals,
+        enabled,
+        requireLiveCard,
+        testOfficeIds,
+        "V1");
+  }
+
   @Autowired
   public LaunchPaidPromotionService(
       JdbcClient jdbc,
@@ -151,7 +200,10 @@ public class LaunchPaidPromotionService {
       @Value("${sairo.billing.launch-paid-promotion-enabled:false}") boolean enabled,
       @Value("#{environment.acceptsProfiles(T(org.springframework.core.env.Profiles).of('prod'))}")
           boolean requireLiveCard,
-      @Value("${sairo.billing.launch-paid-promotion-test-office-ids:}") List<Long> testOfficeIds) {
+      @Value("${sairo.billing.launch-paid-promotion-test-office-ids:}") List<Long> testOfficeIds,
+      @Value("${sairo.billing.launch-paid-promotion-statement-version:V1}")
+          String statementVersion) {
+    this.statementV2 = parseStatementVersion(statementVersion);
     this.testOfficeIds = testOfficeIds == null ? Set.of() : Set.copyOf(testOfficeIds);
     this.jdbc = jdbc;
     this.clock = clock;
@@ -173,6 +225,18 @@ public class LaunchPaidPromotionService {
 
   public boolean enabled() {
     return enabled;
+  }
+
+  private static boolean parseStatementVersion(String value) {
+    String normalized = value == null ? "" : value.trim();
+    if (normalized.isEmpty() || normalized.equals("V1")) {
+      return false;
+    }
+    if (normalized.equals("V2")) {
+      return true;
+    }
+    throw new IllegalArgumentException(
+        "sairo.billing.launch-paid-promotion-statement-version must be V1 or V2");
   }
 
   /** 전체 스위치가 꺼져 있어도 시험 사무소 목록에 있는 사무소는 대표 시험을 위해 연다. 공개 응답과 다른 사무소에는 영향이 없다. 서버가 사무소 id로만 판정한다. */
@@ -250,7 +314,8 @@ public class LaunchPaidPromotionService {
     if (request == null
         || request.planCode() == null
         || request.planCode() == PlanCode.BUSINESS_MAX
-        || !request.confirmed()) {
+        || !request.confirmed()
+        || (statementV2 && !acknowledged(request.refundTermsAcknowledged()))) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
     return idempotency.execute(
@@ -261,6 +326,10 @@ public class LaunchPaidPromotionService {
         PromotionStatus.class,
         200,
         () -> contractOnce(owner, request));
+  }
+
+  private static boolean acknowledged(Boolean value) {
+    return Boolean.TRUE.equals(value);
   }
 
   private PromotionStatus contractOnce(StaffPrincipal owner, ContractRequest request) {
@@ -282,6 +351,7 @@ public class LaunchPaidPromotionService {
       }
       return status(owner, null);
     }
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     Instant now = now();
     Snapshot snapshot = policies.snapshot(now);
     Revision revision = snapshot.revision();
@@ -332,13 +402,15 @@ public class LaunchPaidPromotionService {
                 statement_text, statement_hash, first_charge_eligible_at, confirmed_at, status,
                 promotion_policy_revision_id, promotion_discount_percent,
                 promotion_first_amount_won, promotion_first_vat_amount_won, promotion_free_months,
-                promotion_first_payment_deadline_at)
+                promotion_first_payment_deadline_at, refund_terms_ack_code,
+                refund_terms_acknowledged_at)
             SELECT :id, :office, :kind, q.id, :membership, :user, NULL, q.plan_code,
                    q.price_revision, p.member_limit, q.occupied_seats, q.total_amount_won,
                    q.vat_amount_won, p.vat_rate_bp, p.terms_code, p.terms_version,
                    p.terms_content_hash, :version, :statement, :hash, NULL, :now,
                    'AWAITING_PROMOTION_FIRST_PAYMENT', :policy, :discount, :first, :firstVat,
-                   :freeMonths, CAST(:deadline AS timestamptz)
+                   :freeMonths, CAST(:deadline AS timestamptz), CAST(:ackCode AS text),
+                   CAST(:ackAt AS timestamptz)
               FROM billing_flat_rate_quote q
               JOIN billing_flat_rate_price_version p
                 ON (p.plan_code, p.revision) = (q.plan_code, q.price_revision)
@@ -350,7 +422,7 @@ public class LaunchPaidPromotionService {
         .param("quote", quoteId)
         .param("membership", owner.membershipId())
         .param("user", owner.userId())
-        .param("version", CONTRACT_STATEMENT_VERSION)
+        .param("version", offer.statementVersion())
         .param("statement", offer.statement())
         .param("hash", offer.statementHash())
         .param("now", Timestamp.from(now))
@@ -364,6 +436,14 @@ public class LaunchPaidPromotionService {
             revision.firstPaymentDeadlineAt() == null
                 ? null
                 : Timestamp.from(revision.firstPaymentDeadlineAt()),
+            java.sql.Types.TIMESTAMP)
+        .param(
+            "ackCode",
+            acknowledged(request.refundTermsAcknowledged()) ? REFUND_TERMS_ACK_CODE : null,
+            java.sql.Types.VARCHAR)
+        .param(
+            "ackAt",
+            acknowledged(request.refundTermsAcknowledged()) ? Timestamp.from(now) : null,
             java.sql.Types.TIMESTAMP)
         .update();
     subscription.markEventRecorded(now);
@@ -496,21 +576,16 @@ public class LaunchPaidPromotionService {
     Subscription subscription = context.requireSubscription(officeId);
     locks.lockForTransaction("billing:subscription:" + subscription.getId());
     boolean reconsent = paidStatus(subscription) && contract.benefitRecorded();
+    Instant now = now();
+    boolean renewalConsentWindow = reconsent && renewalConsentWindow(contract, now);
     if (!reconsent
         && (!openFor(officeId) || subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT)) {
       throw new BusinessException(
           openFor(officeId) ? ErrorCode.INVALID_TRANSITION : ErrorCode.FEATURE_NOT_OPEN);
     }
-    Optional<PaidConsent> existing = latestConsent(contract.contractId());
-    if (existing.isPresent()
-        && current(subscription, existing.get(), contract.confirmedAt())
-        && existing.get().termsVersion().equals(request.termsVersion())) {
-      return status(owner, null);
-    }
     if (!open(officeId)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    Instant now = now();
     TermsVersionView inForce =
         terms
             .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
@@ -518,12 +593,6 @@ public class LaunchPaidPromotionService {
     if (!inForce.version().equals(request.termsVersion())
         || !termsCoverContract(inForce.version(), contract.termsVersion())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
-    }
-    String statement = consentStatement(contract, inForce.version(), reconsent);
-    if (request.monthlyAmountWon() != contract.monthlyAmountWon()
-        || request.firstPaymentAmountWon() != contract.firstPaymentAmountWon()
-        || !FlatRateContractService.sha256(statement).equals(request.statementHash())) {
-      throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
     }
     BillingCustomer customer =
         customers
@@ -533,6 +602,32 @@ public class LaunchPaidPromotionService {
     if (!chargeable(customer)) {
       throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
     }
+    boolean renewalV2 = renewalConsentWindow && statementV2;
+    if (renewalV2 && !acknowledged(request.refundTermsAcknowledged())) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    String statement =
+        renewalV2
+            ? renewalConsentStatementV2(
+                contract, inForce.version(), customer.getCardIssuer(), customer.getCardLast4())
+            : renewalConsentWindow
+                ? renewalConsentStatement(
+                    contract, inForce.version(), customer.getCardIssuer(), customer.getCardLast4())
+                : consentStatement(contract, inForce.version(), reconsent);
+    if (request.monthlyAmountWon() != contract.monthlyAmountWon()
+        || request.firstPaymentAmountWon() != contract.firstPaymentAmountWon()
+        || !FlatRateContractService.sha256(statement).equals(request.statementHash())) {
+      throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
+    }
+    Optional<PaidConsent> existing = latestConsent(contract.contractId());
+    if (existing.isPresent()
+        && current(subscription, existing.get(), contract.confirmedAt())
+        && existing.get().termsVersion().equals(request.termsVersion())
+        && (!renewalConsentWindow
+            || BillingQueryRepository.hasLaunchRenewalConsent(jdbc, contract.contractId()))) {
+      return status(owner, null);
+    }
+    VerifiedEmailRequirement.require(jdbc, owner.userId());
     int members = context.billableMembers(officeId);
     if (members > contract.memberLimit()) {
       throw new BusinessException(ErrorCode.OFFICE_SEAT_LIMIT_EXCEEDED);
@@ -571,9 +666,11 @@ public class LaunchPaidPromotionService {
             INSERT INTO billing_flat_rate_paid_consent (id, contract_id, office_id, subscription_id,
                 consented_by_membership_id, consented_by_user_id, terms_agreement_id,
                 purchase_consent_id, billing_key_environment, statement_version, statement_text,
-                statement_hash, charge_not_before, recorded_at)
+                statement_hash, charge_not_before, recorded_at, refund_terms_ack_code,
+                refund_terms_acknowledged_at)
             VALUES (:id, :contract, :office, :subscription, :membership, :user, :agreement,
-                :legacy, :environment, :version, :statement, :hash, :notBefore, :now)
+                :legacy, :environment, :version, :statement, :hash, :notBefore, :now,
+                CAST(:ackCode AS text), CAST(:ackAt AS timestamptz))
             """)
         .param("id", UUID.randomUUID())
         .param("contract", contract.contractId())
@@ -584,34 +681,80 @@ public class LaunchPaidPromotionService {
         .param("agreement", agreement.getId())
         .param("legacy", legacy.getId())
         .param("environment", customer.billingKeyProvenance().environment().name())
-        .param("version", reconsent ? RECONSENT_STATEMENT_VERSION : CONSENT_STATEMENT_VERSION)
+        .param("version", consentStatementVersion(reconsent, renewalConsentWindow))
         .param("statement", statement)
         .param("hash", FlatRateContractService.sha256(statement))
         .param("notBefore", Timestamp.from(contract.confirmedAt()))
         .param("now", Timestamp.from(now))
+        .param(
+            "ackCode",
+            acknowledged(request.refundTermsAcknowledged()) ? REFUND_TERMS_ACK_CODE : null,
+            java.sql.Types.VARCHAR)
+        .param(
+            "ackAt",
+            acknowledged(request.refundTermsAcknowledged()) ? Timestamp.from(now) : null,
+            java.sql.Types.TIMESTAMP)
         .update();
     subscription.markEventRecorded(now);
+    if (renewalConsentWindow && noticeDispatcher != null) {
+      noticeDispatcher.launchRenewalConsentRecorded(
+          officeId, contract.freePeriodEndsAt(), contract.monthlyAmountWon());
+    }
     return status(owner, null);
+  }
+
+  @Autowired(required = false)
+  void setNoticeDispatcher(BillingNoticeDispatcher noticeDispatcher) {
+    this.noticeDispatcher = noticeDispatcher;
+  }
+
+  private String consentStatementVersion(boolean reconsent, boolean renewalConsentWindow) {
+    if (renewalConsentWindow && statementV2) {
+      return RENEWAL_CONSENT_STATEMENT_VERSION_V2;
+    }
+    return reconsent ? RECONSENT_STATEMENT_VERSION : CONSENT_STATEMENT_VERSION;
   }
 
   private PromotionStatus contractStatus(long officeId, StoredContract contract, Instant now) {
     Subscription subscription = context.requireSubscription(officeId);
-    boolean cardReady = cardReady(officeId);
+    Optional<BillingCustomer> readyCard =
+        customers
+            .findByOfficeId(officeId)
+            .filter(BillingCustomer::hasBillingKey)
+            .filter(this::chargeable);
+    boolean cardReady = readyCard.isPresent();
     Optional<PaidConsent> consent = latestConsent(contract.contractId());
     boolean consentCurrent =
         consent.filter(c -> current(subscription, c, contract.confirmedAt())).isPresent();
     boolean paid = paidStatus(subscription);
     boolean reconsent = contract.benefitRecorded() && paid;
+    boolean renewalConsentWindow = reconsent && renewalConsentWindow(contract, now);
+    boolean renewalConsentRecorded =
+        reconsent && BillingQueryRepository.hasLaunchRenewalConsent(jdbc, contract.contractId());
+    if (renewalConsentWindow) {
+      consentCurrent &= renewalConsentRecorded;
+    }
     String termsVersion =
         terms
             .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
             .map(TermsVersionView::version)
             .orElse(contract.termsVersion());
-    String statement = consentStatement(contract, termsVersion, reconsent);
+    boolean renewalStatement = renewalConsentWindow && readyCard.isPresent();
+    String statement =
+        readyCard
+            .filter(card -> renewalConsentWindow)
+            .map(
+                card ->
+                    statementV2
+                        ? renewalConsentStatementV2(
+                            contract, termsVersion, card.getCardIssuer(), card.getCardLast4())
+                        : renewalConsentStatement(
+                            contract, termsVersion, card.getCardIssuer(), card.getCardLast4()))
+            .orElseGet(() -> consentStatement(contract, termsVersion, reconsent));
     ConsentView consentView =
         new ConsentView(
             termsVersion,
-            reconsent ? RECONSENT_STATEMENT_VERSION : CONSENT_STATEMENT_VERSION,
+            consentStatementVersion(reconsent, renewalStatement),
             statement,
             FlatRateContractService.sha256(statement),
             consentCurrent,
@@ -627,8 +770,16 @@ public class LaunchPaidPromotionService {
     State state;
     Reason reason = null;
     ScheduleView schedule;
-    if (contract.benefitRecorded()) {
-      schedule = ScheduleView.confirmed(contract);
+    if (contract.closedByRefund()) {
+      schedule =
+          contract.benefitRecorded()
+              ? ScheduleView.confirmed(contract, false)
+              : ScheduleView.preview(
+                  LaunchPaidPromotionSchedule.schedule(now, contract.freeMonths()));
+      state = State.NOT_AVAILABLE;
+      reason = Reason.CLOSED_BY_REFUND;
+    } else if (contract.benefitRecorded()) {
+      schedule = ScheduleView.confirmed(contract, renewalConsentRecorded);
       if (now.isBefore(contract.paidPeriodEndsAt())) {
         state = State.PAID_PERIOD;
       } else if (now.isBefore(contract.freePeriodEndsAt())) {
@@ -672,7 +823,7 @@ public class LaunchPaidPromotionService {
         consentView,
         schedule,
         cardReady,
-        reconsent && !consentCurrent,
+        reconsent && !consentCurrent && !contract.closedByRefund(),
         true);
   }
 
@@ -732,17 +883,31 @@ public class LaunchPaidPromotionService {
         LaunchPaidPromotionSchedule.firstPaymentAmount(monthly, revision.discountPercent());
     BillingChargeService.requireSupportedPgAmount(first);
     long firstVat = LaunchPaidPromotionSchedule.vatIncluded(first, price.vatRateBp());
+    Instant firstNormalChargeAt =
+        LaunchPaidPromotionSchedule.schedule(now, revision.freeMonths()).freePeriodEndsAt();
     String statement =
-        contractStatement(
-            price.planName(),
-            price.memberLimit(),
-            monthly,
-            vat,
-            revision.discountPercent(),
-            first,
-            firstVat,
-            revision.freeMonths(),
-            price.termsVersion());
+        statementV2
+            ? contractStatementV2(
+                price.planName(),
+                price.memberLimit(),
+                monthly,
+                vat,
+                revision.discountPercent(),
+                first,
+                firstVat,
+                revision.freeMonths(),
+                price.termsVersion(),
+                firstNormalChargeAt)
+            : contractStatement(
+                price.planName(),
+                price.memberLimit(),
+                monthly,
+                vat,
+                revision.discountPercent(),
+                first,
+                firstVat,
+                revision.freeMonths(),
+                price.termsVersion());
     return new Offer(
         revision.id(),
         plan,
@@ -762,7 +927,7 @@ public class LaunchPaidPromotionService {
         price.termsVersion(),
         price.termsContentHash(),
         price.termsUrl(),
-        CONTRACT_STATEMENT_VERSION,
+        statementV2 ? CONTRACT_STATEMENT_VERSION_V2 : CONTRACT_STATEMENT_VERSION,
         statement,
         FlatRateContractService.sha256(statement));
   }
@@ -850,6 +1015,7 @@ public class LaunchPaidPromotionService {
     return jdbc.sql(
             """
             SELECT c.id, c.promotion_policy_revision_id, c.confirmed_by_membership_id, c.plan_code,
+                   c.price_revision,
                    sp.display_name, c.member_limit, c.monthly_amount_won, c.vat_amount_won,
                    c.promotion_discount_percent, c.promotion_first_amount_won,
                    c.promotion_first_vat_amount_won, c.promotion_free_months, c.terms_version,
@@ -857,11 +1023,12 @@ public class LaunchPaidPromotionService {
                    b.paid_period_starts_at, b.paid_period_ends_at, b.free_period_ends_at,
                    billing_launch_paid_promotion_first_payment_deadline(c.id)
                        AS first_payment_deadline_at,
-                   w.withdrawn_at
+                   w.withdrawn_at, x.closed_at
               FROM billing_flat_rate_contract c
               JOIN billing_seat_plan sp ON sp.code = c.plan_code
               LEFT JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = c.id
               LEFT JOIN billing_launch_paid_promotion_withdrawal w ON w.contract_id = c.id
+              LEFT JOIN billing_launch_paid_promotion_refund_closure x ON x.contract_id = c.id
              WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
             """)
         .param("office", officeId)
@@ -873,6 +1040,7 @@ public class LaunchPaidPromotionService {
                     rs.getLong("confirmed_by_membership_id"),
                     rs.getString("plan_code"),
                     rs.getString("display_name"),
+                    rs.getInt("price_revision"),
                     rs.getInt("member_limit"),
                     rs.getLong("monthly_amount_won"),
                     rs.getLong("vat_amount_won"),
@@ -889,7 +1057,8 @@ public class LaunchPaidPromotionService {
                     instant(rs, "paid_period_ends_at"),
                     instant(rs, "free_period_ends_at"),
                     instant(rs, "first_payment_deadline_at"),
-                    instant(rs, "withdrawn_at")))
+                    instant(rs, "withdrawn_at"),
+                    instant(rs, "closed_at")))
         .optional();
   }
 
@@ -988,6 +1157,71 @@ public class LaunchPaidPromotionService {
       long firstVatAmountWon,
       int freeMonths,
       String termsVersion) {
+    return contractStatementWithTail(
+        planName,
+        memberLimit,
+        monthlyAmountWon,
+        vatAmountWon,
+        discountPercent,
+        firstAmountWon,
+        firstVatAmountWon,
+        freeMonths,
+        termsVersion,
+        CANCELLATION_REFUND_NOTICE);
+  }
+
+  // 미승인 후보 문구다. 설정으로 V2를 켜기 전까지 쓰이지 않는다.
+  static String contractStatementV2(
+      String planName,
+      int memberLimit,
+      long monthlyAmountWon,
+      long vatAmountWon,
+      int discountPercent,
+      long firstAmountWon,
+      long firstVatAmountWon,
+      int freeMonths,
+      String termsVersion,
+      Instant firstNormalChargeAt) {
+    String firstNormalChargeDate = displayDay(firstNormalChargeAt);
+    String added =
+        String.format(
+            Locale.KOREA,
+            "정상 월 이용료의 첫 결제 예정일은 첫 결제가 승인된 시각을 기준으로 확정되며, 지금 승인한다고 가정하면 %s입니다."
+                + " 그 전에 따로 동의하지 않으면 청구하지 않고 %s에 구독이 종료되며, 종료 후 30일 동안 자료를 조회하고 내려받을 수 있습니다."
+                + " 정상 요금 전환에 동의한 뒤에는 매월 같은 날짜에 선불로 자동 결제되고, 갱신 7일 전에 금액과 결제일을 알려 드리며,"
+                + " 요금이 오르면 새로 동의를 받습니다.",
+            firstNormalChargeDate,
+            firstNormalChargeDate);
+    return contractStatementWithTail(
+        planName,
+        memberLimit,
+        monthlyAmountWon,
+        vatAmountWon,
+        discountPercent,
+        firstAmountWon,
+        firstVatAmountWon,
+        freeMonths,
+        termsVersion,
+        added + " " + CANCELLATION_REFUND_NOTICE);
+  }
+
+  private static String displayDay(Instant instant) {
+    ZonedDateTime day = toDisplay(instant);
+    return String.format(
+        Locale.KOREA, "%d년 %d월 %d일", day.getYear(), day.getMonthValue(), day.getDayOfMonth());
+  }
+
+  private static String contractStatementWithTail(
+      String planName,
+      int memberLimit,
+      long monthlyAmountWon,
+      long vatAmountWon,
+      int discountPercent,
+      long firstAmountWon,
+      long firstVatAmountWon,
+      int freeMonths,
+      String termsVersion,
+      String tail) {
     String free =
         freeMonths == 0
             ? " 첫 유료 1개월이 끝나면 이어서"
@@ -999,7 +1233,8 @@ public class LaunchPaidPromotionService {
         Locale.KOREA,
         "%s 정액 요금제(업무 이용 정원 %d명) 출시 유료 프로모션 계약을 확정합니다. 정상 월 이용료는 %,d원(부가가치세 %,d원 포함)입니다."
             + " 첫 1개월은 정상 월 이용료에서 %d%% 할인한 %,d원(부가가치세 %,d원 포함)을 결제합니다.%s 이 계약의 정상 월 이용료"
-            + " %,d원으로 한 달 단위 자동 갱신 결제가 이어집니다. 유료 기간과 무료 기간은 첫 결제가 승인된 시각부터 한국 시간 달력의 같은 날짜로"
+            + " %,d원으로 전환됩니다. 최초 정상 요금 전환은 예정일 전 30일 이내에 따로 동의해야 월 단위로 자동 갱신됩니다."
+            + " 유료 기간과 무료 기간은 첫 결제가 승인된 시각부터 한국 시간 달력의 같은 날짜로"
             + " 계산하고, 그 날짜가 없는 달은 그달 말일로 맞춥니다. 가입비는 없습니다. 이 혜택은 중개사무소 등록 신원마다 한 번만 받을 수 있습니다."
             + " 구독 구매 약관 %s에 동의합니다. 이 확정으로 결제가 실행되지 않습니다. 이용을 시작하려면 이 확정 뒤 자동 갱신 결제에 따로 동의하고"
             + " 첫 결제를 직접 승인해야 하며, 첫 결제가 성공하기 전에는 이용이 시작되지 않고 어떤 금액도 청구되지 않습니다. %s",
@@ -1013,7 +1248,7 @@ public class LaunchPaidPromotionService {
         free,
         monthlyAmountWon,
         termsVersion,
-        CANCELLATION_REFUND_NOTICE);
+        tail);
   }
 
   static String consentStatement(StoredContract contract, String termsVersion, boolean reconsent) {
@@ -1022,8 +1257,8 @@ public class LaunchPaidPromotionService {
           Locale.KOREA,
           "%s 정액 요금제(업무 이용 정원 %d명)를 출시 유료 프로모션으로 이용 중인 사무소입니다. 대표 변경 등으로 철회된 구독 구매 동의를 다시 받습니다."
               + " 요금, 정원과 혜택 일정은 그대로이며 무료 기간이 끝난 뒤의 정상 월 이용료는 %,d원(부가가치세 %,d원 포함)입니다. 이 동의만으로"
-              + " 결제가 실행되지는 않으며, 미납액이 있으면 이 동의 후에는 등록된 카드로 다시 청구될 수 있고, 무료 기간이 끝나면 등록한 카드로 한 달"
-              + " 단위 자동 갱신 결제가 정상 월 이용료로 이어집니다. %s 구독 구매 약관 %s에 동의합니다.",
+              + " 결제가 실행되지는 않으며, 최초 정상 요금으로 전환하려면 예정일 전 30일 이내에 따로 동의해야 합니다."
+              + " %s 구독 구매 약관 %s에 동의합니다.",
           contract.planName(),
           contract.memberLimit(),
           contract.monthlyAmountWon(),
@@ -1041,9 +1276,9 @@ public class LaunchPaidPromotionService {
     return String.format(
         Locale.KOREA,
         "출시 유료 프로모션으로 %s 정액 요금제(업무 이용 정원 %d명) 자동 갱신 결제에 동의합니다. 첫 결제를 직접 승인하면 등록한 카드로 %,d원(부가가치세"
-            + " %,d원 포함, 정상 월 이용료 %,d원에서 %d%% 할인)이 결제되고 그때부터 1개월간 유료 이용이 시작됩니다.%s 정상 월 이용료 %,d원(부가가치세"
-            + " %,d원 포함)이 같은 카드로 한 달 단위 자동 갱신 결제됩니다. 이 동의만으로 결제가 실행되지는 않으며, 첫 결제가 성공하기 전에는 이용이 시작되지"
-            + " 않습니다. %s 구독 구매 약관 %s에 동의합니다.",
+            + " %,d원 포함, 정상 월 이용료 %,d원에서 %d%% 할인)이 결제되고 그때부터 1개월간 유료 이용이 시작됩니다.%s 정상 월 이용료"
+            + " %,d원(부가가치세 %,d원 포함)이 적용됩니다. 최초 정상 요금 전환은 예정일 전 30일 이내에 따로 동의해야 등록 카드로 월 단위 자동"
+            + " 갱신합니다. 이 동의만으로 결제가 실행되지는 않으며, 첫 결제가 성공하기 전에는 이용이 시작되지 않습니다. %s 구독 구매 약관 %s에 동의합니다.",
         contract.planName(),
         contract.memberLimit(),
         contract.firstPaymentAmountWon(),
@@ -1054,6 +1289,70 @@ public class LaunchPaidPromotionService {
         contract.monthlyAmountWon(),
         contract.vatAmountWon(),
         CANCELLATION_REFUND_NOTICE,
+        termsVersion);
+  }
+
+  private static boolean renewalConsentWindow(StoredContract contract, Instant now) {
+    return !now.isBefore(renewalConsentOpensAt(contract))
+        && now.isBefore(contract.freePeriodEndsAt());
+  }
+
+  private static Instant renewalConsentOpensAt(StoredContract contract) {
+    return contract.freePeriodEndsAt().minus(RENEWAL_CONSENT_DAYS, ChronoUnit.DAYS);
+  }
+
+  static String renewalConsentStatement(
+      StoredContract contract, String termsVersion, String cardIssuer, String cardLast4) {
+    return renewalConsentStatementWithTail(
+        contract, termsVersion, cardIssuer, cardLast4, CANCELLATION_REFUND_NOTICE);
+  }
+
+  // 미승인 후보 문구다. 동의 기한은 무료 기간이 끝나는 시각으로 둔다.
+  static String renewalConsentStatementV2(
+      StoredContract contract, String termsVersion, String cardIssuer, String cardLast4) {
+    ZonedDateTime deadline = toDisplay(contract.freePeriodEndsAt());
+    String endDay = displayDay(contract.freePeriodEndsAt());
+    String added =
+        String.format(
+            Locale.KOREA,
+            "동의 기한은 %d년 %d월 %d일 %02d:%02d입니다. 동의하지 않거나 기한까지 응답하지 않으면 청구하지 않고 %s에 구독이 종료되며,"
+                + " 종료 후 30일 동안 자료를 조회하고 내려받을 수 있습니다. 첫 정상 요금 결제 전에는 구독 화면에서 동의를 철회하거나 구독을"
+                + " 해지할 수 있습니다. 동의한 뒤에는 매월 %d일(그 날짜가 없는 달은 그달 말일)에 선불로 자동 결제되고 갱신 7일 전에 금액과"
+                + " 결제일을 알려 드리며, 요금이 오르면 새로 동의를 받습니다.",
+            deadline.getYear(),
+            deadline.getMonthValue(),
+            deadline.getDayOfMonth(),
+            deadline.getHour(),
+            deadline.getMinute(),
+            endDay,
+            deadline.getDayOfMonth());
+    return renewalConsentStatementWithTail(
+        contract, termsVersion, cardIssuer, cardLast4, CANCELLATION_REFUND_NOTICE + " " + added);
+  }
+
+  private static String renewalConsentStatementWithTail(
+      StoredContract contract,
+      String termsVersion,
+      String cardIssuer,
+      String cardLast4,
+      String tail) {
+    long previousAmount = contract.freeMonths() == 0 ? contract.firstPaymentAmountWon() : 0L;
+    return String.format(
+        Locale.KOREA,
+        "%s %s 정액 요금제(정원 %d명)의 최초 정상 결제 예정 시각은 %s입니다. 직전 이용료 %,d원에서 정상 월 이용료 %,d원"
+            + "(부가가치세 %,d원 포함)으로 전환됩니다. 결제 수단은 등록한 카드(%s, 끝 4자리 %s)입니다. 이 동의만으로 결제하지 않으며,"
+            + " 예정 시각부터 한 달 단위로 정상 요금으로 자동 갱신합니다. 전환하기 전에 구독을 해지하면 최초 정상 요금은 청구하지 않습니다."
+            + " %s 구독 구매 약관 %s에 동의합니다.",
+        BillingQueryRepository.LAUNCH_RENEWAL_STATEMENT_PREFIX,
+        contract.planName(),
+        contract.memberLimit(),
+        toDisplayOffset(contract.freePeriodEndsAt()),
+        previousAmount,
+        contract.monthlyAmountWon(),
+        contract.vatAmountWon(),
+        cardIssuer,
+        cardLast4,
+        tail,
         termsVersion);
   }
 
@@ -1128,7 +1427,8 @@ public class LaunchPaidPromotionService {
     SUBSCRIPTION_NOT_ELIGIBLE,
     PLAN_NOT_ELIGIBLE,
     FIRST_PAYMENT_CLOSED,
-    WITHDRAWN
+    WITHDRAWN,
+    CLOSED_BY_REFUND
   }
 
   /** 철회 주체다. 대표 요청이면 소속·사용자, 운영자 결정이면 운영자와 사유를 담는다. */
@@ -1156,6 +1456,7 @@ public class LaunchPaidPromotionService {
       long membershipId,
       String planCode,
       String planName,
+      int priceRevision,
       int memberLimit,
       long monthlyAmountWon,
       long vatAmountWon,
@@ -1172,7 +1473,12 @@ public class LaunchPaidPromotionService {
       Instant paidPeriodEndsAt,
       Instant freePeriodEndsAt,
       Instant firstPaymentDeadlineAt,
-      Instant withdrawnAt) {
+      Instant withdrawnAt,
+      Instant closedAt) {
+
+    boolean closedByRefund() {
+      return closedAt != null;
+    }
 
     boolean benefitRecorded() {
       return paidPeriodStartsAt != null;
@@ -1188,6 +1494,7 @@ public class LaunchPaidPromotionService {
           policyRevisionId,
           PlanCode.valueOf(planCode),
           planName,
+          priceRevision,
           memberLimit,
           monthlyAmountWon,
           vatAmountWon,
@@ -1219,7 +1526,8 @@ public class LaunchPaidPromotionService {
       String termsVersion,
       String termsContentHash,
       String statementHash,
-      boolean confirmed) {}
+      boolean confirmed,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean refundTermsAcknowledged) {}
 
   public record ConsentRequest(
       UUID contractId,
@@ -1227,7 +1535,8 @@ public class LaunchPaidPromotionService {
       long monthlyAmountWon,
       long firstPaymentAmountWon,
       String statementHash,
-      boolean confirmed) {}
+      boolean confirmed,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean refundTermsAcknowledged) {}
 
   public record Policy(
       String programCode,
@@ -1309,6 +1618,7 @@ public class LaunchPaidPromotionService {
       long policyRevisionId,
       PlanCode planCode,
       String planName,
+      int priceRevision,
       int memberLimit,
       long monthlyAmountWon,
       long vatAmountWon,
@@ -1344,7 +1654,10 @@ public class LaunchPaidPromotionService {
       OffsetDateTime paidPeriodStartsAt,
       OffsetDateTime paidPeriodEndsAt,
       OffsetDateTime freePeriodEndsAt,
-      OffsetDateTime normalBillingStartsAt) {
+      OffsetDateTime normalBillingStartsAt,
+      OffsetDateTime renewalConsentOpensAt,
+      OffsetDateTime renewalConsentExpiresAt,
+      boolean renewalConsentRecorded) {
 
     static ScheduleView preview(LaunchPaidPromotionSchedule.Schedule schedule) {
       return new ScheduleView(
@@ -1352,16 +1665,22 @@ public class LaunchPaidPromotionService {
           toDisplayOffset(schedule.paidPeriodStartsAt()),
           toDisplayOffset(schedule.paidPeriodEndsAt()),
           toDisplayOffset(schedule.freePeriodEndsAt()),
-          toDisplayOffset(schedule.freePeriodEndsAt()));
+          toDisplayOffset(schedule.freePeriodEndsAt()),
+          null,
+          null,
+          false);
     }
 
-    static ScheduleView confirmed(StoredContract contract) {
+    static ScheduleView confirmed(StoredContract contract, boolean renewalConsentRecorded) {
       return new ScheduleView(
           true,
           toDisplayOffset(contract.paidPeriodStartsAt()),
           toDisplayOffset(contract.paidPeriodEndsAt()),
           toDisplayOffset(contract.freePeriodEndsAt()),
-          toDisplayOffset(contract.freePeriodEndsAt()));
+          toDisplayOffset(contract.freePeriodEndsAt()),
+          toDisplayOffset(LaunchPaidPromotionService.renewalConsentOpensAt(contract)),
+          toDisplayOffset(contract.freePeriodEndsAt()),
+          renewalConsentRecorded);
     }
   }
 

@@ -120,7 +120,7 @@ class V13UpgradeTest {
 
     try (Connection conn = connect()) {
       TreeSet<String> tables = publicTables(conn);
-      assertThat(tables).hasSize(169);
+      assertThat(tables).hasSize(175);
       assertThat(tables)
           .contains(
               "visit_request",
@@ -149,7 +149,11 @@ class V13UpgradeTest {
               "billing_launch_paid_promotion_claim",
               "billing_launch_paid_promotion_benefit",
               "billing_launch_paid_promotion_withdrawal",
-              "billing_launch_paid_promotion_benefit_failure")
+              "billing_launch_paid_promotion_benefit_failure",
+              "enterprise_lead_notification",
+              "billing_launch_paid_promotion_refund_closure",
+              "billing_internal_test_office_event",
+              "billing_internal_test_annotation")
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
       assertThat(
@@ -159,9 +163,9 @@ class V13UpgradeTest {
                       + " t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND"
                       + " t.table_type = 'BASE TABLE' WHERE c.table_schema = 'public' AND"
                       + " c.table_name <> 'flyway_schema_history'"))
-          .isEqualTo(2044);
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(169);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(418);
+          .isEqualTo(2116);
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(175);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(432);
     }
   }
 
@@ -299,7 +303,7 @@ class V13UpgradeTest {
                   conn,
                   "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public'"
                       + " AND table_name = 'notification_delivery'"))
-          .isEqualTo(11);
+          .isEqualTo(14);
       assertThat(
               text(
                   conn,
@@ -366,7 +370,7 @@ class V13UpgradeTest {
     flyway("latest").migrate();
 
     try (Connection conn = connect()) {
-      assertThat(publicTables(conn)).hasSize(169);
+      assertThat(publicTables(conn)).hasSize(175);
 
       assertThat(count(conn, "SELECT count(*) FROM terms_agreement")).isEqualTo(1);
       assertThat(text(conn, "SELECT consent_path FROM terms_agreement")).isEqualTo("UNKNOWN");

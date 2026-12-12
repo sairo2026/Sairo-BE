@@ -10,4 +10,10 @@ public record TossProperties(
     Duration connectTimeout,
     Duration requestTimeout,
     Duration approvalTimeout,
-    String merchantId) {}
+    String merchantId) {
+
+  @Override
+  public String toString() {
+    return "TossProperties[***]";
+  }
+}

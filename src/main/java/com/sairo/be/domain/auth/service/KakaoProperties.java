@@ -15,6 +15,11 @@ public record KakaoProperties(
     String adminKey,
     String appId) {
 
+  @Override
+  public String toString() {
+    return "KakaoProperties[***]";
+  }
+
   public String redirectUriFor(KakaoFlow flow) {
     String specific =
         switch (flow) {

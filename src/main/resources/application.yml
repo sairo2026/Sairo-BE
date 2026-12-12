@@ -86,11 +86,22 @@ sairo:
     flat-rate-general-first-paid-enabled: ${SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED:false}
     launch-paid-promotion-enabled: ${SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED:false}
     launch-paid-promotion-test-office-ids: ${SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS:}
+    launch-paid-promotion-statement-version: ${SAIRO_BILLING_LAUNCH_PAID_PROMOTION_STATEMENT_VERSION:V1}
+    public-live-billing-enabled: ${SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED:false}
+    live-billing-test-office-ids: ${SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS:}
+    refund-subscription-end-enabled: ${SAIRO_BILLING_REFUND_SUBSCRIPTION_END_ENABLED:false}
+    internal-test-office-classifiable-ids: ${SAIRO_BILLING_INTERNAL_TEST_OFFICE_CLASSIFIABLE_IDS:}
+    launch-conversion-notice-enabled: ${SAIRO_BILLING_LAUNCH_CONVERSION_NOTICE_ENABLED:false}
+    # 확정 가격과 다른 기존 좌석 요금표 구매 경로다. 운영은 배포 스크립트가 비밀 설정(없으면 닫힘)으로 정하고 개발과 시험은 열려 있다.
+    legacy-purchase-enabled: ${SAIRO_BILLING_LEGACY_PURCHASE_ENABLED:true}
     launch-promotion-service-available-at: ${SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT:}
     key-encryption-secret: ${BILLING_KEY_ENCRYPTION_SECRET:sairo-local-dev-billing-key-encryption-do-not-use-in-prod}
   ops:
     # 거래 대사 경보를 받을 운영자 메일 주소다. 비어 있으면 메일은 보내지 않고 오류 로그와 운영 콘솔 장애 목록에만 남긴다.
     alert-email: ${SAIRO_OPS_ALERT_EMAIL:}
+  support:
+    # 도입 문의가 접수되면 알림 메일을 받을 주소다. 비어 있으면 보내지 않는다. 운영 비밀 설정으로만 지정한다.
+    lead-notify-email: ${SAIRO_SUPPORT_LEAD_NOTIFY_EMAIL:}
   bootstrap:
     operator:
       enabled: false

@@ -409,7 +409,7 @@ public class ExportGenerationService {
   private static final String FORMULA_CHARS = "=+-@\uFF1D\uFF0B\uFF0D\uFF20";
 
   /** 첫 글자가 탭·CR이거나, 앞 공백을 건너뛴 첫 글자가 반각·전각 수식 문자이면 참이다. */
-  private static boolean startsLikeFormula(String text) {
+  static boolean startsLikeFormula(String text) {
     if (text.isEmpty()) {
       return false;
     }

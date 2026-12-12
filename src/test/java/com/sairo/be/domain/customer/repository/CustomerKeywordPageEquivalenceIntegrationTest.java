@@ -1,0 +1,137 @@
+package com.sairo.be.domain.customer.repository;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.support.ListSort;
+import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import jakarta.servlet.http.Cookie;
+import java.util.Arrays;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
+
+@IntegrationTest
+class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationTestBase {
+
+  @Autowired private JdbcClient jdbcClient;
+
+  @Test
+  void 모아서_정렬하는_쪽과_색인을_따라_읽는_쪽은_같은_행_순서_총건수를_돌려준다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long member = owner.membership().getId();
+    long office = owner.office().getId();
+    for (int i = 0; i < 7; i++) {
+      createCustomer(cookie, "대상 고객" + i, "010-1000-000" + i, member);
+    }
+    long primary = createCustomer(cookie, "남는 대표", "010-2000-0000", member);
+    long mergedHit = createCustomer(cookie, "대상 병합 원본", "010-2000-0001", member);
+    long mergedDemand = createCustomer(cookie, "대상 병합 수요", "010-2000-0002", member);
+    mergeRow(primary, mergedHit, member);
+    mergeRow(primary, mergedDemand, member);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')",
+        mergedDemand);
+    long demand = createCustomer(cookie, "대상 수요", "010-3000-0000", member);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')",
+        demand);
+    long propertyId = createProperty(cookie, "연결 매물", categoryIdOf("APARTMENT"));
+    long landlord = createCustomer(cookie, "대상 집주인", "010-4000-0000", member);
+    linkOwnerOccupant(office, propertyId, landlord, "OWNER", "2024-01-01");
+    long tenant = createCustomer(cookie, "대상 세입자", "010-5000-0000", member);
+    linkOwnerOccupant(office, propertyId, tenant, "OCCUPANT", "2024-01-01");
+    long archived = createCustomer(cookie, "대상 보관", "010-6000-0000", member);
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archived);
+    createCustomer(cookieOf(other), "대상 타사무소", "010-1000-0000", other.membership().getId());
+
+    var sparse = new CustomerReadRepository(jdbcClient, 1_000_000);
+    var dense = new CustomerReadRepository(jdbcClient, 0);
+    List<ListSort> sorts =
+        Arrays.asList(null, new ListSort("c.name", true), new ListSort("c.created_at", false));
+    int nonEmpty = 0;
+    for (String keyword : List.of("대상", "병합", "0001", "10", "x10", "010", "없는검색어")) {
+      for (String role : Arrays.asList(null, "DEMAND", "OWNER", "OCCUPANT", "OTHER")) {
+        for (boolean archivedOnly : List.of(false, true)) {
+          for (ListSort sort : sorts) {
+            var filter = new CustomerReadRepository.ListFilter(keyword, role, archivedOnly, sort);
+            for (long offset : List.of(0L, 3L, 100L)) {
+              var expected = sparse.findKeywordPage(office, filter, 3, offset);
+              var actual = dense.findKeywordPage(office, filter, 3, offset);
+              String label = keyword + "/" + role + "/" + archivedOnly + "/" + sort + "/" + offset;
+              assertThat(actual.total()).as(label).isEqualTo(expected.total());
+              assertThat(actual.rows()).as(label).isEqualTo(expected.rows());
+              nonEmpty += expected.rows().isEmpty() ? 0 : 1;
+              for (long edge :
+                  List.of(expected.total() - 1, expected.total(), expected.total() + 1)) {
+                if (edge < 0) {
+                  continue;
+                }
+                var bounded =
+                    new CustomerReadRepository(jdbcClient, edge)
+                        .findKeywordPage(office, filter, 3, offset);
+                assertThat(bounded.total()).as(label + "/상한 " + edge).isEqualTo(expected.total());
+                assertThat(bounded.rows()).as(label + "/상한 " + edge).isEqualTo(expected.rows());
+              }
+            }
+          }
+        }
+      }
+    }
+    assertThat(nonEmpty).isGreaterThan(20);
+    var all = new CustomerReadRepository.ListFilter("대상", null, false, null);
+    assertThat(sparse.findKeywordPage(office, all, 25, 0).total()).isEqualTo(11);
+    var pair = new CustomerReadRepository.ListFilter("x10", null, false, null);
+    var pairPage = sparse.findKeywordPage(office, pair, 25, 0);
+    assertThat(pairPage.rows())
+        .extracting(CustomerReadRepository.ListRow::customerId)
+        .contains(primary);
+    var otherRole = new CustomerReadRepository.ListFilter("대상", "OTHER", false, null);
+    assertThat(sparse.findKeywordPage(office, otherRole, 25, 0).total()).isEqualTo(7);
+  }
+
+  @Test
+  void 두_자리_연락처_조각_색인식과_숫자_부분_문자열_식은_모든_조각에서_같은_결과를_낸다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    List<String> phones =
+        Arrays.asList(
+            "010-0012-3405",
+            "02-05-00",
+            "+82 10 9900 0011",
+            "0100000000",
+            "010-1111-1111",
+            "(031) 123-4567",
+            "9",
+            "",
+            null);
+    for (int i = 0; i < phones.size(); i++) {
+      long id = insertCustomer(office, member, "조각 시험" + i);
+      jdbcTemplate.update(
+          "UPDATE customer SET phone = ?, secondary_phone = ? WHERE id = ?",
+          phones.get(i),
+          phones.get((i + 3) % phones.size()),
+          id);
+    }
+    for (int pair = 0; pair < 100; pair++) {
+      Long mismatches =
+          jdbcTemplate.queryForObject(
+              "SELECT count(*) FROM customer WHERE (customer_phone_digit_pairs(phone) @>"
+                  + " ARRAY[CAST(? AS smallint)] OR customer_phone_digit_pairs(secondary_phone) @>"
+                  + " ARRAY[CAST(? AS smallint)]) IS DISTINCT FROM"
+                  + " (regexp_replace(coalesce(phone, ''), '\\D', '', 'g') LIKE ?"
+                  + " OR regexp_replace(coalesce(secondary_phone, ''), '\\D', '', 'g') LIKE ?)",
+              Long.class,
+              pair,
+              pair,
+              "%" + String.format("%02d", pair) + "%",
+              "%" + String.format("%02d", pair) + "%");
+      assertThat(mismatches).as("조각 " + pair).isZero();
+    }
+  }
+}

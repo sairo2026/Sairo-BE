@@ -37,6 +37,8 @@ class TossPaymentGatewayTest {
   private volatile int nextStatus = 200;
   private volatile String nextBody = "{}";
   private volatile java.util.function.UnaryOperator<String> bodyByQuery;
+  private final java.util.concurrent.ConcurrentLinkedQueue<Object[]> script =
+      new java.util.concurrent.ConcurrentLinkedQueue<>();
   private TossPaymentGateway gateway;
 
   @BeforeEach
@@ -55,13 +57,17 @@ class TossPaymentGatewayTest {
                   exchange.getRequestHeaders().getFirst("Idempotency-Key"),
                   body));
           java.util.function.UnaryOperator<String> byQuery = bodyByQuery;
+          Object[] scripted = script.poll();
+          int replyStatus = scripted == null ? nextStatus : (Integer) scripted[0];
           String reply =
-              byQuery == null
-                  ? nextBody
-                  : byQuery.apply(String.valueOf(exchange.getRequestURI().getRawQuery()));
+              scripted != null
+                  ? (String) scripted[1]
+                  : byQuery == null
+                      ? nextBody
+                      : byQuery.apply(String.valueOf(exchange.getRequestURI().getRawQuery()));
           byte[] bytes = reply.getBytes(StandardCharsets.UTF_8);
           exchange.getResponseHeaders().add("Content-Type", "application/json");
-          exchange.sendResponseHeaders(nextStatus, bytes.length == 0 ? -1 : bytes.length);
+          exchange.sendResponseHeaders(replyStatus, bytes.length == 0 ? -1 : bytes.length);
           if (bytes.length > 0) {
             exchange.getResponseBody().write(bytes);
           }
@@ -81,6 +87,10 @@ class TossPaymentGatewayTest {
         new TossProperties(
             "test_sk_fake", baseUrl, Duration.ofSeconds(1), Duration.ofSeconds(2), null, null),
         JsonMapper.builder().build());
+  }
+
+  private void thenRespond(int status, String body) {
+    script.add(new Object[] {status, body});
   }
 
   private void respond(int status, String body) {
@@ -178,7 +188,10 @@ class TossPaymentGatewayTest {
     assertThat(gateway.issueBillingKey("auth-1", "customer-key-0000000001").merchantId())
         .isEqualTo("tosspayments");
 
-    respond(200, "{\"mId\":\"tosspayments\",\"paymentKey\":\"pk_1\",\"status\":\"DONE\"}");
+    respond(
+        200,
+        "{\"mId\":\"tosspayments\",\"paymentKey\":\"pk_1\",\"status\":\"DONE\","
+            + "\"orderId\":\"order-1\",\"totalAmount\":100}");
     assertThat(
             gateway
                 .charge(new ChargeCommand("bk", "ck", "order-1", 100, "상품", "idem-1"))
@@ -186,7 +199,10 @@ class TossPaymentGatewayTest {
         .isEqualTo("tosspayments");
     assertThat(gateway.inquire("order-1").merchantId()).isEqualTo("tosspayments");
 
-    respond(200, "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\"}");
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\","
+            + "\"totalAmount\":100}");
     assertThat(gateway.inquire("order-1").merchantId()).isNull();
   }
 
@@ -225,7 +241,10 @@ class TossPaymentGatewayTest {
 
   @Test
   void 자동결제_승인은_멱등키_헤더와_주문_정보를_보낸다() {
-    respond(200, "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-000001\"}");
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-000001\","
+            + "\"totalAmount\":39900}");
 
     PaymentResult result =
         gateway.charge(
@@ -243,11 +262,113 @@ class TossPaymentGatewayTest {
   }
 
   @Test
+  void 승인_응답의_금액이나_주문번호가_요청과_다르면_성공으로_보지_않고_확인_중으로_둔다() {
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\",\"totalAmount\":1}");
+    PaymentResult charged =
+        gateway.charge(new ChargeCommand("bk", "ck", "order-1", 39_900, "상품", "idem-1"));
+    assertThat(charged.status()).isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"other\",\"totalAmount\":39900}");
+    PaymentResult otherOrder =
+        gateway.charge(new ChargeCommand("bk", "ck", "order-1", 39_900, "상품", "idem-2"));
+    assertThat(otherOrder.status()).isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\",\"totalAmount\":2}");
+    PaymentResult confirmed = gateway.confirm(new ConfirmCommand("pk_1", "order-1", 39_900));
+    assertThat(confirmed.status()).isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\",\"totalAmount\":39900}");
+    assertThat(
+            gateway
+                .charge(new ChargeCommand("bk", "ck", "order-1", 39_900, "상품", "idem-3"))
+                .status())
+        .isEqualTo(PaymentStatus.SUCCEEDED);
+    assertThat(gateway.confirm(new ConfirmCommand("pk_1", "order-1", 39_900)).status())
+        .isEqualTo(PaymentStatus.SUCCEEDED);
+  }
+
+  @Test
+  void 승인_응답에_주문번호나_금액이_없으면_확정하지_않고_확인_중으로_둔다() {
+    respond(200, "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"totalAmount\":39900}");
+    assertThat(
+            gateway
+                .charge(new ChargeCommand("bk", "ck", "order-1", 39_900, "상품", "idem-1"))
+                .status())
+        .isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(200, "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\"}");
+    assertThat(gateway.confirm(new ConfirmCommand("pk_1", "order-1", 39_900)).status())
+        .isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\","
+            + "\"totalAmount\":\"39900\"}");
+    assertThat(gateway.confirm(new ConfirmCommand("pk_1", "order-1", 39_900)).status())
+        .isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(200, "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\"}");
+    assertThat(gateway.inquire("order-1").status()).isEqualTo(PaymentStatus.VERIFYING);
+  }
+
+  @Test
+  void 주문_조회는_응답의_주문번호가_다르면_성공으로_보지_않고_금액을_알면_금액도_대조한다() {
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"other\","
+            + "\"totalAmount\":39900}");
+    assertThat(gateway.inquire("order-1", 39_900).status()).isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\","
+            + "\"totalAmount\":100}");
+    assertThat(gateway.inquire("order-1", 39_900).status()).isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\","
+            + "\"totalAmount\":39900}");
+    assertThat(gateway.inquire("order-1", 39_900).status()).isEqualTo(PaymentStatus.SUCCEEDED);
+  }
+
+  @Test
+  void 이미_처리된_결제의_확정은_조회_응답의_금액과_주문번호도_대조한다() {
+    thenRespond(409, "{\"code\":\"ALREADY_PROCESSED_PAYMENT\"}");
+    thenRespond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\","
+            + "\"totalAmount\":1}");
+    assertThat(gateway.confirm(new ConfirmCommand("pk_1", "order-1", 39_900)).status())
+        .isEqualTo(PaymentStatus.VERIFYING);
+    assertThat(last().path()).isEqualTo("/v1/payments/orders/order-1");
+
+    thenRespond(409, "{\"code\":\"ALREADY_PROCESSED_PAYMENT\"}");
+    thenRespond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\","
+            + "\"totalAmount\":39900}");
+    assertThat(gateway.confirm(new ConfirmCommand("pk_1", "order-1", 39_900)).status())
+        .isEqualTo(PaymentStatus.SUCCEEDED);
+  }
+
+  @Test
   void 승인된_카드_매출전표_링크만_결제_결과에_포함한다() {
     String receipt = "https://dashboard.tosspayments.com/sales-slip?transactionId=example";
     respond(
         200,
-        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"receipt\":{\"url\":\"" + receipt + "\"}}");
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\","
+            + "\"totalAmount\":100,\"receipt\":{\"url\":\""
+            + receipt
+            + "\"}}");
     PaymentResult approved =
         gateway.charge(new ChargeCommand("bk", "ck", "order-1", 100, "상품", "idem-1"));
     assertThat(approved.receiptUrl()).isEqualTo(receipt);
@@ -261,7 +382,8 @@ class TossPaymentGatewayTest {
             "https://dashboard.tosspayments.com/" + "a".repeat(2050))) {
       respond(
           200,
-          "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"receipt\":{\"url\":\""
+          "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\","
+              + "\"receipt\":{\"url\":\""
               + rejected
               + "\"}}");
       assertThat(gateway.inquire("order-1").receiptUrl()).isNull();
@@ -281,7 +403,10 @@ class TossPaymentGatewayTest {
     String receipt = "https://merchants.tosspayments.com/web/serve/merchant/test/receipt/1";
     respond(
         200,
-        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"receipt\":{\"url\":\"" + receipt + "\"}}");
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-1\","
+            + "\"totalAmount\":100,\"receipt\":{\"url\":\""
+            + receipt
+            + "\"}}");
 
     PaymentResult confirmed = gateway.confirm(new ConfirmCommand("pk_1", "order-1", 100));
 
@@ -300,7 +425,8 @@ class TossPaymentGatewayTest {
   }
 
   private static final String ACCESS_DENIED =
-      "{\"code\":\"API_KEY_ACCESS_DENIED\",\"message\":\"API 키 접근 정책에 의해 허용되지 않은 요청입니다. 요청 IP: 203.0.113.7\"}";
+      "{\"code\":\"API_KEY_ACCESS_DENIED\",\"message\":\"API 키 접근 정책에 의해 허용되지 않은 요청입니다. 요청 IP:"
+          + " 203.0.113.7\"}";
 
   @Test
   void API_키_접근_정책_거절은_승인에서_확정_실패가_아니라_확인_중이다() {
@@ -330,6 +456,34 @@ class TossPaymentGatewayTest {
     assertThatThrownBy(() -> gateway.issueBillingKey("auth-1", "customer-key-0000000001"))
         .isInstanceOf(PaymentGatewayUnavailableException.class)
         .hasMessage("API_KEY_ACCESS_DENIED");
+  }
+
+  @Test
+  void 빌링키_발급은_명확한_카드_거절과_발급_결과_미확인을_구분한다() {
+    respond(400, "{\"code\":\"NOT_SUPPORTED_CARD_TYPE\",\"message\":\"provider text\"}");
+    assertThatThrownBy(() -> gateway.issueBillingKey("auth-1", "customer-key-0000000001"))
+        .isInstanceOf(BillingKeyIssueException.class)
+        .hasMessage("NOT_SUPPORTED_CARD_TYPE");
+
+    respond(400, "{\"code\":\"UNLISTED_PROVIDER_CODE\",\"message\":\"provider text\"}");
+    assertThatThrownBy(() -> gateway.issueBillingKey("auth-1", "customer-key-0000000001"))
+        .isInstanceOf(BillingKeyIssueException.class)
+        .hasMessage("BILLING_KEY_ISSUE_FAILED");
+
+    respond(429, "{}");
+    assertThatThrownBy(() -> gateway.issueBillingKey("auth-1", "customer-key-0000000001"))
+        .isInstanceOf(PaymentGatewayUnavailableException.class)
+        .hasMessage("BILLING_KEY_ISSUE_UNCONFIRMED");
+
+    respond(500, "{\"code\":\"FAILED_INTERNAL_SYSTEM_PROCESSING\"}");
+    assertThatThrownBy(() -> gateway.issueBillingKey("auth-1", "customer-key-0000000001"))
+        .isInstanceOf(PaymentGatewayUnavailableException.class)
+        .hasMessage("BILLING_KEY_ISSUE_UNCONFIRMED");
+
+    respond(200, "{}");
+    assertThatThrownBy(() -> gateway.issueBillingKey("auth-1", "customer-key-0000000001"))
+        .isInstanceOf(PaymentGatewayUnavailableException.class)
+        .hasMessage("BILLING_KEY_ISSUE_UNCONFIRMED");
   }
 
   @Test
@@ -450,8 +604,8 @@ class TossPaymentGatewayTest {
     respond(
         200,
         "{\"paymentKey\":\"pk_1\",\"status\":\"PARTIAL_CANCELED\",\"totalAmount\":30000,"
-            + "\"balanceAmount\":22000,\"cancels\":[{\"cancelAmount\":3000,\"transactionKey\":\"tx_1\","
-            + "\"cancelReason\":\"사이로 구독 이용료 환불 [환불 R1-aaaaaaaa]\",\"cancelStatus\":\"DONE\"},"
+            + "\"balanceAmount\":22000,\"cancels\":[{\"cancelAmount\":3000,\"transactionKey\":\"tx_1\",\"cancelReason\":\"사이로"
+            + " 구독 이용료 환불 [환불 R1-aaaaaaaa]\",\"cancelStatus\":\"DONE\"},"
             + "{\"cancelAmount\":5000,\"transactionKey\":\"tx_2\",\"cancelStatus\":\"DONE\"}]}");
 
     TransactionSnapshot snapshot = gateway.lookup("order-000001");
@@ -483,7 +637,7 @@ class TossPaymentGatewayTest {
 
   @Test
   void 주문_조회는_상태를_결제_결과로_바꾼다() {
-    respond(200, "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\"}");
+    respond(200, "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-000001\"}");
     assertThat(gateway.inquire("order-000001").status()).isEqualTo(PaymentStatus.SUCCEEDED);
     assertThat(last().method()).isEqualTo("GET");
     assertThat(last().path()).isEqualTo("/v1/payments/orders/order-000001");
