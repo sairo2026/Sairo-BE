@@ -48,7 +48,7 @@ jobs:
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
       - name: Run quality checks, tests and package application
-        run: ./gradlew check bootJar --no-daemon -PtestMaxHeapSize=2g
+        run: bash deploy/scripts/run-ci-gradle.sh check bootJar --no-daemon -PtestMaxHeapSize=2g
 
       - name: Summarize Gradle test results
         if: always()
