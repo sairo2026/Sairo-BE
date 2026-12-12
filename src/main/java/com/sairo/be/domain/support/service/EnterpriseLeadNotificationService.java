@@ -56,7 +56,7 @@ public class EnterpriseLeadNotificationService {
             new MailMessage(
                 notice.recipient(),
                 "[사이로 도입 문의] #" + notice.leadId(),
-                "도입 문의가 접수되었습니다. 운영 콘솔에서 접수 번호 " + notice.leadId() + "를 확인해 주세요.",
+                "새 도입 문의가 접수되었습니다. 접수 번호 " + notice.leadId() + ", 운영 화면에서 확인하세요.",
                 notice.idempotencyKey()));
         jdbc.sql("UPDATE enterprise_lead_notification SET sent_at = now() WHERE lead_id = :leadId")
             .param("leadId", notice.leadId())
