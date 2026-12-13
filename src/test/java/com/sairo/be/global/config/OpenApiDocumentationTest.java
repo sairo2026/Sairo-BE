@@ -600,6 +600,8 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/properties", Set.of("200")),
           Map.entry("POST /api/properties", Set.of("201")),
           Map.entry("GET /api/properties/duplicate-check", Set.of("200")),
+          Map.entry("POST /api/properties/duplicate-check", Set.of("200")),
+          Map.entry("POST /api/addresses/search", Set.of("200")),
           Map.entry("GET /api/properties/{propertyId}", Set.of("200")),
           Map.entry("PATCH /api/properties/{propertyId}", Set.of("200")),
           Map.entry("POST /api/properties/{propertyId}/photos", Set.of("201")),

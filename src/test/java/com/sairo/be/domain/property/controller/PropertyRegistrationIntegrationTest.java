@@ -3,6 +3,7 @@ package com.sairo.be.domain.property.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -263,6 +264,19 @@ class PropertyRegistrationIntegrationTest extends PropertyIntegrationTestBase {
                 .param("address", "서울  강남구 역삼로 1")
                 .param("addressDetail", "101 호"))
         .andExpect(status().isOk())
+        .andExpect(jsonPath("$.matches.length()").value(1))
+        .andExpect(jsonPath("$.matches[0].categoryName").value("오피스텔"))
+        .andExpect(jsonPath("$.matches[0].registrationStage").value("DRAFT"));
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/properties/duplicate-check",
+                """
+                {"address":"서울  강남구 역삼로 1","addressDetail":"101 호"}
+                """,
+                cookie))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
         .andExpect(jsonPath("$.matches.length()").value(1))
         .andExpect(jsonPath("$.matches[0].categoryName").value("오피스텔"))
         .andExpect(jsonPath("$.matches[0].registrationStage").value("DRAFT"));

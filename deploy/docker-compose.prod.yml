@@ -35,6 +35,12 @@ x-api-slot: &api-slot
       format: raw
   volumes:
     - bootstrap-data:/var/sairo/bootstrap
+    - type: bind
+      source: ./public-address
+      target: /var/sairo/public-address
+      read_only: true
+      bind:
+        create_host_path: false
   depends_on:
     redis:
       condition: service_healthy
