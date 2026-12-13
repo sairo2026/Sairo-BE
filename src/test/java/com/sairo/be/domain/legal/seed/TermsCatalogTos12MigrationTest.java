@@ -53,8 +53,42 @@ class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
     assertThat(after.findInForceByCode("TOS"))
         .get()
         .extracting(TermsVersionView::version)
+        .isEqualTo("1.1");
+    assertThat(after.isAgreementCurrent("TOS", "1.2")).isFalse();
+    jdbcTemplate.update(
+        """
+        INSERT INTO system_job_run
+          (job_name, idempotency_key, status, started_at, finished_at, error_code)
+        VALUES ('terms-effective-notice', 'terms-effective-notice:TOS:1.2', 'SUCCESS',
+                  TIMESTAMPTZ '2026-12-13 18:20:00+09', TIMESTAMPTZ '2026-12-13 18:20:02+09', NULL),
+               ('terms-notice-event', 'terms-notice-event:TERMS:1.2:2026-12-13', 'SUCCESS',
+                  TIMESTAMPTZ '2026-12-13 18:20:00+09', TIMESTAMPTZ '2026-12-13 18:20:01+09',
+                  'SKIPPED')
+        """);
+    assertThat(after.findInForceByCode("TOS"))
+        .get()
+        .extracting(TermsVersionView::version)
+        .isEqualTo("1.1");
+    jdbcTemplate.update(
+        """
+        UPDATE system_job_run SET error_code = NULL, finished_at = TIMESTAMPTZ '2026-12-13 19:00:00+09'
+        WHERE idempotency_key = 'terms-notice-event:TERMS:1.2:2026-12-13'
+        """);
+    assertThat(after.findInForceByCode("TOS"))
+        .get()
+        .extracting(TermsVersionView::version)
+        .isEqualTo("1.1");
+    jdbcTemplate.update(
+        """
+        UPDATE system_job_run SET finished_at = TIMESTAMPTZ '2026-12-13 18:20:01+09'
+        WHERE idempotency_key = 'terms-notice-event:TERMS:1.2:2026-12-13'
+        """);
+    assertThat(after.findInForceByCode("TOS"))
+        .get()
+        .extracting(TermsVersionView::version)
         .isEqualTo("1.2");
     assertThat(after.isAgreementCurrent("TOS", "1.1")).isTrue();
+    assertThat(after.isAgreementCurrent("TOS", "1.2")).isTrue();
     assertThat(held.findInForceByCode("TOS"))
         .get()
         .extracting(TermsVersionView::version)
@@ -64,6 +98,7 @@ class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
         .extracting(TermsVersionView::version)
         .containsExactly("1.1");
     assertThat(held.isAgreementCurrent("TOS", "1.1")).isTrue();
+    assertThat(held.isAgreementCurrent("TOS", "1.2")).isFalse();
     assertThat(held.findVersion("TOS", "1.2")).isPresent();
     assertThat(after.findReconsentCandidates())
         .extracting(TermsVersionView::termsCode)

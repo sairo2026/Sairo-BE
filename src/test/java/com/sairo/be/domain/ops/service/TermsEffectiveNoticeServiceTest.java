@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.sairo.be.domain.billing.service.SystemJobRunService;
@@ -13,8 +14,10 @@ import com.sairo.be.domain.ops.repository.OpsContentRepository;
 import com.sairo.be.domain.ops.repository.OpsContentRepository.UpcomingTerms;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,6 +49,16 @@ class TermsEffectiveNoticeServiceTest {
 
   private static UpcomingTerms terms(String code, boolean reconsent) {
     return new UpcomingTerms(code, "1.1", EFFECTIVE, reconsent, "문구를 실제 처리에 맞게 고쳤습니다.");
+  }
+
+  @Test
+  void 사전_안내는_별도로_승인한_뒤에만_시작한다() {
+    var notices = mock(TermsEffectiveNoticeService.class);
+    var clock = Clock.fixed(EFFECTIVE.minus(Duration.ofMinutes(40)), ZoneOffset.UTC);
+    new TermsEffectiveNoticeScheduler(notices, clock, false).runTos12();
+    verifyNoInteractions(notices);
+    new TermsEffectiveNoticeScheduler(notices, clock, true).runTos12();
+    verify(notices).sendTos12Due(clock.instant());
   }
 
   @Test

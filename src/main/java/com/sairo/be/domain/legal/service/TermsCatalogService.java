@@ -4,7 +4,9 @@ import com.sairo.be.domain.legal.entity.TermsCatalog;
 import com.sairo.be.domain.legal.entity.TermsCatalogId;
 import com.sairo.be.domain.legal.entity.TermsDisplayContext;
 import com.sairo.be.domain.legal.repository.TermsCatalogRepository;
+import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -17,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @Transactional(readOnly = true)
 public class TermsCatalogService {
+  public static final Duration TOS_12_NOTICE_LEAD = Duration.ofMinutes(40);
 
   private final TermsCatalogRepository termsCatalogRepository;
   private final Clock clock;
@@ -46,12 +49,21 @@ public class TermsCatalogService {
   }
 
   private Optional<TermsCatalog> publishedVersion(TermsCatalog terms) {
-    if (!tos12PublicationEnabled
-        && "TOS".equals(terms.getTermsCode())
-        && "1.2".equals(terms.getTermsVersion())) {
-      return termsCatalogRepository.findById(new TermsCatalogId("TOS", "1.1"));
+    return publicationApproved(terms)
+        ? Optional.of(terms)
+        : termsCatalogRepository.findById(new TermsCatalogId("TOS", "1.1"));
+  }
+
+  private boolean publicationApproved(TermsCatalog terms) {
+    if (!"TOS".equals(terms.getTermsCode()) || !"1.2".equals(terms.getTermsVersion())) {
+      return true;
     }
-    return Optional.of(terms);
+    Instant effectiveAt = terms.getEffectiveAt();
+    return tos12PublicationEnabled
+        && termsCatalogRepository.tos12NoticesCompleted(
+            TimeRules.displayDate(effectiveAt).toString(),
+            effectiveAt.minus(TOS_12_NOTICE_LEAD),
+            effectiveAt);
   }
 
   public Optional<TermsVersionView> findVersion(String termsCode, String version) {
@@ -75,7 +87,9 @@ public class TermsCatalogService {
         versions.stream()
             .filter(version -> version.getTermsVersion().equals(agreedVersion))
             .findFirst();
-    if (agreed.isEmpty() || agreed.get().getEffectiveAt().isAfter(now)) {
+    if (agreed.isEmpty()
+        || agreed.get().getEffectiveAt().isAfter(now)
+        || !publicationApproved(agreed.get())) {
       return false;
     }
     Instant agreedEffectiveAt = agreed.get().getEffectiveAt();

@@ -14,6 +14,8 @@ SELECT EXISTS (
             AND content_hash = '2a9fae7a75eef01efdce8b33cc7a195fa74c92bc762c683472152ff480c5ef94'
     ) AND has_table_privilege('sairo_member_runtime', 'public.terms_catalog', 'SELECT')
       AND has_table_privilege('sairo_operator_runtime', 'public.terms_catalog', 'SELECT')
+      AND has_table_privilege('sairo_member_runtime', 'public.system_job_run', 'SELECT')
+      AND has_table_privilege('sairo_operator_runtime', 'public.system_job_run', 'SELECT')
       AND NOT has_any_column_privilege('sairo_member_runtime', 'public.terms_catalog', 'INSERT,UPDATE')
       AND NOT has_table_privilege('sairo_member_runtime', 'public.terms_catalog', 'DELETE,TRUNCATE')
       AND NOT has_table_privilege('public', 'public.terms_catalog', 'SELECT');

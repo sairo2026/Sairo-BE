@@ -1,6 +1,7 @@
 package com.sairo.be.domain.ops.service;
 
 import com.sairo.be.domain.billing.service.SystemJobRunService;
+import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.ops.repository.OpsContentRepository;
 import com.sairo.be.domain.ops.repository.OpsContentRepository.UpcomingTerms;
 import com.sairo.be.global.port.NotificationPublisher;
@@ -23,7 +24,6 @@ public class TermsEffectiveNoticeService {
   public static final String JOB_NAME = "terms-effective-notice";
   static final String KEY_PREFIX = "terms-effective-notice:";
   static final Duration LEAD = Duration.ofDays(14);
-  private static final Duration TOS_12_NOTICE_LEAD = Duration.ofMinutes(40);
   static final String PURCHASE_TERMS_CODE = "SUBSCRIPTION_PURCHASE";
 
   private final OpsContentRepository repository;
@@ -51,7 +51,8 @@ public class TermsEffectiveNoticeService {
     for (UpcomingTerms terms : repository.upcomingTerms(now, now.plus(LEAD))) {
       boolean tos12 = "TOS".equals(terms.termsCode()) && "1.2".equals(terms.termsVersion());
       if (tos12 != tos12Only
-          || (tos12 && now.isBefore(terms.effectiveAt().minus(TOS_12_NOTICE_LEAD)))) {
+          || (tos12
+              && now.isBefore(terms.effectiveAt().minus(TermsCatalogService.TOS_12_NOTICE_LEAD)))) {
         continue;
       }
       jobRunService.runOnce(
