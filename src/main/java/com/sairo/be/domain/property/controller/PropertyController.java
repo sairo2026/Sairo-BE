@@ -23,8 +23,10 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.math.BigDecimal;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -67,7 +69,8 @@ public class PropertyController {
   @Operation(
       summary = "매물 목록",
       description =
-          "키워드, 카테고리, 거래유형, 가격·면적 범위, 담당자, 등록 단계, 보관 여부로 거르고 sort(updatedAt, name, createdAt 뒤에 ,asc 또는 ,desc)로 정렬한다.")
+          "키워드, 카테고리, 거래유형, 가격·면적 범위, 담당자, 등록 단계, 보관 여부로 거르고 sort(updatedAt, name, createdAt 뒤에"
+              + " ,asc 또는 ,desc)로 정렬한다.")
   @GetMapping
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public PageResponse<PropertyListItemResponse> list(
@@ -119,14 +122,31 @@ public class PropertyController {
     return commandService.create(principal, body, idempotencyKey);
   }
 
-  @Operation(summary = "등록 전 유사 주소 매물 조회", description = "같은 사무소의 보관되지 않은 매물 중 같은 주소를 찾는다.")
+  @Operation(summary = "등록 전 유사 주소 매물 조회", deprecated = true)
   @GetMapping("/duplicate-check")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
-  public PropertyDuplicateCheckResponse duplicateCheck(
+  public ResponseEntity<PropertyDuplicateCheckResponse> duplicateCheck(
       @RequestParam String address,
       @RequestParam(required = false) String addressDetail,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return queryService.duplicateCheck(principal, address, addressDetail);
+    return duplicateMatches(principal, address, addressDetail);
+  }
+
+  public record DuplicateCheckRequest(String address, String addressDetail) {}
+
+  @Operation(summary = "등록 전 유사 주소 매물 조회", description = "주소를 본문으로 받아 같은 사무소의 매물만 조회한다.")
+  @PostMapping("/duplicate-check")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ResponseEntity<PropertyDuplicateCheckResponse> duplicateCheck(
+      @RequestBody DuplicateCheckRequest body, @AuthenticationPrincipal StaffPrincipal principal) {
+    return duplicateMatches(principal, body.address(), body.addressDetail());
+  }
+
+  private ResponseEntity<PropertyDuplicateCheckResponse> duplicateMatches(
+      StaffPrincipal principal, String address, String addressDetail) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(queryService.duplicateCheck(principal, address, addressDetail));
   }
 
   @Operation(summary = "매물 상세")

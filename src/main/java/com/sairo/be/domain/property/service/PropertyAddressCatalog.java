@@ -1,0 +1,179 @@
+package com.sairo.be.domain.property.service;
+
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.error.FieldErrorItem;
+import com.sairo.be.global.support.RateLimitRule;
+import com.sairo.be.global.support.RequestRateLimiter;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.text.Normalizer;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Semaphore;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.stereotype.Service;
+
+@Profile("!migrate")
+@Service
+public class PropertyAddressCatalog {
+
+  private static final Logger log = LoggerFactory.getLogger(PropertyAddressCatalog.class);
+  private static final int APPLICATION_ID = 1396787538;
+  private static final int SCHEMA_VERSION = 1;
+  private static final int RESULT_LIMIT = 20;
+  private static final Pattern VALID_QUERY = Pattern.compile("[\\p{L}\\p{N} ()-]{2,100}");
+  private static final Pattern SEARCH_TERM = Pattern.compile("[\\p{L}\\p{N}]+");
+  private static final RateLimitRule SEARCH_RATE =
+      RateLimitRule.of("PROPERTY_ADDRESS_SEARCH_MEMBER", 60, Duration.ofMinutes(1));
+  private static final RedisScript<Long> COUNT_REQUEST =
+      RedisScript.of(
+          """
+          local n = redis.call('INCR', KEYS[1])
+          if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+          return n
+          """,
+          Long.class);
+  private static final String QUERY =
+      """
+      SELECT building_id, road_address, jibun_address
+      FROM address_fts
+      WHERE address_fts MATCH ?
+      ORDER BY rowid
+      LIMIT 100
+      """;
+
+  public record Address(String roadAddress, String jibunAddress) {}
+
+  public record Result(boolean available, List<Address> items) {}
+
+  private final String jdbcUrl;
+  private final StringRedisTemplate redis;
+  private final RequestRateLimiter rateLimiter;
+  private final Semaphore searchSlots = new Semaphore(4);
+
+  public PropertyAddressCatalog(
+      @Value("${sairo.property.address-catalog-path:}") String catalogPath,
+      StringRedisTemplate redis,
+      RequestRateLimiter rateLimiter) {
+    this.redis = redis;
+    this.rateLimiter = rateLimiter;
+    this.jdbcUrl = catalogPath.isBlank() ? null : catalogUrl(Path.of(catalogPath));
+  }
+
+  public Result search(Long membershipId, String query) {
+    if (jdbcUrl == null) {
+      return unavailable();
+    }
+    String expression = matchExpression(query);
+    Long requests;
+    try {
+      requests =
+          redis.execute(
+              COUNT_REQUEST,
+              List.of(rateLimiter.bucketKey(SEARCH_RATE, membershipId.toString())),
+              Long.toString(SEARCH_RATE.window().toSeconds()));
+    } catch (DataAccessException ex) {
+      log.warn("기본 주소 검색 한도 확인 실패 ({})", ex.getClass().getSimpleName());
+      return unavailable();
+    }
+    if (requests == null) {
+      return unavailable();
+    }
+    if (requests > SEARCH_RATE.limit() || !searchSlots.tryAcquire()) {
+      throw BusinessException.rateLimited(requests > SEARCH_RATE.limit() ? 60 : 2);
+    }
+    try (var connection = DriverManager.getConnection(jdbcUrl);
+        var statement = connection.prepareStatement(QUERY)) {
+      statement.setString(1, expression);
+      Map<String, Address> matches = new LinkedHashMap<>();
+      try (var rows = statement.executeQuery()) {
+        while (matches.size() < RESULT_LIMIT && rows.next()) {
+          matches.putIfAbsent(
+              rows.getString("building_id"),
+              new Address(rows.getString("road_address"), rows.getString("jibun_address")));
+        }
+      }
+      return new Result(true, List.copyOf(matches.values()));
+    } catch (SQLException ex) {
+      log.warn("기본 주소 카탈로그 조회 실패 (SQLState {})", ex.getSQLState());
+      return unavailable();
+    } finally {
+      searchSlots.release();
+    }
+  }
+
+  private static String matchExpression(String query) {
+    String normalized = Normalizer.normalize(query, Normalizer.Form.NFKC).strip();
+    if (!VALID_QUERY.matcher(normalized).matches()
+        || normalized.codePoints().noneMatch(Character::isLetter)) {
+      throw invalidQuery();
+    }
+    List<String> terms =
+        SEARCH_TERM.matcher(normalized).results().map(match -> match.group()).toList();
+    if (terms.size() > 10) {
+      throw invalidQuery();
+    }
+    return terms.stream()
+        .map(
+            term ->
+                "\"" + term + "\"" + (term.codePoints().allMatch(Character::isDigit) ? "" : "*"))
+        .collect(Collectors.joining(" AND "));
+  }
+
+  private static BusinessException invalidQuery() {
+    return BusinessException.withFieldErrors(
+        ErrorCode.INVALID_REQUEST,
+        List.of(
+            new FieldErrorItem(
+                "query", FieldErrorCode.INVALID_VALUE, "도로명 또는 지번 기본 주소를 입력해 주세요.")));
+  }
+
+  private static Result unavailable() {
+    return new Result(false, List.of());
+  }
+
+  private static String catalogUrl(Path path) {
+    if (!path.isAbsolute() || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+      throw new IllegalStateException("기본 주소 카탈로그에 읽을 수 있는 절대 파일 경로가 필요합니다.");
+    }
+    String url = "jdbc:sqlite:" + path.toUri().toASCIIString() + "?mode=ro&immutable=1";
+    try (var connection = DriverManager.getConnection(url)) {
+      if (pragma(connection, "PRAGMA application_id") != APPLICATION_ID
+          || pragma(connection, "PRAGMA user_version") != SCHEMA_VERSION) {
+        throw new IllegalStateException("기본 주소 카탈로그의 스키마가 맞지 않습니다.");
+      }
+      try (var statement = connection.prepareStatement(QUERY)) {
+        statement.setString(1, "\"확인\"");
+        try (var rows = statement.executeQuery()) {
+          rows.next();
+        }
+      }
+      return url;
+    } catch (SQLException ex) {
+      throw new IllegalStateException("기본 주소 카탈로그를 열 수 없습니다.");
+    }
+  }
+
+  private static int pragma(Connection connection, String sql) throws SQLException {
+    try (var statement = connection.createStatement();
+        var rows = statement.executeQuery(sql)) {
+      return rows.next() ? rows.getInt(1) : 0;
+    }
+  }
+}

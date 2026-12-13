@@ -1,0 +1,79 @@
+package com.sairo.be.domain.property.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.support.RequestRateLimiter;
+import java.nio.file.Path;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
+
+class PropertyAddressCatalogTest {
+  @TempDir Path directory;
+
+  private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
+  private final RequestRateLimiter rateLimiter = mock(RequestRateLimiter.class);
+
+  @Test
+  void 도로명과_관련_지번을_같은_건물의_기본_주소로_찾는다() throws SQLException {
+    var catalog = catalog();
+    var byRoad = catalog.search(17L, "한누리대로 1811");
+    assertThat(byRoad.available()).isTrue();
+    assertThat(byRoad.items())
+        .singleElement()
+        .extracting(PropertyAddressCatalog.Address::roadAddress)
+        .isEqualTo("세종특별자치시 한누리대로 1811");
+    assertThat(catalog.search(17L, "반곡동 901").items())
+        .containsExactly(
+            new PropertyAddressCatalog.Address("세종특별자치시 한누리대로 1811", "세종특별자치시 반곡동 901"));
+    assertThat(catalog.search(17L, "한누리대로 181").items()).isEmpty();
+    assertThatThrownBy(() -> catalog.search(17L, "901")).isInstanceOf(BusinessException.class);
+  }
+
+  @Test
+  void 카탈로그가_없으면_수동_입력과_독립적으로_미제공을_돌려준다() {
+    var catalog = new PropertyAddressCatalog("", redis, rateLimiter);
+    assertThat(catalog.search(17L, "한누리대로 1811"))
+        .isEqualTo(new PropertyAddressCatalog.Result(false, java.util.List.of()));
+    verifyNoInteractions(redis, rateLimiter);
+  }
+
+  @Test
+  void 회원별_검색_한도를_지킨다() throws SQLException {
+    var catalog = catalog();
+    when(redis.execute(any(RedisScript.class), anyList(), eq("60"))).thenReturn(61L);
+    assertThatThrownBy(() -> catalog.search(17L, "한누리대로")).isInstanceOf(BusinessException.class);
+  }
+
+  private PropertyAddressCatalog catalog() throws SQLException {
+    Path file = directory.resolve("catalog.sqlite");
+    try (var db = DriverManager.getConnection("jdbc:sqlite:" + file);
+        var stmt = db.createStatement()) {
+      stmt.execute("PRAGMA application_id=1396787538");
+      stmt.execute("PRAGMA user_version=1");
+      stmt.execute(
+          "CREATE VIRTUAL TABLE address_fts USING fts5(building_id UNINDEXED, road_address,"
+              + " jibun_address)");
+      stmt.execute(
+          """
+          INSERT INTO address_fts VALUES
+            ('36110101200000200181100000', '세종특별자치시 한누리대로 1811', '세종특별자치시 반곡동 899'),
+            ('36110101200000200181100000', '세종특별자치시 한누리대로 1811', '세종특별자치시 반곡동 901')
+          """);
+    }
+    when(rateLimiter.bucketKey(any(), eq("17"))).thenReturn("synthetic-address-member");
+    when(redis.execute(any(RedisScript.class), anyList(), eq("60"))).thenReturn(1L);
+    return new PropertyAddressCatalog(file.toString(), redis, rateLimiter);
+  }
+}

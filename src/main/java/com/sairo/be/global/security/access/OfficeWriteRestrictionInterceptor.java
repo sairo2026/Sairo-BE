@@ -31,6 +31,8 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
   private static final PathPatternParser PARSER = new PathPatternParser();
 
   private static final Set<String> MUTATING_METHODS = Set.of("POST", "PUT", "PATCH", "DELETE");
+  private static final PathPattern PROPERTY_DUPLICATE_QUERY =
+      PARSER.parse("/api/properties/duplicate-check");
 
   private static final List<PathPattern> RESTRICTED_PATHS =
       List.of(
@@ -112,8 +114,12 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
   }
 
   public static boolean isRestrictedPath(String method, String path) {
-    return MUTATING_METHODS.contains(method.toUpperCase())
-        && RESTRICTED_PATHS.stream().anyMatch(p -> p.matches(PathContainer.parsePath(path)));
+    if (!MUTATING_METHODS.contains(method.toUpperCase())) {
+      return false;
+    }
+    PathContainer container = PathContainer.parsePath(path);
+    return !("POST".equalsIgnoreCase(method) && PROPERTY_DUPLICATE_QUERY.matches(container))
+        && RESTRICTED_PATHS.stream().anyMatch(p -> p.matches(container));
   }
 
   @Override
