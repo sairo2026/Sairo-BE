@@ -15,10 +15,12 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.DeskIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.support.enterprise-quote-acceptance-enabled=true")
 class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
 
   private static final String LEAD_BODY =
@@ -421,7 +423,8 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
     assertError(decide(lead.id(), 99999, "reject", lead.key(), null), ErrorCode.RESOURCE_NOT_FOUND);
     assertThat(
             jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM enterprise_quote WHERE accepted_at IS NOT NULL OR rejected_at IS NOT NULL",
+                "SELECT count(*) FROM enterprise_quote WHERE accepted_at IS NOT NULL OR rejected_at"
+                    + " IS NOT NULL",
                 Long.class))
         .isZero();
   }
