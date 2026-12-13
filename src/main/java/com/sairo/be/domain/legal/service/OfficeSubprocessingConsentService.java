@@ -194,7 +194,11 @@ public class OfficeSubprocessingConsentService {
   static boolean isEffectiveConsent(Event latest, Requirement requirement) {
     return "CONSENT".equals(latest.eventType())
         && SubprocessingConsentCopy.VERSION.equals(latest.copyVersion())
-        && requirement.matches(latest.noticeVersion(), latest.providerListVersion());
+        && requirement.matches(latest.noticeVersion(), latest.providerListVersion())
+        && requirement.notice().sha256().equals(latest.noticeSha256())
+        && requirement.providerList().sha256().equals(latest.providerListSha256())
+        && SubprocessingConsentCopy.labelSha256(SubprocessingPurpose.valueOf(latest.purposeCode()))
+            .equals(latest.copySha256());
   }
 
   private Status buildStatus(StaffPrincipal principal) {
@@ -285,9 +289,13 @@ public class OfficeSubprocessingConsentService {
   private void lock(Long officeId) {
     List<String> keys = new ArrayList<>();
     for (SubprocessingPurpose purpose : SubprocessingPurpose.values()) {
-      keys.add("privacy:subprocessing-consent:" + officeId + ":" + purpose.name());
+      keys.add(consentLockKey(officeId, purpose));
     }
     advisoryLock.lockAllForTransaction(keys);
+  }
+
+  static String consentLockKey(Long officeId, SubprocessingPurpose purpose) {
+    return "privacy:subprocessing-consent:" + officeId + ":" + purpose.name();
   }
 
   private static void requireOwner(StaffPrincipal principal) {
