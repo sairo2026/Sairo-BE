@@ -407,6 +407,7 @@ public class BillingNoticeDispatcher {
       Long officeId, Instant effectiveAt, long amount, String cardLast4) {
     Map<String, String> values = base(officeId);
     values.put("결제 예정일", format(effectiveAt));
+    values.put("무료 이용료", "0");
     values.put("금액", String.format("%,d", amount));
     values.put(
         "결제수단",

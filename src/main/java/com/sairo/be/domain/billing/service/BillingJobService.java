@@ -330,9 +330,7 @@ public class BillingJobService {
                             target.effectiveAt(),
                             target.monthlyAmountWon(),
                             customerRepository
-                                .findByOfficeId(target.officeId())
-                                .filter(customer -> customer.hasBillingKey())
-                                .map(customer -> customer.getCardLast4())
+                                .findRegisteredCardLast4(target.officeId())
                                 .orElse(null)));
               }
             });

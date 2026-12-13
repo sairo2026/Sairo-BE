@@ -6,6 +6,8 @@ import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doReturn;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -24,6 +26,7 @@ import com.sairo.be.support.fixture.PolicyFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -36,6 +39,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
 
@@ -55,6 +59,7 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
   @Autowired private TotpService totpService;
   @Autowired private TextCipher textCipher;
   @Autowired private LegalRetentionJobService retentionJobs;
+  @MockitoSpyBean private Clock clock;
 
   private record Ops(long id, String secret, Cookie cookie) {}
 
@@ -430,9 +435,24 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
             + "\",\"nextChargeAt\":\""
             + preview.get("nextChargeAt").asString()
             + "\",\"agreed\":true}";
-    mockMvc
-        .perform(jsonPost("/api/subscriptions/purchase-consent", consent, ownerCookie))
-        .andExpect(status().isOk());
+    assertError(
+        mockMvc.perform(jsonPost("/api/subscriptions/purchase-consent", consent, ownerCookie)),
+        ErrorCode.PRICE_CHANGE_NOTICE_CLOSED);
+    Instant priceEffectiveAt =
+        jdbcTemplate
+            .queryForObject(
+                "SELECT effective_at FROM pricing_change_notice WHERE id = ?",
+                OffsetDateTime.class,
+                noticeId)
+            .toInstant();
+    doReturn(priceEffectiveAt.minus(Duration.ofDays(20))).when(clock).instant();
+    try {
+      mockMvc
+          .perform(jsonPost("/api/subscriptions/purchase-consent", consent, ownerCookie))
+          .andExpect(status().isOk());
+    } finally {
+      doCallRealMethod().when(clock).instant();
+    }
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT decision FROM pricing_change_notice WHERE id = ?", String.class, noticeId))

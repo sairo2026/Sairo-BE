@@ -205,14 +205,15 @@ class LaunchConversionNoticeGuardTest {
   }
 
   @Test
-  void theNoticePathNeverTouchesInvoicesCardsOrChargesEvenWhenTheGateIsClosed() {
+  void theNoticePathReadsOnlyTheMaskedCardAndNeverTouchesInvoicesOrCharges() {
     arrangeOneEligibleNotice();
 
     jobService(guard(false, false, List.of()), true).runLaunchRenewalNotices(NOW);
 
     assertThat(noticeScheduled()).isTrue();
-    verifyNoInteractions(
-        invoiceRepository, customerRepository, chargeService, consentChecker, promotions);
+    verifyNoInteractions(invoiceRepository, chargeService, consentChecker, promotions);
+    verify(customerRepository).findRegisteredCardLast4(OFFICE_ID);
+    verifyNoMoreInteractions(customerRepository);
     verify(invoiceIssuer).launchRenewalNotices(any(), any());
     verify(invoiceIssuer).launchRenewalConsentMissing(OFFICE_ID, EFFECTIVE_AT);
     verify(subscriptionRepository).findById(SUBSCRIPTION_ID);
