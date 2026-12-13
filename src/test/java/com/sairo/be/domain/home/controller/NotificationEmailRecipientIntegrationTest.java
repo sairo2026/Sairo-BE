@@ -248,7 +248,7 @@ class NotificationEmailRecipientIntegrationTest extends AuthIntegrationTestBase 
     AppUser owner = kakaoOnlyOwner();
     Instant at = Instant.parse("2027-04-20T01:00:00Z");
 
-    dispatcher.launchRenewalConsent(office.getId(), at, 12_345L);
+    dispatcher.launchRenewalConsent(office.getId(), at, 12_345L, "1234");
     dispatcher.paymentUpcoming(office.getId(), at, 12_345L, 3, null, null);
     dispatcher.cancellationScheduled(office.getId(), at);
     dispatcher.refundApproved(office.getId(), 12_345L, "계산 근거 문구");
@@ -260,7 +260,10 @@ class NotificationEmailRecipientIntegrationTest extends AuthIntegrationTestBase 
             owner.getId());
     assertThat(messages).hasSize(4);
     assertThat(messages.get(0))
-        .isEqualTo("2027-04-20 10:00에 정상 월 요금 12,345원(VAT 포함)으로 전환하려면 구독 화면에서 동의해 주세요.");
+        .contains("2027-04-20 10:00에 무료(월 0원) 이용이 끝납니다.")
+        .contains("정상 월 요금 12,345원(VAT 포함)")
+        .contains("등록된 카드(끝 4자리 1234)")
+        .contains("철회·해지 시 구독이 종료되고 청구되지 않습니다.");
     assertThat(messages.get(1)).isEqualTo("2027-04-20 10:00에 12,345원이 결제됩니다");
     assertThat(messages.get(2)).contains("2027-04-20 10:00에 종료됩니다").contains("다음 결제부터 청구되지 않습니다");
     assertThat(messages.get(3))
