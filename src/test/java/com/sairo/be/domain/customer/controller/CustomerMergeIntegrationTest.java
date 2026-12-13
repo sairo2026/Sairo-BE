@@ -42,7 +42,9 @@ class CustomerMergeIntegrationTest extends CustomerIntegrationTestBase {
     long membership = owner.membership().getId();
     long root = createCustomer(cookie, "대표 고객", null, membership);
     long merged = createCustomer(cookie, "보기 원래 이름", null, membership);
-    createCustomer(cookie, "보기 직접 일치", null, membership);
+    for (int i = 0; i < 25; i++) {
+      createCustomer(cookie, "보기 직접 일치 " + i, null, membership);
+    }
     mockMvc
         .perform(jsonPostAs(URL, mergeBody(root, merged, 1, ""), cookie).header("If-Match", "1"))
         .andExpect(status().isOk());
@@ -51,17 +53,19 @@ class CustomerMergeIntegrationTest extends CustomerIntegrationTestBase {
       createCustomer(cookieOf(other), "보기 다른 사무소", null, other.membership().getId());
     }
 
-    var expected =
-        AuthFlowSupport.json(
-            mockMvc
-                .perform(
-                    authedGet("/api/customers", cookie)
-                        .param("keyword", "보기")
-                        .param("sort", "name,asc"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalElements").value(2))
-                .andReturn());
     for (int page = 0; page < 2; page++) {
+      var expected =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(
+                      authedGet("/api/customers", cookie)
+                          .param("keyword", "보기")
+                          .param("sort", "name,asc")
+                          .param("role", "OTHER")
+                          .param("page", Integer.toString(page)))
+                  .andExpect(status().isOk())
+                  .andExpect(jsonPath("$.totalElements").value(26))
+                  .andReturn());
       var slice =
           AuthFlowSupport.json(
               mockMvc
@@ -69,18 +73,19 @@ class CustomerMergeIntegrationTest extends CustomerIntegrationTestBase {
                       authedGet("/api/customers/slice", cookie)
                           .param("keyword", "보기")
                           .param("sort", "name,asc")
-                          .param("page", Integer.toString(page))
-                          .param("size", "1"))
+                          .param("role", "OTHER")
+                          .param("page", Integer.toString(page)))
                   .andExpect(status().isOk())
                   .andExpect(jsonPath("$.hasNext").value(page == 0))
-                  .andExpect(jsonPath("$.items.length()").value(1))
+                  .andExpect(jsonPath("$.items.length()").value(page == 0 ? 25 : 1))
                   .andReturn());
-      assertThat(slice.get("items").get(0)).isEqualTo(expected.get("items").get(page));
+      assertThat(slice.get("items")).isEqualTo(expected.get("items"));
     }
     mockMvc
-        .perform(authedGet("/api/customers/count", cookie).param("keyword", "보기"))
+        .perform(
+            authedGet("/api/customers/count", cookie).param("keyword", "보기").param("role", "OTHER"))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.totalElements").value(2));
+        .andExpect(jsonPath("$.totalElements").value(26));
   }
 
   @Test
