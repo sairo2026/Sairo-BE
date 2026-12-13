@@ -33,7 +33,7 @@ class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
             TIMESTAMPTZ '2026-12-01 00:00:00+09', 'SIGNUP', false)
         """);
     String migration =
-        new ClassPathResource("db/migration/V93__schedule_tos_1_2.sql")
+        new ClassPathResource("db/migration/V94__schedule_tos_1_2.sql")
             .getContentAsString(StandardCharsets.UTF_8);
     jdbcTemplate.execute(migration);
     jdbcTemplate.execute(migration);

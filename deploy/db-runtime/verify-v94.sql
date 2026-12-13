@@ -1,5 +1,5 @@
 SELECT EXISTS (
-        SELECT FROM public.flyway_schema_history WHERE success AND version = '93'
+        SELECT FROM public.flyway_schema_history WHERE success AND version = '94'
     ) AND EXISTS (
         SELECT FROM public.terms_catalog
         WHERE terms_code = 'TOS' AND terms_version = '1.2'
