@@ -2,6 +2,7 @@ package com.sairo.be.domain.support.mapper;
 
 import com.sairo.be.domain.support.dto.response.EnterpriseLeadCreateResponse;
 import com.sairo.be.domain.support.dto.response.EnterpriseLeadStatusResponse;
+import com.sairo.be.domain.support.dto.response.EnterpriseLeadStatusResponse.QuoteTerms;
 import com.sairo.be.domain.support.dto.response.EnterpriseQuoteDecisionResponse;
 import com.sairo.be.domain.support.entity.EnterpriseLead;
 import com.sairo.be.domain.support.entity.EnterpriseQuote;
@@ -22,7 +23,8 @@ public final class EnterpriseLeadMapper {
         EnterpriseLead.INITIAL_VERSION);
   }
 
-  public static EnterpriseLeadStatusResponse toStatus(EnterpriseLead lead, EnterpriseQuote quote) {
+  public static EnterpriseLeadStatusResponse toStatus(
+      EnterpriseLead lead, EnterpriseQuote quote, QuoteTerms terms, String termsHash) {
     return new EnterpriseLeadStatusResponse(
         lead.getId(),
         lead.getStatus().name(),
@@ -30,6 +32,9 @@ public final class EnterpriseLeadMapper {
         quote == null ? null : quote.getVersionNo(),
         quote == null ? null : quote.getAmount(),
         quote == null ? null : TimeRules.toDisplayOffset(quote.getExpiresAt()),
+        terms != null,
+        termsHash,
+        terms,
         TimeRules.toDisplayOffset(lead.getCreatedAt()),
         TimeRules.toDisplayOffset(lead.getUpdatedAt()),
         lead.getVersion());

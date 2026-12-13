@@ -1405,11 +1405,31 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         .andExpect(jsonPath("$.status").value("APPROVED"));
     assertThat(policies.effective(effective.plusSeconds(60)).orElseThrow().applicationEndsAt())
         .isEqualTo(extended);
+    String detail = OPS_POLICIES + "/" + id;
+    Cookie opsReader = sessionOf(operator("Policy reader", OperatorRole.OPS));
+    Cookie supportReader = sessionOf(operator("Support reader", OperatorRole.SUPPORT));
+    for (Cookie reader : List.of(opsReader, approverSession)) {
+      mockMvc
+          .perform(get(detail).cookie(reader))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.id").value(id))
+          .andExpect(jsonPath("$.programCode").value(PROGRAM))
+          .andExpect(jsonPath("$.action").value("EXTEND"))
+          .andExpect(jsonPath("$.status").value("APPROVED"))
+          .andExpect(jsonPath("$.approvedByOperatorId").value(approver.id()))
+          .andExpect(jsonPath("$.evidenceReference").value("POLICY-EXTEND-1"));
+    }
+    assertError(mockMvc.perform(get(detail)), ErrorCode.UNAUTHENTICATED);
+    assertError(mockMvc.perform(get(detail).cookie(supportReader)), ErrorCode.FORBIDDEN);
     mockMvc
-        .perform(get(OPS_POLICIES + "/" + id + "/issuance").cookie(approverSession))
+        .perform(get(detail + "/issuance").cookie(approverSession))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.claimed").value(0))
         .andExpect(jsonPath("$.discountTotalWon").value(0));
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
     assertThat(auditCount("LAUNCH_PAID_PROMOTION_POLICY_APPROVED")).isEqualTo(1);
     assertPostgresRejects(
         () ->

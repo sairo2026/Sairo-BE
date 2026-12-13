@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.support.entity.EnterpriseQuote;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
@@ -41,14 +42,15 @@ class EnterpriseLeadClosedIntegrationTest extends DeskIntegrationTestBase {
             """
             INSERT INTO enterprise_quote (lead_id, version_no, office_count, seat_count, amount,
               service_scope, tax_amount, delivery_due_at, payment_method, refund_terms,
-              expires_at, issued_by_operator_id)
+              expires_at, issued_by_operator_id, customer_terms_copy_version)
             VALUES (?, 1, 1, 1, 100000, '서비스 범위', 9091, current_date + 30, '계좌이체',
-              '계약 조건에 따름', now() + interval '1 day', ?)
+              '계약 조건에 따름', now() + interval '1 day', ?, ?)
             RETURNING id
             """,
             Long.class,
             leadId,
-            operatorId);
+            operatorId,
+            EnterpriseQuote.CURRENT_TERMS_COPY_VERSION);
     String leadPath = "/api/enterprise-leads/" + leadId;
     String quotePath = leadPath + "/quotes/" + quoteId;
     mockMvc
@@ -62,7 +64,10 @@ class EnterpriseLeadClosedIntegrationTest extends DeskIntegrationTestBase {
         .perform(get(leadPath).header("X-Tracking-Key", trackingKey))
         .andExpect(status().isOk())
         .andExpect(header().string("Cache-Control", "no-store"))
-        .andExpect(jsonPath("$.status").value("QUOTED"));
+        .andExpect(jsonPath("$.status").value("QUOTED"))
+        .andExpect(jsonPath("$.quoteAcceptanceOpen").value(false))
+        .andExpect(jsonPath("$.quoteTermsHash").doesNotExist())
+        .andExpect(jsonPath("$.quoteTerms").doesNotExist());
 
     assertError(
         mockMvc.perform(
@@ -77,6 +82,7 @@ class EnterpriseLeadClosedIntegrationTest extends DeskIntegrationTestBase {
                 quoteId))
         .isTrue();
     assertThat(count("enterprise_lead_status_history")).isZero();
+    assertThat(count("enterprise_quote_acceptance_evidence")).isZero();
 
     mockMvc
         .perform(

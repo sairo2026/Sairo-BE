@@ -21,6 +21,8 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class EnterpriseQuote {
 
+  public static final String CURRENT_TERMS_COPY_VERSION = "ENTERPRISE_QUOTE_ACCEPTANCE_V1";
+
   @Id
   @GeneratedValue(strategy = GenerationType.IDENTITY)
   private Long id;
@@ -54,6 +56,9 @@ public class EnterpriseQuote {
 
   @Column(name = "refund_terms", nullable = false, columnDefinition = "text", updatable = false)
   private String refundTerms;
+
+  @Column(name = "customer_terms_copy_version", length = 40, updatable = false)
+  private String customerTermsCopyVersion;
 
   @Column(name = "issued_at", nullable = false, updatable = false)
   private Instant issuedAt;
@@ -99,6 +104,7 @@ public class EnterpriseQuote {
     quote.deliveryDueAt = terms.deliveryDueAt();
     quote.paymentMethod = terms.paymentMethod();
     quote.refundTerms = terms.refundTerms();
+    quote.customerTermsCopyVersion = CURRENT_TERMS_COPY_VERSION;
     quote.issuedByOperatorId = operatorId;
     quote.issuedAt = now.truncatedTo(ChronoUnit.MICROS);
     quote.expiresAt = expiresAt.truncatedTo(ChronoUnit.MICROS);

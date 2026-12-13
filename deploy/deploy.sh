@@ -502,6 +502,10 @@ if [[ "${SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED}" == "true" && "${SAIRO_DB_RUNTIME
   echo "[deploy] guest privacy follow-ups require the separated database runtimes" >&2
   exit 1
 fi
+if [[ "${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED}" == "true" && "${SAIRO_DB_RUNTIME_SPLIT}" != "true" ]]; then
+  echo "[deploy] enterprise quote acceptance requires the separated database runtimes" >&2
+  exit 1
+fi
 if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
   MEMBER_SECRET_JSON=$(aws secretsmanager get-secret-value --region "${AWS_REGION}" \
     --secret-id sairo/db/member-runtime --query SecretString --output text)

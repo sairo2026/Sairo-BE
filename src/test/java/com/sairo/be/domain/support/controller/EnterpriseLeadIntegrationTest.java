@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.support.entity.EnterpriseQuote;
 import com.sairo.be.domain.support.service.EnterpriseLeadNotice;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.HmacSupport;
@@ -18,10 +19,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 @IntegrationTest
 @TestPropertySource(properties = "sairo.support.enterprise-quote-acceptance-enabled=true")
 class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
+
+  private static final JsonMapper JSON = JsonMapper.builder().build();
 
   private static final String LEAD_BODY =
       "{\"companyName\":\"(주)샘플부동산\",\"contactName\":\"홍길동\","
@@ -32,6 +36,7 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
           + "\",\"acknowledgedNoticeHash\":\""
           + EnterpriseLeadNotice.SHA256
           + "\"}";
+  private static final String STALE_ACK = acknowledgement(1, "0".repeat(64));
 
   private record Lead(long id, String key) {}
 
@@ -70,6 +75,35 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
     return mockMvc.perform(builder);
   }
 
+  private static String acknowledgement(int version, String hash) {
+    return """
+    {"acknowledgedQuoteVersion":%d,"acknowledgedQuoteTermsHash":"%s",
+     "confirmed":true,"refundTermsAcknowledged":true}
+    """
+        .formatted(version, hash);
+  }
+
+  private String visibleAcknowledgement(Lead lead) throws Exception {
+    JsonNode view =
+        AuthFlowSupport.json(
+            lookup(lead, lead.key())
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.quoteAcceptanceOpen").value(true))
+                .andExpect(jsonPath("$.quoteTerms.serviceScope").value("3개 지점 통합 도입"))
+                .andExpect(jsonPath("$.quoteTerms.refundTerms").value("계약 조건에 따름"))
+                .andExpect(jsonPath("$.quoteTerms.paymentMethod").value("계좌이체"))
+                .andExpect(
+                    jsonPath("$.quoteTerms.checkItems[0].code").value("SERVICE_SCOPE_CONFIRMED"))
+                .andExpect(jsonPath("$.quoteTerms.checkItems[0].text").isNotEmpty())
+                .andExpect(
+                    jsonPath("$.quoteTerms.checkItems[1].code").value("REFUND_TERMS_ACKNOWLEDGED"))
+                .andExpect(jsonPath("$.quoteTerms.checkItems[1].text").isNotEmpty())
+                .andReturn());
+    return acknowledgement(
+        view.get("quoteVersion").intValue(), view.get("quoteTermsHash").asString());
+  }
+
   private void assignedAndQuoted(Lead lead, long operatorId) {
     jdbcTemplate.update(
         "UPDATE enterprise_lead SET status = 'QUOTED', assigned_operator_id = ? WHERE id = ?",
@@ -83,16 +117,18 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
         jdbcTemplate.queryForObject(
             "INSERT INTO enterprise_quote (lead_id, version_no, office_count, seat_count, amount,"
                 + " service_scope, tax_amount, delivery_due_at, payment_method, refund_terms,"
-                + " expires_at, issued_at, issued_by_operator_id) VALUES (?, ?, 3, 12, 12000000,"
+                + " expires_at, issued_at, issued_by_operator_id, customer_terms_copy_version)"
+                + " VALUES (?, ?, 3, 12, 12000000,"
                 + " '3개 지점 통합 도입', 1090909, current_date + 30, '계좌이체', '계약 조건에 따름',"
-                + " now() + (? * interval '1 day'), now() - (? * interval '1 day'), ?)"
+                + " now() + (? * interval '1 day'), now() - (? * interval '1 day'), ?, ?)"
                 + " RETURNING id",
             Long.class,
             leadId,
             version,
             expiresInDays,
             issuedDaysAgo,
-            operatorId);
+            operatorId,
+            EnterpriseQuote.CURRENT_TERMS_COPY_VERSION);
     jdbcTemplate.update(
         "UPDATE enterprise_lead SET quote_amount = 12000000,"
             + " quote_expires_at = now() + (? * interval '1 day') WHERE id = ?",
@@ -302,16 +338,20 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
   void 조회키로_견적을_수락하면_ACCEPTED가_되고_수락_시각을_한_번_기록한다() throws Exception {
     Lead lead = quotedLead(14);
     long quoteId = quoteIds.get(lead.id());
+    String ack = visibleAcknowledgement(lead);
 
-    decide(lead.id(), quoteId, "accept", lead.key(), "{}")
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.leadId").value(lead.id()))
-        .andExpect(jsonPath("$.status").value("ACCEPTED"))
-        .andExpect(jsonPath("$.quoteId").value(quoteId))
-        .andExpect(jsonPath("$.quoteVersion").value(1))
-        .andExpect(jsonPath("$.createdAt").exists())
-        .andExpect(jsonPath("$.updatedAt").exists())
-        .andExpect(jsonPath("$.version").value(org.hamcrest.Matchers.greaterThan(1)));
+    JsonNode original =
+        AuthFlowSupport.json(
+            decide(lead.id(), quoteId, "accept", lead.key(), ack)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.leadId").value(lead.id()))
+                .andExpect(jsonPath("$.status").value("ACCEPTED"))
+                .andExpect(jsonPath("$.quoteId").value(quoteId))
+                .andExpect(jsonPath("$.quoteVersion").value(1))
+                .andExpect(jsonPath("$.createdAt").exists())
+                .andExpect(jsonPath("$.updatedAt").exists())
+                .andExpect(jsonPath("$.version").value(org.hamcrest.Matchers.greaterThan(1)))
+                .andReturn());
 
     assertThat(
             jdbcTemplate.queryForObject(
@@ -329,10 +369,44 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
                 "SELECT billing_invoice_id IS NULL FROM enterprise_quote", Boolean.class))
         .isTrue();
 
+    assertThat(
+            jdbcTemplate.queryForMap(
+                """
+                SELECT e.terms_copy_version, e.terms_hash, e.lead_decision_version,
+                       e.service_scope_confirmed, e.refund_terms_acknowledged,
+                       e.acknowledged_at = q.accepted_at AS matches_acceptance
+                FROM enterprise_quote_acceptance_evidence e
+                JOIN enterprise_quote q ON q.id = e.quote_id
+                WHERE e.quote_id = ?
+                """,
+                quoteId))
+        .containsEntry("terms_copy_version", EnterpriseQuote.CURRENT_TERMS_COPY_VERSION)
+        .containsEntry(
+            "terms_hash", JSON.readTree(ack).get("acknowledgedQuoteTermsHash").asString())
+        .containsEntry("lead_decision_version", original.get("version").longValue())
+        .containsEntry("service_scope_confirmed", true)
+        .containsEntry("refund_terms_acknowledged", true)
+        .containsEntry("matches_acceptance", true);
     assertError(
-        decide(lead.id(), quoteId, "accept", lead.key(), null), ErrorCode.INVALID_TRANSITION);
+        decide(lead.id(), quoteId, "accept", lead.key(), STALE_ACK),
+        ErrorCode.NOTICE_VERSION_CHANGED);
     assertError(
         decide(lead.id(), quoteId, "reject", lead.key(), null), ErrorCode.INVALID_TRANSITION);
+    jdbcTemplate.update(
+        """
+        UPDATE enterprise_lead SET status = 'CLOSED', closed_reason = 'OTHER',
+          closed_from_status = 'ACCEPTED', closed_at = now(), updated_at = now(), version = version + 1
+        WHERE id = ?
+        """,
+        lead.id());
+    JsonNode replay =
+        AuthFlowSupport.json(
+            decide(lead.id(), quoteId, "accept", lead.key(), ack)
+                .andExpect(status().isOk())
+                .andReturn());
+    assertThat(replay).isEqualTo(original);
+    assertThat(count("enterprise_quote_acceptance_evidence")).isEqualTo(1);
+    assertThat(count("enterprise_lead_status_history")).isEqualTo(2);
   }
 
   @Test
@@ -351,7 +425,7 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
                 Boolean.class))
         .isTrue();
     assertError(
-        decide(lead.id(), quoteId, "accept", lead.key(), null), ErrorCode.INVALID_TRANSITION);
+        decide(lead.id(), quoteId, "accept", lead.key(), STALE_ACK), ErrorCode.INVALID_TRANSITION);
   }
 
   @Test
@@ -361,7 +435,8 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
     assignedAndQuoted(lead, operatorId);
     long quoteId = insertQuote(lead.id(), 1, operatorId, 20, -1);
 
-    assertError(decide(lead.id(), quoteId, "accept", lead.key(), null), ErrorCode.QUOTE_EXPIRED);
+    assertError(
+        decide(lead.id(), quoteId, "accept", lead.key(), STALE_ACK), ErrorCode.QUOTE_EXPIRED);
     assertError(decide(lead.id(), quoteId, "reject", lead.key(), null), ErrorCode.QUOTE_EXPIRED);
     assertThat(jdbcTemplate.queryForObject("SELECT status FROM enterprise_lead", String.class))
         .isEqualTo("QUOTED");
@@ -376,9 +451,11 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
     jdbcTemplate.update("UPDATE enterprise_quote SET superseded_at = now() WHERE id = ?", first);
     long second = insertQuote(lead.id(), 2, operatorId, 0, 14);
 
-    assertError(decide(lead.id(), first, "accept", lead.key(), null), ErrorCode.QUOTE_SUPERSEDED);
+    assertError(
+        decide(lead.id(), first, "accept", lead.key(), STALE_ACK), ErrorCode.QUOTE_SUPERSEDED);
     assertError(decide(lead.id(), first, "reject", lead.key(), null), ErrorCode.QUOTE_SUPERSEDED);
-    decide(lead.id(), second, "accept", lead.key(), null).andExpect(status().isOk());
+    decide(lead.id(), second, "accept", lead.key(), visibleAcknowledgement(lead))
+        .andExpect(status().isOk());
   }
 
   @Test
@@ -389,7 +466,8 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
     long first = insertQuote(lead.id(), 1, operatorId, 3, 11);
     insertQuote(lead.id(), 2, operatorId, 0, 14);
 
-    assertError(decide(lead.id(), first, "accept", lead.key(), null), ErrorCode.QUOTE_SUPERSEDED);
+    assertError(
+        decide(lead.id(), first, "accept", lead.key(), STALE_ACK), ErrorCode.QUOTE_SUPERSEDED);
   }
 
   @Test
@@ -403,7 +481,7 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
     long quoteId = insertQuote(lead.id(), 1, operatorId, 0, 14);
 
     assertError(
-        decide(lead.id(), quoteId, "accept", lead.key(), null), ErrorCode.INVALID_TRANSITION);
+        decide(lead.id(), quoteId, "accept", lead.key(), STALE_ACK), ErrorCode.INVALID_TRANSITION);
     assertError(
         decide(lead.id(), quoteId, "reject", lead.key(), null), ErrorCode.INVALID_TRANSITION);
   }
@@ -415,11 +493,13 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
     long quoteId = quoteIds.get(lead.id());
     long otherQuote = quoteIds.get(other.id());
 
-    assertError(decide(lead.id(), quoteId, "accept", null, null), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(
-        decide(lead.id(), quoteId, "accept", other.key(), null), ErrorCode.RESOURCE_NOT_FOUND);
+        decide(lead.id(), quoteId, "accept", null, STALE_ACK), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(
-        decide(lead.id(), otherQuote, "accept", lead.key(), null), ErrorCode.RESOURCE_NOT_FOUND);
+        decide(lead.id(), quoteId, "accept", other.key(), STALE_ACK), ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        decide(lead.id(), otherQuote, "accept", lead.key(), STALE_ACK),
+        ErrorCode.RESOURCE_NOT_FOUND);
     assertError(decide(lead.id(), 99999, "reject", lead.key(), null), ErrorCode.RESOURCE_NOT_FOUND);
     assertThat(
             jdbcTemplate.queryForObject(
@@ -448,5 +528,77 @@ class EnterpriseLeadIntegrationTest extends DeskIntegrationTestBase {
                     "/api/enterprise-leads/" + lead.id() + "/quotes/abc/accept", "{}")
                 .header("X-Tracking-Key", lead.key())),
         ErrorCode.INVALID_REQUEST);
+  }
+
+  @Test
+  void 견적의_정확한_표시_해시와_두_확인을_모두_보내야_수락한다() throws Exception {
+    Lead lead = quotedLead(14);
+    long quoteId = quoteIds.get(lead.id());
+    String ack = visibleAcknowledgement(lead);
+    assertFieldError(
+        decide(lead.id(), quoteId, "accept", lead.key(), ack.replace("\"confirmed\":true,", "")),
+        "confirmed",
+        "REQUIRED");
+    assertFieldError(
+        decide(
+            lead.id(),
+            quoteId,
+            "accept",
+            lead.key(),
+            ack.replace(",\"refundTermsAcknowledged\":true", "")),
+        "refundTermsAcknowledged",
+        "REQUIRED");
+    for (String field : new String[] {"confirmed", "refundTermsAcknowledged"}) {
+      assertFieldError(
+          decide(
+              lead.id(),
+              quoteId,
+              "accept",
+              lead.key(),
+              ack.replace("\"" + field + "\":true", "\"" + field + "\":false")),
+          field,
+          "NOT_ALLOWED");
+    }
+    assertError(
+        decide(lead.id(), quoteId, "accept", lead.key(), STALE_ACK),
+        ErrorCode.NOTICE_VERSION_CHANGED);
+    assertError(
+        decide(
+            lead.id(),
+            quoteId,
+            "accept",
+            lead.key(),
+            ack.replace("\"acknowledgedQuoteVersion\":1", "\"acknowledgedQuoteVersion\":2")),
+        ErrorCode.NOTICE_VERSION_CHANGED);
+    assertThat(count("enterprise_quote_acceptance_evidence")).isZero();
+    assertThat(count("enterprise_lead_status_history")).isEqualTo(1);
+    lookup(lead, lead.key())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("QUOTED"));
+  }
+
+  @Test
+  void 도입_이전_견적에는_표시_조건이나_수락_증거를_소급하지_않는다() throws Exception {
+    Lead lead = quotedLead(14);
+    long quoteId = quoteIds.get(lead.id());
+    jdbcTemplate.update(
+        "UPDATE enterprise_quote SET customer_terms_copy_version = NULL WHERE id = ?", quoteId);
+    lookup(lead, lead.key())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.quoteAcceptanceOpen").value(false))
+        .andExpect(jsonPath("$.quoteTermsHash").doesNotExist())
+        .andExpect(jsonPath("$.quoteTerms").doesNotExist());
+    assertError(
+        decide(lead.id(), quoteId, "accept", lead.key(), STALE_ACK),
+        ErrorCode.NOTICE_VERSION_CHANGED);
+
+    jdbcTemplate.update("UPDATE enterprise_quote SET accepted_at = now() WHERE id = ?", quoteId);
+    jdbcTemplate.update("UPDATE enterprise_lead SET status = 'ACCEPTED' WHERE id = ?", lead.id());
+    assertError(
+        decide(lead.id(), quoteId, "accept", lead.key(), STALE_ACK), ErrorCode.INVALID_TRANSITION);
+    lookup(lead, lead.key())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("ACCEPTED"));
+    assertThat(count("enterprise_quote_acceptance_evidence")).isZero();
   }
 }
