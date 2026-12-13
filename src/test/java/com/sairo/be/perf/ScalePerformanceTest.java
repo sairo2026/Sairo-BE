@@ -1180,7 +1180,10 @@ class ScalePerformanceTest {
           case 0, 1, 2 -> as("/api/properties", cookie);
           case 3, 4 -> as("/api/customers", cookie);
           case 5, 6 -> as("/api/properties", cookie).param("keyword", "가상매물 " + (n % 20));
-          case 7 -> as("/api/customers", cookie).param("keyword", "가상고객 12").param("role", "OTHER");
+          case 7 ->
+              n % 2 == 0
+                  ? as("/api/customers", cookie).param("keyword", "가상고객 1")
+                  : as("/api/customers", cookie).param("keyword", "가상고객 12").param("role", "OTHER");
           case 8 -> as("/api/home", cookie);
           default ->
               post("/api/customers")
