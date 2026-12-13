@@ -1,5 +1,7 @@
 package com.sairo.be.domain.migration.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
+
 import com.sairo.be.domain.migration.dto.request.ImportSheetSelectRequest;
 import com.sairo.be.domain.migration.dto.response.ImportBatchStatusResponse;
 import com.sairo.be.domain.migration.entity.ImportBatch;
@@ -14,6 +16,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.IdempotentRequests;
@@ -49,12 +52,16 @@ public class ImportUploadService {
   private final ObjectStorage objectStorage;
   private final IdempotentRequests idempotentRequests;
 
+  private final OfficeConsentRestriction consentRestriction;
+
   public ImportUploadService(
       ImportBatchRepository batchRepository,
       ImportBatchJdbcRepository jdbcRepository,
       ImportGuard guard,
       ObjectStorage objectStorage,
-      IdempotentRequests idempotentRequests) {
+      IdempotentRequests idempotentRequests,
+      OfficeConsentRestriction consentRestriction) {
+    this.consentRestriction = consentRestriction;
     this.batchRepository = batchRepository;
     this.jdbcRepository = jdbcRepository;
     this.guard = guard;
@@ -65,6 +72,7 @@ public class ImportUploadService {
   @Transactional
   public ImportBatchStatusResponse upload(
       StaffPrincipal principal, MultipartFile file, String targetTypeInput, String idempotencyKey) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     ImportTargetType targetType = parseTargetType(targetTypeInput);
     if (idempotencyKey != null && !RECEIPT_KEY.matcher(idempotencyKey).matches()) {
       throw ImportRequestParser.invalid(

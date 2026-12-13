@@ -118,6 +118,7 @@ public class CustomerCommandService {
 
   private CustomerCreateResponse register(
       StaffPrincipal principal, JsonNode body, LifecycleCreationSource creationSource) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     CustomerInput.requireObject(body, CREATE_KEYS);
     boolean corporation = CustomerInput.requiredBoolean(body, "isCorporation");
     String name = CustomerInput.requiredText(body, "name", 100, true);
@@ -264,6 +265,7 @@ public class CustomerCommandService {
   @Transactional
   public CustomerDetailResponse restore(
       StaffPrincipal principal, Long customerId, Long expectedVersion) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     Customer customer = guard.lock(principal.officeId(), customerId);
     guard.requireNotMerged(customerId);
     if (expectedVersion != null) {

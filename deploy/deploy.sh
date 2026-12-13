@@ -482,6 +482,12 @@ LAUNCH_ENV_LINES=$(jq -er '
      and (((.guestConsentSubjectHmacSecret // "") | tostring | gsub("\\s"; "")) == "")
   then error("privacyGuestConsentEnabled requires guestConsentSubjectHmacSecret")
   else . end |
+  if allowed("launchCustomerIntake")
+     and ((allowed("privacySubprocessingConsentEnabled") | not)
+          or privacy_post_grace_policy != "RESTRICT_NEW_CUSTOMER_DATA_WRITES"
+          or privacy_grace_ends_on == "" or privacy_effective_on == "")
+  then error("launchCustomerIntake requires an active subprocessing restriction with effective and grace dates")
+  else . end |
   "SAIRO_LAUNCH_MEMBER_SIGNUP=\(allowed("launchMemberSignup"))",
   "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
   "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",
