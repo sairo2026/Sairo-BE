@@ -18,8 +18,12 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -67,6 +71,34 @@ public class CustomerController {
     return queryService.list(principal, keyword, role, archived, sort, PageQuery.of(page, size));
   }
 
+  public record SearchCriteria(String keyword, String role, Boolean archived, String sort) {
+    @Override
+    public String toString() {
+      return "SearchCriteria[redacted]";
+    }
+  }
+
+  public record SearchRequest(@NotNull SearchCriteria criteria, Integer page, Integer size) {}
+
+  @Operation(summary = "고객 목록 검색", description = "기존 목록과 같은 필터와 정렬을 요청 본문으로 받는다.")
+  @PostMapping("/search")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ResponseEntity<PageResponse<CustomerListItemResponse>> search(
+      @Valid @RequestBody SearchRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    SearchCriteria criteria = request.criteria();
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(
+            queryService.list(
+                principal,
+                criteria.keyword(),
+                criteria.role(),
+                criteria.archived(),
+                criteria.sort(),
+                PageQuery.of(request.page(), request.size())));
+  }
+
   @Operation(
       summary = "고객 등록",
       description =
@@ -83,7 +115,7 @@ public class CustomerController {
     return commandService.create(principal, body, idempotencyKey);
   }
 
-  @Operation(summary = "같은 이름·전화번호 고객 후보 조회")
+  @Operation(summary = "같은 이름·전화번호 고객 후보 조회", deprecated = true)
   @GetMapping("/duplicate-candidates")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public DuplicateCustomerCheckResponse duplicateCandidates(
@@ -91,6 +123,24 @@ public class CustomerController {
       @RequestParam(required = false) String phone,
       @AuthenticationPrincipal StaffPrincipal principal) {
     return queryService.duplicateCandidates(principal, name, phone);
+  }
+
+  public record DuplicateCandidatesRequest(String name, String phone) {
+    @Override
+    public String toString() {
+      return "DuplicateCandidatesRequest[redacted]";
+    }
+  }
+
+  @Operation(summary = "고객 중복 후보 조회", description = "이름과 전화번호를 본문으로 받아 같은 사무소에서 조회한다.")
+  @PostMapping("/duplicate-candidates")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ResponseEntity<DuplicateCustomerCheckResponse> duplicateCandidates(
+      @RequestBody DuplicateCandidatesRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(queryService.duplicateCandidates(principal, request.name(), request.phone()));
   }
 
   @Operation(
