@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
@@ -251,6 +252,124 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
     assertThat(jdbcTemplate.queryForMap("SELECT phone, email FROM customer WHERE id = ?", id))
         .containsEntry("phone", null)
         .containsEntry("email", null);
+  }
+
+  @Test
+  void 재위탁_동의_철회_후_계약_초안의_기존_당사자_정정과_삭제만_허용한다() throws Exception {
+    var owner = approvedStaff("now()");
+    Cookie cookie = cookieOf(owner);
+    mockMvc
+        .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookie))
+        .andExpect(status().isOk());
+
+    long customerId = createCustomer(cookie, "연결 시험", null, owner.membership().getId());
+    long propertyId = createProperty(cookie, "계약 초안 시험", categoryIdOf("APARTMENT"));
+    long draftId =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            "/api/properties/" + propertyId + "/contracts/drafts",
+                            """
+                            {"dealType":"SALE","managingMembershipId":%d,
+                             "sellerLandlordParties":[{"name":"매도인","phone":"010-7777-0191"}],
+                             "buyerTenantParties":[{"name":"매수인"}]}
+                            """
+                                .formatted(owner.membership().getId()),
+                            cookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("contractId")
+            .longValue();
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    var otherOffice = approvedStaff("now() - interval '100 days'");
+    String draftPath = "/api/contracts/" + draftId + "/draft";
+    long buyerId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM contract_party WHERE contract_id = ? AND side = 'BUYER_TENANT'",
+            Long.class,
+            draftId);
+    mockMvc
+        .perform(jsonPostAs(URL + "/withdrawals", "{\"purposeCodes\":[\"SERVICE_INFRA\"]}", cookie))
+        .andExpect(status().isOk());
+
+    String addedBuyer = "{\"buyerTenantParties\":[{\"name\":\"매수인\"},{\"name\":\"새 매수인\"}]}";
+    assertError(
+        mockMvc.perform(jsonPatchAs(draftPath, addedBuyer, cookie, 1)),
+        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+    assertError(
+        mockMvc.perform(
+            jsonPatchAs(draftPath, "{\"buyerTenantParties\":[{\"name\":\"다른 매수인\"}]}", cookie, 1)),
+        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+    assertError(
+        mockMvc.perform(
+            jsonPatchAs(
+                draftPath,
+                "{\"buyerTenantParties\":[{\"name\":\"매수인\",\"phone\":\"010-7777-0192\"}]}",
+                cookie,
+                1)),
+        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+    assertError(
+        mockMvc.perform(
+            jsonPatchAs(
+                draftPath,
+                "{\"buyerTenantParties\":[{\"partyId\":%d,\"name\":\"매수인\",\"customerId\":%d}]}"
+                    .formatted(buyerId, customerId),
+                cookie,
+                1)),
+        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+    assertError(
+        mockMvc.perform(jsonPatchAs(draftPath, addedBuyer, cookieOf(otherOffice), 1)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        mockMvc.perform(jsonPatchAs(draftPath, addedBuyer, cookieOf(deputy), 1)),
+        ErrorCode.FORBIDDEN);
+    assertError(
+        mockMvc.perform(
+            jsonPatchAs(
+                draftPath,
+                "{\"sellerLandlordParties\":[{\"partyId\":%d,\"name\":\"매수인\"}]}"
+                    .formatted(buyerId),
+                cookie,
+                1)),
+        ErrorCode.INVALID_CONTRACT_PARTY);
+    assertThat(
+            jdbcTemplate.queryForMap(
+                "SELECT version, buyer_tenant_phone FROM contract WHERE id = ?", draftId))
+        .containsEntry("version", 1L)
+        .containsEntry("buyer_tenant_phone", null);
+
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                draftPath,
+                """
+                {"sellerLandlordParties":[{"name":"매도인","phone":"010-7777-0193"}],
+                 "buyerTenantParties":[{"partyId":%d,"name":"매수인 정정"}]}
+                """
+                    .formatted(buyerId),
+                cookieOf(agent),
+                1))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.version").value(2));
+    mockMvc
+        .perform(jsonPatchAs(draftPath, "{\"sellerLandlordParties\":[],\"memo\":null}", cookie, 2))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.version").value(3));
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT side, name, phone, customer_id FROM contract_party WHERE contract_id = ?",
+                draftId))
+        .singleElement()
+        .satisfies(
+            row -> {
+              assertThat(row)
+                  .containsEntry("side", "BUYER_TENANT")
+                  .containsEntry("name", "매수인 정정")
+                  .containsEntry("phone", null)
+                  .containsEntry("customer_id", null);
+            });
   }
 
   @Test

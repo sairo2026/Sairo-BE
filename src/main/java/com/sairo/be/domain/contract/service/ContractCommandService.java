@@ -1,5 +1,7 @@
 package com.sairo.be.domain.contract.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
+
 import com.sairo.be.domain.contract.dto.response.ContractCreateResponse;
 import com.sairo.be.domain.contract.dto.response.ContractRenewResponse;
 import com.sairo.be.domain.contract.dto.response.ContractStateResponse;
@@ -19,6 +21,7 @@ import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
@@ -36,12 +39,17 @@ public class ContractCommandService {
   private final ContractRepository contracts;
   private final ContractPartyRepository parties;
   private final ContractSupport support;
+  private final OfficeConsentRestriction consentRestriction;
 
   public ContractCommandService(
-      ContractRepository contracts, ContractPartyRepository parties, ContractSupport support) {
+      ContractRepository contracts,
+      ContractPartyRepository parties,
+      ContractSupport support,
+      OfficeConsentRestriction consentRestriction) {
     this.contracts = contracts;
     this.parties = parties;
     this.support = support;
+    this.consentRestriction = consentRestriction;
   }
 
   @Transactional
@@ -81,7 +89,16 @@ public class ContractCommandService {
     if (!parsed.values().managingMembershipId().equals(row.values().managingMembershipId())) {
       support.requireManager(principal.officeId(), parsed.values().managingMembershipId());
     }
-    ContractInput.requirePartyPhones(parsed, parties.current(contractId));
+    List<PartyRow> current = parties.current(contractId);
+    ContractInput.requirePartyPhones(parsed, current);
+    boolean addsSellerData =
+        ContractPartyConsent.hasDraftAdditions(
+            PartySide.SELLER_LANDLORD, parsed.sellers(), current);
+    boolean addsBuyerData =
+        ContractPartyConsent.hasDraftAdditions(PartySide.BUYER_TENANT, parsed.buyers(), current);
+    if (addsSellerData || addsBuyerData) {
+      consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
+    }
     if (parsed.sellers() != null) {
       parties.deleteSide(contractId, PartySide.SELLER_LANDLORD);
       support.insertParties(
