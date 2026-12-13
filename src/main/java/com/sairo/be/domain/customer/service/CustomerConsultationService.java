@@ -86,6 +86,7 @@ public class CustomerConsultationService {
   @Transactional
   public CustomerConsultationResponse create(
       StaffPrincipal principal, Long customerId, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     CustomerInput.requireObject(body, CREATE_KEYS);
     Instant occurredAt = CustomerInput.requiredDateTime(body, "occurredAt").toInstant();
     String content = CustomerInput.requiredText(body, "content", CONTENT_MAX, false);

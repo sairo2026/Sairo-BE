@@ -1,5 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
+
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.legal.service.RetentionRuleLookup;
 import com.sairo.be.domain.property.entity.Property;
@@ -15,6 +17,7 @@ import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.ApproverPhoneCipher;
 import com.sairo.be.global.support.PageQuery;
@@ -63,6 +66,8 @@ public class PropertyAccessApprovalService {
   private final RetentionRuleLookup retentionRules;
   private final Clock clock;
 
+  private final OfficeConsentRestriction consentRestriction;
+
   public PropertyAccessApprovalService(
       PropertyGuard propertyGuard,
       ApprovalAccess access,
@@ -71,7 +76,9 @@ public class PropertyAccessApprovalService {
       ApproverPhoneHasher phoneHasher,
       ApproverPhoneCipher phoneCipher,
       RetentionRuleLookup retentionRules,
-      Clock clock) {
+      Clock clock,
+      OfficeConsentRestriction consentRestriction) {
+    this.consentRestriction = consentRestriction;
     this.propertyGuard = propertyGuard;
     this.access = access;
     this.approvalRepository = approvalRepository;
@@ -84,6 +91,7 @@ public class PropertyAccessApprovalService {
 
   @Transactional
   public AccessApprovalResponse register(StaffPrincipal principal, Long propertyId, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     Input input = parse(body);
     Property property = propertyGuard.lockProperty(principal.officeId(), propertyId);
     propertyGuard.requireNotArchived(property);
