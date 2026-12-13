@@ -13,10 +13,10 @@ on:
         default: "19"
       large_properties:
         required: false
-        default: "100000"
+        default: ""
       large_customers:
         required: false
-        default: "100000"
+        default: ""
       mid_offices:
         required: false
         default: "10"
@@ -227,6 +227,11 @@ jobs:
       ITERATIONS: ${{ inputs.overlap_iterations }}
       USERS: ${{ inputs.overlap_users }}
       IMPORT_ROWS: ${{ inputs.import_rows }}
+      PERF_LARGE_PROPERTIES: ${{ inputs.large_properties || '200000' }}
+      PERF_LARGE_CUSTOMERS: ${{ inputs.large_customers || '200000' }}
+      PERF_MID_OFFICES: ${{ inputs.mid_offices || '10' }}
+      PERF_MID_PROPERTIES: ${{ inputs.mid_properties || '10000' }}
+      PERF_MID_CUSTOMERS: ${{ inputs.mid_customers || '10000' }}
 
     steps:
       - name: Checkout
