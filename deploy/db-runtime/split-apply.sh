@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=91
+COVERED_THROUGH=92
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -177,6 +177,10 @@ SQL
     fi
     if [ "${max_version}" -ge 91 ] && [ "$(migrator < "${workdir}/verify-v91.sql")" != "t" ]; then
       echo "[split] V91 property area schema or runtime privileges differ" >&2
+      exit 1
+    fi
+    if [ "${max_version}" -ge 92 ] && [ "$(migrator < "${workdir}/verify-v92.sql")" != "t" ]; then
+      echo "[split] V92 refund policy catalog or runtime privileges differ" >&2
       exit 1
     fi
     verify
