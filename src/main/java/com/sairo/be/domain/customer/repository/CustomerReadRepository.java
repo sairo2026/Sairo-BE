@@ -229,11 +229,17 @@ public class CustomerReadRepository {
   }
 
   public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+    boolean singleDigit =
+        filter.keyword().length() == 1
+            && filter.keyword().charAt(0) >= '0'
+            && filter.keyword().charAt(0) <= '9';
+    int probeLimit = singleDigit ? Math.min(4_096, materializedPageLimit) : materializedPageLimit;
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("limit", limit);
     params.put("offset", offset);
-    params.put("probe", materializedPageLimit + 1);
+    params.put("probe", probeLimit + 1);
+    params.put("probeLimit", probeLimit);
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
     String branches =
@@ -245,16 +251,17 @@ public class CustomerReadRepository {
                 closureWith(filter)
                     + ", hits AS MATERIALIZED ("
                     + branches
-                    + " LIMIT :probe), page AS (SELECT c.id FROM hits c ORDER BY "
+                    + " LIMIT :probe), size AS (SELECT count(*) AS total FROM hits)"
+                    + " SELECT size.total, ARRAY(SELECT c.id FROM hits c"
+                    + " WHERE size.total <= :probeLimit ORDER BY "
                     + order
-                    + " LIMIT :limit OFFSET :offset) SELECT (SELECT count(*) FROM hits) AS total,"
-                    + " ARRAY(SELECT id FROM page) AS ids")
+                    + " LIMIT :limit OFFSET :offset) AS ids FROM size")
             .params(params)
             .query((rs, rowNum) -> KeywordPageProbe.read(rs))
             .single();
     long total = probe.total();
     List<Long> ids = probe.ids();
-    if (total > materializedPageLimit) {
+    if (total > probeLimit) {
       Long counted =
           jdbcClient
               .sql(
