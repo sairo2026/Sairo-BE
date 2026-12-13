@@ -18,6 +18,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Profile("!migrate")
 @Repository
@@ -39,6 +40,8 @@ public class CustomerReadRepository {
           + " l.primary_customer_id = cl.member_id) ";
 
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
+  private static final boolean EXPERIMENT_SERIAL_CUSTOMER_KEYWORD_PAGE =
+      Boolean.parseBoolean(System.getenv("PERF_SERIAL_CUSTOMER_KEYWORD_PAGE"));
 
   private static final String MERGED_ROLE_ROOTS =
       ", merged_role_roots AS MATERIALIZED (SELECT DISTINCT cl.root_id FROM closure cl WHERE"
@@ -229,6 +232,36 @@ public class CustomerReadRepository {
   }
 
   public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+    // The overlap case "가상고객 1" has one digit despite also containing a name.
+    if (!EXPERIMENT_SERIAL_CUSTOMER_KEYWORD_PAGE
+        || filter.role() != null
+        || !filter.keyword().replaceAll("\\D", "").matches("[0-9]{1,2}")
+        || !TransactionSynchronizationManager.isActualTransactionActive()
+        || !TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
+      return queryKeywordPage(officeId, filter, limit, offset);
+    }
+    String previous =
+        jdbcClient
+            .sql(
+                """
+                WITH previous AS MATERIALIZED (
+                  SELECT current_setting('max_parallel_workers_per_gather') AS value
+                )
+                SELECT value, set_config('max_parallel_workers_per_gather', '0', true)
+                FROM previous
+                """)
+            .query((rs, rowNum) -> rs.getString("value"))
+            .single();
+    CustomerPage result = queryKeywordPage(officeId, filter, limit, offset);
+    jdbcClient
+        .sql("SELECT set_config('max_parallel_workers_per_gather', :previous, true)")
+        .param("previous", previous)
+        .query()
+        .singleValue();
+    return result;
+  }
+
+  private CustomerPage queryKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("limit", limit);

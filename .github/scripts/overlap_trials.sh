@@ -90,6 +90,11 @@ for variant in "${ORDER[@]}"; do
   result="$PUBLISH/${index}-${variant}"
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
+  export PERF_SERIAL_CUSTOMER_KEYWORD_PAGE=false
+  if [[ "$variant" == "b" ]]; then
+    export PERF_SERIAL_CUSTOMER_KEYWORD_PAGE=true
+  fi
+  printf '%s\n' "$PERF_SERIAL_CUSTOMER_KEYWORD_PAGE" > "$result/serial-customer-keyword-page.txt"
   export PERF_RESULT_DIR="$result"
   export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?options=-c%20statement_timeout=20000"
   export SPRING_APPLICATION_JSON
