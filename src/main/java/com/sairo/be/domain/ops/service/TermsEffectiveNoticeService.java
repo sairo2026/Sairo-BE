@@ -1,6 +1,8 @@
 package com.sairo.be.domain.ops.service;
 
+import com.sairo.be.domain.billing.service.SystemJobFailure;
 import com.sairo.be.domain.billing.service.SystemJobRunService;
+import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.ops.repository.OpsContentRepository;
 import com.sairo.be.domain.ops.repository.OpsContentRepository.UpcomingTerms;
 import com.sairo.be.global.port.NotificationPublisher;
@@ -11,6 +13,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 약관 카탈로그에 시행 시각이 정해진 새 버전이 있으면 시행 14일 전에 한 번 알린다. 이용약관과 개인정보처리방침은 모든 회원 알림함에, 구독 구매 약관은 끝나지 않은 구독이
@@ -39,13 +42,29 @@ public class TermsEffectiveNoticeService {
   }
 
   public void sendDue(Instant now) {
+    sendDue(now, false);
+  }
+
+  @Transactional
+  public void sendTos12Due(Instant now) {
+    sendDue(now, true);
+  }
+
+  private void sendDue(Instant now, boolean tos12Only) {
     for (UpcomingTerms terms : repository.upcomingTerms(now, now.plus(LEAD))) {
-      jobRunService.runOnce(
-          JOB_NAME,
-          null,
-          KEY_PREFIX + terms.termsCode() + ":" + terms.termsVersion(),
-          terms.effectiveAt().minus(LEAD),
-          () -> notifyOnce(terms, now));
+      boolean tos12 = "TOS".equals(terms.termsCode()) && "1.2".equals(terms.termsVersion());
+      if (tos12 != tos12Only
+          || (tos12
+              && now.isBefore(terms.effectiveAt().minus(TermsCatalogService.TOS_12_NOTICE_LEAD)))) {
+        continue;
+      }
+      String key = KEY_PREFIX + terms.termsCode() + ":" + terms.termsVersion();
+      boolean completed =
+          jobRunService.runOnce(
+              JOB_NAME, null, key, terms.effectiveAt().minus(LEAD), () -> notifyOnce(terms, now));
+      if (tos12 && !completed && jobRunService.statusOf(key).filter("FAILED"::equals).isPresent()) {
+        throw new SystemJobFailure("TOS_12_NOTICE_FAILED");
+      }
     }
   }
 

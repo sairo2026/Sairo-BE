@@ -1,21 +1,27 @@
 package com.sairo.be.domain.ops.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.sairo.be.domain.billing.service.SystemJobFailure;
 import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.ops.repository.OpsContentRepository;
 import com.sairo.be.domain.ops.repository.OpsContentRepository.UpcomingTerms;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -46,6 +52,51 @@ class TermsEffectiveNoticeServiceTest {
 
   private static UpcomingTerms terms(String code, boolean reconsent) {
     return new UpcomingTerms(code, "1.1", EFFECTIVE, reconsent, "문구를 실제 처리에 맞게 고쳤습니다.");
+  }
+
+  @Test
+  void 사전_안내는_별도로_승인한_뒤에만_시작한다() {
+    var notices = mock(TermsEffectiveNoticeService.class);
+    var clock = Clock.fixed(EFFECTIVE.minus(Duration.ofMinutes(40)), ZoneOffset.UTC);
+    new TermsEffectiveNoticeScheduler(notices, clock, false).runTos12();
+    verifyNoInteractions(notices);
+    new TermsEffectiveNoticeScheduler(notices, clock, true).runTos12();
+    verify(notices).sendTos12Due(clock.instant());
+  }
+
+  @Test
+  void 이용약관_1_2_작업이_실패하면_롤백을_위해_예외를_올린다() {
+    String key = "terms-effective-notice:TOS:1.2";
+    Instant now = EFFECTIVE.minus(Duration.ofMinutes(40));
+    when(repository.upcomingTerms(now, now.plus(Duration.ofDays(14))))
+        .thenReturn(List.of(new UpcomingTerms("TOS", "1.2", EFFECTIVE, false, "고지 시험 문구")));
+    when(jobRunService.runOnce(any(), any(), eq(key), any(), any())).thenReturn(false);
+    when(jobRunService.statusOf(key)).thenReturn(Optional.of("FAILED"));
+
+    assertThatThrownBy(() -> service.sendTos12Due(now)).isInstanceOf(SystemJobFailure.class);
+  }
+
+  @Test
+  void 이용약관_1_2는_승인된_고지_시각보다_먼저_발송하지_않고_배치에서_다시_찾는다() {
+    var scheduled = new UpcomingTerms("TOS", "1.2", EFFECTIVE, false, "고지 시험 문구");
+    Instant opens = EFFECTIVE.minus(Duration.ofMinutes(40));
+    Instant early = opens.minusSeconds(1);
+    Instant catchUp = opens.plus(Duration.ofMinutes(5));
+    when(repository.upcomingTerms(early, early.plus(Duration.ofDays(14))))
+        .thenReturn(List.of(scheduled));
+    when(repository.upcomingTerms(catchUp, catchUp.plus(Duration.ofDays(14))))
+        .thenReturn(List.of(scheduled));
+    when(repository.activeUserIds()).thenReturn(List.of(7L));
+
+    service.sendDue(early);
+    service.sendDue(catchUp);
+    service.sendTos12Due(early);
+    verify(publisher, never()).publish(any());
+
+    service.sendTos12Due(catchUp);
+    var captor = ArgumentCaptor.forClass(Notice.class);
+    verify(publisher).publish(captor.capture());
+    assertThat(captor.getValue().eventCode()).isEqualTo("TERMS_EFFECTIVE_TOS");
   }
 
   @Test

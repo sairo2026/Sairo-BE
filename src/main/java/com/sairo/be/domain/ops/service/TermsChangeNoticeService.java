@@ -38,7 +38,8 @@ public class TermsChangeNoticeService {
   }
 
   public void sendOnce(PolicyRow policy, Instant now) {
-    if (!NOTICE_DOC_TYPES.contains(policy.docType())) {
+    if (!NOTICE_DOC_TYPES.contains(policy.docType())
+        || ("TERMS".equals(policy.docType()) && "1.2".equals(policy.version()))) {
       return;
     }
     String message = message(policy);
