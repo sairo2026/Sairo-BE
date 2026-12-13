@@ -39,6 +39,9 @@ public class PropertyAddressCatalog {
   private static final int RESULT_LIMIT = 20;
   private static final Pattern VALID_QUERY = Pattern.compile("[\\p{L}\\p{N} ()-]{2,100}");
   private static final Pattern SEARCH_TERM = Pattern.compile("[\\p{L}\\p{N}]+");
+  private static final Pattern ADDRESS_NUMBER =
+      Pattern.compile("(?:^| +)(산 *)?([0-9]+)(?: *- *([0-9]+))?$");
+  private static final Pattern LEADING_ZEROS = Pattern.compile("^0+(?!$)");
   private static final RateLimitRule SEARCH_RATE =
       RateLimitRule.of("PROPERTY_ADDRESS_SEARCH_MEMBER", 60, Duration.ofMinutes(1));
   private static final RedisScript<Long> COUNT_REQUEST =
@@ -57,10 +60,33 @@ public class PropertyAddressCatalog {
       ORDER BY rowid
       LIMIT 100
       """;
+  private static final String NUMBERED_QUERY =
+      """
+      WITH road_matches AS (
+        SELECT rowid FROM address_fts
+        WHERE address_fts MATCH ? AND road_address GLOB ?
+        ORDER BY rowid LIMIT 100
+      ), lot_matches AS (
+        SELECT rowid FROM address_fts
+        WHERE address_fts MATCH ? AND jibun_address GLOB ?
+        ORDER BY rowid LIMIT 100
+      ), matching_rows AS (
+        SELECT rowid FROM road_matches UNION SELECT rowid FROM lot_matches
+      )
+      SELECT f.building_id, f.road_address, f.jibun_address
+      FROM matching_rows m JOIN address_fts f ON f.rowid = m.rowid
+      ORDER BY f.rowid LIMIT 100
+      """;
 
   public record Address(String roadAddress, String jibunAddress) {}
 
   public record Result(boolean available, List<Address> items) {}
+
+  private record Search(String terms, String number) {
+    String in(String column) {
+      return column + " : (" + terms + ")";
+    }
+  }
 
   private final String jdbcUrl;
   private final StringRedisTemplate redis;
@@ -80,7 +106,7 @@ public class PropertyAddressCatalog {
     if (jdbcUrl == null) {
       return unavailable();
     }
-    String expression = matchExpression(query);
+    Search search = parseSearch(query);
     Long requests;
     try {
       requests =
@@ -99,8 +125,19 @@ public class PropertyAddressCatalog {
       throw BusinessException.rateLimited(requests > SEARCH_RATE.limit() ? 60 : 2);
     }
     try (var connection = DriverManager.getConnection(jdbcUrl);
-        var statement = connection.prepareStatement(QUERY)) {
-      statement.setString(1, expression);
+        var statement =
+            connection.prepareStatement(search.number() == null ? QUERY : NUMBERED_QUERY)) {
+      String road = search.in("road_address");
+      String lot = search.in("jibun_address");
+      if (search.number() == null) {
+        statement.setString(1, road + " OR " + lot);
+      } else {
+        String suffix = "* " + search.number();
+        statement.setString(1, road);
+        statement.setString(2, suffix);
+        statement.setString(3, lot);
+        statement.setString(4, suffix);
+      }
       Map<String, Address> matches = new LinkedHashMap<>();
       try (var rows = statement.executeQuery()) {
         while (matches.size() < RESULT_LIMIT && rows.next()) {
@@ -118,15 +155,37 @@ public class PropertyAddressCatalog {
     }
   }
 
-  private static String matchExpression(String query) {
+  private static Search parseSearch(String query) {
     String normalized = Normalizer.normalize(query, Normalizer.Form.NFKC).strip();
     if (!VALID_QUERY.matcher(normalized).matches()
         || normalized.codePoints().noneMatch(Character::isLetter)) {
       throw invalidQuery();
     }
-    List<String> terms =
-        SEARCH_TERM.matcher(normalized).results().map(match -> match.group()).toList();
-    if (terms.size() > 10) {
+    var number = ADDRESS_NUMBER.matcher(normalized);
+    if (!number.find()) {
+      if (Character.isDigit(normalized.codePointBefore(normalized.length()))) {
+        throw invalidQuery();
+      }
+      return new Search(searchTerms(normalized, 10), null);
+    }
+    String addressText = normalized.substring(0, number.start());
+    if (addressText.codePoints().noneMatch(Character::isLetter)) {
+      throw invalidQuery();
+    }
+    String suffix = (number.group(1) == null ? "" : "산") + stripNumberLeadingZeros(number.group(2));
+    if (number.group(3) != null) {
+      suffix += "-" + stripNumberLeadingZeros(number.group(3));
+    }
+    return new Search(searchTerms(addressText, 8) + " AND \"" + suffix + "\"", suffix);
+  }
+
+  private static String stripNumberLeadingZeros(String number) {
+    return LEADING_ZEROS.matcher(number).replaceFirst("");
+  }
+
+  private static String searchTerms(String text, int maxTerms) {
+    List<String> terms = SEARCH_TERM.matcher(text).results().map(match -> match.group()).toList();
+    if (terms.size() > maxTerms) {
       throw invalidQuery();
     }
     return terms.stream()

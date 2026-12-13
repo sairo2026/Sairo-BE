@@ -43,6 +43,23 @@ class PropertyAddressCatalogTest {
   }
 
   @Test
+  void 도로명과_지번을_섞지_않고_본번과_부번의_위치를_지킨다() throws SQLException {
+    var catalog = catalog();
+    var lot12 = new PropertyAddressCatalog.Address("세종특별자치시 고운로 34", "세종특별자치시 고운동 12-34");
+    var lot34 = new PropertyAddressCatalog.Address("세종특별자치시 고운로 12", "세종특별자치시 고운동 34-12");
+    var primary12 = new PropertyAddressCatalog.Address("세종특별자치시 고운로 4", "세종특별자치시 고운동 12");
+    var mountain = new PropertyAddressCatalog.Address("세종특별자치시 고운로 지하 12", "세종특별자치시 고운동 산12-34");
+    assertThat(catalog.search(17L, "고운동 12-34").items()).containsExactly(lot12);
+    assertThat(catalog.search(17L, "고운동 34-12").items()).containsExactly(lot34);
+    assertThat(catalog.search(17L, "고운동 12").items()).containsExactly(primary12);
+    assertThat(catalog.search(17L, "고운동 산 012 - 034").items()).containsExactly(mountain);
+    assertThat(catalog.search(17L, "고운로 34").items()).containsExactly(lot12);
+    assertThat(catalog.search(17L, "고운로 지하 12").items()).containsExactly(mountain);
+    assertThat(catalog.search(17L, "고운동 4").items()).isEmpty();
+    assertThat(catalog.search(17L, "고운동 고운로").items()).isEmpty();
+  }
+
+  @Test
   void 카탈로그가_없으면_수동_입력과_독립적으로_미제공을_돌려준다() {
     var catalog = new PropertyAddressCatalog("", redis, rateLimiter);
     assertThat(catalog.search(17L, "한누리대로 1811"))
@@ -84,7 +101,11 @@ class PropertyAddressCatalogTest {
           """
           INSERT INTO address_fts VALUES
             ('36110101200000200181100000', '세종특별자치시 한누리대로 1811', '세종특별자치시 반곡동 899'),
-            ('36110101200000200181100000', '세종특별자치시 한누리대로 1811', '세종특별자치시 반곡동 901')
+            ('36110101200000200181100000', '세종특별자치시 한누리대로 1811', '세종특별자치시 반곡동 901'),
+            ('2', '세종특별자치시 고운로 34', '세종특별자치시 고운동 12-34'),
+            ('3', '세종특별자치시 고운로 12', '세종특별자치시 고운동 34-12'),
+            ('4', '세종특별자치시 고운로 4', '세종특별자치시 고운동 12'),
+            ('5', '세종특별자치시 고운로 지하 12', '세종특별자치시 고운동 산12-34')
           """);
     }
     when(rateLimiter.bucketKey(any(), eq("17"))).thenReturn("synthetic-address-member");
