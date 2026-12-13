@@ -1,5 +1,7 @@
 package com.sairo.be.domain.contract.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
+
 import com.sairo.be.domain.contract.dto.response.ContractDocumentResponse;
 import com.sairo.be.domain.contract.entity.ContractRow;
 import com.sairo.be.domain.contract.repository.ContractDocumentRepository;
@@ -15,6 +17,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.port.OfficeReturnPeriod;
 import com.sairo.be.global.port.OfficeReturnPeriod.DownloadWindow;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -67,13 +70,17 @@ public class ContractDocumentService {
   private final ObjectStorage storage;
   private final OfficeReturnPeriod returnPeriod;
 
+  private final OfficeConsentRestriction consentRestriction;
+
   public ContractDocumentService(
       ContractRepository contracts,
       ContractHistoryRepository histories,
       ContractDocumentRepository documents,
       ContractSupport support,
       ObjectStorage storage,
-      OfficeReturnPeriod returnPeriod) {
+      OfficeReturnPeriod returnPeriod,
+      OfficeConsentRestriction consentRestriction) {
+    this.consentRestriction = consentRestriction;
     this.contracts = contracts;
     this.histories = histories;
     this.documents = documents;
@@ -85,6 +92,7 @@ public class ContractDocumentService {
   @Transactional
   public ContractDocumentResponse upload(
       StaffPrincipal principal, Long contractId, Map<String, String> params, MultipartFile file) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     ContractRow row = support.lock(principal.officeId(), contractId);
     Upload upload = parse(params, file, null);
     String type = upload.documentType();
@@ -102,6 +110,7 @@ public class ContractDocumentService {
       Long documentId,
       Map<String, String> params,
       MultipartFile file) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     ContractRow row = support.lock(principal.officeId(), contractId);
     DocumentRow previous =
         documents

@@ -1,5 +1,7 @@
 package com.sairo.be.domain.migration.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
+
 import com.sairo.be.domain.customer.service.CustomerImportService;
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportRecordLink;
@@ -13,6 +15,7 @@ import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.property.service.PropertyImportService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
@@ -41,6 +44,7 @@ public class ImportRunTransactions {
   private final PropertyImportService propertyImportService;
   private final ImportRecordBodyBuilder bodyBuilder;
   private final Clock clock;
+  private final OfficeConsentRestriction consentRestriction;
 
   public ImportRunTransactions(
       ImportBatchRepository batchRepository,
@@ -49,7 +53,8 @@ public class ImportRunTransactions {
       CustomerImportService customerImportService,
       PropertyImportService propertyImportService,
       ImportRecordBodyBuilder bodyBuilder,
-      Clock clock) {
+      Clock clock,
+      OfficeConsentRestriction consentRestriction) {
     this.batchRepository = batchRepository;
     this.linkRepository = linkRepository;
     this.rowResultRepository = rowResultRepository;
@@ -57,6 +62,7 @@ public class ImportRunTransactions {
     this.propertyImportService = propertyImportService;
     this.bodyBuilder = bodyBuilder;
     this.clock = clock;
+    this.consentRestriction = consentRestriction;
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -67,6 +73,7 @@ public class ImportRunTransactions {
       NormalizedRow normalized,
       int rowNumber,
       boolean resultRecorded) {
+    consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
     ImportTargetType type = batch.getTargetType();
     String sourceId = normalized.sourceId();
     Optional<ImportRecordLink> existing =

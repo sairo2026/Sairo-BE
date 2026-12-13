@@ -224,6 +224,34 @@ public class CustomerReadRepository {
 
   public record CustomerPage(List<ListRow> rows, long total) {}
 
+  public List<ListRow> findOtherRoleKeywordSlice(
+      long officeId, ListFilter filter, int limit, long offset) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("officeId", officeId);
+    params.put("limit", limit);
+    params.put("offset", offset);
+    String order =
+        filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
+    String matches =
+        keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
+    // OTHER는 정렬 인덱스를 따라가면 일치와 관계 제외 조건을 모두 통과할 때까지 넓게 읽을 수 있다.
+    return jdbcClient
+        .sql(
+            closureWith(filter)
+                + ", page AS MATERIALIZED (SELECT c.id FROM ("
+                + matches
+                + ") c ORDER BY "
+                + order
+                + " LIMIT :limit OFFSET :offset) SELECT c.id, c.office_id, c.name,"
+                + " c.is_corporation, c.phone, c.deleted_at, c.created_at, c.updated_at, c.version"
+                + " FROM page JOIN customer c ON c.id = page.id WHERE c.office_id = :officeId ORDER"
+                + " BY "
+                + order)
+        .params(params)
+        .query((rs, rowNum) -> mapListRow(rs))
+        .list();
+  }
+
   public void useCustomPlans() {
     KeywordPageProbe.useCustomPlans(jdbcClient);
   }

@@ -1,5 +1,7 @@
 package com.sairo.be.domain.migration.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
+
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.migration.dto.request.ImportSupportCreateRequest;
 import com.sairo.be.domain.migration.dto.request.ImportSupportPaymentConfirmRequest;
@@ -29,6 +31,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.port.PaymentGateway.ConfirmCommand;
 import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGatewayRouter;
@@ -74,6 +77,8 @@ public class ImportSupportService {
   private final Clock clock;
   private final boolean paymentEnabled;
 
+  private final OfficeConsentRestriction consentRestriction;
+
   public ImportSupportService(
       ImportSupportRequestRepository requestRepository,
       ImportSupportLinkRepository linkRepository,
@@ -86,7 +91,9 @@ public class ImportSupportService {
       PaymentGatewayRouter paymentGatewayRouter,
       LiveChargingGuard liveChargingGuard,
       Clock clock,
-      @Value("${sairo.migration.support-payment-enabled:false}") boolean paymentEnabled) {
+      @Value("${sairo.migration.support-payment-enabled:false}") boolean paymentEnabled,
+      OfficeConsentRestriction consentRestriction) {
+    this.consentRestriction = consentRestriction;
     this.requestRepository = requestRepository;
     this.linkRepository = linkRepository;
     this.jdbcRepository = jdbcRepository;
@@ -103,6 +110,7 @@ public class ImportSupportService {
 
   @Transactional
   public ImportSupportStatusResponse create(StaffPrincipal principal, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     ImportSupportCreateRequest request = ImportSupportRequestParser.create(body);
     ImportBatch batch = guard.lock(principal.officeId(), request.importBatchId());
     if (linkRepository.findActive(batch.getId()).isPresent()) {

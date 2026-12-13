@@ -2,9 +2,13 @@ package com.sairo.be.domain.legal.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.customer.service.CustomerConsultationService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.TimeRules;
@@ -15,15 +19,21 @@ import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @IntegrationTest
 class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationTestBase {
 
   private static final String URL = "/api/offices/current/subprocessing-consent";
+
+  @MockitoSpyBean private CustomerConsultationService consultations;
 
   @DynamicPropertySource
   static void restrictionPolicy(DynamicPropertyRegistry registry) {
@@ -103,6 +113,56 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
     mockMvc
         .perform(authedGet(URL, cookieOf(staff)))
         .andExpect(jsonPath("$.restricted").value(restricted));
+  }
+
+  @Test
+  void 상담_요청의_사전_확인_뒤_철회가_완료되면_저장_트랜잭션에서_거절한다() throws Exception {
+    var owner = approvedStaff("now()");
+    Cookie cookie = cookieOf(owner);
+    mockMvc
+        .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookie))
+        .andExpect(status().isOk());
+    long customerId = createCustomer(cookie, "동시성 시험", null, owner.membership().getId());
+    CountDownLatch servletCheckPassed = new CountDownLatch(1);
+    CountDownLatch withdrawalCompleted = new CountDownLatch(1);
+    doAnswer(
+            invocation -> {
+              servletCheckPassed.countDown();
+              assertThat(withdrawalCompleted.await(15, TimeUnit.SECONDS)).isTrue();
+              return invocation.callRealMethod();
+            })
+        .when(consultations)
+        .create(any(), eq(customerId), any());
+
+    try (var executor = Executors.newSingleThreadExecutor()) {
+      try {
+        var request =
+            executor.submit(
+                () ->
+                    mockMvc.perform(
+                        jsonPostAs(
+                            "/api/customers/" + customerId + "/consultations",
+                            "{\"occurredAt\":\""
+                                + Instant.now()
+                                + "\",\"content\":\"경합 시험\",\"consultationType\":\"FOLLOWUP\"}",
+                            cookie)));
+        assertThat(servletCheckPassed.await(15, TimeUnit.SECONDS)).isTrue();
+        mockMvc
+            .perform(
+                jsonPostAs(URL + "/withdrawals", "{\"purposeCodes\":[\"SERVICE_INFRA\"]}", cookie))
+            .andExpect(status().isOk());
+        withdrawalCompleted.countDown();
+        assertError(request.get(15, TimeUnit.SECONDS), ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+      } finally {
+        withdrawalCompleted.countDown();
+      }
+    }
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM customer_consultation WHERE customer_id = ?",
+                Long.class,
+                customerId))
+        .isZero();
   }
 
   @Test

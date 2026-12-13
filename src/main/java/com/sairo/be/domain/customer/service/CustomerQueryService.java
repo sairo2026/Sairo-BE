@@ -90,8 +90,10 @@ public class CustomerQueryService {
     long offset = (long) page.page() * page.size();
     readRepository.useCustomPlans();
     var rows =
-        readRepository.findListRows(
-            officeId, filter, TimeRules.displayDate(clock.instant()), page.size() + 1, offset);
+        filter.keyword() != null && "OTHER".equals(filter.role())
+            ? readRepository.findOtherRoleKeywordSlice(officeId, filter, page.size() + 1, offset)
+            : readRepository.findListRows(
+                officeId, filter, TimeRules.displayDate(clock.instant()), page.size() + 1, offset);
     boolean hasNext = rows.size() > page.size();
     return new CustomerListSliceResponse(
         listItems(officeId, hasNext ? rows.subList(0, page.size()) : rows),
