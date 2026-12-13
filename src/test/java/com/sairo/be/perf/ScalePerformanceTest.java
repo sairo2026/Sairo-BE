@@ -1049,7 +1049,7 @@ class ScalePerformanceTest {
             "SELECT DISTINCT office_id FROM office_membership ORDER BY office_id LIMIT 3",
             Long.class);
     for (long officeId : offices) {
-      for (String keyword : List.of("가상고객 1", "1", "가상고객 2")) {
+      for (String keyword : List.of("가상고객 1", "가상고객 2", "0", "1", "7")) {
         for (boolean archived : List.of(true, false)) {
           var filter = new CustomerReadRepository.ListFilter(keyword, null, archived, null);
           long expectedCount = customerReads.countList(officeId, filter);

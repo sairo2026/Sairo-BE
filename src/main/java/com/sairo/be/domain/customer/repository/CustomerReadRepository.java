@@ -238,11 +238,8 @@ public class CustomerReadRepository {
     params.put("probe", materializedPageLimit + 1);
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
-    if (SYNTHETIC_PHONE_COUNTS && filter.role() == null) {
-      String digit = filter.keyword().replaceAll("\\D", "");
-      if (digit.length() == 1) {
-        return syntheticPhoneCountPage(officeId, filter, params, order, offset, digit);
-      }
+    if (SYNTHETIC_PHONE_COUNTS && filter.role() == null && filter.keyword().matches("[0-9]")) {
+      return syntheticPhoneCountPage(officeId, filter, params, order, offset, filter.keyword());
     }
     String branches =
         keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
@@ -305,8 +302,8 @@ public class CustomerReadRepository {
     params.put("syntheticArchived", filter.archived());
     String status =
         filter.archived() ? " AND c.deleted_at IS NOT NULL" : " AND c.deleted_at IS NULL";
-    String phoneMatch = "strpos(concat(c.phone, c.secondary_phone), :syntheticDigit) > 0";
-    String direct = directKeyword(filter, params, "c", false);
+    String directMatch =
+        "strpos(concat(c.name, c.phone, c.secondary_phone), :syntheticDigit) > 0";
     String historicalRoots = mergedMemberRoots(filter, params);
     long total =
         jdbcClient
@@ -319,19 +316,14 @@ public class CustomerReadRepository {
                     + " ON c.id = l.merged_customer_id WHERE c.office_id = :officeId"
                     + status
                     + " AND "
-                    + phoneMatch
+                    + directMatch
                     + ")"
-                    + " + (SELECT count(*) FROM customer c"
-                    + baseWhere(filter)
-                    + " AND lower(c.name) LIKE :kw ESCAPE '\\' AND NOT ("
-                    + phoneMatch
-                    + "))"
                     + " + (SELECT count(*) FROM customer c"
                     + baseWhere(filter)
                     + " AND c.id IN ("
                     + historicalRoots
                     + ") AND ("
-                    + direct
+                    + directMatch
                     + ") IS NOT TRUE)")
             .params(params)
             .query(Long.class)

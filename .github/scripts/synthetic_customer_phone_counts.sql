@@ -19,7 +19,7 @@ INSERT INTO perf_customer_phone_digit_count
 SELECT c.office_id, c.deleted_at IS NOT NULL, (c.id % 32)::smallint, d.digit, count(*)
 FROM customer c
 CROSS JOIN generate_series(0, 9) AS d(digit)
-WHERE strpos(concat(c.phone, c.secondary_phone), d.digit::text) > 0
+WHERE strpos(concat(c.name, c.phone, c.secondary_phone), d.digit::text) > 0
 GROUP BY c.office_id, c.deleted_at IS NOT NULL, (c.id % 32)::smallint, d.digit;
 
 CREATE FUNCTION perf_refresh_customer_phone_digit_count() RETURNS trigger
@@ -40,13 +40,13 @@ BEGIN
          d.digit, sum(before_after.delta)
   FROM (VALUES
     (old_customer.office_id, old_customer.deleted_at IS NOT NULL, (old_customer.id % 32)::smallint,
-     concat(old_customer.phone, old_customer.secondary_phone), -1),
+     concat(old_customer.name, old_customer.phone, old_customer.secondary_phone), -1),
     (new_customer.office_id, new_customer.deleted_at IS NOT NULL, (new_customer.id % 32)::smallint,
-     concat(new_customer.phone, new_customer.secondary_phone), 1)
-  ) AS before_after(office_id, archived, bucket, phone, delta)
+     concat(new_customer.name, new_customer.phone, new_customer.secondary_phone), 1)
+  ) AS before_after(office_id, archived, bucket, searchable_values, delta)
   CROSS JOIN generate_series(0, 9) AS d(digit)
   WHERE before_after.office_id IS NOT NULL
-    AND strpos(before_after.phone, d.digit::text) > 0
+    AND strpos(before_after.searchable_values, d.digit::text) > 0
   GROUP BY before_after.office_id, before_after.archived, before_after.bucket, d.digit
   HAVING sum(before_after.delta) <> 0
   ORDER BY before_after.office_id, before_after.archived, before_after.bucket, d.digit
@@ -57,7 +57,7 @@ END;
 $$;
 
 CREATE TRIGGER perf_customer_phone_digit_count_change
-AFTER INSERT OR DELETE OR UPDATE OF phone, secondary_phone, deleted_at, office_id
+AFTER INSERT OR DELETE OR UPDATE OF name, phone, secondary_phone, deleted_at, office_id
 ON customer FOR EACH ROW
 EXECUTE FUNCTION perf_refresh_customer_phone_digit_count();
 
