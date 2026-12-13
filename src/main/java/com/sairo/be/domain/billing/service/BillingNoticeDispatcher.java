@@ -277,10 +277,14 @@ public class BillingNoticeDispatcher {
   }
 
   /** 환불 신청 접수 안내(PAYMENT)다. */
-  public List<Long> refundReceived(Long officeId, Instant receivedAt) {
+  public List<Long> refundReceived(Long officeId, Instant receivedAt, boolean legalWithdrawal) {
     Map<String, String> values = base(officeId);
     values.put("접수 시각", format(receivedAt));
-    return send(officeId, "PAYMENT", BillingNoticeTemplate.REFUND_RECEIVED, values);
+    BillingNoticeTemplate template =
+        legalWithdrawal
+            ? BillingNoticeTemplate.LEGAL_WITHDRAWAL_RECEIVED
+            : BillingNoticeTemplate.REFUND_RECEIVED;
+    return send(officeId, "PAYMENT", template, values);
   }
 
   /** 환불 승인 안내(PAYMENT)다. */
@@ -399,10 +403,17 @@ public class BillingNoticeDispatcher {
         base(officeId));
   }
 
-  public List<Long> launchRenewalConsent(Long officeId, Instant effectiveAt, long amount) {
+  public List<Long> launchRenewalConsent(
+      Long officeId, Instant effectiveAt, long amount, String cardLast4) {
     Map<String, String> values = base(officeId);
     values.put("결제 예정일", format(effectiveAt));
+    values.put("무료 이용료", "0");
     values.put("금액", String.format("%,d", amount));
+    values.put(
+        "결제수단",
+        cardLast4 != null && cardLast4.matches("[0-9]{4}")
+            ? "등록된 카드(끝 4자리 " + cardLast4 + ")"
+            : "구독 화면에서 확인할 수 있습니다");
     return send(officeId, "PLAN_CHANGED", BillingNoticeTemplate.LAUNCH_RENEWAL_CONSENT, values);
   }
 

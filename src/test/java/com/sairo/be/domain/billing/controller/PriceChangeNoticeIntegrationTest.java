@@ -115,7 +115,8 @@ class PriceChangeNoticeIntegrationTest extends BillingIntegrationTestBase {
         .andExpect(jsonPath("$.subscriptionEndsAt").exists());
     Map<String, Object> row =
         jdbcTemplate.queryForMap(
-            "SELECT decision, decided_by_membership_id, decided_at FROM pricing_change_notice WHERE id = ?",
+            "SELECT decision, decided_by_membership_id, decided_at FROM pricing_change_notice WHERE"
+                + " id = ?",
             noticeId);
     assertThat(row.get("decision")).isEqualTo("DECLINED");
     assertThat(row.get("decided_by_membership_id")).isEqualTo(owner.membership().getId());
@@ -236,8 +237,8 @@ class PriceChangeNoticeIntegrationTest extends BillingIntegrationTestBase {
         .andExpect(jsonPath("$.amountLimit").value(44_900));
     Map<String, Object> notice =
         jdbcTemplate.queryForMap(
-            "SELECT decision, decided_by_membership_id, purchase_consent_id FROM pricing_change_notice"
-                + " WHERE id = ?",
+            "SELECT decision, decided_by_membership_id, purchase_consent_id FROM"
+                + " pricing_change_notice WHERE id = ?",
             noticeId);
     assertThat(notice.get("decision")).isEqualTo("AGREED");
     assertThat(notice.get("decided_by_membership_id")).isEqualTo(owner.membership().getId());
@@ -322,6 +323,36 @@ class PriceChangeNoticeIntegrationTest extends BillingIntegrationTestBase {
   void 안내_목록과_거절은_대표만_할_수_있다() throws Exception {
     assertOwnerOnly(getRequest(LIST_URL));
     assertOwnerOnly(postRequest(LIST_URL + "/1/decline", ""));
+  }
+
+  @Test
+  void 가격_인상_동의는_효력_직전_30일보다_일찍_기록되지_않는다() throws Exception {
+    long noticeId =
+        fixtures
+            .notice(owner.office().getId(), subscriptionId, fromPrice, toPrice)
+            .dueAt(Instant.now().plus(45, ChronoUnit.DAYS))
+            .insert();
+    Cookie cookie = cookieOf(owner);
+    JsonNode preview =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(getRequest(PREVIEW_URL + "?priceChangeNoticeId=" + noticeId).apply(cookie))
+                .andExpect(status().isOk())
+                .andReturn());
+    assertError(
+        mockMvc.perform(
+            postRequest(CONSENT_URL, consentBody(preview, noticeId, true)).apply(cookie)),
+        ErrorCode.PRICE_CHANGE_NOTICE_CLOSED);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT decision FROM pricing_change_notice WHERE id = ?", String.class, noticeId))
+        .isEqualTo("PENDING");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM subscription_purchase_consent WHERE subscription_id = ?",
+                Long.class,
+                subscriptionId))
+        .isZero();
   }
 
   private static String consentBody(JsonNode preview, long noticeId, boolean agreed) {

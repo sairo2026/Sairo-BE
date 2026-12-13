@@ -456,6 +456,19 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                 principal.officeId()))
         .isEqualTo(1);
 
+    for (long days : List.of(14L, 7L, 1L)) {
+      offsetClock.advanceTo(freeEnd.minus(days, ChronoUnit.DAYS));
+      billingJob.runLaunchRenewalNotices(offsetClock.instant());
+      billingJob.runLaunchRenewalNotices(offsetClock.instant());
+    }
+    assertThat(
+            count(
+                "SELECT count(*) FROM system_job_run WHERE office_id = ?"
+                    + " AND job_name = 'billing-launch-renewal-consent-notice'",
+                principal.officeId()))
+        .isEqualTo(4);
+    assertThat(paymentGateway.charges()).hasSize(1);
+
     offsetClock.advanceTo(freeEnd);
     assertBusiness(
         () -> promotions.consent(principal, consentRequest(opens), "lpp-expired-renewal"),
