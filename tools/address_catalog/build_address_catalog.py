@@ -135,9 +135,12 @@ def jibun(fields, area, *, required=False):
     mountain = fields[6]
     main = number(fields[7], 4, "lot main number", optional=not required)
     sub = number(fields[8], 4, "lot sub number", optional=not required)
-    if not main and not required and not sub and mountain in ("", "0"):
+    # A full road row can classify land as mountain without assigning a lot number.
+    if not main and not required and not sub and mountain in ("", "0", "1"):
         return None
-    if not main or mountain not in ("0", "1"):
+    # A complete road snapshot also uses explicitly numbered 0-N lots.
+    has_number = main > 0 or (not required and fields[7] and sub > 0)
+    if not has_number or mountain not in ("0", "1"):
         raise CatalogError("invalid lot number or mountain flag")
     prefix = "산" if mountain == "1" else ""
     lot_number = prefix + with_subnumber(main, sub)

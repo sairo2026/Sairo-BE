@@ -19,10 +19,10 @@ VILLAGE = "실험리"
 CONFIDENTIAL_MARKER = "합성건물명검증표식"
 
 
-def road(building_id=FIRST, *, locality=TOWNSHIP, village=VILLAGE, lot="12",
+def road(building_id=FIRST, *, locality=TOWNSHIP, village=VILLAGE, mountain="0", lot="12",
          lot_sub="7", placement="0", major="00007", minor="00004", change=""):
     return "|".join((
-        building_id, DISTRICT_CODE, PROVINCE, MUNICIPALITY, locality, village, "0", lot,
+        building_id, DISTRICT_CODE, PROVINCE, MUNICIPALITY, locality, village, mountain, lot,
         lot_sub, ROAD_CODE, "테스트로", placement, major, minor, "", "", "00000", "",
         "20261201", "0", change, CONFIDENTIAL_MARKER, "101동 900호", "실험메모",
     ))
@@ -118,6 +118,28 @@ class AddressCatalogTests(unittest.TestCase):
         self.assertEqual(self.query(
             "SELECT value FROM catalog_metadata WHERE key='source_encoding'"
         ), [("utf-8-sig",)])
+
+    def test_unnumbered_mountain_land_does_not_hide_the_road_address(self):
+        self.text(self.road_file, [road(mountain="1", lot="0", lot_sub="0")])
+        rc, _, error = self.build()
+        self.assertEqual(rc, 0, error)
+        address = f"{PROVINCE} {MUNICIPALITY} {TOWNSHIP} 테스트로 7-4"
+        self.assertEqual(self.find('"테스트로 7-4"'), [(FIRST, address, None)])
+        self.assertEqual(self.query("SELECT count(*) FROM address_jibun"), [(0,)])
+        self.assertEqual(self.find("산0"), [])
+
+    def test_explicit_zero_main_lot_with_a_subnumber_is_preserved(self):
+        self.text(self.road_file, [road(lot="0", lot_sub="8")])
+        rc, _, error = self.build()
+        self.assertEqual(rc, 0, error)
+        primary = f"{PROVINCE} {MUNICIPALITY} {TOWNSHIP} {VILLAGE} 0-8"
+        self.assertEqual(self.find('"실험리 0-8"')[0][2], primary)
+
+        self.text(self.road_file, [road(SECOND, lot="", lot_sub="8")])
+        rc, _, error = self.build(replace=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("invalid lot number or mountain flag", error)
+        self.assertEqual(self.query("SELECT building_id FROM address"), [(FIRST,)])
 
     def test_search_rows_are_stable_when_snapshot_input_order_changes(self):
         first = road(placement="2")
