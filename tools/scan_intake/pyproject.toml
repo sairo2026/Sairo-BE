@@ -3,3 +3,7 @@ scan = [
     "pypdf==6.9.2",
     "Pillow==13.0.0",
 ]
+rapid-ko = [
+    "rapidocr==3.10.0",
+    "onnxruntime==1.26.0",
+]

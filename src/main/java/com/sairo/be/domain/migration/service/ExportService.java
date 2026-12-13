@@ -158,7 +158,7 @@ public class ExportService {
             creator,
             names,
             now,
-            pageQuery.page() * pageQuery.size(),
+            (long) pageQuery.page() * pageQuery.size(),
             pageQuery.size());
     long total = jobRepository.count(principal.officeId(), creator, names, now);
     return PageResponse.of(
