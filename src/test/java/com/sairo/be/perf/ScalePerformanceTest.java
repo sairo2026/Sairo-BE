@@ -12,6 +12,7 @@ import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.PublicLinkTokenGenerator;
+import com.sairo.be.global.web.TraceIdFilter;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.SessionTestSupport;
 import com.sairo.be.support.SpreadsheetFixtures;
@@ -769,7 +770,15 @@ class ScalePerformanceTest {
   }
 
   private record MixedSample(
-      String kind, String segment, int status, long startedNanos, double milliseconds) {}
+      String kind,
+      String segment,
+      int status,
+      long startedNanos,
+      double milliseconds,
+      String route,
+      String failure) {}
+
+  private record MixedResult(int status, String traceId) {}
 
   private record MixedImportTiming(
       long startedNanos, long finishedNanos, Map<String, long[]> stages) {}
@@ -840,7 +849,7 @@ class ScalePerformanceTest {
           List<MixedSample> samples = new ArrayList<>();
           MixedImportTiming importTiming = null;
           ExecutorService workers = Executors.newFixedThreadPool(users + (withImport ? 1 : 0));
-          try {
+          try (var failures = new MixedFailureRecorder()) {
             Future<MixedImportTiming> importResult =
                 withImport
                     ? workers.submit(
@@ -870,7 +879,13 @@ class ScalePerformanceTest {
                         for (int n = 0; n < actions; n++) {
                           own.add(
                               mixedRequest(
-                                  cookies.get(user), memberId, user, n, user % 5 == 0, realHttp));
+                                  cookies.get(user),
+                                  memberId,
+                                  user,
+                                  n,
+                                  user % 5 == 0,
+                                  realHttp,
+                                  failures));
                           if (n + 1 < actions) {
                             Thread.sleep(2200L + (user * 97L + n * 193L) % 1600L);
                           }
@@ -1063,7 +1078,7 @@ class ScalePerformanceTest {
 
   private static void writeMixedTimeline(
       List<MixedSample> samples, long began, long beganEpochMillis, MixedImportTiming timing) {
-    var rows = new StringBuilder("kind,segment,status,start_ms,latency_ms\n");
+    var rows = new StringBuilder("kind,segment,status,start_ms,latency_ms,route,failure\n");
     for (MixedSample sample : samples) {
       rows.append(sample.kind())
           .append(',')
@@ -1074,6 +1089,10 @@ class ScalePerformanceTest {
           .append((sample.startedNanos() - began) / 1_000_000.0)
           .append(',')
           .append(sample.milliseconds())
+          .append(',')
+          .append(sample.route())
+          .append(',')
+          .append(sample.failure())
           .append('\n');
     }
     PerfReport.write("mixed-http-timeline.csv", rows.toString());
@@ -1171,13 +1190,25 @@ class ScalePerformanceTest {
   }
 
   private MixedSample mixedRequest(
-      Cookie cookie, long memberId, int user, int n, boolean large, boolean realHttp) {
+      Cookie cookie,
+      long memberId,
+      int user,
+      int n,
+      boolean large,
+      boolean realHttp,
+      MixedFailureRecorder failures) {
     String customerList =
         Boolean.parseBoolean(env("PERF_CUSTOMER_SLICE", "false"))
             ? "/api/customers/slice"
             : "/api/customers";
     int action = (user + n) % 10;
-    String segment = (action == 7 ? "고객" : "매물") + (large ? " 대형" : " 중형");
+    String segment =
+        switch (action) {
+              case 3, 4, 7, 9 -> "고객";
+              case 8 -> "홈";
+              default -> "매물";
+            }
+            + (large ? " 대형" : " 중형");
     String kind = action < 5 ? "목록" : action < 8 ? "검색" : action == 8 ? "홈" : "등록";
     MockHttpServletRequestBuilder request =
         switch (action) {
@@ -1202,21 +1233,46 @@ class ScalePerformanceTest {
                       """
                           .formatted(user, n, memberId, java.time.LocalDate.now().plusYears(2)));
         };
+    String route =
+        switch (action) {
+          case 3, 4 -> "GET " + customerList;
+          case 7 -> "GET " + customerList + (n % 2 == 0 ? " keyword-only" : " keyword-with-OTHER");
+          case 8 -> "GET /api/home";
+          case 9 -> "POST /api/customers";
+          default -> "GET /api/properties";
+        };
     long started = System.nanoTime();
     try {
-      int status =
-          realHttp
-              ? mixedHttp(request)
-              : mockMvc
-                  .perform(request.with(remote("192.0.2." + (1 + user % 250))))
-                  .andReturn()
-                  .getResponse()
-                  .getStatus();
+      MixedResult result;
+      if (realHttp) {
+        result = mixedHttp(request);
+      } else {
+        var response =
+            mockMvc
+                .perform(request.with(remote("192.0.2." + (1 + user % 250))))
+                .andReturn()
+                .getResponse();
+        result =
+            new MixedResult(
+                response.getStatus(), response.getHeader(TraceIdFilter.RESPONSE_HEADER));
+      }
       return new MixedSample(
-          kind, segment, status, started, (System.nanoTime() - started) / 1_000_000.0);
+          kind,
+          segment,
+          result.status(),
+          started,
+          (System.nanoTime() - started) / 1_000_000.0,
+          route,
+          result.status() >= 500 ? failures.describe(result.traceId()) : "");
     } catch (Exception e) {
       return new MixedSample(
-          kind, segment, 0, started, (System.nanoTime() - started) / 1_000_000.0);
+          kind,
+          segment,
+          0,
+          started,
+          (System.nanoTime() - started) / 1_000_000.0,
+          route,
+          MixedFailureRecorder.classify(e));
     }
   }
 
@@ -1224,7 +1280,7 @@ class ScalePerformanceTest {
     return new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE);
   }
 
-  private int mixedHttp(MockHttpServletRequestBuilder builder) throws Exception {
+  private MixedResult mixedHttp(MockHttpServletRequestBuilder builder) throws Exception {
     var source = builder.buildRequest(mockMvc.getDispatcherServlet().getServletContext());
     var uri =
         new StringBuilder("http://127.0.0.1:").append(httpPort).append(source.getRequestURI());
@@ -1252,7 +1308,10 @@ class ScalePerformanceTest {
           .header("X-XSRF-TOKEN", source.getHeader("X-XSRF-TOKEN"))
           .POST(HttpRequest.BodyPublishers.ofByteArray(source.getContentAsByteArray()));
     }
-    return http.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
+    var response = http.send(request.build(), HttpResponse.BodyHandlers.discarding());
+    return new MixedResult(
+        response.statusCode(),
+        response.headers().firstValue(TraceIdFilter.RESPONSE_HEADER).orElse(null));
   }
 
   private MvcResult upload(Cookie cookie, String fileName, byte[] content, String targetType)
