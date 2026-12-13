@@ -63,7 +63,11 @@ final class ContractPartyConsent {
   static boolean addsData(PartyInput input, PartyRow existing) {
     return existing == null
         || (input.phone() != null && existing.phone() == null)
-        || (input.customerId() != null && !input.customerId().equals(existing.customerId()));
+        || (input.customerId() != null && !input.customerId().equals(existing.customerId()))
+        || (input.customerId() == null
+            && input.phone() != null
+            && !input.phone().equals(existing.phone())
+            && !input.name().equals(existing.name()));
   }
 
   private static boolean unchanged(PartyInput input, PartyRow existing) {

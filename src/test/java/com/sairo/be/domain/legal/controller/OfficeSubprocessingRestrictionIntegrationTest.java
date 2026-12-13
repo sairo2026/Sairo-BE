@@ -287,6 +287,11 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
     var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
     var otherOffice = approvedStaff("now() - interval '100 days'");
     String draftPath = "/api/contracts/" + draftId + "/draft";
+    long sellerId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM contract_party WHERE contract_id = ? AND side = 'SELLER_LANDLORD'",
+            Long.class,
+            draftId);
     long buyerId =
         jdbcTemplate.queryForObject(
             "SELECT id FROM contract_party WHERE contract_id = ? AND side = 'BUYER_TENANT'",
@@ -299,6 +304,17 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
     String addedBuyer = "{\"buyerTenantParties\":[{\"name\":\"매수인\"},{\"name\":\"새 매수인\"}]}";
     assertError(
         mockMvc.perform(jsonPatchAs(draftPath, addedBuyer, cookie, 1)),
+        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+    assertError(
+        mockMvc.perform(
+            jsonPatchAs(
+                draftPath,
+                """
+                {"sellerLandlordParties":[{"partyId":%d,"name":"다른 매도인","phone":"010-7777-0199"}]}
+                """
+                    .formatted(sellerId),
+                cookie,
+                1)),
         ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
     assertError(
         mockMvc.perform(
