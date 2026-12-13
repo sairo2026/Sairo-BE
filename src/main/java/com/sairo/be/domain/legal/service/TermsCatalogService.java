@@ -8,6 +8,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,14 +20,20 @@ public class TermsCatalogService {
 
   private final TermsCatalogRepository termsCatalogRepository;
   private final Clock clock;
+  private final boolean tos12PublicationEnabled;
 
-  public TermsCatalogService(TermsCatalogRepository termsCatalogRepository, Clock clock) {
+  public TermsCatalogService(
+      TermsCatalogRepository termsCatalogRepository,
+      Clock clock,
+      @Value("${sairo.legal.tos-12-publication-enabled:false}") boolean tos12PublicationEnabled) {
     this.termsCatalogRepository = termsCatalogRepository;
     this.clock = clock;
+    this.tos12PublicationEnabled = tos12PublicationEnabled;
   }
 
   public List<TermsVersionView> findInForce(TermsDisplayContext context) {
     return termsCatalogRepository.findInForce(context, clock.instant()).stream()
+        .flatMap(terms -> publishedVersion(terms).stream())
         .map(TermsVersionView::from)
         .toList();
   }
@@ -34,7 +41,17 @@ public class TermsCatalogService {
   public Optional<TermsVersionView> findInForceByCode(String termsCode) {
     return termsCatalogRepository
         .findInForceByCode(termsCode, clock.instant())
+        .flatMap(this::publishedVersion)
         .map(TermsVersionView::from);
+  }
+
+  private Optional<TermsCatalog> publishedVersion(TermsCatalog terms) {
+    if (!tos12PublicationEnabled
+        && "TOS".equals(terms.getTermsCode())
+        && "1.2".equals(terms.getTermsVersion())) {
+      return termsCatalogRepository.findById(new TermsCatalogId("TOS", "1.1"));
+    }
+    return Optional.of(terms);
   }
 
   public Optional<TermsVersionView> findVersion(String termsCode, String version) {
@@ -69,9 +86,8 @@ public class TermsCatalogService {
   }
 
   public List<TermsVersionView> findReconsentCandidates() {
-    return termsCatalogRepository.findInForce(TermsDisplayContext.SIGNUP, clock.instant()).stream()
-        .filter(TermsCatalog::isReconsentRequired)
-        .map(TermsVersionView::from)
+    return findInForce(TermsDisplayContext.SIGNUP).stream()
+        .filter(TermsVersionView::reconsentRequired)
         .toList();
   }
 }

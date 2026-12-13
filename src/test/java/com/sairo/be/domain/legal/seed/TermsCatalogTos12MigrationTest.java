@@ -2,6 +2,7 @@ package com.sairo.be.domain.legal.seed;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.sairo.be.domain.legal.entity.TermsDisplayContext;
 import com.sairo.be.domain.legal.repository.TermsCatalogRepository;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.legal.service.TermsVersionView;
@@ -17,7 +18,7 @@ import org.springframework.core.io.ClassPathResource;
 
 @IntegrationTest
 class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
-  private static final Instant EFFECTIVE = Instant.parse("2026-12-13T06:00:00Z");
+  private static final Instant EFFECTIVE = Instant.parse("2026-12-13T10:00:00Z");
 
   @Autowired private TermsCatalogRepository repository;
 
@@ -39,9 +40,12 @@ class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
     jdbcTemplate.execute(migration);
 
     TermsCatalogService before =
-        new TermsCatalogService(repository, Clock.fixed(EFFECTIVE.minusMillis(1), ZoneOffset.UTC));
+        new TermsCatalogService(
+            repository, Clock.fixed(EFFECTIVE.minusMillis(1), ZoneOffset.UTC), true);
     TermsCatalogService after =
-        new TermsCatalogService(repository, Clock.fixed(EFFECTIVE, ZoneOffset.UTC));
+        new TermsCatalogService(repository, Clock.fixed(EFFECTIVE, ZoneOffset.UTC), true);
+    TermsCatalogService held =
+        new TermsCatalogService(repository, Clock.fixed(EFFECTIVE, ZoneOffset.UTC), false);
     assertThat(before.findInForceByCode("TOS"))
         .get()
         .extracting(TermsVersionView::version)
@@ -51,6 +55,16 @@ class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
         .extracting(TermsVersionView::version)
         .isEqualTo("1.2");
     assertThat(after.isAgreementCurrent("TOS", "1.1")).isTrue();
+    assertThat(held.findInForceByCode("TOS"))
+        .get()
+        .extracting(TermsVersionView::version)
+        .isEqualTo("1.1");
+    assertThat(held.findInForce(TermsDisplayContext.SIGNUP))
+        .filteredOn(view -> "TOS".equals(view.termsCode()))
+        .extracting(TermsVersionView::version)
+        .containsExactly("1.1");
+    assertThat(held.isAgreementCurrent("TOS", "1.1")).isTrue();
+    assertThat(held.findVersion("TOS", "1.2")).isPresent();
     assertThat(after.findReconsentCandidates())
         .extracting(TermsVersionView::termsCode)
         .doesNotContain("TOS");

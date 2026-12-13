@@ -313,6 +313,9 @@ SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=$(jq -er 'if has("privacyGuestFollowupEnabl
 PUBLIC_ADDRESS_ENABLED=$(jq -er 'if has("publicAddressCatalogEnabled") then
   (.publicAddressCatalogEnabled | if type == "boolean" then tostring else error("publicAddressCatalogEnabled must be a boolean") end)
   else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED=$(jq -er 'if has("tos12PublicationEnabled") then
+  (.tos12PublicationEnabled | if type == "boolean" then tostring else error("tos12PublicationEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
 SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=""
 if [[ "${PUBLIC_ADDRESS_ENABLED}" == "true" ]]; then
   public_address_file="${PUBLIC_ADDRESS_DIR}/catalog.sqlite"
@@ -655,6 +658,7 @@ umask 077
   echo "SAIRO_MAIL_FEEDBACK_ENABLED=${SAIRO_MAIL_FEEDBACK_ENABLED}"
   echo "SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED=${SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED}"
   echo "SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=${SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED}"
+  echo "SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED=${SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED}"
   echo "SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=${SAIRO_PROPERTY_ADDRESS_CATALOG_PATH}"
   echo "SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED}"
   echo "SAIRO_MAIL_FEEDBACK_QUEUE_URL=${SAIRO_MAIL_FEEDBACK_QUEUE_URL}"
