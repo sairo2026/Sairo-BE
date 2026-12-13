@@ -188,7 +188,8 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
     assertThat(sends.get()).isEqualTo(1);
     String key =
         jdbcTemplate.queryForObject(
-            "SELECT idempotency_key FROM system_job_run WHERE error_code = 'ALERT_MAIL_OUTCOME_UNKNOWN'",
+            "SELECT idempotency_key FROM system_job_run WHERE error_code ="
+                + " 'ALERT_MAIL_OUTCOME_UNKNOWN'",
             String.class);
     assertThat(jobRunService.rerunFailed(key, sends::incrementAndGet))
         .isEqualTo(SystemJobRunService.RerunOutcome.NOT_STARTED);
@@ -365,6 +366,31 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
         .extracting(Alert::type, Alert::severity)
         .containsExactly(
             org.assertj.core.groups.Tuple.tuple(Type.UNDETERMINED_REFUND, Severity.HIGH));
+  }
+
+  @Test
+  void 법정_청약철회_접수는_즉시_경보로_남고_최종_결정_뒤_사라진다() {
+    long invoice = invoice(33_000, "PAID");
+    long refund =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
+                + " status, requested_at) VALUES (?, ?, 'LEGAL_WITHDRAWAL', 'USER_REQUEST',"
+                + " 'RECEIVED', ?) RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            invoice,
+            Timestamp.from(NOW));
+
+    assertThat(detect(NOW))
+        .filteredOn(alert -> alert.type() == Type.LEGAL_WITHDRAWAL_PENDING)
+        .singleElement()
+        .satisfies(
+            alert -> {
+              assertThat(alert.subject()).isEqualTo("refund:" + refund);
+              assertThat(alert.severity()).isEqualTo(Severity.HIGH);
+            });
+    jdbcTemplate.update("UPDATE refund_request SET status = 'REJECTED' WHERE id = ?", refund);
+    assertThat(detect(NOW)).extracting(Alert::type).doesNotContain(Type.LEGAL_WITHDRAWAL_PENDING);
   }
 
   @Test
