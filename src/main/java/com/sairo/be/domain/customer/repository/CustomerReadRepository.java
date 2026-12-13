@@ -386,7 +386,6 @@ public class CustomerReadRepository {
     String digits = filter.keyword().replaceAll("\\D", "");
     String phoneClause = "";
     if (digits.length() == 1) {
-      // Stripping nondigits cannot change whether a single ASCII digit occurs in the value.
       params.put("singleDigit", digits);
       phoneClause =
           " OR strpos(coalesce(%s.phone, ''), :singleDigit) > 0"
