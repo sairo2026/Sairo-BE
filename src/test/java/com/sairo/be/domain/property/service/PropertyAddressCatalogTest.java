@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -54,6 +55,20 @@ class PropertyAddressCatalogTest {
     var catalog = catalog();
     when(redis.execute(any(RedisScript.class), anyList(), eq("60"))).thenReturn(61L);
     assertThatThrownBy(() -> catalog.search(17L, "한누리대로")).isInstanceOf(BusinessException.class);
+  }
+
+  @Test
+  @EnabledIfEnvironmentVariable(named = "SAIRO_OFFICIAL_ADDRESS_TEST_DATABASE", matches = ".+")
+  void 행안부_공개본에서_도로명과_다중_관련_지번을_조회한다() {
+    when(rateLimiter.bucketKey(any(), eq("17"))).thenReturn("synthetic-address-member");
+    when(redis.execute(any(RedisScript.class), anyList(), eq("60"))).thenReturn(1L);
+    var catalog =
+        new PropertyAddressCatalog(
+            System.getenv("SAIRO_OFFICIAL_ADDRESS_TEST_DATABASE"), redis, rateLimiter);
+    var known = new PropertyAddressCatalog.Address("세종특별자치시 한누리대로 1811", "세종특별자치시 반곡동 899");
+    assertThat(catalog.search(17L, "세종 한누리대로 1811").items()).containsExactly(known);
+    assertThat(catalog.search(17L, "세종 반곡동 899").items()).contains(known).hasSizeGreaterThan(1);
+    assertThat(catalog.search(17L, "세종 한누리대로 18119999").items()).isEmpty();
   }
 
   private PropertyAddressCatalog catalog() throws SQLException {

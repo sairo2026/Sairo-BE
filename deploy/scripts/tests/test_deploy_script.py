@@ -1128,6 +1128,20 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_MAIL_PROVIDER=ses", lines)
         self.assertIn("SAIRO_MAIL_SES_CONFIGURATION_SET=sairo-transactional", lines)
 
+    def test_public_address_catalog_defaults_off_and_requires_verified_file_to_enable(self):
+        self.set_healthy(NEW_TAG)
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=", self.read_env_lines())
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "publicAddressCatalogEnabled": True,
+             "publicAddressCatalogSha256": "a" * 64},
+        )
+        result = self.run_deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires a verified local catalog", result.stderr)
+
     def test_mail_provider_resend_is_kept_when_the_secret_says_so(self):
         self.set_healthy(NEW_TAG)
         self.write_secret(

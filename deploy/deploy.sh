@@ -24,6 +24,7 @@ ECR_REPOSITORY_URI="${ECR_REGISTRY}/sairo-be"
 COMPOSE_DIR="${SAIRO_DEPLOY_DIR:-/opt/sairo}"
 COMPOSE_FILE="${COMPOSE_DIR}/docker-compose.prod.yml"
 ENV_DIR="${COMPOSE_DIR}/env"
+PUBLIC_ADDRESS_DIR="${COMPOSE_DIR}/public-address"
 ENV_FILE="${ENV_DIR}/app.env"
 MIGRATE_ENV_FILE="${ENV_DIR}/migrate.env"
 LAST_GOOD_FILE="${COMPOSE_DIR}/last-good-tag"
@@ -115,6 +116,13 @@ fi
 
 mkdir -p "${ENV_DIR}"
 chmod 700 "${ENV_DIR}"
+if [[ -L "${PUBLIC_ADDRESS_DIR}" ]]; then
+  echo "[deploy] public address catalog directory must not be a symbolic link" >&2
+  exit 1
+fi
+if [[ ! -d "${PUBLIC_ADDRESS_DIR}" ]]; then
+  mkdir -m 0755 "${PUBLIC_ADDRESS_DIR}"
+fi
 
 MIN_FREE_DISK_MB="${MIN_FREE_DISK_MB:-3072}"
 if [[ ! "${MIN_FREE_DISK_MB}" =~ ^[0-9]+$ ]]; then
@@ -302,6 +310,24 @@ SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED=$(jq -er 'if has("mailApplicationFeedbac
 SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=$(jq -er 'if has("privacyGuestFollowupEnabled") then
   (.privacyGuestFollowupEnabled | if type == "boolean" then tostring else error("privacyGuestFollowupEnabled must be a boolean") end)
   else "false" end' <<<"${APP_SECRETS_JSON}")
+PUBLIC_ADDRESS_ENABLED=$(jq -er 'if has("publicAddressCatalogEnabled") then
+  (.publicAddressCatalogEnabled | if type == "boolean" then tostring else error("publicAddressCatalogEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=""
+if [[ "${PUBLIC_ADDRESS_ENABLED}" == "true" ]]; then
+  public_address_file="${PUBLIC_ADDRESS_DIR}/catalog.sqlite"
+  public_address_sha=$(jq -r '.publicAddressCatalogSha256 // ""' <<<"${APP_SECRETS_JSON}")
+  if [[ ! "${public_address_sha}" =~ ^[0-9a-f]{64}$ || ! -r "${public_address_file}" || ! -f "${public_address_file}" || -L "${public_address_file}" ]]; then
+    echo "[deploy] public address search requires a verified local catalog and SHA-256" >&2
+    exit 1
+  fi
+  actual_public_address_sha=$(sha256sum -- "${public_address_file}")
+  if [[ "${actual_public_address_sha%% *}" != "${public_address_sha}" ]]; then
+    echo "[deploy] public address catalog fingerprint differs from the approved file" >&2
+    exit 1
+  fi
+  SAIRO_PROPERTY_ADDRESS_CATALOG_PATH="/var/sairo/public-address/catalog.sqlite"
+fi
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
 RESEND_API_KEY=$(jq -r '.resendApiKey // ""' <<<"${APP_SECRETS_JSON}")
 if [[ "${SAIRO_MAIL_PROVIDER}" != "ses" && "${SAIRO_MAIL_PROVIDER}" != "resend" ]]; then
@@ -619,6 +645,7 @@ umask 077
   echo "SAIRO_MAIL_FEEDBACK_ENABLED=${SAIRO_MAIL_FEEDBACK_ENABLED}"
   echo "SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED=${SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED}"
   echo "SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=${SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED}"
+  echo "SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=${SAIRO_PROPERTY_ADDRESS_CATALOG_PATH}"
   echo "SAIRO_MAIL_FEEDBACK_QUEUE_URL=${SAIRO_MAIL_FEEDBACK_QUEUE_URL}"
   echo "SAIRO_MAIL_FEEDBACK_TOPIC_ARN=${SAIRO_MAIL_FEEDBACK_TOPIC_ARN}"
   echo "SAIRO_SMS_PROVIDER=${SAIRO_SMS_PROVIDER}"
