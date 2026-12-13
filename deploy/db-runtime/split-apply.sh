@@ -183,6 +183,10 @@ SQL
       echo "[split] V92 refund policy catalog or runtime privileges differ" >&2
       exit 1
     fi
+    if [ "${max_version}" -ge 93 ] && [ "$(migrator < "${workdir}/verify-v93.sql")" != "t" ]; then
+      echo "[split] V93 privacy notice or runtime privileges differ" >&2
+      exit 1
+    fi
     if [ "${max_version}" -ge 94 ] && [ "$(migrator < "${workdir}/verify-v94.sql")" != "t" ]; then
       echo "[split] V94 terms catalog or runtime privileges differ" >&2
       exit 1
