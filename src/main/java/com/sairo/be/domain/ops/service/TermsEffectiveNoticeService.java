@@ -1,5 +1,6 @@
 package com.sairo.be.domain.ops.service;
 
+import com.sairo.be.domain.billing.service.SystemJobFailure;
 import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.ops.repository.OpsContentRepository;
@@ -12,6 +13,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 약관 카탈로그에 시행 시각이 정해진 새 버전이 있으면 시행 14일 전에 한 번 알린다. 이용약관과 개인정보처리방침은 모든 회원 알림함에, 구독 구매 약관은 끝나지 않은 구독이
@@ -43,6 +45,7 @@ public class TermsEffectiveNoticeService {
     sendDue(now, false);
   }
 
+  @Transactional
   public void sendTos12Due(Instant now) {
     sendDue(now, true);
   }
@@ -55,12 +58,13 @@ public class TermsEffectiveNoticeService {
               && now.isBefore(terms.effectiveAt().minus(TermsCatalogService.TOS_12_NOTICE_LEAD)))) {
         continue;
       }
-      jobRunService.runOnce(
-          JOB_NAME,
-          null,
-          KEY_PREFIX + terms.termsCode() + ":" + terms.termsVersion(),
-          terms.effectiveAt().minus(LEAD),
-          () -> notifyOnce(terms, now));
+      String key = KEY_PREFIX + terms.termsCode() + ":" + terms.termsVersion();
+      boolean completed =
+          jobRunService.runOnce(
+              JOB_NAME, null, key, terms.effectiveAt().minus(LEAD), () -> notifyOnce(terms, now));
+      if (tos12 && !completed && jobRunService.statusOf(key).filter("FAILED"::equals).isPresent()) {
+        throw new SystemJobFailure("TOS_12_NOTICE_FAILED");
+      }
     }
   }
 

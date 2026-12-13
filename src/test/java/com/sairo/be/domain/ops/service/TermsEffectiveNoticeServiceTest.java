@@ -1,6 +1,7 @@
 package com.sairo.be.domain.ops.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -9,6 +10,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.sairo.be.domain.billing.service.SystemJobFailure;
 import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.ops.repository.OpsContentRepository;
 import com.sairo.be.domain.ops.repository.OpsContentRepository.UpcomingTerms;
@@ -19,6 +21,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -59,6 +62,18 @@ class TermsEffectiveNoticeServiceTest {
     verifyNoInteractions(notices);
     new TermsEffectiveNoticeScheduler(notices, clock, true).runTos12();
     verify(notices).sendTos12Due(clock.instant());
+  }
+
+  @Test
+  void 이용약관_1_2_작업이_실패하면_롤백을_위해_예외를_올린다() {
+    String key = "terms-effective-notice:TOS:1.2";
+    Instant now = EFFECTIVE.minus(Duration.ofMinutes(40));
+    when(repository.upcomingTerms(now, now.plus(Duration.ofDays(14))))
+        .thenReturn(List.of(new UpcomingTerms("TOS", "1.2", EFFECTIVE, false, "고지 시험 문구")));
+    when(jobRunService.runOnce(any(), any(), eq(key), any(), any())).thenReturn(false);
+    when(jobRunService.statusOf(key)).thenReturn(Optional.of("FAILED"));
+
+    assertThatThrownBy(() -> service.sendTos12Due(now)).isInstanceOf(SystemJobFailure.class);
   }
 
   @Test

@@ -1,26 +1,72 @@
 package com.sairo.be.domain.legal.seed;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 
+import com.sairo.be.domain.billing.service.SystemJobFailure;
+import com.sairo.be.domain.home.service.NotificationPublisherService;
 import com.sairo.be.domain.legal.entity.TermsDisplayContext;
 import com.sairo.be.domain.legal.repository.TermsCatalogRepository;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.legal.service.TermsVersionView;
+import com.sairo.be.domain.ops.service.TermsEffectiveNoticeService;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @IntegrationTest
 class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
   private static final Instant EFFECTIVE = Instant.parse("2026-12-13T10:00:00Z");
 
   @Autowired private TermsCatalogRepository repository;
+  @Autowired private TermsEffectiveNoticeService advanceNotices;
+  @MockitoSpyBean private NotificationPublisherService publisher;
+
+  @Test
+  void 두_번째_알림에서_실패해도_다음_주기에_수신자별로_한_번만_알린다() throws Exception {
+    jdbcTemplate.execute(
+        new ClassPathResource("db/migration/V94__schedule_tos_1_2.sql")
+            .getContentAsString(StandardCharsets.UTF_8));
+    long first = saveEmailUser("terms-test-first@example.test", "010-1000-1001").getId();
+    long second = saveEmailUser("terms-test-second@example.test", "010-1000-1002").getId();
+    var calls = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              if (calls.incrementAndGet() == 2) {
+                throw new IllegalStateException("합성 두 번째 알림 오류");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(publisher)
+        .publish(any());
+    Instant start = EFFECTIVE.minus(Duration.ofMinutes(40));
+    assertThatThrownBy(() -> advanceNotices.sendTos12Due(start))
+        .isInstanceOf(SystemJobFailure.class);
+    String notices =
+        "SELECT count(*) FROM notification WHERE notification_type='TERMS_CHANGED'"
+            + " AND recipient_user_id IN (?, ?)";
+    assertThat(jdbcTemplate.queryForObject(notices, Integer.class, first, second)).isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM system_job_run WHERE idempotency_key ="
+                    + " 'terms-effective-notice:TOS:1.2'",
+                Integer.class))
+        .isZero();
+    advanceNotices.sendTos12Due(start.plus(Duration.ofMinutes(5)));
+    advanceNotices.sendTos12Due(start.plus(Duration.ofMinutes(10)));
+    assertThat(jdbcTemplate.queryForObject(notices, Integer.class, first, second)).isEqualTo(2);
+  }
 
   @Test
   void 기존_이용약관_동의는_유효하고_신규_가입_문서만_시행_시각에_전환된다() throws Exception {
