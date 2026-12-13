@@ -11,8 +11,6 @@ MODELS = {
     "Det": ("ppocrv5-det.onnx", "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae"),
     "Rec": ("ppocrv5-rec-ko.onnx", "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b"),
 }
-# Apache-2.0 Korean handwriting recognizer and its matching PP-OCRv5 dictionary.
-# https://github.com/VerifiedIdiot/korean-handwriting-rec
 HANDWRITING_MODELS = {
     "Rec.model_path": ("handwriting-finetuned.onnx", "30b50029ba534c22ee34b4a250f7cd79b6a74ff1439e6487835520710fbb314b"),
     "Rec.rec_keys_path": ("ppocrv5_korean_dict.txt", "94fc752de57272187764adaee70f02370ab6567feb9ea8ca0a03270835c707b1"),

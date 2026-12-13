@@ -601,8 +601,11 @@ def main():
     parser.add_argument("--write-review", metavar="FILE.jsonl",
                         help="작업 폴더에 새 원문 검수 파일 작성")
     parser.add_argument("--line-region", nargs=6, metavar=("FILE", "PAGE", "X", "Y", "WIDTH", "HEIGHT"),
-                        help="접수된 원본 페이지(방향 보정, 긴 변 최대 2400px)에서 고른 한 줄을 별도 검수 파일에 기록")
+                        help="접수된 원본의 검수 좌표(이미지 최대 2400px, PDF 긴 변 2400px)로 선택한 한 줄을 별도 기록")
     args = parser.parse_args()
+    if args.line_region and (not args.write_review or args.watch_seconds or args.retry_failed
+                            or args.expected_numbered_images or args.ocr != "none"):
+        parser.error("영역 재인식에는 새 --write-review가 필요하며 일반 접수 옵션과 함께 쓸 수 없습니다.")
     if args.ocr == "rapid-ko" or args.line_region:
         if args.rapid_model_dir is None or not args.rapid_model_dir.is_dir():
             parser.error("RapidOCR에는 기존 --rapid-model-dir이 필요합니다.")
@@ -635,9 +638,6 @@ def main():
         with conn:
             conn.execute("INSERT OR IGNORE INTO intake_scope VALUES (?)", (os.path.normcase(str(source)),))
         if args.line_region:
-            if (review is None or args.watch_seconds or args.retry_failed
-                    or args.expected_numbered_images or args.ocr != "none"):
-                parser.error("영역 재인식에는 새 --write-review가 필요하며 일반 접수 옵션과 함께 쓸 수 없습니다.")
             name, page, *coordinates = args.line_region
             try:
                 item = review_line_region(conn, source, work, name, int(page), [int(value) for value in coordinates])
