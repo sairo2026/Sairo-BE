@@ -68,6 +68,7 @@ public class CustomerLinkService {
   @Transactional
   public OwnerOccupantResponse createOwnerOccupant(
       StaffPrincipal principal, Long propertyId, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     CustomerInput.requireObject(body, OWNER_CREATE_KEYS);
     Long customerId = CustomerInput.requiredLong(body, "customerId");
     OwnerRole role = CustomerInput.requiredEnum(body, "role", OwnerRole.class);
@@ -117,6 +118,7 @@ public class CustomerLinkService {
   @Transactional
   public PropertyInterestResponse createInterest(
       StaffPrincipal principal, Long customerId, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     CustomerInput.requireObject(body, INTEREST_CREATE_KEYS);
     Long propertyId = CustomerInput.requiredLong(body, "propertyId");
     LocalDate startDate = CustomerInput.requiredDate(body, "startDate");
