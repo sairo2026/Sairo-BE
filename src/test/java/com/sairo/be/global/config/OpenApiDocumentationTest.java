@@ -427,6 +427,56 @@ class OpenApiDocumentationTest {
           Map.entry(
               "POST /api/visit-coordinations/{coordinationId}/customer-link/reissue",
               Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/read", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/confirmed/read", Set.of("200")),
+          Map.entry(
+              "POST /api/public/customer-visit-links/access/reusable-times/read", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/reusable-times", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/available-times", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/portal/otp", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/portal/verify", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/portal/read", Set.of("200")),
+          Map.entry(
+              "POST /api/public/customer-visit-links/access/portal/reusable-times/read",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/public/customer-visit-links/access/portal/preferences/read",
+              Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/portal/logout", Set.of("204")),
+          Map.entry("POST /api/public/customer-visit-links/access/consents/read", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/consents", Set.of("200")),
+          Map.entry(
+              "POST /api/public/customer-visit-links/access/consents/withdrawals", Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/conditions/read", Set.of("200")),
+          Map.entry("PUT /api/public/approver-property-links/access/conditions", Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/conditions/impact-preview",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/visit-requests/read", Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/visit-requests/{requestId}/select",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/visit-reviews/read", Set.of("200")),
+          Map.entry(
+              "PUT /api/public/approver-property-links/access/visit-reviews/{scheduleItemId}",
+              Set.of("200", "201")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/visit-reviews/{scheduleItemId}/withdraw",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/preferred-brokers/read",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/preferred-brokers", Set.of("201")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/preferred-brokers/{preferredBrokerId}/release",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/confirmed-schedules/read",
+              Set.of("200")),
           Map.entry("GET /api/public/customer-visit-links/{token}", Set.of("200")),
           Map.entry("POST /api/public/customer-visit-links/{token}/reusable-times", Set.of("200")),
           Map.entry("GET /api/public/customer-visit-links/{token}/reusable-times", Set.of("200")),

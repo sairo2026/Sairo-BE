@@ -193,6 +193,7 @@ public class CustomerVisitPortalController {
   }
 
   @PostMapping("/access/portal/logout")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
   @RequiresAccess(AccessPermission.GUEST_LINK)
   public ResponseEntity<Void> logoutFromBody(
       @Valid @RequestBody PublicLinkBody<Void> body,

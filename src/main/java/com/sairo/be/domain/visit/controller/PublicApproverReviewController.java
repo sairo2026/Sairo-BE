@@ -122,6 +122,10 @@ public class PublicApproverReviewController {
   }
 
   @PutMapping("/access/visit-reviews/{scheduleItemId}")
+  @ApiResponses({
+    @ApiResponse(responseCode = "201", description = "처음 입력한 평가를 저장했다."),
+    @ApiResponse(responseCode = "200", description = "평가를 수정하거나 다시 입력했다.")
+  })
   public ResponseEntity<ApproverVisitReviewResponse> upsertFromBody(
       @Valid @RequestBody PublicLinkBody<JsonNode> body,
       @PathVariable Long scheduleItemId,
@@ -148,6 +152,7 @@ public class PublicApproverReviewController {
   }
 
   @PostMapping("/access/preferred-brokers")
+  @ResponseStatus(HttpStatus.CREATED)
   public ResponseEntity<ApproverPreferredBrokerResponse> designateFromBody(
       @Valid @RequestBody PublicLinkBody<JsonNode> body, HttpServletRequest request) {
     return designate(body.token(), body.requiredPayload(), request);
