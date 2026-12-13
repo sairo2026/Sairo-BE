@@ -161,7 +161,11 @@ public class GuestEmailFeedbackStore {
 
   @Transactional
   public void record(UUID id, String messageId, String recipient, Outcome outcome) {
-    String match = id == null ? "d.message_hash = :messageHash" : "d.id = :id";
+    String providerHash = HmacSupport.sha256Hex(messageId);
+    String match =
+        id == null
+            ? "d.message_hash = :messageHash"
+            : "d.id = :id AND (d.message_hash IS NULL OR d.message_hash = :messageHash)";
     var query =
         jdbc.sql(
             """
@@ -173,9 +177,8 @@ public class GuestEmailFeedbackStore {
             """
                 + match
                 + " FOR UPDATE OF c");
-    if (id == null) {
-      query.param("messageHash", HmacSupport.sha256Hex(messageId));
-    } else {
+    query.param("messageHash", providerHash);
+    if (id != null) {
       query.param("id", id);
     }
     query
