@@ -575,6 +575,32 @@ class DeployScriptTests(unittest.TestCase):
         )
         self.assertNotIn("up -d api", self.docker_log())
 
+    def test_enterprise_lead_intake_defaults_to_closed(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED=false", self.read_env_lines()
+        )
+
+    def test_enterprise_lead_intake_rejects_invalid_or_unseparated_settings(self):
+        for value, expected in (
+            ("true", "enterpriseLeadIntakeEnabled must be a boolean"),
+            (True, "enterprise lead intake requires the separated database runtimes"),
+        ):
+            with self.subTest(value=value):
+                self.write_secret(
+                    "sairo_be_app-secrets", {**APP_SECRETS, "enterpriseLeadIntakeEnabled": value}
+                )
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
+
     def test_toss_fields_are_delivered_to_app_env(self):
         self.set_healthy(NEW_TAG)
         self.write_secret(
