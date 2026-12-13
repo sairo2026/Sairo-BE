@@ -143,6 +143,9 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
+      - name: Prepare Gradle dependencies before measurement
+        run: bash deploy/scripts/run-ci-gradle.sh testClasses --no-daemon
+
       - name: Measure on the baseline schema
         if: ${{ env.MODE != 'current-only' && env.MODE != 'assisted-import' }}
         env:
