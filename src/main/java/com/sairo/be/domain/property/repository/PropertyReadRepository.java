@@ -66,7 +66,17 @@ public class PropertyReadRepository {
       Long managingMembershipId,
       RegistrationStage registrationStage,
       boolean archived,
-      ListSort sort) {}
+      ListSort sort,
+      ManualSearch manualSearch) {}
+
+  public enum MoveInType {
+    FIXED,
+    NEGOTIABLE,
+    UNKNOWN
+  }
+
+  public record ManualSearch(
+      List<String> regionPatterns, MoveInType moveInType, LocalDate moveInBy) {}
 
   public record ListRow(
       long propertyId,
@@ -280,14 +290,53 @@ public class PropertyReadRepository {
         where.append(" AND p.").append(column).append(" <= :areaMax");
       }
     }
+    if (filter.manualSearch() != null) {
+      appendManualSearch(where, filter.manualSearch(), params);
+    }
+    if (filter.manualSearch() != null || filter.dealType() != null) {
+      where
+          .append(" AND EXISTS (SELECT 1 FROM property_offer o WHERE o.property_id = p.id")
+          .append(offerConditions(filter, params))
+          .append(')');
+    }
+    return where.toString();
+  }
+
+  private static void appendManualSearch(
+      StringBuilder where, ManualSearch search, Map<String, Object> params) {
+    if (!search.regionPatterns().isEmpty()) {
+      params.put("regionPatterns", search.regionPatterns());
+      where.append(
+          " AND btrim(regexp_replace(p.address, '[[:space:]]+', ' ', 'g'))"
+              + " LIKE ANY (ARRAY[:regionPatterns])");
+    }
+    if (search.moveInBy() != null) {
+      params.put("moveInBy", search.moveInBy());
+      where.append(" AND NOT p.move_in_negotiable AND p.move_in_date <= :moveInBy");
+    } else if (search.moveInType() != null) {
+      where.append(
+          switch (search.moveInType()) {
+            case FIXED -> " AND NOT p.move_in_negotiable AND p.move_in_date IS NOT NULL";
+            case NEGOTIABLE -> " AND p.move_in_negotiable";
+            case UNKNOWN -> " AND NOT p.move_in_negotiable AND p.move_in_date IS NULL";
+          });
+    }
+  }
+
+  private static String offerConditions(ListFilter filter, Map<String, Object> params) {
+    var offer = new StringBuilder(" AND o.status IN ").append(ACTIVE_OFFER_STATUSES);
+    if (filter.manualSearch() != null) {
+      offer.append(
+          """
+           AND NOT EXISTS (SELECT 1 FROM contract signed
+             WHERE signed.office_id = :officeId AND signed.property_id = o.property_id
+               AND signed.deal_type = o.deal_type AND signed.contract_status = 'SIGNED'
+               AND signed.duplicate_excluded_at IS NULL)
+          """);
+    }
     if (filter.dealType() != null) {
       params.put("dealType", filter.dealType().name());
-      StringBuilder offer =
-          new StringBuilder(
-              " AND EXISTS (SELECT 1 FROM property_offer o WHERE o.property_id = p.id AND"
-                  + " o.status IN "
-                  + ACTIVE_OFFER_STATUSES
-                  + " AND o.deal_type = :dealType");
+      offer.append(" AND o.deal_type = :dealType");
       String priceColumn = priceColumn(filter.dealType());
       if (filter.priceMin() != null) {
         params.put("priceMin", filter.priceMin());
@@ -297,9 +346,8 @@ public class PropertyReadRepository {
         params.put("priceMax", filter.priceMax());
         offer.append(" AND o.").append(priceColumn).append(" <= :priceMax");
       }
-      where.append(offer).append(")");
     }
-    return where.toString();
+    return offer.toString();
   }
 
   private static String areaColumn(AreaType areaType) {
@@ -348,14 +396,22 @@ public class PropertyReadRepository {
   }
 
   public Map<Long, List<OfferRow>> findActiveOffers(Collection<Long> propertyIds) {
-    return groupOffers(propertyIds, " AND status IN " + ACTIVE_OFFER_STATUSES);
+    return groupOffers(propertyIds, " AND o.status IN " + ACTIVE_OFFER_STATUSES, Map.of());
+  }
+
+  public Map<Long, List<OfferRow>> findMatchingOffers(
+      long officeId, Collection<Long> propertyIds, ListFilter filter) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("officeId", officeId);
+    return groupOffers(propertyIds, offerConditions(filter, params), params);
   }
 
   public Map<Long, List<OfferRow>> findOffers(Collection<Long> propertyIds) {
-    return groupOffers(propertyIds, "");
+    return groupOffers(propertyIds, "", Map.of());
   }
 
-  private Map<Long, List<OfferRow>> groupOffers(Collection<Long> propertyIds, String extra) {
+  private Map<Long, List<OfferRow>> groupOffers(
+      Collection<Long> propertyIds, String extra, Map<String, Object> params) {
     Map<Long, List<OfferRow>> grouped = new LinkedHashMap<>();
     if (propertyIds.isEmpty()) {
       return grouped;
@@ -363,11 +419,12 @@ public class PropertyReadRepository {
     jdbcClient
         .sql(
             "SELECT property_id, id, deal_type, status, sale_price, deposit_amount,"
-                + " monthly_rent_amount, premium_amount FROM property_offer WHERE property_id IN"
+                + " monthly_rent_amount, premium_amount FROM property_offer o WHERE property_id IN"
                 + " (:ids)"
                 + extra
                 + " ORDER BY id")
         .param("ids", propertyIds)
+        .params(params)
         .query(
             (rs, rowNum) ->
                 new OfferRow(

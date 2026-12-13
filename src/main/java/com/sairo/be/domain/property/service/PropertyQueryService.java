@@ -10,6 +10,8 @@ import com.sairo.be.domain.property.entity.Property;
 import com.sairo.be.domain.property.entity.RegistrationStage;
 import com.sairo.be.domain.property.mapper.PropertyMapper;
 import com.sairo.be.domain.property.repository.PropertyReadRepository;
+import com.sairo.be.domain.property.repository.PropertyReadRepository.ManualSearch;
+import com.sairo.be.domain.property.repository.PropertyReadRepository.MoveInType;
 import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -68,7 +70,10 @@ public class PropertyQueryService {
     Map<Long, List<String>> owners = readRepository.findCurrentPartyNames(ids, "OWNER", today);
     Map<Long, List<String>> occupants =
         readRepository.findCurrentPartyNames(ids, "OCCUPANT", today);
-    Map<Long, List<PropertyReadRepository.OfferRow>> offers = readRepository.findActiveOffers(ids);
+    Map<Long, List<PropertyReadRepository.OfferRow>> offers =
+        filter.manualSearch() == null
+            ? readRepository.findActiveOffers(ids)
+            : readRepository.findMatchingOffers(officeId, ids, filter);
     Map<Long, LocalDate> leaseEnds = readRepository.findContractLeaseEnds(ids);
     List<PropertyListItemResponse> items =
         rows.stream()
@@ -162,7 +167,34 @@ public class PropertyQueryService {
         request.managingMembershipId(),
         stage,
         Boolean.TRUE.equals(request.archived()),
-        ListSort.parse(request.sort(), SORT_COLUMNS));
+        ListSort.parse(request.sort(), SORT_COLUMNS),
+        manualSearch(request));
+  }
+
+  private static ManualSearch manualSearch(PropertyListRequest request) {
+    String scope = request.searchScope();
+    if (scope == null) {
+      if (request.region() != null || request.moveInType() != null || request.moveInBy() != null) {
+        throw invalid("searchScope", FieldErrorCode.REQUIRED, "지역·입주 조건에는 AVAILABLE 범위가 필요합니다.");
+      }
+      return null;
+    }
+    if (!"AVAILABLE".equals(scope)) {
+      throw invalid("searchScope", FieldErrorCode.NOT_ALLOWED, "지원하는 검색 범위가 아닙니다.");
+    }
+    if (Boolean.TRUE.equals(request.archived())) {
+      throw invalid("archived", FieldErrorCode.NOT_ALLOWED, "거래 가능 검색에는 보관 매물을 포함할 수 없습니다.");
+    }
+    List<String> regions =
+        request.region() == null ? List.of() : PropertySearchRegion.patterns(request.region());
+    if (request.region() != null && regions.isEmpty()) {
+      throw invalid("region", FieldErrorCode.INVALID_VALUE, "시·도부터 순서대로 행정 구역을 입력해 주세요.");
+    }
+    MoveInType type = enumValue("moveInType", request.moveInType(), MoveInType.class);
+    if (request.moveInBy() != null && type != null && type != MoveInType.FIXED) {
+      throw invalid("moveInBy", FieldErrorCode.NOT_ALLOWED, "입주 기한은 입주일이 지정된 매물에만 적용합니다.");
+    }
+    return new ManualSearch(regions, type, request.moveInBy());
   }
 
   private static <E extends Enum<E>> E enumValue(String field, String raw, Class<E> type) {

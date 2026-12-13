@@ -227,6 +227,52 @@ class ContractRegistrationIntegrationTest extends ContractIntegrationTestBase {
     assertError(mockMvc.perform(sign(url, 4)), ErrorCode.CONTRACT_ACTION_NOT_ALLOWED);
   }
 
+  @Test
+  void 수동_검색은_체결된_동일_거래를_배제하고_취소_뒤에도_완료_이력을_유지한다() throws Exception {
+    long completedOffer = insertOffer(property, "JEONSE", "AVAILABLE", null, 300_000_000L, null);
+    insertOffer(property, "SALE", "NEGOTIATING", 500_000_000L, null, null);
+    long contractId = createJeonse(property, today(), today().plusYears(2));
+    assertThat(text("SELECT status FROM property_offer WHERE id = ?", completedOffer))
+        .isEqualTo("COMPLETED");
+
+    insertOffer(property, "JEONSE", "AVAILABLE", null, 320_000_000L, null);
+    mockMvc
+        .perform(authedGet("/api/properties", ownerCookie).param("searchScope", "AVAILABLE"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].activeOfferSummary.length()").value(1))
+        .andExpect(jsonPath("$.items[0].activeOfferSummary[0].dealType").value("SALE"));
+    mockMvc
+        .perform(
+            authedGet("/api/properties", ownerCookie)
+                .param("searchScope", "AVAILABLE")
+                .param("dealType", "JEONSE"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(0));
+
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/contracts/" + contractId + "/status",
+                "{\"toStatus\":\"CANCELLED\",\"reason\":\"계약 취소\",\"effectiveAt\":\""
+                    + today()
+                    + "T00:00:00+09:00\"}",
+                ownerCookie,
+                contractVersion(contractId)))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            authedGet("/api/properties", ownerCookie)
+                .param("searchScope", "AVAILABLE")
+                .param("dealType", "JEONSE"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].activeOfferSummary.length()").value(1))
+        .andExpect(jsonPath("$.items[0].activeOfferSummary[0].depositAmount").value(320_000_000));
+    assertThat(text("SELECT status FROM property_offer WHERE id = ?", completedOffer))
+        .isEqualTo("COMPLETED");
+  }
+
   private MockHttpServletRequestBuilder sign(String url, long version) {
     return AuthFlowSupport.withCsrf(
         post(url + "/sign").header("If-Match", String.valueOf(version)).cookie(ownerCookie));
