@@ -16,6 +16,7 @@ import com.sairo.be.domain.property.service.ManagingMemberDirectory;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -228,6 +229,7 @@ public class OfficeSubprocessingConsentService {
               event.map(e -> TimeRules.toDisplayOffset(e.recordedAt())).orElse(null),
               owner ? event.map(e -> nameOf(e.recordedByMembershipId())).orElse(null) : null));
     }
+    boolean restricted = restriction.customerDataWriteBlocked(principal.officeId());
     return new Status(
         policy.enabled(),
         requirement.isPresent(),
@@ -238,12 +240,13 @@ public class OfficeSubprocessingConsentService {
             .map(end -> !TimeRules.displayDate(clock.instant()).isAfter(end))
             .orElse(false),
         policy.postGracePolicy(),
-        restriction.customerDataWriteBlocked(principal.officeId()),
+        restricted,
         policy.effectiveOn().orElse(null),
         owner,
         requirement.map(OfficeSubprocessingConsentService::currentOf).orElse(null),
         new Copy(SubprocessingConsentCopy.VERSION, SubprocessingConsentCopy.STATUS),
-        purposes);
+        purposes,
+        restricted ? OfficeConsentRestriction.ALLOWED_TASKS : List.of());
   }
 
   private static String stateOf(Optional<Event> event, Optional<Requirement> requirement) {

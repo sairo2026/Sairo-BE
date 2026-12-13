@@ -8,4 +8,5 @@ public record ApproverPropertyLinkStatusResponse(
     String approvalRole,
     OffsetDateTime issuedAt,
     OffsetDateTime expiresAt,
-    OffsetDateTime lastAccessedAt) {}
+    OffsetDateTime lastAccessedAt,
+    boolean reissueAllowed) {}
