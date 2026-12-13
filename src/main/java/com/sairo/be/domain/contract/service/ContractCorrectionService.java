@@ -1,5 +1,7 @@
 package com.sairo.be.domain.contract.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
+
 import com.sairo.be.domain.contract.dto.response.ContractRevisionResponse;
 import com.sairo.be.domain.contract.entity.ContractRow;
 import com.sairo.be.domain.contract.entity.ContractStatus;
@@ -20,6 +22,7 @@ import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -30,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Stream;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,16 +53,19 @@ public class ContractCorrectionService {
   private final ContractPartyRepository parties;
   private final ContractHistoryRepository histories;
   private final ContractSupport support;
+  private final OfficeConsentRestriction consentRestriction;
 
   public ContractCorrectionService(
       ContractRepository contracts,
       ContractPartyRepository parties,
       ContractHistoryRepository histories,
-      ContractSupport support) {
+      ContractSupport support,
+      OfficeConsentRestriction consentRestriction) {
     this.contracts = contracts;
     this.parties = parties;
     this.histories = histories;
     this.support = support;
+    this.consentRestriction = consentRestriction;
   }
 
   @Transactional
@@ -99,6 +106,10 @@ public class ContractCorrectionService {
     Set<Long> kept = new HashSet<>();
     checkParties(PartySide.SELLER_LANDLORD, parsed.sellers(), byId, kept);
     checkParties(PartySide.BUYER_TENANT, parsed.buyers(), byId, kept);
+    if (Stream.concat(parsed.sellers().stream(), parsed.buyers().stream())
+        .anyMatch(input -> ContractPartyConsent.addsData(input, byId.get(input.partyId())))) {
+      consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
+    }
     Set<Long> payers = contracts.feePayerPartyIds(contractId);
     for (PartyRow party : current) {
       if (!kept.contains(party.id()) && payers.contains(party.id())) {

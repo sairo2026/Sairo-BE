@@ -7,11 +7,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.time.Instant;
 import java.time.LocalDate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -370,6 +372,116 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
                   .containsEntry("phone", null)
                   .containsEntry("customer_id", null);
             });
+  }
+
+  @Test
+  void 재위탁_동의_철회_후_체결_계약_정정은_기존_당사자와_이력을_보존한다() throws Exception {
+    var owner = approvedStaff("now()");
+    Cookie cookie = cookieOf(owner);
+    mockMvc
+        .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookie))
+        .andExpect(status().isOk());
+    long propertyId = createProperty(cookie, "체결 계약 시험", categoryIdOf("APARTMENT"));
+    jdbcTemplate.update(
+        "UPDATE property SET address = ? WHERE id = ?", "서울시 마포구 합정동 1", propertyId);
+    LocalDate signedOn = TimeRules.displayDate(Instant.now()).minusDays(5);
+    LocalDate balanceDue = signedOn.plusDays(20);
+    long contractId =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            "/api/properties/" + propertyId + "/contracts",
+                            """
+                            {"dealType":"SALE","managingMembershipId":%d,"signedDate":"%s",
+                             "salePrice":500000000,"balanceDueDate":"%s",
+                             "sellerLandlordParties":[{"name":"기존 매도인","phone":"010-7777-0191"},
+                                                     {"name":"중복 입력"}],
+                             "buyerTenantParties":[{"name":"기존 매수인"}]}
+                            """
+                                .formatted(owner.membership().getId(), signedOn, balanceDue),
+                            cookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("contractId")
+            .longValue();
+    String contractPath = "/api/contracts/" + contractId;
+    var detail =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet(contractPath, cookie))
+                .andExpect(status().isOk())
+                .andReturn());
+    long sellerId = detail.get("sellerLandlordParties").get(0).get("partyId").longValue();
+    long removedId = detail.get("sellerLandlordParties").get(1).get("partyId").longValue();
+    long buyerId = detail.get("buyerTenantParties").get(0).get("partyId").longValue();
+    long revisionId = detail.get("currentRevisionId").longValue();
+    mockMvc
+        .perform(jsonPostAs(URL + "/withdrawals", "{\"purposeCodes\":[\"SERVICE_INFRA\"]}", cookie))
+        .andExpect(status().isOk());
+
+    String corrections = contractPath + "/corrections";
+    String correction =
+        """
+        {"baseRevisionId":%d,"reason":"오기록 정정","effectiveAt":"%s","dealType":"SALE",
+         "signedDate":"%s","salePrice":500000000,"balanceDueDate":"%s",
+         "balanceDueDatePendingReason":null,"depositAmount":null,"monthlyRentAmount":null,
+         "leaseStartDate":null,"leaseEndDate":null,
+         "sellerLandlordParties":[{"partyId":%d,"sequenceNo":1,"name":"기존 매도인 정정","phone":null}%s],
+         "buyerTenantParties":[{"partyId":%d,"sequenceNo":1,"name":"기존 매수인"%s}]}
+        """;
+    String effectiveAt = TimeRules.toDisplayOffset(Instant.now().minusSeconds(60)).toString();
+    String addSeller =
+        correction.formatted(
+            revisionId,
+            effectiveAt,
+            signedOn,
+            balanceDue,
+            sellerId,
+            ",{\"sequenceNo\":2,\"name\":\"새 매도인\"}",
+            buyerId,
+            "");
+    String addPhone =
+        correction.formatted(
+            revisionId,
+            effectiveAt,
+            signedOn,
+            balanceDue,
+            sellerId,
+            "",
+            buyerId,
+            ",\"phone\":\"010-7777-0192\"");
+    for (String body : new String[] {addSeller, addPhone}) {
+      assertError(
+          mockMvc.perform(jsonPostAs(corrections, body, cookie).header("If-Match", 1)),
+          ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+    }
+    mockMvc
+        .perform(authedGet(contractPath, cookie))
+        .andExpect(jsonPath("$.version").value(1))
+        .andExpect(jsonPath("$.currentRevisionId").value(revisionId))
+        .andExpect(jsonPath("$.sellerLandlordParties.length()").value(2));
+
+    String correctExisting =
+        correction.formatted(
+            revisionId, effectiveAt, signedOn, balanceDue, sellerId, "", buyerId, "");
+    mockMvc
+        .perform(jsonPostAs(corrections, correctExisting, cookie).header("If-Match", 1))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.revisionNo").value(2))
+        .andExpect(jsonPath("$.version").value(2));
+    assertThat(
+            jdbcTemplate.queryForMap(
+                "SELECT name, phone, removed_at FROM contract_party WHERE id = ?", sellerId))
+        .containsEntry("name", "기존 매도인 정정")
+        .containsEntry("phone", null)
+        .containsEntry("removed_at", null);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT removed_at IS NOT NULL FROM contract_party WHERE id = ?",
+                Boolean.class,
+                removedId))
+        .isTrue();
   }
 
   @Test
