@@ -246,13 +246,13 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
     Long requestId =
         jdbcTemplate.queryForObject(
             """
-            INSERT INTO privacy_request
-                (office_id, request_type, identity_status, legal_basis, legal_due_at, internal_due_at,
-                 request_scope, status, handler_type)
-            VALUES (?, 'ACCESS', 'VERIFIED', 'test basis', now(), now(),
-                    'internal test scope', 'REVIEWING', 'OFFICE')
-            RETURNING id
-            """,
+        INSERT INTO privacy_request
+            (office_id, request_type, identity_status, legal_basis, legal_due_at, internal_due_at,
+             request_scope, status, handler_type)
+        VALUES (?, 'ACCESS', 'VERIFIED', 'test basis', now(), now(),
+                'internal test scope', 'REVIEWING', 'OFFICE')
+        RETURNING id
+        """,
             Long.class,
             links.owner().office().getId());
     jdbcTemplate.update(
@@ -379,13 +379,13 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
     Long request =
         jdbcTemplate.queryForObject(
             """
-            INSERT INTO privacy_request
-                (office_id, request_type, identity_status, received_at, legal_basis, legal_due_at,
-                 internal_due_at, request_scope, status, handler_type)
-            VALUES (?, 'ACCESS', 'VERIFIED', now() - interval '11 days', 'test basis',
-                    now() - interval '1 day', now() - interval '1 day',
-                    'private test scope', 'FORWARDED', 'OFFICE') RETURNING id
-            """,
+        INSERT INTO privacy_request
+            (office_id, request_type, identity_status, received_at, legal_basis, legal_due_at,
+             internal_due_at, request_scope, status, handler_type)
+        VALUES (?, 'ACCESS', 'VERIFIED', now() - interval '11 days', 'test basis',
+                now() - interval '1 day', now() - interval '1 day',
+                'private test scope', 'FORWARDED', 'OFFICE') RETURNING id
+        """,
             Long.class,
             office);
     jdbcTemplate.update(
