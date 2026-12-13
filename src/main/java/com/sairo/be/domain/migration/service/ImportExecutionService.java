@@ -1,5 +1,7 @@
 package com.sairo.be.domain.migration.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
+
 import com.sairo.be.domain.migration.dto.response.ImportExecuteResponse;
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportBatchStatus;
@@ -9,6 +11,7 @@ import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.AfterCommit;
@@ -28,6 +31,8 @@ public class ImportExecutionService {
   private final ImportRunService runService;
   private final AdvisoryLock advisoryLock;
 
+  private final OfficeConsentRestriction consentRestriction;
+
   public ImportExecutionService(
       ImportGuard guard,
       ImportBatchRepository batchRepository,
@@ -35,7 +40,9 @@ public class ImportExecutionService {
       ImportQuotaService quotaService,
       ImportJobExecutor jobExecutor,
       ImportRunService runService,
-      AdvisoryLock advisoryLock) {
+      AdvisoryLock advisoryLock,
+      OfficeConsentRestriction consentRestriction) {
+    this.consentRestriction = consentRestriction;
     this.guard = guard;
     this.batchRepository = batchRepository;
     this.rowResultRepository = rowResultRepository;
@@ -48,6 +55,7 @@ public class ImportExecutionService {
   @Transactional
   public ImportExecuteResponse execute(
       StaffPrincipal principal, Long batchId, Long expectedVersion) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     advisoryLock.lockForTransaction("import-quota:" + principal.officeId());
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
     guard.requireNotManagedBySupport(batchId);
@@ -66,6 +74,7 @@ public class ImportExecutionService {
   @Transactional
   public ImportExecuteResponse retryFailed(
       StaffPrincipal principal, Long batchId, Long expectedVersion) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
     guard.requireNotManagedBySupport(batchId);
     if (batch.getStatus() != ImportBatchStatus.COMPLETED

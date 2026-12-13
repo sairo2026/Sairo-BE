@@ -1,5 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
+
 import com.sairo.be.domain.property.service.PropertyReferenceService;
 import com.sairo.be.domain.visit.dto.response.ApproverConditionHistoryResponse;
 import com.sairo.be.domain.visit.dto.response.ApproverConditionImpactPreviewResponse;
@@ -34,6 +36,7 @@ import com.sairo.be.domain.visit.service.ConditionSpec.Limit;
 import com.sairo.be.domain.visit.service.ConditionSpec.Window;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -77,6 +80,8 @@ public class ApproverConditionService {
   private final OfficeWriteRestriction writeRestriction;
   private final Clock clock;
 
+  private final OfficeConsentRestriction consentRestriction;
+
   public ApproverConditionService(
       ApprovalAccess access,
       PropertyAccessApprovalRepository approvalRepository,
@@ -95,7 +100,9 @@ public class ApproverConditionService {
       ApproverPortalAccess portalAccess,
       ApproverProfileRepository profileRepository,
       OfficeWriteRestriction writeRestriction,
-      Clock clock) {
+      Clock clock,
+      OfficeConsentRestriction consentRestriction) {
+    this.consentRestriction = consentRestriction;
     this.access = access;
     this.approvalRepository = approvalRepository;
     this.conditionRepository = conditionRepository;
@@ -160,6 +167,7 @@ public class ApproverConditionService {
   @Transactional
   public ApproverConditionResponse proxy(
       StaffPrincipal principal, Long propertyId, Long approvalId, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     access.requireAgentOrOwner(principal);
     PropertyAccessApproval approval = access.lock(principal, propertyId, approvalId);
     Parsed parsed = ApproverConditionParser.parse(body, Mode.PROXY);
