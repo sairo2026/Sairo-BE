@@ -808,6 +808,7 @@ class DeployScriptTests(unittest.TestCase):
             "sairo_be_app-secrets",
             {
                 **APP_SECRETS,
+                "launchCustomerIntake": True,
                 "privacySubprocessingConsentEnabled": True,
                 "privacySubprocessingCustomerEmailGate": True,
                 "privacySubprocessingGraceEndsOn": "2027-01-31",
@@ -820,11 +821,21 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = self.read_env_lines()
+        self.assertIn("SAIRO_LAUNCH_CUSTOMER_INTAKE=true", lines)
         self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED=true", lines)
         self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE=true", lines)
         self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_GRACE_ENDS_ON=2027-01-31", lines)
         self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_EFFECTIVE_ON=2027-01-01", lines)
         self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_POST_GRACE_POLICY=RESTRICT_NEW_CUSTOMER_DATA_WRITES", lines)
+
+    def test_customer_intake_requires_the_subprocessing_restriction_and_dates(self):
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, "launchCustomerIntake": True})
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("launchCustomerIntake requires an active subprocessing restriction", result.stderr)
+        self.assertNotIn("up -d api", self.docker_log())
 
     def test_privacy_subprocessing_controls_reject_malformed_values(self):
         for key, value in (

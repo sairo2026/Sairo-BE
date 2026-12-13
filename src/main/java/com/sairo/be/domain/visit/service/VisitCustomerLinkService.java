@@ -1,5 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.NEW_VISIT_LINK;
+
 import com.sairo.be.domain.legal.service.RetentionRuleLookup;
 import com.sairo.be.domain.visit.dto.response.CustomerLinkIssueResponse;
 import com.sairo.be.domain.visit.dto.response.CustomerLinkReissueResponse;
@@ -11,6 +13,7 @@ import com.sairo.be.domain.visit.repository.VisitCustomerLinkRepository;
 import com.sairo.be.domain.visit.repository.VisitCustomerTimeSlotRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.PublicLinkIssuer;
@@ -38,13 +41,17 @@ public class VisitCustomerLinkService {
   private final RetentionRuleLookup retentionRules;
   private final Clock clock;
 
+  private final OfficeConsentRestriction consentRestriction;
+
   public VisitCustomerLinkService(
       CoordinationAccess access,
       VisitCustomerLinkRepository linkRepository,
       VisitCustomerTimeSlotRepository slotRepository,
       PublicLinkIssuer linkIssuer,
       RetentionRuleLookup retentionRules,
-      Clock clock) {
+      Clock clock,
+      OfficeConsentRestriction consentRestriction) {
+    this.consentRestriction = consentRestriction;
     this.access = access;
     this.linkRepository = linkRepository;
     this.slotRepository = slotRepository;
@@ -57,6 +64,7 @@ public class VisitCustomerLinkService {
 
   @Transactional
   public CustomerLinkIssueResponse issue(StaffPrincipal principal, Long coordinationId) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), NEW_VISIT_LINK);
     VisitCoordination coordination = access.lock(principal, coordinationId);
     requireIssuable(coordination);
     if (linkRepository.findFirstByCoordinationIdAndRevokedAtIsNull(coordinationId).isPresent()) {

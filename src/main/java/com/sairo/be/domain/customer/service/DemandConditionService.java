@@ -1,6 +1,7 @@
 package com.sairo.be.domain.customer.service;
 
 import static com.sairo.be.domain.customer.service.CustomerInput.has;
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
 
 import com.sairo.be.domain.customer.dto.response.DemandConditionResponse;
 import com.sairo.be.domain.customer.entity.Customer;
@@ -13,6 +14,7 @@ import com.sairo.be.domain.property.repository.PropertyCategoryRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.InputRules;
 import java.math.BigDecimal;
@@ -53,13 +55,17 @@ public class DemandConditionService {
   private final CustomerGuard guard;
   private final CustomerDetailAssembler assembler;
 
+  private final OfficeConsentRestriction consentRestriction;
+
   public DemandConditionService(
       CustomerRepository customerRepository,
       CustomerDemandConditionRepository conditionRepository,
       CustomerReadRepository readRepository,
       PropertyCategoryRepository categoryRepository,
       CustomerGuard guard,
-      CustomerDetailAssembler assembler) {
+      CustomerDetailAssembler assembler,
+      OfficeConsentRestriction consentRestriction) {
+    this.consentRestriction = consentRestriction;
     this.customerRepository = customerRepository;
     this.conditionRepository = conditionRepository;
     this.readRepository = readRepository;
@@ -70,6 +76,7 @@ public class DemandConditionService {
 
   @Transactional
   public DemandConditionResponse create(StaffPrincipal principal, Long customerId, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     CustomerInput.requireObject(body, KEYS);
     CustomerInput.requiredEnum(body, "dealType", DealType.class);
     CustomerDemandCondition.Values values = values(body, null);
