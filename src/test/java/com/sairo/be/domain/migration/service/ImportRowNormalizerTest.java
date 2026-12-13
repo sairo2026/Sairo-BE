@@ -89,11 +89,17 @@ class ImportRowNormalizerTest {
             raw(
                 ImportTargetFields.PROPERTY_SOURCE_ID, "P1",
                 ImportTargetFields.PROPERTY_NAME, "a",
-                ImportTargetFields.SUPPLY_AREA, "10"),
-            Map.of(ImportTargetFields.SUPPLY_AREA, "공급면적(평)"));
+                ImportTargetFields.SUPPLY_AREA, "10",
+                ImportTargetFields.COMMON_AREA, "4"),
+            Map.of(
+                ImportTargetFields.SUPPLY_AREA,
+                "공급면적(평)",
+                ImportTargetFields.COMMON_AREA,
+                "공용면적(평)"));
 
     assertThat(row.values().get(ImportTargetFields.SUPPLY_AREA)).isEqualTo(new BigDecimal("33.06"));
-    assertThat(row.unitConversions()).hasSize(1);
+    assertThat(row.values().get(ImportTargetFields.COMMON_AREA)).isEqualTo(new BigDecimal("13.22"));
+    assertThat(row.unitConversions()).hasSize(2);
   }
 
   @Test

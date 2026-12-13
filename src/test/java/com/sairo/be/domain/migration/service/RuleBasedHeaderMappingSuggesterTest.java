@@ -60,6 +60,7 @@ class RuleBasedHeaderMappingSuggesterTest {
             "주소",
             "상세주소",
             "전용면적(㎡)",
+            "공용면적(평)",
             "공급면적(평)",
             "관리비(원)",
             "입주가능일",
@@ -69,6 +70,7 @@ class RuleBasedHeaderMappingSuggesterTest {
     assertThat(result.get("주소").targetField()).isEqualTo("propertyAddress");
     assertThat(result.get("상세주소").targetField()).isEqualTo("propertyAddressDetail");
     assertThat(result.get("전용면적(㎡)").targetField()).isEqualTo("exclusiveAreaSqm");
+    assertThat(result.get("공용면적(평)").targetField()).isEqualTo("commonAreaSqm");
     assertThat(result.get("공급면적(평)").targetField()).isEqualTo("supplyAreaSqm");
     assertThat(result.get("관리비(원)").targetField()).isEqualTo("maintenanceFeeAmount");
     assertThat(result.get("입주가능일").targetField()).isEqualTo("moveInDate");

@@ -9,6 +9,7 @@ public record PropertyAttributes(
     String addressDetail,
     Long managingMembershipId,
     BigDecimal exclusiveAreaSqm,
+    BigDecimal commonAreaSqm,
     BigDecimal supplyAreaSqm,
     BigDecimal landAreaSqm,
     BigDecimal grossFloorAreaSqm,

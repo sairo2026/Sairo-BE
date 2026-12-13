@@ -93,6 +93,8 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
     weak(ImportTargetFields.PROPERTY_ADDRESS_DETAIL, "호수", "동호", "호", "상세");
     strong(ImportTargetFields.EXCLUSIVE_AREA, "전용면적", "전용면적㎡", "exclusivearea");
     weak(ImportTargetFields.EXCLUSIVE_AREA, "전용", "전용평수");
+    strong(ImportTargetFields.COMMON_AREA, "공용면적", "공용면적㎡", "commonarea");
+    weak(ImportTargetFields.COMMON_AREA, "공용", "공용평수");
     strong(ImportTargetFields.SUPPLY_AREA, "공급면적", "분양면적", "공급면적㎡", "supplyarea");
     weak(ImportTargetFields.SUPPLY_AREA, "공급");
     strong(ImportTargetFields.LAND_AREA, "대지면적", "토지면적", "landarea");

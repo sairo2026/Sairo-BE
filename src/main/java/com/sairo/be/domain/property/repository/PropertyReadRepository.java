@@ -305,6 +305,7 @@ public class PropertyReadRepository {
   private static String areaColumn(AreaType areaType) {
     return switch (areaType) {
       case EXCLUSIVE -> "exclusive_area_sqm";
+      case COMMON -> "common_area_sqm";
       case SUPPLY -> "supply_area_sqm";
       case LAND -> "land_area_sqm";
       case GROSS_FLOOR -> "gross_floor_area_sqm";

@@ -127,11 +127,15 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
             cookie,
             "{\"name\":\"A\",\"categoryId\":"
                 + apartment
-                + ",\"exclusiveAreaSqm\":59.8,\"managingMembershipId\":"
+                + ",\"exclusiveAreaSqm\":59.8,\"commonAreaSqm\":25.2,\"managingMembershipId\":"
                 + agent.membership().getId()
                 + "}");
     long b =
-        register(cookie, "{\"name\":\"B\",\"categoryId\":" + office + ",\"exclusiveAreaSqm\":84}");
+        register(
+            cookie,
+            "{\"name\":\"B\",\"categoryId\":"
+                + office
+                + ",\"exclusiveAreaSqm\":84,\"commonAreaSqm\":15}");
     long c = createProperty(cookie, "C", apartment);
     insertOffer(a, "MONTHLY", "AVAILABLE", null, 20_000_000L, 900_000L);
     insertOffer(b, "SALE", "NEGOTIATING", 500_000_000L, null, null);
@@ -161,6 +165,8 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
         .andExpect(jsonPath("$.totalElements").value(0));
     assertOnly(cookie, a, "areaType", "EXCLUSIVE", "areaMax", "60");
     assertOnly(cookie, b, "areaType", "EXCLUSIVE", "areaMin", "80");
+    assertOnly(cookie, b, "areaType", "COMMON", "areaMax", "20");
+    assertOnly(cookie, a, "areaType", "COMMON", "areaMin", "20");
     mockMvc
         .perform(
             authedGet("/api/properties", cookie)
