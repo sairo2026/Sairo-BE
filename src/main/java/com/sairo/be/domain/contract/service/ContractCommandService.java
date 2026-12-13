@@ -55,6 +55,7 @@ public class ContractCommandService {
   @Transactional
   public ContractStateResponse createDraft(
       StaffPrincipal principal, Long propertyId, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     Instant now = support.now();
     Parsed parsed = ContractInput.full(body);
     ContractInput.requireLeaseOrder(parsed.values());
@@ -148,6 +149,7 @@ public class ContractCommandService {
 
   @Transactional
   public ContractCreateResponse create(StaffPrincipal principal, Long propertyId, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     Instant now = support.now();
     Parsed parsed = ContractInput.full(body);
     ContractRow row = createSigned(principal, propertyId, null, parsed, now);
@@ -166,6 +168,7 @@ public class ContractCommandService {
   /** 전세·월세 재계약이다. 직전 계약은 상태와 값을 바꾸지 않고 새 계약만 previous_contract_id로 잇는다. */
   @Transactional
   public ContractRenewResponse renew(StaffPrincipal principal, Long contractId, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     Instant now = support.now();
     Parsed parsed = ContractInput.full(body);
     ContractRow previous =

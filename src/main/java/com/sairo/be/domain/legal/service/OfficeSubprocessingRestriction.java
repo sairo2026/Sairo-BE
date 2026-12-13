@@ -37,7 +37,7 @@ public class OfficeSubprocessingRestriction implements OfficeConsentRestriction 
   @Override
   public void requireWriteAllowed(Long officeId, String restrictedKind) {
     if (policy.launchGuard() && TransactionSynchronizationManager.isActualTransactionActive()) {
-      advisoryLock.lockForTransaction(
+      advisoryLock.lockSharedForTransaction(
           OfficeSubprocessingConsentService.consentLockKey(
               officeId, SubprocessingPurpose.SERVICE_INFRA));
     }

@@ -14,6 +14,7 @@ import com.sairo.be.domain.migration.repository.ImportSupportRequestRepository;
 import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.security.StaffPrincipal;
 import java.time.Clock;
@@ -44,7 +45,8 @@ class ImportSupportPaymentGuardTest {
             gateway,
             mock(LiveChargingGuard.class),
             CLOCK,
-            false);
+            false,
+            mock(OfficeConsentRestriction.class));
 
     assertThatThrownBy(() -> service.acceptQuote(mock(StaffPrincipal.class), 1L))
         .isInstanceOf(BusinessException.class)
@@ -80,7 +82,8 @@ class ImportSupportPaymentGuardTest {
             gateway,
             guard,
             CLOCK,
-            true);
+            true,
+            mock(OfficeConsentRestriction.class));
 
     assertThatThrownBy(() -> service.confirmPayment(mock(StaffPrincipal.class), 1L, null))
         .isInstanceOf(BusinessException.class)

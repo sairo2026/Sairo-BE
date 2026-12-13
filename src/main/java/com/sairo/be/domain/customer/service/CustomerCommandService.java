@@ -265,6 +265,7 @@ public class CustomerCommandService {
   @Transactional
   public CustomerDetailResponse restore(
       StaffPrincipal principal, Long customerId, Long expectedVersion) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     Customer customer = guard.lock(principal.officeId(), customerId);
     guard.requireNotMerged(customerId);
     if (expectedVersion != null) {
