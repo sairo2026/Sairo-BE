@@ -104,7 +104,7 @@ class BillingNoticeAccuracyTest {
       assertThat(body).as(template.name()).doesNotContain("정상 요금이 결제되었습니다");
     }
     assertThat(compose(BillingNoticeTemplate.LAUNCH_RENEWAL_CONSENT).body())
-        .contains("동의가 없으면 무료 이용 종료일에 구독이 종료되고");
+        .contains("미동의, 철회 또는 해지 시 무료 이용 종료와 함께 구독이 끝나며");
     assertThat(compose(BillingNoticeTemplate.LAUNCH_RENEWAL_ENDED).body())
         .contains("최초 정상가 전환 동의가 없어서 구독을 종료했으며 정상 요금은 청구하지 않았습니다");
   }

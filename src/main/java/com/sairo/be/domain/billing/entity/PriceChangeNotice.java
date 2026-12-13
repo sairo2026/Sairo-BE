@@ -11,6 +11,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -94,10 +95,23 @@ public class PriceChangeNotice {
 
   public void agree(Long membershipId, Long consentId, Instant now) {
     requireOpen(now);
+    if (!inConsentWindow(now)) {
+      throw new BusinessException(ErrorCode.PRICE_CHANGE_NOTICE_CLOSED);
+    }
     this.decision = PriceChangeDecision.AGREED;
     this.decidedAt = now;
     this.decidedByMembershipId = membershipId;
     this.purchaseConsentId = consentId;
+  }
+
+  public boolean hasTimelyConsent() {
+    return decision == PriceChangeDecision.AGREED
+        && decidedAt != null
+        && inConsentWindow(decidedAt);
+  }
+
+  private boolean inConsentWindow(Instant when) {
+    return !when.isBefore(effectiveAt.minus(30, ChronoUnit.DAYS)) && when.isBefore(effectiveAt);
   }
 
   public void endWithoutConsent(Instant now) {
