@@ -371,7 +371,7 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
             "{\"verificationResult\":\"VERIFIED\",\"action\":\"CONVERT\",\"legalBasis\":\"검토 중\","
                 + "\"requestScope\":\"범위\",\"internalDueAt\":\"2999-01-01T00:00:00+09:00\"}",
             privacySession),
-        "legalDueAt",
+        "internalDueAt",
         "OUT_OF_RANGE");
     post(
             path,

@@ -200,7 +200,7 @@ public class OpsPrivacyRecordService {
       throw OpsQueryParams.invalid(
           "internalDueAt", FieldErrorCode.OUT_OF_RANGE, "내부 기한은 접수 시각 이후여야 합니다.");
     }
-    if (internalDueAt.isAfter(requestedDueAt)) {
+    if (body.legalDueAt() != null && internalDueAt.isAfter(requestedDueAt)) {
       throw OpsQueryParams.invalid(
           "legalDueAt", FieldErrorCode.OUT_OF_RANGE, "법정 기한은 내부 기한 이후여야 합니다.");
     }
