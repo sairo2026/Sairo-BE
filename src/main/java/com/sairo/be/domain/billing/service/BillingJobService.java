@@ -295,6 +295,18 @@ public class BillingJobService {
         continue;
       }
       try {
+        Duration remaining = Duration.between(now, target.effectiveAt());
+        int days =
+            TRIAL_ENDING_DAYS.stream()
+                .filter(day -> remaining.compareTo(Duration.ofDays(day)) <= 0)
+                .findFirst()
+                .orElseThrow();
+        String noticeKey =
+            "launch-renewal-consent-notice:" + target.subscriptionId() + ":" + target.effectiveAt();
+        if (days != LaunchPaidPromotionService.RENEWAL_CONSENT_DAYS) {
+          noticeKey += ":D" + days;
+        }
+        String occurrenceKey = noticeKey;
         transactionTemplate.executeWithoutResult(
             status -> {
               Subscription subscription = lockedSubscription(target.subscriptionId());
@@ -310,14 +322,18 @@ public class BillingJobService {
                 jobRunService.runOnce(
                     "billing-launch-renewal-consent-notice",
                     target.officeId(),
-                    "launch-renewal-consent-notice:"
-                        + target.subscriptionId()
-                        + ":"
-                        + target.effectiveAt(),
-                    target.effectiveAt().minus(consentWindow),
+                    occurrenceKey,
+                    target.effectiveAt().minus(Duration.ofDays(days)),
                     () ->
                         noticeDispatcher.launchRenewalConsent(
-                            target.officeId(), target.effectiveAt(), target.monthlyAmountWon()));
+                            target.officeId(),
+                            target.effectiveAt(),
+                            target.monthlyAmountWon(),
+                            customerRepository
+                                .findByOfficeId(target.officeId())
+                                .filter(customer -> customer.hasBillingKey())
+                                .map(customer -> customer.getCardLast4())
+                                .orElse(null)));
               }
             });
       } catch (RuntimeException e) {
@@ -903,9 +919,7 @@ public class BillingJobService {
     Optional<PriceChangeNotice> notice =
         noticeRepository.findBySubscriptionIdAndAppliesFromPeriodStart(
             subscription.getId(), periodStart);
-    if (notice.isEmpty()
-        || !notice.get().isConsentRequired()
-        || notice.get().getDecision() == PriceChangeDecision.AGREED) {
+    if (notice.isEmpty() || !notice.get().isConsentRequired() || notice.get().hasTimelyConsent()) {
       return false;
     }
     if (notice.get().getDecision() == PriceChangeDecision.PENDING) {

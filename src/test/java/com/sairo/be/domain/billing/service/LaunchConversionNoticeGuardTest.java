@@ -132,7 +132,7 @@ class LaunchConversionNoticeGuardTest {
       return false;
     }
     work.getValue().run();
-    verify(noticeDispatcher).launchRenewalConsent(OFFICE_ID, EFFECTIVE_AT, 39_000L);
+    verify(noticeDispatcher).launchRenewalConsent(OFFICE_ID, EFFECTIVE_AT, 39_000L, null);
     return true;
   }
 
@@ -233,7 +233,7 @@ class LaunchConversionNoticeGuardTest {
         .thenReturn(Optional.of(mock(SubscriptionCancellation.class)));
     jobService(guard(false, false, List.of()), true).runLaunchRenewalNotices(NOW);
     assertThat(noticeScheduled()).isFalse();
-    verify(noticeDispatcher, never()).launchRenewalConsent(anyLong(), any(), anyLong());
+    verify(noticeDispatcher, never()).launchRenewalConsent(anyLong(), any(), anyLong(), any());
     verify(jobRunService, never()).runOnce(anyString(), anyLong(), anyString(), any(), any());
   }
 }
