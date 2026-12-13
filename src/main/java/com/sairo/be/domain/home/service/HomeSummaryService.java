@@ -11,7 +11,6 @@ import com.sairo.be.domain.home.dto.response.HomeSummaryResponse.VisitRequestSum
 import com.sairo.be.domain.home.repository.HomeSummaryRepository;
 import com.sairo.be.domain.home.repository.HomeSummaryRepository.DayCount;
 import com.sairo.be.domain.home.repository.NotificationRepository;
-import com.sairo.be.domain.visit.entity.CoordinationStatus;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -23,6 +22,7 @@ import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -34,6 +34,9 @@ import org.springframework.transaction.annotation.Transactional;
 public class HomeSummaryService {
 
   /** 조율 상태 9개를 API 명세서 순서대로 모두 돌려준다. */
+  private static final Set<String> FINISHED_COORDINATIONS =
+      Set.of("VISIT_COMPLETED", "VISIT_INCOMPLETE", "CANCELLED");
+
   static final List<String> COORDINATION_STATUSES =
       List.of(
           "TIME_COLLECTING",
@@ -116,7 +119,7 @@ public class HomeSummaryService {
     Map<String, Long> counts = repository.coordinationStatusCounts(officeId, scope);
     long activeCoordinationCount =
         counts.entrySet().stream()
-            .filter(entry -> !CoordinationStatus.valueOf(entry.getKey()).isFinished())
+            .filter(entry -> !FINISHED_COORDINATIONS.contains(entry.getKey()))
             .mapToLong(Map.Entry::getValue)
             .sum();
     List<StatusCount> statusCounts =
