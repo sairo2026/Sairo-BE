@@ -2,6 +2,7 @@ package com.sairo.be.domain.ops.repository;
 
 import static com.sairo.be.domain.ops.repository.OpsApprovalRequestRepository.instant;
 
+import com.sairo.be.domain.legal.repository.GuestPrivacyDeadlineSql;
 import java.sql.Date;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -123,8 +124,13 @@ public class OpsConsoleQueryRepository {
                 + " (SELECT count(*) FROM billing_invoice WHERE status = 'VERIFYING'),"
                 + " (SELECT count(*) FROM refund_request WHERE status = 'FAILED'),"
                 + " (SELECT count(*) FROM import_support_request WHERE status = 'REVIEW'),"
-                + " (SELECT count(*) FROM privacy_request WHERE status NOT IN ('COMPLETED',"
-                + " 'REJECTED') AND legal_due_at <= :privacyDeadline) + (SELECT count(*) FROM"
+                + " (SELECT count(*) FROM privacy_request r"
+                + " LEFT JOIN legal_guest_privacy_intake g ON g.privacy_request_id = r.id"
+                + " AND g.office_id = r.office_id AND r.handler_type = 'OFFICE'"
+                + " AND g.status = 'CONVERTED' AND g.verification_status = 'VERIFIED'"
+                + " WHERE r.status NOT IN ('COMPLETED','REJECTED') AND "
+                + GuestPrivacyDeadlineSql.OPERATOR_DUE_AT
+                + " <= :privacyDeadline) + (SELECT count(*) FROM"
                 + " legal_guest_privacy_intake WHERE status = 'RECEIVED' AND internal_due_at <="
                 + " :privacyDeadline),"
                 + " (SELECT count(*) FROM deletion_queue WHERE cancelled_at IS NULL AND"

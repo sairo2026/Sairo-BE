@@ -3,6 +3,7 @@ package com.sairo.be.domain.ops.service;
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
 import com.sairo.be.domain.legal.entity.PrivacyRequestType;
+import com.sairo.be.domain.legal.service.GuestPrivacyDeadline;
 import com.sairo.be.domain.legal.service.PrivacyRequestService;
 import com.sairo.be.domain.legal.service.RetentionRuleLookup;
 import com.sairo.be.domain.ops.dto.request.OpsPrivacyRecordRequests.AuthorityRequestCloseRequest;
@@ -36,10 +37,10 @@ import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -56,8 +57,6 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class OpsPrivacyRecordService {
 
-  static final Duration GUEST_LEGAL_DUE = Duration.ofDays(10);
-  static final Duration GUEST_INTERNAL_DUE = Duration.ofDays(7);
   static final int AUTHORITY_RETENTION_DEFAULT_DAYS = 1825;
   static final int CONTRACT_COPY_RETENTION_DEFAULT_DAYS = 1825;
   static final Set<String> INTAKE_STATUSES = Set.of("RECEIVED", "CONVERTED", "CLOSED");
@@ -172,7 +171,7 @@ public class OpsPrivacyRecordService {
       default -> {}
     }
     requireActive(operatorId, OperatorRole.PRIVACY);
-    Instant now = clock.instant();
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     if (!convert) {
       records.closeIntake(intakeId, body.verificationResult(), body.closeReason(), now);
       auditLog.insert(
@@ -185,29 +184,29 @@ public class OpsPrivacyRecordService {
       return new GuestPrivacyIntakeResolveResponse(
           intakeId, "CLOSED", body.verificationResult(), null, body.closeReason());
     }
-    Instant latestLegalDueAt = intake.receivedAt().plus(GUEST_LEGAL_DUE);
-    Instant legalDueAt =
-        body.legalDueAt() == null ? latestLegalDueAt : body.legalDueAt().toInstant();
-    if (legalDueAt.isAfter(latestLegalDueAt)) {
+    Instant intakeDueAt = GuestPrivacyDeadline.resultDueAt(intake.receivedAt(), null);
+    Instant resultDueAt = GuestPrivacyDeadline.resultDueAt(intake.receivedAt(), now);
+    Instant requestedDueAt =
+        body.legalDueAt() == null ? intakeDueAt : body.legalDueAt().toInstant();
+    if (requestedDueAt.isAfter(intakeDueAt)) {
       throw OpsQueryParams.invalid(
           "legalDueAt", FieldErrorCode.OUT_OF_RANGE, "법정 기한은 최초 접수 후 10일을 넘길 수 없습니다.");
     }
-    Instant conversionDueAt = now.plus(GUEST_INTERNAL_DUE);
     Instant latestInternalDueAt =
-        conversionDueAt.isBefore(legalDueAt) ? conversionDueAt : legalDueAt;
+        requestedDueAt.isBefore(resultDueAt) ? requestedDueAt : resultDueAt;
     Instant internalDueAt =
         body.internalDueAt() == null ? latestInternalDueAt : body.internalDueAt().toInstant();
     if (internalDueAt.isBefore(intake.receivedAt())) {
       throw OpsQueryParams.invalid(
           "internalDueAt", FieldErrorCode.OUT_OF_RANGE, "내부 기한은 접수 시각 이후여야 합니다.");
     }
-    if (internalDueAt.isAfter(legalDueAt)) {
+    if (internalDueAt.isAfter(requestedDueAt)) {
       throw OpsQueryParams.invalid(
           "legalDueAt", FieldErrorCode.OUT_OF_RANGE, "법정 기한은 내부 기한 이후여야 합니다.");
     }
     if (internalDueAt.isAfter(latestInternalDueAt)) {
       throw OpsQueryParams.invalid(
-          "internalDueAt", FieldErrorCode.OUT_OF_RANGE, "내부 기한은 정식 전환 후 7일을 넘길 수 없습니다.");
+          "internalDueAt", FieldErrorCode.OUT_OF_RANGE, "내부 기한은 결과 처리 기한을 넘길 수 없습니다.");
     }
     Long requestId =
         privacyRequests.receiveFromGuestIntake(
@@ -218,7 +217,7 @@ public class OpsPrivacyRecordService {
                 scope,
                 legalBasis,
                 intake.receivedAt(),
-                legalDueAt,
+                resultDueAt,
                 internalDueAt),
             operatorId,
             now);
