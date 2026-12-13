@@ -261,7 +261,7 @@ class NotificationEmailRecipientIntegrationTest extends AuthIntegrationTestBase 
     assertThat(messages).hasSize(4);
     assertThat(messages.get(0))
         .contains("2027-04-20 10:00에 무료(월 0원) 이용이 끝납니다.")
-        .contains("월 12,345원(VAT 포함)")
+        .contains("정상 월 요금 12,345원(VAT 포함)")
         .contains("등록된 카드(끝 4자리 1234)")
         .contains("철회·해지 시 구독이 종료되고 청구되지 않습니다.");
     assertThat(messages.get(1)).isEqualTo("2027-04-20 10:00에 12,345원이 결제됩니다");

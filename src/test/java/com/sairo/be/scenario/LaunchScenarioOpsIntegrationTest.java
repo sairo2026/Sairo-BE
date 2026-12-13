@@ -445,10 +445,14 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
                 OffsetDateTime.class,
                 noticeId)
             .toInstant();
-    doReturn(priceEffectiveAt.minus(Duration.ofDays(20))).when(clock).instant();
+    Instant consentTime = priceEffectiveAt.minus(Duration.ofDays(20));
+    doReturn(consentTime).when(clock).instant();
     try {
+      Cookie consentSession =
+          sessions.cookie(
+              sessions.createMemberSession(owner.principal(), consentTime, consentTime));
       mockMvc
-          .perform(jsonPost("/api/subscriptions/purchase-consent", consent, ownerCookie))
+          .perform(jsonPost("/api/subscriptions/purchase-consent", consent, consentSession))
           .andExpect(status().isOk());
     } finally {
       doCallRealMethod().when(clock).instant();
