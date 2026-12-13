@@ -27,6 +27,7 @@ public final class PropertyInputParser {
           "addressDetail",
           "managingMembershipId",
           "exclusiveAreaSqm",
+          "commonAreaSqm",
           "supplyAreaSqm",
           "landAreaSqm",
           "grossFloorAreaSqm",
@@ -94,6 +95,7 @@ public final class PropertyInputParser {
             null,
             null,
             null,
+            null,
             false,
             null,
             null,
@@ -113,6 +115,7 @@ public final class PropertyInputParser {
         pick(values, "addressDetail", base.addressDetail()),
         pick(values, "managingMembershipId", base.managingMembershipId()),
         pick(values, "exclusiveAreaSqm", base.exclusiveAreaSqm()),
+        pick(values, "commonAreaSqm", base.commonAreaSqm()),
         pick(values, "supplyAreaSqm", base.supplyAreaSqm()),
         pick(values, "landAreaSqm", base.landAreaSqm()),
         pick(values, "grossFloorAreaSqm", base.grossFloorAreaSqm()),
@@ -165,7 +168,11 @@ public final class PropertyInputParser {
       case "referenceLeaseEndSource" -> isNull ? null : text(key, node, 1, 200);
       case "duplicateOverrideReason" -> isNull ? null : text(key, node, 1, 500);
       case "managingMembershipId" -> isNull ? null : integral(key, node);
-      case "exclusiveAreaSqm", "supplyAreaSqm", "landAreaSqm", "grossFloorAreaSqm" ->
+      case "exclusiveAreaSqm",
+          "commonAreaSqm",
+          "supplyAreaSqm",
+          "landAreaSqm",
+          "grossFloorAreaSqm" ->
           isNull ? null : area(key, node);
       case "moveInDate", "referenceLeaseEndDate" -> isNull ? null : date(key, node);
       case "moveInNegotiable" -> bool(key, node);

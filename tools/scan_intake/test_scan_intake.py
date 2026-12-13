@@ -227,6 +227,33 @@ class LocalScanIntakeTest(unittest.TestCase):
         self.assertEqual(2, worker.returncode)
         self.assertEqual({"error": "OCR_LOCAL_MODEL_CHECKSUM"}, json.loads(worker.stdout))
 
+    def test_line_region_is_review_only_and_tied_to_the_original_page(self):
+        path = self.image_file("001.png")
+        self.assertEqual("PAGE_REVIEW", intake.consume(self.connection, path, "none", self.work))
+        original = self.connection.execute("SELECT * FROM page").fetchone()
+
+        def recognize(crop):
+            with Image.open(crop) as image:
+                self.assertEqual((70, 30), image.size)
+            return [{"text": "시험 문구"}]
+
+        with patch.object(intake, "handwriting_ocr", side_effect=recognize) as worker:
+            item = intake.review_line_region(self.connection, self.source, self.work, path.name, 1, [10, 10, 70, 30])
+            with self.assertRaises(ValueError):
+                intake.review_line_region(self.connection, self.source, self.work, path.name, 1, [190, 10, 70, 30])
+            with self.assertRaises(ValueError):
+                intake.review_line_region(self.connection, self.source, self.work, path.name, 2, [10, 10, 70, 30])
+            worker.assert_called_once()
+        self.assertEqual("REVIEW_REQUIRED", item["state"])
+        self.assertEqual(original["document_digest"], item["document_digest"])
+        self.assertEqual(original["content_hash"], item["content_hash"])
+        self.assertEqual([10, 10, 70, 30], item["content"]["box"])
+        self.assertEqual(original, self.connection.execute("SELECT * FROM page").fetchone())
+        with Image.new("RGB", (200, 160), "white") as replacement:
+            replacement.save(path)
+        with self.assertRaises(ValueError):
+            intake.review_line_region(self.connection, self.source, self.work, path.name, 1, [10, 10, 70, 30])
+
     def test_document_error_does_not_publish_staged_pages(self):
         document = self.image_file("001.png")
 

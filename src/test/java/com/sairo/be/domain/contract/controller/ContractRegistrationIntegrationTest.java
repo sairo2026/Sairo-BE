@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.contract.service.LeasePeriodService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.property.service.PropertyReferenceService;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
@@ -27,6 +28,7 @@ import tools.jackson.databind.JsonNode;
 class ContractRegistrationIntegrationTest extends ContractIntegrationTestBase {
 
   @Autowired private LeasePeriodService leasePeriodService;
+  @Autowired private PropertyReferenceService propertyReferences;
 
   private Map<String, Function<Cookie, MockHttpServletRequestBuilder>> endpoints(
       long propertyId, long contractId, long manager) {
@@ -225,6 +227,56 @@ class ContractRegistrationIntegrationTest extends ContractIntegrationTestBase {
         mockMvc.perform(jsonPatchAs(url + "/draft", "{\"memo\":\"x\"}", ownerCookie, 4)),
         ErrorCode.CONTRACT_ACTION_NOT_ALLOWED);
     assertError(mockMvc.perform(sign(url, 4)), ErrorCode.CONTRACT_ACTION_NOT_ALLOWED);
+  }
+
+  @Test
+  void 수동_검색은_체결된_동일_거래를_배제하고_취소_뒤에도_완료_이력을_유지한다() throws Exception {
+    long completedOffer = insertOffer(property, "JEONSE", "AVAILABLE", null, 300_000_000L, null);
+    long otherOffer = insertOffer(property, "SALE", "NEGOTIATING", 500_000_000L, null, null);
+    long contractId = createJeonse(property, today(), today().plusYears(2));
+    assertThat(text("SELECT status FROM property_offer WHERE id = ?", completedOffer))
+        .isEqualTo("COMPLETED");
+
+    insertOffer(property, "JEONSE", "AVAILABLE", null, 320_000_000L, null);
+    mockMvc
+        .perform(authedGet("/api/properties", ownerCookie).param("searchScope", "AVAILABLE"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].activeOfferSummary.length()").value(1))
+        .andExpect(jsonPath("$.items[0].activeOfferSummary[0].dealType").value("SALE"));
+    assertThat(propertyReferences.find(property).orElseThrow().listingClosed()).isFalse();
+    mockMvc
+        .perform(
+            authedGet("/api/properties", ownerCookie)
+                .param("searchScope", "AVAILABLE")
+                .param("dealType", "JEONSE"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(0));
+    jdbcTemplate.update("UPDATE property_offer SET status = 'WITHDRAWN' WHERE id = ?", otherOffer);
+    assertThat(propertyReferences.find(property).orElseThrow().listingClosed()).isTrue();
+
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/contracts/" + contractId + "/status",
+                "{\"toStatus\":\"CANCELLED\",\"reason\":\"계약 취소\",\"effectiveAt\":\""
+                    + today()
+                    + "T00:00:00+09:00\"}",
+                ownerCookie,
+                contractVersion(contractId)))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            authedGet("/api/properties", ownerCookie)
+                .param("searchScope", "AVAILABLE")
+                .param("dealType", "JEONSE"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].activeOfferSummary.length()").value(1))
+        .andExpect(jsonPath("$.items[0].activeOfferSummary[0].depositAmount").value(320_000_000));
+    assertThat(text("SELECT status FROM property_offer WHERE id = ?", completedOffer))
+        .isEqualTo("COMPLETED");
+    assertThat(propertyReferences.find(property).orElseThrow().listingClosed()).isFalse();
   }
 
   private MockHttpServletRequestBuilder sign(String url, long version) {

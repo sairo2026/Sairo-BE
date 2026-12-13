@@ -22,7 +22,9 @@ import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import org.springframework.context.annotation.Profile;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -69,8 +71,9 @@ public class PropertyController {
   @Operation(
       summary = "매물 목록",
       description =
-          "키워드, 카테고리, 거래유형, 가격·면적 범위, 담당자, 등록 단계, 보관 여부로 거르고 sort(updatedAt, name, createdAt 뒤에"
-              + " ,asc 또는 ,desc)로 정렬한다.")
+          "키워드, 카테고리, 거래유형, 가격·면적 범위, 담당자, 등록 단계, 보관 여부로 거른다. "
+              + "sort(updatedAt, name, createdAt 뒤에 ,asc 또는 ,desc)로 정렬한다. "
+              + "searchScope=AVAILABLE에서는 활성 거래 제안과 region, moveInType, moveInBy를 사용할 수 있다.")
   @GetMapping
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public PageResponse<PropertyListItemResponse> list(
@@ -86,6 +89,11 @@ public class PropertyController {
       @RequestParam(required = false) String registrationStage,
       @RequestParam(required = false) Boolean archived,
       @RequestParam(required = false) String sort,
+      @RequestParam(required = false) String searchScope,
+      @RequestParam(required = false) String region,
+      @RequestParam(required = false) String moveInType,
+      @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+          LocalDate moveInBy,
       @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size,
       @AuthenticationPrincipal StaffPrincipal principal) {
@@ -103,7 +111,11 @@ public class PropertyController {
             managingMembershipId,
             registrationStage,
             archived,
-            sort),
+            sort,
+            searchScope,
+            region,
+            moveInType,
+            moveInBy),
         PageQuery.of(page, size));
   }
 

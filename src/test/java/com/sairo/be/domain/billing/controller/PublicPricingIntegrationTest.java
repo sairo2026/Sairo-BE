@@ -10,9 +10,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.IntegrationTest;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.ClassPathResource;
 
 @IntegrationTest
 class PublicPricingIntegrationTest extends BillingIntegrationTestBase {
@@ -21,6 +23,32 @@ class PublicPricingIntegrationTest extends BillingIntegrationTestBase {
 
   private Instant daysAgo(long days) {
     return Instant.now().minus(days, ChronoUnit.DAYS);
+  }
+
+  @Test
+  void 게시된_환불정책은_공개_요금과_구매_고지로_보이고_가입_동의를_추가하지_않는다() throws Exception {
+    fixtures.standardPrice("2026-12-STD", daysAgo(1));
+    jdbcTemplate.execute(
+        new ClassPathResource("db/migration/V92__register_public_refund_policy.sql")
+            .getContentAsString(StandardCharsets.UTF_8));
+
+    mockMvc
+        .perform(get(URL))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.refundPolicyVersion").value("1.1"))
+        .andExpect(jsonPath("$.links.refundUrl").value("/legal/refund-policy"));
+    mockMvc
+        .perform(get("/api/terms").param("context", "PURCHASE"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[?(@.termsCode=='REFUND_POLICY')].version").value("1.1"))
+        .andExpect(jsonPath("$.items[?(@.termsCode=='REFUND_POLICY')].category").value("NOTICE"))
+        .andExpect(jsonPath("$.items[?(@.termsCode=='REFUND_POLICY')].required").value(false))
+        .andExpect(
+            jsonPath("$.items[?(@.termsCode=='REFUND_POLICY')].reconsentRequired").value(false));
+    mockMvc
+        .perform(get("/api/terms"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[?(@.termsCode=='REFUND_POLICY')]").isEmpty());
   }
 
   @Test
