@@ -113,6 +113,10 @@ for variant in "${ORDER[@]}"; do
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
   export PERF_RESULT_DIR="$result"
+  export PERF_CUSTOMER_SLICE=false
+  if [[ "$dir" == "$HEAD_DIR" ]]; then
+    export PERF_CUSTOMER_SLICE=true
+  fi
   export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?options=-c%20statement_timeout=20000"
   export SPRING_APPLICATION_JSON
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}},"spring":{"data":{"redis":{"database":%d}}}}' "$index"

@@ -890,8 +890,8 @@ class ScalePerformanceTest {
                   (importTiming.finishedNanos() - importTiming.startedNanos()) / 1e9;
               PerfReport.line(
                   String.format(
-                      "- 대형 사무소 격리 CSV %d행, %d개 반입 완료. 준비 포함 %.1f초, 혼합 HTTP 시작 %d밀리초 뒤 실행. 다른 사무소 HTTP는 동시"
-                          + " 측정.",
+                      "- 대형 사무소 격리 CSV %d행, %d개 반입 완료. 준비 포함 %.1f초, 혼합 HTTP 시작 %d밀리초 뒤 실행. 다른 사무소"
+                          + " HTTP는 동시 측정.",
                       IMPORT_ROWS, batches, importSeconds, intEnv("PERF_IMPORT_DELAY_MS", 3000)));
             }
           } finally {
@@ -1172,15 +1172,22 @@ class ScalePerformanceTest {
 
   private MixedSample mixedRequest(
       Cookie cookie, long memberId, int user, int n, boolean large, boolean realHttp) {
+    String customerList =
+        Boolean.parseBoolean(env("PERF_CUSTOMER_SLICE", "false"))
+            ? "/api/customers/slice"
+            : "/api/customers";
     int action = (user + n) % 10;
     String segment = (action == 7 ? "고객" : "매물") + (large ? " 대형" : " 중형");
     String kind = action < 5 ? "목록" : action < 8 ? "검색" : action == 8 ? "홈" : "등록";
     MockHttpServletRequestBuilder request =
         switch (action) {
           case 0, 1, 2 -> as("/api/properties", cookie);
-          case 3, 4 -> as("/api/customers", cookie);
+          case 3, 4 -> as(customerList, cookie);
           case 5, 6 -> as("/api/properties", cookie).param("keyword", "가상매물 " + (n % 20));
-          case 7 -> as("/api/customers", cookie).param("keyword", "가상고객 12").param("role", "OTHER");
+          case 7 ->
+              n % 2 == 0
+                  ? as(customerList, cookie).param("keyword", "가상고객 1")
+                  : as(customerList, cookie).param("keyword", "가상고객 12").param("role", "OTHER");
           case 8 -> as("/api/home", cookie);
           default ->
               post("/api/customers")
