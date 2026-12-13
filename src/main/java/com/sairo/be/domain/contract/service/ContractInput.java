@@ -63,8 +63,16 @@ final class ContractInput {
           "buyerTenantParties");
 
   private static final Set<String> PARTY_KEYS = Set.of("name", "phone", "customerId");
+  private static final Set<String> DRAFT_PARTY_KEYS =
+      Set.of("partyId", "name", "phone", "customerId");
   private static final Set<String> CORRECTION_PARTY_KEYS =
       Set.of("partyId", "sequenceNo", "name", "phone", "customerId");
+
+  private enum PartyRequest {
+    CREATE,
+    DRAFT_PATCH,
+    CORRECTION
+  }
 
   /** 당사자 배열이 본문에 없으면 null이다. */
   record Parsed(ContractValues values, List<PartyInput> sellers, List<PartyInput> buyers) {}
@@ -89,8 +97,8 @@ final class ContractInput {
             CustomerInput.optionalText(body, "memo", TEXT_MAX, true));
     return new Parsed(
         values,
-        parties(body, PartySide.SELLER_LANDLORD, false, true),
-        parties(body, PartySide.BUYER_TENANT, false, true));
+        parties(body, PartySide.SELLER_LANDLORD, PartyRequest.CREATE),
+        parties(body, PartySide.BUYER_TENANT, PartyRequest.CREATE));
   }
 
   /** 초안 부분 수정이다. 보낸 키만 바꾼다. */
@@ -137,8 +145,8 @@ final class ContractInput {
                 : base.memo());
     return new Parsed(
         values,
-        parties(body, PartySide.SELLER_LANDLORD, false, false),
-        parties(body, PartySide.BUYER_TENANT, false, false));
+        parties(body, PartySide.SELLER_LANDLORD, PartyRequest.DRAFT_PATCH),
+        parties(body, PartySide.BUYER_TENANT, PartyRequest.DRAFT_PATCH));
   }
 
   /** 정정 본문의 계약 값이다. 모든 키를 보내야 하며 담당자와 메모는 현재 값을 유지한다. */
@@ -164,12 +172,11 @@ final class ContractInput {
             base.memo());
     return new Parsed(
         values,
-        parties(body, PartySide.SELLER_LANDLORD, true, false),
-        parties(body, PartySide.BUYER_TENANT, true, false));
+        parties(body, PartySide.SELLER_LANDLORD, PartyRequest.CORRECTION),
+        parties(body, PartySide.BUYER_TENANT, PartyRequest.CORRECTION));
   }
 
-  private static List<PartyInput> parties(
-      JsonNode body, PartySide side, boolean correction, boolean strictPhone) {
+  private static List<PartyInput> parties(JsonNode body, PartySide side, PartyRequest request) {
     String field = side.field();
     if (!body.has(field)) {
       return null;
@@ -181,7 +188,12 @@ final class ContractInput {
     if (array.size() > PARTY_MAX) {
       throw CustomerInput.invalid(field, FieldErrorCode.TOO_LONG, "한쪽 당사자는 20명까지입니다.");
     }
-    Set<String> allowed = correction ? CORRECTION_PARTY_KEYS : PARTY_KEYS;
+    Set<String> allowed =
+        switch (request) {
+          case CREATE -> PARTY_KEYS;
+          case DRAFT_PATCH -> DRAFT_PARTY_KEYS;
+          case CORRECTION -> CORRECTION_PARTY_KEYS;
+        };
     List<PartyInput> result = new ArrayList<>();
     for (int i = 0; i < array.size(); i++) {
       JsonNode item = array.get(i);
@@ -196,7 +208,7 @@ final class ContractInput {
         }
       }
       Integer sequenceNo = null;
-      if (correction) {
+      if (request == PartyRequest.CORRECTION) {
         if (CustomerInput.isNull(item, "sequenceNo")) {
           throw CustomerInput.invalid(prefix + "sequenceNo", FieldErrorCode.REQUIRED, "필수 입력입니다.");
         }
@@ -209,10 +221,10 @@ final class ContractInput {
       }
       result.add(
           new PartyInput(
-              correction ? longValue(item, prefix, "partyId") : null,
+              request == PartyRequest.CREATE ? null : longValue(item, prefix, "partyId"),
               sequenceNo,
               name(item, prefix),
-              phone(item, prefix, strictPhone),
+              phone(item, prefix, request == PartyRequest.CREATE),
               longValue(item, prefix, "customerId")));
     }
     return result;

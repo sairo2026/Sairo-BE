@@ -541,6 +541,40 @@ class DeployScriptTests(unittest.TestCase):
     def read_env_lines(self):
         return (self.deploy_dir / "env" / "app.env").read_text(encoding="utf-8").splitlines()
 
+    def test_enterprise_quote_acceptance_defaults_to_closed_on_production_target(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=false", self.read_env_lines()
+        )
+
+    def test_enterprise_quote_acceptance_requires_boolean_secret_field(self):
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "enterpriseQuoteAcceptanceEnabled": "true"}
+        )
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("enterpriseQuoteAcceptanceEnabled must be a boolean", result.stderr)
+        self.assertNotIn("up -d api", self.docker_log())
+
+    def test_enabled_enterprise_quote_acceptance_requires_split_runtime(self):
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "enterpriseQuoteAcceptanceEnabled": True}
+        )
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "enterprise quote acceptance requires the separated database runtimes", result.stderr
+        )
+        self.assertNotIn("up -d api", self.docker_log())
+
     def test_toss_fields_are_delivered_to_app_env(self):
         self.set_healthy(NEW_TAG)
         self.write_secret(
@@ -1119,6 +1153,9 @@ class DeployScriptTests(unittest.TestCase):
         self.assertNotIn("up -d api", self.docker_log())
 
     def test_mail_provider_ses_uses_the_transactional_configuration_set_by_default(self):
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "resendApiKey": "re_test_legacy"}
+        )
         self.set_healthy(NEW_TAG)
 
         result = self.run_deploy()
@@ -1127,6 +1164,8 @@ class DeployScriptTests(unittest.TestCase):
         lines = self.read_env_lines()
         self.assertIn("SAIRO_MAIL_PROVIDER=ses", lines)
         self.assertIn("SAIRO_MAIL_SES_CONFIGURATION_SET=sairo-transactional", lines)
+        self.assertIn("RESEND_API_KEY=", lines)
+        self.assertNotIn("re_test_legacy", "\n".join(lines))
 
     def test_public_address_catalog_defaults_off_and_requires_verified_file_to_enable(self):
         self.set_healthy(NEW_TAG)

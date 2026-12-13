@@ -1,5 +1,6 @@
 package com.sairo.be.domain.visit.repository;
 
+import com.sairo.be.domain.legal.repository.GuestPrivacyDeadlineSql;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -31,6 +32,7 @@ public class GuestPrivacyIntakeRepository {
       String verificationStatus,
       String officeName,
       Instant receivedAt,
+      Instant resultDueAt,
       Instant closedAt,
       String followupCode) {}
 
@@ -106,7 +108,7 @@ public class GuestPrivacyIntakeRepository {
     return jdbcClient
         .sql(
             """
-            SELECT i.request_type,
+            SELECT i.request_type, %s AS result_due_at,
                    CASE WHEN p.status IN ('COMPLETED', 'REJECTED')
                         THEN 'CLOSED' ELSE i.status END AS status,
                    i.verification_status, o.name AS office_name, i.received_at,
@@ -134,7 +136,8 @@ public class GuestPrivacyIntakeRepository {
                 AND p.id = i.privacy_request_id AND p.office_id = i.office_id
                 AND p.handler_type = 'OFFICE'
             WHERE i.receipt_hash = :hash AND i.received_at > :receivedAfter
-            """)
+            """
+                .formatted(GuestPrivacyDeadlineSql.PUBLIC_DUE_AT))
         .param("hash", receiptHash)
         .param("receivedAfter", Timestamp.from(receivedAfter))
         .query(
@@ -145,6 +148,7 @@ public class GuestPrivacyIntakeRepository {
                     rs.getString("verification_status"),
                     rs.getString("office_name"),
                     rs.getTimestamp("received_at").toInstant(),
+                    rs.getTimestamp("result_due_at").toInstant(),
                     rs.getTimestamp("closed_at") == null
                         ? null
                         : rs.getTimestamp("closed_at").toInstant(),

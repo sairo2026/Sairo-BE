@@ -20,6 +20,7 @@ public interface OfficeConsentRestriction {
           "DELETION",
           "LINK_REVOKE",
           "LINK_REISSUE",
+          "LINK_EXTEND",
           "VISIT_CANCEL",
           "CONSENT_WITHDRAWAL",
           "SUBSCRIPTION_BILLING",

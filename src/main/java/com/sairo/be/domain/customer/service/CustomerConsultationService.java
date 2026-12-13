@@ -1,6 +1,7 @@
 package com.sairo.be.domain.customer.service;
 
 import static com.sairo.be.domain.customer.service.CustomerInput.has;
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
 
 import com.sairo.be.domain.customer.dto.response.CustomerConsultationListResponse;
 import com.sairo.be.domain.customer.dto.response.CustomerConsultationResponse;
@@ -15,6 +16,7 @@ import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
@@ -42,16 +44,19 @@ public class CustomerConsultationService {
   private final CustomerConsultationRevisionRepository revisionRepository;
   private final CustomerReadRepository readRepository;
   private final CustomerGuard guard;
+  private final OfficeConsentRestriction consentRestriction;
 
   public CustomerConsultationService(
       CustomerConsultationRepository consultationRepository,
       CustomerConsultationRevisionRepository revisionRepository,
       CustomerReadRepository readRepository,
-      CustomerGuard guard) {
+      CustomerGuard guard,
+      OfficeConsentRestriction consentRestriction) {
     this.consultationRepository = consultationRepository;
     this.revisionRepository = revisionRepository;
     this.readRepository = readRepository;
     this.guard = guard;
+    this.consentRestriction = consentRestriction;
   }
 
   @Transactional(readOnly = true)
@@ -144,6 +149,10 @@ public class CustomerConsultationService {
             && nextType == consultation.getConsultationType();
     if (unchanged) {
       return response(consultation, principal.officeId());
+    }
+    if (CustomerTextConsent.addsIdentifier(consultation.getContent(), content)
+        || CustomerTextConsent.addsIdentifier(null, reason)) {
+      consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     }
     revisionRepository.save(
         CustomerConsultationRevision.preserve(consultation, reason, principal.membershipId()));

@@ -5,6 +5,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 @Profile("!migrate")
@@ -28,9 +29,18 @@ class DatabaseRuntimeConfig {
   }
 
   @Bean
-  SmartInitializingSingleton checkDatabaseRuntimeRole(DatabaseRuntimeMode mode, JdbcClient jdbc) {
+  SmartInitializingSingleton checkDatabaseRuntimeRole(
+      DatabaseRuntimeMode mode,
+      JdbcClient jdbc,
+      Environment environment,
+      @Value("${sairo.support.enterprise-quote-acceptance-enabled:false}")
+          boolean enterpriseQuoteAcceptanceEnabled) {
     return () -> {
       if (mode == DatabaseRuntimeMode.LEGACY) {
+        if (enterpriseQuoteAcceptanceEnabled && environment.matchesProfiles("prod")) {
+          throw new IllegalStateException(
+              "Enterprise quote acceptance requires split database roles in production");
+        }
         return;
       }
       boolean valid =
@@ -49,9 +59,16 @@ class DatabaseRuntimeConfig {
                        has_table_privilege(to_regclass('public.operator_trusted_device'), 'SELECT') = :operator)
                      AND (to_regclass('public.operator_trusted_refresh_token') IS NULL OR
                        has_table_privilege(to_regclass('public.operator_trusted_refresh_token'), 'SELECT') = :operator)
+                     AND (NOT :enterpriseQuoteAcceptanceEnabled OR (
+                       to_regclass('public.enterprise_quote_acceptance_evidence') IS NOT NULL
+                       AND has_table_privilege(to_regclass('public.enterprise_quote_acceptance_evidence'), 'SELECT') <> :operator
+                       AND has_table_privilege(to_regclass('public.enterprise_quote_acceptance_evidence'), 'INSERT') <> :operator
+                       AND NOT has_table_privilege(to_regclass('public.enterprise_quote_acceptance_evidence'),
+                         'UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')))
                   """)
               .param("role", mode.databaseRole)
               .param("operator", mode == DatabaseRuntimeMode.OPERATOR)
+              .param("enterpriseQuoteAcceptanceEnabled", enterpriseQuoteAcceptanceEnabled)
               .query(Boolean.class)
               .single();
       if (!valid) {

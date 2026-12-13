@@ -16,7 +16,9 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -182,9 +184,10 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
                     + " g.privacy_request_id = p.id WHERE g.id = ? AND p.requester_user_id IS NULL"
                     + " AND p.handler_type = 'OFFICE' AND p.identity_status = 'VERIFIED' AND"
                     + " p.office_id = ? AND p.request_type = 'ACCESS' AND p.received_at ="
-                    + " g.received_at AND p.legal_due_at = g.received_at + interval '10 days' AND"
-                    + " p.internal_due_at = (SELECT occurred_at + interval '7 days'"
-                    + " FROM privacy_request_event WHERE privacy_request_id = p.id AND event_type = 'RECEIVED')",
+                    + " g.received_at AND p.internal_due_at = p.legal_due_at AND"
+                    + " p.legal_due_at = LEAST(g.received_at + interval '240 hours',"
+                    + " (SELECT occurred_at + interval '168 hours' FROM privacy_request_event"
+                    + " WHERE privacy_request_id = p.id AND event_type = 'RECEIVED'))",
                 id,
                 owner.office().getId()))
         .isEqualTo(1);
@@ -204,12 +207,14 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
   void 검증된_비회원_권리_요청의_기한_경과_후속_항목을_운영_상세와_큐에_보인다() throws Exception {
     long intakeId = intake("EMAIL", "requester@example.com", 2);
     jdbcTemplate.update(
-        "UPDATE legal_guest_privacy_intake SET received_at = now() - interval '11 days' WHERE id = ?",
+        "UPDATE legal_guest_privacy_intake SET received_at = now() - interval '11 days' WHERE id ="
+            + " ?",
         intakeId);
     var converted =
         post(
                 INTAKES + "/" + intakeId + "/resolve",
-                "{\"verificationResult\":\"VERIFIED\",\"action\":\"CONVERT\",\"legalBasis\":\"권리 요청\",\"requestScope\":\"자료 열람\"}",
+                "{\"verificationResult\":\"VERIFIED\",\"action\":\"CONVERT\",\"legalBasis\":\"권리"
+                    + " 요청\",\"requestScope\":\"자료 열람\"}",
                 privacySession)
             .andExpect(status().isOk())
             .andReturn();
@@ -252,7 +257,8 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
   void 비회원_접수를_늦게_전환해도_최초_접수_후_10일을_넘지_않는다() throws Exception {
     long id = intake("EMAIL", "requester@example.com", 2);
     jdbcTemplate.update(
-        "UPDATE legal_guest_privacy_intake SET received_at = now() - interval '5 days' WHERE id = ?",
+        "UPDATE legal_guest_privacy_intake SET received_at = now() - interval '5 days' WHERE id ="
+            + " ?",
         id);
     String path = INTAKES + "/" + id + "/resolve";
     String conversion =
@@ -278,6 +284,80 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void 전환_시각으로_결과_기한을_정하고_더_이른_운영_목표를_유지한다() throws Exception {
+    long id = intake("EMAIL", "requester@example.test", 2);
+    Instant received =
+        jdbcTemplate
+            .queryForObject(
+                "SELECT received_at FROM legal_guest_privacy_intake WHERE id = ?",
+                Timestamp.class,
+                id)
+            .toInstant();
+    String path = INTAKES + "/" + id + "/resolve";
+    String conversion =
+        "{\"verificationResult\":\"VERIFIED\",\"action\":\"CONVERT\","
+            + "\"legalBasis\":\"검토 중\",\"requestScope\":\"범위\"";
+    assertFieldError(
+        post(
+            path,
+            conversion + ",\"internalDueAt\":\"" + received.plus(9, ChronoUnit.DAYS) + "\"}",
+            privacySession),
+        "internalDueAt",
+        "OUT_OF_RANGE");
+    assertThat(count("SELECT count(*) FROM privacy_request")).isZero();
+
+    Instant earlierTarget = received.plus(5, ChronoUnit.DAYS);
+    post(path, conversion + ",\"legalDueAt\":\"" + earlierTarget + "\"}", privacySession)
+        .andExpect(status().isOk());
+    assertThat(
+            count(
+                """
+                SELECT count(*) FROM legal_guest_privacy_intake g
+                JOIN privacy_request p ON p.id = g.privacy_request_id
+                JOIN privacy_request_event e ON e.privacy_request_id = p.id
+                WHERE g.id = ? AND e.event_type = 'RECEIVED'
+                  AND p.legal_due_at = e.occurred_at + interval '168 hours'
+                  AND p.internal_due_at = ?
+                """,
+                id,
+                Timestamp.from(earlierTarget)))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void 전환_후_7일보다_늦은_호환_입력은_결과나_내부_기한을_미루지_못한다() throws Exception {
+    long id = intake("EMAIL", "requester@example.test", 2);
+    Instant received =
+        jdbcTemplate
+            .queryForObject(
+                "SELECT received_at FROM legal_guest_privacy_intake WHERE id = ?",
+                Timestamp.class,
+                id)
+            .toInstant();
+    post(
+            INTAKES + "/" + id + "/resolve",
+            """
+            {"verificationResult":"VERIFIED","action":"CONVERT","legalBasis":"검토 중",
+             "requestScope":"범위","legalDueAt":"%s"}
+            """
+                .formatted(received.plus(9, ChronoUnit.DAYS)),
+            privacySession)
+        .andExpect(status().isOk());
+    assertThat(
+            count(
+                """
+                SELECT count(*) FROM legal_guest_privacy_intake g
+                JOIN privacy_request p ON p.id = g.privacy_request_id
+                JOIN privacy_request_event e ON e.privacy_request_id = p.id
+                WHERE g.id = ? AND e.event_type = 'RECEIVED'
+                  AND p.legal_due_at = e.occurred_at + interval '168 hours'
+                  AND p.internal_due_at = p.legal_due_at
+                """,
+                id))
+        .isEqualTo(1);
+  }
+
+  @Test
   void 확인_실패는_사유와_함께_종결하고_기한_순서가_틀리면_400이다() throws Exception {
     long id = intake("PHONE", "010-1234-5678", 2);
     String path = INTAKES + "/" + id + "/resolve";
@@ -291,7 +371,7 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
             "{\"verificationResult\":\"VERIFIED\",\"action\":\"CONVERT\",\"legalBasis\":\"검토 중\","
                 + "\"requestScope\":\"범위\",\"internalDueAt\":\"2999-01-01T00:00:00+09:00\"}",
             privacySession),
-        "legalDueAt",
+        "internalDueAt",
         "OUT_OF_RANGE");
     post(
             path,

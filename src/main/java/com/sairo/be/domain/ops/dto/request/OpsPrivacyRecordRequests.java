@@ -28,8 +28,10 @@ public final class OpsPrivacyRecordRequests {
           String legalBasis,
       @Schema(description = "요청한 개인정보와 처리 범위. CONVERT이면 필수") @PlainText(min = 0, max = 2000)
           String requestScope,
-      @Schema(description = "법정 처리기한. 기본 접수일 10일 뒤") OffsetDateTime legalDueAt,
-      @Schema(description = "내부 목표 처리기한. 기본 접수일 7일 뒤") OffsetDateTime internalDueAt,
+      @Schema(description = "기존 호환용 입력. 결과 기한보다 이르면 내부 목표에 반영하며 결과 기한은 서버가 정한다.")
+          OffsetDateTime legalDueAt,
+      @Schema(description = "내부 목표 처리기한. 최초 접수 후 10일과 전환 후 7일 중 이른 시각을 넘을 수 없다.")
+          OffsetDateTime internalDueAt,
       @Schema(
               description = "종결 사유. CLOSE이면 필수",
               allowableValues = {

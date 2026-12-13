@@ -53,7 +53,8 @@ public class PropertyAccessApprovalController {
   @Operation(
       summary = "출입승인 등록",
       description =
-          "승인 역할을 생략하면 대표 승인자다. 같은 기간 유효한 대표 승인자가 있으면 409다. 연락처는 정규화해 해시를 함께 저장하고 해시는 응답에 없다. 대표와 소속공인중개사만 등록한다.")
+          "승인 역할을 생략하면 대표 승인자다. 같은 기간 유효한 대표 승인자가 있으면 409다. 연락처는 정규화해 해시를 함께 저장하고 해시는 응답에 없다. 대표와"
+              + " 소속공인중개사만 등록한다.")
   @PostMapping
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   @ResponseStatus(HttpStatus.CREATED)
@@ -86,6 +87,20 @@ public class PropertyAccessApprovalController {
       @PathVariable Long approvalId,
       @AuthenticationPrincipal StaffPrincipal principal) {
     return linkService.issue(principal, propertyId, approvalId);
+  }
+
+  @Operation(
+      summary = "기존 방문 승인자 링크 대체 발급",
+      description = "기존 방문과 연결된 링크만 교체한다. 이전 링크는 폐기되고 만료는 서버가 다시 계산한다.")
+  @PostMapping("/{approvalId}/approver-property-link/reissue")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  @ResponseStatus(HttpStatus.CREATED)
+  public ApproverPropertyLinkIssueResponse reissueLink(
+      @PathVariable Long propertyId,
+      @PathVariable Long approvalId,
+      @RequestParam Long expectedLinkId,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return linkService.reissue(principal, propertyId, approvalId, expectedLinkId);
   }
 
   @Operation(summary = "승인자 링크 상태", description = "토큰 원문은 돌려주지 않는다.")

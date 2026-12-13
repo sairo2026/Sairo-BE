@@ -18,6 +18,15 @@ public final class SensitiveDataDetector {
     return text != null && !text.isEmpty() && RESIDENT_NUMBER.matcher(text).find();
   }
 
+  static long countDistinctIdentityNumbers(String text) {
+    return RESIDENT_NUMBER
+        .matcher(text)
+        .results()
+        .map(match -> match.group().replace("-", "").replace(" ", ""))
+        .distinct()
+        .count();
+  }
+
   public static boolean detect(String text) {
     if (text == null || text.isEmpty()) {
       return false;
