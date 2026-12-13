@@ -63,6 +63,22 @@ public class ContractFeeCapService {
           "ULSAN",
           LocalDate.of(2025, 7, 3),
           "https://www.ulsan.go.kr/u/metro/contents.ulsan?mId=001005011001001000");
+  private static final Schedule DAEGU = ordinance("DAEGU", LocalDate.of(2023, 8, 10), 1846727);
+  private static final Schedule GANGWON = ordinance("GANGWON", LocalDate.of(2023, 9, 27), 1862753);
+  private static final Schedule CHUNGBUK =
+      ordinance("CHUNGBUK", LocalDate.of(2025, 7, 11), 2056017);
+  private static final Schedule CHUNGNAM =
+      ordinance("CHUNGNAM", LocalDate.of(2025, 9, 30), 2074461);
+  private static final Schedule JEONBUK = ordinance("JEONBUK", LocalDate.of(2024, 1, 18), 1902493);
+  private static final Schedule GYEONGBUK =
+      ordinance("GYEONGBUK", LocalDate.of(2025, 1, 1), 2004189);
+  private static final Schedule GYEONGNAM =
+      ordinance("GYEONGNAM", LocalDate.of(2024, 8, 1), 1960657);
+  private static final Schedule JEJU = ordinance("JEJU", LocalDate.of(2023, 5, 10), 1808059);
+  private static final Schedule GWANGJU = ordinance("GWANGJU", LocalDate.of(2023, 9, 25), 1855347);
+  private static final Schedule JEONNAM = ordinance("JEONNAM", LocalDate.of(2024, 12, 19), 1994307);
+  private static final Schedule JEONNAM_GWANGJU =
+      ordinance("JEONNAM_GWANGJU", LocalDate.of(2026, 11, 12), 2185237);
   private static final Schedule NATIONAL =
       new Schedule(
           "NATIONAL",
@@ -158,7 +174,7 @@ public class ContractFeeCapService {
       ContractValues values, String officeAddress, LocalDate asOf, AssetKind assetKind) {
     Schedule schedule =
         switch (assetKind) {
-          case HOUSING -> housingSchedule(officeAddress);
+          case HOUSING -> housingSchedule(officeAddress, asOf);
           case QUALIFIED_OFFICETEL -> OFFICETEL;
           case OTHER -> NATIONAL;
         };
@@ -198,7 +214,14 @@ public class ContractFeeCapService {
         cap);
   }
 
-  private static Schedule housingSchedule(String address) {
+  private static Schedule ordinance(String jurisdiction, LocalDate effectiveSince, int sequence) {
+    return new Schedule(
+        jurisdiction,
+        effectiveSince,
+        "https://www.law.go.kr/LSW/ordinInfoP.do?ordinSeq=" + sequence);
+  }
+
+  private static Schedule housingSchedule(String address, LocalDate asOf) {
     String region = address == null ? "" : address.strip().split("\\s+", 2)[0];
     return switch (region) {
       case "서울", "서울시", "서울특별시" -> SEOUL;
@@ -208,6 +231,18 @@ public class ContractFeeCapService {
       case "세종", "세종시", "세종특별자치시" -> SEJONG;
       case "대전", "대전시", "대전광역시" -> DAEJEON;
       case "울산", "울산시", "울산광역시" -> ULSAN;
+      case "대구", "대구시", "대구광역시" -> DAEGU;
+      case "강원", "강원도", "강원특별자치도" -> GANGWON;
+      case "충북", "충청북도" -> CHUNGBUK;
+      case "충남", "충청남도" -> CHUNGNAM;
+      case "전북", "전라북도", "전북특별자치도" -> JEONBUK;
+      case "경북", "경상북도" -> GYEONGBUK;
+      case "경남", "경상남도" -> GYEONGNAM;
+      case "제주", "제주도", "제주특별자치도" -> JEJU;
+      case "전남광주통합특별시" -> JEONNAM_GWANGJU;
+      case "광주광역시" -> asOf.isBefore(JEONNAM_GWANGJU.effectiveSince()) ? GWANGJU : JEONNAM_GWANGJU;
+      case "전남", "전라남도" ->
+          asOf.isBefore(JEONNAM_GWANGJU.effectiveSince()) ? JEONNAM : JEONNAM_GWANGJU;
       default ->
           throw CustomerInput.invalid(
               "officeAddress", FieldErrorCode.INVALID_VALUE, "등록 사무소 소재지의 중개보수 기준을 확인할 수 없습니다.");

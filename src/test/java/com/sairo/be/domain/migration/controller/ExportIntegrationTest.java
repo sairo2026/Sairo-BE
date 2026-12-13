@@ -321,6 +321,11 @@ class ExportIntegrationTest extends ExportIntegrationTestBase {
     mockMvc
         .perform(authedGet("/api/exports?page=3", cookie))
         .andExpect(jsonPath("$.items.length()").value(0));
+    mockMvc
+        .perform(authedGet("/api/exports?page=2147483647&size=50", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(0))
+        .andExpect(jsonPath("$.totalElements").value(2));
     assertFieldError(
         mockMvc.perform(authedGet("/api/exports?status=NOPE", cookie)), "status", "NOT_ALLOWED");
     assertFieldError(

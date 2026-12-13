@@ -163,17 +163,6 @@ public class HomeSummaryRepository {
         .list();
   }
 
-  public long activeCoordinations(Long officeId, Long manager) {
-    return jdbcClient
-        .sql(
-            "SELECT count(*) FROM visit_coordination vc WHERE vc.office_id = :office AND"
-                + " vc.status NOT IN ('VISIT_COMPLETED','VISIT_INCOMPLETE','CANCELLED')"
-                + managerClause(manager))
-        .params(scope(officeId, manager))
-        .query(Long.class)
-        .single();
-  }
-
   public Map<String, Long> coordinationStatusCounts(Long officeId, Long manager) {
     Map<String, Long> counts = new HashMap<>();
     jdbcClient
@@ -286,6 +275,7 @@ public class HomeSummaryRepository {
                 + " visit_coordination vc ON vc.id = r.coordination_id AND vc.office_id ="
                 + " r.applicant_office_id WHERE vc.office_id = :office AND vc.status NOT IN"
                 + " ('VISIT_COMPLETED','VISIT_INCOMPLETE','CANCELLED')"
+                + " AND r.status IN ('PENDING','REVALIDATION_FAILED','TIME_CLOSED')"
                 + managerClause(manager))
         .params(scope(officeId, manager))
         .query(

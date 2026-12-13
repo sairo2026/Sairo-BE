@@ -201,7 +201,8 @@ class SettlementIntegrationTest extends VisitOutcomeTestBase {
     assertThat(count("SELECT count(*) FROM monthly_memo")).isZero();
     assertThat(
             count(
-                "SELECT count(*) FROM entity_lifecycle_event WHERE supersedes_event_id IS NOT NULL"))
+                "SELECT count(*) FROM entity_lifecycle_event WHERE supersedes_event_id IS NOT"
+                    + " NULL"))
         .isZero();
   }
 
@@ -396,6 +397,56 @@ class SettlementIntegrationTest extends VisitOutcomeTestBase {
             authedGet("/api/settlements/" + month + "/details?metric=propertyCountTotal", other))
         .andExpect(jsonPath("$.totalElements").value(0))
         .andExpect(jsonPath("$.items.length()").value(0));
+
+    createProperty(other, "두 번째 사무소 매물", categoryIdOf("APARTMENT"));
+    Cookie third = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String settlementPath = "/api/settlements/" + month;
+    for (var expected : Map.of(other, 1, third, 0).entrySet()) {
+      Cookie session = expected.getKey();
+      int propertyCount = expected.getValue();
+      String officeCsv =
+          mockMvc
+              .perform(authedGet(settlementPath + "/export", session))
+              .andExpect(status().isOk())
+              .andReturn()
+              .getResponse()
+              .getContentAsString(StandardCharsets.UTF_8);
+      assertThat(officeCsv.split("\r\n")[1]).startsWith(month + ",false," + propertyCount + ",");
+
+      byte[] officeXlsx =
+          mockMvc
+              .perform(authedGet(settlementPath + "/export.xlsx", session))
+              .andExpect(status().isOk())
+              .andReturn()
+              .getResponse()
+              .getContentAsByteArray();
+      try (org.apache.poi.xssf.usermodel.XSSFWorkbook workbook =
+          new org.apache.poi.xssf.usermodel.XSSFWorkbook(
+              new java.io.ByteArrayInputStream(officeXlsx))) {
+        assertThat(workbook.getSheetAt(0).getRow(1).getCell(2).getNumericCellValue())
+            .isEqualTo(propertyCount);
+      }
+    }
+
+    String memoPath = settlementPath + "/memo";
+    mockMvc
+        .perform(jsonPutAs(memoPath, "{\"content\":\"첫 사무소 결산\"}", cookieOf(owner), 0))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(jsonPutAs(memoPath, "{\"content\":\"두 번째 사무소 결산\"}", other, 0))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(authedGet(memoPath, cookie))
+        .andExpect(jsonPath("$.content").value("첫 사무소 결산"))
+        .andExpect(jsonPath("$.version").value(1));
+    mockMvc
+        .perform(authedGet(memoPath, other))
+        .andExpect(jsonPath("$.content").value("두 번째 사무소 결산"))
+        .andExpect(jsonPath("$.version").value(1));
+    mockMvc
+        .perform(authedGet(memoPath, third))
+        .andExpect(jsonPath("$.content").isEmpty())
+        .andExpect(jsonPath("$.version").value(0));
   }
 
   @Test

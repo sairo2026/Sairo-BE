@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import warnings
@@ -149,12 +150,10 @@ class OcrEngineError(Exception):
 
 
 class OcrProcess:
-    def __init__(self):
-        adapter = Path(__file__).with_name("windows_ocr.ps1")
-        powershell = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    def __init__(self, command):
         self.responses = queue.Queue()
         self.process = subprocess.Popen(
-            [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(adapter), "-Server"],
+            command,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding="utf-8", errors="strict", bufsize=1)
         threading.Thread(target=self.read_responses, daemon=True).start()
@@ -189,32 +188,52 @@ class OcrProcess:
         self.process.stdout.close()
 
 
-_ocr = None
+_ocr_workers = {}
+_rapid_model_directory = None
 
 
 @atexit.register
 def close_ocr():
-    global _ocr
-    worker, _ocr = _ocr, None
-    if worker is not None:
+    while _ocr_workers:
+        _, worker = _ocr_workers.popitem()
         worker.close()
 
 
 def windows_ocr(image_path):
-    global _ocr
+    adapter = Path(__file__).with_name("windows_ocr.ps1")
+    powershell = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    return local_ocr(image_path, "windows-ko", [
+        str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(adapter), "-Server"])
+
+
+def rapid_ocr(image_path):
+    if _rapid_model_directory is None:
+        raise OcrEngineError("OCR_LOCAL_MODELS_MISSING")
+    adapter = Path(__file__).with_name("rapid_ocr.py")
+    return local_ocr(image_path, "rapid-ko", [
+        sys.executable, "-u", str(adapter), str(_rapid_model_directory)])
+
+
+def local_ocr(image_path, engine, command):
+    worker = _ocr_workers.get(engine)
     try:
-        if _ocr is None:
-            _ocr = OcrProcess()
-            startup = _ocr.read()
-            if startup == {"error": "OCR_KOREAN_LANGUAGE_MISSING"}:
-                raise OcrEngineError("OCR_KOREAN_LANGUAGE_MISSING")
+        if worker is None:
+            worker = _ocr_workers[engine] = OcrProcess(command)
+            startup = worker.read()
+            if startup.get("error") in {
+                "OCR_KOREAN_LANGUAGE_MISSING", "OCR_LOCAL_MODELS_MISSING",
+                "OCR_LOCAL_MODEL_CHECKSUM", "OCR_LOCAL_DEPENDENCIES_MISSING"
+            }:
+                raise OcrEngineError(startup["error"])
             if startup != {"ready": True}:
                 raise OcrEngineError("OCR_PROCESS_START_FAILED")
-        _ocr.process.stdin.write(json.dumps(str(image_path), ensure_ascii=False) + "\n")
-        _ocr.process.stdin.flush()
-        response = _ocr.read()
+        worker.process.stdin.write(json.dumps(str(image_path), ensure_ascii=True) + "\n")
+        worker.process.stdin.flush()
+        response = worker.read()
     except (OSError, ValueError, subprocess.SubprocessError, OcrEngineError):
-        close_ocr()
+        worker = _ocr_workers.pop(engine, None)
+        if worker is not None:
+            worker.close()
         raise
     lines = response.get("lines")
     if not isinstance(lines, list):
@@ -232,7 +251,8 @@ def image_result(image, directory, engine):
         image_path = Path(scratch_name)
         with os.fdopen(descriptor, "wb") as scratch_file:
             upright.convert("RGB").save(scratch_file, format="PNG")
-        lines = windows_ocr(image_path)
+        recognize = {"windows-ko": windows_ocr, "rapid-ko": rapid_ocr}[engine]
+        lines = recognize(image_path)
     except OcrEngineError as error:
         return image_hash, "OCR_FAILED", [*flags, error.flag], {}
     except subprocess.TimeoutExpired:
@@ -244,7 +264,7 @@ def image_result(image, directory, engine):
             image_path.unlink(missing_ok=True)
     if not lines:
         return image_hash, "UNREADABLE", flags, {}
-    content = {"engine": "windows-ko", "confidence": None,
+    content = {"engine": engine, "confidence": None,
                "image_width": upright.width, "image_height": upright.height, "lines": lines}
     if len(json.dumps(content, ensure_ascii=False)) > MAX_PAGE_CHARACTERS:
         return image_hash, "UNREADABLE", [*flags, "OUTPUT_LIMIT"], {}
@@ -505,17 +525,23 @@ def export_review(conn, output, present=None):
 
 
 def main():
+    global _rapid_model_directory
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True, help="사용자가 선택한 한 사무소의 스캔 폴더")
     parser.add_argument("--work", type=Path, required=True, help="접근 제한된 별도 기존 작업 폴더")
-    parser.add_argument("--ocr", choices=("none", "windows-ko"), default="none")
+    parser.add_argument("--ocr", choices=("none", "windows-ko", "rapid-ko"), default="none")
+    parser.add_argument("--rapid-model-dir", type=Path, help="검증된 RapidOCR 모델을 보관한 로컬 폴더")
     parser.add_argument("--expected-numbered-images", type=int, choices=range(1, MAX_PAGE_COUNT + 1),
-                        metavar="1–1000")
+                        metavar="1-1000")
     parser.add_argument("--watch-seconds", type=int, default=0, help="유한 시간 동안 로컬 폴더 확인")
     parser.add_argument("--retry-failed", action="store_true", help="실패 문서와 OCR 실패 페이지만 다시 처리")
     parser.add_argument("--write-review", metavar="FILE.jsonl",
                         help="작업 폴더에 새 원문 검수 파일 작성")
     args = parser.parse_args()
+    if args.ocr == "rapid-ko":
+        if args.rapid_model_dir is None or not args.rapid_model_dir.is_dir():
+            parser.error("rapid-ko에는 기존 --rapid-model-dir이 필요합니다.")
+        _rapid_model_directory = args.rapid_model_dir.resolve(strict=True)
     if not 0 <= args.watch_seconds <= 3600:
         parser.error("감시 시간은 0~3600초여야 합니다.")
     source, work = args.source.resolve(strict=True), args.work.resolve(strict=True)
