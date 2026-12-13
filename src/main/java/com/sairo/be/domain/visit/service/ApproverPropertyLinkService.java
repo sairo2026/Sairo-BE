@@ -1,5 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.NEW_VISIT_LINK;
+
 import com.sairo.be.domain.legal.service.RetentionRuleLookup;
 import com.sairo.be.domain.visit.dto.response.ApproverPropertyLinkIssueResponse;
 import com.sairo.be.domain.visit.dto.response.ApproverPropertyLinkStatusResponse;
@@ -11,6 +13,7 @@ import com.sairo.be.domain.visit.repository.VisitReviewRepository;
 import com.sairo.be.global.config.VisitReviewProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.HmacSupport;
@@ -44,6 +47,8 @@ public class ApproverPropertyLinkService {
   private final OfficeWriteRestriction writeRestriction;
   private final Clock clock;
 
+  private final OfficeConsentRestriction consentRestriction;
+
   public ApproverPropertyLinkService(
       ApprovalAccess access,
       VisitApproverPropertyLinkRepository linkRepository,
@@ -53,7 +58,9 @@ public class ApproverPropertyLinkService {
       VisitReviewRepository reviewRepository,
       VisitReviewProperties reviewPolicy,
       OfficeWriteRestriction writeRestriction,
-      Clock clock) {
+      Clock clock,
+      OfficeConsentRestriction consentRestriction) {
+    this.consentRestriction = consentRestriction;
     this.access = access;
     this.linkRepository = linkRepository;
     this.linkIssuer = linkIssuer;
@@ -68,6 +75,7 @@ public class ApproverPropertyLinkService {
   @Transactional
   public ApproverPropertyLinkIssueResponse issue(
       StaffPrincipal principal, Long propertyId, Long approvalId) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), NEW_VISIT_LINK);
     return issue(principal, propertyId, approvalId, null);
   }
 
