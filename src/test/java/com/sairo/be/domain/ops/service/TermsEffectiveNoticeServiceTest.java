@@ -49,6 +49,29 @@ class TermsEffectiveNoticeServiceTest {
   }
 
   @Test
+  void 이용약관_1_2는_승인된_고지_시각보다_먼저_발송하지_않고_배치에서_다시_찾는다() {
+    var scheduled = new UpcomingTerms("TOS", "1.2", EFFECTIVE, false, "고지 시험 문구");
+    Instant opens = EFFECTIVE.minus(Duration.ofMinutes(40));
+    Instant early = opens.minusSeconds(1);
+    Instant catchUp = opens.plus(Duration.ofMinutes(5));
+    when(repository.upcomingTerms(early, early.plus(Duration.ofDays(14))))
+        .thenReturn(List.of(scheduled));
+    when(repository.upcomingTerms(catchUp, catchUp.plus(Duration.ofDays(14))))
+        .thenReturn(List.of(scheduled));
+    when(repository.activeUserIds()).thenReturn(List.of(7L));
+
+    service.sendDue(early);
+    service.sendDue(catchUp);
+    service.sendTos12Due(early);
+    verify(publisher, never()).publish(any());
+
+    service.sendTos12Due(catchUp);
+    var captor = ArgumentCaptor.forClass(Notice.class);
+    verify(publisher).publish(captor.capture());
+    assertThat(captor.getValue().eventCode()).isEqualTo("TERMS_EFFECTIVE_TOS");
+  }
+
+  @Test
   void 이용약관_새_버전은_모든_회원에게_약관_변경_알림을_남긴다() {
     when(repository.upcomingTerms(NOW, EFFECTIVE)).thenReturn(List.of(terms("TOS", false)));
     when(repository.activeUserIds()).thenReturn(List.of(7L, 8L));

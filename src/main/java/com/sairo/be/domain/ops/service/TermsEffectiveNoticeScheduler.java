@@ -26,4 +26,13 @@ public class TermsEffectiveNoticeScheduler {
   public void run() {
     service.sendDue(clock.instant());
   }
+
+  @Scheduled(cron = "0 */5 * * * *", zone = "Asia/Seoul")
+  @SchedulerLock(
+      name = "terms-1-2-effective-notice",
+      lockAtMostFor = "PT30M",
+      lockAtLeastFor = "PT1M")
+  public void runTos12() {
+    service.sendTos12Due(clock.instant());
+  }
 }
