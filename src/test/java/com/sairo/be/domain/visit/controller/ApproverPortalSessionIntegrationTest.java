@@ -213,6 +213,24 @@ class ApproverPortalSessionIntegrationTest extends ApproverAccountTestBase {
                 preferredId,
                 profileId()))
         .isEqualTo(1);
+    JsonNode active =
+        AuthFlowSupport.json(
+            portalGet(base + "/preferred-brokers", cookie)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].preferredBrokerId").value(preferredId))
+                .andExpect(
+                    jsonPath("$.items[0].applicantOfficeName")
+                        .value(designated.get("applicantOfficeName").asString()))
+                .andExpect(
+                    jsonPath("$.items[0].applicantBrokerName")
+                        .value(designated.get("applicantBrokerName").asString()))
+                .andReturn());
+    assertThat(active.get("items").get(0).propertyNames())
+        .containsExactlyInAnyOrder(
+            "preferredBrokerId", "applicantOfficeName", "applicantBrokerName", "designatedAt");
+    String unrelated = portalApproval(otherPropertyApproval(v.s().base(), null));
+    assertError(portalGet(unrelated + "/preferred-brokers", cookie), ErrorCode.RESOURCE_NOT_FOUND);
     mockMvc
         .perform(jsonPostAs(base + "/preferred-brokers/" + preferredId + "/release", "", cookie))
         .andExpect(status().isOk());
@@ -223,6 +241,8 @@ class ApproverPortalSessionIntegrationTest extends ApproverAccountTestBase {
                 preferredId,
                 profileId()))
         .isEqualTo(1);
-    portalGet(base + "/preferred-brokers", cookie).andExpect(status().isOk());
+    portalGet(base + "/preferred-brokers", cookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items").isEmpty());
   }
 }
