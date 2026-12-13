@@ -162,6 +162,25 @@ public class PropertyReadRepository {
 
   public record PropertyPage(List<ListRow> rows, long total) {}
 
+  public List<ListRow> findSliceRows(long officeId, ListFilter filter, int limit, long offset) {
+    Map<String, Object> params = new HashMap<>();
+    String where = whereClause(officeId, filter, params);
+    params.put("limit", limit);
+    params.put("offset", offset);
+    String order = orderBy(filter);
+    String sql =
+        "WITH page AS MATERIALIZED (SELECT p.id FROM property p"
+            + where
+            + " ORDER BY "
+            + order
+            + " LIMIT :limit OFFSET :offset) SELECT "
+            + LIST_COLUMNS
+            + LIST_JOINS
+            + " JOIN page ON page.id = p.id WHERE p.office_id = :officeId ORDER BY "
+            + order;
+    return jdbcClient.sql(sql).params(params).query(this::mapListRow).list();
+  }
+
   public void useCustomPlans() {
     KeywordPageProbe.useCustomPlans(jdbcClient);
   }
