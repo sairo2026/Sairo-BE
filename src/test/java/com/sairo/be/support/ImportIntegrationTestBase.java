@@ -54,6 +54,11 @@ public abstract class ImportIntegrationTestBase extends CustomerIntegrationTestB
 
   protected static RequestBuilder uploadRequest(
       Cookie cookie, String fileName, byte[] content, String targetType) {
+    return uploadRequest(cookie, fileName, content, targetType, null);
+  }
+
+  protected static RequestBuilder uploadRequest(
+      Cookie cookie, String fileName, byte[] content, String targetType, String receiptKey) {
     var builder = multipart("/api/import-batches");
     if (content != null) {
       builder.file(new MockMultipartFile("file", fileName, "application/octet-stream", content));
@@ -63,6 +68,9 @@ public abstract class ImportIntegrationTestBase extends CustomerIntegrationTestB
     }
     if (cookie != null) {
       builder.cookie(cookie);
+    }
+    if (receiptKey != null) {
+      builder.header("Idempotency-Key", receiptKey);
     }
     return builder
         .cookie(new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))

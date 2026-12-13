@@ -94,6 +94,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --shm-size=256m
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
           --health-timeout 5s
@@ -154,7 +155,9 @@ jobs:
         if: ${{ env.MODE != 'baseline-only' && env.MODE != 'assisted-import' }}
         env:
           PERF_RESULT_DIR: build/perf-results-current
+          PERF_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
+          docker exec "$PERF_POSTGRES_CONTAINER" df -B1 /dev/shm /var/lib/postgresql/data
           if [[ "$PERF_MIXED_USERS" == "0" ]]; then
             ./gradlew perfTest --no-daemon
           else

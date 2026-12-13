@@ -18,6 +18,7 @@ public final class ImportTargetFields {
   public static final String PROPERTY_ADDRESS = "propertyAddress";
   public static final String PROPERTY_ADDRESS_DETAIL = "propertyAddressDetail";
   public static final String EXCLUSIVE_AREA = "exclusiveAreaSqm";
+  public static final String COMMON_AREA = "commonAreaSqm";
   public static final String SUPPLY_AREA = "supplyAreaSqm";
   public static final String LAND_AREA = "landAreaSqm";
   public static final String GROSS_FLOOR_AREA = "grossFloorAreaSqm";
@@ -48,6 +49,7 @@ public final class ImportTargetFields {
           new ImportTargetField(PROPERTY_ADDRESS, "기본주소", "string", false),
           new ImportTargetField(PROPERTY_ADDRESS_DETAIL, "상세주소", "string", false),
           new ImportTargetField(EXCLUSIVE_AREA, "전용면적(㎡)", "number", false),
+          new ImportTargetField(COMMON_AREA, "공용면적(㎡)", "number", false),
           new ImportTargetField(SUPPLY_AREA, "공급면적(㎡)", "number", false),
           new ImportTargetField(LAND_AREA, "대지면적(㎡)", "number", false),
           new ImportTargetField(GROSS_FLOOR_AREA, "연면적(㎡)", "number", false),

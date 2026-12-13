@@ -15,21 +15,31 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.HmacSupport;
+import com.sairo.be.global.support.IdempotentRequests;
 import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 @Profile("!migrate")
 @Service
 public class ImportUploadService {
 
   private static final int FILE_NAME_MAX = 255;
+  private static final Pattern RECEIPT_KEY =
+      Pattern.compile(
+          "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+          Pattern.CASE_INSENSITIVE);
   private static final List<ImportTargetType> UPLOADABLE_TARGET_TYPES =
       List.of(ImportTargetType.CUSTOMER, ImportTargetType.PROPERTY);
 
@@ -37,22 +47,29 @@ public class ImportUploadService {
   private final ImportBatchJdbcRepository jdbcRepository;
   private final ImportGuard guard;
   private final ObjectStorage objectStorage;
+  private final IdempotentRequests idempotentRequests;
 
   public ImportUploadService(
       ImportBatchRepository batchRepository,
       ImportBatchJdbcRepository jdbcRepository,
       ImportGuard guard,
-      ObjectStorage objectStorage) {
+      ObjectStorage objectStorage,
+      IdempotentRequests idempotentRequests) {
     this.batchRepository = batchRepository;
     this.jdbcRepository = jdbcRepository;
     this.guard = guard;
     this.objectStorage = objectStorage;
+    this.idempotentRequests = idempotentRequests;
   }
 
   @Transactional
   public ImportBatchStatusResponse upload(
-      StaffPrincipal principal, MultipartFile file, String targetTypeInput) {
+      StaffPrincipal principal, MultipartFile file, String targetTypeInput, String idempotencyKey) {
     ImportTargetType targetType = parseTargetType(targetTypeInput);
+    if (idempotencyKey != null && !RECEIPT_KEY.matcher(idempotencyKey).matches()) {
+      throw ImportRequestParser.invalid(
+          IdempotentRequests.HEADER, FieldErrorCode.INVALID_FORMAT, "UUID v4 형식이어야 합니다.");
+    }
     if (file == null || file.isEmpty()) {
       throw ImportRequestParser.invalid("file", FieldErrorCode.REQUIRED, "파일이 필요합니다.");
     }
@@ -60,7 +77,34 @@ public class ImportUploadService {
       throw new BusinessException(ErrorCode.FILE_TOO_LARGE);
     }
     byte[] content = read(file);
+    if (content.length > SpreadsheetParser.MAX_BYTES) {
+      throw new BusinessException(ErrorCode.FILE_TOO_LARGE);
+    }
     String fileName = fileName(file);
+    if (idempotencyKey == null) {
+      return createBatch(principal, targetType, content, fileName);
+    }
+    JsonNode fingerprint =
+        JsonNodeFactory.instance
+            .objectNode()
+            .put("targetType", targetType.name())
+            .put("fileName", fileName)
+            .put("fileSha256", HmacSupport.sha256Hex(content));
+    long batchId =
+        idempotentRequests.execute(
+            principal,
+            "POST /api/import-batches",
+            idempotencyKey.toLowerCase(Locale.ROOT),
+            fingerprint,
+            Long.class,
+            200,
+            () -> createBatch(principal, targetType, content, fileName).batchId());
+    return ImportBatchMapper.toStatus(
+        guard.find(principal.officeId(), batchId), jdbcRepository.findSheets(batchId));
+  }
+
+  private ImportBatchStatusResponse createBatch(
+      StaffPrincipal principal, ImportTargetType targetType, byte[] content, String fileName) {
     ParsedFile parsed = SpreadsheetParser.parse(content, fileName, null);
     List<ImportSheetInfo> sheets =
         parsed.sheets().stream()
@@ -68,23 +112,27 @@ public class ImportUploadService {
             .toList();
     String key =
         "import-batches/" + principal.officeId() + "/" + UUID.randomUUID() + extension(fileName);
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCompletion(int status) {
+            if (status == STATUS_ROLLED_BACK) {
+              objectStorage.delete(key);
+            }
+          }
+        });
     objectStorage.put(key, content, contentType(fileName));
-    try {
-      ImportBatch batch =
-          batchRepository.saveAndFlush(
-              ImportBatch.upload(
-                  principal.officeId(),
-                  principal.membershipId(),
-                  targetType,
-                  key,
-                  fileName,
-                  sheets.get(0).name()));
-      jdbcRepository.saveSheets(batch.getId(), sheets);
-      return ImportBatchMapper.toStatus(batch, sheets);
-    } catch (RuntimeException e) {
-      objectStorage.delete(key);
-      throw e;
-    }
+    ImportBatch batch =
+        batchRepository.saveAndFlush(
+            ImportBatch.upload(
+                principal.officeId(),
+                principal.membershipId(),
+                targetType,
+                key,
+                fileName,
+                sheets.get(0).name()));
+    jdbcRepository.saveSheets(batch.getId(), sheets);
+    return ImportBatchMapper.toStatus(batch, sheets);
   }
 
   @Transactional

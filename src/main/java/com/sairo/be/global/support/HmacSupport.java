@@ -33,9 +33,13 @@ public final class HmacSupport {
   }
 
   public static String sha256Hex(String value) {
+    return sha256Hex(value.getBytes(StandardCharsets.UTF_8));
+  }
+
+  public static String sha256Hex(byte[] value) {
     try {
       MessageDigest digest = MessageDigest.getInstance("SHA-256");
-      return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+      return HexFormat.of().formatHex(digest.digest(value));
     } catch (GeneralSecurityException e) {
       throw new IllegalStateException("SHA-256 계산에 실패했습니다.", e);
     }
