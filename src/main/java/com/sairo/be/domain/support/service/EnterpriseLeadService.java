@@ -50,6 +50,7 @@ public class EnterpriseLeadService {
   private final SecurityProperties securityProperties;
   private final AdvisoryLock advisoryLock;
   private final boolean intakeEnabled;
+  private final boolean quoteAcceptanceEnabled;
 
   public EnterpriseLeadService(
       EnterpriseLeadRepository leadRepository,
@@ -61,7 +62,9 @@ public class EnterpriseLeadService {
       EnterpriseLeadNotificationService notifications,
       SecurityProperties securityProperties,
       AdvisoryLock advisoryLock,
-      @Value("${sairo.support.enterprise-lead-intake-enabled:true}") boolean intakeEnabled) {
+      @Value("${sairo.support.enterprise-lead-intake-enabled:true}") boolean intakeEnabled,
+      @Value("${sairo.support.enterprise-quote-acceptance-enabled:false}")
+          boolean quoteAcceptanceEnabled) {
     this.leadRepository = leadRepository;
     this.quoteRepository = quoteRepository;
     this.historyRepository = historyRepository;
@@ -72,6 +75,7 @@ public class EnterpriseLeadService {
     this.securityProperties = securityProperties;
     this.advisoryLock = advisoryLock;
     this.intakeEnabled = intakeEnabled;
+    this.quoteAcceptanceEnabled = quoteAcceptanceEnabled;
   }
 
   @Transactional
@@ -202,6 +206,9 @@ public class EnterpriseLeadService {
   @Transactional
   public EnterpriseQuoteDecisionResponse accept(
       Long leadId, Long quoteId, String trackingKey, JsonNode body, String clientIp) {
+    if (!quoteAcceptanceEnabled) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
     EnterpriseLeadParser.requireEmptyBody(body);
     return decide(leadId, quoteId, trackingKey, clientIp, true);
   }

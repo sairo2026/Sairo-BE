@@ -462,6 +462,9 @@ class OpenApiDocumentationTest {
               "POST /api/properties/{propertyId}/access-approvals/{approvalId}/approver-property-link",
               Set.of("201")),
           Map.entry(
+              "POST /api/properties/{propertyId}/access-approvals/{approvalId}/approver-property-link/reissue",
+              Set.of("201")),
+          Map.entry(
               "GET /api/properties/{propertyId}/access-approvals/{approvalId}/approver-property-link",
               Set.of("200")),
           Map.entry(

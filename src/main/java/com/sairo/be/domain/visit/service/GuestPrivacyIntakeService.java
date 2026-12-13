@@ -1,6 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
 import com.sairo.be.domain.customer.service.CustomerInput;
+import com.sairo.be.domain.legal.service.GuestPrivacyDeadline;
 import com.sairo.be.domain.legal.service.RetentionRuleLookup;
 import com.sairo.be.domain.visit.dto.response.GuestPrivacyIntakeResponse;
 import com.sairo.be.domain.visit.dto.response.GuestPrivacyIntakeStatusResponse;
@@ -36,7 +37,6 @@ import tools.jackson.databind.JsonNode;
 @Service
 public class GuestPrivacyIntakeService {
 
-  static final int RESULT_DUE_DAYS = 10;
   static final int INTERNAL_DUE_DAYS = 3;
   static final int ACCESS_LOG_DEFAULT_DAYS = 365;
   private static final Duration RECEIPT_VALIDITY = Duration.ofDays(30);
@@ -158,7 +158,7 @@ public class GuestPrivacyIntakeService {
             TimeRules.displayDate(now.plus(Duration.ofDays(accessLogDays())))));
     return new GuestPrivacyIntakeResponse(
         TimeRules.toDisplayOffset(now),
-        TimeRules.toDisplayOffset(now.plus(Duration.ofDays(RESULT_DUE_DAYS))),
+        TimeRules.toDisplayOffset(GuestPrivacyDeadline.resultDueAt(now, null)),
         intake.contactChannel().name(),
         GuestPrivacyIntakeParser.mask(intake.contactChannel(), intake.contact()),
         receiptCode,
@@ -217,7 +217,7 @@ public class GuestPrivacyIntakeService {
         row.verificationStatus(),
         row.officeName(),
         TimeRules.toDisplayOffset(row.receivedAt()),
-        TimeRules.toDisplayOffset(row.receivedAt().plus(Duration.ofDays(RESULT_DUE_DAYS))),
+        TimeRules.toDisplayOffset(row.resultDueAt()),
         row.closedAt() == null ? null : TimeRules.toDisplayOffset(row.closedAt()),
         row.followupCode());
   }

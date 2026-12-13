@@ -95,7 +95,9 @@ public class ContractController {
 
   @Operation(
       summary = "계약 초안 수정",
-      description = "보낸 필드만 바꾼다. 당사자 배열을 보내면 그쪽 당사자 전체를 바꾼다. If-Match에 현재 version을 보낸다.")
+      description =
+          "보낸 필드만 바꾼다. 당사자 배열을 보내면 그쪽 당사자 전체를 바꾼다. 기존 당사자 정정 시 상세 응답의 partyId를 보낼 수 있다. "
+              + "If-Match에 현재 version을 보낸다.")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PatchMapping("/{contractId}/draft")
   public ContractStateResponse updateDraft(
