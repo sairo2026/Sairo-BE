@@ -70,6 +70,8 @@ sairo:
       provider: ${SAIRO_MAIL_PROVIDER:ses}
       from: ${SAIRO_MAIL_FROM}
       ses-configuration-set: ${SAIRO_MAIL_SES_CONFIGURATION_SET:}
+      application-feedback:
+        enabled: ${SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED:false}
       feedback:
         required: true
         enabled: ${SAIRO_MAIL_FEEDBACK_ENABLED:false}

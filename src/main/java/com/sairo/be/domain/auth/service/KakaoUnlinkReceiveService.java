@@ -21,6 +21,9 @@ public class KakaoUnlinkReceiveService {
     noticeEmail.ifPresent(
         email ->
             mailComposer.sendNotice(
-                email, "[사이로] 카카오 연결이 끊어졌습니다", "카카오 쪽에서 사이로 연결을 끊어 카카오 로그인을 더 이상 쓸 수 없습니다."));
+                email,
+                "[사이로] 카카오 연결이 끊어졌습니다",
+                "카카오 쪽에서 사이로 연결을 끊어 카카오 로그인을 더 이상 쓸 수 없습니다.",
+                "AUTH_KAKAO_UNLINKED"));
   }
 }

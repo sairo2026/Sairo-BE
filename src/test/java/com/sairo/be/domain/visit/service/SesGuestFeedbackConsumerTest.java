@@ -31,7 +31,39 @@ class SesGuestFeedbackConsumerTest {
             "delivery", Map.of("recipients", List.of(ADDRESS)));
     assertThat(SesGuestFeedbackConsumer.parse(mapper, TOPIC, envelope(TOPIC, event)))
         .containsExactly(
-            new SesGuestFeedbackConsumer.Feedback(TAG, MESSAGE_ID, ADDRESS, Outcome.DELIVERED));
+            new SesGuestFeedbackConsumer.Feedback(
+                TAG, null, MESSAGE_ID, ADDRESS, Outcome.DELIVERED));
+  }
+
+  @Test
+  void keepsApplicationAndGuestCorrelationsSeparate() {
+    var tags = Map.of("sairo-application-feedback", List.of(TAG.toString()));
+    var event =
+        Map.of(
+            "eventType", "Delivery",
+            "mail", Map.of("messageId", MESSAGE_ID, "tags", tags),
+            "delivery", Map.of("recipients", List.of(ADDRESS)));
+    assertThat(SesGuestFeedbackConsumer.parse(mapper, TOPIC, envelope(TOPIC, event)))
+        .containsExactly(
+            new SesGuestFeedbackConsumer.Feedback(
+                null, TAG, MESSAGE_ID, ADDRESS, Outcome.DELIVERED));
+
+    var mixedTags =
+        Map.of(
+            "sairo-application-feedback",
+            List.of(TAG.toString()),
+            "sairo-guest-feedback",
+            List.of(TAG.toString()));
+    var mixed =
+        Map.of(
+            "eventType",
+            "Delivery",
+            "mail",
+            Map.of("messageId", MESSAGE_ID, "tags", mixedTags),
+            "delivery",
+            Map.of("recipients", List.of(ADDRESS)));
+    assertThatThrownBy(() -> SesGuestFeedbackConsumer.parse(mapper, TOPIC, envelope(TOPIC, mixed)))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
@@ -49,14 +81,15 @@ class SesGuestFeedbackConsumerTest {
     assertThat(SesGuestFeedbackConsumer.parse(mapper, TOPIC, envelope(TOPIC, permanent)))
         .containsExactly(
             new SesGuestFeedbackConsumer.Feedback(
-                null, MESSAGE_ID, ADDRESS, Outcome.PERMANENT_BOUNCE));
+                null, null, MESSAGE_ID, ADDRESS, Outcome.PERMANENT_BOUNCE));
     assertThat(SesGuestFeedbackConsumer.parse(mapper, TOPIC, envelope(TOPIC, transientBounce)))
         .containsExactly(
             new SesGuestFeedbackConsumer.Feedback(
-                null, MESSAGE_ID, ADDRESS, Outcome.TEMPORARY_BOUNCE));
+                null, null, MESSAGE_ID, ADDRESS, Outcome.TEMPORARY_BOUNCE));
     assertThat(SesGuestFeedbackConsumer.parse(mapper, TOPIC, envelope(TOPIC, complaint)))
         .containsExactly(
-            new SesGuestFeedbackConsumer.Feedback(null, MESSAGE_ID, ADDRESS, Outcome.COMPLAINT));
+            new SesGuestFeedbackConsumer.Feedback(
+                null, null, MESSAGE_ID, ADDRESS, Outcome.COMPLAINT));
   }
 
   @Test

@@ -42,7 +42,11 @@ public class AuthMailComposer {
             "아래 링크로 이메일 인증을 완료해 주세요. 링크는 "
                 + EmailVerificationToken.VALIDITY.toMinutes()
                 + "분 동안 한 번만 사용할 수 있습니다.\n"
-                + link));
+                + link,
+            null,
+            null,
+            "AUTH_EMAIL_" + purpose.name(),
+            null));
   }
 
   public void sendPasswordResetLink(String email, String token) {
@@ -54,12 +58,16 @@ public class AuthMailComposer {
             "아래 링크로 비밀번호를 다시 설정해 주세요. 링크는 "
                 + PasswordResetToken.VALIDITY.toMinutes()
                 + "분 동안 한 번만 사용할 수 있습니다.\n"
-                + link));
+                + link,
+            null,
+            null,
+            "AUTH_PASSWORD_RESET",
+            null));
   }
 
-  public void sendNotice(String email, String subject, String body) {
+  public void sendNotice(String email, String subject, String body, String eventCode) {
     try {
-      mailSender.send(new MailMessage(email, subject, body));
+      mailSender.send(new MailMessage(email, subject, body).withEventCode(eventCode));
     } catch (RuntimeException e) {
       log.warn("안내 메일 발송 실패 reason={}", e.getClass().getSimpleName());
     }
