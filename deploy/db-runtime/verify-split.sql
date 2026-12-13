@@ -39,6 +39,15 @@ SELECT count(*) = 2
                OR has_table_privilege(r.oid, to_regclass(tables.name), 'DELETE')
                    <> (r.rolname = 'sairo_member_runtime')
                OR has_table_privilege(r.oid, to_regclass(tables.name), 'TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+           ))
+       AND NOT EXISTS (
+           SELECT FROM (SELECT to_regclass('public.enterprise_quote_acceptance_evidence') AS id) t
+           WHERE t.id IS NOT NULL AND (
+               has_table_privilege(r.oid, t.id, 'SELECT')
+                   <> (r.rolname = 'sairo_member_runtime')
+               OR has_table_privilege(r.oid, t.id, 'INSERT')
+                   <> (r.rolname = 'sairo_member_runtime')
+               OR has_table_privilege(r.oid, t.id, 'UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
            )))
    AND NOT has_database_privilege('public', current_database(), 'CREATE,TEMP')
    AND NOT has_schema_privilege('public', 'public', 'CREATE')

@@ -175,7 +175,7 @@ fi
 role_check=$(sed -n "/^DB_SPLIT_ROLE_CHECK_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
 coverage_check=$(sed -n "/^DB_SPLIT_COVERAGE_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
 [[ -n $role_check && -n $coverage_check ]]
-for version in 86 87 88 89; do
+for version in 86 87 88 89 90; do
     if [[ -f "$workdir/apply-v$version.sql" ]] &&
        [[ $(migrator -v version="$version" <<'SQL'
 SELECT EXISTS (SELECT FROM public.flyway_schema_history WHERE version = :'version' AND success);
@@ -195,6 +195,12 @@ if [[ $(migrator -c "SELECT to_regclass('public.guest_privacy_notice_confirmatio
         AND has_table_privilege('sairo_operator_runtime','public.guest_privacy_notice_confirmation','INSERT')
         AND NOT has_table_privilege('sairo_operator_runtime','public.guest_privacy_notice_confirmation','UPDATE,DELETE')
         AND NOT has_table_privilege('sairo_member_runtime','public.guest_privacy_notice_confirmation','SELECT,INSERT,UPDATE,DELETE')") == t ]]
+fi
+if [[ $(migrator -c "SELECT to_regclass('public.enterprise_quote_acceptance_evidence') IS NOT NULL") == t ]]; then
+    [[ $(migrator -c "SELECT has_table_privilege('sairo_member_runtime','public.enterprise_quote_acceptance_evidence','SELECT')
+        AND has_table_privilege('sairo_member_runtime','public.enterprise_quote_acceptance_evidence','INSERT')
+        AND NOT has_table_privilege('sairo_member_runtime','public.enterprise_quote_acceptance_evidence','UPDATE,DELETE,TRUNCATE')
+        AND NOT has_table_privilege('sairo_operator_runtime','public.enterprise_quote_acceptance_evidence','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')") == t ]]
 fi
 [[ $(sql sairo_member_runtime isolated-member -v role=sairo_member_runtime -v operator=false <<<"$role_check") == t ]]
 [[ $(sql sairo_operator_runtime isolated-operator -v role=sairo_operator_runtime -v operator=true <<<"$role_check") == t ]]

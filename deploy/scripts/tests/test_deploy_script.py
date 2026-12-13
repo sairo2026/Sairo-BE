@@ -562,6 +562,19 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("enterpriseQuoteAcceptanceEnabled must be a boolean", result.stderr)
         self.assertNotIn("up -d api", self.docker_log())
 
+    def test_enabled_enterprise_quote_acceptance_requires_split_runtime(self):
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "enterpriseQuoteAcceptanceEnabled": True}
+        )
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "enterprise quote acceptance requires the separated database runtimes", result.stderr
+        )
+        self.assertNotIn("up -d api", self.docker_log())
+
     def test_toss_fields_are_delivered_to_app_env(self):
         self.set_healthy(NEW_TAG)
         self.write_secret(
