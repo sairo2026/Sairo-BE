@@ -127,11 +127,15 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
             cookie,
             "{\"name\":\"A\",\"categoryId\":"
                 + apartment
-                + ",\"exclusiveAreaSqm\":59.8,\"managingMembershipId\":"
+                + ",\"exclusiveAreaSqm\":59.8,\"commonAreaSqm\":25.2,\"managingMembershipId\":"
                 + agent.membership().getId()
                 + "}");
     long b =
-        register(cookie, "{\"name\":\"B\",\"categoryId\":" + office + ",\"exclusiveAreaSqm\":84}");
+        register(
+            cookie,
+            "{\"name\":\"B\",\"categoryId\":"
+                + office
+                + ",\"exclusiveAreaSqm\":84,\"commonAreaSqm\":15}");
     long c = createProperty(cookie, "C", apartment);
     insertOffer(a, "MONTHLY", "AVAILABLE", null, 20_000_000L, 900_000L);
     insertOffer(b, "SALE", "NEGOTIATING", 500_000_000L, null, null);
@@ -161,12 +165,78 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
         .andExpect(jsonPath("$.totalElements").value(0));
     assertOnly(cookie, a, "areaType", "EXCLUSIVE", "areaMax", "60");
     assertOnly(cookie, b, "areaType", "EXCLUSIVE", "areaMin", "80");
+    assertOnly(cookie, b, "areaType", "COMMON", "areaMax", "20");
+    assertOnly(cookie, a, "areaType", "COMMON", "areaMin", "20");
     mockMvc
         .perform(
             authedGet("/api/properties", cookie)
                 .param("registrationStage", "ACTIVE")
                 .param("archived", "true"))
         .andExpect(jsonPath("$.totalElements").value(0));
+  }
+
+  @Test
+  void 수동_검색은_지역_경계와_입주_유형을_사무소_안에서_구분한다() throws Exception {
+    Cookie owner = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    Cookie second = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    Cookie third = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long fixed = listedProperty(owner, "서울시   강남구 첫길 10", ",\"moveInDate\":\"2030-01-10\"");
+    long negotiable = listedProperty(owner, "서울 강남구 둘길 20", ",\"moveInNegotiable\":true");
+    long unknown = listedProperty(owner, "서울특별시 강남구 셋길 30", "");
+    long otherRegion = listedProperty(owner, "경기도 광주시 강남구로 40", ",\"moveInDate\":\"2030-01-10\"");
+    listedProperty(second, "서울 강남구 넷길 50", ",\"moveInDate\":\"2030-01-09\"");
+    listedProperty(third, "서울 강남구 다섯길 60", ",\"moveInDate\":\"2030-01-09\"");
+
+    assertOnly(
+        owner, fixed, "searchScope", "AVAILABLE", "region", "서울특별시 강남구", "moveInBy", "2030-01-10");
+    assertOnly(
+        owner,
+        negotiable,
+        "searchScope",
+        "AVAILABLE",
+        "region",
+        "서울 강남구",
+        "moveInType",
+        "NEGOTIABLE");
+    assertOnly(owner, unknown, "searchScope", "AVAILABLE", "region", "서울", "moveInType", "UNKNOWN");
+    assertOnly(
+        owner, otherRegion, "searchScope", "AVAILABLE", "region", "경기 광주시", "moveInType", "FIXED");
+    mockMvc
+        .perform(
+            authedGet("/api/properties", owner)
+                .param("searchScope", "AVAILABLE")
+                .param("region", "서울특별시 강남구")
+                .param("moveInBy", "2030-01-09"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(0));
+    assertFieldError(
+        mockMvc.perform(authedGet("/api/properties", owner).param("region", "강남구")),
+        "searchScope",
+        "REQUIRED");
+    assertFieldError(
+        mockMvc.perform(
+            authedGet("/api/properties", owner)
+                .param("searchScope", "AVAILABLE")
+                .param("moveInType", "NEGOTIABLE")
+                .param("moveInBy", "2030-01-10")),
+        "moveInBy",
+        "NOT_ALLOWED");
+  }
+
+  private long listedProperty(Cookie cookie, String address, String additionalFields)
+      throws Exception {
+    long id =
+        register(
+            cookie,
+            "{\"name\":\"수동검색\",\"categoryId\":"
+                + categoryIdOf("APARTMENT")
+                + ",\"address\":\""
+                + address
+                + "\""
+                + additionalFields
+                + "}");
+    insertOffer(id, "SALE", "AVAILABLE", 500_000_000L, null, null);
+    return id;
   }
 
   private void assertOnly(Cookie cookie, long expected, String... params) throws Exception {

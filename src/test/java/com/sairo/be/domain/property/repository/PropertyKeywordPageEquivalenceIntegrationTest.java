@@ -69,7 +69,8 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
                   null,
                   null,
                   archivedOnly,
-                  sort);
+                  sort,
+                  null);
           for (long offset : List.of(0L, 3L, 100L)) {
             var expected = sparse.findKeywordPage(office, filter, 3, offset);
             var actual = dense.findKeywordPage(office, filter, 3, offset);
@@ -95,7 +96,7 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
     assertThat(nonEmpty).isGreaterThan(10);
     var all =
         new PropertyReadRepository.ListFilter(
-            "대상", null, null, null, null, null, null, null, null, null, false, null);
+            "대상", null, null, null, null, null, null, null, null, null, false, null, null);
     assertThat(sparse.findKeywordPage(office, all, 25, 0).total()).isEqualTo(10);
   }
 }
