@@ -180,7 +180,7 @@ class LaunchAccessIntegrationTest extends VisitIntegrationTestBase {
             "customers.csv",
             "text/csv",
             "Name,Email\nQA Person,invalid-email\n".getBytes(StandardCharsets.UTF_8));
-    var batch = importUploadService.upload(principal, csv, "CUSTOMER");
+    var batch = importUploadService.upload(principal, csv, "CUSTOMER", null);
     var mapping =
         """
         {"sourceSystem":"fixture","mappings":[

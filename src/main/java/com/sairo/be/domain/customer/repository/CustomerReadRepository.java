@@ -385,7 +385,12 @@ public class CustomerReadRepository {
     params.put("kw", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
     String digits = filter.keyword().replaceAll("\\D", "");
     String phoneClause = "";
-    if (indexed && digits.length() == 2 && filter.keyword().length() >= 3) {
+    if (digits.length() == 1) {
+      params.put("singleDigit", digits);
+      phoneClause =
+          " OR strpos(coalesce(%s.phone, ''), :singleDigit) > 0"
+              + " OR strpos(coalesce(%s.secondary_phone, ''), :singleDigit) > 0";
+    } else if (indexed && digits.length() == 2 && filter.keyword().length() >= 3) {
       params.put("digitPair", Integer.parseInt(digits));
       phoneClause =
           " OR customer_phone_digit_pairs(%s.phone) @> ARRAY[CAST(:digitPair AS smallint)]"

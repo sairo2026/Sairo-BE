@@ -15,12 +15,18 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.SpreadsheetFixtures;
 import jakarta.servlet.http.Cookie;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 @IntegrationTest
@@ -55,6 +61,73 @@ class ImportUploadIntegrationTest extends ImportIntegrationTestBase {
         .containsEntry("source_system", "UNSPECIFIED")
         .containsEntry("uploaded_by_membership_id", owner.membership().getId());
     assertThat(objectStorage.find((String) row.get("file_object_key"))).isPresent();
+  }
+
+  @Test
+  void 동시_접수와_응답_분실_뒤_재요청은_한_묶음과_한_번의_실행으로_대사된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var another = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    String receipt = UUID.randomUUID().toString();
+    byte[] csv = customerCsv("S-1,합성자료,,,");
+    var waiting = new CountDownLatch(2);
+    Callable<Long> upload =
+        () -> {
+          waiting.countDown();
+          if (!waiting.await(10, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("동시 접수 준비에 실패했습니다.");
+          }
+          return receiptBatch(cookie, csv, receipt);
+        };
+
+    long batchId;
+    try (var pool = Executors.newFixedThreadPool(2)) {
+      var first = pool.submit(upload);
+      var second = pool.submit(upload);
+      batchId = first.get(30, TimeUnit.SECONDS);
+      assertThat(second.get(30, TimeUnit.SECONDS)).isEqualTo(batchId);
+    }
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM import_batch", Integer.class))
+        .isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT response_body::text FROM idempotency_record WHERE operation = 'POST /api/import-batches'",
+                String.class))
+        .isEqualTo(Long.toString(batchId));
+    confirmMapping(cookie, batchId, CUSTOMER_MAPPING);
+    executeBatch(cookie, batchId);
+
+    mockMvc
+        .perform(uploadRequest(cookie, "고객.csv", csv, "CUSTOMER", receipt))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.batchId").value(batchId))
+        .andExpect(jsonPath("$.status").value("COMPLETED"));
+    mockMvc
+        .perform(authedGet("/api/import-batches", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].batchId").value(batchId))
+        .andExpect(jsonPath("$.remainingThisMonth").value(4));
+    assertError(
+        mockMvc.perform(authedGet("/api/import-batches/" + batchId, cookieOf(another))),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertFieldError(
+        mockMvc.perform(
+            uploadRequest(cookie, "고객.csv", customerCsv("S-2,다른자료,,,"), "CUSTOMER", receipt)),
+        "Idempotency-Key",
+        "NOT_ALLOWED");
+    assertThat(receiptBatch(cookieOf(another), csv, receipt)).isNotEqualTo(batchId);
+    assertThat(receiptBatch(cookie, csv, UUID.randomUUID().toString())).isNotEqualTo(batchId);
+  }
+
+  private long receiptBatch(Cookie cookie, byte[] content, String receiptKey) throws Exception {
+    return AuthFlowSupport.json(
+            mockMvc
+                .perform(uploadRequest(cookie, "고객.csv", content, "CUSTOMER", receiptKey))
+                .andExpect(status().isOk())
+                .andReturn())
+        .get("batchId")
+        .longValue();
   }
 
   @Test

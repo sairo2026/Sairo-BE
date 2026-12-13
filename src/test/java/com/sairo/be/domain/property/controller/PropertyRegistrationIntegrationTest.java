@@ -55,7 +55,7 @@ class PropertyRegistrationIntegrationTest extends PropertyIntegrationTestBase {
         ",\"address\":\"서울 강남구 테헤란로 123\",\"addressDetail\":\"1201호\","
             + "\"managingMembershipId\":"
             + owner.membership().getId()
-            + ",\"exclusiveAreaSqm\":59.8,\"supplyAreaSqm\":75.2,\"landAreaSqm\":10,"
+            + ",\"exclusiveAreaSqm\":59.8,\"commonAreaSqm\":15.4,\"supplyAreaSqm\":75.2,\"landAreaSqm\":10,"
             + "\"grossFloorAreaSqm\":980.45,\"moveInDate\":\"2026-11-01\","
             + "\"maintenanceFeeAmount\":150000,\"maintenanceFeeItems\":\"수도·인터넷 포함\","
             + "\"occupancyStatus\":\"TENANT_OCCUPIED\",\"description\":\"역세권 풀옵션\","
@@ -68,6 +68,8 @@ class PropertyRegistrationIntegrationTest extends PropertyIntegrationTestBase {
         .andExpect(jsonPath("$.registrationStage").value("DRAFT"))
         .andExpect(jsonPath("$.address").value("서울 강남구 테헤란로 123"))
         .andExpect(jsonPath("$.exclusiveAreaSqm").value(59.8))
+        .andExpect(jsonPath("$.commonAreaSqm").value(15.4))
+        .andExpect(jsonPath("$.supplyAreaSqm").value(75.2))
         .andExpect(jsonPath("$.grossFloorAreaSqm").value(980.45))
         .andExpect(jsonPath("$.moveInNegotiable").value(false))
         .andExpect(jsonPath("$.occupancyStatus").value("TENANT_OCCUPIED"))
@@ -298,13 +300,14 @@ class PropertyRegistrationIntegrationTest extends PropertyIntegrationTestBase {
         .perform(
             jsonPatchAs(
                 "/api/properties/" + propertyId,
-                "{\"name\":\"바뀐 이름\",\"memo\":\"메모\",\"supplyAreaSqm\":84.2}",
+                "{\"name\":\"바뀐 이름\",\"memo\":\"메모\",\"supplyAreaSqm\":84.2,\"commonAreaSqm\":12.3}",
                 cookie,
                 1))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.name").value("바뀐 이름"))
         .andExpect(jsonPath("$.memo").value("메모"))
         .andExpect(jsonPath("$.supplyAreaSqm").value(84.2))
+        .andExpect(jsonPath("$.commonAreaSqm").value(12.3))
         .andExpect(jsonPath("$.registrationStage").value("DRAFT"))
         .andExpect(jsonPath("$.version").value(2))
         .andExpect(jsonPath("$.photos.length()").value(0))
@@ -314,7 +317,20 @@ class PropertyRegistrationIntegrationTest extends PropertyIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.memo").doesNotExist())
         .andExpect(jsonPath("$.name").value("바뀐 이름"))
+        .andExpect(jsonPath("$.commonAreaSqm").value(12.3))
         .andExpect(jsonPath("$.version").value(3));
+    mockMvc
+        .perform(
+            jsonPatchAs("/api/properties/" + propertyId, "{\"commonAreaSqm\":null}", cookie, 3))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.commonAreaSqm").doesNotExist())
+        .andExpect(jsonPath("$.supplyAreaSqm").value(84.2))
+        .andExpect(jsonPath("$.version").value(4));
+    mockMvc
+        .perform(authedGet("/api/properties/" + propertyId, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.commonAreaSqm").doesNotExist())
+        .andExpect(jsonPath("$.supplyAreaSqm").value(84.2));
   }
 
   @Test

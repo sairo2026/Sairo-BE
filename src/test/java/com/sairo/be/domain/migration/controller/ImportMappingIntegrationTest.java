@@ -81,7 +81,7 @@ class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 매물_유형의_대상_항목은_15개다() throws Exception {
+  void 매물_유형의_대상_항목은_별도_공용면적을_포함한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long batchId = uploadProperties(cookie, "1,빌딩,서울,101호,30평,5만원,2026-03-05,공실");
@@ -89,12 +89,15 @@ class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
     mockMvc
         .perform(authedGet("/api/import-batches/" + batchId + "/mapping-suggestion", cookie))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.availableTargetFields.length()").value(15))
+        .andExpect(jsonPath("$.availableTargetFields.length()").value(16))
         .andExpect(jsonPath("$.availableTargetFields[0].field").value("propertySourceId"))
         .andExpect(jsonPath("$.availableTargetFields[4].field").value("exclusiveAreaSqm"))
         .andExpect(jsonPath("$.availableTargetFields[4].type").value("number"))
-        .andExpect(jsonPath("$.availableTargetFields[8].field").value("moveInDate"))
-        .andExpect(jsonPath("$.availableTargetFields[8].type").value("date"));
+        .andExpect(jsonPath("$.availableTargetFields[5].field").value("commonAreaSqm"))
+        .andExpect(jsonPath("$.availableTargetFields[5].type").value("number"))
+        .andExpect(jsonPath("$.availableTargetFields[5].required").value(false))
+        .andExpect(jsonPath("$.availableTargetFields[9].field").value("moveInDate"))
+        .andExpect(jsonPath("$.availableTargetFields[9].type").value("date"));
   }
 
   @Test

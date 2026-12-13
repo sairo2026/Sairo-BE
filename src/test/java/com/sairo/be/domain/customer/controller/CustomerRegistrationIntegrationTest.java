@@ -13,6 +13,8 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @IntegrationTest
 class CustomerRegistrationIntegrationTest extends CustomerIntegrationTestBase {
@@ -98,8 +100,9 @@ class CustomerRegistrationIntegrationTest extends CustomerIntegrationTestBase {
         .isEqualTo(2);
   }
 
-  @Test
-  void 두_자리_연락처_검색은_구분자와_선행_영을_보존하고_사무소의_총계를_유지한다() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"09", "상담 9"})
+  void 짧은_연락처_검색은_구분자와_선행_영을_보존하고_사무소의_총계를_유지한다(String keyword) throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
@@ -124,7 +127,8 @@ class CustomerRegistrationIntegrationTest extends CustomerIntegrationTestBase {
             .get("customerId")
             .asInt();
     mockMvc
-        .perform(authedGet("/api/customers", cookie).param("keyword", "09").param("role", "OTHER"))
+        .perform(
+            authedGet("/api/customers", cookie).param("keyword", keyword).param("role", "OTHER"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.totalElements").value(2))
         .andExpect(
@@ -134,7 +138,7 @@ class CustomerRegistrationIntegrationTest extends CustomerIntegrationTestBase {
     mockMvc
         .perform(
             authedGet("/api/customers", cookie)
-                .param("keyword", "09")
+                .param("keyword", keyword)
                 .param("role", "OTHER")
                 .param("page", "1"))
         .andExpect(status().isOk())
