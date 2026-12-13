@@ -255,17 +255,7 @@ public class CustomerReadRepository {
     long total = probe.total();
     List<Long> ids = probe.ids();
     if (total > materializedPageLimit) {
-      Long counted =
-          jdbcClient
-              .sql(
-                  closureWith(filter)
-                      + "SELECT count(*) FROM ("
-                      + keywordBranches(filter, params, "c.id")
-                      + ") hits")
-              .params(params)
-              .query(Long.class)
-              .single();
-      total = counted == null ? 0 : counted;
+      total = countKeywordRows(filter, params);
       if (total == 0 || offset >= total) {
         return new CustomerPage(List.of(), total);
       }
@@ -314,10 +304,28 @@ public class CustomerReadRepository {
 
   public long countList(long officeId, ListFilter filter) {
     Map<String, Object> params = new HashMap<>();
+    if (filter.keyword() != null) {
+      params.put("officeId", officeId);
+      return countKeywordRows(filter, params);
+    }
     String where = listWhere(officeId, filter, params);
     Long count =
         jdbcClient
             .sql(closureWith(filter) + "SELECT count(*) FROM customer c" + where)
+            .params(params)
+            .query(Long.class)
+            .single();
+    return count == null ? 0 : count;
+  }
+
+  private long countKeywordRows(ListFilter filter, Map<String, Object> params) {
+    Long count =
+        jdbcClient
+            .sql(
+                closureWith(filter)
+                    + "SELECT count(*) FROM ("
+                    + keywordBranches(filter, params, "c.id")
+                    + ") hits")
             .params(params)
             .query(Long.class)
             .single();

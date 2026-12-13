@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
@@ -32,6 +33,54 @@ class CustomerMergeIntegrationTest extends CustomerIntegrationTestBase {
 
   private long consult(long customerId, long membershipId, String type) {
     return createConsultationRow(customerId, membershipId, type);
+  }
+
+  @Test
+  void 합쳐진_이름의_목록을_같은_순서와_정확한_건수로_다른_사무소와_분리한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long membership = owner.membership().getId();
+    long root = createCustomer(cookie, "대표 고객", null, membership);
+    long merged = createCustomer(cookie, "보기 원래 이름", null, membership);
+    createCustomer(cookie, "보기 직접 일치", null, membership);
+    mockMvc
+        .perform(jsonPostAs(URL, mergeBody(root, merged, 1, ""), cookie).header("If-Match", "1"))
+        .andExpect(status().isOk());
+    for (int i = 0; i < 2; i++) {
+      var other = newStaff(OfficeMembershipRole.OWNER);
+      createCustomer(cookieOf(other), "보기 다른 사무소", null, other.membership().getId());
+    }
+
+    var expected =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    authedGet("/api/customers", cookie)
+                        .param("keyword", "보기")
+                        .param("sort", "name,asc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andReturn());
+    for (int page = 0; page < 2; page++) {
+      var slice =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(
+                      authedGet("/api/customers/slice", cookie)
+                          .param("keyword", "보기")
+                          .param("sort", "name,asc")
+                          .param("page", Integer.toString(page))
+                          .param("size", "1"))
+                  .andExpect(status().isOk())
+                  .andExpect(jsonPath("$.hasNext").value(page == 0))
+                  .andExpect(jsonPath("$.items.length()").value(1))
+                  .andReturn());
+      assertThat(slice.get("items").get(0)).isEqualTo(expected.get("items").get(page));
+    }
+    mockMvc
+        .perform(authedGet("/api/customers/count", cookie).param("keyword", "보기"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(2));
   }
 
   @Test
@@ -346,8 +395,9 @@ class CustomerMergeIntegrationTest extends CustomerIntegrationTestBase {
       long coordinationId, long officeId, String start, String end, String result) {
     jdbcTemplate.update(
         "INSERT INTO visit_schedule_item (coordination_id, office_id, candidate_property_id,"
-            + " scheduled_start_at, scheduled_end_at, sort_order, result) SELECT ?, ?, id, ?::timestamptz,"
-            + " ?::timestamptz, 1, ? FROM visit_candidate_property WHERE coordination_id = ?",
+            + " scheduled_start_at, scheduled_end_at, sort_order, result) SELECT ?, ?, id,"
+            + " ?::timestamptz, ?::timestamptz, 1, ? FROM visit_candidate_property WHERE"
+            + " coordination_id = ?",
         coordinationId,
         officeId,
         start,

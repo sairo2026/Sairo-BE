@@ -4,6 +4,7 @@ import com.sairo.be.domain.customer.dto.response.CustomerAssistantViewResponse;
 import com.sairo.be.domain.customer.dto.response.CustomerCreateResponse;
 import com.sairo.be.domain.customer.dto.response.CustomerDetailResponse;
 import com.sairo.be.domain.customer.dto.response.CustomerListItemResponse;
+import com.sairo.be.domain.customer.dto.response.CustomerListSliceResponse;
 import com.sairo.be.domain.customer.dto.response.DuplicateCustomerCheckResponse;
 import com.sairo.be.domain.customer.service.CustomerCommandService;
 import com.sairo.be.domain.customer.service.CustomerQueryService;
@@ -66,6 +67,33 @@ public class CustomerController {
       @AuthenticationPrincipal StaffPrincipal principal) {
     return queryService.list(principal, keyword, role, archived, sort, PageQuery.of(page, size));
   }
+
+  @Operation(summary = "고객 목록과 다음 페이지 유무 조회")
+  @GetMapping("/slice")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public CustomerListSliceResponse slice(
+      @RequestParam(required = false) String keyword,
+      @RequestParam(required = false) String role,
+      @RequestParam(required = false) Boolean archived,
+      @RequestParam(required = false) String sort,
+      @RequestParam(required = false) Integer page,
+      @RequestParam(required = false) Integer size,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return queryService.slice(principal, keyword, role, archived, sort, PageQuery.of(page, size));
+  }
+
+  @Operation(summary = "고객 검색의 정확한 전체 건수 조회")
+  @GetMapping("/count")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public CustomerCountResponse count(
+      @RequestParam(required = false) String keyword,
+      @RequestParam(required = false) String role,
+      @RequestParam(required = false) Boolean archived,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return new CustomerCountResponse(queryService.count(principal, keyword, role, archived));
+  }
+
+  public record CustomerCountResponse(long totalElements) {}
 
   @Operation(
       summary = "고객 등록",
