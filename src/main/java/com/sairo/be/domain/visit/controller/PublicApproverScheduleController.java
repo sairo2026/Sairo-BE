@@ -8,11 +8,14 @@ import com.sairo.be.global.web.ClientRequestInfo;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 @Profile("!migrate")
@@ -36,5 +39,12 @@ public class PublicApproverScheduleController {
     ApproverConfirmedScheduleResponse body =
         confirmedService.approver(token, ClientRequestInfo.from(request).ipAddress());
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
+  }
+
+  @PostMapping("/api/public/approver-property-links/access/confirmed-schedules/read")
+  @RequiresAccess(AccessPermission.GUEST_LINK)
+  public ResponseEntity<ApproverConfirmedScheduleResponse> confirmedSchedulesFromBody(
+      @Valid @RequestBody PublicLinkBody<Void> body, HttpServletRequest request) {
+    return confirmedSchedules(body.token(), request);
   }
 }
