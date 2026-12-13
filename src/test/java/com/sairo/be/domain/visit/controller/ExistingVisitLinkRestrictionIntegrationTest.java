@@ -85,6 +85,12 @@ class ExistingVisitLinkRestrictionIntegrationTest extends VisitSelectionTestBase
     mockMvc
         .perform(jsonPostAs(customerUrl + "/reissue", "", f.cookie()))
         .andExpect(status().isOk());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM visit_coordination WHERE id = ?",
+                String.class,
+                f.coordinationId()))
+        .isEqualTo("APPLYING");
     mockMvc
         .perform(authedGet(approverUrl, f.cookie()))
         .andExpect(jsonPath("$.reissueAllowed").value(true));
