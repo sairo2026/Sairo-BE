@@ -233,7 +233,7 @@ public class CustomerReadRepository {
         filter.keyword().length() == 1
             && filter.keyword().charAt(0) >= '0'
             && filter.keyword().charAt(0) <= '9';
-    int probeLimit = singleDigit ? Math.min(4_096, materializedPageLimit) : materializedPageLimit;
+    long probeLimit = singleDigit ? Math.min(4_096L, materializedPageLimit) : materializedPageLimit;
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("limit", limit);
