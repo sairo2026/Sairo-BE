@@ -303,14 +303,17 @@ SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=$(jq -er 'if has("privacyGuestFollowupEnabl
   (.privacyGuestFollowupEnabled | if type == "boolean" then tostring else error("privacyGuestFollowupEnabled must be a boolean") end)
   else "false" end' <<<"${APP_SECRETS_JSON}")
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
-RESEND_API_KEY=$(jq -r '.resendApiKey // ""' <<<"${APP_SECRETS_JSON}")
 if [[ "${SAIRO_MAIL_PROVIDER}" != "ses" && "${SAIRO_MAIL_PROVIDER}" != "resend" ]]; then
   echo "[deploy] mailProvider must be ses or resend" >&2
   exit 1
 fi
-if [[ "${SAIRO_MAIL_PROVIDER}" == "resend" && -z "${RESEND_API_KEY}" ]]; then
-  echo "[deploy] mailProvider resend requires resendApiKey" >&2
-  exit 1
+RESEND_API_KEY=""
+if [[ "${SAIRO_MAIL_PROVIDER}" == "resend" ]]; then
+  RESEND_API_KEY=$(jq -r '.resendApiKey // ""' <<<"${APP_SECRETS_JSON}")
+  if [[ -z "${RESEND_API_KEY}" ]]; then
+    echo "[deploy] mailProvider resend requires resendApiKey" >&2
+    exit 1
+  fi
 fi
 if [[ ! "${SAIRO_MAIL_SES_CONFIGURATION_SET}" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
   echo "[deploy] mailSesConfigurationSet must be 1 to 64 letters, digits, underscore or hyphen" >&2

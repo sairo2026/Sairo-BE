@@ -1119,6 +1119,9 @@ class DeployScriptTests(unittest.TestCase):
         self.assertNotIn("up -d api", self.docker_log())
 
     def test_mail_provider_ses_uses_the_transactional_configuration_set_by_default(self):
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "resendApiKey": "re_test_legacy"}
+        )
         self.set_healthy(NEW_TAG)
 
         result = self.run_deploy()
@@ -1127,6 +1130,8 @@ class DeployScriptTests(unittest.TestCase):
         lines = self.read_env_lines()
         self.assertIn("SAIRO_MAIL_PROVIDER=ses", lines)
         self.assertIn("SAIRO_MAIL_SES_CONFIGURATION_SET=sairo-transactional", lines)
+        self.assertIn("RESEND_API_KEY=", lines)
+        self.assertNotIn("re_test_legacy", "\n".join(lines))
 
     def test_mail_provider_resend_is_kept_when_the_secret_says_so(self):
         self.set_healthy(NEW_TAG)
