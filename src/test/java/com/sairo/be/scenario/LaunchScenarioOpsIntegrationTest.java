@@ -263,7 +263,7 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
                 "SELECT count(*) FROM ops_audit_log WHERE action_type ="
                     + " 'PRIVACY_REQUEST_PROCESSED'"))
         .isEqualTo(6);
-    // 요청자 알림·처리 결과 통지는 기능이 없어 확인하지 않는다(ALIGN66 남은 문제 3번).
+    // 예정 안내와 담당자 기록은 GuestPrivacyRightsIntegrationTest에서 검증한다.
   }
 
   @Test

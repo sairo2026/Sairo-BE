@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -232,6 +233,34 @@ class ImportRowResultIntegrationTest extends ImportIntegrationTestBase {
 
     assertError(mockMvc.perform(authedGet(url, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(mockMvc.perform(authedGet(url, cookieOf(agent))), ErrorCode.FORBIDDEN);
+    assertError(mockMvc.perform(authedGet(url, null)), ErrorCode.UNAUTHENTICATED);
+  }
+
+  @Test
+  void 실패_원본_CSV는_세_사무소와_역할을_구분하고_캐시를_막는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var ownerB = newStaff(OfficeMembershipRole.OWNER);
+    var ownerC = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    Cookie cookie = cookieOf(owner);
+    long batchId = executedWithFailure(cookie);
+    String url = "/api/import-batches/" + batchId + "/failed-rows.csv";
+
+    var ownResponse =
+        mockMvc
+            .perform(authedGet(url, cookie))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andReturn()
+            .getResponse();
+    assertThat(ownResponse.getContentAsString(StandardCharsets.UTF_8)).contains("C-2", "김철수");
+    for (var other : java.util.List.of(ownerB, ownerC)) {
+      assertError(mockMvc.perform(authedGet(url, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    for (var nonOwner : java.util.List.of(agent, deputy)) {
+      assertError(mockMvc.perform(authedGet(url, cookieOf(nonOwner))), ErrorCode.FORBIDDEN);
+    }
     assertError(mockMvc.perform(authedGet(url, null)), ErrorCode.UNAUTHENTICATED);
   }
 }
