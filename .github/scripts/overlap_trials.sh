@@ -50,6 +50,8 @@ HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)"
 (cd "$BASE_DIR" && git rm -rq src/main src/test && git checkout "$BASE_SHA" -- src/main src/test \
   && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf)
 
+(cd "$BASE_DIR" && bash "$HEAD_DIR/deploy/scripts/run-ci-gradle.sh" testClasses --no-daemon) || exit 1
+
 export PERF_RESULT_DIR="$RUNNER_TEMP/seed-result"
 (cd "$BASE_DIR" && ./gradlew perfTest --no-daemon \
   --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish') || exit 1
@@ -129,6 +131,25 @@ for variant in "${ORDER[@]}"; do
       ix_customer_secondary_phone_digit_pairs ix_property_name_trgm ix_property_address_trgm; do
       psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" -c "ALTER INDEX $index_name SET ($tweak)"
     done
+  fi
+  if [[ "$variant" == "b" ]]; then
+    psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" <<'SQL' > "$result/home-indexes.txt" || exit 1
+CREATE INDEX perf_home_scheduled_visit_time
+  ON public.visit_schedule_item (office_id, scheduled_start_at, id)
+  INCLUDE (coordination_id, candidate_property_id)
+  WHERE result = 'SCHEDULED';
+CREATE INDEX perf_home_visit_month_time
+  ON public.visit_schedule_item (office_id, scheduled_start_at)
+  WHERE result <> 'CANCELLED';
+CREATE INDEX perf_home_signed_office_lease_end
+  ON public.contract (office_id, lease_end_date)
+  WHERE contract_status = 'SIGNED' AND deal_type IN ('JEONSE','MONTHLY')
+    AND duplicate_excluded_at IS NULL;
+ANALYZE public.visit_schedule_item;
+ANALYZE public.contract;
+SELECT relname, pg_relation_size(oid) AS bytes
+  FROM pg_class WHERE relname LIKE 'perf_home_%' AND relkind = 'i' ORDER BY relname;
+SQL
   fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     psql -X -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pageinspect' > /dev/null
