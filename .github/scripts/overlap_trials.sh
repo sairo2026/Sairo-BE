@@ -30,8 +30,14 @@ fi
 
 export SPRING_DATASOURCE_USERNAME=postgres SPRING_DATASOURCE_PASSWORD=""
 export REDIS_HOST=localhost REDIS_PORT=6379
-export PERF_LARGE_PROPERTIES=200000 PERF_LARGE_CUSTOMERS=200000
-export PERF_MID_OFFICES=10 PERF_MID_PROPERTIES=10000 PERF_MID_CUSTOMERS=10000
+export PERF_LARGE_PROPERTIES="${PERF_LARGE_PROPERTIES:-200000}"
+export PERF_LARGE_CUSTOMERS="${PERF_LARGE_CUSTOMERS:-200000}"
+export PERF_MID_OFFICES="${PERF_MID_OFFICES:-10}"
+export PERF_MID_PROPERTIES="${PERF_MID_PROPERTIES:-10000}"
+export PERF_MID_CUSTOMERS="${PERF_MID_CUSTOMERS:-10000}"
+for scale in "$PERF_LARGE_PROPERTIES" "$PERF_LARGE_CUSTOMERS" "$PERF_MID_OFFICES" "$PERF_MID_PROPERTIES" "$PERF_MID_CUSTOMERS"; do
+  [[ "$scale" =~ ^(0|[1-9][0-9]*)$ ]] || exit 1
+done
 export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
 export PERF_ENFORCE=false PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
 export PERF_OVERLAP_ENFORCE=false
@@ -47,6 +53,28 @@ HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)"
 export PERF_RESULT_DIR="$RUNNER_TEMP/seed-result"
 (cd "$BASE_DIR" && ./gradlew perfTest --no-daemon \
   --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish') || exit 1
+psql -X -v ON_ERROR_STOP=1 -d sairo -At -F, > "$PUBLISH/seed-counts.csv" <<'SQL' || exit 1
+SELECT kind, office_id, n_props, n_cust,
+    (SELECT count(*) FROM property p WHERE p.office_id = s.office_id),
+    (SELECT count(*) FROM customer c WHERE c.office_id = s.office_id)
+FROM perf_seed_office s ORDER BY kind, office_id;
+SQL
+large=0
+mid=0
+while IFS=, read -r kind office declared_props declared_cust actual_props actual_cust; do
+  if [[ "$kind" == LARGE && "$declared_props,$declared_cust,$actual_props,$actual_cust" == "$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS,$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS" ]]; then
+    large=$((large + 1))
+  elif [[ "$kind" == MID && "$declared_props,$declared_cust,$actual_props,$actual_cust" == "$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS,$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS" ]]; then
+    mid=$((mid + 1))
+  else
+    echo "Seed scale mismatch for synthetic office $office" >&2
+    exit 1
+  fi
+done < "$PUBLISH/seed-counts.csv"
+if [[ "$large" != 1 || "$mid" != "$PERF_MID_OFFICES" ]]; then
+  echo "Seed office count differs from requested scale" >&2
+  exit 1
+fi
 if [[ "${VACUUM_TEMPLATE:-true}" == "true" ]]; then
   psql -X -v ON_ERROR_STOP=1 -d sairo -c 'VACUUM (ANALYZE)'
 fi
@@ -135,7 +163,7 @@ for variant in "${ORDER[@]}"; do
     fi
   fi
   psql -X -d postgres -c "SELECT pg_size_pretty(pg_database_size('sairo_trial_${index}'))" > "$result/dbsize.txt" || true
-  if [[ ! -s "$result/mixed-http-timeline.csv" ]]; then
+  if (( code != 0 )) || [[ ! -s "$result/mixed-http-timeline.csv" ]]; then
     status=1
   fi
 done
