@@ -5,7 +5,7 @@ SELECT EXISTS (
         JOIN public.terms_catalog AS prior_notice USING (terms_code)
         WHERE current_notice.terms_code = 'PRIVACY' AND current_notice.terms_version = '1.1.3'
             AND current_notice.document_url = '/legal/privacy'
-            AND current_notice.content_hash = '0e75af4837dbf136e82c1ed4ca1b0d0da308f972097efe3200823835bd8c9b5d'
+            AND current_notice.content_hash = 'a8eb291d187a2edfd11110aa650c558bc89f79ee15ab0d899b8de2dd74bc3175'
             AND current_notice.category = 'NOTICE' AND current_notice.display_context = 'SIGNUP'
             AND NOT current_notice.required AND NOT current_notice.reconsent_required
             AND current_notice.effective_at <= CURRENT_TIMESTAMP

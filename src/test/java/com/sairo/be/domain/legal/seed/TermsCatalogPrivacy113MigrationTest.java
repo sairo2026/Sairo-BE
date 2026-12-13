@@ -42,7 +42,7 @@ class TermsCatalogPrivacy113MigrationTest extends AuthIntegrationTestBase {
     assertThat(jdbcTemplate.queryForObject(READ_HASH, String.class, "1.1.2"))
         .isEqualTo(previousHash);
     assertThat(jdbcTemplate.queryForObject(READ_HASH, String.class, "1.1.3"))
-        .isEqualTo("0e75af4837dbf136e82c1ed4ca1b0d0da308f972097efe3200823835bd8c9b5d");
+        .isEqualTo("a8eb291d187a2edfd11110aa650c558bc89f79ee15ab0d899b8de2dd74bc3175");
     assertThat(serviceAt(effective.toInstant().minusMillis(1)).findInForceByCode("PRIVACY"))
         .get()
         .extracting(TermsVersionView::version)
