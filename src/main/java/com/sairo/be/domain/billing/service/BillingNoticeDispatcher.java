@@ -277,10 +277,14 @@ public class BillingNoticeDispatcher {
   }
 
   /** 환불 신청 접수 안내(PAYMENT)다. */
-  public List<Long> refundReceived(Long officeId, Instant receivedAt) {
+  public List<Long> refundReceived(Long officeId, Instant receivedAt, boolean legalWithdrawal) {
     Map<String, String> values = base(officeId);
     values.put("접수 시각", format(receivedAt));
-    return send(officeId, "PAYMENT", BillingNoticeTemplate.REFUND_RECEIVED, values);
+    BillingNoticeTemplate template =
+        legalWithdrawal
+            ? BillingNoticeTemplate.LEGAL_WITHDRAWAL_RECEIVED
+            : BillingNoticeTemplate.REFUND_RECEIVED;
+    return send(officeId, "PAYMENT", template, values);
   }
 
   /** 환불 승인 안내(PAYMENT)다. */
