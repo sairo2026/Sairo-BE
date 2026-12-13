@@ -75,7 +75,9 @@ public class VisitCustomerLinkService {
   @Transactional
   public CustomerLinkReissueResponse reissue(StaffPrincipal principal, Long coordinationId) {
     VisitCoordination coordination = access.lock(principal, coordinationId);
-    requireIssuable(coordination);
+    if (coordination.getStatus() != CoordinationStatus.APPLYING) {
+      requireIssuable(coordination);
+    }
     VisitCustomerLink previous =
         linkRepository
             .findFirstByCoordinationIdAndRevokedAtIsNull(coordinationId)

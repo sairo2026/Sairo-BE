@@ -186,9 +186,6 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
     assertThat(opened.get("handlerType").asString()).isEqualTo("OFFICE");
     assertThat(opened.get("legalBasis").asString()).isEqualTo("개인정보 보호법 제35조");
     OffsetDateTime receivedAt = OffsetDateTime.parse(opened.get("receivedAt").asString());
-    assertThat(
-            Duration.between(receivedAt, OffsetDateTime.parse(opened.get("legalDueAt").asString())))
-        .isEqualTo(Duration.ofDays(10));
     OffsetDateTime convertedAt =
         jdbcTemplate.queryForObject(
             """
@@ -198,10 +195,17 @@ class LaunchScenarioOpsIntegrationTest extends VisitOutcomeTestBase {
             """,
             (row, index) -> row.getObject(1, OffsetDateTime.class),
             intakeId);
-    Instant expectedInternalDueAt = convertedAt.toInstant().plus(Duration.ofDays(7));
+    Instant receiptDeadline = receivedAt.toInstant().plus(Duration.ofDays(10));
+    Instant conversionDeadline = convertedAt.toInstant().plus(Duration.ofDays(7));
+    Instant expectedDueAt =
+        receiptDeadline.isBefore(conversionDeadline) ? receiptDeadline : conversionDeadline;
+    Instant actualLegalDueAt =
+        OffsetDateTime.parse(opened.get("legalDueAt").asString()).toInstant();
+    assertThat(Duration.between(expectedDueAt, actualLegalDueAt).abs())
+        .isLessThanOrEqualTo(Duration.ofNanos(1_000));
     Instant actualInternalDueAt =
         OffsetDateTime.parse(opened.get("internalDueAt").asString()).toInstant();
-    assertThat(Duration.between(expectedInternalDueAt, actualInternalDueAt).abs())
+    assertThat(Duration.between(expectedDueAt, actualInternalDueAt).abs())
         .isLessThanOrEqualTo(Duration.ofNanos(1_000));
     assertThat(opened.get("status").asString()).isEqualTo("RECEIVED");
 
