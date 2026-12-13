@@ -33,13 +33,14 @@ class PropertyAddressCatalogTest {
     assertThat(byRoad.available()).isTrue();
     assertThat(byRoad.items())
         .singleElement()
-        .extracting(PropertyAddressCatalog.Address::roadAddress)
-        .isEqualTo("세종특별자치시 한누리대로 1811");
+        .isEqualTo(new PropertyAddressCatalog.Address("세종특별자치시 한누리대로 1811", "세종특별자치시 반곡동 899"));
+    assertThat(catalog.search(17L, "한누리대로").items()).isEqualTo(byRoad.items());
     assertThat(catalog.search(17L, "반곡동 901").items())
         .containsExactly(
             new PropertyAddressCatalog.Address("세종특별자치시 한누리대로 1811", "세종특별자치시 반곡동 901"));
     assertThat(catalog.search(17L, "한누리대로 181").items()).isEmpty();
     assertThatThrownBy(() -> catalog.search(17L, "901")).isInstanceOf(BusinessException.class);
+    assertThatThrownBy(() -> catalog.search(17L, "경 1")).isInstanceOf(BusinessException.class);
   }
 
   @Test
@@ -86,6 +87,9 @@ class PropertyAddressCatalogTest {
     assertThat(catalog.search(17L, "세종 한누리대로 1811").items()).containsExactly(known);
     assertThat(catalog.search(17L, "세종 반곡동 899").items()).contains(known).hasSizeGreaterThan(1);
     assertThat(catalog.search(17L, "세종 한누리대로 18119999").items()).isEmpty();
+    assertThat(catalog.search(17L, "세종 시청대로 580").items())
+        .containsExactly(
+            new PropertyAddressCatalog.Address("세종특별자치시 시청대로 580", "세종특별자치시 반곡동 1035-1"));
   }
 
   private PropertyAddressCatalog catalog() throws SQLException {
@@ -95,18 +99,22 @@ class PropertyAddressCatalogTest {
       stmt.execute("PRAGMA application_id=1396787538");
       stmt.execute("PRAGMA user_version=1");
       stmt.execute(
+          "CREATE TABLE address (building_id TEXT PRIMARY KEY, road_address TEXT NOT NULL, jibun_address TEXT)");
+      stmt.execute(
           "CREATE VIRTUAL TABLE address_fts USING fts5(building_id UNINDEXED, road_address,"
               + " jibun_address)");
       stmt.execute(
           """
           INSERT INTO address_fts VALUES
-            ('36110101200000200181100000', '세종특별자치시 한누리대로 1811', '세종특별자치시 반곡동 899'),
             ('36110101200000200181100000', '세종특별자치시 한누리대로 1811', '세종특별자치시 반곡동 901'),
+            ('36110101200000200181100000', '세종특별자치시 한누리대로 1811', '세종특별자치시 반곡동 899'),
             ('2', '세종특별자치시 고운로 34', '세종특별자치시 고운동 12-34'),
             ('3', '세종특별자치시 고운로 12', '세종특별자치시 고운동 34-12'),
             ('4', '세종특별자치시 고운로 4', '세종특별자치시 고운동 12'),
             ('5', '세종특별자치시 고운로 지하 12', '세종특별자치시 고운동 산12-34')
           """);
+      stmt.execute(
+          "INSERT INTO address SELECT building_id, road_address, jibun_address FROM address_fts WHERE rowid > 1");
     }
     when(rateLimiter.bucketKey(any(), eq("17"))).thenReturn("synthetic-address-member");
     when(redis.execute(any(RedisScript.class), anyList(), eq("60"))).thenReturn(1L);

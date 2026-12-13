@@ -28,6 +28,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
+import org.sqlite.ProgressHandler;
 
 @Profile("!migrate")
 @Service
@@ -37,6 +38,7 @@ public class PropertyAddressCatalog {
   private static final int APPLICATION_ID = 1396787538;
   private static final int SCHEMA_VERSION = 1;
   private static final int RESULT_LIMIT = 20;
+  private static final long SEARCH_BUDGET_NANOS = Duration.ofMillis(450).toNanos();
   private static final Pattern VALID_QUERY = Pattern.compile("[\\p{L}\\p{N} ()-]{2,100}");
   private static final Pattern SEARCH_TERM = Pattern.compile("[\\p{L}\\p{N}]+");
   private static final Pattern ADDRESS_NUMBER =
@@ -52,31 +54,31 @@ public class PropertyAddressCatalog {
           return n
           """,
           Long.class);
-  private static final String QUERY =
-      """
-      SELECT building_id, road_address, jibun_address
-      FROM address_fts
-      WHERE address_fts MATCH ?
-      ORDER BY rowid
-      LIMIT 100
-      """;
-  private static final String NUMBERED_QUERY =
+  private static final String SEARCH_SQL =
       """
       WITH road_matches AS (
         SELECT rowid FROM address_fts
-        WHERE address_fts MATCH ? AND road_address GLOB ?
+        WHERE address_fts MATCH ?%s
         ORDER BY rowid LIMIT 100
       ), lot_matches AS (
         SELECT rowid FROM address_fts
-        WHERE address_fts MATCH ? AND jibun_address GLOB ?
+        WHERE address_fts MATCH ?%s
         ORDER BY rowid LIMIT 100
+      ), candidates AS (
+        SELECT rowid, 1 AS road_match FROM road_matches
+        UNION ALL SELECT rowid, 0 FROM lot_matches
       ), matching_rows AS (
-        SELECT rowid FROM road_matches UNION SELECT rowid FROM lot_matches
+        SELECT rowid, max(road_match) AS road_match FROM candidates GROUP BY rowid
       )
-      SELECT f.building_id, f.road_address, f.jibun_address
+      SELECT a.building_id, a.road_address,
+             CASE WHEN m.road_match = 1 THEN a.jibun_address ELSE f.jibun_address END AS jibun_address
       FROM matching_rows m JOIN address_fts f ON f.rowid = m.rowid
-      ORDER BY f.rowid LIMIT 100
+      JOIN address a ON a.building_id = f.building_id
+      ORDER BY m.rowid LIMIT 100
       """;
+  private static final String QUERY = SEARCH_SQL.formatted("", "");
+  private static final String NUMBERED_QUERY =
+      SEARCH_SQL.formatted(" AND road_address GLOB ?", " AND jibun_address GLOB ?");
 
   public record Address(String roadAddress, String jibunAddress) {}
 
@@ -124,13 +126,34 @@ public class PropertyAddressCatalog {
     if (requests > SEARCH_RATE.limit() || !searchSlots.tryAcquire()) {
       throw BusinessException.rateLimited(requests > SEARCH_RATE.limit() ? 60 : 2);
     }
-    try (var connection = DriverManager.getConnection(jdbcUrl);
-        var statement =
-            connection.prepareStatement(search.number() == null ? QUERY : NUMBERED_QUERY)) {
+    try (var connection = DriverManager.getConnection(jdbcUrl)) {
+      long beganAt = System.nanoTime();
+      ProgressHandler.setHandler(
+          connection,
+          4096,
+          new ProgressHandler() {
+            @Override
+            protected int progress() {
+              return System.nanoTime() - beganAt >= SEARCH_BUDGET_NANOS ? 1 : 0;
+            }
+          });
+      return searchCatalog(connection, search);
+    } catch (SQLException ex) {
+      log.warn("기본 주소 카탈로그 조회 실패 (SQLState {})", ex.getSQLState());
+      return unavailable();
+    } finally {
+      searchSlots.release();
+    }
+  }
+
+  private static Result searchCatalog(Connection connection, Search search) throws SQLException {
+    try (var statement =
+        connection.prepareStatement(search.number() == null ? QUERY : NUMBERED_QUERY)) {
       String road = search.in("road_address");
       String lot = search.in("jibun_address");
       if (search.number() == null) {
-        statement.setString(1, road + " OR " + lot);
+        statement.setString(1, road);
+        statement.setString(2, lot);
       } else {
         String suffix = "* " + search.number();
         statement.setString(1, road);
@@ -147,11 +170,6 @@ public class PropertyAddressCatalog {
         }
       }
       return new Result(true, List.copyOf(matches.values()));
-    } catch (SQLException ex) {
-      log.warn("기본 주소 카탈로그 조회 실패 (SQLState {})", ex.getSQLState());
-      return unavailable();
-    } finally {
-      searchSlots.release();
     }
   }
 
@@ -185,7 +203,12 @@ public class PropertyAddressCatalog {
 
   private static String searchTerms(String text, int maxTerms) {
     List<String> terms = SEARCH_TERM.matcher(text).results().map(match -> match.group()).toList();
-    if (terms.size() > maxTerms) {
+    if (terms.size() > maxTerms
+        || terms.stream()
+            .noneMatch(
+                term ->
+                    term.codePointCount(0, term.length()) >= 2
+                        && term.codePoints().anyMatch(Character::isLetter))) {
       throw invalidQuery();
     }
     return terms.stream()
@@ -217,12 +240,7 @@ public class PropertyAddressCatalog {
           || pragma(connection, "PRAGMA user_version") != SCHEMA_VERSION) {
         throw new IllegalStateException("기본 주소 카탈로그의 스키마가 맞지 않습니다.");
       }
-      try (var statement = connection.prepareStatement(QUERY)) {
-        statement.setString(1, "\"확인\"");
-        try (var rows = statement.executeQuery()) {
-          rows.next();
-        }
-      }
+      searchCatalog(connection, new Search("\"확인\"", null));
       return url;
     } catch (SQLException ex) {
       throw new IllegalStateException("기본 주소 카탈로그를 열 수 없습니다.");
