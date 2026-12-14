@@ -465,7 +465,21 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
                 followup.confirmRequesterNotice(
                     operator, request, "DUE_REQUESTER", "PHONE", now, true))
         .isInstanceOf(BusinessException.class);
-    followup.confirmRequesterNotice(operator, request, "LATE_REQUESTER", "EMAIL", now, true);
+    Instant completedAt = now.minusSeconds(1);
+    jdbcTemplate.update(
+        "UPDATE privacy_request SET status = 'COMPLETED', completed_at = ? WHERE id = ?",
+        java.sql.Timestamp.from(completedAt),
+        request);
+    assertThat(followup.pendingRequesterNoticeCount(now)).isZero();
+    assertThatThrownBy(
+            () ->
+                followup.confirmRequesterNotice(
+                    operator, request, "LATE_REQUESTER", "EMAIL", now, true))
+        .isInstanceOf(BusinessException.class);
+    var historical =
+        followup.confirmRequesterNotice(
+            operator, request, "LATE_REQUESTER", "EMAIL", completedAt.minusSeconds(1), true);
+    assertThat(historical.notifiedAt()).isBefore(completedAt);
     deadlineScan.monitorRequesterNotices(now);
     assertThat(followup.pendingRequesterNoticeCount(now)).isZero();
     assertThat(
