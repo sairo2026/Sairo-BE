@@ -2,14 +2,34 @@ package com.sairo.be.domain.visit.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.sairo.be.domain.home.service.ApplicationMailFeedbackStore;
 import com.sairo.be.domain.visit.service.GuestEmailFeedbackStore.Outcome;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.DeleteMessageRequest;
+import software.amazon.awssdk.services.sqs.model.GetQueueAttributesRequest;
+import software.amazon.awssdk.services.sqs.model.GetQueueAttributesResponse;
+import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
+import software.amazon.awssdk.services.sqs.model.ReceiveMessageResponse;
 import tools.jackson.databind.json.JsonMapper;
 
 class SesGuestFeedbackConsumerTest {
@@ -158,6 +178,83 @@ class SesGuestFeedbackConsumerTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
+  @Test
+  void leavesMalformedInnerJsonToQueueRedriveAndOnlyLogsItsClassification() {
+    var sqs = mock(SqsClient.class);
+    var store = mock(GuestEmailFeedbackStore.class);
+    var applicationStore = mock(ApplicationMailFeedbackStore.class);
+    when(sqs.getQueueAttributes(
+            org.mockito.ArgumentMatchers.<Consumer<GetQueueAttributesRequest.Builder>>any()))
+        .thenReturn(
+            GetQueueAttributesResponse.builder()
+                .attributes(
+                    Map.of(
+                        QueueAttributeName.REDRIVE_POLICY,
+                        "{\"deadLetterTargetArn\":\"arn:aws:sqs:ap-northeast-2:111111111111:ses-dlq\","
+                            + "\"maxReceiveCount\":5}",
+                        QueueAttributeName.SQS_MANAGED_SSE_ENABLED,
+                        "true"))
+                .build());
+    String malformed = "{\"recipient\":\"" + ADDRESS + "\",\"fixture-address\":";
+    when(sqs.receiveMessage(
+            org.mockito.ArgumentMatchers.<Consumer<ReceiveMessageRequest.Builder>>any()))
+        .thenReturn(
+            ReceiveMessageResponse.builder()
+                .messages(Message.builder().body(rawEnvelope(TOPIC, malformed)).build())
+                .build());
+    var consumer =
+        new SesGuestFeedbackConsumer(
+            mapper,
+            store,
+            applicationStore,
+            Clock.systemUTC(),
+            "https://sqs.ap-northeast-2.amazonaws.com/111111111111/feedback",
+            TOPIC,
+            sqs);
+    Logger logger = (Logger) LoggerFactory.getLogger(SesGuestFeedbackConsumer.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      consumer.poll();
+      verifyNoInteractions(store, applicationStore);
+      verify(sqs, never())
+          .deleteMessage(
+              org.mockito.ArgumentMatchers.<Consumer<DeleteMessageRequest.Builder>>any());
+      assertThat(appender.list)
+          .singleElement()
+          .satisfies(
+              event -> {
+                assertThat(event.getFormattedMessage())
+                    .contains("INVALID_SES_MESSAGE_JSON")
+                    .doesNotContain(ADDRESS, "fixture-address");
+                assertThat(event.getThrowableProxy()).isNull();
+              });
+    } finally {
+      logger.detachAppender(appender);
+      appender.stop();
+      sqs.close();
+    }
+  }
+
+  @Test
+  void reportsMalformedOuterJsonWithoutExposingItsContent() {
+    assertThatThrownBy(() -> SesGuestFeedbackConsumer.parse(mapper, TOPIC, "invalid " + ADDRESS))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("INVALID_SNS_ENVELOPE_JSON")
+        .hasNoCause();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "null", "[]", "{\"eventType\":\"Send\"} false"})
+  void rejectsEmptyNonObjectAndTrailingInnerJson(String message) {
+    assertThatThrownBy(
+            () -> SesGuestFeedbackConsumer.parse(mapper, TOPIC, rawEnvelope(TOPIC, message)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("INVALID_SES_MESSAGE_JSON")
+        .hasNoCause();
+  }
+
   private Map<String, Object> bounce(String type) {
     return Map.of(
         "notificationType",
@@ -169,13 +266,11 @@ class SesGuestFeedbackConsumerTest {
   }
 
   private String envelope(String topic, Map<String, Object> event) {
+    return rawEnvelope(topic, mapper.writeValueAsString(event));
+  }
+
+  private String rawEnvelope(String topic, String message) {
     return mapper.writeValueAsString(
-        Map.of(
-            "Type",
-            "Notification",
-            "TopicArn",
-            topic,
-            "Message",
-            mapper.writeValueAsString(event)));
+        Map.of("Type", "Notification", "TopicArn", topic, "Message", message));
   }
 }

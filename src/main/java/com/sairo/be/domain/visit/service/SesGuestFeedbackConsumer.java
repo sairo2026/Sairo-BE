@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
@@ -22,6 +23,8 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -48,6 +51,7 @@ class SesGuestFeedbackConsumer {
   private final String topic;
   private final ThreadPoolTaskScheduler executor = new ThreadPoolTaskScheduler();
 
+  @Autowired
   SesGuestFeedbackConsumer(
       ObjectMapper mapper,
       GuestEmailFeedbackStore store,
@@ -55,11 +59,33 @@ class SesGuestFeedbackConsumer {
       Clock clock,
       @Value("${sairo.delivery.mail.feedback.queue-url:}") String queue,
       @Value("${sairo.delivery.mail.feedback.topic-arn:}") String topic) {
+    this(
+        mapper,
+        store,
+        applicationStore,
+        clock,
+        queue,
+        topic,
+        SqsClient.builder()
+            .region(Region.AP_NORTHEAST_2)
+            .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(26)))
+            .build());
+  }
+
+  SesGuestFeedbackConsumer(
+      ObjectMapper mapper,
+      GuestEmailFeedbackStore store,
+      ApplicationMailFeedbackStore applicationStore,
+      Clock clock,
+      String queue,
+      String topic,
+      SqsClient sqs) {
     var topicMatch = TOPIC.matcher(topic);
     var queueMatch = QUEUE.matcher(queue);
     if (!topicMatch.matches()
         || !queueMatch.matches()
         || !topicMatch.group(1).equals(queueMatch.group(1))) {
+      sqs.close();
       throw new IllegalStateException("서울 SES 피드백 주제와 큐 설정을 확인하세요.");
     }
     this.mapper = mapper;
@@ -68,11 +94,7 @@ class SesGuestFeedbackConsumer {
     this.clock = clock;
     this.queue = queue;
     this.topic = topic;
-    this.sqs =
-        SqsClient.builder()
-            .region(Region.AP_NORTHEAST_2)
-            .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(26)))
-            .build();
+    this.sqs = sqs;
     try {
       requireRedrive(queueMatch.group(1));
     } catch (RuntimeException e) {
@@ -114,7 +136,7 @@ class SesGuestFeedbackConsumer {
     executor.schedule(this::purge, new CronTrigger("0 32 * * * *", ZoneId.of("Asia/Seoul")));
   }
 
-  private void poll() {
+  void poll() {
     List<Message> messages;
     try {
       messages =
@@ -134,6 +156,9 @@ class SesGuestFeedbackConsumer {
       List<Feedback> events;
       try {
         events = parse(mapper, topic, message.body());
+      } catch (InvalidFeedbackJson e) {
+        log.warn("서울 SES 피드백 JSON 해석 실패 코드={}", e.failure);
+        continue;
       } catch (RuntimeException e) {
         log.warn("서울 SES 피드백 해석 실패 유형={}", e.getClass().getSimpleName());
         continue;
@@ -176,13 +201,17 @@ class SesGuestFeedbackConsumer {
   }
 
   static List<Feedback> parse(ObjectMapper mapper, String expectedTopic, String body) {
-    JsonNode envelope = mapper.readTree(body);
+    JsonNode envelope = readObject(mapper, body, FeedbackJsonFailure.INVALID_SNS_ENVELOPE_JSON);
     if (!"Notification".equals(envelope.path("Type").asText())
         || !expectedTopic.equals(envelope.path("TopicArn").asText())
         || !envelope.path("Message").isTextual()) {
       throw new IllegalArgumentException("SES 피드백 알림 형식 오류");
     }
-    JsonNode event = mapper.readTree(envelope.path("Message").asText());
+    JsonNode event =
+        readObject(
+            mapper,
+            envelope.path("Message").asText(),
+            FeedbackJsonFailure.INVALID_SES_MESSAGE_JSON);
     String type = event.path("eventType").asText(event.path("notificationType").asText(""));
     if (type.isBlank()) {
       throw new IllegalArgumentException("SES 피드백 이벤트 유형이 없습니다.");
@@ -235,6 +264,35 @@ class SesGuestFeedbackConsumer {
       feedback.add(new Feedback(id, applicationId, messageId, email, outcome));
     }
     return List.copyOf(feedback);
+  }
+
+  private static JsonNode readObject(
+      ObjectMapper mapper, String content, FeedbackJsonFailure failure) {
+    JsonNode parsed;
+    try {
+      parsed =
+          mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(content);
+    } catch (JacksonException e) {
+      throw new InvalidFeedbackJson(failure);
+    }
+    if (parsed == null || !parsed.isObject()) {
+      throw new InvalidFeedbackJson(failure);
+    }
+    return parsed;
+  }
+
+  private enum FeedbackJsonFailure {
+    INVALID_SNS_ENVELOPE_JSON,
+    INVALID_SES_MESSAGE_JSON
+  }
+
+  private static final class InvalidFeedbackJson extends IllegalArgumentException {
+    private final FeedbackJsonFailure failure;
+
+    private InvalidFeedbackJson(FeedbackJsonFailure failure) {
+      super(failure.name());
+      this.failure = failure;
+    }
   }
 
   private static UUID feedbackId(JsonNode tag) {
