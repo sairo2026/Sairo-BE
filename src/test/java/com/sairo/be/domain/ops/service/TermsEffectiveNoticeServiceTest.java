@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -70,10 +71,11 @@ class TermsEffectiveNoticeServiceTest {
     Instant now = EFFECTIVE.minus(Duration.ofMinutes(40));
     when(repository.upcomingTerms(now, now.plus(Duration.ofDays(14))))
         .thenReturn(List.of(new UpcomingTerms("TOS", "1.2", EFFECTIVE, false, "고지 시험 문구")));
-    when(jobRunService.runOnce(any(), any(), eq(key), any(), any())).thenReturn(false);
+    doReturn(false).when(jobRunService).runOnce(any(), any(), eq(key), any(), any());
     when(jobRunService.statusOf(key)).thenReturn(Optional.of("FAILED"));
 
     assertThatThrownBy(() -> service.sendTos12Due(now)).isInstanceOf(SystemJobFailure.class);
+    verifyNoInteractions(publisher);
   }
 
   @Test
