@@ -894,6 +894,15 @@ class ScalePerformanceTest {
               250,
               TimeUnit.MILLISECONDS);
           boolean withImport = Boolean.parseBoolean(env("PERF_MIXED_IMPORT", "false"));
+          int postImportActions = intEnv("PERF_MIXED_POST_IMPORT_ACTIONS", 0);
+          int totalActions = actions + postImportActions;
+          if (postImportActions > 0 && !withImport) {
+            throw new IllegalArgumentException(
+                "Trailing mixed requests require the CSV import trial.");
+          }
+          if (postImportActions > 0) {
+            PerfReport.line("- 반입 완료 뒤 같은 세션당 혼합 요청 " + postImportActions + "회 추가.");
+          }
           long beganEpochMillis = System.currentTimeMillis();
           long began = System.nanoTime();
           long requestNanos;
@@ -929,7 +938,12 @@ class ScalePerformanceTest {
                       () -> {
                         List<MixedSample> own = new ArrayList<>();
                         Thread.sleep(user * 30L);
-                        for (int n = 0; n < actions; n++) {
+                        for (int n = 0; n < totalActions; n++) {
+                          if (n == actions && importResult != null) {
+                            int batches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
+                            importResult.get(3L * batches, TimeUnit.MINUTES);
+                            Thread.sleep(user * 30L);
+                          }
                           MixedSample sample =
                               mixedRequest(
                                   cookies.get(user),
@@ -945,7 +959,7 @@ class ScalePerformanceTest {
                           if (sample.kind().equals("수정") && mixedSucceeded(sample)) {
                             updateVersions[user]++;
                           }
-                          if (n + 1 < actions) {
+                          if (n + 1 < totalActions) {
                             Thread.sleep(2200L + (user * 97L + n * 193L) % 1600L);
                           }
                         }
@@ -953,7 +967,7 @@ class ScalePerformanceTest {
                       }));
             }
             for (var future : futures) {
-              samples.addAll(future.get(6, java.util.concurrent.TimeUnit.MINUTES));
+              samples.addAll(future.get(postImportActions == 0 ? 6 : 12, TimeUnit.MINUTES));
             }
             requestNanos = System.nanoTime() - began;
             pgStatStatementsDump("post-import-remainder");
@@ -975,6 +989,14 @@ class ScalePerformanceTest {
 
           writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
           writeMixedDiagnostics(samples, dbTiming, activePeak.get(), pendingPeak.get());
+          if (postImportActions > 0) {
+            long finished = importTiming.finishedNanos();
+            long after = samples.stream().filter(item -> item.startedNanos() >= finished).count();
+            if (after < (long) users * postImportActions) {
+              throw new AssertionError(
+                  "The full scheduled mixed workload must run after CSV completion.");
+            }
+          }
           if (businessMix) {
             int verified = 0;
             for (int index = 0; index < users; index++) {
@@ -1015,7 +1037,7 @@ class ScalePerformanceTest {
                   "- 요청 %d개, 성공 %d개, %.1f초, %.2f RPS, 실패 상태별 %s",
                   samples.size(), success, seconds, samples.size() / seconds, errors));
           boolean passed =
-              samples.size() == users * actions
+              samples.size() == users * totalActions
                   && (samples.size() - success) < samples.size() * 0.001;
           var dbAfter = databaseLoad();
           PerfReport.line(
@@ -1319,11 +1341,13 @@ class ScalePerformanceTest {
             ? "/api/customers/slice"
             : "/api/customers";
     boolean businessMix = updateCustomer != 0;
-    int action = (user + n) % (businessMix ? 12 : 10);
+    boolean measureCount = businessMix && intEnv("PERF_MIXED_POST_IMPORT_ACTIONS", 0) > 0;
+    boolean customerBody = Boolean.parseBoolean(env("PERF_CUSTOMER_POST_READ", "false"));
+    int action = (user + n) % (measureCount ? 13 : (businessMix ? 12 : 10));
     String segment =
         switch (action) {
               case 0 -> businessMix ? "계약" : "매물";
-              case 3, 4, 7, 9, 10 -> "고객";
+              case 3, 4, 7, 9, 10, 12 -> "고객";
               case 8 -> "홈";
               case 11 -> "방문";
               default -> "매물";
@@ -1337,18 +1361,19 @@ class ScalePerformanceTest {
           case 8 -> "홈";
           case 9 -> "등록";
           case 10 -> "수정";
+          case 12 -> "검색 건수";
           default -> "방문";
         };
     MockHttpServletRequestBuilder request =
         switch (action) {
           case 0 -> as(businessMix ? "/api/contracts" : "/api/properties", cookie);
           case 1, 2 -> as("/api/properties", cookie);
-          case 3, 4 -> as(customerList, cookie);
+          case 3, 4 ->
+              customerBody
+                  ? customerBodyRead(cookie, customerList, "", true)
+                  : as(customerList, cookie);
           case 5, 6 -> as("/api/properties", cookie).param("keyword", "가상매물 " + (n % 20));
-          case 7 ->
-              n % 2 == 0
-                  ? as(customerList, cookie).param("keyword", "가상고객 1")
-                  : as(customerList, cookie).param("keyword", "가상고객 12").param("role", "OTHER");
+          case 7, 12 -> customerKeywordRead(cookie, customerList, n, action == 12, customerBody);
           case 8 -> as("/api/home", cookie);
           case 10 ->
               patch("/api/customers/{customerId}", updateCustomer)
@@ -1374,8 +1399,11 @@ class ScalePerformanceTest {
     String route =
         switch (action) {
           case 0 -> businessMix ? "GET /api/contracts" : "GET /api/properties";
-          case 3, 4 -> "GET " + customerList;
-          case 7 -> "GET " + customerList + (n % 2 == 0 ? " keyword-only" : " keyword-with-OTHER");
+          case 3, 4 -> (customerBody ? "POST " : "GET ") + customerList;
+          case 7, 12 ->
+              (customerBody ? "POST " : "GET ")
+                  + (action == 12 && customerBody ? "/api/customers/count" : customerList)
+                  + (n % 2 == 0 ? " keyword-only" : " keyword-with-OTHER");
           case 8 -> "GET /api/home";
           case 9 -> "POST /api/customers";
           case 10 -> "PATCH /api/customers/{customerId}";
@@ -1415,6 +1443,29 @@ class ScalePerformanceTest {
           route,
           MixedFailureRecorder.classify(e));
     }
+  }
+
+  private MockHttpServletRequestBuilder customerKeywordRead(
+      Cookie cookie, String customerList, int n, boolean count, boolean useBody) {
+    boolean other = n % 2 != 0;
+    String keyword = other ? "가상고객 12" : "가상고객 1";
+    if (useBody) {
+      String criteria = "\"keyword\":\"" + keyword + "\"" + (other ? ",\"role\":\"OTHER\"" : "");
+      return customerBodyRead(
+          cookie, count ? "/api/customers/count" : customerList, criteria, !count);
+    }
+    var request = as(customerList, cookie).param("keyword", keyword);
+    return other ? request.param("role", "OTHER") : request;
+  }
+
+  private static MockHttpServletRequestBuilder customerBodyRead(
+      Cookie cookie, String path, String criteria, boolean paged) {
+    return post(path)
+        .cookie(cookie, xsrf())
+        .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(
+            "{\"criteria\":{" + criteria + "}" + (paged ? ",\"page\":0,\"size\":25" : "") + "}");
   }
 
   private static Cookie xsrf() {

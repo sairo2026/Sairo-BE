@@ -117,8 +117,12 @@ for variant in "${ORDER[@]}"; do
   printf '%s\n' "$sha" > "$result/sha.txt"
   export PERF_RESULT_DIR="$result"
   export PERF_CUSTOMER_SLICE=false
+  export PERF_CUSTOMER_POST_READ=false
   if [[ "$dir" == "$HEAD_DIR" ]]; then
     export PERF_CUSTOMER_SLICE=true
+    if [[ "${PERF_MIXED_POST_IMPORT_ACTIONS:-0}" != "0" ]]; then
+      export PERF_CUSTOMER_POST_READ=true
+    fi
   fi
   export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?options=-c%20statement_timeout=20000"
   export SPRING_APPLICATION_JSON
