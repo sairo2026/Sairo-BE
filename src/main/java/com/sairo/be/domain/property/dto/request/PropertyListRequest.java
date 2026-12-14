@@ -19,4 +19,9 @@ public record PropertyListRequest(
     String searchScope,
     String region,
     String moveInType,
-    LocalDate moveInBy) {}
+    LocalDate moveInBy) {
+  @Override
+  public String toString() {
+    return "PropertyListRequest[redacted]";
+  }
+}
