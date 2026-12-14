@@ -1132,6 +1132,21 @@ class ScalePerformanceTest {
           measure(new Api("mixed.large.home", "LIST", 200, i -> as("/api/home", ownerLarge)));
           measure(
               new Api(
+                  "mixed.large.visit.list",
+                  "LIST",
+                  200,
+                  i -> as("/api/visit-coordinations", ownerLarge)));
+          measure(
+              new Api(
+                  "mixed.large.visit.confirmed",
+                  "LIST",
+                  200,
+                  i -> as("/api/visit-coordinations", ownerLarge).param("status", "CONFIRMED")));
+          measure(
+              new Api(
+                  "mixed.large.contract.list", "LIST", 200, i -> as("/api/contracts", ownerLarge)));
+          measure(
+              new Api(
                   "mixed.large.customer.keyword",
                   "LIST",
                   200,
