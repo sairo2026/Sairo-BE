@@ -214,10 +214,20 @@ public class WithdrawalOriginalService {
     if (!until.isAfter(now) || until.isAfter(now.plus(90, ChronoUnit.DAYS))) {
       throw invalid();
     }
-    store
-        .lockActive(refundId, originalId)
-        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    store.hold(originalId, operator, reason, now, until);
+    if (active(refundId, originalId).original().retentionClass() == RetentionClass.OPERATIONAL_SHORT
+        || !store.hold(refundId, originalId, operator, reason, until)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+  }
+
+  public void releaseHold(long refundId, UUID originalId, long operator) {
+    requireEnabled();
+    if (!store.lockUnpurgedOriginal(refundId, originalId)) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    if (!store.releaseHold(refundId, originalId, operator)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
   }
 
   @Transactional

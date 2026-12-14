@@ -101,6 +101,8 @@ public class RetentionGroupPurger {
           + " ('UNBILLED','PROCESSING','VERIFYING') OR EXISTS (SELECT 1 FROM tax_document d WHERE"
           + " d.billing_invoice_id = i.id) OR EXISTS (SELECT 1 FROM refund_request r WHERE"
           + " r.invoice_id = i.id AND r.status NOT IN ('REJECTED','COMPLETED','FAILED')) OR EXISTS"
+          + " (SELECT 1 FROM refund_request r JOIN billing_withdrawal_parent_retention_pending p"
+          + " ON p.refund_id = r.id WHERE r.invoice_id = i.id) OR EXISTS"
           + " (SELECT 1 FROM billing_reconciliation_entry e WHERE e.invoice_id = i.id AND"
           + " e.resolved_at IS NULL AND e.status <> 'MATCHED')))";
 

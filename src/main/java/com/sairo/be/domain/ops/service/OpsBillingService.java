@@ -439,6 +439,15 @@ public class OpsBillingService {
         clock.instant());
   }
 
+  @Transactional
+  public void releaseWithdrawalOriginalHold(
+      long operator, long refundId, UUID originalId, HttpSession session) {
+    requireBillingStepUp(operator, session);
+    requireLegalWithdrawal(refundId);
+    withdrawalOriginals.releaseHold(refundId, originalId, operator);
+    withdrawalAudit(operator, refundId, "WITHDRAWAL_ORIGINAL_HOLD_RELEASED", originalId);
+  }
+
   private void requireOriginalView(long operator, long refundId, UUID id, Instant since) {
     if (!auditLog.hasOriginalView(operator, refundId, "original=" + id, since)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);

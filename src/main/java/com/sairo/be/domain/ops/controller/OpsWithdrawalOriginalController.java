@@ -19,6 +19,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
@@ -67,6 +68,8 @@ public class OpsWithdrawalOriginalController {
       @NotNull @Size(min = 2, max = 3) List<@NotNull @Pattern(regexp = "[0-9a-f]{64}") String> digests) {}
 
   public record HoldRequest(@NotNull HoldReason reason, @NotNull Instant until) {}
+
+  public record HoldReleaseRequest(@AssertTrue boolean documentedNeedEnded) {}
 
   @Operation(summary = "Attach the minimized original to the assigned legal withdrawal")
   @PostMapping
@@ -166,6 +169,19 @@ public class OpsWithdrawalOriginalController {
       HttpSession session) {
     service.holdWithdrawalOriginal(
         principal.operatorId(), refundId, originalId, body.reason(), body.until(), session);
+    return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+  }
+
+  @Operation(summary = "보전 필요가 끝난 청약철회 원본의 보류를 해제한다")
+  @PostMapping("/{originalId}/hold/release")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public ResponseEntity<Void> releaseHold(
+      @PathVariable long refundId,
+      @PathVariable UUID originalId,
+      @Valid @RequestBody HoldReleaseRequest body,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    service.releaseWithdrawalOriginalHold(principal.operatorId(), refundId, originalId, session);
     return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
   }
 }

@@ -69,12 +69,18 @@ CREATE INDEX ix_billing_withdrawal_original_purge
     ON billing_withdrawal_original (retention_due_at, id) WHERE purged_at IS NULL;
 
 CREATE TABLE billing_withdrawal_original_hold (
-    original_id UUID PRIMARY KEY REFERENCES billing_withdrawal_original(id) ON DELETE CASCADE,
+    original_id UUID PRIMARY KEY,
+    refund_id BIGINT NOT NULL UNIQUE,
     operator_id BIGINT NOT NULL REFERENCES operator_account(id),
     reason TEXT NOT NULL CHECK (reason IN ('LEGAL_DISPUTE','REGULATORY_REQUEST')),
     reviewed_at TIMESTAMPTZ NOT NULL,
     hold_until TIMESTAMPTZ NOT NULL CHECK (
-        hold_until > reviewed_at AND hold_until <= reviewed_at + interval '2160 hours')
+        hold_until > reviewed_at AND hold_until <= reviewed_at + interval '2160 hours'),
+    released_at TIMESTAMPTZ,
+    released_by BIGINT REFERENCES operator_account(id),
+    FOREIGN KEY (refund_id, original_id) REFERENCES billing_withdrawal_original(refund_id, id) ON DELETE CASCADE,
+    CHECK ((released_at IS NULL AND released_by IS NULL)
+        OR (released_at IS NOT NULL AND released_at >= reviewed_at AND released_by IS NOT NULL))
 );
 
 CREATE TABLE billing_withdrawal_original_review (
@@ -91,6 +97,82 @@ FROM billing_withdrawal_original o JOIN refund_request r ON r.id = o.refund_id
 WHERE o.retention_class = 'OPERATIONAL_SHORT'
   AND (o.revoked_at IS NOT NULL OR r.status IN ('COMPLETED','REJECTED'));
 
+CREATE VIEW billing_withdrawal_parent_retention_pending AS
+SELECT original.id, original.refund_id
+FROM billing_withdrawal_original original
+WHERE original.purged_at IS NULL OR original.retention_due_at > statement_timestamp()
+   OR EXISTS (SELECT FROM billing_withdrawal_original_hold hold
+       WHERE hold.original_id = original.id AND hold.released_at IS NULL
+         AND hold.hold_until > statement_timestamp());
+
+CREATE FUNCTION public.sairo_protect_withdrawal_original_delete() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF EXISTS (SELECT FROM public.billing_withdrawal_parent_retention_pending WHERE id = OLD.id) THEN
+        RAISE EXCEPTION USING ERRCODE = '23503', MESSAGE = 'Withdrawal evidence retention is still pending';
+    END IF;
+    RETURN OLD;
+END;
+$$;
+
+CREATE TRIGGER protect_withdrawal_original_delete
+BEFORE DELETE ON billing_withdrawal_original
+FOR EACH ROW EXECUTE FUNCTION public.sairo_protect_withdrawal_original_delete();
+
+REVOKE ALL ON FUNCTION public.sairo_protect_withdrawal_original_delete() FROM PUBLIC;
+
+CREATE FUNCTION public.sairo_place_withdrawal_original_hold(
+    p_refund bigint, p_original uuid, p_operator bigint, p_reason text, p_until timestamptz)
+RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    reviewed timestamptz := clock_timestamp();
+BEGIN
+    IF p_until IS NULL OR p_until <= reviewed OR p_until > reviewed + interval '2160 hours' THEN
+        RETURN false;
+    END IF;
+    PERFORM 1 FROM public.billing_withdrawal_original
+    WHERE id = p_original AND refund_id = p_refund AND revoked_at IS NULL AND purged_at IS NULL
+      AND retention_class <> 'OPERATIONAL_SHORT' AND retention_due_at > reviewed FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+
+    INSERT INTO public.billing_withdrawal_original_hold (original_id, refund_id, operator_id, reason, reviewed_at, hold_until)
+    VALUES (p_original, p_refund, p_operator, p_reason, reviewed, p_until)
+    ON CONFLICT DO NOTHING;
+    RETURN FOUND;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.sairo_place_withdrawal_original_hold(bigint, uuid, bigint, text, timestamptz) FROM PUBLIC;
+
+CREATE FUNCTION public.sairo_release_withdrawal_original_hold(p_refund bigint, p_original uuid, p_operator bigint)
+RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    released timestamptz := clock_timestamp();
+BEGIN
+    PERFORM 1 FROM public.billing_withdrawal_original
+    WHERE id = p_original AND refund_id = p_refund AND purged_at IS NULL FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+
+    UPDATE public.billing_withdrawal_original_hold SET released_at = released, released_by = p_operator
+    WHERE original_id = p_original AND released_at IS NULL AND hold_until > released;
+    RETURN FOUND;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.sairo_release_withdrawal_original_hold(bigint, uuid, bigint) FROM PUBLIC;
+
 CREATE FUNCTION public.sairo_purge_withdrawal_originals() RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -106,7 +188,7 @@ BEGIN
           AND (original.retention_due_at <= cutoff OR EXISTS (
               SELECT FROM public.billing_withdrawal_operational_closed WHERE id = original.id))
           AND NOT EXISTS (SELECT FROM public.billing_withdrawal_original_hold
-              WHERE original_id = original.id AND hold_until > cutoff)
+              WHERE original_id = original.id AND released_at IS NULL AND hold_until > cutoff)
         ORDER BY original.retention_due_at, original.id LIMIT 100 FOR UPDATE SKIP LOCKED
     ) INTO due_ids;
 
@@ -120,7 +202,7 @@ BEGIN
     WHERE original.id = ANY(due_ids)
       AND original.purged_at IS NULL
       AND NOT EXISTS (SELECT FROM public.billing_withdrawal_original_hold
-          WHERE original_id = original.id AND hold_until > cutoff);
+          WHERE original_id = original.id AND released_at IS NULL AND hold_until > cutoff);
     GET DIAGNOSTICS affected = ROW_COUNT;
     RETURN affected;
 END;

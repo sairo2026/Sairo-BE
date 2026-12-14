@@ -243,20 +243,40 @@ public class WithdrawalOriginalRepository {
         .update();
   }
 
-  public void hold(UUID id, long operator, HoldReason reason, Instant now, Instant until) {
-    jdbc.sql(
+  public boolean hold(long refundId, UUID id, long operator, HoldReason reason, Instant until) {
+    return Boolean.TRUE.equals(
+        jdbc.sql(
+                "SELECT public.sairo_place_withdrawal_original_hold(:refund, :id, :operator, :reason, :until)")
+            .param("refund", refundId)
+            .param("id", id)
+            .param("operator", operator)
+            .param("reason", reason.name())
+            .param("until", Timestamp.from(until))
+            .query(Boolean.class)
+            .single());
+  }
+
+  public boolean lockUnpurgedOriginal(long refundId, UUID id) {
+    return jdbc.sql(
             """
-        INSERT INTO billing_withdrawal_original_hold (original_id, operator_id, reason, reviewed_at, hold_until)
-        VALUES (:id, :operator, :reason, :now, :until)
-        ON CONFLICT (original_id) DO UPDATE SET operator_id = excluded.operator_id,
-            reason = excluded.reason, reviewed_at = excluded.reviewed_at, hold_until = excluded.hold_until
-        """)
+            SELECT id FROM billing_withdrawal_original
+            WHERE refund_id = :refund AND id = :id AND purged_at IS NULL FOR UPDATE
+            """)
+        .param("refund", refundId)
         .param("id", id)
-        .param("operator", operator)
-        .param("reason", reason.name())
-        .param("now", Timestamp.from(now))
-        .param("until", Timestamp.from(until))
-        .update();
+        .query(UUID.class)
+        .optional()
+        .isPresent();
+  }
+
+  public boolean releaseHold(long refundId, UUID id, long operator) {
+    return Boolean.TRUE.equals(
+        jdbc.sql("SELECT public.sairo_release_withdrawal_original_hold(:refund, :id, :operator)")
+            .param("refund", refundId)
+            .param("id", id)
+            .param("operator", operator)
+            .query(Boolean.class)
+            .single());
   }
 
   public int purgeDue() {
