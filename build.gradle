@@ -15,8 +15,23 @@ java {
     }
 }
 
+def javaFormatterVersion = '1.28.0'
+
 repositories {
     mavenCentral()
+    if (providers.environmentVariable('SAIRO_GRADLE_FORMATTER_CENTRAL_ALTERNATE').getOrElse('false') == 'true') {
+        exclusiveContent {
+            forRepository {
+                maven {
+                    name = 'MavenCentralFormatter'
+                    url = uri('https://repo1.maven.org/maven2/')
+                }
+            }
+            filter {
+                includeVersion('com.google.googlejavaformat', 'google-java-format', javaFormatterVersion)
+            }
+        }
+    }
 }
 
 dependencies {
@@ -101,7 +116,7 @@ tasks.named('bootTestRun') {
 
 spotless {
     java {
-        googleJavaFormat('1.28.0')
+        googleJavaFormat(javaFormatterVersion)
         formatAnnotations()
         removeUnusedImports()
         trimTrailingWhitespace()
