@@ -232,7 +232,7 @@ jobs:
       PG_HOST_NETWORK: ${{ inputs.pg_host_network }}
       ITERATIONS: ${{ inputs.overlap_iterations }}
       USERS: ${{ inputs.overlap_users }}
-        PERF_BUSINESS_MIX: ${{ inputs.mode == 'distinct-business' }}
+      PERF_BUSINESS_MIX: ${{ inputs.mode == 'distinct-business' }}
       IMPORT_ROWS: ${{ inputs.import_rows }}
       PERF_LARGE_PROPERTIES: ${{ inputs.large_properties || '200000' }}
       PERF_LARGE_CUSTOMERS: ${{ inputs.large_customers || '200000' }}
