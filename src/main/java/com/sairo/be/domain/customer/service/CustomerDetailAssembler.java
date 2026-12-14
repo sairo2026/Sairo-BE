@@ -35,7 +35,7 @@ public class CustomerDetailAssembler {
     List<Long> ids = merged ? List.of() : readRepository.mergedSet(id);
     LocalDate today = TimeRules.displayDate(clock.instant());
     List<String> roles = merged ? List.of() : roles(customer);
-    boolean deletable = !merged && readRepository.isDeletable(ids);
+    boolean deletable = !merged && readRepository.isDeletable(customer.getOfficeId(), ids);
     List<DemandConditionResponse> conditions = merged ? List.of() : conditions(customer, ids);
     List<CustomerReadRepository.RelatedProperty> related =
         merged ? List.of() : readRepository.findRelatedProperties(ids);
