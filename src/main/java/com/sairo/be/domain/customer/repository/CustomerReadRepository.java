@@ -233,7 +233,7 @@ public class CustomerReadRepository {
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
     String matches =
-        keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
+        keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort())).union();
     // OTHER는 정렬 인덱스를 따라가면 일치와 관계 제외 조건을 모두 통과할 때까지 넓게 읽을 수 있다.
     return jdbcClient
         .sql(
@@ -265,7 +265,7 @@ public class CustomerReadRepository {
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
     String branches =
-        keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
+        keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort())).union();
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
     KeywordPageProbe probe =
         jdbcClient
@@ -347,13 +347,16 @@ public class CustomerReadRepository {
   }
 
   private long countKeywordRows(ListFilter filter, Map<String, Object> params) {
+    KeywordBranches branches = keywordBranches(filter, params, "c.id");
     Long count =
         jdbcClient
             .sql(
                 closureWith(filter)
-                    + "SELECT count(*) FROM ("
-                    + keywordBranches(filter, params, "c.id")
-                    + ") hits")
+                    + "SELECT (SELECT count(*) FROM ("
+                    + branches.direct()
+                    + ") direct_hits) + (SELECT count(*) FROM ("
+                    + branches.merged()
+                    + ") merged_hits)")
             .params(params)
             .query(Long.class)
             .single();
@@ -384,29 +387,28 @@ public class CustomerReadRepository {
         + (filter.archived() ? " AND c.deleted_at IS NOT NULL" : " AND c.deleted_at IS NULL");
   }
 
-  private String keywordBranches(ListFilter filter, Map<String, Object> params, String columns) {
+  private record KeywordBranches(String direct, String merged) {
+    String union() {
+      return direct + " UNION ALL " + merged;
+    }
+  }
+
+  private KeywordBranches keywordBranches(
+      ListFilter filter, Map<String, Object> params, String columns) {
     String base = baseWhere(filter);
     String direct = directKeyword(filter, params, "c", true);
     String scanned = directKeyword(filter, params, "c", false);
     String role = filter.role() == null ? "" : roleClause(filter.role());
-    return "SELECT "
-        + columns
-        + " FROM customer c"
-        + base
-        + " AND ("
-        + direct
-        + ")"
-        + role
-        + " UNION ALL SELECT "
-        + columns
-        + " FROM customer c"
-        + base
-        + " AND ("
-        + scanned
-        + ") IS NOT TRUE AND c.id IN ("
-        + mergedMemberRoots(filter, params)
-        + ")"
-        + role;
+    String select = "SELECT " + columns + " FROM customer c" + base;
+    return new KeywordBranches(
+        select + " AND (" + direct + ")" + role,
+        select
+            + " AND ("
+            + scanned
+            + ") IS NOT TRUE AND c.id IN ("
+            + mergedMemberRoots(filter, params)
+            + ")"
+            + role);
   }
 
   private String mergedMemberRoots(ListFilter filter, Map<String, Object> params) {
