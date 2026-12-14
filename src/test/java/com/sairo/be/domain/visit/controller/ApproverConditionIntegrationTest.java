@@ -59,6 +59,35 @@ class ApproverConditionIntegrationTest extends ApproverIntegrationTestBase {
   }
 
   @Test
+  void 고정_경로로_승인자_조건을_저장하고_같은_링크의_조회에_반영한다() throws Exception {
+    Fixture f = fixture(null);
+    String endpoint = "/api/public/approver-property-links/access/conditions";
+    String tokenField = "\"token\":\"" + f.token() + "\"";
+    mockMvc
+        .perform(
+            jsonPutAs(
+                endpoint,
+                "{" + tokenField + ",\"payload\":" + conditionJson(false) + "}",
+                null,
+                null))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", containsString("no-store")))
+        .andExpect(jsonPath("$.approvalId").value(f.approvalId()))
+        .andExpect(jsonPath("$.versionNo").value(1));
+    mockMvc
+        .perform(jsonPostAs(endpoint + "/read", "{" + tokenField + "}", null))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.versionNo").value(1));
+    assertError(
+        mockMvc.perform(jsonPutAs(endpoint, "{" + tokenField + "}", null, null)),
+        ErrorCode.INVALID_REQUEST);
+    mockMvc
+        .perform(authedGet(conditionsUrl(f.token()), null))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.versionNo").value(1));
+  }
+
+  @Test
   void 승인자_링크로_조건을_등록하면_새_버전이_활성이고_안내_확인이_남는다() throws Exception {
     Fixture f = fixture(null);
     String rules =
@@ -683,7 +712,8 @@ class ApproverConditionIntegrationTest extends ApproverIntegrationTestBase {
     assertThat(coordinationStatus(c.coordinationId())).isEqualTo("RESCHEDULE_REQUIRED");
     Map<String, Object> alert =
         jdbcTemplate.queryForMap(
-            "SELECT reschedule_trigger_type, reschedule_reason FROM visit_coordination WHERE id = ?",
+            "SELECT reschedule_trigger_type, reschedule_reason FROM visit_coordination WHERE id ="
+                + " ?",
             c.coordinationId());
     assertThat(alert.get("reschedule_trigger_type")).isEqualTo("SCHEDULE_CHANGED");
     assertThat(alert.get("reschedule_reason")).isNotNull();

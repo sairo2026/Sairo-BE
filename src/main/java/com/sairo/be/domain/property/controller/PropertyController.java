@@ -21,6 +21,8 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import org.springframework.context.annotation.Profile;
@@ -117,6 +119,21 @@ public class PropertyController {
             moveInType,
             moveInBy),
         PageQuery.of(page, size));
+  }
+
+  public record SearchRequest(@NotNull PropertyListRequest criteria, Integer page, Integer size) {}
+
+  @Operation(summary = "매물 목록 검색", description = "기존 목록과 같은 필터와 정렬을 요청 본문으로 받는다.")
+  @PostMapping("/search")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ResponseEntity<PageResponse<PropertyListItemResponse>> search(
+      @Valid @RequestBody SearchRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(
+            queryService.list(
+                principal, request.criteria(), PageQuery.of(request.page(), request.size())));
   }
 
   @Operation(
