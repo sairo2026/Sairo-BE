@@ -6,6 +6,7 @@ import com.sairo.be.domain.ops.dto.request.OpsSupportRequests.OperatorEnterprise
 import com.sairo.be.domain.ops.dto.request.OpsSupportRequests.OpsEnterpriseLeadCloseRequest;
 import com.sairo.be.domain.ops.dto.request.OpsSupportRequests.OpsEnterpriseLeadContractRequest;
 import com.sairo.be.domain.ops.dto.request.OpsSupportRequests.OpsEnterpriseLeadReopenRequest;
+import com.sairo.be.domain.ops.dto.request.OpsSupportRequests.OpsEnterpriseLeadResponseRequest;
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.EnterpriseLeadQuoteResponse;
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseLeadAssignResponse;
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseLeadCloseResponse;
@@ -15,6 +16,7 @@ import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseLea
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseLeadHistory;
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseLeadItem;
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseLeadReopenResponse;
+import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseLeadResponseRecorded;
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseQuote;
 import com.sairo.be.domain.ops.repository.OperatorAccountRepository;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
@@ -25,6 +27,7 @@ import com.sairo.be.domain.support.entity.EnterpriseLeadStatusHistory;
 import com.sairo.be.domain.support.entity.EnterpriseQuote;
 import com.sairo.be.domain.support.entity.LeadStatus;
 import com.sairo.be.domain.support.repository.EnterpriseLeadRepository;
+import com.sairo.be.domain.support.repository.EnterpriseLeadResponseRepository;
 import com.sairo.be.domain.support.repository.EnterpriseLeadStatusHistoryRepository;
 import com.sairo.be.domain.support.repository.EnterpriseQuoteRepository;
 import com.sairo.be.domain.support.repository.SupportDirectoryRepository;
@@ -38,6 +41,7 @@ import com.sairo.be.global.support.PageResponse;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
@@ -68,6 +72,7 @@ public class OpsEnterpriseLeadService {
   private final EnterpriseLeadRepository leads;
   private final EnterpriseQuoteRepository quotes;
   private final EnterpriseLeadStatusHistoryRepository histories;
+  private final EnterpriseLeadResponseRepository responses;
   private final SupportDirectoryRepository directory;
   private final OpsSupportQueryRepository queries;
   private final OperatorAccountRepository accounts;
@@ -78,6 +83,7 @@ public class OpsEnterpriseLeadService {
       EnterpriseLeadRepository leads,
       EnterpriseQuoteRepository quotes,
       EnterpriseLeadStatusHistoryRepository histories,
+      EnterpriseLeadResponseRepository responses,
       SupportDirectoryRepository directory,
       OpsSupportQueryRepository queries,
       OperatorAccountRepository accounts,
@@ -86,6 +92,7 @@ public class OpsEnterpriseLeadService {
     this.leads = leads;
     this.quotes = quotes;
     this.histories = histories;
+    this.responses = responses;
     this.directory = directory;
     this.queries = queries;
     this.accounts = accounts;
@@ -219,6 +226,7 @@ public class OpsEnterpriseLeadService {
         allowedActions(lead, latest, operatorId),
         toDisplayOffset(lead.getCreatedAt()),
         toDisplayOffset(lead.getUpdatedAt()),
+        toDisplayOffset(responses.lastResponse(leadId).orElse(null)),
         lead.getVersion());
   }
 
@@ -255,6 +263,32 @@ public class OpsEnterpriseLeadService {
         directory.operatorNames(List.of(assigneeId)).get(assigneeId),
         toDisplayOffset(saved.getUpdatedAt()),
         saved.getVersion());
+  }
+
+  @Transactional
+  public OpsEnterpriseLeadResponseRecorded recordResponse(
+      long operatorId, long leadId, String ifMatch, OpsEnterpriseLeadResponseRequest body) {
+    EnterpriseLead lead = lock(leadId, ifMatch);
+    requireAssignee(lead, operatorId);
+    if (!mayRecordResponse(lead)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    Instant respondedAt = body.respondedAt().toInstant().truncatedTo(ChronoUnit.MICROS);
+    if (respondedAt.isAfter(now) || respondedAt.isBefore(lead.getCreatedAt())) {
+      throw OpsQueryParams.invalid(
+          "respondedAt", FieldErrorCode.OUT_OF_RANGE, "문의 접수 이후 현재까지의 응대 시각을 입력해 주세요.");
+    }
+    String channel = body.channel().name();
+    if (responses.insert(leadId, operatorId, channel, respondedAt, now)) {
+      auditLog.insert(operatorId, "ENTERPRISE_LEAD_RESPONSE_RECORDED", TARGET, leadId, null, now);
+    } else if (!responses.hasChannel(leadId, respondedAt, channel)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    return new OpsEnterpriseLeadResponseRecorded(
+        leadId,
+        toDisplayOffset(respondedAt),
+        toDisplayOffset(responses.lastResponse(leadId).orElseThrow()));
   }
 
   @Transactional
@@ -514,6 +548,9 @@ public class OpsEnterpriseLeadService {
     if (status == LeadStatus.ASSIGNED && assignee) {
       actions.add("START_CONSULTATION");
     }
+    if (assignee && mayRecordResponse(lead)) {
+      actions.add("RECORD_RESPONSE");
+    }
     if (QUOTABLE.contains(status) && assignee) {
       actions.add("ISSUE_QUOTE");
     }
@@ -531,6 +568,12 @@ public class OpsEnterpriseLeadService {
       actions.add("REOPEN");
     }
     return actions;
+  }
+
+  private static boolean mayRecordResponse(EnterpriseLead lead) {
+    return !FINISHED.contains(lead.getStatus())
+        && lead.getStatus() != LeadStatus.REJECTED
+        && !lead.getContactName().isBlank();
   }
 
   private EnterpriseLead lock(long leadId, String ifMatch) {
