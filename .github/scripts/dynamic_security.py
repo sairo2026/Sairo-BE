@@ -286,7 +286,7 @@ def command_tenants(args):
         for persona, headers in sessions.items():
             status, _, body = call(base, path, headers=headers)
             role_matrix[(persona, operation["path"])] = status
-            if status >= 500:
+            if status == 0 or status >= 500:
                 server_errors.append(f"{persona} {operation['path']} {status}")
             if status == 200:
                 found = []
@@ -302,35 +302,42 @@ def command_tenants(args):
     checked = 0
     for operation in singles:
         parameter = operation["path_parameters"][0]
+        covered_offices = set()
         for office, other in (("A", "B"), ("B", "A")):
             foreign_ids = sorted(ids[other][parameter] - ids[office][parameter])[:4]
             own_ids = sorted(ids[office][parameter])[:3]
             if not foreign_ids:
-                unverified.add(operation["path"])
                 continue
             control_ok = False
+            owner = "owner" if office == "A" else "paid-owner"
             for own in own_ids:
-                owner = "owner" if office == "A" else "paid-owner"
                 status, _, _ = call(
                     base, render(operation, {parameter: own}), headers=sessions[owner]
                 )
+                if status == 0 or status >= 500:
+                    server_errors.append(f"{owner} {operation['path']} {status}")
                 control_ok = control_ok or status == 200
+            foreign_controls_rejected = True
             for persona in [p for p in MEMBER_PERSONAS if OFFICE_OF[p] == office]:
                 for foreign in foreign_ids:
                     status, _, _ = call(
                         base, render(operation, {parameter: foreign}), headers=sessions[persona]
                     )
                     checked += 1
-                    if status >= 500:
+                    if status == 0 or status >= 500:
                         server_errors.append(f"{persona} {operation['path']} {status}")
+                    if status not in (401, 403, 404):
+                        foreign_controls_rejected = False
                     if 200 <= status < 300:
                         violations.append(
                             f"{persona}(사무소 {office}) -> 사무소 {other}의 {operation['path']} 상태 {status}"
                         )
-            (verified if control_ok else unverified).add(operation["path"])
+            if control_ok and foreign_controls_rejected:
+                covered_offices.add(office)
+        (verified if covered_offices == {"A", "B"} else unverified).add(operation["path"])
     print("### 사무소 간 격리 탐침(합성 데이터, 읽기 전용 GET)")
     print(f"- 목록 경로 {len(lists)}개, 단일 id 경로 {len(singles)}개, 다른 사무소 id 요청 {checked}건")
-    print(f"- 본인 id 200 대조까지 성공한 경로 {len(verified)}개, 대조하지 못한 경로 {len(unverified - verified)}개")
+    print(f"- 양쪽 사무소의 본인 id 200 및 타 사무소 거부를 확인한 경로 {len(verified)}개, 미확인 {len(unverified)}개")
     for path in sorted(verified):
         print(f"  - 대조 성공 {path}")
     for item in violations:
@@ -350,7 +357,7 @@ def command_tenants(args):
             {
                 "checked": checked,
                 "verified": sorted(verified),
-                "unverified": sorted(unverified - verified),
+                "unverified": sorted(unverified),
                 "violations": violations,
                 "serverErrors": server_errors,
             },
@@ -359,7 +366,7 @@ def command_tenants(args):
         ),
         encoding="utf-8",
     )
-    return 1 if violations or checked == 0 else 0
+    return 1 if violations or server_errors or checked == 0 else 0
 
 
 def command_unauth(args):

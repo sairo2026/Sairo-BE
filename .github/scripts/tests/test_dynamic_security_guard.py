@@ -1,8 +1,14 @@
+import contextlib
 import importlib.util
+import io
+import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "dynamic_security.py"
 spec = importlib.util.spec_from_file_location("dynamic_security", SCRIPT)
@@ -66,6 +72,61 @@ class LoopbackGuardTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("loopback", result.stderr)
+
+
+class TenantControlTest(unittest.TestCase):
+    detail = "/api/customers/{customerId}"
+
+    def run_controls(self, second_owner_status=200, foreign_status=404):
+        operations = [
+            {"path": "/api/customers", "path_parameters": [], "samples": {}, "required_query": []},
+            {"path": self.detail, "path_parameters": ["customerId"], "samples": {}, "required_query": []},
+        ]
+
+        def call(_base, path, headers):
+            office = module.OFFICE_OF[headers["fixture"]]
+            own = 11 if office == "A" else 21
+            if path == "/api/customers":
+                return 200, {}, json.dumps({"customerId": own}).encode()
+            if path == f"/api/customers/{own}":
+                return (200 if office == "A" else second_owner_status), {}, b"{}"
+            return foreign_status, {}, b"{}"
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            manifest = folder / "operations.json"
+            manifest.write_text(json.dumps(operations), encoding="utf-8")
+            with (
+                patch.object(module, "login", side_effect=lambda _, persona: {"fixture": persona}),
+                patch.object(module, "call", side_effect=call),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                status = module.command_tenants(SimpleNamespace(
+                    target="http://127.0.0.1:18089", operations=manifest, out=folder,
+                ))
+            return status, json.loads((folder / "tenant-probe.json").read_text(encoding="utf-8"))
+
+    def test_both_offices_must_have_positive_controls(self):
+        status, result = self.run_controls()
+        self.assertEqual(0, status)
+        self.assertEqual([self.detail], result["verified"])
+        status, result = self.run_controls(second_owner_status=404)
+        self.assertEqual(0, status)
+        self.assertEqual([self.detail], result["unverified"])
+        self.assertEqual([], result["verified"])
+
+    def test_rate_limit_is_not_an_isolation_result(self):
+        status, result = self.run_controls(foreign_status=429)
+        self.assertEqual(0, status)
+        self.assertEqual([self.detail], result["unverified"])
+
+    def test_transport_and_server_errors_fail_the_run(self):
+        for foreign_status in (0, 503):
+            with self.subTest(foreign_status=foreign_status):
+                status, result = self.run_controls(foreign_status=foreign_status)
+                self.assertEqual(1, status)
+                self.assertTrue(result["serverErrors"])
+                self.assertEqual([], result["verified"])
 
 
 if __name__ == "__main__":
