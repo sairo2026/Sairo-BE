@@ -6,7 +6,6 @@ spring:
 
   jpa:
     properties:
-      # Application fault logs keep SQLSTATE and trace IDs without logging SQL values.
       hibernate.jdbc.log.errors: false
       hibernate.jdbc.log.warnings: false
 

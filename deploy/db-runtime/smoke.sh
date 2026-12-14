@@ -26,6 +26,19 @@ sql() {
 
 migrator() { sql boundary_migrator isolated-migrator "$@"; }
 
+apply_split_grants() (
+    export SAIRO_SMOKE_PROJECT="$project" SAIRO_SMOKE_COMPOSE="$workdir/compose.smoke.yml"
+    psql() {
+        docker --context default compose -p "$SAIRO_SMOKE_PROJECT" -f "$SAIRO_SMOKE_COMPOSE" \
+            exec -T -e PGPASSWORD="$PGPASSWORD" db psql -h 127.0.0.1 \
+            -d "$PGDATABASE" -U "$PGUSER" "$@"
+    }
+    export -f psql
+    PGHOST=127.0.0.1 PGDATABASE=boundary_test PGSSLMODE=disable SAIRO_PSQL=local \
+        SAIRO_DB_MIGRATOR_USER=boundary_migrator SAIRO_DB_MIGRATOR_PASSWORD=isolated-migrator \
+        bash "$workdir/split-apply.sh" apply
+)
+
 "${compose[@]}" up -d --wait db redis
 sql boundary_admin isolated-admin < "$workdir/revoke-public.sql"
 member_verifier=$(SAIRO_SCRAM_PASSWORD=isolated-member python3 "$workdir/scram_verifier.py")
@@ -175,15 +188,8 @@ fi
 role_check=$(sed -n "/^DB_SPLIT_ROLE_CHECK_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
 coverage_check=$(sed -n "/^DB_SPLIT_COVERAGE_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
 [[ -n $role_check && -n $coverage_check ]]
-for version in 86 87 88 89 90; do
-    if [[ -f "$workdir/apply-v$version.sql" ]] &&
-       [[ $(migrator -v version="$version" <<'SQL'
-SELECT EXISTS (SELECT FROM public.flyway_schema_history WHERE version = :'version' AND success);
-SQL
-       ) == t ]]; then
-        migrator < "$workdir/apply-v$version.sql"
-    fi
-done
+[[ $(migrator <<<"$coverage_check") == f ]]
+apply_split_grants
 if [[ $(migrator -c "SELECT to_regclass('public.billing_general_flat_rate_evidence') IS NOT NULL") == t ]]; then
     [[ $(migrator -c "SELECT has_table_privilege('sairo_member_runtime','public.billing_general_flat_rate_evidence','INSERT')
         AND NOT has_table_privilege('sairo_member_runtime','public.billing_general_flat_rate_evidence','UPDATE,DELETE')
@@ -204,8 +210,6 @@ if [[ $(migrator -c "SELECT to_regclass('public.enterprise_quote_acceptance_evid
 fi
 [[ $(sql sairo_member_runtime isolated-member -v role=sairo_member_runtime -v operator=false <<<"$role_check") == t ]]
 [[ $(sql sairo_operator_runtime isolated-operator -v role=sairo_operator_runtime -v operator=true <<<"$role_check") == t ]]
-[[ $(migrator <<<"$coverage_check") == f ]]
-migrator -v covered="$(sed -n 's/^COVERED_THROUGH=//p' "$workdir/split-apply.sh")" < "$workdir/mark-split.sql"
 [[ $(migrator <<<"$coverage_check") == t ]]
 [[ $(migrator < "$workdir/verify-split.sql") == t ]]
 echo "PREFLIGHT_PASS deploy role checks, grant coverage marker and verification accept the applied grants"

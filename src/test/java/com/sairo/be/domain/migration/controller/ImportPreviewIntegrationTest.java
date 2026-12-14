@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
@@ -240,6 +241,42 @@ class ImportPreviewIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(jsonPath("$.rows[1].relationMatches[0].confidence").value(0.4))
         .andExpect(jsonPath("$.rows[2].relationMatches.length()").value(0))
         .andExpect(jsonPath("$.summary.relationMatchCount").value(2));
+  }
+
+  @Test
+  void 같은_주소의_매물_후보는_사무소_안에서_기존_순서대로_최대_세개다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long categoryId = categoryIdOf("APARTMENT");
+    long[] propertyIds = new long[6];
+    for (int index = 0; index < propertyIds.length; index++) {
+      var response =
+          mockMvc
+              .perform(
+                  jsonPostAs(
+                      "/api/properties",
+                      """
+                      {"name":"매물 %d","address":"서울 강남구 1","addressDetail":"%d호","categoryId":%d}
+                      """
+                          .formatted(index, 100 + index, categoryId),
+                      index == 0 ? cookieOf(other) : cookie))
+              .andExpect(status().isCreated())
+              .andReturn();
+      propertyIds[index] = AuthFlowSupport.json(response).get("propertyId").asLong();
+    }
+    jdbcTemplate.update("UPDATE property SET deleted_at = now() WHERE id = ?", propertyIds[1]);
+    long batchId = readyPropertyBatch(cookie, "P1,반입 매물,서울 강남구 1,103호,,,,");
+
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows[0].relationMatches.length()").value(3))
+        .andExpect(jsonPath("$.rows[0].relationMatches[0].targetId").value(propertyIds[2]))
+        .andExpect(jsonPath("$.rows[0].relationMatches[1].targetId").value(propertyIds[3]))
+        .andExpect(jsonPath("$.rows[0].relationMatches[1].confidence").value(0.9))
+        .andExpect(jsonPath("$.rows[0].relationMatches[2].targetId").value(propertyIds[4]))
+        .andExpect(jsonPath("$.summary.relationMatchCount").value(1));
   }
 
   @Test

@@ -44,8 +44,9 @@ public class PropertyImportService {
   }
 
   @Transactional(readOnly = true)
-  public List<MatchCandidate> findMatchCandidates(long officeId, Collection<String> addresses) {
-    return importRepository.findMatchCandidates(officeId, addresses).stream()
+  public List<MatchCandidate> findMatchCandidates(
+      long officeId, Collection<String> addresses, int perAddressLimit) {
+    return importRepository.findMatchCandidates(officeId, addresses, perAddressLimit).stream()
         .map(
             row ->
                 new MatchCandidate(

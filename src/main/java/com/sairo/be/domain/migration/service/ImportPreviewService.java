@@ -310,7 +310,8 @@ public class ImportPreviewService {
       for (PropertyImportService.MatchCandidate candidate :
           propertyImportService.findMatchCandidates(
               officeId,
-              addressList.subList(start, Math.min(start + LOOKUP_CHUNK, addressList.size())))) {
+              addressList.subList(start, Math.min(start + LOOKUP_CHUNK, addressList.size())),
+              MAX_MATCHES_PER_ROW + 1)) {
         byAddress
             .computeIfAbsent(candidate.normalizedAddress(), key -> new ArrayList<>())
             .add(candidate);
