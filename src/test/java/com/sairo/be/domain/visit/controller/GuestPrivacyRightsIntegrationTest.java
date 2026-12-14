@@ -11,6 +11,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.ops.repository.OpsPrivacyOpsRepository;
 import com.sairo.be.domain.ops.service.GuestIntakeDeadlineScanService;
 import com.sairo.be.domain.ops.service.GuestPrivacyFollowupService;
+import com.sairo.be.domain.ops.service.GuestPrivacyFollowupService.PostponementEvidence;
 import com.sairo.be.global.config.SessionCookieConfig;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -32,6 +33,7 @@ import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -494,11 +496,20 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
     assertThatThrownBy(
             () ->
                 followup.confirmRequesterNotice(
-                    operator, request, "DUE_REQUESTER", "EMAIL", now, false, null, null, null))
+                    operator,
+                    request,
+                    "DUE_REQUESTER",
+                    "EMAIL",
+                    now,
+                    false,
+                    null,
+                    null,
+                    null,
+                    null))
         .isInstanceOf(BusinessException.class);
     var confirmed =
         followup.confirmRequesterNotice(
-            operator, request, "DUE_REQUESTER", "EMAIL", now, true, null, null, null);
+            operator, request, "DUE_REQUESTER", "EMAIL", now, true, null, null, null, null);
     assertThat(confirmed.channel()).isEqualTo("EMAIL");
     mockMvc
         .perform(authedGet(noticesPath, privacy.cookie()))
@@ -507,12 +518,12 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
     assertThat(followup.pendingRequesterNoticeCount(now)).isEqualTo(1);
     assertThat(
             followup.confirmRequesterNotice(
-                operator, request, "DUE_REQUESTER", "EMAIL", now, true, null, null, null))
+                operator, request, "DUE_REQUESTER", "EMAIL", now, true, null, null, null, null))
         .isEqualTo(confirmed);
     assertThatThrownBy(
             () ->
                 followup.confirmRequesterNotice(
-                    operator, request, "DUE_REQUESTER", "PHONE", now, true, null, null, null))
+                    operator, request, "DUE_REQUESTER", "PHONE", now, true, null, null, null, null))
         .isInstanceOf(BusinessException.class);
     Instant completedAt = now.minusSeconds(1);
     jdbcTemplate.update(
@@ -523,7 +534,16 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
     assertThatThrownBy(
             () ->
                 followup.confirmRequesterNotice(
-                    operator, request, "LATE_REQUESTER", "EMAIL", now, true, null, null, null))
+                    operator,
+                    request,
+                    "LATE_REQUESTER",
+                    "EMAIL",
+                    now,
+                    true,
+                    null,
+                    null,
+                    null,
+                    null))
         .isInstanceOf(BusinessException.class);
     var historical =
         followup.confirmRequesterNotice(
@@ -533,6 +553,7 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
             "EMAIL",
             completedAt.minusSeconds(1),
             true,
+            null,
             null,
             null,
             null);
@@ -547,35 +568,28 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
         .containsEntry("error_code", null);
   }
 
-  @Test
-  void earlierResultDeadlineQueuesVerifiedContactWithoutMovingOfficeReminders() throws Exception {
+  private record ResultNoticeFixture(long operator, long request, Instant received, Instant due) {}
+
+  private ResultNoticeFixture resultNoticeFixture(String requestType, Instant received)
+      throws Exception {
     Links links = links();
-    String receipt = receiptOf(send(body("CUSTOMER", links.customerToken(), "ACCESS")));
+    String receipt = receiptOf(send(body("CUSTOMER", links.customerToken(), requestType)));
     long office = links.owner().office().getId();
-    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-    Instant received = now.minus(7, ChronoUnit.DAYS);
     Instant converted = received.plus(2, ChronoUnit.HOURS);
     Instant due = converted.plus(7, ChronoUnit.DAYS);
-    Instant extended = received.plus(12, ChronoUnit.DAYS);
-    long operator =
-        jdbcTemplate.queryForObject(
-            """
-        INSERT INTO operator_account
-          (kakao_provider_key, name, status, mfa_enabled, totp_secret_encrypted)
-        VALUES ('privacy-early-fixture', 'reviewer', 'ACTIVE', true, 'unused-fixture') RETURNING id
-        """,
-            Long.class);
+    long operator = noticeOperator(OperatorRole.PRIVACY).id();
     long request =
         jdbcTemplate.queryForObject(
             """
         INSERT INTO privacy_request
             (office_id, request_type, identity_status, received_at, legal_basis, legal_due_at,
              internal_due_at, request_scope, status, handler_type)
-        VALUES (?, 'ACCESS', 'VERIFIED', ?, 'test basis', ?, ?, 'private scope', 'FORWARDED', 'OFFICE')
+        VALUES (?, ?, 'VERIFIED', ?, 'test basis', ?, ?, 'private scope', 'FORWARDED', 'OFFICE')
         RETURNING id
         """,
             Long.class,
             office,
+            requestType,
             Timestamp.from(received),
             Timestamp.from(due),
             Timestamp.from(due));
@@ -600,6 +614,19 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
         request,
         operator,
         Timestamp.from(received.plus(3, ChronoUnit.DAYS)));
+    return new ResultNoticeFixture(operator, request, received, due);
+  }
+
+  @Test
+  void earlierResultDeadlineQueuesVerifiedContactWithoutMovingOfficeReminders() throws Exception {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    var fixture = resultNoticeFixture("ACCESS", now.minus(7, ChronoUnit.DAYS));
+    long operator = fixture.operator();
+    long request = fixture.request();
+    Instant received = fixture.received();
+    Instant due = fixture.due();
+    Instant extended = received.plus(12, ChronoUnit.DAYS);
+    var evidence = new PostponementEvidence("PIPC_ACCESS_POSTPONEMENT", true, UUID.randomUUID());
     assertThat(followup.runDue(now)).isEqualTo(2);
     assertThat(followup.runDue(now)).isZero();
     var queue = followup.pendingRequesterNotices(com.sairo.be.global.support.PageQuery.of(0, 25));
@@ -612,6 +639,23 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
               assertThat(item.resultDueAt()).isEqualTo(due);
               assertThat(item.verifiedChannel()).isEqualTo("EMAIL");
             });
+    assertThat(followup.requesterNotices(request))
+        .singleElement()
+        .satisfies(item -> assertThat(item.extensionEligible()).isTrue());
+    var progress =
+        followup.confirmRequesterNotice(
+            operator,
+            request,
+            "RESULT_DUE_REQUESTER",
+            "EMAIL",
+            now,
+            true,
+            "PROGRESS",
+            "RECORD_COLLECTION",
+            null,
+            null);
+    assertThat(progress.noticeKind()).isEqualTo("PROGRESS");
+    assertThat(followup.pendingRequesterNoticeCount(now)).isEqualTo(1);
     assertThatThrownBy(
             () ->
                 followup.confirmRequesterNotice(
@@ -622,8 +666,9 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
                     now,
                     true,
                     "EXTENSION",
-                    "RECORD_COLLECTION",
-                    due))
+                    "DOCUMENTED_JUSTIFIABLE_GROUND",
+                    extended,
+                    null))
         .isInstanceOf(BusinessException.class);
     var confirmed =
         followup.confirmRequesterNotice(
@@ -634,14 +679,33 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
             now,
             true,
             "EXTENSION",
-            "RECORD_COLLECTION",
-            extended);
+            "DOCUMENTED_JUSTIFIABLE_GROUND",
+            extended,
+            evidence);
     assertThat(confirmed.notifiedAt()).isBeforeOrEqualTo(due);
+    assertThat(confirmed.resultDueAt()).isEqualTo(due);
+    assertThat(confirmed.noticeKind()).isEqualTo("ACCESS_POSTPONED_ON_TIME");
+    assertThat(confirmed.extensionEligible()).isFalse();
+    assertThat(confirmed.evidenceReference()).isEqualTo(evidence.evidenceReference());
     assertThat(confirmed.extendedDueAt()).isEqualTo(extended);
+    assertThat(
+            followup.confirmRequesterNotice(
+                operator,
+                request,
+                "RESULT_DUE_REQUESTER",
+                "EMAIL",
+                now,
+                true,
+                "EXTENSION",
+                "DOCUMENTED_JUSTIFIABLE_GROUND",
+                extended,
+                evidence))
+        .isEqualTo(confirmed);
+    assertThat(followup.pendingRequesterNoticeCount(now)).isZero();
     assertThat(followup.runDue(received.plus(10, ChronoUnit.DAYS))).isEqualTo(4);
     assertThat(followup.pendingRequesterNoticeCount(received.plus(10, ChronoUnit.DAYS)))
-        .isEqualTo(1);
-    assertThat(followup.pendingRequesterNoticeCount(extended)).isEqualTo(2);
+        .isEqualTo(2);
+    assertThat(followup.pendingRequesterNoticeCount(extended)).isEqualTo(3);
     assertThat(
             jdbcTemplate
                 .queryForObject(
@@ -651,6 +715,66 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
                     request)
                 .toInstant())
         .isEqualTo(received.plus(8, ChronoUnit.DAYS));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "ACCESS,true",
+    "ACCESS,false",
+    "CORRECTION,false",
+    "DELETION,false",
+    "SUSPENSION,false"
+  })
+  void lateAndIneligibleNoticesNeverMoveTheDeadline(String requestType, boolean wasSentOnTime)
+      throws Exception {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    var fixture = resultNoticeFixture(requestType, now.minus(8, ChronoUnit.DAYS));
+    Instant due = fixture.due();
+    Instant reported = wasSentOnTime ? due.minusSeconds(60) : now;
+    Instant extended = now.plus(4, ChronoUnit.DAYS);
+    var evidence = new PostponementEvidence("PIPC_ACCESS_POSTPONEMENT", true, UUID.randomUUID());
+    followup.runDue(now);
+    assertThat(followup.requesterNotices(fixture.request()))
+        .anySatisfy(
+            item -> {
+              assertThat(item.resultDueAt()).isEqualTo(due);
+              assertThat(item.extensionEligible()).isFalse();
+            });
+    long pending = followup.pendingRequesterNoticeCount(now);
+    assertThat(pending).isPositive();
+    if ("ACCESS".equals(requestType)) {
+      var late =
+          followup.confirmRequesterNotice(
+              fixture.operator(),
+              fixture.request(),
+              "RESULT_DUE_REQUESTER",
+              "EMAIL",
+              reported,
+              true,
+              "EXTENSION",
+              "DOCUMENTED_JUSTIFIABLE_GROUND",
+              extended,
+              evidence);
+      assertThat(late.noticeKind()).isEqualTo("ACCESS_POSTPONEMENT_LATE");
+      assertThat(late.resultDueAt()).isEqualTo(due);
+      assertThat(late.recordedAt()).isAfter(due);
+    } else {
+      assertThatThrownBy(
+              () ->
+                  followup.confirmRequesterNotice(
+                      fixture.operator(),
+                      fixture.request(),
+                      "RESULT_DUE_REQUESTER",
+                      "EMAIL",
+                      reported,
+                      true,
+                      "EXTENSION",
+                      "DOCUMENTED_JUSTIFIABLE_GROUND",
+                      extended,
+                      evidence))
+          .isInstanceOf(BusinessException.class);
+    }
+    assertThat(followup.pendingRequesterNoticeCount(now)).isEqualTo(pending);
   }
 
   @Test
