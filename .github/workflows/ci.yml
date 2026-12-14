@@ -38,11 +38,20 @@ jobs:
         run: python3 deploy/scripts/tests/test_redis_compose.py -v
 
       - name: Set up JDK 21
+        id: java
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
+
+      - name: Restore previously resolved Gradle dependencies
+        if: steps.java.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ~/.gradle/caches
+          key: setup-java-Linux-x64-gradle-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle-wrapper.properties', 'gradle/*.versions.toml') }}
+          restore-keys: setup-java-Linux-x64-gradle-
 
       - name: Verify patched JDK
         run: |
