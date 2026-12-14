@@ -60,8 +60,7 @@ public class OpsWithdrawalOriginalController {
 
   public record ConfirmRequest(
       @Positive long determinationId,
-      @NotNull @Size(min = 2, max = 3)
-          List<@NotNull @Pattern(regexp = "[0-9a-f]{64}") String> digests) {}
+      @NotNull @Size(min = 2, max = 3) List<@NotNull @Pattern(regexp = "[0-9a-f]{64}") String> digests) {}
 
   public record HoldRequest(@NotNull HoldReason reason, @NotNull Instant until) {}
 
