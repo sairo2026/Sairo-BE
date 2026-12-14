@@ -4,6 +4,7 @@ scan = [
     "Pillow==13.0.0",
 ]
 rapid-ko = [
+    "numpy>=2,<3",
     "rapidocr==3.10.0",
     "onnxruntime==1.26.0",
 ]
