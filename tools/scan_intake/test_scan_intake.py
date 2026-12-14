@@ -1,4 +1,5 @@
 import json
+from importlib.util import find_spec
 import os
 import shutil
 import subprocess
@@ -253,6 +254,40 @@ class LocalScanIntakeTest(unittest.TestCase):
             replacement.save(path)
         with self.assertRaises(ValueError):
             intake.review_line_region(self.connection, self.source, self.work, path.name, 1, [10, 10, 70, 30])
+
+    @unittest.skipUnless(find_spec("numpy"), "Requires the optional local OCR dependencies")
+    def test_handwriting_page_returns_source_bounds_and_requires_review(self):
+        path = self.source / "001.png"
+        page = Image.new("L", (900, 600), 255)
+        draw = ImageDraw.Draw(page)
+        draw.line((15, 148, 885, 148), fill=120, width=2)
+        for y in (70, 200):
+            for x in range(80, 430, 32):
+                draw.rectangle((x, y, x + 15, y + 30), outline=35, width=3)
+        page.rotate(1.5, resample=Image.Resampling.BICUBIC, fillcolor=255).save(path)
+        self.assertEqual("PAGE_REVIEW", intake.consume(self.connection, path, "none", self.work))
+        original = self.connection.execute("SELECT * FROM page").fetchone()
+        with patch.object(intake, "handwriting_ocr", side_effect=[[{"text": "첫 줄"}], []]):
+            items = intake.review_handwriting(self.connection, self.source, self.work, path.name, 1)
+        self.assertEqual(["REVIEW_REQUIRED", "UNREADABLE"], [item["state"] for item in items])
+        for item, center_y in zip(items, (85, 215), strict=True):
+            self.assertEqual(original["content_hash"], item["content_hash"])
+            self.assertEqual(original["document_digest"], item["document_digest"])
+            self.assertIn("VERIFY_LAYOUT_AND_MISSING_LINES", item["flags"])
+            x, y, width, height = item["content"]["box"]
+            self.assertTrue(x < 200 < x + width and y < center_y < y + height)
+        self.assertEqual(original, self.connection.execute("SELECT * FROM page").fetchone())
+
+    @unittest.skipUnless(find_spec("numpy"), "Requires the optional local OCR dependencies")
+    def test_no_handwriting_line_does_not_call_the_model(self):
+        path = self.source / "001.png"
+        Image.new("L", (900, 600), 255).save(path)
+        self.assertEqual("PAGE_REVIEW", intake.consume(self.connection, path, "none", self.work))
+        with patch.object(intake, "handwriting_ocr") as recognize:
+            items = intake.review_handwriting(self.connection, self.source, self.work, path.name, 1)
+        recognize.assert_not_called()
+        self.assertEqual("UNREADABLE", items[0]["state"])
+        self.assertIsNone(items[0]["content"]["box"])
 
     def test_document_error_does_not_publish_staged_pages(self):
         document = self.image_file("001.png")
