@@ -2,6 +2,7 @@ package com.sairo.be.domain.property.dto.request;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import org.springframework.format.annotation.DateTimeFormat;
 
 public record PropertyListRequest(
     String keyword,
@@ -19,4 +20,4 @@ public record PropertyListRequest(
     String searchScope,
     String region,
     String moveInType,
-    LocalDate moveInBy) {}
+    @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate moveInBy) {}

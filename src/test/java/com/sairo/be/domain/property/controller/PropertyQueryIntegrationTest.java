@@ -2,11 +2,13 @@ package com.sairo.be.domain.property.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import com.sairo.be.support.fixture.TestData;
@@ -105,14 +107,74 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
 
   private void assertIds(Cookie cookie, String keyword, long... expected) throws Exception {
     var result =
-        com.sairo.be.support.AuthFlowSupport.json(
+        AuthFlowSupport.json(
             mockMvc
                 .perform(authedGet("/api/properties", cookie).param("keyword", keyword))
+                .andExpect(status().isOk())
                 .andReturn());
+    var slice =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/properties/slice", cookie).param("keyword", keyword))
+                .andExpect(status().isOk())
+                .andReturn());
+    assertThat(slice.get("items")).isEqualTo(result.get("items"));
     java.util.List<Long> actual = new java.util.ArrayList<>();
     result.get("items").forEach(item -> actual.add(item.get("propertyId").longValue()));
     org.assertj.core.api.Assertions.assertThat(actual)
         .containsExactlyInAnyOrderElementsOf(java.util.Arrays.stream(expected).boxed().toList());
+  }
+
+  @Test
+  void sliceAndCountKeepLegacyOrderingAndOfficeBoundary() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var otherOwner = newStaff(OfficeMembershipRole.OWNER);
+    var thirdOwner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long categoryId = categoryIdOf("APARTMENT");
+    for (int i = 0; i < 26; i++) {
+      createProperty(cookie, "Slice test " + i, categoryId);
+    }
+    createProperty(cookieOf(otherOwner), "Slice test 0", categoryId);
+    createProperty(cookieOf(thirdOwner), "Slice test 0", categoryId);
+    for (int page = 0; page < 2; page++) {
+      var legacy =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(
+                      authedGet("/api/properties", cookie)
+                          .param("keyword", "slice test")
+                          .param("sort", "name,asc")
+                          .param("page", Integer.toString(page)))
+                  .andExpect(status().isOk())
+                  .andReturn());
+      var slice =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(
+                      authedGet("/api/properties/slice", cookieOf(agent))
+                          .param("keyword", "slice test")
+                          .param("sort", "name,asc")
+                          .param("page", Integer.toString(page)))
+                  .andExpect(status().isOk())
+                  .andExpect(jsonPath("$.hasNext").value(page == 0))
+                  .andExpect(jsonPath("$.totalElements").doesNotExist())
+                  .andReturn());
+      assertThat(slice.get("items")).isEqualTo(legacy.get("items"));
+    }
+    mockMvc
+        .perform(authedGet("/api/properties/count", cookieOf(agent)).param("keyword", "slice test"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(26));
+    mockMvc
+        .perform(
+            authedGet("/api/properties/count", cookieOf(thirdOwner)).param("keyword", "slice test"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1));
+    mockMvc
+        .perform(authedGet("/api/properties/slice", cookie).param("moveInBy", "invalid"))
+        .andExpect(status().isBadRequest());
   }
 
   @Test
@@ -142,8 +204,8 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
     insertOffer(c, "JEONSE", "COMPLETED", null, 300_000_000L, null);
     archive(c);
     jdbcTemplate.update(
-        "UPDATE property SET registration_stage = 'ACTIVE', address = 'x', managing_membership_id = ?"
-            + " WHERE id = ?",
+        "UPDATE property SET registration_stage = 'ACTIVE', address = 'x', managing_membership_id ="
+            + " ? WHERE id = ?",
         owner.membership().getId(),
         b);
 
@@ -241,14 +303,27 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
 
   private void assertOnly(Cookie cookie, long expected, String... params) throws Exception {
     var request = authedGet("/api/properties", cookie);
+    var slice = authedGet("/api/properties/slice", cookie);
+    var count = authedGet("/api/properties/count", cookie);
     for (int i = 0; i < params.length; i += 2) {
       request.param(params[i], params[i + 1]);
+      slice.param(params[i], params[i + 1]);
+      count.param(params[i], params[i + 1]);
     }
     mockMvc
         .perform(request)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.totalElements").value(1))
         .andExpect(jsonPath("$.items[0].propertyId").value(expected));
+    mockMvc
+        .perform(slice)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.hasNext").value(false))
+        .andExpect(jsonPath("$.items[0].propertyId").value(expected));
+    mockMvc
+        .perform(count)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1));
   }
 
   @Test
@@ -267,8 +342,8 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
     linkOwnerOccupant(owner.office().getId(), id, ownerCustomer, "OWNER", "2024-01-01");
     linkOwnerOccupant(owner.office().getId(), id, occupant, "OCCUPANT", "2025-01-01");
     jdbcTemplate.update(
-        "INSERT INTO property_owner_occupant (office_id, property_id, customer_id, role, start_date,"
-            + " end_date) VALUES (?, ?, ?, 'OCCUPANT', '2020-01-01', '2021-01-01')",
+        "INSERT INTO property_owner_occupant (office_id, property_id, customer_id, role,"
+            + " start_date, end_date) VALUES (?, ?, ?, 'OCCUPANT', '2020-01-01', '2021-01-01')",
         owner.office().getId(),
         id,
         expired);

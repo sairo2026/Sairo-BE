@@ -6,6 +6,7 @@ import com.sairo.be.domain.property.dto.response.PropertyDetailResponse;
 import com.sairo.be.domain.property.dto.response.PropertyDuplicateCheckResponse;
 import com.sairo.be.domain.property.dto.response.PropertyFieldValueResponse;
 import com.sairo.be.domain.property.dto.response.PropertyListItemResponse;
+import com.sairo.be.domain.property.dto.response.PropertyListSliceResponse;
 import com.sairo.be.domain.property.dto.response.PropertyPhotoResponse;
 import com.sairo.be.domain.property.dto.response.PropertyUpdateResponse;
 import com.sairo.be.domain.property.service.PropertyCommandService;
@@ -23,6 +24,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.context.annotation.Profile;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
@@ -32,6 +34,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -117,6 +120,28 @@ public class PropertyController {
             moveInType,
             moveInBy),
         PageQuery.of(page, size));
+  }
+
+  @Operation(summary = "매물 목록 일부", description = "목록과 같은 조건으로 현재 쪽과 다음 쪽 여부를 조회한다.")
+  @GetMapping("/slice")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public PropertyListSliceResponse slice(
+      @ParameterObject @ModelAttribute PropertyListRequest request,
+      @RequestParam(required = false) Integer page,
+      @RequestParam(required = false) Integer size,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return queryService.slice(principal, request, PageQuery.of(page, size));
+  }
+
+  public record PropertyCountResponse(long totalElements) {}
+
+  @Operation(summary = "매물 검색 전체 건수", description = "목록과 같은 조건으로 정확한 전체 건수를 조회한다.")
+  @GetMapping("/count")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public PropertyCountResponse count(
+      @ParameterObject @ModelAttribute PropertyListRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return new PropertyCountResponse(queryService.count(principal, request));
   }
 
   @Operation(
