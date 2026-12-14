@@ -127,7 +127,7 @@ for variant in "${ORDER[@]}"; do
   export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?options=-c%20statement_timeout=20000"
   if [[ "$variant" == "i" ]]; then
     # This index exists only on the isolated synthetic trial database.
-    psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" <<'SQL' > "${result}/candidate-index.txt"
+    psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" <<'SQL' > "${result}/candidate-index.txt" || exit 1
 CREATE INDEX perf_customer_visible_count_cover ON customer (office_id, id)
   INCLUDE (name, phone, secondary_phone) WHERE deleted_at IS NULL;
 ANALYZE customer;
