@@ -75,6 +75,11 @@ on:
       overlap_users:
         required: false
         default: "100"
+      business_mix:
+        description: "서로 다른 회원으로 계약·방문 조회와 고객 수정까지 측정"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -232,6 +237,7 @@ jobs:
       PG_HOST_NETWORK: ${{ inputs.pg_host_network }}
       ITERATIONS: ${{ inputs.overlap_iterations }}
       USERS: ${{ inputs.overlap_users }}
+        PERF_BUSINESS_MIX: ${{ inputs.business_mix }}
       IMPORT_ROWS: ${{ inputs.import_rows }}
       PERF_LARGE_PROPERTIES: ${{ inputs.large_properties || '200000' }}
       PERF_LARGE_CUSTOMERS: ${{ inputs.large_customers || '200000' }}
