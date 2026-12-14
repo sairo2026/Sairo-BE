@@ -91,6 +91,7 @@ public class RefundProcessingService {
   private final RepresentativeAuthority representatives;
   private final RefundSubscriptionEndService subscriptionEnds;
   private final LegalWithdrawalRepository legalWithdrawals;
+  private final WithdrawalOriginalService withdrawalOriginals;
   private final Clock clock;
 
   public RefundProcessingService(
@@ -105,6 +106,7 @@ public class RefundProcessingService {
       RepresentativeAuthority representatives,
       RefundSubscriptionEndService subscriptionEnds,
       LegalWithdrawalRepository legalWithdrawals,
+      WithdrawalOriginalService withdrawalOriginals,
       Clock clock) {
     this.refundRepository = refundRepository;
     this.invoiceRepository = invoiceRepository;
@@ -117,6 +119,7 @@ public class RefundProcessingService {
     this.representatives = representatives;
     this.subscriptionEnds = subscriptionEnds;
     this.legalWithdrawals = legalWithdrawals;
+    this.withdrawalOriginals = withdrawalOriginals;
     this.clock = clock;
   }
 
@@ -216,6 +219,7 @@ public class RefundProcessingService {
     if (applicable != approves || refund.hasCalculation()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    withdrawalOriginals.requireReview(refund.getId(), recorded, operatorId);
     return recorded.determination();
   }
 

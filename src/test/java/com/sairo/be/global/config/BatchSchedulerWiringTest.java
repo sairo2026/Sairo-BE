@@ -48,7 +48,16 @@ class BatchSchedulerWiringTest {
     BillingKeyCleanup cleanup = mock(BillingKeyCleanup.class);
     LaunchPromotionEnrollmentService launchPromotions =
         mock(LaunchPromotionEnrollmentService.class);
-    new BillingScheduler(activation, jobs, notices, alerts, cleanup, launchPromotions, CLOCK).run();
+    new BillingScheduler(
+            activation,
+            jobs,
+            notices,
+            alerts,
+            cleanup,
+            launchPromotions,
+            mock(com.sairo.be.domain.billing.service.WithdrawalOriginalService.class),
+            CLOCK)
+        .run();
     InOrder order = inOrder(activation, jobs, notices, alerts, cleanup, launchPromotions);
     order.verify(activation).activateDue(NOW);
     order.verify(jobs).runAll(NOW);

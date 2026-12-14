@@ -9,11 +9,16 @@ import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository;
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Channel;
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Decision;
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determination;
+import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.HoldReason;
+import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Original;
 import com.sairo.be.domain.billing.service.RefundProcessingService;
 import com.sairo.be.domain.billing.service.RefundProcessingService.ManualResolution;
 import com.sairo.be.domain.billing.service.RefundProcessingService.PgCheckDecision;
 import com.sairo.be.domain.billing.service.RefundProcessingService.PgCheckResult;
 import com.sairo.be.domain.billing.service.RefundProcessingService.ReviewCommand;
+import com.sairo.be.domain.billing.service.WithdrawalOriginalService;
+import com.sairo.be.domain.billing.service.WithdrawalOriginalService.OriginalContent;
+import com.sairo.be.domain.billing.service.WithdrawalOriginalService.Registration;
 import com.sairo.be.domain.legal.service.RetentionRuleLookup;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.LegalWithdrawalEvidenceRequest;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
@@ -63,6 +68,7 @@ import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -106,6 +112,7 @@ public class OpsBillingService {
   private final OpsBillingRepository billing;
   private final RefundProcessingService refunds;
   private final LegalWithdrawalRepository legalWithdrawals;
+  private final WithdrawalOriginalService withdrawalOriginals;
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
   private final RetentionRuleLookup retentionRules;
@@ -116,6 +123,7 @@ public class OpsBillingService {
       OpsBillingRepository billing,
       RefundProcessingService refunds,
       LegalWithdrawalRepository legalWithdrawals,
+      WithdrawalOriginalService withdrawalOriginals,
       OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
       RetentionRuleLookup retentionRules,
@@ -124,6 +132,7 @@ public class OpsBillingService {
     this.billing = billing;
     this.refunds = refunds;
     this.legalWithdrawals = legalWithdrawals;
+    this.withdrawalOriginals = withdrawalOriginals;
     this.accounts = accounts;
     this.auditLog = auditLog;
     this.retentionRules = retentionRules;
@@ -302,6 +311,7 @@ public class OpsBillingService {
             body.calendarEvidenceId(),
             body.providedAmount(),
             body.unprovidedAmount());
+    withdrawalOriginals.validate(refundId, determination);
     if (legalWithdrawals
         .latest(refundId)
         .filter(
@@ -318,6 +328,132 @@ public class OpsBillingService {
           now);
     }
     return toLegalWithdrawalCase(refund);
+  }
+
+  @Transactional
+  public Original attachWithdrawalOriginal(
+      long operator, long refundId, Registration registration, HttpSession session) {
+    requireBillingStepUp(operator, session);
+    var refund = refunds.lockLegalWithdrawalForReview(refundId);
+    requireAssignedWithdrawalOperator(refundId, operator);
+    Original original = withdrawalOriginals.attach(refund, operator, registration);
+    withdrawalAudit(operator, refundId, "WITHDRAWAL_ORIGINAL_ATTACHED", original.id());
+    return original;
+  }
+
+  @Transactional(readOnly = true)
+  public PageResponse<Original> withdrawalOriginals(
+      long operator, long refundId, PageQuery page, HttpSession session) {
+    requireBillingStepUp(operator, session);
+    requireLegalWithdrawal(refundId);
+    return withdrawalOriginals.list(refundId, page);
+  }
+
+  @Transactional
+  public OriginalContent withdrawalOriginal(
+      long operator, long refundId, UUID originalId, HttpSession session) {
+    requireBillingStepUp(operator, session);
+    requireLegalWithdrawal(refundId);
+    var result = withdrawalOriginals.read(refundId, originalId);
+    withdrawalAudit(operator, refundId, "WITHDRAWAL_ORIGINAL_VIEWED", originalId);
+    return result;
+  }
+
+  @Transactional
+  public void reviewWithdrawalOriginals(
+      long operator,
+      long refundId,
+      long determinationId,
+      List<String> digests,
+      HttpSession session) {
+    requireBillingStepUp(operator, session);
+    refunds.lockLegalWithdrawalForReview(refundId);
+    if (legalWithdrawals.assignee(refundId).filter(id -> id == operator).isPresent()) {
+      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    }
+    var determination =
+        legalWithdrawals
+            .latest(refundId)
+            .filter(record -> record.id() == determinationId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
+    var sources = determination.determination();
+    Instant since = determination.recordedAt();
+    requireOriginalView(operator, refundId, sources.receiptEvidenceId(), since);
+    requireOriginalView(operator, refundId, sources.decisionEvidenceId(), since);
+    if (sources.calendarEvidenceId() != null) {
+      requireOriginalView(operator, refundId, sources.calendarEvidenceId(), since);
+    }
+    if (withdrawalOriginals.recordReview(refundId, determination, operator, digests)) {
+      auditLog.insert(
+          operator,
+          "WITHDRAWAL_ORIGINALS_REVIEWED",
+          "REFUND_REQUEST",
+          refundId,
+          "determination=" + determinationId,
+          clock.instant());
+    }
+  }
+
+  @Transactional
+  public void revokeWithdrawalOriginal(
+      long operator, long refundId, UUID originalId, HttpSession session) {
+    requireBillingStepUp(operator, session);
+    refunds.lockLegalWithdrawalForReview(refundId);
+    requireAssignedWithdrawalOperator(refundId, operator);
+    withdrawalOriginals.revoke(refundId, originalId);
+    withdrawalAudit(operator, refundId, "WITHDRAWAL_ORIGINAL_REVOKED", originalId);
+  }
+
+  @Transactional
+  public void holdWithdrawalOriginal(
+      long operator,
+      long refundId,
+      UUID originalId,
+      HoldReason reason,
+      Instant until,
+      HttpSession session) {
+    requireBillingStepUp(operator, session);
+    requireLegalWithdrawal(refundId);
+    withdrawalOriginals.hold(refundId, originalId, operator, reason, until);
+    auditLog.insert(
+        operator,
+        "WITHDRAWAL_ORIGINAL_HOLD",
+        "REFUND_REQUEST",
+        refundId,
+        "original=" + originalId + ",reason=" + reason + ",expires=" + until,
+        clock.instant());
+  }
+
+  private void requireOriginalView(long operator, long refundId, UUID id, Instant since) {
+    if (!auditLog.hasOriginalView(operator, refundId, "original=" + id, since)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+  }
+
+  private void requireBillingStepUp(long operator, HttpSession session) {
+    stepUp.require(session);
+    if (!accounts.isActiveWithRole(operator, OperatorRole.BILLING)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+  }
+
+  private void requireAssignedWithdrawalOperator(long refundId, long operator) {
+    if (legalWithdrawals.assignee(refundId).filter(id -> id == operator).isEmpty()) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+  }
+
+  private RefundRequest requireLegalWithdrawal(long refundId) {
+    RefundRequest refund = refunds.find(refundId);
+    if (refund.getReasonCode() != RefundReasonCode.LEGAL_WITHDRAWAL) {
+      throw notFound();
+    }
+    return refund;
+  }
+
+  private void withdrawalAudit(long operator, long refundId, String action, UUID id) {
+    auditLog.insert(
+        operator, action, "REFUND_REQUEST", refundId, "original=" + id, clock.instant());
   }
 
   private static void validateLegalWithdrawalDetermination(
@@ -350,11 +486,7 @@ public class OpsBillingService {
 
   @Transactional(readOnly = true)
   public LegalWithdrawalCaseResponse legalWithdrawal(long refundId) {
-    RefundRequest refund = refunds.find(refundId);
-    if (refund.getReasonCode() != RefundReasonCode.LEGAL_WITHDRAWAL) {
-      throw notFound();
-    }
-    return toLegalWithdrawalCase(refund);
+    return toLegalWithdrawalCase(requireLegalWithdrawal(refundId));
   }
 
   private LegalWithdrawalCaseResponse toLegalWithdrawalCase(RefundRequest refund) {

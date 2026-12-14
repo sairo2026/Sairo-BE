@@ -23,6 +23,8 @@ import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Decision
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determination;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
+import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.RetentionClass;
+import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Source;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingContextService;
 import com.sairo.be.domain.billing.service.BillingJobService;
@@ -49,6 +51,8 @@ import com.sairo.be.domain.billing.service.RefundProcessingService.ReviewCommand
 import com.sairo.be.domain.billing.service.RefundRequestService;
 import com.sairo.be.domain.billing.service.RefundSubscriptionEndService;
 import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
+import com.sairo.be.domain.billing.service.WithdrawalOriginalService;
+import com.sairo.be.domain.billing.service.WithdrawalOriginalService.Registration;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.service.OfficeClosureMembershipService;
@@ -105,6 +109,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -112,6 +117,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.billing.withdrawal-originals.enabled=true")
 @Import(LaunchPaidPromotionIntegrationTest.OffsetClockConfig.class)
 class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
@@ -178,6 +184,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private SubscriptionRepository subscriptionRepository;
   @Autowired private JdbcClient jdbcClient;
   @Autowired private TransactionTemplate transactionTemplate;
+  @Autowired private WithdrawalOriginalService withdrawalOriginals;
   @Autowired private AdvisoryLock advisoryLock;
   @Autowired private OfficeClosureMembershipService closureMemberships;
   @Autowired private TermsCatalogService termsCatalog;
@@ -197,7 +204,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @MockitoSpyBean private RefundSubscriptionEndService subscriptionEnds;
 
   @Autowired
-  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher")
+  private TextCipher billingKeyCipher;
 
   @DynamicPropertySource
   static void enableLaunchPaidPromotion(DynamicPropertyRegistry properties) {
@@ -2149,26 +2157,66 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   private long recordWithdrawalEvidence(
       long refundId, Decision decision, long unprovided, long provided) {
     long preparer = new BillingFixtures(jdbcTemplate).approverOperator();
-    var repository =
-        new LegalWithdrawalRepository(
-            org.springframework.jdbc.core.simple.JdbcClient.create(jdbcTemplate));
-    Instant receivedAt = refundProcessing.find(refundId).getRequestedAt();
-    var effective = com.sairo.be.global.support.TimeRules.displayDate(receivedAt).minusDays(1);
-    repository.assign(refundId, preparer, receivedAt);
-    repository.record(
-        refundId,
-        preparer,
-        receivedAt,
-        new Determination(
-            Channel.WRITTEN,
-            effective,
-            UUID.randomUUID(),
-            decision,
-            UUID.randomUUID(),
-            effective.plusDays(5),
-            UUID.randomUUID(),
-            provided,
-            unprovided));
+    long reviewer = new BillingFixtures(jdbcTemplate).creatorOperator();
+    var repository = new LegalWithdrawalRepository(jdbcClient);
+    transactionTemplate.executeWithoutResult(
+        status -> {
+          var refund = refundProcessing.lockLegalWithdrawalForReview(refundId);
+          Instant receivedAt = refund.getRequestedAt();
+          Instant written = receivedAt.minus(1, ChronoUnit.DAYS);
+          var effective = com.sairo.be.global.support.TimeRules.displayDate(written);
+          repository.assign(refundId, preparer, receivedAt);
+          var receipt =
+              withdrawalOriginals.attach(
+                  refund,
+                  preparer,
+                  new Registration(
+                      Source.WRITTEN_EXTRACT,
+                      written,
+                      "Synthetic receipt extract",
+                      RetentionClass.TRANSACTION,
+                      null,
+                      true));
+          var analysis =
+              withdrawalOriginals.attach(
+                  refund,
+                  preparer,
+                  new Registration(
+                      Source.SERVICE_AMOUNT_SNAPSHOT,
+                      receivedAt,
+                      "Synthetic service calculation",
+                      RetentionClass.TRANSACTION,
+                      null,
+                      true));
+          var calendar =
+              withdrawalOriginals.attach(
+                  refund,
+                  preparer,
+                  new Registration(
+                      Source.APPROVED_CALENDAR_VERSION,
+                      written,
+                      "Synthetic calendar version",
+                      RetentionClass.TRANSACTION,
+                      null,
+                      true));
+          var determination =
+              new Determination(
+                  Channel.WRITTEN,
+                  effective,
+                  receipt.id(),
+                  decision,
+                  analysis.id(),
+                  effective.plusDays(5),
+                  calendar.id(),
+                  provided,
+                  unprovided);
+          repository.record(refundId, preparer, receivedAt, determination);
+          withdrawalOriginals.recordReview(
+              refundId,
+              repository.latest(refundId).orElseThrow(),
+              reviewer,
+              java.util.List.of(receipt.digest(), analysis.digest(), calendar.digest()));
+        });
     return preparer;
   }
 

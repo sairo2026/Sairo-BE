@@ -20,6 +20,7 @@ public class BillingScheduler {
   private final ReconciliationAlertService alertService;
   private final BillingKeyCleanup billingKeyCleanup;
   private final LaunchPromotionEnrollmentService launchPromotions;
+  private final WithdrawalOriginalService withdrawalOriginals;
   private final Clock clock;
 
   public BillingScheduler(
@@ -29,6 +30,7 @@ public class BillingScheduler {
       ReconciliationAlertService alertService,
       BillingKeyCleanup billingKeyCleanup,
       LaunchPromotionEnrollmentService launchPromotions,
+      WithdrawalOriginalService withdrawalOriginals,
       Clock clock) {
     this.activationService = activationService;
     this.jobService = jobService;
@@ -36,6 +38,7 @@ public class BillingScheduler {
     this.alertService = alertService;
     this.billingKeyCleanup = billingKeyCleanup;
     this.launchPromotions = launchPromotions;
+    this.withdrawalOriginals = withdrawalOriginals;
     this.clock = clock;
   }
 
@@ -57,6 +60,18 @@ public class BillingScheduler {
       log.error(
           "LAUNCH_PROMOTION_PERIOD_CALCULATION_FAILED reason={}", e.getClass().getSimpleName());
     }
+  }
+
+  @Scheduled(cron = "0 40 4 * * *", zone = "Asia/Seoul")
+  @SchedulerLock(name = "withdrawal-original-retention", lockAtMostFor = "PT20M")
+  public void purgeWithdrawalOriginals() {
+    int total = 0;
+    int batch;
+    do {
+      batch = withdrawalOriginals.purgeDue(clock.instant());
+      total += batch;
+    } while (batch == 100 && total < 1000);
+    log.info("WITHDRAWAL_ORIGINAL_RETENTION purged={}", total);
   }
 
   /** 거래 대사 경보 점검이다. 점검이 실패해도 청구 주기 자체는 영향받지 않게 로그만 남긴다. */

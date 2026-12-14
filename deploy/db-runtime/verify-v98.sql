@@ -1,0 +1,10 @@
+SELECT has_column_privilege('sairo_operator_runtime','public.billing_withdrawal_original','encrypted_original','SELECT')
+   AND has_column_privilege('sairo_operator_runtime','public.billing_withdrawal_original','revoked_at','UPDATE')
+   AND has_table_privilege('sairo_operator_runtime','public.billing_withdrawal_original_review','INSERT')
+   AND NOT has_table_privilege('sairo_operator_runtime','public.billing_withdrawal_original_review','UPDATE,DELETE')
+   AND NOT has_column_privilege('sairo_operator_runtime','public.billing_withdrawal_original','encrypted_original','UPDATE')
+   AND NOT has_column_privilege('sairo_member_runtime','public.billing_withdrawal_original','encrypted_original','SELECT')
+   AND has_column_privilege('sairo_member_runtime','public.billing_withdrawal_original','purged_at','UPDATE')
+   AND NOT has_column_privilege('sairo_member_runtime','public.billing_withdrawal_original','refund_id','SELECT')
+   AND NOT has_column_privilege('sairo_member_runtime','public.billing_withdrawal_original','revoked_at','UPDATE')
+   AND NOT has_table_privilege('sairo_member_runtime','public.billing_withdrawal_original_review','SELECT');
