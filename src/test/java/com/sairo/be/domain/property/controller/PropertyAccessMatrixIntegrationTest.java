@@ -2,6 +2,7 @@ package com.sairo.be.domain.property.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -25,6 +26,15 @@ class PropertyAccessMatrixIntegrationTest extends PropertyIntegrationTestBase {
     long field = fieldIdOf("OFFICETEL", "주용도");
     Map<String, Function<Cookie, RequestBuilder>> map = new LinkedHashMap<>();
     map.put("GET /api/properties", c -> authedGet("/api/properties", c));
+    map.put(
+        "POST /api/properties/search",
+        c -> jsonPostAs("/api/properties/search", "{\"criteria\":{}}", c));
+    map.put(
+        "POST /api/properties/slice",
+        c -> jsonPostAs("/api/properties/slice", "{\"criteria\":{}}", c));
+    map.put(
+        "POST /api/properties/count",
+        c -> jsonPostAs("/api/properties/count", "{\"criteria\":{}}", c));
     map.put(
         "POST /api/properties",
         c -> jsonPostAs("/api/properties", "{\"name\":\"가\",\"categoryId\":" + category + "}", c));
@@ -112,6 +122,20 @@ class PropertyAccessMatrixIntegrationTest extends PropertyIntegrationTestBase {
                 null));
     map.put("DELETE /api/properties/{id}", c -> deleteAs("/api/properties/" + propertyId, c));
     return map;
+  }
+
+  @Test
+  void privatePropertyReadPostsRequireCsrf() throws Exception {
+    Cookie owner = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    for (String suffix : java.util.List.of("search", "slice", "count")) {
+      mockMvc
+          .perform(
+              post("/api/properties/" + suffix)
+                  .cookie(owner)
+                  .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                  .content("{\"criteria\":{}}"))
+          .andExpect(status().isForbidden());
+    }
   }
 
   private long[] fixture(Cookie ownerCookie) throws Exception {

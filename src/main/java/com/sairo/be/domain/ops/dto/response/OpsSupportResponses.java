@@ -203,7 +203,12 @@ public final class OpsSupportResponses {
       List<String> allowedActions,
       OffsetDateTime createdAt,
       OffsetDateTime updatedAt,
+      OffsetDateTime lastManualResponseAt,
       long version) {}
+
+  @Schema(description = "실제 문의 응대 기록 결과")
+  public record OpsEnterpriseLeadResponseRecorded(
+      Long leadId, OffsetDateTime respondedAt, OffsetDateTime lastManualResponseAt) {}
 
   @Schema(description = "기업 도입 견적 발행 결과")
   public record EnterpriseLeadQuoteResponse(

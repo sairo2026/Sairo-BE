@@ -53,7 +53,7 @@ public final class VisitCoordinationMapper {
       List<ListRow> rows,
       Map<CoordinationStatus, Long> counts,
       Map<Long, List<VisitCandidateProperty>> candidatesByCoordination,
-      Map<Long, PropertySummary> properties,
+      Map<Long, String> propertyNames,
       Map<Long, String> customerNames,
       Map<Long, String> managerNames,
       long officeId,
@@ -83,7 +83,7 @@ public final class VisitCoordinationMapper {
                               candidate ->
                                   new VisitCoordinationListResponse.Candidate(
                                       candidate.getId(),
-                                      propertyName(properties, candidate.getPropertyId())))
+                                      propertyNames.getOrDefault(candidate.getPropertyId(), "")))
                           .toList(),
                       row.status().name(),
                       row.managerMembershipId(),
@@ -272,10 +272,5 @@ public final class VisitCoordinationMapper {
               feasible));
     }
     return result;
-  }
-
-  private static String propertyName(Map<Long, PropertySummary> properties, Long propertyId) {
-    PropertySummary property = properties.get(propertyId);
-    return property == null ? "" : property.name();
   }
 }
