@@ -31,7 +31,9 @@ case "$1" in
       shift
     done
     echo "${secret}" >> "${STUB_DIR}/aws-secrets.log"
-    cat "${STUB_DIR}/secret-$(echo "${secret}" | tr '/' '_').json"
+    name=$(printf '%s' "${secret}" | tr '/' '_')
+    jq -c --arg name "${name}" 'if has($name) then .[$name] else error("missing test fixture") end' \
+      <<<"${STUB_SECRETS_JSON}"
     ;;
 esac
 """
@@ -240,14 +242,14 @@ class DeployScriptTests(unittest.TestCase):
             path = self.bin / name
             path.write_text(body, encoding="utf-8", newline="\n")
             path.chmod(0o755)
-        self.write_secret("sairo_db_app", DB_SECRET)
-        self.write_secret("sairo_db_migrator", DB_SECRET)
-        self.write_secret("sairo_be_app-secrets", APP_SECRETS)
+        self.secrets = {
+            "sairo_db_app": DB_SECRET,
+            "sairo_db_migrator": DB_SECRET,
+            "sairo_be_app-secrets": APP_SECRETS,
+        }
 
     def write_secret(self, name, value):
-        (self.stub / f"secret-{name}.json").write_text(
-            json.dumps(value), encoding="utf-8"
-        )
+        self.secrets[name] = value
 
     def set_healthy(self, *tags):
         (self.stub / "healthy-tags").write_text("\n".join(tags) + "\n", encoding="utf-8")
@@ -262,6 +264,7 @@ class DeployScriptTests(unittest.TestCase):
                 "SAIRO_NGINX_DIR": self.nginx_dir.as_posix(),
                 "SAIRO_MEMINFO_FILE": (self.stub / "meminfo").as_posix(),
                 "STUB_EXPECTED_IMAGE": f"{REPO}:{tag}",
+                "STUB_SECRETS_JSON": json.dumps(self.secrets),
             }
         )
         env.update(extra_env or {})
