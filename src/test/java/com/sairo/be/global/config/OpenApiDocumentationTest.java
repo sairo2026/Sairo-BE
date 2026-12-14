@@ -181,6 +181,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/ops/enterprise-leads/{leadId}", Set.of("200")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/assign", Set.of("200")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/consultation-start", Set.of("200")),
+          Map.entry("POST /api/ops/enterprise-leads/{leadId}/responses", Set.of("200")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/quote", Set.of("201")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/contract", Set.of("200")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/close", Set.of("200")),
@@ -203,6 +204,12 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/ops/billing/invoices/{invoiceId}", Set.of("200")),
           Map.entry("GET /api/ops/refund-requests", Set.of("200")),
           Map.entry("GET /api/ops/refund-requests/{refundId}", Set.of("200")),
+          Map.entry("GET /api/ops/refund-requests/{refundId}/legal-withdrawal", Set.of("200")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/assignment",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/evidence", Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/review", Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/execute", Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/reopen", Set.of("200")),

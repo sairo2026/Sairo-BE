@@ -15,6 +15,7 @@ import com.sairo.be.global.port.PaymentGateway.CancelCommand;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.BillingFixtures;
@@ -140,6 +141,8 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
         new String[] {
           REFUNDS + "/1/review",
           REFUNDS + "/1/execute",
+          REFUNDS + "/1/legal-withdrawal/assignment",
+          REFUNDS + "/1/legal-withdrawal/evidence",
           RECON + "/1/resolve",
           INVOICES + "/1/tax-documents",
           TAX + "/1/amend"
@@ -149,6 +152,63 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
     }
     assertError(
         mockMvc.perform(get(INVOICES).cookie(memberSession(owner))), ErrorCode.UNAUTHENTICATED);
+  }
+
+  @Test
+  void legalWithdrawalSeparatesEvidencedWrittenDateFromAppReceiptAndRequiresAnotherReviewer()
+      throws Exception {
+    long invoiceId = invoice("PAID", 33_000);
+    long refundId = refund(invoiceId, "LEGAL_WITHDRAWAL", "USER_REQUEST", null);
+    String refundPath = REFUNDS + "/" + refundId;
+    String legal = refundPath + "/legal-withdrawal";
+    String assignment = "{\"assigneeOperatorId\":" + billing.id() + "}";
+    LocalDate received = TimeRules.displayDate(Instant.now()).minusDays(2);
+    LocalDate written = received.minusDays(8);
+    LocalDate due = written.plusDays(6);
+    String evidence =
+        """
+        {"channel":"WRITTEN","effectiveDate":"%s",
+         "receiptEvidenceId":"%s","decision":"DIVISIBLE_UNPROVIDED","decisionEvidenceId":"%s",
+         "refundDueDate":"%s","calendarEvidenceId":"%s",
+         "providedAmount":20000,"unprovidedAmount":13000}
+        """
+            .formatted(written, UUID.randomUUID(), UUID.randomUUID(), due, UUID.randomUUID());
+    // The operator receives the records later, so the legal clock must not start at the app entry.
+    jdbcTemplate.update(
+        "UPDATE billing_invoice SET created_at = ? WHERE id = ?",
+        Timestamp.from(TimeRules.startOfDisplayDay(written.minusDays(1))),
+        invoiceId);
+    jdbcTemplate.update(
+        "UPDATE refund_request SET requested_at = ? WHERE id = ?",
+        Timestamp.from(TimeRules.startOfDisplayDay(received)),
+        refundId);
+    String decision = "{\"decision\":\"APPROVE\"}";
+    assertError(
+        post(legal + "/assignment", assignment, billingSession), ErrorCode.STEP_UP_REQUIRED);
+    stepUp(billingSession);
+    post(legal + "/assignment", assignment, billingSession).andExpect(status().isOk());
+    stepUp(billing2Session);
+    assertError(post(legal + "/evidence", evidence, billing2Session), ErrorCode.FORBIDDEN);
+    assertError(
+        post(refundPath + "/review", decision, billing2Session), ErrorCode.INVALID_TRANSITION);
+    post(legal + "/evidence", evidence, billingSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.evidence.determination.effectiveDate").value(written.toString()))
+        .andExpect(jsonPath("$.evidence.determination.refundDueDate").value(due.toString()));
+    post(legal + "/evidence", evidence, billingSession).andExpect(status().isOk());
+    assertThat(auditCount("LEGAL_WITHDRAWAL_EVIDENCE_RECORDED")).isEqualTo(1);
+    assertError(
+        post(refundPath + "/review", decision, billingSession), ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    post(refundPath + "/review", decision, billing2Session)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.refundAmount").value(13_000));
+    mockMvc
+        .perform(get(legal).cookie(billing2Session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.refundStatus").value("APPROVED"))
+        .andExpect(jsonPath("$.appReceivedAt", Matchers.startsWith(received.toString())))
+        .andExpect(jsonPath("$.pgRequestStartedAt").value(Matchers.nullValue()))
+        .andExpect(jsonPath("$.refundConfirmedAt").value(Matchers.nullValue()));
   }
 
   @Test
