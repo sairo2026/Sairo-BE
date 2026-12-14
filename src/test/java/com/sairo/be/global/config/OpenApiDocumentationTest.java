@@ -204,6 +204,31 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/ops/billing/invoices/{invoiceId}", Set.of("200")),
           Map.entry("GET /api/ops/refund-requests", Set.of("200")),
           Map.entry("GET /api/ops/refund-requests/{refundId}", Set.of("200")),
+          Map.entry("GET /api/ops/refund-requests/{refundId}/legal-withdrawal", Set.of("200")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/assignment",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/evidence", Set.of("200")),
+          Map.entry(
+              "GET /api/ops/refund-requests/{refundId}/legal-withdrawal/originals", Set.of("200")),
+          Map.entry(
+              "GET /api/ops/refund-requests/{refundId}/legal-withdrawal/originals/{originalId}",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/originals", Set.of("200")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/originals/review",
+              Set.of("204")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/originals/{originalId}/revoke",
+              Set.of("204")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/originals/{originalId}/hold",
+              Set.of("204")),
+          Map.entry(
+              "GET /api/ops/refund-requests/{refundId}/legal-withdrawal/originals/retention-schedules",
+              Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/review", Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/execute", Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/reopen", Set.of("200")),
@@ -258,6 +283,7 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/ops/import-support-requests/{requestId}/execute", Set.of("202")),
           Map.entry("POST /api/ops/import-support-requests/{requestId}/deliver", Set.of("200")),
           Map.entry("GET /api/ops/privacy-requests", Set.of("200")),
+          Map.entry("GET /api/ops/privacy-requests/requester-notice-queue", Set.of("200")),
           Map.entry("GET /api/ops/privacy-requests/{requestId}", Set.of("200")),
           Map.entry("GET /api/ops/privacy-requests/{requestId}/requester-notices", Set.of("200")),
           Map.entry(

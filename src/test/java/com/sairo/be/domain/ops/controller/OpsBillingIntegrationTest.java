@@ -4,6 +4,7 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -15,6 +16,8 @@ import com.sairo.be.global.port.PaymentGateway.CancelCommand;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.BillingFixtures;
@@ -30,8 +33,14 @@ import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.TestPropertySource;
 
 @IntegrationTest
+@TestPropertySource(
+    properties = {
+      "sairo.billing.withdrawal-originals.enabled=true",
+      "sairo.billing.withdrawal-originals.synthetic-schedules=true"
+    })
 class OpsBillingIntegrationTest extends OpsConsoleTestBase {
 
   private static final String INVOICES = "/api/ops/billing/invoices";
@@ -89,6 +98,18 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
         .insert();
   }
 
+  private tools.jackson.databind.JsonNode attachOriginal(
+      String path, String source, LocalDate date, String extract) throws Exception {
+    String content =
+        """
+        {"source":"%s","occurredAt":"%s","sourceExtract":"%s",
+         "retentionClass":"TRANSACTION","minimizationConfirmed":true}
+        """
+            .formatted(source, TimeRules.startOfDisplayDay(date), extract);
+    return AuthFlowSupport.json(
+        post(path, content, billingSession).andExpect(status().isOk()).andReturn());
+  }
+
   private void attempt(long invoiceId, int no, String result, String orderId, Instant resolvedAt) {
     jdbcTemplate.update(
         "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
@@ -140,6 +161,8 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
         new String[] {
           REFUNDS + "/1/review",
           REFUNDS + "/1/execute",
+          REFUNDS + "/1/legal-withdrawal/assignment",
+          REFUNDS + "/1/legal-withdrawal/evidence",
           RECON + "/1/resolve",
           INVOICES + "/1/tax-documents",
           TAX + "/1/amend"
@@ -149,6 +172,229 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
     }
     assertError(
         mockMvc.perform(get(INVOICES).cookie(memberSession(owner))), ErrorCode.UNAUTHENTICATED);
+  }
+
+  @Test
+  void businessEvidenceUsesTheApprovedCaseScheduleAndActualEventDate() throws Exception {
+    long refundId = refund(invoice("PAID", 33_000), "LEGAL_WITHDRAWAL", "USER_REQUEST", null);
+    long other = refund(invoice("PAID", 33_000), "LEGAL_WITHDRAWAL", "USER_REQUEST", null);
+    String route = REFUNDS + "/" + refundId + "/legal-withdrawal";
+    String otherRoute = REFUNDS + "/" + other + "/legal-withdrawal";
+    String assigned = "{\"assigneeOperatorId\":" + billing.id() + "}";
+    stepUp(billingSession);
+    post(route + "/assignment", assigned, billingSession).andExpect(status().isOk());
+    post(otherRoute + "/assignment", assigned, billingSession).andExpect(status().isOk());
+    Instant occurred =
+        TimeRules.startOfDisplayDay(TimeRules.displayDate(Instant.now()).minusDays(1));
+    Instant documentedUntil = occurred.plus(Duration.ofDays(12));
+    String basisRequest =
+        """
+        {"source":"BUSINESS_BASIS_SNAPSHOT","occurredAt":"%s","documentedBasisUntil":"%s",
+         "sourceExtract":"Synthetic restricted contract basis","retentionClass":"OPERATIONAL_SHORT",
+         "minimizationConfirmed":true}
+        """
+            .formatted(occurred, documentedUntil);
+    var basis =
+        AuthFlowSupport.json(
+            post(route + "/originals", basisRequest, billingSession)
+                .andExpect(status().isOk())
+                .andReturn());
+    UUID basisId = UUID.fromString(basis.get("id").asString());
+    UUID scheduleId = UUID.randomUUID();
+    String registration =
+        """
+        {"source":"SERVICE_AMOUNT_SNAPSHOT","occurredAt":"%s","sourceExtract":"Synthetic service snapshot",
+         "retentionClass":"BUSINESS_DOCUMENTED","retentionScheduleId":"%s","minimizationConfirmed":true}
+        """
+            .formatted(occurred, scheduleId);
+    assertError(
+        post(route + "/originals", registration, billingSession), ErrorCode.INVALID_REQUEST);
+    jdbcTemplate.update(
+        """
+        INSERT INTO billing_withdrawal_retention_schedule
+          (id, refund_id, policy_version, basis, record_kind, anchor_at, maximum_days, basis_original_id,
+           approved_by, approved_at, synthetic_only)
+        VALUES (?, ?, 'SYNTHETIC_V1', 'BUSINESS_CONTRACT', 'DECISION', ?, 5, ?, ?, now(), true)
+        """,
+        scheduleId,
+        refundId,
+        Timestamp.from(occurred),
+        basisId,
+        billing2.id());
+    assertError(
+        post(otherRoute + "/originals", registration, billingSession), ErrorCode.INVALID_REQUEST);
+    assertError(
+        post(
+            route + "/originals",
+            registration.replace(occurred.toString(), occurred.minusSeconds(1).toString()),
+            billingSession),
+        ErrorCode.INVALID_REQUEST);
+    var recorded =
+        AuthFlowSupport.json(
+            post(route + "/originals", registration, billingSession)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.retentionBasis").value("BUSINESS_CONTRACT"))
+                .andExpect(jsonPath("$.retentionBasisOriginalId").value(basisId.toString()))
+                .andReturn());
+    assertThat(Instant.parse(recorded.get("retentionDueAt").asString()))
+        .isEqualTo(occurred.plus(Duration.ofDays(5)));
+    List<String> audits =
+        jdbcTemplate.queryForList(
+            "SELECT detail FROM ops_audit_log WHERE target_id=? AND action_type='WITHDRAWAL_ORIGINAL_ATTACHED'",
+            String.class,
+            refundId);
+    assertThat(audits)
+        .anySatisfy(
+            detail ->
+                assertThat(detail)
+                    .contains("policy=SYNTHETIC_V1")
+                    .doesNotContain("Synthetic service snapshot"));
+  }
+
+  @Test
+  void legalWithdrawalSeparatesEvidencedWrittenDateFromAppReceiptAndRequiresAnotherReviewer()
+      throws Exception {
+    long invoiceId = invoice("PAID", 33_000);
+    long refundId = refund(invoiceId, "LEGAL_WITHDRAWAL", "USER_REQUEST", null);
+    String refundPath = REFUNDS + "/" + refundId;
+    String legal = refundPath + "/legal-withdrawal";
+    String assignment = "{\"assigneeOperatorId\":" + billing.id() + "}";
+    LocalDate received = TimeRules.displayDate(Instant.now()).minusDays(2);
+    LocalDate written = received.minusDays(8);
+    LocalDate due = written.plusDays(6);
+    String format =
+        """
+        {"channel":"WRITTEN","effectiveDate":"%s",
+         "receiptEvidenceId":"%s","decision":"DIVISIBLE_UNPROVIDED","decisionEvidenceId":"%s",
+         "refundDueDate":"%s","calendarEvidenceId":"%s",
+         "providedAmount":20000,"unprovidedAmount":13000}
+        """;
+    String missing =
+        format.formatted(written, UUID.randomUUID(), UUID.randomUUID(), due, UUID.randomUUID());
+    // The operator receives the records later, so the legal clock must not start at the app entry.
+    jdbcTemplate.update(
+        "UPDATE billing_invoice SET created_at = ? WHERE id = ?",
+        Timestamp.from(TimeRules.startOfDisplayDay(written.minusDays(1))),
+        invoiceId);
+    jdbcTemplate.update(
+        "UPDATE refund_request SET requested_at = ? WHERE id = ?",
+        Timestamp.from(TimeRules.startOfDisplayDay(received)),
+        refundId);
+    String decision = "{\"decision\":\"APPROVE\"}";
+    assertError(
+        post(legal + "/assignment", assignment, billingSession), ErrorCode.STEP_UP_REQUIRED);
+    stepUp(billingSession);
+    post(legal + "/assignment", assignment, billingSession).andExpect(status().isOk());
+    stepUp(billing2Session);
+    assertError(post(legal + "/evidence", missing, billing2Session), ErrorCode.FORBIDDEN);
+    assertError(post(legal + "/evidence", missing, billingSession), ErrorCode.RESOURCE_NOT_FOUND);
+    String originals = legal + "/originals";
+    var receipt = attachOriginal(originals, "WRITTEN_EXTRACT", written, "Dated synthetic extract");
+    var analysis =
+        attachOriginal(
+            originals,
+            "SERVICE_AMOUNT_SNAPSHOT",
+            received,
+            "Synthetic service and amount evidence");
+    var calendar =
+        attachOriginal(
+            originals, "APPROVED_CALENDAR_VERSION", written, "Synthetic calendar version");
+    var revoked =
+        attachOriginal(originals, "WRITTEN_EXTRACT", written, "Revoked synthetic evidence");
+    assertError(
+        post(originals + "/" + revoked.get("id").asString() + "/revoke", "{}", billing2Session),
+        ErrorCode.FORBIDDEN);
+    post(originals + "/" + revoked.get("id").asString() + "/revoke", "{}", billingSession)
+        .andExpect(status().isNoContent());
+    long other = refund(invoice("PAID", 33_000), "LEGAL_WITHDRAWAL", "USER_REQUEST", null);
+    assertError(
+        mockMvc.perform(
+            get(REFUNDS
+                    + "/"
+                    + other
+                    + "/legal-withdrawal/originals/"
+                    + receipt.get("id").asString())
+                .cookie(billing2Session)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    String evidence =
+        format.formatted(
+            written,
+            receipt.get("id").asString(),
+            analysis.get("id").asString(),
+            due,
+            calendar.get("id").asString());
+    assertError(
+        post(
+            legal + "/evidence",
+            evidence.replace(receipt.get("id").asString(), analysis.get("id").asString()),
+            billingSession),
+        ErrorCode.INVALID_REQUEST);
+    assertError(
+        post(
+            legal + "/evidence",
+            evidence.replace(receipt.get("id").asString(), revoked.get("id").asString()),
+            billingSession),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    mockMvc
+        .perform(get(originals).cookie(billing2Session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(3))
+        .andExpect(jsonPath("$.items[0].sourceExtract").doesNotExist());
+
+    assertError(
+        post(refundPath + "/review", decision, billing2Session), ErrorCode.INVALID_TRANSITION);
+    long determination =
+        AuthFlowSupport.json(
+                post(legal + "/evidence", evidence, billingSession)
+                    .andExpect(status().isOk())
+                    .andExpect(
+                        jsonPath("$.evidence.determination.effectiveDate")
+                            .value(written.toString()))
+                    .andExpect(
+                        jsonPath("$.evidence.determination.refundDueDate").value(due.toString()))
+                    .andReturn())
+            .get("evidence")
+            .get("id")
+            .asLong();
+    post(legal + "/evidence", evidence, billingSession).andExpect(status().isOk());
+    assertThat(auditCount("LEGAL_WITHDRAWAL_EVIDENCE_RECORDED")).isEqualTo(1);
+    assertError(
+        post(refundPath + "/review", decision, billingSession), ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    assertError(
+        post(refundPath + "/review", decision, billing2Session), ErrorCode.INVALID_TRANSITION);
+    String originalsReview =
+        """
+        {"determinationId":%d,"digests":["%s","%s","%s"]}
+        """
+            .formatted(
+                determination,
+                receipt.get("digest").asString(),
+                analysis.get("digest").asString(),
+                calendar.get("digest").asString());
+    assertError(
+        post(originals + "/review", originalsReview, billing2Session),
+        ErrorCode.INVALID_TRANSITION);
+    for (var original : List.of(receipt, analysis, calendar)) {
+      mockMvc
+          .perform(get(originals + "/" + original.get("id").asString()).cookie(billing2Session))
+          .andExpect(status().isOk())
+          .andExpect(header().string("Cache-Control", "no-store"))
+          .andExpect(
+              jsonPath("$.sourceExtract")
+                  .value(
+                      Matchers.startsWith(original == receipt ? "Dated synthetic" : "Synthetic")));
+    }
+    post(originals + "/review", originalsReview, billing2Session).andExpect(status().isNoContent());
+    post(refundPath + "/review", decision, billing2Session)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.refundAmount").value(13_000));
+    mockMvc
+        .perform(get(legal).cookie(billing2Session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.refundStatus").value("APPROVED"))
+        .andExpect(jsonPath("$.appReceivedAt", Matchers.startsWith(received.toString())))
+        .andExpect(jsonPath("$.pgRequestStartedAt").value(Matchers.nullValue()))
+        .andExpect(jsonPath("$.refundConfirmedAt").value(Matchers.nullValue()));
   }
 
   @Test

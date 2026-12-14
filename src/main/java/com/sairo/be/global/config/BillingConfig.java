@@ -11,6 +11,13 @@ import org.springframework.context.annotation.Profile;
 @EnableConfigurationProperties(BillingProperties.class)
 public class BillingConfig {
 
+  @Bean("withdrawalOriginalCipher")
+  TextCipher withdrawalOriginalCipher(BillingProperties properties) {
+    return new TextCipher(
+        com.sairo.be.global.support.HmacSupport.hmacHex(
+            properties.keyEncryptionSecret(), "sairo.billing.withdrawal-original.v1"));
+  }
+
   @Bean("billingKeyCipher")
   TextCipher billingKeyCipher(BillingProperties properties) {
     return new TextCipher(properties.keyEncryptionSecret());
