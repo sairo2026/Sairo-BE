@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
 class SesGuestFeedbackConsumerTest {
@@ -105,6 +107,55 @@ class SesGuestFeedbackConsumerTest {
             SesGuestFeedbackConsumer.parse(
                 mapper, TOPIC, envelope(TOPIC, Map.of("eventType", "Send"))))
         .isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"Delivery", "Complaint", "Bounce"})
+  void leavesRecognizedEventsWithMissingOrMalformedRecipientsForRedrive(String type) {
+    String property =
+        switch (type) {
+          case "Delivery" -> "recipients";
+          case "Complaint" -> "complainedRecipients";
+          default -> "bouncedRecipients";
+        };
+    String section = type.toLowerCase(java.util.Locale.ROOT);
+    for (Object recipients : List.of(List.of(), ADDRESS, List.of(Map.of("emailAddress", "")))) {
+      var event =
+          Map.of(
+              "eventType",
+              type,
+              "mail",
+              Map.of("messageId", MESSAGE_ID),
+              section,
+              Map.of("bounceType", "Permanent", property, recipients));
+      assertThatThrownBy(
+              () -> SesGuestFeedbackConsumer.parse(mapper, TOPIC, envelope(TOPIC, event)))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageNotContaining(ADDRESS);
+    }
+  }
+
+  @Test
+  void rejectsAMalformedRecipientBeforeAnyRecipientFromTheSameEventCanBeRecorded() {
+    var event =
+        Map.of(
+            "eventType", "Delivery",
+            "mail", Map.of("messageId", MESSAGE_ID),
+            "delivery", Map.of("recipients", List.of(ADDRESS, "")));
+    assertThatThrownBy(() -> SesGuestFeedbackConsumer.parse(mapper, TOPIC, envelope(TOPIC, event)))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void keepsTheDocumentedUndeterminedBounceAndRejectsAnUnrecognizedSubtype() {
+    assertThat(
+            SesGuestFeedbackConsumer.parse(mapper, TOPIC, envelope(TOPIC, bounce("Undetermined"))))
+        .containsExactly(
+            new SesGuestFeedbackConsumer.Feedback(
+                null, null, MESSAGE_ID, ADDRESS, Outcome.TEMPORARY_BOUNCE));
+    assertThatThrownBy(
+            () -> SesGuestFeedbackConsumer.parse(mapper, TOPIC, envelope(TOPIC, bounce(""))))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   private Map<String, Object> bounce(String type) {
