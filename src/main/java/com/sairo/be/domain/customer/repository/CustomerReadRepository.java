@@ -464,10 +464,13 @@ public class CustomerReadRepository {
               + " OR regexp_replace(coalesce(%s.secondary_phone, ''), '\\D', '', 'g') LIKE"
               + " :kwDigits";
     }
+    String text =
+        "lower(%s.name) LIKE :kw ESCAPE '\\' OR lower(coalesce(%s.phone, '')) LIKE :kw ESCAPE"
+            + " '\\'";
     String direct =
-        (phoneClause.isEmpty() ? "" : phoneClause.substring(" OR ".length()) + " OR ")
-            + "lower(coalesce(%s.phone, '')) LIKE :kw ESCAPE '\\' OR lower(%s.name) LIKE :kw"
-            + " ESCAPE '\\'";
+        digits.length() == 1
+            ? phoneClause.substring(" OR ".length()) + " OR " + text
+            : text + phoneClause;
     return direct.replace("%s", alias);
   }
 
