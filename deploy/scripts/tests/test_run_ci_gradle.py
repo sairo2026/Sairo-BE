@@ -18,7 +18,9 @@ class GradleRetryTest(unittest.TestCase):
             gradle = workspace / "gradlew"
             gradle.write_text(
                 """#!/usr/bin/env bash
-if [[ "${SAIRO_GRADLE_FORMATTER_CENTRAL_ALTERNATE:-false}" == true ]]; then
+if [[ "${SAIRO_GRADLE_PLUGIN_CENTRAL_ALTERNATE:-false}" == true ]]; then
+  printf 'plugin-alternate %s\n' "$*" >> "$TEST_CALLS"
+elif [[ "${SAIRO_GRADLE_FORMATTER_CENTRAL_ALTERNATE:-false}" == true ]]; then
   printf 'formatter-alternate %s\n' "$*" >> "$TEST_CALLS"
 elif [[ "${SAIRO_GRADLE_BOOT_CENTRAL_ALTERNATE:-false}" == true ]]; then
   printf 'boot-alternate %s\n' "$*" >> "$TEST_CALLS"
@@ -37,6 +39,10 @@ case "$(wc -l < "$TEST_CALLS" | tr -d ' '):$TEST_SCENARIO" in
   1:boot_cache_miss|1:boot_unrelated_cache_miss)
     echo "Could not GET 'https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter-mail-test/4.1.2/spring-boot-starter-mail-test-4.1.2.pom'. Received status code 429 from server"
     exit 6 ;;
+  1:plugin_cache_miss)
+    echo "Could not resolve all artifacts for configuration 'classpath'."
+    echo "Could not GET 'https://repo.maven.apache.org/maven2/org/springframework/spring-core/7.0.10/spring-core-7.0.10.pom'. Received status code 429 from server"
+    exit 6 ;;
   1:*)
     echo "Could not GET 'https://repo.maven.apache.org/maven2/formatter.pom'. Received status code 429 from server"
     exit 6 ;;
@@ -52,7 +58,11 @@ case "$(wc -l < "$TEST_CALLS" | tr -d ' '):$TEST_SCENARIO" in
   2:boot_cache_miss)
     echo 'No cached version of org.springframework.boot:spring-boot-starter-mail-test:4.1.2 available for offline mode.'
     exit 7 ;;
-  3:formatter_cache_miss|3:formatter_unrelated_cache_miss|3:boot_cache_miss|3:boot_unrelated_cache_miss) exit 0 ;;
+  2:plugin_cache_miss)
+    echo "Could not resolve all artifacts for configuration 'classpath'."
+    echo 'No cached version of org.springframework:spring-core:7.0.10 available for offline mode.'
+    exit 7 ;;
+  3:formatter_cache_miss|3:formatter_unrelated_cache_miss|3:boot_cache_miss|3:boot_unrelated_cache_miss|3:plugin_cache_miss) exit 0 ;;
   2:offline_test_failed) echo 'A real test failed using cached dependencies'; exit 8 ;;
 esac
 exit 9
@@ -70,6 +80,7 @@ exit 9
                 env={**os.environ, "TEST_CALLS": log.as_posix(), "TEST_SCENARIO": scenario,
                      "SAIRO_GRADLE_FORMATTER_CENTRAL_ALTERNATE": "false",
                      "SAIRO_GRADLE_BOOT_CENTRAL_ALTERNATE": "false",
+                     "SAIRO_GRADLE_PLUGIN_CENTRAL_ALTERNATE": "false",
                      "PATH": f"{workspace}{os.pathsep}{os.environ['PATH']}"},
                 capture_output=True,
                 text=True,
@@ -115,6 +126,13 @@ exit 9
         self.assertEqual(
             (0, [online, online + " --offline", online]),
             self.run_case("boot_unrelated_cache_miss"),
+        )
+
+    def test_rate_limited_plugin_classpath_uses_the_official_alternate_endpoint(self):
+        online = "--console=plain check bootJar --no-daemon"
+        self.assertEqual(
+            (0, [online, online + " --offline", "plugin-alternate " + online]),
+            self.run_case("plugin_cache_miss"),
         )
 
 
