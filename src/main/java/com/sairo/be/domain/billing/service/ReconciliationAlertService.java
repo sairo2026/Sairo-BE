@@ -74,6 +74,7 @@ public class ReconciliationAlertService {
     LONG_UNRESOLVED,
     DUPLICATE_SUCCESS,
     REFUND_OVER_LIMIT,
+    LEGAL_WITHDRAWAL_PENDING,
     UNDETERMINED_CHARGE,
     UNDETERMINED_REFUND,
     UNDETERMINED_ENTRY,
@@ -276,6 +277,7 @@ public class ReconciliationAlertService {
     entryAlerts(now, alerts);
     duplicateSuccess(alerts);
     refundOverLimit(alerts);
+    legalWithdrawalPending(now, alerts);
     undeterminedCharges(now, alerts);
     undeterminedRefunds(now, alerts);
     undeterminedEntries(now, alerts);
@@ -424,6 +426,29 @@ public class ReconciliationAlertService {
       }
       undetermined(Type.UNDETERMINED_CHARGE, "invoice:" + row.get("id"), since.toInstant(), now)
           .ifPresent(alerts::add);
+    }
+  }
+
+  private void legalWithdrawalPending(Instant now, List<Alert> alerts) {
+    List<Long> pending =
+        jdbcClient
+            .sql(
+                """
+                SELECT id FROM refund_request
+                WHERE reason_code = 'LEGAL_WITHDRAWAL' AND requested_at <= :now
+                    AND status NOT IN ('REJECTED', 'COMPLETED')
+                ORDER BY requested_at, id
+                """)
+            .param("now", Timestamp.from(now))
+            .query(Long.class)
+            .list();
+    for (long id : pending) {
+      alerts.add(
+          new Alert(
+              Type.LEGAL_WITHDRAWAL_PENDING,
+              Severity.HIGH,
+              "refund:" + id,
+              "청약철회 요청에 적용되는 환급 기한을 확인하고 환불 대기열에서 먼저 처리해야 합니다."));
     }
   }
 

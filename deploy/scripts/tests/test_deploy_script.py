@@ -48,6 +48,9 @@ case "$*" in
   "inspect --format {{.Image}} "*)
     if [ -f "${STUB_DIR}/wrong-image-id" ]; then echo sha256:other-image
     else echo sha256:stub-image; fi ;;
+  "inspect --format {{index .Config.Labels "*agency.sairo.tos-1-2-notice-guard*)
+    last="${*: -1}"
+    if [ -f "${STUB_DIR}/terms-guard-${last}" ]; then echo true; fi ;;
   "image inspect --format {{index .Config.Labels "*)
     last="${*: -1}"
     case "$*" in
@@ -575,6 +578,32 @@ class DeployScriptTests(unittest.TestCase):
         )
         self.assertNotIn("up -d api", self.docker_log())
 
+    def test_enterprise_lead_intake_defaults_to_closed(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED=false", self.read_env_lines()
+        )
+
+    def test_enterprise_lead_intake_rejects_invalid_or_unseparated_settings(self):
+        for value, expected in (
+            ("true", "enterpriseLeadIntakeEnabled must be a boolean"),
+            (True, "enterprise lead intake requires the separated database runtimes"),
+        ):
+            with self.subTest(value=value):
+                self.write_secret(
+                    "sairo_be_app-secrets", {**APP_SECRETS, "enterpriseLeadIntakeEnabled": value}
+                )
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
+
     def test_toss_fields_are_delivered_to_app_env(self):
         self.set_healthy(NEW_TAG)
         self.write_secret(
@@ -836,6 +865,32 @@ class DeployScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("launchCustomerIntake requires an active subprocessing restriction", result.stderr)
         self.assertNotIn("up -d api", self.docker_log())
+
+    def test_tos12_notice_and_publication_are_separate(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_LEGAL_TOS_12_NOTICE_ENABLED=false", self.read_env_lines())
+        self.assertIn("SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED=false", self.read_env_lines())
+
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "tos12PublicationEnabled": True}
+        )
+        result = self.run_deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("terms 1.2 publication requires the approved notice stage", result.stderr)
+
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, "tos12NoticeEnabled": True})
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_LEGAL_TOS_12_NOTICE_ENABLED=true", self.read_env_lines())
+        self.assertIn("SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED=false", self.read_env_lines())
+
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, "tos12NoticeEnabled": "true"})
+        result = self.run_deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("tos12NoticeEnabled must be a boolean", result.stderr)
 
     def test_privacy_subprocessing_controls_reject_malformed_values(self):
         for key, value in (
@@ -2804,6 +2859,30 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("cannot serve the database runtime schema", result.stderr)
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
+
+    def test_v94_waits_for_guarded_member_and_operator_slots_before_migrating(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("94\n", encoding="utf-8")
+        (self.stub / f"runtime-schema-{OLD_TAG}").write_text("93\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("93\n", encoding="utf-8")
+        (self.stub / "running-api").touch()
+        (self.stub / "running-api-ops").touch()
+        (self.stub / "terms-guard-stub-api").touch()
+
+        blocked = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+        self.assertEqual(blocked.returncode, 1, blocked.stderr)
+        self.assertIn("every existing API slot needs the terms 1.2 notice guard", blocked.stderr)
+        self.assertFalse((self.stub / "migrated").exists())
+        self.assertFalse((self.deploy_dir / "minimum-runtime-schema").exists())
+
+        (self.stub / "terms-guard-stub-api-ops").touch()
+        deployed = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+        self.assertEqual(deployed.returncode, 0, deployed.stderr)
+        self.assertTrue((self.stub / "migrated").is_file())
+        self.assertEqual(self.read("minimum-runtime-schema"), "94")
 
     def test_split_preflight_failure_stops_before_migration_and_keeps_app_env(self):
         for user in ("sairo_member_runtime", "sairo_operator_runtime", "user"):

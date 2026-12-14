@@ -2,6 +2,7 @@ package com.sairo.be.domain.property.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -142,8 +143,8 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
     insertOffer(c, "JEONSE", "COMPLETED", null, 300_000_000L, null);
     archive(c);
     jdbcTemplate.update(
-        "UPDATE property SET registration_stage = 'ACTIVE', address = 'x', managing_membership_id = ?"
-            + " WHERE id = ?",
+        "UPDATE property SET registration_stage = 'ACTIVE', address = 'x', managing_membership_id ="
+            + " ? WHERE id = ?",
         owner.membership().getId(),
         b);
 
@@ -189,6 +190,19 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
 
     assertOnly(
         owner, fixed, "searchScope", "AVAILABLE", "region", "서울특별시 강남구", "moveInBy", "2030-01-10");
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/properties/search",
+                """
+                {"criteria":{"searchScope":"AVAILABLE","region":"서울특별시 강남구","moveInBy":"2030-01-10"},
+                 "page":0,"size":25}
+                """,
+                owner))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].propertyId").value(fixed));
     assertOnly(
         owner,
         negotiable,
@@ -267,8 +281,8 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
     linkOwnerOccupant(owner.office().getId(), id, ownerCustomer, "OWNER", "2024-01-01");
     linkOwnerOccupant(owner.office().getId(), id, occupant, "OCCUPANT", "2025-01-01");
     jdbcTemplate.update(
-        "INSERT INTO property_owner_occupant (office_id, property_id, customer_id, role, start_date,"
-            + " end_date) VALUES (?, ?, ?, 'OCCUPANT', '2020-01-01', '2021-01-01')",
+        "INSERT INTO property_owner_occupant (office_id, property_id, customer_id, role,"
+            + " start_date, end_date) VALUES (?, ?, ?, 'OCCUPANT', '2020-01-01', '2021-01-01')",
         owner.office().getId(),
         id,
         expired);

@@ -83,7 +83,7 @@ class TermsCatalogPrivacy112MigrationTest extends AuthIntegrationTestBase {
   }
 
   private TermsCatalogService serviceAt(Instant now) {
-    return new TermsCatalogService(termsCatalogRepository, Clock.fixed(now, ZoneOffset.UTC));
+    return new TermsCatalogService(termsCatalogRepository, Clock.fixed(now, ZoneOffset.UTC), false);
   }
 
   private static String versionOf(List<TermsVersionView> views, String code) {
