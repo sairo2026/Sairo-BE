@@ -407,8 +407,6 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/customer-consultations/{consultationId}/revisions", Set.of("200")),
           Map.entry("GET /api/customers", Set.of("200")),
           Map.entry("POST /api/customers/search", Set.of("200")),
-          Map.entry("GET /api/customers/slice", Set.of("200")),
-          Map.entry("GET /api/customers/count", Set.of("200")),
           Map.entry("POST /api/customers/slice", Set.of("200")),
           Map.entry("POST /api/customers/count", Set.of("200")),
           Map.entry("POST /api/customers", Set.of("201")),

@@ -70,11 +70,13 @@ class CustomerMergeIntegrationTest extends CustomerIntegrationTestBase {
           AuthFlowSupport.json(
               mockMvc
                   .perform(
-                      authedGet("/api/customers/slice", cookie)
-                          .param("keyword", "보기")
-                          .param("sort", "name,asc")
-                          .param("role", "OTHER")
-                          .param("page", Integer.toString(page)))
+                      jsonPostAs(
+                          "/api/customers/slice",
+                          """
+                          {"criteria":{"keyword":"보기","sort":"name,asc","role":"OTHER"},"page":%d}
+                          """
+                              .formatted(page),
+                          cookie))
                   .andExpect(status().isOk())
                   .andExpect(jsonPath("$.hasNext").value(page == 0))
                   .andExpect(jsonPath("$.items.length()").value(page == 0 ? 25 : 1))
@@ -83,7 +85,10 @@ class CustomerMergeIntegrationTest extends CustomerIntegrationTestBase {
     }
     mockMvc
         .perform(
-            authedGet("/api/customers/count", cookie).param("keyword", "보기").param("role", "OTHER"))
+            jsonPostAs(
+                "/api/customers/count",
+                "{\"criteria\":{\"keyword\":\"보기\",\"role\":\"OTHER\"}}",
+                cookie))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.totalElements").value(26));
   }
