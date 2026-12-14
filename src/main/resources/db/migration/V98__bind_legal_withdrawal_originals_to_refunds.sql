@@ -90,3 +90,40 @@ SELECT o.id
 FROM billing_withdrawal_original o JOIN refund_request r ON r.id = o.refund_id
 WHERE o.retention_class = 'OPERATIONAL_SHORT'
   AND (o.revoked_at IS NOT NULL OR r.status IN ('COMPLETED','REJECTED'));
+
+CREATE FUNCTION public.sairo_purge_withdrawal_originals() RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    cutoff timestamptz := clock_timestamp();
+    due_ids uuid[];
+    affected integer;
+BEGIN
+    SELECT ARRAY(
+        SELECT original.id FROM public.billing_withdrawal_original original
+        WHERE original.purged_at IS NULL
+          AND (original.retention_due_at <= cutoff OR EXISTS (
+              SELECT FROM public.billing_withdrawal_operational_closed WHERE id = original.id))
+          AND NOT EXISTS (SELECT FROM public.billing_withdrawal_original_hold
+              WHERE original_id = original.id AND hold_until > cutoff)
+        ORDER BY original.retention_due_at, original.id LIMIT 100 FOR UPDATE SKIP LOCKED
+    ) INTO due_ids;
+
+    IF cardinality(due_ids) = 0 THEN
+        RETURN 0;
+    END IF;
+
+    -- 잠금을 획득한 뒤 별도 문에서 보류 여부를 다시 확인한다.
+    UPDATE public.billing_withdrawal_original original
+    SET encrypted_original = NULL, purged_at = cutoff
+    WHERE original.id = ANY(due_ids)
+      AND original.purged_at IS NULL
+      AND NOT EXISTS (SELECT FROM public.billing_withdrawal_original_hold
+          WHERE original_id = original.id AND hold_until > cutoff);
+    GET DIAGNOSTICS affected = ROW_COUNT;
+    RETURN affected;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.sairo_purge_withdrawal_originals() FROM PUBLIC;

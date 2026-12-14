@@ -71,7 +71,7 @@ public class BillingScheduler {
     int total = 0;
     int batch;
     do {
-      batch = withdrawalOriginals.purgeDue(clock.instant());
+      batch = withdrawalOriginals.purgeDue();
       total += batch;
     } while (batch == 100 && total < 1000);
     if (total > 0) {

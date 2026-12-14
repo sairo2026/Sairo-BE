@@ -259,34 +259,9 @@ public class WithdrawalOriginalRepository {
         .update();
   }
 
-  public int purgeDue(Instant now) {
-    List<UUID> due =
-        jdbc.sql(
-                """
-        SELECT original.id FROM billing_withdrawal_original original
-        WHERE original.purged_at IS NULL AND (original.retention_due_at <= :now
-          OR EXISTS (SELECT FROM billing_withdrawal_operational_closed WHERE id=original.id))
-          AND NOT EXISTS (SELECT FROM billing_withdrawal_original_hold
-            WHERE original_id = original.id AND hold_until > :now)
-        ORDER BY original.retention_due_at, original.id LIMIT 100 FOR UPDATE SKIP LOCKED
-        """)
-            .param("now", Timestamp.from(now))
-            .query(UUID.class)
-            .list();
-    if (due.isEmpty()) {
-      return 0;
-    }
-    // Begin a new statement after acquiring the original rows so a just-committed hold is visible.
-    return jdbc.sql(
-            """
-        UPDATE billing_withdrawal_original original
-        SET encrypted_original = NULL, purged_at = :now
-        WHERE original.id IN (:ids)
-          AND NOT EXISTS (SELECT FROM billing_withdrawal_original_hold
-            WHERE original_id = original.id AND hold_until > :now)
-        """)
-        .param("ids", due)
-        .param("now", Timestamp.from(now))
-        .update();
+  public int purgeDue() {
+    return jdbc.sql("SELECT public.sairo_purge_withdrawal_originals()")
+        .query(Integer.class)
+        .single();
   }
 }

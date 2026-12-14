@@ -20,14 +20,11 @@ GRANT SELECT ON public.billing_withdrawal_retention_schedule TO sairo_operator_r
 GRANT SELECT, INSERT, UPDATE (operator_id, reason, reviewed_at, hold_until)
     ON public.billing_withdrawal_original_hold TO sairo_operator_runtime;
 
-GRANT SELECT (id, retention_due_at, purged_at),
-    UPDATE (encrypted_original, purged_at)
-    ON public.billing_withdrawal_original TO sairo_member_runtime;
-GRANT SELECT (original_id, hold_until)
-    ON public.billing_withdrawal_original_hold TO sairo_member_runtime;
-
 REVOKE ALL ON TABLE public.billing_withdrawal_operational_closed
     FROM PUBLIC, sairo_operator_runtime, sairo_member_runtime;
-GRANT SELECT ON public.billing_withdrawal_operational_closed TO sairo_member_runtime;
+
+REVOKE ALL ON FUNCTION public.sairo_purge_withdrawal_originals()
+    FROM PUBLIC, sairo_member_runtime, sairo_operator_runtime;
+GRANT EXECUTE ON FUNCTION public.sairo_purge_withdrawal_originals() TO sairo_operator_runtime;
 
 COMMIT;

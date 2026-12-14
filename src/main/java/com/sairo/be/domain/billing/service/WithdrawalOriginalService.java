@@ -221,8 +221,8 @@ public class WithdrawalOriginalService {
   }
 
   @Transactional
-  public int purgeDue(Instant now) {
-    return store.purgeDue(now);
+  public int purgeDue() {
+    return store.purgeDue();
   }
 
   private List<Original> reviewedContents(long refundId, Determination determination) {
