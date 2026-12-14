@@ -23,14 +23,41 @@ public class GuestIntakeDeadlineScanService {
 
   public static final String JOB_NAME = "guest-intake-deadline-scan";
   public static final String OVERDUE_CODE = "GUEST_INTAKE_OVERDUE";
+  public static final String REQUESTER_NOTICE_JOB = "guest-privacy-requester-notice-monitor";
+  public static final String REQUESTER_NOTICE_PENDING = "GUEST_REQUESTER_NOTICE_PENDING";
 
   private final OpsConsoleQueryRepository queries;
   private final SystemJobRunService jobRunService;
+  private final GuestPrivacyFollowupService followup;
 
   public GuestIntakeDeadlineScanService(
-      OpsConsoleQueryRepository queries, SystemJobRunService jobRunService) {
+      OpsConsoleQueryRepository queries,
+      SystemJobRunService jobRunService,
+      GuestPrivacyFollowupService followup) {
     this.queries = queries;
     this.jobRunService = jobRunService;
+    this.followup = followup;
+  }
+
+  public void monitorRequesterNotices(Instant now) {
+    long slotSeconds = Duration.ofMinutes(15).toSeconds();
+    Instant slot = Instant.ofEpochSecond(now.getEpochSecond() / slotSeconds * slotSeconds);
+    String key = REQUESTER_NOTICE_JOB + ":" + slot.getEpochSecond();
+    long pending = followup.pendingRequesterNoticeCount(now);
+    if (pending == 0 && jobRunService.statusOf(key).filter("FAILED"::equals).isEmpty()) {
+      return;
+    }
+    jobRunService.runOnce(
+        REQUESTER_NOTICE_JOB,
+        null,
+        key,
+        slot,
+        () -> {
+          if (pending > 0) {
+            log.warn("비회원 후속 안내 미확인 {}건", pending);
+            throw new SystemJobFailure(REQUESTER_NOTICE_PENDING);
+          }
+        });
   }
 
   public boolean runScheduled(Instant now) {

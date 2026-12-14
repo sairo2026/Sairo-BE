@@ -41,6 +41,21 @@ public class OpsAuditLogRepository {
         .update();
   }
 
+  public boolean hasOriginalView(long operator, long refundId, String detail, Instant since) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT FROM ops_audit_log WHERE operator_account_id = :operator"
+                + " AND target_type = 'REFUND_REQUEST' AND target_id = :refund"
+                + " AND action_type = 'WITHDRAWAL_ORIGINAL_VIEWED' AND detail = :detail"
+                + " AND created_at >= :since)")
+        .param("operator", operator)
+        .param("refund", refundId)
+        .param("detail", detail)
+        .param("since", Timestamp.from(since))
+        .query(Boolean.class)
+        .single();
+  }
+
   public record Row(
       long id,
       long operatorId,
