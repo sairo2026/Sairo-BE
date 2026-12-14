@@ -30,11 +30,22 @@ fi
 
 export SPRING_DATASOURCE_USERNAME=postgres SPRING_DATASOURCE_PASSWORD=""
 export REDIS_HOST=localhost REDIS_PORT=6379
-export PERF_LARGE_PROPERTIES=200000 PERF_LARGE_CUSTOMERS=200000
-export PERF_MID_OFFICES=10 PERF_MID_PROPERTIES=10000 PERF_MID_CUSTOMERS=10000
+export PERF_LARGE_PROPERTIES="${PERF_LARGE_PROPERTIES:-200000}"
+export PERF_LARGE_CUSTOMERS="${PERF_LARGE_CUSTOMERS:-200000}"
+export PERF_MID_OFFICES="${PERF_MID_OFFICES:-10}"
+export PERF_MID_PROPERTIES="${PERF_MID_PROPERTIES:-10000}"
+export PERF_MID_CUSTOMERS="${PERF_MID_CUSTOMERS:-10000}"
+for scale in "$PERF_LARGE_PROPERTIES" "$PERF_LARGE_CUSTOMERS" "$PERF_MID_OFFICES" "$PERF_MID_PROPERTIES" "$PERF_MID_CUSTOMERS"; do
+  [[ "$scale" =~ ^(0|[1-9][0-9]*)$ ]] || exit 1
+done
 export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
-export PERF_ENFORCE=false PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
-export PERF_OVERLAP_ENFORCE=false
+export PERF_ENFORCE="${ENFORCE_OVERLAP_SLO:-false}" PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
+export PERF_OVERLAP_ENFORCE="$PERF_ENFORCE"
+if [[ "$PERF_ENFORCE" == "true" ]]; then
+  printf 'Mode: release SLO verification. A failed control or endpoint target fails the run.\n' >> "$GITHUB_STEP_SUMMARY"
+else
+  printf 'Mode: diagnostic measurement. Consult each trial report for failed controls and service targets.\n' >> "$GITHUB_STEP_SUMMARY"
+fi
 export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo?options=-c%20statement_timeout=20000'
 export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
 
@@ -44,9 +55,34 @@ HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)"
 (cd "$BASE_DIR" && git rm -rq src/main src/test && git checkout "$BASE_SHA" -- src/main src/test \
   && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf)
 
+# Resolve dependencies before writing the shared seed, so retrying a download cannot replay a trial.
+(cd "$BASE_DIR" && bash "$HEAD_DIR/deploy/scripts/run-ci-gradle.sh" testClasses --no-daemon) || exit 1
+
 export PERF_RESULT_DIR="$RUNNER_TEMP/seed-result"
 (cd "$BASE_DIR" && ./gradlew perfTest --no-daemon \
   --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish') || exit 1
+psql -X -v ON_ERROR_STOP=1 -d sairo -At -F, > "$PUBLISH/seed-counts.csv" <<'SQL' || exit 1
+SELECT kind, office_id, n_props, n_cust,
+    (SELECT count(*) FROM property p WHERE p.office_id = s.office_id),
+    (SELECT count(*) FROM customer c WHERE c.office_id = s.office_id)
+FROM perf_seed_office s ORDER BY kind, office_id;
+SQL
+large=0
+mid=0
+while IFS=, read -r kind office declared_props declared_cust actual_props actual_cust; do
+  if [[ "$kind" == LARGE && "$declared_props,$declared_cust,$actual_props,$actual_cust" == "$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS,$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS" ]]; then
+    large=$((large + 1))
+  elif [[ "$kind" == MID && "$declared_props,$declared_cust,$actual_props,$actual_cust" == "$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS,$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS" ]]; then
+    mid=$((mid + 1))
+  else
+    echo "Seed scale mismatch for synthetic office $office" >&2
+    exit 1
+  fi
+done < "$PUBLISH/seed-counts.csv"
+if [[ "$large" != 1 || "$mid" != "$PERF_MID_OFFICES" ]]; then
+  echo "Seed office count differs from requested scale" >&2
+  exit 1
+fi
 if [[ "${VACUUM_TEMPLATE:-true}" == "true" ]]; then
   psql -X -v ON_ERROR_STOP=1 -d sairo -c 'VACUUM (ANALYZE)'
 fi
@@ -85,7 +121,24 @@ for variant in "${ORDER[@]}"; do
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
   export PERF_RESULT_DIR="$result"
+  export PERF_CUSTOMER_SLICE=false
+  export PERF_CUSTOMER_POST_READ=false
+  if [[ "$dir" == "$HEAD_DIR" || "${PERF_IDENTICAL_CUSTOMER_READ:-false}" == "true" ]]; then
+    export PERF_CUSTOMER_SLICE=true
+    if [[ "${PERF_MIXED_POST_IMPORT_ACTIONS:-0}" != "0" ]]; then
+      export PERF_CUSTOMER_POST_READ=true
+    fi
+  fi
   export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?options=-c%20statement_timeout=20000"
+  if [[ "$variant" == "i" ]]; then
+    # This index exists only on the isolated synthetic trial database.
+    psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" <<'SQL' > "${result}/candidate-index.txt" || exit 1
+CREATE INDEX perf_customer_visible_count_cover ON customer (office_id, id)
+  INCLUDE (name, phone, secondary_phone) WHERE deleted_at IS NULL;
+ANALYZE customer;
+SELECT pg_size_pretty(pg_relation_size('perf_customer_visible_count_cover'));
+SQL
+  fi
   export SPRING_APPLICATION_JSON
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}},"spring":{"data":{"redis":{"database":%d}}}}' "$index"
   export PERF_PGSS=false
@@ -135,7 +188,7 @@ for variant in "${ORDER[@]}"; do
     fi
   fi
   psql -X -d postgres -c "SELECT pg_size_pretty(pg_database_size('sairo_trial_${index}'))" > "$result/dbsize.txt" || true
-  if [[ ! -s "$result/mixed-http-timeline.csv" ]]; then
+  if (( code != 0 )) || [[ ! -s "$result/mixed-http-timeline.csv" ]]; then
     status=1
   fi
 done
