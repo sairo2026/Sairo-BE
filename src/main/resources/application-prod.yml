@@ -1,8 +1,14 @@
 spring:
   datasource:
-    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME}?sslmode=${DB_SSL_MODE:require}
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME}?sslmode=${DB_SSL_MODE:require}&logServerErrorDetail=false
     username: ${DB_APP_USERNAME}
     password: ${DB_APP_PASSWORD}
+
+  jpa:
+    properties:
+      # Application fault logs keep SQLSTATE and trace IDs without logging SQL values.
+      hibernate.jdbc.log.errors: false
+      hibernate.jdbc.log.warnings: false
 
   session:
     data:

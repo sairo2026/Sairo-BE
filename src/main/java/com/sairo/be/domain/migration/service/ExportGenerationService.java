@@ -3,6 +3,7 @@ package com.sairo.be.domain.migration.service;
 import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository;
 import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository.Row;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.support.LogMasking;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
@@ -68,7 +69,11 @@ public class ExportGenerationService {
     try {
       transactionTemplate.executeWithoutResult(status -> generateLocked(jobId));
     } catch (RuntimeException e) {
-      log.warn("내보내기 파일 생성에 실패했습니다. exportId={}", jobId, e);
+      log.warn(
+          "내보내기 파일 생성에 실패했습니다. exportId={} failureType={} sqlState={}",
+          jobId,
+          e.getClass().getSimpleName(),
+          LogMasking.sqlState(e));
       transactionTemplate.executeWithoutResult(
           status -> jobRepository.failPending(jobId, FAILURE_REASON, now()));
     }

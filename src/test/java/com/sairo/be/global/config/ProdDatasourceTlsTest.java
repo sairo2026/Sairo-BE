@@ -32,14 +32,21 @@ class ProdDatasourceTlsTest {
 
   @Test
   void 운영_DB_연결은_기본으로_TLS를_요구한다() throws IOException {
-    assertThat(environment("application-prod.yml", DB).getProperty("spring.datasource.url"))
-        .isEqualTo("jdbc:postgresql://db.example.internal:5432/sairo?sslmode=require");
+    StandardEnvironment prod = environment("application-prod.yml", DB);
+    assertThat(prod.getProperty("spring.datasource.url"))
+        .isEqualTo(
+            "jdbc:postgresql://db.example.internal:5432/sairo?sslmode=require&logServerErrorDetail=false");
+    assertThat(prod.getProperty("spring.jpa.properties.hibernate.jdbc.log.errors", Boolean.class))
+        .isFalse();
+    assertThat(prod.getProperty("spring.jpa.properties.hibernate.jdbc.log.warnings", Boolean.class))
+        .isFalse();
   }
 
   @Test
   void 마이그레이션_DB_연결도_기본으로_TLS를_요구한다() throws IOException {
     assertThat(environment("application-migrate.yml", DB).getProperty("spring.flyway.url"))
-        .isEqualTo("jdbc:postgresql://db.example.internal:5432/sairo?sslmode=require");
+        .isEqualTo(
+            "jdbc:postgresql://db.example.internal:5432/sairo?sslmode=require&logServerErrorDetail=false");
   }
 
   @Test
@@ -47,6 +54,6 @@ class ProdDatasourceTlsTest {
     Map<String, Object> overrides = new java.util.HashMap<>(DB);
     overrides.put("DB_SSL_MODE", "disable");
     assertThat(environment("application-migrate.yml", overrides).getProperty("spring.flyway.url"))
-        .endsWith("?sslmode=disable");
+        .endsWith("?sslmode=disable&logServerErrorDetail=false");
   }
 }
