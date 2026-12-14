@@ -118,7 +118,7 @@ for variant in "${ORDER[@]}"; do
   export PERF_RESULT_DIR="$result"
   export PERF_CUSTOMER_SLICE=false
   export PERF_CUSTOMER_POST_READ=false
-  if [[ "$dir" == "$HEAD_DIR" ]]; then
+  if [[ "$dir" == "$HEAD_DIR" || "${PERF_IDENTICAL_CUSTOMER_READ:-false}" == "true" ]]; then
     export PERF_CUSTOMER_SLICE=true
     if [[ "${PERF_MIXED_POST_IMPORT_ACTIONS:-0}" != "0" ]]; then
       export PERF_CUSTOMER_POST_READ=true
