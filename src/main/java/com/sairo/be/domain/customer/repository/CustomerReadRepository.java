@@ -29,14 +29,16 @@ public class CustomerReadRepository {
           + " l.primary_customer_id WHERE r.office_id = :officeId AND NOT EXISTS (SELECT 1 FROM"
           + " customer_merge_log p WHERE p.merged_customer_id = l.primary_customer_id) UNION ALL"
           + " SELECT cl.root_id, l.merged_customer_id FROM closure cl JOIN customer_merge_log l ON"
-          + " l.primary_customer_id = cl.member_id) ";
+          + " l.primary_customer_id = cl.member_id JOIN customer member ON member.id ="
+          + " l.merged_customer_id AND member.office_id = :officeId) ";
 
   private static final String CLOSURE_OF_IDS =
       "WITH RECURSIVE closure(root_id, member_id) AS (SELECT c.id, c.id FROM customer c WHERE"
           + " c.id IN (:ids) AND c.office_id = :officeId AND NOT EXISTS (SELECT 1 FROM"
           + " customer_merge_log l WHERE l.merged_customer_id = c.id) UNION ALL SELECT"
           + " cl.root_id, l.merged_customer_id FROM closure cl JOIN customer_merge_log l ON"
-          + " l.primary_customer_id = cl.member_id) ";
+          + " l.primary_customer_id = cl.member_id JOIN customer member ON member.id ="
+          + " l.merged_customer_id AND member.office_id = :officeId) ";
 
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
 
@@ -160,24 +162,27 @@ public class CustomerReadRepository {
       Long salePrice,
       Long monthlyRentAmount) {}
 
-  public long finalCustomerId(long customerId) {
-    long current = customerId;
-    for (int depth = 0; depth < 1000; depth++) {
-      Long next =
-          jdbcClient
-              .sql(
-                  "SELECT primary_customer_id FROM customer_merge_log WHERE merged_customer_id ="
-                      + " :id")
-              .param("id", current)
-              .query(Long.class)
-              .optional()
-              .orElse(null);
-      if (next == null) {
-        return current;
-      }
-      current = next;
-    }
-    throw new IllegalStateException("병합 이력이 순환합니다.");
+  public long finalCustomerId(long officeId, long customerId) {
+    return jdbcClient
+        .sql(
+            """
+            WITH RECURSIVE chain(id) AS (
+                SELECT c.id FROM customer c WHERE c.id = :id AND c.office_id = :officeId
+                UNION
+                SELECT target.id FROM chain
+                JOIN customer_merge_log edge ON edge.merged_customer_id = chain.id
+                JOIN customer target ON target.id = edge.primary_customer_id
+                    AND target.office_id = :officeId
+            )
+            SELECT id FROM chain
+            WHERE NOT EXISTS (
+                SELECT 1 FROM customer_merge_log edge WHERE edge.merged_customer_id = chain.id)
+            """)
+        .param("officeId", officeId)
+        .param("id", customerId)
+        .query(Long.class)
+        .optional()
+        .orElseThrow(() -> new IllegalStateException("사무소 내 최종 병합 고객을 확인할 수 없습니다."));
   }
 
   public boolean isMerged(long customerId) {
@@ -189,12 +194,21 @@ public class CustomerReadRepository {
             .single());
   }
 
-  public List<Long> mergedSet(long finalCustomerId) {
+  public List<Long> mergedSet(long officeId, long finalCustomerId) {
     return jdbcClient
         .sql(
-            "WITH RECURSIVE s(id) AS (SELECT CAST(:id AS bigint) UNION ALL SELECT"
-                + " l.merged_customer_id FROM customer_merge_log l JOIN s ON l.primary_customer_id"
-                + " = s.id) SELECT id FROM s ORDER BY id")
+            """
+            WITH RECURSIVE members(id) AS (
+                SELECT c.id FROM customer c WHERE c.id = :id AND c.office_id = :officeId
+                UNION
+                SELECT child.id FROM members
+                JOIN customer_merge_log edge ON edge.primary_customer_id = members.id
+                JOIN customer child ON child.id = edge.merged_customer_id
+                    AND child.office_id = :officeId
+            )
+            SELECT id FROM members ORDER BY id
+            """)
+        .param("officeId", officeId)
         .param("id", finalCustomerId)
         .query(Long.class)
         .list();

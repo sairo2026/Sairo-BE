@@ -36,6 +36,44 @@ class CustomerMergeIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 병합_이력의_사무소가_일치하는_상담만_상세와_상담_목록에서_조회된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long membership = owner.membership().getId();
+    long root = createCustomer(cookie, "대표 고객", null, membership);
+    long local = createCustomer(cookie, "같은 사무소 고객", null, membership);
+    long otherMembership = other.membership().getId();
+    long foreign = createCustomer(cookieOf(other), "별도 사무소 고객", null, otherMembership);
+    long localConsultation = consult(local, membership, "FIRST_INQUIRY");
+    consult(foreign, otherMembership, "FIRST_INQUIRY");
+    mockMvc
+        .perform(jsonPostAs(URL, mergeBody(root, local, 1, ""), cookie).header("If-Match", "1"))
+        .andExpect(status().isOk());
+    jdbcTemplate.update(
+        "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
+            + " executed_by_membership_id) VALUES (?, ?, ?)",
+        root,
+        foreign,
+        membership);
+
+    mockMvc
+        .perform(authedGet("/api/customers/" + root, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.consultations.length()").value(1))
+        .andExpect(jsonPath("$.consultations[0].consultationId").value(localConsultation));
+    mockMvc
+        .perform(authedGet("/api/customers/" + root + "/consultations", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].consultationId").value(localConsultation));
+    mockMvc
+        .perform(authedGet("/api/customers/" + foreign, cookieOf(other)))
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.mergedIntoCustomerId").doesNotExist());
+  }
+
+  @Test
   void 합쳐진_이름의_목록을_같은_순서와_정확한_건수로_다른_사무소와_분리한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

@@ -7,7 +7,6 @@ import com.sairo.be.domain.property.service.ManagingMemberDirectory;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
-import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -42,7 +41,7 @@ public class CustomerGuard {
 
   public Customer lockFinal(Long officeId, Long customerId) {
     find(officeId, customerId);
-    return lock(officeId, readRepository.finalCustomerId(customerId));
+    return lock(officeId, readRepository.finalCustomerId(officeId, customerId));
   }
 
   public void requireNotMerged(Long customerId) {
@@ -73,9 +72,5 @@ public class CustomerGuard {
       throw CustomerInput.invalid(
           field, FieldErrorCode.NOT_ALLOWED, "승인된 대표 또는 소속공인중개사만 지정할 수 있습니다.");
     }
-  }
-
-  public List<Long> mergedSet(Long finalCustomerId) {
-    return readRepository.mergedSet(finalCustomerId);
   }
 }
