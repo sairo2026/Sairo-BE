@@ -451,19 +451,21 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
     assertThatThrownBy(
             () ->
                 followup.confirmRequesterNotice(
-                    operator, request, "DUE_REQUESTER", "EMAIL", now, false))
+                    operator, request, "DUE_REQUESTER", "EMAIL", now, false, null, null, null))
         .isInstanceOf(BusinessException.class);
     var confirmed =
-        followup.confirmRequesterNotice(operator, request, "DUE_REQUESTER", "EMAIL", now, true);
+        followup.confirmRequesterNotice(
+            operator, request, "DUE_REQUESTER", "EMAIL", now, true, null, null, null);
     assertThat(confirmed.channel()).isEqualTo("EMAIL");
     assertThat(followup.pendingRequesterNoticeCount(now)).isEqualTo(1);
     assertThat(
-            followup.confirmRequesterNotice(operator, request, "DUE_REQUESTER", "EMAIL", now, true))
+            followup.confirmRequesterNotice(
+                operator, request, "DUE_REQUESTER", "EMAIL", now, true, null, null, null))
         .isEqualTo(confirmed);
     assertThatThrownBy(
             () ->
                 followup.confirmRequesterNotice(
-                    operator, request, "DUE_REQUESTER", "PHONE", now, true))
+                    operator, request, "DUE_REQUESTER", "PHONE", now, true, null, null, null))
         .isInstanceOf(BusinessException.class);
     Instant completedAt = now.minusSeconds(1);
     jdbcTemplate.update(
@@ -474,11 +476,19 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
     assertThatThrownBy(
             () ->
                 followup.confirmRequesterNotice(
-                    operator, request, "LATE_REQUESTER", "EMAIL", now, true))
+                    operator, request, "LATE_REQUESTER", "EMAIL", now, true, null, null, null))
         .isInstanceOf(BusinessException.class);
     var historical =
         followup.confirmRequesterNotice(
-            operator, request, "LATE_REQUESTER", "EMAIL", completedAt.minusSeconds(1), true);
+            operator,
+            request,
+            "LATE_REQUESTER",
+            "EMAIL",
+            completedAt.minusSeconds(1),
+            true,
+            null,
+            null,
+            null);
     assertThat(historical.notifiedAt()).isBefore(completedAt);
     deadlineScan.monitorRequesterNotices(now);
     assertThat(followup.pendingRequesterNoticeCount(now)).isZero();
@@ -488,6 +498,112 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
                 GuestIntakeDeadlineScanService.REQUESTER_NOTICE_JOB))
         .containsEntry("status", "SUCCESS")
         .containsEntry("error_code", null);
+  }
+
+  @Test
+  void earlierResultDeadlineQueuesVerifiedContactWithoutMovingOfficeReminders() throws Exception {
+    Links links = links();
+    String receipt = receiptOf(send(body("CUSTOMER", links.customerToken(), "ACCESS")));
+    long office = links.owner().office().getId();
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Instant received = now.minus(7, ChronoUnit.DAYS);
+    Instant converted = received.plus(2, ChronoUnit.HOURS);
+    Instant due = converted.plus(7, ChronoUnit.DAYS);
+    Instant extended = received.plus(12, ChronoUnit.DAYS);
+    long operator =
+        jdbcTemplate.queryForObject(
+            """
+        INSERT INTO operator_account
+          (kakao_provider_key, name, status, mfa_enabled, totp_secret_encrypted)
+        VALUES ('privacy-early-fixture', 'reviewer', 'ACTIVE', true, 'unused-fixture') RETURNING id
+        """,
+            Long.class);
+    long request =
+        jdbcTemplate.queryForObject(
+            """
+        INSERT INTO privacy_request
+            (office_id, request_type, identity_status, received_at, legal_basis, legal_due_at,
+             internal_due_at, request_scope, status, handler_type)
+        VALUES (?, 'ACCESS', 'VERIFIED', ?, 'test basis', ?, ?, 'private scope', 'FORWARDED', 'OFFICE')
+        RETURNING id
+        """,
+            Long.class,
+            office,
+            Timestamp.from(received),
+            Timestamp.from(due),
+            Timestamp.from(due));
+    jdbcTemplate.update(
+        """
+        UPDATE legal_guest_privacy_intake SET status = 'CONVERTED', verification_status = 'VERIFIED',
+            privacy_request_id = ?, received_at = ? WHERE receipt_hash = ?
+        """,
+        request,
+        Timestamp.from(received),
+        HmacSupport.sha256Hex(receipt));
+    jdbcTemplate.update(
+        """
+        INSERT INTO privacy_request_event
+          (privacy_request_id, actor_operator_id, event_type, new_status, action_detail, occurred_at)
+        VALUES (?, ?, 'RECEIVED', 'RECEIVED', 'conversion', ?),
+               (?, ?, 'FORWARD', 'FORWARDED', 'forward', ?)
+        """,
+        request,
+        operator,
+        Timestamp.from(converted),
+        request,
+        operator,
+        Timestamp.from(received.plus(3, ChronoUnit.DAYS)));
+    assertThat(followup.runDue(now)).isEqualTo(2);
+    assertThat(followup.runDue(now)).isZero();
+    var queue = followup.pendingRequesterNotices(com.sairo.be.global.support.PageQuery.of(0, 25));
+    assertThat(queue.items())
+        .singleElement()
+        .satisfies(
+            item -> {
+              assertThat(item.action()).isEqualTo("RESULT_DUE_REQUESTER");
+              assertThat(item.scheduledAt()).isEqualTo(due.minus(1, ChronoUnit.DAYS));
+              assertThat(item.resultDueAt()).isEqualTo(due);
+              assertThat(item.verifiedChannel()).isEqualTo("EMAIL");
+            });
+    assertThatThrownBy(
+            () ->
+                followup.confirmRequesterNotice(
+                    operator,
+                    request,
+                    "RESULT_DUE_REQUESTER",
+                    "EMAIL",
+                    now,
+                    true,
+                    "EXTENSION",
+                    "RECORD_COLLECTION",
+                    due))
+        .isInstanceOf(BusinessException.class);
+    var confirmed =
+        followup.confirmRequesterNotice(
+            operator,
+            request,
+            "RESULT_DUE_REQUESTER",
+            "EMAIL",
+            now,
+            true,
+            "EXTENSION",
+            "RECORD_COLLECTION",
+            extended);
+    assertThat(confirmed.notifiedAt()).isBeforeOrEqualTo(due);
+    assertThat(confirmed.extendedDueAt()).isEqualTo(extended);
+    assertThat(followup.runDue(received.plus(10, ChronoUnit.DAYS))).isEqualTo(4);
+    assertThat(followup.pendingRequesterNoticeCount(received.plus(10, ChronoUnit.DAYS)))
+        .isEqualTo(1);
+    assertThat(followup.pendingRequesterNoticeCount(extended)).isEqualTo(2);
+    assertThat(
+            jdbcTemplate
+                .queryForObject(
+                    "SELECT scheduled_at FROM guest_privacy_followup WHERE privacy_request_id = ?"
+                        + " AND action = 'FINAL_OWNER'",
+                    Timestamp.class,
+                    request)
+                .toInstant())
+        .isEqualTo(received.plus(8, ChronoUnit.DAYS));
   }
 
   @Test

@@ -128,7 +128,10 @@ public class OpsPrivacyOpsController {
         action,
         confirmation.channel(),
         confirmation.notifiedAt().toInstant(),
-        confirmation.verifiedChannel());
+        confirmation.verifiedChannel(),
+        confirmation.noticeOutcome(),
+        confirmation.delayReason(),
+        confirmation.extendedDueAt() == null ? null : confirmation.extendedDueAt().toInstant());
   }
 
   @Operation(

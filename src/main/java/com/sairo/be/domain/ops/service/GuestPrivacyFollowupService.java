@@ -1,5 +1,6 @@
 package com.sairo.be.domain.ops.service;
 
+import com.sairo.be.domain.legal.repository.GuestPrivacyDeadlineSql;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.NotificationPublisher;
@@ -8,10 +9,12 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Objects;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -24,17 +27,8 @@ public class GuestPrivacyFollowupService {
   private static final int BATCH_SIZE = 100;
   private static final String UNCONFIRMED_REQUESTER_NOTICE =
       """
-      FROM guest_privacy_followup f
-      JOIN legal_guest_privacy_intake i ON i.id = f.intake_id
-           AND i.office_id = f.office_id AND i.privacy_request_id = f.privacy_request_id
-      JOIN privacy_request r ON r.id = f.privacy_request_id AND r.office_id = f.office_id
-      WHERE f.action IN ('LATE_REQUESTER', 'DUE_REQUESTER')
-        AND f.scheduled_at <= :now AND i.status = 'CONVERTED'
-        AND i.verification_status = 'VERIFIED' AND i.contact_encrypted IS NOT NULL
-        AND r.status IN ('RECEIVED', 'FORWARDED', 'WAITING_FOR_INFO', 'REVIEWING')
-        AND NOT EXISTS (
-          SELECT 1 FROM guest_privacy_notice_confirmation c
-          WHERE c.intake_id = f.intake_id AND c.action = f.action)
+      FROM guest_privacy_unconfirmed_notice
+      WHERE scheduled_at <= :now AND (suppress_until IS NULL OR suppress_until <= :now)
       """;
 
   private final JdbcClient jdbc;
@@ -59,9 +53,9 @@ public class GuestPrivacyFollowupService {
     Instant now = clock.instant();
     var items =
         jdbc.sql(
-                "SELECT f.privacy_request_id, f.action, f.scheduled_at, i.contact_channel "
+                "SELECT privacy_request_id, action, scheduled_at, result_due_at, contact_channel "
                     + UNCONFIRMED_REQUESTER_NOTICE
-                    + " ORDER BY f.scheduled_at, f.intake_id, f.action LIMIT :size OFFSET :offset")
+                    + " ORDER BY scheduled_at, intake_id, action LIMIT :size OFFSET :offset")
             .param("now", Timestamp.from(now))
             .param("size", page.size())
             .param("offset", (long) page.page() * page.size())
@@ -71,6 +65,7 @@ public class GuestPrivacyFollowupService {
                         rs.getLong("privacy_request_id"),
                         rs.getString("action"),
                         rs.getTimestamp("scheduled_at").toInstant(),
+                        optionalInstant(rs.getTimestamp("result_due_at")),
                         rs.getString("contact_channel")))
             .list();
     return PageResponse.of(items, page.page(), page.size(), pendingRequesterNoticeCount(now));
@@ -88,19 +83,24 @@ public class GuestPrivacyFollowupService {
   }
 
   public record PendingRequesterNotice(
-      long requestId, String action, Instant scheduledAt, String verifiedChannel) {}
+      long requestId,
+      String action,
+      Instant scheduledAt,
+      Instant resultDueAt,
+      String verifiedChannel) {}
 
   @Transactional(readOnly = true)
   public List<RequesterNotice> requesterNotices(long requestId) {
     requireEnabled();
     return jdbc.sql(
             """
-            SELECT f.action, f.scheduled_at, c.channel, c.notified_at, c.recorded_at
+            SELECT f.action, f.scheduled_at, f.result_due_at, c.channel, c.notified_at,
+                   c.recorded_at, c.notice_outcome, c.delay_reason, c.extended_due_at
               FROM guest_privacy_followup f
               LEFT JOIN guest_privacy_notice_confirmation c
                 ON c.intake_id = f.intake_id AND c.action = f.action
              WHERE f.privacy_request_id = :request
-               AND f.action IN ('LATE_REQUESTER','DUE_REQUESTER')
+               AND f.action IN ('LATE_REQUESTER','DUE_REQUESTER','RESULT_DUE_REQUESTER')
              ORDER BY f.scheduled_at, f.action
             """)
         .param("request", requestId)
@@ -111,7 +111,11 @@ public class GuestPrivacyFollowupService {
                     rs.getTimestamp("scheduled_at").toInstant(),
                     rs.getString("channel"),
                     optionalInstant(rs.getTimestamp("notified_at")),
-                    optionalInstant(rs.getTimestamp("recorded_at"))))
+                    optionalInstant(rs.getTimestamp("recorded_at")),
+                    optionalInstant(rs.getTimestamp("result_due_at")),
+                    rs.getString("notice_outcome"),
+                    rs.getString("delay_reason"),
+                    optionalInstant(rs.getTimestamp("extended_due_at"))))
         .list();
   }
 
@@ -122,20 +126,23 @@ public class GuestPrivacyFollowupService {
       String action,
       String channel,
       Instant notifiedAt,
-      boolean verifiedChannel) {
+      boolean verifiedChannel,
+      String noticeOutcome,
+      String delayReason,
+      Instant extendedDueAt) {
     requireEnabled();
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     Instant reported = notifiedAt.truncatedTo(ChronoUnit.MICROS);
     if (!verifiedChannel
         || !List.of("EMAIL", "PHONE").contains(channel)
         || reported.isAfter(now)
-        || !List.of("LATE_REQUESTER", "DUE_REQUESTER").contains(action)) {
+        || !List.of("LATE_REQUESTER", "DUE_REQUESTER", "RESULT_DUE_REQUESTER").contains(action)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
     var eligible =
         jdbc.sql(
                 """
-            SELECT f.intake_id, f.scheduled_at, i.contact_channel, r.status, r.completed_at
+            SELECT f.intake_id, f.scheduled_at, f.result_due_at, i.contact_channel, r.status, r.completed_at
               FROM privacy_request r
               JOIN guest_privacy_followup f ON f.privacy_request_id = r.id AND f.office_id = r.office_id
               JOIN legal_guest_privacy_intake i ON i.id = f.intake_id
@@ -152,6 +159,7 @@ public class GuestPrivacyFollowupService {
                     new NoticeTarget(
                         rs.getLong("intake_id"),
                         rs.getTimestamp("scheduled_at").toInstant(),
+                        optionalInstant(rs.getTimestamp("result_due_at")),
                         rs.getString("contact_channel"),
                         rs.getString("status"),
                         optionalInstant(rs.getTimestamp("completed_at"))))
@@ -164,11 +172,15 @@ public class GuestPrivacyFollowupService {
         && (eligible.completedAt() == null || !reported.isBefore(eligible.completedAt()))) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    Instant extension = extendedDueAt == null ? null : extendedDueAt.truncatedTo(ChronoUnit.MICROS);
+    validateResultNotice(eligible.resultDueAt(), reported, noticeOutcome, delayReason, extension);
     jdbc.sql(
             """
             INSERT INTO guest_privacy_notice_confirmation
-                   (intake_id, action, operator_id, channel, notified_at, recorded_at)
-            VALUES (:intake, :action, :actor, :channel, :notified, :recorded)
+                   (intake_id, action, operator_id, channel, notified_at, recorded_at,
+                    notice_outcome, delay_reason, extended_due_at)
+            VALUES (:intake, :action, :actor, :channel, :notified, :recorded,
+                    :outcome, :reason, :extendedDueAt)
             ON CONFLICT (intake_id, action) DO NOTHING
             """)
         .param("intake", eligible.intakeId())
@@ -177,16 +189,47 @@ public class GuestPrivacyFollowupService {
         .param("channel", channel)
         .param("notified", Timestamp.from(reported))
         .param("recorded", Timestamp.from(now))
+        .param("outcome", noticeOutcome, Types.VARCHAR)
+        .param("reason", delayReason, Types.VARCHAR)
+        .param(
+            "extendedDueAt", extension == null ? null : Timestamp.from(extension), Types.TIMESTAMP)
         .update();
     var confirmed =
         requesterNotices(requestId).stream()
             .filter(item -> action.equals(item.action()))
             .findFirst()
             .orElseThrow();
-    if (!channel.equals(confirmed.channel()) || !reported.equals(confirmed.notifiedAt())) {
+    if (!channel.equals(confirmed.channel())
+        || !reported.equals(confirmed.notifiedAt())
+        || !Objects.equals(noticeOutcome, confirmed.noticeOutcome())
+        || !Objects.equals(delayReason, confirmed.delayReason())
+        || !Objects.equals(extension, confirmed.extendedDueAt())) {
       throw new BusinessException(ErrorCode.VERSION_CONFLICT);
     }
     return confirmed;
+  }
+
+  private static void validateResultNotice(
+      Instant resultDueAt, Instant reported, String outcome, String reason, Instant extension) {
+    if (resultDueAt == null) {
+      if (outcome != null || reason != null || extension != null) {
+        throw new BusinessException(ErrorCode.INVALID_REQUEST);
+      }
+      return;
+    }
+    boolean progress = "PROGRESS".equals(outcome) && extension == null;
+    boolean validExtension =
+        "EXTENSION".equals(outcome)
+            && extension != null
+            && extension.isAfter(resultDueAt)
+            && extension.isAfter(reported);
+    if ((!progress && !validExtension)
+        || reason == null
+        || !List.of(
+                "OFFICE_REVIEW", "RECORD_COLLECTION", "IDENTITY_VERIFICATION", "OTHER_DOCUMENTED")
+            .contains(reason)) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
   }
 
   private void requireEnabled() {
@@ -200,10 +243,23 @@ public class GuestPrivacyFollowupService {
   }
 
   public record RequesterNotice(
-      String action, Instant scheduledAt, String channel, Instant notifiedAt, Instant recordedAt) {}
+      String action,
+      Instant scheduledAt,
+      String channel,
+      Instant notifiedAt,
+      Instant recordedAt,
+      Instant resultDueAt,
+      String noticeOutcome,
+      String delayReason,
+      Instant extendedDueAt) {}
 
   private record NoticeTarget(
-      long intakeId, Instant scheduledAt, String channel, String status, Instant completedAt) {}
+      long intakeId,
+      Instant scheduledAt,
+      Instant resultDueAt,
+      String channel,
+      String status,
+      Instant completedAt) {}
 
   @Transactional
   public int runDue(Instant now) {
@@ -214,7 +270,9 @@ public class GuestPrivacyFollowupService {
         jdbc.sql(
                 """
                 SELECT i.id, i.office_id, i.request_type, i.received_at, r.id AS request_id,
-                       phase.action, phase.due_at
+                       phase.action, phase.due_at,
+                       CASE WHEN phase.action = 'RESULT_DUE_REQUESTER'
+                            THEN result.due_at END AS result_due_at
                 FROM privacy_request r
                 JOIN legal_guest_privacy_intake i ON i.privacy_request_id = r.id
                      AND i.office_id = r.office_id AND i.status = 'CONVERTED'
@@ -224,18 +282,27 @@ public class GuestPrivacyFollowupService {
                   FROM privacy_request_event e
                   WHERE e.privacy_request_id = r.id AND e.event_type = 'FORWARD'
                 ) forwarded ON TRUE
+                CROSS JOIN LATERAL (SELECT %s AS converted_at) formal
+                CROSS JOIN LATERAL (
+                    SELECT least(i.received_at + interval '240 hours',
+                                 formal.converted_at + interval '168 hours') AS due_at
+                ) result
                 CROSS JOIN LATERAL (
                     VALUES ('FORWARD_OWNER', forwarded.at),
                            ('LATE_OWNER', forwarded.at + interval '120 hours'),
                            ('FINAL_OWNER', i.received_at + interval '192 hours'),
                            ('LATE_REQUESTER', forwarded.at + interval '120 hours'),
-                           ('DUE_REQUESTER', i.received_at + interval '240 hours')
+                           ('DUE_REQUESTER', i.received_at + interval '240 hours'),
+                           ('RESULT_DUE_REQUESTER',
+                               greatest(formal.converted_at, result.due_at - interval '24 hours'))
                 ) phase(action, due_at)
                 WHERE r.handler_type = 'OFFICE'
                   AND r.status IN ('RECEIVED', 'FORWARDED', 'WAITING_FOR_INFO', 'REVIEWING')
                   AND phase.due_at <= :now
                   AND (phase.action <> 'FINAL_OWNER' OR forwarded.at IS NOT NULL)
-                  AND (phase.action IN ('LATE_REQUESTER','DUE_REQUESTER')
+                  AND (phase.action <> 'RESULT_DUE_REQUESTER'
+                       OR formal.converted_at IS NOT NULL)
+                  AND (phase.action IN ('LATE_REQUESTER','DUE_REQUESTER','RESULT_DUE_REQUESTER')
                        OR EXISTS (
                          SELECT FROM office_membership m JOIN app_user u ON u.id = m.user_id
                          JOIN office o ON o.id = m.office_id
@@ -247,7 +314,8 @@ public class GuestPrivacyFollowupService {
                 ORDER BY phase.due_at, i.id, phase.action
                 LIMIT :limit
                 FOR UPDATE OF r SKIP LOCKED
-                """)
+                """
+                    .formatted(GuestPrivacyDeadlineSql.FOLLOWUP_CONVERTED_AT))
             .param("now", Timestamp.from(now))
             .param("limit", BATCH_SIZE)
             .query(
@@ -259,7 +327,8 @@ public class GuestPrivacyFollowupService {
                         rs.getString("request_type"),
                         rs.getTimestamp("received_at").toInstant(),
                         Action.valueOf(rs.getString("action")),
-                        rs.getTimestamp("due_at").toInstant()))
+                        rs.getTimestamp("due_at").toInstant(),
+                        optionalInstant(rs.getTimestamp("result_due_at"))))
             .list();
     int recorded = 0;
     for (Due item : due) {
@@ -328,8 +397,8 @@ public class GuestPrivacyFollowupService {
             """
             INSERT INTO guest_privacy_followup
               (intake_id, privacy_request_id, office_id, action, scheduled_at, recorded_at,
-               notified_owner_count)
-            VALUES (:intake, :request, :office, :action, :scheduled, :recorded, :ownerCount)
+               notified_owner_count, result_due_at)
+            VALUES (:intake, :request, :office, :action, :scheduled, :recorded, :ownerCount, :resultDueAt)
             """)
         .param("intake", item.intakeId())
         .param("request", item.requestId())
@@ -338,6 +407,10 @@ public class GuestPrivacyFollowupService {
         .param("scheduled", Timestamp.from(item.dueAt()))
         .param("recorded", Timestamp.from(now))
         .param("ownerCount", recipients)
+        .param(
+            "resultDueAt",
+            item.resultDueAt() == null ? null : Timestamp.from(item.resultDueAt()),
+            Types.TIMESTAMP)
         .update();
   }
 
@@ -346,7 +419,8 @@ public class GuestPrivacyFollowupService {
     LATE_OWNER,
     FINAL_OWNER,
     LATE_REQUESTER,
-    DUE_REQUESTER;
+    DUE_REQUESTER,
+    RESULT_DUE_REQUESTER;
 
     boolean ownerNotice() {
       return this == FORWARD_OWNER || this == LATE_OWNER || this == FINAL_OWNER;
@@ -360,5 +434,6 @@ public class GuestPrivacyFollowupService {
       String requestType,
       Instant receivedAt,
       Action action,
-      Instant dueAt) {}
+      Instant dueAt,
+      Instant resultDueAt) {}
 }

@@ -18,7 +18,11 @@ public final class OpsPrivacyOpsRequests {
   public record RequesterNoticeConfirmation(
       @NotNull @Pattern(regexp = "EMAIL|PHONE") String channel,
       @NotNull OffsetDateTime notifiedAt,
-      boolean verifiedChannel) {}
+      boolean verifiedChannel,
+      @Pattern(regexp = "PROGRESS|EXTENSION") String noticeOutcome,
+      @Pattern(regexp = "OFFICE_REVIEW|RECORD_COLLECTION|IDENTITY_VERIFICATION|OTHER_DOCUMENTED")
+          String delayReason,
+      OffsetDateTime extendedDueAt) {}
 
   @Schema(description = "개인정보 권리 요청 처리 단계 기록")
   public record PrivacyRequestProcessRequest(
@@ -26,7 +30,8 @@ public final class OpsPrivacyOpsRequests {
               description =
                   "FORWARD, REQUEST_COOPERATION, REQUEST_SUPPLEMENT, APPROVE, RESTRICT, EXECUTE,"
                       + " REJECT, COMPLETE")
-          @NotNull @Pattern(
+          @NotNull
+          @Pattern(
               regexp =
                   "FORWARD|REQUEST_COOPERATION|REQUEST_SUPPLEMENT|APPROVE|RESTRICT|EXECUTE|REJECT|COMPLETE")
           String action,
@@ -36,7 +41,8 @@ public final class OpsPrivacyOpsRequests {
       @Schema(description = "실행 결과와 완료 증빙 위치. COMPLETE이면 필수") @PlainText(min = 0, max = 500)
           String evidenceReference,
       @Schema(description = "요청자 본인확인 결과 기록(선택). VERIFIED 또는 FAILED")
-          @Pattern(regexp = "VERIFIED|FAILED") String identityStatus) {}
+          @Pattern(regexp = "VERIFIED|FAILED")
+          String identityStatus) {}
 
   @Schema(description = "반환권한자 변경")
   public record ReturnGrantTransferRequest(
@@ -69,7 +75,8 @@ public final class OpsPrivacyOpsRequests {
       @Schema(description = "운영 저장소 결과") @Pattern(regexp = STORAGE_RESULT) String storageResult,
       @Schema(description = "검색 색인 결과") @Pattern(regexp = STORAGE_RESULT) String searchIndexResult,
       @Schema(description = "파일 결과") @Pattern(regexp = STORAGE_RESULT) String fileResult,
-      @Schema(description = "임시 내보내기 결과") @Pattern(regexp = STORAGE_RESULT) String temporaryExportResult,
+      @Schema(description = "임시 내보내기 결과") @Pattern(regexp = STORAGE_RESULT)
+          String temporaryExportResult,
       @Schema(description = "백업 만료 시각(선택)") OffsetDateTime backupExpiresAt,
       @Schema(description = "검증 증빙") @PlainText(max = 1000) String evidence) {}
 
