@@ -7,4 +7,8 @@ SELECT has_column_privilege('sairo_operator_runtime','public.billing_withdrawal_
    AND has_column_privilege('sairo_member_runtime','public.billing_withdrawal_original','purged_at','UPDATE')
    AND NOT has_column_privilege('sairo_member_runtime','public.billing_withdrawal_original','refund_id','SELECT')
    AND NOT has_column_privilege('sairo_member_runtime','public.billing_withdrawal_original','revoked_at','UPDATE')
-   AND NOT has_table_privilege('sairo_member_runtime','public.billing_withdrawal_original_review','SELECT');
+   AND NOT has_table_privilege('sairo_member_runtime','public.billing_withdrawal_original_review','SELECT')
+   AND has_table_privilege('sairo_operator_runtime','public.billing_withdrawal_retention_schedule','SELECT')
+   AND NOT has_table_privilege('sairo_operator_runtime','public.billing_withdrawal_retention_schedule','INSERT,UPDATE')
+   AND NOT has_table_privilege('sairo_member_runtime','public.billing_withdrawal_retention_schedule','SELECT')
+   AND has_table_privilege('sairo_member_runtime','public.billing_withdrawal_operational_closed','SELECT');

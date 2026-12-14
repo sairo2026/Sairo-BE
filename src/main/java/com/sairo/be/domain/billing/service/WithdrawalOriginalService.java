@@ -7,7 +7,9 @@ import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository;
 import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.HoldReason;
 import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Kind;
 import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Original;
+import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.RetentionBasis;
 import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.RetentionClass;
+import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Schedule;
 import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Sealed;
 import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Source;
 import com.sairo.be.global.error.BusinessException;
@@ -28,6 +30,8 @@ import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,16 +49,26 @@ public class WithdrawalOriginalService {
   private final TextCipher cipher;
   private final Clock clock;
   private final boolean enabled;
+  private final boolean syntheticSchedules;
 
   public WithdrawalOriginalService(
       WithdrawalOriginalRepository store,
       @Qualifier("withdrawalOriginalCipher") TextCipher cipher,
       Clock clock,
+      Environment environment,
       @Value("${sairo.billing.withdrawal-originals.enabled:false}") boolean enabled) {
     this.store = store;
     this.cipher = cipher;
     this.clock = clock;
     this.enabled = enabled;
+    boolean syntheticSchedules =
+        environment.getProperty(
+            "sairo.billing.withdrawal-originals.synthetic-schedules", Boolean.class, false);
+    if (syntheticSchedules && environment.acceptsProfiles(Profiles.of("prod"))) {
+      throw new IllegalStateException(
+          "Synthetic withdrawal retention schedules are disabled in production");
+    }
+    this.syntheticSchedules = syntheticSchedules;
   }
 
   public record Registration(
@@ -62,7 +76,8 @@ public class WithdrawalOriginalService {
       Instant occurredAt,
       String sourceExtract,
       RetentionClass retentionClass,
-      Instant businessRetentionDueAt,
+      UUID retentionScheduleId,
+      Instant documentedBasisUntil,
       boolean minimizationConfirmed) {}
 
   public record OriginalContent(Original original, String sourceExtract) {}
@@ -94,8 +109,26 @@ public class WithdrawalOriginalService {
     if (occurredAt.isAfter(now)) {
       throw invalid();
     }
+    Instant documentedBasisUntil =
+        request.documentedBasisUntil() == null
+            ? null
+            : request.documentedBasisUntil().truncatedTo(ChronoUnit.MICROS);
+    if (request.source().kind() == Kind.RETENTION_BASIS) {
+      if (request.retentionClass() != RetentionClass.OPERATIONAL_SHORT
+          || documentedBasisUntil == null
+          || !documentedBasisUntil.isAfter(occurredAt)) {
+        throw invalid();
+      }
+    } else if (documentedBasisUntil != null) {
+      throw invalid();
+    }
+    Schedule schedule = approvedSchedule(refund.getId(), request, occurredAt);
     Instant retentionDue =
-        retentionDueAt(occurredAt, request.retentionClass(), request.businessRetentionDueAt());
+        retentionDueAt(refund.getId(), occurredAt, request.retentionClass(), schedule);
+    if (!retentionDue.isAfter(now)) {
+      throw invalid();
+    }
+    RetentionBasis basis = schedule == null ? null : schedule.basis();
     var original =
         new Original(
             UUID.randomUUID(),
@@ -106,13 +139,32 @@ public class WithdrawalOriginalService {
             actor,
             HmacSupport.sha256Hex(extract),
             request.retentionClass(),
-            retentionDue);
+            retentionDue,
+            basis,
+            schedule == null ? null : schedule.basisOriginalId(),
+            schedule == null ? null : schedule.id(),
+            documentedBasisUntil);
     return store.insert(refund.getId(), original, cipher.encrypt(extract));
   }
 
   public PageResponse<Original> list(long refundId, PageQuery page) {
     requireEnabled();
     return store.list(refundId, clock.instant(), page);
+  }
+
+  public List<Schedule> schedules(long refundId) {
+    requireEnabled();
+    return store.approvedSchedules(refundId, syntheticSchedules);
+  }
+
+  public String retentionAuditDetail(long refundId, Original original) {
+    String detail = "original=" + original.id() + ",retention=" + original.retentionClass();
+    if (original.retentionScheduleId() == null) {
+      return detail;
+    }
+    Schedule schedule =
+        store.approvedSchedule(refundId, original.retentionScheduleId()).orElseThrow();
+    return detail + ",basis=" + schedule.basis() + ",policy=" + schedule.policyVersion();
   }
 
   public OriginalContent read(long refundId, UUID originalId) {
@@ -235,19 +287,40 @@ public class WithdrawalOriginalService {
             .collect(java.util.stream.Collectors.joining("\n")));
   }
 
-  private static Instant retentionDueAt(
-      Instant occurredAt, RetentionClass retention, Instant businessDue) {
-    if (retention == RetentionClass.BUSINESS_DOCUMENTED) {
-      if (businessDue == null || !businessDue.isAfter(occurredAt)) {
+  private Schedule approvedSchedule(long refundId, Registration request, Instant occurredAt) {
+    if (request.retentionClass() != RetentionClass.BUSINESS_DOCUMENTED) {
+      if (request.retentionScheduleId() != null) {
         throw invalid();
       }
-      return businessDue.truncatedTo(ChronoUnit.MICROS);
+      return null;
     }
-    if (businessDue != null) {
+    if (request.retentionScheduleId() == null) {
       throw invalid();
     }
-    int years = retention == RetentionClass.TRANSACTION ? 5 : 3;
-    return TimeRules.toDisplayOffset(occurredAt).plusYears(years).toInstant();
+    return store
+        .approvedSchedule(refundId, request.retentionScheduleId())
+        .filter(schedule -> schedule.anchorAt().equals(occurredAt))
+        .filter(schedule -> !schedule.syntheticOnly() || syntheticSchedules)
+        .orElseThrow(WithdrawalOriginalService::invalid);
+  }
+
+  private Instant retentionDueAt(
+      long refundId, Instant occurredAt, RetentionClass retention, Schedule schedule) {
+    var anchor = TimeRules.toDisplayOffset(occurredAt);
+    return switch (retention) {
+      case TRANSACTION -> anchor.plusYears(5).toInstant();
+      case COMPLAINT -> anchor.plusYears(3).toInstant();
+      case OPERATIONAL_SHORT -> anchor.plusDays(30).toInstant();
+      case BUSINESS_DOCUMENTED -> {
+        OriginalContent provedBasis = read(refundId, schedule.basisOriginalId());
+        if (provedBasis.original().kind() != Kind.RETENTION_BASIS) {
+          throw invalid();
+        }
+        Instant policyCap = anchor.plusDays(schedule.maximumDays()).toInstant();
+        Instant documentedCap = provedBasis.original().documentedBasisUntil();
+        yield documentedCap.isBefore(policyCap) ? documentedCap : policyCap;
+      }
+    };
   }
 
   private static boolean isMinimizedExtract(Registration request) {

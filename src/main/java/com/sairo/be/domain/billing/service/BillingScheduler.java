@@ -62,7 +62,7 @@ public class BillingScheduler {
     }
   }
 
-  @Scheduled(cron = "0 40 4 * * *", zone = "Asia/Seoul")
+  @Scheduled(fixedDelayString = "PT5M", initialDelayString = "PT1M")
   @SchedulerLock(name = "withdrawal-original-retention", lockAtMostFor = "PT20M")
   public void purgeWithdrawalOriginals() {
     int total = 0;
@@ -71,7 +71,9 @@ public class BillingScheduler {
       batch = withdrawalOriginals.purgeDue(clock.instant());
       total += batch;
     } while (batch == 100 && total < 1000);
-    log.info("WITHDRAWAL_ORIGINAL_RETENTION purged={}", total);
+    if (total > 0) {
+      log.info("WITHDRAWAL_ORIGINAL_RETENTION purged={}", total);
+    }
   }
 
   /** 거래 대사 경보 점검이다. 점검이 실패해도 청구 주기 자체는 영향받지 않게 로그만 남긴다. */

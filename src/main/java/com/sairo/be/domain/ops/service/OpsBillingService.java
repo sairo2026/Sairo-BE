@@ -11,6 +11,7 @@ import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Decision
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determination;
 import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.HoldReason;
 import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Original;
+import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Schedule;
 import com.sairo.be.domain.billing.service.RefundProcessingService;
 import com.sairo.be.domain.billing.service.RefundProcessingService.ManualResolution;
 import com.sairo.be.domain.billing.service.RefundProcessingService.PgCheckDecision;
@@ -337,7 +338,13 @@ public class OpsBillingService {
     var refund = refunds.lockLegalWithdrawalForReview(refundId);
     requireAssignedWithdrawalOperator(refundId, operator);
     Original original = withdrawalOriginals.attach(refund, operator, registration);
-    withdrawalAudit(operator, refundId, "WITHDRAWAL_ORIGINAL_ATTACHED", original.id());
+    auditLog.insert(
+        operator,
+        "WITHDRAWAL_ORIGINAL_ATTACHED",
+        "REFUND_REQUEST",
+        refundId,
+        withdrawalOriginals.retentionAuditDetail(refundId, original),
+        clock.instant());
     return original;
   }
 
@@ -347,6 +354,14 @@ public class OpsBillingService {
     requireBillingStepUp(operator, session);
     requireLegalWithdrawal(refundId);
     return withdrawalOriginals.list(refundId, page);
+  }
+
+  @Transactional(readOnly = true)
+  public List<Schedule> withdrawalRetentionSchedules(
+      long operator, long refundId, HttpSession session) {
+    requireBillingStepUp(operator, session);
+    requireLegalWithdrawal(refundId);
+    return withdrawalOriginals.schedules(refundId);
   }
 
   @Transactional

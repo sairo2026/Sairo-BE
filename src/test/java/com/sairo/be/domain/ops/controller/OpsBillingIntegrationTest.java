@@ -36,7 +36,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 
 @IntegrationTest
-@TestPropertySource(properties = "sairo.billing.withdrawal-originals.enabled=true")
+@TestPropertySource(
+    properties = {
+      "sairo.billing.withdrawal-originals.enabled=true",
+      "sairo.billing.withdrawal-originals.synthetic-schedules=true"
+    })
 class OpsBillingIntegrationTest extends OpsConsoleTestBase {
 
   private static final String INVOICES = "/api/ops/billing/invoices";
@@ -168,6 +172,83 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
     }
     assertError(
         mockMvc.perform(get(INVOICES).cookie(memberSession(owner))), ErrorCode.UNAUTHENTICATED);
+  }
+
+  @Test
+  void businessEvidenceUsesTheApprovedCaseScheduleAndActualEventDate() throws Exception {
+    long refundId = refund(invoice("PAID", 33_000), "LEGAL_WITHDRAWAL", "USER_REQUEST", null);
+    long other = refund(invoice("PAID", 33_000), "LEGAL_WITHDRAWAL", "USER_REQUEST", null);
+    String route = REFUNDS + "/" + refundId + "/legal-withdrawal";
+    String otherRoute = REFUNDS + "/" + other + "/legal-withdrawal";
+    String assigned = "{\"assigneeOperatorId\":" + billing.id() + "}";
+    stepUp(billingSession);
+    post(route + "/assignment", assigned, billingSession).andExpect(status().isOk());
+    post(otherRoute + "/assignment", assigned, billingSession).andExpect(status().isOk());
+    Instant occurred =
+        TimeRules.startOfDisplayDay(TimeRules.displayDate(Instant.now()).minusDays(1));
+    Instant documentedUntil = occurred.plus(Duration.ofDays(12));
+    String basisRequest =
+        """
+        {"source":"BUSINESS_BASIS_SNAPSHOT","occurredAt":"%s","documentedBasisUntil":"%s",
+         "sourceExtract":"Synthetic restricted contract basis","retentionClass":"OPERATIONAL_SHORT",
+         "minimizationConfirmed":true}
+        """
+            .formatted(occurred, documentedUntil);
+    var basis =
+        AuthFlowSupport.json(
+            post(route + "/originals", basisRequest, billingSession)
+                .andExpect(status().isOk())
+                .andReturn());
+    UUID basisId = UUID.fromString(basis.get("id").asString());
+    UUID scheduleId = UUID.randomUUID();
+    String registration =
+        """
+        {"source":"SERVICE_AMOUNT_SNAPSHOT","occurredAt":"%s","sourceExtract":"Synthetic service snapshot",
+         "retentionClass":"BUSINESS_DOCUMENTED","retentionScheduleId":"%s","minimizationConfirmed":true}
+        """
+            .formatted(occurred, scheduleId);
+    assertError(
+        post(route + "/originals", registration, billingSession), ErrorCode.INVALID_REQUEST);
+    jdbcTemplate.update(
+        """
+        INSERT INTO billing_withdrawal_retention_schedule
+          (id, refund_id, policy_version, basis, anchor_at, maximum_days, basis_original_id,
+           approved_by, approved_at, synthetic_only)
+        VALUES (?, ?, 'SYNTHETIC_V1', 'BUSINESS_CONTRACT', ?, 5, ?, ?, now(), true)
+        """,
+        scheduleId,
+        refundId,
+        Timestamp.from(occurred),
+        basisId,
+        billing2.id());
+    assertError(
+        post(otherRoute + "/originals", registration, billingSession), ErrorCode.INVALID_REQUEST);
+    assertError(
+        post(
+            route + "/originals",
+            registration.replace(occurred.toString(), occurred.minusSeconds(1).toString()),
+            billingSession),
+        ErrorCode.INVALID_REQUEST);
+    var recorded =
+        AuthFlowSupport.json(
+            post(route + "/originals", registration, billingSession)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.retentionBasis").value("BUSINESS_CONTRACT"))
+                .andExpect(jsonPath("$.retentionBasisOriginalId").value(basisId.toString()))
+                .andReturn());
+    assertThat(Instant.parse(recorded.get("retentionDueAt").asString()))
+        .isEqualTo(occurred.plus(Duration.ofDays(5)));
+    List<String> audits =
+        jdbcTemplate.queryForList(
+            "SELECT detail FROM ops_audit_log WHERE target_id=? AND action_type='WITHDRAWAL_ORIGINAL_ATTACHED'",
+            String.class,
+            refundId);
+    assertThat(audits)
+        .anySatisfy(
+            detail ->
+                assertThat(detail)
+                    .contains("policy=SYNTHETIC_V1")
+                    .doesNotContain("Synthetic service snapshot"));
   }
 
   @Test

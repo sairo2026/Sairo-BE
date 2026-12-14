@@ -226,6 +226,9 @@ class OpenApiDocumentationTest {
           Map.entry(
               "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/originals/{originalId}/hold",
               Set.of("204")),
+          Map.entry(
+              "GET /api/ops/refund-requests/{refundId}/legal-withdrawal/originals/retention-schedules",
+              Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/review", Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/execute", Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/reopen", Set.of("200")),

@@ -2175,6 +2175,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                       "Synthetic receipt extract",
                       RetentionClass.TRANSACTION,
                       null,
+                      null,
                       true));
           var analysis =
               withdrawalOriginals.attach(
@@ -2186,6 +2187,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                       "Synthetic service calculation",
                       RetentionClass.TRANSACTION,
                       null,
+                      null,
                       true));
           var calendar =
               withdrawalOriginals.attach(
@@ -2196,6 +2198,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                       written,
                       "Synthetic calendar version",
                       RetentionClass.TRANSACTION,
+                      null,
                       null,
                       true));
           var determination =

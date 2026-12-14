@@ -3,6 +3,7 @@ package com.sairo.be.domain.ops.controller;
 import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.HoldReason;
 import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Original;
 import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.RetentionClass;
+import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Schedule;
 import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Source;
 import com.sairo.be.domain.billing.service.WithdrawalOriginalService.OriginalContent;
 import com.sairo.be.domain.billing.service.WithdrawalOriginalService.Registration;
@@ -55,7 +56,8 @@ public class OpsWithdrawalOriginalController {
       Instant occurredAt,
       @Size(max = 4096) String sourceExtract,
       @NotNull RetentionClass retentionClass,
-      Instant businessRetentionDueAt,
+      UUID retentionScheduleId,
+      Instant documentedBasisUntil,
       boolean minimizationConfirmed) {}
 
   public record ConfirmRequest(
@@ -82,7 +84,8 @@ public class OpsWithdrawalOriginalController {
                     body.occurredAt(),
                     body.sourceExtract(),
                     body.retentionClass(),
-                    body.businessRetentionDueAt(),
+                    body.retentionScheduleId(),
+                    body.documentedBasisUntil(),
                     body.minimizationConfirmed()),
                 session));
   }
@@ -100,6 +103,17 @@ public class OpsWithdrawalOriginalController {
         .body(
             service.withdrawalOriginals(
                 principal.operatorId(), refundId, PageQuery.of(page, size), session));
+  }
+
+  @Operation(summary = "Read approved retention schedules for one legal withdrawal case")
+  @GetMapping("/retention-schedules")
+  public ResponseEntity<List<Schedule>> retentionSchedules(
+      @PathVariable long refundId,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(service.withdrawalRetentionSchedules(principal.operatorId(), refundId, session));
   }
 
   @Operation(summary = "Open one case-scoped original after operator reauthentication")

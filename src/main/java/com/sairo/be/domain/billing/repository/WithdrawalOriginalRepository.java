@@ -9,6 +9,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.context.annotation.Profile;
@@ -21,7 +22,8 @@ public class WithdrawalOriginalRepository {
   public enum Kind {
     RECEIPT,
     DECISION,
-    CALENDAR
+    CALENDAR,
+    RETENTION_BASIS
   }
 
   public enum Source {
@@ -29,7 +31,8 @@ public class WithdrawalOriginalRepository {
     WRITTEN_EXTRACT(Kind.RECEIPT),
     SUPPORT_EXTRACT(Kind.RECEIPT),
     SERVICE_AMOUNT_SNAPSHOT(Kind.DECISION),
-    APPROVED_CALENDAR_VERSION(Kind.CALENDAR);
+    APPROVED_CALENDAR_VERSION(Kind.CALENDAR),
+    BUSINESS_BASIS_SNAPSHOT(Kind.RETENTION_BASIS);
 
     private final Kind kind;
 
@@ -45,7 +48,14 @@ public class WithdrawalOriginalRepository {
   public enum RetentionClass {
     TRANSACTION,
     COMPLAINT,
+    OPERATIONAL_SHORT,
     BUSINESS_DOCUMENTED
+  }
+
+  public enum RetentionBasis {
+    BUSINESS_CONTRACT,
+    BUSINESS_DISPUTE,
+    OTHER_OBLIGATION
   }
 
   public enum HoldReason {
@@ -62,14 +72,65 @@ public class WithdrawalOriginalRepository {
       long recordedBy,
       String digest,
       RetentionClass retentionClass,
-      Instant retentionDueAt) {}
+      Instant retentionDueAt,
+      RetentionBasis retentionBasis,
+      UUID retentionBasisOriginalId,
+      UUID retentionScheduleId,
+      Instant documentedBasisUntil) {}
 
   public record Sealed(Original original, String ciphertext) {}
+
+  public record Schedule(
+      UUID id,
+      RetentionBasis basis,
+      Instant anchorAt,
+      int maximumDays,
+      UUID basisOriginalId,
+      String policyVersion,
+      boolean syntheticOnly) {}
+
+  public Optional<Schedule> approvedSchedule(long refundId, UUID id) {
+    return jdbc.sql(
+            """
+        SELECT id, basis, anchor_at, maximum_days, basis_original_id, policy_version, synthetic_only
+        FROM billing_withdrawal_retention_schedule
+        WHERE refund_id = :refund AND id = :id
+        """)
+        .param("refund", refundId)
+        .param("id", id)
+        .query((rs, row) -> schedule(rs))
+        .optional();
+  }
 
   private final JdbcClient jdbc;
 
   public WithdrawalOriginalRepository(JdbcClient jdbc) {
     this.jdbc = jdbc;
+  }
+
+  public List<Schedule> approvedSchedules(long refundId, boolean includeSynthetic) {
+    return jdbc.sql(
+            """
+        SELECT id, basis, anchor_at, maximum_days, basis_original_id, policy_version, synthetic_only
+        FROM billing_withdrawal_retention_schedule
+        WHERE refund_id = :refund AND (:includeSynthetic OR synthetic_only=false)
+        ORDER BY approved_at DESC, id LIMIT 25
+        """)
+        .param("refund", refundId)
+        .param("includeSynthetic", includeSynthetic)
+        .query((rs, row) -> schedule(rs))
+        .list();
+  }
+
+  private static Schedule schedule(ResultSet rs) throws SQLException {
+    return new Schedule(
+        rs.getObject("id", UUID.class),
+        RetentionBasis.valueOf(rs.getString("basis")),
+        rs.getTimestamp("anchor_at").toInstant(),
+        rs.getInt("maximum_days"),
+        rs.getObject("basis_original_id", UUID.class),
+        rs.getString("policy_version"),
+        rs.getBoolean("synthetic_only"));
   }
 
   public Original insert(long refundId, Original original, String ciphertext) {
@@ -78,9 +139,10 @@ public class WithdrawalOriginalRepository {
                 """
         INSERT INTO billing_withdrawal_original
             (id, refund_id, kind, source, occurred_at, recorded_at, recorded_by, digest,
-             encrypted_original, retention_class, retention_due_at)
+             encrypted_original, retention_class, retention_due_at, retention_basis,
+             retention_basis_original_id, retention_schedule_id, documented_basis_until)
         VALUES (:id, :refund, :kind, :source, :occurred, :recorded, :actor, :digest,
-                :sealed, :retention, :retentionDue)
+                :sealed, :retention, :retentionDue, :basis, :basisId, :schedule, :basisUntil)
         ON CONFLICT (refund_id, kind, source, occurred_at, digest) DO NOTHING
         RETURNING id
         """)
@@ -95,6 +157,16 @@ public class WithdrawalOriginalRepository {
             .param("sealed", ciphertext)
             .param("retention", original.retentionClass().name())
             .param("retentionDue", Timestamp.from(original.retentionDueAt()))
+            .param(
+                "basis",
+                original.retentionBasis() == null ? null : original.retentionBasis().name())
+            .param("basisId", original.retentionBasisOriginalId())
+            .param("schedule", original.retentionScheduleId())
+            .param(
+                "basisUntil",
+                original.documentedBasisUntil() == null
+                    ? null
+                    : Timestamp.from(original.documentedBasisUntil()))
             .query(UUID.class)
             .optional();
     if (id.isPresent()) {
@@ -118,7 +190,14 @@ public class WithdrawalOriginalRepository {
         .filter(
             existing ->
                 existing.retentionClass() == original.retentionClass()
-                    && existing.retentionDueAt().equals(original.retentionDueAt()))
+                    && existing.retentionDueAt().equals(original.retentionDueAt())
+                    && existing.retentionBasis() == original.retentionBasis()
+                    && Objects.equals(
+                        existing.retentionBasisOriginalId(), original.retentionBasisOriginalId())
+                    && Objects.equals(
+                        existing.retentionScheduleId(), original.retentionScheduleId())
+                    && Objects.equals(
+                        existing.documentedBasisUntil(), original.documentedBasisUntil()))
         .orElseThrow(() -> new BusinessException(ErrorCode.VERSION_CONFLICT));
   }
 
@@ -132,7 +211,8 @@ public class WithdrawalOriginalRepository {
     List<Original> items =
         jdbc.sql(
                 "SELECT id, kind, source, occurred_at, recorded_at, recorded_by, digest,"
-                    + " retention_class, retention_due_at "
+                    + " retention_class, retention_due_at, retention_basis,"
+                    + " retention_basis_original_id, retention_schedule_id, documented_basis_until "
                     + filter
                     + " ORDER BY recorded_at DESC, id LIMIT :limit OFFSET :offset")
             .param("refund", refundId)
@@ -160,14 +240,23 @@ public class WithdrawalOriginalRepository {
         rs.getLong("recorded_by"),
         rs.getString("digest"),
         RetentionClass.valueOf(rs.getString("retention_class")),
-        rs.getTimestamp("retention_due_at").toInstant());
+        rs.getTimestamp("retention_due_at").toInstant(),
+        rs.getString("retention_basis") == null
+            ? null
+            : RetentionBasis.valueOf(rs.getString("retention_basis")),
+        rs.getObject("retention_basis_original_id", UUID.class),
+        rs.getObject("retention_schedule_id", UUID.class),
+        rs.getTimestamp("documented_basis_until") == null
+            ? null
+            : rs.getTimestamp("documented_basis_until").toInstant());
   }
 
   public Optional<Sealed> lockActive(long refundId, UUID id) {
     return jdbc.sql(
             """
         SELECT id, kind, source, occurred_at, recorded_at, recorded_by, digest,
-               encrypted_original, retention_class, retention_due_at
+               encrypted_original, retention_class, retention_due_at, retention_basis,
+               retention_basis_original_id, retention_schedule_id, documented_basis_until
         FROM billing_withdrawal_original
         WHERE refund_id = :refund AND id = :id AND revoked_at IS NULL AND purged_at IS NULL
         FOR UPDATE
@@ -236,9 +325,17 @@ public class WithdrawalOriginalRepository {
         jdbc.sql(
                 """
         SELECT original.id FROM billing_withdrawal_original original
-        WHERE original.purged_at IS NULL AND original.retention_due_at <= :now
+        WHERE original.purged_at IS NULL AND (original.retention_due_at <= :now
+          OR EXISTS (SELECT FROM billing_withdrawal_operational_closed WHERE id=original.id))
           AND NOT EXISTS (SELECT FROM billing_withdrawal_original_hold
             WHERE original_id = original.id AND hold_until > :now)
+          AND NOT EXISTS (
+            SELECT FROM billing_withdrawal_original dependent
+            WHERE dependent.retention_basis_original_id = original.id AND dependent.purged_at IS NULL
+              AND ((dependent.retention_due_at > :now AND NOT EXISTS (
+                  SELECT FROM billing_withdrawal_operational_closed WHERE id=dependent.id)) OR EXISTS (
+                SELECT FROM billing_withdrawal_original_hold
+                WHERE original_id = dependent.id AND hold_until > :now)))
         ORDER BY original.retention_due_at, original.id LIMIT 100 FOR UPDATE SKIP LOCKED
         """)
             .param("now", Timestamp.from(now))
@@ -255,6 +352,13 @@ public class WithdrawalOriginalRepository {
         WHERE original.id IN (:ids)
           AND NOT EXISTS (SELECT FROM billing_withdrawal_original_hold
             WHERE original_id = original.id AND hold_until > :now)
+          AND NOT EXISTS (
+            SELECT FROM billing_withdrawal_original dependent
+            WHERE dependent.retention_basis_original_id = original.id AND dependent.purged_at IS NULL
+              AND ((dependent.retention_due_at > :now AND NOT EXISTS (
+                  SELECT FROM billing_withdrawal_operational_closed WHERE id=dependent.id)) OR EXISTS (
+                SELECT FROM billing_withdrawal_original_hold
+                WHERE original_id = dependent.id AND hold_until > :now)))
         """)
         .param("ids", due)
         .param("now", Timestamp.from(now))
