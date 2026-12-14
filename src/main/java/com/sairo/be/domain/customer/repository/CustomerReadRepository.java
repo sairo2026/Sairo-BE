@@ -365,9 +365,11 @@ public class CustomerReadRepository {
         jdbcClient
             .sql(
                 closureWith(filter)
-                    + "SELECT count(*) FROM ("
-                    + keywordBranches(filter, params, "c.id")
-                    + ") hits")
+                    + "SELECT (SELECT count(*) FROM ("
+                    + directBranch(filter, params, "c.id")
+                    + ") direct_hits) + (SELECT count(*) FROM ("
+                    + mergedBranch(filter, params, "c.id")
+                    + ") merged_hits)")
             .params(params)
             .query(Long.class)
             .single();
@@ -399,28 +401,37 @@ public class CustomerReadRepository {
   }
 
   private String keywordBranches(ListFilter filter, Map<String, Object> params, String columns) {
-    String base = baseWhere(filter);
-    String direct = directKeyword(filter, params, "c", true);
-    String scanned = directKeyword(filter, params, "c", false);
-    String role = filter.role() == null ? "" : roleClause(filter.role());
+    return directBranch(filter, params, columns)
+        + " UNION ALL "
+        + mergedBranch(filter, params, columns);
+  }
+
+  private String directBranch(ListFilter filter, Map<String, Object> params, String columns) {
     return "SELECT "
         + columns
         + " FROM customer c"
-        + base
+        + baseWhere(filter)
         + " AND ("
-        + direct
+        + directKeyword(filter, params, "c", true)
         + ")"
-        + role
-        + " UNION ALL SELECT "
+        + roleOf(filter);
+  }
+
+  private String mergedBranch(ListFilter filter, Map<String, Object> params, String columns) {
+    return "SELECT "
         + columns
         + " FROM customer c"
-        + base
+        + baseWhere(filter)
         + " AND ("
-        + scanned
+        + directKeyword(filter, params, "c", false)
         + ") IS NOT TRUE AND c.id IN ("
         + mergedMemberRoots(filter, params)
         + ")"
-        + role;
+        + roleOf(filter);
+  }
+
+  private static String roleOf(ListFilter filter) {
+    return filter.role() == null ? "" : roleClause(filter.role());
   }
 
   private String mergedMemberRoots(ListFilter filter, Map<String, Object> params) {
@@ -454,9 +465,9 @@ public class CustomerReadRepository {
               + " :kwDigits";
     }
     String direct =
-        "lower(%s.name) LIKE :kw ESCAPE '\\' OR lower(coalesce(%s.phone, '')) LIKE :kw ESCAPE"
-            + " '\\'"
-            + phoneClause;
+        (phoneClause.isEmpty() ? "" : phoneClause.substring(" OR ".length()) + " OR ")
+            + "lower(coalesce(%s.phone, '')) LIKE :kw ESCAPE '\\' OR lower(%s.name) LIKE :kw"
+            + " ESCAPE '\\'";
     return direct.replace("%s", alias);
   }
 

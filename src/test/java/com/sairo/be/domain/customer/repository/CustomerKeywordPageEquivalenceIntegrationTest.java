@@ -65,6 +65,7 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
               String label = keyword + "/" + role + "/" + archivedOnly + "/" + sort + "/" + offset;
               assertThat(actual.total()).as(label).isEqualTo(expected.total());
               assertThat(actual.rows()).as(label).isEqualTo(expected.rows());
+              assertThat(sparse.countList(office, filter)).as(label).isEqualTo(expected.total());
               nonEmpty += expected.rows().isEmpty() ? 0 : 1;
               for (long edge :
                   List.of(expected.total() - 1, expected.total(), expected.total() + 1)) {
