@@ -55,10 +55,11 @@ public class EnterpriseLeadNotificationService {
       try {
         mailSender.send(
             new MailMessage(
-                notice.recipient(),
-                subject(notice.leadId()),
-                body(notice.leadId()),
-                notice.idempotencyKey()));
+                    notice.recipient(),
+                    subject(notice.leadId()),
+                    body(notice.leadId()),
+                    notice.idempotencyKey())
+                .withEventCode("ENTERPRISE_LEAD_RECEIVED"));
         jdbc.sql("UPDATE enterprise_lead_notification SET sent_at = now() WHERE lead_id = :leadId")
             .param("leadId", notice.leadId())
             .update();

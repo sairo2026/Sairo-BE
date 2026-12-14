@@ -258,6 +258,10 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/ops/import-support-requests/{requestId}/deliver", Set.of("200")),
           Map.entry("GET /api/ops/privacy-requests", Set.of("200")),
           Map.entry("GET /api/ops/privacy-requests/{requestId}", Set.of("200")),
+          Map.entry("GET /api/ops/privacy-requests/{requestId}/requester-notices", Set.of("200")),
+          Map.entry(
+              "POST /api/ops/privacy-requests/{requestId}/requester-notices/{action}",
+              Set.of("200")),
           Map.entry("POST /api/ops/privacy-requests/{requestId}/process", Set.of("200")),
           Map.entry("GET /api/ops/return-grants", Set.of("200")),
           Map.entry("GET /api/ops/archive-grants", Set.of("200")),
@@ -334,6 +338,7 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/support-inquiries/{inquiryId}/attachments", Set.of("201")),
           Map.entry(
               "GET /api/support-inquiries/{inquiryId}/attachments/{attachmentId}", Set.of("200")),
+          Map.entry("GET /api/enterprise-leads/notice", Set.of("200")),
           Map.entry("POST /api/enterprise-leads", Set.of("201")),
           Map.entry("GET /api/enterprise-leads/{leadId}", Set.of("200")),
           Map.entry("POST /api/enterprise-leads/{leadId}/quotes/{quoteId}/accept", Set.of("200")),
@@ -455,6 +460,9 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/properties/{propertyId}/access-approvals", Set.of("200")),
           Map.entry(
               "POST /api/properties/{propertyId}/access-approvals/{approvalId}/approver-property-link",
+              Set.of("201")),
+          Map.entry(
+              "POST /api/properties/{propertyId}/access-approvals/{approvalId}/approver-property-link/reissue",
               Set.of("201")),
           Map.entry(
               "GET /api/properties/{propertyId}/access-approvals/{approvalId}/approver-property-link",
@@ -592,6 +600,8 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/properties", Set.of("200")),
           Map.entry("POST /api/properties", Set.of("201")),
           Map.entry("GET /api/properties/duplicate-check", Set.of("200")),
+          Map.entry("POST /api/properties/duplicate-check", Set.of("200")),
+          Map.entry("POST /api/addresses/search", Set.of("200")),
           Map.entry("GET /api/properties/{propertyId}", Set.of("200")),
           Map.entry("PATCH /api/properties/{propertyId}", Set.of("200")),
           Map.entry("POST /api/properties/{propertyId}/photos", Set.of("201")),

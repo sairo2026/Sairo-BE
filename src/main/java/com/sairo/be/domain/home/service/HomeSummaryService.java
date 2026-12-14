@@ -22,6 +22,7 @@ import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -33,6 +34,9 @@ import org.springframework.transaction.annotation.Transactional;
 public class HomeSummaryService {
 
   /** 조율 상태 9개를 API 명세서 순서대로 모두 돌려준다. */
+  private static final Set<String> FINISHED_COORDINATIONS =
+      Set.of("VISIT_COMPLETED", "VISIT_INCOMPLETE", "CANCELLED");
+
   static final List<String> COORDINATION_STATUSES =
       List.of(
           "TIME_COLLECTING",
@@ -113,6 +117,11 @@ public class HomeSummaryService {
             .toList();
 
     Map<String, Long> counts = repository.coordinationStatusCounts(officeId, scope);
+    long activeCoordinationCount =
+        counts.entrySet().stream()
+            .filter(entry -> !FINISHED_COORDINATIONS.contains(entry.getKey()))
+            .mapToLong(Map.Entry::getValue)
+            .sum();
     List<StatusCount> statusCounts =
         COORDINATION_STATUSES.stream()
             .map(status -> new StatusCount(status, counts.getOrDefault(status, 0L)))
@@ -128,7 +137,7 @@ public class HomeSummaryService {
     return new HomeSummaryResponse(
         visits,
         followups,
-        repository.activeCoordinations(officeId, scope),
+        activeCoordinationCount,
         openTasks,
         notificationRepository.count(principal.userId(), officeId, true),
         repository.unreadVisitRequestNotices(principal.membershipId()),

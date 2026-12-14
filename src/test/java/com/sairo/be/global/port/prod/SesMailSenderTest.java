@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.sesv2.model.BadRequestException;
 import software.amazon.awssdk.services.sesv2.model.InternalServiceErrorException;
 import software.amazon.awssdk.services.sesv2.model.MessageRejectedException;
 import software.amazon.awssdk.services.sesv2.model.SendEmailRequest;
+import software.amazon.awssdk.services.sesv2.model.SendEmailResponse;
 import software.amazon.awssdk.services.sesv2.model.TooManyRequestsException;
 
 class SesMailSenderTest {
@@ -39,6 +40,8 @@ class SesMailSenderTest {
   @Test
   void 구성_세트_이름이_있으면_발송_요청에_담는다() {
     SesV2Client client = mock(SesV2Client.class);
+    when(client.sendEmail(any(SendEmailRequest.class)))
+        .thenReturn(SendEmailResponse.builder().messageId("test-ses-message").build());
     sender(client, " transactional-set ").send(message());
 
     ArgumentCaptor<SendEmailRequest> captor = ArgumentCaptor.forClass(SendEmailRequest.class);
@@ -55,6 +58,8 @@ class SesMailSenderTest {
   @Test
   void 구성_세트가_비어_있으면_현행_요청과_같이_구성_세트를_싣지_않는다() {
     SesV2Client client = mock(SesV2Client.class);
+    when(client.sendEmail(any(SendEmailRequest.class)))
+        .thenReturn(SendEmailResponse.builder().messageId("test-ses-message").build());
     sender(client, "").send(message());
     sender(client, null).send(message());
 
@@ -62,6 +67,22 @@ class SesMailSenderTest {
     verify(client, org.mockito.Mockito.times(2)).sendEmail(captor.capture());
     assertThat(captor.getAllValues())
         .allSatisfy(request -> assertThat(request.configurationSetName()).isNull());
+  }
+
+  @Test
+  void 메시지_ID가_없는_SES_응답은_결과_불명으로_처리한다() {
+    SesV2Client client = mock(SesV2Client.class);
+    when(client.sendEmail(any(SendEmailRequest.class)))
+        .thenReturn(SendEmailResponse.builder().build());
+
+    assertThatThrownBy(() -> sender(client, "set").send(message()))
+        .isInstanceOfSatisfying(
+            MailDeliveryException.class,
+            e -> {
+              assertThat(e.outcomeUnknown()).isTrue();
+              assertThat(e.code()).isEqualTo("SES_RESPONSE_MISSING_MESSAGE_ID");
+            });
+    verify(client).sendEmail(any(SendEmailRequest.class));
   }
 
   @Test
@@ -119,6 +140,9 @@ class SesMailSenderTest {
                 assertThat(e.providerResponded())
                     .as(failure.getClass().getSimpleName())
                     .isEqualTo(!(failure instanceof SdkClientException));
+                if (failure instanceof InternalServiceErrorException) {
+                  assertThat(e.outcomeUnknown()).isTrue();
+                }
                 assertThat(e.getCause()).isNull();
                 assertThat(e.getMessage()).doesNotContain("person.name");
               });

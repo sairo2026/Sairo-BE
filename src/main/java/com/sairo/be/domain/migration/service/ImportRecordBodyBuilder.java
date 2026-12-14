@@ -46,6 +46,7 @@ public class ImportRecordBodyBuilder {
     putText(body, "address", values.get(ImportTargetFields.PROPERTY_ADDRESS));
     putText(body, "addressDetail", values.get(ImportTargetFields.PROPERTY_ADDRESS_DETAIL));
     putArea(body, "exclusiveAreaSqm", values.get(ImportTargetFields.EXCLUSIVE_AREA));
+    putArea(body, "commonAreaSqm", values.get(ImportTargetFields.COMMON_AREA));
     putArea(body, "supplyAreaSqm", values.get(ImportTargetFields.SUPPLY_AREA));
     putArea(body, "landAreaSqm", values.get(ImportTargetFields.LAND_AREA));
     putArea(body, "grossFloorAreaSqm", values.get(ImportTargetFields.GROSS_FLOOR_AREA));

@@ -53,7 +53,7 @@ class SesClientRetryConfigTest {
       } catch (MailDeliveryException e) {
         assertThat(e.isPermanent()).isFalse();
         assertThat(e.providerResponded()).isTrue();
-        assertThat(e.outcomeUnknown()).isFalse();
+        assertThat(e.outcomeUnknown()).isTrue();
       }
       assertThat(requests.get()).isEqualTo(1);
     } finally {

@@ -1,11 +1,15 @@
 package com.sairo.be.domain.migration.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
+
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportRowCorrectionJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.service.parser.ParsedRow;
 import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -32,6 +36,7 @@ public class ImportRunService {
   private final ImportRunTransactions transactions;
   private final ImportDuplicateClassifier classifier;
   private final ImportRowCorrectionJdbcRepository correctionRepository;
+  private final OfficeConsentRestriction consentRestriction;
 
   public ImportRunService(
       ImportBatchRepository batchRepository,
@@ -40,7 +45,8 @@ public class ImportRunService {
       ImportRowNormalizer normalizer,
       ImportRunTransactions transactions,
       ImportDuplicateClassifier classifier,
-      ImportRowCorrectionJdbcRepository correctionRepository) {
+      ImportRowCorrectionJdbcRepository correctionRepository,
+      OfficeConsentRestriction consentRestriction) {
     this.batchRepository = batchRepository;
     this.rowResultRepository = rowResultRepository;
     this.fileReader = fileReader;
@@ -48,6 +54,7 @@ public class ImportRunService {
     this.transactions = transactions;
     this.classifier = classifier;
     this.correctionRepository = correctionRepository;
+    this.consentRestriction = consentRestriction;
   }
 
   public void run(long batchId, StaffPrincipal principal, boolean retryOnly) {
@@ -58,6 +65,7 @@ public class ImportRunService {
       long batchId, StaffPrincipal principal, boolean retryOnly, Long mappingVersionId) {
     try {
       ImportBatch batch = batchRepository.findById(batchId).orElseThrow();
+      consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
       ImportLoadedData data =
           mappingVersionId == null
               ? fileReader.loadWithLatestMapping(batch)
@@ -129,6 +137,9 @@ public class ImportRunService {
         session.markCreated(normalized);
       }
     } catch (BusinessException e) {
+      if (e.getErrorCode() == ErrorCode.SUBPROCESSING_CONSENT_REQUIRED) {
+        throw e;
+      }
       transactions.recordFailure(batch, row.rowNumber(), truncate(describe(e)), resultRecorded);
     } catch (RuntimeException e) {
       log.warn("데이터 이전 줄 처리에 실패했습니다. batchId={}, row={}", batch.getId(), row.rowNumber(), e);

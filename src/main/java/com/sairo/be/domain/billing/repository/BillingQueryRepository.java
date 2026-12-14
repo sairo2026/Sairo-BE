@@ -350,7 +350,8 @@ public class BillingQueryRepository {
                                 WHERE x.subscription_id = :subscription)
                    AND c.agreed
                    AND EXISTS (SELECT 1 FROM billing_flat_rate_paid_consent p
-                                WHERE p.purchase_consent_id = c.id))
+                                WHERE p.purchase_consent_id = c.id
+                                  AND billing_flat_rate_ack_applies(p.id)))
             """)
         .param("subscription", subscriptionId)
         .query(Boolean.class)
@@ -362,7 +363,8 @@ public class BillingQueryRepository {
         .sql(
             "SELECT EXISTS (SELECT 1 FROM billing_flat_rate_paid_consent pc WHERE pc.office_id ="
                 + " :office AND NOT billing_launch_paid_promotion_withdrawn(pc.contract_id)"
-                + " AND NOT billing_launch_paid_promotion_refund_closed(pc.contract_id))")
+                + " AND NOT billing_launch_paid_promotion_refund_closed(pc.contract_id)"
+                + " AND billing_flat_rate_ack_applies(pc.id))")
         .param("office", officeId)
         .query(Boolean.class)
         .single();
@@ -394,8 +396,9 @@ public class BillingQueryRepository {
         .sql(
             """
             SELECT EXISTS (
-                SELECT FROM billing_flat_rate_paid_consent
-                WHERE purchase_consent_id = :consent AND contract_id = :contract)
+                SELECT FROM billing_flat_rate_paid_consent p
+                WHERE p.purchase_consent_id = :consent AND p.contract_id = :contract
+                  AND billing_flat_rate_ack_applies(p.id))
             """)
         .param("consent", purchaseConsentId)
         .param("contract", contractId)
@@ -445,6 +448,7 @@ public class BillingQueryRepository {
                   JOIN billing_flat_rate_contract c ON c.id = pc.contract_id
                   JOIN billing_customer bc ON bc.office_id = pc.office_id
                  WHERE pc.purchase_consent_id = :consent
+                   AND billing_flat_rate_ack_applies(pc.id)
                    AND NOT billing_launch_paid_promotion_withdrawn(c.id)
                    AND NOT billing_launch_paid_promotion_refund_closed(c.id)
                    AND bc.billing_key_encrypted IS NOT NULL

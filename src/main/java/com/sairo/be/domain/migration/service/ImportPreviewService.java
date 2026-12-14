@@ -89,8 +89,9 @@ public class ImportPreviewService {
     List<Computed> resolved = resolveAll(principal.officeId(), batch, data);
     Summary summary = summaryOf(resolved);
 
-    int from = Math.min(pageQuery.page() * pageQuery.size(), resolved.size());
-    int to = Math.min(from + pageQuery.size(), resolved.size());
+    long offset = (long) pageQuery.page() * pageQuery.size();
+    int from = (int) Math.min(offset, resolved.size());
+    int to = from + Math.min(pageQuery.size(), resolved.size() - from);
     List<PreviewRow> rows = new ArrayList<>();
     List<DuplicateWarning> duplicates = new ArrayList<>();
     String sourceType = type.name();

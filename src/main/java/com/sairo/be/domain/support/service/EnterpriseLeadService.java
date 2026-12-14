@@ -1,6 +1,7 @@
 package com.sairo.be.domain.support.service;
 
 import com.sairo.be.domain.support.dto.response.EnterpriseLeadCreateResponse;
+import com.sairo.be.domain.support.dto.response.EnterpriseLeadNoticeResponse;
 import com.sairo.be.domain.support.dto.response.EnterpriseLeadStatusResponse;
 import com.sairo.be.domain.support.dto.response.EnterpriseQuoteDecisionResponse;
 import com.sairo.be.domain.support.entity.EnterpriseLead;
@@ -10,7 +11,10 @@ import com.sairo.be.domain.support.entity.LeadStatus;
 import com.sairo.be.domain.support.mapper.EnterpriseLeadMapper;
 import com.sairo.be.domain.support.repository.EnterpriseLeadRepository;
 import com.sairo.be.domain.support.repository.EnterpriseLeadStatusHistoryRepository;
+import com.sairo.be.domain.support.repository.EnterpriseQuoteAcceptanceRepository;
 import com.sairo.be.domain.support.repository.EnterpriseQuoteRepository;
+import com.sairo.be.domain.support.service.EnterpriseLeadParser.QuoteAcknowledgement;
+import com.sairo.be.domain.support.service.EnterpriseQuoteTerms.Disclosure;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
@@ -20,6 +24,7 @@ import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.RequestRateLimiter;
+import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Instant;
@@ -41,6 +46,7 @@ public class EnterpriseLeadService {
 
   private final EnterpriseLeadRepository leadRepository;
   private final EnterpriseQuoteRepository quoteRepository;
+  private final EnterpriseQuoteAcceptanceRepository acceptanceRepository;
   private final EnterpriseLeadStatusHistoryRepository historyRepository;
   private final TokenGenerator tokenGenerator;
   private final RequestRateLimiter rateLimiter;
@@ -49,10 +55,12 @@ public class EnterpriseLeadService {
   private final SecurityProperties securityProperties;
   private final AdvisoryLock advisoryLock;
   private final boolean intakeEnabled;
+  private final boolean quoteAcceptanceEnabled;
 
   public EnterpriseLeadService(
       EnterpriseLeadRepository leadRepository,
       EnterpriseQuoteRepository quoteRepository,
+      EnterpriseQuoteAcceptanceRepository acceptanceRepository,
       EnterpriseLeadStatusHistoryRepository historyRepository,
       TokenGenerator tokenGenerator,
       RequestRateLimiter rateLimiter,
@@ -60,9 +68,12 @@ public class EnterpriseLeadService {
       EnterpriseLeadNotificationService notifications,
       SecurityProperties securityProperties,
       AdvisoryLock advisoryLock,
-      @Value("${sairo.support.enterprise-lead-intake-enabled:true}") boolean intakeEnabled) {
+      @Value("${sairo.support.enterprise-lead-intake-enabled:true}") boolean intakeEnabled,
+      @Value("${sairo.support.enterprise-quote-acceptance-enabled:false}")
+          boolean quoteAcceptanceEnabled) {
     this.leadRepository = leadRepository;
     this.quoteRepository = quoteRepository;
+    this.acceptanceRepository = acceptanceRepository;
     this.historyRepository = historyRepository;
     this.tokenGenerator = tokenGenerator;
     this.rateLimiter = rateLimiter;
@@ -71,16 +82,22 @@ public class EnterpriseLeadService {
     this.securityProperties = securityProperties;
     this.advisoryLock = advisoryLock;
     this.intakeEnabled = intakeEnabled;
+    this.quoteAcceptanceEnabled = quoteAcceptanceEnabled;
   }
 
   @Transactional
   public EnterpriseLeadCreateResponse create(
       JsonNode body, String clientIp, String idempotencyKey) {
-    if (!intakeEnabled) {
-      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    if (idempotencyKey == null) {
+      requireIntakeOpen();
     }
     rateLimiter.hit(SupportRateLimits.ENTERPRISE_LEAD_CREATE_IP, clientIp);
     EnterpriseLeadParser.LeadInput input = EnterpriseLeadParser.parse(body);
+    EnterpriseLeadParser.Acknowledgement acknowledgement =
+        EnterpriseLeadParser.requiredAcknowledgement(body);
+    if (idempotencyKey == null) {
+      requireCurrentNotice(acknowledgement);
+    }
     String trackingKey =
         idempotencyKey == null
             ? tokenGenerator.randomToken(TRACKING_KEY_BYTES)
@@ -93,12 +110,16 @@ public class EnterpriseLeadService {
       if (existing.isPresent()) {
         EnterpriseLead lead = existing.get();
         if (!now.isBefore(lead.getCreatedAt().plus(IdempotentRequests.RETENTION))
-            || !input.equals(asInput(lead))) {
+            || !input.equals(asInput(lead))
+            || !acknowledgement.version().equals(lead.getPrivacyNoticeVersion())
+            || !acknowledgement.hash().equals(lead.getPrivacyNoticeSha256())) {
           throw invalidIdempotencyKey(
               FieldErrorCode.NOT_ALLOWED, "같은 멱등 키는 24시간 이내의 같은 문의에만 사용할 수 있습니다.");
         }
         return EnterpriseLeadMapper.toCreate(lead, trackingKey);
       }
+      requireIntakeOpen();
+      requireCurrentNotice(acknowledgement);
     }
     EnterpriseLead lead =
         leadRepository.saveAndFlush(
@@ -113,12 +134,35 @@ public class EnterpriseLeadService {
                 input.content(),
                 trackingKeyHash,
                 EnterpriseLeadNotice.CODE,
-                EnterpriseLeadNotice.VERSION,
-                EnterpriseLeadNotice.SHA256,
+                acknowledgement.version(),
+                acknowledgement.hash(),
                 now));
     historyRepository.save(EnterpriseLeadStatusHistory.received(lead.getId(), now));
     notifications.enqueue(lead.getId());
     return EnterpriseLeadMapper.toCreate(lead, trackingKey);
+  }
+
+  private void requireIntakeOpen() {
+    if (!intakeEnabled) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
+  private static void requireCurrentNotice(EnterpriseLeadParser.Acknowledgement acknowledgement) {
+    if (!EnterpriseLeadNotice.VERSION.equals(acknowledgement.version())
+        || !EnterpriseLeadNotice.SHA256.equals(acknowledgement.hash())) {
+      throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
+    }
+  }
+
+  public EnterpriseLeadNoticeResponse notice() {
+    return new EnterpriseLeadNoticeResponse(
+        EnterpriseLeadNotice.CODE,
+        EnterpriseLeadNotice.VERSION,
+        EnterpriseLeadNotice.STATUS,
+        EnterpriseLeadNotice.TEXT,
+        EnterpriseLeadNotice.SHA256,
+        intakeEnabled);
   }
 
   private String trackingKeyForSubmission(String key) {
@@ -163,25 +207,68 @@ public class EnterpriseLeadService {
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     EnterpriseQuote latest =
         quoteRepository.findFirstByLeadIdOrderByVersionNoDesc(leadId).orElse(null);
-    return EnterpriseLeadMapper.toStatus(lead, latest);
+    Disclosure disclosure =
+        quoteAcceptanceEnabled
+                && lead.getStatus() == LeadStatus.QUOTED
+                && latest != null
+                && !latest.isSuperseded()
+                && !latest.hasResponse()
+                && !latest.isExpiredAt(clock.instant())
+            ? EnterpriseQuoteTerms.describe(latest)
+            : null;
+    return EnterpriseLeadMapper.toStatus(
+        lead,
+        latest,
+        disclosure == null ? null : disclosure.terms(),
+        disclosure == null ? null : disclosure.hash());
   }
 
   @Transactional
   public EnterpriseQuoteDecisionResponse accept(
       Long leadId, Long quoteId, String trackingKey, JsonNode body, String clientIp) {
-    EnterpriseLeadParser.requireEmptyBody(body);
-    return decide(leadId, quoteId, trackingKey, clientIp, true);
+    if (!quoteAcceptanceEnabled) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+    QuoteAcknowledgement acknowledgement = EnterpriseLeadParser.requireQuoteAcknowledgement(body);
+    LockedDecision locked = lockDecision(leadId, quoteId, trackingKey, clientIp);
+    EnterpriseLead lead = locked.lead();
+    EnterpriseQuote quote = locked.quote();
+    if (quote.getAcceptedAt() != null) {
+      return replay(lead, quote, acknowledgement);
+    }
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    requireDecidable(lead, quote, now);
+    Disclosure disclosure = EnterpriseQuoteTerms.describe(quote);
+    if (disclosure == null) {
+      throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
+    }
+    requireMatchingAcknowledgement(quote, acknowledgement, disclosure.hash());
+    quote.accept(now);
+    lead.customerAccepted(now);
+    historyRepository.save(EnterpriseLeadStatusHistory.quoteAccepted(leadId, quoteId, now));
+    EnterpriseQuoteDecisionResponse response = saveDecision(lead, quote);
+    acceptanceRepository.record(
+        quoteId, disclosure.terms().copyVersion(), disclosure.hash(), now, response.version());
+    return response;
   }
 
   @Transactional
   public EnterpriseQuoteDecisionResponse reject(
       Long leadId, Long quoteId, String trackingKey, JsonNode body, String clientIp) {
     EnterpriseLeadParser.requireEmptyBody(body);
-    return decide(leadId, quoteId, trackingKey, clientIp, false);
+    LockedDecision locked = lockDecision(leadId, quoteId, trackingKey, clientIp);
+    Instant now = clock.instant();
+    requireDecidable(locked.lead(), locked.quote(), now);
+    locked.quote().reject(now);
+    locked.lead().customerRejected(now);
+    historyRepository.save(EnterpriseLeadStatusHistory.quoteRejected(leadId, quoteId, now));
+    return saveDecision(locked.lead(), locked.quote());
   }
 
-  private EnterpriseQuoteDecisionResponse decide(
-      Long leadId, Long quoteId, String trackingKey, String clientIp, boolean accept) {
+  private record LockedDecision(EnterpriseLead lead, EnterpriseQuote quote) {}
+
+  private LockedDecision lockDecision(
+      Long leadId, Long quoteId, String trackingKey, String clientIp) {
     throttle(leadId, clientIp);
     EnterpriseLead lead =
         leadRepository
@@ -192,20 +279,38 @@ public class EnterpriseLeadService {
         quoteRepository
             .findForUpdate(quoteId, leadId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    Instant now = clock.instant();
-    requireDecidable(lead, quote, now);
-    if (accept) {
-      quote.accept(now);
-      lead.customerAccepted(now);
-      historyRepository.save(EnterpriseLeadStatusHistory.quoteAccepted(leadId, quoteId, now));
-    } else {
-      quote.reject(now);
-      lead.customerRejected(now);
-      historyRepository.save(EnterpriseLeadStatusHistory.quoteRejected(leadId, quoteId, now));
-    }
+    return new LockedDecision(lead, quote);
+  }
+
+  private EnterpriseQuoteDecisionResponse saveDecision(EnterpriseLead lead, EnterpriseQuote quote) {
     quoteRepository.saveAndFlush(quote);
     EnterpriseLead saved = leadRepository.saveAndFlush(lead);
     return EnterpriseLeadMapper.toDecision(saved, quote);
+  }
+
+  private EnterpriseQuoteDecisionResponse replay(
+      EnterpriseLead lead, EnterpriseQuote quote, QuoteAcknowledgement acknowledgement) {
+    var receipt =
+        acceptanceRepository
+            .find(quote.getId())
+            .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
+    requireMatchingAcknowledgement(quote, acknowledgement, receipt.termsHash());
+    return new EnterpriseQuoteDecisionResponse(
+        lead.getId(),
+        LeadStatus.ACCEPTED.name(),
+        quote.getId(),
+        quote.getVersionNo(),
+        TimeRules.toDisplayOffset(lead.getCreatedAt()),
+        TimeRules.toDisplayOffset(receipt.acknowledgedAt()),
+        receipt.leadDecisionVersion());
+  }
+
+  private static void requireMatchingAcknowledgement(
+      EnterpriseQuote quote, QuoteAcknowledgement acknowledgement, String termsHash) {
+    if (quote.getVersionNo() != acknowledgement.version()
+        || !HmacSupport.constantTimeEquals(termsHash, acknowledgement.hash())) {
+      throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
+    }
   }
 
   private void requireDecidable(EnterpriseLead lead, EnterpriseQuote quote, Instant now) {

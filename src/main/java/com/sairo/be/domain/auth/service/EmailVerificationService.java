@@ -84,10 +84,10 @@ public class EmailVerificationService {
     try {
       mailComposer.sendVerificationLink(email, purpose, token);
     } catch (MailDeliveryException e) {
-      if (!recoveryOnly) {
+      if (purpose != EmailVerificationPurpose.SIGNUP) {
         throw e;
       }
-      log.warn("계정 찾기 인증 메일 발송 실패 permanent={} code={}", e.isPermanent(), e.code());
+      log.warn("가입·계정 복구 인증 메일 발송 실패 permanent={} code={}", e.isPermanent(), e.code());
     }
     return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
   }

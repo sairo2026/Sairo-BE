@@ -1,5 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.NEW_VISIT_LINK;
+
 import com.sairo.be.domain.legal.service.RetentionRuleLookup;
 import com.sairo.be.domain.visit.dto.response.CustomerLinkIssueResponse;
 import com.sairo.be.domain.visit.dto.response.CustomerLinkReissueResponse;
@@ -11,6 +13,7 @@ import com.sairo.be.domain.visit.repository.VisitCustomerLinkRepository;
 import com.sairo.be.domain.visit.repository.VisitCustomerTimeSlotRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.PublicLinkIssuer;
@@ -38,13 +41,17 @@ public class VisitCustomerLinkService {
   private final RetentionRuleLookup retentionRules;
   private final Clock clock;
 
+  private final OfficeConsentRestriction consentRestriction;
+
   public VisitCustomerLinkService(
       CoordinationAccess access,
       VisitCustomerLinkRepository linkRepository,
       VisitCustomerTimeSlotRepository slotRepository,
       PublicLinkIssuer linkIssuer,
       RetentionRuleLookup retentionRules,
-      Clock clock) {
+      Clock clock,
+      OfficeConsentRestriction consentRestriction) {
+    this.consentRestriction = consentRestriction;
     this.access = access;
     this.linkRepository = linkRepository;
     this.slotRepository = slotRepository;
@@ -57,12 +64,13 @@ public class VisitCustomerLinkService {
 
   @Transactional
   public CustomerLinkIssueResponse issue(StaffPrincipal principal, Long coordinationId) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), NEW_VISIT_LINK);
     VisitCoordination coordination = access.lock(principal, coordinationId);
     requireIssuable(coordination);
     if (linkRepository.findFirstByCoordinationIdAndRevokedAtIsNull(coordinationId).isPresent()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    Issued created = create(coordination);
+    Issued created = create(coordination, clock.instant(), null);
     VisitCustomerLink link = created.link();
     return new CustomerLinkIssueResponse(
         link.getId(),
@@ -75,17 +83,23 @@ public class VisitCustomerLinkService {
   @Transactional
   public CustomerLinkReissueResponse reissue(StaffPrincipal principal, Long coordinationId) {
     VisitCoordination coordination = access.lock(principal, coordinationId);
-    requireIssuable(coordination);
+    if (coordination.getStatus() != CoordinationStatus.APPLYING) {
+      requireIssuable(coordination);
+    }
     VisitCustomerLink previous =
         linkRepository
             .findFirstByCoordinationIdAndRevokedAtIsNull(coordinationId)
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
     Instant revokedAt = clock.instant();
+    LocalDate retentionLimit = previous.getRetentionUntil();
+    if (retentionLimit.isBefore(TimeRules.displayDate(revokedAt))) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
     previous.revoke(revokedAt);
     previous.shortenRetention(TimeRules.displayDate(revokedAt).plusDays(retentionDays()));
     linkRepository.saveAndFlush(previous);
 
-    Issued created = create(coordination);
+    Issued created = create(coordination, revokedAt, retentionLimit);
     VisitCustomerLink link = created.link();
     link.inheritResponse(previous);
     linkRepository.saveAndFlush(link);
@@ -105,13 +119,23 @@ public class VisitCustomerLinkService {
     }
   }
 
-  private Issued create(VisitCoordination coordination) {
-    Instant now = clock.instant();
-    if (!TimeRules.endOfDisplayDayExclusive(coordination.getPeriodEndDate()).isAfter(now)) {
+  private Issued create(VisitCoordination coordination, Instant now, LocalDate retentionLimit) {
+    Instant periodEnd = TimeRules.endOfDisplayDayExclusive(coordination.getPeriodEndDate());
+    if (!periodEnd.isAfter(now)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     Instant expiresAt = CustomerLinkExpiry.expiresAt(now, coordination.getPeriodStartDate());
+    if (periodEnd.isBefore(expiresAt)) {
+      expiresAt = periodEnd;
+    }
     LocalDate retentionUntil = TimeRules.displayDate(expiresAt).plusDays(retentionDays());
+    if (retentionLimit != null && retentionLimit.isBefore(retentionUntil)) {
+      retentionUntil = retentionLimit;
+      Instant retentionEnd = TimeRules.endOfDisplayDayExclusive(retentionUntil);
+      if (retentionEnd.isBefore(expiresAt)) {
+        expiresAt = retentionEnd;
+      }
+    }
     VisitCustomerLink saved =
         linkRepository.saveAndFlush(
             VisitCustomerLink.issue(

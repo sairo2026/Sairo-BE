@@ -104,13 +104,51 @@ public class RetentionGroupPurger {
           + " (SELECT 1 FROM billing_reconciliation_entry e WHERE e.invoice_id = i.id AND"
           + " e.resolved_at IS NULL AND e.status <> 'MATCHED')))";
 
+  private static final String LEAD_QUOTE_WITHOUT_CONTRACT_EVIDENCE =
+      "q.accepted_at IS NULL AND q.billing_invoice_id IS NULL";
+  private static final String LEAD_QUOTE_HAS_FREE_TEXT =
+      "(q.service_scope <> '' OR q.refund_terms <> '' OR q.payment_method <> '')";
+
+  // Published quotes and requester decisions have their own timestamps. An internal status history
+  // entry, staff notification, or row update cannot move the deadline.
+  private static final String LEAD_SOURCE =
+      """
+      SELECT l.id FROM enterprise_lead l
+      LEFT JOIN LATERAL (
+        SELECT max(GREATEST(q.issued_at, q.accepted_at, q.rejected_at)) AS last_response_at,
+               max(q.rejected_at) AS rejected_at,
+               bool_or(q.billing_invoice_id IS NOT NULL OR q.accepted_at IS NOT NULL)
+                   AS has_contract_evidence,
+               bool_or(%s AND %s) AS has_unneeded_quote_text
+        FROM enterprise_quote q WHERE q.lead_id = l.id
+      ) response ON TRUE
+      WHERE
+      """
+          .formatted(LEAD_QUOTE_WITHOUT_CONTRACT_EVIDENCE, LEAD_QUOTE_HAS_FREE_TEXT);
+  private static final String LEAD_DUE =
+      """
+      (GREATEST(l.created_at, response.last_response_at) <= :cutoff
+       OR CASE l.status
+            WHEN 'CLOSED' THEN l.closed_at
+            WHEN 'REJECTED' THEN response.rejected_at
+            WHEN 'CONTRACTED' THEN l.contracted_at
+          END <= :closedCutoff)
+      """;
+  private static final String LEAD_LINKED =
+      "(l.status IN ('CONTRACTED','ACCEPTED') OR COALESCE(response.has_contract_evidence, false))";
   private static final String LEAD_ELIGIBLE =
-      "SELECT l.id FROM enterprise_lead l WHERE l.status NOT IN ('CONTRACTED','ACCEPTED') AND"
-          + " ((l.status = 'CLOSED' AND l.closed_at < :closedCutoff) OR (l.status <> 'CLOSED' AND"
-          + " COALESCE((SELECT max(h.created_at) FROM enterprise_lead_status_history h WHERE"
-          + " h.lead_id = l.id), l.created_at) < :cutoff)) AND NOT EXISTS (SELECT 1 FROM"
-          + " enterprise_quote q WHERE q.lead_id = l.id AND (q.billing_invoice_id IS NOT NULL OR"
-          + " q.accepted_at IS NOT NULL))";
+      LEAD_SOURCE + " NOT " + LEAD_LINKED + " AND " + LEAD_DUE;
+  private static final String LEAD_ANONYMIZE_ELIGIBLE =
+      LEAD_SOURCE
+          + LEAD_LINKED
+          + " AND "
+          + LEAD_DUE
+          + " AND (l.company_name <> '' OR l.contact_name <> '' OR l.contact_phone <> '' OR"
+          + " l.contact_email <> '' OR l.content <> '' OR l.closed_note IS NOT NULL"
+          + " OR (l.contract_reference IS NOT NULL AND l.contract_reference <> '')"
+          + " OR response.has_unneeded_quote_text"
+          + " OR EXISTS (SELECT 1 FROM enterprise_lead_status_history h"
+          + " WHERE h.lead_id = l.id AND h.reason IS NOT NULL))";
   private static final String GUEST_CONSENT_ELIGIBLE =
       "SELECT x.id FROM guest_privacy_consent_event x WHERE EXISTS (SELECT 1 FROM office o WHERE"
           + " o.id = x.office_id AND o.closed_at IS NOT NULL AND o.closed_at < :cutoff) OR EXISTS"
@@ -187,7 +225,12 @@ public class RetentionGroupPurger {
       case PROVIDER_CONTRACT_COPY ->
           count("SELECT count(*) FROM (" + PROVIDER_COPY_ELIGIBLE + ") x", p);
       case ENTERPRISE_LEAD ->
-          count("SELECT count(*) FROM (" + LEAD_ELIGIBLE + " ORDER BY l.id LIMIT :cap) c", p);
+          count("SELECT count(*) FROM (" + LEAD_ELIGIBLE + " ORDER BY l.id LIMIT :cap) c", p)
+              + count(
+                  "SELECT count(*) FROM ("
+                      + LEAD_ANONYMIZE_ELIGIBLE
+                      + " ORDER BY l.id LIMIT :cap) c",
+                  p);
       case GUEST_CONSENT_EVIDENCE ->
           count(
               "SELECT count(*) FROM (" + GUEST_CONSENT_ELIGIBLE + " ORDER BY x.id LIMIT :cap) c",
@@ -260,17 +303,63 @@ public class RetentionGroupPurger {
    * 지운다.
    */
   private long purgeEnterpriseLeads(Params p) {
-    List<Long> ids =
-        named(LEAD_ELIGIBLE + " ORDER BY l.id LIMIT :cap FOR UPDATE OF l", p)
-            .query(Long.class)
-            .list();
+    List<Long> ids = lockDueLeads(LEAD_ELIGIBLE, p);
+    if (!ids.isEmpty()) {
+      delete("DELETE FROM enterprise_lead_status_history WHERE lead_id IN (:ids)", ids);
+      delete("DELETE FROM enterprise_quote WHERE lead_id IN (:ids)", ids);
+      delete("DELETE FROM enterprise_lead WHERE id IN (:ids)", ids);
+    }
+    return ids.size() + anonymizeLinkedEnterpriseLeads(p);
+  }
+
+  /**
+   * 계약·수락 견적·청구서와 연결된 문의는 식별정보와 자유 입력 메모·계약 번호를 비운다. 연결 키·상태·시각·견적의 구조화된 값과 수락 또는 청구에 쓰인 견적 원문은
+   * 보존한다. 백업 복원으로 지운 값이 돌아오면 같은 조건으로 다시 비운다.
+   */
+  private long anonymizeLinkedEnterpriseLeads(Params p) {
+    List<Long> ids = lockDueLeads(LEAD_ANONYMIZE_ELIGIBLE, p);
     if (ids.isEmpty()) {
       return 0;
     }
-    delete("DELETE FROM enterprise_lead_status_history WHERE lead_id IN (:ids)", ids);
-    delete("DELETE FROM enterprise_quote WHERE lead_id IN (:ids)", ids);
-    delete("DELETE FROM enterprise_lead WHERE id IN (:ids)", ids);
+    jdbcClient
+        .sql(
+            "UPDATE enterprise_lead SET company_name = '', contact_name = '', contact_phone = '',"
+                + " contact_email = '', content = '', closed_note = NULL,"
+                + " contract_reference = CASE WHEN contract_reference IS NULL THEN NULL ELSE '' END,"
+                + " updated_at = now(),"
+                + " version = version + 1 WHERE id IN (:ids)")
+        .param("ids", ids)
+        .update();
+    jdbcClient
+        .sql("UPDATE enterprise_lead_status_history SET reason = NULL WHERE lead_id IN (:ids)")
+        .param("ids", ids)
+        .update();
+    jdbcClient
+        .sql(
+            "UPDATE enterprise_quote q SET service_scope = '', refund_terms = '', payment_method = ''"
+                + " WHERE q.lead_id IN (:ids) AND "
+                + LEAD_QUOTE_WITHOUT_CONTRACT_EVIDENCE
+                + " AND "
+                + LEAD_QUOTE_HAS_FREE_TEXT)
+        .param("ids", ids)
+        .update();
     return ids.size();
+  }
+
+  private List<Long> lockDueLeads(String eligible, Params p) {
+    List<Long> locked =
+        named(eligible + " ORDER BY l.id LIMIT :cap FOR UPDATE OF l SKIP LOCKED", p)
+            .query(Long.class)
+            .list();
+    if (locked.isEmpty()) {
+      return locked;
+    }
+    // Quote changes and lead state changes take the same row lock. Recheck using a fresh statement
+    // in case a published quote became visible while the first statement was taking locks.
+    return named(eligible + " AND l.id IN (:locked)", p)
+        .param("locked", locked)
+        .query(Long.class)
+        .list();
   }
 
   private long purgeOpsAudit(Params p) {

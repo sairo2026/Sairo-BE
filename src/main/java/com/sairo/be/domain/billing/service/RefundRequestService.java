@@ -107,7 +107,7 @@ public class RefundRequestService {
           refundAmount);
     }
     RefundRequest saved = refundRepository.saveAndFlush(refund);
-    noticeDispatcher.refundReceived(officeId, now);
+    noticeDispatcher.refundReceived(officeId, now, reason == RefundReasonCode.LEGAL_WITHDRAWAL);
     return new CreateResult(toCreateResponse(saved), true);
   }
 

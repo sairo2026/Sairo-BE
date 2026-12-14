@@ -1,5 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.NEW_VISIT_LINK;
+
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.customer.service.CustomerReferenceService;
 import com.sairo.be.domain.customer.service.CustomerReferenceService.CustomerSummary;
@@ -18,6 +20,7 @@ import com.sairo.be.domain.visit.repository.VisitCoordinationRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.TimeRules;
@@ -58,6 +61,8 @@ public class VisitCoordinationCommandService {
   private final DeputyAssignmentGate assignmentGate;
   private final Clock clock;
 
+  private final OfficeConsentRestriction consentRestriction;
+
   public VisitCoordinationCommandService(
       VisitCoordinationRepository coordinationRepository,
       VisitCandidatePropertyRepository candidateRepository,
@@ -68,7 +73,9 @@ public class VisitCoordinationCommandService {
       DeputyQuotaService deputyQuotaService,
       CoordinationAccess access,
       DeputyAssignmentGate assignmentGate,
-      Clock clock) {
+      Clock clock,
+      OfficeConsentRestriction consentRestriction) {
+    this.consentRestriction = consentRestriction;
     this.coordinationRepository = coordinationRepository;
     this.candidateRepository = candidateRepository;
     this.statusService = statusService;
@@ -83,6 +90,7 @@ public class VisitCoordinationCommandService {
 
   @Transactional
   public VisitCoordinationCreateResponse create(StaffPrincipal principal, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), NEW_VISIT_LINK);
     CustomerInput.requireObject(body, CREATE_KEYS);
     Long customerId = CustomerInput.requiredLong(body, "customerId");
     List<Long> propertyIds = propertyIds(body);
@@ -152,6 +160,7 @@ public class VisitCoordinationCommandService {
   @Transactional
   public VisitCoordinationCloneResponse cloneCancelled(
       StaffPrincipal principal, Long coordinationId, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), NEW_VISIT_LINK);
     CustomerInput.requireObject(body, CLONE_KEYS);
     LocalDate start = CustomerInput.requiredDate(body, "periodStartDate");
     LocalDate end = CustomerInput.requiredDate(body, "periodEndDate");

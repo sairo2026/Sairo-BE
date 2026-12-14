@@ -293,6 +293,8 @@ public class OpsBillingRepository {
             REFUND_COLUMNS
                 + where
                 + " ORDER BY CASE WHEN r.status IN ('REJECTED','COMPLETED') THEN 1 ELSE 0 END,"
+                + " CASE WHEN r.reason_code = 'LEGAL_WITHDRAWAL'"
+                + " AND r.status NOT IN ('REJECTED','COMPLETED') THEN 0 ELSE 1 END,"
                 + " r.requested_at, r.id LIMIT :limit OFFSET :offset")
         .params(params)
         .query(OpsBillingRepository::mapRefund)

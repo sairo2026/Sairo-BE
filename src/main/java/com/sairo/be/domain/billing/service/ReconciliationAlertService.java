@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.support.SecurityEventLog;
@@ -30,6 +31,7 @@ import org.springframework.stereotype.Service;
 public class ReconciliationAlertService {
 
   static final String JOB_NAME = "billing-reconciliation-alert";
+  static final String MAIL_OUTCOME_UNKNOWN = "ALERT_MAIL_OUTCOME_UNKNOWN";
   static final String TITLE_PREFIX = "[대사경보] ";
   static final String LOG_TOKEN = "RECON_ALERT";
 
@@ -72,6 +74,7 @@ public class ReconciliationAlertService {
     LONG_UNRESOLVED,
     DUPLICATE_SUCCESS,
     REFUND_OVER_LIMIT,
+    LEGAL_WITHDRAWAL_PENDING,
     UNDETERMINED_CHARGE,
     UNDETERMINED_REFUND,
     UNDETERMINED_ENTRY,
@@ -165,9 +168,15 @@ public class ReconciliationAlertService {
     try {
       mailSender.send(
           new MailMessage(
-              alertEmail,
-              "[사이로 대사경보] " + alert.severity() + " " + alert.type(),
-              "대상: " + alert.subject() + "\n내용: " + alert.detail() + "\n운영 콘솔 장애 목록에서 확인하세요."));
+                  alertEmail,
+                  "[사이로 대사경보] " + alert.severity() + " " + alert.type(),
+                  "대상: " + alert.subject() + "\n내용: " + alert.detail() + "\n운영 콘솔 장애 목록에서 확인하세요.")
+              .withEventCode("BILLING_RECONCILIATION_ALERT"));
+    } catch (MailDeliveryException e) {
+      throw new SystemJobFailure(
+          e.outcomeUnknown() && !mailSender.supportsIdempotency()
+              ? MAIL_OUTCOME_UNKNOWN
+              : "ALERT_MAIL_FAILED");
     } catch (RuntimeException e) {
       throw new SystemJobFailure("ALERT_MAIL_FAILED");
     }
@@ -247,11 +256,12 @@ public class ReconciliationAlertService {
     try {
       mailSender.send(
           new MailMessage(
-              alertEmail,
-              "[사이로 대사경보] 복구",
-              "대상: " + subject + "\n조건이 사라져 장애 건을 자동으로 닫았습니다. 운영 콘솔 장애 목록에서 확인하세요."));
+                  alertEmail,
+                  "[사이로 대사경보] 복구",
+                  "대상: " + subject + "\n조건이 사라져 장애 건을 자동으로 닫았습니다. 운영 콘솔 장애 목록에서 확인하세요.")
+              .withEventCode("BILLING_RECONCILIATION_RECOVERY"));
     } catch (RuntimeException e) {
-      log.warn("{}_RECOVERY_MAIL_FAILED title={}", LOG_TOKEN, title, e);
+      log.warn("{}_RECOVERY_MAIL_FAILED reason={}", LOG_TOKEN, e.getClass().getSimpleName());
     }
   }
 
@@ -267,6 +277,7 @@ public class ReconciliationAlertService {
     entryAlerts(now, alerts);
     duplicateSuccess(alerts);
     refundOverLimit(alerts);
+    legalWithdrawalPending(now, alerts);
     undeterminedCharges(now, alerts);
     undeterminedRefunds(now, alerts);
     undeterminedEntries(now, alerts);
@@ -415,6 +426,29 @@ public class ReconciliationAlertService {
       }
       undetermined(Type.UNDETERMINED_CHARGE, "invoice:" + row.get("id"), since.toInstant(), now)
           .ifPresent(alerts::add);
+    }
+  }
+
+  private void legalWithdrawalPending(Instant now, List<Alert> alerts) {
+    List<Long> pending =
+        jdbcClient
+            .sql(
+                """
+                SELECT id FROM refund_request
+                WHERE reason_code = 'LEGAL_WITHDRAWAL' AND requested_at <= :now
+                    AND status NOT IN ('REJECTED', 'COMPLETED')
+                ORDER BY requested_at, id
+                """)
+            .param("now", Timestamp.from(now))
+            .query(Long.class)
+            .list();
+    for (long id : pending) {
+      alerts.add(
+          new Alert(
+              Type.LEGAL_WITHDRAWAL_PENDING,
+              Severity.HIGH,
+              "refund:" + id,
+              "청약철회 요청에 적용되는 환급 기한을 확인하고 환불 대기열에서 먼저 처리해야 합니다."));
     }
   }
 

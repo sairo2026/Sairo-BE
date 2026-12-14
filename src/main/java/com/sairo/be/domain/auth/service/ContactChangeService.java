@@ -110,7 +110,8 @@ public class ContactChangeService {
               mailComposer.sendNotice(
                   previousEmail,
                   "[사이로] 로그인 이메일이 변경되었습니다",
-                  "계정의 로그인 이메일이 변경되었습니다. 본인이 아니라면 즉시 고객지원에 문의해 주세요.");
+                  "계정의 로그인 이메일이 변경되었습니다. 본인이 아니라면 즉시 고객지원에 문의해 주세요.",
+                  "AUTH_LOGIN_EMAIL_CHANGED");
             }
           });
     }

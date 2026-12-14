@@ -24,6 +24,7 @@ ECR_REPOSITORY_URI="${ECR_REGISTRY}/sairo-be"
 COMPOSE_DIR="${SAIRO_DEPLOY_DIR:-/opt/sairo}"
 COMPOSE_FILE="${COMPOSE_DIR}/docker-compose.prod.yml"
 ENV_DIR="${COMPOSE_DIR}/env"
+PUBLIC_ADDRESS_DIR="${COMPOSE_DIR}/public-address"
 ENV_FILE="${ENV_DIR}/app.env"
 MIGRATE_ENV_FILE="${ENV_DIR}/migrate.env"
 LAST_GOOD_FILE="${COMPOSE_DIR}/last-good-tag"
@@ -115,6 +116,13 @@ fi
 
 mkdir -p "${ENV_DIR}"
 chmod 700 "${ENV_DIR}"
+if [[ -L "${PUBLIC_ADDRESS_DIR}" ]]; then
+  echo "[deploy] public address catalog directory must not be a symbolic link" >&2
+  exit 1
+fi
+if [[ ! -d "${PUBLIC_ADDRESS_DIR}" ]]; then
+  mkdir -m 0755 "${PUBLIC_ADDRESS_DIR}"
+fi
 
 MIN_FREE_DISK_MB="${MIN_FREE_DISK_MB:-3072}"
 if [[ ! "${MIN_FREE_DISK_MB}" =~ ^[0-9]+$ ]]; then
@@ -291,19 +299,69 @@ if ! jq -e 'has("mailProvider")' <<<"${APP_SECRETS_JSON}" >/dev/null; then
 fi
 SAIRO_MAIL_PROVIDER=$(jq -r '.mailProvider | tostring' <<<"${APP_SECRETS_JSON}")
 SAIRO_MAIL_SES_CONFIGURATION_SET=$(jq -r '.mailSesConfigurationSet // "sairo-transactional" | tostring' <<<"${APP_SECRETS_JSON}")
+SAIRO_MAIL_FEEDBACK_ENABLED=$(jq -er 'if has("mailFeedbackEnabled") then
+  (.mailFeedbackEnabled | if type == "boolean" then tostring else error("mailFeedbackEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_MAIL_FEEDBACK_QUEUE_URL=$(jq -r '.mailFeedbackQueueUrl // ""' <<<"${APP_SECRETS_JSON}")
+SAIRO_MAIL_FEEDBACK_TOPIC_ARN=$(jq -r '.mailFeedbackTopicArn // ""' <<<"${APP_SECRETS_JSON}")
+SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED=$(jq -er 'if has("mailApplicationFeedbackEnabled") then
+  (.mailApplicationFeedbackEnabled | if type == "boolean" then tostring else error("mailApplicationFeedbackEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=$(jq -er 'if has("privacyGuestFollowupEnabled") then
+  (.privacyGuestFollowupEnabled | if type == "boolean" then tostring else error("privacyGuestFollowupEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
+PUBLIC_ADDRESS_ENABLED=$(jq -er 'if has("publicAddressCatalogEnabled") then
+  (.publicAddressCatalogEnabled | if type == "boolean" then tostring else error("publicAddressCatalogEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=""
+if [[ "${PUBLIC_ADDRESS_ENABLED}" == "true" ]]; then
+  public_address_file="${PUBLIC_ADDRESS_DIR}/catalog.sqlite"
+  public_address_sha=$(jq -r '.publicAddressCatalogSha256 // ""' <<<"${APP_SECRETS_JSON}")
+  if [[ ! "${public_address_sha}" =~ ^[0-9a-f]{64}$ || ! -r "${public_address_file}" || ! -f "${public_address_file}" || -L "${public_address_file}" ]]; then
+    echo "[deploy] public address search requires a verified local catalog and SHA-256" >&2
+    exit 1
+  fi
+  actual_public_address_sha=$(sha256sum -- "${public_address_file}")
+  if [[ "${actual_public_address_sha%% *}" != "${public_address_sha}" ]]; then
+    echo "[deploy] public address catalog fingerprint differs from the approved file" >&2
+    exit 1
+  fi
+  SAIRO_PROPERTY_ADDRESS_CATALOG_PATH="/var/sairo/public-address/catalog.sqlite"
+fi
+SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=$(jq -er 'if has("enterpriseQuoteAcceptanceEnabled") then
+  (.enterpriseQuoteAcceptanceEnabled | if type == "boolean" then tostring else error("enterpriseQuoteAcceptanceEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
-RESEND_API_KEY=$(jq -r '.resendApiKey // ""' <<<"${APP_SECRETS_JSON}")
 if [[ "${SAIRO_MAIL_PROVIDER}" != "ses" && "${SAIRO_MAIL_PROVIDER}" != "resend" ]]; then
   echo "[deploy] mailProvider must be ses or resend" >&2
   exit 1
 fi
-if [[ "${SAIRO_MAIL_PROVIDER}" == "resend" && -z "${RESEND_API_KEY}" ]]; then
-  echo "[deploy] mailProvider resend requires resendApiKey" >&2
-  exit 1
+RESEND_API_KEY=""
+if [[ "${SAIRO_MAIL_PROVIDER}" == "resend" ]]; then
+  RESEND_API_KEY=$(jq -r '.resendApiKey // ""' <<<"${APP_SECRETS_JSON}")
+  if [[ -z "${RESEND_API_KEY}" ]]; then
+    echo "[deploy] mailProvider resend requires resendApiKey" >&2
+    exit 1
+  fi
 fi
 if [[ ! "${SAIRO_MAIL_SES_CONFIGURATION_SET}" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
   echo "[deploy] mailSesConfigurationSet must be 1 to 64 letters, digits, underscore or hyphen" >&2
   exit 1
+fi
+if [[ "${SAIRO_MAIL_FEEDBACK_ENABLED}" == "true" ]] &&
+  { [[ "${SAIRO_MAIL_PROVIDER}" != "ses" ]] ||
+    [[ ! "${SAIRO_MAIL_FEEDBACK_QUEUE_URL}" =~ ^https://sqs\.ap-northeast-2\.amazonaws\.com/[0-9]{12}/[A-Za-z0-9_-]{1,80}$ ]] ||
+    [[ ! "${SAIRO_MAIL_FEEDBACK_TOPIC_ARN}" =~ ^arn:aws:sns:ap-northeast-2:[0-9]{12}:[A-Za-z0-9_-]{1,80}$ ]]; }; then
+  echo "[deploy] SES feedback requires a Seoul queue and topic" >&2
+  exit 1
+fi
+if [[ "${SAIRO_MAIL_FEEDBACK_ENABLED}" == "false" ]]; then
+  if [[ "${SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED}" == "true" ]]; then
+    echo "[deploy] application mail tracking requires the SES feedback consumer" >&2
+    exit 1
+  fi
+  SAIRO_MAIL_FEEDBACK_QUEUE_URL=""
+  SAIRO_MAIL_FEEDBACK_TOPIC_ARN=""
 fi
 SOLAPI_API_KEY=$(jq -r '.solapiApiKey // ""' <<<"${APP_SECRETS_JSON}")
 SOLAPI_API_SECRET=$(jq -r '.solapiApiSecret // ""' <<<"${APP_SECRETS_JSON}")
@@ -377,6 +435,12 @@ LAUNCH_ENV_LINES=$(jq -er '
     if .[$key] == null then false
     elif (.[$key] | type) == "boolean" then .[$key]
     else error($key + " must be a boolean") end;
+  def statement_version($key):
+    if .[$key] == null then "V1"
+    elif .[$key] == "V2" and (allowed("refundSubscriptionEndEnabled") | not)
+    then error("launchPaidPromotionStatementVersion V2 requires refundSubscriptionEndEnabled")
+    elif (.[$key] | type) == "string" and (.[$key] == "V1" or .[$key] == "V2") then .[$key]
+    else error($key + " must be V1 or V2") end;
   def promotion_available_at:
     if .launchPromotionServiceAvailableAt == null then ""
     elif (.launchPromotionServiceAvailableAt | type) == "string"
@@ -418,6 +482,12 @@ LAUNCH_ENV_LINES=$(jq -er '
      and (((.guestConsentSubjectHmacSecret // "") | tostring | gsub("\\s"; "")) == "")
   then error("privacyGuestConsentEnabled requires guestConsentSubjectHmacSecret")
   else . end |
+  if allowed("launchCustomerIntake")
+     and ((allowed("privacySubprocessingConsentEnabled") | not)
+          or privacy_post_grace_policy != "RESTRICT_NEW_CUSTOMER_DATA_WRITES"
+          or privacy_grace_ends_on == "" or privacy_effective_on == "")
+  then error("launchCustomerIntake requires an active subprocessing restriction with effective and grace dates")
+  else . end |
   "SAIRO_LAUNCH_MEMBER_SIGNUP=\(allowed("launchMemberSignup"))",
   "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
   "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",
@@ -445,6 +515,7 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_BILLING_REFUND_SUBSCRIPTION_END_ENABLED=\(allowed("refundSubscriptionEndEnabled"))",
   "SAIRO_BILLING_INTERNAL_TEST_OFFICE_CLASSIFIABLE_IDS=\(test_office_ids("internalTestOfficeClassifiableIds"))",
   "SAIRO_BILLING_LAUNCH_CONVERSION_NOTICE_ENABLED=\(allowed("launchConversionNoticeEnabled"))",
+  "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_STATEMENT_VERSION=\(statement_version("launchPaidPromotionStatementVersion"))",
   "SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=\(promotion_available_at)"
 ' <<<"${APP_SECRETS_JSON}")
 SAIRO_DB_RUNTIME_SPLIT=$(jq -r '
@@ -455,6 +526,18 @@ SAIRO_DB_RUNTIME_SPLIT=$(jq -r '
   echo "[deploy] dbRuntimeSplit must be a boolean" >&2
   exit 1
 }
+if [[ "${SAIRO_MAIL_FEEDBACK_ENABLED}" == "true" && "${SAIRO_DB_RUNTIME_SPLIT}" != "true" ]]; then
+  echo "[deploy] SES feedback requires the separated member runtime" >&2
+  exit 1
+fi
+if [[ "${SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED}" == "true" && "${SAIRO_DB_RUNTIME_SPLIT}" != "true" ]]; then
+  echo "[deploy] guest privacy follow-ups require the separated database runtimes" >&2
+  exit 1
+fi
+if [[ "${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED}" == "true" && "${SAIRO_DB_RUNTIME_SPLIT}" != "true" ]]; then
+  echo "[deploy] enterprise quote acceptance requires the separated database runtimes" >&2
+  exit 1
+fi
 if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
   MEMBER_SECRET_JSON=$(aws secretsmanager get-secret-value --region "${AWS_REGION}" \
     --secret-id sairo/db/member-runtime --query SecretString --output text)
@@ -575,6 +658,13 @@ umask 077
   echo "BILLING_KEY_ENCRYPTION_SECRET=${BILLING_KEY_ENCRYPTION_SECRET}"
   echo "SAIRO_MAIL_PROVIDER=${SAIRO_MAIL_PROVIDER}"
   echo "SAIRO_MAIL_SES_CONFIGURATION_SET=${SAIRO_MAIL_SES_CONFIGURATION_SET}"
+  echo "SAIRO_MAIL_FEEDBACK_ENABLED=${SAIRO_MAIL_FEEDBACK_ENABLED}"
+  echo "SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED=${SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED}"
+  echo "SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=${SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED}"
+  echo "SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=${SAIRO_PROPERTY_ADDRESS_CATALOG_PATH}"
+  echo "SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED}"
+  echo "SAIRO_MAIL_FEEDBACK_QUEUE_URL=${SAIRO_MAIL_FEEDBACK_QUEUE_URL}"
+  echo "SAIRO_MAIL_FEEDBACK_TOPIC_ARN=${SAIRO_MAIL_FEEDBACK_TOPIC_ARN}"
   echo "SAIRO_SMS_PROVIDER=${SAIRO_SMS_PROVIDER}"
   echo "RESEND_API_KEY=${RESEND_API_KEY}"
   echo "SOLAPI_API_KEY=${SOLAPI_API_KEY}"

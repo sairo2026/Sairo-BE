@@ -1,6 +1,7 @@
 package com.sairo.be.domain.customer.service;
 
 import static com.sairo.be.domain.customer.service.CustomerInput.has;
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
 
 import com.sairo.be.domain.customer.dto.response.OwnerOccupantResponse;
 import com.sairo.be.domain.customer.dto.response.PropertyInterestResponse;
@@ -16,6 +17,7 @@ import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
@@ -43,6 +45,7 @@ public class CustomerLinkService {
   private final CustomerPropertyInterestRepository interestRepository;
   private final PropertyRepository propertyRepository;
   private final CustomerGuard guard;
+  private final OfficeConsentRestriction consentRestriction;
   private final Clock clock;
 
   public CustomerLinkService(
@@ -51,18 +54,21 @@ public class CustomerLinkService {
       CustomerPropertyInterestRepository interestRepository,
       PropertyRepository propertyRepository,
       CustomerGuard guard,
+      OfficeConsentRestriction consentRestriction,
       Clock clock) {
     this.customerRepository = customerRepository;
     this.ownerOccupantRepository = ownerOccupantRepository;
     this.interestRepository = interestRepository;
     this.propertyRepository = propertyRepository;
     this.guard = guard;
+    this.consentRestriction = consentRestriction;
     this.clock = clock;
   }
 
   @Transactional
   public OwnerOccupantResponse createOwnerOccupant(
       StaffPrincipal principal, Long propertyId, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     CustomerInput.requireObject(body, OWNER_CREATE_KEYS);
     Long customerId = CustomerInput.requiredLong(body, "customerId");
     OwnerRole role = CustomerInput.requiredEnum(body, "role", OwnerRole.class);
@@ -112,6 +118,7 @@ public class CustomerLinkService {
   @Transactional
   public PropertyInterestResponse createInterest(
       StaffPrincipal principal, Long customerId, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     CustomerInput.requireObject(body, INTEREST_CREATE_KEYS);
     Long propertyId = CustomerInput.requiredLong(body, "propertyId");
     LocalDate startDate = CustomerInput.requiredDate(body, "startDate");
@@ -153,7 +160,13 @@ public class CustomerLinkService {
     guard.requireVersion(customer, expectedVersion);
     LocalDate finalEnd = has(body, "endDate") ? endDate : interest.getEndDate();
     requireRange(interest.getStartDate(), finalEnd);
-    interest.change(finalEnd, has(body, "note") ? note : interest.getNote());
+    String previousNote = interest.getNote();
+    if (note != null
+        && ((previousNote == null || previousNote.isBlank())
+            || CustomerTextConsent.addsIdentifier(previousNote, note))) {
+      consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
+    }
+    interest.change(finalEnd, has(body, "note") ? note : previousNote);
     interestRepository.saveAndFlush(interest);
     customer.touch();
     return interestResponse(interest, customerRepository.saveAndFlush(customer));

@@ -2,11 +2,15 @@ package com.sairo.be.domain.visit.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.ops.repository.OpsPrivacyOpsRepository;
+import com.sairo.be.domain.ops.service.GuestPrivacyFollowupService;
+import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
@@ -14,11 +18,17 @@ import com.sairo.be.support.DeskIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
@@ -27,11 +37,14 @@ import tools.jackson.databind.JsonNode;
 @TestPropertySource(
     properties = {
       "sairo.privacy.guest-consent.enabled=true",
+      "sairo.privacy.guest-followup.enabled=true",
       "sairo.privacy.guest-consent.subject-hmac-secret=guest-consent-test-subject-secret-0123456789"
     })
 class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
 
   private static final String URL = "/api/public/privacy-intakes";
+  @Autowired private GuestPrivacyFollowupService followup;
+  @Autowired private OpsPrivacyOpsRepository opsPrivacyRequests;
 
   private record Links(TestData.Staff owner, String customerToken, String approverToken) {}
 
@@ -251,6 +264,188 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
         .andExpect(jsonPath("$.status").value("CLOSED"))
         .andExpect(jsonPath("$.closedAt").exists())
         .andExpect(jsonPath("$.actionDetail").doesNotExist());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"0,7", "1,8", "3,10", "4,10"})
+  void 최초_접수와_정식_요청_전환으로_공개와_운영_결과_기한을_정한다(int conversionDay, int dueDay) throws Exception {
+    Links links = links();
+    String code = receiptOf(send(body("CUSTOMER", links.customerToken(), "ACCESS")));
+    String hash = HmacSupport.sha256Hex(code);
+    Instant received = Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(6, ChronoUnit.DAYS);
+    Instant intakeCap = received.plus(10, ChronoUnit.DAYS);
+    jdbcTemplate.update(
+        "UPDATE legal_guest_privacy_intake SET received_at = ?, internal_due_at = ?"
+            + " WHERE receipt_hash = ?",
+        Timestamp.from(received),
+        Timestamp.from(received.plus(3, ChronoUnit.DAYS)),
+        hash);
+    assertThat(resultDueAt(code)).isEqualTo(intakeCap);
+
+    long requestId =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO privacy_request
+                (office_id, request_type, identity_status, received_at, legal_basis, legal_due_at,
+                 internal_due_at, request_scope, status, handler_type)
+            VALUES (?, 'ACCESS', 'VERIFIED', ?, 'test basis', ?, ?, 'test scope',
+                    'FORWARDED', 'OFFICE') RETURNING id
+            """,
+            Long.class,
+            links.owner().office().getId(),
+            Timestamp.from(received),
+            Timestamp.from(intakeCap),
+            Timestamp.from(intakeCap));
+    long operatorId =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO operator_account
+              (kakao_provider_key, name, status, mfa_enabled, totp_secret_encrypted)
+            VALUES ('guest-conversion-test', '담당자', 'ACTIVE', true, 'unused-fixture') RETURNING id
+            """,
+            Long.class);
+    jdbcTemplate.update(
+        """
+        INSERT INTO privacy_request_event
+          (privacy_request_id, event_type, previous_status, new_status, action_detail,
+           actor_operator_id, occurred_at)
+        VALUES (?, 'RECEIVED', NULL, 'RECEIVED', 'test conversion', ?, ?),
+               (?, 'FORWARD', 'RECEIVED', 'FORWARDED', 'test handover', ?, ?)
+        """,
+        requestId,
+        operatorId,
+        Timestamp.from(received.plus(conversionDay, ChronoUnit.DAYS)),
+        requestId,
+        operatorId,
+        Timestamp.from(received.plus(conversionDay + 1L, ChronoUnit.DAYS)));
+
+    // An event alone does not change the deadline before the verified intake is linked.
+    assertThat(resultDueAt(code)).isEqualTo(intakeCap);
+    jdbcTemplate.update(
+        "UPDATE legal_guest_privacy_intake SET status = 'CONVERTED',"
+            + " verification_status = 'VERIFIED', privacy_request_id = ? WHERE receipt_hash = ?",
+        requestId,
+        hash);
+    Instant expected = received.plus(dueDay, ChronoUnit.DAYS);
+    assertThat(resultDueAt(code)).isEqualTo(expected);
+    var ops = opsPrivacyRequests.request(requestId).orElseThrow();
+    assertThat(ops.legalDueAt()).isEqualTo(expected);
+    assertThat(ops.internalDueAt()).isEqualTo(expected);
+  }
+
+  private Instant resultDueAt(String receiptCode) throws Exception {
+    var response = AuthFlowSupport.json(lookup(receiptCode).andExpect(status().isOk()).andReturn());
+    return OffsetDateTime.parse(response.get("resultDueAt").asString()).toInstant();
+  }
+
+  @Test
+  void 기한에_따라_같은_사무소_대표에게_안내하고_요청자_상태에_게시한다() throws Exception {
+    Links links = links();
+    Links unrelated = links();
+    String receipt = receiptOf(send(body("CUSTOMER", links.customerToken(), "ACCESS")));
+    String hash = HmacSupport.sha256Hex(receipt);
+    long office = links.owner().office().getId();
+    Long request =
+        jdbcTemplate.queryForObject(
+            """
+        INSERT INTO privacy_request
+            (office_id, request_type, identity_status, received_at, legal_basis, legal_due_at,
+             internal_due_at, request_scope, status, handler_type)
+        VALUES (?, 'ACCESS', 'VERIFIED', now() - interval '11 days', 'test basis',
+                now() - interval '1 day', now() - interval '1 day',
+                'private test scope', 'FORWARDED', 'OFFICE') RETURNING id
+        """,
+            Long.class,
+            office);
+    jdbcTemplate.update(
+        """
+        UPDATE legal_guest_privacy_intake SET status = 'CONVERTED', verification_status = 'VERIFIED',
+            privacy_request_id = ?, received_at = now() - interval '11 days'
+        WHERE receipt_hash = ?
+        """,
+        request,
+        hash);
+    jdbcTemplate.update(
+        """
+        INSERT INTO privacy_request_event
+              (privacy_request_id, event_type, new_status, action_detail, occurred_at)
+        VALUES (?, 'FORWARD', 'FORWARDED', 'private test forwarding', now() - interval '8 days')
+        """,
+        request);
+    Instant now = Instant.now();
+    assertThat(followup.runDue(now)).isEqualTo(5);
+    assertThat(followup.runDue(now.plusSeconds(60))).isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                """
+                SELECT count(*) FROM guest_privacy_followup f
+                JOIN legal_guest_privacy_intake i ON i.id = f.intake_id
+                JOIN privacy_request_event e
+                  ON e.privacy_request_id = f.privacy_request_id AND e.event_type = 'FORWARD'
+                WHERE f.privacy_request_id = ?
+                  AND ((f.action IN ('LATE_OWNER','LATE_REQUESTER')
+                        AND f.scheduled_at = e.occurred_at + interval '120 hours')
+                    OR (f.action = 'FINAL_OWNER'
+                        AND f.scheduled_at = i.received_at + interval '192 hours')
+                    OR (f.action = 'DUE_REQUESTER'
+                        AND f.scheduled_at = i.received_at + interval '240 hours'))
+                """,
+                Integer.class,
+                request))
+        .isEqualTo(4);
+
+    var notices =
+        jdbcTemplate.queryForList(
+            "SELECT recipient_user_id, office_id, message FROM notification"
+                + " WHERE notification_type = 'PRIVACY_REQUEST'");
+    assertThat(notices)
+        .hasSize(3)
+        .allSatisfy(
+            row -> {
+              assertThat(row.get("recipient_user_id")).isEqualTo(links.owner().user().getId());
+              assertThat(row.get("office_id"))
+                  .isEqualTo(office)
+                  .isNotEqualTo(unrelated.owner().office().getId());
+              assertThat(row.get("message").toString())
+                  .contains("열람")
+                  .doesNotContain("private", "@");
+            });
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM notification_delivery d JOIN notification n ON"
+                    + " n.id=d.notification_id WHERE n.notification_type='PRIVACY_REQUEST'",
+                Integer.class))
+        .isZero();
+    lookup(receipt)
+        .andExpect(jsonPath("$.followupCode").value("DUE_REQUESTER"))
+        .andExpect(jsonPath("$.requestScope").doesNotExist());
+
+    long operator =
+        jdbcTemplate.queryForObject(
+            """
+        INSERT INTO operator_account
+          (kakao_provider_key, name, status, mfa_enabled, totp_secret_encrypted)
+        VALUES ('guest-notice-test-operator', '담당자', 'ACTIVE', true, 'unused-fixture') RETURNING id
+        """,
+            Long.class);
+    var pending = followup.requesterNotices(request);
+    assertThat(pending).hasSize(2).allSatisfy(notice -> assertThat(notice.notifiedAt()).isNull());
+    assertThatThrownBy(
+            () ->
+                followup.confirmRequesterNotice(
+                    operator, request, "DUE_REQUESTER", "EMAIL", now, false))
+        .isInstanceOf(BusinessException.class);
+    var confirmed =
+        followup.confirmRequesterNotice(operator, request, "DUE_REQUESTER", "EMAIL", now, true);
+    assertThat(confirmed.channel()).isEqualTo("EMAIL");
+    assertThat(
+            followup.confirmRequesterNotice(operator, request, "DUE_REQUESTER", "EMAIL", now, true))
+        .isEqualTo(confirmed);
+    assertThatThrownBy(
+            () ->
+                followup.confirmRequesterNotice(
+                    operator, request, "DUE_REQUESTER", "PHONE", now, true))
+        .isInstanceOf(BusinessException.class);
   }
 
   @Test

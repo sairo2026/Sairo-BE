@@ -18,6 +18,7 @@ public record PropertyDetailResponse(
     @Schema(nullable = true) String managingMemberName,
     String registrationStage,
     @Schema(nullable = true) BigDecimal exclusiveAreaSqm,
+    @Schema(nullable = true) BigDecimal commonAreaSqm,
     @Schema(nullable = true) BigDecimal supplyAreaSqm,
     @Schema(nullable = true) BigDecimal landAreaSqm,
     @Schema(nullable = true) BigDecimal grossFloorAreaSqm,

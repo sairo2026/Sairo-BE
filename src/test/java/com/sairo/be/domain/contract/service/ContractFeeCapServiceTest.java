@@ -110,7 +110,18 @@ class ContractFeeCapServiceTest {
     "인천광역시 중구 테스트로 1, INCHEON, 2022-04-21",
     "세종특별자치시 테스트로 1, SEJONG, 2023-04-17",
     "대전광역시 동구 테스트로 1, DAEJEON, 2024-05-17",
-    "울산광역시 남구 테스트로 1, ULSAN, 2025-07-03"
+    "울산광역시 남구 테스트로 1, ULSAN, 2025-07-03",
+    "대구광역시 수성구 테스트로 1, DAEGU, 2023-08-10",
+    "강원특별자치도 강릉시 테스트로 1, GANGWON, 2023-09-27",
+    "충청북도 청주시 테스트로 1, CHUNGBUK, 2025-07-11",
+    "충청남도 천안시 테스트로 1, CHUNGNAM, 2025-09-30",
+    "전북특별자치도 전주시 테스트로 1, JEONBUK, 2024-01-18",
+    "경상북도 포항시 테스트로 1, GYEONGBUK, 2025-01-01",
+    "경상남도 창원시 테스트로 1, GYEONGNAM, 2024-08-01",
+    "제주특별자치도 제주시 테스트로 1, JEJU, 2023-05-10",
+    "광주광역시 북구 테스트로 1, GWANGJU, 2023-09-25",
+    "전라남도 목포시 테스트로 1, JEONNAM, 2024-12-19",
+    "전남광주통합특별시 북구 테스트로 1, JEONNAM_GWANGJU, 2026-11-12"
   })
   void 지자체별_확인된_시행일과_요율을_적용한다(String officeAddress, String region, LocalDate effectiveSince) {
     var sale = values(DealType.SALE, 450_000_000L, null, null);
@@ -124,6 +135,22 @@ class ContractFeeCapServiceTest {
                 ContractFeeCapService.calculate(
                     sale, officeAddress, effectiveSince.minusDays(1), AssetKind.HOUSING))
         .isInstanceOf(BusinessException.class);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"광주광역시 북구 테스트로 1, GWANGJU", "전라남도 목포시 테스트로 1, JEONNAM"})
+  void 통합_이전_주소는_거래일에_유효한_조례를_사용한다(String address, String previousRegion) {
+    var sale = values(DealType.SALE, 450_000_000L, null, null);
+    var before =
+        ContractFeeCapService.calculate(
+            sale, address, LocalDate.of(2026, 11, 11), AssetKind.HOUSING);
+    var after =
+        ContractFeeCapService.calculate(
+            sale, address, LocalDate.of(2026, 11, 12), AssetKind.HOUSING);
+    assertThat(before.jurisdiction()).isEqualTo(previousRegion);
+    assertThat(after.jurisdiction()).isEqualTo("JEONNAM_GWANGJU");
+    assertThat(after.effectiveSince()).isEqualTo(LocalDate.of(2026, 11, 12));
+    assertThat(after.sourceUrl()).endsWith("ordinSeq=2185237");
   }
 
   private static ContractValues values(DealType deal, Long sale, Long deposit, Long rent) {

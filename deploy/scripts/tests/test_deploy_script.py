@@ -31,7 +31,9 @@ case "$1" in
       shift
     done
     echo "${secret}" >> "${STUB_DIR}/aws-secrets.log"
-    cat "${STUB_DIR}/secret-$(echo "${secret}" | tr '/' '_').json"
+    name=$(printf '%s' "${secret}" | tr '/' '_')
+    jq -c --arg name "${name}" 'if has($name) then .[$name] else error("missing test fixture") end' \
+      <<<"${STUB_SECRETS_JSON}"
     ;;
 esac
 """
@@ -240,14 +242,14 @@ class DeployScriptTests(unittest.TestCase):
             path = self.bin / name
             path.write_text(body, encoding="utf-8", newline="\n")
             path.chmod(0o755)
-        self.write_secret("sairo_db_app", DB_SECRET)
-        self.write_secret("sairo_db_migrator", DB_SECRET)
-        self.write_secret("sairo_be_app-secrets", APP_SECRETS)
+        self.secrets = {
+            "sairo_db_app": DB_SECRET,
+            "sairo_db_migrator": DB_SECRET,
+            "sairo_be_app-secrets": APP_SECRETS,
+        }
 
     def write_secret(self, name, value):
-        (self.stub / f"secret-{name}.json").write_text(
-            json.dumps(value), encoding="utf-8"
-        )
+        self.secrets[name] = value
 
     def set_healthy(self, *tags):
         (self.stub / "healthy-tags").write_text("\n".join(tags) + "\n", encoding="utf-8")
@@ -262,6 +264,7 @@ class DeployScriptTests(unittest.TestCase):
                 "SAIRO_NGINX_DIR": self.nginx_dir.as_posix(),
                 "SAIRO_MEMINFO_FILE": (self.stub / "meminfo").as_posix(),
                 "STUB_EXPECTED_IMAGE": f"{REPO}:{tag}",
+                "STUB_SECRETS_JSON": json.dumps(self.secrets),
             }
         )
         env.update(extra_env or {})
@@ -541,6 +544,40 @@ class DeployScriptTests(unittest.TestCase):
     def read_env_lines(self):
         return (self.deploy_dir / "env" / "app.env").read_text(encoding="utf-8").splitlines()
 
+    def test_enterprise_quote_acceptance_defaults_to_closed_on_production_target(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=false", self.read_env_lines()
+        )
+
+    def test_enterprise_quote_acceptance_requires_boolean_secret_field(self):
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "enterpriseQuoteAcceptanceEnabled": "true"}
+        )
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("enterpriseQuoteAcceptanceEnabled must be a boolean", result.stderr)
+        self.assertNotIn("up -d api", self.docker_log())
+
+    def test_enabled_enterprise_quote_acceptance_requires_split_runtime(self):
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "enterpriseQuoteAcceptanceEnabled": True}
+        )
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "enterprise quote acceptance requires the separated database runtimes", result.stderr
+        )
+        self.assertNotIn("up -d api", self.docker_log())
+
     def test_toss_fields_are_delivered_to_app_env(self):
         self.set_healthy(NEW_TAG)
         self.write_secret(
@@ -774,6 +811,7 @@ class DeployScriptTests(unittest.TestCase):
             "sairo_be_app-secrets",
             {
                 **APP_SECRETS,
+                "launchCustomerIntake": True,
                 "privacySubprocessingConsentEnabled": True,
                 "privacySubprocessingCustomerEmailGate": True,
                 "privacySubprocessingGraceEndsOn": "2027-01-31",
@@ -786,11 +824,21 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = self.read_env_lines()
+        self.assertIn("SAIRO_LAUNCH_CUSTOMER_INTAKE=true", lines)
         self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED=true", lines)
         self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE=true", lines)
         self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_GRACE_ENDS_ON=2027-01-31", lines)
         self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_EFFECTIVE_ON=2027-01-01", lines)
         self.assertIn("SAIRO_PRIVACY_SUBPROCESSING_CONSENT_POST_GRACE_POLICY=RESTRICT_NEW_CUSTOMER_DATA_WRITES", lines)
+
+    def test_customer_intake_requires_the_subprocessing_restriction_and_dates(self):
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, "launchCustomerIntake": True})
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("launchCustomerIntake requires an active subprocessing restriction", result.stderr)
+        self.assertNotIn("up -d api", self.docker_log())
 
     def test_privacy_subprocessing_controls_reject_malformed_values(self):
         for key, value in (
@@ -825,6 +873,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_CONVERSION_NOTICE_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_STATEMENT_VERSION=V1", lines)
         self.assertIn("SAIRO_BILLING_LEGACY_PURCHASE_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_REFUND_SUBSCRIPTION_END_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_INTERNAL_TEST_OFFICE_CLASSIFIABLE_IDS=", lines)
@@ -941,6 +990,52 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_LEGACY_PURCHASE_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_CHARGING_STARTED=false", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=2026-12-07T00:00:00Z", lines)
+
+    def test_launch_paid_promotion_statement_version_is_delivered_as_v2_only_when_set(self):
+        for value, expected in (("V2", "V2"), ("V1", "V1"), (None, "V1")):
+            with self.subTest(value=value):
+                self.reset_run_state()
+                self.set_healthy(NEW_TAG)
+                secrets = dict(APP_SECRETS)
+                if value is not None:
+                    secrets["launchPaidPromotionStatementVersion"] = value
+                if value == "V2":
+                    secrets["refundSubscriptionEndEnabled"] = True
+                self.write_secret("sairo_be_app-secrets", secrets)
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(
+                    f"SAIRO_BILLING_LAUNCH_PAID_PROMOTION_STATEMENT_VERSION={expected}",
+                    self.read_env_lines(),
+                )
+
+    def test_launch_paid_promotion_v2_requires_refund_subscription_end(self):
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "launchPaidPromotionStatementVersion": "V2"},
+        )
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("V2 requires refundSubscriptionEndEnabled", result.stderr)
+        self.assertNotIn("up -d api", self.docker_log())
+
+    def test_launch_paid_promotion_statement_version_rejects_anything_but_v1_or_v2(self):
+        for value in ("", "v2", "V3", "V2 ", 2, True, ["V2"], {"v": "V2"}):
+            with self.subTest(value=value):
+                self.write_secret(
+                    "sairo_be_app-secrets",
+                    {**APP_SECRETS, "launchPaidPromotionStatementVersion": value},
+                )
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("launchPaidPromotionStatementVersion must be V1 or V2", result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
 
     def test_billing_launch_controls_reject_invalid_secret_fields(self):
         cases = (
@@ -1072,6 +1167,9 @@ class DeployScriptTests(unittest.TestCase):
         self.assertNotIn("up -d api", self.docker_log())
 
     def test_mail_provider_ses_uses_the_transactional_configuration_set_by_default(self):
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "resendApiKey": "re_test_legacy"}
+        )
         self.set_healthy(NEW_TAG)
 
         result = self.run_deploy()
@@ -1080,6 +1178,22 @@ class DeployScriptTests(unittest.TestCase):
         lines = self.read_env_lines()
         self.assertIn("SAIRO_MAIL_PROVIDER=ses", lines)
         self.assertIn("SAIRO_MAIL_SES_CONFIGURATION_SET=sairo-transactional", lines)
+        self.assertIn("RESEND_API_KEY=", lines)
+        self.assertNotIn("re_test_legacy", "\n".join(lines))
+
+    def test_public_address_catalog_defaults_off_and_requires_verified_file_to_enable(self):
+        self.set_healthy(NEW_TAG)
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=", self.read_env_lines())
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "publicAddressCatalogEnabled": True,
+             "publicAddressCatalogSha256": "a" * 64},
+        )
+        result = self.run_deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires a verified local catalog", result.stderr)
 
     def test_mail_provider_resend_is_kept_when_the_secret_says_so(self):
         self.set_healthy(NEW_TAG)
@@ -2631,45 +2745,45 @@ class DeployScriptTests(unittest.TestCase):
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
-    def test_v79_first_deploy_from_a_v78_database_prepares_migrates_and_applies_grants(self):
+    def test_v85_first_deploy_from_a_v80_database_prepares_migrates_and_applies_grants(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
         self.set_healthy(NEW_TAG)
-        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("79\n", encoding="utf-8")
-        (self.stub / "flyway-version").write_text("78\n", encoding="utf-8")
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("85\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("80\n", encoding="utf-8")
         (self.stub / "db-check-fail-after-migrate").touch()
         (self.stub / "reviewed-grant-bundle").touch()
 
         result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.read("minimum-runtime-schema"), "79")
+        self.assertEqual(self.read("minimum-runtime-schema"), "85")
         self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
         log = self.docker_log()
         self.assertLess(log.index("run --rm migrate"), log.index("cp sairo-runtime-grant-fixture:"))
         self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api"))
 
-    def test_v79_image_can_be_redeployed_once_the_database_is_at_v79(self):
+    def test_v85_image_can_be_redeployed_once_the_database_is_at_v85(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
         self.set_healthy(NEW_TAG)
-        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("79\n", encoding="utf-8")
-        (self.stub / "flyway-version").write_text("79\n", encoding="utf-8")
-        (self.deploy_dir / "minimum-runtime-schema").write_text("79\n", encoding="utf-8")
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("85\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("85\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("85\n", encoding="utf-8")
 
         result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.read("minimum-runtime-schema"), "79")
+        self.assertEqual(self.read("minimum-runtime-schema"), "85")
 
-    def test_v78_labelled_image_is_refused_once_the_database_is_at_v79(self):
+    def test_v80_labelled_image_is_refused_once_the_database_is_at_v85(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("78\n", encoding="utf-8")
-        (self.stub / "flyway-version").write_text("79\n", encoding="utf-8")
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("80\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("85\n", encoding="utf-8")
 
         result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
@@ -2677,19 +2791,19 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("exceeds the target runtime coverage", result.stderr)
         self.assertNotIn("run --rm migrate", self.docker_log())
 
-    def test_rollback_to_a_v78_image_is_refused_after_the_v79_floor_is_recorded(self):
+    def test_rollback_to_a_v80_image_is_refused_after_the_v85_floor_is_recorded(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("79\n", encoding="utf-8")
-        (self.stub / f"runtime-schema-{OLD_TAG}").write_text("78\n", encoding="utf-8")
-        (self.stub / "flyway-version").write_text("78\n", encoding="utf-8")
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("85\n", encoding="utf-8")
+        (self.stub / f"runtime-schema-{OLD_TAG}").write_text("80\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("80\n", encoding="utf-8")
         self.set_healthy(OLD_TAG)
 
         result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(self.read("minimum-runtime-schema"), "79")
+        self.assertEqual(self.read("minimum-runtime-schema"), "85")
         self.assertIn("cannot serve the database runtime schema", result.stderr)
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))

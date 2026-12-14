@@ -38,7 +38,8 @@ class JdbcPlanPolicyIntegrationTest {
     for (String keyword : new String[] {null, "가"}) {
       var request =
           new PropertyListRequest(
-              keyword, null, null, null, null, null, null, null, null, null, false, null);
+              keyword, null, null, null, null, null, null, null, null, null, false, null, null,
+              null, null, null);
       String inside =
           transactionTemplate.execute(
               status -> {

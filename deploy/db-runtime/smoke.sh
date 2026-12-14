@@ -175,6 +175,33 @@ fi
 role_check=$(sed -n "/^DB_SPLIT_ROLE_CHECK_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
 coverage_check=$(sed -n "/^DB_SPLIT_COVERAGE_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
 [[ -n $role_check && -n $coverage_check ]]
+for version in 86 87 88 89 90; do
+    if [[ -f "$workdir/apply-v$version.sql" ]] &&
+       [[ $(migrator -v version="$version" <<'SQL'
+SELECT EXISTS (SELECT FROM public.flyway_schema_history WHERE version = :'version' AND success);
+SQL
+       ) == t ]]; then
+        migrator < "$workdir/apply-v$version.sql"
+    fi
+done
+if [[ $(migrator -c "SELECT to_regclass('public.billing_general_flat_rate_evidence') IS NOT NULL") == t ]]; then
+    [[ $(migrator -c "SELECT has_table_privilege('sairo_member_runtime','public.billing_general_flat_rate_evidence','INSERT')
+        AND NOT has_table_privilege('sairo_member_runtime','public.billing_general_flat_rate_evidence','UPDATE,DELETE')
+        AND has_table_privilege('sairo_operator_runtime','public.billing_general_flat_rate_evidence','SELECT')
+        AND NOT has_table_privilege('sairo_operator_runtime','public.billing_general_flat_rate_evidence','INSERT,UPDATE,DELETE')") == t ]]
+fi
+if [[ $(migrator -c "SELECT to_regclass('public.guest_privacy_notice_confirmation') IS NOT NULL") == t ]]; then
+    [[ $(migrator -c "SELECT has_table_privilege('sairo_operator_runtime','public.guest_privacy_notice_confirmation','SELECT')
+        AND has_table_privilege('sairo_operator_runtime','public.guest_privacy_notice_confirmation','INSERT')
+        AND NOT has_table_privilege('sairo_operator_runtime','public.guest_privacy_notice_confirmation','UPDATE,DELETE')
+        AND NOT has_table_privilege('sairo_member_runtime','public.guest_privacy_notice_confirmation','SELECT,INSERT,UPDATE,DELETE')") == t ]]
+fi
+if [[ $(migrator -c "SELECT to_regclass('public.enterprise_quote_acceptance_evidence') IS NOT NULL") == t ]]; then
+    [[ $(migrator -c "SELECT has_table_privilege('sairo_member_runtime','public.enterprise_quote_acceptance_evidence','SELECT')
+        AND has_table_privilege('sairo_member_runtime','public.enterprise_quote_acceptance_evidence','INSERT')
+        AND NOT has_table_privilege('sairo_member_runtime','public.enterprise_quote_acceptance_evidence','UPDATE,DELETE,TRUNCATE')
+        AND NOT has_table_privilege('sairo_operator_runtime','public.enterprise_quote_acceptance_evidence','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')") == t ]]
+fi
 [[ $(sql sairo_member_runtime isolated-member -v role=sairo_member_runtime -v operator=false <<<"$role_check") == t ]]
 [[ $(sql sairo_operator_runtime isolated-operator -v role=sairo_operator_runtime -v operator=true <<<"$role_check") == t ]]
 [[ $(migrator <<<"$coverage_check") == f ]]
@@ -219,3 +246,24 @@ issued=$(sql sairo_operator_runtime isolated-operator -c "
        AND NOT EXISTS (SELECT FROM public.subscription_purchase_consent)")
 [[ $issued == t ]]
 echo "SQL_PASS V52 shared readback and no billing side effects"
+
+restore_sql() {
+    "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
+        -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_restore -U boundary_admin "$@"
+}
+sql boundary_admin isolated-admin -c 'CREATE DATABASE boundary_restore TEMPLATE template0'
+"${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db pg_dump \
+    -h 127.0.0.1 -U boundary_admin -d boundary_test --format=custom |
+    "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db pg_restore --exit-on-error \
+        -h 127.0.0.1 -U boundary_admin -d boundary_restore
+restore_sql < "$workdir/revoke-public.sql"
+restore_inventory="
+SELECT (SELECT string_agg(version, ',' ORDER BY installed_rank) FROM public.flyway_schema_history WHERE success),
+       (SELECT count(*) FROM public.billing_launch_trial_entitlement),
+       (SELECT count(*) FROM public.subscription WHERE status = 'TRIAL'),
+       (SELECT count(*) FROM public.billing_invoice),
+       (SELECT count(*) FROM public.billing_charge_attempt),
+       (SELECT status FROM public.platform_announcement WHERE title = 'boundary scheduler announcement')"
+[[ $(restore_sql -c "$restore_inventory") == "$(migrator -c "$restore_inventory")" ]]
+[[ $(restore_sql < "$workdir/verify-split.sql") == t ]]
+echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

@@ -1,5 +1,6 @@
 package com.sairo.be.domain.ops.repository;
 
+import com.sairo.be.domain.legal.repository.GuestPrivacyDeadlineSql;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -71,15 +72,17 @@ public class OpsPrivacyOpsRepository {
 
   private static final String REQUEST_COLUMNS =
       "SELECT r.id, r.office_id, r.request_type, r.identity_status, r.status, r.received_at,"
-          + " r.legal_basis, r.request_scope, r.legal_due_at, r.internal_due_at,"
-          + " r.decision_reason, r.completion_evidence, r.assigned_operator_id, a.name AS"
-          + " operator_name, r.completed_at, r.handler_type, r.version, g.id IS NOT NULL"
-          + " AS verified_guest_intake, CASE WHEN g.id IS NOT NULL AND r.status = 'FORWARDED'"
-          + " THEN (SELECT min(e.occurred_at) FROM privacy_request_event e"
-          + " WHERE e.privacy_request_id = r.id AND e.event_type = 'FORWARD') END AS first_forwarded_at"
-          + " FROM privacy_request r LEFT JOIN operator_account a ON a.id = r.assigned_operator_id"
-          + " LEFT JOIN legal_guest_privacy_intake g ON g.privacy_request_id = r.id"
-          + " AND g.status = 'CONVERTED' AND g.verification_status = 'VERIFIED'";
+          + " r.legal_basis, r.request_scope, "
+          + GuestPrivacyDeadlineSql.OPERATOR_DUE_AT
+          + " AS legal_due_at, r.internal_due_at, r.decision_reason, r.completion_evidence,"
+          + " r.assigned_operator_id, a.name AS operator_name, r.completed_at, r.handler_type,"
+          + " r.version, g.id IS NOT NULL AS verified_guest_intake, CASE WHEN g.id IS NOT NULL AND"
+          + " r.status = 'FORWARDED' THEN (SELECT min(e.occurred_at) FROM privacy_request_event e"
+          + " WHERE e.privacy_request_id = r.id AND e.event_type = 'FORWARD') END AS"
+          + " first_forwarded_at FROM privacy_request r LEFT JOIN operator_account a ON a.id ="
+          + " r.assigned_operator_id LEFT JOIN legal_guest_privacy_intake g ON g.privacy_request_id"
+          + " = r.id AND g.office_id = r.office_id AND r.handler_type = 'OFFICE' AND g.status ="
+          + " 'CONVERTED' AND g.verification_status = 'VERIFIED'";
 
   private final JdbcClient jdbcClient;
 
@@ -93,11 +96,13 @@ public class OpsPrivacyOpsRepository {
     String where = requestWhere(filter, params);
     var spec =
         jdbcClient.sql(
-            REQUEST_COLUMNS
+            "SELECT * FROM ("
+                + REQUEST_COLUMNS
                 + where
-                + " ORDER BY CASE WHEN r.status IN ('COMPLETED','REJECTED') THEN 1 ELSE 0 END,"
-                + " CASE WHEN r.status IN ('COMPLETED','REJECTED') THEN NULL ELSE r.legal_due_at"
-                + " END, r.received_at DESC, r.id DESC LIMIT :limit OFFSET :offset");
+                + ") requests"
+                + " ORDER BY CASE WHEN status IN ('COMPLETED','REJECTED') THEN 1 ELSE 0 END,"
+                + " CASE WHEN status IN ('COMPLETED','REJECTED') THEN NULL ELSE legal_due_at"
+                + " END, received_at DESC, id DESC LIMIT :limit OFFSET :offset");
     for (var entry : params.entrySet()) {
       spec = spec.param(entry.getKey(), entry.getValue());
     }
@@ -344,6 +349,8 @@ public class OpsPrivacyOpsRepository {
   }
 
   private static RequestRow mapRequest(ResultSet rs, int rowNum) throws SQLException {
+    Instant legalDueAt = instant(rs, "legal_due_at");
+    Instant internalDueAt = instant(rs, "internal_due_at");
     return new RequestRow(
         rs.getLong("id"),
         rs.getObject("office_id", Long.class),
@@ -353,8 +360,8 @@ public class OpsPrivacyOpsRepository {
         instant(rs, "received_at"),
         rs.getString("legal_basis"),
         rs.getString("request_scope"),
-        instant(rs, "legal_due_at"),
-        instant(rs, "internal_due_at"),
+        legalDueAt,
+        internalDueAt.isBefore(legalDueAt) ? internalDueAt : legalDueAt,
         rs.getString("decision_reason"),
         rs.getString("completion_evidence"),
         rs.getObject("assigned_operator_id", Long.class),

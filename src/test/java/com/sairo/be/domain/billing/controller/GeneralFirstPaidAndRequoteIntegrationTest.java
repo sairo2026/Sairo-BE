@@ -28,6 +28,8 @@ import com.sairo.be.domain.billing.service.FlatRatePaidConversionService;
 import com.sairo.be.domain.billing.service.FlatRatePaidConversionService.ConsentRequest;
 import com.sairo.be.domain.billing.service.FlatRatePaidConversionService.Conversion;
 import com.sairo.be.domain.billing.service.FlatRatePaidConversionService.State;
+import com.sairo.be.domain.billing.service.GeneralFlatRateEvidence;
+import com.sairo.be.domain.billing.service.GeneralFlatRateEvidence.Acknowledgement;
 import com.sairo.be.domain.billing.service.InvoiceIssuer;
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.PromotionService;
@@ -196,7 +198,14 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
                 .andReturn())
             .get("offer");
     assertThat(offer.get("statement").asString())
-        .contains("첫 유료 계약을 확정합니다", "39,000원", "무료 이용 기간은 없습니다", "결제가 실행되지 않습니다", "첫 결제를 직접");
+        .contains("일반 정액제 계약을 확정합니다", "39,000원", "무료 이용 기간이 없습니다", "결제되지는 않습니다", "첫 결제를 직접");
+    assertError(
+        post(
+            CONTRACT,
+            confirmation(offer).replace(acknowledgedChecks(offer), "[]"),
+            office.session()),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertThat(count("SELECT count(*) FROM billing_general_flat_rate_evidence")).isZero();
     post(CONTRACT, confirmation(offer), office.session())
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.kind").value("GENERAL_FIRST_PAID"))
@@ -221,8 +230,25 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     registerCard(office.officeId());
     Conversion ready = conversions.status(principal);
     assertThat(ready.state()).isEqualTo(State.READY_FOR_CONSENT);
-    assertThat(ready.statementVersion()).isEqualTo("FLAT_RATE_PAID_CONVERSION_V1");
-    assertThat(ready.statement()).contains("39,000원", "3,545원", "첫 결제가 성공하기 전에는");
+    assertThat(ready.statementVersion()).isEqualTo("FLAT_RATE_PAID_CONVERSION_V2");
+    assertThat(ready.statement()).contains("39,000원", "3,545원", "첫 결제를 직접 승인하고 결제가 성공하면");
+    assertBusiness(
+        () ->
+            conversions.consent(
+                principal,
+                new ConsentRequest(
+                    ready.contractId(),
+                    ready.termsVersion(),
+                    ready.monthlyAmountWon(),
+                    ready.vatAmountWon(),
+                    ready.memberLimit(),
+                    ready.statementHash(),
+                    true,
+                    ready.termsContentHash(),
+                    java.util.List.of(consentRequest(ready).acknowledgedCheckItems().getFirst()),
+                    ready.cardRegisteredAt()),
+                null),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
     billingJob.runFirstCharges(offsetClock.instant());
     assertThat(paymentGateway.charges()).isEmpty();
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
@@ -232,6 +258,11 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     assertThat(conversions.consent(principal, consentRequest(ready), "general-consent").state())
         .isEqualTo(State.CONSENTED);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_general_flat_rate_evidence"
+                    + " WHERE check_items->1->>'code' IN ('FLAT_CONTRACT_REFUND_ACK_V2','FLAT_CONVERSION_REFUND_ACK_V2')"))
+        .isEqualTo(2);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
     assertThat(paymentGateway.charges()).isEmpty();
     assertThat(
@@ -292,7 +323,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
 
     Conversion again = conversions.status(principal);
     assertThat(again.state()).isEqualTo(State.READY_FOR_CONSENT);
-    assertThat(again.statementVersion()).isEqualTo("FLAT_RATE_PAID_RECONSENT_V1");
+    assertThat(again.statementVersion()).isEqualTo("FLAT_RATE_PAID_RECONSENT_V2");
     assertThat(conversions.consent(principal, consentRequest(again), null).state())
         .isEqualTo(State.PAID);
     directPayment.retryPayment(principal);
@@ -343,6 +374,39 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void replacementCardRequiresCurrentIndependentConsentBeforePayment() throws Exception {
+    General office = generalOffice();
+    StaffPrincipal principal = office.owner().principal();
+    confirmGeneral(office);
+    registerCard(office.officeId());
+    Conversion original = conversions.status(principal);
+    conversions.consent(principal, consentRequest(original), null);
+    assertThat(conversions.status(principal).state()).isEqualTo(State.CONSENTED);
+
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET billing_key_registered_at = billing_key_registered_at"
+            + " + interval '1 second' WHERE office_id = ?",
+        office.officeId());
+    assertBusiness(() -> firstPayment(principal), ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+
+    Conversion replacement = conversions.status(principal);
+    assertThat(replacement.state()).isEqualTo(State.READY_FOR_CONSENT);
+    assertThat(replacement.statementHash()).isEqualTo(original.statementHash());
+    assertThat(replacement.cardRegisteredAt()).isAfter(original.cardRegisteredAt());
+    assertBusiness(
+        () -> conversions.consent(principal, consentRequest(original), null),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+    conversions.consent(principal, consentRequest(replacement), null);
+    assertThat(conversions.status(principal).state()).isEqualTo(State.CONSENTED);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_general_flat_rate_evidence WHERE paid_consent_id IS NOT NULL"))
+        .isEqualTo(2);
+  }
+
+  @Test
   void productionRefusesATestCardAndACardFromAnotherEnvironmentBlocksTheFirstInvoice()
       throws Exception {
     General office = generalOffice();
@@ -364,6 +428,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
             gatewayRouter,
             idempotentRequests,
             objectMapper,
+            new GeneralFlatRateEvidence(jdbcClient, objectMapper),
             true,
             true,
             true);
@@ -768,7 +833,12 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
         conversion.vatAmountWon(),
         conversion.memberLimit(),
         conversion.statementHash(),
-        true);
+        true,
+        conversion.termsContentHash(),
+        conversion.checkItems().stream()
+            .map(item -> new Acknowledgement(item.code(), item.sha256()))
+            .toList(),
+        conversion.cardRegisteredAt());
   }
 
   private static ConfirmRequest confirmRequest(Offer offer) {
@@ -781,13 +851,16 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
         offer.memberLimit(),
         offer.firstChargeEligibleAt(),
         offer.statementHash(),
-        true);
+        true,
+        offer.checkItems().stream()
+            .map(item -> new Acknowledgement(item.code(), item.sha256()))
+            .toList());
   }
 
   private static String confirmation(JsonNode offer) {
     JsonNode eligibleAt = offer.path("firstChargeEligibleAt");
     return """
-    {"quoteId":%s,"termsVersion":%s,"termsContentHash":%s,"monthlyAmountWon":%d,"vatAmountWon":%d,"memberLimit":%d,"firstChargeEligibleAt":%s,"statementHash":%s,"confirmed":true}
+    {"quoteId":%s,"termsVersion":%s,"termsContentHash":%s,"monthlyAmountWon":%d,"vatAmountWon":%d,"memberLimit":%d,"firstChargeEligibleAt":%s,"statementHash":%s,"confirmed":true,"acknowledgedCheckItems":%s}
     """
         .formatted(
             quote(offer.get("quoteId").asString()),
@@ -799,7 +872,21 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
             eligibleAt.isNull() || eligibleAt.isMissingNode()
                 ? "null"
                 : quote(eligibleAt.asString()),
-            quote(offer.get("statementHash").asString()));
+            quote(offer.get("statementHash").asString()),
+            acknowledgedChecks(offer));
+  }
+
+  static String acknowledgedChecks(JsonNode offer) {
+    java.util.StringJoiner items = new java.util.StringJoiner(",", "[", "]");
+    for (JsonNode check : offer.path("checkItems")) {
+      items.add(
+          "{\"code\":"
+              + quote(check.get("code").asString())
+              + ",\"sha256\":"
+              + quote(check.get("sha256").asString())
+              + "}");
+    }
+    return items.toString();
   }
 
   private Instant databaseNow() {

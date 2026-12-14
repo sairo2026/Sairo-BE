@@ -486,6 +486,27 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
   }
 
   @Test
+  void 상업용_건물에_주택_중개보수_요율을_적용하지_않는다() throws Exception {
+    jdbcTemplate.update("UPDATE office SET address = ? WHERE id = ?", "서울특별시 중구 테스트로 1", officeId);
+    long id =
+        create(property, sale(ownerMembership, today().minusDays(3), ""), ownerCookie)
+            .get("contractId")
+            .longValue();
+    jdbcTemplate.update(
+        "UPDATE property SET category_id = (SELECT id FROM property_category"
+            + " WHERE code = 'COMMERCIAL_BUILDING' AND office_id IS NULL) WHERE id = ?",
+        property);
+    String preview = "/api/contracts/" + id + "/fees/preview";
+    assertError(
+        mockMvc.perform(authedGet(preview, ownerCookie).param("assetKind", "HOUSING")),
+        ErrorCode.INVALID_REQUEST);
+    mockMvc
+        .perform(authedGet(preview, ownerCookie).param("assetKind", "OTHER"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.maximumRatePermille").value(9));
+  }
+
+  @Test
   void 납부액을_확인하지_못한_분양권은_일반_매매가로_중개보수를_계산하지_않는다() throws Exception {
     jdbcTemplate.update("UPDATE office SET address = ? WHERE id = ?", "서울특별시 중구 테스트로 1", officeId);
     long id =

@@ -31,6 +31,9 @@ class PropertyAccessMatrixIntegrationTest extends PropertyIntegrationTestBase {
     map.put(
         "GET /api/properties/duplicate-check",
         c -> authedGet("/api/properties/duplicate-check", c).param("address", "주소"));
+    map.put(
+        "POST /api/properties/duplicate-check",
+        c -> jsonPostAs("/api/properties/duplicate-check", "{\"address\":\"주소\"}", c));
     map.put("GET /api/properties/{id}", c -> authedGet("/api/properties/" + propertyId, c));
     map.put(
         "PATCH /api/properties/{id}",

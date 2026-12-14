@@ -7,12 +7,14 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw, ImageFilter
 from pypdf import PdfWriter
 
 import scan_intake as intake
+import rapid_ocr
 
 
 class LocalScanIntakeTest(unittest.TestCase):
@@ -161,7 +163,7 @@ class LocalScanIntakeTest(unittest.TestCase):
             with self.assertRaises(subprocess.TimeoutExpired):
                 intake.windows_ocr(path)
             runner.close.assert_called_once()
-            self.assertIsNone(intake._ocr)
+            self.assertNotIn("windows-ko", intake._ocr_workers)
 
     def test_blur_heuristic_separates_bounded_synthetic_example(self):
         image = Image.new("RGB", (400, 400), "white")
@@ -190,6 +192,67 @@ class LocalScanIntakeTest(unittest.TestCase):
                 self.assertEqual("REVIEW_REQUIRED", intake.image_result(image, self.work, "windows-ko")[1])
         self.assertEqual(2, len(paths))
         self.assertTrue(all(not path.exists() for path in paths))
+
+    def test_rapid_local_result_retains_line_position_and_requires_review(self):
+        result = SimpleNamespace(
+            boxes=[[(5, 6), (90, 7), (89, 25), (4, 24)]], txts=["서울"])
+        lines = rapid_ocr.read_lines(result)
+        with Image.open(self.image_file("001.png")) as image:
+            with patch.object(intake, "rapid_ocr", return_value=lines):
+                _, status, _, content = intake.image_result(image, self.work, "rapid-ko")
+        self.assertEqual("REVIEW_REQUIRED", status)
+        self.assertEqual("rapid-ko", content["engine"])
+        self.assertEqual(
+            [{"text": "서울", "box": [4, 6, 86, 19], "words": []}],
+            content["lines"])
+
+    def test_local_worker_round_trips_korean_path_with_cp949_standard_input(self):
+        path = self.work / "한글 작업" / "페이지.png"
+        worker_code = (
+            "import json, sys\n"
+            "print(json.dumps({'ready': True}), flush=True)\n"
+            "received = json.loads(sys.stdin.readline())\n"
+            "print(json.dumps({'lines': [received]}), flush=True)\n"
+        )
+        self.addCleanup(intake.close_ocr)
+        with patch.dict(os.environ, {"PYTHONIOENCODING": "cp949:strict"}):
+            lines = intake.local_ocr(path, "test-cp949", [sys.executable, "-u", "-c", worker_code])
+        self.assertEqual([str(path)], lines)
+
+    def test_rapid_local_worker_refuses_unverified_model(self):
+        (self.work / "ppocrv5-det.onnx").write_bytes(b"unverified test model")
+        worker = subprocess.run(
+            [sys.executable, str(Path(rapid_ocr.__file__)), str(self.work)],
+            capture_output=True, text=True, check=False, timeout=10)
+        self.assertEqual(2, worker.returncode)
+        self.assertEqual({"error": "OCR_LOCAL_MODEL_CHECKSUM"}, json.loads(worker.stdout))
+
+    def test_line_region_is_review_only_and_tied_to_the_original_page(self):
+        path = self.image_file("001.png")
+        self.assertEqual("PAGE_REVIEW", intake.consume(self.connection, path, "none", self.work))
+        original = self.connection.execute("SELECT * FROM page").fetchone()
+
+        def recognize(crop):
+            with Image.open(crop) as image:
+                self.assertEqual((70, 30), image.size)
+            return [{"text": "시험 문구"}]
+
+        with patch.object(intake, "handwriting_ocr", side_effect=recognize) as worker:
+            item = intake.review_line_region(self.connection, self.source, self.work, path.name, 1, [10, 10, 70, 30])
+            with self.assertRaises(ValueError):
+                intake.review_line_region(self.connection, self.source, self.work, path.name, 1, [190, 10, 70, 30])
+            with self.assertRaises(ValueError):
+                intake.review_line_region(self.connection, self.source, self.work, path.name, 2, [10, 10, 70, 30])
+            worker.assert_called_once()
+        self.assertEqual("REVIEW_REQUIRED", item["state"])
+        self.assertEqual(original["document_digest"], item["document_digest"])
+        self.assertEqual(original["content_hash"], item["content_hash"])
+        self.assertEqual([10, 10, 70, 30], item["content"]["box"])
+        self.assertEqual(original, self.connection.execute("SELECT * FROM page").fetchone())
+        with Image.new("RGB", (200, 160), "white") as replacement:
+            replacement.save(path)
+        with self.assertRaises(ValueError):
+            intake.review_line_region(self.connection, self.source, self.work, path.name, 1, [10, 10, 70, 30])
 
     def test_document_error_does_not_publish_staged_pages(self):
         document = self.image_file("001.png")
