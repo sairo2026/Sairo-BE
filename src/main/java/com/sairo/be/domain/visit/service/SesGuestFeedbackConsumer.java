@@ -131,15 +131,26 @@ class SesGuestFeedbackConsumer {
       return;
     }
     for (Message message : messages) {
+      List<Feedback> events;
       try {
-        List<Feedback> events = parse(mapper, topic, message.body());
+        events = parse(mapper, topic, message.body());
+      } catch (RuntimeException e) {
+        log.warn("서울 SES 피드백 해석 실패 유형={}", e.getClass().getSimpleName());
+        continue;
+      }
+      try {
         if (!events.isEmpty()) {
           store.recordFromQueue(() -> events.forEach(this::record));
         }
+      } catch (RuntimeException e) {
+        log.warn("서울 SES 피드백 저장 실패 유형={}", e.getClass().getSimpleName());
+        continue;
+      }
+      try {
         sqs.deleteMessage(
             request -> request.queueUrl(queue).receiptHandle(message.receiptHandle()));
       } catch (RuntimeException e) {
-        log.warn("서울 SES 피드백 처리 실패 유형={}", e.getClass().getSimpleName());
+        log.warn("서울 SES 피드백 처리 완료 응답 실패 유형={}", e.getClass().getSimpleName());
       }
     }
   }
@@ -173,14 +184,19 @@ class SesGuestFeedbackConsumer {
     }
     JsonNode event = mapper.readTree(envelope.path("Message").asText());
     String type = event.path("eventType").asText(event.path("notificationType").asText(""));
+    if (type.isBlank()) {
+      throw new IllegalArgumentException("SES 피드백 이벤트 유형이 없습니다.");
+    }
     Outcome outcome =
         switch (type) {
           case "Delivery" -> Outcome.DELIVERED;
           case "Complaint" -> Outcome.COMPLAINT;
           case "Bounce" ->
-              "Permanent".equals(event.path("bounce").path("bounceType").asText())
-                  ? Outcome.PERMANENT_BOUNCE
-                  : Outcome.TEMPORARY_BOUNCE;
+              switch (event.path("bounce").path("bounceType").asText()) {
+                case "Permanent" -> Outcome.PERMANENT_BOUNCE;
+                case "Transient", "Undetermined" -> Outcome.TEMPORARY_BOUNCE;
+                default -> throw new IllegalArgumentException("SES 반송 유형 형식 오류");
+              };
           default -> null;
         };
     if (outcome == null) {
@@ -203,13 +219,20 @@ class SesGuestFeedbackConsumer {
           case "Complaint" -> event.path("complaint").path("complainedRecipients");
           default -> event.path("bounce").path("bouncedRecipients");
         };
+    if (!recipients.isArray() || recipients.isEmpty()) {
+      throw new IllegalArgumentException("SES 피드백 수신자 목록 형식 오류");
+    }
     List<Feedback> feedback = new ArrayList<>();
     for (JsonNode recipient : recipients) {
-      String email =
-          recipient.isTextual() ? recipient.asText() : recipient.path("emailAddress").asText();
-      if (!email.isBlank() && email.length() <= 254) {
-        feedback.add(new Feedback(id, applicationId, messageId, email, outcome));
+      JsonNode address = type.equals("Delivery") ? recipient : recipient.path("emailAddress");
+      String email = address.asText("");
+      if (!address.isTextual()
+          || email.isBlank()
+          || email.length() > 254
+          || email.chars().anyMatch(Character::isISOControl)) {
+        throw new IllegalArgumentException("SES 피드백 수신자 형식 오류");
       }
+      feedback.add(new Feedback(id, applicationId, messageId, email, outcome));
     }
     return List.copyOf(feedback);
   }
