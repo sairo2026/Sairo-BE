@@ -102,6 +102,7 @@ sairo:
   session:
     approver-cookie-name: __Host-APPROVER_SESSION
   public-link:
+    fragment-url-enabled: ${SAIRO_PUBLIC_LINK_FRAGMENT_URL_ENABLED:false}
     hmac-secret: ${PUBLIC_LINK_HMAC_SECRET}
   security:
     ticket-secret: ${AUTH_TICKET_SECRET}
