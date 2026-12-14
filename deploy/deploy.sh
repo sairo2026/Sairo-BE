@@ -313,6 +313,9 @@ SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=$(jq -er 'if has("privacyGuestFollowupEnabl
 PUBLIC_ADDRESS_ENABLED=$(jq -er 'if has("publicAddressCatalogEnabled") then
   (.publicAddressCatalogEnabled | if type == "boolean" then tostring else error("publicAddressCatalogEnabled must be a boolean") end)
   else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_PUBLIC_LINK_FRAGMENT_URL_ENABLED=$(jq -er 'if has("publicLinkFragmentUrlEnabled") then
+  (.publicLinkFragmentUrlEnabled | if type == "boolean" then tostring else error("publicLinkFragmentUrlEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
 SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=""
 if [[ "${PUBLIC_ADDRESS_ENABLED}" == "true" ]]; then
   public_address_file="${PUBLIC_ADDRESS_DIR}/catalog.sqlite"
@@ -330,6 +333,9 @@ if [[ "${PUBLIC_ADDRESS_ENABLED}" == "true" ]]; then
 fi
 SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=$(jq -er 'if has("enterpriseQuoteAcceptanceEnabled") then
   (.enterpriseQuoteAcceptanceEnabled | if type == "boolean" then tostring else error("enterpriseQuoteAcceptanceEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED=$(jq -er 'if has("enterpriseLeadIntakeEnabled") then
+  (.enterpriseLeadIntakeEnabled | if type == "boolean" then tostring else error("enterpriseLeadIntakeEnabled must be a boolean") end)
   else "false" end' <<<"${APP_SECRETS_JSON}")
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
 if [[ "${SAIRO_MAIL_PROVIDER}" != "ses" && "${SAIRO_MAIL_PROVIDER}" != "resend" ]]; then
@@ -538,6 +544,10 @@ if [[ "${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED}" == "true" && "${SAI
   echo "[deploy] enterprise quote acceptance requires the separated database runtimes" >&2
   exit 1
 fi
+if [[ "${SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED}" == "true" && "${SAIRO_DB_RUNTIME_SPLIT}" != "true" ]]; then
+  echo "[deploy] enterprise lead intake requires the separated database runtimes" >&2
+  exit 1
+fi
 if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
   MEMBER_SECRET_JSON=$(aws secretsmanager get-secret-value --region "${AWS_REGION}" \
     --secret-id sairo/db/member-runtime --query SecretString --output text)
@@ -661,8 +671,10 @@ umask 077
   echo "SAIRO_MAIL_FEEDBACK_ENABLED=${SAIRO_MAIL_FEEDBACK_ENABLED}"
   echo "SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED=${SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED}"
   echo "SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=${SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED}"
+  echo "SAIRO_PUBLIC_LINK_FRAGMENT_URL_ENABLED=${SAIRO_PUBLIC_LINK_FRAGMENT_URL_ENABLED}"
   echo "SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=${SAIRO_PROPERTY_ADDRESS_CATALOG_PATH}"
   echo "SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED}"
+  echo "SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED=${SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED}"
   echo "SAIRO_MAIL_FEEDBACK_QUEUE_URL=${SAIRO_MAIL_FEEDBACK_QUEUE_URL}"
   echo "SAIRO_MAIL_FEEDBACK_TOPIC_ARN=${SAIRO_MAIL_FEEDBACK_TOPIC_ARN}"
   echo "SAIRO_SMS_PROVIDER=${SAIRO_SMS_PROVIDER}"

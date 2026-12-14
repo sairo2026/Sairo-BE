@@ -2,6 +2,8 @@ package com.sairo.be.domain.visit.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -41,6 +43,36 @@ class CustomerLinkIntegrationTest extends VisitIntegrationTestBase {
 
   private String linkUrl(Fixture f, String suffix) {
     return "/api/visit-coordinations/" + f.coordinationId() + "/customer-link" + suffix;
+  }
+
+  @Test
+  void 고정_경로는_본문_토큰으로_같은_방문을_조회하고_기존_링크도_동작한다() throws Exception {
+    Fixture f = fixture(10, 20);
+    String token = issueToken(f.cookie(), f.coordinationId());
+    String endpoint = "/api/public/customer-visit-links/access/read";
+    JsonNode legacy =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/public/customer-visit-links/" + token, null))
+                .andExpect(status().isOk())
+                .andReturn());
+    JsonNode withBody =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs(endpoint, "{\"token\":\"" + token + "\"}", null))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", containsString("no-store")))
+                .andReturn());
+    assertThat(withBody).isEqualTo(legacy);
+
+    mockMvc.perform(jsonPostAs(endpoint, "{}", null)).andExpect(status().isBadRequest());
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/public/approver-property-links/access/conditions/read",
+                "{\"token\":\"" + token + "\"}",
+                null)),
+        ErrorCode.PUBLIC_LINK_NOT_FOUND);
   }
 
   @Test

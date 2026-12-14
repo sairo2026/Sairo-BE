@@ -13,6 +13,7 @@ import com.sairo.be.global.web.ClientRequestInfo;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import java.time.Duration;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
@@ -36,7 +37,7 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @Profile("!migrate")
 @RestController
-@RequestMapping("/api/public/customer-visit-links/{token}/portal")
+@RequestMapping("/api/public/customer-visit-links")
 @Tag(name = "RESPOND", description = "Email-verified customer visit requests")
 public class CustomerVisitPortalController {
 
@@ -54,7 +55,7 @@ public class CustomerVisitPortalController {
   public record VerifyResult(boolean verified, int expiresInSeconds) {}
 
   @Operation(summary = "Send a customer visit request email verification code")
-  @PostMapping("/otp")
+  @PostMapping("/{token}/portal/otp")
   @RequiresAccess(AccessPermission.GUEST_LINK)
   public ResponseEntity<SendResult> send(@PathVariable String token, HttpServletRequest request) {
     SendResult result = portal.sendCode(token, ClientRequestInfo.from(request).ipAddress());
@@ -62,7 +63,7 @@ public class CustomerVisitPortalController {
   }
 
   @Operation(summary = "Verify a customer visit request email code")
-  @PostMapping("/verify")
+  @PostMapping("/{token}/portal/verify")
   @RequiresAccess(AccessPermission.GUEST_LINK)
   public ResponseEntity<VerifyResult> verify(
       @PathVariable String token, @RequestBody VerifyRequest body, HttpServletRequest request) {
@@ -76,7 +77,7 @@ public class CustomerVisitPortalController {
   }
 
   @Operation(summary = "List the verified customer's visit requests")
-  @GetMapping
+  @GetMapping("/{token}/portal")
   @RequiresAccess(AccessPermission.GUEST_LINK)
   public ResponseEntity<PortalRequests> requests(
       @PathVariable String token,
@@ -102,7 +103,7 @@ public class CustomerVisitPortalController {
   }
 
   @Operation(summary = "Preview reusable visit times for the verified customer")
-  @GetMapping("/reusable-times")
+  @GetMapping("/{token}/portal/reusable-times")
   @RequiresAccess(AccessPermission.GUEST_LINK)
   public ResponseEntity<ReusableTimes> reusableTimes(
       @PathVariable String token,
@@ -114,7 +115,7 @@ public class CustomerVisitPortalController {
   }
 
   @Operation(summary = "Read saved preferences only after this link matches the verified customer")
-  @GetMapping("/preferences")
+  @GetMapping("/{token}/portal/preferences")
   @RequiresAccess(AccessPermission.GUEST_LINK)
   public ResponseEntity<PreferenceData> preference(
       @PathVariable String token,
@@ -127,7 +128,7 @@ public class CustomerVisitPortalController {
   }
 
   @Operation(summary = "End customer visit request verification")
-  @PostMapping("/logout")
+  @PostMapping("/{token}/portal/logout")
   @ResponseStatus(HttpStatus.NO_CONTENT)
   @RequiresAccess(AccessPermission.GUEST_LINK)
   public ResponseEntity<Void> logout(
@@ -148,5 +149,55 @@ public class CustomerVisitPortalController {
         .maxAge(ttl)
         .build()
         .toString();
+  }
+
+  @PostMapping("/access/portal/otp")
+  @RequiresAccess(AccessPermission.GUEST_LINK)
+  public ResponseEntity<SendResult> sendFromBody(
+      @Valid @RequestBody PublicLinkBody<Void> body, HttpServletRequest request) {
+    return send(body.token(), request);
+  }
+
+  @PostMapping("/access/portal/verify")
+  @RequiresAccess(AccessPermission.GUEST_LINK)
+  public ResponseEntity<VerifyResult> verifyFromBody(
+      @Valid @RequestBody PublicLinkBody<VerifyRequest> body, HttpServletRequest request) {
+    return verify(body.token(), body.requiredPayload(), request);
+  }
+
+  @PostMapping("/access/portal/read")
+  @RequiresAccess(AccessPermission.GUEST_LINK)
+  public ResponseEntity<PortalRequests> requestsFromBody(
+      @Valid @RequestBody PublicLinkBody<Void> body,
+      @CookieValue(value = COOKIE_NAME, required = false) String session,
+      HttpServletRequest request) {
+    return requests(body.token(), session, request);
+  }
+
+  @PostMapping("/access/portal/reusable-times/read")
+  @RequiresAccess(AccessPermission.GUEST_LINK)
+  public ResponseEntity<ReusableTimes> reusableTimesFromBody(
+      @Valid @RequestBody PublicLinkBody<Void> body,
+      @CookieValue(value = COOKIE_NAME, required = false) String session,
+      HttpServletRequest request) {
+    return reusableTimes(body.token(), session, request);
+  }
+
+  @PostMapping("/access/portal/preferences/read")
+  @RequiresAccess(AccessPermission.GUEST_LINK)
+  public ResponseEntity<PreferenceData> preferenceFromBody(
+      @Valid @RequestBody PublicLinkBody<Void> body,
+      @CookieValue(value = COOKIE_NAME, required = false) String session,
+      HttpServletRequest request) {
+    return preference(body.token(), session, request);
+  }
+
+  @PostMapping("/access/portal/logout")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  @RequiresAccess(AccessPermission.GUEST_LINK)
+  public ResponseEntity<Void> logoutFromBody(
+      @Valid @RequestBody PublicLinkBody<Void> body,
+      @CookieValue(value = COOKIE_NAME, required = false) String session) {
+    return logout(session);
   }
 }

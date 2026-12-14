@@ -10,20 +10,26 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.ops.repository.OpsPrivacyOpsRepository;
 import com.sairo.be.domain.ops.service.GuestPrivacyFollowupService;
+import com.sairo.be.global.config.SessionCookieConfig;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.OperatorPrincipal;
+import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.DeskIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.Base64;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -47,6 +53,31 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
   @Autowired private OpsPrivacyOpsRepository opsPrivacyRequests;
 
   private record Links(TestData.Staff owner, String customerToken, String approverToken) {}
+
+  private record NoticeOperator(long id, Cookie cookie) {}
+
+  private NoticeOperator noticeOperator(OperatorRole role) {
+    String name = "권리 요청 시험 " + role.name();
+    long id =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO operator_account
+              (kakao_provider_key, name, status, mfa_enabled, totp_secret_encrypted)
+            VALUES (?, ?, 'ACTIVE', true, 'unused-fixture') RETURNING id
+            """,
+            Long.class,
+            "guest-notice-test-" + role.name(),
+            name);
+    jdbcTemplate.update(
+        "INSERT INTO operator_role_assignment (operator_account_id, role) VALUES (?, ?)",
+        id,
+        role.name());
+    Instant now = Instant.now();
+    String session =
+        sessions.createOperatorSession(new OperatorPrincipal(id, name, List.of(role)), now, now);
+    String encoded = Base64.getEncoder().encodeToString(session.getBytes(StandardCharsets.UTF_8));
+    return new NoticeOperator(id, new Cookie(SessionCookieConfig.OPERATOR_COOKIE_NAME, encoded));
+  }
 
   private Links links() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
@@ -420,14 +451,26 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
         .andExpect(jsonPath("$.followupCode").value("DUE_REQUESTER"))
         .andExpect(jsonPath("$.requestScope").doesNotExist());
 
-    long operator =
-        jdbcTemplate.queryForObject(
-            """
-        INSERT INTO operator_account
-          (kakao_provider_key, name, status, mfa_enabled, totp_secret_encrypted)
-        VALUES ('guest-notice-test-operator', '담당자', 'ACTIVE', true, 'unused-fixture') RETURNING id
-        """,
-            Long.class);
+    var privacy = noticeOperator(OperatorRole.PRIVACY);
+    var billing = noticeOperator(OperatorRole.BILLING);
+    String noticesPath = "/api/ops/privacy-requests/" + request + "/requester-notices";
+    var response =
+        mockMvc
+            .perform(authedGet(noticesPath, privacy.cookie()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(2))
+            .andExpect(jsonPath("$[0].action").value("LATE_REQUESTER"))
+            .andExpect(jsonPath("$[1].action").value("DUE_REQUESTER"))
+            .andReturn();
+    assertThat(AuthFlowSupport.json(response).toString())
+        .doesNotContain("rights@example.test", receipt);
+    assertError(mockMvc.perform(authedGet(noticesPath, billing.cookie())), ErrorCode.FORBIDDEN);
+    assertError(
+        mockMvc.perform(authedGet(noticesPath, cookieOf(links.owner()))),
+        ErrorCode.UNAUTHENTICATED);
+    assertError(mockMvc.perform(authedGet(noticesPath, null)), ErrorCode.UNAUTHENTICATED);
+
+    long operator = privacy.id();
     var pending = followup.requesterNotices(request);
     assertThat(pending).hasSize(2).allSatisfy(notice -> assertThat(notice.notifiedAt()).isNull());
     assertThatThrownBy(
@@ -438,6 +481,10 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
     var confirmed =
         followup.confirmRequesterNotice(operator, request, "DUE_REQUESTER", "EMAIL", now, true);
     assertThat(confirmed.channel()).isEqualTo("EMAIL");
+    mockMvc
+        .perform(authedGet(noticesPath, privacy.cookie()))
+        .andExpect(jsonPath("$[1].channel").value("EMAIL"))
+        .andExpect(jsonPath("$[1].notifiedAt").exists());
     assertThat(
             followup.confirmRequesterNotice(operator, request, "DUE_REQUESTER", "EMAIL", now, true))
         .isEqualTo(confirmed);
