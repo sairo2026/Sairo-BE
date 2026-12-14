@@ -5,6 +5,29 @@ import math
 from PIL import Image
 
 
+def selected_region_lines(image, selected_regions):
+    """Yield line candidates in each selected region's order, with source coordinates."""
+    if len(selected_regions) > 8:
+        raise ValueError("한 페이지에서 최대 8개 영역을 선택하세요.")
+    rectangles = []
+    for x, y, width, height in selected_regions:
+        right, bottom = x + width, y + height
+        if (min(x, y) < 0 or min(width, height) < 120
+                or right > image.width or bottom > image.height):
+            raise ValueError("페이지 안에서 가로·세로 120픽셀 이상의 영역을 선택하세요.")
+        if any(x < r and left < right and y < b and top < bottom
+               for left, top, r, b in rectangles):
+            raise ValueError("같은 줄을 중복 후보로 만들지 않도록 겹치지 않는 영역을 선택하세요.")
+        rectangles.append((x, y, right, bottom))
+    for selected, rectangle in zip(selected_regions, rectangles, strict=True):
+        x, y, _, _ = selected
+        candidates = page_lines(image.crop(rectangle))
+        if not candidates:
+            yield None, None, 0, selected
+        for (left, top, width, height), crop, angle in candidates:
+            yield [x + left, y + top, width, height], crop, angle, selected
+
+
 def page_lines(image):
     import numpy as np
 

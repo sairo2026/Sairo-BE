@@ -279,6 +279,46 @@ class LocalScanIntakeTest(unittest.TestCase):
         self.assertEqual(original, self.connection.execute("SELECT * FROM page").fetchone())
 
     @unittest.skipUnless(find_spec("numpy"), "Requires the optional local OCR dependencies")
+    def test_selected_handwriting_columns_preserve_independent_source_coordinates(self):
+        path = self.source / "001.png"
+        image = Image.new("L", (900, 650), 255)
+        draw = ImageDraw.Draw(image)
+        for origin in (70, 535):
+            for left in range(origin, origin + 240, 30):
+                draw.rectangle((left, 95, left + 14, 128), outline=30, width=3)
+        image.save(path)
+        self.assertEqual("PAGE_REVIEW", intake.consume(self.connection, path, "none", self.work))
+        original = self.connection.execute("SELECT * FROM page").fetchone()
+        selected = [(30, 45, 350, 190), (485, 45, 330, 190), (30, 330, 350, 190)]
+        with patch.object(intake, "handwriting_ocr", side_effect=[[{"text": "왼쪽"}], [{"text": "오른쪽"}]]) as model:
+            items = intake.review_handwriting(
+                self.connection, self.source, self.work, path.name, 1, page_regions=selected)
+        self.assertEqual(2, model.call_count)
+        self.assertEqual(["REVIEW_REQUIRED", "REVIEW_REQUIRED", "UNREADABLE"],
+                         [item["state"] for item in items])
+        for item, region in zip(items, selected, strict=True):
+            self.assertIn("MANUALLY_SELECTED_PAGE_REGIONS", item["flags"])
+            self.assertEqual(list(region), item["content"]["selected_region"])
+            self.assertEqual(original["document_digest"], item["document_digest"])
+            self.assertEqual(original["content_hash"], item["content_hash"])
+        self.assertLess(items[0]["content"]["box"][0], 380)
+        self.assertGreaterEqual(items[1]["content"]["box"][0], 485)
+        self.assertIsNone(items[2]["content"]["box"])
+        self.assertEqual(original, self.connection.execute("SELECT * FROM page").fetchone())
+
+    def test_overlapping_or_out_of_page_handwriting_regions_do_not_invoke_ocr(self):
+        path = self.source / "001.png"
+        Image.new("L", (900, 600), 255).save(path)
+        self.assertEqual("PAGE_REVIEW", intake.consume(self.connection, path, "none", self.work))
+        rejected = [[(10, 10, 300, 200), (200, 80, 250, 140)], [(800, 300, 150, 160)]]
+        with patch.object(intake, "handwriting_ocr") as recognize:
+            for regions in rejected:
+                with self.assertRaises(ValueError):
+                    intake.review_handwriting(
+                        self.connection, self.source, self.work, path.name, 1, page_regions=regions)
+        recognize.assert_not_called()
+
+    @unittest.skipUnless(find_spec("numpy"), "Requires the optional local OCR dependencies")
     def test_no_handwriting_line_does_not_call_the_model(self):
         path = self.source / "001.png"
         Image.new("L", (900, 600), 255).save(path)

@@ -548,7 +548,7 @@ def review_line_region(conn, source, work, name, number, box):
     return review_handwriting(conn, source, work, name, number, box)[0]
 
 
-def review_handwriting(conn, source, work, name, number, box=None):
+def review_handwriting(conn, source, work, name, number, box=None, page_regions=()):
     path = source / name
     suffix = path.suffix.lower()
     if Path(name).name != name or suffix not in IMAGE_TYPES | {".pdf"}:
@@ -577,23 +577,28 @@ def review_handwriting(conn, source, work, name, number, box=None):
             upright, image_hash, flags = image_review(image)
         engine = "handwriting-line"
         if box is None:
-            from handwriting_page import page_lines
+            from handwriting_page import page_lines, selected_region_lines
 
-            try:
-                regions = page_lines(upright)
-            except ImportError:
-                raise OcrEngineError("OCR_LOCAL_DEPENDENCIES_MISSING") from None
             engine = "handwriting-page"
             flags = [*flags, "VERIFY_LAYOUT_AND_MISSING_LINES"]
+            if page_regions:
+                regions = selected_region_lines(upright, page_regions)
+                flags.append("MANUALLY_SELECTED_PAGE_REGIONS")
+            else:
+                try:
+                    found = page_lines(upright)
+                except ImportError:
+                    raise OcrEngineError("OCR_LOCAL_DEPENDENCIES_MISSING") from None
+                regions = [(bounds, region, angle, None) for bounds, region, angle in found]
         else:
             x, y, width, height = box
             if (min(x, y) < 0 or min(width, height) < 1
                     or x + width > upright.width or y + height > upright.height):
                 raise ValueError("검수 화면의 페이지 픽셀 범위 안에서 한 줄을 선택하세요.")
-            regions = [(box, upright.crop((x, y, x + width, y + height)), 0)]
+            regions = [(box, upright.crop((x, y, x + width, y + height)), 0, None)]
         items = []
         remaining = MAX_PAGE_CHARACTERS
-        for bounds, region, angle in regions or [(None, None, 0)]:
+        for bounds, region, angle, selected in regions or [(None, None, 0, None)]:
             lines = []
             if region is not None:
                 crop = directory / "line.png"
@@ -608,6 +613,8 @@ def review_handwriting(conn, source, work, name, number, box=None):
                        "image_height": upright.height, "box": bounds, "text": text}
             if box is None:
                 content["deskew_degrees"] = angle
+            if selected is not None:
+                content["selected_region"] = list(selected)
             items.append({"name": name, "document_digest": digest, "number": number,
                           "content_hash": image_hash, "state": "REVIEW_REQUIRED" if text else "UNREADABLE",
                           "flags": flags, "content": content})
@@ -632,7 +639,12 @@ def main():
                              help="접수된 원본의 검수 좌표(이미지 최대 2400px, PDF 긴 변 2400px)로 선택한 한 줄을 별도 기록")
     handwriting.add_argument("--handwriting-page", nargs=2, metavar=("FILE", "PAGE"),
                              help="한 열로 작성된 수기 페이지에서 줄 후보를 찾아 원문 대조용으로 기록")
+    parser.add_argument("--page-region", action="append", type=int, nargs=4, default=[],
+                        metavar=("X", "Y", "WIDTH", "HEIGHT"),
+                        help="수기 페이지에서 줄 후보를 찾을 열·구역을 검수 좌표로 지정. 반복해서 지정할 수 있습니다.")
     args = parser.parse_args()
+    if args.page_region and not args.handwriting_page:
+        parser.error("--page-region에는 --handwriting-page가 필요합니다.")
     handwriting_request = args.line_region or args.handwriting_page
     if handwriting_request and (not args.write_review or args.watch_seconds or args.retry_failed
                                 or args.expected_numbered_images or args.ocr != "none"):
@@ -672,11 +684,14 @@ def main():
             name, page, *coordinates = handwriting_request
             try:
                 box = [int(value) for value in coordinates] if coordinates else None
-                items = review_handwriting(conn, source, work, name, int(page), box)
+                items = review_handwriting(
+                    conn, source, work, name, int(page), box, args.page_region)
             except ValueError as error:
                 parser.error(str(error))
             except OcrEngineError as error:
                 parser.error(error.flag)
+            except ImportError:
+                parser.error("OCR_LOCAL_DEPENDENCIES_MISSING")
             except (OSError, EOFError, subprocess.SubprocessError,
                     Image.DecompressionBombError, Image.DecompressionBombWarning):
                 parser.error("영역 재인식에 필요한 로컬 원본 또는 작업 파일을 열 수 없습니다.")
