@@ -10,7 +10,9 @@ CREATE TABLE billing_withdrawal_original (
     encrypted_original TEXT,
     retention_class TEXT NOT NULL CHECK (retention_class IN ('TRANSACTION','COMPLAINT','OPERATIONAL_SHORT','BUSINESS_DOCUMENTED')),
     retention_due_at TIMESTAMPTZ NOT NULL CHECK (retention_due_at > occurred_at),
-    retention_basis TEXT CHECK (retention_basis IN ('BUSINESS_CONTRACT','BUSINESS_DISPUTE','OTHER_OBLIGATION')),
+    retention_basis TEXT CHECK (retention_basis IN ('BUSINESS_CONTRACT','BUSINESS_DISPUTE','OTHER_OBLIGATION',
+        'CONSUMER_WITHDRAWAL_RECORD','CONSUMER_COMPLAINT_RECORD',
+        'CONSUMER_LIKE_WITHDRAWAL_RECORD','CONSUMER_LIKE_COMPLAINT_RECORD')),
     retention_basis_original_id UUID,
     retention_schedule_id UUID,
     documented_basis_until TIMESTAMPTZ,
@@ -21,7 +23,7 @@ CREATE TABLE billing_withdrawal_original (
     FOREIGN KEY (refund_id, retention_basis_original_id)
         REFERENCES billing_withdrawal_original(refund_id, id),
     CHECK (
-        (retention_class = 'BUSINESS_DOCUMENTED' AND retention_basis IS NOT NULL
+        (retention_class <> 'OPERATIONAL_SHORT' AND retention_basis IS NOT NULL
             AND retention_basis_original_id IS NOT NULL AND retention_basis_original_id <> id
             AND retention_schedule_id IS NOT NULL)
         OR (retention_class <> 'BUSINESS_DOCUMENTED' AND retention_basis IS NULL
@@ -42,7 +44,10 @@ CREATE TABLE billing_withdrawal_retention_schedule (
     id UUID PRIMARY KEY,
     refund_id BIGINT NOT NULL REFERENCES billing_legal_withdrawal_case(refund_id) ON DELETE CASCADE,
     policy_version TEXT NOT NULL CHECK (policy_version ~ '^[A-Z][A-Z0-9_.-]{0,63}$'),
-    basis TEXT NOT NULL CHECK (basis IN ('BUSINESS_CONTRACT','BUSINESS_DISPUTE','OTHER_OBLIGATION')),
+    basis TEXT NOT NULL CHECK (basis IN ('BUSINESS_CONTRACT','BUSINESS_DISPUTE','OTHER_OBLIGATION',
+        'CONSUMER_WITHDRAWAL_RECORD','CONSUMER_COMPLAINT_RECORD',
+        'CONSUMER_LIKE_WITHDRAWAL_RECORD','CONSUMER_LIKE_COMPLAINT_RECORD')),
+    record_kind TEXT NOT NULL CHECK (record_kind IN ('RECEIPT','DECISION','CALENDAR')),
     anchor_at TIMESTAMPTZ NOT NULL,
     maximum_days INTEGER NOT NULL CHECK (maximum_days > 0),
     basis_original_id UUID NOT NULL,
@@ -62,9 +67,6 @@ ALTER TABLE billing_withdrawal_original
 
 CREATE INDEX ix_billing_withdrawal_original_purge
     ON billing_withdrawal_original (retention_due_at, id) WHERE purged_at IS NULL;
-
-CREATE INDEX ix_billing_withdrawal_original_basis
-    ON billing_withdrawal_original (retention_basis_original_id) WHERE purged_at IS NULL;
 
 CREATE TABLE billing_withdrawal_original_hold (
     original_id UUID PRIMARY KEY REFERENCES billing_withdrawal_original(id) ON DELETE CASCADE,

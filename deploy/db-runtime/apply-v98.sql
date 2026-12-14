@@ -20,7 +20,7 @@ GRANT SELECT ON public.billing_withdrawal_retention_schedule TO sairo_operator_r
 GRANT SELECT, INSERT, UPDATE (operator_id, reason, reviewed_at, hold_until)
     ON public.billing_withdrawal_original_hold TO sairo_operator_runtime;
 
-GRANT SELECT (id, retention_due_at, purged_at, retention_basis_original_id),
+GRANT SELECT (id, retention_due_at, purged_at),
     UPDATE (encrypted_original, purged_at)
     ON public.billing_withdrawal_original TO sairo_member_runtime;
 GRANT SELECT (original_id, hold_until)

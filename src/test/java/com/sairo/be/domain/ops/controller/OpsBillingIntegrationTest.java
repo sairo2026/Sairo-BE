@@ -212,9 +212,9 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
     jdbcTemplate.update(
         """
         INSERT INTO billing_withdrawal_retention_schedule
-          (id, refund_id, policy_version, basis, anchor_at, maximum_days, basis_original_id,
+          (id, refund_id, policy_version, basis, record_kind, anchor_at, maximum_days, basis_original_id,
            approved_by, approved_at, synthetic_only)
-        VALUES (?, ?, 'SYNTHETIC_V1', 'BUSINESS_CONTRACT', ?, 5, ?, ?, now(), true)
+        VALUES (?, ?, 'SYNTHETIC_V1', 'BUSINESS_CONTRACT', 'DECISION', ?, 5, ?, ?, now(), true)
         """,
         scheduleId,
         refundId,

@@ -55,7 +55,11 @@ public class WithdrawalOriginalRepository {
   public enum RetentionBasis {
     BUSINESS_CONTRACT,
     BUSINESS_DISPUTE,
-    OTHER_OBLIGATION
+    OTHER_OBLIGATION,
+    CONSUMER_WITHDRAWAL_RECORD,
+    CONSUMER_COMPLAINT_RECORD,
+    CONSUMER_LIKE_WITHDRAWAL_RECORD,
+    CONSUMER_LIKE_COMPLAINT_RECORD
   }
 
   public enum HoldReason {
@@ -83,6 +87,7 @@ public class WithdrawalOriginalRepository {
   public record Schedule(
       UUID id,
       RetentionBasis basis,
+      Kind recordKind,
       Instant anchorAt,
       int maximumDays,
       UUID basisOriginalId,
@@ -92,7 +97,7 @@ public class WithdrawalOriginalRepository {
   public Optional<Schedule> approvedSchedule(long refundId, UUID id) {
     return jdbc.sql(
             """
-        SELECT id, basis, anchor_at, maximum_days, basis_original_id, policy_version, synthetic_only
+        SELECT id, basis, record_kind, anchor_at, maximum_days, basis_original_id, policy_version, synthetic_only
         FROM billing_withdrawal_retention_schedule
         WHERE refund_id = :refund AND id = :id
         """)
@@ -111,7 +116,7 @@ public class WithdrawalOriginalRepository {
   public List<Schedule> approvedSchedules(long refundId, boolean includeSynthetic) {
     return jdbc.sql(
             """
-        SELECT id, basis, anchor_at, maximum_days, basis_original_id, policy_version, synthetic_only
+        SELECT id, basis, record_kind, anchor_at, maximum_days, basis_original_id, policy_version, synthetic_only
         FROM billing_withdrawal_retention_schedule
         WHERE refund_id = :refund AND (:includeSynthetic OR synthetic_only=false)
         ORDER BY approved_at DESC, id LIMIT 25
@@ -126,6 +131,7 @@ public class WithdrawalOriginalRepository {
     return new Schedule(
         rs.getObject("id", UUID.class),
         RetentionBasis.valueOf(rs.getString("basis")),
+        Kind.valueOf(rs.getString("record_kind")),
         rs.getTimestamp("anchor_at").toInstant(),
         rs.getInt("maximum_days"),
         rs.getObject("basis_original_id", UUID.class),
@@ -329,13 +335,6 @@ public class WithdrawalOriginalRepository {
           OR EXISTS (SELECT FROM billing_withdrawal_operational_closed WHERE id=original.id))
           AND NOT EXISTS (SELECT FROM billing_withdrawal_original_hold
             WHERE original_id = original.id AND hold_until > :now)
-          AND NOT EXISTS (
-            SELECT FROM billing_withdrawal_original dependent
-            WHERE dependent.retention_basis_original_id = original.id AND dependent.purged_at IS NULL
-              AND ((dependent.retention_due_at > :now AND NOT EXISTS (
-                  SELECT FROM billing_withdrawal_operational_closed WHERE id=dependent.id)) OR EXISTS (
-                SELECT FROM billing_withdrawal_original_hold
-                WHERE original_id = dependent.id AND hold_until > :now)))
         ORDER BY original.retention_due_at, original.id LIMIT 100 FOR UPDATE SKIP LOCKED
         """)
             .param("now", Timestamp.from(now))
@@ -352,13 +351,6 @@ public class WithdrawalOriginalRepository {
         WHERE original.id IN (:ids)
           AND NOT EXISTS (SELECT FROM billing_withdrawal_original_hold
             WHERE original_id = original.id AND hold_until > :now)
-          AND NOT EXISTS (
-            SELECT FROM billing_withdrawal_original dependent
-            WHERE dependent.retention_basis_original_id = original.id AND dependent.purged_at IS NULL
-              AND ((dependent.retention_due_at > :now AND NOT EXISTS (
-                  SELECT FROM billing_withdrawal_operational_closed WHERE id=dependent.id)) OR EXISTS (
-                SELECT FROM billing_withdrawal_original_hold
-                WHERE original_id = dependent.id AND hold_until > :now)))
         """)
         .param("ids", due)
         .param("now", Timestamp.from(now))

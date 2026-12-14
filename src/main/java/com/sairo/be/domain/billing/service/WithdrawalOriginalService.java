@@ -288,10 +288,15 @@ public class WithdrawalOriginalService {
   }
 
   private Schedule approvedSchedule(long refundId, Registration request, Instant occurredAt) {
-    if (request.retentionClass() != RetentionClass.BUSINESS_DOCUMENTED) {
+    if (request.retentionClass() == RetentionClass.OPERATIONAL_SHORT) {
       if (request.retentionScheduleId() != null) {
         throw invalid();
       }
+      return null;
+    }
+    if (request.retentionScheduleId() == null
+        && syntheticSchedules
+        && request.retentionClass() != RetentionClass.BUSINESS_DOCUMENTED) {
       return null;
     }
     if (request.retentionScheduleId() == null) {
@@ -300,27 +305,57 @@ public class WithdrawalOriginalService {
     return store
         .approvedSchedule(refundId, request.retentionScheduleId())
         .filter(schedule -> schedule.anchorAt().equals(occurredAt))
+        .filter(schedule -> schedule.recordKind() == request.source().kind())
+        .filter(schedule -> applicableBasis(request.retentionClass(), schedule.basis()))
         .filter(schedule -> !schedule.syntheticOnly() || syntheticSchedules)
         .orElseThrow(WithdrawalOriginalService::invalid);
+  }
+
+  private static boolean applicableBasis(RetentionClass retention, RetentionBasis basis) {
+    return switch (retention) {
+      case TRANSACTION ->
+          basis == RetentionBasis.CONSUMER_WITHDRAWAL_RECORD
+              || basis == RetentionBasis.CONSUMER_LIKE_WITHDRAWAL_RECORD;
+      case COMPLAINT ->
+          basis == RetentionBasis.CONSUMER_COMPLAINT_RECORD
+              || basis == RetentionBasis.CONSUMER_LIKE_COMPLAINT_RECORD;
+      case BUSINESS_DOCUMENTED ->
+          basis == RetentionBasis.BUSINESS_CONTRACT
+              || basis == RetentionBasis.BUSINESS_DISPUTE
+              || basis == RetentionBasis.OTHER_OBLIGATION;
+      case OPERATIONAL_SHORT -> false;
+    };
   }
 
   private Instant retentionDueAt(
       long refundId, Instant occurredAt, RetentionClass retention, Schedule schedule) {
     var anchor = TimeRules.toDisplayOffset(occurredAt);
-    return switch (retention) {
-      case TRANSACTION -> anchor.plusYears(5).toInstant();
-      case COMPLAINT -> anchor.plusYears(3).toInstant();
-      case OPERATIONAL_SHORT -> anchor.plusDays(30).toInstant();
-      case BUSINESS_DOCUMENTED -> {
-        OriginalContent provedBasis = read(refundId, schedule.basisOriginalId());
-        if (provedBasis.original().kind() != Kind.RETENTION_BASIS) {
-          throw invalid();
-        }
-        Instant policyCap = anchor.plusDays(schedule.maximumDays()).toInstant();
-        Instant documentedCap = provedBasis.original().documentedBasisUntil();
-        yield documentedCap.isBefore(policyCap) ? documentedCap : policyCap;
-      }
-    };
+    if (retention == RetentionClass.OPERATIONAL_SHORT) {
+      return anchor.plusDays(30).toInstant();
+    }
+    Instant statutoryDue =
+        switch (retention) {
+          case TRANSACTION -> anchor.plusYears(5).toInstant();
+          case COMPLAINT -> anchor.plusYears(3).toInstant();
+          default -> null;
+        };
+    if (schedule == null && statutoryDue != null) {
+      return statutoryDue;
+    }
+    OriginalContent provedBasis = read(refundId, schedule.basisOriginalId());
+    if (provedBasis.original().kind() != Kind.RETENTION_BASIS) {
+      throw invalid();
+    }
+    Instant policyCap = anchor.plusDays(schedule.maximumDays()).toInstant();
+    Instant documentedCap = provedBasis.original().documentedBasisUntil();
+    Instant cap = documentedCap.isBefore(policyCap) ? documentedCap : policyCap;
+    if (statutoryDue == null) {
+      return cap;
+    }
+    if (cap.isBefore(statutoryDue)) {
+      throw invalid();
+    }
+    return statutoryDue;
   }
 
   private static boolean isMinimizedExtract(Registration request) {

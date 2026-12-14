@@ -117,7 +117,11 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @IntegrationTest
-@TestPropertySource(properties = "sairo.billing.withdrawal-originals.enabled=true")
+@TestPropertySource(
+    properties = {
+      "sairo.billing.withdrawal-originals.enabled=true",
+      "sairo.billing.withdrawal-originals.synthetic-schedules=true"
+    })
 @Import(LaunchPaidPromotionIntegrationTest.OffsetClockConfig.class)
 class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
