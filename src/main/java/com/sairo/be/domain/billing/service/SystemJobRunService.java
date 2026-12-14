@@ -213,8 +213,8 @@ public class SystemJobRunService {
   private void finish(String key, String status, String errorCode) {
     jdbcClient
         .sql(
-            "UPDATE system_job_run SET status = :status, finished_at = now(), error_code ="
-                + " :errorCode WHERE idempotency_key = :key")
+            "UPDATE system_job_run SET status = :status, finished_at = clock_timestamp(),"
+                + " error_code = :errorCode WHERE idempotency_key = :key")
         .param("status", status)
         .param("errorCode", errorCode)
         .param("key", key)

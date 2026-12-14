@@ -68,6 +68,6 @@ class TermsCatalogPrivacy113MigrationTest extends AuthIntegrationTestBase {
   }
 
   private TermsCatalogService serviceAt(Instant now) {
-    return new TermsCatalogService(repository, Clock.fixed(now, ZoneOffset.UTC));
+    return new TermsCatalogService(repository, Clock.fixed(now, ZoneOffset.UTC), false);
   }
 }

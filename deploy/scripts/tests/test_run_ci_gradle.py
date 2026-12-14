@@ -1,0 +1,76 @@
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+WRAPPER = Path(__file__).resolve().parents[1] / "run-ci-gradle.sh"
+
+
+@unittest.skipUnless(shutil.which("bash"), "bash is required")
+class GradleRetryTest(unittest.TestCase):
+    def run_case(self, scenario):
+        with tempfile.TemporaryDirectory(prefix="gradle-retry-test-") as directory:
+            workspace = Path(directory)
+            log = workspace / "calls"
+            gradle = workspace / "gradlew"
+            gradle.write_text(
+                """#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$TEST_CALLS"
+case "$(wc -l < "$TEST_CALLS" | tr -d ' '):$TEST_SCENARIO" in
+  1:ok|2:offline_success|3:cache_miss) exit 0 ;;
+  1:ordinary) echo 'An ordinary Gradle test failed'; exit 4 ;;
+  1:other_host)
+    echo "Could not GET 'https://example.test/maven2/formatter.pom'. Received status code 429 from server"
+    exit 5 ;;
+  1:*)
+    echo "Could not GET 'https://repo.maven.apache.org/maven2/formatter.pom'. Received status code 429 from server"
+    exit 6 ;;
+  2:cache_miss)
+    echo 'No cached version of example:formatter:1 available for offline mode.'
+    exit 7 ;;
+  2:offline_test_failed) echo 'A real test failed using cached dependencies'; exit 8 ;;
+esac
+exit 9
+""",
+                encoding="utf-8",
+                newline="\n",
+            )
+            gradle.chmod(0o755)
+            sleep = workspace / "sleep"
+            sleep.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8", newline="\n")
+            sleep.chmod(0o755)
+            result = subprocess.run(
+                ["bash", WRAPPER.as_posix(), "check", "bootJar", "--no-daemon"],
+                cwd=workspace,
+                env={**os.environ, "TEST_CALLS": log.as_posix(), "TEST_SCENARIO": scenario,
+                     "PATH": f"{workspace}{os.pathsep}{os.environ['PATH']}"},
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            return result.returncode, log.read_text(encoding="utf-8").splitlines()
+
+    def test_ordinary_outcomes_and_other_repositories_are_not_retried(self):
+        online = "--console=plain check bootJar --no-daemon"
+        for scenario, status in [("ok", 0), ("ordinary", 4), ("other_host", 5)]:
+            with self.subTest(scenario=scenario):
+                self.assertEqual((status, [online]), self.run_case(scenario))
+
+    def test_official_429_retries_without_network_when_cache_is_usable(self):
+        online = "--console=plain check bootJar --no-daemon"
+        self.assertEqual((0, [online, online + " --offline"]), self.run_case("offline_success"))
+
+    def test_offline_test_failure_is_not_confused_with_a_missing_dependency(self):
+        online = "--console=plain check bootJar --no-daemon"
+        self.assertEqual((8, [online, online + " --offline"]), self.run_case("offline_test_failed"))
+
+    def test_missing_cache_gets_one_online_retry_with_original_tasks(self):
+        online = "--console=plain check bootJar --no-daemon"
+        self.assertEqual((0, [online, online + " --offline", online]), self.run_case("cache_miss"))
+
+
+if __name__ == "__main__":
+    unittest.main()

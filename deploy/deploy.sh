@@ -313,6 +313,16 @@ SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=$(jq -er 'if has("privacyGuestFollowupEnabl
 PUBLIC_ADDRESS_ENABLED=$(jq -er 'if has("publicAddressCatalogEnabled") then
   (.publicAddressCatalogEnabled | if type == "boolean" then tostring else error("publicAddressCatalogEnabled must be a boolean") end)
   else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_LEGAL_TOS_12_NOTICE_ENABLED=$(jq -er 'if has("tos12NoticeEnabled") then
+  (.tos12NoticeEnabled | if type == "boolean" then tostring else error("tos12NoticeEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED=$(jq -er 'if has("tos12PublicationEnabled") then
+  (.tos12PublicationEnabled | if type == "boolean" then tostring else error("tos12PublicationEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
+if [[ "${SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED}" == "true" && "${SAIRO_LEGAL_TOS_12_NOTICE_ENABLED}" != "true" ]]; then
+  echo "[deploy] terms 1.2 publication requires the approved notice stage" >&2
+  exit 1
+fi
 SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=""
 if [[ "${PUBLIC_ADDRESS_ENABLED}" == "true" ]]; then
   public_address_file="${PUBLIC_ADDRESS_DIR}/catalog.sqlite"
@@ -661,6 +671,8 @@ umask 077
   echo "SAIRO_MAIL_FEEDBACK_ENABLED=${SAIRO_MAIL_FEEDBACK_ENABLED}"
   echo "SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED=${SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED}"
   echo "SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=${SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED}"
+  echo "SAIRO_LEGAL_TOS_12_NOTICE_ENABLED=${SAIRO_LEGAL_TOS_12_NOTICE_ENABLED}"
+  echo "SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED=${SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED}"
   echo "SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=${SAIRO_PROPERTY_ADDRESS_CATALOG_PATH}"
   echo "SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED}"
   echo "SAIRO_MAIL_FEEDBACK_QUEUE_URL=${SAIRO_MAIL_FEEDBACK_QUEUE_URL}"
@@ -867,7 +879,7 @@ runtime_schema_allows() {
 }
 
 prepare_runtime_schema_transition() {
-  local planned current running pending status
+  local planned current running pending status container guard
   runtime_schema_allows "${IMAGE_TAG}" || return 1
   planned="$(runtime_schema_through "${IMAGE_TAG}")"
   if [ "${planned}" -gt 0 ] && [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" != "1" ]; then
@@ -907,6 +919,21 @@ SQL
         echo "[deploy] old API runtime slots are still running, paused or restarting; migration was not started" >&2
         return 1
       fi
+    done
+  fi
+  if [ "${current}" -lt 94 ] && [ "${planned}" -ge 94 ]; then
+    for status in running paused restarting; do
+      running="$(compose_run ps --all --status "${status}" -q \
+        "${SLOT_PRIMARY_SERVICE}" "${SLOT_ALT_SERVICE}" "${OPS_SERVICE}")" || return 1
+      while IFS= read -r container; do
+        [ -n "${container}" ] || continue
+        guard="$(docker inspect --format '{{index .Config.Labels "agency.sairo.tos-1-2-notice-guard"}}' \
+          "${container}")" || return 1
+        if [ "${guard}" != "true" ]; then
+          echo "[deploy] every existing API slot needs the terms 1.2 notice guard before Flyway V94" >&2
+          return 1
+        fi
+      done <<<"${running}"
     done
   fi
   pending="$(mktemp "${RUNTIME_SCHEMA_FLOOR_FILE}.XXXXXX")" || return 1
