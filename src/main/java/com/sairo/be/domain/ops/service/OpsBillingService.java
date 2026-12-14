@@ -2,6 +2,9 @@ package com.sairo.be.domain.ops.service;
 
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.HoldReason;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Original;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Schedule;
 import com.sairo.be.domain.billing.entity.RefundReasonCode;
 import com.sairo.be.domain.billing.entity.RefundRequest;
 import com.sairo.be.domain.billing.entity.RefundStatus;
@@ -9,9 +12,6 @@ import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository;
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Channel;
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Decision;
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determination;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.HoldReason;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Original;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Schedule;
 import com.sairo.be.domain.billing.service.RefundProcessingService;
 import com.sairo.be.domain.billing.service.RefundProcessingService.ManualResolution;
 import com.sairo.be.domain.billing.service.RefundProcessingService.PgCheckDecision;

@@ -11,6 +11,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.RetentionClass;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Source;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.request.RefundRequestCreateRequest;
 import com.sairo.be.domain.billing.entity.RefundReasonCode;
@@ -23,8 +25,6 @@ import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Decision
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determination;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.RetentionClass;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Source;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingContextService;
 import com.sairo.be.domain.billing.service.BillingJobService;
@@ -208,7 +208,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @MockitoSpyBean private RefundSubscriptionEndService subscriptionEnds;
 
   @Autowired
-  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher")
+  private TextCipher billingKeyCipher;
 
   @DynamicPropertySource
   static void enableLaunchPaidPromotion(DynamicPropertyRegistry properties) {
@@ -225,9 +226,12 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         userId);
   }
 
+  private BillingFixtures refundOperators;
+
   @BeforeEach
   void resetGateway() {
     paymentGateway.reset();
+    refundOperators = new BillingFixtures(jdbcTemplate);
   }
 
   @AfterEach
@@ -2153,14 +2157,14 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   private void approveRefund(long refundId, Long eventId, Long amount) {
     refundProcessing.review(
         refundId,
-        new BillingFixtures(jdbcTemplate).creatorOperator(),
+        refundOperators.creatorOperator(),
         new ReviewCommand(true, null, eventId, amount));
   }
 
   private long recordWithdrawalEvidence(
       long refundId, Decision decision, long unprovided, long provided) {
-    long preparer = new BillingFixtures(jdbcTemplate).approverOperator();
-    long reviewer = new BillingFixtures(jdbcTemplate).creatorOperator();
+    long preparer = refundOperators.approverOperator();
+    long reviewer = refundOperators.creatorOperator();
     var repository = new LegalWithdrawalRepository(jdbcClient);
     transactionTemplate.executeWithoutResult(
         status -> {

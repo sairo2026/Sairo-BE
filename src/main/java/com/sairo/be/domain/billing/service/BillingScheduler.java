@@ -63,7 +63,10 @@ public class BillingScheduler {
   }
 
   @Scheduled(fixedDelayString = "PT5M", initialDelayString = "PT1M")
-  @SchedulerLock(name = "withdrawal-original-retention", lockAtMostFor = "PT20M")
+  @SchedulerLock(
+      name = "withdrawal-original-retention",
+      lockAtMostFor = "PT20M",
+      lockAtLeastFor = "PT10S")
   public void purgeWithdrawalOriginals() {
     int total = 0;
     int batch;

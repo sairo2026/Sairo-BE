@@ -122,7 +122,6 @@ public class OpsPrivacyOpsController {
       @AuthenticationPrincipal OperatorPrincipal principal,
       HttpSession session) {
     stepUp.require(session);
-    var evidence = confirmation.postponementEvidence();
     return followup.confirmRequesterNotice(
         principal.operatorId(),
         requestId,
@@ -132,13 +131,7 @@ public class OpsPrivacyOpsController {
         confirmation.verifiedChannel(),
         confirmation.noticeOutcome(),
         confirmation.delayReason(),
-        confirmation.extendedDueAt() == null ? null : confirmation.extendedDueAt().toInstant(),
-        evidence == null
-            ? null
-            : new GuestPrivacyFollowupService.PostponementEvidence(
-                evidence.formCode(),
-                evidence.appealMethodIncluded(),
-                evidence.evidenceReference()));
+        confirmation.extendedDueAt() == null ? null : confirmation.extendedDueAt().toInstant());
   }
 
   @Operation(

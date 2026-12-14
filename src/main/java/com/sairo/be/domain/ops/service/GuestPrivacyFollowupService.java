@@ -15,7 +15,6 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
-import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -26,12 +25,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Profile("!migrate")
 public class GuestPrivacyFollowupService {
   private static final int BATCH_SIZE = 100;
-  private static final String ACCESS_POSTPONEMENT_FORM = "PIPC_ACCESS_POSTPONEMENT";
-  private static final String ACCESS_POSTPONEMENT_BASIS = "PIPA_ART_35_3_DECREE_ART_42_2";
   private static final String UNCONFIRMED_REQUESTER_NOTICE =
       """
       FROM guest_privacy_unconfirmed_notice
-      WHERE scheduled_at <= :now AND (suppress_until IS NULL OR suppress_until <= :now)
+      WHERE scheduled_at <= :now
       """;
 
   private final JdbcClient jdbc;
@@ -100,18 +97,9 @@ public class GuestPrivacyFollowupService {
             SELECT CASE WHEN f.action = 'RESULT_PROGRESS_REQUESTER'
                      THEN 'RESULT_DUE_REQUESTER' ELSE f.action END AS action,
                    f.scheduled_at, f.result_due_at, r.request_type, c.channel,
-                   c.notified_at, c.recorded_at, c.notice_outcome, c.delay_reason,
-                   c.extended_due_at, c.notice_kind, c.form_code, c.appeal_method_included,
-                   c.evidence_reference, i.contact_channel,
-                   (r.status IN ('RECEIVED','FORWARDED','WAITING_FOR_INFO','REVIEWING')
-                     AND i.status = 'CONVERTED' AND i.verification_status = 'VERIFIED'
-                     AND i.contact_encrypted IS NOT NULL
-                     AND NOT EXISTS (SELECT 1 FROM guest_privacy_notice_confirmation previous
-                       WHERE previous.intake_id = f.intake_id AND previous.action = 'RESULT_DUE_REQUESTER'
-                         AND previous.notice_outcome = 'EXTENSION')) AS eligible
+                   c.notified_at, c.recorded_at, c.notice_outcome, c.delay_reason, c.notice_kind
               FROM guest_privacy_followup f
               JOIN privacy_request r ON r.id = f.privacy_request_id AND r.office_id = f.office_id
-              JOIN legal_guest_privacy_intake i ON i.id = f.intake_id AND i.office_id = f.office_id
               LEFT JOIN guest_privacy_notice_confirmation c
                 ON c.intake_id = f.intake_id AND c.action = f.action
              WHERE f.privacy_request_id = :request
@@ -120,32 +108,20 @@ public class GuestPrivacyFollowupService {
             """)
         .param("request", requestId)
         .query(
-            (rs, row) -> {
-              Instant due = optionalInstant(rs.getTimestamp("result_due_at"));
-              String requestType = rs.getString("request_type");
-              boolean accessResult = due != null && "ACCESS".equals(requestType);
-              return new RequesterNotice(
-                  rs.getString("action"),
-                  rs.getTimestamp("scheduled_at").toInstant(),
-                  rs.getString("channel"),
-                  optionalInstant(rs.getTimestamp("notified_at")),
-                  optionalInstant(rs.getTimestamp("recorded_at")),
-                  due,
-                  rs.getString("notice_outcome"),
-                  rs.getString("delay_reason"),
-                  optionalInstant(rs.getTimestamp("extended_due_at")),
-                  requestType,
-                  accessResult
-                      && rs.getBoolean("eligible")
-                      && "EMAIL".equals(rs.getString("contact_channel"))
-                      && !clock.instant().isAfter(due),
-                  rs.getString("notice_kind"),
-                  accessResult ? ACCESS_POSTPONEMENT_BASIS : null,
-                  accessResult ? ACCESS_POSTPONEMENT_FORM : null,
-                  rs.getString("form_code"),
-                  rs.getObject("appeal_method_included", Boolean.class),
-                  rs.getObject("evidence_reference", UUID.class));
-            })
+            (rs, row) ->
+                new RequesterNotice(
+                    rs.getString("action"),
+                    rs.getTimestamp("scheduled_at").toInstant(),
+                    rs.getString("channel"),
+                    optionalInstant(rs.getTimestamp("notified_at")),
+                    optionalInstant(rs.getTimestamp("recorded_at")),
+                    optionalInstant(rs.getTimestamp("result_due_at")),
+                    rs.getString("notice_outcome"),
+                    rs.getString("delay_reason"),
+                    null,
+                    rs.getString("request_type"),
+                    false,
+                    rs.getString("notice_kind")))
         .list();
   }
 
@@ -159,8 +135,7 @@ public class GuestPrivacyFollowupService {
       boolean verifiedChannel,
       String noticeOutcome,
       String delayReason,
-      Instant extendedDueAt,
-      PostponementEvidence evidence) {
+      Instant extendedDueAt) {
     requireEnabled();
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     Instant reported = notifiedAt.truncatedTo(ChronoUnit.MICROS);
@@ -174,7 +149,7 @@ public class GuestPrivacyFollowupService {
         jdbc.sql(
                 """
             SELECT f.intake_id, f.scheduled_at, f.result_due_at, i.received_at, i.contact_channel,
-                   r.request_type, r.status, r.completed_at
+                   r.status, r.completed_at
               FROM privacy_request r
               JOIN guest_privacy_followup f ON f.privacy_request_id = r.id AND f.office_id = r.office_id
               JOIN legal_guest_privacy_intake i ON i.id = f.intake_id
@@ -194,7 +169,6 @@ public class GuestPrivacyFollowupService {
                         optionalInstant(rs.getTimestamp("result_due_at")),
                         rs.getTimestamp("received_at").toInstant(),
                         rs.getString("contact_channel"),
-                        rs.getString("request_type"),
                         rs.getString("status"),
                         optionalInstant(rs.getTimestamp("completed_at"))))
             .optional()
@@ -208,11 +182,11 @@ public class GuestPrivacyFollowupService {
         && (eligible.completedAt() == null || !reported.isBefore(eligible.completedAt()))) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    Instant extension = extendedDueAt == null ? null : extendedDueAt.truncatedTo(ChronoUnit.MICROS);
     String noticeKind =
-        noticeKind(eligible, reported, now, noticeOutcome, delayReason, extension, evidence);
+        noticeKind(
+            eligible.resultDueAt(), reported, now, noticeOutcome, delayReason, extendedDueAt);
     String recordAction = action;
-    if ("PROGRESS".equals(noticeKind)) {
+    if ("PROGRESS".equals(noticeOutcome)) {
       recordAction = "RESULT_PROGRESS_REQUESTER";
       jdbc.sql(
               """
@@ -232,10 +206,9 @@ public class GuestPrivacyFollowupService {
             """
             INSERT INTO guest_privacy_notice_confirmation
                    (intake_id, action, operator_id, channel, notified_at, recorded_at,
-                    notice_outcome, delay_reason, extended_due_at, notice_kind, form_code,
-                    appeal_method_included, evidence_reference)
+                    notice_outcome, delay_reason, notice_kind)
             VALUES (:intake, :action, :actor, :channel, :notified, :recorded,
-                    :outcome, :reason, :extendedDueAt, :kind, :form, :appeal, :evidenceReference)
+                    :outcome, :reason, :kind)
             ON CONFLICT (intake_id, action) DO NOTHING
             """)
         .param("intake", eligible.intakeId())
@@ -246,15 +219,7 @@ public class GuestPrivacyFollowupService {
         .param("recorded", Timestamp.from(now))
         .param("outcome", noticeOutcome, Types.VARCHAR)
         .param("reason", delayReason, Types.VARCHAR)
-        .param(
-            "extendedDueAt", extension == null ? null : Timestamp.from(extension), Types.TIMESTAMP)
         .param("kind", noticeKind)
-        .param("form", evidence == null ? null : evidence.formCode(), Types.VARCHAR)
-        .param("appeal", evidence == null ? null : evidence.appealMethodIncluded(), Types.BOOLEAN)
-        .param(
-            "evidenceReference",
-            evidence == null ? null : evidence.evidenceReference(),
-            Types.OTHER)
         .update();
     var confirmed =
         requesterNotices(requestId).stream()
@@ -267,55 +232,34 @@ public class GuestPrivacyFollowupService {
     if (!channel.equals(confirmed.channel())
         || !reported.equals(confirmed.notifiedAt())
         || !Objects.equals(noticeOutcome, confirmed.noticeOutcome())
-        || !Objects.equals(delayReason, confirmed.delayReason())
-        || !Objects.equals(extension, confirmed.extendedDueAt())
-        || (evidence != null
-            && !evidence.evidenceReference().equals(confirmed.evidenceReference()))) {
+        || !Objects.equals(delayReason, confirmed.delayReason())) {
       throw new BusinessException(ErrorCode.VERSION_CONFLICT);
     }
     return confirmed;
   }
 
   private static String noticeKind(
-      NoticeTarget target,
+      Instant due,
       Instant reported,
       Instant recorded,
       String outcome,
       String reason,
-      Instant extension,
-      PostponementEvidence evidence) {
-    Instant due = target.resultDueAt();
+      Instant extension) {
     if (due == null) {
-      if (outcome != null || reason != null || extension != null || evidence != null) {
+      if (outcome != null || reason != null || extension != null) {
         throw new BusinessException(ErrorCode.INVALID_REQUEST);
       }
       return "GENERAL";
     }
     if ("PROGRESS".equals(outcome)
         && extension == null
-        && evidence == null
         && reason != null
         && List.of(
                 "OFFICE_REVIEW", "RECORD_COLLECTION", "IDENTITY_VERIFICATION", "OTHER_DOCUMENTED")
             .contains(reason)) {
-      return "PROGRESS";
+      return reported.isAfter(due) || recorded.isAfter(due) ? "PROGRESS_LATE" : "PROGRESS";
     }
-    if (!"EXTENSION".equals(outcome)
-        || !"ACCESS".equals(target.requestType())
-        || !"EMAIL".equals(target.channel())
-        || !"DOCUMENTED_JUSTIFIABLE_GROUND".equals(reason)
-        || extension == null
-        || !extension.isAfter(due)
-        || !extension.isAfter(reported)
-        || evidence == null
-        || !ACCESS_POSTPONEMENT_FORM.equals(evidence.formCode())
-        || !evidence.appealMethodIncluded()
-        || evidence.evidenceReference() == null) {
-      throw new BusinessException(ErrorCode.INVALID_REQUEST);
-    }
-    return reported.isAfter(due) || recorded.isAfter(due)
-        ? "ACCESS_POSTPONEMENT_LATE"
-        : "ACCESS_POSTPONED_ON_TIME";
+    throw new BusinessException(ErrorCode.INVALID_REQUEST);
   }
 
   private void requireEnabled() {
@@ -340,15 +284,7 @@ public class GuestPrivacyFollowupService {
       Instant extendedDueAt,
       String requestType,
       boolean extensionEligible,
-      String noticeKind,
-      String extensionLegalBasis,
-      String requiredPostponementForm,
-      String formCode,
-      Boolean appealMethodIncluded,
-      UUID evidenceReference) {}
-
-  public record PostponementEvidence(
-      String formCode, boolean appealMethodIncluded, UUID evidenceReference) {}
+      String noticeKind) {}
 
   private record NoticeTarget(
       long intakeId,
@@ -356,7 +292,6 @@ public class GuestPrivacyFollowupService {
       Instant resultDueAt,
       Instant receivedAt,
       String channel,
-      String requestType,
       String status,
       Instant completedAt) {}
 

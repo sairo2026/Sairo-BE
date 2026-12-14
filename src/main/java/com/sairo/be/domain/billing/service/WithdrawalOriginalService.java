@@ -1,17 +1,17 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.HoldReason;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Kind;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Original;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.RetentionBasis;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.RetentionClass;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Schedule;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Sealed;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Source;
 import com.sairo.be.domain.billing.entity.RefundRequest;
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determination;
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.RecordedDetermination;
 import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.HoldReason;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Kind;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Original;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.RetentionBasis;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.RetentionClass;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Schedule;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Sealed;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Source;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.HmacSupport;

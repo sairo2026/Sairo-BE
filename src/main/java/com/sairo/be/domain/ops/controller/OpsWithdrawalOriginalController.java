@@ -1,10 +1,10 @@
 package com.sairo.be.domain.ops.controller;
 
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.HoldReason;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Original;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.RetentionClass;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Schedule;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Source;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.HoldReason;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Original;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.RetentionClass;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Schedule;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Source;
 import com.sairo.be.domain.billing.service.WithdrawalOriginalService.OriginalContent;
 import com.sairo.be.domain.billing.service.WithdrawalOriginalService.Registration;
 import com.sairo.be.domain.ops.service.OpsBillingService;
@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -36,6 +37,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @Profile("!migrate")
@@ -62,7 +64,8 @@ public class OpsWithdrawalOriginalController {
 
   public record ConfirmRequest(
       @Positive long determinationId,
-      @NotNull @Size(min = 2, max = 3) List<@NotNull @Pattern(regexp = "[0-9a-f]{64}") String> digests) {}
+      @NotNull @Size(min = 2, max = 3)
+          List<@NotNull @Pattern(regexp = "[0-9a-f]{64}") String> digests) {}
 
   public record HoldRequest(@NotNull HoldReason reason, @NotNull Instant until) {}
 
@@ -130,6 +133,7 @@ public class OpsWithdrawalOriginalController {
 
   @Operation(summary = "Confirm independent review of the exact receipt, decision and calendar")
   @PostMapping("/review")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
   public ResponseEntity<Void> review(
       @PathVariable long refundId,
       @Valid @RequestBody ConfirmRequest body,
@@ -142,6 +146,7 @@ public class OpsWithdrawalOriginalController {
 
   @Operation(summary = "Revoke an original from use while the case awaits review")
   @PostMapping("/{originalId}/revoke")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
   public ResponseEntity<Void> revoke(
       @PathVariable long refundId,
       @PathVariable UUID originalId,
@@ -153,6 +158,7 @@ public class OpsWithdrawalOriginalController {
 
   @Operation(summary = "Record an expiring legal or regulatory evidence hold")
   @PostMapping("/{originalId}/hold")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
   public ResponseEntity<Void> hold(
       @PathVariable long refundId,
       @PathVariable UUID originalId,

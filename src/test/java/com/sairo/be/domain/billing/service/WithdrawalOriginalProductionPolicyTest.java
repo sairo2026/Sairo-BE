@@ -5,10 +5,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.RetentionClass;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Source;
 import com.sairo.be.domain.billing.entity.RefundRequest;
 import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.RetentionClass;
-import com.sairo.be.domain.billing.repository.WithdrawalOriginalRepository.Source;
 import com.sairo.be.domain.billing.service.WithdrawalOriginalService.Registration;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.support.TextCipher;
