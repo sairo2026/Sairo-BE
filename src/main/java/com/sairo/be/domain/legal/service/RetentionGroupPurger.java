@@ -109,8 +109,8 @@ public class RetentionGroupPurger {
   private static final String LEAD_QUOTE_HAS_FREE_TEXT =
       "(q.service_scope <> '' OR q.refund_terms <> '' OR q.payment_method <> '')";
 
-  // Published quotes and requester decisions have their own timestamps. An internal status history
-  // entry, staff notification, or row update cannot move the deadline.
+  // Published quotes, requester decisions and confirmed manual responses use the event time.
+  // Internal status, notifications and the time an operator records a response do not move it.
   private static final String LEAD_SOURCE =
       """
       SELECT l.id FROM enterprise_lead l
@@ -122,12 +122,17 @@ public class RetentionGroupPurger {
                bool_or(%s AND %s) AS has_unneeded_quote_text
         FROM enterprise_quote q WHERE q.lead_id = l.id
       ) response ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT r.responded_at FROM enterprise_lead_response r
+        WHERE r.lead_id = l.id
+        ORDER BY r.responded_at DESC LIMIT 1
+      ) manual_response ON TRUE
       WHERE
       """
           .formatted(LEAD_QUOTE_WITHOUT_CONTRACT_EVIDENCE, LEAD_QUOTE_HAS_FREE_TEXT);
   private static final String LEAD_DUE =
       """
-      (GREATEST(l.created_at, response.last_response_at) <= :cutoff
+      (GREATEST(l.created_at, response.last_response_at, manual_response.responded_at) <= :cutoff
        OR CASE l.status
             WHEN 'CLOSED' THEN l.closed_at
             WHEN 'REJECTED' THEN response.rejected_at

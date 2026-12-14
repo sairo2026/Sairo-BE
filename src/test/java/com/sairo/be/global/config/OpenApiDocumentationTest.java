@@ -181,6 +181,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/ops/enterprise-leads/{leadId}", Set.of("200")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/assign", Set.of("200")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/consultation-start", Set.of("200")),
+          Map.entry("POST /api/ops/enterprise-leads/{leadId}/responses", Set.of("200")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/quote", Set.of("201")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/contract", Set.of("200")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/close", Set.of("200")),
