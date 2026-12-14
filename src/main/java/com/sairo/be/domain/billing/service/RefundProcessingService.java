@@ -9,6 +9,9 @@ import com.sairo.be.domain.billing.entity.RefundStatus;
 import com.sairo.be.domain.billing.mapper.BillingMapper;
 import com.sairo.be.domain.billing.repository.BillingChargeAttemptRepository;
 import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Decision;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determination;
 import com.sairo.be.domain.billing.repository.RefundRequestRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -41,6 +44,7 @@ import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -86,6 +90,7 @@ public class RefundProcessingService {
   private final BillingNoticeDispatcher noticeDispatcher;
   private final RepresentativeAuthority representatives;
   private final RefundSubscriptionEndService subscriptionEnds;
+  private final LegalWithdrawalRepository legalWithdrawals;
   private final Clock clock;
 
   public RefundProcessingService(
@@ -99,6 +104,7 @@ public class RefundProcessingService {
       BillingNoticeDispatcher noticeDispatcher,
       RepresentativeAuthority representatives,
       RefundSubscriptionEndService subscriptionEnds,
+      LegalWithdrawalRepository legalWithdrawals,
       Clock clock) {
     this.refundRepository = refundRepository;
     this.invoiceRepository = invoiceRepository;
@@ -110,6 +116,7 @@ public class RefundProcessingService {
     this.noticeDispatcher = noticeDispatcher;
     this.representatives = representatives;
     this.subscriptionEnds = subscriptionEnds;
+    this.legalWithdrawals = legalWithdrawals;
     this.clock = clock;
   }
 
@@ -125,6 +132,7 @@ public class RefundProcessingService {
       throw invalidAmount(
           FieldErrorCode.NOT_ALLOWED, "금액은 서비스 장애·승인 지연·정책 외 보상 환불을 승인할 때만 입력할 수 있습니다.");
     }
+    var determination = requireIndependentLegalDecision(refund, operatorId, command.approve());
     if (!command.approve()) {
       refund.reject(operatorId, command.note(), now);
       RefundRequest rejected = refundRepository.saveAndFlush(refund);
@@ -163,7 +171,15 @@ public class RefundProcessingService {
     } else {
       long previous =
           refundRepository.sumCompletedByEventType(invoice.getId(), refund.getReasonEventType());
-      long entitlement = entitlement(refund, invoice, now);
+      long entitlement =
+          determination == null
+              ? entitlement(refund, invoice, now)
+              : determination.unprovidedAmount();
+      if (determination != null
+          && (entitlement > invoice.getAmount()
+              || determination.providedAmount() != invoice.getAmount() - entitlement)) {
+        throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+      }
       amount = Math.max(0, Math.min(entitlement - previous, refundable));
       refund.fixCalculation(
           invoice.getAmount(), periodSeconds(invoice), entitlement, previous, reserved, amount);
@@ -182,6 +198,34 @@ public class RefundProcessingService {
     noticeDispatcher.refundApproved(
         approved.getOfficeId(), approved.getRefundAmount(), calculationBasis(approved));
     return approved;
+  }
+
+  private Determination requireIndependentLegalDecision(
+      RefundRequest refund, long operatorId, boolean approves) {
+    if (refund.getReasonCode() != RefundReasonCode.LEGAL_WITHDRAWAL) {
+      return null;
+    }
+    var recorded =
+        legalWithdrawals
+            .latest(refund.getId())
+            .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
+    if (recorded.operatorId() == operatorId) {
+      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    }
+    boolean applicable = recorded.determination().decision() != Decision.NOT_APPLICABLE;
+    if (applicable != approves || refund.hasCalculation()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    return recorded.determination();
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public RefundRequest lockLegalWithdrawalForReview(long refundId) {
+    RefundRequest refund = lockedRefund(refundId);
+    if (refund.getReasonCode() != RefundReasonCode.LEGAL_WITHDRAWAL || !refund.isAwaitingReview()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    return refund;
   }
 
   /** 실행 전 상태 검사다. 단계 재인증 검사보다 먼저 404를 가리기 위해 호출 쪽이 먼저 부른다. */

@@ -53,6 +53,16 @@ public final class OpsSupportRequests {
   public record OpsEnterpriseLeadAssignRequest(
       @Schema(description = "담당으로 지정할 활성 고객지원 운영자 ID") @NotNull @Min(1) Long assignedOperatorId) {}
 
+  public enum EnterpriseLeadResponseChannel {
+    PHONE,
+    EMAIL,
+    IN_PERSON
+  }
+
+  @Schema(description = "문의자에게 실제로 응대한 시각과 채널")
+  public record OpsEnterpriseLeadResponseRequest(
+      @NotNull EnterpriseLeadResponseChannel channel, @NotNull OffsetDateTime respondedAt) {}
+
   @Schema(description = "기업 도입 계약 체결 기록")
   public record OpsEnterpriseLeadContractRequest(
       @Schema(description = "계약서 번호. 영문 문자로 시작하고 하이픈으로 구분한 문서 번호만 허용(예: C-2026-0042)")
