@@ -54,9 +54,14 @@ public class ContractReadRepository {
       Long supersedesDocumentId,
       Instant uploadedAt) {}
 
+  private static final String PROPERTY_JOIN =
+      " JOIN property p ON p.id = c.property_id AND p.office_id = c.office_id";
+  private static final String ORDER = " ORDER BY c.created_at DESC, c.id DESC";
+
   private static final String MANAGER_JOIN =
       " JOIN office_membership m ON m.id = c.managing_membership_id JOIN app_user u ON u.id ="
-          + " m.user_id JOIN property p ON p.id = c.property_id";
+          + " m.user_id"
+          + PROPERTY_JOIN;
 
   private final JdbcClient jdbcClient;
 
@@ -67,9 +72,7 @@ public class ContractReadRepository {
   public long count(ListFilter filter) {
     Map<String, Object> params = new HashMap<>();
     return jdbcClient
-        .sql(
-            "SELECT count(*) FROM contract c JOIN property p ON p.id = c.property_id"
-                + where(filter, params))
+        .sql("SELECT count(*) FROM contract c" + propertySearchJoin(filter) + where(filter, params))
         .params(params)
         .query(Long.class)
         .single();
@@ -82,7 +85,11 @@ public class ContractReadRepository {
     params.put("offset", offset);
     return jdbcClient
         .sql(
-            "SELECT "
+            "WITH page AS MATERIALIZED (SELECT c.id FROM contract c"
+                + propertySearchJoin(filter)
+                + where
+                + ORDER
+                + " LIMIT :limit OFFSET :offset) SELECT "
                 + ContractRepository.COLUMNS
                 + ", COALESCE(p.address, p.name) AS property_address, c.seller_landlord_name,"
                 + " c.buyer_tenant_name, u.name AS manager_name, (u.account_status ="
@@ -94,10 +101,9 @@ public class ContractReadRepository {
                 + " contract_document d WHERE d.contract_id = c.id AND d.document_type ="
                 + " 'SALES_CONTRACT') AS sales_attached, EXISTS (SELECT 1 FROM contract_document"
                 + " d WHERE d.contract_id = c.id AND d.document_type = 'DISCLOSURE_STATEMENT') AS"
-                + " disclosure_attached FROM contract c"
+                + " disclosure_attached FROM page JOIN contract c ON c.id = page.id"
                 + MANAGER_JOIN
-                + where
-                + " ORDER BY c.created_at DESC, c.id DESC LIMIT :limit OFFSET :offset")
+                + ORDER)
         .params(params)
         .query(
             (rs, i) ->
@@ -158,6 +164,10 @@ public class ContractReadRepository {
         rs.getBoolean("withdrawn"),
         rs.getString("manager_name"),
         rs.getObject("withdrawn_alias_no", Integer.class));
+  }
+
+  private static String propertySearchJoin(ListFilter filter) {
+    return filter.propertyAddress() == null ? "" : PROPERTY_JOIN;
   }
 
   private static String where(ListFilter filter, Map<String, Object> params) {
