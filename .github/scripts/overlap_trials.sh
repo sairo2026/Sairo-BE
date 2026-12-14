@@ -125,6 +125,15 @@ for variant in "${ORDER[@]}"; do
     fi
   fi
   export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?options=-c%20statement_timeout=20000"
+  if [[ "$variant" == "i" ]]; then
+    # This index exists only on the isolated synthetic trial database.
+    psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" <<'SQL' > "${result}/candidate-index.txt"
+CREATE INDEX perf_customer_visible_count_cover ON customer (office_id, id)
+  INCLUDE (name, phone, secondary_phone) WHERE deleted_at IS NULL;
+ANALYZE customer;
+SELECT pg_size_pretty(pg_relation_size('perf_customer_visible_count_cover'));
+SQL
+  fi
   export SPRING_APPLICATION_JSON
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}},"spring":{"data":{"redis":{"database":%d}}}}' "$index"
   export PERF_PGSS=false
