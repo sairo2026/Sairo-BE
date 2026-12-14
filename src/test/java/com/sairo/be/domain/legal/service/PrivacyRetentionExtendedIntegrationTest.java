@@ -259,6 +259,36 @@ class PrivacyRetentionExtendedIntegrationTest extends DeskIntegrationTestBase {
   }
 
   @Test
+  void usesTheActualResponseInsteadOfItsRecordingTimeAndStillHonorsTheClosureCap() {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+    long currentResponse = lead("CONSULTING", 400, null, null);
+    long oldResponseRecordedNow = lead("CONSULTING", 420, null, null);
+    long closed = lead("CLOSED", 20, 6, null);
+    for (long id : new long[] {currentResponse, oldResponseRecordedNow, closed}) {
+      long days = id == oldResponseRecordedNow ? 370 : 10;
+      jdbcTemplate.update(
+          """
+          INSERT INTO enterprise_lead_response
+            (lead_id, responded_at, channel, recorded_by_operator_id, recorded_at)
+          VALUES (?, ?, 'PHONE', ?, ?)
+          """,
+          id,
+          Timestamp.from(now.minus(days, ChronoUnit.DAYS)),
+          operatorId,
+          Timestamp.from(now));
+    }
+    assertThat(purger.dueCount(RetentionGroupPurger.ENTERPRISE_LEAD, now)).isEqualTo(2);
+    assertThat(purger.execute(RetentionGroupPurger.ENTERPRISE_LEAD, now)).isEqualTo(2);
+    assertIntact(currentResponse);
+    assertThat(identity(oldResponseRecordedNow)).isEmpty();
+    assertThat(identity(closed)).isEmpty();
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT lead_id FROM enterprise_lead_response ORDER BY lead_id", Long.class))
+        .containsExactly(currentResponse);
+  }
+
+  @Test
   void 공개_견적과_실제_수락은_각각_응대_시각부터_365일을_계산한다() {
     Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
     Instant published = now.minus(365, ChronoUnit.DAYS);
