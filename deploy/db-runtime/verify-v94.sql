@@ -8,6 +8,7 @@ SELECT EXISTS (
             AND effective_at = TIMESTAMPTZ '2026-12-15 19:00:00+09'
             AND category = 'TERMS' AND display_context = 'SIGNUP' AND required
             AND NOT reconsent_required
+            AND change_summary LIKE '회사의 개인정보 처리 위탁에 관한 책임과 별도 재위탁 동의 절차를 명확히 했습니다.%'
     ) AND EXISTS (
         SELECT FROM public.terms_catalog
         WHERE terms_code = 'TOS' AND terms_version = '1.1'

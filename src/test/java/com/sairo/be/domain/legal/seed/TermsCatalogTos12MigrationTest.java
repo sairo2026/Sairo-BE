@@ -28,6 +28,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 @IntegrationTest
 class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
   private static final Instant EFFECTIVE = Instant.parse("2026-12-15T10:00:00Z");
+  private static final String NOTICE_SUMMARY = "회사의 개인정보 처리 위탁에 관한 책임과 별도 재위탁 동의 절차를 명확히 했습니다.";
 
   @Autowired private TermsCatalogRepository repository;
   @Autowired private TermsEffectiveNoticeService advanceNotices;
@@ -66,6 +67,21 @@ class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
     advanceNotices.sendTos12Due(start.plus(Duration.ofMinutes(5)));
     advanceNotices.sendTos12Due(start.plus(Duration.ofMinutes(10)));
     assertThat(jdbcTemplate.queryForObject(notices, Integer.class, first, second)).isEqualTo(2);
+    assertThat(
+            jdbcTemplate.queryForList(
+                """
+                SELECT n.message, d.email_body FROM notification n
+                JOIN notification_delivery d ON d.notification_id = n.id AND d.channel = 'EMAIL'
+                WHERE n.notification_type = 'TERMS_CHANGED' AND n.recipient_user_id IN (?, ?)
+                """,
+                first,
+                second))
+        .hasSize(2)
+        .allSatisfy(
+            row -> {
+              assertThat((String) row.get("message")).contains(NOTICE_SUMMARY, "19:00(KST)");
+              assertThat((String) row.get("email_body")).contains(NOTICE_SUMMARY, "19:00(KST)");
+            });
   }
 
   @Test
@@ -145,7 +161,9 @@ class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
         .containsExactly("1.1");
     assertThat(held.isAgreementCurrent("TOS", "1.1")).isTrue();
     assertThat(held.isAgreementCurrent("TOS", "1.2")).isFalse();
-    assertThat(held.findVersion("TOS", "1.2")).isPresent();
+    assertThat(held.findVersion("TOS", "1.2"))
+        .get()
+        .satisfies(view -> assertThat(view.changeSummary()).startsWith(NOTICE_SUMMARY));
     assertThat(after.findReconsentCandidates())
         .extracting(TermsVersionView::termsCode)
         .doesNotContain("TOS");
