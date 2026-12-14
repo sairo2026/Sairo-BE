@@ -204,6 +204,12 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/ops/billing/invoices/{invoiceId}", Set.of("200")),
           Map.entry("GET /api/ops/refund-requests", Set.of("200")),
           Map.entry("GET /api/ops/refund-requests/{refundId}", Set.of("200")),
+          Map.entry("GET /api/ops/refund-requests/{refundId}/legal-withdrawal", Set.of("200")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/assignment",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/evidence", Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/review", Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/execute", Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/reopen", Set.of("200")),
