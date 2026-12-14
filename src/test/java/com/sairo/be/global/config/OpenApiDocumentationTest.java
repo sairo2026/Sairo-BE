@@ -428,6 +428,8 @@ class OpenApiDocumentationTest {
               "POST /api/visit-coordinations/{coordinationId}/customer-link/reissue",
               Set.of("200")),
           Map.entry("GET /api/public/customer-visit-links/{token}", Set.of("200")),
+          Map.entry("GET /api/customers/slice", Set.of("200")),
+          Map.entry("GET /api/customers/count", Set.of("200")),
           Map.entry("POST /api/public/customer-visit-links/{token}/reusable-times", Set.of("200")),
           Map.entry("GET /api/public/customer-visit-links/{token}/reusable-times", Set.of("200")),
           Map.entry("POST /api/public/customer-visit-links/{token}/portal/otp", Set.of("200")),
