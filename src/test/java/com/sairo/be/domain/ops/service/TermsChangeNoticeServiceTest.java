@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.sairo.be.domain.billing.service.SystemJobRunService;
@@ -20,10 +21,14 @@ class TermsChangeNoticeServiceTest {
   private static final Instant EFFECTIVE = Instant.parse("2026-12-01T00:00:00Z");
 
   private static PolicyRow policy(String docType, boolean requiresConsent) {
+    return policy(docType, requiresConsent, "2026-12-01");
+  }
+
+  private static PolicyRow policy(String docType, boolean requiresConsent, String version) {
     return new PolicyRow(
         1L,
         docType,
-        "2026-12-01",
+        version,
         "PUBLISHED",
         "본문",
         "수신 동의 항목 정리",
@@ -60,6 +65,12 @@ class TermsChangeNoticeServiceTest {
   private final SystemJobRunService jobRunService = mock(SystemJobRunService.class);
   private final TermsChangeNoticeService service =
       new TermsChangeNoticeService(repository, publisher, jobRunService);
+
+  @Test
+  void 이용약관_1_2는_전용_시행_안내를_사용한다() {
+    service.sendOnce(policy("TERMS", false, "1.2"), EFFECTIVE);
+    verifyNoInteractions(repository, publisher, jobRunService);
+  }
 
   @Test
   void 같은_버전과_시행일의_시행_전_안내가_이미_잡혔으면_게시_시점_안내를_보내지_않는다() {

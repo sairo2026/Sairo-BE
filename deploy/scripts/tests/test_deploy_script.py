@@ -863,6 +863,32 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("launchCustomerIntake requires an active subprocessing restriction", result.stderr)
         self.assertNotIn("up -d api", self.docker_log())
 
+    def test_tos12_notice_and_publication_are_separate(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_LEGAL_TOS_12_NOTICE_ENABLED=false", self.read_env_lines())
+        self.assertIn("SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED=false", self.read_env_lines())
+
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "tos12PublicationEnabled": True}
+        )
+        result = self.run_deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("terms 1.2 publication requires the approved notice stage", result.stderr)
+
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, "tos12NoticeEnabled": True})
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_LEGAL_TOS_12_NOTICE_ENABLED=true", self.read_env_lines())
+        self.assertIn("SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED=false", self.read_env_lines())
+
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, "tos12NoticeEnabled": "true"})
+        result = self.run_deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("tos12NoticeEnabled must be a boolean", result.stderr)
+
     def test_privacy_subprocessing_controls_reject_malformed_values(self):
         for key, value in (
             ("privacySubprocessingConsentEnabled", "yes"),
