@@ -16,28 +16,19 @@ java {
 }
 
 def javaFormatterVersion = '1.28.0'
-def alternateFormatter = providers.environmentVariable('SAIRO_GRADLE_FORMATTER_CENTRAL_ALTERNATE').map { it == 'true' }.getOrElse(false)
-def alternateSpringBoot = providers.environmentVariable('SAIRO_GRADLE_BOOT_CENTRAL_ALTERNATE').map { it == 'true' }.getOrElse(false)
+def alternateCentral = providers.environmentVariable('SAIRO_GRADLE_CENTRAL_ALTERNATE').getOrElse('false') == 'true'
 
 repositories {
-    mavenCentral()
-    if (alternateFormatter || alternateSpringBoot) {
-        exclusiveContent {
-            forRepository {
-                maven {
-                    name = 'MavenCentralAlternate'
-                    url = uri('https://repo1.maven.org/maven2/')
-                }
-            }
-            filter {
-                if (alternateFormatter) {
-                    includeVersion('com.google.googlejavaformat', 'google-java-format', javaFormatterVersion)
-                }
-                if (alternateSpringBoot) {
-                    includeGroup('org.springframework.boot')
-                }
+    if (alternateCentral) {
+        maven {
+            name = 'MavenCentralAlternate'
+            url = uri('https://repo1.maven.org/maven2/')
+            mavenContent {
+                releasesOnly()
             }
         }
+    } else {
+        mavenCentral()
     }
 }
 
