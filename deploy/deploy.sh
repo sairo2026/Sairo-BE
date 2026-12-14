@@ -891,7 +891,7 @@ runtime_schema_allows() {
 }
 
 prepare_runtime_schema_transition() {
-  local planned current running pending status
+  local planned current running pending status container guard
   runtime_schema_allows "${IMAGE_TAG}" || return 1
   planned="$(runtime_schema_through "${IMAGE_TAG}")"
   if [ "${planned}" -gt 0 ] && [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" != "1" ]; then
@@ -931,6 +931,21 @@ SQL
         echo "[deploy] old API runtime slots are still running, paused or restarting; migration was not started" >&2
         return 1
       fi
+    done
+  fi
+  if [ "${current}" -lt 94 ] && [ "${planned}" -ge 94 ]; then
+    for status in running paused restarting; do
+      running="$(compose_run ps --all --status "${status}" -q \
+        "${SLOT_PRIMARY_SERVICE}" "${SLOT_ALT_SERVICE}" "${OPS_SERVICE}")" || return 1
+      while IFS= read -r container; do
+        [ -n "${container}" ] || continue
+        guard="$(docker inspect --format '{{index .Config.Labels "agency.sairo.tos-1-2-notice-guard"}}' \
+          "${container}")" || return 1
+        if [ "${guard}" != "true" ]; then
+          echo "[deploy] every existing API slot needs the terms 1.2 notice guard before Flyway V94" >&2
+          return 1
+        fi
+      done <<<"${running}"
     done
   fi
   pending="$(mktemp "${RUNTIME_SCHEMA_FLOOR_FILE}.XXXXXX")" || return 1
