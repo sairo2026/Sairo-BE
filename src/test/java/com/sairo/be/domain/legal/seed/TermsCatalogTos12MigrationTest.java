@@ -27,7 +27,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @IntegrationTest
 class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
-  private static final Instant EFFECTIVE = Instant.parse("2026-12-13T10:00:00Z");
+  private static final Instant EFFECTIVE = Instant.parse("2026-12-15T10:00:00Z");
 
   @Autowired private TermsCatalogRepository repository;
   @Autowired private TermsEffectiveNoticeService advanceNotices;
@@ -106,9 +106,9 @@ class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
         INSERT INTO system_job_run
           (job_name, idempotency_key, status, started_at, finished_at, error_code)
         VALUES ('terms-effective-notice', 'terms-effective-notice:TOS:1.2', 'SUCCESS',
-                  TIMESTAMPTZ '2026-12-13 18:20:00+09', TIMESTAMPTZ '2026-12-13 18:20:02+09', NULL),
-               ('terms-notice-event', 'terms-notice-event:TERMS:1.2:2026-12-13', 'SUCCESS',
-                  TIMESTAMPTZ '2026-12-13 18:20:00+09', TIMESTAMPTZ '2026-12-13 18:20:01+09',
+                  TIMESTAMPTZ '2026-12-15 18:20:00+09', TIMESTAMPTZ '2026-12-15 18:20:02+09', NULL),
+               ('terms-notice-event', 'terms-notice-event:TERMS:1.2:2026-12-15', 'SUCCESS',
+                  TIMESTAMPTZ '2026-12-15 18:20:00+09', TIMESTAMPTZ '2026-12-15 18:20:01+09',
                   'SKIPPED')
         """);
     assertThat(after.findInForceByCode("TOS"))
@@ -117,8 +117,8 @@ class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
         .isEqualTo("1.1");
     jdbcTemplate.update(
         """
-        UPDATE system_job_run SET error_code = NULL, finished_at = TIMESTAMPTZ '2026-12-13 19:00:00+09'
-        WHERE idempotency_key = 'terms-notice-event:TERMS:1.2:2026-12-13'
+        UPDATE system_job_run SET error_code = NULL, finished_at = TIMESTAMPTZ '2026-12-15 19:00:00+09'
+        WHERE idempotency_key = 'terms-notice-event:TERMS:1.2:2026-12-15'
         """);
     assertThat(after.findInForceByCode("TOS"))
         .get()
@@ -126,8 +126,8 @@ class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
         .isEqualTo("1.1");
     jdbcTemplate.update(
         """
-        UPDATE system_job_run SET finished_at = TIMESTAMPTZ '2026-12-13 18:20:01+09'
-        WHERE idempotency_key = 'terms-notice-event:TERMS:1.2:2026-12-13'
+        UPDATE system_job_run SET finished_at = TIMESTAMPTZ '2026-12-15 18:20:01+09'
+        WHERE idempotency_key = 'terms-notice-event:TERMS:1.2:2026-12-15'
         """);
     assertThat(after.findInForceByCode("TOS"))
         .get()
