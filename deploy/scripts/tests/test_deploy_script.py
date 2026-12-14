@@ -48,6 +48,9 @@ case "$*" in
   "inspect --format {{.Image}} "*)
     if [ -f "${STUB_DIR}/wrong-image-id" ]; then echo sha256:other-image
     else echo sha256:stub-image; fi ;;
+  "inspect --format {{index .Config.Labels "*agency.sairo.tos-1-2-notice-guard*)
+    last="${*: -1}"
+    if [ -f "${STUB_DIR}/terms-guard-${last}" ]; then echo true; fi ;;
   "image inspect --format {{index .Config.Labels "*)
     last="${*: -1}"
     case "$*" in
@@ -2830,6 +2833,30 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("cannot serve the database runtime schema", result.stderr)
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
+
+    def test_v94_waits_for_guarded_member_and_operator_slots_before_migrating(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("94\n", encoding="utf-8")
+        (self.stub / f"runtime-schema-{OLD_TAG}").write_text("93\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("93\n", encoding="utf-8")
+        (self.stub / "running-api").touch()
+        (self.stub / "running-api-ops").touch()
+        (self.stub / "terms-guard-stub-api").touch()
+
+        blocked = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+        self.assertEqual(blocked.returncode, 1, blocked.stderr)
+        self.assertIn("every existing API slot needs the terms 1.2 notice guard", blocked.stderr)
+        self.assertFalse((self.stub / "migrated").exists())
+        self.assertFalse((self.deploy_dir / "minimum-runtime-schema").exists())
+
+        (self.stub / "terms-guard-stub-api-ops").touch()
+        deployed = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+        self.assertEqual(deployed.returncode, 0, deployed.stderr)
+        self.assertTrue((self.stub / "migrated").is_file())
+        self.assertEqual(self.read("minimum-runtime-schema"), "94")
 
     def test_split_preflight_failure_stops_before_migration_and_keeps_app_env(self):
         for user in ("sairo_member_runtime", "sairo_operator_runtime", "user"):
