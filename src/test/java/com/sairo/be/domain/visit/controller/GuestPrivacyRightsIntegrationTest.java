@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.ops.repository.OpsPrivacyOpsRepository;
+import com.sairo.be.domain.ops.service.GuestIntakeDeadlineScanService;
 import com.sairo.be.domain.ops.service.GuestPrivacyFollowupService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -44,6 +45,7 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
 
   private static final String URL = "/api/public/privacy-intakes";
   @Autowired private GuestPrivacyFollowupService followup;
+  @Autowired private GuestIntakeDeadlineScanService deadlineScan;
   @Autowired private OpsPrivacyOpsRepository opsPrivacyRequests;
 
   private record Links(TestData.Staff owner, String customerToken, String approverToken) {}
@@ -423,13 +425,29 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
     long operator =
         jdbcTemplate.queryForObject(
             """
-        INSERT INTO operator_account
-          (kakao_provider_key, name, status, mfa_enabled, totp_secret_encrypted)
-        VALUES ('guest-notice-test-operator', '담당자', 'ACTIVE', true, 'unused-fixture') RETURNING id
-        """,
+            INSERT INTO operator_account
+              (kakao_provider_key, name, status, mfa_enabled, totp_secret_encrypted)
+            VALUES ('guest-notice-test-operator', '담당자', 'ACTIVE', true, 'unused-fixture') RETURNING id
+            """,
             Long.class);
     var pending = followup.requesterNotices(request);
     assertThat(pending).hasSize(2).allSatisfy(notice -> assertThat(notice.notifiedAt()).isNull());
+    var queue = followup.pendingRequesterNotices(com.sairo.be.global.support.PageQuery.of(0, 25));
+    assertThat(queue.totalElements()).isEqualTo(2);
+    assertThat(queue.items())
+        .hasSize(2)
+        .allSatisfy(
+            item -> {
+              assertThat(item.requestId()).isEqualTo(request);
+              assertThat(item.verifiedChannel()).isEqualTo("EMAIL");
+            });
+    deadlineScan.monitorRequesterNotices(now);
+    assertThat(
+            jdbcTemplate.queryForMap(
+                "SELECT status, error_code FROM system_job_run WHERE job_name=?",
+                GuestIntakeDeadlineScanService.REQUESTER_NOTICE_JOB))
+        .containsEntry("status", "FAILED")
+        .containsEntry("error_code", GuestIntakeDeadlineScanService.REQUESTER_NOTICE_PENDING);
     assertThatThrownBy(
             () ->
                 followup.confirmRequesterNotice(
@@ -438,6 +456,7 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
     var confirmed =
         followup.confirmRequesterNotice(operator, request, "DUE_REQUESTER", "EMAIL", now, true);
     assertThat(confirmed.channel()).isEqualTo("EMAIL");
+    assertThat(followup.pendingRequesterNoticeCount(now)).isEqualTo(1);
     assertThat(
             followup.confirmRequesterNotice(operator, request, "DUE_REQUESTER", "EMAIL", now, true))
         .isEqualTo(confirmed);
@@ -446,6 +465,15 @@ class GuestPrivacyRightsIntegrationTest extends DeskIntegrationTestBase {
                 followup.confirmRequesterNotice(
                     operator, request, "DUE_REQUESTER", "PHONE", now, true))
         .isInstanceOf(BusinessException.class);
+    followup.confirmRequesterNotice(operator, request, "LATE_REQUESTER", "EMAIL", now, true);
+    deadlineScan.monitorRequesterNotices(now);
+    assertThat(followup.pendingRequesterNoticeCount(now)).isZero();
+    assertThat(
+            jdbcTemplate.queryForMap(
+                "SELECT status, error_code FROM system_job_run WHERE job_name=?",
+                GuestIntakeDeadlineScanService.REQUESTER_NOTICE_JOB))
+        .containsEntry("status", "SUCCESS")
+        .containsEntry("error_code", null);
   }
 
   @Test
