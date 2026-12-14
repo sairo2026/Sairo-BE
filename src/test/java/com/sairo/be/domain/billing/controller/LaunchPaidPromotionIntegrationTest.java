@@ -17,6 +17,10 @@ import com.sairo.be.domain.billing.entity.RefundReasonCode;
 import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Channel;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Decision;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determination;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingChargeService;
@@ -193,7 +197,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @MockitoSpyBean private RefundSubscriptionEndService subscriptionEnds;
 
   @Autowired
-  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher")
+  private TextCipher billingKeyCipher;
 
   @DynamicPropertySource
   static void enableLaunchPaidPromotion(DynamicPropertyRegistry properties) {
@@ -2142,6 +2147,32 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         new ReviewCommand(true, null, eventId, amount));
   }
 
+  private long recordWithdrawalEvidence(
+      long refundId, Decision decision, long unprovided, long provided) {
+    long preparer = new BillingFixtures(jdbcTemplate).approverOperator();
+    var repository =
+        new LegalWithdrawalRepository(
+            org.springframework.jdbc.core.simple.JdbcClient.create(jdbcTemplate));
+    Instant receivedAt = refundProcessing.find(refundId).getRequestedAt();
+    var effective = com.sairo.be.global.support.TimeRules.displayDate(receivedAt).minusDays(1);
+    repository.assign(refundId, preparer, receivedAt);
+    repository.record(
+        refundId,
+        preparer,
+        receivedAt,
+        new Determination(
+            Channel.WRITTEN,
+            effective,
+            UUID.randomUUID(),
+            decision,
+            UUID.randomUUID(),
+            effective.plusDays(5),
+            UUID.randomUUID(),
+            provided,
+            unprovided));
+    return preparer;
+  }
+
   private void executeRefund(long refundId) {
     refundProcessing.execute(refundId, new BillingFixtures(jdbcTemplate).creatorOperator());
   }
@@ -2185,6 +2216,10 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     long invoiceId = firstInvoiceId(office);
 
     long refundId = requestRefund(office, invoiceId, reason);
+    if (reason == RefundReasonCode.LEGAL_WITHDRAWAL) {
+      long invoiceAmount = count("SELECT amount FROM billing_invoice WHERE id = ?", invoiceId);
+      recordWithdrawalEvidence(refundId, Decision.FULL, invoiceAmount, 0);
+    }
     approveRefund(refundId, null, null);
     assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
     assertThat(closures(office)).isZero();
@@ -2450,6 +2485,38 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThatThrownBy(() -> approveRefund(refundId, null, 1000L))
         .isInstanceOf(BusinessException.class);
     assertThat(refundStatus(refundId)).isNotEqualTo("APPROVED");
+  }
+
+  @Test
+  void aVerifiedUnprovidedShareNeedsIndependentApprovalAndDoesNotEndTheFirstSubscription()
+      throws Exception {
+    Owner office = paidOffice();
+    long invoice = firstInvoiceId(office);
+    long refund = requestRefund(office, invoice, RefundReasonCode.LEGAL_WITHDRAWAL);
+    long paid = count("SELECT amount FROM billing_invoice WHERE id = ?", invoice);
+    long unprovided = paid / 2;
+    assertThatThrownBy(() -> approveRefund(refund, null, null))
+        .isInstanceOf(BusinessException.class);
+    long preparer =
+        recordWithdrawalEvidence(
+            refund, Decision.DIVISIBLE_UNPROVIDED, unprovided, paid - unprovided);
+    assertThatThrownBy(
+            () ->
+                refundProcessing.review(
+                    refund, preparer, new ReviewCommand(true, null, null, null)))
+        .isInstanceOf(BusinessException.class);
+    approveRefund(refund, null, null);
+    assertThat(count("SELECT refund_amount FROM refund_request WHERE id = ?", refund))
+        .isEqualTo(unprovided);
+    executeRefund(refund);
+    assertThat(refundStatus(refund)).isEqualTo("COMPLETED");
+    assertThat(
+            count(
+                "SELECT count(*) FROM refund_request WHERE id = ? AND pg_refund_id IS NOT NULL",
+                refund))
+        .isEqualTo(1);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(closures(office)).isZero();
   }
 
   @Test

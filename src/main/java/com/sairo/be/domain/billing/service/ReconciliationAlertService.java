@@ -430,27 +430,61 @@ public class ReconciliationAlertService {
   }
 
   private void legalWithdrawalPending(Instant now, List<Alert> alerts) {
-    List<Long> pending =
+    List<PendingLegalWithdrawal> pending =
         jdbcClient
             .sql(
                 """
-                SELECT id FROM refund_request
-                WHERE reason_code = 'LEGAL_WITHDRAWAL' AND requested_at <= :now
-                    AND status NOT IN ('REJECTED', 'COMPLETED')
-                ORDER BY requested_at, id
+                SELECT r.id, r.pg_requested_at IS NOT NULL AS pg_started,
+                       workflow.refund_id IS NOT NULL AS assigned,
+                       current_evidence.refund_due_date, current_evidence.decision
+                FROM refund_request r
+                LEFT JOIN billing_legal_withdrawal_case workflow ON workflow.refund_id = r.id
+                LEFT JOIN LATERAL (
+                    SELECT e.refund_due_date, e.decision
+                    FROM billing_legal_withdrawal_evidence e WHERE e.refund_id = r.id
+                    ORDER BY e.id DESC LIMIT 1
+                ) current_evidence ON TRUE
+                WHERE r.reason_code = 'LEGAL_WITHDRAWAL' AND r.requested_at <= :now
+                    AND r.status NOT IN ('REJECTED', 'COMPLETED')
+                ORDER BY r.requested_at, r.id
                 """)
             .param("now", Timestamp.from(now))
-            .query(Long.class)
+            .query(
+                (row, n) ->
+                    new PendingLegalWithdrawal(
+                        row.getLong("id"),
+                        row.getBoolean("pg_started"),
+                        row.getBoolean("assigned"),
+                        row.getObject("refund_due_date", LocalDate.class),
+                        row.getString("decision")))
             .list();
-    for (long id : pending) {
+    for (PendingLegalWithdrawal refund : pending) {
+      boolean overdue =
+          refund.dueDate() != null && TimeRules.isDateOnlyExpired(refund.dueDate(), now);
+      String action;
+      if (!refund.assigned()) {
+        action = "청약철회 담당자를 배정하고 실제 효력일과 적용 근거를 확인하세요.";
+      } else if (refund.decision() == null) {
+        action = "실제 철회 효력일, 법 적용 여부, 환급 기한을 확인하세요.";
+      } else if ("NOT_APPLICABLE".equals(refund.decision())) {
+        action = "별도 결제 담당자가 법 적용 제외 근거를 검토하세요.";
+      } else if (refund.pgStarted()) {
+        action = "결제사 요청의 처리 결과와 실제 환급 완료 여부를 원장에서 대사하세요.";
+      } else {
+        action = "결제사 요청 기록을 확인하고 청구 정지 또는 취소 및 환급을 우선 처리하세요.";
+      }
+      String detail = overdue ? "확인한 법정 환급 기한 경과. " + action : action;
       alerts.add(
           new Alert(
               Type.LEGAL_WITHDRAWAL_PENDING,
-              Severity.HIGH,
-              "refund:" + id,
-              "청약철회 요청에 적용되는 환급 기한을 확인하고 환불 대기열에서 먼저 처리해야 합니다."));
+              overdue ? Severity.CRITICAL : Severity.HIGH,
+              "refund:" + refund.id(),
+              detail));
     }
   }
+
+  private record PendingLegalWithdrawal(
+      long id, boolean pgStarted, boolean assigned, LocalDate dueDate, String decision) {}
 
   private void undeterminedRefunds(Instant now, List<Alert> alerts) {
     List<Map<String, Object>> rows =

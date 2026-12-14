@@ -1,6 +1,7 @@
 package com.sairo.be.domain.ops.dto.response;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.RecordedDetermination;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -8,6 +9,16 @@ import java.util.List;
 
 /** 운영 콘솔 청구서·환불·PG 대사·증빙 발급 응답이다(OPS-06·14). 카드번호·결제키는 담지 않는다. */
 public final class OpsBillingResponses {
+
+  @Schema(description = "청약철회 담당, 근거와 원장의 결제사 처리 시각")
+  public record LegalWithdrawalCaseResponse(
+      long refundId,
+      Long assigneeOperatorId,
+      OffsetDateTime appReceivedAt,
+      RecordedDetermination evidence,
+      OffsetDateTime pgRequestStartedAt,
+      OffsetDateTime refundConfirmedAt,
+      String refundStatus) {}
 
   private OpsBillingResponses() {}
 

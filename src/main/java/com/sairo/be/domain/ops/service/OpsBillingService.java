@@ -2,13 +2,20 @@ package com.sairo.be.domain.ops.service;
 
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
+import com.sairo.be.domain.billing.entity.RefundReasonCode;
 import com.sairo.be.domain.billing.entity.RefundRequest;
+import com.sairo.be.domain.billing.entity.RefundStatus;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Channel;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Decision;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determination;
 import com.sairo.be.domain.billing.service.RefundProcessingService;
 import com.sairo.be.domain.billing.service.RefundProcessingService.ManualResolution;
 import com.sairo.be.domain.billing.service.RefundProcessingService.PgCheckDecision;
 import com.sairo.be.domain.billing.service.RefundProcessingService.PgCheckResult;
 import com.sairo.be.domain.billing.service.RefundProcessingService.ReviewCommand;
 import com.sairo.be.domain.legal.service.RetentionRuleLookup;
+import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.LegalWithdrawalEvidenceRequest;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.RefundManualResolveRequest;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.RefundReopenRequest;
@@ -19,6 +26,7 @@ import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.ChargeAttempt;
 import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.InvoiceDetail;
 import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.InvoiceItem;
 import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.InvoiceRefund;
+import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.LegalWithdrawalCaseResponse;
 import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.ReconciliationItem;
 import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.ReconciliationResolveResponse;
 import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.RefundDetail;
@@ -97,6 +105,7 @@ public class OpsBillingService {
 
   private final OpsBillingRepository billing;
   private final RefundProcessingService refunds;
+  private final LegalWithdrawalRepository legalWithdrawals;
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
   private final RetentionRuleLookup retentionRules;
@@ -106,6 +115,7 @@ public class OpsBillingService {
   public OpsBillingService(
       OpsBillingRepository billing,
       RefundProcessingService refunds,
+      LegalWithdrawalRepository legalWithdrawals,
       OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
       RetentionRuleLookup retentionRules,
@@ -113,6 +123,7 @@ public class OpsBillingService {
       Clock clock) {
     this.billing = billing;
     this.refunds = refunds;
+    this.legalWithdrawals = legalWithdrawals;
     this.accounts = accounts;
     this.auditLog = auditLog;
     this.retentionRules = retentionRules;
@@ -240,22 +251,154 @@ public class OpsBillingService {
   }
 
   @Transactional
-  public RefundReviewResponse review(long operatorId, long refundId, RefundReviewRequest body) {
+  public LegalWithdrawalCaseResponse assignLegalWithdrawal(
+      long operatorId, long refundId, long assignee, HttpSession session) {
+    stepUp.require(session);
+    RefundRequest refund = refunds.lockLegalWithdrawalForReview(refundId);
+    if (!accounts.isActiveWithRole(assignee, OperatorRole.BILLING)) {
+      throw new BusinessException(ErrorCode.ASSIGNEE_NOT_ELIGIBLE);
+    }
+    Instant now = clock.instant();
+    if (legalWithdrawals.assign(refundId, assignee, now)) {
+      auditLog.insert(
+          operatorId,
+          "LEGAL_WITHDRAWAL_ASSIGNED",
+          "REFUND_REQUEST",
+          refundId,
+          "assignee=" + assignee,
+          now);
+    }
+    return toLegalWithdrawalCase(refund);
+  }
+
+  @Transactional
+  public LegalWithdrawalCaseResponse recordLegalWithdrawalEvidence(
+      long operatorId, long refundId, LegalWithdrawalEvidenceRequest body, HttpSession session) {
+    stepUp.require(session);
+    RefundRequest refund = refunds.lockLegalWithdrawalForReview(refundId);
+    if (legalWithdrawals.assignee(refundId).filter(id -> id == operatorId).isEmpty()
+        || !accounts.isActiveWithRole(operatorId, OperatorRole.BILLING)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+    Instant now = clock.instant();
+    LocalDate today = TimeRules.displayDate(now);
+    InvoiceRow invoice =
+        billing.invoice(refund.getInvoiceId()).orElseThrow(OpsBillingService::notFound);
+    if (body.effectiveDate().isAfter(today)
+        || (body.channel() == Channel.APP
+            && !body.effectiveDate().equals(TimeRules.displayDate(refund.getRequestedAt())))) {
+      throw OpsQueryParams.invalid(
+          "effectiveDate", FieldErrorCode.OUT_OF_RANGE, "청약철회의 실제 효력일을 확인해 주세요.");
+    }
+    validateLegalWithdrawalDetermination(invoice.amount(), body);
+    var determination =
+        new Determination(
+            body.channel(),
+            body.effectiveDate(),
+            body.receiptEvidenceId(),
+            body.decision(),
+            body.decisionEvidenceId(),
+            body.refundDueDate(),
+            body.calendarEvidenceId(),
+            body.providedAmount(),
+            body.unprovidedAmount());
+    if (legalWithdrawals
+        .latest(refundId)
+        .filter(
+            entry ->
+                entry.operatorId() == operatorId && entry.determination().equals(determination))
+        .isEmpty()) {
+      legalWithdrawals.record(refundId, operatorId, now, determination);
+      auditLog.insert(
+          operatorId,
+          "LEGAL_WITHDRAWAL_EVIDENCE_RECORDED",
+          "REFUND_REQUEST",
+          refundId,
+          body.decision().name(),
+          now);
+    }
+    return toLegalWithdrawalCase(refund);
+  }
+
+  private static void validateLegalWithdrawalDetermination(
+      long invoiceAmount, LegalWithdrawalEvidenceRequest body) {
+    if (body.decision() == Decision.NOT_APPLICABLE) {
+      if (body.refundDueDate() != null
+          || body.calendarEvidenceId() != null
+          || body.providedAmount() != null
+          || body.unprovidedAmount() != null) {
+        throw OpsQueryParams.invalid(
+            "decision", FieldErrorCode.NOT_ALLOWED, "법정 환급 대상 여부와 산정 근거를 확인해 주세요.");
+      }
+      return;
+    }
+    if (body.refundDueDate() == null
+        || body.calendarEvidenceId() == null
+        || body.refundDueDate().isBefore(body.effectiveDate().plusDays(3))) {
+      throw OpsQueryParams.invalid(
+          "refundDueDate", FieldErrorCode.OUT_OF_RANGE, "확인한 영업일 기한과 근거를 입력해 주세요.");
+    }
+    if (body.providedAmount() == null
+        || body.unprovidedAmount() == null
+        || body.unprovidedAmount() > invoiceAmount
+        || body.providedAmount() != invoiceAmount - body.unprovidedAmount()
+        || (body.decision() == Decision.FULL) != (body.providedAmount() == 0)) {
+      throw OpsQueryParams.invalid(
+          "unprovidedAmount", FieldErrorCode.OUT_OF_RANGE, "제공분과 미제공분의 확인 금액은 결제 금액과 일치해야 합니다.");
+    }
+  }
+
+  @Transactional(readOnly = true)
+  public LegalWithdrawalCaseResponse legalWithdrawal(long refundId) {
+    RefundRequest refund = refunds.find(refundId);
+    if (refund.getReasonCode() != RefundReasonCode.LEGAL_WITHDRAWAL) {
+      throw notFound();
+    }
+    return toLegalWithdrawalCase(refund);
+  }
+
+  private LegalWithdrawalCaseResponse toLegalWithdrawalCase(RefundRequest refund) {
+    return new LegalWithdrawalCaseResponse(
+        refund.getId(),
+        legalWithdrawals.assignee(refund.getId()).orElse(null),
+        toDisplayOffset(refund.getRequestedAt()),
+        legalWithdrawals.latest(refund.getId()).orElse(null),
+        toDisplayOffset(refund.getPgRequestedAt()),
+        refund.getStatus() == RefundStatus.COMPLETED
+            ? toDisplayOffset(refund.getResolvedAt())
+            : null,
+        refund.getStatus().name());
+  }
+
+  @Transactional
+  public RefundReviewResponse review(
+      long operatorId, long refundId, RefundReviewRequest body, HttpSession session) {
     boolean approve = body.decision().equals("APPROVE");
     String note = blankToNull(body.note());
     if (!approve && note == null) {
       throw OpsQueryParams.invalid("note", FieldErrorCode.REQUIRED, "거절하려면 사유를 적어야 합니다.");
     }
+    if (refunds.find(refundId).getReasonCode() == RefundReasonCode.LEGAL_WITHDRAWAL) {
+      stepUp.require(session);
+      if (!accounts.isActiveWithRole(operatorId, OperatorRole.BILLING)) {
+        throw new BusinessException(ErrorCode.FORBIDDEN);
+      }
+    }
     Long eventId = body.reasonEventId() == null ? null : Long.valueOf(body.reasonEventId());
     RefundRequest refund =
         refunds.review(
             refundId, operatorId, new ReviewCommand(approve, note, eventId, body.amount()));
+    String detail =
+        note == null ? refund.getReasonCode().name() : refund.getReasonCode().name() + ": " + note;
+    if (refund.getReasonCode() == RefundReasonCode.LEGAL_WITHDRAWAL) {
+      detail = detail + " evidenceId=" + legalWithdrawals.latest(refundId).orElseThrow().id();
+    }
     auditLog.insert(
         operatorId,
         approve ? "REFUND_APPROVED" : "REFUND_REJECTED",
         "REFUND_REQUEST",
         refundId,
-        note == null ? refund.getReasonCode().name() : refund.getReasonCode().name() + ": " + note,
+        detail,
         refund.getReviewedAt());
     return new RefundReviewResponse(
         refund.getId(),
