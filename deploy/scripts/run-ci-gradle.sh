@@ -30,6 +30,11 @@ if [ "${log_status}" -ne 0 ] ||
   exit "${status}"
 fi
 
+formatter_limited=false
+if grep -Eq "Could not (GET|HEAD) 'https://repo\\.maven\\.apache\\.org/maven2/com/google/googlejavaformat/google-java-format/[^']+'\\. Received status code 429 " "${log_file}"; then
+  formatter_limited=true
+fi
+
 printf '%s\n' 'Maven Central returned HTTP 429. Checking the existing Gradle dependency cache with the same tasks.'
 if run_gradle "$@" --offline; then
   exit 0
@@ -44,4 +49,9 @@ fi
 
 printf '%s\n' 'The Gradle cache lacks a required dependency. Retrying the same online tasks once after 30 seconds.'
 sleep 30
+if [ "${formatter_limited}" = true ] &&
+   grep -Eq 'No cached version of com\.google\.googlejavaformat:google-java-format:[^ ]+ available for offline mode' "${log_file}"; then
+  printf '%s\n' 'Resolving the pinned formatter through the other official Maven Central HTTPS endpoint.'
+  export SAIRO_GRADLE_FORMATTER_CENTRAL_ALTERNATE=true
+fi
 ./gradlew --console=plain "$@"
