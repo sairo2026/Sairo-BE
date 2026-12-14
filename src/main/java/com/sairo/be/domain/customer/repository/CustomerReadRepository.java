@@ -729,33 +729,35 @@ public class CustomerReadRepository {
         .list();
   }
 
-  public boolean isDeletable(Collection<Long> customerIds) {
-    List<String> checks =
-        List.of(
-            "property_owner_occupant",
-            "customer_property_interest",
-            "customer_demand_condition",
-            "customer_consultation",
-            "visit_coordination",
-            "contract_party",
-            "task");
-    for (String table : checks) {
-      String column = table.equals("task") ? "related_customer_id" : "customer_id";
-      Boolean found =
-          jdbcClient
-              .sql("SELECT EXISTS (SELECT 1 FROM " + table + " WHERE " + column + " IN (:ids))")
-              .param("ids", customerIds)
-              .query(Boolean.class)
-              .single();
-      if (Boolean.TRUE.equals(found)) {
-        return false;
-      }
-    }
-    return !Boolean.TRUE.equals(
+  public boolean isDeletable(long officeId, Collection<Long> customerIds) {
+    return Boolean.TRUE.equals(
         jdbcClient
             .sql(
-                "SELECT EXISTS (SELECT 1 FROM customer_merge_log WHERE primary_customer_id IN"
-                    + " (:ids) OR merged_customer_id IN (:ids))")
+                """
+                WITH selected AS (
+                  SELECT id FROM customer WHERE office_id = :officeId AND id IN (:ids)
+                )
+                SELECT NOT EXISTS (
+                  SELECT 1 FROM property_owner_occupant WHERE customer_id IN (SELECT id FROM selected)
+                  UNION ALL
+                  SELECT 1 FROM customer_property_interest WHERE customer_id IN (SELECT id FROM selected)
+                  UNION ALL
+                  SELECT 1 FROM customer_demand_condition WHERE customer_id IN (SELECT id FROM selected)
+                  UNION ALL
+                  SELECT 1 FROM customer_consultation WHERE customer_id IN (SELECT id FROM selected)
+                  UNION ALL
+                  SELECT 1 FROM visit_coordination WHERE customer_id IN (SELECT id FROM selected)
+                  UNION ALL
+                  SELECT 1 FROM contract_party WHERE customer_id IN (SELECT id FROM selected)
+                  UNION ALL
+                  SELECT 1 FROM task WHERE related_customer_id IN (SELECT id FROM selected)
+                  UNION ALL
+                  SELECT 1 FROM customer_merge_log
+                  WHERE primary_customer_id IN (SELECT id FROM selected)
+                     OR merged_customer_id IN (SELECT id FROM selected)
+                )
+                """)
+            .param("officeId", officeId)
             .param("ids", customerIds)
             .query(Boolean.class)
             .single());
