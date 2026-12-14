@@ -4,6 +4,8 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
+import com.sairo.be.global.support.PageQuery;
+import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -20,6 +22,20 @@ import org.springframework.transaction.annotation.Transactional;
 @Profile("!migrate")
 public class GuestPrivacyFollowupService {
   private static final int BATCH_SIZE = 100;
+  private static final String UNCONFIRMED_REQUESTER_NOTICE =
+      """
+      FROM guest_privacy_followup f
+      JOIN legal_guest_privacy_intake i ON i.id = f.intake_id
+           AND i.office_id = f.office_id AND i.privacy_request_id = f.privacy_request_id
+      JOIN privacy_request r ON r.id = f.privacy_request_id AND r.office_id = f.office_id
+      WHERE f.action IN ('LATE_REQUESTER', 'DUE_REQUESTER')
+        AND f.scheduled_at <= :now AND i.status = 'CONVERTED'
+        AND i.verification_status = 'VERIFIED' AND i.contact_encrypted IS NOT NULL
+        AND r.status IN ('RECEIVED', 'FORWARDED', 'WAITING_FOR_INFO', 'REVIEWING')
+        AND NOT EXISTS (
+          SELECT 1 FROM guest_privacy_notice_confirmation c
+          WHERE c.intake_id = f.intake_id AND c.action = f.action)
+      """;
 
   private final JdbcClient jdbc;
   private final NotificationPublisher notifications;
@@ -36,6 +52,43 @@ public class GuestPrivacyFollowupService {
     this.clock = clock;
     this.enabled = enabled;
   }
+
+  @Transactional(readOnly = true)
+  public PageResponse<PendingRequesterNotice> pendingRequesterNotices(PageQuery page) {
+    requireEnabled();
+    Instant now = clock.instant();
+    var items =
+        jdbc.sql(
+                "SELECT f.privacy_request_id, f.action, f.scheduled_at, i.contact_channel "
+                    + UNCONFIRMED_REQUESTER_NOTICE
+                    + " ORDER BY f.scheduled_at, f.intake_id, f.action LIMIT :size OFFSET :offset")
+            .param("now", Timestamp.from(now))
+            .param("size", page.size())
+            .param("offset", (long) page.page() * page.size())
+            .query(
+                (rs, row) ->
+                    new PendingRequesterNotice(
+                        rs.getLong("privacy_request_id"),
+                        rs.getString("action"),
+                        rs.getTimestamp("scheduled_at").toInstant(),
+                        rs.getString("contact_channel")))
+            .list();
+    return PageResponse.of(items, page.page(), page.size(), pendingRequesterNoticeCount(now));
+  }
+
+  @Transactional(readOnly = true)
+  public long pendingRequesterNoticeCount(Instant now) {
+    if (!enabled) {
+      return 0;
+    }
+    return jdbc.sql("SELECT count(*) " + UNCONFIRMED_REQUESTER_NOTICE)
+        .param("now", Timestamp.from(now))
+        .query(Long.class)
+        .single();
+  }
+
+  public record PendingRequesterNotice(
+      long requestId, String action, Instant scheduledAt, String verifiedChannel) {}
 
   @Transactional(readOnly = true)
   public List<RequesterNotice> requesterNotices(long requestId) {
@@ -82,14 +135,15 @@ public class GuestPrivacyFollowupService {
     var eligible =
         jdbc.sql(
                 """
-            SELECT f.intake_id, f.scheduled_at, i.contact_channel
-              FROM guest_privacy_followup f
+            SELECT f.intake_id, f.scheduled_at, i.contact_channel, r.status, r.completed_at
+              FROM privacy_request r
+              JOIN guest_privacy_followup f ON f.privacy_request_id = r.id AND f.office_id = r.office_id
               JOIN legal_guest_privacy_intake i ON i.id = f.intake_id
                    AND i.office_id = f.office_id AND i.privacy_request_id = f.privacy_request_id
              WHERE f.privacy_request_id = :request AND f.action = :action
                AND i.status = 'CONVERTED' AND i.verification_status = 'VERIFIED'
                AND i.contact_encrypted IS NOT NULL
-             FOR UPDATE OF i
+             FOR UPDATE OF r, i
             """)
             .param("request", requestId)
             .param("action", action)
@@ -98,11 +152,17 @@ public class GuestPrivacyFollowupService {
                     new NoticeTarget(
                         rs.getLong("intake_id"),
                         rs.getTimestamp("scheduled_at").toInstant(),
-                        rs.getString("contact_channel")))
+                        rs.getString("contact_channel"),
+                        rs.getString("status"),
+                        optionalInstant(rs.getTimestamp("completed_at"))))
             .optional()
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (!channel.equals(eligible.channel()) || reported.isBefore(eligible.scheduledAt())) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    if (List.of("COMPLETED", "REJECTED").contains(eligible.status())
+        && (eligible.completedAt() == null || !reported.isBefore(eligible.completedAt()))) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     jdbc.sql(
             """
@@ -142,7 +202,8 @@ public class GuestPrivacyFollowupService {
   public record RequesterNotice(
       String action, Instant scheduledAt, String channel, Instant notifiedAt, Instant recordedAt) {}
 
-  private record NoticeTarget(long intakeId, Instant scheduledAt, String channel) {}
+  private record NoticeTarget(
+      long intakeId, Instant scheduledAt, String channel, String status, Instant completedAt) {}
 
   @Transactional
   public int runDue(Instant now) {
