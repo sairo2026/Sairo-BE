@@ -13,6 +13,7 @@ import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
 import jakarta.servlet.http.Cookie;
+import java.time.Instant;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -86,10 +87,77 @@ class OpsEnterpriseLeadIntegrationTest extends OpsConsoleTestBase {
       assertError(mockMvc.perform(get(path).cookie(billing)), ErrorCode.FORBIDDEN);
     }
     for (String action :
-        new String[] {"assign", "consultation-start", "quote", "contract", "close", "reopen"}) {
+        new String[] {
+          "assign", "consultation-start", "responses", "quote", "contract", "close", "reopen"
+        }) {
       assertError(post(BASE + "/1/" + action, "{}", null), ErrorCode.UNAUTHENTICATED);
       assertError(post(BASE + "/1/" + action, "{}", billing), ErrorCode.FORBIDDEN);
     }
+  }
+
+  @Test
+  void recordsConfirmedResponsesWithoutCustomerContentAndKeepsTheActualLatestTime()
+      throws Exception {
+    long id = consulting();
+    jdbcTemplate.update(
+        "UPDATE enterprise_lead SET created_at = now() - interval '30 days' WHERE id = ?", id);
+    String last =
+        Instant.now()
+            .minusSeconds(3600)
+            .truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+            .toString();
+    String older =
+        Instant.now()
+            .minusSeconds(7200)
+            .truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+            .toString();
+    String latestBody = responseBody("PHONE", last);
+    assertError(act(id, "responses", latestBody, otherSession), ErrorCode.FORBIDDEN);
+    assertFieldError(
+        act(
+            id,
+            "responses",
+            responseBody("PHONE", Instant.now().plusSeconds(60).toString()),
+            supportSession),
+        "respondedAt",
+        "OUT_OF_RANGE");
+    assertFieldError(
+        act(id, "responses", responseBody("PHONE", "2000-01-01T00:00:00Z"), supportSession),
+        "respondedAt",
+        "OUT_OF_RANGE");
+    act(id, "responses", latestBody, supportSession).andExpect(status().isOk());
+    act(id, "responses", latestBody, supportSession).andExpect(status().isOk());
+    assertError(
+        act(id, "responses", responseBody("EMAIL", last), supportSession),
+        ErrorCode.INVALID_TRANSITION);
+    act(id, "responses", responseBody("EMAIL", older), supportSession).andExpect(status().isOk());
+    assertThat(count("SELECT count(*) FROM enterprise_lead_response WHERE lead_id = ?", id))
+        .isEqualTo(2);
+    assertThat(
+            jdbcTemplate
+                .queryForObject(
+                    "SELECT max(responded_at) FROM enterprise_lead_response WHERE lead_id = ?",
+                    java.sql.Timestamp.class,
+                    id)
+                .toInstant())
+        .isEqualTo(Instant.parse(last));
+    assertThat(
+            count(
+                "SELECT count(*) FROM ops_audit_log WHERE target_id = ? AND action_type ="
+                    + " 'ENTERPRISE_LEAD_RESPONSE_RECORDED' AND detail IS NULL",
+                id))
+        .isEqualTo(2);
+    mockMvc
+        .perform(get(BASE + "/" + id).cookie(supportSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.lastManualResponseAt").isString());
+    act(id, "close", "{\"closedReason\":\"NO_RESPONSE\"}", supportSession)
+        .andExpect(status().isOk());
+    assertError(act(id, "responses", latestBody, supportSession), ErrorCode.INVALID_TRANSITION);
+  }
+
+  private static String responseBody(String channel, String instant) {
+    return "{\"channel\":\"%s\",\"respondedAt\":\"%s\"}".formatted(channel, instant);
   }
 
   @Test
@@ -125,7 +193,8 @@ class OpsEnterpriseLeadIntegrationTest extends OpsConsoleTestBase {
         .andExpect(jsonPath("$.history[0].assignedOperatorName").value("김지원"))
         .andExpect(
             jsonPath(
-                "$.allowedActions", Matchers.contains("ASSIGN", "START_CONSULTATION", "CLOSE")));
+                "$.allowedActions",
+                Matchers.contains("ASSIGN", "START_CONSULTATION", "RECORD_RESPONSE", "CLOSE")));
     mockMvc
         .perform(get(BASE + "/" + assigned).cookie(otherSession))
         .andExpect(jsonPath("$.allowedActions", Matchers.contains("ASSIGN")));

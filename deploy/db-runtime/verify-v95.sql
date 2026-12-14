@@ -1,0 +1,12 @@
+SELECT has_column_privilege('sairo_member_runtime', 'public.enterprise_lead_response', 'lead_id', 'SELECT')
+   AND has_column_privilege('sairo_member_runtime', 'public.enterprise_lead_response', 'responded_at', 'SELECT')
+   AND NOT has_column_privilege('sairo_member_runtime', 'public.enterprise_lead_response', 'channel', 'SELECT')
+   AND NOT has_column_privilege('sairo_member_runtime', 'public.enterprise_lead_response', 'recorded_by_operator_id', 'SELECT')
+   AND NOT has_any_column_privilege('sairo_member_runtime', 'public.enterprise_lead_response', 'INSERT,UPDATE')
+   AND NOT has_table_privilege('sairo_member_runtime', 'public.enterprise_lead_response', 'DELETE,TRUNCATE')
+   AND has_table_privilege('sairo_operator_runtime', 'public.enterprise_lead_response', 'SELECT')
+   AND has_table_privilege('sairo_operator_runtime', 'public.enterprise_lead_response', 'INSERT')
+   AND NOT has_any_column_privilege('sairo_operator_runtime', 'public.enterprise_lead_response', 'UPDATE')
+   AND NOT has_table_privilege('sairo_operator_runtime', 'public.enterprise_lead_response', 'DELETE,TRUNCATE')
+   AND NOT has_any_column_privilege('public', 'public.enterprise_lead_response', 'SELECT,INSERT,UPDATE')
+   AND NOT has_table_privilege('public', 'public.enterprise_lead_response', 'DELETE,TRUNCATE');

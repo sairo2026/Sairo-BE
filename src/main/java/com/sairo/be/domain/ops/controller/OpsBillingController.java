@@ -1,5 +1,7 @@
 package com.sairo.be.domain.ops.controller;
 
+import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.LegalWithdrawalAssignmentRequest;
+import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.LegalWithdrawalEvidenceRequest;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.RefundManualResolveRequest;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.RefundReopenRequest;
@@ -8,6 +10,7 @@ import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.TaxDocumentAmendRe
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.TaxDocumentRecordRequest;
 import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.InvoiceDetail;
 import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.InvoiceItem;
+import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.LegalWithdrawalCaseResponse;
 import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.ReconciliationItem;
 import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.ReconciliationResolveResponse;
 import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.RefundDetail;
@@ -91,6 +94,34 @@ public class OpsBillingController {
     return service.refund(refundId);
   }
 
+  @Operation(summary = "청약철회 담당·판정·환급 상태")
+  @GetMapping("/refund-requests/{refundId}/legal-withdrawal")
+  public LegalWithdrawalCaseResponse legalWithdrawal(@PathVariable Long refundId) {
+    return service.legalWithdrawal(refundId);
+  }
+
+  @Operation(summary = "청약철회 담당 배정", description = "최근 운영자 재인증과 활성 결제 담당자가 필요하다.")
+  @PostMapping("/refund-requests/{refundId}/legal-withdrawal/assignment")
+  public LegalWithdrawalCaseResponse assignLegalWithdrawal(
+      @PathVariable Long refundId,
+      @Valid @RequestBody LegalWithdrawalAssignmentRequest request,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.assignLegalWithdrawal(
+        principal.operatorId(), refundId, request.assigneeOperatorId(), session);
+  }
+
+  @Operation(summary = "청약철회와 환급 산정 근거 기록", description = "배정 담당자의 재인증과 별도 운영자의 검토가 필요하다.")
+  @PostMapping("/refund-requests/{refundId}/legal-withdrawal/evidence")
+  public LegalWithdrawalCaseResponse recordLegalWithdrawalEvidence(
+      @PathVariable Long refundId,
+      @Valid @RequestBody LegalWithdrawalEvidenceRequest request,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.recordLegalWithdrawalEvidence(
+        principal.operatorId(), refundId, request, session);
+  }
+
   @Operation(
       summary = "환불 검토",
       description = "승인하면 권리액·예약액·환불 금액을 다시 산정해 고정하고 실행을 기다린다. 사건 ID가 없는 신청은 승인 때 채운다.")
@@ -98,8 +129,9 @@ public class OpsBillingController {
   public RefundReviewResponse review(
       @PathVariable Long refundId,
       @Valid @RequestBody RefundReviewRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.review(principal.operatorId(), refundId, request);
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.review(principal.operatorId(), refundId, request, session);
   }
 
   @Operation(

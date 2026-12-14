@@ -5,6 +5,7 @@ import com.sairo.be.domain.ops.dto.request.OpsSupportRequests.OpsEnterpriseLeadA
 import com.sairo.be.domain.ops.dto.request.OpsSupportRequests.OpsEnterpriseLeadCloseRequest;
 import com.sairo.be.domain.ops.dto.request.OpsSupportRequests.OpsEnterpriseLeadContractRequest;
 import com.sairo.be.domain.ops.dto.request.OpsSupportRequests.OpsEnterpriseLeadReopenRequest;
+import com.sairo.be.domain.ops.dto.request.OpsSupportRequests.OpsEnterpriseLeadResponseRequest;
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.EnterpriseLeadQuoteResponse;
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseLeadAssignResponse;
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseLeadCloseResponse;
@@ -13,6 +14,7 @@ import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseLea
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseLeadDetailResponse;
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseLeadItem;
 import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseLeadReopenResponse;
+import com.sairo.be.domain.ops.dto.response.OpsSupportResponses.OpsEnterpriseLeadResponseRecorded;
 import com.sairo.be.domain.ops.service.OpsEnterpriseLeadService;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
@@ -92,6 +94,18 @@ public class OpsEnterpriseLeadController {
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @AuthenticationPrincipal OperatorPrincipal principal) {
     return service.startConsultation(principal.operatorId(), leadId, ifMatch);
+  }
+
+  @Operation(
+      summary = "실제 문의 응대 기록",
+      description = "배정 담당자가 이미 이루어진 응대의 채널과 시각을 기록한다. If-Match가 필요하다.")
+  @PostMapping("/{leadId}/responses")
+  public OpsEnterpriseLeadResponseRecorded recordResponse(
+      @PathVariable Long leadId,
+      @RequestHeader(value = "If-Match", required = false) String ifMatch,
+      @Valid @RequestBody OpsEnterpriseLeadResponseRequest request,
+      @AuthenticationPrincipal OperatorPrincipal principal) {
+    return service.recordResponse(principal.operatorId(), leadId, ifMatch, request);
   }
 
   @Operation(
