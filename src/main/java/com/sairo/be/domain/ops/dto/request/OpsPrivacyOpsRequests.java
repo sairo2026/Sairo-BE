@@ -72,8 +72,7 @@ public final class OpsPrivacyOpsRequests {
       @Schema(description = "운영 저장소 결과") @Pattern(regexp = STORAGE_RESULT) String storageResult,
       @Schema(description = "검색 색인 결과") @Pattern(regexp = STORAGE_RESULT) String searchIndexResult,
       @Schema(description = "파일 결과") @Pattern(regexp = STORAGE_RESULT) String fileResult,
-      @Schema(description = "임시 내보내기 결과") @Pattern(regexp = STORAGE_RESULT)
-          String temporaryExportResult,
+      @Schema(description = "임시 내보내기 결과") @Pattern(regexp = STORAGE_RESULT) String temporaryExportResult,
       @Schema(description = "백업 만료 시각(선택)") OffsetDateTime backupExpiresAt,
       @Schema(description = "검증 증빙") @PlainText(max = 1000) String evidence) {}
 
