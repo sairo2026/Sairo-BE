@@ -18,6 +18,10 @@ public final class LogMasking {
       Pattern.compile(
           "(?i)(/api/public/(?:[a-z-]+-visit-links|approver-property-links)/)[^/\\s?\"]+");
 
+  private static final Pattern JSON_LINK_TOKEN_PATTERN =
+      Pattern.compile(
+          "(?i)(\"(?:token|linkToken|previousToken)\"\\s*:\\s*\")(?:[^\"\\\\]|\\\\.)*+(\"|$)");
+
   private LogMasking() {}
 
   /**
@@ -92,6 +96,7 @@ public final class LogMasking {
     String masked = EMAIL_PATTERN.matcher(text).replaceAll("$1" + MASK + "$2");
     masked = PHONE_PATTERN.matcher(masked).replaceAll(MASK + "$1");
     masked = LINK_PATH_TOKEN_PATTERN.matcher(masked).replaceAll("$1" + MASK);
+    masked = JSON_LINK_TOKEN_PATTERN.matcher(masked).replaceAll("$1" + MASK + "$2");
     return SECRET_PARAMETER_PATTERN.matcher(masked).replaceAll("$1=" + MASK);
   }
 }

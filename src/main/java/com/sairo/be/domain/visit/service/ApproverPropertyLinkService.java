@@ -34,7 +34,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class ApproverPropertyLinkService {
 
-  static final String PATH_PREFIX = "/approver/";
+  private static final String RESPONSE_PAGE = "/approver";
   static final Duration MAX_LIFETIME = Duration.ofDays(7);
 
   private final ApprovalAccess access;
@@ -129,7 +129,7 @@ public class ApproverPropertyLinkService {
                 now,
                 expiresAt,
                 retentionUntil));
-    PublicLinkIssuer.IssuedLink issued = linkIssuer.issue(saved.getId(), now, PATH_PREFIX);
+    PublicLinkIssuer.IssuedLink issued = linkIssuer.issue(saved.getId(), now, RESPONSE_PAGE);
     saved.bindToken(issued.tokenHash());
     linkRepository.saveAndFlush(saved);
     return new ApproverPropertyLinkIssueResponse(

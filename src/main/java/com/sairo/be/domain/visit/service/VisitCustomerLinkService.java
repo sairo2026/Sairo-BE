@@ -31,7 +31,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class VisitCustomerLinkService {
 
-  static final String PATH_PREFIX = "/visit-responses/";
+  private static final String RESPONSE_PAGE = "/visit-responses";
   static final String RETENTION_RULE = "GUEST_INPUT_AFTER_APPROVAL_END";
 
   private final CoordinationAccess access;
@@ -140,7 +140,7 @@ public class VisitCustomerLinkService {
         linkRepository.saveAndFlush(
             VisitCustomerLink.issue(
                 coordination.getId(), placeholderHash(), now, expiresAt, retentionUntil));
-    PublicLinkIssuer.IssuedLink issued = linkIssuer.issue(saved.getId(), now, PATH_PREFIX);
+    PublicLinkIssuer.IssuedLink issued = linkIssuer.issue(saved.getId(), now, RESPONSE_PAGE);
     saved.bindToken(issued.tokenHash());
     return new Issued(linkRepository.saveAndFlush(saved), issued);
   }

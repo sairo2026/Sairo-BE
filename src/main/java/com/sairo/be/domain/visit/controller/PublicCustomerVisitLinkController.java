@@ -14,6 +14,7 @@ import com.sairo.be.global.web.ClientRequestInfo;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import java.time.Duration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
@@ -32,7 +33,7 @@ import tools.jackson.databind.JsonNode;
 
 @Profile("!migrate")
 @RestController
-@RequestMapping("/api/public/customer-visit-links/{token}")
+@RequestMapping("/api/public/customer-visit-links")
 @Tag(name = "RESPOND", description = "비회원 링크 응답")
 public class PublicCustomerVisitLinkController {
 
@@ -58,7 +59,7 @@ public class PublicCustomerVisitLinkController {
   public record ReuseRequest(String previousToken) {}
 
   @Operation(summary = "이전 요청의 유효한 가능 시간 미리보기", description = "두 링크의 소유 범위를 확인하며 제출은 고객이 별도로 결정한다.")
-  @PostMapping("/reusable-times")
+  @PostMapping("/{token}/reusable-times")
   @RequiresAccess(AccessPermission.GUEST_LINK)
   public ResponseEntity<ReusableTimes> reusableTimes(
       @PathVariable String token, @RequestBody ReuseRequest body, HttpServletRequest request) {
@@ -71,7 +72,7 @@ public class PublicCustomerVisitLinkController {
   }
 
   @Operation(summary = "같은 브라우저의 이전 방문 가능 시간 미리 보기")
-  @GetMapping("/reusable-times")
+  @GetMapping("/{token}/reusable-times")
   @RequiresAccess(AccessPermission.GUEST_LINK)
   public ResponseEntity<ReusableTimes> browserReusableTimes(
       @PathVariable String token,
@@ -86,7 +87,7 @@ public class PublicCustomerVisitLinkController {
   @Operation(
       summary = "고객 확정 일정 조회",
       description = "읽기 전용이며 마지막 방문 종료 후 24시간까지 연다. 취소·변경된 이전 버전은 재확인 안내로 대체한다.")
-  @GetMapping("/confirmed")
+  @GetMapping("/{token}/confirmed")
   @RequiresAccess(AccessPermission.GUEST_LINK)
   public ResponseEntity<PublicConfirmedVisitResponse> confirmed(
       @PathVariable String token, HttpServletRequest request) {
@@ -96,7 +97,7 @@ public class PublicCustomerVisitLinkController {
   }
 
   @Operation(summary = "고객용 후보 매물·수집 상태 조회", description = "상세주소와 승인자 연락처는 돌려주지 않는다. 응답은 캐시하지 않는다.")
-  @GetMapping
+  @GetMapping("/{token}")
   @RequiresAccess(AccessPermission.GUEST_LINK)
   public ResponseEntity<PublicVisitLinkResponse> get(
       @PathVariable String token, HttpServletRequest request) {
@@ -108,7 +109,7 @@ public class PublicCustomerVisitLinkController {
   @Operation(
       summary = "고객 가능 시간 제출·수정",
       description = "제출할 때마다 응답 버전이 1 늘고 이전 버전은 보존한다. 빈 배열은 제출 취소다.")
-  @PostMapping("/available-times")
+  @PostMapping("/{token}/available-times")
   @RequiresAccess(AccessPermission.GUEST_LINK)
   public ResponseEntity<CustomerAvailableTimesResponse> submit(
       @PathVariable String token,
@@ -131,5 +132,44 @@ public class PublicCustomerVisitLinkController {
         .cacheControl(CacheControl.noStore())
         .header(HttpHeaders.SET_COOKIE, cookie.toString())
         .body(response);
+  }
+
+  @PostMapping("/access/read")
+  @RequiresAccess(AccessPermission.GUEST_LINK)
+  public ResponseEntity<PublicVisitLinkResponse> readFromBody(
+      @Valid @RequestBody PublicLinkBody<Void> body, HttpServletRequest request) {
+    return get(body.token(), request);
+  }
+
+  @PostMapping("/access/confirmed/read")
+  @RequiresAccess(AccessPermission.GUEST_LINK)
+  public ResponseEntity<PublicConfirmedVisitResponse> confirmedFromBody(
+      @Valid @RequestBody PublicLinkBody<Void> body, HttpServletRequest request) {
+    return confirmed(body.token(), request);
+  }
+
+  @PostMapping("/access/reusable-times/read")
+  @RequiresAccess(AccessPermission.GUEST_LINK)
+  public ResponseEntity<ReusableTimes> browserReusableTimesFromBody(
+      @Valid @RequestBody PublicLinkBody<Void> body,
+      @CookieValue(value = REUSE_COOKIE, required = false) String previousToken,
+      HttpServletRequest request) {
+    return browserReusableTimes(body.token(), previousToken, request);
+  }
+
+  @PostMapping("/access/reusable-times")
+  @RequiresAccess(AccessPermission.GUEST_LINK)
+  public ResponseEntity<ReusableTimes> reusableTimesFromBody(
+      @Valid @RequestBody PublicLinkBody<ReuseRequest> body, HttpServletRequest request) {
+    return reusableTimes(body.token(), body.requiredPayload(), request);
+  }
+
+  @PostMapping("/access/available-times")
+  @RequiresAccess(AccessPermission.GUEST_LINK)
+  public ResponseEntity<CustomerAvailableTimesResponse> submitFromBody(
+      @Valid @RequestBody PublicLinkBody<JsonNode> body,
+      @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+      HttpServletRequest request) {
+    return submit(body.token(), idempotencyKey, body.requiredPayload(), request);
   }
 }
