@@ -842,6 +842,32 @@ class OpenApiDocumentationTest {
     assertThat(properties(schemas, "ExportResponse")).contains("failureReason");
   }
 
+  @Test
+  void privateSearchSchemasKeepTheirDifferentRequestShapes() throws Exception {
+    JsonNode schemas = objectMapper.readTree(apiDocs()).get("components").get("schemas");
+    assertThat(properties(schemas, "CustomerPrivateSearchRequest"))
+        .containsExactlyInAnyOrder("criteria", "page", "size");
+    assertThat(properties(schemas, "PropertyPrivateSearchRequest"))
+        .containsExactlyInAnyOrder("criteria", "page", "size");
+    assertThat(properties(schemas, "PropertyAddressLookupRequest")).containsExactly("query");
+    assertThat(
+            schemas
+                .path("CustomerPrivateSearchRequest")
+                .path("properties")
+                .path("criteria")
+                .path("$ref")
+                .asString())
+        .endsWith("/SearchCriteria");
+    assertThat(
+            schemas
+                .path("PropertyPrivateSearchRequest")
+                .path("properties")
+                .path("criteria")
+                .path("$ref")
+                .asString())
+        .endsWith("/PropertyListRequest");
+  }
+
   private Set<String> properties(JsonNode schemas, String name) {
     JsonNode schema = schemas.get(name);
     assertThat(schema).as(name).isNotNull();

@@ -18,6 +18,7 @@ import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
@@ -79,6 +80,7 @@ public class CustomerController {
     }
   }
 
+  @Schema(name = "CustomerPrivateSearchRequest")
   public record SearchRequest(@NotNull SearchCriteria criteria, Integer page, Integer size) {}
 
   @Operation(summary = "고객 목록 검색", description = "기존 목록과 같은 필터와 정렬을 요청 본문으로 받는다.")
