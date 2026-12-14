@@ -849,7 +849,9 @@ class ScalePerformanceTest {
           List<MixedSample> samples = new ArrayList<>();
           MixedImportTiming importTiming = null;
           ExecutorService workers = Executors.newFixedThreadPool(users + (withImport ? 1 : 0));
-          try (var failures = new MixedFailureRecorder()) {
+          var dbTiming = SqlRecorder.beginMixedTiming();
+          try (dbTiming;
+              var failures = new MixedFailureRecorder()) {
             Future<MixedImportTiming> importResult =
                 withImport
                     ? workers.submit(
@@ -915,6 +917,7 @@ class ScalePerformanceTest {
           }
 
           writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
+          writeMixedDiagnostics(samples, dbTiming, activePeak.get(), pendingPeak.get());
           double seconds = requestNanos / 1e9;
           long success = samples.stream().filter(ScalePerformanceTest::mixedSucceeded).count();
           var errors =
@@ -1074,6 +1077,36 @@ class ScalePerformanceTest {
 
   private static boolean mixedSucceeded(MixedSample sample) {
     return sample.status() == (sample.kind().equals("등록") ? 201 : 200);
+  }
+
+  private static void writeMixedDiagnostics(
+      List<MixedSample> samples, SqlRecorder.MixedTiming timing, int activePeak, int pendingPeak) {
+    var failures = new java.util.TreeMap<String, Integer>();
+    for (MixedSample sample : samples) {
+      if (!mixedSucceeded(sample)) {
+        String classification =
+            sample.failure().isEmpty() ? "UNEXPECTED_HTTP_STATUS" : sample.failure();
+        failures.merge(
+            sample.route() + "," + sample.status() + "," + classification, 1, Integer::sum);
+      }
+    }
+    var rows = new StringBuilder("route,http_status,classification,count\n");
+    failures.forEach(
+        (classification, count) ->
+            rows.append(classification).append(',').append(count).append('\n'));
+    PerfReport.write("mixed-failures.csv", rows.toString());
+    PerfReport.write(
+        "mixed-db-timing.csv",
+        "operation,calls,total_ms,max_ms\n"
+            + timing.connectionAcquire.csv("jdbc_connection_acquire")
+            + timing.statementExecute.csv("jdbc_statement_execute"));
+    PerfReport.write(
+        "mixed-pool-peaks.csv",
+        "sample_interval_ms,active_peak,pending_peak\n250,"
+            + activePeak
+            + ","
+            + pendingPeak
+            + "\n");
   }
 
   private static void writeMixedTimeline(
