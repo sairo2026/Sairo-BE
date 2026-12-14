@@ -81,7 +81,9 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/properties/duplicate-check",
           "POST /api/properties/search",
           "POST /api/customers/duplicate-candidates",
-          "POST /api/customers/search");
+          "POST /api/customers/search",
+          "POST /api/customers/slice",
+          "POST /api/customers/count");
 
   // 승인된 구성원이 가드 밖에서 호출하는 기존 변경 경로를 명시한다.
   private static final Set<String> MEMBERSHIP_WRITE_EXEMPTIONS =
@@ -377,6 +379,10 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
                 "POST", "/api/properties/duplicate-check"))
         .isFalse();
     assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/customers/search"))
+        .isFalse();
+    assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/customers/slice"))
+        .isFalse();
+    assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/customers/count"))
         .isFalse();
     assertThat(
             OfficeWriteRestrictionInterceptor.isRestrictedPath("DELETE", "/api/customers/search"))

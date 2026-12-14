@@ -52,6 +52,28 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(actual).isEqualTo(expected);
     assertThat(actual.get("totalElements").longValue()).isEqualTo(1);
     assertThat(actual.get("items").get(0).get("customerId").longValue()).isEqualTo(own);
+    var slice =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs("/api/customers/slice", search, cookie))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn());
+    assertThat(slice.get("items")).isEqualTo(actual.get("items"));
+    assertThat(slice.get("hasNext").booleanValue()).isFalse();
+    assertThat(slice.has("totalElements")).isFalse();
+    var count =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    jsonPostAs(
+                        "/api/customers/count",
+                        "{\"criteria\":{\"keyword\":\"01090003000\"}}",
+                        cookie))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn());
+    assertThat(count.get("totalElements").longValue()).isEqualTo(1);
 
     var legacyDuplicates =
         AuthFlowSupport.json(
@@ -118,6 +140,12 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
     map.put(
         "POST /api/customers/search",
         c -> jsonPostAs("/api/customers/search", "{\"criteria\":{}}", c));
+    map.put(
+        "POST /api/customers/slice",
+        c -> jsonPostAs("/api/customers/slice", "{\"criteria\":{}}", c));
+    map.put(
+        "POST /api/customers/count",
+        c -> jsonPostAs("/api/customers/count", "{\"criteria\":{}}", c));
     map.put("POST /api/customers", c -> jsonPostAs("/api/customers", "{}", c));
     map.put(
         "GET /api/customers/duplicate-candidates",

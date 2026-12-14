@@ -36,7 +36,9 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/properties/duplicate-check",
               "/api/properties/search",
               "/api/customers/duplicate-candidates",
-              "/api/customers/search")
+              "/api/customers/search",
+              "/api/customers/slice",
+              "/api/customers/count")
           .stream()
           .map(PARSER::parse)
           .toList();
