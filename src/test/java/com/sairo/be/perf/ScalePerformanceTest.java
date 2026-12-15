@@ -1398,11 +1398,20 @@ class ScalePerformanceTest {
           case 5, 6 ->
               propertyFePaths
                   ? propertyBodyRead(
-                      cookie, "가상매물 " + (n % 20), propertyCount, exactCount ? 0 : countLimit)
+                      cookie,
+                      countLimit > 0 ? PROPERTY_MATCH_KEYWORDS[matchClass(n)] : "가상매물 " + (n % 20),
+                      propertyCount,
+                      exactCount ? 0 : countLimit)
                   : as("/api/properties", cookie).param("keyword", "가상매물 " + (n % 20));
           case 7, 12 ->
               customerKeywordRead(
-                  cookie, customerList, n, action == 12, customerBody, exactCount ? 0 : countLimit);
+                  cookie,
+                  customerList,
+                  n,
+                  action == 12,
+                  customerBody,
+                  exactCount ? 0 : countLimit,
+                  countLimit > 0);
           case 8 -> as("/api/home", cookie);
           case 10 ->
               patch("/api/customers/{customerId}", updateCustomer)
@@ -1435,12 +1444,14 @@ class ScalePerformanceTest {
                   + (n % 2 == 0 ? " keyword-only" : " keyword-with-OTHER")
                   + (action == 12 && customerBody && countLimit > 0
                       ? (exactCount ? " exact" : " limit")
-                      : "");
+                      : "")
+                  + (countLimit > 0 ? " " + MATCH_CLASS_LABELS[matchClass(n)] : "");
           case 5, 6 ->
               propertyFePaths
                   ? (propertyCount
-                      ? "POST /api/properties/count" + (exactCount ? " exact" : " limit")
-                      : "POST /api/properties/slice")
+                          ? "POST /api/properties/count" + (exactCount ? " exact" : " limit")
+                          : "POST /api/properties/slice")
+                      + (countLimit > 0 ? " " + MATCH_CLASS_LABELS[matchClass(n)] : "")
                   : "GET /api/properties";
           case 8 -> "GET /api/home";
           case 9 -> "POST /api/customers";
@@ -1483,10 +1494,26 @@ class ScalePerformanceTest {
     }
   }
 
+  private static final String[] MATCH_CLASS_LABELS = {"match-many", "match-few", "match-none"};
+  private static final String[] PROPERTY_MATCH_KEYWORDS = {"가상매물", "-9999", "없는매물"};
+
+  private static int matchClass(int n) {
+    return (n / 2) % 3;
+  }
+
   private MockHttpServletRequestBuilder customerKeywordRead(
-      Cookie cookie, String customerList, int n, boolean count, boolean useBody, int limit) {
+      Cookie cookie,
+      String customerList,
+      int n,
+      boolean count,
+      boolean useBody,
+      int limit,
+      boolean matchClasses) {
     boolean other = n % 2 != 0;
-    String keyword = other ? "가상고객 12" : "가상고객 1";
+    String keyword =
+        !matchClasses || matchClass(n) == 0
+            ? (other ? "가상고객 12" : "가상고객 1")
+            : matchClass(n) == 1 ? "가상고객 19999" : "없는고객";
     if (useBody) {
       String criteria = "\"keyword\":\"" + keyword + "\"" + (other ? ",\"role\":\"OTHER\"" : "");
       if (count) {
