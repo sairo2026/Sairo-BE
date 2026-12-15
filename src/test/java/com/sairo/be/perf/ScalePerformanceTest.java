@@ -1133,6 +1133,8 @@ class ScalePerformanceTest {
               List.of(
                   List.of("first", "가상고객 12", "", "0"),
                   List.of("deep", "가상고객 12", "", "20"),
+                  List.of("tail", "가상고객 12", "", "11"),
+                  List.of("few", "가상고객 19999", "", "0"),
                   List.of("name", "가상고객 12", ",\"sort\":\"name,asc\"", "0"),
                   List.of("broad", "가상고객 1", "", "0"))) {
             measure(
