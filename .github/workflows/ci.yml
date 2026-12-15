@@ -7,11 +7,11 @@ on:
       - main
   workflow_dispatch:
     inputs:
-      compat_runtime_sha:
-        description: "새 스키마 위에서 돌려 볼 기존 운영 앱 커밋(비우면 생략)"
+      runtime_compat:
+        description: "deploy/db-runtime/compat-runtime-sha의 운영 앱을 새 스키마 위에서 돌려 본다"
         required: false
-        type: string
-        default: ""
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -122,17 +122,24 @@ jobs:
         run: bash deploy/db-runtime/smoke.sh
 
   runtime-compat:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.compat_runtime_sha != '' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.runtime_compat }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Checkout candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Read reviewed runtime commit
+        id: runtime
+        run: |
+          sha="$(tr -d '[:space:]' < deploy/db-runtime/compat-runtime-sha)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       - name: Checkout runtime
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.compat_runtime_sha }}
+          ref: ${{ steps.runtime.outputs.sha }}
           path: runtime-app
           persist-credentials: false
 
@@ -141,6 +148,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21.0.13.1+2"
+          cache: gradle
 
       - name: Build candidate image for migration
         run: |
