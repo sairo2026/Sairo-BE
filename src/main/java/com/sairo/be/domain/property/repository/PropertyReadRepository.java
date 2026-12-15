@@ -75,12 +75,28 @@ public class PropertyReadRepository {
           && dealType == null
           && priceMin == null
           && priceMax == null
-          && areaType == null
           && areaMin == null
           && areaMax == null
           && managingMembershipId == null
           && registrationStage == null
           && manualSearch == null;
+    }
+
+    public ListFilter withoutSort() {
+      return new ListFilter(
+          keyword,
+          categoryId,
+          dealType,
+          priceMin,
+          priceMax,
+          areaMin == null && areaMax == null ? null : areaType,
+          areaMin,
+          areaMax,
+          managingMembershipId,
+          registrationStage,
+          archived,
+          null,
+          manualSearch);
     }
   }
 

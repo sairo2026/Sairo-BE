@@ -172,7 +172,8 @@ public class PropertyController {
       summary = "매물 검색 전체 건수",
       description =
           "limit이 없으면 정확한 전체 건수를 조회한다. limit이 있으면 그 수를 넘는지까지만 세어 capped로 알려 준다."
-              + " 같은 사무소의 같은 조건 정확 건수는 한 번만 계산하며 동시에 계산하는 수가 많으면 429로 응답한다.")
+              + " 검색·필터가 있는 정확 건수는 같은 사무소의 같은 조건을 한 번만 계산하고 결과를 최대 30초 다시 쓴다."
+              + " 사무소마다 한 번에 한 조건만 계산하며 자리가 없으면 Retry-After와 함께 429로 응답한다.")
   @PostMapping("/count")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public ResponseEntity<PropertyCountResponse> count(

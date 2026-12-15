@@ -1310,6 +1310,7 @@ class ScalePerformanceTest {
             continue;
           }
           long failed = group.stream().filter(s -> !mixedSucceeded(s)).count();
+          long limited = group.stream().filter(s -> s.status() == 429).count();
           var times =
               group.stream()
                   .filter(ScalePerformanceTest::mixedSucceeded)
@@ -1331,8 +1332,9 @@ class ScalePerformanceTest {
               .append(
                   String.format(
                       "{\"phase\":\"%s\",\"kind\":\"%s\",\"scope\":\"%s\",\"requests\":%d,"
-                          + "\"errors\":%d,\"p50_ms\":%.1f,\"p95_ms\":%.1f,\"p99_ms\":%.1f}",
-                      phase, kind, scope, group.size(), failed, p50, p95, p99));
+                          + "\"errors\":%d,\"rate_limited\":%d,\"p50_ms\":%.1f,\"p95_ms\":%.1f,"
+                          + "\"p99_ms\":%.1f}",
+                      phase, kind, scope, group.size(), failed, limited, p50, p95, p99));
           first = false;
         }
       }

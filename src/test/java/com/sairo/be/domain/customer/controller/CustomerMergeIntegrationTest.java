@@ -128,7 +128,48 @@ class CustomerMergeIntegrationTest extends CustomerIntegrationTestBase {
                 "{\"criteria\":{\"keyword\":\"보기\",\"role\":\"OTHER\"}}",
                 cookie))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.totalElements").value(26));
+        .andExpect(jsonPath("$.totalElements").value(26))
+        .andExpect(jsonPath("$.capped").value(false));
+    for (int limit : new int[] {1, 25, 26, 27, 10_000}) {
+      mockMvc
+          .perform(
+              jsonPostAs(
+                  "/api/customers/count",
+                  "{\"criteria\":{\"keyword\":\"보기\",\"role\":\"OTHER\"},\"limit\":%d}"
+                      .formatted(limit),
+                  cookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.totalElements").value(Math.min(limit, 26)))
+          .andExpect(jsonPath("$.capped").value(limit < 26));
+    }
+    long all =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(jsonPostAs("/api/customers/count", "{\"criteria\":{}}", cookie))
+                    .andExpect(status().isOk())
+                    .andReturn())
+            .get("totalElements")
+            .asLong();
+    assertThat(all).isGreaterThan(1);
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/customers/count", "{\"criteria\":{\"keyword\":\"  \"},\"limit\":1}", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(all))
+        .andExpect(jsonPath("$.capped").value(false));
+    for (int limit : new int[] {0, 10_001}) {
+      mockMvc
+          .perform(
+              jsonPostAs(
+                  "/api/customers/count",
+                  "{\"criteria\":{\"keyword\":\"보기\"},\"limit\":%d}".formatted(limit),
+                  cookie))
+          .andExpect(status().isBadRequest());
+    }
+    mockMvc
+        .perform(jsonPostAs("/api/customers/count", "{\"criteria\":{\"role\":\"없는역할\"}}", cookie))
+        .andExpect(status().isBadRequest());
   }
 
   @Test

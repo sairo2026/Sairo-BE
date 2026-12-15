@@ -101,23 +101,6 @@ public class PropertyQueryService {
         readRepository.countListBounded(principal.officeId(), filter, limit), limit);
   }
 
-  public static boolean filtered(PropertyListRequest request) {
-    return request.keyword() != null && !request.keyword().isBlank()
-        || request.categoryId() != null
-        || request.dealType() != null
-        || request.priceMin() != null
-        || request.priceMax() != null
-        || request.areaType() != null
-        || request.areaMin() != null
-        || request.areaMax() != null
-        || request.managingMembershipId() != null
-        || request.registrationStage() != null
-        || request.searchScope() != null
-        || request.region() != null
-        || request.moveInType() != null
-        || request.moveInBy() != null;
-  }
-
   private List<PropertyListItemResponse> listItems(
       long officeId,
       PropertyReadRepository.ListFilter filter,
@@ -174,7 +157,7 @@ public class PropertyQueryService {
   private static final Map<String, String> SORT_COLUMNS =
       Map.of("updatedAt", "p.updated_at", "name", "p.name", "createdAt", "p.created_at");
 
-  private PropertyReadRepository.ListFilter toFilter(PropertyListRequest request) {
+  public static PropertyReadRepository.ListFilter toFilter(PropertyListRequest request) {
     String keyword = request.keyword() == null ? null : request.keyword().strip();
     if (keyword != null && keyword.isEmpty()) {
       keyword = null;

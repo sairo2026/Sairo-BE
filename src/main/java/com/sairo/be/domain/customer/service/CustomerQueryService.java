@@ -120,8 +120,9 @@ public class CustomerQueryService {
         readRepository.countListBounded(principal.officeId(), filter, limit), limit);
   }
 
-  public static boolean filtered(String keyword, String role) {
-    return role != null || keyword != null && !keyword.isBlank();
+  public static CustomerReadRepository.ListFilter countFilter(
+      String keyword, String role, Boolean archived) {
+    return listFilter(keyword, role, archived, null);
   }
 
   private static CustomerReadRepository.ListFilter listFilter(
