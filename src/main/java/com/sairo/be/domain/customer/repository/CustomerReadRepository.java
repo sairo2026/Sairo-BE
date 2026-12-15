@@ -440,7 +440,7 @@ public class CustomerReadRepository {
       where.append(" OR c.id IN (").append(mergedMemberRoots(filter, params)).append("))");
     }
     if (filter.role() != null) {
-      where.append(roleClause(filter.role()));
+      where.append(roleClause(filter.role(), filter.keyword() != null));
     }
     return where.toString();
   }
@@ -482,7 +482,7 @@ public class CustomerReadRepository {
   }
 
   private static String roleOf(ListFilter filter) {
-    return filter.role() == null ? "" : roleClause(filter.role());
+    return filter.role() == null ? "" : roleClause(filter.role(), true);
   }
 
   private String mergedMemberRoots(ListFilter filter, Map<String, Object> params) {
@@ -525,7 +525,7 @@ public class CustomerReadRepository {
     return direct.replace("%s", alias);
   }
 
-  private static String roleClause(String role) {
+  private static String roleClause(String role, boolean keyword) {
     String demand =
         "c.id IN (SELECT d.customer_id FROM customer_demand_condition d JOIN customer dc ON dc.id ="
             + " d.customer_id WHERE dc.office_id = :officeId UNION ALL SELECT cl.root_id FROM"
@@ -536,10 +536,8 @@ public class CustomerReadRepository {
       case "OWNER" -> " AND " + indexedOwnerRole();
       case "OCCUPANT" -> " AND " + occupant;
       default ->
-          """
-           AND NOT c.has_role_relation
-           AND c.id NOT IN (SELECT root_id FROM merged_role_roots)
-          """;
+          (keyword ? " AND c.has_role_relation IS NOT TRUE" : " AND NOT c.has_role_relation")
+              + " AND c.id NOT IN (SELECT root_id FROM merged_role_roots)";
     };
   }
 
