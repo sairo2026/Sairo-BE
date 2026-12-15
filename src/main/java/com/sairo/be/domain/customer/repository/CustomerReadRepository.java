@@ -46,7 +46,8 @@ public class CustomerReadRepository {
       ", merged_role_roots AS MATERIALIZED (SELECT DISTINCT cl.root_id FROM closure cl WHERE"
           + " cl.member_id <> cl.root_id AND (EXISTS (SELECT 1 FROM customer_demand_condition d"
           + " WHERE d.customer_id = cl.member_id) OR EXISTS (SELECT 1 FROM property_owner_occupant"
-          + " oo WHERE oo.customer_id = cl.member_id AND oo.role IN ('OWNER', 'OCCUPANT')))) ";
+          + " oo WHERE oo.customer_id = cl.member_id AND oo.office_id = :officeId AND oo.role IN"
+          + " ('OWNER', 'OCCUPANT')))) ";
 
   private final JdbcClient jdbcClient;
   private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
@@ -249,14 +250,22 @@ public class CustomerReadRepository {
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
     String matches =
-        keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
-    // OTHER는 정렬 인덱스를 따라가면 일치와 관계 제외 조건을 모두 통과할 때까지 넓게 읽을 수 있다.
+        keywordBranches(
+            new ListFilter(filter.keyword(), null, filter.archived(), filter.sort()),
+            params,
+            KeywordPageProbe.sortColumns("c", filter.sort()));
     return jdbcClient
         .sql(
             closureWith(filter)
-                + ", page AS MATERIALIZED (SELECT c.id FROM ("
+                + ", matches AS MATERIALIZED ("
                 + matches
-                + ") c ORDER BY "
+                + "), page AS MATERIALIZED (SELECT c.id FROM (SELECT * FROM matches c ORDER BY "
+                + order
+                + " OFFSET 0) c WHERE (SELECT 1 FROM customer_demand_condition d WHERE"
+                + " d.customer_id = c.id LIMIT 1) IS NULL AND (SELECT 1 FROM"
+                + " property_owner_occupant oo WHERE oo.customer_id = c.id AND oo.office_id ="
+                + " :officeId AND oo.role IN ('OWNER', 'OCCUPANT') LIMIT 1) IS NULL AND c.id NOT"
+                + " IN (SELECT root_id FROM merged_role_roots) ORDER BY "
                 + order
                 + " LIMIT :limit OFFSET :offset) SELECT c.id, c.office_id, c.name,"
                 + " c.is_corporation, c.phone, c.deleted_at, c.created_at, c.updated_at, c.version"
@@ -542,7 +551,7 @@ public class CustomerReadRepository {
                SELECT 1 FROM customer_demand_condition d WHERE d.customer_id = c.id)
            AND NOT EXISTS (
                SELECT 1 FROM property_owner_occupant oo WHERE oo.customer_id = c.id
-                 AND oo.role IN ('OWNER', 'OCCUPANT'))
+                 AND oo.office_id = :officeId AND oo.role IN ('OWNER', 'OCCUPANT'))
            AND c.id NOT IN (SELECT root_id FROM merged_role_roots)
           """;
     };

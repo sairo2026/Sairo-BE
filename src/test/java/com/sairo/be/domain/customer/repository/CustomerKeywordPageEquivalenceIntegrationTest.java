@@ -45,6 +45,10 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
     linkOwnerOccupant(office, propertyId, landlord, "OWNER", "2024-01-01");
     long tenant = createCustomer(cookie, "대상 세입자", "010-5000-0000", member);
     linkOwnerOccupant(office, propertyId, tenant, "OCCUPANT", "2024-01-01");
+    long ownerPrimary = createCustomer(cookie, "남는 소유 대표", "010-7000-0000", member);
+    long mergedOwner = createCustomer(cookie, "대상 병합 소유", "010-7000-0001", member);
+    linkOwnerOccupant(office, propertyId, mergedOwner, "OWNER", "2024-01-01");
+    mergeRow(ownerPrimary, mergedOwner, member);
     long archived = createCustomer(cookie, "대상 보관", "010-6000-0000", member);
     jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archived);
     createCustomer(cookieOf(other), "대상 타사무소", "010-1000-0000", other.membership().getId());
@@ -71,6 +75,11 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
               assertThat(dense.findKeywordSlice(office, filter, 3, offset))
                   .as(label + "/색인 쪽 조각")
                   .isEqualTo(expected.rows());
+              if ("OTHER".equals(role)) {
+                assertThat(sparse.findOtherRoleKeywordSlice(office, filter, 3, offset))
+                    .as(label + "/기타 역할 조각")
+                    .isEqualTo(expected.rows());
+              }
               assertThat(sparse.countList(office, filter)).as(label).isEqualTo(expected.total());
               for (long cap : List.of(0L, 1L, expected.total() - 1, expected.total(), 10_000L)) {
                 if (cap < 0) {
@@ -104,7 +113,7 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
     }
     assertThat(nonEmpty).isGreaterThan(20);
     var all = new CustomerReadRepository.ListFilter("대상", null, false, null);
-    assertThat(sparse.findKeywordPage(office, all, 25, 0).total()).isEqualTo(11);
+    assertThat(sparse.findKeywordPage(office, all, 25, 0).total()).isEqualTo(12);
     var pair = new CustomerReadRepository.ListFilter("x10", null, false, null);
     var pairPage = sparse.findKeywordPage(office, pair, 25, 0);
     assertThat(pairPage.rows())
