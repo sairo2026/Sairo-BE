@@ -9,6 +9,7 @@ export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=""
 
 {
   printf 'CPU %s\n' "$(nproc)"
+  lscpu | grep -E '^(Model name|CPU MHz|CPU max MHz|L3 cache|Hypervisor vendor):' || true
   free -m
   psql -X -At -d postgres -c 'select version()'
 } > "$PUBLISH/environment.txt"
