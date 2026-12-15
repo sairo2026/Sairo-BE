@@ -9,6 +9,11 @@ SELECT EXISTS (
         WHERE NOT t.tgisinternal AND t.tgenabled = 'O'
           AND t.tgname IN ('customer_demand_condition_role_relation',
                            'property_owner_occupant_role_relation')
+    ) AND (
+        SELECT pg_catalog.pg_get_expr(d.adbin, d.adrelid) = 'false'
+        FROM pg_catalog.pg_attrdef d
+        JOIN pg_catalog.pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+        WHERE d.adrelid = 'public.customer'::regclass AND a.attname = 'has_role_relation'
     ) AND NOT EXISTS (
         SELECT FROM pg_catalog.pg_proc p
         WHERE p.proname IN ('sairo_sync_customer_role_relation',
