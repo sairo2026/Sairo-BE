@@ -115,10 +115,17 @@ class ContractRegistrationIntegrationTest extends ContractIntegrationTestBase {
     Cookie otherCookie = cookieOf(other);
     var map = endpoints(property, contractId, other.membership().getId());
     map.remove("GET /api/contracts");
+    String snapshot =
+        "SELECT (SELECT string_agg(c.id || ':' || c.contract_status || ':' || c.version || ':'"
+            + " || c.updated_at::text, ',' ORDER BY c.id) FROM contract c WHERE c.property_id = ?)"
+            + " || '|' || (SELECT p.version || ':' || p.updated_at::text FROM property p WHERE p.id = ?)";
+    String before = jdbcTemplate.queryForObject(snapshot, String.class, property, property);
     for (var entry : map.entrySet()) {
       assertError(
           mockMvc.perform(entry.getValue().apply(otherCookie)), ErrorCode.RESOURCE_NOT_FOUND);
     }
+    assertThat(jdbcTemplate.queryForObject(snapshot, String.class, property, property))
+        .isEqualTo(before);
     mockMvc
         .perform(authedGet("/api/contracts", otherCookie))
         .andExpect(jsonPath("$.totalElements").value(0));
