@@ -139,6 +139,33 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
       }
     }
     assertThat(nonEmpty).isGreaterThan(20);
+    Long withoutRelation =
+        jdbcTemplate.queryForObject(
+            "SELECT count(*) FROM customer WHERE office_id = ? AND NOT has_role_relation AND"
+                + " deleted_at IS NULL",
+            Long.class,
+            office);
+    assertThat(withoutRelation).isPositive();
+    var atLimit = new CustomerReadRepository(jdbcClient, 1_000_000, withoutRelation);
+    var overLimit = new CustomerReadRepository(jdbcClient, 1_000_000, withoutRelation - 1);
+    for (String keyword : List.of("대상", "병합", "x10", "10", "0001", "010")) {
+      var filter = new CustomerReadRepository.ListFilter(keyword, "OTHER", false, null);
+      var expected = wideOther.findKeywordPage(office, filter, 25, 0);
+      for (var repository : List.of(atLimit, overLimit)) {
+        assertThat(repository.findKeywordPage(office, filter, 25, 0))
+            .as(keyword + "/한도 경계 쪽")
+            .isEqualTo(expected);
+        assertThat(repository.findOtherRoleKeywordSlice(office, filter, 25, 0))
+            .as(keyword + "/한도 경계 조각")
+            .isEqualTo(expected.rows());
+        assertThat(repository.countList(office, filter))
+            .as(keyword + "/한도 경계 정확 건수")
+            .isEqualTo(expected.total());
+        assertThat(repository.countListBounded(office, filter, 1))
+            .as(keyword + "/한도 경계 상한 건수")
+            .isEqualTo(Math.min(expected.total(), 2));
+      }
+    }
     var all = new CustomerReadRepository.ListFilter("대상", null, false, null);
     assertThat(sparse.findKeywordPage(office, all, 25, 0).total()).isEqualTo(13);
     var pair = new CustomerReadRepository.ListFilter("x10", null, false, null);

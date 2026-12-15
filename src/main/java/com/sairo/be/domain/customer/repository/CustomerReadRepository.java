@@ -478,14 +478,15 @@ public class CustomerReadRepository {
   }
 
   private String directBranch(ListFilter filter, Map<String, Object> params, String columns) {
+    boolean narrow = narrowOther(filter, params);
     return "SELECT "
         + columns
         + " FROM customer c"
         + baseWhere(filter)
         + " AND ("
-        + directKeyword(filter, params, "c", true)
+        + directKeyword(filter, params, "c", !narrow)
         + ")"
-        + (narrowOther(filter, params) ? roleClause(filter.role(), false) : roleOf(filter));
+        + (narrow ? roleClause(filter.role(), false) : roleOf(filter));
   }
 
   private boolean narrowOther(ListFilter filter, Map<String, Object> params) {
