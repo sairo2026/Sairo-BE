@@ -87,6 +87,56 @@ if [[ "${VACUUM_TEMPLATE:-true}" == "true" ]]; then
   psql -X -v ON_ERROR_STOP=1 -d sairo -c 'VACUUM (ANALYZE)'
 fi
 
+probe_new_migrations() {
+  local base_dir="$BASE_DIR/src/main/resources/db/migration" head_dir="$HEAD_DIR/src/main/resources/db/migration"
+  local out="$PUBLISH/migration-probe.txt" combined="$RUNNER_TEMP/migration-probe.sql"
+  local -a fresh
+  mapfile -t fresh < <(comm -13 <(ls "$base_dir" | sort) <(ls "$head_dir" | sort) | sort -V)
+  (( ${#fresh[@]} )) || return 0
+  psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_migration_probe TEMPLATE sairo" || return 0
+  {
+    printf '# 신규 migration 단독 적용 실측\n\n'
+    printf -- '- 대상: %s\n' "${fresh[*]}"
+    printf -- '- 방식: 시드 DB 복사본에 Flyway와 같이 한 트랜잭션(psql -1)으로 적용, 다른 부하 없음\n'
+    psql -X -At -d sairo_migration_probe -c "SELECT '- 적용 전 customer ' || count(*) || '행, 크기 ' || pg_size_pretty(pg_total_relation_size('public.customer')) FROM public.customer"
+    psql -X -At -d sairo_migration_probe -c "SELECT '- 적용 전 customer_demand_condition ' || (SELECT count(*) FROM public.customer_demand_condition) || '행, property_owner_occupant ' || (SELECT count(*) FROM public.property_owner_occupant) || '행'"
+  } > "$out"
+  { printf '\\timing on\n'; for f in "${fresh[@]}"; do cat "$head_dir/$f"; printf '\n'; done; } > "$combined"
+  psql -X -d sairo_migration_probe -c CHECKPOINT >/dev/null
+  local lsn started finished blocked_ms
+  lsn="$(psql -X -At -d sairo_migration_probe -c 'SELECT pg_current_wal_lsn()')"
+  started="$(date +%s%3N)"
+  (
+    sleep 1
+    local t0 t1
+    t0="$(date +%s%3N)"
+    psql -X -At -d sairo_migration_probe -c "SELECT id FROM public.customer ORDER BY id LIMIT 1" >/dev/null
+    t1="$(date +%s%3N)"
+    printf '%s\n' "$((t1 - t0))" > "$RUNNER_TEMP/migration-probe-blocked.txt"
+  ) &
+  local reader=$!
+  if psql -X -v ON_ERROR_STOP=1 -1 -d sairo_migration_probe -f "$combined" > "$RUNNER_TEMP/migration-probe.log" 2>&1; then
+    finished="$(date +%s%3N)"
+    wait "$reader" || true
+    blocked_ms="$(cat "$RUNNER_TEMP/migration-probe-blocked.txt" 2>/dev/null || echo '?')"
+    {
+      printf -- '- 전체 적용(한 트랜잭션, 첫 ALTER의 ACCESS EXCLUSIVE 유지 구간): %s ms\n' "$((finished - started))"
+      printf -- '- 적용 시작 1초 뒤 시작한 customer 단건 읽기의 대기 포함 소요: %s ms\n' "$blocked_ms"
+      psql -X -At -d sairo_migration_probe -c "SELECT '- WAL 생성: ' || pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), '$lsn'))"
+      psql -X -At -d sairo_migration_probe -c "SELECT '- 적용 후 customer 크기 ' || pg_size_pretty(pg_total_relation_size('public.customer')) || ', 관계 없음 ' || count(*) FILTER (WHERE NOT has_role_relation) || '행' FROM public.customer"
+      printf '\n## 문장별 소요\n\n```\n'
+      grep -E '^(Time:|ALTER|UPDATE|CREATE|REVOKE|ANALYZE|COMMENT)' "$RUNNER_TEMP/migration-probe.log"
+      printf '```\n'
+    } >> "$out"
+  else
+    wait "$reader" || true
+    { printf -- '- 적용 실패\n\n```\n'; tail -20 "$RUNNER_TEMP/migration-probe.log"; printf '```\n'; } >> "$out"
+  fi
+  psql -X -d postgres -c "DROP DATABASE sairo_migration_probe" >/dev/null || true
+  cat "$out" >> "$GITHUB_STEP_SUMMARY" || true
+}
+probe_new_migrations
+
 IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
 for i in "${!ORDER[@]}"; do
   psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE sairo"
