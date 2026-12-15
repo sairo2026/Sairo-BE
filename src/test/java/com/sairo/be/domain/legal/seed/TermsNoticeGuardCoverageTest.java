@@ -15,13 +15,15 @@ class TermsNoticeGuardCoverageTest {
 
   private static final Path MIGRATIONS = Path.of("src/main/resources/db/migration");
   private static final Pattern MIGRATION = Pattern.compile("V(\\d+)__.+\\.sql");
-  private static final Pattern TOS_12 = Pattern.compile("'TOS'\\s*,\\s*'1\\.2'");
+  private static final Pattern TERMS_CATALOG =
+      Pattern.compile("terms_catalog", Pattern.CASE_INSENSITIVE);
+  private static final Pattern VERSION_12 = Pattern.compile("'1\\.2'");
   private static final String GUARD =
-      "if [ \"${current}\" -ge \"${TERMS_NOTICE_GUARD_FROM}\" ] && [ \"${planned}\" -gt"
-          + " \"${current}\" ]; then";
+      "if [ \"${planned}\" -gt \"${current}\" ] && [ \"${planned}\" -gt"
+          + " \"${TERMS_NOTICE_GUARD_FROM}\" ]; then";
 
   @Test
-  void 이용약관_1_2를_넣는_마이그레이션은_직전_버전부터_가드와_검증_SQL을_갖춘다() throws IOException {
+  void 약관_1_2를_다루는_V93_이후_마이그레이션은_가드와_검증_SQL을_갖춘다() throws IOException {
     String deploy = Files.readString(Path.of("deploy/deploy.sh"));
     String split = Files.readString(Path.of("deploy/db-runtime/split-apply.sh"));
     Matcher floor = Pattern.compile("(?m)^TERMS_NOTICE_GUARD_FROM=(\\d+)$").matcher(deploy);
@@ -33,11 +35,11 @@ class TermsNoticeGuardCoverageTest {
     assertThat(migrations).doesNotContainKey(94);
     for (var entry : migrations.entrySet()) {
       int version = entry.getKey();
-      if (!TOS_12.matcher(Files.readString(entry.getValue())).find()) {
+      String sql = Files.readString(entry.getValue());
+      if (version <= 93 || !TERMS_CATALOG.matcher(sql).find() || !VERSION_12.matcher(sql).find()) {
         continue;
       }
-      Integer previous = migrations.lowerKey(version);
-      assertThat(previous).isNotNull().isGreaterThanOrEqualTo(guardFrom);
+      assertThat(version).isGreaterThan(guardFrom);
       Path verify = Path.of("deploy/db-runtime/verify-v" + version + ".sql");
       assertThat(verify).exists();
       assertThat(Files.readString(verify)).contains("'1.2'");

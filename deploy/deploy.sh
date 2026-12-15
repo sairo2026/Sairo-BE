@@ -934,7 +934,7 @@ SQL
       fi
     done
   fi
-  if [ "${current}" -ge "${TERMS_NOTICE_GUARD_FROM}" ] && [ "${planned}" -gt "${current}" ]; then
+  if [ "${planned}" -gt "${current}" ] && [ "${planned}" -gt "${TERMS_NOTICE_GUARD_FROM}" ]; then
     for status in running paused restarting; do
       running="$(compose_run ps --all --status "${status}" -q \
         "${SLOT_PRIMARY_SERVICE}" "${SLOT_ALT_SERVICE}" "${OPS_SERVICE}")" || return 1
