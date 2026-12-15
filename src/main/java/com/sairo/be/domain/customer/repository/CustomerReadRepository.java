@@ -51,6 +51,7 @@ public class CustomerReadRepository {
 
   private final JdbcClient jdbcClient;
   private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
+  private static final long OTHER_LAZY_SCAN_LIMIT = 20_000;
 
   private final long materializedPageLimit;
 
@@ -247,6 +248,7 @@ public class CustomerReadRepository {
     params.put("officeId", officeId);
     params.put("limit", limit);
     params.put("offset", offset);
+    params.put("scan", Math.min(materializedPageLimit, OTHER_LAZY_SCAN_LIMIT) + offset + limit);
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
     String matches =
@@ -259,15 +261,22 @@ public class CustomerReadRepository {
             closureWith(filter)
                 + ", matches AS MATERIALIZED ("
                 + matches
-                + "), page AS MATERIALIZED (SELECT c.id FROM (SELECT * FROM matches c ORDER BY "
+                + "), lazy AS MATERIALIZED (SELECT c.id FROM (SELECT * FROM matches c ORDER BY "
                 + order
-                + " OFFSET 0) c WHERE (SELECT 1 FROM customer_demand_condition d WHERE"
+                + " LIMIT :scan) c WHERE (SELECT 1 FROM customer_demand_condition d WHERE"
                 + " d.customer_id = c.id LIMIT 1) IS NULL AND (SELECT 1 FROM"
                 + " property_owner_occupant oo WHERE oo.customer_id = c.id AND oo.office_id ="
                 + " :officeId AND oo.role IN ('OWNER', 'OCCUPANT') LIMIT 1) IS NULL AND c.id NOT"
                 + " IN (SELECT root_id FROM merged_role_roots) ORDER BY "
                 + order
-                + " LIMIT :limit OFFSET :offset) SELECT c.id, c.office_id, c.name,"
+                + " LIMIT :limit OFFSET :offset), page AS (SELECT id FROM lazy WHERE (SELECT"
+                + " count(*) FROM lazy) >= :limit UNION ALL SELECT id FROM (SELECT c.id FROM"
+                + " matches c WHERE TRUE"
+                + roleClause("OTHER")
+                + " ORDER BY "
+                + order
+                + " LIMIT :limit OFFSET :offset) eager WHERE (SELECT count(*) FROM lazy) < :limit)"
+                + " SELECT c.id, c.office_id, c.name,"
                 + " c.is_corporation, c.phone, c.deleted_at, c.created_at, c.updated_at, c.version"
                 + " FROM page JOIN customer c ON c.id = page.id WHERE c.office_id = :officeId ORDER"
                 + " BY "

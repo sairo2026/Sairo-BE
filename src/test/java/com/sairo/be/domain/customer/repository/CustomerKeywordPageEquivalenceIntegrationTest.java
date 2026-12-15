@@ -49,6 +49,10 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
     long mergedOwner = createCustomer(cookie, "대상 병합 소유", "010-7000-0001", member);
     linkOwnerOccupant(office, propertyId, mergedOwner, "OWNER", "2024-01-01");
     mergeRow(ownerPrimary, mergedOwner, member);
+    long matchedPrimary = createCustomer(cookie, "대상 병합 대표", "010-8000-0000", member);
+    long hiddenOccupant = createCustomer(cookie, "숨은 점유", "010-8000-0001", member);
+    linkOwnerOccupant(office, propertyId, hiddenOccupant, "OCCUPANT", "2024-01-01");
+    mergeRow(matchedPrimary, hiddenOccupant, member);
     long archived = createCustomer(cookie, "대상 보관", "010-6000-0000", member);
     jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archived);
     createCustomer(cookieOf(other), "대상 타사무소", "010-1000-0000", other.membership().getId());
@@ -79,6 +83,9 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
                 assertThat(sparse.findOtherRoleKeywordSlice(office, filter, 3, offset))
                     .as(label + "/기타 역할 조각")
                     .isEqualTo(expected.rows());
+                assertThat(dense.findOtherRoleKeywordSlice(office, filter, 3, offset))
+                    .as(label + "/기타 역할 조각 전체 대조")
+                    .isEqualTo(expected.rows());
               }
               assertThat(sparse.countList(office, filter)).as(label).isEqualTo(expected.total());
               for (long cap : List.of(0L, 1L, expected.total() - 1, expected.total(), 10_000L)) {
@@ -105,6 +112,13 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
                             .findKeywordSlice(office, filter, 3, offset))
                     .as(label + "/조각 상한 " + edge)
                     .isEqualTo(expected.rows());
+                if ("OTHER".equals(role)) {
+                  assertThat(
+                          new CustomerReadRepository(jdbcClient, edge)
+                              .findOtherRoleKeywordSlice(office, filter, 3, offset))
+                      .as(label + "/기타 역할 조각 상한 " + edge)
+                      .isEqualTo(expected.rows());
+                }
               }
             }
           }
@@ -113,7 +127,7 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
     }
     assertThat(nonEmpty).isGreaterThan(20);
     var all = new CustomerReadRepository.ListFilter("대상", null, false, null);
-    assertThat(sparse.findKeywordPage(office, all, 25, 0).total()).isEqualTo(12);
+    assertThat(sparse.findKeywordPage(office, all, 25, 0).total()).isEqualTo(13);
     var pair = new CustomerReadRepository.ListFilter("x10", null, false, null);
     var pairPage = sparse.findKeywordPage(office, pair, 25, 0);
     assertThat(pairPage.rows())
