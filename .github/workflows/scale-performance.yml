@@ -249,6 +249,7 @@ jobs:
       PERF_PROPERTY_FE_PATHS: ${{ inputs.fe_paths }}
       PERF_COUNT_LIMIT: ${{ inputs.fe_paths && '10000' || '0' }}
       SAIRO_COUNT_EXACT_CACHE_MS: '0'
+      SPRING_FLYWAY_IGNOREMIGRATIONPATTERNS: '*:missing'
       IMPORT_ROWS: ${{ inputs.import_rows }}
       PERF_LARGE_PROPERTIES: ${{ inputs.large_properties || '200000' }}
       PERF_LARGE_CUSTOMERS: ${{ inputs.large_customers || '200000' }}
