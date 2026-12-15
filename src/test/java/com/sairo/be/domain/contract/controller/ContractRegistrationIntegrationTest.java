@@ -137,6 +137,23 @@ class ContractRegistrationIntegrationTest extends ContractIntegrationTestBase {
         .andExpect(jsonPath("$.totalElements").value(0));
     assertThat(jdbcTemplate.queryForObject(snapshot, String.class, property, property))
         .isEqualTo(before);
+    long otherContract =
+        create(
+                addressedProperty(otherCookie, "다른 사무소 매물", "서울시 중구 다른동 1"),
+                sale(other.membership().getId(), today(), ""),
+                otherCookie)
+            .get("contractId")
+            .longValue();
+    mockMvc
+        .perform(jsonPostAs("/api/contracts/search", "{\"criteria\":{}}", otherCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].contractId").value(otherContract));
+    mockMvc
+        .perform(jsonPostAs("/api/contracts/search", "{\"criteria\":{}}", ownerCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].contractId").value(contractId));
   }
 
   @Test
