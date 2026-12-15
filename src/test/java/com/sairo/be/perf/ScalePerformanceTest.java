@@ -1154,6 +1154,18 @@ class ScalePerformanceTest {
                                 + otherCase.get(2),
                             Integer.parseInt(otherCase.get(3)))));
           }
+          measure(
+              new Api(
+                  "mixed.large.customer.other.no-keyword",
+                  "LIST",
+                  200,
+                  i -> as("/api/customers", ownerLarge).param("role", "OTHER")));
+          measure(
+              new Api(
+                  "mixed.large.customer.slice.other.no-keyword",
+                  "LIST",
+                  200,
+                  i -> customerSliceRead(ownerLarge, "\"role\":\"OTHER\"", 0)));
           measure(new Api("mixed.large.home", "LIST", 200, i -> as("/api/home", ownerLarge)));
           measure(
               new Api(
