@@ -15,10 +15,14 @@ SET has_role_relation = true
 WHERE EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id)
    OR EXISTS (SELECT FROM public.property_owner_occupant o WHERE o.customer_id = c.id);
 
+-- 같은 고객의 관계를 두 트랜잭션이 동시에 바꿔도 값이 어긋나지 않도록 고객 행을 먼저 잠그고,
+-- 잠금을 얻은 뒤의 다음 문장에서 관계를 다시 센다.
 CREATE FUNCTION public.sairo_sync_customer_role_relation(p_customer bigint) RETURNS void
-LANGUAGE sql SECURITY DEFINER
+LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
+BEGIN
+    PERFORM 1 FROM public.customer WHERE id = p_customer FOR NO KEY UPDATE;
     UPDATE public.customer c
     SET has_role_relation = r.related
     FROM (
@@ -29,6 +33,7 @@ AS $$
                AS related
     ) r
     WHERE c.id = p_customer AND c.has_role_relation IS DISTINCT FROM r.related;
+END;
 $$;
 
 REVOKE ALL ON FUNCTION public.sairo_sync_customer_role_relation(bigint) FROM PUBLIC;
