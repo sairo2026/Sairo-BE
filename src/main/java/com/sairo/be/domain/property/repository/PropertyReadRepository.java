@@ -67,7 +67,22 @@ public class PropertyReadRepository {
       RegistrationStage registrationStage,
       boolean archived,
       ListSort sort,
-      ManualSearch manualSearch) {}
+      ManualSearch manualSearch) {
+
+    public boolean unfiltered() {
+      return keyword == null
+          && categoryId == null
+          && dealType == null
+          && priceMin == null
+          && priceMax == null
+          && areaType == null
+          && areaMin == null
+          && areaMax == null
+          && managingMembershipId == null
+          && registrationStage == null
+          && manualSearch == null;
+    }
+  }
 
   public enum MoveInType {
     FIXED,
@@ -255,6 +270,22 @@ public class PropertyReadRepository {
   public long countList(long officeId, ListFilter filter) {
     Map<String, Object> params = new HashMap<>();
     return countMatches(whereClause(officeId, filter, params), params);
+  }
+
+  public long countListBounded(long officeId, ListFilter filter, long limit) {
+    Map<String, Object> params = new HashMap<>();
+    String where = whereClause(officeId, filter, params);
+    params.put("countProbe", limit + 1);
+    Long count =
+        jdbcClient
+            .sql(
+                "SELECT count(*) FROM (SELECT 1 FROM property p"
+                    + where
+                    + " LIMIT :countProbe) bounded_hits")
+            .params(params)
+            .query(Long.class)
+            .single();
+    return count == null ? 0 : count;
   }
 
   private String whereClause(long officeId, ListFilter filter, Map<String, Object> params) {

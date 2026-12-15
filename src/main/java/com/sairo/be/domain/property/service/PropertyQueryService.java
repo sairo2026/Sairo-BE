@@ -19,6 +19,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.PageQuery;
@@ -87,6 +88,34 @@ public class PropertyQueryService {
   public long count(StaffPrincipal principal, PropertyListRequest request) {
     readRepository.useCustomPlans();
     return readRepository.countList(principal.officeId(), toFilter(request));
+  }
+
+  public BoundedCount countBounded(
+      StaffPrincipal principal, PropertyListRequest request, int limit) {
+    var filter = toFilter(request);
+    readRepository.useCustomPlans();
+    if (filter.unfiltered()) {
+      return BoundedCount.exact(readRepository.countList(principal.officeId(), filter));
+    }
+    return BoundedCount.ofProbe(
+        readRepository.countListBounded(principal.officeId(), filter, limit), limit);
+  }
+
+  public static boolean filtered(PropertyListRequest request) {
+    return request.keyword() != null && !request.keyword().isBlank()
+        || request.categoryId() != null
+        || request.dealType() != null
+        || request.priceMin() != null
+        || request.priceMax() != null
+        || request.areaType() != null
+        || request.areaMin() != null
+        || request.areaMax() != null
+        || request.managingMembershipId() != null
+        || request.registrationStage() != null
+        || request.searchScope() != null
+        || request.region() != null
+        || request.moveInType() != null
+        || request.moveInBy() != null;
   }
 
   private List<PropertyListItemResponse> listItems(

@@ -7,12 +7,14 @@ import com.sairo.be.domain.customer.dto.response.CustomerListItemResponse;
 import com.sairo.be.domain.customer.dto.response.CustomerListSliceResponse;
 import com.sairo.be.domain.customer.dto.response.DuplicateCustomerCheckResponse;
 import com.sairo.be.domain.customer.service.CustomerCommandService;
+import com.sairo.be.domain.customer.service.CustomerCountService;
 import com.sairo.be.domain.customer.service.CustomerQueryService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
+import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
@@ -21,6 +23,8 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
@@ -48,11 +52,15 @@ public class CustomerController {
 
   private final CustomerQueryService queryService;
   private final CustomerCommandService commandService;
+  private final CustomerCountService countService;
 
   public CustomerController(
-      CustomerQueryService queryService, CustomerCommandService commandService) {
+      CustomerQueryService queryService,
+      CustomerCommandService commandService,
+      CustomerCountService countService) {
     this.queryService = queryService;
     this.commandService = commandService;
+    this.countService = countService;
   }
 
   @Operation(
@@ -102,7 +110,9 @@ public class CustomerController {
                 PageQuery.of(request.page(), request.size())));
   }
 
-  public record CustomerCountResponse(long totalElements) {}
+  public record CustomerCountResponse(
+      @Schema(description = "일치 건수. capped이면 limit과 같고 실제 일치 건수는 이보다 많다.") long totalElements,
+      @Schema(description = "limit을 보낸 요청에서 일치 건수가 limit을 넘었는지 여부") boolean capped) {}
 
   @Operation(summary = "요청 본문을 사용한 고객 목록과 다음 페이지 유무 조회")
   @PostMapping("/slice")
@@ -130,20 +140,30 @@ public class CustomerController {
     }
   }
 
-  public record CountRequest(@NotNull CountCriteria criteria) {}
+  public record CountRequest(
+      @NotNull CountCriteria criteria,
+      @Schema(description = "검색·필터 결과를 이 수까지만 센다. 없으면 정확한 전체 건수를 센다. 검색어와 역할이 없으면 항상 정확하게 센다.")
+          @Min(1) @Max(BoundedCount.MAX_LIMIT) Integer limit) {}
 
-  @Operation(summary = "요청 본문을 사용한 고객 목록 전체 건수 조회")
+  @Operation(
+      summary = "요청 본문을 사용한 고객 목록 전체 건수 조회",
+      description =
+          "limit이 없으면 정확한 건수를 센다. limit이 있으면 그 수를 넘는지까지만 세어 capped로 알려 준다."
+              + " 같은 사무소의 같은 조건 정확 건수는 한 번만 계산하며 동시에 계산하는 수가 많으면 429로 응답한다.")
   @PostMapping("/count")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public ResponseEntity<CustomerCountResponse> searchCount(
       @Valid @RequestBody CountRequest request, @AuthenticationPrincipal StaffPrincipal principal) {
     CountCriteria criteria = request.criteria();
+    BoundedCount count =
+        countService.count(
+            principal,
+            new CustomerCountService.Criteria(
+                criteria.keyword(), criteria.role(), criteria.archived()),
+            request.limit());
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
-        .body(
-            new CustomerCountResponse(
-                queryService.count(
-                    principal, criteria.keyword(), criteria.role(), criteria.archived())));
+        .body(new CustomerCountResponse(count.total(), count.capped()));
   }
 
   @Operation(

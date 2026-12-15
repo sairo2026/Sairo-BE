@@ -14,6 +14,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.AssistantAssignments;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.PageQuery;
@@ -106,6 +107,21 @@ public class CustomerQueryService {
     var filter = listFilter(keyword, role, archived, null);
     readRepository.useCustomPlans();
     return readRepository.countList(principal.officeId(), filter);
+  }
+
+  public BoundedCount countBounded(
+      StaffPrincipal principal, String keyword, String role, Boolean archived, int limit) {
+    var filter = listFilter(keyword, role, archived, null);
+    readRepository.useCustomPlans();
+    if (filter.keyword() == null && filter.role() == null) {
+      return BoundedCount.exact(readRepository.countList(principal.officeId(), filter));
+    }
+    return BoundedCount.ofProbe(
+        readRepository.countListBounded(principal.officeId(), filter, limit), limit);
+  }
+
+  public static boolean filtered(String keyword, String role) {
+    return role != null || keyword != null && !keyword.isBlank();
   }
 
   private static CustomerReadRepository.ListFilter listFilter(

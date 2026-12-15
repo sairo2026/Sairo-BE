@@ -360,6 +360,29 @@ public class CustomerReadRepository {
     return count == null ? 0 : count;
   }
 
+  public long countListBounded(long officeId, ListFilter filter, long limit) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("officeId", officeId);
+    params.put("countProbe", limit + 1);
+    String hits =
+        filter.keyword() == null
+            ? "SELECT c.id FROM customer c" + listWhere(officeId, filter, params)
+            : directBranch(filter, params, "c.id")
+                + " UNION ALL "
+                + mergedBranch(filter, params, "c.id");
+    Long count =
+        jdbcClient
+            .sql(
+                closureWith(filter)
+                    + "SELECT count(*) FROM ("
+                    + hits
+                    + " LIMIT :countProbe) bounded_hits")
+            .params(params)
+            .query(Long.class)
+            .single();
+    return count == null ? 0 : count;
+  }
+
   private long countKeywordRows(ListFilter filter, Map<String, Object> params) {
     Long count =
         jdbcClient

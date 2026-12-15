@@ -208,6 +208,49 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
     mockMvc
         .perform(jsonPostAs("/api/properties/slice", queryBody(0, "moveInBy", "invalid"), cookie))
         .andExpect(status().isBadRequest());
+    for (int limit : new int[] {1, 25, 26, 27, 10_000}) {
+      mockMvc
+          .perform(
+              jsonPostAs(
+                  "/api/properties/count",
+                  withLimit(queryBody(null, "keyword", "slice test"), limit),
+                  cookieOf(agent)))
+          .andExpect(status().isOk())
+          .andExpect(header().string("Cache-Control", "no-store"))
+          .andExpect(jsonPath("$.totalElements").value(Math.min(limit, 26)))
+          .andExpect(jsonPath("$.capped").value(limit < 26));
+    }
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/properties/count",
+                withLimit(queryBody(null, "keyword", "slice test"), 1),
+                cookieOf(thirdOwner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.capped").value(false));
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/properties/count", withLimit(queryBody(null), 1), cookieOf(agent)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.capped").value(false))
+        .andExpect(jsonPath("$.totalElements").value(26));
+    for (int invalid : new int[] {0, 10_001}) {
+      mockMvc
+          .perform(
+              jsonPostAs(
+                  "/api/properties/count",
+                  withLimit(queryBody(null, "keyword", "slice test"), invalid),
+                  cookieOf(agent)))
+          .andExpect(status().isBadRequest());
+    }
+  }
+
+  private static String withLimit(String body, int limit) {
+    var request = (tools.jackson.databind.node.ObjectNode) QUERIES.readTree(body);
+    request.put("limit", limit);
+    return request.toString();
   }
 
   @Test

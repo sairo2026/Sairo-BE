@@ -10,12 +10,14 @@ import com.sairo.be.domain.property.dto.response.PropertyListSliceResponse;
 import com.sairo.be.domain.property.dto.response.PropertyPhotoResponse;
 import com.sairo.be.domain.property.dto.response.PropertyUpdateResponse;
 import com.sairo.be.domain.property.service.PropertyCommandService;
+import com.sairo.be.domain.property.service.PropertyCountService;
 import com.sairo.be.domain.property.service.PropertyFieldValueService;
 import com.sairo.be.domain.property.service.PropertyPhotoService;
 import com.sairo.be.domain.property.service.PropertyQueryService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
@@ -24,6 +26,8 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -60,16 +64,19 @@ public class PropertyController {
   private final PropertyCommandService commandService;
   private final PropertyPhotoService photoService;
   private final PropertyFieldValueService fieldValueService;
+  private final PropertyCountService countService;
 
   public PropertyController(
       PropertyQueryService queryService,
       PropertyCommandService commandService,
       PropertyPhotoService photoService,
-      PropertyFieldValueService fieldValueService) {
+      PropertyFieldValueService fieldValueService,
+      PropertyCountService countService) {
     this.queryService = queryService;
     this.commandService = commandService;
     this.photoService = photoService;
     this.fieldValueService = fieldValueService;
+    this.countService = countService;
   }
 
   @Operation(
@@ -152,19 +159,29 @@ public class PropertyController {
                 principal, request.criteria(), PageQuery.of(request.page(), request.size())));
   }
 
-  public record PropertyCountRequest(@NotNull PropertyListRequest criteria) {}
+  public record PropertyCountRequest(
+      @NotNull PropertyListRequest criteria,
+      @Schema(description = "검색·필터 결과를 이 수까지만 센다. 없으면 정확한 전체 건수를 센다. 검색어와 필터가 없으면 항상 정확하게 센다.")
+          @Min(1) @Max(BoundedCount.MAX_LIMIT) Integer limit) {}
 
-  public record PropertyCountResponse(long totalElements) {}
+  public record PropertyCountResponse(
+      @Schema(description = "일치 건수. capped이면 limit과 같고 실제 일치 건수는 이보다 많다.") long totalElements,
+      @Schema(description = "limit을 보낸 요청에서 일치 건수가 limit을 넘었는지 여부") boolean capped) {}
 
-  @Operation(summary = "매물 검색 전체 건수", description = "본문 검색 조건으로 정확한 전체 건수를 조회한다.")
+  @Operation(
+      summary = "매물 검색 전체 건수",
+      description =
+          "limit이 없으면 정확한 전체 건수를 조회한다. limit이 있으면 그 수를 넘는지까지만 세어 capped로 알려 준다."
+              + " 같은 사무소의 같은 조건 정확 건수는 한 번만 계산하며 동시에 계산하는 수가 많으면 429로 응답한다.")
   @PostMapping("/count")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public ResponseEntity<PropertyCountResponse> count(
       @Valid @RequestBody PropertyCountRequest request,
       @AuthenticationPrincipal StaffPrincipal principal) {
+    BoundedCount count = countService.count(principal, request.criteria(), request.limit());
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
-        .body(new PropertyCountResponse(queryService.count(principal, request.criteria())));
+        .body(new PropertyCountResponse(count.total(), count.capped()));
   }
 
   @Operation(

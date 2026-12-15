@@ -66,6 +66,14 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
               assertThat(actual.total()).as(label).isEqualTo(expected.total());
               assertThat(actual.rows()).as(label).isEqualTo(expected.rows());
               assertThat(sparse.countList(office, filter)).as(label).isEqualTo(expected.total());
+              for (long cap : List.of(0L, 1L, expected.total() - 1, expected.total(), 10_000L)) {
+                if (cap < 0) {
+                  continue;
+                }
+                assertThat(sparse.countListBounded(office, filter, cap))
+                    .as(label + "/상한 건수 " + cap)
+                    .isEqualTo(Math.min(expected.total(), cap + 1));
+              }
               nonEmpty += expected.rows().isEmpty() ? 0 : 1;
               for (long edge :
                   List.of(expected.total() - 1, expected.total(), expected.total() + 1)) {
