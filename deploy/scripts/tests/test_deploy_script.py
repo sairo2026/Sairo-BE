@@ -2863,7 +2863,7 @@ class DeployScriptTests(unittest.TestCase):
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
-    def test_v94_waits_for_guarded_member_and_operator_slots_before_migrating(self):
+    def test_upgrade_from_v93_waits_for_guarded_member_and_operator_slots_before_migrating(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
@@ -2886,6 +2886,24 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(deployed.returncode, 0, deployed.stderr)
         self.assertTrue((self.stub / "migrated").is_file())
         self.assertEqual(self.read("minimum-runtime-schema"), "94")
+
+    def test_every_later_upgrade_still_waits_for_guarded_slots(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("101\n", encoding="utf-8")
+        (self.stub / f"runtime-schema-{OLD_TAG}").write_text("100\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("100\n", encoding="utf-8")
+        (self.stub / "running-api").touch()
+        (self.stub / "running-api-ops").touch()
+        (self.stub / "terms-guard-stub-api-ops").touch()
+
+        blocked = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+        self.assertEqual(blocked.returncode, 1, blocked.stderr)
+        self.assertIn("every existing API slot needs the terms 1.2 notice guard", blocked.stderr)
+        self.assertFalse((self.stub / "migrated").exists())
+        self.assertFalse((self.deploy_dir / "minimum-runtime-schema").exists())
 
     def test_split_preflight_failure_stops_before_migration_and_keeps_app_env(self):
         for user in ("sairo_member_runtime", "sairo_operator_runtime", "user"):

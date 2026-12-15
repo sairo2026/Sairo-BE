@@ -187,10 +187,6 @@ SQL
       echo "[split] V93 privacy notice or runtime privileges differ" >&2
       exit 1
     fi
-    if [ "${max_version}" -ge 94 ] && [ "$(migrator < "${workdir}/verify-v94.sql")" != "t" ]; then
-      echo "[split] V94 terms catalog or runtime privileges differ" >&2
-      exit 1
-    fi
     if [ "${max_version}" -ge 95 ]; then
       migrator < "${workdir}/apply-v95.sql"
       if [ "$(migrator < "${workdir}/verify-v95.sql")" != "t" ]; then

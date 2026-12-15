@@ -31,6 +31,7 @@ LAST_GOOD_FILE="${COMPOSE_DIR}/last-good-tag"
 VERIFIED_GOOD_FILE="${COMPOSE_DIR}/last-good-verified"
 API_DISABLED_FILE="${COMPOSE_DIR}/api-deploy-disabled"
 RUNTIME_SCHEMA_FLOOR_FILE="${COMPOSE_DIR}/minimum-runtime-schema"
+TERMS_NOTICE_GUARD_FROM=93
 
 # Purchase consent rule guard. The purchase terms 1.1 revision is in force from
 # 2026-12-01 00:00 KST (migration V40). Images built before the reconsent-aware
@@ -933,7 +934,7 @@ SQL
       fi
     done
   fi
-  if [ "${current}" -lt 94 ] && [ "${planned}" -ge 94 ]; then
+  if [ "${current}" -ge "${TERMS_NOTICE_GUARD_FROM}" ] && [ "${planned}" -gt "${current}" ]; then
     for status in running paused restarting; do
       running="$(compose_run ps --all --status "${status}" -q \
         "${SLOT_PRIMARY_SERVICE}" "${SLOT_ALT_SERVICE}" "${OPS_SERVICE}")" || return 1
@@ -942,7 +943,7 @@ SQL
         guard="$(docker inspect --format '{{index .Config.Labels "agency.sairo.tos-1-2-notice-guard"}}' \
           "${container}")" || return 1
         if [ "${guard}" != "true" ]; then
-          echo "[deploy] every existing API slot needs the terms 1.2 notice guard before Flyway V94" >&2
+          echo "[deploy] every existing API slot needs the terms 1.2 notice guard before this Flyway upgrade" >&2
           return 1
         fi
       done <<<"${running}"

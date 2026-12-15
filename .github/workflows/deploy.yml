@@ -99,12 +99,12 @@ jobs:
             docker push "${image}"
           fi
 
-      - name: Check Flyway V94 staging
+      - name: Check staged schema rollout
         id: rollout-mode
         run: |
-          if [[ -f deploy/db-runtime/v94-staged-rollout ]]; then
+          if [[ -f deploy/db-runtime/staged-rollout ]]; then
             echo "staged=true" >> "${GITHUB_OUTPUT}"
-            echo "V94 image prepared. SSM application is held for verified legal publication." >> "${GITHUB_STEP_SUMMARY}"
+            echo "Image prepared. SSM application is held for the manual split-apply rollout." >> "${GITHUB_STEP_SUMMARY}"
           else
             echo "staged=false" >> "${GITHUB_OUTPUT}"
           fi
