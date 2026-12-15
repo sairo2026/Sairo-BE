@@ -1129,6 +1129,26 @@ class ScalePerformanceTest {
                       as("/api/customers", ownerLarge)
                           .param("keyword", "가상고객 12")
                           .param("role", "OTHER")));
+          for (var otherCase :
+              List.of(
+                  List.of("first", "가상고객 12", "", "0"),
+                  List.of("deep", "가상고객 12", "", "20"),
+                  List.of("name", "가상고객 12", ",\"sort\":\"name,asc\"", "0"),
+                  List.of("broad", "가상고객 1", "", "0"))) {
+            measure(
+                new Api(
+                    "mixed.large.customer.slice.other." + otherCase.get(0),
+                    "LIST",
+                    200,
+                    i ->
+                        customerSliceRead(
+                            ownerLarge,
+                            "\"keyword\":\""
+                                + otherCase.get(1)
+                                + "\",\"role\":\"OTHER\""
+                                + otherCase.get(2),
+                            Integer.parseInt(otherCase.get(3)))));
+          }
           measure(new Api("mixed.large.home", "LIST", 200, i -> as("/api/home", ownerLarge)));
           measure(
               new Api(
@@ -1551,6 +1571,15 @@ class ScalePerformanceTest {
         .contentType(MediaType.APPLICATION_JSON)
         .content(
             "{\"criteria\":{" + criteria + "}" + (paged ? ",\"page\":0,\"size\":25" : "") + "}");
+  }
+
+  private static MockHttpServletRequestBuilder customerSliceRead(
+      Cookie cookie, String criteria, int page) {
+    return post("/api/customers/slice")
+        .cookie(cookie, xsrf())
+        .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
+        .contentType(MediaType.APPLICATION_JSON)
+        .content("{\"criteria\":{" + criteria + "},\"page\":" + page + ",\"size\":25}");
   }
 
   private static Cookie xsrf() {
