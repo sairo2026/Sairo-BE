@@ -76,7 +76,10 @@ public class PropertyQueryService {
     var filter = toFilter(request);
     long officeId = principal.officeId();
     long offset = (long) page.page() * page.size();
-    var rows = readRepository.findSliceRows(officeId, filter, page.size() + 1, offset);
+    var rows =
+        filter.keyword() == null
+            ? readRepository.findSliceRows(officeId, filter, page.size() + 1, offset)
+            : readRepository.findKeywordSlice(officeId, filter, page.size() + 1, offset);
     boolean hasNext = rows.size() > page.size();
     return new PropertyListSliceResponse(
         listItems(officeId, filter, hasNext ? rows.subList(0, page.size()) : rows),

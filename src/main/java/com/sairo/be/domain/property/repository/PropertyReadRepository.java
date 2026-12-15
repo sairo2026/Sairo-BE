@@ -221,6 +221,15 @@ public class PropertyReadRepository {
   }
 
   public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+    return keywordPage(officeId, filter, limit, offset, true);
+  }
+
+  public List<ListRow> findKeywordSlice(long officeId, ListFilter filter, int limit, long offset) {
+    return keywordPage(officeId, filter, limit, offset, false).rows();
+  }
+
+  private PropertyPage keywordPage(
+      long officeId, ListFilter filter, int limit, long offset, boolean exactTotal) {
     Map<String, Object> params = new HashMap<>();
     String where = whereClause(officeId, filter, params);
     params.put("limit", limit);
@@ -245,9 +254,11 @@ public class PropertyReadRepository {
     long total = probe.total();
     List<Long> ids = probe.ids();
     if (total > materializedPageLimit) {
-      total = countMatches(where, params);
-      if (total == 0 || offset >= total) {
-        return new PropertyPage(List.of(), total);
+      if (exactTotal) {
+        total = countMatches(where, params);
+        if (total == 0 || offset >= total) {
+          return new PropertyPage(List.of(), total);
+        }
       }
       ids =
           jdbcClient

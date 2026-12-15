@@ -275,6 +275,15 @@ public class CustomerReadRepository {
   }
 
   public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+    return keywordPage(officeId, filter, limit, offset, true);
+  }
+
+  public List<ListRow> findKeywordSlice(long officeId, ListFilter filter, int limit, long offset) {
+    return keywordPage(officeId, filter, limit, offset, false).rows();
+  }
+
+  private CustomerPage keywordPage(
+      long officeId, ListFilter filter, int limit, long offset, boolean exactTotal) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("limit", limit);
@@ -301,9 +310,11 @@ public class CustomerReadRepository {
     long total = probe.total();
     List<Long> ids = probe.ids();
     if (total > materializedPageLimit) {
-      total = countKeywordRows(filter, params);
-      if (total == 0 || offset >= total) {
-        return new CustomerPage(List.of(), total);
+      if (exactTotal) {
+        total = countKeywordRows(filter, params);
+        if (total == 0 || offset >= total) {
+          return new CustomerPage(List.of(), total);
+        }
       }
       ids =
           jdbcClient

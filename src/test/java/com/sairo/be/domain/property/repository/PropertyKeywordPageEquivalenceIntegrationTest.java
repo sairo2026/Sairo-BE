@@ -77,6 +77,12 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
             String label = keyword + "/" + archivedOnly + "/" + sort + "/" + offset;
             assertThat(actual.total()).as(label).isEqualTo(expected.total());
             assertThat(actual.rows()).as(label).isEqualTo(expected.rows());
+            assertThat(sparse.findKeywordSlice(office, filter, 3, offset))
+                .as(label + "/모아서 정렬한 쪽 조각")
+                .isEqualTo(expected.rows());
+            assertThat(dense.findKeywordSlice(office, filter, 3, offset))
+                .as(label + "/색인 쪽 조각")
+                .isEqualTo(expected.rows());
             nonEmpty += expected.rows().isEmpty() ? 0 : 1;
             for (long edge :
                 List.of(expected.total() - 1, expected.total(), expected.total() + 1)) {

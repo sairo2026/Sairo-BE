@@ -65,6 +65,12 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
               String label = keyword + "/" + role + "/" + archivedOnly + "/" + sort + "/" + offset;
               assertThat(actual.total()).as(label).isEqualTo(expected.total());
               assertThat(actual.rows()).as(label).isEqualTo(expected.rows());
+              assertThat(sparse.findKeywordSlice(office, filter, 3, offset))
+                  .as(label + "/모아서 정렬한 쪽 조각")
+                  .isEqualTo(expected.rows());
+              assertThat(dense.findKeywordSlice(office, filter, 3, offset))
+                  .as(label + "/색인 쪽 조각")
+                  .isEqualTo(expected.rows());
               assertThat(sparse.countList(office, filter)).as(label).isEqualTo(expected.total());
               for (long cap : List.of(0L, 1L, expected.total() - 1, expected.total(), 10_000L)) {
                 if (cap < 0) {
