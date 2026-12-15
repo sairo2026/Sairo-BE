@@ -51,8 +51,11 @@ public class CustomerReadRepository {
 
   private final JdbcClient jdbcClient;
   private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
+  private static final long NARROW_OTHER_LIMIT = 20_000;
+  private static final String NARROW_OTHER = "narrowOther";
 
   private final long materializedPageLimit;
+  private final long narrowOtherLimit;
 
   @Autowired
   public CustomerReadRepository(JdbcClient jdbcClient) {
@@ -60,8 +63,13 @@ public class CustomerReadRepository {
   }
 
   CustomerReadRepository(JdbcClient jdbcClient, long materializedPageLimit) {
+    this(jdbcClient, materializedPageLimit, NARROW_OTHER_LIMIT);
+  }
+
+  CustomerReadRepository(JdbcClient jdbcClient, long materializedPageLimit, long narrowOtherLimit) {
     this.jdbcClient = jdbcClient;
     this.materializedPageLimit = materializedPageLimit;
+    this.narrowOtherLimit = narrowOtherLimit;
   }
 
   private static boolean otherRole(ListFilter filter) {
@@ -477,7 +485,29 @@ public class CustomerReadRepository {
         + " AND ("
         + directKeyword(filter, params, "c", true)
         + ")"
-        + roleOf(filter);
+        + (narrowOther(filter, params) ? roleClause(filter.role(), false) : roleOf(filter));
+  }
+
+  private boolean narrowOther(ListFilter filter, Map<String, Object> params) {
+    if (!otherRole(filter) || filter.keyword() == null || filter.archived()) {
+      return false;
+    }
+    if (params.get(NARROW_OTHER) instanceof Boolean known) {
+      return known;
+    }
+    Long withoutRelation =
+        jdbcClient
+            .sql(
+                "SELECT count(*) FROM (SELECT 1 FROM customer c WHERE c.office_id = :officeId AND"
+                    + " NOT c.has_role_relation AND c.deleted_at IS NULL LIMIT :probe)"
+                    + " without_relation")
+            .param("officeId", params.get("officeId"))
+            .param("probe", narrowOtherLimit + 1)
+            .query(Long.class)
+            .single();
+    boolean narrow = withoutRelation != null && withoutRelation <= narrowOtherLimit;
+    params.put(NARROW_OTHER, narrow);
+    return narrow;
   }
 
   private String mergedBranch(ListFilter filter, Map<String, Object> params, String columns) {

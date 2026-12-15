@@ -59,6 +59,7 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
 
     var sparse = new CustomerReadRepository(jdbcClient, 1_000_000);
     var dense = new CustomerReadRepository(jdbcClient, 0);
+    var wideOther = new CustomerReadRepository(jdbcClient, 1_000_000, -1);
     List<ListSort> sorts =
         Arrays.asList(null, new ListSort("c.name", true), new ListSort("c.created_at", false));
     int nonEmpty = 0;
@@ -86,6 +87,18 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
                 assertThat(dense.findOtherRoleKeywordSlice(office, filter, 3, offset))
                     .as(label + "/기타 역할 조각 전체 대조")
                     .isEqualTo(expected.rows());
+                assertThat(wideOther.findOtherRoleKeywordSlice(office, filter, 3, offset))
+                    .as(label + "/관계 없는 고객으로 좁히지 않은 기타 역할 조각")
+                    .isEqualTo(expected.rows());
+                var wide = wideOther.findKeywordPage(office, filter, 3, offset);
+                assertThat(wide.total()).as(label + "/좁히지 않은 기타 역할 건수").isEqualTo(expected.total());
+                assertThat(wide.rows()).as(label + "/좁히지 않은 기타 역할 쪽").isEqualTo(expected.rows());
+                assertThat(wideOther.countList(office, filter))
+                    .as(label + "/좁히지 않은 기타 역할 정확 건수")
+                    .isEqualTo(expected.total());
+                assertThat(wideOther.countListBounded(office, filter, 1))
+                    .as(label + "/좁히지 않은 기타 역할 상한 건수")
+                    .isEqualTo(Math.min(expected.total(), 2));
               }
               assertThat(sparse.countList(office, filter)).as(label).isEqualTo(expected.total());
               for (long cap : List.of(0L, 1L, expected.total() - 1, expected.total(), 10_000L)) {
