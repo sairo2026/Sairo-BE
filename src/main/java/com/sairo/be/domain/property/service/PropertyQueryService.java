@@ -87,6 +87,7 @@ public class PropertyQueryService {
 
   public long count(StaffPrincipal principal, PropertyListRequest request) {
     readRepository.useCustomPlans();
+    readRepository.limitExactCount();
     return readRepository.countList(principal.officeId(), toFilter(request));
   }
 

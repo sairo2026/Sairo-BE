@@ -270,6 +270,10 @@ public class CustomerReadRepository {
     KeywordPageProbe.useCustomPlans(jdbcClient);
   }
 
+  public void limitExactCount() {
+    KeywordPageProbe.limitExactCount(jdbcClient);
+  }
+
   public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);

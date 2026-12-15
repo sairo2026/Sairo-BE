@@ -90,8 +90,8 @@ public class PropertyReadRepository {
           priceMin,
           priceMax,
           areaMin == null && areaMax == null ? null : areaType,
-          areaMin,
-          areaMax,
+          areaMin == null ? null : areaMin.stripTrailingZeros(),
+          areaMax == null ? null : areaMax.stripTrailingZeros(),
           managingMembershipId,
           registrationStage,
           archived,
@@ -214,6 +214,10 @@ public class PropertyReadRepository {
 
   public void useCustomPlans() {
     KeywordPageProbe.useCustomPlans(jdbcClient);
+  }
+
+  public void limitExactCount() {
+    KeywordPageProbe.limitExactCount(jdbcClient);
   }
 
   public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {

@@ -1,6 +1,8 @@
 package com.sairo.be.global.support;
 
 import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import java.sql.SQLException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -14,8 +16,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * 비용이 큰 정확한 건수 계산을 사무소·조건별로 하나만 실행하고, 사무소마다 한 번에 하나, 전체로는 정해진 수까지만 계산한다. 끝난 결과는 짧게 보관해 같은 조건의 반복
- * 요청에 다시 쓰고, 자리가 없으면 요청 스레드를 오래 붙잡지 않고 429로 돌려보낸다.
+ * 비용이 큰 정확한 건수 계산을 사무소·조건별로 하나만 실행하고, 사무소의 고객·매물마다 한 번에 하나, 전체로는 정해진 수까지만 계산한다. 끝난 결과는 짧게 보관해 같은
+ * 조건의 반복 요청에 다시 쓰고, 자리가 없으면 요청 스레드를 오래 붙잡지 않고 429로 돌려보낸다.
  */
 @Component
 public class ExactCountGate {
@@ -24,7 +26,11 @@ public class ExactCountGate {
 
   record Cached(long value, long expiresAt) {}
 
+  record Lane(String scope, long officeId) {}
+
   private static final long RETRY_AFTER_SECONDS = 5;
+  private static final long CANCELED_RETRY_AFTER_SECONDS = 60;
+  private static final String QUERY_CANCELED = "57014";
   private static final int MAX_CACHED = 4_096;
 
   private final Semaphore permits;
@@ -35,7 +41,7 @@ public class ExactCountGate {
   private final LongSupplier nanoTime;
   private final ConcurrentHashMap<Key, CompletableFuture<Long>> inflight =
       new ConcurrentHashMap<>();
-  private final ConcurrentHashMap<Long, Key> officeLeaders = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<Lane, Semaphore> lanes = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<Key, Cached> results = new ConcurrentHashMap<>();
   private final AtomicInteger waiters = new AtomicInteger();
 
@@ -72,9 +78,9 @@ public class ExactCountGate {
   }
 
   public long count(Key key, LongSupplier compute) {
-    Cached cached = results.get(key);
-    if (cached != null && nanoTime.getAsLong() - cached.expiresAt() < 0) {
-      return cached.value();
+    Long cached = cached(key);
+    if (cached != null) {
+      return cached;
     }
     CompletableFuture<Long> mine = new CompletableFuture<>();
     CompletableFuture<Long> running = inflight.putIfAbsent(key, mine);
@@ -89,30 +95,61 @@ public class ExactCountGate {
   }
 
   private long lead(Key key, CompletableFuture<Long> mine, LongSupplier compute) {
-    if (officeLeaders.putIfAbsent(key.officeId(), key) != null) {
-      throw reject(mine);
+    Long cached = cached(key);
+    if (cached != null) {
+      mine.complete(cached);
+      return cached;
     }
+    Semaphore lane =
+        lanes.computeIfAbsent(
+            new Lane(key.scope(), key.officeId()), ignored -> new Semaphore(1, true));
+    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
     try {
-      if (!permits.tryAcquire(waitMillis, TimeUnit.MILLISECONDS)) {
+      if (!lane.tryAcquire(waitMillis, TimeUnit.MILLISECONDS)) {
         throw reject(mine);
       }
       try {
-        long value = compute.getAsLong();
-        remember(key, value);
-        mine.complete(value);
-        return value;
+        long remaining = Math.max(0, deadline - System.nanoTime());
+        if (!permits.tryAcquire(remaining, TimeUnit.NANOSECONDS)) {
+          throw reject(mine);
+        }
+        try {
+          long value = compute.getAsLong();
+          remember(key, value);
+          mine.complete(value);
+          return value;
+        } finally {
+          permits.release();
+        }
       } finally {
-        permits.release();
+        lane.release();
       }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw reject(mine);
-    } catch (RuntimeException | Error e) {
+    } catch (Throwable e) {
+      if (canceled(e)) {
+        BusinessException busy = BusinessException.rateLimited(CANCELED_RETRY_AFTER_SECONDS);
+        mine.completeExceptionally(busy);
+        throw busy;
+      }
       mine.completeExceptionally(e);
       throw e;
-    } finally {
-      officeLeaders.remove(key.officeId(), key);
     }
+  }
+
+  private static boolean canceled(Throwable error) {
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SQLException sql && QUERY_CANCELED.equals(sql.getSQLState())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private Long cached(Key key) {
+    Cached cached = results.get(key);
+    return cached != null && nanoTime.getAsLong() - cached.expiresAt() < 0 ? cached.value() : null;
   }
 
   private void remember(Key key, long value) {
@@ -148,6 +185,10 @@ public class ExactCountGate {
     } catch (TimeoutException e) {
       throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
     } catch (ExecutionException e) {
+      if (e.getCause() instanceof BusinessException busy
+          && busy.getErrorCode() == ErrorCode.RATE_LIMITED) {
+        throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
+      }
       if (e.getCause() instanceof RuntimeException runtime) {
         throw runtime;
       }
@@ -172,7 +213,7 @@ public class ExactCountGate {
     return waiters.get();
   }
 
-  int activeOffices() {
-    return officeLeaders.size();
+  int busyLanes() {
+    return (int) lanes.values().stream().filter(lane -> lane.availablePermits() == 0).count();
   }
 }

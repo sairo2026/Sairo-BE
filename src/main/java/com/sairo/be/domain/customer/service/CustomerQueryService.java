@@ -106,6 +106,7 @@ public class CustomerQueryService {
   public long count(StaffPrincipal principal, String keyword, String role, Boolean archived) {
     var filter = listFilter(keyword, role, archived, null);
     readRepository.useCustomPlans();
+    readRepository.limitExactCount();
     return readRepository.countList(principal.officeId(), filter);
   }
 

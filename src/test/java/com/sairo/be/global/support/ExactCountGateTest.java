@@ -48,7 +48,7 @@ class ExactCountGateTest {
       assertThat(calls).hasValue(1);
       assertThat(gate.inflightCount()).isZero();
       assertThat(gate.waiterCount()).isZero();
-      assertThat(gate.activeOffices()).isZero();
+      assertThat(gate.busyLanes()).isZero();
       assertThat(gate.availablePermits()).isEqualTo(2);
     } finally {
       pool.shutdownNow();
@@ -72,8 +72,8 @@ class ExactCountGateTest {
   }
 
   @Test
-  void 사무소마다_한_번에_한_조건만_계산하고_다른_사무소는_계속_계산한다() throws Exception {
-    var gate = gate(2, 0, 16);
+  void 사무소의_같은_영역은_한_번에_한_조건만_계산하고_다른_영역과_사무소는_계속_계산한다() throws Exception {
+    var gate = gate(3, 0, 16);
     var release = new CountDownLatch(1);
     var started = new CountDownLatch(1);
     ExecutorService pool = Executors.newSingleThreadExecutor();
@@ -85,16 +85,41 @@ class ExactCountGateTest {
                       new ExactCountGate.Key("customer", 1, "a"),
                       blocking(new AtomicInteger(), started, release, 1L)));
       assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
-      assertRateLimited(() -> gate.count(new ExactCountGate.Key("property", 1, "b"), () -> 2L));
+      assertRateLimited(() -> gate.count(new ExactCountGate.Key("customer", 1, "b"), () -> 2L));
+      assertThat(gate.count(new ExactCountGate.Key("property", 1, "b"), () -> 3L)).isEqualTo(3L);
       assertThat(gate.count(new ExactCountGate.Key("customer", 2, "a"), () -> 5L)).isEqualTo(5L);
+      assertThat(gate.busyLanes()).isEqualTo(1);
       release.countDown();
       assertThat(holder.get(5, TimeUnit.SECONDS)).isEqualTo(1L);
-      assertThat(gate.count(new ExactCountGate.Key("property", 1, "b"), () -> 2L)).isEqualTo(2L);
-      assertThat(gate.availablePermits()).isEqualTo(2);
-      assertThat(gate.activeOffices()).isZero();
+      assertThat(gate.count(new ExactCountGate.Key("customer", 1, "b"), () -> 2L)).isEqualTo(2L);
+      assertThat(gate.availablePermits()).isEqualTo(3);
+      assertThat(gate.busyLanes()).isZero();
     } finally {
       pool.shutdownNow();
     }
+  }
+
+  @Test
+  void 실행_시간_상한으로_취소된_계산은_429로_응답하고_다음_요청은_다시_계산한다() {
+    var gate = gate(2, 30_000, 16);
+    var key = new ExactCountGate.Key("customer", 1, "검색");
+    assertThatThrownBy(
+            () ->
+                gate.count(
+                    key,
+                    () -> {
+                      throw new org.springframework.dao.QueryTimeoutException(
+                          "취소", new java.sql.SQLException("canceling statement", "57014"));
+                    }))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> {
+              assertThat(e.getErrorCode()).isEqualTo(ErrorCode.RATE_LIMITED);
+              assertThat(e.getDetails()).containsEntry("retryAfterSeconds", 60L);
+            });
+    assertThat(gate.count(key, () -> 6L)).isEqualTo(6L);
+    assertThat(gate.availablePermits()).isEqualTo(2);
+    assertThat(gate.busyLanes()).isZero();
   }
 
   @Test
@@ -112,7 +137,7 @@ class ExactCountGateTest {
                       blocking(new AtomicInteger(), started, release, 1L)));
       assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
       assertRateLimited(() -> gate.count(new ExactCountGate.Key("property", 2, "b"), () -> 2L));
-      assertThat(gate.activeOffices()).isEqualTo(1);
+      assertThat(gate.busyLanes()).isEqualTo(1);
       release.countDown();
       assertThat(holder.get(5, TimeUnit.SECONDS)).isEqualTo(1L);
       assertThat(gate.count(new ExactCountGate.Key("property", 2, "b"), () -> 2L)).isEqualTo(2L);
@@ -174,7 +199,7 @@ class ExactCountGateTest {
           .hasCauseInstanceOf(IllegalStateException.class);
       assertThat(gate.count(key, () -> 5L)).isEqualTo(5L);
       assertThat(gate.availablePermits()).isEqualTo(2);
-      assertThat(gate.activeOffices()).isZero();
+      assertThat(gate.busyLanes()).isZero();
     } finally {
       pool.shutdownNow();
     }
