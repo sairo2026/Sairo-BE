@@ -36,7 +36,7 @@ public class CustomerCountService {
             "customer",
             principal.officeId(),
             new Criteria(filter.keyword(), filter.role(), filter.archived()));
-    return BoundedCount.exact(gate.count(key, () -> exact(principal, criteria)));
+    return BoundedCount.exact(gate.countWithTime(key, () -> exact(principal, criteria)));
   }
 
   private long exact(StaffPrincipal principal, Criteria criteria) {

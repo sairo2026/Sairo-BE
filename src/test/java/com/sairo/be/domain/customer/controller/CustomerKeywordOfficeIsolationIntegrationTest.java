@@ -64,6 +64,7 @@ class CustomerKeywordOfficeIsolationIntegrationTest extends CustomerIntegrationT
         .containsExactly(own);
     assertThat(customerIds(postSlice(keyword, cookie))).as(keyword).containsExactly(own);
     assertThat(count(keyword, "", cookie).get("totalElements").asLong()).as(keyword).isEqualTo(1);
+    assertThat(count(keyword, "", cookie).get("countedAt").isNull()).as(keyword).isFalse();
     assertThat(count(keyword, ",\"limit\":10000", cookie).get("totalElements").asLong())
         .as(keyword)
         .isEqualTo(1);

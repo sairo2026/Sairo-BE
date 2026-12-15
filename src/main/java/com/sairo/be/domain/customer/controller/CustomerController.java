@@ -19,6 +19,7 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
+import com.sairo.be.global.support.TimeRules;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -26,6 +27,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import java.time.OffsetDateTime;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -112,7 +114,9 @@ public class CustomerController {
 
   public record CustomerCountResponse(
       @Schema(description = "일치 건수. capped이면 limit과 같고 실제 일치 건수는 이보다 많다.") long totalElements,
-      @Schema(description = "limit을 보낸 요청에서 일치 건수가 limit을 넘었는지 여부") boolean capped) {}
+      @Schema(description = "limit을 보낸 요청에서 일치 건수가 limit을 넘었는지 여부") boolean capped,
+      @Schema(description = "이 건수를 실제로 센 시각. 같은 조건의 정확 건수를 다시 쓴 경우 처음 계산한 시각이다")
+          OffsetDateTime countedAt) {}
 
   @Operation(summary = "요청 본문을 사용한 고객 목록과 다음 페이지 유무 조회")
   @PostMapping("/slice")
@@ -149,7 +153,8 @@ public class CustomerController {
       summary = "요청 본문을 사용한 고객 목록 전체 건수 조회",
       description =
           "limit이 없으면 정확한 건수를 센다. limit이 있으면 그 수를 넘는지까지만 세어 capped로 알려 준다."
-              + " 검색·필터가 있는 정확 건수는 같은 사무소의 같은 조건을 한 번만 계산하고 결과를 최대 30초 다시 쓴다."
+              + " 검색·필터가 있는 정확 건수는 같은 사무소의 같은 조건을 한 번만 계산하고 결과를 최대 30초 다시 쓰며,"
+              + " 다시 쓴 결과의 countedAt은 처음 계산한 시각이다."
               + " 사무소마다 한 번에 한 조건만 계산하며 자리가 없으면 Retry-After와 함께 429로 응답한다.")
   @PostMapping("/count")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
@@ -164,7 +169,9 @@ public class CustomerController {
             request.limit());
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
-        .body(new CustomerCountResponse(count.total(), count.capped()));
+        .body(
+            new CustomerCountResponse(
+                count.total(), count.capped(), TimeRules.toDisplayOffset(count.countedAt())));
   }
 
   @Operation(

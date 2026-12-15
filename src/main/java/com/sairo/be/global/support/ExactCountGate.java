@@ -3,6 +3,7 @@ package com.sairo.be.global.support;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -11,20 +12,23 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * 비용이 큰 정확한 건수 계산을 사무소·조건별로 하나만 실행하고, 사무소의 고객·매물마다 한 번에 하나, 전체로는 정해진 수까지만 계산한다. 끝난 결과는 짧게 보관해 같은
- * 조건의 반복 요청에 다시 쓰고, 자리가 없으면 요청 스레드를 오래 붙잡지 않고 429로 돌려보낸다.
+ * 비용이 큰 정확한 건수 계산을 사무소·조건별로 하나만 실행하고, 사무소의 고객·매물마다 한 번에 하나, 전체로는 정해진 수까지만 계산한다. 끝난 결과는 계산 시각과 함께 짧게
+ * 보관해 같은 조건의 반복 요청에 다시 쓰고, 자리가 없으면 요청 스레드를 오래 붙잡지 않고 429로 돌려보낸다.
  */
 @Component
 public class ExactCountGate {
 
   public record Key(String scope, long officeId, Object criteria) {}
 
-  record Cached(long value, long expiresAt) {}
+  public record Counted(long value, Instant countedAt) {}
+
+  record Cached(Counted counted, long expiresAt) {}
 
   record Lane(String scope, long officeId) {}
 
@@ -39,7 +43,8 @@ public class ExactCountGate {
   private final long cacheNanos;
   private final int maxWaiters;
   private final LongSupplier nanoTime;
-  private final ConcurrentHashMap<Key, CompletableFuture<Long>> inflight =
+  private final Supplier<Instant> wallClock;
+  private final ConcurrentHashMap<Key, CompletableFuture<Counted>> inflight =
       new ConcurrentHashMap<>();
   private final ConcurrentHashMap<Lane, Semaphore> lanes = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<Key, Cached> results = new ConcurrentHashMap<>();
@@ -63,6 +68,17 @@ public class ExactCountGate {
       long cacheMillis,
       int maxWaiters,
       LongSupplier nanoTime) {
+    this(concurrency, waitMillis, followMillis, cacheMillis, maxWaiters, nanoTime, Instant::now);
+  }
+
+  ExactCountGate(
+      int concurrency,
+      long waitMillis,
+      long followMillis,
+      long cacheMillis,
+      int maxWaiters,
+      LongSupplier nanoTime,
+      Supplier<Instant> wallClock) {
     if (concurrency < 1
         || waitMillis < 1
         || followMillis < 1
@@ -76,16 +92,21 @@ public class ExactCountGate {
     this.cacheNanos = TimeUnit.MILLISECONDS.toNanos(cacheMillis);
     this.maxWaiters = maxWaiters;
     this.nanoTime = nanoTime;
+    this.wallClock = wallClock;
   }
 
   public long count(Key key, LongSupplier compute) {
-    Long cached = cached(key);
+    return countWithTime(key, compute).value();
+  }
+
+  public Counted countWithTime(Key key, LongSupplier compute) {
+    Counted cached = cached(key);
     if (cached != null) {
       return cached;
     }
     rejectRecentlyCanceled(key);
-    CompletableFuture<Long> mine = new CompletableFuture<>();
-    CompletableFuture<Long> running = inflight.putIfAbsent(key, mine);
+    CompletableFuture<Counted> mine = new CompletableFuture<>();
+    CompletableFuture<Counted> running = inflight.putIfAbsent(key, mine);
     if (running != null) {
       return follow(running);
     }
@@ -96,8 +117,8 @@ public class ExactCountGate {
     }
   }
 
-  private long lead(Key key, CompletableFuture<Long> mine, LongSupplier compute) {
-    Long cached = cached(key);
+  private Counted lead(Key key, CompletableFuture<Counted> mine, LongSupplier compute) {
+    Counted cached = cached(key);
     if (cached != null) {
       mine.complete(cached);
       return cached;
@@ -116,7 +137,7 @@ public class ExactCountGate {
           throw reject(mine);
         }
         try {
-          long value = compute.getAsLong();
+          Counted value = new Counted(compute.getAsLong(), wallClock.get());
           remember(key, value);
           mine.complete(value);
           return value;
@@ -186,12 +207,14 @@ public class ExactCountGate {
     return false;
   }
 
-  private Long cached(Key key) {
+  private Counted cached(Key key) {
     Cached cached = results.get(key);
-    return cached != null && nanoTime.getAsLong() - cached.expiresAt() < 0 ? cached.value() : null;
+    return cached != null && nanoTime.getAsLong() - cached.expiresAt() < 0
+        ? cached.counted()
+        : null;
   }
 
-  private void remember(Key key, long value) {
+  private void remember(Key key, Counted value) {
     if (cacheNanos == 0) {
       return;
     }
@@ -205,13 +228,13 @@ public class ExactCountGate {
     results.put(key, new Cached(value, now + cacheNanos));
   }
 
-  private static BusinessException reject(CompletableFuture<Long> mine) {
+  private static BusinessException reject(CompletableFuture<Counted> mine) {
     BusinessException busy = BusinessException.rateLimited(RETRY_AFTER_SECONDS);
     mine.completeExceptionally(busy);
     return busy;
   }
 
-  private long follow(CompletableFuture<Long> running) {
+  private Counted follow(CompletableFuture<Counted> running) {
     if (waiters.incrementAndGet() > maxWaiters) {
       waiters.decrementAndGet();
       throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);

@@ -56,6 +56,25 @@ class ExactCountGateTest {
   }
 
   @Test
+  void 다시_쓴_결과는_처음_계산한_시각을_그대로_알린다() {
+    var wall = new AtomicLong(1_000);
+    var gate =
+        new ExactCountGate(
+            2, 50, 5_000, 30_000, 16, now::get, () -> java.time.Instant.ofEpochSecond(wall.get()));
+    var key = new ExactCountGate.Key("customer", 1, "검색");
+    var first = gate.countWithTime(key, () -> 3L);
+    wall.addAndGet(20);
+    now.addAndGet(TimeUnit.SECONDS.toNanos(20));
+    var reused = gate.countWithTime(key, () -> 4L);
+    assertThat(reused).isEqualTo(first);
+    assertThat(reused.countedAt()).isEqualTo(java.time.Instant.ofEpochSecond(1_000));
+    now.addAndGet(TimeUnit.SECONDS.toNanos(10));
+    var fresh = gate.countWithTime(key, () -> 4L);
+    assertThat(fresh.value()).isEqualTo(4L);
+    assertThat(fresh.countedAt()).isEqualTo(java.time.Instant.ofEpochSecond(1_020));
+  }
+
+  @Test
   void 끝난_결과는_보관_시간_동안만_다시_쓰고_다른_사무소와_나누지_않는다() {
     var gate = gate(2, 30_000, 16);
     var calls = new AtomicInteger();
