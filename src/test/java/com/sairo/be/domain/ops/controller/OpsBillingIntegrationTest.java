@@ -153,7 +153,18 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
   void 새_엔드포인트는_세션이_없으면_401이고_결제담당이_아니면_403이다() throws Exception {
     Cookie support = sessionOf(operator("김지원", OperatorRole.SUPPORT));
     for (String path :
-        new String[] {INVOICES, INVOICES + "/1", REFUNDS, REFUNDS + "/1", RECON, TAX}) {
+        new String[] {
+          INVOICES,
+          INVOICES + "/1",
+          REFUNDS,
+          REFUNDS + "/1",
+          RECON,
+          TAX,
+          REFUNDS + "/1/legal-withdrawal",
+          REFUNDS + "/1/legal-withdrawal/originals",
+          REFUNDS + "/1/legal-withdrawal/originals/retention-schedules",
+          REFUNDS + "/1/legal-withdrawal/originals/1"
+        }) {
       assertError(mockMvc.perform(get(path)), ErrorCode.UNAUTHENTICATED);
       assertError(mockMvc.perform(get(path).cookie(support)), ErrorCode.FORBIDDEN);
     }
@@ -163,6 +174,7 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
           REFUNDS + "/1/execute",
           REFUNDS + "/1/legal-withdrawal/assignment",
           REFUNDS + "/1/legal-withdrawal/evidence",
+          REFUNDS + "/1/legal-withdrawal/originals",
           RECON + "/1/resolve",
           INVOICES + "/1/tax-documents",
           TAX + "/1/amend"
@@ -172,6 +184,11 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
     }
     assertError(
         mockMvc.perform(get(INVOICES).cookie(memberSession(owner))), ErrorCode.UNAUTHENTICATED);
+    assertError(
+        mockMvc.perform(
+            get(REFUNDS + "/1/legal-withdrawal/originals/retention-schedules")
+                .cookie(memberSession(owner))),
+        ErrorCode.UNAUTHENTICATED);
   }
 
   @Test
