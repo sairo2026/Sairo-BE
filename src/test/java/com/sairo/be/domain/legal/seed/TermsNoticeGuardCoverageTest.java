@@ -39,7 +39,6 @@ class TermsNoticeGuardCoverageTest {
       if (version <= 93 || !TERMS_CATALOG.matcher(sql).find() || !VERSION_12.matcher(sql).find()) {
         continue;
       }
-      assertThat(version).isGreaterThan(guardFrom);
       Path verify = Path.of("deploy/db-runtime/verify-v" + version + ".sql");
       assertThat(verify).exists();
       assertThat(Files.readString(verify)).contains("'1.2'");

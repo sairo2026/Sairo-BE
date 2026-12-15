@@ -2887,6 +2887,21 @@ class DeployScriptTests(unittest.TestCase):
         self.assertTrue((self.stub / "migrated").is_file())
         self.assertEqual(self.read("minimum-runtime-schema"), "94")
 
+    def test_upgrade_from_below_v93_into_later_schema_waits_for_guarded_slots(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("100\n", encoding="utf-8")
+        (self.stub / f"runtime-schema-{OLD_TAG}").write_text("80\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("80\n", encoding="utf-8")
+        (self.stub / "running-api").touch()
+
+        blocked = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+        self.assertEqual(blocked.returncode, 1, blocked.stderr)
+        self.assertIn("every existing API slot needs the terms 1.2 notice guard", blocked.stderr)
+        self.assertFalse((self.stub / "migrated").exists())
+
     def test_every_later_upgrade_still_waits_for_guarded_slots(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
