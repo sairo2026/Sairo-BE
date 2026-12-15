@@ -16,7 +16,7 @@ LABEL agency.sairo.purchase-consent-rule="reconsent-aware"
 LABEL agency.sairo.launch-access-gate="v1"
 LABEL agency.sairo.db-runtime-split="v1"
 LABEL agency.sairo.tos-1-2-notice-guard="true"
-LABEL agency.sairo.runtime-schema-through="99"
+LABEL agency.sairo.runtime-schema-through="100"
 # This container starts Java directly; the base image's Pebble supervisor is unused.
 # Build Java's truststore from the system roots so retired roots are removed from both.
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
