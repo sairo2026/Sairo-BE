@@ -1136,7 +1136,10 @@ class ScalePerformanceTest {
                   List.of("tail", "가상고객 12", "", "11"),
                   List.of("few", "가상고객 19999", "", "0"),
                   List.of("name", "가상고객 12", ",\"sort\":\"name,asc\"", "0"),
-                  List.of("broad", "가상고객 1", "", "0"))) {
+                  List.of("broad", "가상고객 1", "", "0"),
+                  List.of("phone", "000-0001-0100", "", "0"),
+                  List.of("digit1", "가상고객 7", "", "0"),
+                  List.of("digits3", "123", "", "0"))) {
             measure(
                 new Api(
                     "mixed.large.customer.slice.other." + otherCase.get(0),
@@ -1173,6 +1176,18 @@ class ScalePerformanceTest {
                   "LIST",
                   200,
                   i -> as("/api/customers", ownerLarge).param("keyword", "가상고객 12")));
+          for (var keywordCase :
+              List.of(
+                  List.of("phone", "000-0001-0100"),
+                  List.of("digit1", "가상고객 7"),
+                  List.of("digits3", "123"))) {
+            measure(
+                new Api(
+                    "mixed.large.customer.keyword-" + keywordCase.get(0),
+                    "LIST",
+                    200,
+                    i -> as("/api/customers", ownerLarge).param("keyword", keywordCase.get(1))));
+          }
           measure(
               new Api(
                   "mixed.large.customer.broad",
