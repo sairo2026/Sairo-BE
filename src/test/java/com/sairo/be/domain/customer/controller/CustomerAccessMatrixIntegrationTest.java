@@ -252,6 +252,49 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 다른_사무소_고객의_희망조건은_만들거나_바꾸거나_후보를_볼_수_없고_행도_그대로다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Ids ids = fixture(cookieOf(owner), owner.membership().getId(), owner.office().getId());
+    Cookie foreign = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String snapshot =
+        "SELECT count(*) || ':' || coalesce(max(rent_max)::text, '-') || ':'"
+            + " || string_agg(id::text, ',' ORDER BY id)"
+            + " FROM customer_demand_condition WHERE customer_id = ?";
+    String before = jdbcTemplate.queryForObject(snapshot, String.class, ids.customer());
+    Long version =
+        jdbcTemplate.queryForObject(
+            "SELECT version FROM customer WHERE id = ?", Long.class, ids.customer());
+
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/customers/" + ids.customer() + "/demand-conditions",
+                "{\"dealType\":\"SALE\"}",
+                foreign))
+        .andExpect(status().isNotFound());
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/demand-conditions/" + ids.condition(),
+                "{\"rentMax\":1}",
+                foreign,
+                version == null ? 1 : version))
+        .andExpect(status().isNotFound());
+    mockMvc
+        .perform(
+            authedGet(
+                "/api/demand-conditions/" + ids.condition() + "/candidate-properties", foreign))
+        .andExpect(status().isNotFound());
+
+    assertThat(jdbcTemplate.queryForObject(snapshot, String.class, ids.customer()))
+        .isEqualTo(before);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT version FROM customer WHERE id = ?", Long.class, ids.customer()))
+        .isEqualTo(version);
+  }
+
+  @Test
   void 대표와_소속공인중개사는_고객_엔드포인트를_호출할_수_있다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Ids ids = fixture(cookieOf(owner), owner.membership().getId(), owner.office().getId());
