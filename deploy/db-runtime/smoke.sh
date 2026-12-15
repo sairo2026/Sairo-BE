@@ -251,6 +251,41 @@ issued=$(sql sairo_operator_runtime isolated-operator -c "
 [[ $issued == t ]]
 echo "SQL_PASS V52 shared readback and no billing side effects"
 
+role_relation_migration=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
+if [[ $role_relation_migration == 1 ]]; then
+    read -r probe_office probe_membership < <(migrator -F ' ' -c "
+        SELECT office_id, id FROM public.office_membership ORDER BY id LIMIT 1")
+    probe_customer=$(sql sairo_member_runtime isolated-member -c "
+        INSERT INTO public.customer (office_id, name, managing_membership_id, data_source,
+            data_purpose, retention_until)
+        VALUES ($probe_office, 'boundary role probe', $probe_membership, 'boundary', 'boundary',
+            current_date + 30) RETURNING id" | head -n 1)
+    role_relation() {
+        migrator -c "SELECT has_role_relation FROM public.customer WHERE id = $probe_customer"
+    }
+    [[ $(role_relation) == f ]]
+    probe_condition=$(sql sairo_member_runtime isolated-member -c "
+        INSERT INTO public.customer_demand_condition (customer_id, deal_type)
+        VALUES ($probe_customer, 'SALE') RETURNING id" | head -n 1)
+    [[ $(role_relation) == t ]]
+    sql sairo_operator_runtime isolated-operator -c \
+        "DELETE FROM public.customer_demand_condition WHERE id = $probe_condition" >/dev/null
+    [[ $(role_relation) == f ]]
+    [[ $(migrator < "$workdir/verify-v101.sql") == t ]]
+    echo "SQL_PASS V101 role relation follows member and operator runtime writes"
+    migrator < "$workdir/rollback-v101.sql"
+    [[ $(migrator -c "
+        SELECT count(*) FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'customer'
+          AND column_name = 'has_role_relation'") == 0 ]]
+    { echo 'BEGIN;'; cat "$workdir/../../src/main/resources/db/migration/V101__track_customer_role_relation.sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v101.sql") == t ]]
+    echo "ROLLBACK_PASS V101 rollback removes the column and reapplying restores verified values"
+else
+    echo "SQL_SKIP V101 is not present in this image"
+fi
+
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
         -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_restore -U boundary_admin "$@"

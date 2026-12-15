@@ -43,10 +43,9 @@ public class CustomerReadRepository {
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
 
   private static final String MERGED_ROLE_ROOTS =
-      ", merged_role_roots AS MATERIALIZED (SELECT DISTINCT cl.root_id FROM closure cl WHERE"
-          + " cl.member_id <> cl.root_id AND (EXISTS (SELECT 1 FROM customer_demand_condition d"
-          + " WHERE d.customer_id = cl.member_id) OR EXISTS (SELECT 1 FROM property_owner_occupant"
-          + " oo WHERE oo.customer_id = cl.member_id AND oo.role IN ('OWNER', 'OCCUPANT')))) ";
+      ", merged_role_roots AS MATERIALIZED (SELECT DISTINCT cl.root_id FROM closure cl JOIN"
+          + " customer rm ON rm.id = cl.member_id WHERE cl.member_id <> cl.root_id AND"
+          + " rm.has_role_relation) ";
 
   private final JdbcClient jdbcClient;
   private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
@@ -538,11 +537,7 @@ public class CustomerReadRepository {
       case "OCCUPANT" -> " AND " + occupant;
       default ->
           """
-           AND NOT EXISTS (
-               SELECT 1 FROM customer_demand_condition d WHERE d.customer_id = c.id)
-           AND NOT EXISTS (
-               SELECT 1 FROM property_owner_occupant oo WHERE oo.customer_id = c.id
-                 AND oo.role IN ('OWNER', 'OCCUPANT'))
+           AND NOT c.has_role_relation
            AND c.id NOT IN (SELECT root_id FROM merged_role_roots)
           """;
     };
