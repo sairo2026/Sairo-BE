@@ -516,10 +516,15 @@ class OfficeMemberIntegrationTest extends OpsIntegrationTestBase {
       assertError(
           post("/api/owner-transfers/" + id + "/reject", "{\"reason\":\"침범\"}", foreign),
           ErrorCode.RESOURCE_NOT_FOUND);
-      assertError(
-          post("/api/owner-transfers/" + id + "/withdraw", "", foreign),
-          ErrorCode.RESOURCE_NOT_FOUND);
     }
+    assertError(
+        post("/api/owner-transfers/" + id + "/withdraw", "", cookieOf(otherOwner)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        post("/api/owner-transfers/" + id + "/withdraw", "", cookieOf(otherAgent)),
+        ErrorCode.FORBIDDEN);
+    assertError(
+        post("/api/owner-transfers/99999/withdraw", "", cookieOf(otherAgent)), ErrorCode.FORBIDDEN);
 
     assertThat(jdbcTemplate.queryForObject(snapshot, String.class, id)).isEqualTo(before);
     assertThat(transferStatus(id)).isEqualTo("PENDING");
