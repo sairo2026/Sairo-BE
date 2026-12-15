@@ -45,7 +45,9 @@ public class CustomerReadRepository {
   private static final String MERGED_ROLE_ROOTS =
       ", merged_role_roots AS MATERIALIZED (SELECT DISTINCT cl.root_id FROM closure cl JOIN"
           + " customer rm ON rm.id = cl.member_id WHERE cl.member_id <> cl.root_id AND"
-          + " rm.has_role_relation) ";
+          + " rm.has_role_relation), office_merged AS MATERIALIZED (SELECT l.merged_customer_id"
+          + " FROM customer_merge_log l JOIN customer mc ON mc.id = l.merged_customer_id WHERE"
+          + " mc.office_id = :officeId) ";
 
   private final JdbcClient jdbcClient;
   private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
@@ -62,11 +64,16 @@ public class CustomerReadRepository {
     this.materializedPageLimit = materializedPageLimit;
   }
 
-  private static String closureWith(ListFilter filter) {
+  private static boolean otherRole(ListFilter filter) {
     String role = filter.role();
-    boolean otherRole =
-        role != null && !role.equals("DEMAND") && !role.equals("OWNER") && !role.equals("OCCUPANT");
-    return otherRole ? MERGE_CLOSURE + MERGED_ROLE_ROOTS : MERGE_CLOSURE;
+    return role != null
+        && !role.equals("DEMAND")
+        && !role.equals("OWNER")
+        && !role.equals("OCCUPANT");
+  }
+
+  private static String closureWith(ListFilter filter) {
+    return otherRole(filter) ? MERGE_CLOSURE + MERGED_ROLE_ROOTS : MERGE_CLOSURE;
   }
 
   public record ListFilter(String keyword, String role, boolean archived, ListSort sort) {}
@@ -446,8 +453,13 @@ public class CustomerReadRepository {
   }
 
   private String baseWhere(ListFilter filter) {
-    return " WHERE c.office_id = :officeId AND NOT EXISTS (SELECT 1 FROM customer_merge_log l"
-        + " WHERE l.merged_customer_id = c.id)"
+    String notMerged =
+        otherRole(filter)
+            ? " AND c.id NOT IN (SELECT merged_customer_id FROM office_merged)"
+            : " AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id ="
+                + " c.id)";
+    return " WHERE c.office_id = :officeId"
+        + notMerged
         + (filter.archived() ? " AND c.deleted_at IS NOT NULL" : " AND c.deleted_at IS NULL");
   }
 
