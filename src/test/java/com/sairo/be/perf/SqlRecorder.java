@@ -148,20 +148,39 @@ public final class SqlRecorder {
 
   public static List<String> explain(DataSource dataSource, Stat stat) {
     List<String> lines = new ArrayList<>();
-    try (Connection connection = dataSource.getConnection();
-        PreparedStatement ps =
-            connection.prepareStatement("EXPLAIN (ANALYZE, BUFFERS) " + stat.sql)) {
-      for (ParamCall call : stat.slowestParams) {
-        call.method().invoke(ps, call.args());
-      }
-      try (ResultSet rs = ps.executeQuery()) {
-        while (rs.next()) {
-          lines.add(rs.getString(1));
+    if (runExplain(dataSource, stat, "EXPLAIN (ANALYZE, BUFFERS) ", lines)) {
+      return lines;
+    }
+    lines.add("-- 실측 없이 계획만 남긴다");
+    runExplain(dataSource, stat, "EXPLAIN ", lines);
+    return lines;
+  }
+
+  private static boolean runExplain(
+      DataSource dataSource, Stat stat, String prefix, List<String> lines) {
+    try (Connection connection = dataSource.getConnection()) {
+      boolean autoCommit = connection.getAutoCommit();
+      connection.setAutoCommit(false);
+      try (PreparedStatement timeout =
+              connection.prepareStatement("SET LOCAL statement_timeout = '120s'");
+          PreparedStatement ps = connection.prepareStatement(prefix + stat.sql)) {
+        timeout.execute();
+        for (ParamCall call : stat.slowestParams) {
+          call.method().invoke(ps, call.args());
         }
+        try (ResultSet rs = ps.executeQuery()) {
+          while (rs.next()) {
+            lines.add(rs.getString(1));
+          }
+        }
+        return true;
+      } finally {
+        connection.rollback();
+        connection.setAutoCommit(autoCommit);
       }
     } catch (Exception e) {
       lines.add("EXPLAIN 실패: " + e.getClass().getSimpleName() + " " + e.getMessage());
+      return false;
     }
-    return lines;
   }
 }
