@@ -2,6 +2,7 @@ package com.sairo.be.perf;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
@@ -12,6 +13,7 @@ import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.PublicLinkTokenGenerator;
+import com.sairo.be.global.web.TraceIdFilter;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.SessionTestSupport;
 import com.sairo.be.support.SpreadsheetFixtures;
@@ -769,7 +771,15 @@ class ScalePerformanceTest {
   }
 
   private record MixedSample(
-      String kind, String segment, int status, long startedNanos, double milliseconds) {}
+      String kind,
+      String segment,
+      int status,
+      long startedNanos,
+      double milliseconds,
+      String route,
+      String failure) {}
+
+  private record MixedResult(int status, String traceId) {}
 
   private record MixedImportTiming(
       long startedNanos, long finishedNanos, Map<String, long[]> stages) {}
@@ -785,33 +795,83 @@ class ScalePerformanceTest {
         "mixedActiveUsers",
         () -> {
           int actions = Math.max(10, ITERATIONS);
+          boolean businessMix = Boolean.parseBoolean(env("PERF_BUSINESS_MIX", "false"));
           var offices =
               jdbc.queryForList(
-                  "SELECT s.kind, m.office_id, m.id, m.user_id FROM perf_seed_office s JOIN"
+                  "SELECT s.kind, m.office_id, m.id, m.user_id, m.role FROM perf_seed_office s JOIN"
                       + " office_membership m ON m.id = s.first_member_id ORDER BY s.office_id");
           var large =
               offices.stream().filter(m -> "LARGE".equals(m.get("kind"))).findFirst().orElseThrow();
           var other = offices.stream().filter(m -> "MID".equals(m.get("kind"))).toList();
+          var businessMembers =
+              businessMix
+                  ? jdbc.queryForList(
+                      """
+                      SELECT s.kind, m.office_id, m.id, m.user_id, m.role
+                      FROM perf_seed_office s JOIN office_membership m ON m.office_id=s.office_id
+                      WHERE m.status='APPROVED' AND m.role IN ('OWNER','AGENT')
+                      ORDER BY m.id
+                      LIMIT ?
+                      """,
+                      users)
+                  : List.<Map<String, Object>>of();
+          if (businessMix
+              && (businessMembers.stream().map(row -> row.get("user_id")).distinct().count()
+                      != users
+                  || businessMembers.stream().map(row -> row.get("office_id")).distinct().count()
+                      < 3)) {
+            throw new IllegalArgumentException("서로 다른 회원과 최소 세 사무소의 성능 시험 데이터가 필요합니다.");
+          }
           SessionTestSupport sessions = new SessionTestSupport(sessionRepository);
           List<Cookie> cookies = new ArrayList<>();
+          List<Map<String, Object>> actors = new ArrayList<>();
+          long[] updateCustomers = new long[users];
+          long[] updateVersions = new long[users];
           for (int i = 0; i < users; i++) {
-            var office = i % 5 == 0 ? large : other.get(i % other.size());
+            var office =
+                businessMix
+                    ? businessMembers.get(i)
+                    : i % 5 == 0 ? large : other.get(i % other.size());
+            long memberId = ((Number) office.get("id")).longValue();
+            long officeId = ((Number) office.get("office_id")).longValue();
+            actors.add(office);
             cookies.add(
                 cookie(
                     sessions,
                     ((Number) office.get("user_id")).longValue(),
-                    ((Number) office.get("id")).longValue(),
-                    ((Number) office.get("office_id")).longValue(),
-                    StaffRole.OWNER));
+                    memberId,
+                    officeId,
+                    StaffRole.valueOf(office.get("role").toString())));
+            if (businessMix) {
+              updateCustomers[i] =
+                  jdbc.queryForObject(
+                      """
+                      INSERT INTO customer (office_id, name, managing_membership_id, data_source,
+                          data_purpose, processing_basis, retention_until)
+                      VALUES (?, '수정 시험 고객', ?, '합성 계측', '성능 시험', 'CONSENT', current_date + 365)
+                      RETURNING id
+                      """,
+                      Long.class,
+                      officeId,
+                      memberId);
+              updateVersions[i] = 1;
+            }
           }
 
           PerfReport.section("활성 사용자 혼합 부하");
           PerfReport.line(
               "- 독립 세션 "
                   + users
-                  + "개, 대형 사무소 점유 20%, 세션당 "
+                  + "개, 고유 계정 "
+                  + actors.stream().map(row -> row.get("user_id")).distinct().count()
+                  + "개, 사무소 "
+                  + actors.stream().map(row -> row.get("office_id")).distinct().count()
+                  + "곳, 세션당 "
                   + actions
-                  + "회, 동작 후 대기 2.2~3.8초. 목록 50%, 검색 30%, 홈 10%, 고객 등록 10%.");
+                  + "회, 동작 후 대기 2.2~3.8초. "
+                  + (businessMix
+                      ? "목록·검색·홈·계약·방문 조회·고객 등록 및 수정."
+                      : "목록 50%, 검색 30%, 홈 10%, 고객 등록 10%."));
           boolean realHttp = Boolean.parseBoolean(env("PERF_MIXED_HTTP", "false"));
           PerfReport.line(
               realHttp
@@ -834,13 +894,24 @@ class ScalePerformanceTest {
               250,
               TimeUnit.MILLISECONDS);
           boolean withImport = Boolean.parseBoolean(env("PERF_MIXED_IMPORT", "false"));
+          int postImportActions = intEnv("PERF_MIXED_POST_IMPORT_ACTIONS", 0);
+          int totalActions = actions + postImportActions;
+          if (postImportActions > 0 && !withImport) {
+            throw new IllegalArgumentException(
+                "Trailing mixed requests require the CSV import trial.");
+          }
+          if (postImportActions > 0) {
+            PerfReport.line("- 반입 완료 뒤 같은 세션당 혼합 요청 " + postImportActions + "회 추가.");
+          }
           long beganEpochMillis = System.currentTimeMillis();
           long began = System.nanoTime();
           long requestNanos;
           List<MixedSample> samples = new ArrayList<>();
           MixedImportTiming importTiming = null;
           ExecutorService workers = Executors.newFixedThreadPool(users + (withImport ? 1 : 0));
-          try {
+          var dbTiming = SqlRecorder.beginMixedTiming();
+          try (dbTiming;
+              var failures = new MixedFailureRecorder()) {
             Future<MixedImportTiming> importResult =
                 withImport
                     ? workers.submit(
@@ -860,18 +931,35 @@ class ScalePerformanceTest {
             List<Future<List<MixedSample>>> futures = new ArrayList<>();
             for (int i = 0; i < users; i++) {
               int user = i;
-              var office = i % 5 == 0 ? large : other.get(i % other.size());
+              var office = actors.get(i);
               long memberId = ((Number) office.get("id")).longValue();
               futures.add(
                   workers.submit(
                       () -> {
                         List<MixedSample> own = new ArrayList<>();
                         Thread.sleep(user * 30L);
-                        for (int n = 0; n < actions; n++) {
-                          own.add(
+                        for (int n = 0; n < totalActions; n++) {
+                          if (n == actions && importResult != null) {
+                            int batches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
+                            importResult.get(3L * batches, TimeUnit.MINUTES);
+                            Thread.sleep(user * 30L);
+                          }
+                          MixedSample sample =
                               mixedRequest(
-                                  cookies.get(user), memberId, user, n, user % 5 == 0, realHttp));
-                          if (n + 1 < actions) {
+                                  cookies.get(user),
+                                  memberId,
+                                  user,
+                                  n,
+                                  "LARGE".equals(office.get("kind")),
+                                  realHttp,
+                                  failures,
+                                  updateCustomers[user],
+                                  updateVersions[user]);
+                          own.add(sample);
+                          if (sample.kind().equals("수정") && mixedSucceeded(sample)) {
+                            updateVersions[user]++;
+                          }
+                          if (n + 1 < totalActions) {
                             Thread.sleep(2200L + (user * 97L + n * 193L) % 1600L);
                           }
                         }
@@ -879,7 +967,7 @@ class ScalePerformanceTest {
                       }));
             }
             for (var future : futures) {
-              samples.addAll(future.get(6, java.util.concurrent.TimeUnit.MINUTES));
+              samples.addAll(future.get(postImportActions == 0 ? 6 : 12, TimeUnit.MINUTES));
             }
             requestNanos = System.nanoTime() - began;
             pgStatStatementsDump("post-import-remainder");
@@ -890,8 +978,8 @@ class ScalePerformanceTest {
                   (importTiming.finishedNanos() - importTiming.startedNanos()) / 1e9;
               PerfReport.line(
                   String.format(
-                      "- 대형 사무소 격리 CSV %d행, %d개 반입 완료. 준비 포함 %.1f초, 혼합 HTTP 시작 %d밀리초 뒤 실행. 다른 사무소 HTTP는 동시"
-                          + " 측정.",
+                      "- 대형 사무소 격리 CSV %d행, %d개 반입 완료. 준비 포함 %.1f초, 혼합 HTTP 시작 %d밀리초 뒤 실행. 다른 사무소"
+                          + " HTTP는 동시 측정.",
                       IMPORT_ROWS, batches, importSeconds, intEnv("PERF_IMPORT_DELAY_MS", 3000)));
             }
           } finally {
@@ -900,6 +988,40 @@ class ScalePerformanceTest {
           }
 
           writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
+          writeMixedDiagnostics(samples, dbTiming, activePeak.get(), pendingPeak.get());
+          if (postImportActions > 0) {
+            long finished = importTiming.finishedNanos();
+            long after = samples.stream().filter(item -> item.startedNanos() >= finished).count();
+            if (after < (long) users * postImportActions) {
+              throw new AssertionError(
+                  "The full scheduled mixed workload must run after CSV completion.");
+            }
+          }
+          if (businessMix) {
+            int verified = 0;
+            for (int index = 0; index < users; index++) {
+              Long stored =
+                  jdbc.queryForObject(
+                      "SELECT version FROM customer WHERE id=?",
+                      Long.class,
+                      updateCustomers[index]);
+              if (stored.longValue() == updateVersions[index]) {
+                verified++;
+              }
+            }
+            PerfReport.write(
+                "mixed-business-account-controls.csv",
+                "distinct_accounts,distinct_offices,customer_version_matches\n"
+                    + users
+                    + ","
+                    + actors.stream().map(row -> row.get("office_id")).distinct().count()
+                    + ","
+                    + verified
+                    + "\n");
+            if (verified != users) {
+              throw new AssertionError("수정 성공 응답과 저장된 고객 버전이 일치하지 않습니다.");
+            }
+          }
           double seconds = requestNanos / 1e9;
           long success = samples.stream().filter(ScalePerformanceTest::mixedSucceeded).count();
           var errors =
@@ -915,7 +1037,7 @@ class ScalePerformanceTest {
                   "- 요청 %d개, 성공 %d개, %.1f초, %.2f RPS, 실패 상태별 %s",
                   samples.size(), success, seconds, samples.size() / seconds, errors));
           boolean passed =
-              samples.size() == users * actions
+              samples.size() == users * totalActions
                   && (samples.size() - success) < samples.size() * 0.001;
           var dbAfter = databaseLoad();
           PerfReport.line(
@@ -932,7 +1054,7 @@ class ScalePerformanceTest {
                   dbAfter.blocksHit() - dbBefore.blocksHit(),
                   dbAfter.tempBytes() - dbBefore.tempBytes(),
                   dbAfter.deadlocks() - dbBefore.deadlocks()));
-          for (String kind : List.of("목록", "검색", "홈", "등록")) {
+          for (String kind : List.of("목록", "검색", "홈", "등록", "수정", "계약", "방문")) {
             var times =
                 samples.stream()
                     .filter(s -> kind.equals(s.kind()))
@@ -1010,6 +1132,21 @@ class ScalePerformanceTest {
           measure(new Api("mixed.large.home", "LIST", 200, i -> as("/api/home", ownerLarge)));
           measure(
               new Api(
+                  "mixed.large.visit.list",
+                  "LIST",
+                  200,
+                  i -> as("/api/visit-coordinations", ownerLarge)));
+          measure(
+              new Api(
+                  "mixed.large.visit.confirmed",
+                  "LIST",
+                  200,
+                  i -> as("/api/visit-coordinations", ownerLarge).param("status", "CONFIRMED")));
+          measure(
+              new Api(
+                  "mixed.large.contract.list", "LIST", 200, i -> as("/api/contracts", ownerLarge)));
+          measure(
+              new Api(
                   "mixed.large.customer.keyword",
                   "LIST",
                   200,
@@ -1061,9 +1198,39 @@ class ScalePerformanceTest {
     return sample.status() == (sample.kind().equals("등록") ? 201 : 200);
   }
 
+  private static void writeMixedDiagnostics(
+      List<MixedSample> samples, SqlRecorder.MixedTiming timing, int activePeak, int pendingPeak) {
+    var failures = new java.util.TreeMap<String, Integer>();
+    for (MixedSample sample : samples) {
+      if (!mixedSucceeded(sample)) {
+        String classification =
+            sample.failure().isEmpty() ? "UNEXPECTED_HTTP_STATUS" : sample.failure();
+        failures.merge(
+            sample.route() + "," + sample.status() + "," + classification, 1, Integer::sum);
+      }
+    }
+    var rows = new StringBuilder("route,http_status,classification,count\n");
+    failures.forEach(
+        (classification, count) ->
+            rows.append(classification).append(',').append(count).append('\n'));
+    PerfReport.write("mixed-failures.csv", rows.toString());
+    PerfReport.write(
+        "mixed-db-timing.csv",
+        "operation,calls,total_ms,max_ms\n"
+            + timing.connectionAcquire.csv("jdbc_connection_acquire")
+            + timing.statementExecute.csv("jdbc_statement_execute"));
+    PerfReport.write(
+        "mixed-pool-peaks.csv",
+        "sample_interval_ms,active_peak,pending_peak\n250,"
+            + activePeak
+            + ","
+            + pendingPeak
+            + "\n");
+  }
+
   private static void writeMixedTimeline(
       List<MixedSample> samples, long began, long beganEpochMillis, MixedImportTiming timing) {
-    var rows = new StringBuilder("kind,segment,status,start_ms,latency_ms\n");
+    var rows = new StringBuilder("kind,segment,status,start_ms,latency_ms,route,failure\n");
     for (MixedSample sample : samples) {
       rows.append(sample.kind())
           .append(',')
@@ -1074,6 +1241,10 @@ class ScalePerformanceTest {
           .append((sample.startedNanos() - began) / 1_000_000.0)
           .append(',')
           .append(sample.milliseconds())
+          .append(',')
+          .append(sample.route())
+          .append(',')
+          .append(sample.failure())
           .append('\n');
     }
     PerfReport.write("mixed-http-timeline.csv", rows.toString());
@@ -1149,7 +1320,7 @@ class ScalePerformanceTest {
           double p95 = nearestRank(times, 0.95);
           double p99 = nearestRank(times, 0.99);
           boolean within = failed < group.size() * 0.001 && p95 <= 500 && p99 <= 1000;
-          if (phase.equals("overlap") && scope.equals("전체")) {
+          if (phase.equals("overlap") && scope.equals("전체") && !kind.equals("정확 건수")) {
             passed &= within;
           }
           PerfReport.line(
@@ -1171,17 +1342,74 @@ class ScalePerformanceTest {
   }
 
   private MixedSample mixedRequest(
-      Cookie cookie, long memberId, int user, int n, boolean large, boolean realHttp) {
-    int action = (user + n) % 10;
-    String segment = (action == 7 ? "고객" : "매물") + (large ? " 대형" : " 중형");
-    String kind = action < 5 ? "목록" : action < 8 ? "검색" : action == 8 ? "홈" : "등록";
+      Cookie cookie,
+      long memberId,
+      int user,
+      int n,
+      boolean large,
+      boolean realHttp,
+      MixedFailureRecorder failures,
+      long updateCustomer,
+      long updateVersion) {
+    String customerList =
+        Boolean.parseBoolean(env("PERF_CUSTOMER_SLICE", "false"))
+            ? "/api/customers/slice"
+            : "/api/customers";
+    boolean businessMix = updateCustomer != 0;
+    boolean measureCount = businessMix && intEnv("PERF_MIXED_POST_IMPORT_ACTIONS", 0) > 0;
+    boolean customerBody = Boolean.parseBoolean(env("PERF_CUSTOMER_POST_READ", "false"));
+    boolean propertyFePaths = Boolean.parseBoolean(env("PERF_PROPERTY_FE_PATHS", "false"));
+    int countLimit = intEnv("PERF_COUNT_LIMIT", 0);
+    int action = (user + n) % (measureCount ? 13 : (businessMix ? 12 : 10));
+    boolean propertyCount = propertyFePaths && action == 6;
+    boolean exactCount =
+        countLimit > 0 && (propertyCount || action == 12 && customerBody) && n % 3 == 2;
+    String segment =
+        switch (action) {
+              case 0 -> businessMix ? "계약" : "매물";
+              case 3, 4, 7, 9, 10, 12 -> "고객";
+              case 8 -> "홈";
+              case 11 -> "방문";
+              default -> "매물";
+            }
+            + (large ? " 대형" : " 중형");
+    String kind =
+        switch (action) {
+          case 0 -> businessMix ? "계약" : "목록";
+          case 1, 2, 3, 4 -> "목록";
+          case 5, 7 -> "검색";
+          case 6 -> propertyCount ? (exactCount ? "정확 건수" : "검색 건수") : "검색";
+          case 8 -> "홈";
+          case 9 -> "등록";
+          case 10 -> "수정";
+          case 12 -> exactCount ? "정확 건수" : "검색 건수";
+          default -> "방문";
+        };
     MockHttpServletRequestBuilder request =
         switch (action) {
-          case 0, 1, 2 -> as("/api/properties", cookie);
-          case 3, 4 -> as("/api/customers", cookie);
-          case 5, 6 -> as("/api/properties", cookie).param("keyword", "가상매물 " + (n % 20));
-          case 7 -> as("/api/customers", cookie).param("keyword", "가상고객 12").param("role", "OTHER");
+          case 0 -> as(businessMix ? "/api/contracts" : "/api/properties", cookie);
+          case 1, 2 -> as("/api/properties", cookie);
+          case 3, 4 ->
+              customerBody
+                  ? customerBodyRead(cookie, customerList, "", true)
+                  : as(customerList, cookie);
+          case 5, 6 ->
+              propertyFePaths
+                  ? propertyBodyRead(
+                      cookie, "가상매물 " + (n % 20), propertyCount, exactCount ? 0 : countLimit)
+                  : as("/api/properties", cookie).param("keyword", "가상매물 " + (n % 20));
+          case 7, 12 ->
+              customerKeywordRead(
+                  cookie, customerList, n, action == 12, customerBody, exactCount ? 0 : countLimit);
           case 8 -> as("/api/home", cookie);
+          case 10 ->
+              patch("/api/customers/{customerId}", updateCustomer)
+                  .cookie(cookie, xsrf())
+                  .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
+                  .header("If-Match", Long.toString(updateVersion))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"memo\":\"합성 수정 " + n + "\"}");
+          case 11 -> as("/api/visit-coordinations", cookie);
           default ->
               post("/api/customers")
                   .cookie(cookie, xsrf())
@@ -1195,29 +1423,111 @@ class ScalePerformanceTest {
                       """
                           .formatted(user, n, memberId, java.time.LocalDate.now().plusYears(2)));
         };
+    String route =
+        switch (action) {
+          case 0 -> businessMix ? "GET /api/contracts" : "GET /api/properties";
+          case 3, 4 -> (customerBody ? "POST " : "GET ") + customerList;
+          case 7, 12 ->
+              (customerBody ? "POST " : "GET ")
+                  + (action == 12 && customerBody ? "/api/customers/count" : customerList)
+                  + (n % 2 == 0 ? " keyword-only" : " keyword-with-OTHER")
+                  + (action == 12 && customerBody && countLimit > 0
+                      ? (exactCount ? " exact" : " limit")
+                      : "");
+          case 5, 6 ->
+              propertyFePaths
+                  ? (propertyCount
+                      ? "POST /api/properties/count" + (exactCount ? " exact" : " limit")
+                      : "POST /api/properties/slice")
+                  : "GET /api/properties";
+          case 8 -> "GET /api/home";
+          case 9 -> "POST /api/customers";
+          case 10 -> "PATCH /api/customers/{customerId}";
+          case 11 -> "GET /api/visit-coordinations";
+          default -> "GET /api/properties";
+        };
     long started = System.nanoTime();
     try {
-      int status =
-          realHttp
-              ? mixedHttp(request)
-              : mockMvc
-                  .perform(request.with(remote("192.0.2." + (1 + user % 250))))
-                  .andReturn()
-                  .getResponse()
-                  .getStatus();
+      MixedResult result;
+      if (realHttp) {
+        result = mixedHttp(request);
+      } else {
+        var response =
+            mockMvc
+                .perform(request.with(remote("192.0.2." + (1 + user % 250))))
+                .andReturn()
+                .getResponse();
+        result =
+            new MixedResult(
+                response.getStatus(), response.getHeader(TraceIdFilter.RESPONSE_HEADER));
+      }
       return new MixedSample(
-          kind, segment, status, started, (System.nanoTime() - started) / 1_000_000.0);
+          kind,
+          segment,
+          result.status(),
+          started,
+          (System.nanoTime() - started) / 1_000_000.0,
+          route,
+          result.status() >= 500 ? failures.describe(result.traceId()) : "");
     } catch (Exception e) {
       return new MixedSample(
-          kind, segment, 0, started, (System.nanoTime() - started) / 1_000_000.0);
+          kind,
+          segment,
+          0,
+          started,
+          (System.nanoTime() - started) / 1_000_000.0,
+          route,
+          MixedFailureRecorder.classify(e));
     }
+  }
+
+  private MockHttpServletRequestBuilder customerKeywordRead(
+      Cookie cookie, String customerList, int n, boolean count, boolean useBody, int limit) {
+    boolean other = n % 2 != 0;
+    String keyword = other ? "가상고객 12" : "가상고객 1";
+    if (useBody) {
+      String criteria = "\"keyword\":\"" + keyword + "\"" + (other ? ",\"role\":\"OTHER\"" : "");
+      if (count) {
+        return countBodyRead(cookie, "/api/customers/count", criteria, limit);
+      }
+      return customerBodyRead(cookie, customerList, criteria, true);
+    }
+    var request = as(customerList, cookie).param("keyword", keyword);
+    return other ? request.param("role", "OTHER") : request;
+  }
+
+  private static MockHttpServletRequestBuilder propertyBodyRead(
+      Cookie cookie, String keyword, boolean count, int limit) {
+    String criteria = "\"keyword\":\"" + keyword + "\"";
+    return count
+        ? countBodyRead(cookie, "/api/properties/count", criteria, limit)
+        : customerBodyRead(cookie, "/api/properties/slice", criteria, true);
+  }
+
+  private static MockHttpServletRequestBuilder countBodyRead(
+      Cookie cookie, String path, String criteria, int limit) {
+    return post(path)
+        .cookie(cookie, xsrf())
+        .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
+        .contentType(MediaType.APPLICATION_JSON)
+        .content("{\"criteria\":{" + criteria + "}" + (limit > 0 ? ",\"limit\":" + limit : "") + "}");
+  }
+
+  private static MockHttpServletRequestBuilder customerBodyRead(
+      Cookie cookie, String path, String criteria, boolean paged) {
+    return post(path)
+        .cookie(cookie, xsrf())
+        .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(
+            "{\"criteria\":{" + criteria + "}" + (paged ? ",\"page\":0,\"size\":25" : "") + "}");
   }
 
   private static Cookie xsrf() {
     return new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE);
   }
 
-  private int mixedHttp(MockHttpServletRequestBuilder builder) throws Exception {
+  private MixedResult mixedHttp(MockHttpServletRequestBuilder builder) throws Exception {
     var source = builder.buildRequest(mockMvc.getDispatcherServlet().getServletContext());
     var uri =
         new StringBuilder("http://127.0.0.1:").append(httpPort).append(source.getRequestURI());
@@ -1239,13 +1549,21 @@ class ScalePerformanceTest {
         HttpRequest.newBuilder(URI.create(uri.toString()))
             .timeout(Duration.ofSeconds(25))
             .header("Cookie", cookieHeader.toString());
-    if ("POST".equals(source.getMethod())) {
+    if ("POST".equals(source.getMethod()) || "PATCH".equals(source.getMethod())) {
       request
           .header("Content-Type", source.getContentType())
           .header("X-XSRF-TOKEN", source.getHeader("X-XSRF-TOKEN"))
-          .POST(HttpRequest.BodyPublishers.ofByteArray(source.getContentAsByteArray()));
+          .method(
+              source.getMethod(),
+              HttpRequest.BodyPublishers.ofByteArray(source.getContentAsByteArray()));
+      if (source.getHeader("If-Match") != null) {
+        request.header("If-Match", source.getHeader("If-Match"));
+      }
     }
-    return http.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
+    var response = http.send(request.build(), HttpResponse.BodyHandlers.discarding());
+    return new MixedResult(
+        response.statusCode(),
+        response.headers().firstValue(TraceIdFilter.RESPONSE_HEADER).orElse(null));
   }
 
   private MvcResult upload(Cookie cookie, String fileName, byte[] content, String targetType)

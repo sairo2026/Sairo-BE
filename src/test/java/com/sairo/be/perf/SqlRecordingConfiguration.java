@@ -50,11 +50,18 @@ public class SqlRecordingConfiguration {
                 }
                 return null;
               }
-              Object result = invoke(target, method, args);
-              if (method.getName().equals("getConnection") && result instanceof Connection c) {
-                return wrapConnection(c);
+              if (!method.getName().equals("getConnection")) {
+                return invoke(target, method, args);
               }
-              return result;
+              var timing = SqlRecorder.mixedTiming();
+              long started = timing == null ? 0 : System.nanoTime();
+              try {
+                return wrapConnection((Connection) invoke(target, method, args));
+              } finally {
+                if (timing != null) {
+                  timing.connectionAcquire.record(System.nanoTime() - started);
+                }
+              }
             });
   }
 

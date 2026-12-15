@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "baseline-and-current, current-only, baseline-only, assisted-import"
+        description: "baseline-and-current, current-only, baseline-only, assisted-import, distinct-business"
         required: false
         default: "baseline-and-current"
       baseline_flyway_target:
@@ -13,10 +13,10 @@ on:
         default: "19"
       large_properties:
         required: false
-        default: "100000"
+        default: ""
       large_customers:
         required: false
-        default: "100000"
+        default: ""
       mid_offices:
         required: false
         default: "10"
@@ -69,12 +69,20 @@ on:
         required: false
         type: boolean
         default: true
+      enforce_overlap_slo:
+        description: "Fail Release verification when any measured service target or control fails"
+        type: boolean
+        default: false
       overlap_iterations:
         required: false
         default: "45"
       overlap_users:
         required: false
         default: "100"
+      fe_paths:
+        description: "실제 FE 경로 측정: 고객·매물 /slice, /count(limit 10000)와 별도 정확 건수"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -142,6 +150,9 @@ jobs:
           version="$(java -version 2>&1)"
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
+
+      - name: Prepare Gradle dependencies before measurement
+        run: bash deploy/scripts/run-ci-gradle.sh testClasses --no-daemon
 
       - name: Measure on the baseline schema
         if: ${{ env.MODE != 'current-only' && env.MODE != 'assisted-import' }}
@@ -226,10 +237,23 @@ jobs:
       TRIAL_ORDER: ${{ inputs.trial_order }}
       DIAGNOSTICS: ${{ inputs.diagnostics }}
       VACUUM_TEMPLATE: ${{ inputs.vacuum_template }}
+      ENFORCE_OVERLAP_SLO: ${{ inputs.enforce_overlap_slo }}
       PG_HOST_NETWORK: ${{ inputs.pg_host_network }}
       ITERATIONS: ${{ inputs.overlap_iterations }}
       USERS: ${{ inputs.overlap_users }}
+      PERF_BUSINESS_MIX: ${{ inputs.mode == 'distinct-business' || inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' }}
+      PERF_MIXED_POST_IMPORT_ACTIONS: ${{ (inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read') && '13' || '0' }}
+      PERF_IDENTICAL_CUSTOMER_READ: ${{ inputs.mode == 'distinct-same-read' }}
+      PERF_CUSTOMER_SLICE: ${{ inputs.fe_paths }}
+      PERF_CUSTOMER_POST_READ: ${{ inputs.fe_paths }}
+      PERF_PROPERTY_FE_PATHS: ${{ inputs.fe_paths }}
+      PERF_COUNT_LIMIT: ${{ inputs.fe_paths && '10000' || '0' }}
       IMPORT_ROWS: ${{ inputs.import_rows }}
+      PERF_LARGE_PROPERTIES: ${{ inputs.large_properties || '200000' }}
+      PERF_LARGE_CUSTOMERS: ${{ inputs.large_customers || '200000' }}
+      PERF_MID_OFFICES: ${{ inputs.mid_offices || '10' }}
+      PERF_MID_PROPERTIES: ${{ inputs.mid_properties || '10000' }}
+      PERF_MID_CUSTOMERS: ${{ inputs.mid_customers || '10000' }}
 
     steps:
       - name: Checkout
