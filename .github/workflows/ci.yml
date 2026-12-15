@@ -89,7 +89,28 @@ jobs:
               for case in suite.findall("testcase"):
                   if case.find("skipped") is not None:
                       print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
+          import csv
+          Path("build/test-cases").mkdir(parents=True, exist_ok=True)
+          with open("build/test-cases/test-cases.csv", "w", newline="", encoding="utf-8") as out:
+              writer = csv.writer(out)
+              writer.writerow(["class", "method", "result", "seconds"])
+              for suite in suites:
+                  for case in suite.findall("testcase"):
+                      result = "passed"
+                      for tag in ("failure", "error", "skipped"):
+                          if case.find(tag) is not None:
+                              result = tag
+                      writer.writerow([case.get("classname"), case.get("name"), result, case.get("time")])
           PY
+
+      - name: Upload per-method test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-cases
+          path: build/test-cases/test-cases.csv
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Build runtime image
         run: |
