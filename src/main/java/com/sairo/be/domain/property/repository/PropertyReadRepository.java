@@ -42,6 +42,8 @@ public class PropertyReadRepository {
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
 
   private final JdbcClient jdbcClient;
+  private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
+
   private final long materializedPageLimit;
 
   @Autowired
@@ -221,20 +223,32 @@ public class PropertyReadRepository {
   }
 
   public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
-    return keywordPage(officeId, filter, limit, offset, true);
+    return keywordPage(officeId, filter, limit, offset, materializedPageLimit, true);
   }
 
   public List<ListRow> findKeywordSlice(long officeId, ListFilter filter, int limit, long offset) {
-    return keywordPage(officeId, filter, limit, offset, false).rows();
+    return keywordPage(
+            officeId,
+            filter,
+            limit,
+            offset,
+            Math.min(materializedPageLimit, SLICE_MATERIALIZED_LIMIT),
+            false)
+        .rows();
   }
 
   private PropertyPage keywordPage(
-      long officeId, ListFilter filter, int limit, long offset, boolean exactTotal) {
+      long officeId,
+      ListFilter filter,
+      int limit,
+      long offset,
+      long materializedLimit,
+      boolean exactTotal) {
     Map<String, Object> params = new HashMap<>();
     String where = whereClause(officeId, filter, params);
     params.put("limit", limit);
     params.put("offset", offset);
-    params.put("probe", materializedPageLimit + 1);
+    params.put("probe", materializedLimit + 1);
     String order = orderBy(filter);
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
     KeywordPageProbe probe =
@@ -253,7 +267,7 @@ public class PropertyReadRepository {
             .single();
     long total = probe.total();
     List<Long> ids = probe.ids();
-    if (total > materializedPageLimit) {
+    if (total > materializedLimit) {
       if (exactTotal) {
         total = countMatches(where, params);
         if (total == 0 || offset >= total) {

@@ -26,7 +26,8 @@ public class PropertyCountService {
       return queryService.countBounded(principal, request, limit);
     }
     if (filter.unfiltered()) {
-      return BoundedCount.exact(queryService.count(principal, request));
+      return BoundedCount.exact(
+          ExactCountGate.translateCanceled(() -> queryService.count(principal, request)));
     }
     var key = new ExactCountGate.Key("property", principal.officeId(), filter.withoutSort());
     return BoundedCount.exact(gate.count(key, () -> queryService.count(principal, request)));

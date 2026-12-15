@@ -43,6 +43,7 @@ public class ExactCountGate {
       new ConcurrentHashMap<>();
   private final ConcurrentHashMap<Lane, Semaphore> lanes = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<Key, Cached> results = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<Key, Long> canceledUntil = new ConcurrentHashMap<>();
   private final AtomicInteger waiters = new AtomicInteger();
 
   @Autowired
@@ -82,6 +83,7 @@ public class ExactCountGate {
     if (cached != null) {
       return cached;
     }
+    rejectRecentlyCanceled(key);
     CompletableFuture<Long> mine = new CompletableFuture<>();
     CompletableFuture<Long> running = inflight.putIfAbsent(key, mine);
     if (running != null) {
@@ -129,11 +131,48 @@ public class ExactCountGate {
       throw reject(mine);
     } catch (Throwable e) {
       if (canceled(e)) {
+        rememberCanceled(key);
         BusinessException busy = BusinessException.rateLimited(CANCELED_RETRY_AFTER_SECONDS);
         mine.completeExceptionally(busy);
         throw busy;
       }
       mine.completeExceptionally(e);
+      throw e;
+    }
+  }
+
+  private void rejectRecentlyCanceled(Key key) {
+    Long until = canceledUntil.get(key);
+    if (until == null) {
+      return;
+    }
+    long remaining = until - nanoTime.getAsLong();
+    if (remaining <= 0) {
+      canceledUntil.remove(key, until);
+      return;
+    }
+    throw BusinessException.rateLimited(
+        Math.max(1, TimeUnit.NANOSECONDS.toSeconds(remaining + TimeUnit.SECONDS.toNanos(1) - 1)));
+  }
+
+  private void rememberCanceled(Key key) {
+    long now = nanoTime.getAsLong();
+    if (canceledUntil.size() >= MAX_CACHED) {
+      canceledUntil.values().removeIf(until -> until - now <= 0);
+      if (canceledUntil.size() >= MAX_CACHED) {
+        canceledUntil.clear();
+      }
+    }
+    canceledUntil.put(key, now + TimeUnit.SECONDS.toNanos(CANCELED_RETRY_AFTER_SECONDS));
+  }
+
+  public static long translateCanceled(LongSupplier compute) {
+    try {
+      return compute.getAsLong();
+    } catch (RuntimeException e) {
+      if (canceled(e)) {
+        throw BusinessException.rateLimited(CANCELED_RETRY_AFTER_SECONDS);
+      }
       throw e;
     }
   }
@@ -187,7 +226,10 @@ public class ExactCountGate {
     } catch (ExecutionException e) {
       if (e.getCause() instanceof BusinessException busy
           && busy.getErrorCode() == ErrorCode.RATE_LIMITED) {
-        throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
+        throw BusinessException.rateLimited(
+            busy.getDetails().get("retryAfterSeconds") instanceof Long seconds
+                ? seconds
+                : RETRY_AFTER_SECONDS);
       }
       if (e.getCause() instanceof RuntimeException runtime) {
         throw runtime;

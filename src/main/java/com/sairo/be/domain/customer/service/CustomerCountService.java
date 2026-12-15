@@ -29,7 +29,7 @@ public class CustomerCountService {
           principal, criteria.keyword(), criteria.role(), criteria.archived(), limit);
     }
     if (filter.keyword() == null && filter.role() == null) {
-      return BoundedCount.exact(exact(principal, criteria));
+      return BoundedCount.exact(ExactCountGate.translateCanceled(() -> exact(principal, criteria)));
     }
     var key =
         new ExactCountGate.Key(

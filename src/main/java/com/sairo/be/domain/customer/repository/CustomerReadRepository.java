@@ -49,6 +49,8 @@ public class CustomerReadRepository {
           + " oo WHERE oo.customer_id = cl.member_id AND oo.role IN ('OWNER', 'OCCUPANT')))) ";
 
   private final JdbcClient jdbcClient;
+  private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
+
   private final long materializedPageLimit;
 
   @Autowired
@@ -275,20 +277,32 @@ public class CustomerReadRepository {
   }
 
   public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
-    return keywordPage(officeId, filter, limit, offset, true);
+    return keywordPage(officeId, filter, limit, offset, materializedPageLimit, true);
   }
 
   public List<ListRow> findKeywordSlice(long officeId, ListFilter filter, int limit, long offset) {
-    return keywordPage(officeId, filter, limit, offset, false).rows();
+    return keywordPage(
+            officeId,
+            filter,
+            limit,
+            offset,
+            Math.min(materializedPageLimit, SLICE_MATERIALIZED_LIMIT),
+            false)
+        .rows();
   }
 
   private CustomerPage keywordPage(
-      long officeId, ListFilter filter, int limit, long offset, boolean exactTotal) {
+      long officeId,
+      ListFilter filter,
+      int limit,
+      long offset,
+      long materializedLimit,
+      boolean exactTotal) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("limit", limit);
     params.put("offset", offset);
-    params.put("probe", materializedPageLimit + 1);
+    params.put("probe", materializedLimit + 1);
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
     String branches =
@@ -309,7 +323,7 @@ public class CustomerReadRepository {
             .single();
     long total = probe.total();
     List<Long> ids = probe.ids();
-    if (total > materializedPageLimit) {
+    if (total > materializedLimit) {
       if (exactTotal) {
         total = countKeywordRows(filter, params);
         if (total == 0 || offset >= total) {

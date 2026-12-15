@@ -100,7 +100,7 @@ class ExactCountGateTest {
   }
 
   @Test
-  void 실행_시간_상한으로_취소된_계산은_429로_응답하고_다음_요청은_다시_계산한다() {
+  void 실행_시간_상한으로_취소된_조건은_60초_동안_다시_계산하지_않고_429로_응답한다() {
     var gate = gate(2, 30_000, 16);
     var key = new ExactCountGate.Key("customer", 1, "검색");
     assertThatThrownBy(
@@ -117,9 +117,34 @@ class ExactCountGateTest {
               assertThat(e.getErrorCode()).isEqualTo(ErrorCode.RATE_LIMITED);
               assertThat(e.getDetails()).containsEntry("retryAfterSeconds", 60L);
             });
-    assertThat(gate.count(key, () -> 6L)).isEqualTo(6L);
+    var calls = new AtomicInteger();
+    now.addAndGet(TimeUnit.SECONDS.toNanos(30));
+    assertThatThrownBy(() -> gate.count(key, () -> 6L + calls.incrementAndGet() * 0))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getDetails()).containsEntry("retryAfterSeconds", 30L));
+    assertThat(gate.count(new ExactCountGate.Key("customer", 2, "검색"), () -> 7L)).isEqualTo(7L);
+    assertThat(calls).hasValue(0);
+    now.addAndGet(TimeUnit.SECONDS.toNanos(30));
+    assertThat(gate.count(key, () -> 6L + calls.incrementAndGet() * 0)).isEqualTo(6L);
+    assertThat(calls).hasValue(1);
     assertThat(gate.availablePermits()).isEqualTo(2);
     assertThat(gate.busyLanes()).isZero();
+  }
+
+  @Test
+  void 조건_없는_정확_건수의_실행_시간_초과도_429로_바꾼다() {
+    assertThatThrownBy(
+            () ->
+                ExactCountGate.translateCanceled(
+                    () -> {
+                      throw new org.springframework.dao.QueryTimeoutException(
+                          "취소", new java.sql.SQLException("canceling statement", "57014"));
+                    }))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.RATE_LIMITED));
+    assertThat(ExactCountGate.translateCanceled(() -> 3L)).isEqualTo(3L);
   }
 
   @Test

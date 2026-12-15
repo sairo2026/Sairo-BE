@@ -91,6 +91,11 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
                         .findKeywordPage(office, filter, 3, offset);
                 assertThat(bounded.total()).as(label + "/상한 " + edge).isEqualTo(expected.total());
                 assertThat(bounded.rows()).as(label + "/상한 " + edge).isEqualTo(expected.rows());
+                assertThat(
+                        new CustomerReadRepository(jdbcClient, edge)
+                            .findKeywordSlice(office, filter, 3, offset))
+                    .as(label + "/조각 상한 " + edge)
+                    .isEqualTo(expected.rows());
               }
             }
           }
