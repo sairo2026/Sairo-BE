@@ -1510,7 +1510,8 @@ class ScalePerformanceTest {
         .cookie(cookie, xsrf())
         .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
         .contentType(MediaType.APPLICATION_JSON)
-        .content("{\"criteria\":{" + criteria + "}" + (limit > 0 ? ",\"limit\":" + limit : "") + "}");
+        .content(
+            "{\"criteria\":{" + criteria + "}" + (limit > 0 ? ",\"limit\":" + limit : "") + "}");
   }
 
   private static MockHttpServletRequestBuilder customerBodyRead(

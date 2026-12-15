@@ -231,8 +231,7 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
         .andExpect(jsonPath("$.capped").value(false));
     mockMvc
         .perform(
-            jsonPostAs(
-                "/api/properties/count", withLimit(queryBody(null), 1), cookieOf(agent)))
+            jsonPostAs("/api/properties/count", withLimit(queryBody(null), 1), cookieOf(agent)))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.capped").value(false))
         .andExpect(jsonPath("$.totalElements").value(26));
