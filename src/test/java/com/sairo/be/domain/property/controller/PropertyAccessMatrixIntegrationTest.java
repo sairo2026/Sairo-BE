@@ -204,11 +204,24 @@ class PropertyAccessMatrixIntegrationTest extends PropertyIntegrationTestBase {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     long[] ids = fixture(cookieOf(owner));
     Cookie foreign = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String before = rowsOf(ids[0]);
     for (var entry : endpoints(ids[0], ids[1]).entrySet()) {
       if (!entry.getKey().contains("{id}") || entry.getKey().contains("property-categories")) {
         continue;
       }
       mockMvc.perform(entry.getValue().apply(foreign)).andExpect(status().isNotFound());
     }
+    assertThat(rowsOf(ids[0])).isEqualTo(before);
+  }
+
+  private String rowsOf(long propertyId) {
+    return jdbcTemplate.queryForObject(
+        "SELECT (SELECT p.version || ':' || p.updated_at::text || ':'"
+            + " || coalesce(p.deleted_at::text, '-') || ':' || p.occupancy_status FROM property p"
+            + " WHERE p.id = ?) || '|' || (SELECT coalesce(string_agg(ph.id || ':' || ph.sort_order,"
+            + " ',' ORDER BY ph.id), '-') FROM property_photo ph WHERE ph.property_id = ?)",
+        String.class,
+        propertyId,
+        propertyId);
   }
 }

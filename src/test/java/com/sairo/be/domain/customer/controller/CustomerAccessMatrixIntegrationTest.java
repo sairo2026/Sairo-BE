@@ -243,12 +243,33 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Ids ids = fixture(cookieOf(owner), owner.membership().getId(), owner.office().getId());
     Cookie foreign = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String before = rowsOf(ids);
     for (var entry : endpoints(ids).entrySet()) {
       if (!entry.getKey().contains("{id}")) {
         continue;
       }
       mockMvc.perform(entry.getValue().apply(foreign)).andExpect(status().isNotFound());
     }
+    assertThat(rowsOf(ids)).isEqualTo(before);
+  }
+
+  private String rowsOf(Ids ids) {
+    return jdbcTemplate.queryForObject(
+        "SELECT (SELECT c.version || ':' || c.updated_at::text || ':'"
+            + " || coalesce(c.deleted_at::text, '-') || ':' || c.name FROM customer c WHERE c.id = ?)"
+            + " || '|' || (SELECT coalesce(string_agg(o.id || ':' || o.role || ':'"
+            + " || coalesce(o.end_date::text, '-'), ',' ORDER BY o.id), '-')"
+            + " FROM property_owner_occupant o WHERE o.customer_id = ?)"
+            + " || '|' || (SELECT coalesce(string_agg(i.id || ':' || coalesce(i.note, '-'), ','"
+            + " ORDER BY i.id), '-') FROM customer_property_interest i WHERE i.customer_id = ?)"
+            + " || '|' || (SELECT coalesce(string_agg(d.id || ':' || coalesce(d.rent_max::text,"
+            + " '-'), ',' ORDER BY d.id), '-') FROM customer_demand_condition d"
+            + " WHERE d.customer_id = ?)",
+        String.class,
+        ids.customer(),
+        ids.customer(),
+        ids.customer(),
+        ids.customer());
   }
 
   @Test

@@ -132,6 +132,32 @@ class PropertyCategoryIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 다른_사무소_전용_카테고리에는_필드를_만들_수_없고_필드_행도_생기지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long id = createCategory(cookieOf(owner), "격리분류");
+    createField(cookieOf(owner), id, "소유필드", "TEXT");
+    String count = "SELECT count(*) FROM property_custom_field_definition WHERE category_id = ?";
+    Long before = jdbcTemplate.queryForObject(count, Long.class, id);
+
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/property-categories/" + id + "/fields",
+                "{\"fieldName\":\"침범필드\",\"fieldType\":\"TEXT\"}",
+                cookieOf(other))),
+        ErrorCode.RESOURCE_NOT_FOUND);
+
+    assertThat(jdbcTemplate.queryForObject(count, Long.class, id)).isEqualTo(before);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property_custom_field_definition WHERE office_id = ?",
+                Long.class,
+                other.office().getId()))
+        .isZero();
+  }
+
+  @Test
   void 이름_수정과_비활성화는_커스텀_카테고리만_되고_기본_10종은_403이다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);

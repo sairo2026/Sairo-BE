@@ -654,6 +654,37 @@ class VisitScheduleIntegrationTest extends VisitSelectionTestBase {
   }
 
   @Test
+  void 다른_사무소는_확정_전달_기록_목록을_볼_수_없고_소유_사무소만_본다() throws Exception {
+    SelectionFixture s = selectionFixture();
+    long id = s.coordinationId();
+    confirmedCoordination(s);
+    delivery(
+            s.cookie(),
+            id,
+            "{\"scheduleVersion\":1,\"recipientType\":\"CUSTOMER\",\"delivered\":false}")
+        .andExpect(status().isCreated());
+    String listUrl = "/api/visit-coordinations/" + id + "/confirmation-deliveries";
+
+    assertError(
+        mockMvc.perform(authedGet(listUrl, cookieOf(newStaff(OfficeMembershipRole.OWNER)))),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        mockMvc.perform(authedGet(listUrl, cookieOf(newStaff(OfficeMembershipRole.AGENT)))),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    mockMvc
+        .perform(authedGet(listUrl, s.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(
+            jsonPath("$.items[0].deliveryId")
+                .value(
+                    jdbcTemplate.queryForObject(
+                        "SELECT id FROM visit_confirmation_delivery WHERE coordination_id = ?",
+                        Long.class,
+                        id)));
+  }
+
+  @Test
   void 전달_기록_입력_검증과_권한을_검사한다() throws Exception {
     SelectionFixture s = selectionFixture();
     long id = s.coordinationId();

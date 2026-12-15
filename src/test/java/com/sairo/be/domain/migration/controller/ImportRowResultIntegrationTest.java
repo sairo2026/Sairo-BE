@@ -237,6 +237,29 @@ class ImportRowResultIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 다른_사무소는_실패한_줄을_고칠_수_없고_줄_결과도_그대로다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long batchId = executedWithFailure(cookieOf(owner));
+    String snapshot =
+        "SELECT result || ':' || coalesce(failure_reason, '-') || ':'"
+            + " || coalesce(corrected_values::text, '-') || ':' || updated_at::text"
+            + " FROM import_row_result WHERE batch_id = ? AND source_row_number = 3";
+    String before = jdbcTemplate.queryForObject(snapshot, String.class, batchId);
+
+    assertError(
+        mockMvc.perform(
+            jsonPutAs(
+                "/api/import-batches/" + batchId + "/rows/3/correction",
+                "{\"values\":{\"customerEmail\":\"intruder@example.com\"}}",
+                cookieOf(other),
+                null)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+
+    assertThat(jdbcTemplate.queryForObject(snapshot, String.class, batchId)).isEqualTo(before);
+  }
+
+  @Test
   void 실패_원본_CSV는_세_사무소와_역할을_구분하고_캐시를_막는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var ownerB = newStaff(OfficeMembershipRole.OWNER);

@@ -497,6 +497,44 @@ class OfficeMemberIntegrationTest extends OpsIntegrationTestBase {
   }
 
   @Test
+  void 다른_사무소는_대표_이전을_수락_거절_철회할_수_없고_이전_행과_사무소_version은_그대로다() throws Exception {
+    var agent = staffIn(OfficeMembershipRole.AGENT);
+    long id = transferTo(agent);
+    var otherOwner = data().approvedStaff(OfficeMembershipRole.OWNER);
+    var otherAgent = data().approvedStaff(OfficeMembershipRole.AGENT);
+    String snapshot =
+        "SELECT status || ':' || coalesce(accepted_at::text, '-') || ':'"
+            + " || coalesce(rejected_at::text, '-') || ':' || coalesce(withdrawn_at::text, '-')"
+            + " FROM office_owner_transfer WHERE id = ?";
+    String before = jdbcTemplate.queryForObject(snapshot, String.class, id);
+    long version = officeVersion();
+
+    for (Cookie foreign : List.of(cookieOf(otherOwner), cookieOf(otherAgent))) {
+      assertError(
+          post("/api/owner-transfers/" + id + "/accept", "", foreign),
+          ErrorCode.RESOURCE_NOT_FOUND);
+      assertError(
+          post("/api/owner-transfers/" + id + "/reject", "{\"reason\":\"침범\"}", foreign),
+          ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    assertError(
+        post("/api/owner-transfers/" + id + "/withdraw", "", cookieOf(otherOwner)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        post("/api/owner-transfers/" + id + "/withdraw", "", cookieOf(otherAgent)),
+        ErrorCode.FORBIDDEN);
+    assertError(
+        post("/api/owner-transfers/99999/withdraw", "", cookieOf(otherAgent)), ErrorCode.FORBIDDEN);
+
+    assertThat(jdbcTemplate.queryForObject(snapshot, String.class, id)).isEqualTo(before);
+    assertThat(transferStatus(id)).isEqualTo("PENDING");
+    assertThat(officeVersion()).isEqualTo(version);
+    post("/api/owner-transfers/" + id + "/accept", "", cookieOf(agent))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("UNDER_REVIEW"));
+  }
+
+  @Test
   void 철회는_대표만_하고_진행_중일_때만_가능하다() throws Exception {
     var agent = staffIn(OfficeMembershipRole.AGENT);
     long id = transferTo(agent);
