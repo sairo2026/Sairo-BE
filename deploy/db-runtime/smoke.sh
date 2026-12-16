@@ -326,7 +326,30 @@ if [[ $(migrator -c "
     [[ $(migrator -c "SELECT to_regclass('public.ix_visit_schedule_item_office_start') IS NULL
         AND to_regclass('public.ix_contract_office_lease_end_open') IS NULL
         AND to_regclass('public.ix_visit_request_office_open') IS NULL") == t ]]
-    { echo 'BEGIN;'; cat "$workdir/../../src/main/resources/db/migration/V104__index_home_visit_and_lease_scans.sql"; echo 'COMMIT;'; } | migrator
+    v104_sql="$workdir/../../src/main/resources/db/migration/V104__index_home_visit_and_lease_scans.sql"
+    v104_err=$(mktemp)
+    sql sairo_member_runtime isolated-member -c \
+        "BEGIN; LOCK TABLE public.contract IN ROW EXCLUSIVE MODE; SELECT pg_sleep(8); COMMIT;" >/dev/null &
+    v104_holder=$!
+    for _ in $(seq 1 60); do
+        [[ $(migrator -c "
+            SELECT count(*) FROM pg_catalog.pg_locks l
+            WHERE l.relation = 'public.contract'::regclass AND l.mode = 'RowExclusiveLock'
+              AND l.granted AND l.pid <> pg_backend_pid()") != 0 ]] && break
+        sleep 0.5
+    done
+    if { echo 'BEGIN;'; cat "$v104_sql"; echo 'COMMIT;'; } | migrator 2>"$v104_err"; then
+        echo "V104 must stop at its lock timeout while a contract writer holds the table" >&2
+        exit 1
+    fi
+    grep -q 'lock timeout' "$v104_err"
+    wait "$v104_holder"
+    rm -f "$v104_err"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_visit_schedule_item_office_start') IS NULL
+        AND to_regclass('public.ix_contract_office_lease_end_open') IS NULL
+        AND to_regclass('public.ix_visit_request_office_open') IS NULL") == t ]]
+    echo "LOCK_PASS V104 stops at its 3s lock timeout behind a contract writer and leaves no index"
+    { echo 'BEGIN;'; cat "$v104_sql"; echo 'COMMIT;'; } | migrator
     [[ $(migrator < "$workdir/verify-v104.sql") == t ]]
     echo "ROLLBACK_PASS V104 rollback drops only the home indexes and reapplying restores them"
 else
