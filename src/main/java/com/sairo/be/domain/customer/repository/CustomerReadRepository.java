@@ -336,14 +336,28 @@ public class CustomerReadRepository {
             ? keywordBranches(filter, params, columns)
             : probeBranches(filter, params, columns, "probe");
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
+    // 정확한 총건수가 필요하면 일치 행을 한 번만 모아 세고, 상한을 넘을 때의 정렬 색인 조회도 같은 문장에서 한다.
+    String pageIds =
+        exactTotal
+            ? "CASE WHEN n.total <= :materialized THEN ARRAY(SELECT id FROM page) ELSE"
+                + " ARRAY(SELECT c.id FROM customer c"
+                + listWhere(officeId, filter, params)
+                + " ORDER BY "
+                + order
+                + " LIMIT :limit OFFSET :offset) END"
+            : "ARRAY(SELECT id FROM page)";
+    params.put("materialized", materializedLimit);
     String probeSql =
         closureWith(filter)
             + ", hits AS MATERIALIZED ("
             + branches
-            + " LIMIT :probe), page AS (SELECT c.id FROM hits c ORDER BY "
+            + (exactTotal ? "" : " LIMIT :probe")
+            + "), page AS (SELECT c.id FROM hits c ORDER BY "
             + order
-            + " LIMIT :limit OFFSET :offset) SELECT (SELECT count(*) FROM hits) AS total,"
-            + " ARRAY(SELECT id FROM page) AS ids";
+            + " LIMIT :limit OFFSET :offset), n AS (SELECT count(*) AS total FROM hits) SELECT"
+            + " n.total AS total, "
+            + pageIds
+            + " AS ids FROM n";
     java.util.function.Supplier<KeywordPageProbe> readProbe =
         () ->
             jdbcClient
@@ -355,13 +369,7 @@ public class CustomerReadRepository {
         exactTotal ? readProbe.get() : KeywordPageProbe.withoutSeqScan(jdbcClient, readProbe);
     long total = probe.total();
     List<Long> ids = probe.ids();
-    if (total > materializedLimit) {
-      if (exactTotal) {
-        total = countKeywordRows(filter, params);
-        if (total == 0 || offset >= total) {
-          return new CustomerPage(List.of(), total);
-        }
-      }
+    if (!exactTotal && total > materializedLimit) {
       ids =
           jdbcClient
               .sql(
