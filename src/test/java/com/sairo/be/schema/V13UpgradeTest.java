@@ -169,7 +169,7 @@ class V13UpgradeTest {
                       + " c.table_name <> 'flyway_schema_history'"))
           .isEqualTo(2250);
       assertThat(count(conn, constraintCountSql("p"))).isEqualTo(190);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(467);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(466);
     }
   }
 

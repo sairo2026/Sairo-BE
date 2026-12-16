@@ -1,5 +1,6 @@
 -- 고객 키워드 조회가 병합 묶음을 찾을 때 모든 사무소의 병합 이력을 읽고 고객 색인을 한 건씩 확인하지 않도록
--- 병합 이력에 사무소를 둔다. 대표 고객과 병합된 고객은 같은 사무소여야 하므로 두 외래키로 그 값을 지킨다.
+-- 병합 이력에 대표 고객의 사무소를 두고 (대표 고객, 사무소) 외래키로 그 값을 지킨다. 병합된 고객의 사무소는
+-- 제약하지 않는다. 이력이 어긋나도 조회가 사무소를 넘지 않는지 확인하는 기존 방어 경로를 그대로 둔다.
 -- 사무소 값은 트리거가 대표 고객에서 채우므로 사무소를 모르는 이전 이미지의 기록도 그대로 들어간다.
 -- 계약 목록과 총건수가 대형 사무소의 계약 전체를 읽고 정렬하지 않도록 사무소 최신순 색인을 둔다.
 -- 외래키 추가는 커밋까지 고객 쓰기를 막으므로 가장 오래 걸리는 계약 색인을 먼저 만들고 외래키를 마지막에 둔다.
@@ -45,9 +46,4 @@ ALTER TABLE public.customer_merge_log
     ADD CONSTRAINT fk_customer_merge_log_primary_office
     FOREIGN KEY (primary_customer_id, office_id) REFERENCES public.customer (id, office_id)
     NOT VALID;
-ALTER TABLE public.customer_merge_log
-    ADD CONSTRAINT fk_customer_merge_log_merged_office
-    FOREIGN KEY (merged_customer_id, office_id) REFERENCES public.customer (id, office_id)
-    NOT VALID;
 ALTER TABLE public.customer_merge_log VALIDATE CONSTRAINT fk_customer_merge_log_primary_office;
-ALTER TABLE public.customer_merge_log VALIDATE CONSTRAINT fk_customer_merge_log_merged_office;

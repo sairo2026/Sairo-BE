@@ -9,9 +9,8 @@ SELECT EXISTS (
     ) = 2 AND (
         SELECT count(*) FROM pg_catalog.pg_constraint c
         WHERE c.conrelid = 'public.customer_merge_log'::regclass AND c.convalidated
-          AND c.conname IN ('fk_customer_merge_log_primary_office',
-                            'fk_customer_merge_log_merged_office')
-    ) = 2 AND EXISTS (
+          AND c.conname = 'fk_customer_merge_log_primary_office'
+    ) = 1 AND EXISTS (
         SELECT FROM pg_catalog.pg_attribute a
         WHERE a.attrelid = 'public.customer_merge_log'::regclass AND a.attname = 'office_id'
           AND a.attnotnull AND NOT a.attisdropped
