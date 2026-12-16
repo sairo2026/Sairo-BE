@@ -1361,40 +1361,43 @@ class ScalePerformanceTest {
                   "LIST",
                   200,
                   i -> customerSliceRead(ownerLarge, "\"role\":\"OTHER\"", 0)));
-          for (String role : List.of("", "OTHER")) {
-            for (List<String> keywordCase :
-                List.of(
-                    List.of("all", "가상고객"),
-                    List.of("many", "가상고객 1"),
-                    List.of("many-broad", "가상고객 12"),
-                    List.of("mid", "가상고객 123"),
-                    List.of("small", "가상고객 1234"),
-                    List.of("few", "가상고객 19999"),
-                    List.of("none", "없는고객"))) {
-              String criteria =
-                  "\"keyword\":\""
-                      + keywordCase.get(1)
-                      + "\""
-                      + (role.isEmpty() ? "" : ",\"role\":\"" + role + "\"");
-              String suffix = keywordCase.get(0) + (role.isEmpty() ? "" : ".other");
-              measureFirst(
-                  "mixed.large.customer.slice.keyword." + suffix + ".first",
-                  customerSliceRead(ownerLarge, criteria, 0));
-              measure(
-                  new Api(
-                      "mixed.large.customer.slice.keyword." + suffix,
-                      "LIST",
-                      200,
-                      i -> customerSliceRead(ownerLarge, criteria, 0)));
-              measureFirst(
-                  "mixed.large.customer.count-limit.keyword." + suffix + ".first",
-                  countBodyRead(ownerLarge, "/api/customers/count", criteria, 10_000));
-              measure(
-                  new Api(
-                      "mixed.large.customer.count-limit.keyword." + suffix,
-                      "LIST",
-                      200,
-                      i -> countBodyRead(ownerLarge, "/api/customers/count", criteria, 10_000)));
+          for (String scope : List.of("large", "mid")) {
+            Cookie sweepOwner = scope.equals("large") ? ownerLarge : ownerMid;
+            for (String role : List.of("", "OTHER")) {
+              for (List<String> keywordCase :
+                  List.of(
+                      List.of("all", "가상고객"),
+                      List.of("many", "가상고객 1"),
+                      List.of("many-broad", "가상고객 12"),
+                      List.of("mid", "가상고객 123"),
+                      List.of("small", "가상고객 1234"),
+                      List.of("few", "가상고객 19999"),
+                      List.of("none", "없는고객"))) {
+                String criteria =
+                    "\"keyword\":\""
+                        + keywordCase.get(1)
+                        + "\""
+                        + (role.isEmpty() ? "" : ",\"role\":\"" + role + "\"");
+                String suffix = keywordCase.get(0) + (role.isEmpty() ? "" : ".other");
+                measureFirst(
+                    "mixed." + scope + ".customer.slice.keyword." + suffix + ".first",
+                    customerSliceRead(sweepOwner, criteria, 0));
+                measure(
+                    new Api(
+                        "mixed." + scope + ".customer.slice.keyword." + suffix,
+                        "LIST",
+                        200,
+                        i -> customerSliceRead(sweepOwner, criteria, 0)));
+                measureFirst(
+                    "mixed." + scope + ".customer.count-limit.keyword." + suffix + ".first",
+                    countBodyRead(sweepOwner, "/api/customers/count", criteria, 10_000));
+                measure(
+                    new Api(
+                        "mixed." + scope + ".customer.count-limit.keyword." + suffix,
+                        "LIST",
+                        200,
+                        i -> countBodyRead(sweepOwner, "/api/customers/count", criteria, 10_000)));
+              }
             }
           }
           String homePath =
