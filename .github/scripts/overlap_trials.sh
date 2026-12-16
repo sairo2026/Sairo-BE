@@ -260,6 +260,14 @@ SQL
     ) &
     pending_sampler=$!
   fi
+  if [[ "${PG_PREWARM:-false}" == "true" ]]; then
+    {
+      psql -X -v ON_ERROR_STOP=1 -At -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pg_prewarm' >/dev/null
+      psql -X -At -d "sairo_trial_${index}" -c "SELECT 'OS 캐시 적재 ' || count(*) || '개 관계, ' || sum(pg_prewarm(c.oid, 'read')) || '블록' FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'i', 'm', 't')"
+      psql -X -At -d "sairo_trial_${index}" -c "SELECT '공유 버퍼 적재 색인 ' || count(*) || '개, ' || coalesce(sum(pg_prewarm(c.oid, 'buffer')), 0) || '블록' FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'i' AND pg_relation_size(c.oid) < 16 * 1024 * 1024"
+      psql -X -At -d postgres -c "SHOW shared_buffers"
+    } > "$result/prewarm.txt" 2>&1
+  fi
   python3 "$HEAD_DIR/.github/scripts/cpu_sampler.py" "$result/cpu.csv" &
   sampler=$!
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -277,6 +285,18 @@ SQL
   printf '%s\n' "$code" > "$result/exit-code.txt"
   if [[ -n "$cap_root" ]]; then
     cat "$cap_root/cpu.stat" > "$result/cpu-cap.stat" 2>/dev/null || true
+  fi
+  if grep -aq '| 미달 |' "$result/summary.md" 2>/dev/null; then
+    grep -a '| 미달 |' "$result/summary.md" > "$result/phase-misses.txt"
+    {
+      printf '### %s 구간 미달 (표본 수 n 포함, n이 작으면 p95가 사실상 최댓값)\n\n' "${index}-${variant}"
+      printf '| 구간 | 종류 | 범위 | n | 오류 | p50 | p95 | 최대 | 판정 |\n|---|---|---|---|---|---|---|---|---|\n'
+      cat "$result/phase-misses.txt"
+      printf '\n'
+    } >> "$GITHUB_STEP_SUMMARY"
+    status=1
+  else
+    printf '구간 미달 없음\n' > "$result/phase-misses.txt"
   fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
