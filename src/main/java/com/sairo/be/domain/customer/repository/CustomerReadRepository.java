@@ -324,19 +324,23 @@ public class CustomerReadRepository {
             ? keywordBranches(filter, params, columns)
             : probeBranches(filter, params, columns, "probe");
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
+    String probeSql =
+        closureWith(filter)
+            + ", hits AS MATERIALIZED ("
+            + branches
+            + " LIMIT :probe), page AS (SELECT c.id FROM hits c ORDER BY "
+            + order
+            + " LIMIT :limit OFFSET :offset) SELECT (SELECT count(*) FROM hits) AS total,"
+            + " ARRAY(SELECT id FROM page) AS ids";
+    java.util.function.Supplier<KeywordPageProbe> readProbe =
+        () ->
+            jdbcClient
+                .sql(probeSql)
+                .params(params)
+                .query((rs, rowNum) -> KeywordPageProbe.read(rs))
+                .single();
     KeywordPageProbe probe =
-        jdbcClient
-            .sql(
-                closureWith(filter)
-                    + ", hits AS MATERIALIZED ("
-                    + branches
-                    + " LIMIT :probe), page AS (SELECT c.id FROM hits c ORDER BY "
-                    + order
-                    + " LIMIT :limit OFFSET :offset) SELECT (SELECT count(*) FROM hits) AS total,"
-                    + " ARRAY(SELECT id FROM page) AS ids")
-            .params(params)
-            .query((rs, rowNum) -> KeywordPageProbe.read(rs))
-            .single();
+        exactTotal ? readProbe.get() : KeywordPageProbe.withoutSeqScan(jdbcClient, readProbe);
     long total = probe.total();
     List<Long> ids = probe.ids();
     if (total > materializedLimit) {
@@ -413,16 +417,21 @@ public class CustomerReadRepository {
         filter.keyword() == null
             ? "SELECT c.id FROM customer c" + listWhere(officeId, filter, params)
             : probeBranches(filter, params, "c.id", "countProbe");
+    java.util.function.Supplier<Long> readCount =
+        () ->
+            jdbcClient
+                .sql(
+                    closureWith(filter)
+                        + "SELECT count(*) FROM ("
+                        + hits
+                        + " LIMIT :countProbe) bounded_hits")
+                .params(params)
+                .query(Long.class)
+                .single();
     Long count =
-        jdbcClient
-            .sql(
-                closureWith(filter)
-                    + "SELECT count(*) FROM ("
-                    + hits
-                    + " LIMIT :countProbe) bounded_hits")
-            .params(params)
-            .query(Long.class)
-            .single();
+        filter.keyword() == null
+            ? readCount.get()
+            : KeywordPageProbe.withoutSeqScan(jdbcClient, readCount);
     return count == null ? 0 : count;
   }
 
@@ -481,7 +490,7 @@ public class CustomerReadRepository {
       ListFilter filter, Map<String, Object> params, String columns, String limitParam) {
     return "("
         + directBranch(filter, params, columns)
-        + " ORDER BY c.id LIMIT :"
+        + " LIMIT :"
         + limitParam
         + ") UNION ALL ("
         + mergedBranch(filter, params, columns)
