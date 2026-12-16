@@ -351,11 +351,15 @@ SQL
   if [[ -n "$cap_root" ]]; then
     cat "$cap_root/cpu.stat" > "$result/cpu-cap.stat" 2>/dev/null || true
   fi
-  if grep -aq '| 미달 |' "$result/summary.md" 2>/dev/null; then
-    grep -a '| 미달 |' "$result/summary.md" > "$result/phase-misses.txt"
+  awk -F'|' '$2 ~ /^ (before|overlap|after) $/ && NF >= 11 {
+    kind = $3; gsub(/ /, "", kind)
+    limit = (kind == "목록" || kind == "홈") ? 300 : 500
+    if ($8 + 0 > limit || $9 + 0 > 1000 || $10 ~ /미달/) { print $0 " p95 기준 " limit "ms" }
+  }' "$result/summary.md" > "$result/phase-misses.txt" 2>/dev/null || true
+  if [[ -s "$result/phase-misses.txt" ]]; then
     {
       printf '### %s 구간 미달 (표본 수 n 포함, n이 작으면 p95가 사실상 최댓값)\n\n' "${index}-${variant}"
-      printf '| 구간 | 종류 | 범위 | n | 오류 | p50 | p95 | 최대 | 판정 |\n|---|---|---|---|---|---|---|---|---|\n'
+      printf '| 구간 | 종류 | 범위 | n | 오류 | p50 | p95 | p99 | 표 판정 | 기준 |\n|---|---|---|---|---|---|---|---|---|---|\n'
       cat "$result/phase-misses.txt"
       printf '\n'
     } >> "$GITHUB_STEP_SUMMARY"
