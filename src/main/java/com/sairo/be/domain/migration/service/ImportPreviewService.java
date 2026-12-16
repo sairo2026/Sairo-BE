@@ -21,6 +21,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.PageQuery;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -34,7 +35,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.function.Supplier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
@@ -204,10 +204,15 @@ public class ImportPreviewService {
     if (computing) {
       try {
         Snapshot snapshot = compute(officeId, batch, mapping);
-        SnapshotEntry computed = entry;
-        computed.complete(snapshot);
+        entry.complete(snapshot);
+        WeakReference<SnapshotEntry> computed = new WeakReference<>(entry);
         CompletableFuture.runAsync(
-            () -> forget(key, computed),
+            () -> {
+              SnapshotEntry stale = computed.get();
+              if (stale != null) {
+                forget(key, stale);
+              }
+            },
             CompletableFuture.delayedExecutor(SNAPSHOT_TTL_NANOS, TimeUnit.NANOSECONDS));
         return snapshot;
       } catch (RuntimeException | Error e) {
@@ -220,15 +225,6 @@ public class ImportPreviewService {
   }
 
   private Snapshot compute(Long officeId, ImportBatch batch, ImportMappingVersion mapping) {
-    return withComputeSlot(
-        () -> {
-          ImportLoadedData data = fileReader.load(batch, mapping);
-          List<Computed> resolved = resolveAll(officeId, batch, data);
-          return new Snapshot(data, resolved, summaryOf(resolved));
-        });
-  }
-
-  private <T> T withComputeSlot(Supplier<T> work) {
     boolean acquired;
     try {
       acquired = computeSlots.tryAcquire(COMPUTE_WAIT_SECONDS, TimeUnit.SECONDS);
@@ -240,7 +236,9 @@ public class ImportPreviewService {
       throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
     }
     try {
-      return work.get();
+      ImportLoadedData data = fileReader.load(batch, mapping);
+      List<Computed> resolved = resolveAll(officeId, batch, data);
+      return new Snapshot(data, resolved, summaryOf(resolved));
     } finally {
       computeSlots.release();
     }
@@ -253,10 +251,8 @@ public class ImportPreviewService {
   }
 
   public Summary summarize(Long officeId, ImportBatch batch, Long mappingVersionId) {
-    return withComputeSlot(
-        () ->
-            summaryOf(
-                resolveAll(officeId, batch, fileReader.loadWithMapping(batch, mappingVersionId))));
+    ImportLoadedData data = fileReader.loadWithMapping(batch, mappingVersionId);
+    return summaryOf(resolveAll(officeId, batch, data));
   }
 
   private List<Computed> resolveAll(Long officeId, ImportBatch batch, ImportLoadedData data) {

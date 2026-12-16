@@ -53,6 +53,38 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
   }
 
   @Test
+  void 이름_후보_조회는_같은_이름이_많아도_번호_순서로_사무소를_훑지_않고_이름_키_인덱스를_쓴다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    jdbcTemplate.update(
+        "INSERT INTO customer (office_id, name, managing_membership_id, data_source,"
+            + " data_purpose, retention_until) SELECT ?, '고객' || (g % 20), ?, '직접 입력', '상담',"
+            + " now() + interval '1 year' FROM generate_series(1, 30000) g",
+        officeId, owner.membership().getId());
+    jdbcTemplate.execute("ANALYZE customer");
+
+    List<String> plan =
+        jdbcTemplate.queryForList(
+            "EXPLAIN SELECT matched.id FROM (SELECT DISTINCT unnest(CAST(? AS text[])) AS name_key)"
+                + " wanted CROSS JOIN LATERAL (SELECT c.id FROM customer c WHERE c.office_id = ?"
+                + " AND c.deleted_at IS NULL AND lower(regexp_replace(c.name, '\\s+', '', 'g'))"
+                + " = wanted.name_key AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE"
+                + " l.merged_customer_id = c.id) ORDER BY c.id + 0 LIMIT 4) matched ORDER BY"
+                + " matched.id",
+            String.class,
+            "{고객1,고객2,고객3}",
+            officeId);
+
+    assertThat(String.join("\n", plan))
+        .contains("ix_customer_office_name_key")
+        .doesNotContain("ix_customer_office_visible_cover");
+    assertThat(customerImportRepository.findMatchCandidates(officeId, List.of("고객1"), 4))
+        .hasSize(4)
+        .extracting(CustomerImportRepository.MatchRow::customerId)
+        .isSorted();
+  }
+
+  @Test
   void 기존_고객_조회는_이름과_전화번호가_모두_맞는_고객만_돌려준다() {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     long officeId = owner.office().getId();

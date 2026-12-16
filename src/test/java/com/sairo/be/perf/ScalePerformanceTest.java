@@ -1936,18 +1936,15 @@ class ScalePerformanceTest {
         name + ".preview-last",
         "",
         () ->
-            require(
-                mockMvc
-                    .perform(
-                        as(
-                            "/api/import-batches/"
-                                + batch[0]
-                                + "/preview?page="
-                                + ((inputRows - 1) / 100)
-                                + "&size=100",
-                            cookie))
-                    .andReturn(),
-                200));
+            previewUntilServed(
+                "large-import-last",
+                "/api/import-batches/"
+                    + batch[0]
+                    + "/preview?page="
+                    + ((inputRows - 1) / 100)
+                    + "&size=100",
+                cookie,
+                mixedBegan));
     stage(
         stages,
         name + ".execute",
