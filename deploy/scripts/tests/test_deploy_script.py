@@ -2441,6 +2441,20 @@ class DeployScriptTests(unittest.TestCase):
     def test_v93_image_is_refused_while_the_database_keeps_v103(self):
         self.assert_refused_while_the_database_keeps_v103("93")
 
+    def test_v103_fix_forward_image_redeploys_at_the_v103_floor(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("103\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("103\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("103\n", encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("minimum-runtime-schema"), "103")
+
     def test_v101_image_redeploys_only_after_v103_is_reverted_and_the_floor_is_lowered(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
