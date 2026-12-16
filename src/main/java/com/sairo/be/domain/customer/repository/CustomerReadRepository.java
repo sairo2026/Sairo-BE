@@ -49,7 +49,7 @@ public class CustomerReadRepository {
           + " FROM customer_merge_log l) ";
 
   private final JdbcClient jdbcClient;
-  private static final long KEYWORD_PROBE_LIMIT = 5_000;
+  private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
   private static final long NARROW_OTHER_LIMIT = 20_000;
   private static final String NARROW_OTHER = "narrowOther";
 
@@ -290,13 +290,7 @@ public class CustomerReadRepository {
   }
 
   public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
-    return keywordPage(
-        officeId,
-        filter,
-        limit,
-        offset,
-        Math.min(materializedPageLimit, KEYWORD_PROBE_LIMIT),
-        true);
+    return keywordPage(officeId, filter, limit, offset, materializedPageLimit, true);
   }
 
   public List<ListRow> findKeywordSlice(long officeId, ListFilter filter, int limit, long offset) {
@@ -305,7 +299,7 @@ public class CustomerReadRepository {
             filter,
             limit,
             offset,
-            Math.min(materializedPageLimit, KEYWORD_PROBE_LIMIT),
+            Math.min(materializedPageLimit, SLICE_MATERIALIZED_LIMIT),
             false)
         .rows();
   }
@@ -325,7 +319,10 @@ public class CustomerReadRepository {
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
     String columns = KeywordPageProbe.sortColumns("c", filter.sort());
-    String branches = probeBranches(filter, params, columns, "probe");
+    String branches =
+        exactTotal
+            ? keywordBranches(filter, params, columns)
+            : probeBranches(filter, params, columns, "probe");
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
     KeywordPageProbe probe =
         jdbcClient
