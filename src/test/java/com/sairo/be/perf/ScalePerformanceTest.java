@@ -1709,14 +1709,18 @@ class ScalePerformanceTest {
     for (String phase : List.of("before", "overlap", "after")) {
       for (String kind : MIXED_KINDS) {
         List<String> scopes = new ArrayList<>(List.of("대형", "전체"));
-        if (kind.startsWith("검색") || kind.equals("정확 건수")) {
-          samples.stream()
-              .filter(s -> s.kind().equals(kind))
-              .map(MixedSample::segment)
-              .distinct()
-              .sorted()
-              .forEach(scopes::add);
-        }
+        samples.stream()
+            .filter(s -> s.kind().equals(kind))
+            .map(MixedSample::segment)
+            .distinct()
+            .sorted()
+            .forEach(scopes::add);
+        samples.stream()
+            .filter(s -> s.kind().equals(kind))
+            .map(s -> s.segment() + " " + s.route())
+            .distinct()
+            .sorted()
+            .forEach(scopes::add);
         for (String scope : scopes) {
           var group =
               samples.stream()
@@ -1725,7 +1729,8 @@ class ScalePerformanceTest {
                       s ->
                           scope.equals("전체")
                               || scope.equals("대형") && s.segment().endsWith("대형")
-                              || s.segment().equals(scope))
+                              || s.segment().equals(scope)
+                              || (s.segment() + " " + s.route()).equals(scope))
                   .filter(
                       s -> {
                         long at = s.startedNanos();
@@ -2628,8 +2633,8 @@ class ScalePerformanceTest {
     String mergedName =
         jdbc.queryForObject(
             "SELECT m.name FROM customer_merge_log l JOIN customer m ON m.id ="
-                + " l.merged_customer_id WHERE l.office_id = ? AND m.office_id = l.office_id"
-                + " ORDER BY l.id LIMIT 1",
+                + " l.merged_customer_id JOIN customer p ON p.id = l.primary_customer_id WHERE"
+                + " p.office_id = ? AND m.office_id = p.office_id ORDER BY l.id LIMIT 1",
             String.class,
             fixture.largeOffice());
     List<String> keywords =
