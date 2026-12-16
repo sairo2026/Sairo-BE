@@ -785,7 +785,7 @@ class ScalePerformanceTest {
   private static final String HOME_FE_PATH = "/api/home?todayVisitLimit=20";
 
   private static final String NOTIFICATION_COUNT_PATH =
-      "/api/notifications?unreadOnly=true&page=0&size=1";
+      "/api/notifications?unreadOnly=true&page=0&size=25";
 
   private static String todayCalendarPath() {
     return "/api/home/calendar?date=" + java.time.LocalDate.now(ZoneId.of("Asia/Seoul"));
