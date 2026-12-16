@@ -845,6 +845,91 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
   }
 
   @Test
+  void 홈_방문_상한과_건수는_다른_사무소와_중개보조원_담당_밖의_방문을_세지_않는다() throws Exception {
+    SelectionFixture mine = confirmed();
+    SelectionFixture theirs = confirmed();
+    long mineItem = scheduledItem(mine.coordinationId());
+    long theirItem = scheduledItem(theirs.coordinationId());
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET scheduled_start_at = ?, scheduled_end_at = ? WHERE id = ?",
+        java.sql.Timestamp.from(at(today(), "12:00")),
+        java.sql.Timestamp.from(at(today(), "12:30")),
+        mineItem);
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET scheduled_start_at = ?, scheduled_end_at = ? WHERE id = ?",
+        java.sql.Timestamp.from(at(today(), "09:00")),
+        java.sql.Timestamp.from(at(today(), "09:30")),
+        theirItem);
+    String calendarPath = "/api/home/calendar?date=" + today();
+
+    for (var expected :
+        List.of(
+            new Object[] {mine.cookie(), mineItem}, new Object[] {theirs.cookie(), theirItem})) {
+      Cookie cookie = (Cookie) expected[0];
+      long item = (Long) expected[1];
+      for (String query : List.of("", "?todayVisitLimit=1", "?todayVisitLimit=100")) {
+        mockMvc
+            .perform(authedGet("/api/home" + query, cookie))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.todayScheduledVisits.length()").value(1))
+            .andExpect(jsonPath("$.todayScheduledVisits[0].scheduleItemId").value(item))
+            .andExpect(jsonPath("$.todayScheduledVisitCount").value(1));
+      }
+      for (String query : List.of("", "&visitLimit=1", "&visitLimit=100&visitOffset=0")) {
+        mockMvc
+            .perform(authedGet(calendarPath + query, cookie))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.visits.length()").value(1))
+            .andExpect(jsonPath("$.visits[0].scheduleItemId").value(item))
+            .andExpect(jsonPath("$.visitTotal").value(1));
+      }
+      mockMvc
+          .perform(authedGet(calendarPath + "&visitLimit=1&visitOffset=1", cookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.visits.length()").value(0))
+          .andExpect(jsonPath("$.visitTotal").value(1));
+    }
+
+    TestData.Staff deputy = staffIn(mine.base().owner().office(), OfficeMembershipRole.DEPUTY);
+    Cookie deputyCookie = cookieOf(deputy);
+    for (String query : List.of("", "?todayVisitLimit=1")) {
+      mockMvc
+          .perform(authedGet("/api/home" + query, deputyCookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.todayScheduledVisits.length()").value(0))
+          .andExpect(jsonPath("$.todayScheduledVisitCount").value(0));
+    }
+    for (String query : List.of("", "&visitLimit=1", "&visitLimit=1&visitOffset=1")) {
+      mockMvc
+          .perform(authedGet(calendarPath + query, deputyCookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.visits.length()").value(0))
+          .andExpect(jsonPath("$.visitTotal").value(0));
+    }
+
+    jdbcTemplate.update(
+        "UPDATE visit_coordination SET manager_membership_id = ? WHERE id = ?",
+        deputy.membership().getId(),
+        mine.coordinationId());
+    for (String query : List.of("", "?todayVisitLimit=1")) {
+      mockMvc
+          .perform(authedGet("/api/home" + query, deputyCookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.todayScheduledVisits.length()").value(1))
+          .andExpect(jsonPath("$.todayScheduledVisits[0].scheduleItemId").value(mineItem))
+          .andExpect(jsonPath("$.todayScheduledVisitCount").value(1));
+    }
+    for (String query : List.of("", "&visitLimit=1")) {
+      mockMvc
+          .perform(authedGet(calendarPath + query, deputyCookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.visits.length()").value(1))
+          .andExpect(jsonPath("$.visits[0].scheduleItemId").value(mineItem))
+          .andExpect(jsonPath("$.visitTotal").value(1));
+    }
+  }
+
+  @Test
   void sharedVisitDoesNotExposeExternalPropertyNameOrAddressThroughAutomaticTask()
       throws Exception {
     SelectionFixture fixture = confirmed();
