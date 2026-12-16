@@ -782,6 +782,23 @@ class ScalePerformanceTest {
       String route,
       String failure) {}
 
+  private static final String HOME_FE_PATH = "/api/home?todayVisitLimit=20";
+
+  private static final String NOTIFICATION_COUNT_PATH =
+      "/api/notifications?unreadOnly=true&page=0&size=1";
+
+  private static String todayCalendarPath() {
+    return "/api/home/calendar?date=" + java.time.LocalDate.now(ZoneId.of("Asia/Seoul"));
+  }
+
+  private static String homeFePath(int n) {
+    return switch (n % 3) {
+      case 0 -> HOME_FE_PATH;
+      case 1 -> todayCalendarPath() + "&visitLimit=20";
+      default -> NOTIFICATION_COUNT_PATH;
+    };
+  }
+
   private record MixedResult(int status, String traceId) {}
 
   private record MixedImportTiming(
@@ -1218,7 +1235,31 @@ class ScalePerformanceTest {
                   "LIST",
                   200,
                   i -> customerSliceRead(ownerLarge, "\"role\":\"OTHER\"", 0)));
-          measure(new Api("mixed.large.home", "LIST", 200, i -> as("/api/home", ownerLarge)));
+          String homePath =
+              Boolean.parseBoolean(env("PERF_PROPERTY_FE_PATHS", "false"))
+                  ? HOME_FE_PATH
+                  : "/api/home";
+          measure(new Api("mixed.large.home", "LIST", 200, i -> as(homePath, ownerLarge)));
+          measure(
+              new Api(
+                  "mixed.large.home.calendar-today",
+                  "LIST",
+                  200,
+                  i -> as(homeFePath(1), ownerLarge)));
+          measure(
+              new Api("mixed.large.home.legacy", "LIST", 200, i -> as("/api/home", ownerLarge)));
+          measure(
+              new Api(
+                  "mixed.large.home.calendar-today.legacy",
+                  "LIST",
+                  200,
+                  i -> as(todayCalendarPath(), ownerLarge)));
+          measure(
+              new Api(
+                  "mixed.large.notifications.unread",
+                  "LIST",
+                  200,
+                  i -> as(NOTIFICATION_COUNT_PATH, ownerLarge)));
           measure(
               new Api(
                   "mixed.large.visit.list",
@@ -1382,7 +1423,7 @@ class ScalePerformanceTest {
   }
 
   private static final List<String> MIXED_KINDS =
-      List.of("목록", "검색", "홈", "등록", "수정", "계약", "방문", "검색 건수", "정확 건수");
+      List.of("목록", "검색", "홈", "홈 달력", "알림 건수", "등록", "수정", "계약", "방문", "검색 건수", "정확 건수");
 
   private static boolean mixedKindExpected(String kind) {
     boolean propertyFePaths = Boolean.parseBoolean(env("PERF_PROPERTY_FE_PATHS", "false"));
@@ -1392,12 +1433,16 @@ class ScalePerformanceTest {
     return switch (kind) {
       case "검색 건수" -> propertyFePaths || measureCount;
       case "정확 건수" -> countLimit && (propertyFePaths || measureCount && customerBody);
+      case "홈 달력", "알림 건수" -> propertyFePaths;
       default -> true;
     };
   }
 
   private static double mixedP95Limit(String kind) {
-    return kind.equals("목록") || kind.equals("홈") ? 300 : 500;
+    return switch (kind) {
+      case "목록", "홈", "홈 달력", "알림 건수" -> 300;
+      default -> 500;
+    };
   }
 
   private boolean reportOverlapPhases(List<MixedSample> samples, MixedImportTiming timing) {
@@ -1500,7 +1545,7 @@ class ScalePerformanceTest {
           case 1, 2, 3, 4 -> "목록";
           case 5, 7 -> "검색";
           case 6 -> propertyCount ? (exactCount ? "정확 건수" : "검색 건수") : "검색";
-          case 8 -> "홈";
+          case 8 -> propertyFePaths ? new String[] {"홈", "홈 달력", "알림 건수"}[n % 3] : "홈";
           case 9 -> "등록";
           case 10 -> "수정";
           case 12 -> exactCount ? "정확 건수" : "검색 건수";
@@ -1531,7 +1576,7 @@ class ScalePerformanceTest {
                   customerBody,
                   exactCount ? 0 : countLimit,
                   countLimit > 0);
-          case 8 -> as("/api/home", cookie);
+          case 8 -> as(propertyFePaths ? homeFePath(n) : "/api/home", cookie);
           case 10 ->
               patch("/api/customers/{customerId}", updateCustomer)
                   .cookie(cookie, xsrf())
@@ -1572,7 +1617,15 @@ class ScalePerformanceTest {
                           : "POST /api/properties/slice")
                       + (countLimit > 0 ? " " + MATCH_CLASS_LABELS[matchClass(n)] : "")
                   : "GET /api/properties";
-          case 8 -> "GET /api/home";
+          case 8 ->
+              propertyFePaths
+                  ? new String[] {
+                        "GET /api/home?todayVisitLimit",
+                        "GET /api/home/calendar?visitLimit",
+                        "GET /api/notifications?unreadOnly"
+                      }
+                      [n % 3]
+                  : "GET /api/home";
           case 9 -> "POST /api/customers";
           case 10 -> "PATCH /api/customers/{customerId}";
           case 11 -> "GET /api/visit-coordinations";
