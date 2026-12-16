@@ -649,6 +649,122 @@ class ScalePerformanceTest {
     explainTop(scenario, samples.size());
   }
 
+  private void measureVisitWrites() {
+    List<Long> coordinations =
+        jdbc.queryForList(
+            "SELECT id FROM visit_coordination WHERE office_id = ? AND status = 'CONFIRMED'"
+                + " ORDER BY id LIMIT ?",
+            Long.class,
+            fixture.largeOffice(),
+            ITERATIONS);
+    List<Long> items =
+        jdbc.queryForList(
+            "SELECT si.id FROM visit_schedule_item si WHERE si.office_id = ? AND si.result ="
+                + " 'SCHEDULED' ORDER BY si.id LIMIT ?",
+            Long.class,
+            fixture.largeOffice(),
+            ITERATIONS);
+    measureRolledBackWrite(
+        "mixed.large.visit.coordination-update-sql",
+        coordinations,
+        "UPDATE visit_coordination SET manager_membership_id = CASE WHEN manager_membership_id"
+            + " = ? THEN ? ELSE ? END, updated_at = now(), version = version + 1 WHERE id = ?",
+        id ->
+            new Object[] {
+              fixture.largeFirstMember(),
+              fixture.largeFirstMember() + 1,
+              fixture.largeFirstMember(),
+              id
+            });
+    measureRolledBackWrite(
+        "mixed.large.visit.schedule-item-update-sql",
+        items,
+        "UPDATE visit_schedule_item SET scheduled_start_at = scheduled_start_at + interval '1"
+            + " minute', scheduled_end_at = scheduled_end_at + interval '1 minute' WHERE id = ?",
+        id -> new Object[] {id});
+  }
+
+  private void measureRolledBackWrite(
+      String name, List<Long> ids, String sql, java.util.function.Function<Long, Object[]> args) {
+    if (ids.isEmpty()) {
+      PerfReport.line("> `" + name + "` 대상 행 없음");
+      return;
+    }
+    List<Double> samples = new ArrayList<>();
+    long[] wal = new long[1];
+    int[] errors = new int[1];
+    jdbc.execute(
+        (org.springframework.jdbc.core.ConnectionCallback<Void>)
+            connection -> {
+              boolean autoCommit = connection.getAutoCommit();
+              connection.setAutoCommit(false);
+              try (var update = connection.prepareStatement(sql);
+                  var lsn =
+                      connection.prepareStatement("SELECT pg_current_wal_insert_lsn()::text");
+                  var diff =
+                      connection.prepareStatement(
+                          "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), ?::pg_lsn)::bigint")) {
+                for (Long id : ids) {
+                  String before;
+                  try (var rs = lsn.executeQuery()) {
+                    rs.next();
+                    before = rs.getString(1);
+                  }
+                  Object[] values = args.apply(id);
+                  for (int k = 0; k < values.length; k++) {
+                    update.setObject(k + 1, values[k]);
+                  }
+                  long start = System.nanoTime();
+                  try {
+                    update.executeUpdate();
+                  } catch (java.sql.SQLException e) {
+                    errors[0]++;
+                    connection.rollback();
+                    continue;
+                  }
+                  samples.add((System.nanoTime() - start) / 1_000_000.0);
+                  diff.setString(1, before);
+                  try (var rs = diff.executeQuery()) {
+                    rs.next();
+                    wal[0] += rs.getLong(1);
+                  }
+                  connection.rollback();
+                }
+              } finally {
+                connection.setAutoCommit(autoCommit);
+              }
+              return null;
+            });
+    if (samples.isEmpty()) {
+      PerfReport.line("> `" + name + "` 모든 갱신 실패 " + errors[0] + "건");
+      PerfReport.csv(String.format("%s,0,NaN,NaN,NaN,0,%d", name, errors[0]));
+      return;
+    }
+    Collections.sort(samples);
+    double p50 = percentile(samples, 0.50);
+    double p95 = percentile(samples, 0.95);
+    PerfReport.line(
+        String.format(
+            "| %s | %d | %.2f | %.2f | %.2f | 행당 WAL %d바이트 | 롤백, 실패 %d |",
+            name,
+            samples.size(),
+            p50,
+            p95,
+            samples.get(samples.size() - 1),
+            wal[0] / samples.size(),
+            errors[0]));
+    PerfReport.csv(
+        String.format(
+            "%s,%d,%.2f,%.2f,%.2f,%d,%d",
+            name,
+            samples.size(),
+            p50,
+            p95,
+            samples.get(samples.size() - 1),
+            wal[0] / samples.size(),
+            errors[0]));
+  }
+
   private static String abbreviate(String text) {
     String value = text == null ? "" : text.replaceAll("\\s+", " ");
     return value.length() > 300 ? value.substring(0, 300) : value;
@@ -1280,6 +1396,7 @@ class ScalePerformanceTest {
                   "LIST",
                   200,
                   i -> as(NOTIFICATION_COUNT_PATH, ownerLarge)));
+          measureVisitWrites();
           measure(
               new Api(
                   "mixed.large.visit.list",
