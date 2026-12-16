@@ -1305,7 +1305,9 @@ class ScalePerformanceTest {
               List.of(
                   List.of("phone", "000-0001-0100"),
                   List.of("digit1", "가상고객 7"),
-                  List.of("digits3", "123"))) {
+                  List.of("digits3", "123"),
+                  List.of("mid", "가상고객 123"),
+                  List.of("small", "가상고객 1234"))) {
             measure(
                 new Api(
                     "mixed.large.customer.keyword-" + keywordCase.get(0),
