@@ -128,6 +128,7 @@ probe_new_migrations() {
   psql -X -d sairo_migration_probe -c CHECKPOINT >/dev/null
   local lsn started finished blocked_ms
   lsn="$(psql -X -At -d sairo_migration_probe -c 'SELECT pg_current_wal_lsn()')"
+  rm -f "$RUNNER_TEMP/migration-probe-blocked.txt"
   started="$(date +%s%3N)"
   (
     sleep 1
@@ -143,7 +144,7 @@ probe_new_migrations() {
   local reader=$!
   local done_flag="$RUNNER_TEMP/migration-probe-done"
   local -a writers=()
-  rm -f "$done_flag" "$RUNNER_TEMP/migration-probe-blocked.txt" "$RUNNER_TEMP"/migration-probe-write-*.txt "$RUNNER_TEMP"/migration-probe-error-*.txt
+  rm -f "$done_flag" "$RUNNER_TEMP"/migration-probe-write-*.txt "$RUNNER_TEMP"/migration-probe-error-*.txt
   for table in customer contract; do
     (
       sleep 0.2
