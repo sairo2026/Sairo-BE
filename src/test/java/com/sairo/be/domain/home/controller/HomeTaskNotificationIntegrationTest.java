@@ -719,7 +719,7 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
         java.sql.Timestamp.from(at(today(), "12:30")),
         first);
     List<Long> items = new ArrayList<>(List.of(first));
-    for (String time : List.of("09:00", "15:00", "10:00")) {
+    for (String time : List.of("09:00", "15:00", "10:00", "10:00", "10:00")) {
       long candidate =
           jdbcTemplate.queryForObject(
               """
@@ -757,25 +757,27 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
             mockMvc
                 .perform(authedGet("/api/home", fixture.cookie()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.todayScheduledVisits.length()").value(3))
-                .andExpect(jsonPath("$.todayScheduledVisitCount").value(3))
+                .andExpect(jsonPath("$.todayScheduledVisits.length()").value(5))
+                .andExpect(jsonPath("$.todayScheduledVisitCount").value(5))
                 .andReturn());
     JsonNode fullVisits = full.get("todayScheduledVisits");
     ObjectNode fullRest = (ObjectNode) full.deepCopy();
     fullRest.remove("todayScheduledVisits");
     assertThat(fullVisits.get(0).get("scheduleItemId").asLong()).isEqualTo(items.get(1));
     assertThat(fullVisits.get(1).get("scheduleItemId").asLong()).isEqualTo(items.get(3));
-    assertThat(fullVisits.get(2).get("scheduleItemId").asLong()).isEqualTo(first);
-    for (int limit : List.of(1, 2, 3, 4, 100)) {
+    assertThat(fullVisits.get(2).get("scheduleItemId").asLong()).isEqualTo(items.get(4));
+    assertThat(fullVisits.get(3).get("scheduleItemId").asLong()).isEqualTo(items.get(5));
+    assertThat(fullVisits.get(4).get("scheduleItemId").asLong()).isEqualTo(first);
+    for (int limit : List.of(1, 2, 3, 4, 5, 6, 100)) {
       JsonNode limited =
           AuthFlowSupport.json(
               mockMvc
                   .perform(authedGet("/api/home?todayVisitLimit=" + limit, fixture.cookie()))
                   .andExpect(status().isOk())
-                  .andExpect(jsonPath("$.todayScheduledVisitCount").value(3))
+                  .andExpect(jsonPath("$.todayScheduledVisitCount").value(5))
                   .andReturn());
       JsonNode visits = limited.get("todayScheduledVisits");
-      assertThat(visits.size()).as("상한 " + limit).isEqualTo(Math.min(limit, 3));
+      assertThat(visits.size()).as("상한 " + limit).isEqualTo(Math.min(limit, 5));
       for (int i = 0; i < visits.size(); i++) {
         assertThat(visits.get(i)).as("상한 " + limit + " 순서 " + i).isEqualTo(fullVisits.get(i));
       }
@@ -790,14 +792,17 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
             mockMvc
                 .perform(authedGet(calendarPath, fixture.cookie()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.visits.length()").value(4))
-                .andExpect(jsonPath("$.visitTotal").value(4))
+                .andExpect(jsonPath("$.visits.length()").value(6))
+                .andExpect(jsonPath("$.visitTotal").value(6))
                 .andReturn());
     JsonNode calendarVisits = calendar.get("visits");
     ObjectNode calendarRest = (ObjectNode) calendar.deepCopy();
     calendarRest.remove("visits");
-    for (int limit : List.of(1, 2, 3, 4, 100)) {
-      for (int offset : List.of(0, 1, 2, 3, 4, 5)) {
+    assertThat(calendarVisits.get(1).get("scheduleItemId").asLong()).isEqualTo(items.get(3));
+    assertThat(calendarVisits.get(2).get("scheduleItemId").asLong()).isEqualTo(items.get(4));
+    assertThat(calendarVisits.get(3).get("scheduleItemId").asLong()).isEqualTo(items.get(5));
+    for (int limit : List.of(1, 2, 3, 4, 5, 6, 7, 100)) {
+      for (int offset : List.of(0, 1, 2, 3, 4, 5, 6, 7)) {
         JsonNode page =
             AuthFlowSupport.json(
                 mockMvc
@@ -806,11 +811,11 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
                             calendarPath + "&visitLimit=" + limit + "&visitOffset=" + offset,
                             fixture.cookie()))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.visitTotal").value(4))
+                    .andExpect(jsonPath("$.visitTotal").value(6))
                     .andReturn());
         JsonNode visits = page.get("visits");
         String label = "달력 상한 " + limit + " 시작 " + offset;
-        assertThat(visits.size()).as(label).isEqualTo(Math.max(0, Math.min(limit, 4 - offset)));
+        assertThat(visits.size()).as(label).isEqualTo(Math.max(0, Math.min(limit, 6 - offset)));
         for (int i = 0; i < visits.size(); i++) {
           assertThat(visits.get(i))
               .as(label + " 순서 " + i)
@@ -820,6 +825,31 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
         rest.remove("visits");
         assertThat(rest).as(label + " 나머지 항목").isEqualTo(calendarRest);
       }
+    }
+    for (int size = 1; size < 6; size++) {
+      JsonNode firstPage =
+          AuthFlowSupport.json(
+                  mockMvc
+                      .perform(
+                          authedGet(
+                              calendarPath + "&visitLimit=" + size + "&visitOffset=0",
+                              fixture.cookie()))
+                      .andReturn())
+              .get("visits");
+      JsonNode nextPage =
+          AuthFlowSupport.json(
+                  mockMvc
+                      .perform(
+                          authedGet(
+                              calendarPath
+                                  + "&visitLimit="
+                                  + (size + 1)
+                                  + "&visitOffset="
+                                  + (size - 1),
+                              fixture.cookie()))
+                      .andReturn())
+              .get("visits");
+      assertThat(nextPage.get(0)).as("겹침 쪽 " + size).isEqualTo(firstPage.get(size - 1));
     }
     for (String bad :
         List.of(
