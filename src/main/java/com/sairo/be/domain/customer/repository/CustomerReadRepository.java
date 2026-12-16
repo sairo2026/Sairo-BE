@@ -52,9 +52,12 @@ public class CustomerReadRepository {
   private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
   private static final long NARROW_OTHER_LIMIT = 20_000;
   private static final String NARROW_OTHER = "narrowOther";
+  private static final long SMALL_OFFICE_LIMIT = 20_000;
+  private static final String SMALL_OFFICE = "smallOffice";
 
   private final long materializedPageLimit;
   private final long narrowOtherLimit;
+  private final long smallOfficeLimit;
 
   @Autowired
   public CustomerReadRepository(JdbcClient jdbcClient) {
@@ -66,9 +69,18 @@ public class CustomerReadRepository {
   }
 
   CustomerReadRepository(JdbcClient jdbcClient, long materializedPageLimit, long narrowOtherLimit) {
+    this(jdbcClient, materializedPageLimit, narrowOtherLimit, SMALL_OFFICE_LIMIT);
+  }
+
+  CustomerReadRepository(
+      JdbcClient jdbcClient,
+      long materializedPageLimit,
+      long narrowOtherLimit,
+      long smallOfficeLimit) {
     this.jdbcClient = jdbcClient;
     this.materializedPageLimit = materializedPageLimit;
     this.narrowOtherLimit = narrowOtherLimit;
+    this.smallOfficeLimit = smallOfficeLimit;
   }
 
   private static boolean otherRole(ListFilter filter) {
@@ -499,14 +511,40 @@ public class CustomerReadRepository {
 
   private String directBranch(ListFilter filter, Map<String, Object> params, String columns) {
     boolean narrow = narrowOther(filter, params);
+    boolean small = !narrow && smallOffice(params);
+    // 고객이 적은 사무소는 모든 사무소에 걸친 부분 문자열 색인을 훑지 않고 그 사무소 행만 읽어 거른다.
+    String source =
+        small
+            ? " FROM (SELECT * FROM customer c WHERE c.office_id = :officeId AND c.deleted_at IS"
+                + (filter.archived() ? " NOT NULL" : " NULL")
+                + " OFFSET 0) c"
+            : " FROM customer c";
     return "SELECT "
         + columns
-        + " FROM customer c"
+        + source
         + baseWhere(filter)
         + " AND ("
-        + directKeyword(filter, params, "c", !narrow)
+        + directKeyword(filter, params, "c", !narrow && !small)
         + ")"
         + (narrow ? roleClause(filter.role(), false) : roleOf(filter));
+  }
+
+  private boolean smallOffice(Map<String, Object> params) {
+    if (params.get(SMALL_OFFICE) instanceof Boolean known) {
+      return known;
+    }
+    Long officeRows =
+        jdbcClient
+            .sql(
+                "SELECT count(*) FROM (SELECT 1 FROM customer c WHERE c.office_id = :officeId AND"
+                    + " c.deleted_at IS NULL LIMIT :probe) office_rows")
+            .param("officeId", params.get("officeId"))
+            .param("probe", smallOfficeLimit + 1)
+            .query(Long.class)
+            .single();
+    boolean small = officeRows != null && officeRows <= smallOfficeLimit;
+    params.put(SMALL_OFFICE, small);
+    return small;
   }
 
   private boolean narrowOther(ListFilter filter, Map<String, Object> params) {
