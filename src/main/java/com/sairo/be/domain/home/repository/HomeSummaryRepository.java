@@ -64,6 +64,15 @@ public class HomeSummaryRepository {
   }
 
   public List<VisitRow> scheduledVisits(Long officeId, Long manager, Instant from, Instant to) {
+    return scheduledVisits(officeId, manager, from, to, null);
+  }
+
+  public List<VisitRow> scheduledVisits(
+      Long officeId, Long manager, Instant from, Instant to, Integer limit) {
+    Map<String, Object> params = scope(officeId, manager);
+    if (limit != null) {
+      params.put("limit", limit);
+    }
     return jdbcClient
         .sql(
             "SELECT si.id, si.coordination_id, si.scheduled_start_at, p.address, p.name AS"
@@ -75,8 +84,9 @@ public class HomeSummaryRepository {
                 + " si.office_id = :office AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'"
                 + " AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
                 + managerClause(manager)
-                + " ORDER BY si.scheduled_start_at, si.id")
-        .params(scope(officeId, manager))
+                + " ORDER BY si.scheduled_start_at, si.id"
+                + (limit == null ? "" : " LIMIT :limit"))
+        .params(params)
         .param("from", Timestamp.from(from))
         .param("to", Timestamp.from(to))
         .query(
@@ -89,6 +99,23 @@ public class HomeSummaryRepository {
                     rs.getString("property_name"),
                     rs.getString("customer_name")))
         .list();
+  }
+
+  public long scheduledVisitCount(Long officeId, Long manager, Instant from, Instant to) {
+    Long count =
+        jdbcClient
+            .sql(
+                "SELECT count(*) FROM visit_schedule_item si JOIN visit_coordination vc ON vc.id ="
+                    + " si.coordination_id AND vc.office_id = si.office_id WHERE si.office_id ="
+                    + " :office AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED' AND"
+                    + " si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
+                    + managerClause(manager))
+            .params(scope(officeId, manager))
+            .param("from", Timestamp.from(from))
+            .param("to", Timestamp.from(to))
+            .query(Long.class)
+            .single();
+    return count == null ? 0 : count;
   }
 
   public List<CalendarVisitRow> calendarVisits(

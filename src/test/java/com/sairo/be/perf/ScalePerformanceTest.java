@@ -782,6 +782,8 @@ class ScalePerformanceTest {
       String route,
       String failure) {}
 
+  private static final String HOME_FE_PATH = "/api/home?todayVisitLimit=20";
+
   private record MixedResult(int status, String traceId) {}
 
   private record MixedImportTiming(
@@ -1218,7 +1220,11 @@ class ScalePerformanceTest {
                   "LIST",
                   200,
                   i -> customerSliceRead(ownerLarge, "\"role\":\"OTHER\"", 0)));
-          measure(new Api("mixed.large.home", "LIST", 200, i -> as("/api/home", ownerLarge)));
+          String homePath =
+              Boolean.parseBoolean(env("PERF_PROPERTY_FE_PATHS", "false"))
+                  ? HOME_FE_PATH
+                  : "/api/home";
+          measure(new Api("mixed.large.home", "LIST", 200, i -> as(homePath, ownerLarge)));
           measure(
               new Api(
                   "mixed.large.visit.list",
@@ -1531,7 +1537,7 @@ class ScalePerformanceTest {
                   customerBody,
                   exactCount ? 0 : countLimit,
                   countLimit > 0);
-          case 8 -> as("/api/home", cookie);
+          case 8 -> as(propertyFePaths ? HOME_FE_PATH : "/api/home", cookie);
           case 10 ->
               patch("/api/customers/{customerId}", updateCustomer)
                   .cookie(cookie, xsrf())
@@ -1572,7 +1578,7 @@ class ScalePerformanceTest {
                           : "POST /api/properties/slice")
                       + (countLimit > 0 ? " " + MATCH_CLASS_LABELS[matchClass(n)] : "")
                   : "GET /api/properties";
-          case 8 -> "GET /api/home";
+          case 8 -> propertyFePaths ? "GET /api/home?todayVisitLimit" : "GET /api/home";
           case 9 -> "POST /api/customers";
           case 10 -> "PATCH /api/customers/{customerId}";
           case 11 -> "GET /api/visit-coordinations";

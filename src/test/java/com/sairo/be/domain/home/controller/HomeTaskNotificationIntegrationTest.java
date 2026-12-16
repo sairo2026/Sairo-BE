@@ -16,7 +16,9 @@ import com.sairo.be.support.VisitOutcomeTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 @IntegrationTest
 class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
@@ -702,6 +705,98 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
           .andExpect(jsonPath("$.monthDays.length()").value(0));
     }
     mockMvc.perform(authedGet(path, null)).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  void 홈_오늘_방문_상한은_앞쪽만_돌려주고_전체_건수는_상한_없는_목록과_같다() throws Exception {
+    SelectionFixture fixture = confirmed();
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = fixture.base().owner().office().getId();
+    long first = scheduledItem(fixture.coordinationId());
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET scheduled_start_at = ?, scheduled_end_at = ? WHERE id = ?",
+        java.sql.Timestamp.from(at(today(), "12:00")),
+        java.sql.Timestamp.from(at(today(), "12:30")),
+        first);
+    List<Long> items = new ArrayList<>(List.of(first));
+    for (String time : List.of("09:00", "15:00", "10:00")) {
+      long candidate =
+          jdbcTemplate.queryForObject(
+              """
+              INSERT INTO visit_candidate_property
+                (coordination_id,office_id,property_id,property_office_id,sort_order)
+              VALUES (?,?,?,?,?) RETURNING id
+              """,
+              Long.class,
+              fixture.coordinationId(),
+              office,
+              newProperty(cookieOf(other)),
+              other.office().getId(),
+              60 + items.size());
+      items.add(
+          jdbcTemplate.queryForObject(
+              """
+              INSERT INTO visit_schedule_item
+                (coordination_id,office_id,candidate_property_id,scheduled_start_at,scheduled_end_at,sort_order)
+              VALUES (?,?,?,?,?,?) RETURNING id
+              """,
+              Long.class,
+              fixture.coordinationId(),
+              office,
+              candidate,
+              java.sql.Timestamp.from(at(today(), time)),
+              java.sql.Timestamp.from(at(today(), time).plusSeconds(1800)),
+              60 + items.size()));
+    }
+    long completed = items.get(2);
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET result = 'NO_SHOW' WHERE id = ?", completed);
+
+    JsonNode full =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/home", fixture.cookie()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.todayScheduledVisits.length()").value(3))
+                .andExpect(jsonPath("$.todayScheduledVisitCount").value(3))
+                .andReturn());
+    JsonNode fullVisits = full.get("todayScheduledVisits");
+    ObjectNode fullRest = (ObjectNode) full.deepCopy();
+    fullRest.remove("todayScheduledVisits");
+    assertThat(fullVisits.get(0).get("scheduleItemId").asLong()).isEqualTo(items.get(1));
+    assertThat(fullVisits.get(1).get("scheduleItemId").asLong()).isEqualTo(items.get(3));
+    assertThat(fullVisits.get(2).get("scheduleItemId").asLong()).isEqualTo(first);
+    for (int limit : List.of(1, 2, 3, 4, 100)) {
+      JsonNode limited =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(authedGet("/api/home?todayVisitLimit=" + limit, fixture.cookie()))
+                  .andExpect(status().isOk())
+                  .andExpect(jsonPath("$.todayScheduledVisitCount").value(3))
+                  .andReturn());
+      JsonNode visits = limited.get("todayScheduledVisits");
+      assertThat(visits.size()).as("상한 " + limit).isEqualTo(Math.min(limit, 3));
+      for (int i = 0; i < visits.size(); i++) {
+        assertThat(visits.get(i)).as("상한 " + limit + " 순서 " + i).isEqualTo(fullVisits.get(i));
+      }
+      ObjectNode rest = (ObjectNode) limited.deepCopy();
+      rest.remove("todayScheduledVisits");
+      assertThat(rest).as("상한 " + limit + " 나머지 항목").isEqualTo(fullRest);
+    }
+
+    jdbcTemplate.update(
+        "UPDATE visit_coordination SET status = 'CANCELLED', cancelled_at = now() WHERE id = ?",
+        fixture.coordinationId());
+    mockMvc
+        .perform(authedGet("/api/home?todayVisitLimit=1", fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.todayScheduledVisits.length()").value(0))
+        .andExpect(jsonPath("$.todayScheduledVisitCount").value(0));
+    for (String bad : List.of("0", "101", "-1")) {
+      mockMvc
+          .perform(authedGet("/api/home?todayVisitLimit=" + bad, fixture.cookie()))
+          .andExpect(status().isBadRequest());
+    }
   }
 
   @Test
