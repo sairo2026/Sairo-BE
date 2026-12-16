@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=104
+COVERED_THROUGH=105
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -236,6 +236,10 @@ SQL
     fi
     if [ "${max_version}" -ge 104 ] && [ "$(migrator < "${workdir}/verify-v104.sql")" != "t" ]; then
       echo "[split] V104 home visit and lease indexes are missing or invalid" >&2
+      exit 1
+    fi
+    if [ "${max_version}" -ge 105 ] && [ "$(migrator < "${workdir}/verify-v105.sql")" != "t" ]; then
+      echo "[split] V105 merge log office scope or contract list index differs" >&2
       exit 1
     fi
     verify

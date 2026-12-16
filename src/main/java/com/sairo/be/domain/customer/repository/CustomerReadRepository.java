@@ -25,9 +25,9 @@ public class CustomerReadRepository {
 
   private static final String MERGE_CLOSURE =
       "WITH RECURSIVE closure(root_id, member_id) AS (SELECT DISTINCT l.primary_customer_id,"
-          + " l.primary_customer_id FROM customer_merge_log l JOIN customer r ON r.id ="
-          + " l.primary_customer_id WHERE r.office_id = :officeId AND NOT EXISTS (SELECT 1 FROM"
-          + " customer_merge_log p WHERE p.merged_customer_id = l.primary_customer_id) UNION ALL"
+          + " l.primary_customer_id FROM customer_merge_log l WHERE l.office_id = :officeId AND"
+          + " NOT EXISTS (SELECT 1 FROM customer_merge_log p WHERE p.merged_customer_id ="
+          + " l.primary_customer_id) UNION ALL"
           + " SELECT cl.root_id, l.merged_customer_id FROM closure cl JOIN customer_merge_log l ON"
           + " l.primary_customer_id = cl.member_id JOIN customer member ON member.id ="
           + " l.merged_customer_id AND member.office_id = :officeId) ";
@@ -46,8 +46,7 @@ public class CustomerReadRepository {
       ", merged_role_roots AS MATERIALIZED (SELECT DISTINCT cl.root_id FROM closure cl JOIN"
           + " customer rm ON rm.id = cl.member_id WHERE cl.member_id <> cl.root_id AND"
           + " rm.has_role_relation), office_merged AS MATERIALIZED (SELECT l.merged_customer_id"
-          + " FROM customer_merge_log l JOIN customer mc ON mc.id = l.merged_customer_id WHERE"
-          + " mc.office_id = :officeId) ";
+          + " FROM customer_merge_log l WHERE l.office_id = :officeId) ";
 
   private final JdbcClient jdbcClient;
   private static final long SLICE_MATERIALIZED_LIMIT = 5_000;

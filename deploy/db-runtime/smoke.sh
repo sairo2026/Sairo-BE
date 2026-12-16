@@ -356,6 +356,65 @@ else
     echo "SQL_SKIP V104 is not present in this image"
 fi
 
+if [[ $(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '105'") == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v105.sql") == t ]]
+    read -r merge_office merge_membership < <(migrator -F ' ' -c "
+        SELECT office_id, id FROM public.office_membership ORDER BY id LIMIT 1")
+    merge_customer() {
+        sql sairo_member_runtime isolated-member -c "
+            INSERT INTO public.customer (office_id, name, managing_membership_id, data_source,
+                data_purpose, retention_until)
+            VALUES ($merge_office, 'boundary merge probe', $merge_membership, 'boundary', 'boundary',
+                current_date + 30) RETURNING id" | head -n 1
+    }
+    merge_primary=$(merge_customer)
+    merge_merged=$(merge_customer)
+    merge_log=$(sql sairo_member_runtime isolated-member -c "
+        INSERT INTO public.customer_merge_log (primary_customer_id, merged_customer_id,
+            executed_by_membership_id)
+        VALUES ($merge_primary, $merge_merged, $merge_membership) RETURNING id" | head -n 1)
+    [[ $(migrator -c "SELECT office_id FROM public.customer_merge_log WHERE id = $merge_log") == "$merge_office" ]]
+    migrator -c "DELETE FROM public.customer_merge_log WHERE id = $merge_log" >/dev/null
+    echo "SQL_PASS V105 merge log office follows the primary customer for member runtime writes"
+    migrator < "$workdir/rollback-v105.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_customer_merge_log_office_primary') IS NULL
+        AND to_regclass('public.ix_contract_office_created_active') IS NULL
+        AND NOT EXISTS (
+            SELECT FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'customer_merge_log'
+              AND column_name = 'office_id')") == t ]]
+    v105_sql="$workdir/../../src/main/resources/db/migration/V105__scope_merge_log_and_contract_list_by_office.sql"
+    v105_err=$(mktemp)
+    sql sairo_member_runtime isolated-member -c \
+        "BEGIN; LOCK TABLE public.customer IN ROW EXCLUSIVE MODE; SELECT pg_sleep(8); COMMIT;" >/dev/null &
+    v105_holder=$!
+    for _ in $(seq 1 60); do
+        [[ $(migrator -c "
+            SELECT count(*) FROM pg_catalog.pg_locks l
+            WHERE l.relation = 'public.customer'::regclass AND l.mode = 'RowExclusiveLock'
+              AND l.granted AND l.pid <> pg_backend_pid()") != 0 ]] && break
+        sleep 0.5
+    done
+    if { echo 'BEGIN;'; cat "$v105_sql"; echo 'COMMIT;'; } | migrator 2>"$v105_err"; then
+        echo "V105 must stop at its lock timeout while a customer writer holds the table" >&2
+        exit 1
+    fi
+    grep -q 'lock timeout' "$v105_err"
+    wait "$v105_holder"
+    rm -f "$v105_err"
+    [[ $(migrator -c "SELECT NOT EXISTS (
+            SELECT FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'customer_merge_log'
+              AND column_name = 'office_id')") == t ]]
+    echo "LOCK_PASS V105 stops at its 3s lock timeout behind a customer writer and leaves no column"
+    { echo 'BEGIN;'; cat "$v105_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v105.sql") == t ]]
+    echo "ROLLBACK_PASS V105 rollback drops the merge log office scope and reapplying restores it"
+else
+    echo "SQL_SKIP V105 is not present in this image"
+fi
+
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
         -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_restore -U boundary_admin "$@"

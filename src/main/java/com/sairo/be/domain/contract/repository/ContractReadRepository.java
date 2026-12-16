@@ -66,13 +66,11 @@ public class ContractReadRepository {
 
   public long count(ListFilter filter) {
     Map<String, Object> params = new HashMap<>();
-    return jdbcClient
-        .sql(
-            "SELECT count(*) FROM contract c JOIN property p ON p.id = c.property_id"
-                + where(filter, params))
-        .params(params)
-        .query(Long.class)
-        .single();
+    String from =
+        filter.propertyAddress() == null
+            ? "SELECT count(*) FROM contract c"
+            : "SELECT count(*) FROM contract c JOIN property p ON p.id = c.property_id";
+    return jdbcClient.sql(from + where(filter, params)).params(params).query(Long.class).single();
   }
 
   public List<ListRow> list(ListFilter filter, int limit, long offset) {
