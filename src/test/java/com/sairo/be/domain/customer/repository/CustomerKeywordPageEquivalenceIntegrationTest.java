@@ -1,22 +1,78 @@
 package com.sairo.be.domain.customer.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.util.Arrays;
 import java.util.List;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationTestBase {
 
   @Autowired private JdbcClient jdbcClient;
+  @Autowired private DataSource dataSource;
+
+  @Test
+  void 키워드_확인_조회의_순차_읽기_설정은_같은_연결의_다음_트랜잭션에_남지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long member = owner.membership().getId();
+    long office = owner.office().getId();
+    for (int i = 0; i < 3; i++) {
+      createCustomer(cookie, "설정 고객" + i, "010-9100-000" + i, member);
+    }
+    var filter = new CustomerReadRepository.ListFilter("설정 고객", null, false, null);
+    try (var raw = dataSource.getConnection()) {
+      var single = new SingleConnectionDataSource(raw, true);
+      var client = JdbcClient.create(single);
+      var transaction = new TransactionTemplate(new DataSourceTransactionManager(single));
+      var repository = new CustomerReadRepository(client, 1_000_000);
+      assertThat(seqScan(client)).isEqualTo("on");
+      transaction.executeWithoutResult(
+          status -> {
+            assertThat(repository.findKeywordSlice(office, filter, 5, 0)).hasSize(3);
+            assertThat(seqScan(client)).isEqualTo("on");
+            assertThat(repository.countListBounded(office, filter, 10)).isEqualTo(3);
+            assertThat(seqScan(client)).isEqualTo("on");
+            client.sql("SELECT set_config('enable_seqscan', 'off', true)").query().singleValue();
+            assertThat(repository.findKeywordSlice(office, filter, 5, 0)).hasSize(3);
+            assertThat(seqScan(client)).isEqualTo("off");
+          });
+      assertThat(seqScan(client)).isEqualTo("on");
+      assertThatThrownBy(
+              () ->
+                  transaction.executeWithoutResult(
+                      status ->
+                          KeywordPageProbe.withoutSeqScan(
+                              client,
+                              () -> {
+                                assertThat(seqScan(client)).isEqualTo("off");
+                                throw new IllegalStateException("확인 조회 실패");
+                              })))
+          .isInstanceOf(IllegalStateException.class);
+      assertThat(seqScan(client)).isEqualTo("on");
+      transaction.executeWithoutResult(
+          status -> assertThat(repository.countListBounded(office, filter, 1)).isEqualTo(2));
+      assertThat(seqScan(client)).isEqualTo("on");
+    }
+  }
+
+  private static String seqScan(JdbcClient client) {
+    return client.sql("SELECT current_setting('enable_seqscan')").query(String.class).single();
+  }
 
   @Test
   void 모아서_정렬하는_쪽과_색인을_따라_읽는_쪽은_같은_행_순서_총건수를_돌려준다() throws Exception {
