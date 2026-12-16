@@ -319,7 +319,7 @@ public class CustomerReadRepository {
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
     String branches =
-        keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
+        probeBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()), "probe");
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
     KeywordPageProbe probe =
         jdbcClient
@@ -409,9 +409,7 @@ public class CustomerReadRepository {
     String hits =
         filter.keyword() == null
             ? "SELECT c.id FROM customer c" + listWhere(officeId, filter, params)
-            : directBranch(filter, params, "c.id")
-                + " UNION ALL "
-                + mergedBranch(filter, params, "c.id");
+            : probeBranches(filter, params, "c.id", "countProbe");
     Long count =
         jdbcClient
             .sql(
@@ -474,6 +472,17 @@ public class CustomerReadRepository {
     return directBranch(filter, params, columns)
         + " UNION ALL "
         + mergedBranch(filter, params, columns);
+  }
+
+  private String probeBranches(
+      ListFilter filter, Map<String, Object> params, String columns, String limitParam) {
+    return "("
+        + directBranch(filter, params, columns)
+        + " ORDER BY c.id LIMIT :"
+        + limitParam
+        + ") UNION ALL ("
+        + mergedBranch(filter, params, columns)
+        + ")";
   }
 
   private String directBranch(ListFilter filter, Map<String, Object> params, String columns) {
