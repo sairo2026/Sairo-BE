@@ -43,18 +43,25 @@ public class CustomerImportRepository {
     }
     return jdbcClient
         .sql(
-            "SELECT ranked.id, ranked.name_key, ranked.phone_digits, ranked.secondary_digits FROM"
-                + " (SELECT c.id, lower(regexp_replace(c.name, '\\s+', '', 'g')) AS name_key,"
-                + " regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g') AS phone_digits,"
-                + " regexp_replace(coalesce(c.secondary_phone, ''), '\\D', '', 'g') AS"
-                + " secondary_digits, row_number() OVER (PARTITION BY lower(regexp_replace(c.name,"
-                + " '\\s+', '', 'g')) ORDER BY c.id) AS name_rank FROM customer c WHERE"
-                + " c.office_id = :officeId AND c.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM"
-                + " customer_merge_log l WHERE l.merged_customer_id = c.id) AND"
-                + " lower(regexp_replace(c.name, '\\s+', '', 'g')) IN (:names)) ranked WHERE"
-                + " ranked.name_rank <= :perNameLimit ORDER BY ranked.id")
+            """
+            SELECT matched.id, wanted.name_key,
+                   regexp_replace(coalesce(matched.phone, ''), '\\D', '', 'g'),
+                   regexp_replace(coalesce(matched.secondary_phone, ''), '\\D', '', 'g')
+            FROM (SELECT DISTINCT unnest(CAST(:names AS text[])) AS name_key) wanted
+            CROSS JOIN LATERAL (
+                SELECT c.id, c.phone, c.secondary_phone
+                FROM customer c
+                WHERE c.office_id = :officeId AND c.deleted_at IS NULL
+                  AND lower(regexp_replace(c.name, '\\s+', '', 'g')) = wanted.name_key
+                  AND NOT EXISTS (
+                      SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id)
+                ORDER BY c.id
+                LIMIT :perNameLimit
+            ) matched
+            ORDER BY matched.id
+            """)
         .param("officeId", officeId)
-        .param("names", normalizedNames)
+        .param("names", normalizedNames.toArray(String[]::new))
         .param("perNameLimit", perNameLimit)
         .query(
             (rs, rowNum) ->
