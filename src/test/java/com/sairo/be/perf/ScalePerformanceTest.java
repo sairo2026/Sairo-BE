@@ -1104,7 +1104,7 @@ class ScalePerformanceTest {
                   dbAfter.blocksHit() - dbBefore.blocksHit(),
                   dbAfter.tempBytes() - dbBefore.tempBytes(),
                   dbAfter.deadlocks() - dbBefore.deadlocks()));
-          for (String kind : List.of("목록", "검색", "홈", "등록", "수정", "계약", "방문")) {
+          for (String kind : MIXED_KINDS) {
             var times =
                 samples.stream()
                     .filter(s -> kind.equals(s.kind()))
@@ -1112,11 +1112,13 @@ class ScalePerformanceTest {
                     .map(MixedSample::milliseconds)
                     .sorted()
                     .toList();
+            if (times.isEmpty() && kind.endsWith("건수")) {
+              continue;
+            }
             double p50 = times.isEmpty() ? Double.NaN : percentile(times, 0.50);
             double p95 = times.isEmpty() ? Double.NaN : percentile(times, 0.95);
             double p99 = times.isEmpty() ? Double.NaN : percentile(times, 0.99);
-            boolean general = kind.equals("목록") || kind.equals("홈");
-            boolean within = p95 <= (general ? 300 : 500) && (!general || p99 <= 1000);
+            boolean within = p95 <= mixedP95Limit(kind) && p99 <= 1000;
             passed &= within;
             PerfReport.line(
                 String.format(
@@ -1379,6 +1381,13 @@ class ScalePerformanceTest {
     return sorted.get(Math.max(0, Math.min(sorted.size() - 1, index)));
   }
 
+  private static final List<String> MIXED_KINDS =
+      List.of("목록", "검색", "홈", "등록", "수정", "계약", "방문", "검색 건수", "정확 건수");
+
+  private static double mixedP95Limit(String kind) {
+    return kind.equals("목록") || kind.equals("홈") ? 300 : 500;
+  }
+
   private boolean reportOverlapPhases(List<MixedSample> samples, MixedImportTiming timing) {
     PerfReport.section("대형 사무소 CSV 반입 겹침 구간");
     PerfReport.line("- 구간은 요청 시작 시각 기준이며, 겹침은 반입 업로드 시작부터 실행 종료까지다. 분위수는 최근접 순위법.");
@@ -1389,7 +1398,7 @@ class ScalePerformanceTest {
     var json = new StringBuilder("[\n");
     boolean first = true;
     for (String phase : List.of("before", "overlap", "after")) {
-      for (String kind : List.of("목록", "검색", "홈", "등록")) {
+      for (String kind : MIXED_KINDS) {
         for (String scope : List.of("대형", "전체")) {
           var group =
               samples.stream()
@@ -1419,10 +1428,9 @@ class ScalePerformanceTest {
           double p50 = nearestRank(times, 0.50);
           double p95 = nearestRank(times, 0.95);
           double p99 = nearestRank(times, 0.99);
-          boolean within = failed < group.size() * 0.001 && p95 <= 500 && p99 <= 1000;
-          if (phase.equals("overlap") && scope.equals("전체") && !kind.equals("정확 건수")) {
-            passed &= within;
-          }
+          boolean within =
+              failed < group.size() * 0.001 && p95 <= mixedP95Limit(kind) && p99 <= 1000;
+          passed &= within;
           PerfReport.line(
               String.format(
                   "| %s | %s | %s | %d | %d | %.1f | %.1f | %.1f | %s |",
