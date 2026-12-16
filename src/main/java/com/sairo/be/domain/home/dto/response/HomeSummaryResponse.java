@@ -8,6 +8,7 @@ import java.util.List;
 @Schema(description = "홈 대시보드 요약이다(HomeSummaryResponse).")
 public record HomeSummaryResponse(
     List<TodayVisit> todayScheduledVisits,
+    long todayScheduledVisitCount,
     List<FollowupTask> openFollowupTasks,
     long activeCoordinationCount,
     List<OpenTask> openTasks,

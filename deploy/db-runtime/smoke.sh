@@ -415,6 +415,41 @@ else
     echo "SQL_SKIP V105 is not present in this image"
 fi
 
+if [[ $(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '106'") == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v106.sql") == t ]]
+    migrator < "$workdir/rollback-v106.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_visit_schedule_item_office_start_id') IS NULL
+        AND to_regclass('public.ix_visit_coordination_id_scope') IS NULL") == t ]]
+    v106_sql="$workdir/../../src/main/resources/db/migration/V106__cover_home_today_visit_count.sql"
+    v106_err=$(mktemp)
+    sql sairo_member_runtime isolated-member -c \
+        "BEGIN; LOCK TABLE public.visit_coordination IN ROW EXCLUSIVE MODE; SELECT pg_sleep(8); COMMIT;" >/dev/null &
+    v106_holder=$!
+    for _ in $(seq 1 60); do
+        [[ $(migrator -c "
+            SELECT count(*) FROM pg_catalog.pg_locks l
+            WHERE l.relation = 'public.visit_coordination'::regclass AND l.mode = 'RowExclusiveLock'
+              AND l.granted AND l.pid <> pg_backend_pid()") != 0 ]] && break
+        sleep 0.5
+    done
+    if { echo 'BEGIN;'; cat "$v106_sql"; echo 'COMMIT;'; } | migrator 2>"$v106_err"; then
+        echo "V106 must stop at its lock timeout while a visit coordination writer holds the table" >&2
+        exit 1
+    fi
+    grep -q 'lock timeout' "$v106_err"
+    wait "$v106_holder"
+    rm -f "$v106_err"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_visit_schedule_item_office_start_id') IS NULL
+        AND to_regclass('public.ix_visit_coordination_id_scope') IS NULL") == t ]]
+    echo "LOCK_PASS V106 stops at its 3s lock timeout behind a visit coordination writer and leaves no index"
+    { echo 'BEGIN;'; cat "$v106_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v106.sql") == t ]]
+    echo "ROLLBACK_PASS V106 rollback drops only the home visit count indexes and reapplying restores them"
+else
+    echo "SQL_SKIP V106 is not present in this image"
+fi
+
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
         -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_restore -U boundary_admin "$@"

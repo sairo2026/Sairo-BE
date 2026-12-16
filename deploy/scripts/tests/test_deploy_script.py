@@ -2473,6 +2473,9 @@ class DeployScriptTests(unittest.TestCase):
     def test_v104_image_is_refused_while_the_database_keeps_v105(self):
         self.assert_refused_while_the_database_keeps_v103("104", database="105")
 
+    def test_v105_image_is_refused_while_the_database_keeps_v106(self):
+        self.assert_refused_while_the_database_keeps_v103("105", database="106")
+
     def test_v103_fix_forward_image_redeploys_at_the_v103_floor(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
