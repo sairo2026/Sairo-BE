@@ -83,6 +83,10 @@ on:
         description: "실제 FE 경로 측정: 고객·매물 /slice, /count(limit 10000)와 별도 정확 건수"
         type: boolean
         default: false
+      preview_offices:
+        description: "반입과 같은 시각에 1만 행 CSV를 올려 미리보기만 요청하는 중형 사무소 수"
+        required: false
+        default: "0"
 
 permissions:
   contents: read
@@ -248,6 +252,7 @@ jobs:
       PERF_CUSTOMER_POST_READ: ${{ inputs.fe_paths }}
       PERF_PROPERTY_FE_PATHS: ${{ inputs.fe_paths }}
       PERF_COUNT_LIMIT: ${{ inputs.fe_paths && '10000' || '0' }}
+      PERF_MIXED_PREVIEW_OFFICES: ${{ inputs.preview_offices || '0' }}
       SAIRO_COUNT_EXACT_CACHE_MS: '0'
       SPRING_FLYWAY_IGNOREMIGRATIONPATTERNS: '*:missing'
       IMPORT_ROWS: ${{ inputs.import_rows }}

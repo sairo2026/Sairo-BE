@@ -104,6 +104,9 @@ class ScalePerformanceTest {
 
   private static Fixture fixture;
   private static Cookie ownerLarge;
+  private static final java.util.Queue<String> PREVIEW_ATTEMPTS =
+      new java.util.concurrent.ConcurrentLinkedQueue<>();
+  private static volatile long mixedBegan;
   private static Cookie deputyLarge;
   private static Cookie ownerMid;
   private static Cookie agentMid;
@@ -905,10 +908,17 @@ class ScalePerformanceTest {
           }
           long beganEpochMillis = System.currentTimeMillis();
           long began = System.nanoTime();
+          mixedBegan = began;
           long requestNanos;
           List<MixedSample> samples = new ArrayList<>();
           MixedImportTiming importTiming = null;
-          ExecutorService workers = Executors.newFixedThreadPool(users + (withImport ? 1 : 0));
+          int previewOffices = withImport ? intEnv("PERF_MIXED_PREVIEW_OFFICES", 0) : 0;
+          if (previewOffices > other.size()) {
+            throw new IllegalArgumentException("동시 미리보기 사무소 수가 중형 사무소 수보다 많습니다.");
+          }
+          PREVIEW_ATTEMPTS.clear();
+          ExecutorService workers =
+              Executors.newFixedThreadPool(users + (withImport ? 1 : 0) + previewOffices);
           var dbTiming = SqlRecorder.beginMixedTiming();
           try (dbTiming;
               var failures = new MixedFailureRecorder()) {
@@ -928,6 +938,26 @@ class ScalePerformanceTest {
                           return new MixedImportTiming(startedAt, finishedAt, stages);
                         })
                     : null;
+            List<Future<?>> previewBurst = new ArrayList<>();
+            for (int k = 0; k < previewOffices; k++) {
+              var office = other.get(k);
+              Cookie burstCookie =
+                  cookie(
+                      sessions,
+                      ((Number) office.get("user_id")).longValue(),
+                      ((Number) office.get("id")).longValue(),
+                      ((Number) office.get("office_id")).longValue(),
+                      StaffRole.valueOf(office.get("role").toString()));
+              int slot = k;
+              previewBurst.add(
+                  workers.submit(
+                      () -> {
+                        Thread.currentThread().setName("perf-preview-" + slot);
+                        Thread.sleep(intEnv("PERF_IMPORT_DELAY_MS", 3000) + slot * 150L);
+                        runPreviewOnly(burstCookie, slot, began);
+                        return null;
+                      }));
+            }
             List<Future<List<MixedSample>>> futures = new ArrayList<>();
             for (int i = 0; i < users; i++) {
               int user = i;
@@ -970,6 +1000,9 @@ class ScalePerformanceTest {
               samples.addAll(future.get(postImportActions == 0 ? 6 : 12, TimeUnit.MINUTES));
             }
             requestNanos = System.nanoTime() - began;
+            for (var burst : previewBurst) {
+              burst.get(3, TimeUnit.MINUTES);
+            }
             pgStatStatementsDump("post-import-remainder");
             if (importResult != null) {
               int batches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
@@ -988,6 +1021,23 @@ class ScalePerformanceTest {
           }
 
           writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
+          if (!PREVIEW_ATTEMPTS.isEmpty()) {
+            PerfReport.write(
+                "mixed-preview-attempts.csv",
+                "who,attempt,status,started_ms,elapsed_ms,retry_after_s\n"
+                    + String.join("\n", PREVIEW_ATTEMPTS)
+                    + "\n");
+            long limited =
+                PREVIEW_ATTEMPTS.stream().filter(line -> "429".equals(line.split(",")[2])).count();
+            PerfReport.line(
+                "- 동시 미리보기 사무소 "
+                    + previewOffices
+                    + "곳 + 대형 사무소 반입 1건. 미리보기 시도 "
+                    + PREVIEW_ATTEMPTS.size()
+                    + "회 중 429 "
+                    + limited
+                    + "회.");
+          }
           writeMixedDiagnostics(samples, dbTiming, activePeak.get(), pendingPeak.get());
           if (postImportActions > 0) {
             long finished = importTiming.finishedNanos();
@@ -1876,12 +1926,11 @@ class ScalePerformanceTest {
         name + ".preview-page0",
         "",
         () ->
-            require(
-                mockMvc
-                    .perform(
-                        as("/api/import-batches/" + batch[0] + "/preview?page=0&size=100", cookie))
-                    .andReturn(),
-                200));
+            previewUntilServed(
+                "large-import",
+                "/api/import-batches/" + batch[0] + "/preview?page=0&size=100",
+                cookie,
+                mixedBegan));
     stage(
         stages,
         name + ".preview-last",
@@ -1942,6 +1991,59 @@ class ScalePerformanceTest {
             throw new IllegalStateException("이전 결과가 준비한 신규·중복 행 구성과 다릅니다.");
           }
         });
+  }
+
+  private void runPreviewOnly(Cookie cookie, int slot, long began) throws Exception {
+    int rows = Math.min(SpreadsheetParser.MAX_ROWS, IMPORT_ROWS);
+    MvcResult uploaded =
+        upload(
+            cookie,
+            "동시미리보기" + slot + ".csv",
+            csv(customerRows("BURST-" + slot + "-", 0, rows)),
+            "CUSTOMER");
+    require(uploaded, 200);
+    long batchId = AuthFlowSupport.json(uploaded).get("batchId").longValue();
+    require(
+        mockMvc
+            .perform(
+                AuthFlowSupport.withCsrf(
+                    put("/api/import-batches/" + batchId + "/mapping")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(customerMapping())
+                        .header("If-Match", String.valueOf(version(batchId)))
+                        .cookie(cookie)))
+            .andReturn(),
+        200);
+    previewUntilServed(
+        "mid-" + slot,
+        "/api/import-batches/" + batchId + "/preview?page=0&size=100",
+        cookie,
+        began);
+  }
+
+  private void previewUntilServed(String who, String url, Cookie cookie, long began)
+      throws Exception {
+    for (int attempt = 1; attempt <= 6; attempt++) {
+      long start = System.nanoTime();
+      MvcResult result = mockMvc.perform(as(url, cookie)).andReturn();
+      int status = result.getResponse().getStatus();
+      String retryAfter = result.getResponse().getHeader("Retry-After");
+      PREVIEW_ATTEMPTS.add(
+          String.join(
+              ",",
+              who,
+              String.valueOf(attempt),
+              String.valueOf(status),
+              String.valueOf((start - began) / 1_000_000),
+              String.valueOf((System.nanoTime() - start) / 1_000_000),
+              retryAfter == null ? "" : retryAfter));
+      if (status != 429) {
+        require(result, 200);
+        return;
+      }
+      Thread.sleep(TimeUnit.SECONDS.toMillis(retryAfter == null ? 10 : Long.parseLong(retryAfter)));
+    }
+    throw new IllegalStateException(who + " 미리보기가 6번 연속 429로 끝났습니다.");
   }
 
   private static void require(MvcResult result, int status) throws Exception {
