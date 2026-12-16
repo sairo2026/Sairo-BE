@@ -884,34 +884,39 @@ class ScalePerformanceTest {
                   "/api/customers?keyword=" + enc("가상고객 12"));
           int perThread = Math.max(10, ITERATIONS);
           ExecutorService pool = Executors.newFixedThreadPool(cookies.size());
-          List<Future<List<Double>>> futures = new ArrayList<>();
+          List<Future<List<double[]>>> futures = new ArrayList<>();
           long wall = System.nanoTime();
           for (Cookie cookie : cookies) {
             futures.add(
                 pool.submit(
                     () -> {
-                      List<Double> own = new ArrayList<>();
+                      List<double[]> own = new ArrayList<>();
                       for (int i = 0; i < perThread; i++) {
                         long start = System.nanoTime();
                         MvcResult result =
                             mockMvc.perform(as(urls.get(i % urls.size()), cookie)).andReturn();
-                        if (result.getResponse().getStatus() != 200) {
-                          own.add(-1.0);
-                        } else {
-                          own.add((System.nanoTime() - start) / 1_000_000.0);
-                        }
+                        double millis =
+                            result.getResponse().getStatus() != 200
+                                ? -1.0
+                                : (System.nanoTime() - start) / 1_000_000.0;
+                        own.add(new double[] {i % urls.size(), millis});
                       }
                       return own;
                     }));
           }
           List<Double> all = new ArrayList<>();
+          List<List<Double>> byUrl = new ArrayList<>();
+          for (int u = 0; u < urls.size(); u++) {
+            byUrl.add(new ArrayList<>());
+          }
           int errors = 0;
-          for (Future<List<Double>> future : futures) {
-            for (Double value : future.get()) {
-              if (value < 0) {
+          for (Future<List<double[]>> future : futures) {
+            for (double[] value : future.get()) {
+              if (value[1] < 0) {
                 errors++;
               } else {
-                all.add(value);
+                all.add(value[1]);
+                byUrl.get((int) value[0]).add(value[1]);
               }
             }
           }
@@ -930,6 +935,21 @@ class ScalePerformanceTest {
           if (errors > 0) {
             failures++;
             PerfReport.line("> 동시 요청 오류 " + errors + "건으로 실패");
+          }
+          for (int u = 0; u < urls.size(); u++) {
+            List<Double> own = byUrl.get(u);
+            Collections.sort(own);
+            double limit = urls.get(u).contains("keyword=") ? SEARCH_P95_LIMIT_MS : 300;
+            double p95 = own.isEmpty() ? Double.NaN : percentile(own, 0.95);
+            double p99 = own.isEmpty() ? Double.NaN : percentile(own, 0.99);
+            boolean passed = !own.isEmpty() && p95 <= limit && p99 <= 1000;
+            PerfReport.line(
+                String.format(
+                    "- `%s` 동시 %d건, p95 %.1fms(기준 %.0f), p99 %.1fms(기준 1000)%s",
+                    urls.get(u), own.size(), p95, limit, p99, passed ? "" : " 실패"));
+            if (!passed) {
+              failures++;
+            }
           }
         });
   }
@@ -1637,6 +1657,7 @@ class ScalePerformanceTest {
       case "검색 건수" -> propertyFePaths || measureCount;
       case "정확 건수" -> countLimit && (propertyFePaths || measureCount && customerBody);
       case "홈 달력", "알림 건수" -> propertyFePaths;
+      case "계약", "수정", "방문" -> Boolean.parseBoolean(env("PERF_BUSINESS_MIX", "false"));
       default -> true;
     };
   }
@@ -2376,6 +2397,10 @@ class ScalePerformanceTest {
               + "ms "
               + note
               + " |");
+      if (end - start > IMPORT_EXPORT_LIMIT_SECONDS * 1_000_000_000L) {
+        failures++;
+        PerfReport.line("> `" + name + "` 기준 초과");
+      }
       pgStatStatementsDump(label);
     }
   }
