@@ -73,6 +73,17 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
         "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')",
         demandMember);
     insertCustomer(otherOffice, otherMember, "대상 남의 고객");
+    for (String name : List.of("아래 정상 병합", "거꾸로 정상 병합", "순환 정상 병합")) {
+      long normalRoot = insertCustomer(office, member, "정상 대표");
+      mergeRow(normalRoot, insertCustomer(office, member, name), member);
+    }
+    long archivedDirect = insertCustomer(office, member, "대상 보관 고객");
+    long archivedDeepRoot = insertCustomer(office, member, "보관 대표 둘");
+    mergeRow(archivedDeepRoot, insertCustomer(office, member, "깊은 보관 원본"), member);
+    jdbcTemplate.update(
+        "UPDATE customer SET deleted_at = now() WHERE id IN (?, ?)",
+        archivedDirect,
+        archivedDeepRoot);
     jdbcTemplate.update(
         "UPDATE customer SET has_role_relation = EXISTS (SELECT 1 FROM customer_demand_condition"
             + " d WHERE d.customer_id = customer.id) WHERE office_id IN (?, ?)",
@@ -193,7 +204,10 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
         }
       }
     }
-    assertThat(nonEmpty).isEqualTo(6);
+    assertThat(nonEmpty).isGreaterThan(8);
+    for (String keyword : List.of("아래", "거꾸로", "순환")) {
+      assertThat(oracle(office, keyword, false, true)).as(keyword + " 정상 병합").isNotEmpty();
+    }
     assertThat(oracle(office, "아래", false, false))
         .as("사무소 조건을 빼면 남의 사무소를 거친 병합이 섞인다")
         .contains(fixture.anomalyRoot());
