@@ -111,7 +111,12 @@ probe_new_migrations() {
   local -a fresh
   mapfile -t fresh < <(comm -13 <(ls "$base_dir" | sort) <(ls "$head_dir" | sort) | sort -V)
   (( ${#fresh[@]} )) || return 0
-  psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_migration_probe TEMPLATE sairo" || return 0
+  if ! psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_migration_probe TEMPLATE sairo"; then
+    printf '# 신규 migration 단독 적용 실측\n\n- 실측 DB를 만들지 못했다\n' > "$out"
+    cat "$out" >> "$GITHUB_STEP_SUMMARY" || true
+    return 1
+  fi
+  local probe_failed=0
   {
     printf '# 신규 migration 단독 적용 실측\n\n'
     printf -- '- 대상: %s\n' "${fresh[*]}"
@@ -135,14 +140,17 @@ probe_new_migrations() {
   local reader=$!
   local done_flag="$RUNNER_TEMP/migration-probe-done"
   local -a writers=()
-  rm -f "$done_flag" "$RUNNER_TEMP"/migration-probe-write-*.txt
+  rm -f "$done_flag" "$RUNNER_TEMP"/migration-probe-write-*.txt "$RUNNER_TEMP"/migration-probe-error-*.txt
   for table in customer contract; do
     (
       sleep 0.2
       while [[ ! -f "$done_flag" ]]; do
         t0="$(date +%s%3N)"
-        psql -X -q -d sairo_migration_probe -c "UPDATE public.$table SET updated_at = updated_at WHERE id = (SELECT min(id) FROM public.$table)" >/dev/null 2>&1
-        printf '%s\n' "$(( $(date +%s%3N) - t0 ))" >> "$RUNNER_TEMP/migration-probe-write-$table.txt"
+        if psql -X -q -v ON_ERROR_STOP=1 -d sairo_migration_probe -c "UPDATE public.$table SET updated_at = updated_at WHERE id = (SELECT min(id) FROM public.$table)" >/dev/null 2>&1; then
+          printf '%s\n' "$(( $(date +%s%3N) - t0 ))" >> "$RUNNER_TEMP/migration-probe-write-$table.txt"
+        else
+          printf '%s\n' "$(( $(date +%s%3N) - t0 ))" >> "$RUNNER_TEMP/migration-probe-error-$table.txt"
+        fi
         sleep 0.1
       done
     ) &
@@ -158,7 +166,18 @@ probe_new_migrations() {
       printf -- '- 적용 시작 1초 뒤 시작한 customer 단건 읽기의 대기 포함 소요: %s ms\n' "$blocked_ms"
       for table in customer contract; do
         sort -n "$RUNNER_TEMP/migration-probe-write-$table.txt" 2>/dev/null | awk -v t="$table" '{ v[NR] = $1 } END { if (NR) printf "- 적용 중 0.1초 간격 %s 단건 수정 %d회, 최대 대기 포함 소요 %d ms, 중앙값 %d ms\n", t, NR, v[NR], v[int((NR + 1) / 2)]; else printf "- 적용 중 %s 단건 수정 표본 없음\n", t }'
+        if [[ ! -s "$RUNNER_TEMP/migration-probe-write-$table.txt" ]]; then
+          probe_failed=1
+        fi
+        if [[ -s "$RUNNER_TEMP/migration-probe-error-$table.txt" ]]; then
+          printf -- '- 적용 중 %s 단건 수정 실패 %d회\n' "$table" "$(wc -l < "$RUNNER_TEMP/migration-probe-error-$table.txt")"
+          probe_failed=1
+        fi
       done
+      if [[ "$blocked_ms" == "?" ]]; then
+        printf -- '- customer 단건 읽기 표본 없음\n'
+        probe_failed=1
+      fi
       psql -X -At -d sairo_migration_probe -c "SELECT '- WAL 생성: ' || pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), '$lsn'))"
       psql -X -At -d sairo_migration_probe -c "SELECT '- 적용 후 customer 크기 ' || pg_size_pretty(pg_total_relation_size('public.customer')) || ', 관계 없음 ' || count(*) FILTER (WHERE NOT has_role_relation) || '행' FROM public.customer"
       printf '\n## 문장별 소요\n\n```\n'
@@ -169,18 +188,24 @@ probe_new_migrations() {
     touch "$done_flag"
     wait "$reader" "${writers[@]}" || true
     { printf -- '- 적용 실패\n\n```\n'; tail -20 "$RUNNER_TEMP/migration-probe.log"; printf '```\n'; } >> "$out"
+    probe_failed=1
   fi
   psql -X -d postgres -c "DROP DATABASE sairo_migration_probe" >/dev/null || true
+  if (( probe_failed )); then
+    printf -- '- 판정: 실패(적용 실패 또는 표본 누락·오류)\n' >> "$out"
+  fi
   cat "$out" >> "$GITHUB_STEP_SUMMARY" || true
+  return "$probe_failed"
 }
-probe_new_migrations
+probe_status=0
+probe_new_migrations || probe_status=1
 
 IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
 for i in "${!ORDER[@]}"; do
   psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE sairo"
 done
 
-status=0
+status=$probe_status
 index=0
 for variant in "${ORDER[@]}"; do
   index=$((index + 1))

@@ -68,6 +68,9 @@ class ScalePerformanceTest {
   private static final int BUDGET_SECONDS = intEnv("PERF_BUDGET_SECONDS", 45);
   private static final int IMPORT_ROWS = intEnv("PERF_IMPORT_ROWS", 10_000);
   private static final double LIST_P95_LIMIT_MS = 300;
+  private static final double SEARCH_P95_LIMIT_MS = 500;
+  private static final java.util.Set<String> LIST_PARAMS =
+      java.util.Set.of("page", "size", "sort", "archived");
   private static final double AGGREGATE_P95_LIMIT_MS = 1000;
   private static final long IMPORT_EXPORT_LIMIT_SECONDS = 300;
   private static final long HEAP_LIMIT_BYTES = 1024L * 1024 * 1024;
@@ -621,9 +624,9 @@ class ScalePerformanceTest {
     Collections.sort(samples);
     double p50 = percentile(samples, 0.50);
     double p95 = percentile(samples, 0.95);
-    double limit = api.category().equals("AGGREGATE") ? AGGREGATE_P95_LIMIT_MS : LIST_P95_LIMIT_MS;
+    double limit = p95Limit(api);
     String verdict = errors > 0 ? "오류" : p95 <= limit ? "통과" : "초과";
-    if (errors > 0) {
+    if (errors > 0 || p95 > limit) {
       failures++;
     }
     double sqlPerRequest = (double) scenario.statementCount() / samples.size();
@@ -650,6 +653,23 @@ class ScalePerformanceTest {
             sqlPerRequest,
             errors));
     explainTop(scenario, samples.size());
+  }
+
+  private static double p95Limit(Api api) {
+    if (api.category().equals("AGGREGATE")) {
+      return AGGREGATE_P95_LIMIT_MS;
+    }
+    var built =
+        api.request().apply(0).buildRequest(new org.springframework.mock.web.MockServletContext());
+    String path = built.getRequestURI();
+    boolean list =
+        "GET".equals(built.getMethod())
+            && !path.contains("/slice")
+            && !path.contains("/search")
+            && !path.contains("/count")
+            && !path.contains("/duplicate-check")
+            && LIST_PARAMS.containsAll(built.getParameterMap().keySet());
+    return list ? LIST_P95_LIMIT_MS : SEARCH_P95_LIMIT_MS;
   }
 
   private void measureFirst(String name, MockHttpServletRequestBuilder request) throws Exception {
