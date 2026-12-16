@@ -160,6 +160,33 @@ for i in "${!ORDER[@]}"; do
   psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE sairo"
 done
 
+cap_root=""
+if [[ "${CPU_CAP_PERCENT:-0}" =~ ^[1-9][0-9]*$ ]]; then
+  cap_root=/sys/fs/cgroup/perfcap
+  sudo mkdir -p "$cap_root" || exit 1
+  echo "$((CPU_CAP_PERCENT * 1000)) 100000" | sudo tee "$cap_root/cpu.max" >/dev/null || exit 1
+  move_cgroup_of() {
+    local pid="$1" cg
+    cg="$(sed -n 's/^0:://p' "/proc/$pid/cgroup")"
+    for moved in $(cat "/sys/fs/cgroup${cg}/cgroup.procs"); do
+      echo "$moved" | sudo tee "$cap_root/cgroup.procs" >/dev/null || true
+    done
+  }
+  for container in $(docker ps -q); do
+    move_cgroup_of "$(docker inspect -f '{{.State.Pid}}' "$container")"
+  done
+  for proxy in $(pgrep -f docker-proxy || true); do
+    echo "$proxy" | sudo tee "$cap_root/cgroup.procs" >/dev/null || true
+  done
+  echo "$$" | sudo tee "$cap_root/cgroup.procs" >/dev/null || exit 1
+  {
+    printf 'CPU 상한 %s%% (cgroup cpu.max %s)\n' "$CPU_CAP_PERCENT" "$(cat "$cap_root/cpu.max")"
+    printf '상한 cgroup 프로세스 %s개: ' "$(wc -l < "$cap_root/cgroup.procs")"
+    ps -o comm= -p "$(paste -sd, "$cap_root/cgroup.procs")" | sort | uniq -c | tr '\n' ' '
+    printf '\n'
+  } >> "$PUBLISH/environment.txt"
+fi
+
 status=0
 index=0
 for variant in "${ORDER[@]}"; do
@@ -248,6 +275,9 @@ SQL
     unset pending_sampler
   fi
   printf '%s\n' "$code" > "$result/exit-code.txt"
+  if [[ -n "$cap_root" ]]; then
+    cat "$cap_root/cpu.stat" > "$result/cpu-cap.stat" 2>/dev/null || true
+  fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
     if [[ -s "$result/profile.jfr" ]] && [[ -s "$result/mixed-import-stages.csv" ]]; then
