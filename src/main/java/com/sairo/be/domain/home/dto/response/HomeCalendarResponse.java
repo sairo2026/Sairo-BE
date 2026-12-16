@@ -7,7 +7,11 @@ import java.time.OffsetDateTime;
 import java.util.List;
 
 public record HomeCalendarResponse(
-    LocalDate date, List<CalendarDay> monthDays, List<Visit> visits, List<Task> tasks) {
+    LocalDate date,
+    List<CalendarDay> monthDays,
+    List<Visit> visits,
+    long visitTotal,
+    List<Task> tasks) {
 
   public record Visit(
       Long scheduleItemId,

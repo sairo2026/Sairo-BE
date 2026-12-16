@@ -42,11 +42,17 @@ public class HomeController {
     return summaryService.summary(principal, todayVisitLimit);
   }
 
-  @Operation(summary = "선택한 날짜의 방문·업무와 같은 달의 캘린더 집계")
+  @Operation(
+      summary = "선택한 날짜의 방문·업무와 같은 달의 캘린더 집계",
+      description =
+          "visitLimit(1~100)을 주면 그날 방문을 예정 시작 시각 순으로 visitOffset(0 이상, 기본 0)부터 그 수만큼 돌려준다."
+              + " visitTotal은 언제나 그날 방문 전체 건수다.")
   @GetMapping("/api/home/calendar")
   public HomeCalendarResponse dailyCalendar(
       @AuthenticationPrincipal StaffPrincipal principal,
-      @RequestParam @DateTimeFormat(iso = ISO.DATE) LocalDate date) {
-    return summaryService.dailyCalendar(principal, date);
+      @RequestParam @DateTimeFormat(iso = ISO.DATE) LocalDate date,
+      @RequestParam(required = false) Integer visitLimit,
+      @RequestParam(required = false) Integer visitOffset) {
+    return summaryService.dailyCalendar(principal, date, visitLimit, visitOffset);
   }
 }

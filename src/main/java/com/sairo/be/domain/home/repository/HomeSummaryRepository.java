@@ -120,6 +120,16 @@ public class HomeSummaryRepository {
 
   public List<CalendarVisitRow> calendarVisits(
       Long officeId, Long manager, Instant from, Instant to) {
+    return calendarVisits(officeId, manager, from, to, null, 0);
+  }
+
+  public List<CalendarVisitRow> calendarVisits(
+      Long officeId, Long manager, Instant from, Instant to, Integer limit, int offset) {
+    Map<String, Object> params = scope(officeId, manager);
+    if (limit != null) {
+      params.put("limit", limit);
+      params.put("offset", offset);
+    }
     return jdbcClient
         .sql(
             """
@@ -134,8 +144,9 @@ public class HomeSummaryRepository {
               AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to
             """
                 + managerClause(manager)
-                + " ORDER BY si.scheduled_start_at, si.id")
-        .params(scope(officeId, manager))
+                + " ORDER BY si.scheduled_start_at, si.id"
+                + (limit == null ? "" : " LIMIT :limit OFFSET :offset"))
+        .params(params)
         .param("from", Timestamp.from(from))
         .param("to", Timestamp.from(to))
         .query(
@@ -148,6 +159,23 @@ public class HomeSummaryRepository {
                     rs.getString("property_name"),
                     rs.getString("result")))
         .list();
+  }
+
+  public long calendarVisitCount(Long officeId, Long manager, Instant from, Instant to) {
+    Long count =
+        jdbcClient
+            .sql(
+                "SELECT count(*) FROM visit_schedule_item si JOIN visit_coordination vc ON vc.id ="
+                    + " si.coordination_id AND vc.office_id = si.office_id WHERE si.office_id ="
+                    + " :office AND si.result <> 'CANCELLED' AND si.scheduled_start_at >= :from AND"
+                    + " si.scheduled_start_at < :to"
+                    + managerClause(manager))
+            .params(scope(officeId, manager))
+            .param("from", Timestamp.from(from))
+            .param("to", Timestamp.from(to))
+            .query(Long.class)
+            .single();
+    return count == null ? 0 : count;
   }
 
   public List<CalendarTaskRow> calendarTasks(

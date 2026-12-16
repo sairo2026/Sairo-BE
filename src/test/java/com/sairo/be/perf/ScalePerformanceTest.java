@@ -784,6 +784,14 @@ class ScalePerformanceTest {
 
   private static final String HOME_FE_PATH = "/api/home?todayVisitLimit=20";
 
+  private static String homeFePath(int n) {
+    return n % 2 == 0
+        ? HOME_FE_PATH
+        : "/api/home/calendar?date="
+            + java.time.LocalDate.now(ZoneId.of("Asia/Seoul"))
+            + "&visitLimit=20";
+  }
+
   private record MixedResult(int status, String traceId) {}
 
   private record MixedImportTiming(
@@ -1227,6 +1235,18 @@ class ScalePerformanceTest {
           measure(new Api("mixed.large.home", "LIST", 200, i -> as(homePath, ownerLarge)));
           measure(
               new Api(
+                  "mixed.large.home.calendar-today",
+                  "LIST",
+                  200,
+                  i -> as(homeFePath(1), ownerLarge)));
+          measure(
+              new Api(
+                  "mixed.large.notifications.unread",
+                  "LIST",
+                  200,
+                  i -> as("/api/notifications?unreadOnly=true&page=0&size=1", ownerLarge)));
+          measure(
+              new Api(
                   "mixed.large.visit.list",
                   "LIST",
                   200,
@@ -1537,7 +1557,7 @@ class ScalePerformanceTest {
                   customerBody,
                   exactCount ? 0 : countLimit,
                   countLimit > 0);
-          case 8 -> as(propertyFePaths ? HOME_FE_PATH : "/api/home", cookie);
+          case 8 -> as(propertyFePaths ? homeFePath(n) : "/api/home", cookie);
           case 10 ->
               patch("/api/customers/{customerId}", updateCustomer)
                   .cookie(cookie, xsrf())
@@ -1578,7 +1598,12 @@ class ScalePerformanceTest {
                           : "POST /api/properties/slice")
                       + (countLimit > 0 ? " " + MATCH_CLASS_LABELS[matchClass(n)] : "")
                   : "GET /api/properties";
-          case 8 -> propertyFePaths ? "GET /api/home?todayVisitLimit" : "GET /api/home";
+          case 8 ->
+              propertyFePaths
+                  ? (n % 2 == 0
+                      ? "GET /api/home?todayVisitLimit"
+                      : "GET /api/home/calendar?visitLimit")
+                  : "GET /api/home";
           case 9 -> "POST /api/customers";
           case 10 -> "PATCH /api/customers/{customerId}";
           case 11 -> "GET /api/visit-coordinations";

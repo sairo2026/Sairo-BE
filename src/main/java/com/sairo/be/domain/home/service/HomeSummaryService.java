@@ -198,9 +198,20 @@ public class HomeSummaryService {
 
   @Transactional(readOnly = true)
   public HomeCalendarResponse dailyCalendar(StaffPrincipal principal, LocalDate date) {
+    return dailyCalendar(principal, date, null, null);
+  }
+
+  @Transactional(readOnly = true)
+  public HomeCalendarResponse dailyCalendar(
+      StaffPrincipal principal, LocalDate date, Integer visitLimit, Integer visitOffset) {
     if (date.getYear() < 1 || date.getYear() > 9999) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
+    if ((visitLimit != null && (visitLimit < 1 || visitLimit > TODAY_VISIT_LIMIT_MAX))
+        || (visitOffset != null && (visitOffset < 0 || visitLimit == null))) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    int offset = visitOffset == null ? 0 : visitOffset;
     boolean deputy = principal.role() == StaffRole.DEPUTY;
     Long office = principal.officeId();
     Long scope = deputy ? principal.membershipId() : null;
@@ -210,7 +221,9 @@ public class HomeSummaryService {
                 office,
                 scope,
                 TimeRules.startOfDisplayDay(date),
-                TimeRules.endOfDisplayDayExclusive(date))
+                TimeRules.endOfDisplayDayExclusive(date),
+                visitLimit,
+                offset)
             .stream()
             .map(
                 row ->
@@ -234,7 +247,15 @@ public class HomeSummaryService {
                         row.sourceType(),
                         row.sourceId()))
             .toList();
+    long visitTotal =
+        visitLimit == null || (!visits.isEmpty() && visits.size() < visitLimit)
+            ? offset + visits.size()
+            : repository.calendarVisitCount(
+                office,
+                scope,
+                TimeRules.startOfDisplayDay(date),
+                TimeRules.endOfDisplayDayExclusive(date));
     return new HomeCalendarResponse(
-        date, calendar(office, scope, deputy, YearMonth.from(date)), visits, tasks);
+        date, calendar(office, scope, deputy, YearMonth.from(date)), visits, visitTotal, tasks);
   }
 }

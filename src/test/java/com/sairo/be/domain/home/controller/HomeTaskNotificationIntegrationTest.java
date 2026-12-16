@@ -784,6 +784,51 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
       assertThat(rest).as("상한 " + limit + " 나머지 항목").isEqualTo(fullRest);
     }
 
+    String calendarPath = "/api/home/calendar?date=" + today();
+    JsonNode calendar =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet(calendarPath, fixture.cookie()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.visits.length()").value(4))
+                .andExpect(jsonPath("$.visitTotal").value(4))
+                .andReturn());
+    JsonNode calendarVisits = calendar.get("visits");
+    ObjectNode calendarRest = (ObjectNode) calendar.deepCopy();
+    calendarRest.remove("visits");
+    for (int limit : List.of(1, 2, 3, 4, 100)) {
+      for (int offset : List.of(0, 1, 2, 3, 4, 5)) {
+        JsonNode page =
+            AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        authedGet(
+                            calendarPath + "&visitLimit=" + limit + "&visitOffset=" + offset,
+                            fixture.cookie()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.visitTotal").value(4))
+                    .andReturn());
+        JsonNode visits = page.get("visits");
+        String label = "달력 상한 " + limit + " 시작 " + offset;
+        assertThat(visits.size()).as(label).isEqualTo(Math.max(0, Math.min(limit, 4 - offset)));
+        for (int i = 0; i < visits.size(); i++) {
+          assertThat(visits.get(i))
+              .as(label + " 순서 " + i)
+              .isEqualTo(calendarVisits.get(offset + i));
+        }
+        ObjectNode rest = (ObjectNode) page.deepCopy();
+        rest.remove("visits");
+        assertThat(rest).as(label + " 나머지 항목").isEqualTo(calendarRest);
+      }
+    }
+    for (String bad :
+        List.of(
+            "&visitLimit=0", "&visitLimit=101", "&visitLimit=2&visitOffset=-1", "&visitOffset=1")) {
+      mockMvc
+          .perform(authedGet(calendarPath + bad, fixture.cookie()))
+          .andExpect(status().isBadRequest());
+    }
+
     jdbcTemplate.update(
         "UPDATE visit_coordination SET status = 'CANCELLED', cancelled_at = now() WHERE id = ?",
         fixture.coordinationId());
