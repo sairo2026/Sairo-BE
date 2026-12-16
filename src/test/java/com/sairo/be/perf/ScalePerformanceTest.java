@@ -1112,7 +1112,7 @@ class ScalePerformanceTest {
                     .map(MixedSample::milliseconds)
                     .sorted()
                     .toList();
-            if (times.isEmpty() && kind.endsWith("건수")) {
+            if (times.isEmpty() && !mixedKindExpected(kind)) {
               continue;
             }
             double p50 = times.isEmpty() ? Double.NaN : percentile(times, 0.50);
@@ -1383,6 +1383,18 @@ class ScalePerformanceTest {
 
   private static final List<String> MIXED_KINDS =
       List.of("목록", "검색", "홈", "등록", "수정", "계약", "방문", "검색 건수", "정확 건수");
+
+  private static boolean mixedKindExpected(String kind) {
+    boolean propertyFePaths = Boolean.parseBoolean(env("PERF_PROPERTY_FE_PATHS", "false"));
+    boolean measureCount = intEnv("PERF_MIXED_POST_IMPORT_ACTIONS", 0) > 0;
+    boolean customerBody = Boolean.parseBoolean(env("PERF_CUSTOMER_POST_READ", "false"));
+    boolean countLimit = intEnv("PERF_COUNT_LIMIT", 0) > 0;
+    return switch (kind) {
+      case "검색 건수" -> propertyFePaths || measureCount;
+      case "정확 건수" -> countLimit && (propertyFePaths || measureCount && customerBody);
+      default -> true;
+    };
+  }
 
   private static double mixedP95Limit(String kind) {
     return kind.equals("목록") || kind.equals("홈") ? 300 : 500;
