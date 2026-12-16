@@ -323,4 +323,50 @@ class ImportPreviewIntegrationTest extends ImportIntegrationTestBase {
         mockMvc.perform(authedGet("/api/import-batches/99999/preview", cookieOf(owner))),
         ErrorCode.RESOURCE_NOT_FOUND);
   }
+
+  @Test
+  void 같은_배치를_다시_보면_같은_응답을_주고_매핑을_다시_확정하면_새_매핑으로_계산한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batchId = readyCustomerBatch(cookie, "1,홍길동,01012345678,,첫 메모", "2,김철수,,,");
+    String url = "/api/import-batches/" + batchId + "/preview";
+
+    String first =
+        mockMvc
+            .perform(authedGet(url, cookie))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String again =
+        mockMvc
+            .perform(authedGet(url, cookie))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    assertThat(again).isEqualTo(first);
+    assertError(mockMvc.perform(authedGet(url, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
+    mockMvc
+        .perform(authedGet(url + "?page=1&size=25", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows.length()").value(0))
+        .andExpect(jsonPath("$.totalElements").value(2));
+
+    confirmMapping(
+        cookie,
+        batchId,
+        "{\"sourceSystem\":\"양셀\",\"mappings\":["
+            + "{\"sourceColumn\":\"고객번호\",\"targetField\":\"customerSourceId\"},"
+            + "{\"sourceColumn\":\"성명\",\"targetField\":\"customerName\"},"
+            + "{\"sourceColumn\":\"메모\",\"targetField\":\"customerMemo\"}]}");
+
+    mockMvc
+        .perform(authedGet(url, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows[0].normalizedValues.customerName").value("홍길동"))
+        .andExpect(jsonPath("$.rows[0].normalizedValues.customerPhone").doesNotExist())
+        .andExpect(jsonPath("$.rows[0].normalizedValues.customerMemo").value("첫 메모"));
+  }
 }

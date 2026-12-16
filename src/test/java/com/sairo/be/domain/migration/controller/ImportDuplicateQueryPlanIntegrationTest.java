@@ -99,6 +99,10 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
     assertThat(rows).filteredOn(row -> row.normalizedName().equals("최지우")).hasSize(1);
     assertThat(rows).extracting(CustomerImportRepository.MatchRow::customerId).isSorted();
     assertThat(
+            customerImportRepository.findMatchCandidates(officeId, List.of("박민수", "최지우", "박민수"), 4))
+        .containsExactlyElementsOf(rows);
+    assertThat(customerImportRepository.findMatchCandidates(officeId, List.of(), 4)).isEmpty();
+    assertThat(
             rows.stream()
                 .filter(row -> row.normalizedName().equals("박민수"))
                 .map(CustomerImportRepository.MatchRow::phoneDigits)

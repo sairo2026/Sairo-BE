@@ -42,11 +42,13 @@ public class ImportFileReader {
   }
 
   public ImportLoadedData loadWithLatestMapping(ImportBatch batch) {
-    ImportMappingVersion mapping =
-        mappingVersionRepository
-            .findFirstByImportBatchIdOrderByVersionNoDesc(batch.getId())
-            .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
-    return load(batch, mapping);
+    return load(batch, latestMapping(batch));
+  }
+
+  public ImportMappingVersion latestMapping(ImportBatch batch) {
+    return mappingVersionRepository
+        .findFirstByImportBatchIdOrderByVersionNoDesc(batch.getId())
+        .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
   }
 
   public ImportLoadedData loadWithMapping(ImportBatch batch, Long mappingVersionId) {
@@ -58,7 +60,7 @@ public class ImportFileReader {
     return load(batch, mapping);
   }
 
-  private ImportLoadedData load(ImportBatch batch, ImportMappingVersion mapping) {
+  public ImportLoadedData load(ImportBatch batch, ImportMappingVersion mapping) {
     List<ImportMappingItem> items =
         mappingItemRepository.findByMappingVersionIdOrderById(mapping.getId());
     return new ImportLoadedData(batch, mapping, items, readSelectedSheet(batch));
