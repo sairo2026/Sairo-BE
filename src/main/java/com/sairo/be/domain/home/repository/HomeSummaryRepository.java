@@ -102,13 +102,20 @@ public class HomeSummaryRepository {
   }
 
   public long scheduledVisitCount(Long officeId, Long manager, Instant from, Instant to) {
+    String source =
+        manager == null
+            ? "SELECT count(*) FROM visit_schedule_item si WHERE si.office_id = :office AND"
+                + " si.result = 'SCHEDULED' AND NOT EXISTS (SELECT 1 FROM visit_coordination vc"
+                + " WHERE vc.office_id = :office AND vc.status = 'CANCELLED' AND vc.id ="
+                + " si.coordination_id)"
+            : "SELECT count(*) FROM visit_schedule_item si JOIN visit_coordination vc ON vc.id ="
+                + " si.coordination_id AND vc.office_id = si.office_id WHERE si.office_id ="
+                + " :office AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'";
     Long count =
         jdbcClient
             .sql(
-                "SELECT count(*) FROM visit_schedule_item si JOIN visit_coordination vc ON vc.id ="
-                    + " si.coordination_id AND vc.office_id = si.office_id WHERE si.office_id ="
-                    + " :office AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED' AND"
-                    + " si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
+                source
+                    + " AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
                     + managerClause(manager))
             .params(scope(officeId, manager))
             .param("from", Timestamp.from(from))
@@ -162,13 +169,17 @@ public class HomeSummaryRepository {
   }
 
   public long calendarVisitCount(Long officeId, Long manager, Instant from, Instant to) {
+    String managerJoin =
+        manager == null
+            ? ""
+            : " JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id = si.office_id";
     Long count =
         jdbcClient
             .sql(
-                "SELECT count(*) FROM visit_schedule_item si JOIN visit_coordination vc ON vc.id ="
-                    + " si.coordination_id AND vc.office_id = si.office_id WHERE si.office_id ="
-                    + " :office AND si.result <> 'CANCELLED' AND si.scheduled_start_at >= :from AND"
-                    + " si.scheduled_start_at < :to"
+                "SELECT count(*) FROM visit_schedule_item si"
+                    + managerJoin
+                    + " WHERE si.office_id = :office AND si.result <> 'CANCELLED' AND"
+                    + " si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
                     + managerClause(manager))
             .params(scope(officeId, manager))
             .param("from", Timestamp.from(from))

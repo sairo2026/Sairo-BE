@@ -859,6 +859,73 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
           .andExpect(status().isBadRequest());
     }
 
+    long cancelledCoordination =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO visit_coordination
+              (office_id,customer_id,manager_membership_id,status,period_start_date,period_end_date,cancelled_at)
+            SELECT office_id,customer_id,manager_membership_id,'CANCELLED',period_start_date,period_end_date,now()
+            FROM visit_coordination WHERE id = ? RETURNING id
+            """,
+            Long.class,
+            fixture.coordinationId());
+    long cancelledCandidate =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO visit_candidate_property
+              (coordination_id,office_id,property_id,property_office_id,sort_order)
+            VALUES (?,?,?,?,?) RETURNING id
+            """,
+            Long.class,
+            cancelledCoordination,
+            office,
+            newProperty(cookieOf(other)),
+            other.office().getId(),
+            1);
+    long cancelledItem =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO visit_schedule_item
+              (coordination_id,office_id,candidate_property_id,scheduled_start_at,scheduled_end_at,sort_order)
+            VALUES (?,?,?,?,?,?) RETURNING id
+            """,
+            Long.class,
+            cancelledCoordination,
+            office,
+            cancelledCandidate,
+            java.sql.Timestamp.from(at(today(), "23:00")),
+            java.sql.Timestamp.from(at(today(), "23:00").plusSeconds(1800)),
+            1);
+    for (String limit : List.of("", "?todayVisitLimit=1", "?todayVisitLimit=5")) {
+      JsonNode withCancelled =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(authedGet("/api/home" + limit, fixture.cookie()))
+                  .andExpect(status().isOk())
+                  .andExpect(jsonPath("$.todayScheduledVisitCount").value(5))
+                  .andReturn());
+      for (JsonNode visit : withCancelled.get("todayScheduledVisits")) {
+        assertThat(visit.get("scheduleItemId").asLong())
+            .as("취소 조정 " + limit)
+            .isNotEqualTo(cancelledItem);
+      }
+    }
+    JsonNode calendarWithCancelled =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet(calendarPath, fixture.cookie()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.visits.length()").value(7))
+                .andExpect(jsonPath("$.visitTotal").value(7))
+                .andReturn());
+    assertThat(calendarWithCancelled.get("visits").get(6).get("scheduleItemId").asLong())
+        .isEqualTo(cancelledItem);
+    mockMvc
+        .perform(authedGet(calendarPath + "&visitLimit=1&visitOffset=6", fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.visits.length()").value(1))
+        .andExpect(jsonPath("$.visitTotal").value(7));
+
     jdbcTemplate.update(
         "UPDATE visit_coordination SET status = 'CANCELLED', cancelled_at = now() WHERE id = ?",
         fixture.coordinationId());

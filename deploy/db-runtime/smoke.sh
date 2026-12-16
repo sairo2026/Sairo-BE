@@ -420,7 +420,8 @@ if [[ $(migrator -c "
     [[ $(migrator < "$workdir/verify-v106.sql") == t ]]
     migrator < "$workdir/rollback-v106.sql"
     [[ $(migrator -c "SELECT to_regclass('public.ix_visit_schedule_item_office_start_id') IS NULL
-        AND to_regclass('public.ix_visit_coordination_id_scope') IS NULL") == t ]]
+        AND to_regclass('public.ix_visit_coordination_id_scope') IS NULL
+        AND to_regclass('public.ix_visit_coordination_office_cancelled') IS NULL") == t ]]
     v106_sql="$workdir/../../src/main/resources/db/migration/V106__cover_home_today_visit_count.sql"
     v106_err=$(mktemp)
     sql sairo_member_runtime isolated-member -c \
@@ -441,7 +442,8 @@ if [[ $(migrator -c "
     wait "$v106_holder"
     rm -f "$v106_err"
     [[ $(migrator -c "SELECT to_regclass('public.ix_visit_schedule_item_office_start_id') IS NULL
-        AND to_regclass('public.ix_visit_coordination_id_scope') IS NULL") == t ]]
+        AND to_regclass('public.ix_visit_coordination_id_scope') IS NULL
+        AND to_regclass('public.ix_visit_coordination_office_cancelled') IS NULL") == t ]]
     echo "LOCK_PASS V106 stops at its 3s lock timeout behind a visit coordination writer and leaves no index"
     { echo 'BEGIN;'; cat "$v106_sql"; echo 'COMMIT;'; } | migrator
     [[ $(migrator < "$workdir/verify-v106.sql") == t ]]

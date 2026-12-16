@@ -4,4 +4,5 @@ BEGIN;
 SET LOCAL lock_timeout = '3s';
 DROP INDEX IF EXISTS public.ix_visit_schedule_item_office_start_id;
 DROP INDEX IF EXISTS public.ix_visit_coordination_id_scope;
+DROP INDEX IF EXISTS public.ix_visit_coordination_office_cancelled;
 COMMIT;
