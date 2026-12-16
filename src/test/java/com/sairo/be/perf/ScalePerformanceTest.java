@@ -927,6 +927,10 @@ class ScalePerformanceTest {
                   percentile(all, 0.95),
                   all.get(all.size() - 1),
                   errors));
+          if (errors > 0) {
+            failures++;
+            PerfReport.line("> 동시 요청 오류 " + errors + "건으로 실패");
+          }
         });
   }
 
@@ -2435,6 +2439,7 @@ class ScalePerformanceTest {
     long millis = (System.nanoTime() - start) / 1_000_000;
     PerfReport.line("| " + name + " | " + millis + " | " + peak.describe() + " | " + note + " |");
     if (millis > IMPORT_EXPORT_LIMIT_SECONDS * 1000 || peak.sampledUsedBytes() > HEAP_LIMIT_BYTES) {
+      failures++;
       PerfReport.line("> `" + name + "` 기준 초과");
     }
     List<SqlRecorder.Stat> stats = scenario.byTotalTime();

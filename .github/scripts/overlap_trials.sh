@@ -133,14 +133,17 @@ probe_new_migrations() {
     sleep 1
     local t0 t1
     t0="$(date +%s%3N)"
-    psql -X -At -d sairo_migration_probe -c "SELECT id FROM public.customer ORDER BY id LIMIT 1" >/dev/null
-    t1="$(date +%s%3N)"
-    printf '%s\n' "$((t1 - t0))" > "$RUNNER_TEMP/migration-probe-blocked.txt"
+    local row
+    if row="$(psql -X -At -v ON_ERROR_STOP=1 -d sairo_migration_probe -c "SELECT id FROM public.customer ORDER BY id LIMIT 1")" \
+      && [[ "$row" =~ ^[0-9]+$ ]]; then
+      t1="$(date +%s%3N)"
+      printf '%s\n' "$((t1 - t0))" > "$RUNNER_TEMP/migration-probe-blocked.txt"
+    fi
   ) &
   local reader=$!
   local done_flag="$RUNNER_TEMP/migration-probe-done"
   local -a writers=()
-  rm -f "$done_flag" "$RUNNER_TEMP"/migration-probe-write-*.txt "$RUNNER_TEMP"/migration-probe-error-*.txt
+  rm -f "$done_flag" "$RUNNER_TEMP/migration-probe-blocked.txt" "$RUNNER_TEMP"/migration-probe-write-*.txt "$RUNNER_TEMP"/migration-probe-error-*.txt
   for table in customer contract; do
     (
       sleep 0.2
