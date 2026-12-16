@@ -11,10 +11,8 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -27,15 +25,21 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
 
   @Autowired private JdbcClient jdbcClient;
 
-  private record Fixture(long office, long otherOffice, long anomalyRoot) {}
+  private record Fixture(
+      long office, long otherOffice, long anomalyRoot, Map<String, Long> named) {}
 
-  private Fixture fixture() {
+  private record Need(
+      String keyword, String role, boolean archived, String present, List<String> absent) {}
+
+  private Fixture fixture() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
     long office = owner.office().getId();
     long member = owner.membership().getId();
     long otherOffice = other.office().getId();
     long otherMember = other.membership().getId();
+    long property = createProperty(cookieOf(owner), "역할 매물", categoryIdOf("APARTMENT"));
+    Map<String, Long> named = new HashMap<>();
     for (int i = 0; i < 30; i++) {
       long id = insertCustomer(office, member, (i % 3 == 0 ? "기타 " : "대상 고객 ") + i);
       jdbcTemplate.update(
@@ -46,6 +50,7 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
           id);
     }
     long root = insertCustomer(office, member, "남는 대표");
+    named.put("chainRoot", root);
     long middle = insertCustomer(office, member, "대상 병합 중간");
     long deep = insertCustomer(office, member, "깊은 병합 원본");
     mergeRow(root, middle, member);
@@ -55,27 +60,53 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     long below = insertCustomer(office, member, "아래 숨은 병합");
     mergeRow(anomalyRoot, foreign, member);
     mergeRow(foreign, below, otherMember);
+    linkOwnerOccupant(office, property, below, "OWNER", "2024-01-01");
     long foreignRoot = insertCustomer(otherOffice, otherMember, "남의 대표");
     long reversed = insertCustomer(office, member, "거꾸로 병합");
     mergeRow(foreignRoot, reversed, otherMember);
+    linkOwnerOccupant(office, property, reversed, "OCCUPANT", "2024-01-01");
+    named.put("reversed", reversed);
     long cycleA = insertCustomer(office, member, "순환 갑");
     long cycleB = insertCustomer(office, member, "순환 을");
     mergeRow(cycleA, cycleB, member);
     mergeRow(cycleB, cycleA, member);
+    named.put("cycleA", cycleA);
+    named.put("cycleB", cycleB);
     long archivedRoot = insertCustomer(office, member, "보관된 대표");
     long archivedMember = insertCustomer(office, member, "보관 병합 원본");
     mergeRow(archivedRoot, archivedMember, member);
     jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archivedRoot);
+    named.put("archivedRoot", archivedRoot);
     long demandRoot = insertCustomer(office, member, "수요 대표");
     long demandMember = insertCustomer(office, member, "대상 병합 수요");
     mergeRow(demandRoot, demandMember, member);
     jdbcTemplate.update(
         "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')",
         demandMember);
+    named.put("demandRoot", demandRoot);
+    long ownerRoot = insertCustomer(office, member, "소유 대표");
+    long ownerMember = insertCustomer(office, member, "대상 병합 소유");
+    mergeRow(ownerRoot, ownerMember, member);
+    linkOwnerOccupant(office, property, ownerMember, "OWNER", "2024-01-01");
+    named.put("ownerRoot", ownerRoot);
+    long directOwner = insertCustomer(office, member, "대상 직접 소유");
+    linkOwnerOccupant(office, property, directOwner, "OWNER", "2024-01-01");
+    named.put("directOwner", directOwner);
+    long occupantRoot = insertCustomer(office, member, "점유 대표");
+    long occupantMember = insertCustomer(office, member, "대상 병합 점유");
+    mergeRow(occupantRoot, occupantMember, member);
+    linkOwnerOccupant(office, property, occupantMember, "OCCUPANT", "2024-01-01");
+    named.put("occupantRoot", occupantRoot);
     insertCustomer(otherOffice, otherMember, "대상 남의 고객");
-    for (String name : List.of("아래 정상 병합", "거꾸로 정상 병합", "순환 정상 병합")) {
+    for (String name : List.of("아래", "거꾸로", "순환")) {
       long normalRoot = insertCustomer(office, member, "정상 대표");
-      mergeRow(normalRoot, insertCustomer(office, member, name), member);
+      long normalMember = insertCustomer(office, member, name + " 정상 병합");
+      mergeRow(normalRoot, normalMember, member);
+      named.put(name + "Root", normalRoot);
+      if (!name.equals("순환")) {
+        linkOwnerOccupant(
+            office, property, normalMember, name.equals("아래") ? "OWNER" : "OCCUPANT", "2024-01-01");
+      }
     }
     long archivedDirect = insertCustomer(office, member, "대상 보관 고객");
     long archivedDeepRoot = insertCustomer(office, member, "보관 대표 둘");
@@ -84,15 +115,46 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
         "UPDATE customer SET deleted_at = now() WHERE id IN (?, ?)",
         archivedDirect,
         archivedDeepRoot);
+    named.put("archivedDirect", archivedDirect);
+    named.put("archivedDeepRoot", archivedDeepRoot);
     jdbcTemplate.update(
         "UPDATE customer SET has_role_relation = EXISTS (SELECT 1 FROM customer_demand_condition"
-            + " d WHERE d.customer_id = customer.id) WHERE office_id IN (?, ?)",
+            + " d WHERE d.customer_id = customer.id) OR EXISTS (SELECT 1 FROM"
+            + " property_owner_occupant o WHERE o.customer_id = customer.id) WHERE office_id IN"
+            + " (?, ?)",
         office,
         otherOffice);
-    return new Fixture(office, otherOffice, anomalyRoot);
+    return new Fixture(office, otherOffice, anomalyRoot, named);
   }
 
   private List<Long> oracle(long office, String keyword, boolean archived, boolean scoped) {
+    return oracle(office, keyword, null, archived, scoped);
+  }
+
+  private static String roleOf(String role, boolean scoped) {
+    if (role == null) {
+      return "";
+    }
+    String related =
+        "(SELECT r.customer_id FROM (SELECT d.customer_id, 'DEMAND' AS kind FROM"
+            + " customer_demand_condition d UNION ALL SELECT o.customer_id, o.role FROM"
+            + " property_owner_occupant o WHERE o.office_id = :office) r"
+            + (role.equals("OTHER") ? "" : " WHERE r.kind = '" + role + "'")
+            + ")";
+    String has =
+        "(c.id IN "
+            + related
+            + " OR EXISTS (SELECT 1 FROM closure cl JOIN customer m ON m.id = cl.member_id WHERE"
+            + " cl.root_id = c.id AND cl.member_id <> cl.root_id AND "
+            + (scoped ? "m.office_id = :office AND " : "")
+            + "cl.member_id IN "
+            + related
+            + "))";
+    return role.equals("OTHER") ? " AND NOT " + has : " AND " + has;
+  }
+
+  private List<Long> oracle(
+      long office, String keyword, String role, boolean archived, boolean scoped) {
     Map<String, Object> params = new HashMap<>();
     params.put("office", office);
     params.put("kw", "%" + keyword.toLowerCase() + "%");
@@ -116,7 +178,9 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
             + (scoped ? "m.office_id = :office AND " : "")
             + "cl.member_id <> cl.root_id AND "
             + keywordOf("m", digits)
-            + ")) ORDER BY c.updated_at DESC, c.id DESC";
+            + "))"
+            + roleOf(role, scoped)
+            + " ORDER BY c.updated_at DESC, c.id DESC";
     return jdbcClient.sql(sql).params(params).query(Long.class).list();
   }
 
@@ -141,7 +205,7 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   }
 
   @Test
-  void 병합_고객에서_위로_찾는_키워드_조회는_변경_전_하향_닫힘과_같은_행과_건수를_낸다() {
+  void 병합_고객에서_위로_찾는_키워드_조회는_변경_전_하향_닫힘과_같은_행과_건수를_낸다() throws Exception {
     var fixture = fixture();
     long office = fixture.office();
     var defaults = new CustomerReadRepository(jdbcClient);
@@ -151,23 +215,10 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     int nonEmpty = 0;
     for (String keyword : KEYWORDS) {
       for (boolean archived : List.of(false, true)) {
-        List<Long> expected = oracle(office, keyword, archived, true);
-        nonEmpty += expected.isEmpty() ? 0 : 1;
         for (String role : Arrays.asList(null, "DEMAND", "OWNER", "OCCUPANT", "OTHER")) {
           var filter = new CustomerReadRepository.ListFilter(keyword, role, archived, null);
-          List<Long> scoped = expected;
-          if (role != null) {
-            Set<Long> roleIds =
-                new HashSet<>(
-                    ids(
-                        defaults.findListRows(
-                            office,
-                            new CustomerReadRepository.ListFilter(null, role, archived, null),
-                            LocalDate.now(),
-                            100_000,
-                            0)));
-            scoped = expected.stream().filter(roleIds::contains).toList();
-          }
+          List<Long> scoped = oracle(office, keyword, role, archived, true);
+          nonEmpty += scoped.isEmpty() ? 0 : 1;
           String label = keyword + "/" + role + "/" + archived;
           for (var repository : List.of(defaults, dense, large, wideOther)) {
             var page = repository.findKeywordPage(office, filter, 1_000, 0);
@@ -204,10 +255,53 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
         }
       }
     }
-    assertThat(nonEmpty).isGreaterThan(8);
-    for (String keyword : List.of("아래", "거꾸로", "순환")) {
-      assertThat(oracle(office, keyword, false, true)).as(keyword + " 정상 병합").isNotEmpty();
+    assertThat(nonEmpty).isGreaterThan(20);
+    var named = fixture.named();
+    List<Need> needs =
+        List.of(
+            new Need("대상", null, false, "directOwner", List.of()),
+            new Need("깊은", null, false, "chainRoot", List.of()),
+            new Need("아래", null, false, "아래Root", List.of()),
+            new Need("거꾸로", null, false, "거꾸로Root", List.of("reversed")),
+            new Need("순환", null, false, "순환Root", List.of("cycleA", "cycleB")),
+            new Need("대상", null, true, "archivedDirect", List.of()),
+            new Need("보관", null, true, "archivedRoot", List.of()),
+            new Need("깊은", null, true, "archivedDeepRoot", List.of()),
+            new Need("병합", "DEMAND", false, "demandRoot", List.of("ownerRoot")),
+            new Need("병합", "OWNER", false, "ownerRoot", List.of("demandRoot")),
+            new Need("대상", "OWNER", false, "directOwner", List.of("occupantRoot")),
+            new Need("아래", "OWNER", false, "아래Root", List.of()),
+            new Need("병합", "OCCUPANT", false, "occupantRoot", List.of("ownerRoot")),
+            new Need("거꾸로", "OCCUPANT", false, "거꾸로Root", List.of("reversed")),
+            new Need(
+                "병합",
+                "OTHER",
+                false,
+                "chainRoot",
+                List.of("demandRoot", "ownerRoot", "occupantRoot")),
+            new Need("순환", "OTHER", false, "순환Root", List.of("cycleA", "cycleB")),
+            new Need("보관", "OTHER", true, "archivedRoot", List.of()));
+    for (Need need : needs) {
+      var filter =
+          new CustomerReadRepository.ListFilter(need.keyword(), need.role(), need.archived(), null);
+      List<Long> rows = ids(defaults.findKeywordPage(office, filter, 1_000, 0).rows());
+      String label = need.keyword() + "/" + need.role() + "/" + need.archived();
+      assertThat(oracle(office, need.keyword(), need.role(), need.archived(), true))
+          .as(label + " 기준")
+          .contains(named.get(need.present()));
+      assertThat(rows).as(label).contains(named.get(need.present()));
+      for (String absent : need.absent()) {
+        assertThat(rows).as(label + " 제외 " + absent).doesNotContain(named.get(absent));
+      }
+      assertThat(rows).as(label + " 이상 대표 제외").doesNotContain(fixture.anomalyRoot());
     }
+    assertThat(oracle(office, "아래", "OWNER", false, false))
+        .as("사무소 조건을 빼면 남의 사무소를 거친 병합의 소유 관계가 섞인다")
+        .contains(fixture.anomalyRoot());
+    assertThat(oracle(office, "아래", "OWNER", false, true)).doesNotContain(fixture.anomalyRoot());
+    var belowOwner = new CustomerReadRepository.ListFilter("아래", "OWNER", false, null);
+    assertThat(ids(defaults.findKeywordPage(office, belowOwner, 100, 0).rows()))
+        .doesNotContain(fixture.anomalyRoot());
     assertThat(oracle(office, "아래", false, false))
         .as("사무소 조건을 빼면 남의 사무소를 거친 병합이 섞인다")
         .contains(fixture.anomalyRoot());
@@ -224,7 +318,7 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   }
 
   @Test
-  void 기본_정렬_앞부분에서_고른_조각은_앞부분을_쓰지_않은_조각과_같다() {
+  void 기본_정렬_앞부분에서_고른_조각은_앞부분을_쓰지_않은_조각과_같다() throws Exception {
     var fixture = fixture();
     long office = fixture.office();
     Long visible =
