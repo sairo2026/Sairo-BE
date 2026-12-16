@@ -318,8 +318,11 @@ public class CustomerReadRepository {
     params.put("probe", materializedLimit + 1);
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
+    String columns = KeywordPageProbe.sortColumns("c", filter.sort());
     String branches =
-        probeBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()), "probe");
+        exactTotal
+            ? keywordBranches(filter, params, columns)
+            : probeBranches(filter, params, columns, "probe");
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
     KeywordPageProbe probe =
         jdbcClient
