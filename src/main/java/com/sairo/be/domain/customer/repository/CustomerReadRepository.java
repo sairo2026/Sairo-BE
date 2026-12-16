@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -55,11 +56,23 @@ public class CustomerReadRepository {
   private static final long SMALL_OFFICE_LIMIT = 20_000;
   private static final String SMALL_OFFICE = "smallOffice";
 
+  private static final long PREFIX_BUDGET = 2_000;
+
   private final long materializedPageLimit;
   private final long narrowOtherLimit;
   private final long smallOfficeLimit;
+  private final long prefixBudget;
 
   @Autowired
+  public CustomerReadRepository(JdbcClient jdbcClient, Environment environment) {
+    this(
+        jdbcClient,
+        MATERIALIZED_PAGE_LIMIT,
+        NARROW_OTHER_LIMIT,
+        SMALL_OFFICE_LIMIT,
+        environment.getProperty("sairo.customer.keyword-prefix-budget", Long.class, PREFIX_BUDGET));
+  }
+
   public CustomerReadRepository(JdbcClient jdbcClient) {
     this(jdbcClient, MATERIALIZED_PAGE_LIMIT);
   }
@@ -77,10 +90,20 @@ public class CustomerReadRepository {
       long materializedPageLimit,
       long narrowOtherLimit,
       long smallOfficeLimit) {
+    this(jdbcClient, materializedPageLimit, narrowOtherLimit, smallOfficeLimit, PREFIX_BUDGET);
+  }
+
+  CustomerReadRepository(
+      JdbcClient jdbcClient,
+      long materializedPageLimit,
+      long narrowOtherLimit,
+      long smallOfficeLimit,
+      long prefixBudget) {
     this.jdbcClient = jdbcClient;
     this.materializedPageLimit = materializedPageLimit;
     this.narrowOtherLimit = narrowOtherLimit;
     this.smallOfficeLimit = smallOfficeLimit;
+    this.prefixBudget = prefixBudget;
   }
 
   private static boolean otherRole(ListFilter filter) {
@@ -91,8 +114,20 @@ public class CustomerReadRepository {
         && !role.equals("OCCUPANT");
   }
 
-  private static String closureWith(ListFilter filter) {
-    return otherRole(filter) ? MERGE_CLOSURE + MERGED_ROLE_ROOTS : MERGE_CLOSURE;
+  // 키워드 조회는 사무소 전체 병합 묶음을 펼치지 않고, 키워드에 맞는 병합된 고객에서 위로 올라가 대표 고객을 찾는다.
+  private String closureWith(ListFilter filter, Map<String, Object> params) {
+    String closure = otherRole(filter) ? MERGE_CLOSURE + MERGED_ROLE_ROOTS : MERGE_CLOSURE;
+    if (filter.keyword() == null) {
+      return closure;
+    }
+    return closure
+        + ", member_up(member_id, node) AS (SELECT m.id, m.id FROM customer m WHERE m.office_id ="
+        + " :officeId AND ("
+        + directKeyword(filter, params, "m", false)
+        + ") AND EXISTS (SELECT 1 FROM customer_merge_log ml WHERE ml.merged_customer_id = m.id)"
+        + " UNION SELECT u.member_id, l.primary_customer_id FROM member_up u JOIN"
+        + " customer_merge_log l ON l.merged_customer_id = u.node JOIN customer pc ON pc.id ="
+        + " l.primary_customer_id AND pc.office_id = :officeId) ";
   }
 
   public record ListFilter(String keyword, String role, boolean archived, ListSort sort) {}
@@ -249,7 +284,7 @@ public class CustomerReadRepository {
     params.put("offset", offset);
     return jdbcClient
         .sql(
-            closureWith(filter)
+            closureWith(filter, params)
                 + "SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
                 + " c.created_at, c.updated_at, c.version FROM customer c"
                 + where
@@ -278,7 +313,7 @@ public class CustomerReadRepository {
     // OTHER는 정렬 인덱스를 따라가면 일치와 관계 제외 조건을 모두 통과할 때까지 넓게 읽을 수 있다.
     return jdbcClient
         .sql(
-            closureWith(filter)
+            closureWith(filter, params)
                 + ", page AS MATERIALIZED (SELECT c.id FROM ("
                 + matches
                 + ") c ORDER BY "
@@ -330,6 +365,12 @@ public class CustomerReadRepository {
     params.put("probe", materializedLimit + 1);
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
+    if (!exactTotal) {
+      List<Long> prefixIds = prefixPage(filter, params, limit, offset);
+      if (prefixIds != null) {
+        return new CustomerPage(rows(officeId, prefixIds, order), prefixIds.size());
+      }
+    }
     String columns = KeywordPageProbe.sortColumns("c", filter.sort());
     String branches =
         exactTotal
@@ -348,7 +389,7 @@ public class CustomerReadRepository {
             : "ARRAY(SELECT id FROM page)";
     params.put("materialized", materializedLimit);
     String probeSql =
-        closureWith(filter)
+        closureWith(filter, params)
             + ", hits AS MATERIALIZED ("
             + branches
             + (exactTotal ? "" : " LIMIT :probe")
@@ -373,7 +414,7 @@ public class CustomerReadRepository {
       ids =
           jdbcClient
               .sql(
-                  closureWith(filter)
+                  closureWith(filter, params)
                       + "SELECT c.id FROM customer c"
                       + listWhere(officeId, filter, params)
                       + " ORDER BY "
@@ -383,22 +424,79 @@ public class CustomerReadRepository {
               .query(Long.class)
               .list();
     }
+    return new CustomerPage(rows(officeId, ids, order), total);
+  }
+
+  private List<ListRow> rows(long officeId, List<Long> ids, String order) {
     if (ids.isEmpty()) {
-      return new CustomerPage(List.of(), total);
+      return List.of();
     }
-    List<ListRow> rows =
+    return jdbcClient
+        .sql(
+            "SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
+                + " c.created_at, c.updated_at, c.version FROM customer c WHERE c.id IN (:ids)"
+                + " AND c.office_id = :officeId ORDER BY "
+                + order)
+        .param("ids", ids)
+        .param("officeId", officeId)
+        .query((rs, rowNum) -> mapListRow(rs))
+        .list();
+  }
+
+  List<Long> prefixSlice(long officeId, ListFilter filter, int limit, long offset) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("officeId", officeId);
+    params.put("limit", limit);
+    params.put("offset", offset);
+    return prefixPage(filter, params, limit, offset);
+  }
+
+  private List<Long> prefixPage(
+      ListFilter filter, Map<String, Object> params, int limit, long offset) {
+    long need = offset + limit;
+    if (prefixBudget <= 0
+        || filter.role() != null
+        || filter.sort() != null
+        || filter.archived()
+        || need > prefixBudget) {
+      return null;
+    }
+    Map<String, Object> prefixParams = new HashMap<>(params);
+    prefixParams.put("prefixBudget", prefixBudget);
+    // 기본 정렬 앞부분에서 쪽을 다 채우거나 사무소 고객을 다 읽으면 그 결과가 전체에서 고른 쪽과 같다.
+    PrefixProbe probe =
         jdbcClient
             .sql(
-                "SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
-                    + " c.created_at, c.updated_at, c.version FROM customer c WHERE c.id IN (:ids)"
-                    + " AND c.office_id = :officeId ORDER BY "
-                    + order)
-            .param("ids", ids)
-            .param("officeId", officeId)
-            .query((rs, rowNum) -> mapListRow(rs))
-            .list();
-    return new CustomerPage(rows, total);
+                "WITH RECURSIVE prefix AS MATERIALIZED (SELECT c.id, c.updated_at, c.name, c.phone,"
+                    + " c.secondary_phone FROM customer c WHERE c.office_id = :officeId AND"
+                    + " c.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM customer_merge_log l"
+                    + " WHERE l.merged_customer_id = c.id) ORDER BY c.updated_at DESC, c.id DESC"
+                    + " LIMIT :prefixBudget), prefix_closure(root_id, member_id) AS (SELECT p.id,"
+                    + " p.id FROM prefix p UNION ALL SELECT pc.root_id, l.merged_customer_id FROM"
+                    + " prefix_closure pc JOIN customer_merge_log l ON l.primary_customer_id ="
+                    + " pc.member_id JOIN customer member ON member.id = l.merged_customer_id AND"
+                    + " member.office_id = :officeId), matched AS MATERIALIZED (SELECT c.id,"
+                    + " c.updated_at FROM prefix c WHERE ("
+                    + directKeyword(filter, prefixParams, "c", false)
+                    + ") OR c.id IN (SELECT pc.root_id FROM prefix_closure pc JOIN customer m ON"
+                    + " m.id = pc.member_id WHERE m.office_id = :officeId AND pc.member_id <>"
+                    + " pc.root_id AND ("
+                    + directKeyword(filter, prefixParams, "m", false)
+                    + "))) SELECT (SELECT count(*) FROM prefix) AS scanned, (SELECT count(*) FROM"
+                    + " matched) AS found, ARRAY(SELECT c.id FROM matched c ORDER BY c.updated_at"
+                    + " DESC, c.id DESC LIMIT :limit OFFSET :offset) AS ids")
+            .params(prefixParams)
+            .query(
+                (rs, rowNum) ->
+                    new PrefixProbe(
+                        rs.getLong("scanned"),
+                        rs.getLong("found"),
+                        List.of((Long[]) rs.getArray("ids").getArray())))
+            .single();
+    return probe.scanned() < prefixBudget || probe.found() >= need ? probe.ids() : null;
   }
+
+  private record PrefixProbe(long scanned, long found, List<Long> ids) {}
 
   private static ListRow mapListRow(ResultSet rs) throws SQLException {
     return new ListRow(
@@ -422,7 +520,7 @@ public class CustomerReadRepository {
     String where = listWhere(officeId, filter, params);
     Long count =
         jdbcClient
-            .sql(closureWith(filter) + "SELECT count(*) FROM customer c" + where)
+            .sql(closureWith(filter, params) + "SELECT count(*) FROM customer c" + where)
             .params(params)
             .query(Long.class)
             .single();
@@ -441,7 +539,7 @@ public class CustomerReadRepository {
         () ->
             jdbcClient
                 .sql(
-                    closureWith(filter)
+                    closureWith(filter, params)
                         + "SELECT count(*) FROM ("
                         + hits
                         + " LIMIT :countProbe) bounded_hits")
@@ -459,7 +557,7 @@ public class CustomerReadRepository {
     Long count =
         jdbcClient
             .sql(
-                closureWith(filter)
+                closureWith(filter, params)
                     + "SELECT (SELECT count(*) FROM ("
                     + directBranch(filter, params, "c.id")
                     + ") direct_hits) + (SELECT count(*) FROM ("
@@ -595,10 +693,8 @@ public class CustomerReadRepository {
   }
 
   private String mergedMemberRoots(ListFilter filter, Map<String, Object> params) {
-    return "SELECT cl.root_id FROM closure cl JOIN customer m ON m.id = cl.member_id WHERE"
-        + " m.office_id = :officeId AND cl.member_id <> cl.root_id AND ("
-        + directKeyword(filter, params, "m", false)
-        + ")";
+    return "SELECT u.node FROM member_up u WHERE u.node <> u.member_id AND NOT EXISTS (SELECT 1"
+        + " FROM customer_merge_log x WHERE x.merged_customer_id = u.node)";
   }
 
   private String directKeyword(

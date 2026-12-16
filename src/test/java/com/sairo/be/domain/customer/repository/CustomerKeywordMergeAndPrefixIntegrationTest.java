@@ -1,0 +1,285 @@
+package com.sairo.be.domain.customer.repository;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.support.ListSort;
+import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
+
+@IntegrationTest
+class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTestBase {
+
+  private static final List<String> KEYWORDS =
+      List.of("대상", "병합", "아래", "거꾸로", "순환", "보관", "깊은", "0001", "없는검색어");
+
+  @Autowired private JdbcClient jdbcClient;
+
+  private record Fixture(long office, long otherOffice, long anomalyRoot) {}
+
+  private Fixture fixture() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long otherOffice = other.office().getId();
+    long otherMember = other.membership().getId();
+    for (int i = 0; i < 30; i++) {
+      long id = insertCustomer(office, member, (i % 3 == 0 ? "기타 " : "대상 고객 ") + i);
+      jdbcTemplate.update(
+          "UPDATE customer SET phone = ?, updated_at = timestamptz '2026-01-01 00:00:00+00' +"
+              + " make_interval(mins => ?) WHERE id = ?",
+          "010-1000-" + String.format("%04d", i),
+          (i * 7) % 30,
+          id);
+    }
+    long root = insertCustomer(office, member, "남는 대표");
+    long middle = insertCustomer(office, member, "대상 병합 중간");
+    long deep = insertCustomer(office, member, "깊은 병합 원본");
+    mergeRow(root, middle, member);
+    mergeRow(middle, deep, member);
+    long anomalyRoot = insertCustomer(office, member, "다른 사무소를 거친 대표");
+    long foreign = insertCustomer(otherOffice, otherMember, "남의 사무소 병합");
+    long below = insertCustomer(office, member, "아래 숨은 병합");
+    mergeRow(anomalyRoot, foreign, member);
+    mergeRow(foreign, below, otherMember);
+    long foreignRoot = insertCustomer(otherOffice, otherMember, "남의 대표");
+    long reversed = insertCustomer(office, member, "거꾸로 병합");
+    mergeRow(foreignRoot, reversed, otherMember);
+    long cycleA = insertCustomer(office, member, "순환 갑");
+    long cycleB = insertCustomer(office, member, "순환 을");
+    mergeRow(cycleA, cycleB, member);
+    mergeRow(cycleB, cycleA, member);
+    long archivedRoot = insertCustomer(office, member, "보관된 대표");
+    long archivedMember = insertCustomer(office, member, "보관 병합 원본");
+    mergeRow(archivedRoot, archivedMember, member);
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archivedRoot);
+    long demandRoot = insertCustomer(office, member, "수요 대표");
+    long demandMember = insertCustomer(office, member, "대상 병합 수요");
+    mergeRow(demandRoot, demandMember, member);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')",
+        demandMember);
+    insertCustomer(otherOffice, otherMember, "대상 남의 고객");
+    jdbcTemplate.update(
+        "UPDATE customer SET has_role_relation = EXISTS (SELECT 1 FROM customer_demand_condition"
+            + " d WHERE d.customer_id = customer.id) WHERE office_id IN (?, ?)",
+        office,
+        otherOffice);
+    return new Fixture(office, otherOffice, anomalyRoot);
+  }
+
+  private List<Long> oracle(long office, String keyword, boolean archived, boolean scoped) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("office", office);
+    params.put("kw", "%" + keyword.toLowerCase() + "%");
+    String digits = keyword.replaceAll("\\D", "");
+    params.put("kwDigits", "%" + digits + "%");
+    String sql =
+        "WITH RECURSIVE closure(root_id, member_id) AS (SELECT DISTINCT l.primary_customer_id,"
+            + " l.primary_customer_id FROM customer_merge_log l WHERE l.office_id = :office AND"
+            + " NOT EXISTS (SELECT 1 FROM customer_merge_log p WHERE p.merged_customer_id ="
+            + " l.primary_customer_id) UNION ALL SELECT cl.root_id, l.merged_customer_id FROM"
+            + " closure cl JOIN customer_merge_log l ON l.primary_customer_id = cl.member_id JOIN"
+            + " customer member ON member.id = l.merged_customer_id"
+            + (scoped ? " AND member.office_id = :office" : "")
+            + ") SELECT c.id FROM customer c WHERE c.office_id = :office AND NOT EXISTS (SELECT 1"
+            + " FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS"
+            + (archived ? " NOT NULL" : " NULL")
+            + " AND ("
+            + keywordOf("c", digits)
+            + " OR c.id IN (SELECT cl.root_id FROM closure cl JOIN customer m ON m.id ="
+            + " cl.member_id WHERE "
+            + (scoped ? "m.office_id = :office AND " : "")
+            + "cl.member_id <> cl.root_id AND "
+            + keywordOf("m", digits)
+            + ")) ORDER BY c.updated_at DESC, c.id DESC";
+    return jdbcClient.sql(sql).params(params).query(Long.class).list();
+  }
+
+  private static String keywordOf(String alias, String digits) {
+    String text =
+        "lower(%s.name) LIKE :kw OR lower(coalesce(%s.phone, '')) LIKE :kw"
+            + (digits.length() > 1
+                ? " OR regexp_replace(coalesce(%s.phone, ''), '\\D', '', 'g') LIKE :kwDigits OR"
+                    + " regexp_replace(coalesce(%s.secondary_phone, ''), '\\D', '', 'g') LIKE"
+                    + " :kwDigits"
+                : "");
+    return "(" + text.replace("%s", alias) + ")";
+  }
+
+  private static List<Long> ids(List<CustomerReadRepository.ListRow> rows) {
+    return rows.stream().map(CustomerReadRepository.ListRow::customerId).toList();
+  }
+
+  private static List<Long> window(List<Long> all, long offset, int limit) {
+    int from = (int) Math.min(offset, all.size());
+    return all.subList(from, Math.min(all.size(), from + limit));
+  }
+
+  @Test
+  void 병합_고객에서_위로_찾는_키워드_조회는_변경_전_하향_닫힘과_같은_행과_건수를_낸다() {
+    var fixture = fixture();
+    long office = fixture.office();
+    var defaults = new CustomerReadRepository(jdbcClient);
+    var dense = new CustomerReadRepository(jdbcClient, 0, 20_000, -1, 0);
+    var large = new CustomerReadRepository(jdbcClient, 1_000_000, 20_000, -1, 0);
+    var wideOther = new CustomerReadRepository(jdbcClient, 1_000_000, -1, -1, 0);
+    int nonEmpty = 0;
+    for (String keyword : KEYWORDS) {
+      for (boolean archived : List.of(false, true)) {
+        List<Long> expected = oracle(office, keyword, archived, true);
+        nonEmpty += expected.isEmpty() ? 0 : 1;
+        for (String role : Arrays.asList(null, "DEMAND", "OWNER", "OCCUPANT", "OTHER")) {
+          var filter = new CustomerReadRepository.ListFilter(keyword, role, archived, null);
+          List<Long> scoped = expected;
+          if (role != null) {
+            Set<Long> roleIds =
+                new HashSet<>(
+                    ids(
+                        defaults.findListRows(
+                            office,
+                            new CustomerReadRepository.ListFilter(null, role, archived, null),
+                            LocalDate.now(),
+                            100_000,
+                            0)));
+            scoped = expected.stream().filter(roleIds::contains).toList();
+          }
+          String label = keyword + "/" + role + "/" + archived;
+          for (var repository : List.of(defaults, dense, large, wideOther)) {
+            var page = repository.findKeywordPage(office, filter, 1_000, 0);
+            assertThat(ids(page.rows())).as(label + " 전체 쪽").isEqualTo(scoped);
+            assertThat(page.total()).as(label + " 정확 총건수").isEqualTo(scoped.size());
+            assertThat(repository.countList(office, filter))
+                .as(label + " 건수")
+                .isEqualTo(scoped.size());
+            assertThat(repository.countListBounded(office, filter, 1))
+                .as(label + " 상한 건수")
+                .isEqualTo(Math.min(scoped.size(), 2));
+            for (long offset : List.of(0L, 2L, 5L)) {
+              assertThat(ids(repository.findKeywordPage(office, filter, 3, offset).rows()))
+                  .as(label + " 쪽 " + offset)
+                  .isEqualTo(window(scoped, offset, 3));
+              List<Long> slice =
+                  "OTHER".equals(role)
+                      ? ids(repository.findOtherRoleKeywordSlice(office, filter, 4, offset))
+                      : ids(repository.findKeywordSlice(office, filter, 4, offset));
+              assertThat(slice).as(label + " 조각 " + offset).isEqualTo(window(scoped, offset, 4));
+            }
+            if (!archived && role == null) {
+              assertThat(ids(repository.findListRows(office, filter, LocalDate.now(), 1_000, 0)))
+                  .as(label + " 목록")
+                  .isEqualTo(scoped);
+            }
+          }
+          for (ListSort sort :
+              List.of(new ListSort("c.name", true), new ListSort("c.created_at", false))) {
+            var sorted = new CustomerReadRepository.ListFilter(keyword, role, archived, sort);
+            List<Long> rows = ids(defaults.findKeywordPage(office, sorted, 1_000, 0).rows());
+            assertThat(rows).as(label + " 정렬 " + sort).containsExactlyInAnyOrderElementsOf(scoped);
+          }
+        }
+      }
+    }
+    assertThat(nonEmpty).isGreaterThan(8);
+    assertThat(oracle(office, "아래", false, false))
+        .as("사무소 조건을 빼면 남의 사무소를 거친 병합이 섞인다")
+        .contains(fixture.anomalyRoot());
+    assertThat(oracle(office, "아래", false, true)).doesNotContain(fixture.anomalyRoot());
+    var below = new CustomerReadRepository.ListFilter("아래", null, false, null);
+    assertThat(ids(defaults.findKeywordPage(office, below, 100, 0).rows()))
+        .doesNotContain(fixture.anomalyRoot());
+    var otherSide = new CustomerReadRepository.ListFilter("대상", null, false, null);
+    List<Long> otherOfficeRows =
+        ids(defaults.findKeywordPage(fixture.otherOffice(), otherSide, 100, 0).rows());
+    List<Long> officeRows = ids(defaults.findKeywordPage(office, otherSide, 100, 0).rows());
+    assertThat(otherOfficeRows).doesNotContainAnyElementsOf(officeRows);
+    assertThat(otherOfficeRows).hasSize(1);
+  }
+
+  @Test
+  void 기본_정렬_앞부분에서_고른_조각은_앞부분을_쓰지_않은_조각과_같다() {
+    var fixture = fixture();
+    long office = fixture.office();
+    Long visible =
+        jdbcTemplate.queryForObject(
+            "SELECT count(*) FROM customer c WHERE c.office_id = ? AND c.deleted_at IS NULL AND"
+                + " NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id ="
+                + " c.id)",
+            Long.class,
+            office);
+    assertThat(visible).isGreaterThan(30);
+    List<CustomerReadRepository> withPrefix = new ArrayList<>();
+    for (long budget : List.of(1L, 2L, 3L, visible - 1, visible, visible + 1, 2_000L)) {
+      withPrefix.add(new CustomerReadRepository(jdbcClient, 1_000_000, 20_000, 20_000, budget));
+      withPrefix.add(new CustomerReadRepository(jdbcClient, 1_000_000, 20_000, -1, budget));
+    }
+    var withoutPrefix = new CustomerReadRepository(jdbcClient, 1_000_000, 20_000, -1, 0);
+    int used = 0;
+    int fellBack = 0;
+    for (String keyword : KEYWORDS) {
+      var filter = new CustomerReadRepository.ListFilter(keyword, null, false, null);
+      List<Long> expected = oracle(office, keyword, false, true);
+      for (int limit : List.of(2, 3, 26)) {
+        for (long offset : List.of(0L, 1L, 3L, 8L, 40L)) {
+          List<Long> reference = ids(withoutPrefix.findKeywordSlice(office, filter, limit, offset));
+          assertThat(reference).isEqualTo(window(expected, offset, limit));
+          for (var repository : withPrefix) {
+            String label = keyword + "/" + limit + "/" + offset;
+            assertThat(ids(repository.findKeywordSlice(office, filter, limit, offset)))
+                .as(label)
+                .isEqualTo(reference);
+            List<Long> prefix = repository.prefixSlice(office, filter, limit, offset);
+            if (prefix == null) {
+              fellBack++;
+            } else {
+              used++;
+              assertThat(prefix).as(label + " 앞부분 결과").isEqualTo(reference);
+            }
+          }
+        }
+      }
+    }
+    assertThat(used).isGreaterThan(50);
+    assertThat(fellBack).isGreaterThan(50);
+    var full = new CustomerReadRepository(jdbcClient, 1_000_000, 20_000, -1, 2_000);
+    var none = new CustomerReadRepository.ListFilter("없는검색어", null, false, null);
+    assertThat(full.prefixSlice(office, none, 26, 0)).isEmpty();
+    var tiny = new CustomerReadRepository(jdbcClient, 1_000_000, 20_000, -1, 1);
+    assertThat(tiny.prefixSlice(office, none, 26, 0)).isNull();
+    for (var filter :
+        List.of(
+            new CustomerReadRepository.ListFilter("대상", "OTHER", false, null),
+            new CustomerReadRepository.ListFilter("대상", null, true, null),
+            new CustomerReadRepository.ListFilter(
+                "대상", null, false, new ListSort("c.name", true)))) {
+      assertThat(full.prefixSlice(office, filter, 26, 0)).as(filter.toString()).isNull();
+    }
+    assertThat(full.prefixSlice(office, none, 26, 1_975)).isNull();
+  }
+
+  @Test
+  void 중개보조원은_고객_키워드_조각과_검색을_부를_수_없다() throws Exception {
+    var deputy = newStaff(OfficeMembershipRole.DEPUTY);
+    var cookie = cookieOf(deputy);
+    for (String path : List.of("/api/customers/slice", "/api/customers/search")) {
+      mockMvc
+          .perform(
+              jsonPostAs(
+                  path, "{\"criteria\":{\"keyword\":\"대상\"},\"page\":0,\"size\":25}", cookie))
+          .andExpect(status().isForbidden());
+    }
+  }
+}
