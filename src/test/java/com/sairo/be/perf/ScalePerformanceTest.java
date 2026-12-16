@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -71,7 +72,16 @@ class ScalePerformanceTest {
   private static final double LIST_P95_LIMIT_MS = 300;
   private static final double SEARCH_P95_LIMIT_MS = 500;
   private static final java.util.Set<String> LIST_PARAMS =
-      java.util.Set.of("page", "size", "sort", "archived");
+      java.util.Set.of(
+          "page",
+          "size",
+          "sort",
+          "archived",
+          "todayVisitLimit",
+          "visitLimit",
+          "visitOffset",
+          "date",
+          "unreadOnly");
   private static final double AGGREGATE_P95_LIMIT_MS = 1000;
   private static final long IMPORT_EXPORT_LIMIT_SECONDS = 300;
   private static final long HEAP_LIMIT_BYTES = 1024L * 1024 * 1024;
@@ -625,9 +635,10 @@ class ScalePerformanceTest {
     Collections.sort(samples);
     double p50 = percentile(samples, 0.50);
     double p95 = percentile(samples, 0.95);
+    double p99 = percentile(samples, 0.99);
     double limit = p95Limit(api);
-    String verdict = errors > 0 ? "오류" : p95 <= limit ? "통과" : "초과";
-    if (errors > 0 || p95 > limit) {
+    String verdict = errors > 0 ? "오류" : p95 <= limit && p99 <= 1000 ? "통과" : "초과";
+    if (errors > 0 || p95 > limit || p99 > 1000) {
       failures++;
     }
     double sqlPerRequest = (double) scenario.statementCount() / samples.size();
@@ -660,8 +671,11 @@ class ScalePerformanceTest {
     if (api.category().equals("AGGREGATE")) {
       return AGGREGATE_P95_LIMIT_MS;
     }
-    var built =
-        api.request().apply(0).buildRequest(new org.springframework.mock.web.MockServletContext());
+    return requestLimit(api.request().apply(0));
+  }
+
+  private static double requestLimit(MockHttpServletRequestBuilder request) {
+    var built = request.buildRequest(new org.springframework.mock.web.MockServletContext());
     String path = built.getRequestURI();
     boolean list =
         "GET".equals(built.getMethod())
@@ -669,6 +683,7 @@ class ScalePerformanceTest {
             && !path.contains("/search")
             && !path.contains("/count")
             && !path.contains("/duplicate-check")
+            && !path.contains("/conflicts")
             && LIST_PARAMS.containsAll(built.getParameterMap().keySet());
     return list ? LIST_P95_LIMIT_MS : SEARCH_P95_LIMIT_MS;
   }
@@ -678,10 +693,14 @@ class ScalePerformanceTest {
     MvcResult result = mockMvc.perform(request).andReturn();
     double elapsed = (System.nanoTime() - start) / 1_000_000.0;
     int errors = result.getResponse().getStatus() == 200 ? 0 : 1;
-    if (errors > 0) {
+    double limit = requestLimit(request);
+    if (errors > 0 || elapsed > limit) {
       failures++;
     }
-    PerfReport.line(String.format("| %s | 1 | %.1f | 첫 요청, 오류 %d |", name, elapsed, errors));
+    PerfReport.line(
+        String.format(
+            "| %s | 1 | %.1f | 첫 요청, 오류 %d, 기준 %.0f, %s |",
+            name, elapsed, errors, limit, errors == 0 && elapsed <= limit ? "통과" : "미달"));
     PerfReport.csv(
         String.format("%s,1,%.1f,%.1f,%.1f,0.0,%d", name, elapsed, elapsed, elapsed, errors));
   }
@@ -1325,26 +1344,35 @@ class ScalePerformanceTest {
           }
           var searches =
               samples.stream()
-                  .filter(s -> s.kind().equals("검색") && mixedSucceeded(s))
+                  .filter(s -> s.kind().equals("검색"))
                   .collect(
                       java.util.stream.Collectors.groupingBy(
                           MixedSample::segment,
                           java.util.TreeMap::new,
-                          java.util.stream.Collectors.mapping(
-                              MixedSample::milliseconds, java.util.stream.Collectors.toList())));
+                          java.util.stream.Collectors.toList()));
           for (var search : searches.entrySet()) {
-            var times = search.getValue().stream().sorted().toList();
-            double p95 = percentile(times, 0.95);
-            passed &= p95 <= 500;
+            long searchErrors = search.getValue().stream().filter(s -> !mixedSucceeded(s)).count();
+            var times =
+                search.getValue().stream()
+                    .filter(ScalePerformanceTest::mixedSucceeded)
+                    .map(MixedSample::milliseconds)
+                    .sorted()
+                    .toList();
+            double p95 = times.isEmpty() ? Double.NaN : percentile(times, 0.95);
+            double p99 = times.isEmpty() ? Double.NaN : percentile(times, 0.99);
+            boolean within =
+                searchErrors < search.getValue().size() * 0.001 && p95 <= 500 && p99 <= 1000;
+            passed &= within;
             PerfReport.line(
                 String.format(
-                    "- 검색 %s %d개, p50 %.1fms, p95 %.1fms, p99 %.1fms, %s",
+                    "- 검색 %s %d개, 실패 %d, p50 %.1fms, p95 %.1fms, p99 %.1fms, %s",
                     search.getKey(),
-                    times.size(),
-                    percentile(times, 0.50),
+                    search.getValue().size(),
+                    searchErrors,
+                    times.isEmpty() ? Double.NaN : percentile(times, 0.50),
                     p95,
-                    percentile(times, 0.99),
-                    p95 <= 500 ? "통과" : "목표 미달"));
+                    p99,
+                    within ? "통과" : "목표 미달"));
           }
           if (importTiming != null) {
             passed &= reportOverlapPhases(samples, importTiming);
@@ -1664,7 +1692,7 @@ class ScalePerformanceTest {
 
   private static double mixedP95Limit(String kind) {
     return switch (kind) {
-      case "목록", "홈", "홈 달력", "알림 건수" -> 300;
+      case "목록", "홈", "홈 달력", "알림 건수", "계약", "방문" -> 300;
       default -> 500;
     };
   }
@@ -1680,11 +1708,24 @@ class ScalePerformanceTest {
     boolean first = true;
     for (String phase : List.of("before", "overlap", "after")) {
       for (String kind : MIXED_KINDS) {
-        for (String scope : List.of("대형", "전체")) {
+        List<String> scopes = new ArrayList<>(List.of("대형", "전체"));
+        if (kind.startsWith("검색") || kind.equals("정확 건수")) {
+          samples.stream()
+              .filter(s -> s.kind().equals(kind))
+              .map(MixedSample::segment)
+              .distinct()
+              .sorted()
+              .forEach(scopes::add);
+        }
+        for (String scope : scopes) {
           var group =
               samples.stream()
                   .filter(s -> s.kind().equals(kind))
-                  .filter(s -> scope.equals("전체") || s.segment().endsWith("대형"))
+                  .filter(
+                      s ->
+                          scope.equals("전체")
+                              || scope.equals("대형") && s.segment().endsWith("대형")
+                              || s.segment().equals(scope))
                   .filter(
                       s -> {
                         long at = s.startedNanos();
@@ -1696,7 +1737,9 @@ class ScalePerformanceTest {
                       })
                   .toList();
           if (group.isEmpty()) {
-            if (!phase.equals("before") && mixedKindExpected(kind)) {
+            if (!phase.equals("before")
+                && mixedKindExpected(kind)
+                && (scope.equals("대형") || scope.equals("전체"))) {
               passed = false;
               PerfReport.line(
                   String.format(
@@ -1766,6 +1809,7 @@ class ScalePerformanceTest {
     boolean propertyCount = propertyFePaths && action == 6;
     boolean exactCount =
         countLimit > 0 && (propertyCount || action == 12 && customerBody) && n % 3 == 2;
+    int match = exactCount ? (n / 3) % 3 : matchClass(n);
     String segment =
         switch (action) {
               case 0 -> businessMix ? "계약" : "매물";
@@ -1799,7 +1843,7 @@ class ScalePerformanceTest {
               propertyFePaths
                   ? propertyBodyRead(
                       cookie,
-                      countLimit > 0 ? PROPERTY_MATCH_KEYWORDS[matchClass(n)] : "가상매물 " + (n % 20),
+                      countLimit > 0 ? PROPERTY_MATCH_KEYWORDS[match] : "가상매물 " + (n % 20),
                       propertyCount,
                       exactCount ? 0 : countLimit)
                   : as("/api/properties", cookie).param("keyword", "가상매물 " + (n % 20));
@@ -1811,7 +1855,8 @@ class ScalePerformanceTest {
                   action == 12,
                   customerBody,
                   exactCount ? 0 : countLimit,
-                  countLimit > 0);
+                  countLimit > 0,
+                  match);
           case 8 -> as(propertyFePaths ? homeFePath(n) : "/api/home", cookie);
           case 10 ->
               patch("/api/customers/{customerId}", updateCustomer)
@@ -1845,13 +1890,13 @@ class ScalePerformanceTest {
                   + (action == 12 && customerBody && countLimit > 0
                       ? (exactCount ? " exact" : " limit")
                       : "")
-                  + (countLimit > 0 ? " " + MATCH_CLASS_LABELS[matchClass(n)] : "");
+                  + (countLimit > 0 ? " " + MATCH_CLASS_LABELS[match] : "");
           case 5, 6 ->
               propertyFePaths
                   ? (propertyCount
                           ? "POST /api/properties/count" + (exactCount ? " exact" : " limit")
                           : "POST /api/properties/slice")
-                      + (countLimit > 0 ? " " + MATCH_CLASS_LABELS[matchClass(n)] : "")
+                      + (countLimit > 0 ? " " + MATCH_CLASS_LABELS[match] : "")
                   : "GET /api/properties";
           case 8 ->
               propertyFePaths
@@ -1916,12 +1961,13 @@ class ScalePerformanceTest {
       boolean count,
       boolean useBody,
       int limit,
-      boolean matchClasses) {
+      boolean matchClasses,
+      int match) {
     boolean other = n % 2 != 0;
     String keyword =
-        !matchClasses || matchClass(n) == 0
+        !matchClasses || match == 0
             ? (other || (n / 6) % 2 == 1 ? "가상고객 12" : "가상고객 1")
-            : matchClass(n) == 1 ? "가상고객 19999" : "없는고객";
+            : match == 1 ? "가상고객 19999" : "없는고객";
     if (useBody) {
       String criteria = "\"keyword\":\"" + keyword + "\"" + (other ? ",\"role\":\"OTHER\"" : "");
       if (count) {
@@ -2579,17 +2625,48 @@ class ScalePerformanceTest {
   @EnabledIfEnvironmentVariable(named = "PERF_FINGERPRINT_FILE", matches = ".+")
   void legacyKeywordFingerprint() throws Exception {
     StringBuilder lines = new StringBuilder();
-    for (String keyword :
+    String mergedName =
+        jdbc.queryForObject(
+            "SELECT m.name FROM customer_merge_log l JOIN customer m ON m.id ="
+                + " l.merged_customer_id WHERE l.office_id = ? AND m.office_id = l.office_id"
+                + " ORDER BY l.id LIMIT 1",
+            String.class,
+            fixture.largeOffice());
+    List<String> keywords =
         List.of(
             "가상고객 12",
             "가상고객 123",
             "가상고객 1234",
             "가상고객 7",
             "가상고객 1",
+            "가상고객 19999",
             "000-0001-0100",
             "123",
-            "없는고객")) {
-      for (int page : List.of(0, 3)) {
+            "없는고객",
+            mergedName);
+    for (String keyword : keywords) {
+      for (String sort : Arrays.asList(null, "updatedAt,desc", "name", "createdAt,desc")) {
+        for (int page : List.of(0, 3, 40)) {
+          MvcResult sliced =
+              mockMvc
+                  .perform(
+                      post("/api/customers/slice")
+                          .cookie(ownerLarge, xsrf())
+                          .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
+                          .contentType(MediaType.APPLICATION_JSON)
+                          .content(
+                              "{\"criteria\":{\"keyword\":\""
+                                  + keyword
+                                  + "\""
+                                  + (sort == null ? "" : ",\"sort\":\"" + sort + "\"")
+                                  + "},\"page\":"
+                                  + page
+                                  + ",\"size\":25}"))
+                  .andReturn();
+          lines.append(fingerprint("SLICE " + sort, keyword, page, sliced));
+        }
+      }
+      for (int page : List.of(0, 3, 40)) {
         MvcResult listed =
             mockMvc
                 .perform(
@@ -2634,13 +2711,17 @@ class ScalePerformanceTest {
     for (var item : body.get("items")) {
       ids.append(item.get("customerId").asLong()).append(',');
     }
+    String total =
+        body.has("totalElements")
+            ? Long.toString(body.get("totalElements").asLong())
+            : "next=" + body.get("hasNext").asBoolean();
     return String.join(
             "|",
             method,
             keyword,
             Integer.toString(page),
             Integer.toString(status),
-            Long.toString(body.get("totalElements").asLong()),
+            total,
             sha256(ids.toString()),
             sha256(body.get("items").toString()))
         + "\n";

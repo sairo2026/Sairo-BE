@@ -205,6 +205,18 @@ probe_status=0
 probe_new_migrations || probe_status=1
 
 IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
+has_base=0
+has_head=0
+for variant in "${ORDER[@]}"; do
+  case "$variant" in
+    a | c | e | f | g | w) has_base=1 ;;
+    *) has_head=1 ;;
+  esac
+done
+if (( ! has_base || ! has_head )); then
+  printf '시도 순서에 기준 제품과 후보 제품이 모두 있어야 한다: %s\n' "$TRIAL_ORDER" >&2
+  exit 1
+fi
 for i in "${!ORDER[@]}"; do
   psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE sairo"
 done
@@ -257,7 +269,11 @@ SELECT pg_size_pretty(pg_relation_size('perf_customer_visible_count_cover'));
 SQL
   fi
   export SPRING_APPLICATION_JSON
-  printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}},"spring":{"data":{"redis":{"database":%d}}}}' "$index"
+  prefix_budget=""
+  if [[ "$variant" == "n" ]]; then
+    prefix_budget=',"customer":{"keyword-prefix-budget":0}'
+  fi
+  printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}%s},"spring":{"data":{"redis":{"database":%d}}}}' "$prefix_budget" "$index"
   export PERF_PGSS=false
   unset PERF_JVM_ARGS
   if [[ "$DIAGNOSTICS" == "true" ]]; then
@@ -331,13 +347,17 @@ for side in a b; do
 done
 {
   printf '# 구 고객 목록 응답 대조(시드 복사본, a=%s, b=%s)\n\n' "$BASE_SHA" "$HEAD_SHA"
-  printf -- '- 대상: GET /api/customers?keyword, POST /api/customers/search, 대형 사무소, 키워드 8종, 0·3쪽\n'
-  printf -- '- 비교: 상태, totalElements, 행 id 순서 해시. 항목 전체 해시가 달라도 표시만 한다\n\n'
+  printf -- '- 대상: 대형 사무소, 키워드 10종(일치 많음·적음·없음, 병합된 고객 이름)\n'
+  printf -- '  - GET /api/customers?keyword, POST /api/customers/search: 0·3·40쪽\n'
+  printf -- '  - POST /api/customers/slice: 허용 정렬 전부와 기본 정렬, 0·3·40쪽\n'
+  printf -- '- 비교: 상태, totalElements 또는 hasNext, 행 id 순서 해시. 항목 전체 해시가 달라도 표시만 한다\n\n'
+  fingerprint_lines="$(wc -l < "$PUBLISH/legacy-fingerprint-b.txt" 2>/dev/null || echo 0)"
   if [[ -s "$PUBLISH/legacy-fingerprint-a.txt" && -s "$PUBLISH/legacy-fingerprint-b.txt" ]] \
-    && [[ "$(wc -l < "$PUBLISH/legacy-fingerprint-a.txt")" -eq 32 ]] \
+    && [[ "$fingerprint_lines" -eq 180 ]] \
+    && [[ "$(wc -l < "$PUBLISH/legacy-fingerprint-a.txt")" -eq "$fingerprint_lines" ]] \
     && cmp -s <(cut -d'|' -f1-6 "$PUBLISH/legacy-fingerprint-a.txt") <(cut -d'|' -f1-6 "$PUBLISH/legacy-fingerprint-b.txt") \
     && ! cut -d'|' -f4 "$PUBLISH/legacy-fingerprint-b.txt" | grep -qv '^200$'; then
-    printf -- '- 판정: 일치(32개 요청)\n'
+    printf -- '- 판정: 일치(%s개 요청)\n' "$fingerprint_lines"
     if ! cmp -s "$PUBLISH/legacy-fingerprint-a.txt" "$PUBLISH/legacy-fingerprint-b.txt"; then
       printf -- '- 참고: 항목 전체 해시가 다른 요청이 있다\n'
     fi
