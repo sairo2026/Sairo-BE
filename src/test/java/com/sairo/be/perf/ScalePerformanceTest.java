@@ -649,6 +649,16 @@ class ScalePerformanceTest {
     explainTop(scenario, samples.size());
   }
 
+  private void measureFirst(String name, MockHttpServletRequestBuilder request) throws Exception {
+    long start = System.nanoTime();
+    MvcResult result = mockMvc.perform(request).andReturn();
+    double elapsed = (System.nanoTime() - start) / 1_000_000.0;
+    int errors = result.getResponse().getStatus() == 200 ? 0 : 1;
+    PerfReport.line(String.format("| %s | 1 | %.1f | 첫 요청, 오류 %d |", name, elapsed, errors));
+    PerfReport.csv(
+        String.format("%s,1,%.1f,%.1f,%.1f,0.0,%d", name, elapsed, elapsed, elapsed, errors));
+  }
+
   private void measureVisitWrites() {
     List<Long> coordinations =
         jdbc.queryForList(
@@ -1351,25 +1361,41 @@ class ScalePerformanceTest {
                   "LIST",
                   200,
                   i -> customerSliceRead(ownerLarge, "\"role\":\"OTHER\"", 0)));
-          for (List<String> keywordCase :
-              List.of(
-                  List.of("many", "가상고객 1"),
-                  List.of("many-broad", "가상고객 12"),
-                  List.of("few", "가상고객 19999"),
-                  List.of("none", "없는고객"))) {
-            String criteria = "\"keyword\":\"" + keywordCase.get(1) + "\"";
-            measure(
-                new Api(
-                    "mixed.large.customer.slice.keyword." + keywordCase.get(0),
-                    "LIST",
-                    200,
-                    i -> customerSliceRead(ownerLarge, criteria, 0)));
-            measure(
-                new Api(
-                    "mixed.large.customer.count-limit.keyword." + keywordCase.get(0),
-                    "LIST",
-                    200,
-                    i -> countBodyRead(ownerLarge, "/api/customers/count", criteria, 10_000)));
+          for (String role : List.of("", "OTHER")) {
+            for (List<String> keywordCase :
+                List.of(
+                    List.of("all", "가상고객"),
+                    List.of("many", "가상고객 1"),
+                    List.of("many-broad", "가상고객 12"),
+                    List.of("mid", "가상고객 123"),
+                    List.of("small", "가상고객 1234"),
+                    List.of("few", "가상고객 19999"),
+                    List.of("none", "없는고객"))) {
+              String criteria =
+                  "\"keyword\":\""
+                      + keywordCase.get(1)
+                      + "\""
+                      + (role.isEmpty() ? "" : ",\"role\":\"" + role + "\"");
+              String suffix = keywordCase.get(0) + (role.isEmpty() ? "" : ".other");
+              measureFirst(
+                  "mixed.large.customer.slice.keyword." + suffix + ".first",
+                  customerSliceRead(ownerLarge, criteria, 0));
+              measure(
+                  new Api(
+                      "mixed.large.customer.slice.keyword." + suffix,
+                      "LIST",
+                      200,
+                      i -> customerSliceRead(ownerLarge, criteria, 0)));
+              measureFirst(
+                  "mixed.large.customer.count-limit.keyword." + suffix + ".first",
+                  countBodyRead(ownerLarge, "/api/customers/count", criteria, 10_000));
+              measure(
+                  new Api(
+                      "mixed.large.customer.count-limit.keyword." + suffix,
+                      "LIST",
+                      200,
+                      i -> countBodyRead(ownerLarge, "/api/customers/count", criteria, 10_000)));
+            }
           }
           String homePath =
               Boolean.parseBoolean(env("PERF_PROPERTY_FE_PATHS", "false"))
@@ -1823,7 +1849,7 @@ class ScalePerformanceTest {
     boolean other = n % 2 != 0;
     String keyword =
         !matchClasses || matchClass(n) == 0
-            ? (other ? "가상고객 12" : "가상고객 1")
+            ? (other || (n / 6) % 2 == 1 ? "가상고객 12" : "가상고객 1")
             : matchClass(n) == 1 ? "가상고객 19999" : "없는고객";
     if (useBody) {
       String criteria = "\"keyword\":\"" + keyword + "\"" + (other ? ",\"role\":\"OTHER\"" : "");
