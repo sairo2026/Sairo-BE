@@ -45,6 +45,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.io.ByteArrayResource;
@@ -2541,6 +2542,85 @@ class ScalePerformanceTest {
             + ", 압축 파일 "
             + size / 1024
             + "KB");
+  }
+
+  @Test
+  @Order(5)
+  @EnabledIfEnvironmentVariable(named = "PERF_FINGERPRINT_FILE", matches = ".+")
+  void legacyKeywordFingerprint() throws Exception {
+    StringBuilder lines = new StringBuilder();
+    for (String keyword :
+        List.of(
+            "가상고객 12",
+            "가상고객 123",
+            "가상고객 1234",
+            "가상고객 7",
+            "가상고객 1",
+            "000-0001-0100",
+            "123",
+            "없는고객")) {
+      for (int page : List.of(0, 3)) {
+        MvcResult listed =
+            mockMvc
+                .perform(
+                    as("/api/customers", ownerLarge)
+                        .param("keyword", keyword)
+                        .param("page", Integer.toString(page))
+                        .param("size", "25"))
+                .andReturn();
+        lines.append(fingerprint("GET", keyword, page, listed));
+        MvcResult searched =
+            mockMvc
+                .perform(
+                    post("/api/customers/search")
+                        .cookie(ownerLarge, xsrf())
+                        .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                            "{\"criteria\":{\"keyword\":\""
+                                + keyword
+                                + "\"},\"page\":"
+                                + page
+                                + ",\"size\":25}"))
+                .andReturn();
+        lines.append(fingerprint("POST", keyword, page, searched));
+      }
+    }
+    java.nio.file.Files.writeString(
+        java.nio.file.Path.of(System.getenv("PERF_FINGERPRINT_FILE")),
+        lines.toString(),
+        StandardCharsets.UTF_8);
+  }
+
+  private static String fingerprint(String method, String keyword, int page, MvcResult result)
+      throws Exception {
+    int status = result.getResponse().getStatus();
+    if (status != 200) {
+      return String.join("|", method, keyword, Integer.toString(page), Integer.toString(status))
+          + "|-|-|-\n";
+    }
+    var body = AuthFlowSupport.json(result);
+    StringBuilder ids = new StringBuilder();
+    for (var item : body.get("items")) {
+      ids.append(item.get("customerId").asLong()).append(',');
+    }
+    return String.join(
+            "|",
+            method,
+            keyword,
+            Integer.toString(page),
+            Integer.toString(status),
+            Long.toString(body.get("totalElements").asLong()),
+            sha256(ids.toString()),
+            sha256(body.get("items").toString()))
+        + "\n";
+  }
+
+  private static String sha256(String value) throws Exception {
+    return java.util.HexFormat.of()
+        .formatHex(
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(value.getBytes(StandardCharsets.UTF_8)));
   }
 
   @Test

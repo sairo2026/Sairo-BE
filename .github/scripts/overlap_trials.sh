@@ -306,6 +306,49 @@ SQL
   fi
 done
 
+fingerprint_status=0
+for side in a b; do
+  if [[ "$side" == "a" ]]; then dir="$BASE_DIR"; else dir="$HEAD_DIR"; fi
+  rm -f "$PUBLISH/legacy-fingerprint-$side.txt"
+  if ! psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_fingerprint_$side TEMPLATE sairo"; then
+    fingerprint_status=1
+    continue
+  fi
+  export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_fingerprint_${side}?options=-c%20statement_timeout=20000"
+  export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}},"spring":{"data":{"redis":{"database":9}}}}'
+  export PERF_RESULT_DIR="$RUNNER_TEMP/fingerprint-$side"
+  mkdir -p "$PERF_RESULT_DIR"
+  export PERF_FINGERPRINT_FILE="$PUBLISH/legacy-fingerprint-$side.txt"
+  unset PERF_JVM_ARGS
+  (cd "$dir" && ./gradlew perfTest --no-daemon \
+    --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.legacyKeywordFingerprint') || fingerprint_status=1
+  unset PERF_FINGERPRINT_FILE
+  psql -X -d postgres -c "DROP DATABASE sairo_fingerprint_$side" >/dev/null || true
+done
+{
+  printf '# 구 고객 목록 응답 대조(시드 복사본, a=%s, b=%s)\n\n' "$BASE_SHA" "$HEAD_SHA"
+  printf -- '- 대상: GET /api/customers?keyword, POST /api/customers/search, 대형 사무소, 키워드 8종, 0·3쪽\n'
+  printf -- '- 비교: 상태, totalElements, 행 id 순서 해시. 항목 전체 해시가 달라도 표시만 한다\n\n'
+  if [[ -s "$PUBLISH/legacy-fingerprint-a.txt" && -s "$PUBLISH/legacy-fingerprint-b.txt" ]] \
+    && [[ "$(wc -l < "$PUBLISH/legacy-fingerprint-a.txt")" -eq 32 ]] \
+    && cmp -s <(cut -d'|' -f1-6 "$PUBLISH/legacy-fingerprint-a.txt") <(cut -d'|' -f1-6 "$PUBLISH/legacy-fingerprint-b.txt") \
+    && ! cut -d'|' -f4 "$PUBLISH/legacy-fingerprint-b.txt" | grep -qv '^200$'; then
+    printf -- '- 판정: 일치(32개 요청)\n'
+    if ! cmp -s "$PUBLISH/legacy-fingerprint-a.txt" "$PUBLISH/legacy-fingerprint-b.txt"; then
+      printf -- '- 참고: 항목 전체 해시가 다른 요청이 있다\n'
+    fi
+  else
+    fingerprint_status=1
+    printf -- '- 판정: 불일치 또는 표본 누락\n\n```\n'
+    diff <(cut -d'|' -f1-6 "$PUBLISH/legacy-fingerprint-a.txt" 2>/dev/null) <(cut -d'|' -f1-6 "$PUBLISH/legacy-fingerprint-b.txt" 2>/dev/null) | cut -d'|' -f1,3-6 | head -40
+    printf '```\n'
+  fi
+} > "$PUBLISH/legacy-fingerprint.md"
+cat "$PUBLISH/legacy-fingerprint.md" >> "$GITHUB_STEP_SUMMARY" || true
+if (( fingerprint_status )); then
+  status=1
+fi
+
 python3 "$HEAD_DIR/.github/scripts/overlap_compare.py" "$PUBLISH" > "$PUBLISH/compare.md" || true
 cat "$PUBLISH/compare.md" >> "$GITHUB_STEP_SUMMARY" || true
 exit "$status"
