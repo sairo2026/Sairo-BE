@@ -271,12 +271,13 @@ public class HomeSummaryRepository {
         .sql(
             "SELECT count(*) FILTER (WHERE r.status = 'PENDING') AS pending, count(*) FILTER"
                 + " (WHERE r.status = 'REVALIDATION_FAILED') AS failed, count(*) FILTER (WHERE"
-                + " r.status = 'TIME_CLOSED') AS closed FROM visit_request r JOIN"
-                + " visit_coordination vc ON vc.id = r.coordination_id AND vc.office_id ="
-                + " r.applicant_office_id WHERE vc.office_id = :office AND vc.status NOT IN"
+                + " r.status = 'TIME_CLOSED') AS closed FROM visit_request r CROSS JOIN LATERAL"
+                + " (SELECT 1 FROM visit_coordination vc WHERE vc.id = r.coordination_id AND"
+                + " vc.office_id = r.applicant_office_id AND vc.status NOT IN"
                 + " ('VISIT_COMPLETED','VISIT_INCOMPLETE','CANCELLED')"
-                + " AND r.status IN ('PENDING','REVALIDATION_FAILED','TIME_CLOSED')"
-                + managerClause(manager))
+                + managerClause(manager)
+                + " LIMIT 1) open_coordination WHERE r.applicant_office_id = :office"
+                + " AND r.status IN ('PENDING','REVALIDATION_FAILED','TIME_CLOSED')")
         .params(scope(officeId, manager))
         .query(
             (rs, rowNum) ->

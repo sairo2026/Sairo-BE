@@ -319,6 +319,20 @@ else
     echo "SQL_SKIP V103 is not present in this image"
 fi
 
+if [[ $(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '104'") == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v104.sql") == t ]]
+    migrator < "$workdir/rollback-v104.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_visit_schedule_item_office_start') IS NULL
+        AND to_regclass('public.ix_contract_office_lease_end_open') IS NULL
+        AND to_regclass('public.ix_visit_request_office_open') IS NULL") == t ]]
+    { echo 'BEGIN;'; cat "$workdir/../../src/main/resources/db/migration/V104__index_home_visit_and_lease_scans.sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v104.sql") == t ]]
+    echo "ROLLBACK_PASS V104 rollback drops only the home indexes and reapplying restores them"
+else
+    echo "SQL_SKIP V104 is not present in this image"
+fi
+
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
         -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_restore -U boundary_admin "$@"

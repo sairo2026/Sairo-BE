@@ -2422,12 +2422,12 @@ class DeployScriptTests(unittest.TestCase):
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
-    def assert_refused_while_the_database_keeps_v103(self, label):
+    def assert_refused_while_the_database_keeps_v103(self, label, database="103"):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text(f"{label}\n", encoding="utf-8")
-        (self.stub / "flyway-version").write_text("103\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text(f"{database}\n", encoding="utf-8")
 
         result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
@@ -2440,6 +2440,9 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_v93_image_is_refused_while_the_database_keeps_v103(self):
         self.assert_refused_while_the_database_keeps_v103("93")
+
+    def test_v103_image_is_refused_while_the_database_keeps_v104(self):
+        self.assert_refused_while_the_database_keeps_v103("103", database="104")
 
     def test_v103_fix_forward_image_redeploys_at_the_v103_floor(self):
         self.prepare_split_nginx(port="8080")
