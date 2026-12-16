@@ -285,7 +285,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
     } else {
       request
           .header("Content-Type", "application/json")
-          .header("If-Match", "0")
+          .header("If-Match", "1")
           .method(call.method(), HttpRequest.BodyPublishers.ofString(call.body()));
     }
     try {
