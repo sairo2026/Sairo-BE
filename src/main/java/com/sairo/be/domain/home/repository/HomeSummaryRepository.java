@@ -106,8 +106,8 @@ public class HomeSummaryRepository {
         jdbcClient
             .sql(
                 "SELECT count(*) FROM visit_schedule_item si JOIN visit_coordination vc ON vc.id ="
-                    + " si.coordination_id AND vc.office_id = si.office_id WHERE si.office_id ="
-                    + " :office AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED' AND"
+                    + " si.coordination_id AND vc.office_id = si.office_id WHERE"
+                    + " si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED' AND"
                     + " si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
                     + managerClause(manager))
             .params(scope(officeId, manager))
