@@ -45,9 +45,8 @@ public class CustomerReadRepository {
   private static final String MERGED_ROLE_ROOTS =
       ", merged_role_roots AS MATERIALIZED (SELECT DISTINCT cl.root_id FROM closure cl JOIN"
           + " customer rm ON rm.id = cl.member_id WHERE cl.member_id <> cl.root_id AND"
-          + " rm.has_role_relation), office_merged AS MATERIALIZED (SELECT l.merged_customer_id"
-          + " FROM customer_merge_log l JOIN customer mc ON mc.id = l.merged_customer_id WHERE"
-          + " mc.office_id = :officeId) ";
+          + " rm.has_role_relation), merged_ids AS MATERIALIZED (SELECT l.merged_customer_id"
+          + " FROM customer_merge_log l) ";
 
   private final JdbcClient jdbcClient;
   private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
@@ -463,7 +462,7 @@ public class CustomerReadRepository {
   private String baseWhere(ListFilter filter) {
     String notMerged =
         otherRole(filter)
-            ? " AND c.id NOT IN (SELECT merged_customer_id FROM office_merged)"
+            ? " AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids)"
             : " AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id ="
                 + " c.id)";
     return " WHERE c.office_id = :officeId"
