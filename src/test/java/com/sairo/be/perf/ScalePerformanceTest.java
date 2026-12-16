@@ -1128,6 +1128,7 @@ class ScalePerformanceTest {
           mixedBegan = began;
           long requestNanos;
           List<MixedSample> samples = new ArrayList<>();
+          List<MixedSample> sweepSamples = Collections.synchronizedList(new ArrayList<>());
           MixedImportTiming importTiming = null;
           int previewOffices = withImport ? intEnv("PERF_MIXED_PREVIEW_OFFICES", 0) : 0;
           if (previewOffices > other.size()) {
@@ -1135,7 +1136,7 @@ class ScalePerformanceTest {
           }
           PREVIEW_ATTEMPTS.clear();
           ExecutorService workers =
-              Executors.newFixedThreadPool(users + (withImport ? 1 : 0) + previewOffices);
+              Executors.newFixedThreadPool(users + (withImport ? 2 : 0) + previewOffices);
           var dbTiming = SqlRecorder.beginMixedTiming();
           try (dbTiming;
               var failures = new MixedFailureRecorder()) {
@@ -1174,6 +1175,59 @@ class ScalePerformanceTest {
                         runPreviewOnly(burstCookie, slot, began);
                         return null;
                       }));
+            }
+            Future<?> sweep = null;
+            int sweepUser = -1;
+            for (int i = 0; i < users && importResult != null; i++) {
+              if ("LARGE".equals(actors.get(i).get("kind"))) {
+                sweepUser = i;
+                break;
+              }
+            }
+            if (sweepUser >= 0) {
+              int sweeper = sweepUser;
+              long sweepMember = ((Number) actors.get(sweeper).get("id")).longValue();
+              boolean sweepBusiness = updateCustomers[sweeper] != 0;
+              List<Integer> sweepOrder = new ArrayList<>();
+              var sweepRoutes = new java.util.HashSet<String>();
+              for (int n = 0; n < 5_000; n++) {
+                var plan = mixedPlan(sweeper, n, true, sweepBusiness);
+                if (!plan.kind().equals("등록")
+                    && !plan.kind().equals("수정")
+                    && sweepRoutes.add(plan.kind() + " " + plan.route())) {
+                  sweepOrder.add(n);
+                }
+              }
+              PerfReport.line(
+                  "- 반입 중 대형 사무소 경로 순회: 읽기 경로 "
+                      + sweepOrder.size()
+                      + "개를 한 번에 하나씩, 100ms 간격으로 반입 종료까지 반복한다. 순회 표본도 같은 기준으로 판정한다.");
+              sweep =
+                  workers.submit(
+                      () -> {
+                        Thread.currentThread().setName("perf-sweep");
+                        Thread.sleep(intEnv("PERF_IMPORT_DELAY_MS", 3000));
+                        while (!importResult.isDone()) {
+                          for (int n : sweepOrder) {
+                            if (importResult.isDone()) {
+                              break;
+                            }
+                            sweepSamples.add(
+                                mixedRequest(
+                                    cookies.get(sweeper),
+                                    sweepMember,
+                                    sweeper,
+                                    n,
+                                    true,
+                                    realHttp,
+                                    failures,
+                                    updateCustomers[sweeper],
+                                    updateVersions[sweeper]));
+                            Thread.sleep(100L);
+                          }
+                        }
+                        return null;
+                      });
             }
             List<Future<List<MixedSample>>> futures = new ArrayList<>();
             for (int i = 0; i < users; i++) {
@@ -1215,6 +1269,12 @@ class ScalePerformanceTest {
             }
             for (var future : futures) {
               samples.addAll(future.get(postImportActions == 0 ? 6 : 12, TimeUnit.MINUTES));
+            }
+            if (sweep != null) {
+              sweep.get(
+                  3L * Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS), TimeUnit.MINUTES);
+              samples.addAll(sweepSamples);
+              PerfReport.line("- 반입 중 경로 순회 표본 " + sweepSamples.size() + "개.");
             }
             requestNanos = System.nanoTime() - began;
             for (var burst : previewBurst) {
@@ -1304,7 +1364,7 @@ class ScalePerformanceTest {
                   "- 요청 %d개, 성공 %d개, %.1f초, %.2f RPS, 실패 상태별 %s",
                   samples.size(), success, seconds, samples.size() / seconds, errors));
           boolean passed =
-              samples.size() == users * totalActions
+              samples.size() == users * totalActions + sweepSamples.size()
                   && (samples.size() - success) < samples.size() * 0.001;
           var dbAfter = databaseLoad();
           PerfReport.line(
@@ -1742,9 +1802,10 @@ class ScalePerformanceTest {
                       })
                   .toList();
           if (group.isEmpty()) {
+            boolean largeScope = scope.endsWith("대형") || scope.contains("대형 ");
             if (!phase.equals("before")
-                && mixedKindExpected(kind)
-                && (scope.equals("대형") || scope.equals("전체"))) {
+                && (largeScope || scope.equals("전체"))
+                && (mixedKindExpected(kind) || !scope.equals("대형") && !scope.equals("전체"))) {
               passed = false;
               PerfReport.line(
                   String.format(
@@ -1791,21 +1852,20 @@ class ScalePerformanceTest {
     return passed || !Boolean.parseBoolean(env("PERF_OVERLAP_ENFORCE", "false"));
   }
 
-  private MixedSample mixedRequest(
-      Cookie cookie,
-      long memberId,
-      int user,
-      int n,
-      boolean large,
-      boolean realHttp,
-      MixedFailureRecorder failures,
-      long updateCustomer,
-      long updateVersion) {
+  private record MixedPlan(
+      int action,
+      boolean propertyCount,
+      boolean exactCount,
+      int match,
+      String segment,
+      String kind,
+      String route) {}
+
+  private static MixedPlan mixedPlan(int user, int n, boolean large, boolean businessMix) {
     String customerList =
         Boolean.parseBoolean(env("PERF_CUSTOMER_SLICE", "false"))
             ? "/api/customers/slice"
             : "/api/customers";
-    boolean businessMix = updateCustomer != 0;
     boolean measureCount = businessMix && intEnv("PERF_MIXED_POST_IMPORT_ACTIONS", 0) > 0;
     boolean customerBody = Boolean.parseBoolean(env("PERF_CUSTOMER_POST_READ", "false"));
     boolean propertyFePaths = Boolean.parseBoolean(env("PERF_PROPERTY_FE_PATHS", "false"));
@@ -1836,6 +1896,67 @@ class ScalePerformanceTest {
           case 12 -> exactCount ? "정확 건수" : "검색 건수";
           default -> "방문";
         };
+    String route =
+        switch (action) {
+          case 0 -> businessMix ? "GET /api/contracts" : "GET /api/properties";
+          case 3, 4 -> (customerBody ? "POST " : "GET ") + customerList;
+          case 7, 12 ->
+              (customerBody ? "POST " : "GET ")
+                  + (action == 12 && customerBody ? "/api/customers/count" : customerList)
+                  + (n % 2 == 0 ? " keyword-only" : " keyword-with-OTHER")
+                  + (action == 12 && customerBody && countLimit > 0
+                      ? (exactCount ? " exact" : " limit")
+                      : "")
+                  + (countLimit > 0 ? " " + MATCH_CLASS_LABELS[match] : "");
+          case 5, 6 ->
+              propertyFePaths
+                  ? (propertyCount
+                          ? "POST /api/properties/count" + (exactCount ? " exact" : " limit")
+                          : "POST /api/properties/slice")
+                      + (countLimit > 0 ? " " + MATCH_CLASS_LABELS[match] : "")
+                  : "GET /api/properties";
+          case 8 ->
+              propertyFePaths
+                  ? new String[] {
+                        "GET /api/home?todayVisitLimit",
+                        "GET /api/home/calendar?visitLimit",
+                        "GET /api/notifications?unreadOnly"
+                      }
+                      [n % 3]
+                  : "GET /api/home";
+          case 9 -> "POST /api/customers";
+          case 10 -> "PATCH /api/customers/{customerId}";
+          case 11 -> "GET /api/visit-coordinations";
+          default -> "GET /api/properties";
+        };
+    return new MixedPlan(action, propertyCount, exactCount, match, segment, kind, route);
+  }
+
+  private MixedSample mixedRequest(
+      Cookie cookie,
+      long memberId,
+      int user,
+      int n,
+      boolean large,
+      boolean realHttp,
+      MixedFailureRecorder failures,
+      long updateCustomer,
+      long updateVersion) {
+    String customerList =
+        Boolean.parseBoolean(env("PERF_CUSTOMER_SLICE", "false"))
+            ? "/api/customers/slice"
+            : "/api/customers";
+    boolean businessMix = updateCustomer != 0;
+    boolean customerBody = Boolean.parseBoolean(env("PERF_CUSTOMER_POST_READ", "false"));
+    boolean propertyFePaths = Boolean.parseBoolean(env("PERF_PROPERTY_FE_PATHS", "false"));
+    int countLimit = intEnv("PERF_COUNT_LIMIT", 0);
+    MixedPlan plan = mixedPlan(user, n, large, businessMix);
+    int action = plan.action();
+    boolean propertyCount = plan.propertyCount();
+    boolean exactCount = plan.exactCount();
+    int match = plan.match();
+    String segment = plan.segment();
+    String kind = plan.kind();
     MockHttpServletRequestBuilder request =
         switch (action) {
           case 0 -> as(businessMix ? "/api/contracts" : "/api/properties", cookie);
@@ -1884,39 +2005,7 @@ class ScalePerformanceTest {
                       """
                           .formatted(user, n, memberId, java.time.LocalDate.now().plusYears(2)));
         };
-    String route =
-        switch (action) {
-          case 0 -> businessMix ? "GET /api/contracts" : "GET /api/properties";
-          case 3, 4 -> (customerBody ? "POST " : "GET ") + customerList;
-          case 7, 12 ->
-              (customerBody ? "POST " : "GET ")
-                  + (action == 12 && customerBody ? "/api/customers/count" : customerList)
-                  + (n % 2 == 0 ? " keyword-only" : " keyword-with-OTHER")
-                  + (action == 12 && customerBody && countLimit > 0
-                      ? (exactCount ? " exact" : " limit")
-                      : "")
-                  + (countLimit > 0 ? " " + MATCH_CLASS_LABELS[match] : "");
-          case 5, 6 ->
-              propertyFePaths
-                  ? (propertyCount
-                          ? "POST /api/properties/count" + (exactCount ? " exact" : " limit")
-                          : "POST /api/properties/slice")
-                      + (countLimit > 0 ? " " + MATCH_CLASS_LABELS[match] : "")
-                  : "GET /api/properties";
-          case 8 ->
-              propertyFePaths
-                  ? new String[] {
-                        "GET /api/home?todayVisitLimit",
-                        "GET /api/home/calendar?visitLimit",
-                        "GET /api/notifications?unreadOnly"
-                      }
-                      [n % 3]
-                  : "GET /api/home";
-          case 9 -> "POST /api/customers";
-          case 10 -> "PATCH /api/customers/{customerId}";
-          case 11 -> "GET /api/visit-coordinations";
-          default -> "GET /api/properties";
-        };
+    String route = plan.route();
     long started = System.nanoTime();
     try {
       MixedResult result;

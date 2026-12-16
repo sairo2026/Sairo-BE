@@ -131,7 +131,7 @@ def main():
     print("| 시도 | 변형 | 대형 고객 검색 | 대형 매물 검색 | 전체 목록 | 등록 |")
     print("|---|---|---|---|---|---|")
     for name, variant, sha, trial in trials:
-        cells = [format_cell([trial], "overlap", SCOPES[i][1]) for i in (0, 1, 4, 6)]
+        cells = [format_cell([trial], "overlap", SCOPES[i][1]) for i in (0, 2, 5, 9)]
         print("| %s | %s | %s |" % (name, variant, " | ".join(cells)))
 
 
