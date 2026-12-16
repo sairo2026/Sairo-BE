@@ -84,9 +84,26 @@ if [[ "$large" != 1 || "$mid" != "$PERF_MID_OFFICES" ]]; then
   echo "Seed office count differs from requested scale" >&2
   exit 1
 fi
+customer_layout() {
+  psql -X -d sairo <<'SQL' || true
+\echo '## customer 통계'
+SELECT relpages, reltuples::bigint, pg_size_pretty(pg_relation_size('public.customer')) FROM pg_class WHERE oid = 'public.customer'::regclass;
+SELECT n_live_tup, n_dead_tup, n_tup_ins, n_tup_upd, n_tup_hot_upd, n_tup_del, last_vacuum, last_autovacuum FROM pg_stat_user_tables WHERE relid = 'public.customer'::regclass;
+\echo '## live 행이 있는 블록'
+SELECT min(b) AS first_live_block, max(b) AS last_live_block, count(DISTINCT b) AS live_blocks, count(*) AS live_rows FROM (SELECT (ctid::text::point)[0]::bigint AS b FROM public.customer) t;
+\echo '## 사무소별 live 블록 범위'
+SELECT office_id, count(*) AS live_rows, min((ctid::text::point)[0])::bigint AS first_block, max((ctid::text::point)[0])::bigint AS last_block FROM public.customer GROUP BY office_id ORDER BY count(*) DESC LIMIT 3;
+\echo '## pgstattuple'
+CREATE EXTENSION IF NOT EXISTS pgstattuple;
+SELECT table_len, tuple_count, dead_tuple_count, dead_tuple_len, free_space, free_percent FROM pgstattuple('public.customer');
+DROP EXTENSION IF EXISTS pgstattuple;
+SQL
+}
+customer_layout > "$PUBLISH/customer-layout-before-vacuum.txt" 2>&1
 if [[ "${VACUUM_TEMPLATE:-true}" == "true" ]]; then
   psql -X -v ON_ERROR_STOP=1 -d sairo -c 'VACUUM (ANALYZE)'
 fi
+customer_layout > "$PUBLISH/customer-layout.txt" 2>&1
 
 probe_new_migrations() {
   local base_dir="$BASE_DIR/src/main/resources/db/migration" head_dir="$HEAD_DIR/src/main/resources/db/migration"
