@@ -64,7 +64,9 @@ public class StartupWarmupRunner implements ApplicationRunner {
       int clientError,
       int serverError,
       int failed,
-      List<Integer> lastStatuses) {}
+      List<Integer> lastStatuses,
+      int healthWhileWarming,
+      int readinessWhileWarming) {}
 
   static final List<Call> CALLS =
       List.of(
@@ -181,6 +183,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
             .build();
     ExecutorService workers = Executors.newFixedThreadPool(WORKERS);
     int round = 0;
+    int health = 0;
+    int readiness = 0;
     try {
       for (; round < rounds && System.nanoTime() < deadline; round++) {
         List<Future<?>> pending = new ArrayList<>();
@@ -203,6 +207,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
           }
         }
       }
+      health = probe(client, port, "/actuator/health");
+      readiness = probe(client, port, "/actuator/health/readiness");
     } finally {
       workers.shutdownNow();
       client.close();
@@ -218,15 +224,37 @@ public class StartupWarmupRunner implements ApplicationRunner {
             outcomes.get(1),
             outcomes.get(2),
             outcomes.get(3),
-            List.copyOf(last));
+            List.copyOf(last),
+            health,
+            readiness);
     log.info(
-        "기동 예열 완료: {}바퀴, 2xx {}건, 4xx {}건, 5xx {}건, 연결 실패 {}건, {}ms",
+        "기동 예열 완료: {}바퀴, 2xx {}건, 4xx {}건, 5xx {}건, 연결 실패 {}건, 예열 중 health {} readiness {}, {}ms",
         round,
         outcomes.get(0),
         outcomes.get(1),
         outcomes.get(2),
         outcomes.get(3),
+        health,
+        readiness,
         Duration.ofNanos(System.nanoTime() - started).toMillis());
+  }
+
+  private static int probe(HttpClient client, int port, String path) {
+    try {
+      return client
+          .send(
+              HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                  .timeout(Duration.ofSeconds(5))
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.discarding())
+          .statusCode();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return 0;
+    } catch (java.io.IOException e) {
+      return 0;
+    }
   }
 
   private static int call(HttpClient client, int port, String cookie, String csrf, Call call) {
