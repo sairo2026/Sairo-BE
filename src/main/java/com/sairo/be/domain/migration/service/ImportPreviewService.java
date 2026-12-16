@@ -48,6 +48,7 @@ public class ImportPreviewService {
   private static final int SNAPSHOT_LIMIT = 2;
   private static final long COMPUTE_WAIT_SECONDS = 15;
   private static final long RESULT_WAIT_SECONDS = 25;
+  private static final long BUSY_RETRY_SECONDS = 10;
 
   private final Semaphore computeSlots = new Semaphore(1, true);
 
@@ -107,9 +108,9 @@ public class ImportPreviewService {
         return result.get(seconds, TimeUnit.SECONDS);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
-        throw new BusinessException(ErrorCode.RATE_LIMITED);
+        throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
       } catch (TimeoutException e) {
-        throw new BusinessException(ErrorCode.RATE_LIMITED);
+        throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
       } catch (ExecutionException e) {
         if (e.getCause() instanceof RuntimeException runtime) {
           throw runtime;
@@ -233,10 +234,10 @@ public class ImportPreviewService {
       acquired = computeSlots.tryAcquire(COMPUTE_WAIT_SECONDS, TimeUnit.SECONDS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      throw new BusinessException(ErrorCode.RATE_LIMITED);
+      throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
     }
     if (!acquired) {
-      throw new BusinessException(ErrorCode.RATE_LIMITED);
+      throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
     }
     try {
       return work.get();

@@ -141,7 +141,12 @@ public class ImportBatchController {
     return mappingService.confirm(principal, batchId, IfMatchVersion.parse(ifMatch), body);
   }
 
-  @Operation(summary = "미리보기", description = "어떤 데이터도 생성하지 않는다. size는 25·50·100이다.")
+  @Operation(
+      summary = "미리보기",
+      description =
+          "어떤 데이터도 생성하지 않는다. size는 25·50·100이다. 같은 배치·매핑의 계산 결과는 서버에서"
+              + " 60초 동안 다시 쓰며, 서버가 다른 미리보기를 계산하느라 차례가 오지 않으면"
+              + " Retry-After와 함께 429를 준다.")
   @GetMapping("/{batchId}/preview")
   @RequiresAccess(AccessPermission.OWNER)
   public ImportPreviewResponse preview(
