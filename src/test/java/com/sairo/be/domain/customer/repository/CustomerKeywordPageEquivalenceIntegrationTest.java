@@ -116,6 +116,8 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
     var sparse = new CustomerReadRepository(jdbcClient, 1_000_000);
     var dense = new CustomerReadRepository(jdbcClient, 0);
     var wideOther = new CustomerReadRepository(jdbcClient, 1_000_000, -1);
+    var allOffices = new CustomerReadRepository(jdbcClient, 1_000_000, 20_000, -1);
+    var allOfficesDense = new CustomerReadRepository(jdbcClient, 0, 20_000, -1);
     List<ListSort> sorts =
         Arrays.asList(null, new ListSort("c.name", true), new ListSort("c.created_at", false));
     int nonEmpty = 0;
@@ -136,6 +138,21 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
               assertThat(dense.findKeywordSlice(office, filter, 3, offset))
                   .as(label + "/색인 쪽 조각")
                   .isEqualTo(expected.rows());
+              assertThat(allOffices.findKeywordPage(office, filter, 3, offset))
+                  .as(label + "/모든 사무소 색인 쪽")
+                  .isEqualTo(expected);
+              assertThat(allOfficesDense.findKeywordPage(office, filter, 3, offset))
+                  .as(label + "/모든 사무소 색인 정렬 쪽")
+                  .isEqualTo(expected);
+              assertThat(allOffices.findKeywordSlice(office, filter, 3, offset))
+                  .as(label + "/모든 사무소 색인 조각")
+                  .isEqualTo(expected.rows());
+              assertThat(allOffices.countList(office, filter))
+                  .as(label + "/모든 사무소 색인 정확 건수")
+                  .isEqualTo(expected.total());
+              assertThat(allOffices.countListBounded(office, filter, 1))
+                  .as(label + "/모든 사무소 색인 상한 건수")
+                  .isEqualTo(Math.min(expected.total(), 2));
               if ("OTHER".equals(role)) {
                 assertThat(sparse.findOtherRoleKeywordSlice(office, filter, 3, offset))
                     .as(label + "/기타 역할 조각")
@@ -145,6 +162,11 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
                     .isEqualTo(expected.rows());
                 assertThat(wideOther.findOtherRoleKeywordSlice(office, filter, 3, offset))
                     .as(label + "/관계 없는 고객으로 좁히지 않은 기타 역할 조각")
+                    .isEqualTo(expected.rows());
+                assertThat(
+                        new CustomerReadRepository(jdbcClient, 1_000_000, -1, -1)
+                            .findOtherRoleKeywordSlice(office, filter, 3, offset))
+                    .as(label + "/모든 사무소 색인 기타 역할 조각")
                     .isEqualTo(expected.rows());
                 var wide = wideOther.findKeywordPage(office, filter, 3, offset);
                 assertThat(wide.total()).as(label + "/좁히지 않은 기타 역할 건수").isEqualTo(expected.total());
@@ -220,6 +242,31 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
         assertThat(repository.countListBounded(office, filter, 1))
             .as(keyword + "/한도 경계 상한 건수")
             .isEqualTo(Math.min(expected.total(), 2));
+      }
+    }
+    Long visible =
+        jdbcTemplate.queryForObject(
+            "SELECT count(*) FROM customer WHERE office_id = ? AND deleted_at IS NULL",
+            Long.class,
+            office);
+    var smallAtLimit = new CustomerReadRepository(jdbcClient, 1_000_000, 20_000, visible);
+    var smallOverLimit = new CustomerReadRepository(jdbcClient, 1_000_000, 20_000, visible - 1);
+    for (String keyword : List.of("대상", "병합", "x10", "10", "0001", "010", "없는검색어")) {
+      for (boolean archivedOnly : List.of(false, true)) {
+        var filter = new CustomerReadRepository.ListFilter(keyword, null, archivedOnly, null);
+        var expected = allOffices.findKeywordPage(office, filter, 25, 0);
+        for (var repository : List.of(smallAtLimit, smallOverLimit)) {
+          String label = keyword + "/" + archivedOnly + "/사무소 크기 경계";
+          assertThat(repository.findKeywordPage(office, filter, 25, 0))
+              .as(label + " 쪽")
+              .isEqualTo(expected);
+          assertThat(repository.findKeywordSlice(office, filter, 25, 0))
+              .as(label + " 조각")
+              .isEqualTo(expected.rows());
+          assertThat(repository.countListBounded(office, filter, 1))
+              .as(label + " 상한 건수")
+              .isEqualTo(Math.min(expected.total(), 2));
+        }
       }
     }
     var all = new CustomerReadRepository.ListFilter("대상", null, false, null);
