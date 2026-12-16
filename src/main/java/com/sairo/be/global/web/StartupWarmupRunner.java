@@ -17,9 +17,12 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,7 +57,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
   static final long ABSENT_ID = -1L;
   private static final String CSRF_HEADER = "X-XSRF-TOKEN";
   private static final String CSRF_COOKIE = "XSRF-TOKEN";
-  private static final int WORKERS = 4;
+  private static final int WORKERS = 2;
+  private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
 
   record Call(String method, String path, String body) {}
 
@@ -146,15 +150,15 @@ public class StartupWarmupRunner implements ApplicationRunner {
     Session session = sessions.createSession();
     String sessionId = session.getId();
     try {
+      session.setMaxInactiveInterval(budget.plusMinutes(1));
+      session.setAttribute(AbsoluteSessionTimeoutFilter.KIND_ATTRIBUTE, SessionKind.MEMBER);
+      session.setAttribute(AbsoluteSessionTimeoutFilter.ISSUED_AT_ATTRIBUTE, clock.instant());
       SecurityContext security = SecurityContextHolder.createEmptyContext();
       security.setAuthentication(
           new StaffAuthentication(
               new StaffPrincipal(ABSENT_ID, ABSENT_ID, ABSENT_ID, "기동 예열", StaffRole.OWNER)));
       session.setAttribute(
           HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY, security);
-      session.setAttribute(AbsoluteSessionTimeoutFilter.KIND_ATTRIBUTE, SessionKind.MEMBER);
-      session.setAttribute(AbsoluteSessionTimeoutFilter.ISSUED_AT_ATTRIBUTE, clock.instant());
-      session.setMaxInactiveInterval(budget.plusMinutes(1));
       sessions.save(session);
       String csrf = UUID.randomUUID().toString();
       String cookie =
@@ -180,6 +184,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
         HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(2))
+            .proxy(HttpClient.Builder.NO_PROXY)
             .build();
     ExecutorService workers = Executors.newFixedThreadPool(WORKERS);
     int round = 0;
@@ -193,7 +198,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
           pending.add(
               workers.submit(
                   () -> {
-                    int status = call(client, port, cookie, csrf, CALLS.get(slot));
+                    int status =
+                        call(client, port, cookie, csrf, CALLS.get(slot), timeoutBefore(deadline));
                     statuses.set(slot, status);
                     outcomes.incrementAndGet(
                         status >= 500 ? 2 : status >= 400 ? 1 : status > 0 ? 0 : 3);
@@ -201,8 +207,9 @@ public class StartupWarmupRunner implements ApplicationRunner {
         }
         for (Future<?> future : pending) {
           try {
-            future.get();
-          } catch (java.util.concurrent.ExecutionException e) {
+            future.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+          } catch (ExecutionException | TimeoutException e) {
+            future.cancel(true);
             outcomes.incrementAndGet(3);
           }
         }
@@ -211,7 +218,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
       readiness = probe(client, port, "/actuator/health/readiness");
     } finally {
       workers.shutdownNow();
-      client.close();
+      client.shutdownNow();
     }
     List<Integer> last = new ArrayList<>();
     for (int index = 0; index < CALLS.size(); index++) {
@@ -227,6 +234,10 @@ public class StartupWarmupRunner implements ApplicationRunner {
             List.copyOf(last),
             health,
             readiness);
+    int total = outcomes.get(0) + outcomes.get(1) + outcomes.get(2) + outcomes.get(3);
+    if (outcomes.get(0) * 2 < total) {
+      log.warn("기동 예열 요청의 절반 넘게 2xx가 아닙니다. 예열 효과가 작을 수 있습니다.");
+    }
     log.info(
         "기동 예열 완료: {}바퀴, 2xx {}건, 4xx {}건, 5xx {}건, 연결 실패 {}건, 예열 중 health {} readiness {}, {}ms",
         round,
@@ -244,7 +255,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
       return client
           .send(
               HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
-                  .timeout(Duration.ofSeconds(5))
+                  .timeout(Duration.ofSeconds(2))
                   .GET()
                   .build(),
               HttpResponse.BodyHandlers.discarding())
@@ -257,10 +268,16 @@ public class StartupWarmupRunner implements ApplicationRunner {
     }
   }
 
-  private static int call(HttpClient client, int port, String cookie, String csrf, Call call) {
+  private static Duration timeoutBefore(long deadline) {
+    long left = Math.max(TimeUnit.MILLISECONDS.toNanos(1), deadline - System.nanoTime());
+    return left < REQUEST_TIMEOUT.toNanos() ? Duration.ofNanos(left) : REQUEST_TIMEOUT;
+  }
+
+  private static int call(
+      HttpClient client, int port, String cookie, String csrf, Call call, Duration timeout) {
     HttpRequest.Builder request =
         HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + call.path()))
-            .timeout(Duration.ofSeconds(10))
+            .timeout(timeout)
             .header("Cookie", cookie)
             .header(CSRF_HEADER, csrf);
     if (call.body() == null) {

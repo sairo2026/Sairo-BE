@@ -348,6 +348,9 @@ SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=$(jq -er 'if has("enterpriseQu
 SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED=$(jq -er 'if has("enterpriseLeadIntakeEnabled") then
   (.enterpriseLeadIntakeEnabled | if type == "boolean" then tostring else error("enterpriseLeadIntakeEnabled must be a boolean") end)
   else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_WARMUP_ENABLED=$(jq -er 'if has("startupWarmupEnabled") then
+  (.startupWarmupEnabled | if type == "boolean" then tostring else error("startupWarmupEnabled must be a boolean") end)
+  else "true" end' <<<"${APP_SECRETS_JSON}")
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
 if [[ "${SAIRO_MAIL_PROVIDER}" != "ses" && "${SAIRO_MAIL_PROVIDER}" != "resend" ]]; then
   echo "[deploy] mailProvider must be ses or resend" >&2
@@ -688,6 +691,7 @@ umask 077
   echo "SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=${SAIRO_PROPERTY_ADDRESS_CATALOG_PATH}"
   echo "SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED}"
   echo "SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED=${SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED}"
+  echo "SAIRO_WARMUP_ENABLED=${SAIRO_WARMUP_ENABLED}"
   echo "SAIRO_MAIL_FEEDBACK_QUEUE_URL=${SAIRO_MAIL_FEEDBACK_QUEUE_URL}"
   echo "SAIRO_MAIL_FEEDBACK_TOPIC_ARN=${SAIRO_MAIL_FEEDBACK_TOPIC_ARN}"
   echo "SAIRO_SMS_PROVIDER=${SAIRO_SMS_PROVIDER}"

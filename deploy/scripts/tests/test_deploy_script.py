@@ -607,6 +607,32 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertIn(expected, result.stderr)
                 self.assertNotIn("up -d api", self.docker_log())
 
+    def test_startup_warmup_defaults_to_on(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_WARMUP_ENABLED=true", self.read_env_lines())
+
+    def test_startup_warmup_can_be_switched_off_from_the_secret(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, "startupWarmupEnabled": False})
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_WARMUP_ENABLED=false", self.read_env_lines())
+
+    def test_startup_warmup_switch_must_be_a_boolean(self):
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, "startupWarmupEnabled": "false"})
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("startupWarmupEnabled must be a boolean", result.stderr)
+        self.assertNotIn("up -d api", self.docker_log())
+
     def test_toss_fields_are_delivered_to_app_env(self):
         self.set_healthy(NEW_TAG)
         self.write_secret(

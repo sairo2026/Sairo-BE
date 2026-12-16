@@ -26,6 +26,7 @@ class RedisCredentialStartupFailureTest {
         () -> {
           java.util.List<String> args = new java.util.ArrayList<>();
           args.add("--server.port=0");
+          args.add("--sairo.warmup.enabled=false");
           args.add("--sairo.integrations.kakao-oauth=stub");
           args.add("--kakao.admin-key=test-admin-key");
           args.add("--kakao.app-id=1234567");
