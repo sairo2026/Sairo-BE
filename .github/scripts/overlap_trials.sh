@@ -9,6 +9,7 @@ export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=""
 
 {
   printf 'CPU %s\n' "$(nproc)"
+  lscpu | grep -E '^(Model name|CPU MHz|CPU max MHz|L3 cache|Hypervisor vendor):' || true
   free -m
   psql -X -At -d postgres -c 'select version()'
 } > "$PUBLISH/environment.txt"
@@ -30,11 +31,22 @@ fi
 
 export SPRING_DATASOURCE_USERNAME=postgres SPRING_DATASOURCE_PASSWORD=""
 export REDIS_HOST=localhost REDIS_PORT=6379
-export PERF_LARGE_PROPERTIES=200000 PERF_LARGE_CUSTOMERS=200000
-export PERF_MID_OFFICES=10 PERF_MID_PROPERTIES=10000 PERF_MID_CUSTOMERS=10000
+export PERF_LARGE_PROPERTIES="${PERF_LARGE_PROPERTIES:-200000}"
+export PERF_LARGE_CUSTOMERS="${PERF_LARGE_CUSTOMERS:-200000}"
+export PERF_MID_OFFICES="${PERF_MID_OFFICES:-10}"
+export PERF_MID_PROPERTIES="${PERF_MID_PROPERTIES:-10000}"
+export PERF_MID_CUSTOMERS="${PERF_MID_CUSTOMERS:-10000}"
+for scale in "$PERF_LARGE_PROPERTIES" "$PERF_LARGE_CUSTOMERS" "$PERF_MID_OFFICES" "$PERF_MID_PROPERTIES" "$PERF_MID_CUSTOMERS"; do
+  [[ "$scale" =~ ^(0|[1-9][0-9]*)$ ]] || exit 1
+done
 export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
-export PERF_ENFORCE=false PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
-export PERF_OVERLAP_ENFORCE=false
+export PERF_ENFORCE="${ENFORCE_OVERLAP_SLO:-false}" PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
+export PERF_OVERLAP_ENFORCE="$PERF_ENFORCE"
+if [[ "$PERF_ENFORCE" == "true" ]]; then
+  printf 'Mode: release SLO verification. A failed control or endpoint target fails the run.\n' >> "$GITHUB_STEP_SUMMARY"
+else
+  printf 'Mode: diagnostic measurement. Consult each trial report for failed controls and service targets.\n' >> "$GITHUB_STEP_SUMMARY"
+fi
 export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo?options=-c%20statement_timeout=20000'
 export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
 
@@ -44,12 +56,104 @@ HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)"
 (cd "$BASE_DIR" && git rm -rq src/main src/test && git checkout "$BASE_SHA" -- src/main src/test \
   && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf)
 
+# Resolve dependencies before writing the shared seed, so retrying a download cannot replay a trial.
+(cd "$BASE_DIR" && bash "$HEAD_DIR/deploy/scripts/run-ci-gradle.sh" testClasses --no-daemon) || exit 1
+
 export PERF_RESULT_DIR="$RUNNER_TEMP/seed-result"
 (cd "$BASE_DIR" && ./gradlew perfTest --no-daemon \
   --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish') || exit 1
+psql -X -v ON_ERROR_STOP=1 -d sairo -At -F, > "$PUBLISH/seed-counts.csv" <<'SQL' || exit 1
+SELECT kind, office_id, n_props, n_cust,
+    (SELECT count(*) FROM property p WHERE p.office_id = s.office_id),
+    (SELECT count(*) FROM customer c WHERE c.office_id = s.office_id)
+FROM perf_seed_office s ORDER BY kind, office_id;
+SQL
+large=0
+mid=0
+while IFS=, read -r kind office declared_props declared_cust actual_props actual_cust; do
+  if [[ "$kind" == LARGE && "$declared_props,$declared_cust,$actual_props,$actual_cust" == "$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS,$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS" ]]; then
+    large=$((large + 1))
+  elif [[ "$kind" == MID && "$declared_props,$declared_cust,$actual_props,$actual_cust" == "$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS,$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS" ]]; then
+    mid=$((mid + 1))
+  else
+    echo "Seed scale mismatch for synthetic office $office" >&2
+    exit 1
+  fi
+done < "$PUBLISH/seed-counts.csv"
+if [[ "$large" != 1 || "$mid" != "$PERF_MID_OFFICES" ]]; then
+  echo "Seed office count differs from requested scale" >&2
+  exit 1
+fi
+customer_layout() {
+  psql -X -d sairo <<'SQL' || true
+\echo '## customer 통계'
+SELECT relpages, reltuples::bigint, pg_size_pretty(pg_relation_size('public.customer')) FROM pg_class WHERE oid = 'public.customer'::regclass;
+SELECT n_live_tup, n_dead_tup, n_tup_ins, n_tup_upd, n_tup_hot_upd, n_tup_del, last_vacuum, last_autovacuum FROM pg_stat_user_tables WHERE relid = 'public.customer'::regclass;
+\echo '## live 행이 있는 블록'
+SELECT min(b) AS first_live_block, max(b) AS last_live_block, count(DISTINCT b) AS live_blocks, count(*) AS live_rows FROM (SELECT (ctid::text::point)[0]::bigint AS b FROM public.customer) t;
+\echo '## 사무소별 live 블록 범위'
+SELECT office_id, count(*) AS live_rows, min((ctid::text::point)[0])::bigint AS first_block, max((ctid::text::point)[0])::bigint AS last_block FROM public.customer GROUP BY office_id ORDER BY count(*) DESC LIMIT 3;
+\echo '## pgstattuple'
+CREATE EXTENSION IF NOT EXISTS pgstattuple;
+SELECT table_len, tuple_count, dead_tuple_count, dead_tuple_len, free_space, free_percent FROM pgstattuple('public.customer');
+DROP EXTENSION IF EXISTS pgstattuple;
+SQL
+}
+customer_layout > "$PUBLISH/customer-layout-before-vacuum.txt" 2>&1
 if [[ "${VACUUM_TEMPLATE:-true}" == "true" ]]; then
   psql -X -v ON_ERROR_STOP=1 -d sairo -c 'VACUUM (ANALYZE)'
 fi
+customer_layout > "$PUBLISH/customer-layout.txt" 2>&1
+
+probe_new_migrations() {
+  local base_dir="$BASE_DIR/src/main/resources/db/migration" head_dir="$HEAD_DIR/src/main/resources/db/migration"
+  local out="$PUBLISH/migration-probe.txt" combined="$RUNNER_TEMP/migration-probe.sql"
+  local -a fresh
+  mapfile -t fresh < <(comm -13 <(ls "$base_dir" | sort) <(ls "$head_dir" | sort) | sort -V)
+  (( ${#fresh[@]} )) || return 0
+  psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_migration_probe TEMPLATE sairo" || return 0
+  {
+    printf '# 신규 migration 단독 적용 실측\n\n'
+    printf -- '- 대상: %s\n' "${fresh[*]}"
+    printf -- '- 방식: 시드 DB 복사본에 Flyway와 같이 한 트랜잭션(psql -1)으로 적용, 다른 부하 없음\n'
+    psql -X -At -d sairo_migration_probe -c "SELECT '- 적용 전 customer ' || count(*) || '행, 크기 ' || pg_size_pretty(pg_total_relation_size('public.customer')) FROM public.customer"
+    psql -X -At -d sairo_migration_probe -c "SELECT '- 적용 전 customer_demand_condition ' || (SELECT count(*) FROM public.customer_demand_condition) || '행, property_owner_occupant ' || (SELECT count(*) FROM public.property_owner_occupant) || '행'"
+  } > "$out"
+  { printf '\\timing on\n'; for f in "${fresh[@]}"; do cat "$head_dir/$f"; printf '\n'; done; } > "$combined"
+  psql -X -d sairo_migration_probe -c CHECKPOINT >/dev/null
+  local lsn started finished blocked_ms
+  lsn="$(psql -X -At -d sairo_migration_probe -c 'SELECT pg_current_wal_lsn()')"
+  started="$(date +%s%3N)"
+  (
+    sleep 1
+    local t0 t1
+    t0="$(date +%s%3N)"
+    psql -X -At -d sairo_migration_probe -c "SELECT id FROM public.customer ORDER BY id LIMIT 1" >/dev/null
+    t1="$(date +%s%3N)"
+    printf '%s\n' "$((t1 - t0))" > "$RUNNER_TEMP/migration-probe-blocked.txt"
+  ) &
+  local reader=$!
+  if psql -X -v ON_ERROR_STOP=1 -1 -d sairo_migration_probe -f "$combined" > "$RUNNER_TEMP/migration-probe.log" 2>&1; then
+    finished="$(date +%s%3N)"
+    wait "$reader" || true
+    blocked_ms="$(cat "$RUNNER_TEMP/migration-probe-blocked.txt" 2>/dev/null || echo '?')"
+    {
+      printf -- '- 전체 적용(한 트랜잭션, 첫 ALTER의 ACCESS EXCLUSIVE 유지 구간): %s ms\n' "$((finished - started))"
+      printf -- '- 적용 시작 1초 뒤 시작한 customer 단건 읽기의 대기 포함 소요: %s ms\n' "$blocked_ms"
+      psql -X -At -d sairo_migration_probe -c "SELECT '- WAL 생성: ' || pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), '$lsn'))"
+      psql -X -At -d sairo_migration_probe -c "SELECT '- 적용 후 customer 크기 ' || pg_size_pretty(pg_total_relation_size('public.customer')) || ', 관계 없음 ' || count(*) FILTER (WHERE NOT has_role_relation) || '행' FROM public.customer"
+      printf '\n## 문장별 소요\n\n```\n'
+      grep -E '^(Time:|ALTER|UPDATE|CREATE|REVOKE|ANALYZE|COMMENT)' "$RUNNER_TEMP/migration-probe.log"
+      printf '```\n'
+    } >> "$out"
+  else
+    wait "$reader" || true
+    { printf -- '- 적용 실패\n\n```\n'; tail -20 "$RUNNER_TEMP/migration-probe.log"; printf '```\n'; } >> "$out"
+  fi
+  psql -X -d postgres -c "DROP DATABASE sairo_migration_probe" >/dev/null || true
+  cat "$out" >> "$GITHUB_STEP_SUMMARY" || true
+}
+probe_new_migrations
 
 IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
 for i in "${!ORDER[@]}"; do
@@ -85,7 +189,24 @@ for variant in "${ORDER[@]}"; do
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
   export PERF_RESULT_DIR="$result"
+  export PERF_CUSTOMER_SLICE=false
+  export PERF_CUSTOMER_POST_READ=false
+  if [[ "$dir" == "$HEAD_DIR" || "${PERF_IDENTICAL_CUSTOMER_READ:-false}" == "true" ]]; then
+    export PERF_CUSTOMER_SLICE=true
+    if [[ "${PERF_MIXED_POST_IMPORT_ACTIONS:-0}" != "0" ]]; then
+      export PERF_CUSTOMER_POST_READ=true
+    fi
+  fi
   export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?options=-c%20statement_timeout=20000"
+  if [[ "$variant" == "i" ]]; then
+    # This index exists only on the isolated synthetic trial database.
+    psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" <<'SQL' > "${result}/candidate-index.txt" || exit 1
+CREATE INDEX perf_customer_visible_count_cover ON customer (office_id, id)
+  INCLUDE (name, phone, secondary_phone) WHERE deleted_at IS NULL;
+ANALYZE customer;
+SELECT pg_size_pretty(pg_relation_size('perf_customer_visible_count_cover'));
+SQL
+  fi
   export SPRING_APPLICATION_JSON
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}},"spring":{"data":{"redis":{"database":%d}}}}' "$index"
   export PERF_PGSS=false
@@ -135,7 +256,7 @@ for variant in "${ORDER[@]}"; do
     fi
   fi
   psql -X -d postgres -c "SELECT pg_size_pretty(pg_database_size('sairo_trial_${index}'))" > "$result/dbsize.txt" || true
-  if [[ ! -s "$result/mixed-http-timeline.csv" ]]; then
+  if (( code != 0 )) || [[ ! -s "$result/mixed-http-timeline.csv" ]]; then
     status=1
   fi
 done

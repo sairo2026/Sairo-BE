@@ -211,6 +211,35 @@ class ImportDuplicateIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 반입_미리보기는_병합_이력의_다른_사무소_고객을_반환하지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long localRoot =
+        createCustomer(cookie, "같은 사무소 고객", "010-1111-1111", owner.membership().getId());
+    long localRecord =
+        createCustomer(cookie, "자료 이전 고객", "010-3333-3333", owner.membership().getId());
+    long otherRoot =
+        createCustomer(cookieOf(other), "다른 사무소 고객", "010-5555-5555", other.membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
+            + " executed_by_membership_id) VALUES (?, ?, ?), (?, ?, ?)",
+        localRoot,
+        localRecord,
+        owner.membership().getId(),
+        otherRoot,
+        localRoot,
+        owner.membership().getId());
+    long batchId = readyCustomerBatch(cookie, "C-1,자료 이전 고객,01033333333,,");
+
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows[0].duplicateJudgement").value("DUPLICATE_EXISTING"))
+        .andExpect(jsonPath("$.rows[0].matchedTargetId").value(localRecord));
+  }
+
+  @Test
   void 재처리해도_중복으로_제외한_줄은_다시_세지_않고_합계가_유지된다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

@@ -4,6 +4,7 @@ import com.sairo.be.domain.property.dto.request.PropertyListRequest;
 import com.sairo.be.domain.property.dto.response.PropertyDetailResponse;
 import com.sairo.be.domain.property.dto.response.PropertyDuplicateCheckResponse;
 import com.sairo.be.domain.property.dto.response.PropertyListItemResponse;
+import com.sairo.be.domain.property.dto.response.PropertyListSliceResponse;
 import com.sairo.be.domain.property.entity.AreaType;
 import com.sairo.be.domain.property.entity.DealType;
 import com.sairo.be.domain.property.entity.Property;
@@ -18,6 +19,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.PageQuery;
@@ -64,7 +66,49 @@ public class PropertyQueryService {
                 readRepository.findListRows(officeId, filter, pageQuery.size(), offset),
                 readRepository.countList(officeId, filter))
             : readRepository.findKeywordPage(officeId, filter, pageQuery.size(), offset);
-    List<PropertyReadRepository.ListRow> rows = page.rows();
+    return PageResponse.of(
+        listItems(officeId, filter, page.rows()), pageQuery.page(), pageQuery.size(), page.total());
+  }
+
+  public PropertyListSliceResponse slice(
+      StaffPrincipal principal, PropertyListRequest request, PageQuery page) {
+    readRepository.useCustomPlans();
+    var filter = toFilter(request);
+    long officeId = principal.officeId();
+    long offset = (long) page.page() * page.size();
+    var rows =
+        filter.keyword() == null
+            ? readRepository.findSliceRows(officeId, filter, page.size() + 1, offset)
+            : readRepository.findKeywordSlice(officeId, filter, page.size() + 1, offset);
+    boolean hasNext = rows.size() > page.size();
+    return new PropertyListSliceResponse(
+        listItems(officeId, filter, hasNext ? rows.subList(0, page.size()) : rows),
+        page.page(),
+        page.size(),
+        hasNext);
+  }
+
+  public long count(StaffPrincipal principal, PropertyListRequest request) {
+    readRepository.useCustomPlans();
+    readRepository.limitExactCount();
+    return readRepository.countList(principal.officeId(), toFilter(request));
+  }
+
+  public BoundedCount countBounded(
+      StaffPrincipal principal, PropertyListRequest request, int limit) {
+    var filter = toFilter(request);
+    readRepository.useCustomPlans();
+    if (filter.unfiltered()) {
+      return BoundedCount.exact(readRepository.countList(principal.officeId(), filter));
+    }
+    return BoundedCount.ofProbe(
+        readRepository.countListBounded(principal.officeId(), filter, limit), limit);
+  }
+
+  private List<PropertyListItemResponse> listItems(
+      long officeId,
+      PropertyReadRepository.ListFilter filter,
+      List<PropertyReadRepository.ListRow> rows) {
     List<Long> ids = rows.stream().map(PropertyReadRepository.ListRow::propertyId).toList();
     LocalDate today = TimeRules.displayDate(clock.instant());
     Map<Long, List<String>> owners = readRepository.findCurrentPartyNames(ids, "OWNER", today);
@@ -75,18 +119,16 @@ public class PropertyQueryService {
             ? readRepository.findActiveOffers(ids)
             : readRepository.findMatchingOffers(officeId, ids, filter);
     Map<Long, LocalDate> leaseEnds = readRepository.findContractLeaseEnds(ids);
-    List<PropertyListItemResponse> items =
-        rows.stream()
-            .map(
-                row ->
-                    PropertyMapper.toListItem(
-                        row,
-                        owners.getOrDefault(row.propertyId(), List.of()),
-                        occupants.getOrDefault(row.propertyId(), List.of()),
-                        offers.getOrDefault(row.propertyId(), List.of()),
-                        leaseEnds.get(row.propertyId())))
-            .toList();
-    return PageResponse.of(items, pageQuery.page(), pageQuery.size(), page.total());
+    return rows.stream()
+        .map(
+            row ->
+                PropertyMapper.toListItem(
+                    row,
+                    owners.getOrDefault(row.propertyId(), List.of()),
+                    occupants.getOrDefault(row.propertyId(), List.of()),
+                    offers.getOrDefault(row.propertyId(), List.of()),
+                    leaseEnds.get(row.propertyId())))
+        .toList();
   }
 
   public PropertyDetailResponse detail(StaffPrincipal principal, Long propertyId) {
@@ -119,7 +161,7 @@ public class PropertyQueryService {
   private static final Map<String, String> SORT_COLUMNS =
       Map.of("updatedAt", "p.updated_at", "name", "p.name", "createdAt", "p.created_at");
 
-  private PropertyReadRepository.ListFilter toFilter(PropertyListRequest request) {
+  public static PropertyReadRepository.ListFilter toFilter(PropertyListRequest request) {
     String keyword = request.keyword() == null ? null : request.keyword().strip();
     if (keyword != null && keyword.isEmpty()) {
       keyword = null;

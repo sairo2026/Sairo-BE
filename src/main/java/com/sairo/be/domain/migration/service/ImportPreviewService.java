@@ -10,6 +10,7 @@ import com.sairo.be.domain.migration.dto.response.ImportPreviewResponse.UnitConv
 import com.sairo.be.domain.migration.dto.response.ImportPreviewResponse.Warning;
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportBatchStatus;
+import com.sairo.be.domain.migration.entity.ImportMappingVersion;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
 import com.sairo.be.domain.migration.service.NormalizedRow.RowWarning;
@@ -20,6 +21,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.PageQuery;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -28,6 +30,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
@@ -37,6 +44,15 @@ public class ImportPreviewService {
 
   private static final int LOOKUP_CHUNK = 500;
   private static final int MAX_MATCHES_PER_ROW = 3;
+  private static final long SNAPSHOT_TTL_NANOS = TimeUnit.SECONDS.toNanos(60);
+  private static final int SNAPSHOT_LIMIT = 2;
+  private static final long COMPUTE_WAIT_SECONDS = 15;
+  private static final long RESULT_WAIT_SECONDS = 25;
+  private static final long BUSY_RETRY_SECONDS = 10;
+
+  private final Semaphore computeSlots = new Semaphore(1, true);
+
+  private final LinkedHashMap<SnapshotKey, SnapshotEntry> snapshots = new LinkedHashMap<>();
 
   private final ImportGuard guard;
   private final ImportFileReader fileReader;
@@ -63,6 +79,50 @@ public class ImportPreviewService {
     this.propertyImportService = propertyImportService;
   }
 
+  private record SnapshotKey(
+      long officeId, long batchId, String fileObjectKey, String sheetName, long mappingVersionId) {}
+
+  private record Snapshot(ImportLoadedData data, List<Computed> resolved, Summary summary) {}
+
+  private static final class SnapshotEntry {
+
+    private final CompletableFuture<Snapshot> result = new CompletableFuture<>();
+    private volatile long completedAt;
+
+    void complete(Snapshot snapshot) {
+      completedAt = System.nanoTime();
+      result.complete(snapshot);
+    }
+
+    void fail(Throwable failure) {
+      result.completeExceptionally(failure);
+    }
+
+    boolean expired(long now) {
+      return result.isDone()
+          && (result.isCompletedExceptionally() || now - completedAt > SNAPSHOT_TTL_NANOS);
+    }
+
+    Snapshot await(long seconds) {
+      try {
+        return result.get(seconds, TimeUnit.SECONDS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
+      } catch (TimeoutException e) {
+        throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
+      } catch (ExecutionException e) {
+        if (e.getCause() instanceof RuntimeException runtime) {
+          throw runtime;
+        }
+        if (e.getCause() instanceof Error error) {
+          throw error;
+        }
+        throw new IllegalStateException(e.getCause());
+      }
+    }
+  }
+
   private record Computed(
       ParsedRow row,
       NormalizedRow normalized,
@@ -83,11 +143,12 @@ public class ImportPreviewService {
     if (batch.getStatus() == ImportBatchStatus.UPLOADED) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    ImportLoadedData data = fileReader.loadWithLatestMapping(batch);
+    Snapshot snapshot = snapshot(principal.officeId(), batch);
+    ImportLoadedData data = snapshot.data();
     ImportTargetType type = batch.getTargetType();
     String sourceSystem = data.mapping().getSourceSystem();
-    List<Computed> resolved = resolveAll(principal.officeId(), batch, data);
-    Summary summary = summaryOf(resolved);
+    List<Computed> resolved = snapshot.resolved();
+    Summary summary = snapshot.summary();
 
     long offset = (long) pageQuery.page() * pageQuery.size();
     int from = (int) Math.min(offset, resolved.size());
@@ -112,6 +173,81 @@ public class ImportPreviewService {
     jdbcRepository.markPreviewed(batchId);
     return new ImportPreviewResponse(
         rows, duplicates, summary, pageQuery.page(), pageQuery.size(), resolved.size());
+  }
+
+  private Snapshot snapshot(Long officeId, ImportBatch batch) {
+    ImportMappingVersion mapping = fileReader.latestMapping(batch);
+    SnapshotKey key =
+        new SnapshotKey(
+            officeId,
+            batch.getId(),
+            batch.getFileObjectKey(),
+            batch.getSelectedSheetName(),
+            mapping.getId());
+    SnapshotEntry entry;
+    boolean computing = false;
+    synchronized (snapshots) {
+      entry = snapshots.get(key);
+      if (entry != null && entry.expired(System.nanoTime())) {
+        snapshots.remove(key);
+        entry = null;
+      }
+      if (entry == null) {
+        entry = new SnapshotEntry();
+        snapshots.put(key, entry);
+        computing = true;
+        while (snapshots.size() > SNAPSHOT_LIMIT) {
+          snapshots.remove(snapshots.keySet().iterator().next());
+        }
+      }
+    }
+    if (computing) {
+      try {
+        Snapshot snapshot = compute(officeId, batch, mapping);
+        entry.complete(snapshot);
+        WeakReference<SnapshotEntry> computed = new WeakReference<>(entry);
+        CompletableFuture.runAsync(
+            () -> {
+              SnapshotEntry stale = computed.get();
+              if (stale != null) {
+                forget(key, stale);
+              }
+            },
+            CompletableFuture.delayedExecutor(SNAPSHOT_TTL_NANOS, TimeUnit.NANOSECONDS));
+        return snapshot;
+      } catch (RuntimeException | Error e) {
+        forget(key, entry);
+        entry.fail(e);
+        throw e;
+      }
+    }
+    return entry.await(RESULT_WAIT_SECONDS);
+  }
+
+  private Snapshot compute(Long officeId, ImportBatch batch, ImportMappingVersion mapping) {
+    boolean acquired;
+    try {
+      acquired = computeSlots.tryAcquire(COMPUTE_WAIT_SECONDS, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
+    }
+    if (!acquired) {
+      throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
+    }
+    try {
+      ImportLoadedData data = fileReader.load(batch, mapping);
+      List<Computed> resolved = resolveAll(officeId, batch, data);
+      return new Snapshot(data, resolved, summaryOf(resolved));
+    } finally {
+      computeSlots.release();
+    }
+  }
+
+  private void forget(SnapshotKey key, SnapshotEntry entry) {
+    synchronized (snapshots) {
+      snapshots.remove(key, entry);
+    }
   }
 
   public Summary summarize(Long officeId, ImportBatch batch, Long mappingVersionId) {
@@ -310,7 +446,8 @@ public class ImportPreviewService {
       for (PropertyImportService.MatchCandidate candidate :
           propertyImportService.findMatchCandidates(
               officeId,
-              addressList.subList(start, Math.min(start + LOOKUP_CHUNK, addressList.size())))) {
+              addressList.subList(start, Math.min(start + LOOKUP_CHUNK, addressList.size())),
+              MAX_MATCHES_PER_ROW + 1)) {
         byAddress
             .computeIfAbsent(candidate.normalizedAddress(), key -> new ArrayList<>())
             .add(candidate);

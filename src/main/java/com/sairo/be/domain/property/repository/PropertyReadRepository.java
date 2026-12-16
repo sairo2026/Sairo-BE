@@ -42,6 +42,8 @@ public class PropertyReadRepository {
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
 
   private final JdbcClient jdbcClient;
+  private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
+
   private final long materializedPageLimit;
 
   @Autowired
@@ -67,7 +69,38 @@ public class PropertyReadRepository {
       RegistrationStage registrationStage,
       boolean archived,
       ListSort sort,
-      ManualSearch manualSearch) {}
+      ManualSearch manualSearch) {
+
+    public boolean unfiltered() {
+      return keyword == null
+          && categoryId == null
+          && dealType == null
+          && priceMin == null
+          && priceMax == null
+          && areaMin == null
+          && areaMax == null
+          && managingMembershipId == null
+          && registrationStage == null
+          && manualSearch == null;
+    }
+
+    public ListFilter withoutSort() {
+      return new ListFilter(
+          keyword,
+          categoryId,
+          dealType,
+          priceMin,
+          priceMax,
+          areaMin == null && areaMax == null ? null : areaType,
+          areaMin == null ? null : areaMin.stripTrailingZeros(),
+          areaMax == null ? null : areaMax.stripTrailingZeros(),
+          managingMembershipId,
+          registrationStage,
+          archived,
+          null,
+          manualSearch);
+    }
+  }
 
   public enum MoveInType {
     FIXED,
@@ -162,16 +195,60 @@ public class PropertyReadRepository {
 
   public record PropertyPage(List<ListRow> rows, long total) {}
 
-  public void useCustomPlans() {
-    KeywordPageProbe.useCustomPlans(jdbcClient);
-  }
-
-  public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+  public List<ListRow> findSliceRows(long officeId, ListFilter filter, int limit, long offset) {
     Map<String, Object> params = new HashMap<>();
     String where = whereClause(officeId, filter, params);
     params.put("limit", limit);
     params.put("offset", offset);
-    params.put("probe", materializedPageLimit + 1);
+    String order = orderBy(filter);
+    String sql =
+        "WITH page AS MATERIALIZED (SELECT p.id FROM property p"
+            + where
+            + " ORDER BY "
+            + order
+            + " LIMIT :limit OFFSET :offset) SELECT "
+            + LIST_COLUMNS
+            + LIST_JOINS
+            + " JOIN page ON page.id = p.id WHERE p.office_id = :officeId ORDER BY "
+            + order;
+    return jdbcClient.sql(sql).params(params).query(this::mapListRow).list();
+  }
+
+  public void useCustomPlans() {
+    KeywordPageProbe.useCustomPlans(jdbcClient);
+  }
+
+  public void limitExactCount() {
+    KeywordPageProbe.limitExactCount(jdbcClient);
+  }
+
+  public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+    return keywordPage(officeId, filter, limit, offset, materializedPageLimit, true);
+  }
+
+  public List<ListRow> findKeywordSlice(long officeId, ListFilter filter, int limit, long offset) {
+    return keywordPage(
+            officeId,
+            filter,
+            limit,
+            offset,
+            Math.min(materializedPageLimit, SLICE_MATERIALIZED_LIMIT),
+            false)
+        .rows();
+  }
+
+  private PropertyPage keywordPage(
+      long officeId,
+      ListFilter filter,
+      int limit,
+      long offset,
+      long materializedLimit,
+      boolean exactTotal) {
+    Map<String, Object> params = new HashMap<>();
+    String where = whereClause(officeId, filter, params);
+    params.put("limit", limit);
+    params.put("offset", offset);
+    params.put("probe", materializedLimit + 1);
     String order = orderBy(filter);
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
     KeywordPageProbe probe =
@@ -190,10 +267,12 @@ public class PropertyReadRepository {
             .single();
     long total = probe.total();
     List<Long> ids = probe.ids();
-    if (total > materializedPageLimit) {
-      total = countMatches(where, params);
-      if (total == 0 || offset >= total) {
-        return new PropertyPage(List.of(), total);
+    if (total > materializedLimit) {
+      if (exactTotal) {
+        total = countMatches(where, params);
+        if (total == 0 || offset >= total) {
+          return new PropertyPage(List.of(), total);
+        }
       }
       ids =
           jdbcClient
@@ -236,6 +315,22 @@ public class PropertyReadRepository {
   public long countList(long officeId, ListFilter filter) {
     Map<String, Object> params = new HashMap<>();
     return countMatches(whereClause(officeId, filter, params), params);
+  }
+
+  public long countListBounded(long officeId, ListFilter filter, long limit) {
+    Map<String, Object> params = new HashMap<>();
+    String where = whereClause(officeId, filter, params);
+    params.put("countProbe", limit + 1);
+    Long count =
+        jdbcClient
+            .sql(
+                "SELECT count(*) FROM (SELECT 1 FROM property p"
+                    + where
+                    + " LIMIT :countProbe) bounded_hits")
+            .params(params)
+            .query(Long.class)
+            .single();
+    return count == null ? 0 : count;
   }
 
   private String whereClause(long officeId, ListFilter filter, Map<String, Object> params) {

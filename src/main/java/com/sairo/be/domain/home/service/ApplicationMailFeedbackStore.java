@@ -149,13 +149,11 @@ public class ApplicationMailFeedbackStore implements ApplicationMailFeedbackJour
   }
 
   @Transactional(timeout = 20)
-  public void purge(Instant now) {
-    jdbc.sql("DELETE FROM application_mail_feedback WHERE created_at < :cutoff")
-        .param("cutoff", Timestamp.from(now.minus(RETENTION)))
-        .update();
-    jdbc.sql("DELETE FROM application_mail_suppression WHERE expires_at <= :now")
-        .param("now", Timestamp.from(now))
-        .update();
+  public boolean purgeExpiredBatch() {
+    return Boolean.TRUE.equals(
+        jdbc.sql("SELECT public.sairo_purge_application_mail_feedback()")
+            .query(Boolean.class)
+            .single());
   }
 
   private String recipientHash(String address) {

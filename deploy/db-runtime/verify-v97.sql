@@ -1,0 +1,11 @@
+SELECT has_column_privilege('sairo_member_runtime', 'public.guest_privacy_followup', 'result_due_at', 'INSERT')
+   AND has_column_privilege('sairo_operator_runtime', 'public.guest_privacy_notice_confirmation', 'notice_kind', 'INSERT')
+   AND has_column_privilege('sairo_operator_runtime', 'public.guest_privacy_notice_confirmation', 'notice_kind', 'SELECT')
+   AND NOT has_column_privilege('sairo_operator_runtime', 'public.guest_privacy_notice_confirmation', 'notice_kind', 'UPDATE')
+   AND NOT has_column_privilege('sairo_member_runtime', 'public.guest_privacy_notice_confirmation', 'notice_kind', 'SELECT')
+   AND NOT has_table_privilege('sairo_operator_runtime', 'public.guest_privacy_notice_confirmation', 'DELETE')
+   AND has_column_privilege('sairo_member_runtime', 'public.guest_privacy_unconfirmed_notice', 'scheduled_at', 'SELECT')
+   AND NOT has_column_privilege('sairo_member_runtime', 'public.guest_privacy_unconfirmed_notice', 'privacy_request_id', 'SELECT')
+   AND NOT has_column_privilege('sairo_member_runtime', 'public.guest_privacy_unconfirmed_notice', 'contact_channel', 'SELECT')
+   AND has_table_privilege('sairo_operator_runtime', 'public.guest_privacy_unconfirmed_notice', 'SELECT')
+   AND NOT has_table_privilege('sairo_operator_runtime', 'public.guest_privacy_unconfirmed_notice', 'INSERT');

@@ -1,17 +1,35 @@
 package com.sairo.be.domain.ops.dto.request;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Channel;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Decision;
 import com.sairo.be.global.support.PlainText;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import java.time.LocalDate;
+import java.util.UUID;
 
 /** 운영 콘솔 환불 검토·대사 해결·증빙 기록 요청 본문이다(OPS-06·14). */
 public final class OpsBillingRequests {
 
   private OpsBillingRequests() {}
+
+  public record LegalWithdrawalAssignmentRequest(@NotNull @Min(1) Long assigneeOperatorId) {}
+
+  @Schema(description = "법정 효력일과 환급 판단의 근거 식별자. 원문과 개인정보는 별도 증거 시스템에 둔다.")
+  public record LegalWithdrawalEvidenceRequest(
+      @NotNull Channel channel,
+      @NotNull LocalDate effectiveDate,
+      @NotNull UUID receiptEvidenceId,
+      @NotNull Decision decision,
+      @NotNull UUID decisionEvidenceId,
+      LocalDate refundDueDate,
+      UUID calendarEvidenceId,
+      @Min(0) Long providedAmount,
+      @Min(1) Long unprovidedAmount) {}
 
   @Schema(description = "환불 검토. 승인하면 실행을 기다리고 거절하면 사유를 남긴다")
   public record RefundReviewRequest(

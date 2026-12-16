@@ -12,6 +12,7 @@ import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.PrivacyReques
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.ReturnGrantItem;
 import com.sairo.be.domain.ops.dto.response.OpsPrivacyOpsResponses.ReturnGrantTransferResponse;
 import com.sairo.be.domain.ops.service.GuestPrivacyFollowupService;
+import com.sairo.be.domain.ops.service.GuestPrivacyFollowupService.PendingRequesterNotice;
 import com.sairo.be.domain.ops.service.GuestPrivacyFollowupService.RequesterNotice;
 import com.sairo.be.domain.ops.service.OpsPrivacyOpsService;
 import com.sairo.be.global.security.OperatorPrincipal;
@@ -29,6 +30,8 @@ import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -99,6 +102,15 @@ public class OpsPrivacyOpsController {
     return followup.requesterNotices(requestId);
   }
 
+  @Operation(summary = "비회원 후속 안내 미확인 업무 목록", description = "검증된 연락 수단 유형만 제공하며 연락처 값은 반환하지 않는다.")
+  @GetMapping("/privacy-requests/requester-notice-queue")
+  public ResponseEntity<PageResponse<PendingRequesterNotice>> requesterNoticeQueue(
+      @RequestParam(required = false) Integer page, @RequestParam(required = false) Integer size) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(followup.pendingRequesterNotices(PageQuery.of(page, size)));
+  }
+
   @Operation(
       summary = "비회원 권리 요청의 실제 안내 수행 기록",
       description = "확인한 이메일 또는 전화로 안내를 마친 뒤 기록한다. 5분 재인증이 필요하다.")
@@ -116,7 +128,10 @@ public class OpsPrivacyOpsController {
         action,
         confirmation.channel(),
         confirmation.notifiedAt().toInstant(),
-        confirmation.verifiedChannel());
+        confirmation.verifiedChannel(),
+        confirmation.noticeOutcome(),
+        confirmation.delayReason(),
+        confirmation.extendedDueAt() == null ? null : confirmation.extendedDueAt().toInstant());
   }
 
   @Operation(

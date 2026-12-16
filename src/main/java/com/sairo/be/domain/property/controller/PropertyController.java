@@ -6,23 +6,33 @@ import com.sairo.be.domain.property.dto.response.PropertyDetailResponse;
 import com.sairo.be.domain.property.dto.response.PropertyDuplicateCheckResponse;
 import com.sairo.be.domain.property.dto.response.PropertyFieldValueResponse;
 import com.sairo.be.domain.property.dto.response.PropertyListItemResponse;
+import com.sairo.be.domain.property.dto.response.PropertyListSliceResponse;
 import com.sairo.be.domain.property.dto.response.PropertyPhotoResponse;
 import com.sairo.be.domain.property.dto.response.PropertyUpdateResponse;
 import com.sairo.be.domain.property.service.PropertyCommandService;
+import com.sairo.be.domain.property.service.PropertyCountService;
 import com.sairo.be.domain.property.service.PropertyFieldValueService;
 import com.sairo.be.domain.property.service.PropertyPhotoService;
 import com.sairo.be.domain.property.service.PropertyQueryService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
+import com.sairo.be.global.support.TimeRules;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import org.springframework.context.annotation.Profile;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
@@ -56,16 +66,19 @@ public class PropertyController {
   private final PropertyCommandService commandService;
   private final PropertyPhotoService photoService;
   private final PropertyFieldValueService fieldValueService;
+  private final PropertyCountService countService;
 
   public PropertyController(
       PropertyQueryService queryService,
       PropertyCommandService commandService,
       PropertyPhotoService photoService,
-      PropertyFieldValueService fieldValueService) {
+      PropertyFieldValueService fieldValueService,
+      PropertyCountService countService) {
     this.queryService = queryService;
     this.commandService = commandService;
     this.photoService = photoService;
     this.fieldValueService = fieldValueService;
+    this.countService = countService;
   }
 
   @Operation(
@@ -117,6 +130,66 @@ public class PropertyController {
             moveInType,
             moveInBy),
         PageQuery.of(page, size));
+  }
+
+  @Schema(name = "PropertyPrivateSearchRequest")
+  public record SearchRequest(@NotNull PropertyListRequest criteria, Integer page, Integer size) {}
+
+  @Operation(summary = "매물 목록 검색", description = "기존 목록과 같은 필터와 정렬을 요청 본문으로 받는다.")
+  @PostMapping("/search")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ResponseEntity<PageResponse<PropertyListItemResponse>> search(
+      @Valid @RequestBody SearchRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(
+            queryService.list(
+                principal, request.criteria(), PageQuery.of(request.page(), request.size())));
+  }
+
+  @Operation(summary = "매물 목록 일부", description = "본문 검색 조건으로 현재 쪽과 다음 쪽 여부를 조회한다.")
+  @PostMapping("/slice")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ResponseEntity<PropertyListSliceResponse> slice(
+      @Valid @RequestBody SearchRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(
+            queryService.slice(
+                principal, request.criteria(), PageQuery.of(request.page(), request.size())));
+  }
+
+  public record PropertyCountRequest(
+      @NotNull PropertyListRequest criteria,
+      @Schema(description = "검색·필터 결과를 이 수까지만 센다. 없으면 정확한 전체 건수를 센다. 검색어와 필터가 없으면 항상 정확하게 센다.")
+          @Min(1) @Max(BoundedCount.MAX_LIMIT) Integer limit) {}
+
+  public record PropertyCountResponse(
+      @Schema(description = "일치 건수. capped이면 limit과 같고 실제 일치 건수는 이보다 많다.") long totalElements,
+      @Schema(description = "limit을 보낸 요청에서 일치 건수가 limit을 넘었는지 여부") boolean capped,
+      @Schema(description = "이 건수를 실제로 센 시각. 같은 조건의 정확 건수를 다시 쓴 경우 처음 계산한 시각이다")
+          OffsetDateTime countedAt) {}
+
+  @Operation(
+      summary = "매물 검색 전체 건수",
+      description =
+          "limit이 없으면 정확한 전체 건수를 조회한다. limit이 있으면 그 수를 넘는지까지만 세어 capped로 알려 준다."
+              + " 검색·필터가 있는 정확 건수는 같은 사무소의 같은 조건을 한 번만 계산하고 결과를 최대 30초 다시 쓰며,"
+              + " 다시 쓴 결과의 countedAt은 처음 계산한 시각이다."
+              + " 사무소마다 한 번에 한 조건만 계산하며 자리가 없으면 Retry-After와 함께 429로 응답한다.")
+  @PostMapping("/count")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ResponseEntity<PropertyCountResponse> count(
+      @Valid @RequestBody PropertyCountRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    BoundedCount count = countService.count(principal, request.criteria(), request.limit());
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(
+            new PropertyCountResponse(
+                count.total(), count.capped(), TimeRules.toDisplayOffset(count.countedAt())));
   }
 
   @Operation(

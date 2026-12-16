@@ -32,7 +32,8 @@ public class CustomerReferenceService {
 
   public CustomerSummary resolveFinal(Long officeId, Long customerId) {
     guard.find(officeId, customerId);
-    Customer finalCustomer = guard.find(officeId, readRepository.finalCustomerId(customerId));
+    Customer finalCustomer =
+        guard.find(officeId, readRepository.finalCustomerId(officeId, customerId));
     return new CustomerSummary(
         finalCustomer.getId(), finalCustomer.getName(), finalCustomer.isArchived());
   }

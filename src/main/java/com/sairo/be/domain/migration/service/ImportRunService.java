@@ -11,6 +11,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.LogMasking;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -105,7 +106,11 @@ public class ImportRunService {
       }
       transactions.finish(batchId);
     } catch (RuntimeException e) {
-      log.error("데이터 이전 실행이 중단됐습니다. batchId={}", batchId, e);
+      log.error(
+          "데이터 이전 실행이 중단됐습니다. batchId={} failureType={} sqlState={}",
+          batchId,
+          e.getClass().getSimpleName(),
+          LogMasking.sqlState(e));
       transactions.markFailed(batchId);
     }
   }
@@ -142,7 +147,12 @@ public class ImportRunService {
       }
       transactions.recordFailure(batch, row.rowNumber(), truncate(describe(e)), resultRecorded);
     } catch (RuntimeException e) {
-      log.warn("데이터 이전 줄 처리에 실패했습니다. batchId={}, row={}", batch.getId(), row.rowNumber(), e);
+      log.warn(
+          "데이터 이전 줄 처리에 실패했습니다. batchId={} row={} failureType={} sqlState={}",
+          batch.getId(),
+          row.rowNumber(),
+          e.getClass().getSimpleName(),
+          LogMasking.sqlState(e));
       transactions.recordFailure(
           batch, row.rowNumber(), "SAVE_ERROR: 저장 중 오류가 발생했습니다.", resultRecorded);
     }

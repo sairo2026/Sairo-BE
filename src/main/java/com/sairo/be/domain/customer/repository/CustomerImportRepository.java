@@ -43,18 +43,25 @@ public class CustomerImportRepository {
     }
     return jdbcClient
         .sql(
-            "SELECT ranked.id, ranked.name_key, ranked.phone_digits, ranked.secondary_digits FROM"
-                + " (SELECT c.id, lower(regexp_replace(c.name, '\\s+', '', 'g')) AS name_key,"
-                + " regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g') AS phone_digits,"
-                + " regexp_replace(coalesce(c.secondary_phone, ''), '\\D', '', 'g') AS"
-                + " secondary_digits, row_number() OVER (PARTITION BY lower(regexp_replace(c.name,"
-                + " '\\s+', '', 'g')) ORDER BY c.id) AS name_rank FROM customer c WHERE"
-                + " c.office_id = :officeId AND c.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM"
-                + " customer_merge_log l WHERE l.merged_customer_id = c.id) AND"
-                + " lower(regexp_replace(c.name, '\\s+', '', 'g')) IN (:names)) ranked WHERE"
-                + " ranked.name_rank <= :perNameLimit ORDER BY ranked.id")
+            """
+            SELECT matched.id, wanted.name_key,
+                   regexp_replace(coalesce(matched.phone, ''), '\\D', '', 'g'),
+                   regexp_replace(coalesce(matched.secondary_phone, ''), '\\D', '', 'g')
+            FROM (SELECT DISTINCT unnest(CAST(:names AS text[])) AS name_key) wanted
+            CROSS JOIN LATERAL (
+                SELECT c.id, c.phone, c.secondary_phone
+                FROM customer c
+                WHERE c.office_id = :officeId AND c.deleted_at IS NULL
+                  AND lower(regexp_replace(c.name, '\\s+', '', 'g')) = wanted.name_key
+                  AND NOT EXISTS (
+                      SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id)
+                ORDER BY c.id + 0
+                LIMIT :perNameLimit
+            ) matched
+            ORDER BY matched.id
+            """)
         .param("officeId", officeId)
-        .param("names", normalizedNames)
+        .param("names", normalizedNames.toArray(String[]::new))
         .param("perNameLimit", perNameLimit)
         .query(
             (rs, rowNum) ->
@@ -104,14 +111,18 @@ public class CustomerImportRepository {
         jdbcClient
             .sql(
                 "WITH RECURSIVE up(start_id, current_id) AS (SELECT l.merged_customer_id,"
-                    + " l.primary_customer_id FROM customer_merge_log l WHERE"
-                    + " l.merged_customer_id IN (:ids) UNION ALL SELECT up.start_id,"
+                    + " l.primary_customer_id FROM customer_merge_log l JOIN customer p ON p.id ="
+                    + " l.primary_customer_id AND p.office_id = :officeId WHERE"
+                    + " l.merged_customer_id IN (:ids) UNION SELECT up.start_id,"
                     + " l.primary_customer_id FROM up JOIN customer_merge_log l ON"
-                    + " l.merged_customer_id = up.current_id) SELECT up.start_id,"
+                    + " l.merged_customer_id = up.current_id JOIN customer p ON p.id ="
+                    + " l.primary_customer_id AND p.office_id = :officeId) SELECT up.start_id,"
                     + " up.current_id, r.deleted_at IS NOT NULL FROM up JOIN customer r ON r.id ="
-                    + " up.current_id WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log p WHERE"
+                    + " up.current_id AND r.office_id = :officeId"
+                    + " WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log p WHERE"
                     + " p.merged_customer_id = up.current_id)")
             .param("ids", rows.stream().map(NamedRow::id).toList())
+            .param("officeId", officeId)
             .query((rs, rowNum) -> new MergeRoot(rs.getLong(1), rs.getLong(2), rs.getBoolean(3)))
             .list()) {
       rootOf.put(root.startId(), root);

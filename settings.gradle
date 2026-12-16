@@ -1,1 +1,22 @@
+pluginManagement {
+    repositories {
+        if (providers.environmentVariable('SAIRO_GRADLE_PLUGIN_CENTRAL_ALTERNATE').getOrElse('false') == 'true') {
+            maven {
+                name = 'MavenCentralPluginClasspathAlternate'
+                url = uri('https://repo1.maven.org/maven2/')
+                mavenContent {
+                    releasesOnly()
+                }
+                content {
+                    includeGroup('org.springframework.boot')
+                    includeGroup('org.springframework')
+                    includeGroup('org.apache.commons')
+                    includeGroup('com.diffplug.durian')
+                }
+            }
+        }
+        gradlePluginPortal()
+    }
+}
+
 rootProject.name = 'sairo-be'

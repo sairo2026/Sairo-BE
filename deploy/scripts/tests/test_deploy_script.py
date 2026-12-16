@@ -31,7 +31,9 @@ case "$1" in
       shift
     done
     echo "${secret}" >> "${STUB_DIR}/aws-secrets.log"
-    cat "${STUB_DIR}/secret-$(echo "${secret}" | tr '/' '_').json"
+    name=$(printf '%s' "${secret}" | tr '/' '_')
+    jq -c --arg name "${name}" 'if has($name) then .[$name] else error("missing test fixture") end' \
+      <<<"${STUB_SECRETS_JSON}"
     ;;
 esac
 """
@@ -243,14 +245,14 @@ class DeployScriptTests(unittest.TestCase):
             path = self.bin / name
             path.write_text(body, encoding="utf-8", newline="\n")
             path.chmod(0o755)
-        self.write_secret("sairo_db_app", DB_SECRET)
-        self.write_secret("sairo_db_migrator", DB_SECRET)
-        self.write_secret("sairo_be_app-secrets", APP_SECRETS)
+        self.secrets = {
+            "sairo_db_app": DB_SECRET,
+            "sairo_db_migrator": DB_SECRET,
+            "sairo_be_app-secrets": APP_SECRETS,
+        }
 
     def write_secret(self, name, value):
-        (self.stub / f"secret-{name}.json").write_text(
-            json.dumps(value), encoding="utf-8"
-        )
+        self.secrets[name] = value
 
     def set_healthy(self, *tags):
         (self.stub / "healthy-tags").write_text("\n".join(tags) + "\n", encoding="utf-8")
@@ -265,6 +267,7 @@ class DeployScriptTests(unittest.TestCase):
                 "SAIRO_NGINX_DIR": self.nginx_dir.as_posix(),
                 "SAIRO_MEMINFO_FILE": (self.stub / "meminfo").as_posix(),
                 "STUB_EXPECTED_IMAGE": f"{REPO}:{tag}",
+                "STUB_SECRETS_JSON": json.dumps(self.secrets),
             }
         )
         env.update(extra_env or {})
@@ -576,6 +579,58 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn(
             "enterprise quote acceptance requires the separated database runtimes", result.stderr
         )
+        self.assertNotIn("up -d api", self.docker_log())
+
+    def test_enterprise_lead_intake_defaults_to_closed(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED=false", self.read_env_lines()
+        )
+
+    def test_enterprise_lead_intake_rejects_invalid_or_unseparated_settings(self):
+        for value, expected in (
+            ("true", "enterpriseLeadIntakeEnabled must be a boolean"),
+            (True, "enterprise lead intake requires the separated database runtimes"),
+        ):
+            with self.subTest(value=value):
+                self.write_secret(
+                    "sairo_be_app-secrets", {**APP_SECRETS, "enterpriseLeadIntakeEnabled": value}
+                )
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
+
+    def test_startup_warmup_defaults_to_on(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_WARMUP_ENABLED=true", self.read_env_lines())
+
+    def test_startup_warmup_can_be_switched_off_from_the_secret(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, "startupWarmupEnabled": False})
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_WARMUP_ENABLED=false", self.read_env_lines())
+
+    def test_startup_warmup_switch_must_be_a_boolean(self):
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, "startupWarmupEnabled": "false"})
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("startupWarmupEnabled must be a boolean", result.stderr)
         self.assertNotIn("up -d api", self.docker_log())
 
     def test_toss_fields_are_delivered_to_app_env(self):
@@ -2393,6 +2448,63 @@ class DeployScriptTests(unittest.TestCase):
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
+    def assert_refused_while_the_database_keeps_v103(self, label, database="103"):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text(f"{label}\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text(f"{database}\n", encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("exceeds the target runtime coverage", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+
+    def test_v101_image_is_refused_while_the_database_keeps_v103(self):
+        self.assert_refused_while_the_database_keeps_v103("101")
+
+    def test_v93_image_is_refused_while_the_database_keeps_v103(self):
+        self.assert_refused_while_the_database_keeps_v103("93")
+
+    def test_v103_image_is_refused_while_the_database_keeps_v104(self):
+        self.assert_refused_while_the_database_keeps_v103("103", database="104")
+
+    def test_v103_fix_forward_image_redeploys_at_the_v103_floor(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("103\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("103\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("103\n", encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("minimum-runtime-schema"), "103")
+
+    def test_v101_image_redeploys_only_after_v103_is_reverted_and_the_floor_is_lowered(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("101\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("101\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("103\n", encoding="utf-8")
+
+        blocked = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("cannot serve the database runtime schema", blocked.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+
+        (self.deploy_dir / "minimum-runtime-schema").write_text("101\n", encoding="utf-8")
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("minimum-runtime-schema"), "101")
+
     def test_v70_first_deploy_from_a_v69_database_prepares_migrates_and_applies_grants(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
@@ -2834,7 +2946,7 @@ class DeployScriptTests(unittest.TestCase):
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
-    def test_v94_waits_for_guarded_member_and_operator_slots_before_migrating(self):
+    def test_upgrade_from_v93_waits_for_guarded_member_and_operator_slots_before_migrating(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
@@ -2857,6 +2969,39 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(deployed.returncode, 0, deployed.stderr)
         self.assertTrue((self.stub / "migrated").is_file())
         self.assertEqual(self.read("minimum-runtime-schema"), "94")
+
+    def test_upgrade_from_below_v93_into_later_schema_waits_for_guarded_slots(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("100\n", encoding="utf-8")
+        (self.stub / f"runtime-schema-{OLD_TAG}").write_text("80\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("80\n", encoding="utf-8")
+        (self.stub / "running-api").touch()
+
+        blocked = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+        self.assertEqual(blocked.returncode, 1, blocked.stderr)
+        self.assertIn("every existing API slot needs the terms 1.2 notice guard", blocked.stderr)
+        self.assertFalse((self.stub / "migrated").exists())
+
+    def test_every_later_upgrade_still_waits_for_guarded_slots(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("101\n", encoding="utf-8")
+        (self.stub / f"runtime-schema-{OLD_TAG}").write_text("100\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("100\n", encoding="utf-8")
+        (self.stub / "running-api").touch()
+        (self.stub / "running-api-ops").touch()
+        (self.stub / "terms-guard-stub-api-ops").touch()
+
+        blocked = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+        self.assertEqual(blocked.returncode, 1, blocked.stderr)
+        self.assertIn("every existing API slot needs the terms 1.2 notice guard", blocked.stderr)
+        self.assertFalse((self.stub / "migrated").exists())
+        self.assertFalse((self.deploy_dir / "minimum-runtime-schema").exists())
 
     def test_split_preflight_failure_stops_before_migration_and_keeps_app_env(self):
         for user in ("sairo_member_runtime", "sairo_operator_runtime", "user"):

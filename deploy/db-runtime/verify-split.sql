@@ -23,7 +23,7 @@ SELECT count(*) = 2
                OR has_table_privilege(r.oid, to_regclass(tables.name), 'UPDATE')
                    <> (r.rolname = 'sairo_member_runtime')
                OR has_table_privilege(r.oid, to_regclass(tables.name), 'DELETE')
-                   <> (r.rolname = 'sairo_member_runtime')
+                    <> (r.rolname = 'sairo_member_runtime')
                OR has_table_privilege(r.oid, to_regclass(tables.name), 'TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
            ))
        AND NOT EXISTS (
@@ -37,7 +37,8 @@ SELECT count(*) = 2
                OR has_table_privilege(r.oid, to_regclass(tables.name), 'UPDATE')
                    <> (r.rolname = 'sairo_member_runtime' OR tables.is_feedback)
                OR has_table_privilege(r.oid, to_regclass(tables.name), 'DELETE')
-                   <> (r.rolname = 'sairo_member_runtime')
+                    <> (r.rolname = 'sairo_member_runtime'
+                        AND to_regprocedure('public.sairo_purge_application_mail_feedback()') IS NULL)
                OR has_table_privilege(r.oid, to_regclass(tables.name), 'TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
            ))
        AND NOT EXISTS (

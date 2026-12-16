@@ -51,12 +51,16 @@ def phase_of(start, window):
 
 SCOPES = [
     ("대형 고객 검색", lambda k, s: k == "검색" and s == "고객 대형"),
+    ("대형 고객 검색 건수", lambda k, s: k == "검색 건수" and s == "고객 대형"),
     ("대형 매물 검색", lambda k, s: k == "검색" and s == "매물 대형"),
     ("대형 목록", lambda k, s: k == "목록" and s.endswith("대형")),
     ("전체 검색", lambda k, s: k == "검색"),
     ("전체 목록", lambda k, s: k == "목록"),
     ("홈", lambda k, s: k == "홈"),
+    ("계약 조회", lambda k, s: k == "계약"),
+    ("방문 조회", lambda k, s: k == "방문"),
     ("등록", lambda k, s: k == "등록"),
+    ("수정", lambda k, s: k == "수정"),
 ]
 
 

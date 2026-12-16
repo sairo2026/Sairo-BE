@@ -11,12 +11,18 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.RetentionClass;
+import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Source;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.request.RefundRequestCreateRequest;
 import com.sairo.be.domain.billing.entity.RefundReasonCode;
 import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Channel;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Decision;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determination;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingChargeService;
@@ -45,6 +51,8 @@ import com.sairo.be.domain.billing.service.RefundProcessingService.ReviewCommand
 import com.sairo.be.domain.billing.service.RefundRequestService;
 import com.sairo.be.domain.billing.service.RefundSubscriptionEndService;
 import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
+import com.sairo.be.domain.billing.service.WithdrawalOriginalService;
+import com.sairo.be.domain.billing.service.WithdrawalOriginalService.Registration;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.service.OfficeClosureMembershipService;
@@ -101,6 +109,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -108,6 +117,11 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @IntegrationTest
+@TestPropertySource(
+    properties = {
+      "sairo.billing.withdrawal-originals.enabled=true",
+      "sairo.billing.withdrawal-originals.synthetic-schedules=true"
+    })
 @Import(LaunchPaidPromotionIntegrationTest.OffsetClockConfig.class)
 class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
@@ -174,6 +188,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private SubscriptionRepository subscriptionRepository;
   @Autowired private JdbcClient jdbcClient;
   @Autowired private TransactionTemplate transactionTemplate;
+  @Autowired private WithdrawalOriginalService withdrawalOriginals;
   @Autowired private AdvisoryLock advisoryLock;
   @Autowired private OfficeClosureMembershipService closureMemberships;
   @Autowired private TermsCatalogService termsCatalog;
@@ -210,9 +225,12 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         userId);
   }
 
+  private BillingFixtures refundOperators;
+
   @BeforeEach
   void resetGateway() {
     paymentGateway.reset();
+    refundOperators = new BillingFixtures(jdbcTemplate);
   }
 
   @AfterEach
@@ -2138,8 +2156,77 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   private void approveRefund(long refundId, Long eventId, Long amount) {
     refundProcessing.review(
         refundId,
-        new BillingFixtures(jdbcTemplate).creatorOperator(),
+        refundOperators.creatorOperator(),
         new ReviewCommand(true, null, eventId, amount));
+  }
+
+  private long recordWithdrawalEvidence(
+      long refundId, Decision decision, long unprovided, long provided) {
+    long preparer = refundOperators.approverOperator();
+    long reviewer = refundOperators.creatorOperator();
+    var repository = new LegalWithdrawalRepository(jdbcClient);
+    transactionTemplate.executeWithoutResult(
+        status -> {
+          var refund = refundProcessing.lockLegalWithdrawalForReview(refundId);
+          Instant receivedAt = refund.getRequestedAt();
+          Instant written = receivedAt.minus(1, ChronoUnit.DAYS);
+          var effective = com.sairo.be.global.support.TimeRules.displayDate(written);
+          repository.assign(refundId, preparer, receivedAt);
+          var receipt =
+              withdrawalOriginals.attach(
+                  refund,
+                  preparer,
+                  new Registration(
+                      Source.WRITTEN_EXTRACT,
+                      written,
+                      "Synthetic receipt extract",
+                      RetentionClass.TRANSACTION,
+                      null,
+                      null,
+                      true));
+          var analysis =
+              withdrawalOriginals.attach(
+                  refund,
+                  preparer,
+                  new Registration(
+                      Source.SERVICE_AMOUNT_SNAPSHOT,
+                      receivedAt,
+                      "Synthetic service calculation",
+                      RetentionClass.TRANSACTION,
+                      null,
+                      null,
+                      true));
+          var calendar =
+              withdrawalOriginals.attach(
+                  refund,
+                  preparer,
+                  new Registration(
+                      Source.APPROVED_CALENDAR_VERSION,
+                      written,
+                      "Synthetic calendar version",
+                      RetentionClass.TRANSACTION,
+                      null,
+                      null,
+                      true));
+          var determination =
+              new Determination(
+                  Channel.WRITTEN,
+                  effective,
+                  receipt.id(),
+                  decision,
+                  analysis.id(),
+                  effective.plusDays(5),
+                  calendar.id(),
+                  provided,
+                  unprovided);
+          repository.record(refundId, preparer, receivedAt, determination);
+          withdrawalOriginals.recordReview(
+              refundId,
+              repository.latest(refundId).orElseThrow(),
+              reviewer,
+              java.util.List.of(receipt.digest(), analysis.digest(), calendar.digest()));
+        });
+    return preparer;
   }
 
   private void executeRefund(long refundId) {
@@ -2185,6 +2272,10 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     long invoiceId = firstInvoiceId(office);
 
     long refundId = requestRefund(office, invoiceId, reason);
+    if (reason == RefundReasonCode.LEGAL_WITHDRAWAL) {
+      long invoiceAmount = count("SELECT amount FROM billing_invoice WHERE id = ?", invoiceId);
+      recordWithdrawalEvidence(refundId, Decision.FULL, invoiceAmount, 0);
+    }
     approveRefund(refundId, null, null);
     assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
     assertThat(closures(office)).isZero();
@@ -2450,6 +2541,38 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThatThrownBy(() -> approveRefund(refundId, null, 1000L))
         .isInstanceOf(BusinessException.class);
     assertThat(refundStatus(refundId)).isNotEqualTo("APPROVED");
+  }
+
+  @Test
+  void aVerifiedUnprovidedShareNeedsIndependentApprovalAndDoesNotEndTheFirstSubscription()
+      throws Exception {
+    Owner office = paidOffice();
+    long invoice = firstInvoiceId(office);
+    long refund = requestRefund(office, invoice, RefundReasonCode.LEGAL_WITHDRAWAL);
+    long paid = count("SELECT amount FROM billing_invoice WHERE id = ?", invoice);
+    long unprovided = paid / 2;
+    assertThatThrownBy(() -> approveRefund(refund, null, null))
+        .isInstanceOf(BusinessException.class);
+    long preparer =
+        recordWithdrawalEvidence(
+            refund, Decision.DIVISIBLE_UNPROVIDED, unprovided, paid - unprovided);
+    assertThatThrownBy(
+            () ->
+                refundProcessing.review(
+                    refund, preparer, new ReviewCommand(true, null, null, null)))
+        .isInstanceOf(BusinessException.class);
+    approveRefund(refund, null, null);
+    assertThat(count("SELECT refund_amount FROM refund_request WHERE id = ?", refund))
+        .isEqualTo(unprovided);
+    executeRefund(refund);
+    assertThat(refundStatus(refund)).isEqualTo("COMPLETED");
+    assertThat(
+            count(
+                "SELECT count(*) FROM refund_request WHERE id = ? AND pg_refund_id IS NOT NULL",
+                refund))
+        .isEqualTo(1);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(closures(office)).isZero();
   }
 
   @Test

@@ -1,11 +1,13 @@
 package com.sairo.be.global.support;
 
+import java.sql.SQLException;
 import java.util.regex.Pattern;
 
 public final class LogMasking {
 
   private static final String MASK = "***";
   private static final int TOKEN_VISIBLE = 4;
+  private static final Pattern SQL_STATE = Pattern.compile("[0-9A-Z]{5}");
   private static final Pattern EMAIL_PATTERN =
       Pattern.compile("([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*(@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})");
   private static final Pattern PHONE_PATTERN =
@@ -18,7 +20,24 @@ public final class LogMasking {
       Pattern.compile(
           "(?i)(/api/public/(?:[a-z-]+-visit-links|approver-property-links)/)[^/\\s?\"]+");
 
+  private static final Pattern JSON_LINK_TOKEN_PATTERN =
+      Pattern.compile(
+          "(?i)(\"(?:token|linkToken|previousToken)\"\\s*:\\s*\")(?:[^\"\\\\]|\\\\.)*+(\"|$)");
+
   private LogMasking() {}
+
+  public static String sqlState(Throwable failure) {
+    Throwable cause = failure;
+    for (int depth = 0; cause != null && depth < 32; depth++) {
+      if (cause instanceof SQLException sql
+          && sql.getSQLState() != null
+          && SQL_STATE.matcher(sql.getSQLState()).matches()) {
+        return sql.getSQLState();
+      }
+      cause = cause.getCause();
+    }
+    return "UNKNOWN";
+  }
 
   /**
    * 외부 입력을 로그 한 줄에 안전하게 넣도록 제어 문자, 줄 구분 문자, 방향 제어·제로폭 문자를 지우고 길이를 제한한다. 길이는 UTF-16 단위로 세되 서러게이트 쌍은
@@ -92,6 +111,7 @@ public final class LogMasking {
     String masked = EMAIL_PATTERN.matcher(text).replaceAll("$1" + MASK + "$2");
     masked = PHONE_PATTERN.matcher(masked).replaceAll(MASK + "$1");
     masked = LINK_PATH_TOKEN_PATTERN.matcher(masked).replaceAll("$1" + MASK);
+    masked = JSON_LINK_TOKEN_PATTERN.matcher(masked).replaceAll("$1" + MASK + "$2");
     return SECRET_PARAMETER_PATTERN.matcher(masked).replaceAll("$1=" + MASK);
   }
 }

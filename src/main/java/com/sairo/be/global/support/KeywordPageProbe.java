@@ -10,9 +10,19 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 public record KeywordPageProbe(long total, List<Long> ids) {
 
   /** 이 트랜잭션 안의 조회가 범용 계획 대신 매번 값에 맞는 계획을 쓰도록 한다. */
+  public static final long EXACT_COUNT_TIMEOUT_MILLIS = 15_000;
+
   public static void useCustomPlans(JdbcClient jdbcClient) {
     jdbcClient
         .sql("SELECT set_config('plan_cache_mode', 'force_custom_plan', true)")
+        .query()
+        .singleValue();
+  }
+
+  public static void limitExactCount(JdbcClient jdbcClient) {
+    jdbcClient
+        .sql("SELECT set_config('statement_timeout', :timeout, true)")
+        .param("timeout", EXACT_COUNT_TIMEOUT_MILLIS + "ms")
         .query()
         .singleValue();
   }

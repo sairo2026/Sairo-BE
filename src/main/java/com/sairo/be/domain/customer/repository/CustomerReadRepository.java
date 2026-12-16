@@ -29,25 +29,33 @@ public class CustomerReadRepository {
           + " l.primary_customer_id WHERE r.office_id = :officeId AND NOT EXISTS (SELECT 1 FROM"
           + " customer_merge_log p WHERE p.merged_customer_id = l.primary_customer_id) UNION ALL"
           + " SELECT cl.root_id, l.merged_customer_id FROM closure cl JOIN customer_merge_log l ON"
-          + " l.primary_customer_id = cl.member_id) ";
+          + " l.primary_customer_id = cl.member_id JOIN customer member ON member.id ="
+          + " l.merged_customer_id AND member.office_id = :officeId) ";
 
   private static final String CLOSURE_OF_IDS =
       "WITH RECURSIVE closure(root_id, member_id) AS (SELECT c.id, c.id FROM customer c WHERE"
           + " c.id IN (:ids) AND c.office_id = :officeId AND NOT EXISTS (SELECT 1 FROM"
           + " customer_merge_log l WHERE l.merged_customer_id = c.id) UNION ALL SELECT"
           + " cl.root_id, l.merged_customer_id FROM closure cl JOIN customer_merge_log l ON"
-          + " l.primary_customer_id = cl.member_id) ";
+          + " l.primary_customer_id = cl.member_id JOIN customer member ON member.id ="
+          + " l.merged_customer_id AND member.office_id = :officeId) ";
 
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
 
   private static final String MERGED_ROLE_ROOTS =
-      ", merged_role_roots AS MATERIALIZED (SELECT DISTINCT cl.root_id FROM closure cl WHERE"
-          + " cl.member_id <> cl.root_id AND (EXISTS (SELECT 1 FROM customer_demand_condition d"
-          + " WHERE d.customer_id = cl.member_id) OR EXISTS (SELECT 1 FROM property_owner_occupant"
-          + " oo WHERE oo.customer_id = cl.member_id AND oo.role IN ('OWNER', 'OCCUPANT')))) ";
+      ", merged_role_roots AS MATERIALIZED (SELECT DISTINCT cl.root_id FROM closure cl JOIN"
+          + " customer rm ON rm.id = cl.member_id WHERE cl.member_id <> cl.root_id AND"
+          + " rm.has_role_relation), office_merged AS MATERIALIZED (SELECT l.merged_customer_id"
+          + " FROM customer_merge_log l JOIN customer mc ON mc.id = l.merged_customer_id WHERE"
+          + " mc.office_id = :officeId) ";
 
   private final JdbcClient jdbcClient;
+  private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
+  private static final long NARROW_OTHER_LIMIT = 20_000;
+  private static final String NARROW_OTHER = "narrowOther";
+
   private final long materializedPageLimit;
+  private final long narrowOtherLimit;
 
   @Autowired
   public CustomerReadRepository(JdbcClient jdbcClient) {
@@ -55,15 +63,25 @@ public class CustomerReadRepository {
   }
 
   CustomerReadRepository(JdbcClient jdbcClient, long materializedPageLimit) {
+    this(jdbcClient, materializedPageLimit, NARROW_OTHER_LIMIT);
+  }
+
+  CustomerReadRepository(JdbcClient jdbcClient, long materializedPageLimit, long narrowOtherLimit) {
     this.jdbcClient = jdbcClient;
     this.materializedPageLimit = materializedPageLimit;
+    this.narrowOtherLimit = narrowOtherLimit;
+  }
+
+  private static boolean otherRole(ListFilter filter) {
+    String role = filter.role();
+    return role != null
+        && !role.equals("DEMAND")
+        && !role.equals("OWNER")
+        && !role.equals("OCCUPANT");
   }
 
   private static String closureWith(ListFilter filter) {
-    String role = filter.role();
-    boolean otherRole =
-        role != null && !role.equals("DEMAND") && !role.equals("OWNER") && !role.equals("OCCUPANT");
-    return otherRole ? MERGE_CLOSURE + MERGED_ROLE_ROOTS : MERGE_CLOSURE;
+    return otherRole(filter) ? MERGE_CLOSURE + MERGED_ROLE_ROOTS : MERGE_CLOSURE;
   }
 
   public record ListFilter(String keyword, String role, boolean archived, ListSort sort) {}
@@ -160,24 +178,27 @@ public class CustomerReadRepository {
       Long salePrice,
       Long monthlyRentAmount) {}
 
-  public long finalCustomerId(long customerId) {
-    long current = customerId;
-    for (int depth = 0; depth < 1000; depth++) {
-      Long next =
-          jdbcClient
-              .sql(
-                  "SELECT primary_customer_id FROM customer_merge_log WHERE merged_customer_id ="
-                      + " :id")
-              .param("id", current)
-              .query(Long.class)
-              .optional()
-              .orElse(null);
-      if (next == null) {
-        return current;
-      }
-      current = next;
-    }
-    throw new IllegalStateException("병합 이력이 순환합니다.");
+  public long finalCustomerId(long officeId, long customerId) {
+    return jdbcClient
+        .sql(
+            """
+            WITH RECURSIVE chain(id) AS (
+                SELECT c.id FROM customer c WHERE c.id = :id AND c.office_id = :officeId
+                UNION
+                SELECT target.id FROM chain
+                JOIN customer_merge_log edge ON edge.merged_customer_id = chain.id
+                JOIN customer target ON target.id = edge.primary_customer_id
+                    AND target.office_id = :officeId
+            )
+            SELECT id FROM chain
+            WHERE NOT EXISTS (
+                SELECT 1 FROM customer_merge_log edge WHERE edge.merged_customer_id = chain.id)
+            """)
+        .param("officeId", officeId)
+        .param("id", customerId)
+        .query(Long.class)
+        .optional()
+        .orElseThrow(() -> new IllegalStateException("사무소 내 최종 병합 고객을 확인할 수 없습니다."));
   }
 
   public boolean isMerged(long customerId) {
@@ -189,12 +210,21 @@ public class CustomerReadRepository {
             .single());
   }
 
-  public List<Long> mergedSet(long finalCustomerId) {
+  public List<Long> mergedSet(long officeId, long finalCustomerId) {
     return jdbcClient
         .sql(
-            "WITH RECURSIVE s(id) AS (SELECT CAST(:id AS bigint) UNION ALL SELECT"
-                + " l.merged_customer_id FROM customer_merge_log l JOIN s ON l.primary_customer_id"
-                + " = s.id) SELECT id FROM s ORDER BY id")
+            """
+            WITH RECURSIVE members(id) AS (
+                SELECT c.id FROM customer c WHERE c.id = :id AND c.office_id = :officeId
+                UNION
+                SELECT child.id FROM members
+                JOIN customer_merge_log edge ON edge.primary_customer_id = members.id
+                JOIN customer child ON child.id = edge.merged_customer_id
+                    AND child.office_id = :officeId
+            )
+            SELECT id FROM members ORDER BY id
+            """)
+        .param("officeId", officeId)
         .param("id", finalCustomerId)
         .query(Long.class)
         .list();
@@ -224,16 +254,69 @@ public class CustomerReadRepository {
 
   public record CustomerPage(List<ListRow> rows, long total) {}
 
-  public void useCustomPlans() {
-    KeywordPageProbe.useCustomPlans(jdbcClient);
-  }
-
-  public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+  public List<ListRow> findOtherRoleKeywordSlice(
+      long officeId, ListFilter filter, int limit, long offset) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("limit", limit);
     params.put("offset", offset);
-    params.put("probe", materializedPageLimit + 1);
+    String order =
+        filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
+    String matches =
+        keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
+    // OTHER는 정렬 인덱스를 따라가면 일치와 관계 제외 조건을 모두 통과할 때까지 넓게 읽을 수 있다.
+    return jdbcClient
+        .sql(
+            closureWith(filter)
+                + ", page AS MATERIALIZED (SELECT c.id FROM ("
+                + matches
+                + ") c ORDER BY "
+                + order
+                + " LIMIT :limit OFFSET :offset) SELECT c.id, c.office_id, c.name,"
+                + " c.is_corporation, c.phone, c.deleted_at, c.created_at, c.updated_at, c.version"
+                + " FROM page JOIN customer c ON c.id = page.id WHERE c.office_id = :officeId ORDER"
+                + " BY "
+                + order)
+        .params(params)
+        .query((rs, rowNum) -> mapListRow(rs))
+        .list();
+  }
+
+  public void useCustomPlans() {
+    KeywordPageProbe.useCustomPlans(jdbcClient);
+  }
+
+  public void limitExactCount() {
+    KeywordPageProbe.limitExactCount(jdbcClient);
+  }
+
+  public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+    return keywordPage(officeId, filter, limit, offset, materializedPageLimit, true);
+  }
+
+  public List<ListRow> findKeywordSlice(long officeId, ListFilter filter, int limit, long offset) {
+    return keywordPage(
+            officeId,
+            filter,
+            limit,
+            offset,
+            Math.min(materializedPageLimit, SLICE_MATERIALIZED_LIMIT),
+            false)
+        .rows();
+  }
+
+  private CustomerPage keywordPage(
+      long officeId,
+      ListFilter filter,
+      int limit,
+      long offset,
+      long materializedLimit,
+      boolean exactTotal) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("officeId", officeId);
+    params.put("limit", limit);
+    params.put("offset", offset);
+    params.put("probe", materializedLimit + 1);
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
     String branches =
@@ -254,20 +337,12 @@ public class CustomerReadRepository {
             .single();
     long total = probe.total();
     List<Long> ids = probe.ids();
-    if (total > materializedPageLimit) {
-      Long counted =
-          jdbcClient
-              .sql(
-                  closureWith(filter)
-                      + "SELECT count(*) FROM ("
-                      + keywordBranches(filter, params, "c.id")
-                      + ") hits")
-              .params(params)
-              .query(Long.class)
-              .single();
-      total = counted == null ? 0 : counted;
-      if (total == 0 || offset >= total) {
-        return new CustomerPage(List.of(), total);
+    if (total > materializedLimit) {
+      if (exactTotal) {
+        total = countKeywordRows(filter, params);
+        if (total == 0 || offset >= total) {
+          return new CustomerPage(List.of(), total);
+        }
       }
       ids =
           jdbcClient
@@ -314,10 +389,53 @@ public class CustomerReadRepository {
 
   public long countList(long officeId, ListFilter filter) {
     Map<String, Object> params = new HashMap<>();
+    if (filter.keyword() != null) {
+      params.put("officeId", officeId);
+      return countKeywordRows(filter, params);
+    }
     String where = listWhere(officeId, filter, params);
     Long count =
         jdbcClient
             .sql(closureWith(filter) + "SELECT count(*) FROM customer c" + where)
+            .params(params)
+            .query(Long.class)
+            .single();
+    return count == null ? 0 : count;
+  }
+
+  public long countListBounded(long officeId, ListFilter filter, long limit) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("officeId", officeId);
+    params.put("countProbe", limit + 1);
+    String hits =
+        filter.keyword() == null
+            ? "SELECT c.id FROM customer c" + listWhere(officeId, filter, params)
+            : directBranch(filter, params, "c.id")
+                + " UNION ALL "
+                + mergedBranch(filter, params, "c.id");
+    Long count =
+        jdbcClient
+            .sql(
+                closureWith(filter)
+                    + "SELECT count(*) FROM ("
+                    + hits
+                    + " LIMIT :countProbe) bounded_hits")
+            .params(params)
+            .query(Long.class)
+            .single();
+    return count == null ? 0 : count;
+  }
+
+  private long countKeywordRows(ListFilter filter, Map<String, Object> params) {
+    Long count =
+        jdbcClient
+            .sql(
+                closureWith(filter)
+                    + "SELECT (SELECT count(*) FROM ("
+                    + directBranch(filter, params, "c.id")
+                    + ") direct_hits) + (SELECT count(*) FROM ("
+                    + mergedBranch(filter, params, "c.id")
+                    + ") merged_hits)")
             .params(params)
             .query(Long.class)
             .single();
@@ -337,40 +455,77 @@ public class CustomerReadRepository {
       where.append(" OR c.id IN (").append(mergedMemberRoots(filter, params)).append("))");
     }
     if (filter.role() != null) {
-      where.append(roleClause(filter.role()));
+      where.append(roleClause(filter.role(), filter.keyword() != null));
     }
     return where.toString();
   }
 
   private String baseWhere(ListFilter filter) {
-    return " WHERE c.office_id = :officeId AND NOT EXISTS (SELECT 1 FROM customer_merge_log l"
-        + " WHERE l.merged_customer_id = c.id)"
+    String notMerged =
+        otherRole(filter)
+            ? " AND c.id NOT IN (SELECT merged_customer_id FROM office_merged)"
+            : " AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id ="
+                + " c.id)";
+    return " WHERE c.office_id = :officeId"
+        + notMerged
         + (filter.archived() ? " AND c.deleted_at IS NOT NULL" : " AND c.deleted_at IS NULL");
   }
 
   private String keywordBranches(ListFilter filter, Map<String, Object> params, String columns) {
-    String base = baseWhere(filter);
-    String direct = directKeyword(filter, params, "c", true);
-    String scanned = directKeyword(filter, params, "c", false);
-    String role = filter.role() == null ? "" : roleClause(filter.role());
+    return directBranch(filter, params, columns)
+        + " UNION ALL "
+        + mergedBranch(filter, params, columns);
+  }
+
+  private String directBranch(ListFilter filter, Map<String, Object> params, String columns) {
+    boolean narrow = narrowOther(filter, params);
     return "SELECT "
         + columns
         + " FROM customer c"
-        + base
+        + baseWhere(filter)
         + " AND ("
-        + direct
+        + directKeyword(filter, params, "c", !narrow)
         + ")"
-        + role
-        + " UNION ALL SELECT "
+        + (narrow ? roleClause(filter.role(), false) : roleOf(filter));
+  }
+
+  private boolean narrowOther(ListFilter filter, Map<String, Object> params) {
+    if (!otherRole(filter) || filter.keyword() == null || filter.archived()) {
+      return false;
+    }
+    if (params.get(NARROW_OTHER) instanceof Boolean known) {
+      return known;
+    }
+    Long withoutRelation =
+        jdbcClient
+            .sql(
+                "SELECT count(*) FROM (SELECT 1 FROM customer c WHERE c.office_id = :officeId AND"
+                    + " NOT c.has_role_relation AND c.deleted_at IS NULL LIMIT :probe)"
+                    + " without_relation")
+            .param("officeId", params.get("officeId"))
+            .param("probe", narrowOtherLimit + 1)
+            .query(Long.class)
+            .single();
+    boolean narrow = withoutRelation != null && withoutRelation <= narrowOtherLimit;
+    params.put(NARROW_OTHER, narrow);
+    return narrow;
+  }
+
+  private String mergedBranch(ListFilter filter, Map<String, Object> params, String columns) {
+    return "SELECT "
         + columns
         + " FROM customer c"
-        + base
+        + baseWhere(filter)
         + " AND ("
-        + scanned
+        + directKeyword(filter, params, "c", false)
         + ") IS NOT TRUE AND c.id IN ("
         + mergedMemberRoots(filter, params)
         + ")"
-        + role;
+        + roleOf(filter);
+  }
+
+  private static String roleOf(ListFilter filter) {
+    return filter.role() == null ? "" : roleClause(filter.role(), true);
   }
 
   private String mergedMemberRoots(ListFilter filter, Map<String, Object> params) {
@@ -403,14 +558,17 @@ public class CustomerReadRepository {
               + " OR regexp_replace(coalesce(%s.secondary_phone, ''), '\\D', '', 'g') LIKE"
               + " :kwDigits";
     }
-    String direct =
+    String text =
         "lower(%s.name) LIKE :kw ESCAPE '\\' OR lower(coalesce(%s.phone, '')) LIKE :kw ESCAPE"
-            + " '\\'"
-            + phoneClause;
+            + " '\\'";
+    String direct =
+        digits.length() == 1
+            ? phoneClause.substring(" OR ".length()) + " OR " + text
+            : text + phoneClause;
     return direct.replace("%s", alias);
   }
 
-  private static String roleClause(String role) {
+  private static String roleClause(String role, boolean keyword) {
     String demand =
         "c.id IN (SELECT d.customer_id FROM customer_demand_condition d JOIN customer dc ON dc.id ="
             + " d.customer_id WHERE dc.office_id = :officeId UNION ALL SELECT cl.root_id FROM"
@@ -421,14 +579,8 @@ public class CustomerReadRepository {
       case "OWNER" -> " AND " + indexedOwnerRole();
       case "OCCUPANT" -> " AND " + occupant;
       default ->
-          """
-           AND NOT EXISTS (
-               SELECT 1 FROM customer_demand_condition d WHERE d.customer_id = c.id)
-           AND NOT EXISTS (
-               SELECT 1 FROM property_owner_occupant oo WHERE oo.customer_id = c.id
-                 AND oo.role IN ('OWNER', 'OCCUPANT'))
-           AND c.id NOT IN (SELECT root_id FROM merged_role_roots)
-          """;
+          (keyword ? " AND c.has_role_relation IS NOT TRUE" : " AND NOT c.has_role_relation")
+              + " AND c.id NOT IN (SELECT root_id FROM merged_role_roots)";
     };
   }
 

@@ -96,22 +96,31 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
       if (cause instanceof SQLException sql
           && OBJECT_NOT_IN_PREREQUISITE_STATE.equals(sql.getSQLState())) {
-        // 불변 규칙 트리거도 같은 SQLSTATE를 쓴다. 사용자 상태 충돌이 아니라 앱 버그일 수 있어 어떤 규칙이 걸렸는지 서버 로그에 남긴다.
         log.warn(
-            "DB 규칙이 현재 상태를 이유로 거절했다. traceId={} reason={}",
+            "DB 규칙이 현재 상태를 이유로 거절했다. traceId={} sqlState={}",
             TraceIds.currentOrNew(),
-            LogMasking.sanitizeForLog(sql.getMessage(), 200));
+            OBJECT_NOT_IN_PREREQUISITE_STATE);
         return respond(ErrorCode.INVALID_TRANSITION);
       }
       cause = cause.getCause();
     }
-    return handleUnexpected(exception);
+    String traceId = TraceIds.currentOrNew();
+    log.error(
+        "DB 처리 실패. traceId={} failureType={} sqlState={}",
+        traceId,
+        exception.getClass().getSimpleName(),
+        LogMasking.sqlState(exception));
+    return internalError(traceId);
   }
 
   @ExceptionHandler(Exception.class)
   public ResponseEntity<ErrorResponse> handleUnexpected(Exception exception) {
     String traceId = TraceIds.currentOrNew();
     log.error("예상하지 못한 오류. traceId={}", traceId, exception);
+    return internalError(traceId);
+  }
+
+  private ResponseEntity<ErrorResponse> internalError(String traceId) {
     return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
         .body(
             ErrorResponse.of(
