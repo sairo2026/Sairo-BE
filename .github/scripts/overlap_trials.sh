@@ -355,7 +355,7 @@ SQL
   fi
   awk -F'|' '$2 ~ /^ (before|overlap|after) $/ && NF >= 11 {
     kind = $3; gsub(/ /, "", kind)
-    limit = (kind == "목록" || kind == "홈") ? 300 : 500
+    limit = (kind == "목록" || kind == "홈" || kind == "홈달력" || kind == "알림건수") ? 300 : 500
     if ($8 + 0 > limit || $9 + 0 > 1000 || $10 ~ /미달/) { print $0 " p95 기준 " limit "ms" }
   }' "$result/summary.md" > "$result/phase-misses.txt" 2>/dev/null || true
   if [[ -s "$result/phase-misses.txt" ]]; then
