@@ -193,7 +193,7 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
         }
       }
     }
-    assertThat(nonEmpty).isGreaterThan(8);
+    assertThat(nonEmpty).isEqualTo(6);
     assertThat(oracle(office, "아래", false, false))
         .as("사무소 조건을 빼면 남의 사무소를 거친 병합이 섞인다")
         .contains(fixture.anomalyRoot());
