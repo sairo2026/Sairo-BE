@@ -30,8 +30,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
@@ -43,6 +46,10 @@ public class ImportPreviewService {
   private static final int MAX_MATCHES_PER_ROW = 3;
   private static final long SNAPSHOT_TTL_NANOS = TimeUnit.SECONDS.toNanos(60);
   private static final int SNAPSHOT_LIMIT = 2;
+  private static final long COMPUTE_WAIT_SECONDS = 15;
+  private static final long RESULT_WAIT_SECONDS = 25;
+
+  private final Semaphore computeSlots = new Semaphore(1, true);
 
   private final LinkedHashMap<SnapshotKey, SnapshotEntry> snapshots = new LinkedHashMap<>();
 
@@ -95,17 +102,22 @@ public class ImportPreviewService {
           && (result.isCompletedExceptionally() || now - completedAt > SNAPSHOT_TTL_NANOS);
     }
 
-    Snapshot await() {
+    Snapshot await(long seconds) {
       try {
-        return result.join();
-      } catch (CompletionException e) {
+        return result.get(seconds, TimeUnit.SECONDS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new BusinessException(ErrorCode.RATE_LIMITED);
+      } catch (TimeoutException e) {
+        throw new BusinessException(ErrorCode.RATE_LIMITED);
+      } catch (ExecutionException e) {
         if (e.getCause() instanceof RuntimeException runtime) {
           throw runtime;
         }
         if (e.getCause() instanceof Error error) {
           throw error;
         }
-        throw e;
+        throw new IllegalStateException(e.getCause());
       }
     }
   }
@@ -190,23 +202,60 @@ public class ImportPreviewService {
     }
     if (computing) {
       try {
-        ImportLoadedData data = fileReader.load(batch, mapping);
-        List<Computed> resolved = resolveAll(officeId, batch, data);
-        entry.complete(new Snapshot(data, resolved, summaryOf(resolved)));
+        Snapshot snapshot = compute(officeId, batch, mapping);
+        SnapshotEntry computed = entry;
+        computed.complete(snapshot);
+        CompletableFuture.runAsync(
+            () -> forget(key, computed),
+            CompletableFuture.delayedExecutor(SNAPSHOT_TTL_NANOS, TimeUnit.NANOSECONDS));
+        return snapshot;
       } catch (RuntimeException | Error e) {
-        synchronized (snapshots) {
-          snapshots.remove(key, entry);
-        }
+        forget(key, entry);
         entry.fail(e);
         throw e;
       }
     }
-    return entry.await();
+    return entry.await(RESULT_WAIT_SECONDS);
+  }
+
+  private Snapshot compute(Long officeId, ImportBatch batch, ImportMappingVersion mapping) {
+    return withComputeSlot(
+        () -> {
+          ImportLoadedData data = fileReader.load(batch, mapping);
+          List<Computed> resolved = resolveAll(officeId, batch, data);
+          return new Snapshot(data, resolved, summaryOf(resolved));
+        });
+  }
+
+  private <T> T withComputeSlot(Supplier<T> work) {
+    boolean acquired;
+    try {
+      acquired = computeSlots.tryAcquire(COMPUTE_WAIT_SECONDS, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new BusinessException(ErrorCode.RATE_LIMITED);
+    }
+    if (!acquired) {
+      throw new BusinessException(ErrorCode.RATE_LIMITED);
+    }
+    try {
+      return work.get();
+    } finally {
+      computeSlots.release();
+    }
+  }
+
+  private void forget(SnapshotKey key, SnapshotEntry entry) {
+    synchronized (snapshots) {
+      snapshots.remove(key, entry);
+    }
   }
 
   public Summary summarize(Long officeId, ImportBatch batch, Long mappingVersionId) {
-    ImportLoadedData data = fileReader.loadWithMapping(batch, mappingVersionId);
-    return summaryOf(resolveAll(officeId, batch, data));
+    return withComputeSlot(
+        () ->
+            summaryOf(
+                resolveAll(officeId, batch, fileReader.loadWithMapping(batch, mappingVersionId))));
   }
 
   private List<Computed> resolveAll(Long officeId, ImportBatch batch, ImportLoadedData data) {
