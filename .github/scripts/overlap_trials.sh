@@ -222,7 +222,9 @@ for i in "${!ORDER[@]}"; do
 done
 
 cap_root=""
-if [[ "${CPU_CAP_PERCENT:-0}" =~ ^[1-9][0-9]*$ ]]; then
+if [[ "${CPU_CAP_PERCENT:-0}" =~ ^[1-9][0-9]*$ ]] && lscpu | grep -Eq 'EPYC 7763|8370C'; then
+  printf 'CPU 상한 %s%% 요청했으나 이미 느린 러너(%s)라 상한을 걸지 않음\n' "$CPU_CAP_PERCENT" "$(lscpu | sed -n 's/^Model name: *//p')" >> "$PUBLISH/environment.txt"
+elif [[ "${CPU_CAP_PERCENT:-0}" =~ ^[1-9][0-9]*$ ]]; then
   cap_root=/sys/fs/cgroup/perfcap
   sudo mkdir -p "$cap_root" || exit 1
   echo "$((CPU_CAP_PERCENT * 1000)) 100000" | sudo tee "$cap_root/cpu.max" >/dev/null || exit 1
@@ -325,7 +327,7 @@ SQL
     ) &
     pending_sampler=$!
   fi
-  if [[ "${PG_PREWARM:-false}" == "true" ]]; then
+  if [[ "${PG_PREWARM:-false}" == "true" || "$variant" == "p" ]]; then
     {
       psql -X -v ON_ERROR_STOP=1 -At -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pg_prewarm' >/dev/null
       psql -X -At -d "sairo_trial_${index}" -c "SELECT 'OS 캐시 적재 ' || count(*) || '개 관계, ' || sum(pg_prewarm(c.oid, 'read')) || '블록' FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'i', 'm', 't')"
