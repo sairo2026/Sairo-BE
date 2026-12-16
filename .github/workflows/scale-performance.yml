@@ -91,6 +91,11 @@ on:
         description: "측정 시도 동안 앱·시험 클라이언트·PostgreSQL·Redis가 함께 쓰는 CPU 상한(100 = 1코어, 0이면 제한 없음). 느린 러너 재현용"
         required: false
         default: "0"
+      pg_prewarm:
+        description: "각 시도 측정 직전에 시도 DB의 표·색인을 pg_prewarm으로 OS 캐시와 공유 버퍼에 올린다(DB 냉기 대조 실험용)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -258,6 +263,7 @@ jobs:
       PERF_COUNT_LIMIT: ${{ inputs.fe_paths && '10000' || '0' }}
       PERF_MIXED_PREVIEW_OFFICES: ${{ inputs.preview_offices || '0' }}
       CPU_CAP_PERCENT: ${{ inputs.cpu_cap_percent || '0' }}
+      PG_PREWARM: ${{ inputs.pg_prewarm }}
       SAIRO_COUNT_EXACT_CACHE_MS: '0'
       SPRING_FLYWAY_IGNOREMIGRATIONPATTERNS: '*:missing'
       IMPORT_ROWS: ${{ inputs.import_rows }}
