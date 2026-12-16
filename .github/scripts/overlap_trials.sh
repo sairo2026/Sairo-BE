@@ -133,13 +133,32 @@ probe_new_migrations() {
     printf '%s\n' "$((t1 - t0))" > "$RUNNER_TEMP/migration-probe-blocked.txt"
   ) &
   local reader=$!
+  local done_flag="$RUNNER_TEMP/migration-probe-done"
+  local -a writers=()
+  rm -f "$done_flag" "$RUNNER_TEMP"/migration-probe-write-*.txt
+  for table in customer contract; do
+    (
+      sleep 0.2
+      while [[ ! -f "$done_flag" ]]; do
+        t0="$(date +%s%3N)"
+        psql -X -q -d sairo_migration_probe -c "UPDATE public.$table SET updated_at = updated_at WHERE id = (SELECT min(id) FROM public.$table)" >/dev/null 2>&1
+        printf '%s\n' "$(( $(date +%s%3N) - t0 ))" >> "$RUNNER_TEMP/migration-probe-write-$table.txt"
+        sleep 0.1
+      done
+    ) &
+    writers+=("$!")
+  done
   if psql -X -v ON_ERROR_STOP=1 -1 -d sairo_migration_probe -f "$combined" > "$RUNNER_TEMP/migration-probe.log" 2>&1; then
     finished="$(date +%s%3N)"
-    wait "$reader" || true
+    touch "$done_flag"
+    wait "$reader" "${writers[@]}" || true
     blocked_ms="$(cat "$RUNNER_TEMP/migration-probe-blocked.txt" 2>/dev/null || echo '?')"
     {
       printf -- '- 전체 적용(한 트랜잭션, 첫 ALTER의 ACCESS EXCLUSIVE 유지 구간): %s ms\n' "$((finished - started))"
       printf -- '- 적용 시작 1초 뒤 시작한 customer 단건 읽기의 대기 포함 소요: %s ms\n' "$blocked_ms"
+      for table in customer contract; do
+        sort -n "$RUNNER_TEMP/migration-probe-write-$table.txt" 2>/dev/null | awk -v t="$table" '{ v[NR] = $1 } END { if (NR) printf "- 적용 중 0.1초 간격 %s 단건 수정 %d회, 최대 대기 포함 소요 %d ms, 중앙값 %d ms\n", t, NR, v[NR], v[int((NR + 1) / 2)]; else printf "- 적용 중 %s 단건 수정 표본 없음\n", t }'
+      done
       psql -X -At -d sairo_migration_probe -c "SELECT '- WAL 생성: ' || pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), '$lsn'))"
       psql -X -At -d sairo_migration_probe -c "SELECT '- 적용 후 customer 크기 ' || pg_size_pretty(pg_total_relation_size('public.customer')) || ', 관계 없음 ' || count(*) FILTER (WHERE NOT has_role_relation) || '행' FROM public.customer"
       printf '\n## 문장별 소요\n\n```\n'
@@ -147,7 +166,8 @@ probe_new_migrations() {
       printf '```\n'
     } >> "$out"
   else
-    wait "$reader" || true
+    touch "$done_flag"
+    wait "$reader" "${writers[@]}" || true
     { printf -- '- 적용 실패\n\n```\n'; tail -20 "$RUNNER_TEMP/migration-probe.log"; printf '```\n'; } >> "$out"
   fi
   psql -X -d postgres -c "DROP DATABASE sairo_migration_probe" >/dev/null || true
