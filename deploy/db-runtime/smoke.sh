@@ -291,7 +291,22 @@ if [[ $(migrator -c "
     [[ $(migrator < "$workdir/verify-v103.sql") == t ]]
     migrator < "$workdir/rollback-v103.sql"
     [[ $(migrator -c "SELECT to_regclass('public.ix_customer_office_visible_cover') IS NULL") == t ]]
-    { echo 'BEGIN;'; cat "$workdir/../../src/main/resources/db/migration/V103__cover_customer_office_keyword_scan.sql"; echo 'COMMIT;'; } | migrator
+    v103_sql="$workdir/../../src/main/resources/db/migration/V103__cover_customer_office_keyword_scan.sql"
+    v103_err=$(mktemp)
+    sql sairo_member_runtime isolated-member -c \
+        "BEGIN; LOCK TABLE public.customer IN ROW EXCLUSIVE MODE; SELECT pg_sleep(8); COMMIT;" >/dev/null &
+    v103_holder=$!
+    sleep 2
+    if { echo 'BEGIN;'; cat "$v103_sql"; echo 'COMMIT;'; } | migrator 2>"$v103_err"; then
+        echo "V103 must stop at its lock timeout while a customer writer holds the table" >&2
+        exit 1
+    fi
+    grep -q 'lock timeout' "$v103_err"
+    wait "$v103_holder"
+    rm -f "$v103_err"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_customer_office_visible_cover') IS NULL") == t ]]
+    echo "LOCK_PASS V103 stops at its 3s lock timeout behind a customer writer and leaves no index"
+    { echo 'BEGIN;'; cat "$v103_sql"; echo 'COMMIT;'; } | migrator
     [[ $(migrator < "$workdir/verify-v103.sql") == t ]]
     echo "ROLLBACK_PASS V103 rollback drops only the cover index and reapplying restores it"
 else

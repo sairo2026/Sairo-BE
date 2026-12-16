@@ -2422,6 +2422,46 @@ class DeployScriptTests(unittest.TestCase):
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
+    def assert_refused_while_the_database_keeps_v103(self, label):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text(f"{label}\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("103\n", encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("exceeds the target runtime coverage", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+
+    def test_v101_image_is_refused_while_the_database_keeps_v103(self):
+        self.assert_refused_while_the_database_keeps_v103("101")
+
+    def test_v93_image_is_refused_while_the_database_keeps_v103(self):
+        self.assert_refused_while_the_database_keeps_v103("93")
+
+    def test_v101_image_redeploys_only_after_v103_is_reverted_and_the_floor_is_lowered(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("101\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("101\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("103\n", encoding="utf-8")
+
+        blocked = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("cannot serve the database runtime schema", blocked.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+
+        (self.deploy_dir / "minimum-runtime-schema").write_text("101\n", encoding="utf-8")
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("minimum-runtime-schema"), "101")
+
     def test_v70_first_deploy_from_a_v69_database_prepares_migrates_and_applies_grants(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
