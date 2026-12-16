@@ -623,6 +623,9 @@ class ScalePerformanceTest {
     double p95 = percentile(samples, 0.95);
     double limit = api.category().equals("AGGREGATE") ? AGGREGATE_P95_LIMIT_MS : LIST_P95_LIMIT_MS;
     String verdict = errors > 0 ? "오류" : p95 <= limit ? "통과" : "초과";
+    if (errors > 0) {
+      failures++;
+    }
     double sqlPerRequest = (double) scenario.statementCount() / samples.size();
     PerfReport.line(
         String.format(
@@ -654,6 +657,9 @@ class ScalePerformanceTest {
     MvcResult result = mockMvc.perform(request).andReturn();
     double elapsed = (System.nanoTime() - start) / 1_000_000.0;
     int errors = result.getResponse().getStatus() == 200 ? 0 : 1;
+    if (errors > 0) {
+      failures++;
+    }
     PerfReport.line(String.format("| %s | 1 | %.1f | 첫 요청, 오류 %d |", name, elapsed, errors));
     PerfReport.csv(
         String.format("%s,1,%.1f,%.1f,%.1f,0.0,%d", name, elapsed, elapsed, elapsed, errors));
@@ -697,6 +703,7 @@ class ScalePerformanceTest {
   private void measureRolledBackWrite(
       String name, List<Long> ids, String sql, java.util.function.Function<Long, Object[]> args) {
     if (ids.isEmpty()) {
+      failures++;
       PerfReport.line("> `" + name + "` 대상 행 없음");
       return;
     }
@@ -745,6 +752,9 @@ class ScalePerformanceTest {
               }
               return null;
             });
+    if (errors[0] > 0) {
+      failures++;
+    }
     if (samples.isEmpty()) {
       PerfReport.line("> `" + name + "` 모든 갱신 실패 " + errors[0] + "건");
       PerfReport.csv(String.format("%s,0,NaN,NaN,NaN,0,%d", name, errors[0]));
@@ -1640,6 +1650,18 @@ class ScalePerformanceTest {
                       })
                   .toList();
           if (group.isEmpty()) {
+            if (!phase.equals("before") && mixedKindExpected(kind)) {
+              passed = false;
+              PerfReport.line(
+                  String.format(
+                      "| %s | %s | %s | 0 | 0 | - | - | - | 표본 없음 미달 |", phase, kind, scope));
+              json.append(first ? "" : ",\n")
+                  .append(
+                      String.format(
+                          "{\"phase\":\"%s\",\"kind\":\"%s\",\"scope\":\"%s\",\"requests\":0}",
+                          phase, kind, scope));
+              first = false;
+            }
             continue;
           }
           long failed = group.stream().filter(s -> !mixedSucceeded(s)).count();
