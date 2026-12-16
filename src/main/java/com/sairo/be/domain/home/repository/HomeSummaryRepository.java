@@ -66,16 +66,24 @@ public class HomeSummaryRepository {
   public List<VisitRow> scheduledVisits(Long officeId, Long manager, Instant from, Instant to) {
     return jdbcClient
         .sql(
-            "SELECT si.id, si.coordination_id, si.scheduled_start_at, p.address, p.name AS"
-                + " property_name, c.name AS customer_name FROM visit_schedule_item si JOIN"
-                + " visit_coordination vc ON vc.id = si.coordination_id JOIN"
-                + " visit_candidate_property vcp ON vcp.id = si.candidate_property_id LEFT JOIN"
-                + " property p ON p.id = vcp.property_id AND p.office_id = si.office_id JOIN"
-                + " customer c ON c.id = vc.customer_id AND c.office_id = si.office_id WHERE"
-                + " si.office_id = :office AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'"
-                + " AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
+            "WITH s AS MATERIALIZED (SELECT si.id, si.coordination_id, si.candidate_property_id,"
+                + " si.scheduled_start_at FROM visit_schedule_item si WHERE si.office_id = :office"
+                + " AND si.result = 'SCHEDULED' AND si.scheduled_start_at >= :from AND"
+                + " si.scheduled_start_at < :to), vc AS MATERIALIZED (SELECT vc.id, vc.customer_id"
+                + " FROM visit_coordination vc WHERE vc.id = ANY (ARRAY(SELECT DISTINCT"
+                + " coordination_id FROM s ORDER BY 1)) AND vc.status <> 'CANCELLED'"
                 + managerClause(manager)
-                + " ORDER BY si.scheduled_start_at, si.id")
+                + "), vcp AS MATERIALIZED (SELECT vcp.id, vcp.property_id FROM"
+                + " visit_candidate_property vcp WHERE vcp.id = ANY (ARRAY(SELECT DISTINCT"
+                + " candidate_property_id FROM s ORDER BY 1))), c AS MATERIALIZED (SELECT c.id,"
+                + " c.name FROM customer c WHERE c.office_id = :office AND c.id = ANY (ARRAY(SELECT"
+                + " DISTINCT customer_id FROM vc ORDER BY 1))), p AS MATERIALIZED (SELECT p.id,"
+                + " p.address, p.name FROM property p WHERE p.office_id = :office AND p.id = ANY"
+                + " (ARRAY(SELECT DISTINCT property_id FROM vcp ORDER BY 1))) SELECT s.id,"
+                + " s.coordination_id, s.scheduled_start_at, p.address, p.name AS property_name,"
+                + " c.name AS customer_name FROM s JOIN vc ON vc.id = s.coordination_id JOIN vcp"
+                + " ON vcp.id = s.candidate_property_id LEFT JOIN p ON p.id = vcp.property_id JOIN"
+                + " c ON c.id = vc.customer_id ORDER BY s.scheduled_start_at, s.id")
         .params(scope(officeId, manager))
         .param("from", Timestamp.from(from))
         .param("to", Timestamp.from(to))
