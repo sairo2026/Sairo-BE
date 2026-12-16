@@ -1235,6 +1235,26 @@ class ScalePerformanceTest {
                   "LIST",
                   200,
                   i -> customerSliceRead(ownerLarge, "\"role\":\"OTHER\"", 0)));
+          for (List<String> keywordCase :
+              List.of(
+                  List.of("many", "가상고객 1"),
+                  List.of("many-broad", "가상고객 12"),
+                  List.of("few", "가상고객 19999"),
+                  List.of("none", "없는고객"))) {
+            String criteria = "\"keyword\":\"" + keywordCase.get(1) + "\"";
+            measure(
+                new Api(
+                    "mixed.large.customer.slice.keyword." + keywordCase.get(0),
+                    "LIST",
+                    200,
+                    i -> customerSliceRead(ownerLarge, criteria, 0)));
+            measure(
+                new Api(
+                    "mixed.large.customer.count-limit.keyword." + keywordCase.get(0),
+                    "LIST",
+                    200,
+                    i -> countBodyRead(ownerLarge, "/api/customers/count", criteria, 10_000)));
+          }
           String homePath =
               Boolean.parseBoolean(env("PERF_PROPERTY_FE_PATHS", "false"))
                   ? HOME_FE_PATH
