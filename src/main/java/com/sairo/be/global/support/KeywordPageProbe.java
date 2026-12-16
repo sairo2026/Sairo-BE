@@ -28,7 +28,10 @@ public record KeywordPageProbe(long total, List<Long> ids) {
         .singleValue();
   }
 
-  /** 트랜잭션 안의 키워드 확인 조회 한 문장만 표 순차 읽기 없이 계획하고 이전 설정으로 되돌린다. 실패하면 트랜잭션과 함께 설정도 되돌아간다. */
+  /**
+   * 트랜잭션 안의 키워드 확인 조회 한 문장만 표 순차 읽기 없이 계획하고 이전 설정으로 되돌린다. 조회가 실패해도 되돌리기를 시도하고, 트랜잭션이 이미 중단돼 되돌리지
+   * 못하면 원래 예외에 덧붙여 던진다. 그 트랜잭션이 끝나면 설정도 함께 사라진다.
+   */
   public static <T> T withoutSeqScan(JdbcClient jdbcClient, Supplier<T> query) {
     String previous =
         jdbcClient
@@ -37,13 +40,27 @@ public record KeywordPageProbe(long total, List<Long> ids) {
                     + " set_config('enable_seqscan', 'off', true) AS applied")
             .query((rs, rowNum) -> rs.getString("previous"))
             .single();
-    T result = query.get();
+    T result;
+    try {
+      result = query.get();
+    } catch (RuntimeException failure) {
+      try {
+        restoreSeqScan(jdbcClient, previous);
+      } catch (RuntimeException restoreFailure) {
+        failure.addSuppressed(restoreFailure);
+      }
+      throw failure;
+    }
+    restoreSeqScan(jdbcClient, previous);
+    return result;
+  }
+
+  private static void restoreSeqScan(JdbcClient jdbcClient, String previous) {
     jdbcClient
         .sql("SELECT set_config('enable_seqscan', :previous, true)")
         .param("previous", previous)
         .query()
         .singleValue();
-    return result;
   }
 
   public static KeywordPageProbe read(ResultSet rs) throws SQLException {

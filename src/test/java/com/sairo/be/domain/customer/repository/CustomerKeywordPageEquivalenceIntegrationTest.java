@@ -14,6 +14,7 @@ import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
@@ -63,6 +64,30 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
                                 throw new IllegalStateException("확인 조회 실패");
                               })))
           .isInstanceOf(IllegalStateException.class);
+      assertThat(seqScan(client)).isEqualTo("on");
+      transaction.executeWithoutResult(
+          status -> {
+            assertThatThrownBy(
+                    () ->
+                        KeywordPageProbe.withoutSeqScan(
+                            client,
+                            () -> {
+                              throw new IllegalStateException("변환 실패");
+                            }))
+                .isInstanceOf(IllegalStateException.class);
+            assertThat(seqScan(client)).isEqualTo("on");
+            assertThat(repository.findKeywordSlice(office, filter, 5, 0)).hasSize(3);
+          });
+      assertThat(seqScan(client)).isEqualTo("on");
+      assertThatThrownBy(
+              () ->
+                  transaction.executeWithoutResult(
+                      status ->
+                          KeywordPageProbe.withoutSeqScan(
+                              client,
+                              () -> client.sql("SELECT 1 / 0").query(Integer.class).single())))
+          .isInstanceOf(DataAccessException.class)
+          .satisfies(failure -> assertThat(failure.getSuppressed()).hasSize(1));
       assertThat(seqScan(client)).isEqualTo("on");
       transaction.executeWithoutResult(
           status -> assertThat(repository.countListBounded(office, filter, 1)).isEqualTo(2));
