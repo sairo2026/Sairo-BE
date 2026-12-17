@@ -14,6 +14,14 @@ export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=""
   psql -X -At -d postgres -c 'select version()'
 } > "$PUBLISH/environment.txt"
 
+db_settings="$(psql -X -At -F '|' -v ON_ERROR_STOP=1 -d postgres -c "SELECT name, setting FROM pg_settings WHERE name IN ('effective_cache_size', 'shared_buffers', 'max_connections') ORDER BY name")" || exit 1
+printf '%s\n' "$db_settings" >> "$PUBLISH/environment.txt"
+if [[ "${PRODUCTION_DB_SETTINGS:-false}" == "true" ]] &&
+  [[ "$db_settings" != $'effective_cache_size|65536\nmax_connections|100\nshared_buffers|32768' ]]; then
+  echo "운영식 PostgreSQL 설정과 실제 설정이 다릅니다." >&2
+  exit 1
+fi
+
 psql -X -v ON_ERROR_STOP=1 -d sairo -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
 
 if [[ "$DIAGNOSTICS" == "true" ]]; then
@@ -256,9 +264,6 @@ if (( cpu_cap > 0 )); then
   printf 'CPU 상한 %s%% (cgroup cpu.max %s, PG PID %s, Redis PID %s)\n' \
     "$cpu_cap" "$quota" "$postgres_pid" "$redis_pid" >> "$PUBLISH/environment.txt"
 fi
-psql -X -v ON_ERROR_STOP=1 -d postgres -c +  "SELECT name, setting, unit FROM pg_settings WHERE name IN ('effective_cache_size', 'shared_buffers', 'max_connections')" \
-  >> "$PUBLISH/environment.txt" || exit 1
-
 status=$probe_status
 index=0
 for variant in "${ORDER[@]}"; do
@@ -354,12 +359,21 @@ SQL
   if [[ -n "$cap_root" ]]; then
     cat "$cap_root/cpu.stat" > "$result/cpu-cap.stat"
   fi
-  awk -F'|' '$2 ~ /^ (before|overlap|after) $/ && NF >= 11 {
+  awk -F'|' '$2 ~ /^ (before|overlap|after) $/ && (NF == 11 || NF == 13) {
+    seen[$2]++
     kind = $3; gsub(/ /, "", kind)
     limit = (kind == "목록" || kind == "홈" || kind == "홈달력" || kind == "알림건수") ? 300 : 500
-    if ($8 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
-        $9 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
-        $8 + 0 > limit || $9 + 0 > 1000 || $10 ~ /미달/) { print $0 " p95 기준 " limit "ms" }
+    p95 = $(NF - 3); p99 = $(NF - 2); verdict = $(NF - 1)
+    if (p95 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
+        p99 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
+        p95 + 0 > limit || p99 + 0 > 1000 || verdict !~ /^ 통과 $/) {
+      print $0 " p95 기준 " limit "ms"
+    }
+  }
+  END {
+    if (!seen[" before "] || !seen[" overlap "] || !seen[" after "]) {
+      print "반입 전·중·후 구간 표본이 부족합니다."
+    }
   }' "$result/summary.md" > "$result/phase-misses.txt" || status=1
   if [[ -s "$result/phase-misses.txt" ]]; then
     cat "$result/phase-misses.txt" >> "$GITHUB_STEP_SUMMARY"
