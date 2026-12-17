@@ -79,6 +79,11 @@ done
 export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
 export PERF_ENFORCE="${ENFORCE_OVERLAP_SLO:-false}" PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
 export PERF_OVERLAP_ENFORCE="$PERF_ENFORCE"
+unset PERF_COLD_RESET_SCRIPT
+if [[ "$PERF_ENFORCE" == "true" && "$DIAGNOSTICS" == "false" &&
+      "$PRODUCTION_DB_SETTINGS" == "rds-20261217" && "$CPU_CAP_PERCENT" == "200" ]]; then
+  export PERF_COLD_RESET_SCRIPT="$HEAD_DIR/.github/scripts/cold_overlap_database.sh"
+fi
 if [[ "${PERF_PHASE_COVERAGE:-false}" == "true" ]]; then
   if [[ "${PERF_BUSINESS_MIX:-false}" != "true" ||
         "${PERF_IDENTICAL_CUSTOMER_READ:-false}" != "true" ||
@@ -102,6 +107,11 @@ fi
   printf 'enforce|%s\n' "$PERF_ENFORCE"
   printf 'phase_coverage|%s\n' "${PERF_PHASE_COVERAGE:-false}"
   printf 'diagnostics|%s\n' "$DIAGNOSTICS"
+  if [[ -n "${PERF_COLD_RESET_SCRIPT:-}" ]]; then
+    printf 'cold_reset|true\n'
+  else
+    printf 'cold_reset|false\n'
+  fi
   printf 'db_profile|%s\n' "$PRODUCTION_DB_SETTINGS"
   printf 'users|%s\n' "$USERS"
   printf 'iterations|%s\n' "$ITERATIONS"
@@ -326,6 +336,7 @@ if (( cpu_cap > 0 )); then
   done
   echo "$$" | sudo tee "$cap_root/cgroup.procs" >/dev/null || exit 1
   grep -qxF "0::${cap_root#/sys/fs/cgroup}" "/proc/$$/cgroup" || exit 1
+  export PERF_CPU_CGROUP="$cap_root" PERF_CPU_REDIS_PID="$redis_pid"
   printf 'CPU 상한 %s%% (cgroup cpu.max %s, PG PID %s, Redis PID %s)\n' \
     "$cpu_cap" "$quota" "$postgres_pid" "$redis_pid" >> "$PUBLISH/environment.txt"
 fi
@@ -368,6 +379,10 @@ for variant in "${ORDER[@]}"; do
     fi
   fi
   export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?options=-c%20statement_timeout=20000"
+  if [[ -n "${PERF_COLD_RESET_SCRIPT:-}" ]]; then
+    export PERF_COLD_DATABASE="sairo_trial_${index}"
+    psql -X -v ON_ERROR_STOP=1 -d "$PERF_COLD_DATABASE" -c 'CREATE EXTENSION pg_buffercache' || exit 1
+  fi
   if [[ "$variant" == "i" ]]; then
     # This index exists only on the isolated synthetic trial database.
     psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" <<'SQL' > "${result}/candidate-index.txt" || exit 1
