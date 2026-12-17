@@ -19,6 +19,75 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
   @Autowired private JdbcClient jdbcClient;
 
   @Test
+  void 일치가_많은_매물_정확_건수는_연락_관계와_원본_변경을_반영한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long category = categoryIdOf("APARTMENT");
+    jdbcTemplate.update(
+        """
+        INSERT INTO property (office_id, category_id, name, address, occupancy_status,
+                              managing_membership_id, registration_stage)
+        SELECT ?, ?, '대상 매물 ' || n, '서울시', 'VACANT', ?, 'ACTIVE'
+        FROM generate_series(1, 10004) n
+        """,
+        office,
+        category,
+        owner.membership().getId());
+    long linked = createProperty(cookie, "관계로 일치", category);
+    long customer = insertCustomer(office, owner.membership().getId(), "대상 연락처");
+    linkOwnerOccupant(office, linked, customer, "OWNER", "2024-01-01");
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", customer);
+    jdbcTemplate.update(
+        "UPDATE property_owner_occupant SET end_date = DATE '2024-01-02' WHERE property_id = ?",
+        linked);
+    createProperty(cookieOf(other), "대상 다른 사무소 매물", category);
+
+    var repository = new PropertyReadRepository(jdbcClient, 0);
+    var active =
+        new PropertyReadRepository.ListFilter(
+            "대상", null, null, null, null, null, null, null, null, null, false, null, null);
+    var archived =
+        new PropertyReadRepository.ListFilter(
+            "대상", null, null, null, null, null, null, null, null, null, true, null, null);
+    assertThat(repository.countList(office, active)).isEqualTo(10005);
+    assertThat(repository.countList(office, active))
+        .isEqualTo(repository.findKeywordPage(office, active, 1, 0).total());
+
+    List<Long> changed =
+        jdbcTemplate.queryForList(
+            "SELECT id FROM property WHERE office_id = ? AND id <> ? ORDER BY id LIMIT 4",
+            Long.class,
+            office,
+            linked);
+    jdbcTemplate.update("UPDATE property SET name = '이름 변경' WHERE id = ?", changed.get(0));
+    archive(changed.get(1));
+    jdbcTemplate.update("DELETE FROM property WHERE id = ?", changed.get(2));
+    jdbcTemplate.update(
+        "UPDATE property SET address = '대상로', name = '주소로 일치' WHERE id = ?", changed.get(3));
+
+    assertThat(repository.countList(office, active)).isEqualTo(10002);
+    assertThat(repository.countList(office, active))
+        .isEqualTo(repository.findKeywordPage(office, active, 1, 0).total());
+    assertThat(repository.countList(office, archived)).isEqualTo(1);
+    var noMatch =
+        new PropertyReadRepository.ListFilter(
+            "없", null, null, null, null, null, null, null, null, null, false, null, null);
+    var linkedOnly =
+        new PropertyReadRepository.ListFilter(
+            "연락처", null, null, null, null, null, null, null, null, null, false, null, null);
+    assertThat(repository.countList(office, noMatch)).isZero();
+    assertThat(repository.countList(office, linkedOnly)).isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property_exact_search_row WHERE id = ?",
+                Long.class,
+                changed.get(2)))
+        .isZero();
+  }
+
+  @Test
   void 모아서_정렬하는_쪽과_색인을_따라_읽는_쪽은_같은_행_순서_총건수를_돌려준다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
