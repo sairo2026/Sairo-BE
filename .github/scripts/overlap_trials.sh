@@ -16,7 +16,7 @@ if (( ! has_base || ! has_head )); then
   exit 1
 fi
 
-if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+if [[ ! "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
   printf '기준 제품 SHA는 전체 40자리 커밋이어야 합니다.\n' >&2
   exit 1
 fi
@@ -124,7 +124,8 @@ git fetch --no-tags --depth=1 origin "$BASE_SHA" || exit 1
 git worktree add --detach "$BASE_DIR" HEAD || exit 1
 HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)" || exit 1
 (cd "$BASE_DIR" && git rm -rq src/main src/test && git checkout "$BASE_SHA" -- src/main src/test \
-  && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf) || exit 1
+  && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf \
+    ':(exclude)src/test/java/com/sairo/be/perf/AssistedImportScaleIntegrationTest.java') || exit 1
 
 # Resolve dependencies before writing the shared seed, so retrying a download cannot replay a trial.
 (cd "$BASE_DIR" && bash "$HEAD_DIR/deploy/scripts/run-ci-gradle.sh" testClasses --no-daemon) || exit 1

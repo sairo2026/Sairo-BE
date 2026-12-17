@@ -100,7 +100,9 @@ SELECT s.office_id, s.first_property_id + g - 1,
 FROM perf_seed_office s CROSS JOIN LATERAL generate_series(1, s.n_props) g
 CROSS JOIN LATERAL (SELECT (g * 13) % s.n_cust + 1 AS candidate) raw
 CROSS JOIN LATERAL (
-    SELECT CASE WHEN @@GENERAL_OFFICES@@ = 1 AND (raw.candidate % 11 = 0 OR raw.candidate = 19999)
+    SELECT CASE WHEN @@GENERAL_OFFICES@@ = 1 AND raw.candidate = 19998
+             THEN ((raw.candidate + 1) % s.n_cust) + 1
+             WHEN @@GENERAL_OFFICES@@ = 1 AND (raw.candidate % 11 = 0 OR raw.candidate = 19999)
              THEN (raw.candidate % s.n_cust) + 1 ELSE raw.candidate END AS customer_no
 ) assigned;
 
@@ -110,7 +112,9 @@ SELECT s.office_id, s.first_property_id + g - 1,
 FROM perf_seed_office s CROSS JOIN LATERAL generate_series(1, s.n_props) g
 CROSS JOIN LATERAL (SELECT (g * 17 + 1) % s.n_cust + 1 AS candidate) raw
 CROSS JOIN LATERAL (
-    SELECT CASE WHEN @@GENERAL_OFFICES@@ = 1 AND (raw.candidate % 11 = 0 OR raw.candidate = 19999)
+    SELECT CASE WHEN @@GENERAL_OFFICES@@ = 1 AND raw.candidate = 19998
+             THEN ((raw.candidate + 1) % s.n_cust) + 1
+             WHEN @@GENERAL_OFFICES@@ = 1 AND (raw.candidate % 11 = 0 OR raw.candidate = 19999)
              THEN (raw.candidate % s.n_cust) + 1 ELSE raw.candidate END AS customer_no
 ) assigned
 WHERE g % 5 < 2;
