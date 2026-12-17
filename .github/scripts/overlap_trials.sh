@@ -229,6 +229,12 @@ probe_new_migrations || probe_status=1
 
 IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
 focus_diagnostic=false
+sql_diagnostic=false
+if [[ "$TRIAL_ORDER" == sql && "$DIAGNOSTICS" == true && "$PERF_ENFORCE" != true ]]; then
+  sql_diagnostic=true
+  ORDER=()
+  printf '합성 자료 SQL 실행계획 진단. 출시 성능 판정에 사용할 수 없습니다.\n' | tee -a "$PUBLISH/environment.txt" "$GITHUB_STEP_SUMMARY"
+fi
 if [[ "$TRIAL_ORDER" == b && "$DIAGNOSTICS" == true && "$PERF_ENFORCE" != true ]]; then
   focus_diagnostic=true
   printf '단일 후보 단계 계측 진단. 출시 성능 판정에 사용할 수 없습니다.\n' | tee -a "$PUBLISH/environment.txt" "$GITHUB_STEP_SUMMARY"
@@ -241,7 +247,7 @@ for variant in "${ORDER[@]}"; do
     *) has_head=1 ;;
   esac
 done
-if [[ "$focus_diagnostic" != true ]] && (( ! has_base || ! has_head )); then
+if [[ "$focus_diagnostic" != true && "$sql_diagnostic" != true ]] && (( ! has_base || ! has_head )); then
   printf '시도 순서에 기준 제품과 후보 제품이 모두 있어야 한다: %s\n' "$TRIAL_ORDER" >&2
   exit 1
 fi
@@ -285,6 +291,11 @@ if (( cpu_cap > 0 )); then
     "$cpu_cap" "$quota" "$postgres_pid" "$redis_pid" >> "$PUBLISH/environment.txt"
 fi
 status=$probe_status
+if [[ "$sql_diagnostic" == true ]]; then
+  psql -X -v ON_ERROR_STOP=1 -d sairo -f "$HEAD_DIR/.github/scripts/focused_search_plans.sql" \
+    > "$PUBLISH/focused-search-plans.txt" || status=1
+  exit "$status"
+fi
 index=0
 for variant in "${ORDER[@]}"; do
   index=$((index + 1))
