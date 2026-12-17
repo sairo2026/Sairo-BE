@@ -64,6 +64,8 @@ jobs:
           bash deploy/scripts/run-ci-gradle.sh spotlessCheck test
           --tests '*CustomerKeywordMergeAndPrefixIntegrationTest'
           --tests '*CustomerKeywordPageEquivalenceIntegrationTest'
+          --tests '*CustomerKeywordOfficeIsolationIntegrationTest'
+          --tests '*CustomerAccessMatrixIntegrationTest'
           --tests '*PropertyKeywordPageEquivalenceIntegrationTest'
           --tests '*ImportDuplicateIntegrationTest'
           --tests '*ImportDuplicateQueryPlanIntegrationTest'
