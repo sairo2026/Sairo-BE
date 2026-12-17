@@ -31,6 +31,12 @@ case "${PRODUCTION_DB_SETTINGS:-false}" in
     ;;
 esac
 
+if [[ "$TRIAL_ORDER" == b && "$DIAGNOSTICS" == true && "${ENFORCE_OVERLAP_SLO:-false}" != true ]] \
+   && [[ "${PERF_MIXED_POST_IMPORT_ACTIONS:-0}" == 0 || "${PERF_PROPERTY_FE_PATHS:-false}" != true ]]; then
+  printf '단계 계측 진단은 실제 FE 읽기 경로와 별도 정확 건수 요청을 함께 실행해야 합니다.\n' >&2
+  exit 1
+fi
+
 psql -X -v ON_ERROR_STOP=1 -d sairo -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
 
 if [[ "$DIAGNOSTICS" == "true" ]]; then
