@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=109
+COVERED_THROUGH=110
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -257,6 +257,13 @@ SQL
       migrator < "${workdir}/apply-v109.sql"
       if [ "$(migrator < "${workdir}/verify-v109.sql")" != "t" ]; then
         echo "[split] V109 property search rows, preview index or grants differ" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 110 ]; then
+      migrator < "${workdir}/apply-v110.sql"
+      if [ "$(migrator < "${workdir}/verify-v110.sql")" != "t" ]; then
+        echo "[split] V110 고객 검색 자료 또는 권한이 원본과 다릅니다" >&2
         exit 1
       fi
     fi

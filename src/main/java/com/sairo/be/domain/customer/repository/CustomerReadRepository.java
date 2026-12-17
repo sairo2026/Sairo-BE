@@ -535,6 +535,10 @@ public class CustomerReadRepository {
     Map<String, Object> params = new HashMap<>();
     if (filter.keyword() != null) {
       params.put("officeId", officeId);
+      String digits = filter.keyword().replaceAll("\\D", "");
+      if (filter.role() == null && digits.length() == 1) {
+        return countOneDigitKeywordRows(filter, params, digits.charAt(0) - '0');
+      }
       return countKeywordRows(filter, params);
     }
     String where = listWhere(officeId, filter, params);
@@ -587,6 +591,48 @@ public class CustomerReadRepository {
             .query(Long.class)
             .single();
     return count == null ? 0 : count;
+  }
+
+  private long countOneDigitKeywordRows(ListFilter filter, Map<String, Object> params, int digit) {
+    params.put("digitBit", 1 << digit);
+    params.put("kw", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
+    params.put("archived", filter.archived());
+    // 전화 원문에 검색 문자열이 있으면 그 문자열의 한 자리 숫자도 있다.
+    // 원본의 전화번호 두 개는 숫자별 포함 여부로 대조해도 기존 조건과 일치한다.
+    String matches =
+        "((%1$s.phone_digit_bits & :digitBit) <> 0 OR %1$s.name_folded LIKE :kw ESCAPE '\\')";
+    return jdbcClient
+        .sql(
+            """
+            WITH RECURSIVE member_up(node) AS (
+                SELECT l.primary_customer_id
+                FROM customer_merge_log l
+                CROSS JOIN LATERAL (
+                    SELECT 1 FROM customer_exact_search_row m
+                    WHERE m.id = l.merged_customer_id AND m.office_id = l.merged_office_id AND %s
+                    OFFSET 0
+                ) matching_member
+                WHERE l.office_id = :officeId AND l.merged_office_id = :officeId
+                UNION
+                SELECT l.primary_customer_id
+                FROM member_up u
+                JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId
+            )
+            SELECT (SELECT count(*) FROM customer_exact_search_row c
+                    WHERE c.office_id = :officeId AND c.archived = :archived AND %s
+                      AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id))
+                 + (SELECT count(*) FROM customer_exact_search_row c
+                    WHERE c.office_id = :officeId AND c.archived = :archived AND NOT %s
+                      AND c.id IN (%s))
+            """
+                .formatted(
+                    matches.formatted("m"),
+                    matches.formatted("c"),
+                    matches.formatted("c"),
+                    mergedMemberRoots(filter, params)))
+        .params(params)
+        .query(Long.class)
+        .single();
   }
 
   private String listWhere(long officeId, ListFilter filter, Map<String, Object> params) {

@@ -253,6 +253,13 @@ echo "SQL_PASS V52 shared readback and no billing side effects"
 
 role_relation_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
+v110_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '110'")
+if [[ "$v110_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v110.sql") == t ]]
+    migrator < "$workdir/rollback-v110.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.customer_exact_search_row') IS NULL") == t ]]
+fi
 v109_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '109'")
 if [[ "$v109_installed" == 1 ]]; then
@@ -490,6 +497,14 @@ if [[ "$v109_installed" == 1 ]]; then
     echo "ROLLBACK_PASS V109 property rows and preview index rebuilt with runtime grants"
 fi
 
+if [[ "$v110_installed" == 1 ]]; then
+    v110_sql="$workdir/../../src/main/resources/db/migration/V110__project_customer_one_digit_exact_search.sql"
+    { echo 'BEGIN;'; cat "$v110_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v110.sql"
+    [[ $(migrator < "$workdir/verify-v110.sql") == t ]]
+    echo "ROLLBACK_PASS V110 고객 검색 자료 재구성과 권한 복구"
+fi
+
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
         -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_restore -U boundary_admin "$@"
@@ -514,5 +529,8 @@ if [[ "$v107_installed" == 1 ]]; then
 fi
 if [[ "$v109_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v109.sql") == t ]]
+fi
+if [[ "$v110_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v110.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

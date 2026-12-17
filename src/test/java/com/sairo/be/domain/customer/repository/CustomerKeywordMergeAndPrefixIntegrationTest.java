@@ -54,6 +54,57 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   }
 
   @Test
+  void 한_자리_정확_건수는_원본_전화와_이름_병합_파기_사무소_변경을_반영한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long root = insertCustomer(office, manager, "대표");
+    long member = insertCustomer(office, manager, "병합 고객");
+    long direct = insertCustomer(office, manager, "특정 8");
+    long foreign = insertCustomer(other.office().getId(), other.membership().getId(), "특정 8");
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = '02-506', secondary_phone = NULL WHERE id IN (?, ?, ?, ?)",
+        root,
+        member,
+        direct,
+        foreign);
+    jdbcTemplate.update(
+        "UPDATE customer SET secondary_phone = '+82 (05)', deleted_at = now() WHERE id = ?",
+        member);
+    mergeRow(root, member, manager);
+
+    var repository = new CustomerReadRepository(jdbcClient);
+    var active = new CustomerReadRepository.ListFilter("특정 8", null, false, null);
+    var archived = new CustomerReadRepository.ListFilter("특정 8", null, true, null);
+    assertThat(oracle(office, active.keyword(), false, true))
+        .containsExactlyInAnyOrder(root, direct);
+    assertThat(repository.countList(office, active)).isEqualTo(2);
+    assertThat(repository.countList(office, archived)).isZero();
+    assertThat(repository.countList(other.office().getId(), active)).isEqualTo(1);
+
+    jdbcTemplate.update("UPDATE customer SET phone = '021-820', name = '특정 8' WHERE id = ?", root);
+    assertThat(repository.countList(office, active)).isEqualTo(2);
+    jdbcTemplate.update("UPDATE customer SET name = '파기 고객', phone = NULL WHERE id = ?", root);
+    assertThat(repository.countList(office, active)).isEqualTo(2);
+    jdbcTemplate.update(
+        "UPDATE customer SET office_id = ?, managing_membership_id = ? WHERE id = ?",
+        other.office().getId(),
+        other.membership().getId(),
+        member);
+    assertThat(repository.countList(office, active)).isEqualTo(1);
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", direct);
+    assertThat(repository.countList(office, active)).isZero();
+    assertThat(repository.countList(office, archived)).isEqualTo(1);
+    jdbcTemplate.update("DELETE FROM customer WHERE id = ?", direct);
+    assertThat(repository.countList(office, archived)).isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM customer_exact_search_row WHERE id = ?", Long.class, direct))
+        .isZero();
+  }
+
+  @Test
   void 병합_이력은_병합_전과_병합_후의_역할_추가와_삭제를_반영한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     long office = owner.office().getId();
@@ -265,7 +316,7 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   private static String keywordOf(String alias, String digits) {
     String text =
         "lower(%s.name) LIKE :kw OR lower(coalesce(%s.phone, '')) LIKE :kw"
-            + (digits.length() > 1
+            + (!digits.isEmpty()
                 ? " OR regexp_replace(coalesce(%s.phone, ''), '\\D', '', 'g') LIKE :kwDigits OR"
                     + " regexp_replace(coalesce(%s.secondary_phone, ''), '\\D', '', 'g') LIKE"
                     + " :kwDigits"
