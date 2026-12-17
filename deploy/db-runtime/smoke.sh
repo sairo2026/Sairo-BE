@@ -253,6 +253,18 @@ echo "SQL_PASS V52 shared readback and no billing side effects"
 
 role_relation_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
+v107_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '107'")
+if [[ "$v107_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v107.sql") == t ]]
+    # V107의 역할 동기화 트리거가 V101의 열을 참조하므로 먼저 제거한다.
+    migrator < "$workdir/rollback-v107.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.visit_coordination_status_count') IS NULL
+        AND to_regclass('public.ix_customer_office_name_contact_key') IS NULL
+        AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE
+            attrelid = 'public.customer_merge_log'::regclass AND attname = 'merged_role_relation'
+            AND NOT attisdropped)") == t ]]
+fi
 if [[ $role_relation_migration == 1 ]]; then
     read -r probe_office probe_membership < <(migrator -F ' ' -c "
         SELECT office_id, id FROM public.office_membership ORDER BY id LIMIT 1")
@@ -452,15 +464,7 @@ else
     echo "SQL_SKIP V106 is not present in this image"
 fi
 
-if [[ $(migrator -c "
-    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '107'") == 1 ]]; then
-    [[ $(migrator < "$workdir/verify-v107.sql") == t ]]
-    migrator < "$workdir/rollback-v107.sql"
-    [[ $(migrator -c "SELECT to_regclass('public.visit_coordination_status_count') IS NULL
-        AND to_regclass('public.ix_customer_office_name_contact_key') IS NULL
-        AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE
-            attrelid = 'public.customer_merge_log'::regclass AND attname = 'merged_role_relation'
-            AND NOT attisdropped)") == t ]]
+if [[ "$v107_installed" == 1 ]]; then
     v107_sql="$workdir/../../src/main/resources/db/migration/V107__keep_merge_role_and_coordination_status_counts.sql"
     { echo 'BEGIN;'; cat "$v107_sql"; echo 'COMMIT;'; } | migrator
     migrator < "$workdir/apply-v107.sql"
@@ -489,4 +493,7 @@ SELECT (SELECT string_agg(version, ',' ORDER BY installed_rank) FROM public.flyw
        (SELECT status FROM public.platform_announcement WHERE title = 'boundary scheduler announcement')"
 [[ $(restore_sql -c "$restore_inventory") == "$(migrator -c "$restore_inventory")" ]]
 [[ $(restore_sql < "$workdir/verify-split.sql") == t ]]
+if [[ "$v107_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v107.sql") == t ]]
+fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

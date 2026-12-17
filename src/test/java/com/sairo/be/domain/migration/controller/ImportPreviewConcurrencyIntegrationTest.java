@@ -44,6 +44,31 @@ class ImportPreviewConcurrencyIntegrationTest extends ImportIntegrationTestBase 
   }
 
   @Test
+  void 완료된_미리보기_네_건을_재사용하고_다섯째가_완료되면_가장_오래된_결과만_비운다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    var batchIds = new ArrayList<Long>();
+    for (int i = 0; i < 5; i++) {
+      batchIds.add(readyCustomerBatch(cookie, "1,고객" + i + ",01012345678,,"));
+    }
+    for (long batchId : batchIds.subList(0, 4)) {
+      assertThat(preview(batchId, cookie).getStatus()).isEqualTo(200);
+    }
+    for (long batchId : batchIds.subList(0, 4)) {
+      assertThat(preview(batchId, cookie).getStatus()).isEqualTo(200);
+    }
+    verify(fileReader, times(4)).load(any(), any());
+
+    assertThat(preview(batchIds.get(4), cookie).getStatus()).isEqualTo(200);
+    for (long batchId : batchIds.subList(1, 5)) {
+      assertThat(preview(batchId, cookie).getStatus()).isEqualTo(200);
+    }
+    verify(fileReader, times(5)).load(any(), any());
+    assertThat(preview(batchIds.get(0), cookie).getStatus()).isEqualTo(200);
+    verify(fileReader, times(6)).load(any(), any());
+  }
+
+  @Test
   void 서로_다른_배치의_미리보기는_최대_두_건을_계산하고_사무소가_섞이지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
