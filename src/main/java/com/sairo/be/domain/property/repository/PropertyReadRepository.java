@@ -341,9 +341,23 @@ public class PropertyReadRepository {
                 WHERE p.office_id = :officeId AND
             """
                 + keywordMatches("p.name_folded", "p.address_folded")
-                + ") ELSE (SELECT count(*) FROM property p"
-                + where
-                + ") END")
+                + """
+                ) ELSE (
+                    SELECT count(*) FROM (
+                        SELECT p.id FROM property p
+                        WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                          AND %s
+                        UNION
+                        SELECT p.id FROM property p
+                        WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                          AND p.id IN (%s)
+                    ) matched
+                ) END
+                """
+                    .formatted(
+                        propertyFieldKeywordMatches(
+                            "lower(p.name)", "lower(coalesce(p.address, ''))"),
+                        propertiesLinkedToMatchingCustomers()))
         .params(params)
         .query(Long.class)
         .single();
@@ -411,10 +425,20 @@ public class PropertyReadRepository {
   }
 
   private static String keywordMatches(String nameKey, String addressKey) {
+    return "("
+        + propertyFieldKeywordMatches(nameKey, addressKey)
+        + " OR p.id = ANY(ARRAY("
+        + propertiesLinkedToMatchingCustomers()
+        + ")))";
+  }
+
+  private static String propertyFieldKeywordMatches(String nameKey, String addressKey) {
+    return "(%s LIKE :keyword ESCAPE '\\' OR %s LIKE :keyword ESCAPE '\\')"
+        .formatted(nameKey, addressKey);
+  }
+
+  private static String propertiesLinkedToMatchingCustomers() {
     return """
-        (%s LIKE :keyword ESCAPE '\\'
-         OR %s LIKE :keyword ESCAPE '\\'
-         OR p.id = ANY(ARRAY(
            SELECT link.property_id
            FROM (
              SELECT cu.id FROM customer cu
@@ -430,9 +454,7 @@ public class PropertyReadRepository {
              WHERE oo.office_id = :officeId AND oo.customer_id = matched_customer.id
              OFFSET 0
            ) link
-         )))
-        """
-        .formatted(nameKey, addressKey);
+        """;
   }
 
   private static void appendManualSearch(

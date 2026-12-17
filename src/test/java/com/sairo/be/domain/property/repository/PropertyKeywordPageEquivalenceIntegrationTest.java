@@ -79,6 +79,12 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
             "연락처", null, null, null, null, null, null, null, null, null, false, null, null);
     assertThat(repository.countList(office, noMatch)).isZero();
     assertThat(repository.countList(office, linkedOnly)).isEqualTo(1);
+    jdbcTemplate.update("UPDATE property SET name = '연락처와 이름 모두 일치' WHERE id = ?", linked);
+    assertThat(repository.countList(office, linkedOnly)).isEqualTo(1);
+    var byAddress =
+        new PropertyReadRepository.ListFilter(
+            "대상로", null, null, null, null, null, null, null, null, null, false, null, null);
+    assertThat(repository.countList(office, byAddress)).isEqualTo(1);
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM property_exact_search_row WHERE id IN (?, ?)",

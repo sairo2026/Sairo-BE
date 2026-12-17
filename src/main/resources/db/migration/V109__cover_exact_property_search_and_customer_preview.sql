@@ -2,22 +2,12 @@
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '10min';
 
-CREATE INDEX ix_customer_office_active_name_id
-    ON public.customer (office_id, (lower(regexp_replace(name, '\s+', '', 'g'))), id)
-    INCLUDE (phone, secondary_phone) WHERE deleted_at IS NULL;
-
 CREATE TABLE public.property_exact_search_row (
-    id bigint PRIMARY KEY,
+    id bigint NOT NULL,
     office_id bigint NOT NULL,
     name_folded text NOT NULL,
-    address_folded text NOT NULL,
-    CONSTRAINT fk_property_exact_search_source
-        FOREIGN KEY (id, office_id) REFERENCES public.property(id, office_id)
-        ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+    address_folded text NOT NULL
 );
-
-CREATE INDEX ix_property_exact_search_scope
-    ON public.property_exact_search_row (office_id, id);
 
 CREATE FUNCTION public.sairo_property_exact_search_sync() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
@@ -58,3 +48,15 @@ SELECT p.id, p.office_id, lower(p.name), lower(coalesce(p.address, ''))
 FROM public.property p
 WHERE p.deleted_at IS NULL
 ORDER BY p.office_id, p.id;
+
+ALTER TABLE public.property_exact_search_row ADD PRIMARY KEY (id),
+    ADD CONSTRAINT fk_property_exact_search_source
+        FOREIGN KEY (id, office_id) REFERENCES public.property(id, office_id)
+        ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;
+
+CREATE INDEX ix_property_exact_search_scope
+    ON public.property_exact_search_row (office_id, id);
+
+CREATE INDEX ix_customer_office_active_name_id
+    ON public.customer (office_id, (lower(regexp_replace(name, '\s+', '', 'g'))), id)
+    INCLUDE (phone, secondary_phone) WHERE deleted_at IS NULL;
