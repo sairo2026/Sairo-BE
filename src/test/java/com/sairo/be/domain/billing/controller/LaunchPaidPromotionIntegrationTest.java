@@ -1452,8 +1452,12 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     }
     assertError(mockMvc.perform(get(detail)), ErrorCode.UNAUTHENTICATED);
     assertError(mockMvc.perform(get(detail).cookie(supportReader)), ErrorCode.FORBIDDEN);
+    String issuance = detail + "/issuance";
+    assertError(mockMvc.perform(get(issuance)), ErrorCode.UNAUTHENTICATED);
+    assertError(mockMvc.perform(get(issuance).cookie(supportReader)), ErrorCode.FORBIDDEN);
+    mockMvc.perform(get(issuance).cookie(opsReader)).andExpect(status().isOk());
     mockMvc
-        .perform(get(detail + "/issuance").cookie(approverSession))
+        .perform(get(issuance).cookie(approverSession))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.claimed").value(0))
         .andExpect(jsonPath("$.discountTotalWon").value(0));
