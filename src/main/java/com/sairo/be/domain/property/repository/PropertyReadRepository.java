@@ -72,8 +72,11 @@ public class PropertyReadRepository {
       ManualSearch manualSearch) {
 
     public boolean unfiltered() {
-      return keyword == null
-          && categoryId == null
+      return keyword == null && attributesUnfiltered();
+    }
+
+    private boolean attributesUnfiltered() {
+      return categoryId == null
           && dealType == null
           && priceMin == null
           && priceMax == null
@@ -314,7 +317,36 @@ public class PropertyReadRepository {
 
   public long countList(long officeId, ListFilter filter) {
     Map<String, Object> params = new HashMap<>();
-    return countMatches(whereClause(officeId, filter, params), params);
+    String where = whereClause(officeId, filter, params);
+    if (filter.keyword() == null || filter.archived() || !filter.attributesUnfiltered()) {
+      return countMatches(where, params);
+    }
+
+    // 사무소의 앞뒤 표본은 실행 경로를 고르는 데 쓴다. 총건수는 어느 경로에서도 원래 조건으로 센다.
+    return jdbcClient
+        .sql(
+            """
+            WITH samples AS (
+                (SELECT name_folded, address_folded FROM property_exact_search_row
+                 WHERE office_id = :officeId AND NOT archived ORDER BY id LIMIT 128)
+                UNION ALL
+                (SELECT name_folded, address_folded FROM property_exact_search_row
+                 WHERE office_id = :officeId AND NOT archived ORDER BY id DESC LIMIT 128)
+            )
+            SELECT CASE WHEN (
+                SELECT count(*) FROM samples
+                WHERE name_folded LIKE :keyword ESCAPE '\\' OR address_folded LIKE :keyword ESCAPE '\\'
+            ) >= 64 THEN (
+                SELECT count(*) FROM property_exact_search_row p
+                WHERE p.office_id = :officeId AND NOT p.archived AND
+            """
+                + keywordMatches("p.name_folded", "p.address_folded")
+                + ") ELSE (SELECT count(*) FROM property p"
+                + where
+                + ") END")
+        .params(params)
+        .query(Long.class)
+        .single();
   }
 
   public long countListBounded(long officeId, ListFilter filter, long limit) {
@@ -339,28 +371,9 @@ public class PropertyReadRepository {
     where.append(filter.archived() ? " AND p.deleted_at IS NOT NULL" : " AND p.deleted_at IS NULL");
     if (filter.keyword() != null) {
       params.put("keyword", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
-      where.append(
-          """
-           AND (lower(p.name) LIKE :keyword ESCAPE '\\'
-             OR lower(coalesce(p.address, '')) LIKE :keyword ESCAPE '\\'
-             OR p.id = ANY(ARRAY(
-             SELECT link.property_id
-             FROM (
-               SELECT cu.id FROM customer cu
-               WHERE cu.office_id = :officeId AND lower(cu.name) LIKE :keyword ESCAPE '\\'
-               UNION
-               SELECT ml.primary_customer_id
-               FROM customer mc
-               JOIN customer_merge_log ml ON ml.merged_customer_id = mc.id
-               WHERE mc.office_id = :officeId AND lower(mc.name) LIKE :keyword ESCAPE '\\'
-             ) matched_customer
-             CROSS JOIN LATERAL (
-               SELECT oo.property_id FROM property_owner_occupant oo
-               WHERE oo.office_id = :officeId AND oo.customer_id = matched_customer.id
-               OFFSET 0
-             ) link
-             )))
-          """);
+      where
+          .append(" AND ")
+          .append(keywordMatches("lower(p.name)", "lower(coalesce(p.address, ''))"));
     }
     if (filter.categoryId() != null) {
       params.put("categoryId", filter.categoryId());
@@ -395,6 +408,31 @@ public class PropertyReadRepository {
           .append(')');
     }
     return where.toString();
+  }
+
+  private static String keywordMatches(String nameKey, String addressKey) {
+    return """
+        (%s LIKE :keyword ESCAPE '\\'
+         OR %s LIKE :keyword ESCAPE '\\'
+         OR p.id = ANY(ARRAY(
+           SELECT link.property_id
+           FROM (
+             SELECT cu.id FROM customer cu
+             WHERE cu.office_id = :officeId AND lower(cu.name) LIKE :keyword ESCAPE '\\'
+             UNION
+             SELECT ml.primary_customer_id
+             FROM customer mc
+             JOIN customer_merge_log ml ON ml.merged_customer_id = mc.id
+             WHERE mc.office_id = :officeId AND lower(mc.name) LIKE :keyword ESCAPE '\\'
+           ) matched_customer
+           CROSS JOIN LATERAL (
+             SELECT oo.property_id FROM property_owner_occupant oo
+             WHERE oo.office_id = :officeId AND oo.customer_id = matched_customer.id
+             OFFSET 0
+           ) link
+         )))
+        """
+        .formatted(nameKey, addressKey);
   }
 
   private static void appendManualSearch(
