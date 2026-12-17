@@ -328,17 +328,17 @@ public class PropertyReadRepository {
             """
             WITH samples AS (
                 (SELECT name_folded, address_folded FROM property_exact_search_row
-                 WHERE office_id = :officeId AND NOT archived ORDER BY id LIMIT 128)
+                 WHERE office_id = :officeId ORDER BY id LIMIT 128)
                 UNION ALL
                 (SELECT name_folded, address_folded FROM property_exact_search_row
-                 WHERE office_id = :officeId AND NOT archived ORDER BY id DESC LIMIT 128)
+                 WHERE office_id = :officeId ORDER BY id DESC LIMIT 128)
             )
             SELECT CASE WHEN (
                 SELECT count(*) FROM samples
                 WHERE name_folded LIKE :keyword ESCAPE '\\' OR address_folded LIKE :keyword ESCAPE '\\'
             ) >= 64 THEN (
                 SELECT count(*) FROM property_exact_search_row p
-                WHERE p.office_id = :officeId AND NOT p.archived AND
+                WHERE p.office_id = :officeId AND
             """
                 + keywordMatches("p.name_folded", "p.address_folded")
                 + ") ELSE (SELECT count(*) FROM property p"
