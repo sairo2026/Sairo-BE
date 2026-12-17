@@ -48,7 +48,61 @@ SELECT (WITH RECURSIVE closure(root_id, member_id) AS (SELECT DISTINCT l.primary
 EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) WITH RECURSIVE closure(root_id, member_id) AS (SELECT DISTINCT l.primary_customer_id, l.primary_customer_id FROM customer_merge_log l WHERE l.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log p WHERE p.merged_customer_id = l.primary_customer_id) UNION ALL SELECT cl.root_id, l.merged_customer_id FROM closure cl JOIN customer_merge_log l ON l.primary_customer_id = cl.member_id JOIN focused_customer_one_digit member ON member.id = l.merged_customer_id AND member.office_id = '1') , member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN focused_customer_one_digit m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (m.digit_hit OR m.name LIKE '%가상고객 1%' ESCAPE '\') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM focused_customer_one_digit c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (c.digit_hit OR c.name LIKE '%가상고객 1%' ESCAPE '\')) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM focused_customer_one_digit c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (c.digit_hit OR c.name LIKE '%가상고객 1%' ESCAPE '\') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node))) merged_hits);
 SELECT (WITH RECURSIVE closure(root_id, member_id) AS (SELECT DISTINCT l.primary_customer_id, l.primary_customer_id FROM customer_merge_log l WHERE l.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log p WHERE p.merged_customer_id = l.primary_customer_id) UNION ALL SELECT cl.root_id, l.merged_customer_id FROM closure cl JOIN customer_merge_log l ON l.primary_customer_id = cl.member_id JOIN focused_customer_one_digit member ON member.id = l.merged_customer_id AND member.office_id = '1') , member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN focused_customer_one_digit m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (m.digit_hit OR m.name LIKE '%가상고객 1%' ESCAPE '\') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM focused_customer_one_digit c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (c.digit_hit OR c.name LIKE '%가상고객 1%' ESCAPE '\')) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM focused_customer_one_digit c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (c.digit_hit OR c.name LIKE '%가상고객 1%' ESCAPE '\') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node))) merged_hits)) AS query3 \gset
 \echo :query3
-SELECT :query0 = :query1 AND :query0 = :query2 AND :query0 = :query3 AS equivalent \gset
+\echo 한 자리 넓은 이름·전화 병합 일치 한 번 확인
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) WITH RECURSIVE matched_members AS MATERIALIZED (
+    SELECT l.primary_customer_id, l.office_id, matching_member.deleted_at
+    FROM customer_merge_log l
+    CROSS JOIN LATERAL (
+        SELECT m.deleted_at FROM focused_customer_one_digit m
+        WHERE m.id = l.merged_customer_id AND m.office_id = l.merged_office_id AND (digit_hit OR name LIKE '%가상고객 1%' ESCAPE '\')
+        OFFSET 0
+    ) matching_member
+    WHERE l.merged_office_id = 1
+), member_up(node) AS (
+    SELECT primary_customer_id FROM matched_members WHERE office_id = 1
+    UNION
+    SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l
+    ON l.merged_customer_id = u.node AND l.office_id = 1
+)
+SELECT (SELECT count(*) FROM focused_customer_one_digit
+        WHERE office_id = 1 AND deleted_at IS NULL AND (digit_hit OR name LIKE '%가상고객 1%' ESCAPE '\'))
+     - (SELECT count(*) FROM matched_members WHERE deleted_at IS NULL)
+     + (SELECT count(*) FROM (
+            SELECT node FROM member_up u
+            WHERE NOT EXISTS (SELECT FROM customer_merge_log l WHERE l.merged_customer_id = u.node)
+        ) roots CROSS JOIN LATERAL (
+            SELECT 1 FROM focused_customer_one_digit
+            WHERE id = roots.node AND office_id = 1 AND deleted_at IS NULL AND NOT (digit_hit OR name LIKE '%가상고객 1%' ESCAPE '\')
+            OFFSET 0
+        ) matching_root);
+SELECT (WITH RECURSIVE matched_members AS MATERIALIZED (
+    SELECT l.primary_customer_id, l.office_id, matching_member.deleted_at
+    FROM customer_merge_log l
+    CROSS JOIN LATERAL (
+        SELECT m.deleted_at FROM focused_customer_one_digit m
+        WHERE m.id = l.merged_customer_id AND m.office_id = l.merged_office_id AND (digit_hit OR name LIKE '%가상고객 1%' ESCAPE '\')
+        OFFSET 0
+    ) matching_member
+    WHERE l.merged_office_id = 1
+), member_up(node) AS (
+    SELECT primary_customer_id FROM matched_members WHERE office_id = 1
+    UNION
+    SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l
+    ON l.merged_customer_id = u.node AND l.office_id = 1
+)
+SELECT (SELECT count(*) FROM focused_customer_one_digit
+        WHERE office_id = 1 AND deleted_at IS NULL AND (digit_hit OR name LIKE '%가상고객 1%' ESCAPE '\'))
+     - (SELECT count(*) FROM matched_members WHERE deleted_at IS NULL)
+     + (SELECT count(*) FROM (
+            SELECT node FROM member_up u
+            WHERE NOT EXISTS (SELECT FROM customer_merge_log l WHERE l.merged_customer_id = u.node)
+        ) roots CROSS JOIN LATERAL (
+            SELECT 1 FROM focused_customer_one_digit
+            WHERE id = roots.node AND office_id = 1 AND deleted_at IS NULL AND NOT (digit_hit OR name LIKE '%가상고객 1%' ESCAPE '\')
+            OFFSET 0
+        ) matching_root)) AS query4 \gset
+\echo :query4
+SELECT :query0 = :query1 AND :query0 = :query2 AND :query0 = :query3 AND :query0 = :query4 AS equivalent \gset
 \if :equivalent
 \echo 정확 건수 동등
 \else
@@ -255,6 +309,18 @@ SELECT (WITH RECURSIVE role_ancestors(customer_id) AS (
 SELECT :query0 = :query1 AND :query0 = :query2 AS equivalent \gset
 \if :equivalent
 \echo 정확 건수 동등
+\else
+SELECT 1 / 0;
+\endif
+CREATE TEMP VIEW prefix_old AS WITH RECURSIVE prefix AS MATERIALIZED (SELECT c.id, c.updated_at, c.name, c.phone, c.secondary_phone FROM customer c WHERE c.office_id = 2 AND c.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) ORDER BY c.updated_at DESC, c.id DESC LIMIT 2000), prefix_closure(root_id, member_id) AS (SELECT p.id, p.id FROM prefix p UNION ALL SELECT pc.root_id, l.merged_customer_id FROM prefix_closure pc JOIN customer_merge_log l ON l.primary_customer_id = pc.member_id WHERE (SELECT member.office_id FROM customer member WHERE member.id = l.merged_customer_id) = 2), matched AS MATERIALIZED (SELECT c.id, c.updated_at FROM prefix c WHERE (lower(c.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*2' OR coalesce(c.secondary_phone, '') ~ '1\D*2') OR c.id IN (SELECT pc.root_id FROM prefix_closure pc WHERE pc.member_id <> pc.root_id AND (SELECT (lower(m.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(m.phone, '') ~ '1\D*2' OR coalesce(m.secondary_phone, '') ~ '1\D*2') FROM customer m WHERE m.id = pc.member_id AND m.office_id = 2))) SELECT (SELECT count(*) FROM prefix) AS scanned, (SELECT count(*) FROM matched) AS found, ARRAY(SELECT c.id FROM matched c ORDER BY c.updated_at DESC, c.id DESC LIMIT 26 OFFSET 0) AS ids;
+CREATE TEMP VIEW prefix_new AS WITH RECURSIVE prefix AS MATERIALIZED (SELECT c.id, c.updated_at, c.name, c.phone, c.secondary_phone FROM customer c WHERE c.office_id = 2 AND c.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) ORDER BY c.updated_at DESC, c.id DESC LIMIT 2000), prefix_closure(root_id, member_id) AS (SELECT p.id, p.id FROM prefix p UNION ALL SELECT pc.root_id, l.merged_customer_id FROM prefix_closure pc JOIN customer_merge_log l ON l.primary_customer_id = pc.member_id WHERE l.merged_office_id = 2), matched AS MATERIALIZED (SELECT c.id, c.updated_at FROM prefix c WHERE (lower(c.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*2' OR coalesce(c.secondary_phone, '') ~ '1\D*2') OR c.id IN (SELECT pc.root_id FROM prefix_closure pc WHERE pc.member_id <> pc.root_id AND (SELECT (lower(m.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(m.phone, '') ~ '1\D*2' OR coalesce(m.secondary_phone, '') ~ '1\D*2') FROM customer m WHERE m.id = pc.member_id AND m.office_id = 2))) SELECT (SELECT count(*) FROM prefix) AS scanned, (SELECT count(*) FROM matched) AS found, ARRAY(SELECT c.id FROM matched c ORDER BY c.updated_at DESC, c.id DESC LIMIT 26 OFFSET 0) AS ids;
+\echo 중형 앞부분 기존
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) SELECT * FROM prefix_old;
+\echo 중형 앞부분 병합 이력 사무소 사용
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) SELECT * FROM prefix_new;
+SELECT (a.scanned, a.found, a.ids) = (b.scanned, b.found, b.ids) AS same_prefix FROM prefix_old a CROSS JOIN prefix_new b \gset
+\if :same_prefix
+\echo 중형 앞부분 건수와 ID 순서 동등
 \else
 SELECT 1 / 0;
 \endif
