@@ -68,6 +68,7 @@ public class CustomerReadRepository {
   private static final String NARROW_OTHER = "narrowOther";
   private static final long SMALL_OFFICE_LIMIT = 20_000;
   private static final String SMALL_OFFICE = "smallOffice";
+  private static final int MAX_PHONE_DIGITS = 30;
 
   private static final long PREFIX_BUDGET = 2_000;
 
@@ -134,11 +135,11 @@ public class CustomerReadRepository {
       return closure;
     }
     return closure
-        + ", member_up(member_id, node) AS (SELECT m.id, m.id FROM customer m WHERE m.office_id ="
-        + " :officeId AND ("
+        + ", member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN"
+        + " customer m ON m.id = l.merged_customer_id WHERE l.office_id = :officeId AND"
+        + " l.merged_office_id = :officeId AND ("
         + directKeyword(filter, params, "m", false)
-        + ") AND EXISTS (SELECT 1 FROM customer_merge_log ml WHERE ml.merged_customer_id = m.id)"
-        + " UNION SELECT u.member_id, l.primary_customer_id FROM member_up u JOIN"
+        + ") UNION SELECT l.primary_customer_id FROM member_up u JOIN"
         + " customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId) ";
   }
 
@@ -712,7 +713,7 @@ public class CustomerReadRepository {
   }
 
   private String mergedMemberRoots(ListFilter filter, Map<String, Object> params) {
-    return "SELECT u.node FROM member_up u WHERE u.node <> u.member_id AND NOT EXISTS (SELECT 1"
+    return "SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1"
         + " FROM customer_merge_log x WHERE x.merged_customer_id = u.node)";
   }
 
@@ -732,6 +733,12 @@ public class CustomerReadRepository {
           " OR customer_phone_digit_pairs(%s.phone) @> ARRAY[CAST(:digitPair AS smallint)]"
               + " OR customer_phone_digit_pairs(%s.secondary_phone) @>"
               + " ARRAY[CAST(:digitPair AS smallint)]";
+    } else if (!indexed && !digits.isEmpty() && digits.length() <= MAX_PHONE_DIGITS) {
+      // 전화번호에서 숫자 사이의 비숫자를 건너뛰면 숫자만 남긴 부분 검색과 결과가 같다.
+      params.put("digitPattern", String.join("\\D*", digits.split("")));
+      phoneClause =
+          " OR coalesce(%s.phone, '') ~ :digitPattern"
+              + " OR coalesce(%s.secondary_phone, '') ~ :digitPattern";
     } else if (!digits.isEmpty()) {
       params.put("kwDigits", "%" + digits + "%");
       phoneClause =

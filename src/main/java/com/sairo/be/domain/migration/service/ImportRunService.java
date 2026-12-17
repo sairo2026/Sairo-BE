@@ -14,7 +14,6 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.LogMasking;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -78,14 +77,15 @@ public class ImportRunService {
       List<ParsedRow> rows = data.sheet().rows();
       List<NormalizedRow> normalizedRows = new ArrayList<>(rows.size());
       Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batchId);
+      Map<String, String> columnByField = data.columnByField();
       for (ParsedRow row : rows) {
-        Map<String, String> raw = new LinkedHashMap<>(data.rawByField(row));
+        Map<String, String> raw = data.rawByField(row);
         raw.putAll(corrections.getOrDefault(row.rowNumber(), Map.of()));
         normalizedRows.add(
             normalizer.normalize(
                 batch.getTargetType(),
                 raw,
-                data.columnByField(),
+                columnByField,
                 ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber())));
       }
       ImportDuplicateClassifier.Session session =
