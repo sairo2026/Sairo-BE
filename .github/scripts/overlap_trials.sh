@@ -222,6 +222,11 @@ probe_status=0
 probe_new_migrations || probe_status=1
 
 IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
+focus_diagnostic=false
+if [[ "$TRIAL_ORDER" == b && "$DIAGNOSTICS" == true && "$PERF_ENFORCE" != true ]]; then
+  focus_diagnostic=true
+  printf '단일 후보 단계 계측 진단. 출시 성능 판정에 사용할 수 없습니다.\n' | tee -a "$PUBLISH/environment.txt" "$GITHUB_STEP_SUMMARY"
+fi
 has_base=0
 has_head=0
 for variant in "${ORDER[@]}"; do
@@ -230,7 +235,7 @@ for variant in "${ORDER[@]}"; do
     *) has_head=1 ;;
   esac
 done
-if (( ! has_base || ! has_head )); then
+if [[ "$focus_diagnostic" != true ]] && (( ! has_base || ! has_head )); then
   printf '시도 순서에 기준 제품과 후보 제품이 모두 있어야 한다: %s\n' "$TRIAL_ORDER" >&2
   exit 1
 fi
@@ -391,6 +396,10 @@ SQL
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
     if [[ -s "$result/profile.jfr" ]] && [[ -s "$result/mixed-import-stages.csv" ]]; then
+      if [[ "$focus_diagnostic" == true ]]; then
+        jfr print --json --events agency.sairo.PreviewStages,agency.sairo.ExactCountStages \
+          "$result/profile.jfr" > "$result/request-stages.json" || status=1
+      fi
       python3 "$HEAD_DIR/.github/scripts/jfr_hot.py" "$result/profile.jfr" "$result/mixed-import-stages.csv" > "$result/jfr-hot.txt" 2>&1 || true
       rm -f "$result/profile.jfr"
     fi
@@ -400,6 +409,11 @@ SQL
     status=1
   fi
 done
+
+if [[ "$focus_diagnostic" == true ]]; then
+  [[ -s "$PUBLISH/1-b/request-stages.json" ]] || status=1
+  exit "$status"
+fi
 
 fingerprint_mismatches() {
   awk -F'|' 'NR == FNR { key[FNR] = $1 "|" $2 "|" $3; row[FNR] = $1 "|" $2 "|" $3 "|" $4 "|" $5 "|" $6; ok[FNR] = ($4 == "200"); next }

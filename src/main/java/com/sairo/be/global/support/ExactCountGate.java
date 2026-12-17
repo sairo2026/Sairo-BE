@@ -13,6 +13,10 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import jdk.jfr.Event;
+import jdk.jfr.Name;
+import jdk.jfr.StackTrace;
+import jdk.jfr.Timespan;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -31,6 +35,16 @@ public class ExactCountGate {
   record Cached(Counted counted, long expiresAt) {}
 
   record Lane(String scope, long officeId) {}
+
+  @Name("agency.sairo.ExactCountStages")
+  @StackTrace(false)
+  static final class ExactCountStages extends Event {
+    String scope;
+    long officeId;
+    @Timespan(Timespan.NANOSECONDS) long permitWait;
+    @Timespan(Timespan.NANOSECONDS) long compute;
+    boolean complete;
+  }
 
   private static final long RETRY_AFTER_SECONDS = 5;
   private static final long CANCELED_RETRY_AFTER_SECONDS = 60;
@@ -126,7 +140,12 @@ public class ExactCountGate {
     Semaphore lane =
         lanes.computeIfAbsent(
             new Lane(key.scope(), key.officeId()), ignored -> new Semaphore(1, true));
-    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
+    var event = new ExactCountStages();
+    event.scope = key.scope();
+    event.officeId = key.officeId();
+    event.begin();
+    long started = System.nanoTime();
+    long deadline = started + TimeUnit.MILLISECONDS.toNanos(waitMillis);
     try {
       if (!lane.tryAcquire(waitMillis, TimeUnit.MILLISECONDS)) {
         throw reject(mine);
@@ -137,7 +156,11 @@ public class ExactCountGate {
           throw reject(mine);
         }
         try {
+          long computationStarted = System.nanoTime();
+          event.permitWait = computationStarted - started;
           Counted value = new Counted(compute.getAsLong(), wallClock.get());
+          event.compute = System.nanoTime() - computationStarted;
+          event.complete = true;
           remember(key, value);
           mine.complete(value);
           return value;
@@ -159,6 +182,8 @@ public class ExactCountGate {
       }
       mine.completeExceptionally(e);
       throw e;
+    } finally {
+      event.commit();
     }
   }
 
