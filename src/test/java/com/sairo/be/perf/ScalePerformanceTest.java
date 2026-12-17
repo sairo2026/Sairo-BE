@@ -1203,17 +1203,20 @@ class ScalePerformanceTest {
                 }
               }
               PerfReport.line(
-                  "- 반입 중 대형 사무소 경로 순회: 읽기 경로 "
+                  "- 대형 사무소 경로 순회: 읽기 경로 "
                       + sweepOrder.size()
-                      + "개를 한 번에 하나씩, 100ms 간격으로 반입 종료까지 반복한다. 순회 표본도 같은 기준으로 판정한다.");
+                      + "개를 한 번에 하나씩, 100ms 간격으로 반입 종료까지 반복하고 종료 뒤 한 바퀴 더 돈다."
+                      + " 순회 표본은 사용자 표본과 섞지 않고 구간·경로별로 따로 판정한다.");
               sweep =
                   workers.submit(
                       () -> {
                         Thread.currentThread().setName("perf-sweep");
                         Thread.sleep(intEnv("PERF_IMPORT_DELAY_MS", 3000));
-                        while (!importResult.isDone()) {
+                        boolean afterCycle = false;
+                        while (!afterCycle) {
+                          afterCycle = importResult.isDone();
                           for (int n : sweepOrder) {
-                            if (importResult.isDone()) {
+                            if (!afterCycle && importResult.isDone()) {
                               break;
                             }
                             sweepSamples.add(
@@ -1276,9 +1279,8 @@ class ScalePerformanceTest {
             }
             if (sweep != null) {
               sweep.get(
-                  3L * Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS), TimeUnit.MINUTES);
-              samples.addAll(sweepSamples);
-              PerfReport.line("- 반입 중 경로 순회 표본 " + sweepSamples.size() + "개.");
+                  3L * Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS) + 5, TimeUnit.MINUTES);
+              PerfReport.line("- 대형 경로 순회 표본 " + sweepSamples.size() + "개. 사용자 표본과 따로 판정한다.");
             }
             requestNanos = System.nanoTime() - began;
             for (var burst : previewBurst) {
@@ -1302,6 +1304,9 @@ class ScalePerformanceTest {
           }
 
           writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
+          if (!judgeSweep(sweepSamples, began, importTiming)) {
+            failures++;
+          }
           if (!PREVIEW_ATTEMPTS.isEmpty()) {
             PerfReport.write(
                 "mixed-preview-attempts.csv",
@@ -1319,7 +1324,7 @@ class ScalePerformanceTest {
                     + limited
                     + "회.");
           }
-          judgeImportSteps(withImport);
+          judgeImportSteps(withImport, "mixed");
           writeMixedDiagnostics(samples, dbTiming, activePeak.get(), pendingPeak.get());
           if (postImportActions > 0) {
             long finished = importTiming.finishedNanos();
@@ -1369,7 +1374,7 @@ class ScalePerformanceTest {
                   "- 요청 %d개, 성공 %d개, %.1f초, %.2f RPS, 실패 상태별 %s",
                   samples.size(), success, seconds, samples.size() / seconds, errors));
           boolean passed =
-              samples.size() == users * totalActions + sweepSamples.size()
+              samples.size() == users * totalActions
                   && (samples.size() - success) < samples.size() * 0.001;
           var dbAfter = databaseLoad();
           PerfReport.line(
@@ -1686,6 +1691,90 @@ class ScalePerformanceTest {
             + "\n");
   }
 
+  private static boolean judgeSweep(List<MixedSample> sweep, long began, MixedImportTiming timing) {
+    if (timing == null) {
+      return true;
+    }
+    var rows = new StringBuilder("kind,segment,status,start_ms,latency_ms,route,failure\n");
+    for (MixedSample sample : sweep) {
+      rows.append(sample.kind())
+          .append(',')
+          .append(sample.segment())
+          .append(',')
+          .append(sample.status())
+          .append(',')
+          .append((sample.startedNanos() - began) / 1_000_000.0)
+          .append(',')
+          .append(sample.milliseconds())
+          .append(',')
+          .append(sample.route())
+          .append(',')
+          .append(sample.failure())
+          .append('\n');
+    }
+    PerfReport.write("mixed-sweep-timeline.csv", rows.toString());
+    PerfReport.section("대형 사무소 경로 순회 (반입 중·종료 뒤, 사용자 표본과 별도)");
+    PerfReport.line(
+        "| 구간 | 종류 | 대상 | 경로 | 요청 | 실패 | p50(ms) | p95(ms) | p99(ms) | 판정 |\n"
+            + "|---|---|---|---|---|---|---|---|---|---|");
+    List<String> keys =
+        sweep.stream()
+            .map(s -> s.kind() + "\t" + s.segment() + "\t" + s.route())
+            .distinct()
+            .sorted()
+            .toList();
+    boolean passed = !keys.isEmpty();
+    for (String phase : List.of("overlap", "after")) {
+      for (String key : keys) {
+        String[] part = key.split("\t", -1);
+        var group =
+            sweep.stream()
+                .filter(s -> (s.kind() + "\t" + s.segment() + "\t" + s.route()).equals(key))
+                .filter(
+                    s ->
+                        phase.equals("overlap")
+                            ? s.startedNanos() >= timing.startedNanos()
+                                && s.startedNanos() <= timing.finishedNanos()
+                            : s.startedNanos() > timing.finishedNanos())
+                .toList();
+        if (group.isEmpty()) {
+          passed = false;
+          PerfReport.line(
+              String.format(
+                  "| %s | %s | %s | %s | 0 | 0 | - | - | - | 표본 없음 미달 |",
+                  phase, part[0], part[1], part[2]));
+          continue;
+        }
+        long failed = group.stream().filter(s -> !mixedSucceeded(s)).count();
+        var times =
+            group.stream()
+                .filter(ScalePerformanceTest::mixedSucceeded)
+                .map(MixedSample::milliseconds)
+                .sorted()
+                .toList();
+        double p95 = nearestRank(times, 0.95);
+        double p99 = nearestRank(times, 0.99);
+        boolean within =
+            failed < group.size() * 0.001 && p95 <= mixedP95Limit(part[0]) && p99 <= 1000;
+        passed &= within;
+        PerfReport.line(
+            String.format(
+                "| %s | %s | %s | %s | %d | %d | %.1f | %.1f | %.1f | %s |",
+                phase,
+                part[0],
+                part[1],
+                part[2],
+                group.size(),
+                failed,
+                nearestRank(times, 0.50),
+                p95,
+                p99,
+                within ? "통과" : "미달"));
+      }
+    }
+    return passed;
+  }
+
   private static void writeMixedTimeline(
       List<MixedSample> samples, long began, long beganEpochMillis, MixedImportTiming timing) {
     var rows = new StringBuilder("kind,segment,status,start_ms,latency_ms,route,failure\n");
@@ -1807,10 +1896,9 @@ class ScalePerformanceTest {
                       })
                   .toList();
           if (group.isEmpty()) {
-            boolean largeScope = scope.endsWith("대형") || scope.contains("대형 ");
             if (!phase.equals("before")
-                && (largeScope || scope.equals("전체"))
-                && (mixedKindExpected(kind) || !scope.equals("대형") && !scope.equals("전체"))) {
+                && mixedKindExpected(kind)
+                && (scope.equals("대형") || scope.equals("전체"))) {
               passed = false;
               PerfReport.line(
                   String.format(
@@ -2243,6 +2331,8 @@ class ScalePerformanceTest {
     guard(
         "importMigration",
         () -> {
+          IMPORT_STEPS.clear();
+          PREVIEW_ATTEMPTS.clear();
           PerfReport.section("데이터 이전");
           PerfReport.line(
               "한 시트의 행 수 상한은 10,000행이고 월 실행 한도는 5회이므로 한 번의 이전은 최대 10,000행이다."
@@ -2257,36 +2347,40 @@ class ScalePerformanceTest {
               fixture.largeOffice);
           Cookie owner = ownerLarge;
           int half = IMPORT_ROWS / 2;
+          var customerA = customerRows("IMP-A-", 0, IMPORT_ROWS);
           runImport(
               "customer-csv",
               owner,
               "고객A.csv",
-              csv(customerRows("IMP-A-", 0, IMPORT_ROWS)),
+              csv(customerA),
+              customerA,
               "CUSTOMER",
               customerMapping(),
               IMPORT_ROWS);
+          var customerB =
+              concat(
+                  customerRows("IMP-A-", 0, half),
+                  customerRows("IMP-B-", IMPORT_ROWS, IMPORT_ROWS - half));
           runImport(
               "customer-xlsx",
               owner,
               "고객B.xlsx",
-              SpreadsheetFixtures.xlsx(
-                  SpreadsheetFixtures.sheets(
-                      "Sheet1",
-                      concat(
-                          customerRows("IMP-A-", 0, half),
-                          customerRows("IMP-B-", IMPORT_ROWS, IMPORT_ROWS - half)))),
+              SpreadsheetFixtures.xlsx(SpreadsheetFixtures.sheets("Sheet1", customerB)),
+              customerB,
               "CUSTOMER",
               customerMapping(),
               IMPORT_ROWS - half);
+          var propertyC = propertyRows("IMP-P-", IMPORT_ROWS);
           runImport(
               "property-xls",
               owner,
               "매물C.xls",
-              SpreadsheetFixtures.xls(
-                  SpreadsheetFixtures.sheets("Sheet1", propertyRows("IMP-P-", IMPORT_ROWS))),
+              SpreadsheetFixtures.xls(SpreadsheetFixtures.sheets("Sheet1", propertyC)),
+              propertyC,
               "PROPERTY",
               propertyMapping(),
               IMPORT_ROWS);
+          judgeImportSteps(true, "standalone");
         });
   }
 
@@ -2301,11 +2395,22 @@ class ScalePerformanceTest {
       Cookie cookie,
       String fileName,
       byte[] content,
+      List<List<Object>> sourceRows,
       String type,
       String mapping,
       int expectedSucceeded)
       throws Exception {
-    runImport(name, cookie, fileName, content, type, mapping, IMPORT_ROWS, expectedSucceeded, null);
+    runImport(
+        name,
+        cookie,
+        fileName,
+        content,
+        sourceRows,
+        type,
+        mapping,
+        IMPORT_ROWS,
+        expectedSucceeded,
+        null);
   }
 
   private void runMixedCustomerImports(Cookie cookie, Map<String, long[]> stages) throws Exception {
@@ -2315,11 +2420,13 @@ class ScalePerformanceTest {
           IMPORT_ROWS > SpreadsheetParser.MAX_ROWS
               ? "-" + (offset / SpreadsheetParser.MAX_ROWS + 1)
               : "";
+      var sourceRows = customerRows("MIXED-IMP-", offset, rows);
       runImport(
           "mixed-customer-csv" + suffix,
           cookie,
           "혼합부하고객" + suffix + ".csv",
-          csv(customerRows("MIXED-IMP-", offset, rows)),
+          csv(sourceRows),
+          sourceRows,
           "CUSTOMER",
           customerMapping(),
           rows,
@@ -2333,6 +2440,7 @@ class ScalePerformanceTest {
       Cookie cookie,
       String fileName,
       byte[] content,
+      List<List<Object>> sourceRows,
       String type,
       String mapping,
       int inputRows,
@@ -2384,7 +2492,10 @@ class ScalePerformanceTest {
                 "large-import",
                 "/api/import-batches/" + batch[0] + "/preview?page=0&size=100",
                 cookie,
-                mixedBegan));
+                mixedBegan,
+                0,
+                sourceRows,
+                expectedSucceeded));
     stage(
         stages,
         name + ".preview-last",
@@ -2398,7 +2509,10 @@ class ScalePerformanceTest {
                     + ((inputRows - 1) / 100)
                     + "&size=100",
                 cookie,
-                mixedBegan));
+                mixedBegan,
+                (inputRows - 1) / 100,
+                sourceRows,
+                expectedSucceeded));
     stage(
         stages,
         name + ".execute",
@@ -2446,12 +2560,8 @@ class ScalePerformanceTest {
 
   private void runPreviewOnly(Cookie cookie, int slot, long began) throws Exception {
     int rows = Math.min(SpreadsheetParser.MAX_ROWS, IMPORT_ROWS);
-    MvcResult uploaded =
-        upload(
-            cookie,
-            "동시미리보기" + slot + ".csv",
-            csv(customerRows("BURST-" + slot + "-", 0, rows)),
-            "CUSTOMER");
+    var sourceRows = customerRows("BURST-" + slot + "-", 0, rows);
+    MvcResult uploaded = upload(cookie, "동시미리보기" + slot + ".csv", csv(sourceRows), "CUSTOMER");
     require(uploaded, 200);
     long batchId = AuthFlowSupport.json(uploaded).get("batchId").longValue();
     long mappingStart = System.nanoTime();
@@ -2477,15 +2587,67 @@ class ScalePerformanceTest {
         "mid-" + slot,
         "/api/import-batches/" + batchId + "/preview?page=0&size=100",
         cookie,
-        began);
+        began,
+        0,
+        sourceRows,
+        -1);
   }
 
-  private void judgeImportSteps(boolean withImport) {
+  private static void verifyPreview(
+      String who,
+      tools.jackson.databind.JsonNode body,
+      int page,
+      List<List<Object>> sourceRows,
+      int expectedNew) {
+    int dataRows = sourceRows.size() - 1;
+    List<Object> header = sourceRows.get(0);
+    var rows = body.get("rows");
+    var summary = body.get("summary");
+    List<String> problems = new ArrayList<>();
+    if (body.get("totalElements").asLong() != dataRows
+        || summary.get("rowCount").asInt() != dataRows
+        || summary.get("errorRowCount").asInt() != 0
+        || expectedNew >= 0 && summary.get("newCount").asInt() != expectedNew) {
+      problems.add("총건수 " + body.get("totalElements") + ", 요약 " + summary);
+    }
+    int expectedSize = Math.max(0, Math.min(100, dataRows - page * 100));
+    if (rows.size() != expectedSize) {
+      problems.add("행 수 " + rows.size() + "/" + expectedSize);
+    }
+    for (int i = 0; i < rows.size(); i++) {
+      var row = rows.get(i);
+      int number = page * 100 + i + 2;
+      if (row.get("sourceRowNumber").asInt() != number) {
+        problems.add("행 번호 " + row.get("sourceRowNumber").asInt() + "/" + number);
+        continue;
+      }
+      List<Object> source = sourceRows.get(number - 1);
+      var values = row.get("sourceValues");
+      for (int j = 0; j < header.size(); j++) {
+        if (!(source.get(j) instanceof String expected)) {
+          continue;
+        }
+        var actual = values == null ? null : values.get(String.valueOf(header.get(j)));
+        String text = actual == null || actual.isNull() ? "" : actual.asString();
+        if (!expected.equals(text)) {
+          problems.add("행 " + number + " " + header.get(j) + " " + text + "/" + expected);
+        }
+      }
+    }
+    if (!problems.isEmpty()) {
+      throw new IllegalStateException(
+          who
+              + " 미리보기 응답이 올린 파일과 다릅니다: "
+              + String.join("; ", problems.subList(0, Math.min(3, problems.size()))));
+    }
+  }
+
+  private void judgeImportSteps(boolean withImport, String label) {
     if (!withImport) {
       return;
     }
     PerfReport.write(
-        "mixed-import-steps.csv",
+        label + "-import-steps.csv",
         "who,step,status,total_ms\n" + String.join("\n", IMPORT_STEPS) + "\n");
     long limited =
         PREVIEW_ATTEMPTS.stream().filter(line -> "429".equals(line.split(",")[2])).count();
@@ -2497,7 +2659,7 @@ class ScalePerformanceTest {
             .sorted()
             .toList();
     boolean passed = limited == 0 && !IMPORT_STEPS.isEmpty() && !attempts.isEmpty();
-    PerfReport.section("CSV 미리보기·매핑 (SD-088)");
+    PerfReport.section("CSV 미리보기·매핑 (SD-088, " + label + ")");
     PerfReport.line(
         "- 기준: 시도마다 최종 200, 429·오류 없음, 대기 포함 "
             + IMPORT_STEP_LIMIT_MS / 1000
@@ -2546,7 +2708,14 @@ class ScalePerformanceTest {
     }
   }
 
-  private void previewUntilServed(String who, String url, Cookie cookie, long began)
+  private void previewUntilServed(
+      String who,
+      String url,
+      Cookie cookie,
+      long began,
+      int page,
+      List<List<Object>> sourceRows,
+      int expectedNew)
       throws Exception {
     long firstStart = System.nanoTime();
     for (int attempt = 1; attempt <= 6; attempt++) {
@@ -2572,6 +2741,7 @@ class ScalePerformanceTest {
                 String.valueOf(status),
                 String.valueOf((System.nanoTime() - firstStart) / 1_000_000)));
         require(result, 200);
+        verifyPreview(who, AuthFlowSupport.json(result), page, sourceRows, expectedNew);
         return;
       }
       Thread.sleep(TimeUnit.SECONDS.toMillis(retryAfter == null ? 10 : Long.parseLong(retryAfter)));
@@ -2591,6 +2761,29 @@ class ScalePerformanceTest {
 
   private void stage(Map<String, long[]> stages, String name, String note, ThrowingRunnable body)
       throws Exception {
+    if (!name.endsWith(".mapping-suggestion") && !name.endsWith(".confirm-mapping")) {
+      recordedStage(stages, name, note, body);
+      return;
+    }
+    long start = System.nanoTime();
+    boolean ran = false;
+    try {
+      recordedStage(stages, name, note, body);
+      ran = true;
+    } finally {
+      IMPORT_STEPS.add(
+          String.join(
+              ",",
+              stages == null ? "standalone-import" : "large-import",
+              name.substring(name.lastIndexOf('.') + 1),
+              ran ? "200" : "error",
+              String.valueOf((System.nanoTime() - start) / 1_000_000)));
+    }
+  }
+
+  private void recordedStage(
+      Map<String, long[]> stages, String name, String note, ThrowingRunnable body)
+      throws Exception {
     if (stages == null) {
       timedStage(name, note, body);
       return;
@@ -2607,22 +2800,11 @@ class ScalePerformanceTest {
       }
       return;
     }
-    boolean ran = false;
     try {
       body.run();
-      ran = true;
     } finally {
       long end = System.nanoTime();
       stages.put(label, new long[] {start, end});
-      if (name.endsWith(".mapping-suggestion") || name.endsWith(".confirm-mapping")) {
-        IMPORT_STEPS.add(
-            String.join(
-                ",",
-                "large-import",
-                name.substring(name.lastIndexOf('.') + 1),
-                ran ? "200" : "error",
-                String.valueOf((end - start) / 1_000_000)));
-      }
       long cpuMillis =
           (ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime() - cpuStart) / 1_000_000;
       PerfReport.line(
