@@ -142,6 +142,7 @@ jobs:
           schema="$(sed -n 's/^LABEL agency\.sairo\.runtime-schema-through="\([0-9][0-9]*\)"$/\1/p' Dockerfile)"
           [[ "$schema" =~ ^[1-9][0-9]{0,3}$ ]]
           cp src/main/resources/db/migration/V*.sql rollback-runtime/src/main/resources/db/migration/
+          cp -a deploy/db-runtime/. rollback-runtime/deploy/db-runtime/
           (
             cd rollback-runtime
             sed -i "s/^LABEL agency.sairo.runtime-schema-through=\"[0-9]*\"$/LABEL agency.sairo.runtime-schema-through=\"$schema\"/" Dockerfile
@@ -156,5 +157,6 @@ jobs:
       - name: Verify rollback runtime on candidate schema
         env:
           SAIRO_DB_SMOKE_RUNTIME_IMAGE: sairo-be:rollback-proof
+          SAIRO_DB_SMOKE_GRANTS_IMAGE: sairo-be:rollback-proof
         run: bash deploy/db-runtime/smoke.sh
 

@@ -27,6 +27,19 @@ sql() {
 migrator() { sql boundary_migrator isolated-migrator "$@"; }
 
 apply_split_grants() (
+    grants_dir="$workdir"
+    if [[ -n "${SAIRO_DB_SMOKE_GRANTS_IMAGE:-}" ]]; then
+        grants_dir=$(mktemp -d)
+        image_container=""
+        trap 'if [[ -n "$image_container" ]]; then docker rm "$image_container" >/dev/null 2>&1 || true; fi
+              rm -rf -- "$grants_dir"' EXIT
+        image_container=$(docker create --network none "$SAIRO_DB_SMOKE_GRANTS_IMAGE")
+        docker cp "$image_container:/app/runtime-grants/." "$grants_dir/"
+        for resource in split-apply.sh apply-v109.sql verify-v109.sql apply-v110.sql verify-v110.sql; do
+            cmp "$workdir/$resource" "$grants_dir/$resource"
+        done
+        echo "복구 이미지의 패키지에서 V110 권한 적용 파일을 확인"
+    fi
     export SAIRO_SMOKE_PROJECT="$project" SAIRO_SMOKE_COMPOSE="$workdir/compose.smoke.yml"
     psql() {
         docker --context default compose -p "$SAIRO_SMOKE_PROJECT" -f "$SAIRO_SMOKE_COMPOSE" \
@@ -36,7 +49,7 @@ apply_split_grants() (
     export -f psql
     PGHOST=127.0.0.1 PGDATABASE=boundary_test PGSSLMODE=disable SAIRO_PSQL=local \
         SAIRO_DB_MIGRATOR_USER=boundary_migrator SAIRO_DB_MIGRATOR_PASSWORD=isolated-migrator \
-        bash "$workdir/split-apply.sh" apply
+        bash "$grants_dir/split-apply.sh" apply
 )
 
 "${compose[@]}" up -d --wait db redis
