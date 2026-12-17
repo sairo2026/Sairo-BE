@@ -14,13 +14,22 @@ export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=""
   psql -X -At -d postgres -c 'select version()'
 } > "$PUBLISH/environment.txt"
 
-db_settings="$(psql -X -At -F '|' -v ON_ERROR_STOP=1 -d postgres -c "SELECT name, setting FROM pg_settings WHERE name IN ('effective_cache_size', 'shared_buffers', 'max_connections') ORDER BY name")" || exit 1
+db_settings="$(psql -X -At -F '|' -v ON_ERROR_STOP=1 -d postgres -c "SELECT name, setting FROM pg_settings WHERE name IN ('effective_cache_size', 'shared_buffers', 'max_connections', 'jit', 'work_mem', 'max_parallel_workers_per_gather', 'server_version_num') ORDER BY name")" || exit 1
 printf '%s\n' "$db_settings" >> "$PUBLISH/environment.txt"
-if [[ "${PRODUCTION_DB_SETTINGS:-false}" == "true" ]] &&
-  [[ "$db_settings" != $'effective_cache_size|65536\nmax_connections|100\nshared_buffers|32768' ]]; then
-  echo "운영식 PostgreSQL 설정과 실제 설정이 다릅니다." >&2
-  exit 1
-fi
+case "${PRODUCTION_DB_SETTINGS:-false}" in
+  true)
+    grep -qxF 'effective_cache_size|65536' <<<"$db_settings" &&
+      grep -qxF 'max_connections|100' <<<"$db_settings" &&
+      grep -qxF 'shared_buffers|32768' <<<"$db_settings" || exit 1
+    ;;
+  rds-20261217)
+    expected=$'effective_cache_size|46162\njit|off\nmax_connections|79\nmax_parallel_workers_per_gather|2\nserver_version_num|170010\nshared_buffers|23081\nwork_mem|4096'
+    if [[ "$db_settings" != "$expected" ]]; then
+      echo "운영 PostgreSQL 실측 프로필과 실제 시험 설정이 다릅니다." >&2
+      exit 1
+    fi
+    ;;
+esac
 
 psql -X -v ON_ERROR_STOP=1 -d sairo -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
 

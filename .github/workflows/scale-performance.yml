@@ -92,10 +92,14 @@ on:
         required: false
         default: "0"
       production_db_settings:
-        description: "운영식 PostgreSQL 메모리와 연결 수를 적용"
-        type: boolean
+        description: "PostgreSQL 설정: 기본값, 기존 비교값, 12/17 운영 실측값"
+        type: choice
         required: false
-        default: false
+        default: "false"
+        options:
+          - "false"
+          - "true"
+          - "rds-20261217"
 
 permissions:
   contents: read
@@ -294,13 +298,21 @@ jobs:
         run: |
           network=(-p 5432:5432)
           if [[ "$PG_HOST_NETWORK" == "true" ]]; then network=(--network host); fi
+          image=postgres:17
           settings=()
-          if [[ "$PRODUCTION_DB_SETTINGS" == "true" ]]; then
-            settings=(-c shared_buffers=256MB -c effective_cache_size=512MB -c max_connections=100)
-          fi
+          case "$PRODUCTION_DB_SETTINGS" in
+            true)
+              settings=(-c shared_buffers=256MB -c effective_cache_size=512MB -c max_connections=100)
+              ;;
+            rds-20261217)
+              image=postgres:17.10
+              settings=(-c shared_buffers=184648kB -c effective_cache_size=369296kB -c max_connections=79
+                        -c jit=off -c work_mem=4096kB -c max_parallel_workers_per_gather=2)
+              ;;
+          esac
           docker run -d --name pgcontainer --shm-size=256m "${network[@]}" \
             -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=sairo \
-            postgres:17 \
+            "$image" \
             -c shared_preload_libraries=pg_stat_statements,auto_explain \
             -c pg_stat_statements.track=all "${settings[@]}"
           for attempt in $(seq 1 30); do
