@@ -298,7 +298,8 @@ jobs:
             -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=sairo \
             postgres:17 \
             -c shared_preload_libraries=pg_stat_statements,auto_explain \
-            -c pg_stat_statements.track=all
+            -c pg_stat_statements.track=all \
+            -c shared_buffers=256MB -c effective_cache_size=512MB -c max_connections=100
           for attempt in $(seq 1 30); do
             if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo; then exit 0; fi
             sleep 2
