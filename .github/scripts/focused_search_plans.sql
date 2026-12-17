@@ -3,7 +3,7 @@ SET track_io_timing = on;
 SELECT current_setting('shared_buffers'), current_setting('effective_cache_size'),
        current_setting('max_parallel_workers_per_gather'), count(*) FROM customer;
 CREATE UNLOGGED TABLE focused_customer_search AS
-SELECT id, office_id, deleted_at, lower(name) AS name, lower(phone) AS phone,
+SELECT id, office_id, deleted_at, has_role_relation, lower(name) AS name, lower(phone) AS phone,
        secondary_phone
 FROM customer
 ORDER BY office_id, id;
@@ -23,7 +23,7 @@ VACUUM ANALYZE focused_customer_merged;
 \timing
 
 CREATE UNLOGGED TABLE focused_customer_one_digit AS
-SELECT id, office_id, deleted_at, lower(name) AS name,
+SELECT id, office_id, deleted_at, has_role_relation, lower(name) AS name,
        strpos(coalesce(phone, ''), '1') > 0 OR strpos(coalesce(secondary_phone, ''), '1') > 0 AS digit_hit
 FROM customer ORDER BY office_id, id;
 ALTER TABLE focused_customer_one_digit ADD PRIMARY KEY (id);
