@@ -378,8 +378,9 @@ public class CustomerReadRepository {
             : probeBranches(filter, params, columns, "probe");
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
     // 정확한 총건수가 필요하면 일치 행을 한 번만 모아 세고, 상한을 넘을 때의 정렬 색인 조회도 같은 문장에서 한다.
+    boolean indexedOrder = filter.sort() == null || !filter.sort().column().equals("c.created_at");
     String pageIds =
-        exactTotal
+        exactTotal && indexedOrder
             ? "CASE WHEN n.total <= :materialized THEN ARRAY(SELECT id FROM page) ELSE"
                 + " ARRAY(SELECT c.id FROM customer c"
                 + listWhere(officeId, filter, params)
@@ -411,12 +412,16 @@ public class CustomerReadRepository {
     long total = probe.total();
     List<Long> ids = probe.ids();
     if (!exactTotal && total > materializedLimit) {
+      // 생성일에는 정렬 색인이 없어 사무소 고객 전체를 거르게 되므로 일치 분기를 모은 뒤 정렬한다.
+      String source =
+          indexedOrder
+              ? "SELECT c.id FROM customer c" + listWhere(officeId, filter, params)
+              : "SELECT c.id FROM (" + keywordBranches(filter, params, columns) + ") c";
       ids =
           jdbcClient
               .sql(
                   closureWith(filter, params)
-                      + "SELECT c.id FROM customer c"
-                      + listWhere(officeId, filter, params)
+                      + source
                       + " ORDER BY "
                       + order
                       + " LIMIT :limit OFFSET :offset")
@@ -464,6 +469,8 @@ public class CustomerReadRepository {
     Map<String, Object> prefixParams = new HashMap<>(params);
     prefixParams.put("prefixBudget", prefixBudget);
     // 기본 정렬 앞부분에서 쪽을 다 채우거나 사무소 고객을 다 읽으면 그 결과가 전체에서 고른 쪽과 같다.
+    // 병합된 고객 확인은 앞부분 대표 아래 고객만 한 명씩 기본 키로 읽는다. 결합으로 쓰면 planner가 닫힘 크기를
+    // 크게 잘못 보고 사무소 고객 전체를 읽는다.
     PrefixProbe probe =
         jdbcClient
             .sql(
@@ -474,15 +481,15 @@ public class CustomerReadRepository {
                     + " LIMIT :prefixBudget), prefix_closure(root_id, member_id) AS (SELECT p.id,"
                     + " p.id FROM prefix p UNION ALL SELECT pc.root_id, l.merged_customer_id FROM"
                     + " prefix_closure pc JOIN customer_merge_log l ON l.primary_customer_id ="
-                    + " pc.member_id JOIN customer member ON member.id = l.merged_customer_id AND"
-                    + " member.office_id = :officeId), matched AS MATERIALIZED (SELECT c.id,"
-                    + " c.updated_at FROM prefix c WHERE ("
+                    + " pc.member_id WHERE (SELECT member.office_id FROM customer member WHERE"
+                    + " member.id = l.merged_customer_id) = :officeId), matched AS MATERIALIZED"
+                    + " (SELECT c.id, c.updated_at FROM prefix c WHERE ("
                     + directKeyword(filter, prefixParams, "c", false)
-                    + ") OR c.id IN (SELECT pc.root_id FROM prefix_closure pc JOIN customer m ON"
-                    + " m.id = pc.member_id WHERE m.office_id = :officeId AND pc.member_id <>"
-                    + " pc.root_id AND ("
+                    + ") OR c.id IN (SELECT pc.root_id FROM prefix_closure pc WHERE pc.member_id"
+                    + " <> pc.root_id AND (SELECT ("
                     + directKeyword(filter, prefixParams, "m", false)
-                    + "))) SELECT (SELECT count(*) FROM prefix) AS scanned, (SELECT count(*) FROM"
+                    + ") FROM customer m WHERE m.id = pc.member_id AND m.office_id = :officeId)))"
+                    + " SELECT (SELECT count(*) FROM prefix) AS scanned, (SELECT count(*) FROM"
                     + " matched) AS found, ARRAY(SELECT c.id FROM matched c ORDER BY c.updated_at"
                     + " DESC, c.id DESC LIMIT :limit OFFSET :offset) AS ids")
             .params(prefixParams)

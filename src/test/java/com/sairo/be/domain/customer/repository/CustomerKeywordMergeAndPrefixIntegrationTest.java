@@ -155,6 +155,11 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
 
   private List<Long> oracle(
       long office, String keyword, String role, boolean archived, boolean scoped) {
+    return oracle(office, keyword, role, archived, scoped, "c.updated_at DESC, c.id DESC");
+  }
+
+  private List<Long> oracle(
+      long office, String keyword, String role, boolean archived, boolean scoped, String order) {
     Map<String, Object> params = new HashMap<>();
     params.put("office", office);
     params.put("kw", "%" + keyword.toLowerCase() + "%");
@@ -180,7 +185,8 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
             + keywordOf("m", digits)
             + "))"
             + roleOf(role, scoped)
-            + " ORDER BY c.updated_at DESC, c.id DESC";
+            + " ORDER BY "
+            + order;
     return jdbcClient.sql(sql).params(params).query(Long.class).list();
   }
 
@@ -247,10 +253,33 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
             }
           }
           for (ListSort sort :
-              List.of(new ListSort("c.name", true), new ListSort("c.created_at", false))) {
+              List.of(
+                  new ListSort("c.name", false),
+                  new ListSort("c.name", true),
+                  new ListSort("c.created_at", true),
+                  new ListSort("c.created_at", false),
+                  new ListSort("c.updated_at", false))) {
             var sorted = new CustomerReadRepository.ListFilter(keyword, role, archived, sort);
-            List<Long> rows = ids(defaults.findKeywordPage(office, sorted, 1_000, 0).rows());
-            assertThat(rows).as(label + " 정렬 " + sort).containsExactlyInAnyOrderElementsOf(scoped);
+            List<Long> ordered =
+                oracle(office, keyword, role, archived, true, sort.orderBy("c.id"));
+            for (var repository : List.of(defaults, dense)) {
+              String sortLabel = label + " 정렬 " + sort;
+              assertThat(ids(repository.findKeywordPage(office, sorted, 1_000, 0).rows()))
+                  .as(sortLabel)
+                  .isEqualTo(ordered);
+              for (long offset : List.of(0L, 2L, 5L)) {
+                assertThat(ids(repository.findKeywordPage(office, sorted, 3, offset).rows()))
+                    .as(sortLabel + " 쪽 " + offset)
+                    .isEqualTo(window(ordered, offset, 3));
+                List<Long> slice =
+                    "OTHER".equals(role)
+                        ? ids(repository.findOtherRoleKeywordSlice(office, sorted, 4, offset))
+                        : ids(repository.findKeywordSlice(office, sorted, 4, offset));
+                assertThat(slice)
+                    .as(sortLabel + " 조각 " + offset)
+                    .isEqualTo(window(ordered, offset, 4));
+              }
+            }
           }
         }
       }
