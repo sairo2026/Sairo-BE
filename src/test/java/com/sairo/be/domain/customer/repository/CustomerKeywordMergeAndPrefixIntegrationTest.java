@@ -13,9 +13,14 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTestBase {
@@ -24,6 +29,97 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
       List.of("대상", "병합", "아래", "거꾸로", "순환", "보관", "깊은", "0001", "없는검색어");
 
   @Autowired private JdbcClient jdbcClient;
+  @Autowired private PlatformTransactionManager transactionManager;
+
+  @Test
+  void 한_자리_정확_건수는_전화와_이름_중복_및_병합을_보정한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long nameMatch = insertCustomer(office, manager, "대상 7");
+    long phoneMatch = insertCustomer(office, manager, "전화 검색");
+    long primary = insertCustomer(office, manager, "대표");
+    long merged = insertCustomer(office, manager, "자료 이전 고객");
+    long foreign = insertCustomer(other.office().getId(), other.membership().getId(), "대상 7");
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = NULL, secondary_phone = NULL WHERE id IN (?, ?)",
+        nameMatch,
+        primary);
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = '010-7070-1111', secondary_phone = '02-777-1111' WHERE id IN (?, ?, ?)",
+        phoneMatch,
+        merged,
+        foreign);
+    mergeRow(primary, merged, manager);
+
+    var faster = new CustomerReadRepository(jdbcClient, 50_000, 20_000, 0);
+    var original = new CustomerReadRepository(jdbcClient, 50_000, 20_000, Long.MAX_VALUE - 1);
+    var active = new CustomerReadRepository.ListFilter("대상 7", null, false, null);
+    var archived = new CustomerReadRepository.ListFilter("대상 7", null, true, null);
+    assertThat(faster.countList(office, active)).isEqualTo(3);
+    assertThat(faster.countList(office, active)).isEqualTo(original.countList(office, active));
+
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = '010-7777-1111', deleted_at = now() WHERE id IN (?, ?)",
+        nameMatch,
+        primary);
+    assertThat(faster.countList(office, active)).isEqualTo(1);
+    assertThat(faster.countList(office, archived)).isEqualTo(2);
+    assertThat(faster.countList(office, archived)).isEqualTo(original.countList(office, archived));
+
+    jdbcTemplate.update("DELETE FROM customer WHERE id = ?", phoneMatch);
+    assertThat(faster.countList(office, active)).isZero();
+    assertThat(faster.countList(other.office().getId(), active)).isEqualTo(1);
+  }
+
+  @Test
+  void 같은_사무소에서_집계_묶음을_역순으로_지워도_두_트랜잭션이_완료된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    jdbcTemplate.update(
+        """
+        INSERT INTO customer (office_id, managing_membership_id, name, phone, data_source,
+                              data_purpose, retention_until)
+        SELECT ?, ?, '동시 취소 ' || n, '010-7777-1234', '직접 입력', '상담', now() + interval '1 year'
+        FROM generate_series(1, 72) n
+        """,
+        office,
+        owner.membership().getId());
+    List<Long> ids =
+        jdbcTemplate.queryForList(
+            "SELECT id FROM customer WHERE office_id = ? ORDER BY id", Long.class, office);
+    assertThat(ids).hasSize(72);
+    assertThat(ids.get(0) & 63).isEqualTo(ids.get(64) & 63);
+    assertThat(ids.get(7) & 63).isEqualTo(ids.get(71) & 63);
+    var firstDeletes = new CountDownLatch(2);
+
+    try (var workers = Executors.newFixedThreadPool(2)) {
+      var first = workers.submit(() -> deleteSeparateRows(ids.get(64), ids.get(7), firstDeletes));
+      var second = workers.submit(() -> deleteSeparateRows(ids.get(71), ids.get(0), firstDeletes));
+      first.get(20, TimeUnit.SECONDS);
+      second.get(20, TimeUnit.SECONDS);
+    }
+    var repository = new CustomerReadRepository(jdbcClient, 50_000, 20_000, 0);
+    var filter = new CustomerReadRepository.ListFilter("동시 7", null, false, null);
+    assertThat(repository.countList(office, filter)).isEqualTo(68);
+  }
+
+  private void deleteSeparateRows(long first, long second, CountDownLatch firstDeletes) {
+    new TransactionTemplate(transactionManager)
+        .executeWithoutResult(
+            ignored -> {
+              jdbcTemplate.update("DELETE FROM customer WHERE id = ?", first);
+              firstDeletes.countDown();
+              try {
+                assertThat(firstDeletes.await(8, TimeUnit.SECONDS)).isTrue();
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+              }
+              jdbcTemplate.update("DELETE FROM customer WHERE id = ?", second);
+            });
+  }
 
   @Test
   void 전화번호_검색은_구분자가_있는_보조_번호와_병합_고객에도_같은_결과를_낸다() throws Exception {

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=107
+COVERED_THROUGH=108
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -250,6 +250,13 @@ SQL
       migrator < "${workdir}/apply-v107.sql"
       if [ "$(migrator < "${workdir}/verify-v107.sql")" != "t" ]; then
         echo "[split] V107 derived counts, merge roles or grants differ" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 108 ]; then
+      migrator < "${workdir}/apply-v108.sql"
+      if [ "$(migrator < "${workdir}/verify-v108.sql")" != "t" ]; then
+        echo "[split] V108 customer phone digit counts or grants differ" >&2
         exit 1
       fi
     fi

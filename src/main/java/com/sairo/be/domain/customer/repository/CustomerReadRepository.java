@@ -535,6 +535,10 @@ public class CustomerReadRepository {
     Map<String, Object> params = new HashMap<>();
     if (filter.keyword() != null) {
       params.put("officeId", officeId);
+      String digits = filter.keyword().replaceAll("\\D", "");
+      if (filter.role() == null && digits.length() == 1 && !smallOffice(params)) {
+        return countSingleDigitKeywordRows(filter, params, digits);
+      }
       return countKeywordRows(filter, params);
     }
     String where = listWhere(officeId, filter, params);
@@ -587,6 +591,49 @@ public class CustomerReadRepository {
             .query(Long.class)
             .single();
     return count == null ? 0 : count;
+  }
+
+  private long countSingleDigitKeywordRows(
+      ListFilter filter, Map<String, Object> params, String digit) {
+    params.put("digitIndex", Integer.parseInt(digit) + 1);
+    params.put("archived", filter.archived());
+    String archiveCheck = filter.archived() ? " IS NOT NULL" : " IS NULL";
+    String closure = closureWith(filter, params);
+    String memberKeyword = directKeyword(filter, params, "m", false);
+    String merged = mergedBranch(filter, params, "c.id");
+    // 전화번호에 원래 검색 문자열이 있으면 그 문자열의 한 자리 숫자도 있다.
+    // 먼저 전화번호와 이름이 맞는 원본 행을 센 뒤 병합 멤버를 빼고 매칭된 대표를 더한다.
+    return jdbcClient
+        .sql(
+            closure
+                + """
+                SELECT (SELECT coalesce(sum(d.digit_counts[:digitIndex]), 0)
+                        FROM customer_phone_digit_count d
+                        WHERE d.office_id = :officeId AND d.archived = :archived)
+                  + (SELECT coalesce(sum(p.delta[:digitIndex]), 0)
+                     FROM customer_phone_digit_transaction_delta p
+                     WHERE p.office_id = :officeId AND p.archived = :archived)
+                  + (SELECT count(*) FROM customer c
+                     WHERE c.office_id = :officeId AND c.deleted_at
+                """
+                + archiveCheck
+                + """
+                       AND lower(c.name) LIKE :kw ESCAPE '\\'
+                       AND strpos(coalesce(c.phone, ''), :singleDigit) = 0
+                       AND strpos(coalesce(c.secondary_phone, ''), :singleDigit) = 0)
+                  - (SELECT count(*) FROM customer_merge_log l
+                     JOIN customer m ON m.id = l.merged_customer_id
+                     WHERE l.merged_office_id = :officeId AND m.deleted_at
+                """
+                + archiveCheck
+                + " AND ("
+                + memberKeyword
+                + ")) + (SELECT count(*) FROM ("
+                + merged
+                + ") matched_roots)")
+        .params(params)
+        .query(Long.class)
+        .single();
   }
 
   private String listWhere(long officeId, ListFilter filter, Map<String, Object> params) {
