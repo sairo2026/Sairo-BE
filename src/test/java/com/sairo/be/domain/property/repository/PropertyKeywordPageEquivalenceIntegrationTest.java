@@ -81,10 +81,14 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
     assertThat(repository.countList(office, linkedOnly)).isEqualTo(1);
     assertThat(
             jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM property_exact_search_row WHERE id = ?",
+                "SELECT count(*) FROM property_exact_search_row WHERE id IN (?, ?)",
                 Long.class,
+                changed.get(1),
                 changed.get(2)))
         .isZero();
+    jdbcTemplate.update("UPDATE property SET deleted_at = NULL WHERE id = ?", changed.get(1));
+    assertThat(repository.countList(office, active)).isEqualTo(10003);
+    assertThat(repository.countList(office, archived)).isZero();
   }
 
   @Test
