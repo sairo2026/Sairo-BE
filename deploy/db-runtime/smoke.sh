@@ -47,7 +47,23 @@ operator_verifier=$(SAIRO_SCRAM_PASSWORD=isolated-operator python3 "$workdir/scr
     -e SAIRO_OPERATOR_VERIFIER="$operator_verifier" db psql -X -qAt -v ON_ERROR_STOP=1 \
     -h 127.0.0.1 -d boundary_test -U boundary_admin < "$workdir/create-runtime-roles.sql"
 echo "ROLE_PASS runtime roles were provisioned with client-side SCRAM verifiers"
+"${compose[@]}" run --rm --no-deps -T -e SPRING_FLYWAY_TARGET=107 migrate
+[[ $(migrator -c "SELECT max(version::int) FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$'") == 107 ]]
+migrator -c "CREATE TABLE public.property_exact_search_row (failure_probe integer)"
+if migration_failure=$("${compose[@]}" run --rm --no-deps -T migrate 2>&1); then
+    echo "V109 충돌을 주입했지만 Flyway가 성공했습니다" >&2
+    exit 1
+fi
+grep -Fq 'V109__cover_exact_property_search_and_customer_preview.sql' <<< "$migration_failure"
+grep -Fq 'relation "property_exact_search_row" already exists' <<< "$migration_failure"
+[[ $(migrator -c "SELECT to_regclass('public.ix_customer_office_active_name_id') IS NULL
+   AND NOT EXISTS (SELECT FROM public.flyway_schema_history WHERE version = '109' OR NOT success)") == t ]]
+migrator -c "DROP TABLE public.property_exact_search_row"
 "${compose[@]}" run --rm --no-deps -T migrate
+[[ $(migrator -c "SELECT count(*) FROM public.flyway_schema_history WHERE version = '109' AND success") == 1 ]]
+SAIRO_DB_SMOKE_IMAGE="${SAIRO_DB_SMOKE_RUNTIME_IMAGE:?}" \
+    "${compose[@]}" run --rm --no-deps -T migrate
+echo "V109 Flyway 실패 시 이력과 색인 원복, 정상 재배포 및 호환 이미지 재실행 통과"
 migrator < "$workdir/apply-v52.sql"
 trusted_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history
