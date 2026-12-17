@@ -1,6 +1,21 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
+has_base=0
+has_head=0
+for variant in "${ORDER[@]}"; do
+  case "$variant" in
+    a | c | e | f | g | w) has_base=1 ;;
+    b | d | h | i | n | x) has_head=1 ;;
+    *) printf '지원하지 않는 시도: %s\n' "$variant" >&2; exit 1 ;;
+  esac
+done
+if (( ! has_base || ! has_head )); then
+  printf '시도 순서에 기준 제품과 후보 제품이 모두 있어야 한다: %s\n' "$TRIAL_ORDER" >&2
+  exit 1
+fi
+
 HEAD_DIR="$GITHUB_WORKSPACE"
 BASE_DIR="$RUNNER_TEMP/base-source"
 PUBLISH="$GITHUB_WORKSPACE/publish"
@@ -59,11 +74,40 @@ done
 export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
 export PERF_ENFORCE="${ENFORCE_OVERLAP_SLO:-false}" PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
 export PERF_OVERLAP_ENFORCE="$PERF_ENFORCE"
+if [[ "${PERF_PHASE_COVERAGE:-false}" == "true" ]]; then
+  if [[ "${PERF_BUSINESS_MIX:-false}" != "true" ||
+        "${PERF_IDENTICAL_CUSTOMER_READ:-false}" != "true" ||
+        "${PERF_PROPERTY_FE_PATHS:-false}" != "true" ||
+        "${PERF_ENFORCE}" != "true" ]]; then
+    printf '반입 구간 표본에는 distinct-same-read·fe_paths·enforce_overlap_slo가 필요합니다.\n' >&2
+    exit 1
+  fi
+  printf '반입 구간별 독립 경로 표본 보강\n' >> "$PUBLISH/environment.txt"
+fi
 if [[ "$PERF_ENFORCE" == "true" ]]; then
   printf 'Mode: release SLO verification. A failed control or endpoint target fails the run.\n' >> "$GITHUB_STEP_SUMMARY"
 else
   printf 'Mode: diagnostic measurement. Consult each trial report for failed controls and service targets.\n' >> "$GITHUB_STEP_SUMMARY"
 fi
+{
+  printf 'trial_order|%s\n' "$TRIAL_ORDER"
+  printf 'enforce|%s\n' "$PERF_ENFORCE"
+  printf 'phase_coverage|%s\n' "${PERF_PHASE_COVERAGE:-false}"
+  printf 'diagnostics|%s\n' "$DIAGNOSTICS"
+  printf 'db_profile|%s\n' "$PRODUCTION_DB_SETTINGS"
+  printf 'users|%s\n' "$USERS"
+  printf 'iterations|%s\n' "$ITERATIONS"
+  printf 'business_mix|%s\n' "$PERF_BUSINESS_MIX"
+  printf 'same_fe_paths|%s\n' "$PERF_IDENTICAL_CUSTOMER_READ"
+  printf 'property_fe_paths|%s\n' "$PERF_PROPERTY_FE_PATHS"
+  printf 'large_customers|%s\n' "$PERF_LARGE_CUSTOMERS"
+  printf 'large_properties|%s\n' "$PERF_LARGE_PROPERTIES"
+  printf 'mid_offices|%s\n' "$PERF_MID_OFFICES"
+  printf 'mid_properties|%s\n' "$PERF_MID_PROPERTIES"
+  printf 'mid_customers|%s\n' "$PERF_MID_CUSTOMERS"
+  printf 'import_rows|%s\n' "$IMPORT_ROWS"
+  printf 'preview_offices|%s\n' "$PERF_MIXED_PREVIEW_OFFICES"
+} > "$PUBLISH/trial-configuration.txt"
 export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo?options=-c%20statement_timeout=20000'
 export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
 
@@ -230,19 +274,6 @@ probe_new_migrations() {
   cat "$out" >> "$GITHUB_STEP_SUMMARY" || true
   return "$probe_failed"
 }
-IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
-has_base=0
-has_head=0
-for variant in "${ORDER[@]}"; do
-  case "$variant" in
-    a | c | e | f | g | w) has_base=1 ;;
-    *) has_head=1 ;;
-  esac
-done
-if (( ! has_base || ! has_head )); then
-  printf '시도 순서에 기준 제품과 후보 제품이 모두 있어야 한다: %s\n' "$TRIAL_ORDER" >&2
-  exit 1
-fi
 for i in "${!ORDER[@]}"; do
   psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE sairo"
 done
@@ -381,7 +412,7 @@ SQL
   awk -F'|' '$2 ~ /^ (before|overlap|after) $/ && (NF == 11 || NF == 13) {
     seen[$2]++
     kind = $3; gsub(/ /, "", kind)
-    limit = (kind == "목록" || kind == "홈" || kind == "홈달력" || kind == "알림건수") ? 300 : 500
+    limit = (kind == "목록" || kind == "홈" || kind == "홈달력" || kind == "알림건수" || kind == "계약" || kind == "방문") ? 300 : 500
     p95 = $(NF - 3); p99 = $(NF - 2); verdict = $(NF - 1)
     if (p95 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
         p99 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||

@@ -12,13 +12,14 @@ INSERT INTO office (name, entity_type, registration_authority, real_estate_licen
     business_registration_number, representative_name, representative_phone, address)
 SELECT '성능시험 사무소 ' || g, 'INDIVIDUAL', '가상구청', 'PERF-' || lpad(g::text, 6, '0'),
     lpad((9000000000 + g)::text, 10, '0'), '가상대표', '000-0000-0000', '가상시 가상구 가상로 ' || g
-FROM generate_series(1, 1 + @@MID_OFFICES@@) g
+FROM generate_series(1, 1 + @@MID_OFFICES@@ + @@GENERAL_OFFICES@@) g
 ORDER BY g;
 
 INSERT INTO perf_seed_office (office_id, kind, n_props, n_cust)
-SELECT o.id, CASE WHEN o.rn = 1 THEN 'LARGE' ELSE 'MID' END,
-    CASE WHEN o.rn = 1 THEN @@LARGE_PROPERTIES@@ ELSE @@MID_PROPERTIES@@ END,
-    CASE WHEN o.rn = 1 THEN @@LARGE_CUSTOMERS@@ ELSE @@MID_CUSTOMERS@@ END
+SELECT o.id,
+    CASE WHEN o.rn = 1 THEN 'LARGE' WHEN o.rn > 1 + @@MID_OFFICES@@ THEN 'GENERAL' ELSE 'MID' END,
+    CASE WHEN o.rn = 1 THEN @@LARGE_PROPERTIES@@ WHEN o.rn > 1 + @@MID_OFFICES@@ THEN 1000 ELSE @@MID_PROPERTIES@@ END,
+    CASE WHEN o.rn = 1 THEN @@LARGE_CUSTOMERS@@ WHEN o.rn > 1 + @@MID_OFFICES@@ THEN 1000 ELSE @@MID_CUSTOMERS@@ END
 FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM office
       WHERE real_estate_license_number LIKE 'PERF-%') o;
 
