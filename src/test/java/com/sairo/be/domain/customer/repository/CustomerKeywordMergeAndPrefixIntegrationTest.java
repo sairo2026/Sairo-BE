@@ -50,6 +50,23 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     jdbcTemplate.update(addRole, leaf);
     assertThat(ids(repository.findKeywordPage(office, filter, 10, 0).rows())).isEmpty();
     assertThat(repository.countList(office, filter)).isZero();
+
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    jdbcTemplate.update(
+        "UPDATE customer SET office_id = ?, managing_membership_id = ? WHERE id = ?",
+        other.office().getId(),
+        other.membership().getId(),
+        leaf);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT merged_office_id FROM customer_merge_log WHERE merged_customer_id = ?",
+                Long.class,
+                leaf))
+        .isEqualTo(other.office().getId());
+    var rootName = new CustomerReadRepository.ListFilter("대표", "OTHER", false, null);
+    assertThat(ids(repository.findKeywordPage(office, rootName, 10, 0).rows()))
+        .containsExactly(root);
+    assertThat(ids(repository.findKeywordPage(office, filter, 10, 0).rows())).isEmpty();
   }
 
   private record Fixture(

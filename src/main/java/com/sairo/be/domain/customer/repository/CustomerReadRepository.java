@@ -43,11 +43,24 @@ public class CustomerReadRepository {
 
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
 
-  private static final String MERGED_ROLE_ROOTS =
-      ", merged_role_roots AS MATERIALIZED (SELECT DISTINCT cl.root_id FROM closure cl JOIN"
-          + " customer_merge_log rm ON rm.merged_customer_id = cl.member_id WHERE cl.member_id <>"
-          + " cl.root_id AND rm.merged_role_relation), merged_ids AS MATERIALIZED (SELECT l.merged_customer_id"
-          + " FROM customer_merge_log l) ";
+  // OTHER 판정은 역할이 있는 병합 멤버에서 위로 찾아간다. 다른 사무소를 경유한 이력은 그 지점에서 끊는다.
+  private static final String OTHER_ROLE_CLOSURE =
+      """
+      WITH RECURSIVE role_ancestors(customer_id) AS (
+        SELECT l.primary_customer_id
+        FROM customer_merge_log l
+        WHERE l.office_id = :officeId AND l.merged_office_id = :officeId AND l.merged_role_relation
+        UNION
+        SELECT l.primary_customer_id FROM role_ancestors a
+        JOIN customer_merge_log l ON l.merged_customer_id = a.customer_id
+          AND l.office_id = :officeId
+      ), merged_role_roots AS MATERIALIZED (
+        SELECT a.customer_id AS root_id FROM role_ancestors a
+        WHERE NOT EXISTS (
+          SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = a.customer_id
+        )
+      ), merged_ids AS MATERIALIZED (SELECT merged_customer_id FROM customer_merge_log)
+      """;
 
   private final JdbcClient jdbcClient;
   private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
@@ -116,7 +129,7 @@ public class CustomerReadRepository {
 
   // 키워드 조회는 사무소 전체 병합 묶음을 펼치지 않고, 키워드에 맞는 병합된 고객에서 위로 올라가 대표 고객을 찾는다.
   private String closureWith(ListFilter filter, Map<String, Object> params) {
-    String closure = otherRole(filter) ? MERGE_CLOSURE + MERGED_ROLE_ROOTS : MERGE_CLOSURE;
+    String closure = otherRole(filter) ? OTHER_ROLE_CLOSURE : MERGE_CLOSURE;
     if (filter.keyword() == null) {
       return closure;
     }
@@ -126,8 +139,7 @@ public class CustomerReadRepository {
         + directKeyword(filter, params, "m", false)
         + ") AND EXISTS (SELECT 1 FROM customer_merge_log ml WHERE ml.merged_customer_id = m.id)"
         + " UNION SELECT u.member_id, l.primary_customer_id FROM member_up u JOIN"
-        + " customer_merge_log l ON l.merged_customer_id = u.node JOIN customer pc ON pc.id ="
-        + " l.primary_customer_id AND pc.office_id = :officeId) ";
+        + " customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId) ";
   }
 
   public record ListFilter(String keyword, String role, boolean archived, ListSort sort) {}
@@ -749,7 +761,7 @@ public class CustomerReadRepository {
       case "OCCUPANT" -> " AND " + occupant;
       default ->
           (keyword ? " AND c.has_role_relation IS NOT TRUE" : " AND NOT c.has_role_relation")
-              + " AND c.id NOT IN (SELECT root_id FROM merged_role_roots)";
+              + " AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)";
     };
   }
 

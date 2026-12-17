@@ -262,7 +262,8 @@ if [[ "$v107_installed" == 1 ]]; then
     [[ $(migrator -c "SELECT to_regclass('public.visit_coordination_status_count') IS NULL
         AND to_regclass('public.ix_customer_office_name_contact_key') IS NULL
         AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE
-            attrelid = 'public.customer_merge_log'::regclass AND attname = 'merged_role_relation'
+            attrelid = 'public.customer_merge_log'::regclass
+            AND attname IN ('merged_role_relation', 'merged_office_id')
             AND NOT attisdropped)") == t ]]
 fi
 if [[ $role_relation_migration == 1 ]]; then

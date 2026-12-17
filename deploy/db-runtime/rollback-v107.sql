@@ -13,6 +13,9 @@ DROP TRIGGER customer_role_to_merge_log ON public.customer;
 DROP TRIGGER customer_merge_log_role ON public.customer_merge_log;
 DROP FUNCTION public.sairo_customer_role_to_merge_log();
 DROP FUNCTION public.sairo_customer_merge_log_role();
-ALTER TABLE public.customer_merge_log DROP COLUMN merged_role_relation;
+ALTER TABLE public.customer_merge_log
+    DROP CONSTRAINT fk_customer_merge_log_member_office,
+    DROP COLUMN merged_role_relation,
+    DROP COLUMN merged_office_id;
 DROP INDEX public.ix_customer_office_name_contact_key;
 COMMIT;

@@ -23,6 +23,21 @@ SELECT EXISTS (
 ) = 6 AND NOT EXISTS (
     SELECT FROM public.customer_merge_log l JOIN public.customer c ON c.id = l.merged_customer_id
     WHERE l.merged_role_relation IS DISTINCT FROM c.has_role_relation
+       OR l.merged_office_id IS DISTINCT FROM c.office_id
+) AND EXISTS (
+    SELECT FROM pg_catalog.pg_constraint
+    WHERE conrelid = 'public.customer_merge_log'::regclass
+      AND conname = 'fk_customer_merge_log_member_office'
+      AND contype = 'f' AND convalidated AND confupdtype = 'c'
+      AND confrelid = 'public.customer'::regclass
+      AND conkey = ARRAY[
+          (SELECT attnum FROM pg_catalog.pg_attribute WHERE attrelid = conrelid AND attname = 'merged_customer_id'),
+          (SELECT attnum FROM pg_catalog.pg_attribute WHERE attrelid = conrelid AND attname = 'merged_office_id')
+      ]
+      AND confkey = ARRAY[
+          (SELECT attnum FROM pg_catalog.pg_attribute WHERE attrelid = confrelid AND attname = 'id'),
+          (SELECT attnum FROM pg_catalog.pg_attribute WHERE attrelid = confrelid AND attname = 'office_id')
+      ]
 ) AND NOT EXISTS (
     SELECT FROM live FULL JOIN public.visit_coordination_status_count stored
       USING (office_id, manager_membership_id, status)

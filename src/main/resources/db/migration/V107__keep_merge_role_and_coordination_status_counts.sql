@@ -1,5 +1,5 @@
--- 역할 OTHER 고객 조회가 병합된 고객마다 고객 행을 읽어 역할 관계를 확인하지 않도록, 병합된 고객의 역할 관계
--- 여부를 병합 이력에 함께 둔다. 고객 행의 값이 바뀌면 트리거가 같은 트랜잭션에서 이력 값을 고친다.
+-- 역할 OTHER 고객 조회가 병합된 고객마다 고객 행을 읽지 않도록 멤버의 사무소와 역할 관계 여부를 이력에 둔다.
+-- 멤버의 사무소는 대표 고객의 사무소와 별개로 유지한다. 역할 변경은 같은 트랜잭션에서 이력에 반영한다.
 -- 홈과 방문 조정 목록의 상태별 건수가 사무소의 방문 조정 전체를 세지 않도록 사무소·담당자·상태별 건수를
 -- 표로 유지한다. 한 문장에서 바뀐 묶음의 잠금은 키 순서로 잡는다.
 -- 고객 미리보기가 이름이 같은 기존 고객을 모두 읽고 연락처를 비교하지 않도록 이름 키와 연락처 숫자를 함께 색인한다.
@@ -14,17 +14,20 @@ CREATE INDEX ix_customer_office_name_contact_key
         (regexp_replace(coalesce(secondary_phone, ''), '\D', '', 'g')));
 
 ALTER TABLE public.customer_merge_log
-    ADD COLUMN merged_role_relation boolean NOT NULL DEFAULT true;
+    ADD COLUMN merged_role_relation boolean NOT NULL DEFAULT true,
+    ADD COLUMN merged_office_id bigint;
 
 COMMENT ON COLUMN public.customer_merge_log.merged_role_relation IS
     '병합된 고객의 역할 관계 여부. 고객 행의 has_role_relation을 트리거가 옮긴다';
+COMMENT ON COLUMN public.customer_merge_log.merged_office_id IS
+    '병합된 고객의 사무소. 대표 사무소와 대조해 다른 사무소를 거치는 병합 이력을 조회에서 차단한다';
 
 CREATE FUNCTION public.sairo_customer_merge_log_role() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-    SELECT c.has_role_relation INTO NEW.merged_role_relation
+    SELECT c.has_role_relation, c.office_id INTO NEW.merged_role_relation, NEW.merged_office_id
     FROM public.customer c WHERE c.id = NEW.merged_customer_id FOR SHARE;
     NEW.merged_role_relation := coalesce(NEW.merged_role_relation, true);
     RETURN NEW;
@@ -34,7 +37,7 @@ $$;
 REVOKE ALL ON FUNCTION public.sairo_customer_merge_log_role() FROM PUBLIC;
 
 CREATE TRIGGER customer_merge_log_role
-    BEFORE INSERT OR UPDATE OF merged_customer_id, merged_role_relation ON public.customer_merge_log
+    BEFORE INSERT OR UPDATE OF merged_customer_id, merged_role_relation, merged_office_id ON public.customer_merge_log
     FOR EACH ROW EXECUTE FUNCTION public.sairo_customer_merge_log_role();
 
 CREATE FUNCTION public.sairo_customer_role_to_merge_log() RETURNS trigger
@@ -58,9 +61,15 @@ CREATE TRIGGER customer_role_to_merge_log
     EXECUTE FUNCTION public.sairo_customer_role_to_merge_log();
 
 UPDATE public.customer_merge_log l
-SET merged_role_relation = c.has_role_relation
+SET merged_role_relation = c.has_role_relation, merged_office_id = c.office_id
 FROM public.customer c
-WHERE c.id = l.merged_customer_id AND l.merged_role_relation IS DISTINCT FROM c.has_role_relation;
+WHERE c.id = l.merged_customer_id;
+
+ALTER TABLE public.customer_merge_log
+    ALTER COLUMN merged_office_id SET NOT NULL,
+    ADD CONSTRAINT fk_customer_merge_log_member_office
+        FOREIGN KEY (merged_customer_id, merged_office_id) REFERENCES public.customer (id, office_id)
+        ON UPDATE CASCADE;
 
 CREATE TABLE public.visit_coordination_status_count (
     office_id             bigint      NOT NULL REFERENCES public.office (id) ON DELETE CASCADE,
