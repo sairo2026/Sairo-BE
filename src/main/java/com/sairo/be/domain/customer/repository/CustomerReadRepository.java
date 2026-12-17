@@ -606,25 +606,25 @@ public class CustomerReadRepository {
     return jdbcClient
         .sql(
             """
-            WITH RECURSIVE matched_members AS MATERIALIZED (
-                SELECT l.primary_customer_id, l.office_id, matching_member.archived
-                FROM customer_merge_log l
-                CROSS JOIN LATERAL (
-                    SELECT m.archived FROM customer_exact_search_row m
-                    WHERE m.id = l.merged_customer_id AND m.office_id = l.merged_office_id AND %s
-                    OFFSET 0
-                ) matching_member
-                WHERE l.merged_office_id = :officeId
+            WITH RECURSIVE matched AS MATERIALIZED (
+                SELECT count(*) FILTER (
+                           WHERE c.archived = :archived AND l.merged_customer_id IS NULL
+                       ) AS direct_total,
+                       array_agg(l.primary_customer_id) FILTER (
+                           WHERE l.office_id = :officeId
+                       ) AS parent_ids
+                FROM customer_exact_search_row c
+                LEFT JOIN customer_merge_log l
+                  ON l.merged_customer_id = c.id AND l.merged_office_id = c.office_id
+                WHERE c.office_id = :officeId AND %s
             ), member_up(node) AS (
-                SELECT m.primary_customer_id FROM matched_members m WHERE m.office_id = :officeId
+                SELECT unnest(m.parent_ids) FROM matched m
                 UNION
                 SELECT l.primary_customer_id
                 FROM member_up u
                 JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId
             )
-            SELECT (SELECT count(*) FROM customer_exact_search_row c
-                    WHERE c.office_id = :officeId AND c.archived = :archived AND %s)
-                 - (SELECT count(*) FROM matched_members m WHERE m.archived = :archived)
+            SELECT (SELECT m.direct_total FROM matched m)
                  + (SELECT count(*) FROM (%s) roots
                     CROSS JOIN LATERAL (
                         SELECT 1 FROM customer_exact_search_row c
@@ -634,7 +634,6 @@ public class CustomerReadRepository {
                     ) matching_root)
             """
                 .formatted(
-                    matches.formatted("m"),
                     matches.formatted("c"),
                     mergedMemberRoots(filter, params),
                     matches.formatted("c")))

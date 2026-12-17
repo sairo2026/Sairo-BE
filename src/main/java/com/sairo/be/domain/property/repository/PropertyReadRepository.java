@@ -328,10 +328,12 @@ public class PropertyReadRepository {
             """
             WITH samples AS (
                 (SELECT name_folded, address_folded FROM property_exact_search_row
-                 WHERE office_id = :officeId ORDER BY id LIMIT 128)
+                 WHERE office_id BETWEEN :officeId AND :officeId
+                 ORDER BY office_id, id LIMIT 128)
                 UNION ALL
                 (SELECT name_folded, address_folded FROM property_exact_search_row
-                 WHERE office_id = :officeId ORDER BY id DESC LIMIT 128)
+                 WHERE office_id BETWEEN :officeId AND :officeId
+                 ORDER BY office_id DESC, id DESC LIMIT 128)
             )
             SELECT CASE WHEN (
                 SELECT count(*) FROM samples
