@@ -427,7 +427,23 @@ SQL
 done
 
 if [[ "$focus_diagnostic" == true ]]; then
-  [[ -s "$PUBLISH/1-b/request-stages.json" ]] || status=1
+  python3 - "$PUBLISH/1-b/request-stages.json" <<'PY' || status=1
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as report:
+    events = json.load(report)["recording"]["events"]
+previews = [
+    event for event in events
+    if event["type"] == "agency.sairo.PreviewStages" and event["values"].get("rows") == 10_000
+]
+scopes = {
+    event["values"].get("scope") for event in events
+    if event["type"] == "agency.sairo.ExactCountStages"
+}
+if not previews or not {"customer", "property"} <= scopes:
+    raise SystemExit("1만 행 미리보기 또는 고객·매물 정확 건수의 단계 계측 표본이 없습니다.")
+PY
   exit "$status"
 fi
 
