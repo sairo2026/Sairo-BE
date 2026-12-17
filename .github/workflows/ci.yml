@@ -61,7 +61,7 @@ jobs:
 
       - name: Run focused release access regressions
         run: >-
-          bash deploy/scripts/run-ci-gradle.sh spotlessCheck test bootJar --no-daemon -PtestMaxHeapSize=2g
+          bash deploy/scripts/run-ci-gradle.sh spotlessCheck bootJar test --no-daemon -PtestMaxHeapSize=2g
           --tests '*LaunchPaidPromotionIntegrationTest'
           --tests '*OpsLaunchPromotionPolicyIntegrationTest'
           --tests '*OpsBillingIntegrationTest'
