@@ -1008,6 +1008,42 @@ class ScalePerformanceTest {
   private record MixedImportTiming(
       long startedNanos, long finishedNanos, Map<String, long[]> stages) {}
 
+  private record MixedCsv(List<List<Object>> rows, byte[] file) {}
+
+  private MixedCsv prepareCustomerCsv(String prefix, int offset, int rows) {
+    var input = customerRows(prefix, offset, rows);
+    return new MixedCsv(input, csv(input));
+  }
+
+  private static final class ImportRequestWindow {
+    private final java.util.concurrent.CompletableFuture<Void> started =
+        new java.util.concurrent.CompletableFuture<>();
+    private final java.util.concurrent.CompletableFuture<Void> finished =
+        new java.util.concurrent.CompletableFuture<>();
+    private final List<ThrowingRunnable> validations = new ArrayList<>();
+    private int remaining;
+    private long startedNanos;
+    private long finishedNanos;
+
+    private ImportRequestWindow(int batches) {
+      remaining = batches;
+    }
+
+    private void beforeUpload() {
+      if (startedNanos == 0) {
+        startedNanos = System.nanoTime();
+        started.complete(null);
+      }
+    }
+
+    private void afterExecute() {
+      if (--remaining == 0) {
+        finishedNanos = System.nanoTime();
+        finished.complete(null);
+      }
+    }
+  }
+
   @Test
   @Order(3)
   void mixedActiveUsers() {
@@ -1156,7 +1192,14 @@ class ScalePerformanceTest {
             writePhaseCoveragePlan(coverage);
           }
           var beforeCoverage = new java.util.concurrent.CountDownLatch(coverage.size());
-          var importStarted = new java.util.concurrent.CompletableFuture<Void>();
+          int firstRows = Math.min(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
+          var primaryCsv = withImport ? prepareCustomerCsv("MIXED-IMP-", 0, firstRows) : null;
+          List<MixedCsv> burstFiles = new ArrayList<>();
+          for (int slot = 0; slot < previewOffices; slot++) {
+            burstFiles.add(prepareCustomerCsv("BURST-" + slot + "-", 0, firstRows));
+          }
+          var importRequests =
+              new ImportRequestWindow(Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS));
           long beganEpochMillis = System.currentTimeMillis();
           long began = System.nanoTime();
           mixedBegan = began;
@@ -1178,19 +1221,19 @@ class ScalePerformanceTest {
                     ? workers.submit(
                         () -> {
                           Thread.currentThread().setName("perf-import");
-                          Thread.sleep(intEnv("PERF_IMPORT_DELAY_MS", 3000));
+                          int initialDelay = intEnv("PERF_IMPORT_DELAY_MS", 3000);
+                          Thread.sleep(
+                              phaseCoverage ? Math.max(25_000, initialDelay) : initialDelay);
                           Map<String, long[]> stages = new java.util.LinkedHashMap<>();
                           if (!beforeCoverage.await(90, TimeUnit.SECONDS)) {
                             throw new IllegalStateException("반입 전 경로 순회 표본이 완료되지 않았습니다.");
                           }
                           pgStatStatementsDump("pre-import");
                           PerfReport.line("- CSV 동시 작업 UTC 시작 " + Instant.now());
-                          long startedAt = System.nanoTime();
-                          importStarted.complete(null);
-                          runMixedCustomerImports(ownerLarge, stages);
-                          long finishedAt = System.nanoTime();
+                          runMixedCustomerImports(ownerLarge, stages, primaryCsv, importRequests);
                           PerfReport.line("- CSV 동시 작업 UTC 종료 " + Instant.now());
-                          return new MixedImportTiming(startedAt, finishedAt, stages);
+                          return new MixedImportTiming(
+                              importRequests.startedNanos, importRequests.finishedNanos, stages);
                         })
                     : null;
             List<Future<?>> previewBurst = new ArrayList<>();
@@ -1203,7 +1246,7 @@ class ScalePerformanceTest {
                       () -> {
                         Thread.currentThread().setName("perf-preview-" + slot);
                         if (phaseCoverage) {
-                          importStarted.get(100, TimeUnit.SECONDS);
+                          importRequests.started.get(100, TimeUnit.SECONDS);
                           Thread.sleep(slot * 150L);
                         } else {
                           Thread.sleep(intEnv("PERF_IMPORT_DELAY_MS", 3000) + slot * 150L);
@@ -1212,7 +1255,8 @@ class ScalePerformanceTest {
                             burstCookie,
                             ((Number) office.get("office_id")).longValue(),
                             slot,
-                            began);
+                            began,
+                            burstFiles.get(slot));
                         return null;
                       }));
             }
@@ -1330,8 +1374,8 @@ class ScalePerformanceTest {
                         } finally {
                           beforeCoverage.countDown();
                         }
-                        importStarted.get(100, TimeUnit.SECONDS);
-                        while (!importResult.isDone()) {
+                        importRequests.started.get(100, TimeUnit.SECONDS);
+                        while (!importRequests.finished.isDone() && !importResult.isDone()) {
                           runCoverageCycle(
                               track,
                               cookies.get(user),
@@ -1339,7 +1383,7 @@ class ScalePerformanceTest {
                               updateCustomers[user],
                               failures,
                               measured,
-                              importResult);
+                              importRequests.finished);
                         }
                         runCoverageCycle(
                             track,
@@ -1377,13 +1421,19 @@ class ScalePerformanceTest {
                   String.format(
                       "- 대형 사무소 격리 CSV %d행, %d개 반입 완료. 준비 포함 %.1f초, 혼합 HTTP 시작 %d밀리초 뒤 실행. 다른 사무소"
                           + " HTTP는 동시 측정.",
-                      IMPORT_ROWS, batches, importSeconds, intEnv("PERF_IMPORT_DELAY_MS", 3000)));
+                      IMPORT_ROWS,
+                      batches,
+                      importSeconds,
+                      (importTiming.startedNanos() - began) / 1_000_000));
             }
           } finally {
             workers.shutdownNow();
             sampler.shutdownNow();
           }
 
+          for (ThrowingRunnable validation : importRequests.validations) {
+            validation.run();
+          }
           writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
           if (phaseCoverage
               ? !judgePhaseCoverage(coverage, phaseCoverageSamples, samples, began, importTiming)
@@ -1715,6 +1765,9 @@ class ScalePerformanceTest {
                   "LIST",
                   200,
                   i -> as("/api/properties", ownerLarge)));
+          if (phaseCoverage) {
+            passed &= verifyCoverageDensities(coverage, cookies);
+          }
           if (!passed) {
             throw new AssertionError("혼합 부하 SLO 미충족");
           }
@@ -1831,10 +1884,10 @@ class ScalePerformanceTest {
       long existingCustomer,
       MixedFailureRecorder failures,
       List<MixedSample> measured,
-      Future<MixedImportTiming> importResult)
+      Future<?> stopped)
       throws InterruptedException {
     for (int n : track.sequence().values()) {
-      if (importResult != null && importResult.isDone()) {
+      if (stopped != null && stopped.isDone()) {
         break;
       }
       measured.add(
@@ -1984,6 +2037,60 @@ class ScalePerformanceTest {
     return sample.startedNanos() < timing.startedNanos()
         ? "before"
         : sample.startedNanos() <= timing.finishedNanos() ? "overlap" : "after";
+  }
+
+  private boolean verifyCoverageDensities(List<CoverageTrack> tracks, List<Cookie> cookies)
+      throws Exception {
+    var observed = new StringBuilder("scope,resource,role,density,keyword,status,total,capped\n");
+    boolean passed = true;
+    for (var track : tracks) {
+      if (track.role() != StaffRole.OWNER) {
+        continue;
+      }
+      Cookie cookie = cookies.get(track.user());
+      for (String resource : List.of("customers", "properties")) {
+        boolean customer = resource.equals("customers");
+        for (String role : customer ? List.of("기본", "OTHER") : List.of("기본")) {
+          long[] totals = new long[3];
+          for (int match = 0; match < totals.length; match++) {
+            String keyword =
+                customer
+                    ? customerMatchKeyword(track.scope(), role.equals("OTHER") ? 1 : 0, match)
+                    : propertyMatchKeyword(track.scope(), match);
+            String criteria =
+                "\"keyword\":\""
+                    + keyword
+                    + "\""
+                    + (role.equals("OTHER") ? ",\"role\":\"OTHER\"" : "");
+            MvcResult response =
+                mockMvc
+                    .perform(countBodyRead(cookie, "/api/" + resource + "/count", criteria, 0))
+                    .andReturn();
+            int status = response.getResponse().getStatus();
+            var body = AuthFlowSupport.json(response);
+            totals[match] = body.path("totalElements").asLong(-1);
+            boolean capped = body.path("capped").asBoolean(true);
+            passed &= status == 200 && !capped && totals[match] >= 0;
+            observed
+                .append(
+                    String.join(
+                        ",",
+                        track.scope(),
+                        resource,
+                        role,
+                        MATCH_CLASS_LABELS[match],
+                        keyword,
+                        String.valueOf(status),
+                        String.valueOf(totals[match]),
+                        String.valueOf(capped)))
+                .append('\n');
+          }
+          passed &= totals[0] > totals[1] && totals[1] > 0 && totals[2] == 0;
+        }
+      }
+    }
+    PerfReport.write("mixed-match-densities.csv", observed.toString());
+    return passed;
   }
 
   private static boolean judgeSweep(List<MixedSample> sweep, long began, MixedImportTiming timing) {
@@ -2373,7 +2480,9 @@ class ScalePerformanceTest {
               propertyFePaths
                   ? propertyBodyRead(
                       cookie,
-                      countLimit > 0 ? PROPERTY_MATCH_KEYWORDS[match] : "가상매물 " + (n % 20),
+                      countLimit > 0
+                          ? propertyMatchKeyword(officeScope, match)
+                          : "가상매물 " + (n % 20),
                       propertyCount,
                       exactCount ? 0 : countLimit)
                   : as("/api/properties", cookie).param("keyword", "가상매물 " + (n % 20));
@@ -2386,7 +2495,8 @@ class ScalePerformanceTest {
                   customerBody,
                   exactCount ? 0 : countLimit,
                   countLimit > 0,
-                  match);
+                  match,
+                  officeScope);
           case 8 -> as(propertyFePaths ? homeFePath(n) : "/api/home", cookie);
           case 10 ->
               patch("/api/customers/{customerId}", updateCustomer)
@@ -2448,6 +2558,35 @@ class ScalePerformanceTest {
   private static final String[] MATCH_CLASS_LABELS = {"match-many", "match-few", "match-none"};
   private static final String[] PROPERTY_MATCH_KEYWORDS = {"가상매물", "-9999", "없는매물"};
 
+  private static String propertyMatchKeyword(String scope, int match) {
+    if (phaseCoverageEnabled() && match == 1) {
+      return switch (scope) {
+        case "일반" -> "-998";
+        case "중형" -> intEnv("PERF_MID_PROPERTIES", 10_000) <= 1_000 ? "-998" : "-9998";
+        default -> intEnv("PERF_LARGE_PROPERTIES", 100_000) < 100_000 ? "-9998" : "-9999";
+      };
+    }
+    return PROPERTY_MATCH_KEYWORDS[match];
+  }
+
+  private static String customerMatchKeyword(String scope, int n, int match) {
+    if (phaseCoverageEnabled() && !scope.equals("대형")) {
+      return switch (match) {
+        case 0 -> "가상고객 1";
+        case 1 ->
+            scope.equals("일반") || intEnv("PERF_MID_CUSTOMERS", 10_000) <= 1_000
+                ? "가상고객 990"
+                : "가상고객 9999";
+        default -> "없는고객";
+      };
+    }
+    return switch (match) {
+      case 0 -> n % 2 != 0 || (n / 6) % 2 == 1 ? "가상고객 12" : "가상고객 1";
+      case 1 -> "가상고객 19999";
+      default -> "없는고객";
+    };
+  }
+
   private static int matchClass(int n) {
     return (n / 2) % 3;
   }
@@ -2460,12 +2599,10 @@ class ScalePerformanceTest {
       boolean useBody,
       int limit,
       boolean matchClasses,
-      int match) {
+      int match,
+      String officeScope) {
     boolean other = n % 2 != 0;
-    String keyword =
-        !matchClasses || match == 0
-            ? (other || (n / 6) % 2 == 1 ? "가상고객 12" : "가상고객 1")
-            : match == 1 ? "가상고객 19999" : "없는고객";
+    String keyword = customerMatchKeyword(officeScope, n, matchClasses ? match : 0);
     if (useBody) {
       String criteria = "\"keyword\":\"" + keyword + "\"" + (other ? ",\"role\":\"OTHER\"" : "");
       if (count) {
@@ -2721,29 +2858,33 @@ class ScalePerformanceTest {
         IMPORT_ROWS,
         expectedSucceeded,
         importedPrefix,
+        null,
         null);
   }
 
-  private void runMixedCustomerImports(Cookie cookie, Map<String, long[]> stages) throws Exception {
+  private void runMixedCustomerImports(
+      Cookie cookie, Map<String, long[]> stages, MixedCsv firstCsv, ImportRequestWindow window)
+      throws Exception {
     for (int offset = 0; offset < IMPORT_ROWS; offset += SpreadsheetParser.MAX_ROWS) {
       int rows = Math.min(SpreadsheetParser.MAX_ROWS, IMPORT_ROWS - offset);
       String suffix =
           IMPORT_ROWS > SpreadsheetParser.MAX_ROWS
               ? "-" + (offset / SpreadsheetParser.MAX_ROWS + 1)
               : "";
-      var sourceRows = customerRows("MIXED-IMP-", offset, rows);
+      MixedCsv csv = offset == 0 ? firstCsv : prepareCustomerCsv("MIXED-IMP-", offset, rows);
       runImport(
           "mixed-customer-csv" + suffix,
           cookie,
           "혼합부하고객" + suffix + ".csv",
-          csv(sourceRows),
-          sourceRows,
+          csv.file(),
+          csv.rows(),
           "CUSTOMER",
           customerMapping(),
           rows,
           rows,
           null,
-          stages);
+          stages,
+          window);
     }
   }
 
@@ -2758,7 +2899,8 @@ class ScalePerformanceTest {
       int inputRows,
       int expectedSucceeded,
       String importedPrefix,
-      Map<String, long[]> stages)
+      Map<String, long[]> stages,
+      ImportRequestWindow window)
       throws Exception {
     var uploaded = new tools.jackson.databind.JsonNode[1];
     recordedStage(
@@ -2766,6 +2908,9 @@ class ScalePerformanceTest {
         name + ".upload",
         "파일 " + content.length / 1024 + "KB",
         () -> {
+          if (window != null) {
+            window.beforeUpload();
+          }
           MvcResult result = upload(cookie, fileName, content, type);
           require(result, 200);
           uploaded[0] = AuthFlowSupport.json(result);
@@ -2817,7 +2962,7 @@ class ScalePerformanceTest {
         name + ".execute",
         "",
         () -> {
-          require(
+          MvcResult response =
               mockMvc
                   .perform(
                       AuthFlowSupport.withCsrf(
@@ -2825,8 +2970,14 @@ class ScalePerformanceTest {
                               .contentType(MediaType.APPLICATION_JSON)
                               .content("")
                               .cookie(cookie)))
-                  .andReturn(),
-              200);
+                  .andReturn();
+          if (window != null) {
+            window.afterExecute();
+          }
+          require(response, 200);
+        });
+    ThrowingRunnable validate =
+        () -> {
           Map<String, Object> row =
               jdbc.queryForMap(
                   "SELECT status, succeeded_count, failed_count FROM import_batch WHERE id = ?",
@@ -2854,13 +3005,18 @@ class ScalePerformanceTest {
               || skipped != inputRows - expectedSucceeded) {
             throw new IllegalStateException("이전 결과가 준비한 신규·중복 행 구성과 다릅니다.");
           }
-        });
+        };
+    if (window == null) {
+      validate.run();
+    } else {
+      window.validations.add(validate);
+    }
   }
 
-  private void runPreviewOnly(Cookie cookie, long officeId, int slot, long began) throws Exception {
-    int rows = Math.min(SpreadsheetParser.MAX_ROWS, IMPORT_ROWS);
-    var sourceRows = customerRows("BURST-" + slot + "-", 0, rows);
-    MvcResult uploaded = upload(cookie, "동시미리보기" + slot + ".csv", csv(sourceRows), "CUSTOMER");
+  private void runPreviewOnly(Cookie cookie, long officeId, int slot, long began, MixedCsv csv)
+      throws Exception {
+    int rows = csv.rows().size();
+    MvcResult uploaded = upload(cookie, "동시미리보기" + slot + ".csv", csv.file(), "CUSTOMER");
     require(uploaded, 200);
     var batch = AuthFlowSupport.json(uploaded);
     long batchId = batch.path("batchId").longValue();
@@ -2871,7 +3027,7 @@ class ScalePerformanceTest {
         "/api/import-batches/" + batchId + "/preview?page=0&size=100",
         cookie,
         began,
-        new PreviewExpectation(0, sourceRows, -1, null, officeId));
+        new PreviewExpectation(0, csv.rows(), -1, null, officeId));
   }
 
   private record PreviewExpectation(

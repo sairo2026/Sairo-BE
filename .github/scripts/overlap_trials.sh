@@ -16,6 +16,11 @@ if (( ! has_base || ! has_head )); then
   exit 1
 fi
 
+if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+  printf '기준 제품 SHA는 전체 40자리 커밋이어야 합니다.\n' >&2
+  exit 1
+fi
+
 HEAD_DIR="$GITHUB_WORKSPACE"
 BASE_DIR="$RUNNER_TEMP/base-source"
 PUBLISH="$GITHUB_WORKSPACE/publish"
@@ -90,6 +95,9 @@ else
   printf 'Mode: diagnostic measurement. Consult each trial report for failed controls and service targets.\n' >> "$GITHUB_STEP_SUMMARY"
 fi
 {
+  printf 'run_id|%s\n' "${GITHUB_RUN_ID:-}"
+  printf 'run_attempt|%s\n' "${GITHUB_RUN_ATTEMPT:-}"
+  printf 'base_sha|%s\n' "$BASE_SHA"
   printf 'trial_order|%s\n' "$TRIAL_ORDER"
   printf 'enforce|%s\n' "$PERF_ENFORCE"
   printf 'phase_coverage|%s\n' "${PERF_PHASE_COVERAGE:-false}"
@@ -111,11 +119,12 @@ fi
 export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo?options=-c%20statement_timeout=20000'
 export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
 
-git fetch --no-tags --depth=1 origin "$BASE_SHA"
-git worktree add --detach "$BASE_DIR" HEAD
-HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)"
+git fetch --no-tags --depth=1 origin "$BASE_SHA" || exit 1
+[[ "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" == "$BASE_SHA" ]] || exit 1
+git worktree add --detach "$BASE_DIR" HEAD || exit 1
+HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)" || exit 1
 (cd "$BASE_DIR" && git rm -rq src/main src/test && git checkout "$BASE_SHA" -- src/main src/test \
-  && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf)
+  && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf) || exit 1
 
 # Resolve dependencies before writing the shared seed, so retrying a download cannot replay a trial.
 (cd "$BASE_DIR" && bash "$HEAD_DIR/deploy/scripts/run-ci-gradle.sh" testClasses --no-daemon) || exit 1
@@ -131,17 +140,23 @@ FROM perf_seed_office s ORDER BY kind, office_id;
 SQL
 large=0
 mid=0
+general=0
+expected_general=0
+if [[ "${PERF_PHASE_COVERAGE:-false}" == "true" ]]; then expected_general=1; fi
 while IFS=, read -r kind office declared_props declared_cust actual_props actual_cust; do
   if [[ "$kind" == LARGE && "$declared_props,$declared_cust,$actual_props,$actual_cust" == "$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS,$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS" ]]; then
     large=$((large + 1))
   elif [[ "$kind" == MID && "$declared_props,$declared_cust,$actual_props,$actual_cust" == "$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS,$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS" ]]; then
     mid=$((mid + 1))
+  elif [[ "$kind" == GENERAL && "$expected_general" == 1 &&
+          "$declared_props,$declared_cust,$actual_props,$actual_cust" == "1000,1000,1000,1000" ]]; then
+    general=$((general + 1))
   else
     echo "Seed scale mismatch for synthetic office $office" >&2
     exit 1
   fi
 done < "$PUBLISH/seed-counts.csv"
-if [[ "$large" != 1 || "$mid" != "$PERF_MID_OFFICES" ]]; then
+if [[ "$large" != 1 || "$mid" != "$PERF_MID_OFFICES" || "$general" != "$expected_general" ]]; then
   echo "Seed office count differs from requested scale" >&2
   exit 1
 fi
