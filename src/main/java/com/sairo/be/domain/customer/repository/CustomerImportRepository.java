@@ -49,7 +49,7 @@ public class CustomerImportRepository {
                   AND lower(regexp_replace(c.name, '\\s+', '', 'g')) = wanted.name_key
                   AND NOT EXISTS (
                       SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id)
-                ORDER BY c.id + 0
+                ORDER BY c.id
                 LIMIT :perNameLimit
             ) matched
             ORDER BY matched.id
