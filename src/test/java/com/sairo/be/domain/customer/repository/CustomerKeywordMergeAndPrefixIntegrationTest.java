@@ -93,6 +93,7 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
         other.membership().getId(),
         member);
     assertThat(repository.countList(office, active)).isEqualTo(1);
+    assertThat(repository.countList(other.office().getId(), archived)).isZero();
     jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", direct);
     assertThat(repository.countList(office, active)).isZero();
     assertThat(repository.countList(office, archived)).isEqualTo(1);

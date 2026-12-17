@@ -134,11 +134,15 @@ public class CustomerReadRepository {
     if (filter.keyword() == null) {
       return closure;
     }
+    boolean indexPhoneSearch = filter.keyword().replaceAll("\\D", "").length() >= 3;
     return closure
         + ", member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN"
         + " customer m ON m.id = l.merged_customer_id WHERE l.office_id = :officeId AND"
-        + " l.merged_office_id = :officeId AND ("
-        + directKeyword(filter, params, "m", false)
+        + " l.merged_office_id = :officeId"
+        // 역할 있는 시작 멤버의 대표는 이미 merged_role_roots가 OTHER에서 제외한다.
+        + (otherRole(filter) ? " AND NOT l.merged_role_relation" : "")
+        + " AND ("
+        + directKeyword(filter, params, "m", indexPhoneSearch)
         + ") UNION SELECT l.primary_customer_id FROM member_up u JOIN"
         + " customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId) ";
   }
@@ -482,8 +486,7 @@ public class CustomerReadRepository {
     Map<String, Object> prefixParams = new HashMap<>(params);
     prefixParams.put("prefixBudget", prefixBudget);
     // 기본 정렬 앞부분에서 쪽을 다 채우거나 사무소 고객을 다 읽으면 그 결과가 전체에서 고른 쪽과 같다.
-    // 병합된 고객 확인은 앞부분 대표 아래 고객만 한 명씩 기본 키로 읽는다. 결합으로 쓰면 planner가 닫힘 크기를
-    // 크게 잘못 보고 사무소 고객 전체를 읽는다.
+    // 병합 이력에 유지하는 멤버 사무소로 범위를 먼저 좁히고 검색 속성이 필요한 멤버만 읽는다.
     PrefixProbe probe =
         jdbcClient
             .sql(
@@ -494,8 +497,7 @@ public class CustomerReadRepository {
                     + " LIMIT :prefixBudget), prefix_closure(root_id, member_id) AS (SELECT p.id,"
                     + " p.id FROM prefix p UNION ALL SELECT pc.root_id, l.merged_customer_id FROM"
                     + " prefix_closure pc JOIN customer_merge_log l ON l.primary_customer_id ="
-                    + " pc.member_id WHERE (SELECT member.office_id FROM customer member WHERE"
-                    + " member.id = l.merged_customer_id) = :officeId), matched AS MATERIALIZED"
+                    + " pc.member_id WHERE l.merged_office_id = :officeId), matched AS MATERIALIZED"
                     + " (SELECT c.id, c.updated_at FROM prefix c WHERE ("
                     + directKeyword(filter, prefixParams, "c", false)
                     + ") OR c.id IN (SELECT pc.root_id FROM prefix_closure pc WHERE pc.member_id"
@@ -604,32 +606,38 @@ public class CustomerReadRepository {
     return jdbcClient
         .sql(
             """
-            WITH RECURSIVE member_up(node) AS (
-                SELECT l.primary_customer_id
+            WITH RECURSIVE matched_members AS MATERIALIZED (
+                SELECT l.primary_customer_id, l.office_id, matching_member.archived
                 FROM customer_merge_log l
                 CROSS JOIN LATERAL (
-                    SELECT 1 FROM customer_exact_search_row m
+                    SELECT m.archived FROM customer_exact_search_row m
                     WHERE m.id = l.merged_customer_id AND m.office_id = l.merged_office_id AND %s
                     OFFSET 0
                 ) matching_member
-                WHERE l.office_id = :officeId AND l.merged_office_id = :officeId
+                WHERE l.merged_office_id = :officeId
+            ), member_up(node) AS (
+                SELECT m.primary_customer_id FROM matched_members m WHERE m.office_id = :officeId
                 UNION
                 SELECT l.primary_customer_id
                 FROM member_up u
                 JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId
             )
             SELECT (SELECT count(*) FROM customer_exact_search_row c
-                    WHERE c.office_id = :officeId AND c.archived = :archived AND %s
-                      AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id))
-                 + (SELECT count(*) FROM customer_exact_search_row c
-                    WHERE c.office_id = :officeId AND c.archived = :archived AND NOT %s
-                      AND c.id IN (%s))
+                    WHERE c.office_id = :officeId AND c.archived = :archived AND %s)
+                 - (SELECT count(*) FROM matched_members m WHERE m.archived = :archived)
+                 + (SELECT count(*) FROM (%s) roots
+                    CROSS JOIN LATERAL (
+                        SELECT 1 FROM customer_exact_search_row c
+                        WHERE c.id = roots.node AND c.office_id = :officeId
+                          AND c.archived = :archived AND NOT %s
+                        OFFSET 0
+                    ) matching_root)
             """
                 .formatted(
                     matches.formatted("m"),
                     matches.formatted("c"),
-                    matches.formatted("c"),
-                    mergedMemberRoots(filter, params)))
+                    mergedMemberRoots(filter, params),
+                    matches.formatted("c")))
         .params(params)
         .query(Long.class)
         .single();

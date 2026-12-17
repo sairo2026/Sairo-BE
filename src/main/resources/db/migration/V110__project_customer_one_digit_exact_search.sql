@@ -75,3 +75,4 @@ ALTER TABLE public.customer_exact_search_row ADD PRIMARY KEY (id),
         ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;
 
 CREATE INDEX ix_customer_exact_search_scope ON public.customer_exact_search_row (office_id, archived, id);
+ANALYZE public.customer_exact_search_row;

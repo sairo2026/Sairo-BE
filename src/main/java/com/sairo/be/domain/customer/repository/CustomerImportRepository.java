@@ -77,6 +77,7 @@ public class CustomerImportRepository {
                 SELECT DISTINCT name_key, phone_digits
                 FROM unnest(CAST(:keyNames AS text[]), CAST(:keyPhones AS text[]))
                      AS k(name_key, phone_digits)
+                ORDER BY name_key, phone_digits
             ), hit AS MATERIALIZED (
                 SELECT p.id FROM keys k JOIN customer p ON p.office_id = :officeId
                  AND lower(regexp_replace(p.name, '\\s+', '', 'g')) = k.name_key

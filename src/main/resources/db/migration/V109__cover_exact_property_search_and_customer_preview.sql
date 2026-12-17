@@ -56,6 +56,7 @@ ALTER TABLE public.property_exact_search_row ADD PRIMARY KEY (id),
 
 CREATE INDEX ix_property_exact_search_scope
     ON public.property_exact_search_row (office_id, id);
+ANALYZE public.property_exact_search_row;
 
 CREATE INDEX ix_customer_office_active_name_id
     ON public.customer (office_id, (lower(regexp_replace(name, '\s+', '', 'g'))), id)
