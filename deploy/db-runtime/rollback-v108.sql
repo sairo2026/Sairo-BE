@@ -1,0 +1,14 @@
+BEGIN;
+SET LOCAL lock_timeout = '3s';
+DROP TRIGGER customer_phone_digit_count_insert ON public.customer;
+DROP TRIGGER customer_phone_digit_count_update ON public.customer;
+DROP TRIGGER customer_phone_digit_count_delete ON public.customer;
+DROP TRIGGER customer_phone_digit_count_truncate ON public.customer;
+DROP TRIGGER customer_phone_digit_count_flush ON public.customer_phone_digit_pending;
+DROP FUNCTION public.sairo_customer_sync_phone_digit_counts();
+DROP FUNCTION public.sairo_customer_flush_phone_digit_counts();
+DROP FUNCTION public.sairo_customer_add_phone_digit_counts(bigint, boolean, smallint, bigint[]);
+DROP VIEW public.customer_phone_digit_transaction_delta;
+DROP TABLE public.customer_phone_digit_pending;
+DROP TABLE public.customer_phone_digit_count;
+COMMIT;
