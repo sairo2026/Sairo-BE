@@ -1,108 +1,247 @@
-\set ON_ERROR_STOP on
-SET statement_timeout = '60s';
+set ON_ERROR_STOP on
+SET statement_timeout = '45s';
 SET track_io_timing = on;
+SELECT current_setting('shared_buffers'), current_setting('effective_cache_size'),
+       current_setting('max_parallel_workers_per_gather'), count(*) FROM customer;
+CREATE UNLOGGED TABLE focused_customer_search AS
+SELECT id, office_id, deleted_at, lower(name) AS name, lower(phone) AS phone,
+       secondary_phone
+FROM customer
+ORDER BY office_id, id;
+ALTER TABLE focused_customer_search ADD PRIMARY KEY (id);
+CREATE INDEX focused_customer_search_scope
+    ON focused_customer_search (office_id,id) WHERE deleted_at IS NULL;
+VACUUM ANALYZE focused_customer_search;
+SELECT pg_size_pretty(pg_relation_size('focused_customer_search')) AS projected_heap,
+       pg_size_pretty(pg_relation_size('customer')) AS original_heap;
+CREATE UNLOGGED TABLE focused_customer_merged AS
+SELECT c.* FROM focused_customer_search c JOIN (
+    SELECT primary_customer_id AS id FROM customer_merge_log
+    UNION SELECT merged_customer_id FROM customer_merge_log
+) related USING (id);
+ALTER TABLE focused_customer_merged ADD PRIMARY KEY (id);
+VACUUM ANALYZE focused_customer_merged;
+\timing
 
-SELECT office_id FROM perf_seed_office WHERE kind = 'LARGE' \gset
-\set property_keyword '%가상매물%'
-\echo '매물 이름·주소·연락 관계의 동일 결과와 포함 색인 계획'
-
-CREATE TEMP VIEW focused_property_contacts AS
-SELECT DISTINCT oo.property_id
-FROM (
-    SELECT c.id FROM customer c
-    WHERE c.office_id = :office_id AND lower(c.name) LIKE :'property_keyword'
-    UNION
-    SELECT l.primary_customer_id
-    FROM customer c JOIN customer_merge_log l ON l.merged_customer_id = c.id
-    WHERE c.office_id = :office_id AND lower(c.name) LIKE :'property_keyword'
-) customers
-JOIN property_owner_occupant oo ON oo.customer_id = customers.id AND oo.office_id = :office_id;
-
-CREATE TEMP VIEW focused_property_original AS
-SELECT count(*) AS exact_count FROM property p
-WHERE p.office_id = :office_id AND p.deleted_at IS NULL AND (
-    lower(p.name) LIKE :'property_keyword' OR lower(coalesce(p.address, '')) LIKE :'property_keyword'
-    OR p.id = ANY(ARRAY(SELECT property_id FROM focused_property_contacts)));
-
-EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) SELECT * FROM focused_property_original;
-
-CREATE INDEX focused_property_count_cover ON property(office_id,id)
-    INCLUDE(name,address) WHERE deleted_at IS NULL;
-ANALYZE property;
-SELECT pg_size_pretty(pg_relation_size('focused_property_count_cover')) AS property_index_bytes;
-
-CREATE TEMP VIEW focused_property_ordered AS
-SELECT count(*) AS exact_count
-FROM (SELECT id, name, address FROM property WHERE office_id = :office_id AND deleted_at IS NULL
-      ORDER BY id OFFSET 0) p
-WHERE lower(p.name) LIKE :'property_keyword' OR lower(coalesce(p.address, '')) LIKE :'property_keyword'
-    OR p.id = ANY(ARRAY(SELECT property_id FROM focused_property_contacts));
-
-EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) SELECT * FROM focused_property_original;
-EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) SELECT * FROM focused_property_ordered;
-BEGIN;
-SET LOCAL enable_seqscan = off;
-EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) SELECT * FROM focused_property_original;
-EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) SELECT * FROM focused_property_ordered;
-COMMIT;
-SELECT original.exact_count AS original_count, ordered.exact_count AS ordered_count,
-       original.exact_count = ordered.exact_count AS same_property_count
-FROM focused_property_original original CROSS JOIN focused_property_ordered ordered \gset
-\echo :original_count :ordered_count
-\if :same_property_count
-\echo '매물 건수 일치'
+\echo 한 자리 넓은 이름·전화 기존
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) WITH RECURSIVE closure(root_id, member_id) AS (SELECT DISTINCT l.primary_customer_id, l.primary_customer_id FROM customer_merge_log l WHERE l.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log p WHERE p.merged_customer_id = l.primary_customer_id) UNION ALL SELECT cl.root_id, l.merged_customer_id FROM closure cl JOIN customer_merge_log l ON l.primary_customer_id = cl.member_id JOIN customer member ON member.id = l.merged_customer_id AND member.office_id = '1') , member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN customer m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (strpos(coalesce(m.phone, ''), '1') > 0 OR strpos(coalesce(m.secondary_phone, ''), '1') > 0 OR lower(m.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 1%' ESCAPE '\') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM customer c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (strpos(coalesce(c.phone, ''), '1') > 0 OR strpos(coalesce(c.secondary_phone, ''), '1') > 0 OR lower(c.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 1%' ESCAPE '\')) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM customer c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (strpos(coalesce(c.phone, ''), '1') > 0 OR strpos(coalesce(c.secondary_phone, ''), '1') > 0 OR lower(c.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 1%' ESCAPE '\') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node))) merged_hits);
+SELECT (WITH RECURSIVE closure(root_id, member_id) AS (SELECT DISTINCT l.primary_customer_id, l.primary_customer_id FROM customer_merge_log l WHERE l.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log p WHERE p.merged_customer_id = l.primary_customer_id) UNION ALL SELECT cl.root_id, l.merged_customer_id FROM closure cl JOIN customer_merge_log l ON l.primary_customer_id = cl.member_id JOIN customer member ON member.id = l.merged_customer_id AND member.office_id = '1') , member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN customer m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (strpos(coalesce(m.phone, ''), '1') > 0 OR strpos(coalesce(m.secondary_phone, ''), '1') > 0 OR lower(m.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 1%' ESCAPE '\') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM customer c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (strpos(coalesce(c.phone, ''), '1') > 0 OR strpos(coalesce(c.secondary_phone, ''), '1') > 0 OR lower(c.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 1%' ESCAPE '\')) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM customer c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (strpos(coalesce(c.phone, ''), '1') > 0 OR strpos(coalesce(c.secondary_phone, ''), '1') > 0 OR lower(c.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 1%' ESCAPE '\') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node))) merged_hits)) AS query0 \gset
+\echo :query0
+\echo 한 자리 넓은 이름·전화 좁은 행
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) WITH RECURSIVE closure(root_id, member_id) AS (SELECT DISTINCT l.primary_customer_id, l.primary_customer_id FROM customer_merge_log l WHERE l.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log p WHERE p.merged_customer_id = l.primary_customer_id) UNION ALL SELECT cl.root_id, l.merged_customer_id FROM closure cl JOIN customer_merge_log l ON l.primary_customer_id = cl.member_id JOIN focused_customer_search member ON member.id = l.merged_customer_id AND member.office_id = '1') , member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN focused_customer_search m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (strpos(coalesce(m.phone, ''), '1') > 0 OR strpos(coalesce(m.secondary_phone, ''), '1') > 0 OR lower(m.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 1%' ESCAPE '\') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (strpos(coalesce(c.phone, ''), '1') > 0 OR strpos(coalesce(c.secondary_phone, ''), '1') > 0 OR lower(c.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 1%' ESCAPE '\')) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (strpos(coalesce(c.phone, ''), '1') > 0 OR strpos(coalesce(c.secondary_phone, ''), '1') > 0 OR lower(c.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 1%' ESCAPE '\') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node))) merged_hits);
+SELECT (WITH RECURSIVE closure(root_id, member_id) AS (SELECT DISTINCT l.primary_customer_id, l.primary_customer_id FROM customer_merge_log l WHERE l.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log p WHERE p.merged_customer_id = l.primary_customer_id) UNION ALL SELECT cl.root_id, l.merged_customer_id FROM closure cl JOIN customer_merge_log l ON l.primary_customer_id = cl.member_id JOIN focused_customer_search member ON member.id = l.merged_customer_id AND member.office_id = '1') , member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN focused_customer_search m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (strpos(coalesce(m.phone, ''), '1') > 0 OR strpos(coalesce(m.secondary_phone, ''), '1') > 0 OR lower(m.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 1%' ESCAPE '\') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (strpos(coalesce(c.phone, ''), '1') > 0 OR strpos(coalesce(c.secondary_phone, ''), '1') > 0 OR lower(c.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 1%' ESCAPE '\')) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (strpos(coalesce(c.phone, ''), '1') > 0 OR strpos(coalesce(c.secondary_phone, ''), '1') > 0 OR lower(c.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 1%' ESCAPE '\') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node))) merged_hits)) AS query1 \gset
+\echo :query1
+\echo 한 자리 넓은 이름·전화 병합 행 분리
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) WITH RECURSIVE closure(root_id, member_id) AS (SELECT DISTINCT l.primary_customer_id, l.primary_customer_id FROM customer_merge_log l WHERE l.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log p WHERE p.merged_customer_id = l.primary_customer_id) UNION ALL SELECT cl.root_id, l.merged_customer_id FROM closure cl JOIN customer_merge_log l ON l.primary_customer_id = cl.member_id JOIN focused_customer_search member ON member.id = l.merged_customer_id AND member.office_id = '1') , member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN focused_customer_merged m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (strpos(coalesce(m.phone, ''), '1') > 0 OR strpos(coalesce(m.secondary_phone, ''), '1') > 0 OR lower(m.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 1%' ESCAPE '\') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (strpos(coalesce(c.phone, ''), '1') > 0 OR strpos(coalesce(c.secondary_phone, ''), '1') > 0 OR lower(c.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 1%' ESCAPE '\')) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (strpos(coalesce(c.phone, ''), '1') > 0 OR strpos(coalesce(c.secondary_phone, ''), '1') > 0 OR lower(c.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 1%' ESCAPE '\') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node))) merged_hits);
+SELECT (WITH RECURSIVE closure(root_id, member_id) AS (SELECT DISTINCT l.primary_customer_id, l.primary_customer_id FROM customer_merge_log l WHERE l.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log p WHERE p.merged_customer_id = l.primary_customer_id) UNION ALL SELECT cl.root_id, l.merged_customer_id FROM closure cl JOIN customer_merge_log l ON l.primary_customer_id = cl.member_id JOIN focused_customer_search member ON member.id = l.merged_customer_id AND member.office_id = '1') , member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN focused_customer_merged m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (strpos(coalesce(m.phone, ''), '1') > 0 OR strpos(coalesce(m.secondary_phone, ''), '1') > 0 OR lower(m.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 1%' ESCAPE '\') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (strpos(coalesce(c.phone, ''), '1') > 0 OR strpos(coalesce(c.secondary_phone, ''), '1') > 0 OR lower(c.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 1%' ESCAPE '\')) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND c.deleted_at IS NULL AND (strpos(coalesce(c.phone, ''), '1') > 0 OR strpos(coalesce(c.secondary_phone, ''), '1') > 0 OR lower(c.name) LIKE '%가상고객 1%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 1%' ESCAPE '\') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node))) merged_hits)) AS query2 \gset
+\echo :query2
+SELECT :query0 = :query1 AND :query0 = :query2 AS equivalent \gset
+\if :equivalent
+\echo 정확 건수 동등
 \else
-\echo '매물 건수 불일치'
 SELECT 1 / 0;
 \endif
-
-\echo '미리보기 관계 후보의 정렬 색인 대조'
-CREATE TEMP VIEW focused_preview_names AS
-SELECT '가상고객' || n AS name_key FROM generate_series(6500,6999) n;
-
-CREATE TEMP VIEW focused_preview_original AS
-SELECT matched.id, wanted.name_key,
-       regexp_replace(coalesce(matched.phone,''),'\D','','g') AS phone,
-       regexp_replace(coalesce(matched.secondary_phone,''),'\D','','g') AS secondary
-FROM focused_preview_names wanted CROSS JOIN LATERAL (
-    SELECT c.id,c.phone,c.secondary_phone FROM customer c
-    WHERE c.office_id = :office_id AND c.deleted_at IS NULL
-      AND lower(regexp_replace(c.name,'\s+','','g')) = wanted.name_key
-      AND NOT EXISTS (SELECT FROM customer_merge_log l WHERE l.merged_customer_id=c.id)
-    ORDER BY c.id + 0 LIMIT 4
-) matched ORDER BY matched.id;
-
-EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) SELECT * FROM focused_preview_original;
-CREATE INDEX focused_customer_preview_cover
-    ON customer(office_id,(lower(regexp_replace(name,'\s+','','g'))),id)
-    INCLUDE(phone,secondary_phone) WHERE deleted_at IS NULL;
-ANALYZE customer;
-SELECT pg_size_pretty(pg_relation_size('focused_customer_preview_cover')) AS preview_index_bytes;
-
-CREATE TEMP VIEW focused_preview_ordered AS
-SELECT matched.id, wanted.name_key,
-       regexp_replace(coalesce(matched.phone,''),'\D','','g') AS phone,
-       regexp_replace(coalesce(matched.secondary_phone,''),'\D','','g') AS secondary
-FROM focused_preview_names wanted CROSS JOIN LATERAL (
-    SELECT c.id,c.phone,c.secondary_phone FROM customer c
-    WHERE c.office_id = :office_id AND c.deleted_at IS NULL
-      AND lower(regexp_replace(c.name,'\s+','','g')) = wanted.name_key
-      AND NOT EXISTS (SELECT FROM customer_merge_log l WHERE l.merged_customer_id=c.id)
-    ORDER BY c.id LIMIT 4
-) matched ORDER BY matched.id;
-
-EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) SELECT * FROM focused_preview_ordered;
-SELECT (SELECT count(*) FROM focused_preview_original) AS original_rows,
-       (SELECT count(*) FROM focused_preview_ordered) AS ordered_rows,
-       (SELECT count(*) FROM (
-           (SELECT * FROM focused_preview_original EXCEPT ALL SELECT * FROM focused_preview_ordered)
-           UNION ALL
-           (SELECT * FROM focused_preview_ordered EXCEPT ALL SELECT * FROM focused_preview_original)
-       ) differences) AS row_differences \gset
-\echo :original_rows :ordered_rows :row_differences
-SELECT :row_differences = 0 AS same_preview_rows \gset
-\if :same_preview_rows
-\echo '미리보기 관계 후보 행 일치'
+\echo 두 자리 전화 기존
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) WITH RECURSIVE role_ancestors(customer_id) AS (
+	  SELECT l.primary_customer_id
+	  FROM customer_merge_log l
+	  WHERE l.office_id = '1' AND l.merged_office_id = '1' AND l.merged_role_relation
+	  UNION
+	  SELECT l.primary_customer_id FROM role_ancestors a
+	  JOIN customer_merge_log l ON l.merged_customer_id = a.customer_id
+	    AND l.office_id = '1'
+	), merged_role_roots AS MATERIALIZED (
+	  SELECT a.customer_id AS root_id FROM role_ancestors a
+	  WHERE NOT EXISTS (
+	    SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = a.customer_id
+	  )
+	), merged_ids AS MATERIALIZED (SELECT merged_customer_id FROM customer_merge_log)
+	, member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN customer m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (lower(m.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(m.phone, '') ~ '1\D*2' OR coalesce(m.secondary_phone, '') ~ '1\D*2') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM customer c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*2' OR coalesce(c.secondary_phone, '') ~ '1\D*2') AND NOT c.has_role_relation AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM customer c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*2' OR coalesce(c.secondary_phone, '') ~ '1\D*2') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node)) AND c.has_role_relation IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) merged_hits);
+SELECT (WITH RECURSIVE role_ancestors(customer_id) AS (
+	  SELECT l.primary_customer_id
+	  FROM customer_merge_log l
+	  WHERE l.office_id = '1' AND l.merged_office_id = '1' AND l.merged_role_relation
+	  UNION
+	  SELECT l.primary_customer_id FROM role_ancestors a
+	  JOIN customer_merge_log l ON l.merged_customer_id = a.customer_id
+	    AND l.office_id = '1'
+	), merged_role_roots AS MATERIALIZED (
+	  SELECT a.customer_id AS root_id FROM role_ancestors a
+	  WHERE NOT EXISTS (
+	    SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = a.customer_id
+	  )
+	), merged_ids AS MATERIALIZED (SELECT merged_customer_id FROM customer_merge_log)
+	, member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN customer m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (lower(m.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(m.phone, '') ~ '1\D*2' OR coalesce(m.secondary_phone, '') ~ '1\D*2') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM customer c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*2' OR coalesce(c.secondary_phone, '') ~ '1\D*2') AND NOT c.has_role_relation AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM customer c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*2' OR coalesce(c.secondary_phone, '') ~ '1\D*2') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node)) AND c.has_role_relation IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) merged_hits)) AS query0 \gset
+\echo :query0
+\echo 두 자리 전화 좁은 행
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) WITH RECURSIVE role_ancestors(customer_id) AS (
+	  SELECT l.primary_customer_id
+	  FROM customer_merge_log l
+	  WHERE l.office_id = '1' AND l.merged_office_id = '1' AND l.merged_role_relation
+	  UNION
+	  SELECT l.primary_customer_id FROM role_ancestors a
+	  JOIN customer_merge_log l ON l.merged_customer_id = a.customer_id
+	    AND l.office_id = '1'
+	), merged_role_roots AS MATERIALIZED (
+	  SELECT a.customer_id AS root_id FROM role_ancestors a
+	  WHERE NOT EXISTS (
+	    SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = a.customer_id
+	  )
+	), merged_ids AS MATERIALIZED (SELECT merged_customer_id FROM customer_merge_log)
+	, member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN focused_customer_search m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (lower(m.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(m.phone, '') ~ '1\D*2' OR coalesce(m.secondary_phone, '') ~ '1\D*2') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*2' OR coalesce(c.secondary_phone, '') ~ '1\D*2') AND NOT c.has_role_relation AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*2' OR coalesce(c.secondary_phone, '') ~ '1\D*2') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node)) AND c.has_role_relation IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) merged_hits);
+SELECT (WITH RECURSIVE role_ancestors(customer_id) AS (
+	  SELECT l.primary_customer_id
+	  FROM customer_merge_log l
+	  WHERE l.office_id = '1' AND l.merged_office_id = '1' AND l.merged_role_relation
+	  UNION
+	  SELECT l.primary_customer_id FROM role_ancestors a
+	  JOIN customer_merge_log l ON l.merged_customer_id = a.customer_id
+	    AND l.office_id = '1'
+	), merged_role_roots AS MATERIALIZED (
+	  SELECT a.customer_id AS root_id FROM role_ancestors a
+	  WHERE NOT EXISTS (
+	    SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = a.customer_id
+	  )
+	), merged_ids AS MATERIALIZED (SELECT merged_customer_id FROM customer_merge_log)
+	, member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN focused_customer_search m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (lower(m.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(m.phone, '') ~ '1\D*2' OR coalesce(m.secondary_phone, '') ~ '1\D*2') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*2' OR coalesce(c.secondary_phone, '') ~ '1\D*2') AND NOT c.has_role_relation AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*2' OR coalesce(c.secondary_phone, '') ~ '1\D*2') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node)) AND c.has_role_relation IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) merged_hits)) AS query1 \gset
+\echo :query1
+\echo 두 자리 전화 병합 행 분리
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) WITH RECURSIVE role_ancestors(customer_id) AS (
+	  SELECT l.primary_customer_id
+	  FROM customer_merge_log l
+	  WHERE l.office_id = '1' AND l.merged_office_id = '1' AND l.merged_role_relation
+	  UNION
+	  SELECT l.primary_customer_id FROM role_ancestors a
+	  JOIN customer_merge_log l ON l.merged_customer_id = a.customer_id
+	    AND l.office_id = '1'
+	), merged_role_roots AS MATERIALIZED (
+	  SELECT a.customer_id AS root_id FROM role_ancestors a
+	  WHERE NOT EXISTS (
+	    SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = a.customer_id
+	  )
+	), merged_ids AS MATERIALIZED (SELECT merged_customer_id FROM customer_merge_log)
+	, member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN focused_customer_merged m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (lower(m.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(m.phone, '') ~ '1\D*2' OR coalesce(m.secondary_phone, '') ~ '1\D*2') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*2' OR coalesce(c.secondary_phone, '') ~ '1\D*2') AND NOT c.has_role_relation AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*2' OR coalesce(c.secondary_phone, '') ~ '1\D*2') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node)) AND c.has_role_relation IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) merged_hits);
+SELECT (WITH RECURSIVE role_ancestors(customer_id) AS (
+	  SELECT l.primary_customer_id
+	  FROM customer_merge_log l
+	  WHERE l.office_id = '1' AND l.merged_office_id = '1' AND l.merged_role_relation
+	  UNION
+	  SELECT l.primary_customer_id FROM role_ancestors a
+	  JOIN customer_merge_log l ON l.merged_customer_id = a.customer_id
+	    AND l.office_id = '1'
+	), merged_role_roots AS MATERIALIZED (
+	  SELECT a.customer_id AS root_id FROM role_ancestors a
+	  WHERE NOT EXISTS (
+	    SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = a.customer_id
+	  )
+	), merged_ids AS MATERIALIZED (SELECT merged_customer_id FROM customer_merge_log)
+	, member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN focused_customer_merged m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (lower(m.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(m.phone, '') ~ '1\D*2' OR coalesce(m.secondary_phone, '') ~ '1\D*2') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*2' OR coalesce(c.secondary_phone, '') ~ '1\D*2') AND NOT c.has_role_relation AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 12%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 12%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*2' OR coalesce(c.secondary_phone, '') ~ '1\D*2') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node)) AND c.has_role_relation IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) merged_hits)) AS query2 \gset
+\echo :query2
+SELECT :query0 = :query1 AND :query0 = :query2 AS equivalent \gset
+\if :equivalent
+\echo 정확 건수 동등
+\else
+SELECT 1 / 0;
+\endif
+\echo 희소 이름·전화 기존
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) WITH RECURSIVE role_ancestors(customer_id) AS (
+	  SELECT l.primary_customer_id
+	  FROM customer_merge_log l
+	  WHERE l.office_id = '1' AND l.merged_office_id = '1' AND l.merged_role_relation
+	  UNION
+	  SELECT l.primary_customer_id FROM role_ancestors a
+	  JOIN customer_merge_log l ON l.merged_customer_id = a.customer_id
+	    AND l.office_id = '1'
+	), merged_role_roots AS MATERIALIZED (
+	  SELECT a.customer_id AS root_id FROM role_ancestors a
+	  WHERE NOT EXISTS (
+	    SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = a.customer_id
+	  )
+	), merged_ids AS MATERIALIZED (SELECT merged_customer_id FROM customer_merge_log)
+	, member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN customer m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (lower(m.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(m.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(m.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM customer c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(c.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') AND NOT c.has_role_relation AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM customer c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(c.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node)) AND c.has_role_relation IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) merged_hits);
+SELECT (WITH RECURSIVE role_ancestors(customer_id) AS (
+	  SELECT l.primary_customer_id
+	  FROM customer_merge_log l
+	  WHERE l.office_id = '1' AND l.merged_office_id = '1' AND l.merged_role_relation
+	  UNION
+	  SELECT l.primary_customer_id FROM role_ancestors a
+	  JOIN customer_merge_log l ON l.merged_customer_id = a.customer_id
+	    AND l.office_id = '1'
+	), merged_role_roots AS MATERIALIZED (
+	  SELECT a.customer_id AS root_id FROM role_ancestors a
+	  WHERE NOT EXISTS (
+	    SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = a.customer_id
+	  )
+	), merged_ids AS MATERIALIZED (SELECT merged_customer_id FROM customer_merge_log)
+	, member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN customer m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (lower(m.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(m.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(m.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM customer c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(c.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') AND NOT c.has_role_relation AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM customer c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(c.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node)) AND c.has_role_relation IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) merged_hits)) AS query0 \gset
+\echo :query0
+\echo 희소 이름·전화 좁은 행
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) WITH RECURSIVE role_ancestors(customer_id) AS (
+	  SELECT l.primary_customer_id
+	  FROM customer_merge_log l
+	  WHERE l.office_id = '1' AND l.merged_office_id = '1' AND l.merged_role_relation
+	  UNION
+	  SELECT l.primary_customer_id FROM role_ancestors a
+	  JOIN customer_merge_log l ON l.merged_customer_id = a.customer_id
+	    AND l.office_id = '1'
+	), merged_role_roots AS MATERIALIZED (
+	  SELECT a.customer_id AS root_id FROM role_ancestors a
+	  WHERE NOT EXISTS (
+	    SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = a.customer_id
+	  )
+	), merged_ids AS MATERIALIZED (SELECT merged_customer_id FROM customer_merge_log)
+	, member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN focused_customer_search m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (lower(m.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(m.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(m.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(c.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') AND NOT c.has_role_relation AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(c.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node)) AND c.has_role_relation IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) merged_hits);
+SELECT (WITH RECURSIVE role_ancestors(customer_id) AS (
+	  SELECT l.primary_customer_id
+	  FROM customer_merge_log l
+	  WHERE l.office_id = '1' AND l.merged_office_id = '1' AND l.merged_role_relation
+	  UNION
+	  SELECT l.primary_customer_id FROM role_ancestors a
+	  JOIN customer_merge_log l ON l.merged_customer_id = a.customer_id
+	    AND l.office_id = '1'
+	), merged_role_roots AS MATERIALIZED (
+	  SELECT a.customer_id AS root_id FROM role_ancestors a
+	  WHERE NOT EXISTS (
+	    SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = a.customer_id
+	  )
+	), merged_ids AS MATERIALIZED (SELECT merged_customer_id FROM customer_merge_log)
+	, member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN focused_customer_search m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (lower(m.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(m.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(m.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(c.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') AND NOT c.has_role_relation AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(c.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node)) AND c.has_role_relation IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) merged_hits)) AS query1 \gset
+\echo :query1
+\echo 희소 이름·전화 병합 행 분리
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) WITH RECURSIVE role_ancestors(customer_id) AS (
+	  SELECT l.primary_customer_id
+	  FROM customer_merge_log l
+	  WHERE l.office_id = '1' AND l.merged_office_id = '1' AND l.merged_role_relation
+	  UNION
+	  SELECT l.primary_customer_id FROM role_ancestors a
+	  JOIN customer_merge_log l ON l.merged_customer_id = a.customer_id
+	    AND l.office_id = '1'
+	), merged_role_roots AS MATERIALIZED (
+	  SELECT a.customer_id AS root_id FROM role_ancestors a
+	  WHERE NOT EXISTS (
+	    SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = a.customer_id
+	  )
+	), merged_ids AS MATERIALIZED (SELECT merged_customer_id FROM customer_merge_log)
+	, member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN focused_customer_merged m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (lower(m.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(m.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(m.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(c.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') AND NOT c.has_role_relation AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(c.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node)) AND c.has_role_relation IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) merged_hits);
+SELECT (WITH RECURSIVE role_ancestors(customer_id) AS (
+	  SELECT l.primary_customer_id
+	  FROM customer_merge_log l
+	  WHERE l.office_id = '1' AND l.merged_office_id = '1' AND l.merged_role_relation
+	  UNION
+	  SELECT l.primary_customer_id FROM role_ancestors a
+	  JOIN customer_merge_log l ON l.merged_customer_id = a.customer_id
+	    AND l.office_id = '1'
+	), merged_role_roots AS MATERIALIZED (
+	  SELECT a.customer_id AS root_id FROM role_ancestors a
+	  WHERE NOT EXISTS (
+	    SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = a.customer_id
+	  )
+	), merged_ids AS MATERIALIZED (SELECT merged_customer_id FROM customer_merge_log)
+	, member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN focused_customer_merged m ON m.id = l.merged_customer_id WHERE l.office_id = '1' AND l.merged_office_id = '1' AND (lower(m.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(m.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(m.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(m.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') UNION SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = '1') SELECT (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(c.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') AND NOT c.has_role_relation AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) direct_hits) + (SELECT count(*) FROM (SELECT c.id FROM focused_customer_search c WHERE c.office_id = '1' AND c.id NOT IN (SELECT merged_customer_id FROM merged_ids) AND c.deleted_at IS NULL AND (lower(c.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\' OR coalesce(c.phone, '') ~ '1\D*9\D*9\D*9\D*9' OR coalesce(c.secondary_phone, '') ~ '1\D*9\D*9\D*9\D*9') IS NOT TRUE AND c.id IN (SELECT u.node FROM member_up u WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log x WHERE x.merged_customer_id = u.node)) AND c.has_role_relation IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)) merged_hits)) AS query2 \gset
+\echo :query2
+SELECT :query0 = :query1 AND :query0 = :query2 AS equivalent \gset
+\if :equivalent
+\echo 정확 건수 동등
 \else
 SELECT 1 / 0;
 \endif
