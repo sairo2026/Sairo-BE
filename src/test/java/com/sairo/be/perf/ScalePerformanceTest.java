@@ -1176,7 +1176,11 @@ class ScalePerformanceTest {
                       () -> {
                         Thread.currentThread().setName("perf-preview-" + slot);
                         Thread.sleep(intEnv("PERF_IMPORT_DELAY_MS", 3000) + slot * 150L);
-                        runPreviewOnly(burstCookie, slot, began);
+                        runPreviewOnly(
+                            burstCookie,
+                            ((Number) office.get("office_id")).longValue(),
+                            slot,
+                            began);
                         return null;
                       }));
             }
@@ -1715,8 +1719,8 @@ class ScalePerformanceTest {
     PerfReport.write("mixed-sweep-timeline.csv", rows.toString());
     PerfReport.section("대형 사무소 경로 순회 (반입 중·종료 뒤, 사용자 표본과 별도)");
     PerfReport.line(
-        "| 구간 | 종류 | 대상 | 경로 | 요청 | 실패 | p50(ms) | p95(ms) | p99(ms) | 판정 |\n"
-            + "|---|---|---|---|---|---|---|---|---|---|");
+        "| 구간 | 종류 | 대상 | 경로 | 요청 | 실패 | 첫 요청(ms) | p50(ms) | p95(ms) | p99(ms) | 판정 |\n"
+            + "|---|---|---|---|---|---|---|---|---|---|---|");
     List<String> keys =
         sweep.stream()
             .map(s -> s.kind() + "\t" + s.segment() + "\t" + s.route())
@@ -1724,6 +1728,17 @@ class ScalePerformanceTest {
             .sorted()
             .toList();
     boolean passed = !keys.isEmpty();
+    long overlapSamples =
+        sweep.stream()
+            .filter(
+                s ->
+                    s.startedNanos() >= timing.startedNanos()
+                        && s.startedNanos() <= timing.finishedNanos())
+            .count();
+    String shortage =
+        String.format(
+            "표본 없음 미달(증거 부족: 반입 %.1f초 동안 순회 %d회, 경로 %d개)",
+            (timing.finishedNanos() - timing.startedNanos()) / 1e9, overlapSamples, keys.size());
     for (String phase : List.of("overlap", "after")) {
       for (String key : keys) {
         String[] part = key.split("\t", -1);
@@ -1741,8 +1756,12 @@ class ScalePerformanceTest {
           passed = false;
           PerfReport.line(
               String.format(
-                  "| %s | %s | %s | %s | 0 | 0 | - | - | - | 표본 없음 미달 |",
-                  phase, part[0], part[1], part[2]));
+                  "| %s | %s | %s | %s | 0 | 0 | - | - | - | - | %s |",
+                  phase,
+                  part[0],
+                  part[1],
+                  part[2],
+                  phase.equals("overlap") ? shortage : "표본 없음 미달"));
           continue;
         }
         long failed = group.stream().filter(s -> !mixedSucceeded(s)).count();
@@ -1754,18 +1773,26 @@ class ScalePerformanceTest {
                 .toList();
         double p95 = nearestRank(times, 0.95);
         double p99 = nearestRank(times, 0.99);
+        var firstSample =
+            group.stream().min(java.util.Comparator.comparingLong(MixedSample::startedNanos)).get();
         boolean within =
-            failed < group.size() * 0.001 && p95 <= mixedP95Limit(part[0]) && p99 <= 1000;
+            failed < group.size() * 0.001
+                && p95 <= mixedP95Limit(part[0])
+                && p99 <= 1000
+                && mixedSucceeded(firstSample)
+                && firstSample.milliseconds() <= 1000;
         passed &= within;
         PerfReport.line(
             String.format(
-                "| %s | %s | %s | %s | %d | %d | %.1f | %.1f | %.1f | %s |",
+                "| %s | %s | %s | %s | %d | %d | %.1f%s | %.1f | %.1f | %.1f | %s |",
                 phase,
                 part[0],
                 part[1],
                 part[2],
                 group.size(),
                 failed,
+                firstSample.milliseconds(),
+                mixedSucceeded(firstSample) ? "" : " (" + firstSample.status() + ")",
                 nearestRank(times, 0.50),
                 p95,
                 p99,
@@ -2356,7 +2383,8 @@ class ScalePerformanceTest {
               customerA,
               "CUSTOMER",
               customerMapping(),
-              IMPORT_ROWS);
+              IMPORT_ROWS,
+              null);
           var customerB =
               concat(
                   customerRows("IMP-A-", 0, half),
@@ -2369,7 +2397,8 @@ class ScalePerformanceTest {
               customerB,
               "CUSTOMER",
               customerMapping(),
-              IMPORT_ROWS - half);
+              IMPORT_ROWS - half,
+              "IMP-A-");
           var propertyC = propertyRows("IMP-P-", IMPORT_ROWS);
           runImport(
               "property-xls",
@@ -2379,7 +2408,8 @@ class ScalePerformanceTest {
               propertyC,
               "PROPERTY",
               propertyMapping(),
-              IMPORT_ROWS);
+              IMPORT_ROWS,
+              null);
           judgeImportSteps(true, "standalone");
         });
   }
@@ -2398,7 +2428,8 @@ class ScalePerformanceTest {
       List<List<Object>> sourceRows,
       String type,
       String mapping,
-      int expectedSucceeded)
+      int expectedSucceeded,
+      String importedPrefix)
       throws Exception {
     runImport(
         name,
@@ -2410,6 +2441,7 @@ class ScalePerformanceTest {
         mapping,
         IMPORT_ROWS,
         expectedSucceeded,
+        importedPrefix,
         null);
   }
 
@@ -2431,6 +2463,7 @@ class ScalePerformanceTest {
           customerMapping(),
           rows,
           rows,
+          null,
           stages);
     }
   }
@@ -2445,6 +2478,7 @@ class ScalePerformanceTest {
       String mapping,
       int inputRows,
       int expectedSucceeded,
+      String importedPrefix,
       Map<String, long[]> stages)
       throws Exception {
     long[] batch = new long[1];
@@ -2493,9 +2527,8 @@ class ScalePerformanceTest {
                 "/api/import-batches/" + batch[0] + "/preview?page=0&size=100",
                 cookie,
                 mixedBegan,
-                0,
-                sourceRows,
-                expectedSucceeded));
+                new PreviewExpectation(
+                    0, sourceRows, expectedSucceeded, importedPrefix, fixture.largeOffice())));
     stage(
         stages,
         name + ".preview-last",
@@ -2510,9 +2543,12 @@ class ScalePerformanceTest {
                     + "&size=100",
                 cookie,
                 mixedBegan,
-                (inputRows - 1) / 100,
-                sourceRows,
-                expectedSucceeded));
+                new PreviewExpectation(
+                    (inputRows - 1) / 100,
+                    sourceRows,
+                    expectedSucceeded,
+                    importedPrefix,
+                    fixture.largeOffice())));
     stage(
         stages,
         name + ".execute",
@@ -2558,7 +2594,7 @@ class ScalePerformanceTest {
         });
   }
 
-  private void runPreviewOnly(Cookie cookie, int slot, long began) throws Exception {
+  private void runPreviewOnly(Cookie cookie, long officeId, int slot, long began) throws Exception {
     int rows = Math.min(SpreadsheetParser.MAX_ROWS, IMPORT_ROWS);
     var sourceRows = customerRows("BURST-" + slot + "-", 0, rows);
     MvcResult uploaded = upload(cookie, "동시미리보기" + slot + ".csv", csv(sourceRows), "CUSTOMER");
@@ -2588,17 +2624,44 @@ class ScalePerformanceTest {
         "/api/import-batches/" + batchId + "/preview?page=0&size=100",
         cookie,
         began,
-        0,
-        sourceRows,
-        -1);
+        new PreviewExpectation(0, sourceRows, -1, null, officeId));
   }
 
-  private static void verifyPreview(
-      String who,
-      tools.jackson.databind.JsonNode body,
+  private record PreviewExpectation(
       int page,
       List<List<Object>> sourceRows,
-      int expectedNew) {
+      int expectedNew,
+      String importedPrefix,
+      long officeId) {}
+
+  private static final Map<String, String> PREVIEW_TARGETS =
+      Map.of(
+          "고객번호", "customerSourceId",
+          "성명", "customerName",
+          "연락처", "customerPhone",
+          "매물번호", "propertySourceId",
+          "매물명", "propertyName",
+          "주소", "propertyAddress",
+          "상세주소", "propertyAddressDetail",
+          "전용면적(평)", "exclusiveAreaSqm");
+
+  private static boolean sameValue(Object expected, tools.jackson.databind.JsonNode actual) {
+    String text = actual == null || actual.isNull() ? "" : actual.asString();
+    if (expected instanceof Number number) {
+      try {
+        return new java.math.BigDecimal(text).compareTo(new java.math.BigDecimal(number.toString()))
+            == 0;
+      } catch (NumberFormatException e) {
+        return false;
+      }
+    }
+    return String.valueOf(expected).equals(text);
+  }
+
+  private void verifyPreview(
+      String who, tools.jackson.databind.JsonNode body, PreviewExpectation expected) {
+    List<List<Object>> sourceRows = expected.sourceRows();
+    int page = expected.page();
     int dataRows = sourceRows.size() - 1;
     List<Object> header = sourceRows.get(0);
     var rows = body.get("rows");
@@ -2607,12 +2670,32 @@ class ScalePerformanceTest {
     if (body.get("totalElements").asLong() != dataRows
         || summary.get("rowCount").asInt() != dataRows
         || summary.get("errorRowCount").asInt() != 0
-        || expectedNew >= 0 && summary.get("newCount").asInt() != expectedNew) {
+        || expected.expectedNew() >= 0
+            && summary.get("newCount").asInt() != expected.expectedNew()) {
       problems.add("총건수 " + body.get("totalElements") + ", 요약 " + summary);
     }
     int expectedSize = Math.max(0, Math.min(100, dataRows - page * 100));
     if (rows.size() != expectedSize) {
       problems.add("행 수 " + rows.size() + "/" + expectedSize);
+    }
+    List<String> ids = new ArrayList<>();
+    for (int i = 0; i < rows.size(); i++) {
+      ids.add(String.valueOf(sourceRows.get(Math.min(dataRows, page * 100 + i + 1)).get(0)));
+    }
+    Map<String, Long> links = new java.util.HashMap<>();
+    if (!ids.isEmpty()) {
+      List<Object> args = new ArrayList<>();
+      args.add(expected.officeId());
+      args.addAll(ids);
+      jdbc.query(
+          "SELECT source_id, target_entity_id FROM import_record_link WHERE office_id = ? AND"
+              + " source_system = '시험이전' AND source_id IN ("
+              + String.join(",", java.util.Collections.nCopies(ids.size(), "?"))
+              + ")",
+          rs -> {
+            links.put(rs.getString(1), rs.getLong(2));
+          },
+          args.toArray());
     }
     for (int i = 0; i < rows.size(); i++) {
       var row = rows.get(i);
@@ -2623,15 +2706,73 @@ class ScalePerformanceTest {
       }
       List<Object> source = sourceRows.get(number - 1);
       var values = row.get("sourceValues");
+      var normalized = row.get("normalizedValues");
       for (int j = 0; j < header.size(); j++) {
-        if (!(source.get(j) instanceof String expected)) {
+        String column = String.valueOf(header.get(j));
+        Object cell = source.get(j);
+        if (cell instanceof String text && text.isEmpty()) {
+          var actual = values == null ? null : values.get(column);
+          if (actual != null && !actual.isNull() && !actual.asString().isEmpty()) {
+            problems.add("행 " + number + " " + column + " 빈 값");
+          }
           continue;
         }
-        var actual = values == null ? null : values.get(String.valueOf(header.get(j)));
-        String text = actual == null || actual.isNull() ? "" : actual.asString();
-        if (!expected.equals(text)) {
-          problems.add("행 " + number + " " + header.get(j) + " " + text + "/" + expected);
+        if (!sameValue(cell, values == null ? null : values.get(column))) {
+          problems.add("행 " + number + " 원본 " + column);
         }
+        String target = PREVIEW_TARGETS.get(column);
+        var mapped = normalized == null || target == null ? null : normalized.get(target);
+        if (target == null) {
+          problems.add("행 " + number + " 대조 대상 없는 열 " + column);
+        } else if (target.equals("customerPhone")) {
+          String digits = mapped == null || mapped.isNull() ? "" : mapped.asString();
+          if (!digits.replaceAll("\\D", "").equals(cell.toString().replaceAll("\\D", ""))) {
+            problems.add("행 " + number + " 정규화 " + target);
+          }
+        } else if (target.equals("exclusiveAreaSqm")) {
+          var sqm =
+              new java.math.BigDecimal(cell.toString())
+                  .multiply(new java.math.BigDecimal("3.305785"))
+                  .setScale(2, java.math.RoundingMode.HALF_UP);
+          boolean converted = false;
+          for (var conversion : row.get("unitConversions")) {
+            converted |=
+                target.equals(conversion.get("field").asString())
+                    && "PYEONG_TO_SQM".equals(conversion.get("ruleCode").asString())
+                    && sameValue(sqm, conversion.get("targetValue"));
+          }
+          if (!sameValue(sqm, mapped) || !converted) {
+            problems.add("행 " + number + " 면적 환산 " + mapped + "/" + sqm);
+          }
+        } else if (!sameValue(cell, mapped)) {
+          problems.add("행 " + number + " 정규화 " + target);
+        }
+      }
+      String id = String.valueOf(source.get(0));
+      boolean imported =
+          expected.importedPrefix() != null && id.startsWith(expected.importedPrefix());
+      String judgement = row.get("duplicateJudgement").asString();
+      var matched = row.get("matchedTargetId");
+      Long matchedId = matched == null || matched.isNull() ? null : matched.asLong();
+      if (imported) {
+        if (!"ALREADY_IMPORTED".equals(judgement)
+            || links.get(id) == null
+            || !links.get(id).equals(matchedId)) {
+          problems.add(
+              "행 " + number + " 중복 판정 " + judgement + " " + matchedId + "/" + links.get(id));
+        }
+      } else if (!"NEW".equals(judgement) || matchedId != null || links.containsKey(id)) {
+        problems.add("행 " + number + " 신규 판정 " + judgement + " " + matchedId);
+      }
+    }
+    if (expected.expectedNew() < 0) {
+      Integer existing =
+          jdbc.queryForObject(
+              "SELECT count(*) FROM customer WHERE office_id = ? AND"
+                  + " regexp_replace(coalesce(phone, ''), '\\D', '', 'g') LIKE '00050000%'",
+              Integer.class, expected.officeId());
+      if (existing == null || existing != 0) {
+        problems.add("미리보기 사무소에 같은 연락처 고객 " + existing + "명");
       }
     }
     if (!problems.isEmpty()) {
@@ -2709,13 +2850,7 @@ class ScalePerformanceTest {
   }
 
   private void previewUntilServed(
-      String who,
-      String url,
-      Cookie cookie,
-      long began,
-      int page,
-      List<List<Object>> sourceRows,
-      int expectedNew)
+      String who, String url, Cookie cookie, long began, PreviewExpectation expected)
       throws Exception {
     long firstStart = System.nanoTime();
     for (int attempt = 1; attempt <= 6; attempt++) {
@@ -2741,7 +2876,7 @@ class ScalePerformanceTest {
                 String.valueOf(status),
                 String.valueOf((System.nanoTime() - firstStart) / 1_000_000)));
         require(result, 200);
-        verifyPreview(who, AuthFlowSupport.json(result), page, sourceRows, expectedNew);
+        verifyPreview(who, AuthFlowSupport.json(result), expected);
         return;
       }
       Thread.sleep(TimeUnit.SECONDS.toMillis(retryAfter == null ? 10 : Long.parseLong(retryAfter)));
@@ -2765,20 +2900,26 @@ class ScalePerformanceTest {
       recordedStage(stages, name, note, body);
       return;
     }
-    long start = System.nanoTime();
-    boolean ran = false;
-    try {
-      recordedStage(stages, name, note, body);
-      ran = true;
-    } finally {
-      IMPORT_STEPS.add(
-          String.join(
-              ",",
-              stages == null ? "standalone-import" : "large-import",
-              name.substring(name.lastIndexOf('.') + 1),
-              ran ? "200" : "error",
-              String.valueOf((System.nanoTime() - start) / 1_000_000)));
-    }
+    recordedStage(
+        stages,
+        name,
+        note,
+        () -> {
+          long start = System.nanoTime();
+          boolean ran = false;
+          try {
+            body.run();
+            ran = true;
+          } finally {
+            IMPORT_STEPS.add(
+                String.join(
+                    ",",
+                    stages == null ? "standalone-import" : "large-import",
+                    name.substring(name.lastIndexOf('.') + 1),
+                    ran ? "200" : "error",
+                    String.valueOf((System.nanoTime() - start) / 1_000_000)));
+          }
+        });
   }
 
   private void recordedStage(
