@@ -253,6 +253,13 @@ echo "SQL_PASS V52 shared readback and no billing side effects"
 
 role_relation_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
+v109_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '109'")
+if [[ "$v109_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v109.sql") == t ]]
+    migrator < "$workdir/rollback-v109.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.property_exact_search_row') IS NULL") == t ]]
+fi
 v107_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '107'")
 if [[ "$v107_installed" == 1 ]]; then
@@ -475,6 +482,14 @@ else
     echo "SQL_SKIP V107 is not present in this image"
 fi
 
+if [[ "$v109_installed" == 1 ]]; then
+    v109_sql="$workdir/../../src/main/resources/db/migration/V109__cover_exact_property_search_and_customer_preview.sql"
+    { echo 'BEGIN;'; cat "$v109_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v109.sql"
+    [[ $(migrator < "$workdir/verify-v109.sql") == t ]]
+    echo "ROLLBACK_PASS V109 property rows and preview index rebuilt with runtime grants"
+fi
+
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
         -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_restore -U boundary_admin "$@"
@@ -496,5 +511,8 @@ SELECT (SELECT string_agg(version, ',' ORDER BY installed_rank) FROM public.flyw
 [[ $(restore_sql < "$workdir/verify-split.sql") == t ]]
 if [[ "$v107_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v107.sql") == t ]]
+fi
+if [[ "$v109_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v109.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

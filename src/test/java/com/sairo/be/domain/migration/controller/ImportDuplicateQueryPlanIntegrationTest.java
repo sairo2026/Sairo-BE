@@ -71,14 +71,14 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
                 + " wanted CROSS JOIN LATERAL (SELECT c.id FROM customer c WHERE c.office_id = ?"
                 + " AND c.deleted_at IS NULL AND lower(regexp_replace(c.name, '\\s+', '', 'g'))"
                 + " = wanted.name_key AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE"
-                + " l.merged_customer_id = c.id) ORDER BY c.id + 0 LIMIT 4) matched ORDER BY"
+                + " l.merged_customer_id = c.id) ORDER BY c.id LIMIT 4) matched ORDER BY"
                 + " matched.id",
             String.class,
             "{고객1,고객2,고객3}",
             officeId);
 
     assertThat(String.join("\n", plan))
-        .containsAnyOf("ix_customer_office_name_key", "ix_customer_office_name_contact_key")
+        .contains("ix_customer_office_active_name_id")
         .contains("Index Cond:")
         .doesNotContain("ix_customer_office_visible_cover");
     assertThat(customerImportRepository.findMatchCandidates(officeId, List.of("고객1"), 4))
