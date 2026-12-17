@@ -326,6 +326,12 @@ SQL
   fi
 done
 
+fingerprint_mismatches() {
+  awk -F'|' 'NR == FNR { key[FNR] = $1 "|" $2 "|" $3; row[FNR] = $1 "|" $2 "|" $3 "|" $4 "|" $5 "|" $6; ok[FNR] = ($4 == "200"); next }
+    { if ($1 "|" $2 "|" $3 != key[FNR]) bad++; else if (ok[FNR] && $1 "|" $2 "|" $3 "|" $4 "|" $5 "|" $6 != row[FNR]) bad++ }
+    END { print bad + 0 }' "$PUBLISH/legacy-fingerprint-a.txt" "$PUBLISH/legacy-fingerprint-b.txt"
+}
+
 fingerprint_status=0
 for side in a b; do
   if [[ "$side" == "a" ]]; then dir="$BASE_DIR"; else dir="$HEAD_DIR"; fi
@@ -355,16 +361,26 @@ done
   if [[ -s "$PUBLISH/legacy-fingerprint-a.txt" && -s "$PUBLISH/legacy-fingerprint-b.txt" ]] \
     && [[ "$fingerprint_lines" -eq 180 ]] \
     && [[ "$(wc -l < "$PUBLISH/legacy-fingerprint-a.txt")" -eq "$fingerprint_lines" ]] \
-    && cmp -s <(cut -d'|' -f1-6 "$PUBLISH/legacy-fingerprint-a.txt") <(cut -d'|' -f1-6 "$PUBLISH/legacy-fingerprint-b.txt") \
+    && [[ "$(fingerprint_mismatches)" == 0 ]] \
     && ! cut -d'|' -f4 "$PUBLISH/legacy-fingerprint-b.txt" | grep -qv '^200$'; then
-    printf -- '- 판정: 일치(%s개 요청)\n' "$fingerprint_lines"
+    base_errors="$(cut -d'|' -f4 "$PUBLISH/legacy-fingerprint-a.txt" | grep -cv '^200$' || true)"
+    printf -- '- 판정: 일치(%s개 요청, 기준 제품이 200이 아니어서 비교에서 뺀 요청 %s개)\n' "$fingerprint_lines" "$base_errors"
+    if (( base_errors > 0 )); then
+      printf -- '- 기준 제품 오류 요청(후보는 모두 200, 결과는 통합 시험의 독립 기준이 검증)\n\n```\n'
+      awk -F'|' '$4 != "200" { print $1 "|" $2 "|" $3 "|" $4 }' "$PUBLISH/legacy-fingerprint-a.txt"
+      printf '```\n'
+    fi
     if ! cmp -s "$PUBLISH/legacy-fingerprint-a.txt" "$PUBLISH/legacy-fingerprint-b.txt"; then
       printf -- '- 참고: 항목 전체 해시가 다른 요청이 있다\n'
     fi
   else
     fingerprint_status=1
-    printf -- '- 판정: 불일치 또는 표본 누락\n\n```\n'
+    printf -- '- 판정: 불일치, 200 아닌 응답 또는 표본 누락(a %s줄, b %s줄)\n\n```\n' \
+      "$(wc -l < "$PUBLISH/legacy-fingerprint-a.txt" 2>/dev/null || echo 0)" "$fingerprint_lines"
     diff <(cut -d'|' -f1-6 "$PUBLISH/legacy-fingerprint-a.txt" 2>/dev/null) <(cut -d'|' -f1-6 "$PUBLISH/legacy-fingerprint-b.txt" 2>/dev/null) | cut -d'|' -f1,3-6 | head -40
+    for side in a b; do
+      awk -F'|' -v side="$side" '$4 != "200" { print side ": " $1 "|" $2 "|" $3 "|" $4 }' "$PUBLISH/legacy-fingerprint-$side.txt" 2>/dev/null | head -20
+    done
     printf '```\n'
   fi
 } > "$PUBLISH/legacy-fingerprint.md"

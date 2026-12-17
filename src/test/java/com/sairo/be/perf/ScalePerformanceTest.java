@@ -120,6 +120,9 @@ class ScalePerformanceTest {
   private static Cookie ownerLarge;
   private static final java.util.Queue<String> PREVIEW_ATTEMPTS =
       new java.util.concurrent.ConcurrentLinkedQueue<>();
+  private static final java.util.Queue<String> IMPORT_STEPS =
+      new java.util.concurrent.ConcurrentLinkedQueue<>();
+  private static final long IMPORT_STEP_LIMIT_MS = 15_000;
   private static volatile long mixedBegan;
   private static Cookie deputyLarge;
   private static Cookie ownerMid;
@@ -1135,6 +1138,7 @@ class ScalePerformanceTest {
             throw new IllegalArgumentException("동시 미리보기 사무소 수가 중형 사무소 수보다 많습니다.");
           }
           PREVIEW_ATTEMPTS.clear();
+          IMPORT_STEPS.clear();
           ExecutorService workers =
               Executors.newFixedThreadPool(users + (withImport ? 2 : 0) + previewOffices);
           var dbTiming = SqlRecorder.beginMixedTiming();
@@ -1315,6 +1319,7 @@ class ScalePerformanceTest {
                     + limited
                     + "회.");
           }
+          judgeImportSteps(withImport);
           writeMixedDiagnostics(samples, dbTiming, activePeak.get(), pendingPeak.get());
           if (postImportActions > 0) {
             long finished = importTiming.finishedNanos();
@@ -2449,7 +2454,8 @@ class ScalePerformanceTest {
             "CUSTOMER");
     require(uploaded, 200);
     long batchId = AuthFlowSupport.json(uploaded).get("batchId").longValue();
-    require(
+    long mappingStart = System.nanoTime();
+    MvcResult mapped =
         mockMvc
             .perform(
                 AuthFlowSupport.withCsrf(
@@ -2458,8 +2464,15 @@ class ScalePerformanceTest {
                         .content(customerMapping())
                         .header("If-Match", String.valueOf(version(batchId)))
                         .cookie(cookie)))
-            .andReturn(),
-        200);
+            .andReturn();
+    IMPORT_STEPS.add(
+        String.join(
+            ",",
+            "mid-" + slot,
+            "confirm-mapping",
+            String.valueOf(mapped.getResponse().getStatus()),
+            String.valueOf((System.nanoTime() - mappingStart) / 1_000_000)));
+    require(mapped, 200);
     previewUntilServed(
         "mid-" + slot,
         "/api/import-batches/" + batchId + "/preview?page=0&size=100",
@@ -2467,8 +2480,75 @@ class ScalePerformanceTest {
         began);
   }
 
+  private void judgeImportSteps(boolean withImport) {
+    if (!withImport) {
+      return;
+    }
+    PerfReport.write(
+        "mixed-import-steps.csv",
+        "who,step,status,total_ms\n" + String.join("\n", IMPORT_STEPS) + "\n");
+    long limited =
+        PREVIEW_ATTEMPTS.stream().filter(line -> "429".equals(line.split(",")[2])).count();
+    var attempts =
+        PREVIEW_ATTEMPTS.stream()
+            .map(line -> line.split(","))
+            .filter(cols -> "200".equals(cols[2]))
+            .map(cols -> Double.parseDouble(cols[4]))
+            .sorted()
+            .toList();
+    boolean passed = limited == 0 && !IMPORT_STEPS.isEmpty() && !attempts.isEmpty();
+    PerfReport.section("CSV 미리보기·매핑 (SD-088)");
+    PerfReport.line(
+        "- 기준: 시도마다 최종 200, 429·오류 없음, 대기 포함 "
+            + IMPORT_STEP_LIMIT_MS / 1000
+            + "초 이내. 다른 업무 기준은 별도 판정.");
+    PerfReport.line(
+        "| 단계 | 요청 | p50(ms) | p95(ms) | p99(ms) | 최대(ms) | 판정 |\n|---|---|---|---|---|---|---|");
+    for (String step : List.of("preview", "confirm-mapping", "mapping-suggestion")) {
+      var rows =
+          IMPORT_STEPS.stream()
+              .map(line -> line.split(","))
+              .filter(c -> c[1].equals(step))
+              .toList();
+      if (rows.isEmpty()) {
+        continue;
+      }
+      long bad =
+          rows.stream()
+              .filter(c -> !"200".equals(c[2]) || Double.parseDouble(c[3]) > IMPORT_STEP_LIMIT_MS)
+              .count();
+      var totals = rows.stream().map(c -> Double.parseDouble(c[3])).sorted().toList();
+      boolean within = bad == 0;
+      passed &= within;
+      PerfReport.line(
+          String.format(
+              "| %s | %d | %.0f | %.0f | %.0f | %.0f | %s |",
+              step,
+              rows.size(),
+              nearestRank(totals, 0.50),
+              nearestRank(totals, 0.95),
+              nearestRank(totals, 0.99),
+              totals.get(totals.size() - 1),
+              within ? "통과" : "미달 " + bad + "건"));
+    }
+    PerfReport.line(
+        String.format(
+            "- 미리보기 개별 시도 %d회, 429 %d회, 200 응답 p50 %.0fms, p95 %.0fms, p99 %.0fms, 최대 %.0fms. %s",
+            PREVIEW_ATTEMPTS.size(),
+            limited,
+            attempts.isEmpty() ? Double.NaN : nearestRank(attempts, 0.50),
+            attempts.isEmpty() ? Double.NaN : nearestRank(attempts, 0.95),
+            attempts.isEmpty() ? Double.NaN : nearestRank(attempts, 0.99),
+            attempts.isEmpty() ? Double.NaN : attempts.get(attempts.size() - 1),
+            passed ? "통과" : "미달"));
+    if (!passed) {
+      failures++;
+    }
+  }
+
   private void previewUntilServed(String who, String url, Cookie cookie, long began)
       throws Exception {
+    long firstStart = System.nanoTime();
     for (int attempt = 1; attempt <= 6; attempt++) {
       long start = System.nanoTime();
       MvcResult result = mockMvc.perform(as(url, cookie)).andReturn();
@@ -2484,6 +2564,13 @@ class ScalePerformanceTest {
               String.valueOf((System.nanoTime() - start) / 1_000_000),
               retryAfter == null ? "" : retryAfter));
       if (status != 429) {
+        IMPORT_STEPS.add(
+            String.join(
+                ",",
+                who,
+                "preview",
+                String.valueOf(status),
+                String.valueOf((System.nanoTime() - firstStart) / 1_000_000)));
         require(result, 200);
         return;
       }
@@ -2520,11 +2607,22 @@ class ScalePerformanceTest {
       }
       return;
     }
+    boolean ran = false;
     try {
       body.run();
+      ran = true;
     } finally {
       long end = System.nanoTime();
       stages.put(label, new long[] {start, end});
+      if (name.endsWith(".mapping-suggestion") || name.endsWith(".confirm-mapping")) {
+        IMPORT_STEPS.add(
+            String.join(
+                ",",
+                "large-import",
+                name.substring(name.lastIndexOf('.') + 1),
+                ran ? "200" : "error",
+                String.valueOf((end - start) / 1_000_000)));
+      }
       long cpuMillis =
           (ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime() - cpuStart) / 1_000_000;
       PerfReport.line(
