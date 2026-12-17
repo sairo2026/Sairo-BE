@@ -102,7 +102,51 @@ SELECT (SELECT count(*) FROM focused_customer_one_digit
             OFFSET 0
         ) matching_root)) AS query4 \gset
 \echo :query4
-SELECT :query0 = :query1 AND :query0 = :query2 AND :query0 = :query3 AND :query0 = :query4 AS equivalent \gset
+\echo 한 자리 넓은 이름·전화 검색 자료 한 번 읽어 직접 건수와 시작 멤버 확인
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) WITH RECURSIVE matched AS MATERIALIZED (
+    SELECT count(*) FILTER (WHERE c.deleted_at IS NULL AND l.merged_customer_id IS NULL) AS direct_total,
+           array_agg(l.primary_customer_id) FILTER (WHERE l.office_id = 1) AS parent_ids
+    FROM focused_customer_one_digit c
+    LEFT JOIN customer_merge_log l ON l.merged_customer_id = c.id AND l.merged_office_id = c.office_id
+    WHERE c.office_id = 1 AND (digit_hit OR name LIKE '%가상고객 1%' ESCAPE '\')
+), member_up(node) AS (
+    SELECT unnest(parent_ids) FROM matched
+    UNION
+    SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l
+    ON l.merged_customer_id = u.node AND l.office_id = 1
+)
+SELECT (SELECT direct_total FROM matched)
+     + (SELECT count(*) FROM (
+            SELECT node FROM member_up u
+            WHERE NOT EXISTS (SELECT FROM customer_merge_log l WHERE l.merged_customer_id = u.node)
+        ) roots CROSS JOIN LATERAL (
+            SELECT 1 FROM focused_customer_one_digit
+            WHERE id = roots.node AND office_id = 1 AND deleted_at IS NULL AND NOT (digit_hit OR name LIKE '%가상고객 1%' ESCAPE '\')
+            OFFSET 0
+        ) matching_root);
+SELECT (WITH RECURSIVE matched AS MATERIALIZED (
+    SELECT count(*) FILTER (WHERE c.deleted_at IS NULL AND l.merged_customer_id IS NULL) AS direct_total,
+           array_agg(l.primary_customer_id) FILTER (WHERE l.office_id = 1) AS parent_ids
+    FROM focused_customer_one_digit c
+    LEFT JOIN customer_merge_log l ON l.merged_customer_id = c.id AND l.merged_office_id = c.office_id
+    WHERE c.office_id = 1 AND (digit_hit OR name LIKE '%가상고객 1%' ESCAPE '\')
+), member_up(node) AS (
+    SELECT unnest(parent_ids) FROM matched
+    UNION
+    SELECT l.primary_customer_id FROM member_up u JOIN customer_merge_log l
+    ON l.merged_customer_id = u.node AND l.office_id = 1
+)
+SELECT (SELECT direct_total FROM matched)
+     + (SELECT count(*) FROM (
+            SELECT node FROM member_up u
+            WHERE NOT EXISTS (SELECT FROM customer_merge_log l WHERE l.merged_customer_id = u.node)
+        ) roots CROSS JOIN LATERAL (
+            SELECT 1 FROM focused_customer_one_digit
+            WHERE id = roots.node AND office_id = 1 AND deleted_at IS NULL AND NOT (digit_hit OR name LIKE '%가상고객 1%' ESCAPE '\')
+            OFFSET 0
+        ) matching_root)) AS query5 \gset
+\echo :query5
+SELECT :query0 = :query1 AND :query0 = :query2 AND :query0 = :query3 AND :query0 = :query4 AND :query0 = :query5 AS equivalent \gset
 \if :equivalent
 \echo 정확 건수 동등
 \else
@@ -321,6 +365,47 @@ EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS) SELECT * FROM prefix_new;
 SELECT (a.scanned, a.found, a.ids) = (b.scanned, b.found, b.ids) AS same_prefix FROM prefix_old a CROSS JOIN prefix_new b \gset
 \if :same_prefix
 \echo 중형 앞부분 건수와 ID 순서 동등
+\else
+SELECT 1 / 0;
+\endif
+
+CREATE UNLOGGED TABLE focused_property_search AS
+SELECT id, office_id, lower(name) AS name_folded, lower(coalesce(address, '')) AS address_folded
+FROM property WHERE deleted_at IS NULL
+ORDER BY office_id, id;
+ALTER TABLE focused_property_search ADD PRIMARY KEY (id);
+CREATE INDEX focused_property_scope ON focused_property_search (office_id, id);
+ANALYZE focused_property_search;
+
+\echo 매물 사무소 뒤쪽 표본 기존
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS)
+SELECT id, name_folded, address_folded FROM focused_property_search
+WHERE office_id = 1 ORDER BY id DESC LIMIT 128;
+
+\echo 매물 사무소 뒤쪽 표본 복합 범위
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS)
+SELECT id, name_folded, address_folded FROM focused_property_search
+WHERE office_id BETWEEN 1 AND 1 ORDER BY office_id DESC, id DESC LIMIT 128;
+
+SELECT ARRAY(SELECT id FROM focused_property_search WHERE office_id = 1 ORDER BY id DESC LIMIT 128)
+    = ARRAY(SELECT id FROM focused_property_search WHERE office_id BETWEEN 1 AND 1
+            ORDER BY office_id DESC, id DESC LIMIT 128) AS same_property_sample \gset
+\if :same_property_sample
+\echo 매물 표본 ID 행과 순서 동등
+\else
+SELECT 1 / 0;
+\endif
+
+\echo 무필터 GET 매물 원본 정확 건수
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS)
+SELECT count(*) FROM property WHERE office_id = 1 AND deleted_at IS NULL;
+\echo 무필터 GET 매물 사본 정확 건수
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SETTINGS)
+SELECT count(*) FROM focused_property_search WHERE office_id = 1;
+SELECT (SELECT count(*) FROM property WHERE office_id = 1 AND deleted_at IS NULL)
+     = (SELECT count(*) FROM focused_property_search WHERE office_id = 1) AS same_property_total \gset
+\if :same_property_total
+\echo 무필터 매물 정확 건수 동등
 \else
 SELECT 1 / 0;
 \endif
