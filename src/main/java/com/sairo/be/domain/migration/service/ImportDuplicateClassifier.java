@@ -14,6 +14,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -22,6 +23,8 @@ import org.springframework.stereotype.Component;
 public class ImportDuplicateClassifier {
 
   private static final int LOOKUP_CHUNK = 500;
+  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+  private static final Pattern NON_DIGIT = Pattern.compile("\\D");
 
   public record Judgement(ImportSkipReason reason, Long matchedEntityId, boolean matchedArchived) {
 
@@ -56,11 +59,11 @@ public class ImportDuplicateClassifier {
   }
 
   private static String compact(Object value) {
-    return value == null ? "" : value.toString().replaceAll("\\s+", "").toLowerCase();
+    return value == null ? "" : WHITESPACE.matcher(value.toString()).replaceAll("").toLowerCase();
   }
 
   private static String digits(Object value) {
-    return value == null ? "" : value.toString().replaceAll("\\D", "");
+    return value == null ? "" : NON_DIGIT.matcher(value.toString()).replaceAll("");
   }
 
   private static Set<String> customerKeys(NormalizedRow row) {

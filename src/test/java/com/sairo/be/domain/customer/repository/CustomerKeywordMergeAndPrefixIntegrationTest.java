@@ -26,6 +26,34 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   @Autowired private JdbcClient jdbcClient;
 
   @Test
+  void 전화번호_검색은_구분자가_있는_보조_번호와_병합_고객에도_같은_결과를_낸다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long root = insertCustomer(office, manager, "대표");
+    long member = insertCustomer(office, manager, "병합된 고객");
+    long multilingual = insertCustomer(office, manager, "다국어 번호");
+    long nearMatch = insertCustomer(office, manager, "다른 번호");
+    long foreign = insertCustomer(other.office().getId(), other.membership().getId(), "다른 사무소");
+    jdbcTemplate.update(
+        "UPDATE customer SET secondary_phone = '+82 (10) 70-5 0' WHERE id IN (?, ?)",
+        member,
+        foreign);
+    jdbcTemplate.update("UPDATE customer SET phone = '70-4-5 0' WHERE id = ?", nearMatch);
+    jdbcTemplate.update("UPDATE customer SET phone = '7６0-50' WHERE id = ?", multilingual);
+    mergeRow(root, member, manager);
+
+    var repository = new CustomerReadRepository(jdbcClient);
+    var filter = new CustomerReadRepository.ListFilter("번호 7050", null, false, null);
+    List<Long> expected = oracle(office, filter.keyword(), false, true);
+    assertThat(expected).contains(root).doesNotContain(member, foreign, nearMatch);
+    assertThat(ids(repository.findKeywordSlice(office, filter, 10, 0))).isEqualTo(expected);
+    assertThat(ids(repository.findKeywordPage(office, filter, 10, 0).rows())).isEqualTo(expected);
+    assertThat(repository.countList(office, filter)).isEqualTo(expected.size());
+  }
+
+  @Test
   void 병합_이력은_병합_전과_병합_후의_역할_추가와_삭제를_반영한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     long office = owner.office().getId();
