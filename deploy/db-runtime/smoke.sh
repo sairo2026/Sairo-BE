@@ -60,11 +60,25 @@ grep -Fq 'relation "ix_customer_office_active_name_id" already exists' <<< "$mig
    AND to_regprocedure('public.sairo_property_exact_search_sync()') IS NULL
    AND NOT EXISTS (SELECT FROM public.flyway_schema_history WHERE version = '109' OR NOT success)") == t ]]
 migrator -c "DROP TABLE public.ix_customer_office_active_name_id"
-"${compose[@]}" run --rm --no-deps -T migrate
+"${compose[@]}" run --rm --no-deps -T -e SPRING_FLYWAY_TARGET=109 migrate
 [[ $(migrator -c "SELECT count(*) FROM public.flyway_schema_history WHERE version = '109' AND success") == 1 ]]
+
+migrator -c "CREATE TABLE public.ix_customer_exact_search_scope (failure_probe integer)"
+if migration_failure=$("${compose[@]}" run --rm --no-deps -T migrate 2>&1); then
+    echo "V110 충돌을 주입했지만 Flyway가 성공했습니다" >&2
+    exit 1
+fi
+grep -Fq 'V110__project_customer_one_digit_exact_search.sql' <<< "$migration_failure"
+grep -Fq 'relation "ix_customer_exact_search_scope" already exists' <<< "$migration_failure"
+[[ $(migrator -c "SELECT to_regclass('public.customer_exact_search_row') IS NULL
+   AND to_regprocedure('public.sairo_customer_exact_search_sync()') IS NULL
+   AND NOT EXISTS (SELECT FROM public.flyway_schema_history WHERE version = '110' OR NOT success)") == t ]]
+migrator -c "DROP TABLE public.ix_customer_exact_search_scope"
+"${compose[@]}" run --rm --no-deps -T migrate
+[[ $(migrator -c "SELECT count(*) FROM public.flyway_schema_history WHERE version = '110' AND success") == 1 ]]
 SAIRO_DB_SMOKE_IMAGE="${SAIRO_DB_SMOKE_RUNTIME_IMAGE:?}" \
     "${compose[@]}" run --rm --no-deps -T migrate
-echo "V109 Flyway 실패 시 이력과 매물 검색 구조 원복, 정상 재배포 및 호환 이미지 재실행 통과"
+echo "V109·V110 Flyway 실패 시 이력과 검색 구조 원복, 정상 재배포 및 호환 이미지 재실행 통과"
 migrator < "$workdir/apply-v52.sql"
 trusted_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history
