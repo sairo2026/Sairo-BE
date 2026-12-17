@@ -87,6 +87,15 @@ on:
         description: "반입과 같은 시각에 1만 행 CSV를 올려 미리보기만 요청하는 중형 사무소 수"
         required: false
         default: "0"
+      cpu_cap_percent:
+        description: "앱·PostgreSQL·Redis의 합산 CPU 상한(200은 2코어, 0은 제한 없음)"
+        required: false
+        default: "0"
+      production_db_settings:
+        description: "운영식 PostgreSQL 메모리와 연결 수를 적용"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -253,6 +262,8 @@ jobs:
       PERF_PROPERTY_FE_PATHS: ${{ inputs.fe_paths }}
       PERF_COUNT_LIMIT: ${{ inputs.fe_paths && '10000' || '0' }}
       PERF_MIXED_PREVIEW_OFFICES: ${{ inputs.preview_offices || '0' }}
+      CPU_CAP_PERCENT: ${{ inputs.cpu_cap_percent || '0' }}
+      PRODUCTION_DB_SETTINGS: ${{ inputs.production_db_settings }}
       SAIRO_COUNT_EXACT_CACHE_MS: '0'
       SPRING_FLYWAY_IGNOREMIGRATIONPATTERNS: '*:missing'
       IMPORT_ROWS: ${{ inputs.import_rows }}
@@ -283,11 +294,15 @@ jobs:
         run: |
           network=(-p 5432:5432)
           if [[ "$PG_HOST_NETWORK" == "true" ]]; then network=(--network host); fi
+          settings=()
+          if [[ "$PRODUCTION_DB_SETTINGS" == "true" ]]; then
+            settings=(-c shared_buffers=256MB -c effective_cache_size=512MB -c max_connections=100)
+          fi
           docker run -d --name pgcontainer --shm-size=256m "${network[@]}" \
             -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=sairo \
             postgres:17 \
             -c shared_preload_libraries=pg_stat_statements,auto_explain \
-            -c pg_stat_statements.track=all
+            -c pg_stat_statements.track=all "${settings[@]}"
           for attempt in $(seq 1 30); do
             if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo; then exit 0; fi
             sleep 2

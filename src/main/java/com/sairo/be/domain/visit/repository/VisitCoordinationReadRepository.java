@@ -86,7 +86,9 @@ public class VisitCoordinationReadRepository {
     String where = where(officeId, managerScope, List.of(), null, params);
     jdbcClient
         .sql(
-            "SELECT status, count(*) AS total FROM visit_coordination" + where + " GROUP BY status")
+            "SELECT status, sum(coordination_count) AS total FROM visit_coordination_status_count"
+                + where
+                + " GROUP BY status")
         .params(params)
         .query(
             (rs, rowNum) -> {

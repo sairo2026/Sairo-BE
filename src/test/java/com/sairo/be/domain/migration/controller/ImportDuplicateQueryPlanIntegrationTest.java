@@ -49,7 +49,9 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
                 + " lower(regexp_replace(c.name, '\\s+', '', 'g')) IN ('고객37', '고객74', '고객111')",
             String.class,
             officeId);
-    assertThat(String.join("\n", plan)).contains("ix_customer_office_name_key");
+    assertThat(String.join("\n", plan))
+        .containsAnyOf("ix_customer_office_name_key", "ix_customer_office_name_contact_key")
+        .contains("Index Cond:");
   }
 
   @Test
@@ -76,7 +78,8 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
             officeId);
 
     assertThat(String.join("\n", plan))
-        .contains("ix_customer_office_name_key")
+        .containsAnyOf("ix_customer_office_name_key", "ix_customer_office_name_contact_key")
+        .contains("Index Cond:")
         .doesNotContain("ix_customer_office_visible_cover");
     assertThat(customerImportRepository.findMatchCandidates(officeId, List.of("고객1"), 4))
         .hasSize(4)

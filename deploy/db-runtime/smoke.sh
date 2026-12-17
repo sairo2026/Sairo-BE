@@ -452,6 +452,24 @@ else
     echo "SQL_SKIP V106 is not present in this image"
 fi
 
+if [[ $(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '107'") == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v107.sql") == t ]]
+    migrator < "$workdir/rollback-v107.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.visit_coordination_status_count') IS NULL
+        AND to_regclass('public.ix_customer_office_name_contact_key') IS NULL
+        AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE
+            attrelid = 'public.customer_merge_log'::regclass AND attname = 'merged_role_relation'
+            AND NOT attisdropped)") == t ]]
+    v107_sql="$workdir/../../src/main/resources/db/migration/V107__keep_merge_role_and_coordination_status_counts.sql"
+    { echo 'BEGIN;'; cat "$v107_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v107.sql"
+    [[ $(migrator < "$workdir/verify-v107.sql") == t ]]
+    echo "ROLLBACK_PASS V107 derived data rebuilt from the original rows and runtime grants restored"
+else
+    echo "SQL_SKIP V107 is not present in this image"
+fi
+
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
         -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_restore -U boundary_admin "$@"

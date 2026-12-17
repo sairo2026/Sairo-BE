@@ -1100,6 +1100,14 @@ class ScalePerformanceTest {
               realHttp
                   ? "- 로컬 HTTP 소켓·서블릿 컨테이너·격리 PostgreSQL·Redis 측정. 브라우저와 외부 네트워크 지연은 별도."
                   : "- Spring MockMvc·격리 PostgreSQL·Redis 측정. 브라우저와 실제 네트워크 지연은 별도.");
+          boolean withImport = Boolean.parseBoolean(env("PERF_MIXED_IMPORT", "false"));
+          int previewOffices = withImport ? intEnv("PERF_MIXED_PREVIEW_OFFICES", 0) : 0;
+          if (previewOffices > other.size()) {
+            throw new IllegalArgumentException("동시 미리보기 사무소 수가 중형 사무소 수보다 많습니다.");
+          }
+          for (int k = 0; k < previewOffices; k++) {
+            verifyPreviewFixture(((Number) other.get(k).get("office_id")).longValue());
+          }
           var dbBefore = databaseLoad();
           var os =
               ManagementFactory.getPlatformMXBean(com.sun.management.OperatingSystemMXBean.class);
@@ -1116,7 +1124,6 @@ class ScalePerformanceTest {
               0,
               250,
               TimeUnit.MILLISECONDS);
-          boolean withImport = Boolean.parseBoolean(env("PERF_MIXED_IMPORT", "false"));
           int postImportActions = intEnv("PERF_MIXED_POST_IMPORT_ACTIONS", 0);
           int totalActions = actions + postImportActions;
           if (postImportActions > 0 && !withImport) {
@@ -1133,10 +1140,6 @@ class ScalePerformanceTest {
           List<MixedSample> samples = new ArrayList<>();
           List<MixedSample> sweepSamples = Collections.synchronizedList(new ArrayList<>());
           MixedImportTiming importTiming = null;
-          int previewOffices = withImport ? intEnv("PERF_MIXED_PREVIEW_OFFICES", 0) : 0;
-          if (previewOffices > other.size()) {
-            throw new IllegalArgumentException("동시 미리보기 사무소 수가 중형 사무소 수보다 많습니다.");
-          }
           PREVIEW_ATTEMPTS.clear();
           IMPORT_STEPS.clear();
           ExecutorService workers =
@@ -2765,21 +2768,22 @@ class ScalePerformanceTest {
         problems.add("행 " + number + " 신규 판정 " + judgement + " " + matchedId);
       }
     }
-    if (expected.expectedNew() < 0) {
-      Integer existing =
-          jdbc.queryForObject(
-              "SELECT count(*) FROM customer WHERE office_id = ? AND"
-                  + " regexp_replace(coalesce(phone, ''), '\\D', '', 'g') LIKE '00050000%'",
-              Integer.class, expected.officeId());
-      if (existing == null || existing != 0) {
-        problems.add("미리보기 사무소에 같은 연락처 고객 " + existing + "명");
-      }
-    }
     if (!problems.isEmpty()) {
       throw new IllegalStateException(
           who
               + " 미리보기 응답이 올린 파일과 다릅니다: "
               + String.join("; ", problems.subList(0, Math.min(3, problems.size()))));
+    }
+  }
+
+  private void verifyPreviewFixture(long officeId) {
+    Integer existing =
+        jdbc.queryForObject(
+            "SELECT count(*) FROM customer WHERE office_id = ? AND"
+                + " regexp_replace(coalesce(phone, ''), '\\D', '', 'g') LIKE '00050000%'",
+            Integer.class, officeId);
+    if (existing == null || existing != 0) {
+      throw new IllegalStateException("미리보기 사무소 " + officeId + "에 같은 연락처 고객 " + existing + "명");
     }
   }
 

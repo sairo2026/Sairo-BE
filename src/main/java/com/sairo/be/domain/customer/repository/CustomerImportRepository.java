@@ -79,17 +79,20 @@ public class CustomerImportRepository {
     List<NamedRow> rows =
         jdbcClient
             .sql(
-                "SELECT c.id, lower(regexp_replace(c.name, '\\s+', '', 'g')),"
+                "WITH k AS MATERIALIZED (SELECT DISTINCT name_key, phone_digits FROM"
+                    + " unnest(CAST(:keyNames AS text[]), CAST(:keyPhones AS text[])) AS k(name_key,"
+                    + " phone_digits)), hit AS MATERIALIZED (SELECT p.id FROM k JOIN customer p ON"
+                    + " p.office_id = :officeId AND lower(regexp_replace(p.name, '\\s+', '', 'g')) ="
+                    + " k.name_key AND regexp_replace(coalesce(p.phone, ''), '\\D', '', 'g') ="
+                    + " k.phone_digits UNION SELECT s.id FROM k JOIN customer s ON s.office_id ="
+                    + " :officeId AND lower(regexp_replace(s.name, '\\s+', '', 'g')) = k.name_key AND"
+                    + " regexp_replace(coalesce(s.secondary_phone, ''), '\\D', '', 'g') ="
+                    + " k.phone_digits) SELECT c.id, lower(regexp_replace(c.name, '\\s+', '', 'g')),"
                     + " regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g'),"
                     + " regexp_replace(coalesce(c.secondary_phone, ''), '\\D', '', 'g'),"
-                    + " c.deleted_at IS NOT NULL FROM customer c WHERE c.office_id = :officeId"
-                    + " AND lower(regexp_replace(c.name, '\\s+', '', 'g')) IN (:names)"
-                    + " AND EXISTS (SELECT 1 FROM unnest(CAST(:keyNames AS text[]),"
-                    + " CAST(:keyPhones AS text[])) AS k(name_key, phone_digits) WHERE k.name_key ="
-                    + " lower(regexp_replace(c.name, '\\s+', '', 'g')) AND k.phone_digits IN"
-                    + " (regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g'),"
-                    + " regexp_replace(coalesce(c.secondary_phone, ''), '\\D', '', 'g')))"
-                    + " ORDER BY c.id")
+                    + " c.deleted_at IS NOT NULL FROM hit JOIN customer c ON c.id = hit.id WHERE"
+                    + " c.office_id = :officeId AND lower(regexp_replace(c.name, '\\s+', '', 'g')) IN"
+                    + " (:names) ORDER BY c.id")
             .param("officeId", officeId)
             .param("names", normalizedNames)
             .param("keyNames", keyNames)

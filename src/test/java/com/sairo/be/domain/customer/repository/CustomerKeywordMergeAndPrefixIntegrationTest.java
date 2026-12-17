@@ -25,6 +25,33 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
 
   @Autowired private JdbcClient jdbcClient;
 
+  @Test
+  void 병합_이력은_병합_전과_병합_후의_역할_추가와_삭제를_반영한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long root = insertCustomer(office, manager, "대표");
+    long middle = insertCustomer(office, manager, "중간");
+    long leaf = insertCustomer(office, manager, "역할이 바뀌는 원본");
+    var repository = new CustomerReadRepository(jdbcClient);
+    var filter = new CustomerReadRepository.ListFilter("바뀌는 원본", "OTHER", false, null);
+    String addRole =
+        "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')";
+    String removeRole = "DELETE FROM customer_demand_condition WHERE customer_id = ?";
+
+    jdbcTemplate.update(addRole, leaf);
+    mergeRow(root, middle, manager);
+    mergeRow(middle, leaf, manager);
+    assertThat(ids(repository.findKeywordPage(office, filter, 10, 0).rows())).isEmpty();
+
+    jdbcTemplate.update(removeRole, leaf);
+    assertThat(ids(repository.findKeywordPage(office, filter, 10, 0).rows())).containsExactly(root);
+
+    jdbcTemplate.update(addRole, leaf);
+    assertThat(ids(repository.findKeywordPage(office, filter, 10, 0).rows())).isEmpty();
+    assertThat(repository.countList(office, filter)).isZero();
+  }
+
   private record Fixture(
       long office, long otherOffice, long anomalyRoot, Map<String, Long> named) {}
 

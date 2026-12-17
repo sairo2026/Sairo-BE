@@ -233,10 +233,10 @@ public class HomeSummaryRepository {
     Map<String, Long> counts = new HashMap<>();
     jdbcClient
         .sql(
-            "SELECT vc.status, count(*) AS cnt FROM visit_coordination vc WHERE vc.office_id ="
-                + " :office"
-                + managerClause(manager)
-                + " GROUP BY vc.status")
+            "SELECT s.status, sum(s.coordination_count) AS cnt FROM"
+                + " visit_coordination_status_count s WHERE s.office_id = :office"
+                + (manager == null ? "" : " AND s.manager_membership_id = :manager")
+                + " GROUP BY s.status")
         .params(scope(officeId, manager))
         .query(
             (rs, rowNum) -> {

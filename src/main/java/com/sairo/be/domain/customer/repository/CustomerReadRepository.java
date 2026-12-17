@@ -45,8 +45,8 @@ public class CustomerReadRepository {
 
   private static final String MERGED_ROLE_ROOTS =
       ", merged_role_roots AS MATERIALIZED (SELECT DISTINCT cl.root_id FROM closure cl JOIN"
-          + " customer rm ON rm.id = cl.member_id WHERE cl.member_id <> cl.root_id AND"
-          + " rm.has_role_relation), merged_ids AS MATERIALIZED (SELECT l.merged_customer_id"
+          + " customer_merge_log rm ON rm.merged_customer_id = cl.member_id WHERE cl.member_id <>"
+          + " cl.root_id AND rm.merged_role_relation), merged_ids AS MATERIALIZED (SELECT l.merged_customer_id"
           + " FROM customer_merge_log l) ";
 
   private final JdbcClient jdbcClient;

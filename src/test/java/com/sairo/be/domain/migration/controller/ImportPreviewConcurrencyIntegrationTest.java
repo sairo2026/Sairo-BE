@@ -44,33 +44,37 @@ class ImportPreviewConcurrencyIntegrationTest extends ImportIntegrationTestBase 
   }
 
   @Test
-  void 서로_다른_배치의_미리보기_계산은_인스턴스에서_한_번에_하나씩만_돈다() throws Exception {
+  void 서로_다른_배치의_미리보기는_최대_두_건을_계산하고_사무소가_섞이지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
     Cookie ownerCookie = cookieOf(owner);
     Cookie otherCookie = cookieOf(other);
     long first = readyCustomerBatch(ownerCookie, "1,홍길동,01012345678,,");
     long second = readyCustomerBatch(otherCookie, "1,김철수,01022223333,,");
+    long third = readyCustomerBatch(otherCookie, "1,박민수,01033334444,,");
     AtomicInteger running = new AtomicInteger();
     AtomicInteger peak = new AtomicInteger();
     slowLoads(running, peak);
 
     List<MockHttpServletResponse> responses = new ArrayList<>();
-    ExecutorService pool = Executors.newFixedThreadPool(2);
+    ExecutorService pool = Executors.newFixedThreadPool(3);
     try {
       Future<MockHttpServletResponse> a = pool.submit(() -> preview(first, ownerCookie));
       Future<MockHttpServletResponse> b = pool.submit(() -> preview(second, otherCookie));
+      Future<MockHttpServletResponse> c = pool.submit(() -> preview(third, otherCookie));
       responses.add(a.get());
       responses.add(b.get());
+      responses.add(c.get());
     } finally {
       pool.shutdownNow();
     }
 
-    verify(fileReader, times(2)).load(any(), any());
-    assertThat(peak.get()).isEqualTo(1);
+    verify(fileReader, times(3)).load(any(), any());
+    assertThat(peak.get()).isEqualTo(2);
     assertThat(responses).allSatisfy(response -> assertThat(response.getStatus()).isEqualTo(200));
     assertThat(responses.get(0).getContentAsString()).contains("홍길동").doesNotContain("김철수");
     assertThat(responses.get(1).getContentAsString()).contains("김철수").doesNotContain("홍길동");
+    assertThat(responses.get(2).getContentAsString()).contains("박민수").doesNotContain("홍길동", "김철수");
   }
 
   private void slowLoads(AtomicInteger running, AtomicInteger peak) {

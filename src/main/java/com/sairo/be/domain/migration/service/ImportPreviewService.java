@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
@@ -45,14 +46,15 @@ public class ImportPreviewService {
   private static final int LOOKUP_CHUNK = 500;
   private static final int MAX_MATCHES_PER_ROW = 3;
   private static final long SNAPSHOT_TTL_NANOS = TimeUnit.SECONDS.toNanos(60);
-  private static final int SNAPSHOT_LIMIT = 2;
   private static final long COMPUTE_WAIT_SECONDS = 15;
   private static final long RESULT_WAIT_SECONDS = 25;
   private static final long BUSY_RETRY_SECONDS = 10;
 
-  private final Semaphore computeSlots = new Semaphore(1, true);
+  private final Semaphore computeSlots;
+  private final int snapshotLimit;
 
   private final LinkedHashMap<SnapshotKey, SnapshotEntry> snapshots = new LinkedHashMap<>();
+  private final Map<SnapshotKey, SnapshotEntry> inFlight = new HashMap<>();
 
   private final ImportGuard guard;
   private final ImportFileReader fileReader;
@@ -69,7 +71,14 @@ public class ImportPreviewService {
       ImportDuplicateClassifier classifier,
       ImportBatchJdbcRepository jdbcRepository,
       CustomerImportService customerImportService,
-      PropertyImportService propertyImportService) {
+      PropertyImportService propertyImportService,
+      @Value("${sairo.migration.preview-slots:2}") int previewSlots,
+      @Value("${sairo.migration.preview-snapshots:4}") int previewSnapshots) {
+    if (previewSlots < 1 || previewSnapshots < previewSlots) {
+      throw new IllegalArgumentException("preview-slots >= 1, preview-snapshots >= preview-slots");
+    }
+    this.computeSlots = new Semaphore(previewSlots, true);
+    this.snapshotLimit = previewSnapshots;
     this.guard = guard;
     this.fileReader = fileReader;
     this.normalizer = normalizer;
@@ -193,18 +202,25 @@ public class ImportPreviewService {
         entry = null;
       }
       if (entry == null) {
-        entry = new SnapshotEntry();
-        snapshots.put(key, entry);
-        computing = true;
-        while (snapshots.size() > SNAPSHOT_LIMIT) {
-          snapshots.remove(snapshots.keySet().iterator().next());
+        entry = inFlight.get(key);
+        if (entry == null) {
+          entry = new SnapshotEntry();
+          inFlight.put(key, entry);
+          computing = true;
         }
       }
     }
     if (computing) {
       try {
         Snapshot snapshot = compute(officeId, batch, mapping);
-        entry.complete(snapshot);
+        synchronized (snapshots) {
+          entry.complete(snapshot);
+          inFlight.remove(key);
+          snapshots.put(key, entry);
+          while (snapshots.size() > snapshotLimit) {
+            snapshots.remove(snapshots.keySet().iterator().next());
+          }
+        }
         WeakReference<SnapshotEntry> computed = new WeakReference<>(entry);
         CompletableFuture.runAsync(
             () -> {
@@ -216,8 +232,11 @@ public class ImportPreviewService {
             CompletableFuture.delayedExecutor(SNAPSHOT_TTL_NANOS, TimeUnit.NANOSECONDS));
         return snapshot;
       } catch (RuntimeException | Error e) {
-        forget(key, entry);
-        entry.fail(e);
+        synchronized (snapshots) {
+          inFlight.remove(key, entry);
+          snapshots.remove(key, entry);
+          entry.fail(e);
+        }
         throw e;
       }
     }

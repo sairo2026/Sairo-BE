@@ -221,6 +221,44 @@ for i in "${!ORDER[@]}"; do
   psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE sairo"
 done
 
+cap_root=""
+cpu_cap="${CPU_CAP_PERCENT:-0}"
+if [[ ! "$cpu_cap" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then
+  echo "잘못된 CPU 상한: $cpu_cap" >&2
+  exit 1
+fi
+if (( cpu_cap > 0 )); then
+  cap_root="/sys/fs/cgroup/sairo-perf-$$"
+  sudo mkdir "$cap_root" || exit 1
+  quota="$((cpu_cap * 1000)) 100000"
+  echo "$quota" | sudo tee "$cap_root/cpu.max" >/dev/null || exit 1
+  [[ "$(cat "$cap_root/cpu.max")" == "$quota" ]] || exit 1
+  readarray -t containers < <(docker ps --format '{{.ID}}')
+  postgres_pid="$(docker inspect -f '{{.State.Pid}}' pgcontainer)"
+  redis_pid=""
+  for container in "${containers[@]}"; do
+    if [[ "$(docker inspect -f '{{.Config.Image}}' "$container")" == redis:* ]]; then
+      redis_pid="$(docker inspect -f '{{.State.Pid}}' "$container")"
+    fi
+  done
+  [[ "$postgres_pid" =~ ^[1-9][0-9]*$ && "$redis_pid" =~ ^[1-9][0-9]*$ ]] || exit 1
+  for pid in "$postgres_pid" "$redis_pid"; do
+    group="$(sed -n 's/^0:://p' "/proc/$pid/cgroup")"
+    [[ -n "$group" && "$group" != / ]] || exit 1
+    readarray -t members < <(sudo cat "/sys/fs/cgroup${group}/cgroup.procs")
+    for member in "${members[@]}"; do
+      echo "$member" | sudo tee "$cap_root/cgroup.procs" >/dev/null || exit 1
+    done
+    grep -qxF "0::${cap_root#/sys/fs/cgroup}" "/proc/$pid/cgroup" || exit 1
+  done
+  echo "$$" | sudo tee "$cap_root/cgroup.procs" >/dev/null || exit 1
+  grep -qxF "0::${cap_root#/sys/fs/cgroup}" "/proc/$$/cgroup" || exit 1
+  printf 'CPU 상한 %s%% (cgroup cpu.max %s, PG PID %s, Redis PID %s)\n' \
+    "$cpu_cap" "$quota" "$postgres_pid" "$redis_pid" >> "$PUBLISH/environment.txt"
+fi
+psql -X -v ON_ERROR_STOP=1 -d postgres -c +  "SELECT name, setting, unit FROM pg_settings WHERE name IN ('effective_cache_size', 'shared_buffers', 'max_connections')" \
+  >> "$PUBLISH/environment.txt" || exit 1
+
 status=$probe_status
 index=0
 for variant in "${ORDER[@]}"; do
@@ -313,6 +351,20 @@ SQL
     unset pending_sampler
   fi
   printf '%s\n' "$code" > "$result/exit-code.txt"
+  if [[ -n "$cap_root" ]]; then
+    cat "$cap_root/cpu.stat" > "$result/cpu-cap.stat"
+  fi
+  awk -F'|' '$2 ~ /^ (before|overlap|after) $/ && NF >= 11 {
+    kind = $3; gsub(/ /, "", kind)
+    limit = (kind == "목록" || kind == "홈" || kind == "홈달력" || kind == "알림건수") ? 300 : 500
+    if ($8 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
+        $9 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
+        $8 + 0 > limit || $9 + 0 > 1000 || $10 ~ /미달/) { print $0 " p95 기준 " limit "ms" }
+  }' "$result/summary.md" > "$result/phase-misses.txt" || status=1
+  if [[ -s "$result/phase-misses.txt" ]]; then
+    cat "$result/phase-misses.txt" >> "$GITHUB_STEP_SUMMARY"
+    status=1
+  fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
     if [[ -s "$result/profile.jfr" ]] && [[ -s "$result/mixed-import-stages.csv" ]]; then

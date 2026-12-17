@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=106
+COVERED_THROUGH=107
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -245,6 +245,13 @@ SQL
     if [ "${max_version}" -ge 106 ] && [ "$(migrator < "${workdir}/verify-v106.sql")" != "t" ]; then
       echo "[split] V106 home visit count cover indexes are missing or invalid" >&2
       exit 1
+    fi
+    if [ "${max_version}" -ge 107 ]; then
+      migrator < "${workdir}/apply-v107.sql"
+      if [ "$(migrator < "${workdir}/verify-v107.sql")" != "t" ]; then
+        echo "[split] V107 derived counts, merge roles or grants differ" >&2
+        exit 1
+      fi
     fi
     verify
     migrator -v covered="${COVERED_THROUGH}" < "${workdir}/mark-split.sql"
