@@ -73,6 +73,11 @@ on:
         description: "Fail Release verification when any measured service target or control fails"
         type: boolean
         default: false
+      phase_coverage:
+        description: "정규 100명 부하와 함께 반입 전·중·후 규모·역할·개별 경로 표본을 별도 검증"
+        required: false
+        type: boolean
+        default: false
       overlap_iterations:
         required: false
         default: "45"
@@ -260,6 +265,7 @@ jobs:
       USERS: ${{ inputs.overlap_users }}
       PERF_BUSINESS_MIX: ${{ inputs.mode == 'distinct-business' || inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' }}
       PERF_MIXED_POST_IMPORT_ACTIONS: ${{ (inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read') && '13' || '0' }}
+      PERF_PHASE_COVERAGE: ${{ inputs.phase_coverage }}
       PERF_IDENTICAL_CUSTOMER_READ: ${{ inputs.mode == 'distinct-same-read' }}
       PERF_CUSTOMER_SLICE: ${{ inputs.fe_paths }}
       PERF_CUSTOMER_POST_READ: ${{ inputs.fe_paths }}
