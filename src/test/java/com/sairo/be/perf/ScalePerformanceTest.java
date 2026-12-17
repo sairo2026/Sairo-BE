@@ -1008,11 +1008,11 @@ class ScalePerformanceTest {
   private record MixedImportTiming(
       long startedNanos, long finishedNanos, Map<String, long[]> stages) {}
 
-  private record MixedCsv(List<List<Object>> rows, byte[] file) {}
+  private record MixedCsv(List<List<Object>> rows, byte[] file, int dataRows) {}
 
   private MixedCsv prepareCustomerCsv(String prefix, int offset, int rows) {
     var input = customerRows(prefix, offset, rows);
-    return new MixedCsv(input, csv(input));
+    return new MixedCsv(input, csv(input), rows);
   }
 
   private static final class ImportRequestWindow {
@@ -1200,6 +1200,7 @@ class ScalePerformanceTest {
           }
           var importRequests =
               new ImportRequestWindow(Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS));
+          prepareColdDatabase();
           long beganEpochMillis = System.currentTimeMillis();
           long began = System.nanoTime();
           mixedBegan = began;
@@ -1772,6 +1773,26 @@ class ScalePerformanceTest {
             throw new AssertionError("혼합 부하 SLO 미충족");
           }
         });
+  }
+
+  private void prepareColdDatabase() throws Exception {
+    String reset = env("PERF_COLD_RESET_SCRIPT", "");
+    if (reset.isBlank()) {
+      return;
+    }
+    var connections = dataSource.unwrap(HikariDataSource.class);
+    connections.getHikariPoolMXBean().softEvictConnections();
+    Process process =
+        new ProcessBuilder("bash", reset).redirectErrorStream(true).inheritIO().start();
+    if (!process.waitFor(75, TimeUnit.SECONDS)) {
+      process.destroyForcibly();
+      throw new IllegalStateException("격리 PostgreSQL 냉기 준비 시간이 초과됐습니다.");
+    }
+    if (process.exitValue() != 0) {
+      throw new IllegalStateException("격리 PostgreSQL 냉기·CPU 증빙 검증에 실패했습니다.");
+    }
+    connections.getHikariPoolMXBean().softEvictConnections();
+    PerfReport.line("- 실제 DB 재시작·호스트 캐시 정리·CPU 재검증 및 제품 버퍼 0 확인.");
   }
 
   private long settledTempBytes() {
@@ -3015,7 +3036,7 @@ class ScalePerformanceTest {
 
   private void runPreviewOnly(Cookie cookie, long officeId, int slot, long began, MixedCsv csv)
       throws Exception {
-    int rows = csv.rows().size();
+    int rows = csv.dataRows();
     MvcResult uploaded = upload(cookie, "동시미리보기" + slot + ".csv", csv.file(), "CUSTOMER");
     require(uploaded, 200);
     var batch = AuthFlowSupport.json(uploaded);
@@ -3379,11 +3400,33 @@ class ScalePerformanceTest {
           var response =
               recordImportStep(who, "confirm-mapping", () -> mockMvc.perform(request).andReturn());
           var body = AuthFlowSupport.json(response);
-          if (body.path("batchId").longValue() != batchId
-              || body.path("officeId").longValue() != officeId
-              || body.path("rowCount").intValue() != inputRows
-              || body.path("version").longValue() <= version) {
-            throw new IllegalStateException("CSV 매핑 확정 응답에 배치·사무소·행수·버전이 일치하지 않습니다.");
+          long mappedBatch = body.path("batchId").longValue();
+          long mappedOffice = body.path("officeId").longValue();
+          int mappedRows = body.path("rowCount").intValue();
+          long mappedVersion = body.path("version").longValue();
+          if (mappedBatch != batchId
+              || mappedOffice != officeId
+              || mappedRows != inputRows
+              || mappedVersion <= version) {
+            throw new IllegalStateException(
+                "CSV 매핑 확정 불일치 "
+                    + name
+                    + " 예상/실제 배치 "
+                    + batchId
+                    + "/"
+                    + mappedBatch
+                    + ", 사무소 "
+                    + officeId
+                    + "/"
+                    + mappedOffice
+                    + ", 행수 "
+                    + inputRows
+                    + "/"
+                    + mappedRows
+                    + ", 이전/응답 버전 "
+                    + version
+                    + "/"
+                    + mappedVersion);
           }
         };
     if (name.equals(who)) {
