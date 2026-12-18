@@ -35,6 +35,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -1068,12 +1069,14 @@ class ScalePerformanceTest {
               businessMix
                   ? jdbc.queryForList(
                       """
-                      SELECT s.kind, m.office_id, m.id, m.user_id, m.role
-                      FROM perf_seed_office s JOIN office_membership m ON m.office_id=s.office_id
-                      WHERE m.status='APPROVED' AND m.role IN ('OWNER','AGENT')
-                      ORDER BY CASE WHEN ? THEN row_number() OVER (PARTITION BY m.office_id ORDER BY m.id)
-                                    ELSE 0 END, m.id
-                      LIMIT ?
+                      SELECT * FROM (
+                        SELECT s.kind, m.office_id, m.id, m.user_id, m.role
+                        FROM perf_seed_office s JOIN office_membership m ON m.office_id=s.office_id
+                        WHERE m.status='APPROVED' AND m.role IN ('OWNER','AGENT')
+                        ORDER BY CASE WHEN ? THEN row_number() OVER (PARTITION BY m.office_id ORDER BY m.id)
+                                      ELSE 0 END, m.id
+                        LIMIT ?
+                      ) selected ORDER BY id
                       """,
                       phaseCoverage,
                       users)
@@ -1191,7 +1194,15 @@ class ScalePerformanceTest {
           if (phaseCoverage) {
             writePhaseCoveragePlan(coverage);
           }
-          var beforeCoverage = new java.util.concurrent.CountDownLatch(coverage.size());
+          Set<String> outstandingWrites = java.util.concurrent.ConcurrentHashMap.newKeySet();
+          if (phaseCoverage) {
+            for (String scope : List.of("일반", "중형", "대형")) {
+              outstandingWrites.add(scope + " 등록");
+              outstandingWrites.add(scope + " 수정");
+            }
+          }
+          var beforeCoverage =
+              new java.util.concurrent.CountDownLatch(coverage.size() + outstandingWrites.size());
           int firstRows = Math.min(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
           var primaryCsv = withImport ? prepareCustomerCsv("MIXED-IMP-", 0, firstRows) : null;
           List<MixedCsv> burstFiles = new ArrayList<>();
@@ -1227,7 +1238,8 @@ class ScalePerformanceTest {
                               phaseCoverage ? Math.max(25_000, initialDelay) : initialDelay);
                           Map<String, long[]> stages = new java.util.LinkedHashMap<>();
                           if (!beforeCoverage.await(90, TimeUnit.SECONDS)) {
-                            throw new IllegalStateException("반입 전 경로 순회 표본이 완료되지 않았습니다.");
+                            throw new IllegalStateException(
+                                "반입 전 순회 또는 일반 업무 쓰기 표본이 부족합니다. " + outstandingWrites);
                           }
                           pgStatStatementsDump("pre-import");
                           PerfReport.line("- CSV 동시 작업 UTC 시작 " + Instant.now());
@@ -1345,6 +1357,11 @@ class ScalePerformanceTest {
                                   updateCustomers[user],
                                   updateVersions[user]);
                           own.add(sample);
+                          if (phaseCoverage
+                              && outstandingWrites.remove(
+                                  mixedOfficeScope(office) + " " + sample.kind())) {
+                            beforeCoverage.countDown();
+                          }
                           if (sample.kind().equals("수정") && mixedSucceeded(sample)) {
                             updateVersions[user]++;
                           }
