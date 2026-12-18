@@ -21,6 +21,7 @@ import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -296,6 +297,73 @@ class OpsSupportInquiryIntegrationTest extends OpsConsoleTestBase {
             jsonPatch(path, "{\"priority\":\"LOW\"}", supportSession)
                 .header("If-Match", String.valueOf(version(id)))),
         ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 첨부_등록에는_고객지원_역할의_운영자_세션이_필요하다() throws Exception {
+    long id = inquiry();
+    long originalVersion = version(id);
+    var file = new MockMultipartFile("file", "안내.pdf", "application/pdf", pdf());
+    assertError(
+        mockMvc.perform(
+            multipart(BASE + "/" + id + "/attachments")
+                .file(file)
+                .cookie(new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+                .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)),
+        ErrorCode.UNAUTHENTICATED);
+    Cookie privacy = sessionOf(operator("개인정보 운영자", OperatorRole.PRIVACY));
+    assertError(
+        mockMvc.perform(
+            multipart(BASE + "/" + id + "/attachments")
+                .file(file)
+                .cookie(privacy, new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+                .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)),
+        ErrorCode.FORBIDDEN);
+    assertThat(version(id)).isEqualTo(originalVersion);
+    assertThat(count("SELECT count(*) FROM support_inquiry_attachment WHERE inquiry_id = ?", id))
+        .isZero();
+  }
+
+  @Test
+  void 운영자_첨부는_같은_문의의_운영자_작성_메시지에만_연결할_수_있다() throws Exception {
+    long target = inquiry();
+    long separate = inquiry();
+    Long separateNote =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO support_inquiry_message
+                (inquiry_id, author_type, author_operator_id, visibility, content)
+            VALUES (?, 'OPERATOR', ?, 'INTERNAL', '별도 문의 메모') RETURNING id
+            """,
+            Long.class,
+            separate,
+            support.id());
+    Long requesterMessage =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO support_inquiry_message (inquiry_id, author_type, author_user_id, content)
+            VALUES (?, 'REQUESTER', ?, '고객 답변') RETURNING id
+            """,
+            Long.class,
+            target,
+            owner.user().getId());
+    long targetVersion = version(target);
+    long separateVersion = version(separate);
+
+    for (Long message : List.of(separateNote, requesterMessage)) {
+      assertError(
+          upload(target, "안내.pdf", "application/pdf", pdf(), message),
+          ErrorCode.RESOURCE_NOT_FOUND);
+    }
+
+    assertThat(version(target)).isEqualTo(targetVersion);
+    assertThat(version(separate)).isEqualTo(separateVersion);
+    assertThat(
+            count(
+                "SELECT count(*) FROM support_inquiry_attachment WHERE inquiry_id IN (?, ?)",
+                target,
+                separate))
+        .isZero();
   }
 
   @Test
