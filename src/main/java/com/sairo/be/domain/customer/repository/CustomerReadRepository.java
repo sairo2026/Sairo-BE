@@ -325,6 +325,10 @@ public class CustomerReadRepository {
     params.put("offset", offset);
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
+    List<Long> prefixIds = prefixPage(filter, params, limit, offset);
+    if (prefixIds != null) {
+      return rows(officeId, prefixIds, order);
+    }
     String matches =
         keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
     // OTHER는 정렬 인덱스를 따라가면 일치와 관계 제외 조건을 모두 통과할 때까지 넓게 읽을 수 있다.
@@ -382,6 +386,27 @@ public class CustomerReadRepository {
     params.put("probe", materializedLimit + 1);
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
+    int digit = singleKeywordDigit(filter.keyword());
+    if (exactTotal && filter.role() == null && filter.sort() == null && digit >= 0) {
+      String where = listWhere(officeId, filter, params);
+      // 넓은 한 자리 검색의 일치 행을 임시 표에 전부 기록하지 않는다.
+      // 정확 건수와 기본 정렬의 쪽 ID는 한 SQL 문장의 같은 스냅샷에서 읽는다.
+      KeywordPageProbe page =
+          jdbcClient
+              .sql(
+                  closureWith(filter, params)
+                      + "SELECT ("
+                      + oneDigitCountSql(filter, params, digit)
+                      + ") AS total, ARRAY(SELECT c.id FROM customer c"
+                      + where
+                      + " ORDER BY "
+                      + order
+                      + " LIMIT :limit OFFSET :offset) AS ids")
+              .params(params)
+              .query((rs, rowNum) -> KeywordPageProbe.read(rs))
+              .single();
+      return new CustomerPage(rows(officeId, page.ids(), order), page.total());
+    }
     if (!exactTotal) {
       List<Long> prefixIds = prefixPage(filter, params, limit, offset);
       if (prefixIds != null) {
@@ -476,13 +501,17 @@ public class CustomerReadRepository {
   private List<Long> prefixPage(
       ListFilter filter, Map<String, Object> params, int limit, long offset) {
     long need = offset + limit;
+    boolean other = otherRole(filter);
     if (prefixBudget <= 0
-        || filter.role() != null
+        || (filter.role() != null && !other)
         || filter.sort() != null
         || filter.archived()
         || need > prefixBudget) {
       return null;
     }
+    String with = other ? OTHER_ROLE_CLOSURE + ", " : "WITH RECURSIVE ";
+    String rootRole = other ? roleClause(filter.role(), true) : "";
+    String memberOffice = other ? " AND l.office_id = :officeId" : "";
     Map<String, Object> prefixParams = new HashMap<>(params);
     prefixParams.put("prefixBudget", prefixBudget);
     // 기본 정렬 앞부분에서 쪽을 다 채우거나 사무소 고객을 다 읽으면 그 결과가 전체에서 고른 쪽과 같다.
@@ -490,14 +519,19 @@ public class CustomerReadRepository {
     PrefixProbe probe =
         jdbcClient
             .sql(
-                "WITH RECURSIVE prefix AS MATERIALIZED (SELECT c.id, c.updated_at, c.name, c.phone,"
+                with
+                    + "prefix AS MATERIALIZED (SELECT c.id, c.updated_at, c.name, c.phone,"
                     + " c.secondary_phone FROM customer c WHERE c.office_id = :officeId AND"
                     + " c.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM customer_merge_log l"
-                    + " WHERE l.merged_customer_id = c.id) ORDER BY c.updated_at DESC, c.id DESC"
+                    + " WHERE l.merged_customer_id = c.id)"
+                    + rootRole
+                    + " ORDER BY c.updated_at DESC, c.id DESC"
                     + " LIMIT :prefixBudget), prefix_closure(root_id, member_id) AS (SELECT p.id,"
                     + " p.id FROM prefix p UNION ALL SELECT pc.root_id, l.merged_customer_id FROM"
                     + " prefix_closure pc JOIN customer_merge_log l ON l.primary_customer_id ="
-                    + " pc.member_id WHERE l.merged_office_id = :officeId), matched AS MATERIALIZED"
+                    + " pc.member_id WHERE l.merged_office_id = :officeId"
+                    + memberOffice
+                    + "), matched AS MATERIALIZED"
                     + " (SELECT c.id, c.updated_at FROM prefix c WHERE ("
                     + directKeyword(filter, prefixParams, "c", false)
                     + ") OR c.id IN (SELECT pc.root_id FROM prefix_closure pc WHERE pc.member_id"
@@ -537,9 +571,13 @@ public class CustomerReadRepository {
     Map<String, Object> params = new HashMap<>();
     if (filter.keyword() != null) {
       params.put("officeId", officeId);
-      String digits = filter.keyword().replaceAll("\\D", "");
-      if (filter.role() == null && digits.length() == 1) {
-        return countOneDigitKeywordRows(filter, params, digits.charAt(0) - '0');
+      int digit = singleKeywordDigit(filter.keyword());
+      if (filter.role() == null && digit >= 0) {
+        return jdbcClient
+            .sql(oneDigitCountSql(filter, params, digit))
+            .params(params)
+            .query(Long.class)
+            .single();
       }
       return countKeywordRows(filter, params);
     }
@@ -595,7 +633,15 @@ public class CustomerReadRepository {
     return count == null ? 0 : count;
   }
 
-  private long countOneDigitKeywordRows(ListFilter filter, Map<String, Object> params, int digit) {
+  private static int singleKeywordDigit(String keyword) {
+    if (keyword == null) {
+      return -1;
+    }
+    String digits = keyword.replaceAll("\\D", "");
+    return digits.length() == 1 ? digits.charAt(0) - '0' : -1;
+  }
+
+  private String oneDigitCountSql(ListFilter filter, Map<String, Object> params, int digit) {
     params.put("digitBit", 1 << digit);
     params.put("kw", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
     params.put("archived", filter.archived());
@@ -603,9 +649,7 @@ public class CustomerReadRepository {
     // 원본의 전화번호 두 개는 숫자별 포함 여부로 대조해도 기존 조건과 일치한다.
     String matches =
         "((%1$s.phone_digit_bits & :digitBit) <> 0 OR %1$s.name_folded LIKE :kw ESCAPE '\\')";
-    return jdbcClient
-        .sql(
-            """
+    return """
             WITH RECURSIVE member_up(node) AS (
                 SELECT l.primary_customer_id
                 FROM customer_exact_search_row c
@@ -629,14 +673,11 @@ public class CustomerReadRepository {
                         OFFSET 0
                     ) matching_root)
             """
-                .formatted(
-                    matches.formatted("c"),
-                    matches.formatted("c"),
-                    mergedMemberRoots(filter, params),
-                    matches.formatted("c")))
-        .params(params)
-        .query(Long.class)
-        .single();
+        .formatted(
+            matches.formatted("c"),
+            matches.formatted("c"),
+            mergedMemberRoots(filter, params),
+            matches.formatted("c"));
   }
 
   private String listWhere(long officeId, ListFilter filter, Map<String, Object> params) {
