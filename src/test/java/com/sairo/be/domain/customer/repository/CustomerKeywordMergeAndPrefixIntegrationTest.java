@@ -626,6 +626,16 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     }
 
     var repository = new CustomerReadRepository(jdbcClient);
+    for (String role : List.of("OTHER", "DEMAND", "OWNER", "OCCUPANT")) {
+      for (String keyword : List.of(filter.keyword(), "고객 1")) {
+        var byRole = new CustomerReadRepository.ListFilter(keyword, role, false, null);
+        var scoped = oracle(office, keyword, role, false, true);
+        assertThat(repository.countList(office, byRole)).isEqualTo(scoped.size());
+        assertThat(ids(repository.findKeywordSlice(office, byRole, 10, 0)))
+            .containsExactlyElementsOf(window(scoped, 0, 10));
+      }
+    }
+
     var zeroPair = new CustomerReadRepository.ListFilter("(0)8", null, false, null);
     jdbcTemplate.update("UPDATE customer SET secondary_phone = '08' WHERE id = ?", member);
     assertThat(repository.countList(office, filter)).isEqualTo(2);

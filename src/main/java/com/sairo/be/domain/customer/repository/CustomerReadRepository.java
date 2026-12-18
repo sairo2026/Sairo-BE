@@ -137,7 +137,14 @@ public class CustomerReadRepository {
     if (filter.keyword() == null) {
       return closure;
     }
-    boolean indexPhoneSearch = filter.keyword().replaceAll("\\D", "").length() >= 3;
+    String digits = filter.keyword().replaceAll("\\D", "");
+    if (digits.length() == 1) {
+      return oneDigitClosure(filter, params, digits.charAt(0) - '0', closure + ", ");
+    }
+    if (digits.length() == 2 && filter.keyword().length() >= 3) {
+      return digitPairClosure(filter, params, closure + ", ");
+    }
+    boolean indexPhoneSearch = digits.length() >= 3;
     return closure
         + ", member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN"
         + " customer m ON m.id = l.merged_customer_id WHERE l.office_id = :officeId AND"
@@ -397,7 +404,7 @@ public class CustomerReadRepository {
       KeywordPageProbe page =
           jdbcClient
               .sql(
-                  oneDigitClosure(filter, params, digit)
+                  oneDigitClosure(filter, params, digit, "WITH RECURSIVE ")
                       + "SELECT ("
                       + oneDigitCountSql(filter, params)
                       + ") AS total, ARRAY(SELECT c.id FROM customer c"
@@ -487,7 +494,7 @@ public class CustomerReadRepository {
       String order,
       long materializedLimit) {
     params.put("materialized", materializedLimit);
-    String closure = digitPairClosure(filter, params);
+    String closure = digitPairClosure(filter, params, "WITH RECURSIVE ");
     String count = digitPairCountSql(filter, params);
     String ordered = "SELECT c.id FROM customer c" + listWhere(officeId, filter, params, false);
     String matches =
@@ -631,7 +638,7 @@ public class CustomerReadRepository {
       if (filter.role() == null && digit >= 0) {
         return jdbcClient
             .sql(
-                oneDigitClosure(filter, params, digit)
+                oneDigitClosure(filter, params, digit, "WITH RECURSIVE ")
                     + "SELECT "
                     + oneDigitCountSql(filter, params))
             .params(params)
@@ -640,7 +647,10 @@ public class CustomerReadRepository {
       }
       if (supportsExactDigitPair(filter)) {
         return jdbcClient
-            .sql(digitPairClosure(filter, params) + "SELECT " + digitPairCountSql(filter, params))
+            .sql(
+                digitPairClosure(filter, params, "WITH RECURSIVE ")
+                    + "SELECT "
+                    + digitPairCountSql(filter, params))
             .params(params)
             .query(Long.class)
             .single();
@@ -708,7 +718,8 @@ public class CustomerReadRepository {
         && filter.keyword().replaceAll("\\D", "").length() == 2;
   }
 
-  private static String digitPairClosure(ListFilter filter, Map<String, Object> params) {
+  private static String digitPairClosure(
+      ListFilter filter, Map<String, Object> params, String prefix) {
     String digits = filter.keyword().replaceAll("\\D", "");
     params.put("digitPair", Integer.parseInt(digits));
     params.put("kw", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
@@ -724,8 +735,9 @@ public class CustomerReadRepository {
               WHERE l.office_id = :officeId AND l.merged_office_id = :officeId
                 AND lower(coalesce(m.phone, '')) LIKE :kw ESCAPE '\\'
               """;
-    return """
-            WITH RECURSIVE matching_members(id) AS (
+    return prefix
+        + """
+            matching_members(id) AS (
                 SELECT p.customer_id
                 FROM customer_exact_phone_pair p
                 WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
@@ -739,14 +751,14 @@ public class CustomerReadRepository {
                 SELECT l.primary_customer_id
                 FROM matching_members m
                 JOIN customer_merge_log l ON l.merged_customer_id = m.id
-                WHERE l.office_id = :officeId AND l.merged_office_id = :officeId
+                WHERE l.office_id = :officeId AND l.merged_office_id = :officeId %s
                 UNION
                 SELECT l.primary_customer_id
                 FROM member_up u
                 JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId
             )
             """
-        .formatted(rawPhoneMatches);
+            .formatted(rawPhoneMatches, otherRole(filter) ? "AND NOT l.merged_role_relation" : "");
   }
 
   private String digitPairCountSql(ListFilter filter, Map<String, Object> params) {
@@ -791,27 +803,30 @@ public class CustomerReadRepository {
         + ".name_folded LIKE :kw ESCAPE '\\')";
   }
 
-  private static String oneDigitClosure(ListFilter filter, Map<String, Object> params, int digit) {
+  private static String oneDigitClosure(
+      ListFilter filter, Map<String, Object> params, int digit, String prefix) {
     params.put("digitBit", 1 << digit);
     params.put("kw", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
     params.put("archived", filter.archived());
     // 전화 원문에 검색 문자열이 있으면 그 문자열의 한 자리 숫자도 있다.
     // 원본의 전화번호 두 개는 숫자별 포함 여부로 대조해도 기존 조건과 일치한다.
-    return """
-            WITH RECURSIVE member_up(node) AS (
+    return prefix
+        + """
+            member_up(node) AS (
                 SELECT l.primary_customer_id
                 FROM customer_exact_search_row c
                 JOIN customer_merge_log l
                   ON l.merged_customer_id = c.id AND l.merged_office_id = c.office_id
                  AND l.office_id = :officeId
-                WHERE c.office_id = :officeId AND c.merged_member AND %s
+                WHERE c.office_id = :officeId AND c.merged_member AND %s %s
                 UNION
                 SELECT l.primary_customer_id
                 FROM member_up u
                 JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId
             )
             """
-        .formatted(oneDigitMatch("c"));
+            .formatted(
+                oneDigitMatch("c"), otherRole(filter) ? "AND NOT l.merged_role_relation" : "");
   }
 
   private String oneDigitCountSql(ListFilter filter, Map<String, Object> params) {
