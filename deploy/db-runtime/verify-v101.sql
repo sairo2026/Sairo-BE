@@ -1,9 +1,15 @@
+SET search_path = pg_catalog, public;
+
 SELECT EXISTS (
         SELECT FROM public.flyway_schema_history WHERE success AND version = '101'
     ) AND EXISTS (
         SELECT FROM pg_catalog.pg_index i
         WHERE i.indisvalid AND i.indisready
           AND i.indexrelid = to_regclass('public.ix_customer_without_role_relation')
+          AND i.indrelid = 'public.customer'::regclass
+          AND pg_catalog.pg_get_indexdef(i.indexrelid) LIKE '% USING btree (office_id, updated_at DESC, id DESC) WHERE %'
+          AND pg_catalog.pg_get_expr(i.indpred, i.indrelid, false) =
+              '((NOT has_role_relation) AND (deleted_at IS NULL))'
     ) AND (
         SELECT count(*) = 2 FROM pg_catalog.pg_trigger t
         WHERE NOT t.tgisinternal AND t.tgenabled = 'O'
