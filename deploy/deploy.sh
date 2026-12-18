@@ -31,6 +31,8 @@ LAST_GOOD_FILE="${COMPOSE_DIR}/last-good-tag"
 VERIFIED_GOOD_FILE="${COMPOSE_DIR}/last-good-verified"
 API_DISABLED_FILE="${COMPOSE_DIR}/api-deploy-disabled"
 RUNTIME_SCHEMA_FLOOR_FILE="${COMPOSE_DIR}/minimum-runtime-schema"
+PENDING_SPLIT_SCHEMA_FILE="${COMPOSE_DIR}/pending-split-schema"
+TERMS_NOTICE_GUARD_FROM=93
 
 # Purchase consent rule guard. The purchase terms 1.1 revision is in force from
 # 2026-12-01 00:00 KST (migration V40). Images built before the reconsent-aware
@@ -115,6 +117,11 @@ if [[ ! "${SPLIT_OVERLAP_MIN_AVAILABLE_MB}" =~ ^[0-9]+$ ]] \
 fi
 
 mkdir -p "${ENV_DIR}"
+exec {deploy_lock_fd}>"${COMPOSE_DIR}/.sairo-deploy.lock"
+if ! flock -n "${deploy_lock_fd}"; then
+  echo "[deploy] another deployment is already running" >&2
+  exit 1
+fi
 chmod 700 "${ENV_DIR}"
 if [[ -L "${PUBLIC_ADDRESS_DIR}" ]]; then
   echo "[deploy] public address catalog directory must not be a symbolic link" >&2
@@ -313,6 +320,9 @@ SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=$(jq -er 'if has("privacyGuestFollowupEnabl
 PUBLIC_ADDRESS_ENABLED=$(jq -er 'if has("publicAddressCatalogEnabled") then
   (.publicAddressCatalogEnabled | if type == "boolean" then tostring else error("publicAddressCatalogEnabled must be a boolean") end)
   else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_PUBLIC_LINK_FRAGMENT_URL_ENABLED=$(jq -er 'if has("publicLinkFragmentUrlEnabled") then
+  (.publicLinkFragmentUrlEnabled | if type == "boolean" then tostring else error("publicLinkFragmentUrlEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
 SAIRO_LEGAL_TOS_12_NOTICE_ENABLED=$(jq -er 'if has("tos12NoticeEnabled") then
   (.tos12NoticeEnabled | if type == "boolean" then tostring else error("tos12NoticeEnabled must be a boolean") end)
   else "false" end' <<<"${APP_SECRETS_JSON}")
@@ -341,6 +351,12 @@ fi
 SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=$(jq -er 'if has("enterpriseQuoteAcceptanceEnabled") then
   (.enterpriseQuoteAcceptanceEnabled | if type == "boolean" then tostring else error("enterpriseQuoteAcceptanceEnabled must be a boolean") end)
   else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED=$(jq -er 'if has("enterpriseLeadIntakeEnabled") then
+  (.enterpriseLeadIntakeEnabled | if type == "boolean" then tostring else error("enterpriseLeadIntakeEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_WARMUP_ENABLED=$(jq -er 'if has("startupWarmupEnabled") then
+  (.startupWarmupEnabled | if type == "boolean" then tostring else error("startupWarmupEnabled must be a boolean") end)
+  else "true" end' <<<"${APP_SECRETS_JSON}")
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
 if [[ "${SAIRO_MAIL_PROVIDER}" != "ses" && "${SAIRO_MAIL_PROVIDER}" != "resend" ]]; then
   echo "[deploy] mailProvider must be ses or resend" >&2
@@ -548,6 +564,10 @@ if [[ "${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED}" == "true" && "${SAI
   echo "[deploy] enterprise quote acceptance requires the separated database runtimes" >&2
   exit 1
 fi
+if [[ "${SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED}" == "true" && "${SAIRO_DB_RUNTIME_SPLIT}" != "true" ]]; then
+  echo "[deploy] enterprise lead intake requires the separated database runtimes" >&2
+  exit 1
+fi
 if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
   MEMBER_SECRET_JSON=$(aws secretsmanager get-secret-value --region "${AWS_REGION}" \
     --secret-id sairo/db/member-runtime --query SecretString --output text)
@@ -671,10 +691,13 @@ umask 077
   echo "SAIRO_MAIL_FEEDBACK_ENABLED=${SAIRO_MAIL_FEEDBACK_ENABLED}"
   echo "SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED=${SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED}"
   echo "SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED=${SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED}"
+  echo "SAIRO_PUBLIC_LINK_FRAGMENT_URL_ENABLED=${SAIRO_PUBLIC_LINK_FRAGMENT_URL_ENABLED}"
   echo "SAIRO_LEGAL_TOS_12_NOTICE_ENABLED=${SAIRO_LEGAL_TOS_12_NOTICE_ENABLED}"
   echo "SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED=${SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED}"
   echo "SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=${SAIRO_PROPERTY_ADDRESS_CATALOG_PATH}"
   echo "SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED}"
+  echo "SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED=${SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED}"
+  echo "SAIRO_WARMUP_ENABLED=${SAIRO_WARMUP_ENABLED}"
   echo "SAIRO_MAIL_FEEDBACK_QUEUE_URL=${SAIRO_MAIL_FEEDBACK_QUEUE_URL}"
   echo "SAIRO_MAIL_FEEDBACK_TOPIC_ARN=${SAIRO_MAIL_FEEDBACK_TOPIC_ARN}"
   echo "SAIRO_SMS_PROVIDER=${SAIRO_SMS_PROVIDER}"
@@ -879,7 +902,7 @@ runtime_schema_allows() {
 }
 
 prepare_runtime_schema_transition() {
-  local planned current running pending status
+  local planned current running pending status container guard
   runtime_schema_allows "${IMAGE_TAG}" || return 1
   planned="$(runtime_schema_through "${IMAGE_TAG}")"
   if [ "${planned}" -gt 0 ] && [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" != "1" ]; then
@@ -920,6 +943,27 @@ SQL
         return 1
       fi
     done
+  fi
+  if [ "${planned}" -gt "${current}" ] && [ "${planned}" -gt "${TERMS_NOTICE_GUARD_FROM}" ]; then
+    for status in running paused restarting; do
+      running="$(compose_run ps --all --status "${status}" -q \
+        "${SLOT_PRIMARY_SERVICE}" "${SLOT_ALT_SERVICE}" "${OPS_SERVICE}")" || return 1
+      while IFS= read -r container; do
+        [ -n "${container}" ] || continue
+        guard="$(docker inspect --format '{{index .Config.Labels "agency.sairo.tos-1-2-notice-guard"}}' \
+          "${container}")" || return 1
+        if [ "${guard}" != "true" ]; then
+          echo "[deploy] every existing API slot needs the terms 1.2 notice guard before this Flyway upgrade" >&2
+          return 1
+        fi
+      done <<<"${running}"
+    done
+  fi
+  if [ "${planned}" -ge 115 ] && [ "${current}" -lt "${planned}" ] &&
+      [ "${RESUME_V115_GRANTS:-false}" = "false" ]; then
+    pending="$(mktemp "${PENDING_SPLIT_SCHEMA_FILE}.XXXXXX")" || return 1
+    printf '%s %s %s\n' "${current}" "${planned}" "${IMAGE_TAG}" > "${pending}" &&
+      mv -f "${pending}" "${PENDING_SPLIT_SCHEMA_FILE}" || return 1
   fi
   pending="$(mktemp "${RUNTIME_SCHEMA_FLOOR_FILE}.XXXXXX")" || return 1
   printf '%s\n' "${planned}" > "${pending}" && mv -f "${pending}" "${RUNTIME_SCHEMA_FLOOR_FILE}"
@@ -963,8 +1007,9 @@ SQL
 DB_SPLIT_COVERAGE_SQL=$(cat <<'SQL'
 SELECT COALESCE(substring(obj_description('public.flyway_schema_history'::regclass, 'pg_class')
          FROM '^sairo-split-grants-through=([0-9]+)$')::int, -1)
-   >= (SELECT COALESCE(max(version::int), 0) FROM public.flyway_schema_history
-       WHERE success AND version ~ '^[0-9]+$');
+   = (SELECT COALESCE(max(version::int), 0) FROM public.flyway_schema_history
+      WHERE success AND version ~ '^[0-9]+$')
+   AND NOT EXISTS (SELECT FROM public.flyway_schema_history WHERE NOT success);
 SQL
 )
 
@@ -992,6 +1037,42 @@ apply_reviewed_split_grants() (
     bash "${bundle_dir}/split-apply.sh" apply
 )
 
+db_split_can_resume_v115() {
+  local result target floor starting=-1 minimum=115 recorded_target recorded_tag extra
+  [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" = "1" ] || return 1
+  target="$(runtime_schema_through "${IMAGE_TAG}")" || return 1
+  [[ "${target}" =~ ^11[56]$ ]] || return 1
+  [ -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ] || return 1
+  floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" || return 1
+  [[ "${floor}" =~ ^11[56]$ ]] || return 1
+  [ "${floor}" -le "${target}" ] || return 1
+  if [ -e "${PENDING_SPLIT_SCHEMA_FILE}" ]; then
+    read -r starting recorded_target recorded_tag extra < "${PENDING_SPLIT_SCHEMA_FILE}" || return 1
+    [[ "${starting}" =~ ^[1-9][0-9]{1,3}$ ]] || return 1
+    [ "${starting}" -ge 52 ] && [ "${starting}" -lt "${target}" ] || return 1
+    [ "${recorded_target}" = "${target}" ] && [ "${recorded_tag}" = "${IMAGE_TAG}" ] &&
+      [ -z "${extra:-}" ] || return 1
+    minimum=$((starting + 1))
+  fi
+  result="$(db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<SQL
+WITH applied AS (
+  SELECT max(version::int) AS version FROM public.flyway_schema_history
+  WHERE success AND version ~ '^[0-9]+$'
+), coverage AS (
+  SELECT coalesce(substring(obj_description('public.flyway_schema_history'::regclass, 'pg_class')
+         FROM '^sairo-split-grants-through=([0-9]+)$')::int, -1) AS version
+)
+SELECT applied.version BETWEEN ${minimum} AND ${target}
+   AND coverage.version BETWEEN 52 AND applied.version - 1
+   AND (${starting} < 0 OR coverage.version = ${starting})
+   AND NOT EXISTS (SELECT FROM public.flyway_schema_history WHERE NOT success)
+   AND (applied.version < 115 OR to_regclass('public.customer_exact_phone_pair') IS NOT NULL)
+FROM applied CROSS JOIN coverage;
+SQL
+  )" || return 1
+  [ "${result}" = "t" ]
+}
+
 db_split_preflight() {
   local result
   echo "[deploy] checking the database prerequisites of the separated runtimes"
@@ -1011,14 +1092,17 @@ db_split_preflight() {
     echo "[deploy] sairo_operator_runtime failed the login, attribute, PUBLIC privilege or grant check" >&2
     return 1
   fi
-  db_split_coverage
 }
 
 run_migration() {
   local tag="$1"
+  local -a migration_env=()
+  if [ "${SPLIT_FLOW}" = "split" ] && [ "$(runtime_schema_through "${tag}")" -ge 115 ]; then
+    migration_env=(-e "SPRING_FLYWAY_INIT_SQLS=SET sairo.defer_customer_phone_pair_backfill = 'on'")
+  fi
   echo "[deploy] running migration for ${tag}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" run --rm migrate
+    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" run --rm "${migration_env[@]}" migrate
 }
 
 compose_run() {
@@ -1657,6 +1741,7 @@ if ! launch_gate_allows "${IMAGE_TAG}"; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current api container untouched" >&2
   exit 1
 fi
+RESUME_V115_GRANTS=false
 if [ "${SPLIT_FLOW}" = "split" ]; then
   if ! db_split_allows "${IMAGE_TAG}"; then
     echo "[deploy] refusing ${IMAGE_TAG} before migration, current api container untouched" >&2
@@ -1666,11 +1751,23 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
     echo "[deploy] database prerequisites of the separated runtimes failed before migration, current api container untouched" >&2
     exit 1
   fi
+  if ! db_split_coverage quiet; then
+    if db_split_can_resume_v115; then
+      RESUME_V115_GRANTS=true
+    else
+      echo "[deploy] runtime grants check failed before migration and no resumable V115 transition was found" >&2
+      exit 1
+    fi
+  fi
 fi
 
 if ! prepare_runtime_schema_transition; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current database unchanged" >&2
   exit 1
+fi
+
+if [ "${RESUME_V115_GRANTS}" = "true" ]; then
+  echo "[deploy] resuming the reviewed V115 data and grants before starting API slots"
 fi
 
 if ! run_migration "${IMAGE_TAG}"; then
@@ -1684,6 +1781,7 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
       exit 1
     fi
   fi
+  rm -f -- "${PENDING_SPLIT_SCHEMA_FILE}" || exit 1
   unset DB_MEMBER_PASSWORD DB_OPERATOR_PASSWORD SPLIT_MIGRATOR_PASSWORD
 fi
 

@@ -4,19 +4,54 @@ set -euo pipefail
 log_file=$(mktemp)
 trap 'rm -f -- "${log_file}"' EXIT
 
-if ./gradlew --console=plain "$@" 2>&1 | tee "${log_file}"; then
+log_status=0
+run_gradle() {
+  local -a result
+  if ./gradlew --console=plain "$@" 2>&1 | tee "${log_file}"; then
+    return 0
+  else
+    result=("${PIPESTATUS[@]}")
+  fi
+  log_status="${result[1]}"
+  if [ "${log_status}" -ne 0 ]; then
+    return "${log_status}"
+  fi
+  return "${result[0]}"
+}
+
+if run_gradle "$@"; then
   exit 0
 else
-  result=("${PIPESTATUS[@]}")
-fi
-if [ "${result[1]}" -ne 0 ]; then
-  exit "${result[1]}"
+  status=$?
 fi
 
-if ! grep -Eq "Could not (GET|HEAD) 'https://repo\.maven\.apache\.org/maven2/[^']+'\. Received status code 429 " "${log_file}"; then
-  exit "${result[0]}"
+if [ "${log_status}" -ne 0 ] ||
+   ! grep -Eq "Could not (GET|HEAD) 'https://repo\\.maven\\.apache\\.org/maven2/[^']+'\\. Received status code 429 " "${log_file}"; then
+  exit "${status}"
 fi
 
-printf '%s\n' 'Maven Central returned HTTP 429. Retrying the same Gradle tasks once after 30 seconds.'
+plugin_classpath_limited=false
+if grep -Eq "Could not resolve all (files|artifacts) for configuration 'classpath'" "${log_file}"; then
+  plugin_classpath_limited=true
+fi
+
+printf '%s\n' 'Maven Central returned HTTP 429. Checking the existing Gradle dependency cache with the same tasks.'
+if run_gradle "$@" --offline; then
+  exit 0
+else
+  status=$?
+fi
+
+if [ "${log_status}" -ne 0 ] ||
+   ! grep -Eq 'No cached (version|resource)( of)? .+ available for offline mode' "${log_file}"; then
+  exit "${status}"
+fi
+
+printf '%s\n' 'The Gradle cache lacks a required dependency. Retrying the same tasks once on the other official Maven Central HTTPS endpoint after 30 seconds.'
 sleep 30
+export SAIRO_GRADLE_CENTRAL_ALTERNATE=true
+if [ "${plugin_classpath_limited}" = true ]; then
+  printf '%s\n' 'Resolving affected plugin classpath dependencies through official Maven Central HTTPS.'
+  export SAIRO_GRADLE_PLUGIN_CENTRAL_ALTERNATE=true
+fi
 ./gradlew --console=plain "$@"
