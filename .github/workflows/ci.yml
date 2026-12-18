@@ -60,7 +60,7 @@ jobs:
       - name: Run the runtime image on the candidate schema
         env:
           SAIRO_DB_SMOKE_RUNTIME_IMAGE: sairo-be:runtime
-          V93_PROOF_PRODUCT_SHA: 6768324bdb768cce2d4b6bbe9e2fcb1ea7c6b52b
+          V93_PROOF_PRODUCT_SHA: 98e1176dbdd048032476ecc55ad3308f7c6a132e
           V93_PROOF_LARGE: ${{ inputs.large_upgrade }}
         run: |
           set -euo pipefail
@@ -74,6 +74,7 @@ jobs:
           git diff --no-index deploy/db-runtime/backfill-v101.sql runtime-app/deploy/db-runtime/backfill-v101.sql
           git diff --no-index deploy/db-runtime/build-v101.sql runtime-app/deploy/db-runtime/build-v101.sql
           git diff --no-index deploy/db-runtime/build-v114.sql runtime-app/deploy/db-runtime/build-v114.sql
+          diff -qr --exclude=compat-runtime-sha deploy/db-runtime runtime-app/deploy/db-runtime
           docker image inspect --format '{{.Id}} {{.Config.User}} {{index .Config.Labels "agency.sairo.runtime-schema-through"}}' sairo-be:runtime
           python3 .github/scripts/prepare-v116-v93-entry-proof.py
           bash -n deploy/db-runtime/smoke.sh

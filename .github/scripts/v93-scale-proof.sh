@@ -72,10 +72,21 @@ SQL
         done
     ) > "${SAIRO_V93_PROBE_DIR}/resources.csv" &
     scale_workers+=("$!")
+    local started
+    started=$(date +%s%3N)
+    sleep 8
+    scale_stage ready-v93 "$started"
+}
+
+scale_write_sample() {
+    local started="$1" result="$2" output="$3" ended
+    ended=$(date +%s%3N)
+    printf '%s,%s,%s,%s\n' "$started" "$((ended - started))" "$result" \
+        "$(awk '/^Time: / { total += $2; count++ } END { if (count) printf "%.3f", total }' <<<"$output")"
 }
 
 scale_write_loop() {
-    local relation="$1" started outcome office id assignment
+    local relation="$1" started outcome office id assignment output
     case "$relation" in
         customer) assignment="secondary_phone='021234567'" ;;
         property) assignment="name='V93 concurrent member write'" ;;
@@ -84,39 +95,53 @@ scale_write_loop() {
     esac
     read -r office id < <(migrator -F ' ' -c "SELECT office_id, max(id)
         FROM public.$relation GROUP BY office_id ORDER BY office_id LIMIT 1")
-    printf 'epoch_ms,elapsed_ms,outcome\n'
+    printf 'epoch_ms,elapsed_ms,outcome,postgres_statement_ms\n'
     while [[ ! -e "${SAIRO_V93_PROBE_DIR}/stop" ]]; do
         started=$(date +%s%3N)
         outcome=ok
-        if ! sql sairo_member_runtime isolated-member -c "SET application_name='v93-proof-$relation';
-            SET statement_timeout='20s'; BEGIN;
-            UPDATE public.$relation SET $assignment WHERE office_id=$office AND id=$id;
-            ROLLBACK;" >> "${SAIRO_V93_PROBE_DIR}/$relation.out" 2>&1; then
+        if ! output=$(sql sairo_member_runtime isolated-member 2>&1 <<SQL
+SET application_name='v93-proof-$relation';
+SET statement_timeout='20s';
+BEGIN;
+\timing on
+UPDATE public.$relation SET $assignment WHERE office_id=$office AND id=$id;
+\timing off
+ROLLBACK;
+SQL
+        ); then
             outcome=error
+            printf '%s\n' "$output" >> "${SAIRO_V93_PROBE_DIR}/$relation.out"
         fi
-        printf '%s,%s,%s\n' "$started" "$(( $(date +%s%3N) - started ))" "$outcome"
+        scale_write_sample "$started" "$outcome" "$output"
         sleep 1
     done
 } # The workers keep each original fixture row unchanged.
 
 scale_role_loop() {
-    local first second started outcome
+    local first second started outcome output
     read -r first second < <(migrator -F ' ' -c "SELECT min(c.id), max(c.id) FROM public.customer c
         JOIN public.office o ON o.id=c.office_id
         WHERE c.data_source='v93-entry-scale' AND o.real_estate_license_number='V93-ENTRY-1'")
-    printf 'epoch_ms,elapsed_ms,outcome\n'
+    printf 'epoch_ms,elapsed_ms,outcome,postgres_statement_ms\n'
     while [[ ! -e "${SAIRO_V93_PROBE_DIR}/stop" ]]; do
         started=$(date +%s%3N)
         outcome=ok
-        if ! sql sairo_member_runtime isolated-member -c "SET application_name='v93-proof-role';
-            SET statement_timeout='20s'; BEGIN;
-            INSERT INTO public.customer_demand_condition (customer_id, deal_type) VALUES ($first, 'SALE');
-            UPDATE public.customer_demand_condition SET customer_id=$second WHERE id=currval('public.customer_demand_condition_id_seq');
-            DELETE FROM public.customer_demand_condition WHERE id=currval('public.customer_demand_condition_id_seq');
-            ROLLBACK;" >> "${SAIRO_V93_PROBE_DIR}/role.out" 2>&1; then
+        if ! output=$(sql sairo_member_runtime isolated-member 2>&1 <<SQL
+SET application_name='v93-proof-role';
+SET statement_timeout='20s';
+BEGIN;
+\timing on
+INSERT INTO public.customer_demand_condition (customer_id, deal_type) VALUES ($first, 'SALE');
+UPDATE public.customer_demand_condition SET customer_id=$second WHERE id=currval('public.customer_demand_condition_id_seq');
+DELETE FROM public.customer_demand_condition WHERE id=currval('public.customer_demand_condition_id_seq');
+\timing off
+ROLLBACK;
+SQL
+        ); then
             outcome=error
+            printf '%s\n' "$output" >> "${SAIRO_V93_PROBE_DIR}/role.out"
         fi
-        printf '%s,%s,%s\n' "$started" "$(( $(date +%s%3N) - started ))" "$outcome"
+        scale_write_sample "$started" "$outcome" "$output"
         sleep 1
     done
 }

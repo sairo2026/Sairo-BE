@@ -62,7 +62,11 @@ scale_stage v94-v114 "$ddl_start"
 [[ $(migrator -c 'SELECT max(version::int) FROM public.flyway_schema_history WHERE success') == 114 ]]
 [[ $(migrator -c "$coverage_comment") == sairo-split-grants-through=93 ]]
 [[ $(migrator -c "SELECT to_regclass('public.ix_customer_without_role_relation') IS NULL
-    AND to_regclass('public.ix_customer_active_without_role_search') IS NULL") == t ]]
+    AND to_regclass('public.ix_customer_active_without_role_search') IS NULL
+    AND to_regclass('public.ix_customer_office_visible_cover') IS NULL
+    AND to_regclass('public.ix_customer_office_name_contact_key') IS NULL
+    AND to_regclass('public.ix_customer_office_active_name_id') IS NULL
+    AND to_regclass('public.ix_customer_office_name_secondary_contact_key') IS NULL") == t ]]
 migrator -c 'CREATE TABLE public.customer_exact_phone_pair (synthetic_collision boolean)'
 failure_log=$(mktemp)
 if "${compose[@]}" run --rm --no-deps -T -e SPRING_FLYWAY_TARGET=115 migrate >"$failure_log" 2>&1; then
@@ -130,14 +134,23 @@ if script.count(psql_dispatch) != 1:
     raise ValueError("Expected one smoke psql dispatcher")
 script = script.replace(
     psql_dispatch,
-    r'''        local input_file stage_start result=0
+    r'''        local input_file stage_start stage_name argument result=0
         input_file=$(readlink "/proc/$BASHPID/fd/0") || input_file=""
         stage_start=$(date +%s%3N)
 ''' + psql_dispatch + r''' || result=$?
         if [[ -n "${SAIRO_V93_PROBE_DIR:-}" && "$input_file" == *.sql ]]; then
-            case "${input_file##*/}" in
-                backfill-v101.sql|build-v101.sql|build-v114.sql|backfill-v115.sql|build-v116.sql|verify-v116.sql)
-                    printf '%s,%s,%s\n' "${input_file##*/}" "$stage_start" \
+            stage_name="${input_file##*/}"
+            if [[ "$stage_name" == build-customer-search-indexes.sql ]]; then
+                for argument in "$@"; do
+                    if [[ "$argument" == index_version=* ]]; then
+                        stage_name="build-customer-search-v${argument#*=}"
+                        break
+                    fi
+                done
+            fi
+            case "$stage_name" in
+                backfill-v101.sql|build-v101.sql|build-customer-search-v*|backfill-v109.sql|backfill-v110.sql|reconcile-v112.sql|build-v114.sql|backfill-v115.sql|build-v116.sql|verify-v116.sql)
+                    printf '%s,%s,%s\n' "$stage_name" "$stage_start" \
                         "$(( $(date +%s%3N) - stage_start ))" >> "${SAIRO_V93_PROBE_DIR}/stages.csv"
                     ;;
             esac
