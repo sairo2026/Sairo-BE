@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Read reviewed runtime commit
         id: runtime
@@ -34,6 +36,17 @@ jobs:
           ref: ${{ steps.runtime.outputs.sha }}
           path: runtime-app
           persist-credentials: false
+
+      - name: Verify deployed runtime sources and candidate DB package
+        run: |
+          set -euo pipefail
+          deployed_sha=64fcbd7175ef0662288f933ddd3df672baff82b0
+          git -C runtime-app fetch --no-tags --depth=1 origin "$deployed_sha"
+          git -C runtime-app diff --exit-code "$deployed_sha" HEAD -- \
+            src/main build.gradle settings.gradle gradle gradlew gradlew.bat ':!src/main/resources/db/migration/**'
+          diff -qr src/main/resources/db/migration runtime-app/src/main/resources/db/migration
+          diff -qr --exclude=compat-runtime-sha deploy/db-runtime runtime-app/deploy/db-runtime
+          git diff --no-index Dockerfile runtime-app/Dockerfile
 
       - name: Set up JDK 21
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0

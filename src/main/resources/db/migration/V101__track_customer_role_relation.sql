@@ -72,6 +72,7 @@ BEGIN
 
         CREATE INDEX ix_customer_without_role_relation
             ON public.customer (office_id, updated_at DESC, id DESC)
+            INCLUDE (name, phone, secondary_phone)
             WHERE NOT has_role_relation AND deleted_at IS NULL;
 
         ANALYZE public.customer;
