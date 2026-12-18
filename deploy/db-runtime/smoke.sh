@@ -253,6 +253,17 @@ echo "SQL_PASS V52 shared readback and no billing side effects"
 
 role_relation_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
+v114_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '114'")
+if [[ "$v114_installed" == 1 ]]; then
+    v114_sql="$workdir/../../src/main/resources/db/migration/V114__index_visible_customer_other_role_search.sql"
+    [[ $(migrator < "$workdir/verify-v114.sql") == t ]]
+    migrator -c 'DROP INDEX public.ix_customer_active_without_role_search'
+    [[ $(migrator < "$workdir/verify-v114.sql") == f ]]
+    { echo 'BEGIN;'; sed 's/WHERE NOT has_role_relation/WHERE has_role_relation/' "$v114_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v114.sql") == f ]]
+    migrator -c 'DROP INDEX public.ix_customer_active_without_role_search'
+fi
 v113_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '113'")
 if [[ "$v113_installed" == 1 ]]; then
@@ -545,6 +556,11 @@ if [[ "$v113_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v113.sql") == t ]]
     echo "ROLLBACK_PASS V113 활성 매물 건수 재구성과 조회 권한 복구"
 fi
+if [[ "$v114_installed" == 1 ]]; then
+    { echo 'BEGIN;'; cat "$v114_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v114.sql") == t ]]
+    echo "ROLLBACK_PASS V114 역할 없는 활성 고객 검색 색인 재구성"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -582,5 +598,8 @@ if [[ "$v112_installed" == 1 ]]; then
 fi
 if [[ "$v113_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v113.sql") == t ]]
+fi
+if [[ "$v114_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v114.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"
