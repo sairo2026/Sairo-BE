@@ -276,6 +276,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Preserve disk space for the isolated million-row databases
+        if: ${{ inputs.large_customers == '1000000' && inputs.large_properties == '1000000' && runner.environment == 'github-hosted' }}
+        run: |
+          set -euo pipefail
+          docker_root="$(docker info --format '{{.DockerRootDir}}')"
+          [[ -n "$docker_root" ]]
+          mkdir -p publish
+          sudo df -Pk "$docker_root" | tee publish/release-runner-disk-initial.txt
+          for sdk in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift; do
+            if [[ -d "$sdk" && "$(realpath -- "$sdk")" == "$sdk" ]]; then
+              sudo rm -rf -- "$sdk"
+            fi
+          done
+          sudo df -Pk "$docker_root" | tee publish/release-runner-disk-prepared.txt
+
       - name: Set up JDK 21
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
