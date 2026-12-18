@@ -1187,7 +1187,7 @@ class ScalePerformanceTest {
               0,
               250,
               TimeUnit.MILLISECONDS);
-          if ("true".equals(env("PERF_COLD_REQUEST_TRACE", "false"))) {
+          if ("true".equals(env("PERF_COLD_EDGE_ONLY", "false"))) {
             try {
               recordColdBusinessRequests(actors, cookies, updateCustomers, updateVersions);
             } finally {

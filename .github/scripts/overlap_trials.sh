@@ -3,7 +3,8 @@ set -uo pipefail
 
 focused_candidate=false
 export PERF_COLD_REQUEST_TRACE=false
-if [[ "$TRIAL_ORDER" == cold-trace-b ]]; then
+export PERF_COLD_EDGE_ONLY=false
+if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ]]; then
   if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true || "$CPU_CAP_PERCENT" != 200 ||
         "$PRODUCTION_DB_SETTINGS" != rds-20261217 || "$USERS" != 100 ||
         "${PERF_PHASE_COVERAGE:-false}" != true ]]; then
@@ -11,6 +12,9 @@ if [[ "$TRIAL_ORDER" == cold-trace-b ]]; then
     exit 1
   fi
   export PERF_COLD_REQUEST_TRACE=true
+  if [[ "$TRIAL_ORDER" == cold-edge-b ]]; then
+    export PERF_COLD_EDGE_ONLY=true
+  fi
   focused_candidate=true
   ORDER=(b)
 elif [[ "$TRIAL_ORDER" == focus-b ]]; then
