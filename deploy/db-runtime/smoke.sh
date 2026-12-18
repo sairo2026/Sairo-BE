@@ -253,6 +253,13 @@ echo "SQL_PASS V52 shared readback and no billing side effects"
 
 role_relation_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
+v113_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '113'")
+if [[ "$v113_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v113.sql") == t ]]
+    migrator < "$workdir/rollback-v113.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.property_active_count') IS NULL") == t ]]
+fi
 v112_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '112'")
 if [[ "$v112_installed" == 1 ]]; then
@@ -531,6 +538,13 @@ if [[ "$v112_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v112.sql") == t ]]
     echo "ROLLBACK_PASS V112 고객 병합 검색 표식과 색인 재구성"
 fi
+if [[ "$v113_installed" == 1 ]]; then
+    v113_sql="$workdir/../../src/main/resources/db/migration/V113__count_active_properties_by_office.sql"
+    { echo 'BEGIN;'; cat "$v113_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v113.sql"
+    [[ $(migrator < "$workdir/verify-v113.sql") == t ]]
+    echo "ROLLBACK_PASS V113 활성 매물 건수 재구성과 조회 권한 복구"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -565,5 +579,8 @@ if [[ "$v111_installed" == 1 ]]; then
 fi
 if [[ "$v112_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v112.sql") == t ]]
+fi
+if [[ "$v113_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v113.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

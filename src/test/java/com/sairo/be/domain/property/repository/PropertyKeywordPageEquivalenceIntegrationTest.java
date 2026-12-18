@@ -51,7 +51,12 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
     var archived =
         new PropertyReadRepository.ListFilter(
             "대상", null, null, null, null, null, null, null, null, null, true, null, null);
+    var allActive =
+        new PropertyReadRepository.ListFilter(
+            null, null, null, null, null, null, null, null, null, null, false, null, null);
     assertThat(repository.countList(office, active)).isEqualTo(10005);
+    assertThat(repository.countList(office, allActive)).isEqualTo(10005);
+    assertThat(repository.countList(other.office().getId(), allActive)).isEqualTo(1);
     assertThat(repository.countList(office, active))
         .isEqualTo(repository.findKeywordPage(office, active, 1, 0).total());
 
@@ -68,6 +73,7 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
         "UPDATE property SET address = '대상로', name = '주소로 일치' WHERE id = ?", changed.get(3));
 
     assertThat(repository.countList(office, active)).isEqualTo(10002);
+    assertThat(repository.countList(office, allActive)).isEqualTo(10003);
     assertThat(repository.countList(office, active))
         .isEqualTo(repository.findKeywordPage(office, active, 1, 0).total());
     assertThat(repository.countList(office, archived)).isEqualTo(1);
@@ -95,6 +101,14 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
     jdbcTemplate.update("UPDATE property SET deleted_at = NULL WHERE id = ?", changed.get(1));
     assertThat(repository.countList(office, active)).isEqualTo(10003);
     assertThat(repository.countList(office, archived)).isZero();
+    assertThat(repository.countList(office, allActive)).isEqualTo(10004);
+    jdbcTemplate.update(
+        "UPDATE property SET office_id = ?, managing_membership_id = ? WHERE id = ?",
+        other.office().getId(),
+        other.membership().getId(),
+        changed.get(3));
+    assertThat(repository.countList(office, allActive)).isEqualTo(10003);
+    assertThat(repository.countList(other.office().getId(), allActive)).isEqualTo(2);
   }
 
   @Test
