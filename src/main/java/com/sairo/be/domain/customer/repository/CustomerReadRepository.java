@@ -992,7 +992,10 @@ public class CustomerReadRepository {
           + indexedOtherDigitPairWhere(filter, roleOf(filter));
     }
     boolean narrow = narrowOther(filter, params);
-    boolean small = !narrow && smallOffice(params);
+    // 활성 OTHER 후보가 사무소 기준을 넘으면 활성 고객 전체도 그 기준을 넘는다.
+    boolean provenLarge =
+        narrowOtherLimit >= smallOfficeLimit && Boolean.FALSE.equals(params.get(NARROW_OTHER));
+    boolean small = !narrow && !provenLarge && smallOffice(params);
     // 고객이 적은 사무소는 모든 사무소에 걸친 부분 문자열 색인을 훑지 않고 그 사무소 행만 읽어 거른다.
     String source =
         small
