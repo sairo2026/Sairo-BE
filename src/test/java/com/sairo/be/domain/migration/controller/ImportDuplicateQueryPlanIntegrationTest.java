@@ -103,6 +103,7 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
             List.of("김철수", "이영희"),
             List.of(
                 new CustomerImportRepository.ContactKey("김철수", "01011112222"),
+                new CustomerImportRepository.ContactKey("김철수", "01055556666"),
                 new CustomerImportRepository.ContactKey("김철수", "01077778888"),
                 new CustomerImportRepository.ContactKey("이영희", "01099990000")));
 
