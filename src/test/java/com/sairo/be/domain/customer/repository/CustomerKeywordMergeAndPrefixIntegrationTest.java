@@ -625,6 +625,13 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
       assertThat(repository.countList(other.office().getId(), filter)).isEqualTo(1);
     }
 
+    var shortPrefix = new CustomerReadRepository(jdbcClient, 100, 20_000, -1, 2);
+    for (long offset : List.of(0L, 1L, 2L, 3L)) {
+      var page = shortPrefix.findKeywordPage(office, filter, 1, offset);
+      assertThat(page.total()).isEqualTo(expected.size());
+      assertThat(ids(page.rows())).isEqualTo(window(expected, offset, 1));
+    }
+
     var repository = new CustomerReadRepository(jdbcClient);
     for (String role : List.of("OTHER", "DEMAND", "OWNER", "OCCUPANT")) {
       for (String keyword : List.of(filter.keyword(), "고객 1")) {
@@ -635,6 +642,15 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
             .containsExactlyElementsOf(window(scoped, 0, 10));
       }
     }
+
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')",
+        secondMember);
+    var otherPair = new CustomerReadRepository.ListFilter(filter.keyword(), "OTHER", false, null);
+    var otherExpected = oracle(office, filter.keyword(), "OTHER", false, true);
+    assertThat(otherExpected).containsExactlyInAnyOrder(root, direct);
+    assertThat(repository.countList(office, otherPair)).isEqualTo(otherExpected.size());
+    assertThat(repository.countList(other.office().getId(), otherPair)).isEqualTo(1);
 
     var zeroPair = new CustomerReadRepository.ListFilter("(0)8", null, false, null);
     jdbcTemplate.update("UPDATE customer SET secondary_phone = '08' WHERE id = ?", member);

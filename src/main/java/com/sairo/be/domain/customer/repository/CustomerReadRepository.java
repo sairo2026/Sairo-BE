@@ -363,8 +363,8 @@ public class CustomerReadRepository {
     KeywordPageProbe.useCustomPlans(jdbcClient);
   }
 
-  public void limitExactCount() {
-    KeywordPageProbe.limitExactCount(jdbcClient);
+  public void prepareExactCount() {
+    KeywordPageProbe.prepareExactCount(jdbcClient);
   }
 
   public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
@@ -417,7 +417,10 @@ public class CustomerReadRepository {
               .single();
       return new CustomerPage(rows(officeId, page.ids(), order), page.total());
     }
-    if (exactTotal && filter.sort() == null && supportsExactDigitPair(filter)) {
+    if (exactTotal
+        && filter.sort() == null
+        && filter.role() == null
+        && supportsExactDigitPair(filter)) {
       return exactDigitPairPage(officeId, filter, params, order, materializedLimit);
     }
     if (!exactTotal) {
@@ -494,29 +497,55 @@ public class CustomerReadRepository {
       String order,
       long materializedLimit) {
     params.put("materialized", materializedLimit);
+    params.put("prefixBudget", prefixBudget);
     String closure = digitPairClosure(filter, params, "WITH RECURSIVE ");
     String count = digitPairCountSql(filter, params);
     String ordered = "SELECT c.id FROM customer c" + listWhere(officeId, filter, params, false);
+    String roots = mergedMemberRoots(filter, params);
     String matches =
-        keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
+        """
+        SELECT c.id, c.updated_at FROM customer c JOIN (
+            SELECT p.customer_id AS id FROM customer_exact_phone_pair p
+            WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
+              AND NOT p.archived AND NOT p.merged_member
+            UNION
+            SELECT c.id FROM customer c
+            WHERE c.office_id = :officeId AND c.deleted_at IS NULL AND (%s)
+            UNION
+            %s
+        ) hits ON hits.id = c.id
+        """
+                .formatted(digitPairText(filter, "c"), roots)
+            + baseWhere(filter);
     String window = " ORDER BY " + order + " LIMIT :limit OFFSET :offset";
+    String recent =
+        """
+        SELECT c.id FROM (
+          SELECT c.id, c.updated_at, c.name, c.phone, c.secondary_phone
+          FROM customer c%s ORDER BY %s LIMIT :prefixBudget
+        ) c WHERE (%s) OR c.id IN (%s)
+        """
+            .formatted(baseWhere(filter), order, directKeyword(filter, params, "c", false), roots);
     // 넓은 두 자리 연락처 검색은 일치 행 전체를 임시 표에 쓰지 않고 개별 건수로 모은다.
-    // 총건수와 페이지 ID는 한 SQL 스냅샷에서 계산한다.
+    // 같은 스냅샷의 정렬 앞부분에서 페이지를 채우면 일치 ID 전체를 정렬할 필요가 없다.
     KeywordPageProbe page =
         jdbcClient
             .sql(
                 closure
-                    + ", n AS MATERIALIZED (SELECT "
-                    + count
-                    + " AS total) SELECT n.total, CASE WHEN n.total <= :materialized"
-                    + " THEN ARRAY(SELECT c.id FROM ("
-                    + matches
-                    + ") c"
-                    + window
-                    + ") ELSE ARRAY("
-                    + ordered
-                    + window
-                    + ") END AS ids FROM n")
+                    + """
+                    , n AS MATERIALIZED (SELECT %s AS total),
+                    recent AS MATERIALIZED (
+                      SELECT CASE WHEN n.total > :prefixBudget AND n.total <= :materialized
+                        AND :limit <= :prefixBudget AND :offset <= :prefixBudget - :limit
+                        THEN ARRAY(%s) END AS ids
+                      FROM n
+                    )
+                    SELECT n.total, CASE WHEN cardinality(recent.ids) = :limit THEN recent.ids
+                      WHEN n.total <= :materialized THEN ARRAY(SELECT c.id FROM (%s) c%s)
+                      ELSE ARRAY(%s) END AS ids
+                    FROM n CROSS JOIN recent
+                    """
+                        .formatted(count, recent + window, matches, window, ordered + window))
             .params(params)
             .query((rs, rowNum) -> KeywordPageProbe.read(rs))
             .single();
@@ -646,9 +675,10 @@ public class CustomerReadRepository {
             .single();
       }
       if (supportsExactDigitPair(filter)) {
+        String prefix = otherRole(filter) ? OTHER_ROLE_CLOSURE + ", " : "WITH RECURSIVE ";
         return jdbcClient
             .sql(
-                digitPairClosure(filter, params, "WITH RECURSIVE ")
+                digitPairClosure(filter, params, prefix)
                     + "SELECT "
                     + digitPairCountSql(filter, params))
             .params(params)
@@ -712,7 +742,7 @@ public class CustomerReadRepository {
   }
 
   private static boolean supportsExactDigitPair(ListFilter filter) {
-    return filter.role() == null
+    return (filter.role() == null || otherRole(filter))
         && !filter.archived()
         && filter.keyword().length() >= 3
         && filter.keyword().replaceAll("\\D", "").length() == 2;
@@ -763,28 +793,42 @@ public class CustomerReadRepository {
 
   private String digitPairCountSql(ListFilter filter, Map<String, Object> params) {
     String rootDirectMatch = directKeyword(filter, params, "c", false);
-    String directText =
-        filter.keyword().contains(filter.keyword().replaceAll("\\D", ""))
-            ? "lower(c.name) LIKE :kw ESCAPE '\\'"
-            : textKeyword("c");
+    String role = roleOf(filter);
+    String phoneScope =
+        otherRole(filter)
+            ? " JOIN customer c ON c.id = p.customer_id AND c.office_id = p.office_id"
+            : "";
     // 전화 조각으로 이미 센 고객을 원문 일치에서 빼고, 병합 멤버만 일치한 대표를 더한다.
     return """
-            (SELECT count(*) FROM customer_exact_phone_pair p
+            (SELECT count(*) FROM customer_exact_phone_pair p%s
              WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
-               AND NOT p.archived AND NOT p.merged_member)
-            + (SELECT count(*) FROM customer c%s AND (%s)
+               AND NOT p.archived AND NOT p.merged_member%s)
+            + (SELECT count(*) FROM customer c%s%s AND (%s)
                AND NOT (coalesce(c.phone, '') ~ :digitPattern
                         OR coalesce(c.secondary_phone, '') ~ :digitPattern))
             + (SELECT count(*) FROM (%s) roots
                CROSS JOIN LATERAL (
                  SELECT 1 FROM customer c
                  WHERE c.id = roots.node AND c.office_id = :officeId AND c.deleted_at IS NULL
-                   AND (%s) IS NOT TRUE
+                   AND (%s) IS NOT TRUE%s
                  OFFSET 0
                ) matching_root)
             """
         .formatted(
-            baseWhere(filter), directText, mergedMemberRoots(filter, params), rootDirectMatch);
+            phoneScope,
+            role,
+            baseWhere(filter),
+            role,
+            digitPairText(filter, "c"),
+            mergedMemberRoots(filter, params),
+            rootDirectMatch,
+            role);
+  }
+
+  private static String digitPairText(ListFilter filter, String alias) {
+    return filter.keyword().contains(filter.keyword().replaceAll("\\D", ""))
+        ? "lower(" + alias + ".name) LIKE :kw ESCAPE '\\'"
+        : textKeyword(alias);
   }
 
   private static int singleKeywordDigit(String keyword) {
