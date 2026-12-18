@@ -89,7 +89,7 @@ EXPLAIN (ANALYZE,BUFFERS,TIMING OFF,SETTINGS) WITH RECURSIVE keys_by_name AS MAT
                    coalesce(r.archived, m.archived)
             FROM matched m LEFT JOIN roots r ON r.start_id = m.id
             ORDER BY m.id;
-CREATE TEMP TABLE old_contact AS WITH RECURSIVE keys AS MATERIALIZED (
+CREATE TEMP TABLE old_contact(id,name_key,primary_digits,secondary_digits,archived) AS WITH RECURSIVE keys AS MATERIALIZED (
                 SELECT DISTINCT name_key, phone_digits
                 FROM unnest(CAST(ARRAY(SELECT name_key FROM contact_input ORDER BY ordinal) AS text[]), CAST(ARRAY(SELECT phone_digits FROM contact_input ORDER BY ordinal) AS text[]))
                      AS k(name_key, phone_digits)
@@ -127,7 +127,7 @@ CREATE TEMP TABLE old_contact AS WITH RECURSIVE keys AS MATERIALIZED (
                    coalesce(r.archived, m.archived)
             FROM matched m LEFT JOIN roots r ON r.start_id = m.id
             ORDER BY m.id;
-CREATE TEMP TABLE new_contact AS WITH RECURSIVE keys_by_name AS MATERIALIZED (
+CREATE TEMP TABLE new_contact(id,name_key,primary_digits,secondary_digits,archived) AS WITH RECURSIVE keys_by_name AS MATERIALIZED (
                 SELECT name_key, array_agg(DISTINCT phone_digits) AS phones
                 FROM unnest(CAST(ARRAY(SELECT name_key FROM contact_input ORDER BY ordinal) AS text[]), CAST(ARRAY(SELECT phone_digits FROM contact_input ORDER BY ordinal) AS text[]))
                      AS k(name_key, phone_digits)
@@ -258,7 +258,7 @@ EXPLAIN (ANALYZE,BUFFERS,TIMING OFF,SETTINGS) WITH RECURSIVE keys_by_name AS MAT
                    coalesce(r.archived, m.archived)
             FROM matched m LEFT JOIN roots r ON r.start_id = m.id
             ORDER BY m.id;
-CREATE TEMP TABLE old_contact AS WITH RECURSIVE keys AS MATERIALIZED (
+CREATE TEMP TABLE old_contact(id,name_key,primary_digits,secondary_digits,archived) AS WITH RECURSIVE keys AS MATERIALIZED (
                 SELECT DISTINCT name_key, phone_digits
                 FROM unnest(CAST(ARRAY(SELECT name_key FROM contact_input ORDER BY ordinal) AS text[]), CAST(ARRAY(SELECT phone_digits FROM contact_input ORDER BY ordinal) AS text[]))
                      AS k(name_key, phone_digits)
@@ -296,7 +296,7 @@ CREATE TEMP TABLE old_contact AS WITH RECURSIVE keys AS MATERIALIZED (
                    coalesce(r.archived, m.archived)
             FROM matched m LEFT JOIN roots r ON r.start_id = m.id
             ORDER BY m.id;
-CREATE TEMP TABLE new_contact AS WITH RECURSIVE keys_by_name AS MATERIALIZED (
+CREATE TEMP TABLE new_contact(id,name_key,primary_digits,secondary_digits,archived) AS WITH RECURSIVE keys_by_name AS MATERIALIZED (
                 SELECT name_key, array_agg(DISTINCT phone_digits) AS phones
                 FROM unnest(CAST(ARRAY(SELECT name_key FROM contact_input ORDER BY ordinal) AS text[]), CAST(ARRAY(SELECT phone_digits FROM contact_input ORDER BY ordinal) AS text[]))
                      AS k(name_key, phone_digits)
@@ -427,7 +427,7 @@ EXPLAIN (ANALYZE,BUFFERS,TIMING OFF,SETTINGS) WITH RECURSIVE keys_by_name AS MAT
                    coalesce(r.archived, m.archived)
             FROM matched m LEFT JOIN roots r ON r.start_id = m.id
             ORDER BY m.id;
-CREATE TEMP TABLE old_contact AS WITH RECURSIVE keys AS MATERIALIZED (
+CREATE TEMP TABLE old_contact(id,name_key,primary_digits,secondary_digits,archived) AS WITH RECURSIVE keys AS MATERIALIZED (
                 SELECT DISTINCT name_key, phone_digits
                 FROM unnest(CAST(ARRAY(SELECT name_key FROM contact_input ORDER BY ordinal) AS text[]), CAST(ARRAY(SELECT phone_digits FROM contact_input ORDER BY ordinal) AS text[]))
                      AS k(name_key, phone_digits)
@@ -465,7 +465,7 @@ CREATE TEMP TABLE old_contact AS WITH RECURSIVE keys AS MATERIALIZED (
                    coalesce(r.archived, m.archived)
             FROM matched m LEFT JOIN roots r ON r.start_id = m.id
             ORDER BY m.id;
-CREATE TEMP TABLE new_contact AS WITH RECURSIVE keys_by_name AS MATERIALIZED (
+CREATE TEMP TABLE new_contact(id,name_key,primary_digits,secondary_digits,archived) AS WITH RECURSIVE keys_by_name AS MATERIALIZED (
                 SELECT name_key, array_agg(DISTINCT phone_digits) AS phones
                 FROM unnest(CAST(ARRAY(SELECT name_key FROM contact_input ORDER BY ordinal) AS text[]), CAST(ARRAY(SELECT phone_digits FROM contact_input ORDER BY ordinal) AS text[]))
                      AS k(name_key, phone_digits)
