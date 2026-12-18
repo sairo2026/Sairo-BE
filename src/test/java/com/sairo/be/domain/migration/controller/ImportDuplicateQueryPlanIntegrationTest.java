@@ -43,6 +43,7 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
         customerImportRepository.findExistingMatches(officeId, names, keys);
 
     assertThat(rows).hasSize(500);
+    assertThat(customerImportRepository.isSmallPreviewOffice(officeId)).isFalse();
     List<String> plan =
         jdbcTemplate.queryForList(
             "EXPLAIN SELECT c.id FROM customer c WHERE c.office_id = ? AND"
@@ -217,7 +218,29 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
 
       assertThat(expected).isNotEmpty();
       assertThat(actual).containsExactlyElementsOf(expected);
+      assertThat(customerImportRepository.findMatchCandidates(officeId, names, limit, true))
+          .containsExactlyElementsOf(expected);
     }
+
+    assertThat(customerImportRepository.isSmallPreviewOffice(officeId)).isTrue();
+    List<CustomerImportRepository.ContactKey> keys =
+        jdbcTemplate.query(
+            """
+            SELECT lower(regexp_replace(c.name, '\\s+', '', 'g')), p.digits
+            FROM customer c CROSS JOIN LATERAL (
+              VALUES (regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g')),
+                     (regexp_replace(coalesce(c.secondary_phone, ''), '\\D', '', 'g'))
+            ) p(digits)
+            WHERE c.office_id = ? AND p.digits <> ''
+            """,
+            (rs, index) ->
+                new CustomerImportRepository.ContactKey(rs.getString(1), rs.getString(2)),
+            officeId);
+    List<CustomerImportRepository.ExistingMatchRow> indexed =
+        customerImportRepository.findExistingMatches(officeId, names, keys);
+    assertThat(indexed).anyMatch(CustomerImportRepository.ExistingMatchRow::archived);
+    assertThat(customerImportRepository.findExistingMatches(officeId, names, keys, true))
+        .containsExactlyElementsOf(indexed);
   }
 
   private void insertCustomer(

@@ -59,6 +59,39 @@ class ImportPreviewIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 다량_고객_미리보기는_사무소_안에서만_중복과_관계_후보를_찾는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long existing = createCustomer(cookie, "홍길동", "010-1234-5678", owner.membership().getId());
+    createCustomer(cookieOf(other), "김철수", "010-3333-4444", other.membership().getId());
+
+    String[] rows = new String[600];
+    rows[0] = "1,홍길동,01012345678,,";
+    rows[1] = "2,홍길동,,,";
+    rows[2] = "3,김철수,01033334444,,";
+    for (int i = 3; i < rows.length; i++) {
+      rows[i] = (i + 1) + ",고객" + (i + 1) + ",,,";
+    }
+    long batchId = readyCustomerBatch(cookie, rows);
+
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(600))
+        .andExpect(jsonPath("$.rows[0].duplicateJudgement").value("DUPLICATE_EXISTING"))
+        .andExpect(jsonPath("$.rows[0].matchedTargetId").value(existing))
+        .andExpect(jsonPath("$.rows[0].relationMatches.length()").value(0))
+        .andExpect(jsonPath("$.rows[1].relationMatches[0].targetId").value(existing))
+        .andExpect(jsonPath("$.rows[2].duplicateJudgement").value("NEW"))
+        .andExpect(jsonPath("$.rows[2].relationMatches.length()").value(0))
+        .andExpect(jsonPath("$.summary.duplicateCount").value(1))
+        .andExpect(jsonPath("$.summary.relationMatchCount").value(1));
+    assertThat(count("customer")).isEqualTo(2);
+    assertThat(count("import_record_link")).isZero();
+  }
+
+  @Test
   void 매물_미리보기는_평과_만원_단위를_변환하고_변환_내역을_담는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

@@ -12,6 +12,8 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class CustomerImportRepository {
 
+  private static final int MAX_OFFICE_PREVIEW_CUSTOMERS = 20_000;
+
   public record MatchRow(
       long customerId, String normalizedName, String phoneDigits, String secondaryPhoneDigits) {}
 
@@ -30,14 +32,53 @@ public class CustomerImportRepository {
     this.jdbcClient = jdbcClient;
   }
 
+  public boolean isSmallPreviewOffice(long officeId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT count(*) <= :maximum FROM (
+              SELECT id FROM customer WHERE office_id = :officeId LIMIT :probe
+            ) scoped
+            """)
+        .param("officeId", officeId)
+        .param("maximum", MAX_OFFICE_PREVIEW_CUSTOMERS)
+        .param("probe", MAX_OFFICE_PREVIEW_CUSTOMERS + 1)
+        .query(Boolean.class)
+        .single();
+  }
+
   public List<MatchRow> findMatchCandidates(
       long officeId, Collection<String> normalizedNames, int perNameLimit) {
+    return findMatchCandidates(officeId, normalizedNames, perNameLimit, false);
+  }
+
+  public List<MatchRow> findMatchCandidates(
+      long officeId, Collection<String> normalizedNames, int perNameLimit, boolean scanOffice) {
     if (normalizedNames.isEmpty()) {
       return List.of();
     }
     return jdbcClient
         .sql(
-            """
+            scanOffice
+                ? """
+                    WITH office_active AS MATERIALIZED (
+                      SELECT c.id, c.phone, c.secondary_phone,
+                             lower(regexp_replace(c.name, '\\s+', '', 'g')) AS name_key
+                      FROM customer c
+                      WHERE c.office_id = :officeId AND c.deleted_at IS NULL
+                        AND NOT EXISTS (
+                            SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id)
+                    ), ranked AS (
+                      SELECT c.*, row_number() OVER (PARTITION BY c.name_key ORDER BY c.id) AS position
+                      FROM office_active c
+                      JOIN (SELECT DISTINCT unnest(CAST(:names AS text[])) AS name_key) wanted
+                        USING (name_key)
+                    )
+                    SELECT id, name_key, regexp_replace(coalesce(phone, ''), '\\D', '', 'g'),
+                           regexp_replace(coalesce(secondary_phone, ''), '\\D', '', 'g')
+                    FROM ranked WHERE position <= :perNameLimit ORDER BY id
+                    """
+                : """
             SELECT matched.id, wanted.name_key,
                    regexp_replace(coalesce(matched.phone, ''), '\\D', '', 'g'),
                    regexp_replace(coalesce(matched.secondary_phone, ''), '\\D', '', 'g')
@@ -65,21 +106,42 @@ public class CustomerImportRepository {
 
   public List<ExistingMatchRow> findExistingMatches(
       long officeId, Collection<String> normalizedNames, Collection<ContactKey> contactKeys) {
+    return findExistingMatches(officeId, normalizedNames, contactKeys, false);
+  }
+
+  public List<ExistingMatchRow> findExistingMatches(
+      long officeId,
+      Collection<String> normalizedNames,
+      Collection<ContactKey> contactKeys,
+      boolean scanOffice) {
     if (normalizedNames.isEmpty() || contactKeys.isEmpty()) {
       return List.of();
     }
     String[] keyNames = contactKeys.stream().map(ContactKey::normalizedName).toArray(String[]::new);
     String[] keyPhones = contactKeys.stream().map(ContactKey::phoneDigits).toArray(String[]::new);
-    return jdbcClient
-        .sql(
-            """
-            WITH RECURSIVE keys AS MATERIALIZED (
-                SELECT DISTINCT name_key, phone_digits
-                FROM unnest(CAST(:keyNames AS text[]), CAST(:keyPhones AS text[]))
-                     AS k(name_key, phone_digits)
-                JOIN (SELECT DISTINCT unnest(CAST(:names AS text[])) AS allowed_name) n
-                  ON n.allowed_name = k.name_key
-                ORDER BY name_key, phone_digits
+    String matches =
+        scanOffice
+            ? """
+            ), office_contacts AS MATERIALIZED (
+                SELECT c.id, c.name_key,
+                       regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g') AS phone_digits,
+                       regexp_replace(coalesce(c.secondary_phone, ''), '\\D', '', 'g') AS secondary_digits,
+                       c.deleted_at IS NOT NULL AS archived
+                FROM (
+                    SELECT c.id, c.phone, c.secondary_phone, c.deleted_at,
+                           lower(regexp_replace(c.name, '\\s+', '', 'g')) AS name_key
+                    FROM customer c WHERE c.office_id = :officeId OFFSET 0
+                ) c JOIN (SELECT DISTINCT name_key FROM keys) names USING (name_key)
+            ), hits AS (
+                SELECT c.id FROM office_contacts c JOIN keys k
+                  ON k.name_key = c.name_key AND k.phone_digits = c.phone_digits
+                UNION
+                SELECT c.id FROM office_contacts c JOIN keys k
+                  ON k.name_key = c.name_key AND k.phone_digits = c.secondary_digits
+            ), matched AS MATERIALIZED (
+                SELECT c.* FROM office_contacts c JOIN hits h USING (id)
+              """
+            : """
             ), hits AS MATERIALIZED (
                 SELECT p.id, k.name_key
                 FROM keys k JOIN customer p ON p.office_id = :officeId
@@ -97,6 +159,20 @@ public class CustomerImportRepository {
                        c.deleted_at IS NOT NULL AS archived
                 FROM hits h
                 JOIN customer c ON c.id = h.id AND c.office_id = :officeId
+              """;
+    return jdbcClient
+        .sql(
+            """
+            WITH RECURSIVE keys AS MATERIALIZED (
+                SELECT DISTINCT name_key, phone_digits
+                FROM unnest(CAST(:keyNames AS text[]), CAST(:keyPhones AS text[]))
+                     AS k(name_key, phone_digits)
+                JOIN (SELECT DISTINCT unnest(CAST(:names AS text[])) AS allowed_name) n
+                  ON n.allowed_name = k.name_key
+                ORDER BY name_key, phone_digits
+            """
+                + matches
+                + """
             ), up(start_id, current_id) AS (
                 SELECT m.id, l.primary_customer_id
                 FROM matched m JOIN customer_merge_log l ON l.merged_customer_id = m.id
