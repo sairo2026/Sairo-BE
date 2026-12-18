@@ -1187,6 +1187,14 @@ class ScalePerformanceTest {
               0,
               250,
               TimeUnit.MILLISECONDS);
+          if ("true".equals(env("PERF_COLD_REQUEST_TRACE", "false"))) {
+            try {
+              recordColdBusinessRequests(actors, cookies, updateCustomers, updateVersions);
+            } finally {
+              sampler.shutdownNow();
+            }
+            return;
+          }
           int postImportActions = intEnv("PERF_MIXED_POST_IMPORT_ACTIONS", 0);
           int totalActions = actions + postImportActions;
           if (postImportActions > 0 && !withImport) {
@@ -1892,6 +1900,83 @@ class ScalePerformanceTest {
             throw new AssertionError("혼합 부하 SLO 미충족");
           }
         });
+  }
+
+  private record ColdBusinessRoute(String scope, StaffRole role, String kind, String path, int delay) {}
+
+  private void recordColdBusinessRequests(
+      List<Map<String, Object>> actors, List<Cookie> cookies, long[] ids, long[] versions)
+      throws Exception {
+    var tracks = coverageTracks(actors);
+    var routes =
+        List.of(
+            new ColdBusinessRoute("일반", StaffRole.AGENT, "방문", "GET /api/visit-coordinations", 607),
+            new ColdBusinessRoute("일반", StaffRole.OWNER, "방문", "GET /api/visit-coordinations", 725),
+            new ColdBusinessRoute("대형", StaffRole.AGENT, "홈 달력", "GET /api/home/calendar?visitLimit", 1490),
+            new ColdBusinessRoute(
+                "대형", StaffRole.AGENT, "정확 건수",
+                "POST /api/customers/count keyword-with-OTHER exact match-many", 2036),
+            new ColdBusinessRoute("대형", StaffRole.OWNER, "홈", "GET /api/home?todayVisitLimit", 2546));
+    int owner =
+        tracks.stream()
+            .filter(track -> track.scope().equals("대형") && track.role() == StaffRole.OWNER)
+            .findFirst().orElseThrow().user();
+    prepareColdDatabase();
+    long began = System.nanoTime();
+    mixedBegan = began;
+    var timing = SqlRecorder.beginMixedTiming();
+    try (timing;
+        var failures = new MixedFailureRecorder();
+        var workers = Executors.newFixedThreadPool(actors.size() + routes.size() + 1)) {
+      var legacy = workers.submit(
+          () -> probeLegacyKeyword(as("/api/customers", cookies.get(owner))
+              .param("keyword", "가상고객 12").param("size", "25")));
+      List<Future<MixedSample>> workload = new ArrayList<>();
+      for (int i = 0; i < actors.size(); i++) {
+        int user = i;
+        workload.add(workers.submit(() -> coldBusinessRequest(
+            actors, cookies, ids, versions, failures, user, 0, user * 30)));
+      }
+      List<Future<MixedSample>> targets = new ArrayList<>();
+      for (ColdBusinessRoute route : routes) {
+        var actor = tracks.stream()
+            .filter(track -> track.scope().equals(route.scope()) && track.role() == route.role())
+            .findFirst().orElseThrow();
+        int action = actor.sequence().get(new CoveragePath(route.kind(), route.path()));
+        targets.add(workers.submit(() -> coldBusinessRequest(
+            actors, cookies, ids, versions, failures, actor.user(), action, route.delay())));
+      }
+      var first = legacy.get(30, TimeUnit.SECONDS);
+      PerfReport.write("cold-legacy-http.csv",
+          "route,status,start_ms,latency_ms,trace_id\n"
+              + first.route() + "," + first.status() + "," + (first.start() - began) / 1_000_000.0
+              + "," + first.milliseconds() + "," + first.traceId() + "\n");
+      List<MixedSample> observedTargets = new ArrayList<>();
+      for (var target : targets) {
+        observedTargets.add(target.get(30, TimeUnit.SECONDS));
+      }
+      List<MixedSample> observedWorkload = new ArrayList<>();
+      for (var request : workload) {
+        observedWorkload.add(request.get(30, TimeUnit.SECONDS));
+      }
+      writeMixedHttpSamples("cold-edge-http.csv", observedTargets, began);
+      writeMixedHttpSamples("cold-edge-background.csv", observedWorkload, began);
+      PerfReport.write("cold-request-jdbc.csv", timing.traceCsv());
+      if (first.status() != 200 || observedTargets.stream().anyMatch(sample -> !mixedSucceeded(sample))) {
+        throw new AssertionError("냉기 진단 대상 응답 실패");
+      }
+    }
+  }
+
+  private MixedSample coldBusinessRequest(
+      List<Map<String, Object>> actors, List<Cookie> cookies, long[] ids, long[] versions,
+      MixedFailureRecorder failures, int user, int action, int delay)
+      throws InterruptedException {
+    Thread.sleep(delay);
+    var actor = actors.get(user);
+    return mixedRequest(
+        cookies.get(user), ((Number) actor.get("id")).longValue(), user, action,
+        mixedOfficeScope(actor), true, failures, ids[user], versions[user]);
   }
 
   private void prepareColdDatabase() throws Exception {
