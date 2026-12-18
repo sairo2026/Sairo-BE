@@ -87,7 +87,7 @@ scale_mark() {
     [[ -n "${SAIRO_V93_PROBE_DIR:-}" ]] || return 0
     migrator -F ',' -c "SELECT '$1', extract(epoch FROM clock_timestamp()), pg_current_wal_insert_lsn(),
         pg_database_size(current_database())" >> "${SAIRO_V93_PROBE_DIR}/checkpoints.csv"
-    "${compose[@]}" exec -T db df -k /var/lib/postgresql/data +        > "${SAIRO_V93_PROBE_DIR}/disk-$1.txt"
+    "${compose[@]}" exec -T db df -k /var/lib/postgresql/data > "${SAIRO_V93_PROBE_DIR}/disk-$1.txt"
 }
 
 scale_stage() {
