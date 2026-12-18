@@ -1722,7 +1722,7 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
     if db_split_can_resume_v115; then
       RESUME_V115_GRANTS=true
     else
-      echo "[deploy] runtime grants are incomplete and no resumable V115 transition was found" >&2
+      echo "[deploy] runtime grants check failed before migration and no resumable V115 transition was found" >&2
       exit 1
     fi
   fi
