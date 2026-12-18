@@ -397,9 +397,9 @@ public class CustomerReadRepository {
       KeywordPageProbe page =
           jdbcClient
               .sql(
-                  closureWith(filter, params)
+                  oneDigitClosure(filter, params, digit)
                       + "SELECT ("
-                      + oneDigitCountSql(filter, params, digit)
+                      + oneDigitCountSql(filter, params)
                       + ") AS total, ARRAY(SELECT c.id FROM customer c"
                       + where
                       + " ORDER BY "
@@ -410,12 +410,7 @@ public class CustomerReadRepository {
               .single();
       return new CustomerPage(rows(officeId, page.ids(), order), page.total());
     }
-    if (exactTotal
-        && filter.role() == null
-        && filter.sort() == null
-        && !filter.archived()
-        && filter.keyword().length() >= 3
-        && filter.keyword().replaceAll("\\D", "").length() == 2) {
+    if (exactTotal && filter.sort() == null && supportsExactDigitPair(filter)) {
       return exactDigitPairPage(officeId, filter, params, order, materializedLimit);
     }
     if (!exactTotal) {
@@ -492,7 +487,8 @@ public class CustomerReadRepository {
       String order,
       long materializedLimit) {
     params.put("materialized", materializedLimit);
-    String count = keywordCountSql(filter, params);
+    String closure = digitPairClosure(filter, params);
+    String count = digitPairCountSql(filter, params);
     String ordered = "SELECT c.id FROM customer c" + listWhere(officeId, filter, params, false);
     String matches =
         keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
@@ -502,7 +498,7 @@ public class CustomerReadRepository {
     KeywordPageProbe page =
         jdbcClient
             .sql(
-                closureWith(filter, params)
+                closure
                     + ", n AS MATERIALIZED (SELECT "
                     + count
                     + " AS total) SELECT n.total, CASE WHEN n.total <= :materialized"
@@ -634,7 +630,17 @@ public class CustomerReadRepository {
       int digit = singleKeywordDigit(filter.keyword());
       if (filter.role() == null && digit >= 0) {
         return jdbcClient
-            .sql(oneDigitCountSql(filter, params, digit))
+            .sql(
+                oneDigitClosure(filter, params, digit)
+                    + "SELECT "
+                    + oneDigitCountSql(filter, params))
+            .params(params)
+            .query(Long.class)
+            .single();
+      }
+      if (supportsExactDigitPair(filter)) {
+        return jdbcClient
+            .sql(digitPairClosure(filter, params) + "SELECT " + digitPairCountSql(filter, params))
             .params(params)
             .query(Long.class)
             .single();
@@ -695,6 +701,80 @@ public class CustomerReadRepository {
         + ") merged_hits)";
   }
 
+  private static boolean supportsExactDigitPair(ListFilter filter) {
+    return filter.role() == null
+        && !filter.archived()
+        && filter.keyword().length() >= 3
+        && filter.keyword().replaceAll("\\D", "").length() == 2;
+  }
+
+  private static String digitPairClosure(ListFilter filter, Map<String, Object> params) {
+    String digits = filter.keyword().replaceAll("\\D", "");
+    params.put("digitPair", Integer.parseInt(digits));
+    params.put("kw", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
+    // 검색어의 두 숫자가 붙어 있으면 원문 전화 일치도 같은 정규화 조각에 포함된다.
+    String rawPhoneMatches =
+        filter.keyword().contains(digits)
+            ? ""
+            : """
+              UNION
+              SELECT m.id
+              FROM customer_merge_log l
+              JOIN customer m ON m.id = l.merged_customer_id AND m.office_id = :officeId
+              WHERE l.office_id = :officeId AND l.merged_office_id = :officeId
+                AND lower(coalesce(m.phone, '')) LIKE :kw ESCAPE '\\'
+              """;
+    return """
+            WITH RECURSIVE matching_members(id) AS (
+                SELECT p.customer_id
+                FROM customer_exact_phone_pair p
+                WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
+                  AND p.merged_member
+                UNION
+                SELECT r.id
+                FROM customer_exact_search_row r
+                WHERE r.office_id = :officeId AND r.merged_member AND r.name_folded LIKE :kw ESCAPE '\\'
+                %s
+            ), member_up(node) AS (
+                SELECT l.primary_customer_id
+                FROM matching_members m
+                JOIN customer_merge_log l ON l.merged_customer_id = m.id
+                WHERE l.office_id = :officeId AND l.merged_office_id = :officeId
+                UNION
+                SELECT l.primary_customer_id
+                FROM member_up u
+                JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId
+            )
+            """
+        .formatted(rawPhoneMatches);
+  }
+
+  private String digitPairCountSql(ListFilter filter, Map<String, Object> params) {
+    String rootDirectMatch = directKeyword(filter, params, "c", false);
+    String directText =
+        filter.keyword().contains(filter.keyword().replaceAll("\\D", ""))
+            ? "lower(c.name) LIKE :kw ESCAPE '\\'"
+            : textKeyword("c");
+    // 전화 조각으로 이미 센 고객을 원문 일치에서 빼고, 병합 멤버만 일치한 대표를 더한다.
+    return """
+            (SELECT count(*) FROM customer_exact_phone_pair p
+             WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
+               AND NOT p.archived AND NOT p.merged_member)
+            + (SELECT count(*) FROM customer c%s AND (%s)
+               AND NOT (coalesce(c.phone, '') ~ :digitPattern
+                        OR coalesce(c.secondary_phone, '') ~ :digitPattern))
+            + (SELECT count(*) FROM (%s) roots
+               CROSS JOIN LATERAL (
+                 SELECT 1 FROM customer c
+                 WHERE c.id = roots.node AND c.office_id = :officeId AND c.deleted_at IS NULL
+                   AND (%s) IS NOT TRUE
+                 OFFSET 0
+               ) matching_root)
+            """
+        .formatted(
+            baseWhere(filter), directText, mergedMemberRoots(filter, params), rootDirectMatch);
+  }
+
   private static int singleKeywordDigit(String keyword) {
     if (keyword == null) {
       return -1;
@@ -703,14 +783,20 @@ public class CustomerReadRepository {
     return digits.length() == 1 ? digits.charAt(0) - '0' : -1;
   }
 
-  private String oneDigitCountSql(ListFilter filter, Map<String, Object> params, int digit) {
+  private static String oneDigitMatch(String alias) {
+    return "(("
+        + alias
+        + ".phone_digit_bits & :digitBit) <> 0 OR "
+        + alias
+        + ".name_folded LIKE :kw ESCAPE '\\')";
+  }
+
+  private static String oneDigitClosure(ListFilter filter, Map<String, Object> params, int digit) {
     params.put("digitBit", 1 << digit);
     params.put("kw", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
     params.put("archived", filter.archived());
     // 전화 원문에 검색 문자열이 있으면 그 문자열의 한 자리 숫자도 있다.
     // 원본의 전화번호 두 개는 숫자별 포함 여부로 대조해도 기존 조건과 일치한다.
-    String matches =
-        "((%1$s.phone_digit_bits & :digitBit) <> 0 OR %1$s.name_folded LIKE :kw ESCAPE '\\')";
     return """
             WITH RECURSIVE member_up(node) AS (
                 SELECT l.primary_customer_id
@@ -724,7 +810,13 @@ public class CustomerReadRepository {
                 FROM member_up u
                 JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId
             )
-            SELECT (SELECT count(*) FROM customer_exact_search_row c
+            """
+        .formatted(oneDigitMatch("c"));
+  }
+
+  private String oneDigitCountSql(ListFilter filter, Map<String, Object> params) {
+    return """
+            (SELECT count(*) FROM customer_exact_search_row c
                     WHERE c.office_id = :officeId AND c.archived = :archived
                       AND NOT c.merged_member AND %s)
                  + (SELECT count(*) FROM (%s) roots
@@ -735,11 +827,7 @@ public class CustomerReadRepository {
                         OFFSET 0
                     ) matching_root)
             """
-        .formatted(
-            matches.formatted("c"),
-            matches.formatted("c"),
-            mergedMemberRoots(filter, params),
-            matches.formatted("c"));
+        .formatted(oneDigitMatch("c"), mergedMemberRoots(filter, params), oneDigitMatch("c"));
   }
 
   private String listWhere(long officeId, ListFilter filter, Map<String, Object> params) {
@@ -918,14 +1006,16 @@ public class CustomerReadRepository {
               + " OR regexp_replace(coalesce(%s.secondary_phone, ''), '\\D', '', 'g') LIKE"
               + " :kwDigits";
     }
-    String text =
-        "lower(%s.name) LIKE :kw ESCAPE '\\' OR lower(coalesce(%s.phone, '')) LIKE :kw ESCAPE"
-            + " '\\'";
-    String direct =
-        digits.length() == 1
-            ? phoneClause.substring(" OR ".length()) + " OR " + text
-            : text + phoneClause;
-    return direct.replace("%s", alias);
+    String text = textKeyword(alias);
+    return digits.length() == 1
+        ? phoneClause.substring(" OR ".length()).replace("%s", alias) + " OR " + text
+        : text + phoneClause.replace("%s", alias);
+  }
+
+  private static String textKeyword(String alias) {
+    return ("lower(%s.name) LIKE :kw ESCAPE '\\' OR lower(coalesce(%s.phone, '')) LIKE :kw ESCAPE"
+            + " '\\'")
+        .replace("%s", alias);
   }
 
   private static String roleClause(String role) {

@@ -120,11 +120,12 @@ class V13UpgradeTest {
 
     try (Connection conn = connect()) {
       TreeSet<String> tables = publicTables(conn);
-      assertThat(tables).hasSize(194);
+      assertThat(tables).hasSize(195);
       assertThat(tables)
           .contains(
               "visit_request",
               "visit_coordination_status_count",
+              "customer_exact_phone_pair",
               "customer_exact_search_row",
               "property_exact_search_row",
               "property_active_count",
@@ -171,9 +172,9 @@ class V13UpgradeTest {
                       + " t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND"
                       + " t.table_type = 'BASE TABLE' WHERE c.table_schema = 'public' AND"
                       + " c.table_name <> 'flyway_schema_history'"))
-          .isEqualTo(2268);
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(194);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(471);
+          .isEqualTo(2274);
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(195);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(473);
     }
   }
 
@@ -378,7 +379,7 @@ class V13UpgradeTest {
     flyway("latest").migrate();
 
     try (Connection conn = connect()) {
-      assertThat(publicTables(conn)).hasSize(194);
+      assertThat(publicTables(conn)).hasSize(195);
 
       assertThat(count(conn, "SELECT count(*) FROM terms_agreement")).isEqualTo(1);
       assertThat(text(conn, "SELECT consent_path FROM terms_agreement")).isEqualTo("UNKNOWN");
