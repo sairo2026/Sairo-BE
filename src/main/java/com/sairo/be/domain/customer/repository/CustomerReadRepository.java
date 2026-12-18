@@ -606,25 +606,21 @@ public class CustomerReadRepository {
     return jdbcClient
         .sql(
             """
-            WITH RECURSIVE matched AS MATERIALIZED (
-                SELECT count(*) FILTER (
-                           WHERE c.archived = :archived AND l.merged_customer_id IS NULL
-                       ) AS direct_total,
-                       array_agg(l.primary_customer_id) FILTER (
-                           WHERE l.office_id = :officeId
-                       ) AS parent_ids
+            WITH RECURSIVE member_up(node) AS (
+                SELECT l.primary_customer_id
                 FROM customer_exact_search_row c
-                LEFT JOIN customer_merge_log l
+                JOIN customer_merge_log l
                   ON l.merged_customer_id = c.id AND l.merged_office_id = c.office_id
-                WHERE c.office_id = :officeId AND %s
-            ), member_up(node) AS (
-                SELECT unnest(m.parent_ids) FROM matched m
+                 AND l.office_id = :officeId
+                WHERE c.office_id = :officeId AND c.merged_member AND %s
                 UNION
                 SELECT l.primary_customer_id
                 FROM member_up u
                 JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId
             )
-            SELECT (SELECT m.direct_total FROM matched m)
+            SELECT (SELECT count(*) FROM customer_exact_search_row c
+                    WHERE c.office_id = :officeId AND c.archived = :archived
+                      AND NOT c.merged_member AND %s)
                  + (SELECT count(*) FROM (%s) roots
                     CROSS JOIN LATERAL (
                         SELECT 1 FROM customer_exact_search_row c
@@ -634,6 +630,7 @@ public class CustomerReadRepository {
                     ) matching_root)
             """
                 .formatted(
+                    matches.formatted("c"),
                     matches.formatted("c"),
                     mergedMemberRoots(filter, params),
                     matches.formatted("c")))

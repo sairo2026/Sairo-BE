@@ -103,6 +103,26 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM customer_exact_search_row WHERE id = ?", Long.class, direct))
         .isZero();
+
+    long replacement = insertCustomer(office, manager, "다른 병합 원본");
+    jdbcTemplate.update(
+        "UPDATE customer_merge_log SET merged_customer_id = ? WHERE merged_customer_id = ?",
+        replacement,
+        member);
+    assertThat(repository.countList(other.office().getId(), archived)).isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT merged_member FROM customer_exact_search_row WHERE id = ?",
+                Boolean.class,
+                replacement))
+        .isTrue();
+    jdbcTemplate.update("DELETE FROM customer_merge_log WHERE merged_customer_id = ?", replacement);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT merged_member FROM customer_exact_search_row WHERE id = ?",
+                Boolean.class,
+                replacement))
+        .isFalse();
   }
 
   @Test

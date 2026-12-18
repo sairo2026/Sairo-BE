@@ -253,6 +253,13 @@ echo "SQL_PASS V52 shared readback and no billing side effects"
 
 role_relation_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
+v112_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '112'")
+if [[ "$v112_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v112.sql") == t ]]
+    migrator < "$workdir/rollback-v112.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_customer_exact_merged_scope') IS NULL") == t ]]
+fi
 v111_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '111'")
 if [[ "$v111_installed" == 1 ]]; then
@@ -518,6 +525,12 @@ if [[ "$v111_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v111.sql") == t ]]
     echo "ROLLBACK_PASS V111 고객 보조 연락처 색인 재구성"
 fi
+if [[ "$v112_installed" == 1 ]]; then
+    v112_sql="$workdir/../../src/main/resources/db/migration/V112__separate_customer_exact_merge_members.sql"
+    { echo 'BEGIN;'; cat "$v112_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v112.sql") == t ]]
+    echo "ROLLBACK_PASS V112 고객 병합 검색 표식과 색인 재구성"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -546,5 +559,11 @@ if [[ "$v109_installed" == 1 ]]; then
 fi
 if [[ "$v110_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v110.sql") == t ]]
+fi
+if [[ "$v111_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v111.sql") == t ]]
+fi
+if [[ "$v112_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v112.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"
