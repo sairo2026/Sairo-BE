@@ -295,7 +295,11 @@ SQL
       fi
     fi
     verify
-    migrator -v covered="${COVERED_THROUGH}" < "${workdir}/mark-split.sql"
+    migrator -v covered="${max_version}" < "${workdir}/mark-split.sql"
+    if [ "$(migrator -c "SELECT obj_description('public.flyway_schema_history'::regclass, 'pg_class')")" != "sairo-split-grants-through=${max_version}" ]; then
+      echo "[split] Flyway advanced while applying the grants; reapply the reviewed grant scripts" >&2
+      exit 1
+    fi
     echo "[split] grants applied through V${max_version}"
     ;;
   verify)
