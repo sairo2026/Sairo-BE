@@ -31,6 +31,7 @@ LAST_GOOD_FILE="${COMPOSE_DIR}/last-good-tag"
 VERIFIED_GOOD_FILE="${COMPOSE_DIR}/last-good-verified"
 API_DISABLED_FILE="${COMPOSE_DIR}/api-deploy-disabled"
 RUNTIME_SCHEMA_FLOOR_FILE="${COMPOSE_DIR}/minimum-runtime-schema"
+PENDING_SPLIT_SCHEMA_FILE="${COMPOSE_DIR}/pending-split-schema"
 TERMS_NOTICE_GUARD_FROM=93
 
 # Purchase consent rule guard. The purchase terms 1.1 revision is in force from
@@ -116,6 +117,11 @@ if [[ ! "${SPLIT_OVERLAP_MIN_AVAILABLE_MB}" =~ ^[0-9]+$ ]] \
 fi
 
 mkdir -p "${ENV_DIR}"
+exec {deploy_lock_fd}>"${COMPOSE_DIR}/.sairo-deploy.lock"
+if ! flock -n "${deploy_lock_fd}"; then
+  echo "[deploy] another deployment is already running" >&2
+  exit 1
+fi
 chmod 700 "${ENV_DIR}"
 if [[ -L "${PUBLIC_ADDRESS_DIR}" ]]; then
   echo "[deploy] public address catalog directory must not be a symbolic link" >&2
@@ -953,6 +959,12 @@ SQL
       done <<<"${running}"
     done
   fi
+  if [ "${planned}" -ge 115 ] && [ "${current}" -lt "${planned}" ] &&
+      [ "${RESUME_V115_GRANTS:-false}" = "false" ]; then
+    pending="$(mktemp "${PENDING_SPLIT_SCHEMA_FILE}.XXXXXX")" || return 1
+    printf '%s %s %s\n' "${current}" "${planned}" "${IMAGE_TAG}" > "${pending}" &&
+      mv -f "${pending}" "${PENDING_SPLIT_SCHEMA_FILE}" || return 1
+  fi
   pending="$(mktemp "${RUNTIME_SCHEMA_FLOOR_FILE}.XXXXXX")" || return 1
   printf '%s\n' "${planned}" > "${pending}" && mv -f "${pending}" "${RUNTIME_SCHEMA_FLOOR_FILE}"
 }
@@ -995,8 +1007,9 @@ SQL
 DB_SPLIT_COVERAGE_SQL=$(cat <<'SQL'
 SELECT COALESCE(substring(obj_description('public.flyway_schema_history'::regclass, 'pg_class')
          FROM '^sairo-split-grants-through=([0-9]+)$')::int, -1)
-   >= (SELECT COALESCE(max(version::int), 0) FROM public.flyway_schema_history
-       WHERE success AND version ~ '^[0-9]+$');
+   = (SELECT COALESCE(max(version::int), 0) FROM public.flyway_schema_history
+      WHERE success AND version ~ '^[0-9]+$')
+   AND NOT EXISTS (SELECT FROM public.flyway_schema_history WHERE NOT success);
 SQL
 )
 
@@ -1025,16 +1038,36 @@ apply_reviewed_split_grants() (
 )
 
 db_split_can_resume_v115() {
-  local result
+  local result target floor starting=-1 minimum=115 recorded_target recorded_tag extra
   [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" = "1" ] || return 1
-  [ "$(runtime_schema_through "${IMAGE_TAG}")" = "115" ] || return 1
-  [ -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ] && [ "$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" = "115" ] || return 1
-  result="$(db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<'SQL'
-SELECT (SELECT max(version::int) FROM public.flyway_schema_history
-          WHERE success AND version ~ '^[0-9]+$') = 115
-   AND coalesce(substring(obj_description('public.flyway_schema_history'::regclass, 'pg_class')
-         FROM '^sairo-split-grants-through=([0-9]+)$')::int, -1) BETWEEN 52 AND 114
-   AND to_regclass('public.customer_exact_phone_pair') IS NOT NULL;
+  target="$(runtime_schema_through "${IMAGE_TAG}")" || return 1
+  [[ "${target}" =~ ^11[56]$ ]] || return 1
+  [ -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ] || return 1
+  floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" || return 1
+  [[ "${floor}" =~ ^11[56]$ ]] || return 1
+  [ "${floor}" -le "${target}" ] || return 1
+  if [ -e "${PENDING_SPLIT_SCHEMA_FILE}" ]; then
+    read -r starting recorded_target recorded_tag extra < "${PENDING_SPLIT_SCHEMA_FILE}" || return 1
+    [[ "${starting}" =~ ^[1-9][0-9]{1,3}$ ]] || return 1
+    [ "${starting}" -ge 52 ] && [ "${starting}" -lt "${target}" ] || return 1
+    [ "${recorded_target}" = "${target}" ] && [ "${recorded_tag}" = "${IMAGE_TAG}" ] &&
+      [ -z "${extra:-}" ] || return 1
+    minimum=$((starting + 1))
+  fi
+  result="$(db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<SQL
+WITH applied AS (
+  SELECT max(version::int) AS version FROM public.flyway_schema_history
+  WHERE success AND version ~ '^[0-9]+$'
+), coverage AS (
+  SELECT coalesce(substring(obj_description('public.flyway_schema_history'::regclass, 'pg_class')
+         FROM '^sairo-split-grants-through=([0-9]+)$')::int, -1) AS version
+)
+SELECT applied.version BETWEEN ${minimum} AND ${target}
+   AND coverage.version BETWEEN 52 AND applied.version - 1
+   AND (${starting} < 0 OR coverage.version = ${starting})
+   AND NOT EXISTS (SELECT FROM public.flyway_schema_history WHERE NOT success)
+   AND (applied.version < 115 OR to_regclass('public.customer_exact_phone_pair') IS NOT NULL)
+FROM applied CROSS JOIN coverage;
 SQL
   )" || return 1
   [ "${result}" = "t" ]
@@ -1748,6 +1781,7 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
       exit 1
     fi
   fi
+  rm -f -- "${PENDING_SPLIT_SCHEMA_FILE}" || exit 1
   unset DB_MEMBER_PASSWORD DB_OPERATOR_PASSWORD SPLIT_MIGRATOR_PASSWORD
 fi
 
