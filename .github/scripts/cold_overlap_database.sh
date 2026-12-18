@@ -55,7 +55,8 @@ WITH business_tables AS (
   FROM pg_class
   WHERE relnamespace = 'public'::regnamespace
     AND relname IN ('customer', 'customer_exact_search_row', 'customer_exact_phone_pair', 'property',
-                    'property_exact_search_row', 'contract', 'visit_coordination')
+                    'property_exact_search_row', 'contract', 'visit_coordination',
+                    'visit_schedule_item', 'visit_request', 'task', 'notification')
 ),
 business_relations AS (
   SELECT oid FROM business_tables
