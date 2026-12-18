@@ -216,7 +216,7 @@ customer_layout > "$PUBLISH/customer-layout.txt" 2>&1
 
 finish_v115_backfill() {
   local database="$1" status
-  psql -X -v ON_ERROR_STOP=1 -d "$database" -f "$HEAD_DIR/deploy/db-runtime/backfill-v115.sql" || return 1
+  psql -X -v ON_ERROR_STOP=1 -d "$database" -c '\timing on' -f "$HEAD_DIR/deploy/db-runtime/backfill-v115.sql" || return 1
   status="$(psql -X -At -v ON_ERROR_STOP=1 -d "$database" -c \
     'SELECT NOT EXISTS (SELECT FROM public.customer_exact_search_row WHERE phone_pair_keys IS NULL)')" || return 1
   [[ "$status" == t ]]
@@ -304,12 +304,12 @@ probe_new_migrations() {
       printf '적용 %s\n' "$migration"
       {
         printf '\\timing on\n'
-        if [[ "$migration" == */V115__index_customer_exact_phone_pairs.sql ]]; then
+        if [[ "$migration" == V115__index_customer_exact_phone_pairs.sql ]]; then
           printf "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';\n"
         fi
         cat "$head_dir/$migration"
       } | psql -X -v ON_ERROR_STOP=1 -1 -d sairo_migration_probe -f - || exit 1
-      if [[ "$migration" == */V115__index_customer_exact_phone_pairs.sql ]]; then
+      if [[ "$migration" == V115__index_customer_exact_phone_pairs.sql ]]; then
         printf '적용 V115 운영 분리 백필 및 검증\n'
         finish_v115_backfill sairo_migration_probe || exit 1
       fi
@@ -339,7 +339,7 @@ probe_new_migrations() {
       psql -X -At -d sairo_migration_probe -c "SELECT '- WAL 생성: ' || pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), '$lsn'))"
       psql -X -At -d sairo_migration_probe -c "SELECT '- 적용 후 customer 크기 ' || pg_size_pretty(pg_total_relation_size('public.customer')) || ', 관계 없음 ' || count(*) FILTER (WHERE NOT has_role_relation) || '행' FROM public.customer"
       printf '\n## 문장별 소요\n\n```\n'
-      grep -E '^(적용 |Time:|ALTER|UPDATE|CREATE|REVOKE|ANALYZE|COMMENT)' "$RUNNER_TEMP/migration-probe.log"
+      grep -E '^(적용 |Time:|ALTER|UPDATE|CREATE|REVOKE|ANALYZE|COMMENT|DO$|VACUUM$)' "$RUNNER_TEMP/migration-probe.log"
       printf '```\n'
     } >> "$out"
   else
