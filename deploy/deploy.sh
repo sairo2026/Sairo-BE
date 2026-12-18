@@ -1040,7 +1040,7 @@ SQL
   [ "${result}" = "t" ]
 }
 
-db_split_role_preflight() {
+db_split_preflight() {
   local result
   echo "[deploy] checking the database prerequisites of the separated runtimes"
   if ! timeout -k 5s 300s docker pull -q "${DB_CHECK_IMAGE}" >/dev/null 2>&1; then
@@ -1714,7 +1714,7 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
     echo "[deploy] refusing ${IMAGE_TAG} before migration, current api container untouched" >&2
     exit 1
   fi
-  if ! db_split_role_preflight; then
+  if ! db_split_preflight; then
     echo "[deploy] database prerequisites of the separated runtimes failed before migration, current api container untouched" >&2
     exit 1
   fi
