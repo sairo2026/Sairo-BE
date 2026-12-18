@@ -274,14 +274,16 @@ role_relation_migration=$(migrator -c "
 v116_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '116'")
 if [[ "$v116_installed" == 1 ]]; then
-    v116_sql="$workdir/../../src/main/resources/db/migration/V116__index_customer_exact_visible_names.sql"
+    v116_sql="$workdir/../../src/main/resources/db/migration/V116__cover_customer_exact_names_and_open_tasks.sql"
     [[ $(migrator < "$workdir/verify-v116.sql") == t ]]
-    migrator -c 'DROP INDEX public.ix_customer_exact_visible_name_trgm'
+    migrator -c 'DROP INDEX public.ix_customer_exact_visible_name_trgm, public.ix_task_todo_office_due_cover'
     if { echo 'BEGIN;'; cat "$v116_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
         echo "V116 오류가 포함된 마이그레이션이 성공했습니다" >&2
         exit 1
     fi
     [[ $(migrator < "$workdir/verify-v116.sql") == f ]]
+    [[ $(migrator -c "SELECT to_regclass('public.ix_customer_exact_visible_name_trgm') IS NULL
+        AND to_regclass('public.ix_task_todo_office_due_cover') IS NULL") == t ]]
 fi
 
 v115_installed=$(migrator -c "
