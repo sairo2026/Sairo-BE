@@ -251,9 +251,27 @@ finish_v115_backfill() {
   [[ "$status" == t ]]
 }
 
-build_v116_name_index() {
+has_v116() {
+  compgen -G "$HEAD_DIR/src/main/resources/db/migration/V116__*.sql" > /dev/null ||
+    [[ -f "$HEAD_DIR/deploy/db-runtime/build-v116.sql" ]]
+}
+
+verify_staged_indexes() {
+  local database="$1" version="$2" status
+  status="$(psql -X -Atq -v ON_ERROR_STOP=1 -d "$database" \
+    -f "$HEAD_DIR/deploy/db-runtime/verify-v${version}.sql")" || return 1
+  if [[ "$status" != t ]]; then
+    printf '필수 V%s 색인 구조 또는 유효성 검증 실패: %s\n' "$version" "$database" >&2
+    return 1
+  fi
+  printf 'V%s_index_verification|%s|%s\n' "$version" "$database" "$status"
+}
+
+build_v116_indexes() {
   local database="$1"
-  psql -X -v ON_ERROR_STOP=1 -d "$database" -c '\timing on' -f "$HEAD_DIR/deploy/db-runtime/build-v116.sql"
+  psql -X -v ON_ERROR_STOP=1 -d "$database" -c '\timing on' \
+    -f "$HEAD_DIR/deploy/db-runtime/build-v116.sql" || return 1
+  verify_staged_indexes "$database" 116
 }
 
 finish_staged_search_projections() {
@@ -303,12 +321,11 @@ prepare_candidate_template() {
   fi
   if [[ -f "$HEAD_DIR/deploy/db-runtime/build-v114.sql" ]]; then
     psql -X -v ON_ERROR_STOP=1 -d "$database" -c '\timing on' -f "$HEAD_DIR/deploy/db-runtime/build-v114.sql" || return 1
-    psql -X -v ON_ERROR_STOP=1 -d "$database" -f "$HEAD_DIR/deploy/db-runtime/verify-v114.sql" || return 1
+    verify_staged_indexes "$database" 114 || return 1
   fi
   finish_v115_backfill "$database" || return 1
-  if [[ -f "$HEAD_DIR/src/main/resources/db/migration/V116__index_customer_exact_visible_names.sql" ]]; then
-    build_v116_name_index "$database" || return 1
-    psql -X -v ON_ERROR_STOP=1 -d "$database" -f "$HEAD_DIR/deploy/db-runtime/verify-v116.sql" || return 1
+  if has_v116; then
+    build_v116_indexes "$database" || return 1
   fi
   if [[ "${VACUUM_TEMPLATE:-true}" == true ]]; then
     psql -X -v ON_ERROR_STOP=1 -d "$database" -c 'VACUUM (ANALYZE)' || return 1
@@ -402,7 +419,7 @@ probe_new_migrations() {
               "$migration" == V111__index_customer_secondary_contact_match.sql ||
               "$migration" == V114__index_visible_customer_other_role_search.sql ||
               "$migration" == V115__index_customer_exact_phone_pairs.sql ||
-              "$migration" == V116__index_customer_exact_visible_names.sql ]]; then
+              "$migration" == V116__*.sql ]]; then
           printf "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';\n"
         fi
         cat "$head_dir/$migration"
@@ -426,9 +443,9 @@ probe_new_migrations() {
       finish_v115_backfill sairo_migration_probe || exit 1
       printf 'V115-backfill-and-verification,%s,%s\n' "$stage_start" "$(( $(date +%s%3N) - stage_start ))" >> "$sample_dir/stages.csv"
     fi
-    if [[ -f "$head_dir/V116__index_customer_exact_visible_names.sql" ]]; then
+    if has_v116; then
       stage_start="$(date +%s%3N)"
-      build_v116_name_index sairo_migration_probe || exit 1
+      build_v116_indexes sairo_migration_probe || exit 1
       printf 'V116-concurrent-index-build,%s,%s\n' "$stage_start" "$(( $(date +%s%3N) - stage_start ))" >> "$sample_dir/stages.csv"
     fi
   ) > "$RUNNER_TEMP/migration-probe.log" 2>&1; then
@@ -588,6 +605,9 @@ for variant in "${ORDER[@]}"; do
   result="$PUBLISH/${index}-${variant}"
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
+  if [[ "$dir" == "$HEAD_DIR" ]] && has_v116; then
+    verify_staged_indexes "$trial_database" 116 > "$result/v116-index-verification.txt" || exit 1
+  fi
   export PERF_RESULT_DIR="$result"
   export PERF_CUSTOMER_SLICE=false
   export PERF_CUSTOMER_POST_READ=false
