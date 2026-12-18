@@ -651,6 +651,9 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     assertThat(otherExpected).containsExactlyInAnyOrder(root, direct);
     assertThat(repository.countList(office, otherPair)).isEqualTo(otherExpected.size());
     assertThat(repository.countList(other.office().getId(), otherPair)).isEqualTo(1);
+    assertThat(repository.countListBounded(office, otherPair, 0)).isEqualTo(1);
+    assertThat(repository.countListBounded(office, otherPair, 10)).isEqualTo(otherExpected.size());
+    assertThat(repository.countListBounded(other.office().getId(), otherPair, 10)).isEqualTo(1);
     var largeOther = new CustomerReadRepository(jdbcClient, 100, 0, -1, 2_000);
     assertThat(largeOther.countList(office, otherPair)).isEqualTo(otherExpected.size());
     assertThat(largeOther.countList(other.office().getId(), otherPair)).isEqualTo(1);
@@ -687,6 +690,9 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
         .containsExactlyInAnyOrder(direct, primaryPhoneOnly, secondaryPhoneOnly);
     assertThat(largeOther.countList(office, otherPair)).isEqualTo(3);
     assertThat(largeOther.countList(other.office().getId(), otherPair)).isEqualTo(1);
+    assertThat(largeOther.countListBounded(office, otherPair, 1)).isEqualTo(2);
+    assertThat(largeOther.countListBounded(office, otherPair, 10)).isEqualTo(3);
+    assertThat(largeOther.countListBounded(other.office().getId(), otherPair, 10)).isEqualTo(1);
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM customer_exact_phone_pair WHERE customer_id = ?",
