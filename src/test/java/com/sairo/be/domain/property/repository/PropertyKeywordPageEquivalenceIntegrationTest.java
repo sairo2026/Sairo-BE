@@ -37,9 +37,7 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
         owner.membership().getId());
     long linked = createProperty(cookie, "관계로 일치", category);
     long customer = insertCustomer(office, owner.membership().getId(), "대상 연락처");
-    long otherContact = insertCustomer(office, owner.membership().getId(), "대상 연락처 두 번째");
     linkOwnerOccupant(office, linked, customer, "OWNER", "2024-01-01");
-    linkOwnerOccupant(office, linked, otherContact, "OCCUPANT", "2024-01-01");
     jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", customer);
     jdbcTemplate.update(
         "UPDATE property_owner_occupant SET end_date = DATE '2024-01-02' WHERE property_id = ?",
@@ -61,6 +59,10 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
     assertThat(repository.countList(other.office().getId(), allActive)).isEqualTo(1);
     assertThat(repository.countList(office, active))
         .isEqualTo(repository.findKeywordPage(office, active, 1, 0).total());
+
+    long otherContact = insertCustomer(office, owner.membership().getId(), "대상 연락처 두 번째");
+    linkOwnerOccupant(office, linked, otherContact, "OCCUPANT", "2024-01-01");
+    assertThat(repository.countList(office, active)).isEqualTo(10005);
 
     List<Long> changed =
         jdbcTemplate.queryForList(
