@@ -4,21 +4,13 @@
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '10min';
 
--- 관계가 있는 고객이 대부분이라 기존 행은 열 추가 기본값 true로 두고(행을 다시 쓰지 않음), 관계가 없는
--- 고객만 false로 고친 뒤 새 행의 기본값을 false로 바꾼다. 표 전체를 다시 쓰면 죽은 행과 가시성 지도
--- 초기화로 배포 직후 모든 고객 조회가 느려진다.
+-- 기본값으로 열을 추가하고 같은 트랜잭션에 신규 관계를 추적하는 트리거를 설치한다.
+-- 운영 전환에서는 기존 관계 백필과 색인 생성을 별도 단계에서 완료한다.
 ALTER TABLE public.customer
-    ADD COLUMN has_role_relation boolean NOT NULL DEFAULT true;
+    ADD COLUMN has_role_relation boolean NOT NULL DEFAULT false;
 
 COMMENT ON COLUMN public.customer.has_role_relation IS
     '희망조건 또는 소유·점유 관계 존재 여부. 관계 표 트리거가 유지한다';
-
-UPDATE public.customer c
-SET has_role_relation = false
-WHERE NOT EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id)
-  AND NOT EXISTS (SELECT FROM public.property_owner_occupant o WHERE o.customer_id = c.id);
-
-ALTER TABLE public.customer ALTER COLUMN has_role_relation SET DEFAULT false;
 
 -- 같은 고객의 관계를 두 트랜잭션이 동시에 바꿔도 값이 어긋나지 않도록 고객 행을 먼저 잠그고,
 -- 잠금을 얻은 뒤의 다음 문장에서 관계를 다시 센다.
@@ -68,8 +60,19 @@ CREATE TRIGGER property_owner_occupant_role_relation
 AFTER INSERT OR DELETE OR UPDATE OF customer_id ON public.property_owner_occupant
 FOR EACH ROW EXECUTE FUNCTION public.sairo_customer_role_relation_changed();
 
-CREATE INDEX ix_customer_without_role_relation
-    ON public.customer (office_id, updated_at DESC, id DESC)
-    WHERE NOT has_role_relation AND deleted_at IS NULL;
+DO $$
+BEGIN
+    IF current_setting('sairo.defer_customer_phone_pair_backfill', true) IS DISTINCT FROM 'on' THEN
+        UPDATE public.customer c
+        SET has_role_relation = true
+        WHERE EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id)
+           OR EXISTS (SELECT FROM public.property_owner_occupant o WHERE o.customer_id = c.id);
 
-ANALYZE public.customer;
+        CREATE INDEX ix_customer_without_role_relation
+            ON public.customer (office_id, updated_at DESC, id DESC)
+            WHERE NOT has_role_relation AND deleted_at IS NULL;
+
+        ANALYZE public.customer;
+    END IF;
+END;
+$$;
