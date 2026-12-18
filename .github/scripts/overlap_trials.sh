@@ -390,14 +390,6 @@ if [[ -f "$HEAD_DIR/src/main/resources/db/migration/V115__index_customer_exact_p
   }
   candidate_template=sairo_candidate_template
 fi
-for i in "${!ORDER[@]}"; do
-  template=sairo
-  case "${ORDER[$i]}" in
-    b | d | h | i | n | x) template="$candidate_template" ;;
-  esac
-  psql -X -v ON_ERROR_STOP=1 -d postgres \
-    -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE $template" || exit 1
-done
 
 index=0
 for variant in "${ORDER[@]}"; do
@@ -427,6 +419,13 @@ for variant in "${ORDER[@]}"; do
   if [[ "$variant" == "c" || "$variant" == "d" ]]; then
     export PERF_IMPORT_RECORDER=true
   fi
+  template=sairo
+  if [[ "$dir" == "$HEAD_DIR" ]]; then
+    template="$candidate_template"
+  fi
+  trial_database="sairo_trial_${index}"
+  psql -X -v ON_ERROR_STOP=1 -d postgres \
+    -c "CREATE DATABASE $trial_database TEMPLATE $template" || exit 1
   result="$PUBLISH/${index}-${variant}"
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
@@ -545,6 +544,9 @@ SQL
   fi
   psql -X -d postgres -c "SELECT pg_size_pretty(pg_database_size('sairo_trial_${index}'))" > "$result/dbsize.txt" || true
   if (( code != 0 )) || [[ ! -s "$result/mixed-http-timeline.csv" ]]; then
+    status=1
+  fi
+  if ! psql -X -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE $trial_database WITH (FORCE)"; then
     status=1
   fi
 done
