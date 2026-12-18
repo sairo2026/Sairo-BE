@@ -17,10 +17,10 @@ apply_split_grants() (
           rm -rf -- "$grants_dir"' EXIT
     image_container=$(docker create --network none "$SAIRO_DB_SMOKE_GRANTS_IMAGE")
     docker cp "$image_container:/app/runtime-grants/." "$grants_dir/"
-    for resource in split-apply.sh verify-v111.sql verify-v112.sql apply-v113.sql verify-v113.sql; do
+    for resource in split-apply.sh verify-v111.sql verify-v112.sql apply-v113.sql verify-v113.sql verify-v114.sql; do
         cmp "$workdir/$resource" "$grants_dir/$resource"
     done
-    echo "V113 이전 API 이미지에 포함된 런타임 권한 파일 확인"
+    echo "V114 이전 API 이미지에 포함된 런타임 권한 파일 확인"
 '''.lstrip())
 smoke = replace_once(smoke, 'bash "$workdir/split-apply.sh" apply',
                      'bash "$grants_dir/split-apply.sh" apply')
@@ -68,10 +68,20 @@ reject_migration "V113__count_active_properties_by_office.sql" 'function "sairo_
     AND NOT EXISTS (SELECT FROM public.flyway_schema_history WHERE version = '113' OR NOT success)
     AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgname = 'property_active_count_sync')") == t ]]
 migrator -c "DROP FUNCTION public.sairo_property_active_count_sync()"
-"${compose[@]}" run --rm --no-deps -T migrate
+"${compose[@]}" run --rm --no-deps -T -e SPRING_FLYWAY_TARGET=113 migrate
 [[ $(migrator -c "SELECT count(*) FROM public.flyway_schema_history WHERE version = '113' AND success") == 1 ]]
+
+migrator -c "CREATE TABLE public.ix_customer_active_without_role_search (failure_probe integer)"
+reject_migration "V114__index_visible_customer_other_role_search.sql" 'relation "ix_customer_active_without_role_search" already exists'
+[[ $(migrator -c "SELECT NOT EXISTS (
+    SELECT FROM public.flyway_schema_history WHERE version = '114' OR NOT success)
+    AND (SELECT relkind = 'r' FROM pg_catalog.pg_class
+    WHERE oid = 'public.ix_customer_active_without_role_search'::regclass)") == t ]]
+migrator -c "DROP TABLE public.ix_customer_active_without_role_search"
+"${compose[@]}" run --rm --no-deps -T migrate
+[[ $(migrator < "$workdir/verify-v114.sql") == t ]]
 SAIRO_DB_SMOKE_IMAGE="${SAIRO_DB_SMOKE_RUNTIME_IMAGE:?}" \
     "${compose[@]}" run --rm --no-deps -T migrate
-echo "V111~V113 실패 트랜잭션 원복, 재적용 및 이전 API 이미지의 Flyway 검증 통과"
+echo "V111~V114 실패 트랜잭션 원복, 재적용 및 이전 API 이미지의 Flyway 검증 통과"
 '''.lstrip())
 Path(sys.argv[1]).write_text(smoke, encoding="utf-8", newline="\n")
