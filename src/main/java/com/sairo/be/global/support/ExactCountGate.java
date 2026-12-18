@@ -2,6 +2,7 @@ package com.sairo.be.global.support;
 
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.TraceIds;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
@@ -13,6 +14,10 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import jdk.jfr.Event;
+import jdk.jfr.Name;
+import jdk.jfr.StackTrace;
+import jdk.jfr.Timespan;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -31,6 +36,29 @@ public class ExactCountGate {
   record Cached(Counted counted, long expiresAt) {}
 
   record Lane(String scope, long officeId) {}
+
+  @Name("agency.sairo.ExactCountStages")
+  @StackTrace(false)
+  static final class ExactCountStages extends Event {
+    String scope;
+    long officeId;
+    String traceId;
+    boolean follower;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long officeWait;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long globalWait;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long permitWait;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long compute;
+
+    boolean complete;
+  }
 
   private static final long RETRY_AFTER_SECONDS = 5;
   private static final long CANCELED_RETRY_AFTER_SECONDS = 60;
@@ -108,7 +136,15 @@ public class ExactCountGate {
     CompletableFuture<Counted> mine = new CompletableFuture<>();
     CompletableFuture<Counted> running = inflight.putIfAbsent(key, mine);
     if (running != null) {
-      return follow(running);
+      var event = startTiming(key);
+      event.follower = true;
+      try {
+        Counted value = follow(running);
+        event.complete = true;
+        return value;
+      } finally {
+        event.commit();
+      }
     }
     try {
       return lead(key, mine, compute);
@@ -126,18 +162,27 @@ public class ExactCountGate {
     Semaphore lane =
         lanes.computeIfAbsent(
             new Lane(key.scope(), key.officeId()), ignored -> new Semaphore(1, true));
-    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
+    var event = startTiming(key);
+    long started = System.nanoTime();
+    long deadline = started + TimeUnit.MILLISECONDS.toNanos(waitMillis);
     try {
       if (!lane.tryAcquire(waitMillis, TimeUnit.MILLISECONDS)) {
         throw reject(mine);
       }
       try {
-        long remaining = Math.max(0, deadline - System.nanoTime());
+        long officeAcquired = System.nanoTime();
+        event.officeWait = officeAcquired - started;
+        long remaining = Math.max(0, deadline - officeAcquired);
         if (!permits.tryAcquire(remaining, TimeUnit.NANOSECONDS)) {
           throw reject(mine);
         }
         try {
+          long computationStarted = System.nanoTime();
+          event.permitWait = computationStarted - started;
+          event.globalWait = computationStarted - officeAcquired;
           Counted value = new Counted(compute.getAsLong(), wallClock.get());
+          event.compute = System.nanoTime() - computationStarted;
+          event.complete = true;
           remember(key, value);
           mine.complete(value);
           return value;
@@ -159,7 +204,18 @@ public class ExactCountGate {
       }
       mine.completeExceptionally(e);
       throw e;
+    } finally {
+      event.commit();
     }
+  }
+
+  private static ExactCountStages startTiming(Key key) {
+    var event = new ExactCountStages();
+    event.scope = key.scope();
+    event.officeId = key.officeId();
+    event.traceId = org.slf4j.MDC.get(TraceIds.MDC_KEY);
+    event.begin();
+    return event;
   }
 
   private void rejectRecentlyCanceled(Key key) {

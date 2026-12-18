@@ -59,7 +59,9 @@ public class SqlRecordingConfiguration {
                 return wrapConnection((Connection) invoke(target, method, args));
               } finally {
                 if (timing != null) {
-                  timing.connectionAcquire.record(System.nanoTime() - started);
+                  long elapsed = System.nanoTime() - started;
+                  timing.connectionAcquire.record(elapsed);
+                  SqlRecorder.recordTrace("acquire", elapsed);
                 }
               }
             });

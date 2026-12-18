@@ -2,6 +2,10 @@
 set -uo pipefail
 
 IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
+focus_diagnostic=false
+if [[ "$TRIAL_ORDER" == b && "$DIAGNOSTICS" == true ]]; then
+  focus_diagnostic=true
+fi
 has_base=0
 has_head=0
 for variant in "${ORDER[@]}"; do
@@ -11,7 +15,7 @@ for variant in "${ORDER[@]}"; do
     *) printf '지원하지 않는 시도: %s\n' "$variant" >&2; exit 1 ;;
   esac
 done
-if (( ! has_base || ! has_head )); then
+if [[ "$focus_diagnostic" != true ]] && (( ! has_base || ! has_head )); then
   printf '시도 순서에 기준 제품과 후보 제품이 모두 있어야 한다: %s\n' "$TRIAL_ORDER" >&2
   exit 1
 fi
@@ -55,7 +59,7 @@ psql -X -v ON_ERROR_STOP=1 -d sairo -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_s
 
 if [[ "$DIAGNOSTICS" == "true" ]]; then
   psql -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
-ALTER SYSTEM SET auto_explain.log_min_duration = '100ms';
+ALTER SYSTEM SET auto_explain.log_min_duration = '250ms';
 ALTER SYSTEM SET auto_explain.log_analyze = on;
 ALTER SYSTEM SET auto_explain.log_buffers = on;
 ALTER SYSTEM SET auto_explain.log_timing = on;
@@ -88,7 +92,8 @@ if [[ "$PERF_ENFORCE" == true ]]; then
   export PERF_HIKARI_MIN_IDLE=5
 fi
 unset PERF_COLD_RESET_SCRIPT
-if [[ "$PERF_ENFORCE" == "true" && "$DIAGNOSTICS" == "false" &&
+if [[ "$PERF_ENFORCE" == "true" &&
+      ( "$DIAGNOSTICS" == "false" || "$focus_diagnostic" == true ) &&
       "$PRODUCTION_DB_SETTINGS" == "rds-20261217" && "$CPU_CAP_PERCENT" == "200" ]]; then
   export PERF_COLD_RESET_SCRIPT="$HEAD_DIR/.github/scripts/cold_overlap_database.sh"
 fi
@@ -102,7 +107,9 @@ if [[ "${PERF_PHASE_COVERAGE:-false}" == "true" ]]; then
   fi
   printf '반입 구간별 독립 경로 표본 보강\n' >> "$PUBLISH/environment.txt"
 fi
-if [[ "$PERF_ENFORCE" == "true" ]]; then
+if [[ "$focus_diagnostic" == true ]]; then
+  printf '단일 후보 단계 계측이며 출시 성능 증거에서 제외합니다.\n' | tee -a "$PUBLISH/environment.txt" "$GITHUB_STEP_SUMMARY"
+elif [[ "$PERF_ENFORCE" == "true" ]]; then
   printf 'Mode: release SLO verification. A failed control or endpoint target fails the run.\n' >> "$GITHUB_STEP_SUMMARY"
 else
   printf 'Mode: diagnostic measurement. Consult each trial report for failed controls and service targets.\n' >> "$GITHUB_STEP_SUMMARY"
@@ -415,6 +422,10 @@ SQL
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     psql -X -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pageinspect' > /dev/null
     (
+      if [[ -n "${PERF_COLD_RESET_SCRIPT:-}" ]]; then
+        # Reading the GIN metapage before the first business requests would warm the database.
+        while [[ ! -s "$result/pgss-pre-import.csv" ]]; do sleep 1; done
+      fi
       while true; do
         psql -X -At -F, -d "sairo_trial_${index}" -c "
           SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint,
@@ -475,7 +486,9 @@ SQL
       stages="$result/mixed-import-partial-stages.csv"
     fi
     if [[ -s "$result/profile.jfr" ]] && [[ -s "$stages" ]]; then
-      if python3 "$HEAD_DIR/.github/scripts/jfr_hot.py" "$result/profile.jfr" "$stages" > "$result/jfr-hot.txt" 2>&1; then
+      if jfr print --json --events agency.sairo.PreviewStages,agency.sairo.ExactCountStages,agency.sairo.JdbcTrace \
+           "$result/profile.jfr" > "$result/request-stages.json" &&
+         python3 "$HEAD_DIR/.github/scripts/jfr_hot.py" "$result/profile.jfr" "$stages" > "$result/jfr-hot.txt" 2>&1; then
         rm -f "$result/profile.jfr"
       else
         status=1
@@ -487,6 +500,43 @@ SQL
     status=1
   fi
 done
+
+if [[ "$focus_diagnostic" == true ]]; then
+  python3 - "$PUBLISH/1-b" "$PERF_MIXED_PREVIEW_OFFICES" <<'PYTHON' || status=1
+import csv
+import json
+import re
+import sys
+from pathlib import Path
+
+trial = Path(sys.argv[1])
+events = json.loads((trial / "request-stages.json").read_text(encoding="utf-8"))["recording"]["events"]
+assert {"agency.sairo.PreviewStages", "agency.sairo.ExactCountStages", "agency.sairo.JdbcTrace"} <= {
+    event["type"] for event in events
+}
+previews = [event["values"] for event in events if event["type"] == "agency.sairo.PreviewStages"]
+with (trial / "mixed-import-steps.csv").open(encoding="utf-8", newline="") as stream:
+    steps = list(csv.DictReader(stream))
+requests = [row for row in steps if row["step"] == "preview"]
+assert len(requests) == 2 + int(sys.argv[2]), requests
+for request in requests:
+    batch_id = int(re.search(r"/import-batches/([0-9]+)/preview(?:[?].*)?$", request["path"]).group(1))
+    matches = [event for event in previews if event["batchId"] == batch_id]
+    assert matches, request
+    if request["status"] == "200":
+        assert any(
+            event["traceId"] == request["trace_id"]
+            and event["complete"] and event["rows"] == 10_000
+            and (event["reusedSnapshot"] or all(event[stage] not in (None, "PT0S") for stage in (
+                "slotWait", "fileLoad", "normalize", "lookups",
+                "classify", "relations", "responseSummary",
+            )))
+            for event in matches
+        ), request
+        assert any(not event["reusedSnapshot"] and event["complete"] for event in matches), request
+PYTHON
+  exit "$status"
+fi
 
 fingerprint_mismatches() {
   awk -F'|' -v base="$BASE_SHA" '
