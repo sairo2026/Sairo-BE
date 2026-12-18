@@ -61,7 +61,7 @@ jobs:
 
       - name: 자료 매핑 잠금 및 동시 회귀
         run: >-
-          bash deploy/scripts/run-ci-gradle.sh spotlessCheck test --no-daemon -PtestMaxHeapSize=2g
+          bash deploy/scripts/run-ci-gradle.sh spotlessCheck bootJar test --no-daemon -PtestMaxHeapSize=2g
           --tests '*ImportMappingIntegrationTest'
           --tests '*ImportPreviewConcurrencyIntegrationTest'
           --tests '*ImportSupportOperatorFlowIntegrationTest'
