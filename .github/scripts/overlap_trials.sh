@@ -3,7 +3,7 @@ set -uo pipefail
 
 focused_candidate=false
 export PERF_COLD_REQUEST_TRACE=false
-if [[ "$TRIAL_ORDER" == cold-trace-b ]]; then
+if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-pool-probe ]]; then
   if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true || "$CPU_CAP_PERCENT" != 200 ||
         "$PRODUCTION_DB_SETTINGS" != rds-20261217 || "$USERS" != 100 ||
         "${PERF_PHASE_COVERAGE:-false}" != true ]]; then
@@ -13,6 +13,9 @@ if [[ "$TRIAL_ORDER" == cold-trace-b ]]; then
   export PERF_COLD_REQUEST_TRACE=true
   focused_candidate=true
   ORDER=(b)
+  if [[ "$TRIAL_ORDER" == cold-pool-probe ]]; then
+    ORDER=(b b)
+  fi
 elif [[ "$TRIAL_ORDER" == focus-b ]]; then
   if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true ]]; then
     printf '후보 집중 시험은 비계측, 서비스 기준 강제 설정이 필요합니다.\n' >&2
@@ -495,6 +498,10 @@ fi
 index=0
 for variant in "${ORDER[@]}"; do
   index=$((index + 1))
+  export PERF_COLD_POOL_MODE=evict
+  if [[ "$TRIAL_ORDER" == cold-pool-probe && "$index" == 2 ]]; then
+    export PERF_COLD_POOL_MODE=natural
+  fi
   tweak=""
   case "$variant" in
     e) tweak="fastupdate = off" ;;
@@ -529,6 +536,9 @@ for variant in "${ORDER[@]}"; do
     -c "CREATE DATABASE $trial_database TEMPLATE $template" || exit 1
   result="$PUBLISH/${index}-${variant}"
   mkdir -p "$result"
+  if [[ "$PERF_COLD_REQUEST_TRACE" == true ]]; then
+    printf '%s\n' "$PERF_COLD_POOL_MODE" > "$result/cold-pool-mode.txt"
+  fi
   printf '%s\n' "$sha" > "$result/sha.txt"
   export PERF_RESULT_DIR="$result"
   export PERF_CUSTOMER_SLICE=false

@@ -1900,7 +1900,13 @@ class ScalePerformanceTest {
       return;
     }
     var connections = dataSource.unwrap(HikariDataSource.class);
-    connections.getHikariPoolMXBean().softEvictConnections();
+    var pool = connections.getHikariPoolMXBean();
+    boolean diagnostic = "true".equals(System.getenv("PERF_COLD_REQUEST_TRACE"));
+    boolean forceEvict = !diagnostic || !"natural".equals(System.getenv("PERF_COLD_POOL_MODE"));
+    String prior = pool.getActiveConnections() + "," + pool.getIdleConnections();
+    if (forceEvict) {
+      pool.softEvictConnections();
+    }
     Process process =
         new ProcessBuilder("bash", reset).redirectErrorStream(true).inheritIO().start();
     if (!process.waitFor(75, TimeUnit.SECONDS)) {
@@ -1910,7 +1916,24 @@ class ScalePerformanceTest {
     if (process.exitValue() != 0) {
       throw new IllegalStateException("격리 PostgreSQL 냉기·CPU 증빙 검증에 실패했습니다.");
     }
-    connections.getHikariPoolMXBean().softEvictConnections();
+    String restarted = pool.getActiveConnections() + "," + pool.getIdleConnections();
+    if (forceEvict) {
+      pool.softEvictConnections();
+    }
+    if (diagnostic) {
+      PerfReport.write(
+          "cold-pool-state.csv",
+          "step,active,idle\n"
+              + "pre_restart,"
+              + prior
+              + "\nserver_restarted,"
+              + restarted
+              + "\nfirst_requests,"
+              + pool.getActiveConnections()
+              + ","
+              + pool.getIdleConnections()
+              + "\n");
+    }
     PerfReport.line("- 실제 DB 재시작·호스트 캐시 정리·CPU 재검증 및 제품 버퍼 0 확인.");
   }
 
