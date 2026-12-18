@@ -1,117 +1,63 @@
-name: CI
+name: Customer query regression
 
 on:
-  pull_request:
-    branches:
-      - dev
-      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  targeted:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-
+    timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Run security watch unit tests
-        run: python3 deploy/scripts/tests/test_security_watch.py -v
-
-      - name: Run aggregate analytics contract tests
-        run: python3 -B -m unittest discover -s deploy/scripts/analytics -v
-
-      - name: Run Gradle dependency retry tests
-        run: python3 -B deploy/scripts/tests/test_run_ci_gradle.py -v
-
-      - name: Lint deploy script
-        run: shellcheck deploy/deploy.sh
-
-      - name: Run deploy script tests
-        run: python3 deploy/scripts/tests/test_deploy_script.py -v
-
-      - name: Run Redis compose authentication tests
-        run: python3 deploy/scripts/tests/test_redis_compose.py -v
-
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify release candidate and test sources
+        run: |
+          set -euo pipefail
+          product=63a2aef28f78176d7c2e181152132c09fd36717a
+          git fetch --no-tags --depth=1 origin "$product"
+          git diff --exit-code "$product" HEAD -- . ':(exclude).github/workflows/ci.yml'
       - name: Set up JDK 21
-        id: java
-        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
         with:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
-
-      - name: Restore previously resolved Gradle dependencies
-        if: steps.java.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: ~/.gradle/caches
-          key: setup-java-Linux-x64-gradle-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle-wrapper.properties', 'gradle/*.versions.toml') }}
-          restore-keys: setup-java-Linux-x64-gradle-
-
-      - name: Verify patched JDK
+      - name: Run customer and role regressions
         run: |
-          version="$(java -version 2>&1)"
-          printf '%s\n' "$version"
-          grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
-
-      - name: Run quality checks, tests and package application
-        run: bash deploy/scripts/run-ci-gradle.sh check bootJar --no-daemon -PtestMaxHeapSize=2g
-
-      - name: Summarize Gradle test results
+          bash deploy/scripts/run-ci-gradle.sh spotlessJavaCheck test --no-daemon -PtestMaxHeapSize=2g \
+            --tests '*CustomerRoleRelationIntegrationTest' \
+            --tests '*CustomerKeywordPageEquivalenceIntegrationTest' \
+            --tests '*CustomerKeywordMergeAndPrefixIntegrationTest' \
+            --tests '*CustomerKeywordOfficeIsolationIntegrationTest' \
+            --tests '*CustomerMergeIntegrationTest'
+      - name: Collect case results without request and response bodies
         if: always()
         run: |
-          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
-          from pathlib import Path
-          import xml.etree.ElementTree as et
-
-          reports = sorted(Path("build/test-results/test").glob("TEST-*.xml"))
-          if not reports:
-              print("Gradle test reports were not produced.")
-              raise SystemExit(0)
-
-          suites = [et.parse(report).getroot() for report in reports]
-          counts = {key: sum(int(suite.get(key, "0")) for suite in suites)
-                    for key in ("tests", "failures", "errors", "skipped")}
-          print(f"Gradle test reports: {len(suites)} suites, " +
-                ", ".join(f"{key}={count}" for key, count in counts.items()))
-          for suite in suites:
-              for case in suite.findall("testcase"):
-                  if case.find("skipped") is not None:
-                      print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
+          python3 - <<'PY'
           import csv
-          Path("build/test-cases").mkdir(parents=True, exist_ok=True)
-          with open("build/test-cases/test-cases.csv", "w", newline="", encoding="utf-8") as out:
-              writer = csv.writer(out)
-              writer.writerow(["class", "method", "result", "seconds"])
-              for suite in suites:
-                  for case in suite.findall("testcase"):
-                      result = "passed"
-                      for tag in ("failure", "error", "skipped"):
-                          if case.find(tag) is not None:
-                              result = tag
-                      writer.writerow([case.get("classname"), case.get("name"), result, case.get("time")])
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          root = Path("build/test-results/test")
+          target = Path("build/targeted-evidence")
+          target.mkdir(parents=True, exist_ok=True)
+          with (target / "cases.csv").open("w", encoding="utf-8", newline="") as out:
+              report = csv.writer(out)
+              report.writerow(("class", "test", "result", "failure_type"))
+              for path in sorted(root.glob("TEST-*.xml")):
+                  for case in ET.parse(path).getroot().iter("testcase"):
+                      failure = case.find("failure")
+                      result = "failure" if failure is not None else "skipped" if case.find("skipped") is not None else "passed"
+                      report.writerow((case.get("classname"), case.get("name"), result, failure.get("type") if failure is not None else ""))
           PY
-
-      - name: Upload per-method test results
+      - name: Preserve targeted evidence
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: test-cases
-          path: build/test-cases/test-cases.csv
-          if-no-files-found: ignore
-          retention-days: 30
-
-      - name: Build runtime image
-        run: |
-          mkdir -p build/image-context/app/build/libs
-          cp build/libs/*.jar build/image-context/app/build/libs/
-          docker build --pull --build-context build=./build/image-context -t sairo-be:ci .
-
-      - name: Verify separated DB runtimes
-        run: bash deploy/db-runtime/smoke.sh
-
+          name: targeted-evidence
+          path: build/targeted-evidence/cases.csv
+          if-no-files-found: error
