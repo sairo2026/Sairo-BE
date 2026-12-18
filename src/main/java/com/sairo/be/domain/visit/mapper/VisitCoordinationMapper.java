@@ -52,9 +52,7 @@ public final class VisitCoordinationMapper {
   public static VisitCoordinationListResponse toList(
       List<ListRow> rows,
       Map<CoordinationStatus, Long> counts,
-      Map<Long, List<VisitCandidateProperty>> candidatesByCoordination,
-      Map<Long, String> propertyNames,
-      Map<Long, String> customerNames,
+      Map<Long, List<VisitCoordinationListResponse.Candidate>> candidatesByCoordination,
       Map<Long, String> managerNames,
       long officeId,
       PageQuery pageQuery,
@@ -68,23 +66,17 @@ public final class VisitCoordinationMapper {
         rows.stream()
             .map(
                 row -> {
-                  List<VisitCandidateProperty> candidates =
+                  List<VisitCoordinationListResponse.Candidate> candidates =
                       candidatesByCoordination.getOrDefault(row.id(), List.of());
                   return new VisitCoordinationListResponse.Item(
                       row.id(),
                       row.customerId(),
-                      customerNames.getOrDefault(row.customerId(), ""),
+                      row.customerName(),
                       candidates.size(),
                       managerNames.getOrDefault(row.managerMembershipId(), ""),
                       row.periodStartDate(),
                       row.periodEndDate(),
-                      candidates.stream()
-                          .map(
-                              candidate ->
-                                  new VisitCoordinationListResponse.Candidate(
-                                      candidate.getId(),
-                                      propertyNames.getOrDefault(candidate.getPropertyId(), "")))
-                          .toList(),
+                      List.copyOf(candidates),
                       row.status().name(),
                       row.managerMembershipId(),
                       TimeRules.toDisplayOffset(row.createdAt()),
