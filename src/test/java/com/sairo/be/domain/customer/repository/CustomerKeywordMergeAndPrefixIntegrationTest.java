@@ -681,7 +681,8 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     jdbcTemplate.update(
         "UPDATE customer SET phone = '1-2', secondary_phone = NULL WHERE id = ?", primaryPhoneOnly);
     jdbcTemplate.update(
-        "UPDATE customer SET phone = NULL, secondary_phone = '1-2' WHERE id = ?", secondaryPhoneOnly);
+        "UPDATE customer SET phone = NULL, secondary_phone = '1-2' WHERE id = ?",
+        secondaryPhoneOnly);
     assertThat(oracle(office, filter.keyword(), "OTHER", false, true))
         .containsExactlyInAnyOrder(direct, primaryPhoneOnly, secondaryPhoneOnly);
     assertThat(largeOther.countList(office, otherPair)).isEqualTo(3);
