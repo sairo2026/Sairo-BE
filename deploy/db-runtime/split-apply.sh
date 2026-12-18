@@ -235,8 +235,11 @@ SQL
       fi
     fi
     if [ "${max_version}" -ge 103 ] && [ "$(migrator < "${workdir}/verify-v103.sql")" != "t" ]; then
-      echo "[split] V103 customer office keyword cover index is missing or invalid" >&2
-      exit 1
+      migrator -v index_version=103 < "${workdir}/build-customer-search-indexes.sql"
+      if [ "$(migrator < "${workdir}/verify-v103.sql")" != "t" ]; then
+        echo "[split] V103 customer office keyword cover index is missing or invalid" >&2
+        exit 1
+      fi
     fi
     if [ "${max_version}" -ge 104 ] && [ "$(migrator < "${workdir}/verify-v104.sql")" != "t" ]; then
       echo "[split] V104 home visit and lease indexes are missing or invalid" >&2
@@ -252,6 +255,7 @@ SQL
     fi
     if [ "${max_version}" -ge 107 ]; then
       migrator < "${workdir}/apply-v107.sql"
+      migrator -v index_version=107 < "${workdir}/build-customer-search-indexes.sql"
       if [ "$(migrator < "${workdir}/verify-v107.sql")" != "t" ]; then
         echo "[split] V107 derived counts, merge roles or grants differ" >&2
         exit 1
@@ -259,25 +263,38 @@ SQL
     fi
     if [ "${max_version}" -ge 109 ]; then
       migrator < "${workdir}/apply-v109.sql"
+      migrator -v index_version=109 < "${workdir}/build-customer-search-indexes.sql"
       if [ "$(migrator < "${workdir}/verify-v109.sql")" != "t" ]; then
-        echo "[split] V109 property search rows, preview index or grants differ" >&2
-        exit 1
+        migrator < "${workdir}/backfill-v109.sql"
+        if [ "$(migrator < "${workdir}/verify-v109.sql")" != "t" ]; then
+          echo "[split] V109 property search rows, preview index or grants differ" >&2
+          exit 1
+        fi
       fi
     fi
     if [ "${max_version}" -ge 110 ]; then
       migrator < "${workdir}/apply-v110.sql"
       if [ "$(migrator < "${workdir}/verify-v110.sql")" != "t" ]; then
-        echo "[split] V110 고객 검색 자료 또는 권한이 원본과 다릅니다" >&2
-        exit 1
+        migrator < "${workdir}/backfill-v110.sql"
+        if [ "$(migrator < "${workdir}/verify-v110.sql")" != "t" ]; then
+          echo "[split] V110 고객 검색 자료 또는 권한이 원본과 다릅니다" >&2
+          exit 1
+        fi
       fi
     fi
     if [ "${max_version}" -ge 111 ] && [ "$(migrator < "${workdir}/verify-v111.sql")" != "t" ]; then
-      echo "[split] V111 고객 보조 연락처 일치 색인이 없거나 유효하지 않습니다" >&2
-      exit 1
+      migrator -v index_version=111 < "${workdir}/build-customer-search-indexes.sql"
+      if [ "$(migrator < "${workdir}/verify-v111.sql")" != "t" ]; then
+        echo "[split] V111 고객 보조 연락처 일치 색인이 없거나 유효하지 않습니다" >&2
+        exit 1
+      fi
     fi
     if [ "${max_version}" -ge 112 ] && [ "$(migrator < "${workdir}/verify-v112.sql")" != "t" ]; then
-      echo "[split] V112 고객 병합 검색 표식 또는 색인이 원본과 다릅니다" >&2
-      exit 1
+      migrator < "${workdir}/reconcile-v112.sql"
+      if [ "$(migrator < "${workdir}/verify-v112.sql")" != "t" ]; then
+        echo "[split] V112 고객 병합 검색 표식 또는 색인이 원본과 다릅니다" >&2
+        exit 1
+      fi
     fi
     if [ "${max_version}" -ge 113 ]; then
       migrator < "${workdir}/apply-v113.sql"

@@ -3,7 +3,13 @@
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '60s';
 
-CREATE INDEX ix_customer_office_visible_cover
-    ON public.customer (office_id, id)
-    INCLUDE (name, phone, secondary_phone)
-    WHERE deleted_at IS NULL;
+DO $$
+BEGIN
+    IF current_setting('sairo.defer_customer_phone_pair_backfill', true) IS DISTINCT FROM 'on' THEN
+        CREATE INDEX ix_customer_office_visible_cover
+            ON public.customer (office_id, id)
+            INCLUDE (name, phone, secondary_phone)
+            WHERE deleted_at IS NULL;
+    END IF;
+END;
+$$;

@@ -8,6 +8,7 @@ BEGIN
         cursor_id := public.sairo_customer_exact_phone_pair_backfill(cursor_id, 1000);
         COMMIT;
         EXIT WHEN cursor_id IS NULL;
+        PERFORM pg_sleep(0.025);
     END LOOP;
 END;
 $$;
