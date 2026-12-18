@@ -277,8 +277,7 @@ verify_staged_indexes() {
 build_v116_indexes() {
   local database="$1"
   psql -X -v ON_ERROR_STOP=1 -d "$database" -c '\timing on' \
-    -f "$HEAD_DIR/deploy/db-runtime/build-v116.sql" || return 1
-  verify_staged_indexes "$database" 116
+    -f "$HEAD_DIR/deploy/db-runtime/build-v116.sql"
 }
 
 finish_staged_search_projections() {
@@ -341,6 +340,7 @@ prepare_candidate_template() {
   finish_v115_backfill "$database" || return 1
   if has_v116; then
     build_v116_indexes "$database" || return 1
+    verify_staged_indexes "$database" 116 || return 1
   fi
   if [[ "${VACUUM_TEMPLATE:-true}" == true ]]; then
     psql -X -v ON_ERROR_STOP=1 -d "$database" -c 'VACUUM (ANALYZE)' || return 1
