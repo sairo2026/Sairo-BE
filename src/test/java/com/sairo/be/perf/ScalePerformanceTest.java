@@ -989,7 +989,8 @@ class ScalePerformanceTest {
       long startedNanos,
       double milliseconds,
       String route,
-      String failure) {}
+      String failure,
+      String traceId) {}
 
   private static final String HOME_FE_PATH = "/api/home?todayVisitLimit=20";
 
@@ -2034,7 +2035,8 @@ class ScalePerformanceTest {
       List<MixedSample> users,
       long began,
       MixedImportTiming timing) {
-    var details = new StringBuilder("phase,scope,role,kind,route,status,start_ms,latency_ms\n");
+    var details =
+        new StringBuilder("phase,scope,role,kind,route,status,start_ms,latency_ms,trace_id\n");
     var verdicts =
         new StringBuilder(
             "phase,scope,role,kind,route,actual,failures,first_ms,p50_ms,p95_ms,p99_ms,pass\n");
@@ -2050,7 +2052,7 @@ class ScalePerformanceTest {
             details.append(
                 String.format(
                     java.util.Locale.ROOT,
-                    "%s,%s,%s,%s,%s,%d,%.3f,%.3f%n",
+                    "%s,%s,%s,%s,%s,%d,%.3f,%.3f,%s%n",
                     phase,
                     track.scope(),
                     track.role(),
@@ -2058,7 +2060,8 @@ class ScalePerformanceTest {
                     sample.route(),
                     sample.status(),
                     (sample.startedNanos() - began) / 1_000_000.0,
-                    sample.milliseconds()));
+                    sample.milliseconds(),
+                    sample.traceId()));
           }
         }
         for (CoveragePath expected : track.sequence().keySet()) {
@@ -2198,24 +2201,7 @@ class ScalePerformanceTest {
     if (timing == null) {
       return true;
     }
-    var rows = new StringBuilder("kind,segment,status,start_ms,latency_ms,route,failure\n");
-    for (MixedSample sample : sweep) {
-      rows.append(sample.kind())
-          .append(',')
-          .append(sample.segment())
-          .append(',')
-          .append(sample.status())
-          .append(',')
-          .append((sample.startedNanos() - began) / 1_000_000.0)
-          .append(',')
-          .append(sample.milliseconds())
-          .append(',')
-          .append(sample.route())
-          .append(',')
-          .append(sample.failure())
-          .append('\n');
-    }
-    PerfReport.write("mixed-sweep-timeline.csv", rows.toString());
+    writeMixedHttpSamples("mixed-sweep-timeline.csv", sweep, began);
     PerfReport.section("대형 사무소 경로 순회 (반입 중·종료 뒤, 사용자 표본과 별도)");
     PerfReport.line(
         "| 구간 | 종류 | 대상 | 경로 | 요청 | 실패 | 첫 요청(ms) | p50(ms) | p95(ms) | p99(ms) | 판정 |\n"
@@ -2302,7 +2288,8 @@ class ScalePerformanceTest {
   }
 
   private static void writeMixedHttpSamples(String file, List<MixedSample> samples, long began) {
-    var rows = new StringBuilder("kind,segment,status,start_ms,latency_ms,route,failure\n");
+    var rows =
+        new StringBuilder("kind,segment,status,start_ms,latency_ms,route,failure,trace_id\n");
     for (MixedSample sample : samples) {
       rows.append(sample.kind())
           .append(',')
@@ -2317,6 +2304,8 @@ class ScalePerformanceTest {
           .append(sample.route())
           .append(',')
           .append(sample.failure())
+          .append(',')
+          .append(sample.traceId())
           .append('\n');
     }
     PerfReport.write(file, rows.toString());
@@ -2653,7 +2642,8 @@ class ScalePerformanceTest {
           started,
           (System.nanoTime() - started) / 1_000_000.0,
           route,
-          result.status() >= 500 ? failures.describe(result.traceId()) : "");
+          result.status() >= 500 ? failures.describe(result.traceId()) : "",
+          java.util.Objects.toString(result.traceId(), ""));
     } catch (Exception e) {
       return new MixedSample(
           kind,
@@ -2662,7 +2652,8 @@ class ScalePerformanceTest {
           started,
           (System.nanoTime() - started) / 1_000_000.0,
           route,
-          MixedFailureRecorder.classify(e));
+          MixedFailureRecorder.classify(e),
+          "");
     }
   }
 
