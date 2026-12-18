@@ -325,9 +325,9 @@ public class CustomerReadRepository {
     params.put("offset", offset);
     String order =
         filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
-    List<Long> prefixIds = prefixPage(filter, params, limit, offset);
-    if (prefixIds != null) {
-      return rows(officeId, prefixIds, order);
+    List<ListRow> prefix = prefixPage(filter, params, limit, offset);
+    if (prefix != null) {
+      return prefix;
     }
     String matches =
         keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
@@ -408,9 +408,9 @@ public class CustomerReadRepository {
       return new CustomerPage(rows(officeId, page.ids(), order), page.total());
     }
     if (!exactTotal) {
-      List<Long> prefixIds = prefixPage(filter, params, limit, offset);
-      if (prefixIds != null) {
-        return new CustomerPage(rows(officeId, prefixIds, order), prefixIds.size());
+      List<ListRow> prefix = prefixPage(filter, params, limit, offset);
+      if (prefix != null) {
+        return new CustomerPage(prefix, prefix.size());
       }
     }
     String columns = KeywordPageProbe.sortColumns("c", filter.sort());
@@ -495,10 +495,11 @@ public class CustomerReadRepository {
     params.put("officeId", officeId);
     params.put("limit", limit);
     params.put("offset", offset);
-    return prefixPage(filter, params, limit, offset);
+    List<ListRow> prefix = prefixPage(filter, params, limit, offset);
+    return prefix == null ? null : prefix.stream().map(ListRow::customerId).toList();
   }
 
-  private List<Long> prefixPage(
+  private List<ListRow> prefixPage(
       ListFilter filter, Map<String, Object> params, int limit, long offset) {
     long need = offset + limit;
     boolean other = otherRole(filter);
@@ -514,45 +515,53 @@ public class CustomerReadRepository {
     String memberOffice = other ? " AND l.office_id = :officeId" : "";
     Map<String, Object> prefixParams = new HashMap<>(params);
     prefixParams.put("prefixBudget", prefixBudget);
+    prefixParams.put("need", need);
     // 기본 정렬 앞부분에서 쪽을 다 채우거나 사무소 고객을 다 읽으면 그 결과가 전체에서 고른 쪽과 같다.
     // 병합 이력에 유지하는 멤버 사무소로 범위를 먼저 좁히고 검색 속성이 필요한 멤버만 읽는다.
-    PrefixProbe probe =
-        jdbcClient
-            .sql(
-                with
-                    + "prefix AS MATERIALIZED (SELECT c.id, c.updated_at, c.name, c.phone,"
-                    + " c.secondary_phone FROM customer c WHERE c.office_id = :officeId AND"
-                    + " c.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM customer_merge_log l"
-                    + " WHERE l.merged_customer_id = c.id)"
-                    + rootRole
-                    + " ORDER BY c.updated_at DESC, c.id DESC"
-                    + " LIMIT :prefixBudget), prefix_closure(root_id, member_id) AS (SELECT p.id,"
-                    + " p.id FROM prefix p UNION ALL SELECT pc.root_id, l.merged_customer_id FROM"
-                    + " prefix_closure pc JOIN customer_merge_log l ON l.primary_customer_id ="
-                    + " pc.member_id WHERE l.merged_office_id = :officeId"
-                    + memberOffice
-                    + "), matched AS MATERIALIZED"
-                    + " (SELECT c.id, c.updated_at FROM prefix c WHERE ("
-                    + directKeyword(filter, prefixParams, "c", false)
-                    + ") OR c.id IN (SELECT pc.root_id FROM prefix_closure pc WHERE pc.member_id"
-                    + " <> pc.root_id AND (SELECT ("
-                    + directKeyword(filter, prefixParams, "m", false)
-                    + ") FROM customer m WHERE m.id = pc.member_id AND m.office_id = :officeId)))"
-                    + " SELECT (SELECT count(*) FROM prefix) AS scanned, (SELECT count(*) FROM"
-                    + " matched) AS found, ARRAY(SELECT c.id FROM matched c ORDER BY c.updated_at"
-                    + " DESC, c.id DESC LIMIT :limit OFFSET :offset) AS ids")
-            .params(prefixParams)
-            .query(
-                (rs, rowNum) ->
-                    new PrefixProbe(
-                        rs.getLong("scanned"),
-                        rs.getLong("found"),
-                        List.of((Long[]) rs.getArray("ids").getArray())))
-            .single();
-    return probe.scanned() < prefixBudget || probe.found() >= need ? probe.ids() : null;
+    return jdbcClient
+        .sql(
+            with
+                + "prefix AS MATERIALIZED (SELECT c.id, c.updated_at, c.name, c.phone,"
+                + " c.secondary_phone FROM customer c WHERE c.office_id = :officeId AND"
+                + " c.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM customer_merge_log l"
+                + " WHERE l.merged_customer_id = c.id)"
+                + rootRole
+                + " ORDER BY c.updated_at DESC, c.id DESC"
+                + " LIMIT :prefixBudget), prefix_closure(root_id, member_id) AS (SELECT p.id,"
+                + " p.id FROM prefix p UNION ALL SELECT pc.root_id, l.merged_customer_id FROM"
+                + " prefix_closure pc JOIN customer_merge_log l ON l.primary_customer_id ="
+                + " pc.member_id WHERE l.merged_office_id = :officeId"
+                + memberOffice
+                + "), matched AS MATERIALIZED"
+                + " (SELECT c.id, c.updated_at FROM prefix c WHERE ("
+                + directKeyword(filter, prefixParams, "c", false)
+                + ") OR c.id IN (SELECT pc.root_id FROM prefix_closure pc WHERE pc.member_id"
+                + " <> pc.root_id AND (SELECT ("
+                + directKeyword(filter, prefixParams, "m", false)
+                + ") FROM customer m WHERE m.id = pc.member_id AND m.office_id = :officeId))),"
+                + " proof AS (SELECT (SELECT count(*) FROM prefix) < :prefixBudget OR"
+                + " (SELECT count(*) FROM matched) >= :need AS enough)"
+                + " SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
+                + " c.created_at, c.updated_at, c.version, proof.enough FROM proof"
+                + " LEFT JOIN LATERAL (SELECT m.id FROM matched m WHERE proof.enough"
+                + " ORDER BY m.updated_at DESC, m.id DESC LIMIT :limit OFFSET :offset) page ON true"
+                + " LEFT JOIN customer c ON c.id = page.id AND c.office_id = :officeId"
+                + " ORDER BY c.updated_at DESC, c.id DESC")
+        .params(prefixParams)
+        .query(
+            rs -> {
+              if (!rs.next() || !rs.getBoolean("enough")) {
+                return null;
+              }
+              List<ListRow> result = new ArrayList<>();
+              do {
+                if (rs.getObject(1) != null) {
+                  result.add(mapListRow(rs));
+                }
+              } while (rs.next());
+              return result;
+            });
   }
-
-  private record PrefixProbe(long scanned, long found, List<Long> ids) {}
 
   private static ListRow mapListRow(ResultSet rs) throws SQLException {
     return new ListRow(
@@ -787,14 +796,28 @@ public class CustomerReadRepository {
   }
 
   private String mergedBranch(ListFilter filter, Map<String, Object> params, String columns) {
+    String notDirectMatch = " AND (" + directKeyword(filter, params, "c", false) + ") IS NOT TRUE";
+    String roots = mergedMemberRoots(filter, params);
+    if (otherRole(filter)) {
+      // 검색으로 이미 찾은 병합 대표만 읽는다. 직접 검색용 부분 색인으로 사무소 전체를 읽지 않는다.
+      return "SELECT "
+          + columns
+          + " FROM ("
+          + roots
+          + ") roots CROSS JOIN LATERAL ("
+          + "SELECT c.* FROM customer c WHERE c.id = roots.node AND c.office_id = :officeId"
+          + (filter.archived() ? " AND c.deleted_at IS NOT NULL" : " AND c.deleted_at IS NULL")
+          + notDirectMatch
+          + roleOf(filter)
+          + " OFFSET 0) c";
+    }
     return "SELECT "
         + columns
         + " FROM customer c"
         + baseWhere(filter)
-        + " AND ("
-        + directKeyword(filter, params, "c", false)
-        + ") IS NOT TRUE AND c.id IN ("
-        + mergedMemberRoots(filter, params)
+        + notDirectMatch
+        + " AND c.id IN ("
+        + roots
         + ")"
         + roleOf(filter);
   }
