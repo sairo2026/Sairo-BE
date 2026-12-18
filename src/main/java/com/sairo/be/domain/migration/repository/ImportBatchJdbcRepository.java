@@ -6,6 +6,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -20,6 +21,10 @@ import tools.jackson.databind.node.ObjectNode;
 public class ImportBatchJdbcRepository {
 
   private static final ObjectMapper MAPPER = JsonMapper.builder().build();
+  private static final String CURRENT_MAPPING =
+      "b.id = :id AND b.office_id = :officeId AND b.version = :version AND :mappingId ="
+          + " (SELECT v.id FROM import_mapping_version v WHERE v.import_batch_id = b.id"
+          + " ORDER BY v.version_no DESC LIMIT 1)";
 
   private final JdbcClient jdbcClient;
 
@@ -64,11 +69,29 @@ public class ImportBatchJdbcRepository {
     return sheets;
   }
 
-  public void markPreviewed(long batchId) {
-    jdbcClient
-        .sql("UPDATE import_batch SET status = 'PREVIEW' WHERE id = :id AND status = 'MAPPING'")
-        .param("id", batchId)
-        .update();
+  public boolean markPreviewed(
+      long officeId, long batchId, long version, long mappingId, boolean markMapping) {
+    var params =
+        Map.of("id", batchId, "officeId", officeId, "version", version, "mappingId", mappingId);
+    if (markMapping
+        && jdbcClient
+                .sql(
+                    "UPDATE import_batch b SET status = 'PREVIEW' WHERE b.status = 'MAPPING' AND "
+                        + CURRENT_MAPPING)
+                .params(params)
+                .update()
+            == 1) {
+      return true;
+    }
+    // 같은 미리보기를 먼저 완료한 요청이 상태를 바꿨을 수 있다.
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM import_batch b WHERE b.status = 'PREVIEW' AND "
+                + CURRENT_MAPPING
+                + ")")
+        .params(params)
+        .query(Boolean.class)
+        .single();
   }
 
   public void markCancelled(

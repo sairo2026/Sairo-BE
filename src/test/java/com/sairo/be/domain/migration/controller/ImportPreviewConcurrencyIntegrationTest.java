@@ -5,6 +5,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.migration.service.ImportFileReader;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -14,9 +16,12 @@ import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -66,6 +71,51 @@ class ImportPreviewConcurrencyIntegrationTest extends ImportIntegrationTestBase 
     verify(fileReader, times(5)).load(any(), any());
     assertThat(preview(batchIds.get(0), cookie).getStatus()).isEqualTo(200);
     verify(fileReader, times(6)).load(any(), any());
+  }
+
+  @Test
+  void 계산_중_열_대응을_바꾸면_이전_미리보기는_새_매핑의_상태를_바꾸지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batchId = readyCustomerBatch(cookie, "1,기존이름,01012345678,,새이름");
+    long firstVersion = batchVersion(batchId);
+    var loading = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    var first = new AtomicBoolean(true);
+    doAnswer(
+            invocation -> {
+              if (first.getAndSet(false)) {
+                loading.countDown();
+                assertThat(release.await(15, TimeUnit.SECONDS)).isTrue();
+              }
+              return invocation.callRealMethod();
+            })
+        .when(fileReader)
+        .load(any(), any());
+
+    try (var worker = Executors.newSingleThreadExecutor()) {
+      Future<MockHttpServletResponse> outdated = worker.submit(() -> preview(batchId, cookie));
+      try {
+        assertThat(loading.await(15, TimeUnit.SECONDS)).isTrue();
+        String remapped =
+            CUSTOMER_MAPPING
+                .replace(
+                    "성명\",\"targetField\":\"customerName", "성명\",\"targetField\":\"customerMemo")
+                .replace(
+                    "메모\",\"targetField\":\"customerMemo", "메모\",\"targetField\":\"customerName");
+        assertThat(confirmMapping(cookie, batchId, remapped).path("version").asLong())
+            .isEqualTo(firstVersion + 1);
+      } finally {
+        release.countDown();
+      }
+      assertThat(outdated.get(15, TimeUnit.SECONDS).getStatus()).isEqualTo(409);
+    }
+    assertThat(batchStatus(batchId)).isEqualTo("MAPPING");
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows[0].normalizedValues.customerName").value("새이름"));
+    assertThat(batchStatus(batchId)).isEqualTo("PREVIEW");
   }
 
   @Test
