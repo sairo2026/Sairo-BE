@@ -147,6 +147,9 @@ script = script.replace(
     r'''        local input_file stage_start stage_name argument result=0
         input_file=$(readlink "/proc/$BASHPID/fd/0") || input_file=""
         stage_start=$(date +%s%3N)
+        if [[ -n "${SAIRO_V93_PROBE_DIR:-}" && "${input_file##*/}" == backfill-v109.sql ]]; then
+            printf '%s\n' "$stage_start" > "${SAIRO_V93_PROBE_DIR}/v109-write-probe.start"
+        fi
 ''' + psql_dispatch + r''' || result=$?
         if [[ -n "${SAIRO_V93_PROBE_DIR:-}" && "$input_file" == *.sql ]]; then
             stage_name="${input_file##*/}"

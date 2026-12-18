@@ -24,6 +24,9 @@ if missing:
 failed = []
 for relation in ("customer", "property", "contract", "role"):
     writes = rows(root / f"{relation}.csv")
+    v109_writes = root / f"v109-{relation}.csv"
+    if v109_writes.is_file():
+        writes.extend(rows(v109_writes))
     for stage in stages:
         start = int(stage["started_epoch_ms"])
         end = start + int(stage["elapsed_ms"])

@@ -56,10 +56,19 @@ SQL
     scale_mark initial
 
     for relation in customer property contract; do
+        migrator -F ' ' -c "SELECT office_id, max(id)
+            FROM public.$relation GROUP BY office_id ORDER BY office_id LIMIT 1" \
+            > "${SAIRO_V93_PROBE_DIR}/target-$relation.txt"
         scale_write_loop "$relation" > "${SAIRO_V93_PROBE_DIR}/$relation.csv" &
         scale_workers+=("$!")
     done
+    migrator -F ' ' -c "SELECT min(c.id), max(c.id) FROM public.customer c
+        JOIN public.office o ON o.id=c.office_id
+        WHERE c.data_source='v93-entry-scale' AND o.real_estate_license_number='V93-ENTRY-1'" \
+        > "${SAIRO_V93_PROBE_DIR}/target-role.txt"
     scale_role_loop > "${SAIRO_V93_PROBE_DIR}/role.csv" &
+    scale_workers+=("$!")
+    scale_v109_writes &
     scale_workers+=("$!")
     (
         printf 'epoch_ms,blocked_writes,wal_lsn,db_bytes\n'
@@ -85,16 +94,30 @@ scale_write_sample() {
         "$(awk '/^Time: / { total += $2; count++ } END { if (count) printf "%.3f", total }' <<<"$output")"
 }
 
+scale_v109_writes() {
+    local relation jobs=()
+    while [[ ! -e "${SAIRO_V93_PROBE_DIR}/v109-write-probe.start" ]]; do
+        [[ ! -e "${SAIRO_V93_PROBE_DIR}/stop" ]] || return 0
+        sleep 0.05
+    done
+    for relation in customer property contract; do
+        scale_write_loop "$relation" once > "${SAIRO_V93_PROBE_DIR}/v109-$relation.csv" &
+        jobs+=("$!")
+    done
+    scale_role_loop once > "${SAIRO_V93_PROBE_DIR}/v109-role.csv" &
+    jobs+=("$!")
+    wait "${jobs[@]}"
+}
+
 scale_write_loop() {
-    local relation="$1" started outcome office id assignment output
+    local relation="$1" frequency="${2:-repeat}" started outcome office id assignment output
     case "$relation" in
         customer) assignment="secondary_phone='021234567'" ;;
         property) assignment="name='V93 concurrent member write'" ;;
         contract) assignment="updated_at=clock_timestamp()" ;;
         *) return 1 ;;
     esac
-    read -r office id < <(migrator -F ' ' -c "SELECT office_id, max(id)
-        FROM public.$relation GROUP BY office_id ORDER BY office_id LIMIT 1")
+    read -r office id < "${SAIRO_V93_PROBE_DIR}/target-$relation.txt"
     printf 'epoch_ms,elapsed_ms,outcome,postgres_statement_ms\n'
     while [[ ! -e "${SAIRO_V93_PROBE_DIR}/stop" ]]; do
         started=$(date +%s%3N)
@@ -113,15 +136,14 @@ SQL
             printf '%s\n' "$output" >> "${SAIRO_V93_PROBE_DIR}/$relation.out"
         fi
         scale_write_sample "$started" "$outcome" "$output"
+        [[ "$frequency" != once ]] || return 0
         sleep 1
     done
 } # The workers keep each original fixture row unchanged.
 
 scale_role_loop() {
-    local first second started outcome output
-    read -r first second < <(migrator -F ' ' -c "SELECT min(c.id), max(c.id) FROM public.customer c
-        JOIN public.office o ON o.id=c.office_id
-        WHERE c.data_source='v93-entry-scale' AND o.real_estate_license_number='V93-ENTRY-1'")
+    local frequency="${1:-repeat}" first second started outcome output
+    read -r first second < "${SAIRO_V93_PROBE_DIR}/target-role.txt"
     printf 'epoch_ms,elapsed_ms,outcome,postgres_statement_ms\n'
     while [[ ! -e "${SAIRO_V93_PROBE_DIR}/stop" ]]; do
         started=$(date +%s%3N)
@@ -144,6 +166,7 @@ SQL
             printf '%s\n' "$output" >> "${SAIRO_V93_PROBE_DIR}/role.out"
         fi
         scale_write_sample "$started" "$outcome" "$output"
+        [[ "$frequency" != once ]] || return 0
         sleep 1
     done
 }
