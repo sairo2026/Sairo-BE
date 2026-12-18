@@ -39,6 +39,7 @@ HEAD_DIR="$GITHUB_WORKSPACE"
 BASE_DIR="$RUNNER_TEMP/base-source"
 PUBLISH="$GITHUB_WORKSPACE/publish"
 mkdir -p "$PUBLISH"
+bash "$HEAD_DIR/.github/scripts/overlap_identity.sh" "$HEAD_DIR" "$PUBLISH/runtime-identity.txt" || exit 1
 export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=""
 
 {
