@@ -2,6 +2,9 @@
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '10min';
 
+-- 병합 트랜잭션과 동일하게 고객 쓰기 뒤에 병합 이력 쓰기를 잠근다.
+LOCK TABLE public.customer, public.customer_merge_log IN SHARE ROW EXCLUSIVE MODE;
+
 ALTER TABLE public.customer_exact_search_row
     ADD COLUMN merged_member boolean NOT NULL DEFAULT false;
 
