@@ -249,7 +249,7 @@ public class HomeSummaryService {
             .toList();
     long visitTotal =
         visitLimit == null || (!visits.isEmpty() && visits.size() < visitLimit)
-            ? offset + visits.size()
+            ? (long) offset + visits.size()
             : repository.calendarVisitCount(
                 office,
                 scope,
