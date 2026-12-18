@@ -452,15 +452,17 @@ public class PropertyReadRepository {
 
   private static String propertiesLinkedToMatchingCustomers() {
     return """
-           SELECT link.property_id
-           FROM (
+           WITH matching_names AS MATERIALIZED (
              SELECT cu.id FROM customer cu
              WHERE cu.office_id = :officeId AND lower(cu.name) LIKE :keyword ESCAPE '\\'
+           )
+           SELECT link.property_id
+           FROM (
+             SELECT id FROM matching_names
              UNION
              SELECT ml.primary_customer_id
-             FROM customer mc
+             FROM matching_names mc
              JOIN customer_merge_log ml ON ml.merged_customer_id = mc.id
-             WHERE mc.office_id = :officeId AND lower(mc.name) LIKE :keyword ESCAPE '\\'
            ) matched_customer
            CROSS JOIN LATERAL (
              SELECT oo.property_id FROM property_owner_occupant oo
