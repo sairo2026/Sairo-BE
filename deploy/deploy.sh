@@ -117,8 +117,12 @@ if [[ ! "${SPLIT_OVERLAP_MIN_AVAILABLE_MB}" =~ ^[0-9]+$ ]] \
 fi
 
 mkdir -p "${ENV_DIR}"
-exec {deploy_lock_fd}>"${COMPOSE_DIR}/.sairo-deploy.lock"
-if ! flock -n "${deploy_lock_fd}"; then
+deploy_lock="${COMPOSE_DIR}/.sairo-deploy.lock"
+# The SSM installer owns descriptor 9 before replacing the shared deployment files.
+if ! [[ "/proc/$$/fd/9" -ef "${deploy_lock}" ]]; then
+  exec 9>"${deploy_lock}"
+fi
+if ! flock -n 9; then
   echo "[deploy] another deployment is already running" >&2
   exit 1
 fi

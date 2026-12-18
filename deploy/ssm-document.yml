@@ -31,6 +31,8 @@ mainSteps:
         - ECR_REPOSITORY_URI=validation.invalid/sairo-be IMAGE_TAG=validation docker compose -f "${compose_temp}" config --quiet
         - chmod 700 "${deploy_temp}"
         - chmod 600 "${compose_temp}"
+        - exec 9>"${install_dir}/.sairo-deploy.lock"
+        - flock -n 9 || { echo "[ssm] another deployment is already running" >&2; exit 1; }
         - mv -f "${deploy_temp}" "${install_dir}/deploy.sh"
         - mv -f "${compose_temp}" "${install_dir}/docker-compose.prod.yml"
         - trap - EXIT

@@ -260,7 +260,7 @@ class DeployScriptTests(unittest.TestCase):
     def set_healthy(self, *tags):
         (self.stub / "healthy-tags").write_text("\n".join(tags) + "\n", encoding="utf-8")
 
-    def run_deploy(self, tag=NEW_TAG, extra_env=None):
+    def run_deploy(self, tag=NEW_TAG, extra_env=None, *, ssm_lock=False):
         env = dict(os.environ)
         env.update(
             {
@@ -274,8 +274,17 @@ class DeployScriptTests(unittest.TestCase):
             }
         )
         env.update(extra_env or {})
+        bash = os.environ.get("DEPLOY_TEST_BASH", "bash")
+        command = [bash, DEPLOY_SCRIPT.as_posix(), tag]
+        if ssm_lock:
+            command = [
+                bash, "-ec",
+                'exec 9>"$SAIRO_DEPLOY_DIR/.sairo-deploy.lock"; flock -n 9; exec "$@"',
+                "ssm-installer",
+                *command,
+            ]
         return subprocess.run(
-            [os.environ.get("DEPLOY_TEST_BASH", "bash"), DEPLOY_SCRIPT.as_posix(), tag],
+            command,
             env=env,
             capture_output=True,
             text=True,
@@ -300,6 +309,14 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.read("last-good-tag"), NEW_TAG)
+        self.assertEqual(self.read("last-good-verified"), NEW_TAG)
+
+    def test_deploy_continues_with_the_lock_held_by_ssm_installer(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy(ssm_lock=True)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.read("last-good-verified"), NEW_TAG)
 
     def test_missing_runtime_container_is_reported_without_blocking_deploy(self):
@@ -3406,7 +3423,7 @@ class SsmDocumentTests(unittest.TestCase):
     tag, so nothing is deployed.
     """
 
-    def run_install(self, payload, *, schema_floor=None):
+    def run_install(self, payload, *, schema_floor=None, lock_held=False):
         tmp = Path(tempfile.mkdtemp(prefix="ssm-install-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         installed = tmp / "deploy.sh"
@@ -3436,13 +3453,18 @@ class SsmDocumentTests(unittest.TestCase):
         )
         script_file = tmp / "ssm-install.sh"
         script_file.write_text(script, encoding="utf-8", newline="\n")
-        result = subprocess.run(
-            [shutil.which("bash") or "bash", script_file.as_posix()],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=60,
-        )
+        with (tmp / ".sairo-deploy.lock").open("a") as lock:
+            if lock_held:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            result = subprocess.run(
+                [shutil.which("bash") or "bash", script_file.as_posix()],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=60,
+            )
         if result.returncode != 0:
             self.assertEqual(installed_compose.read_bytes(), b"previous compose\n")
         return result, installed.read_bytes()
@@ -3456,6 +3478,14 @@ class SsmDocumentTests(unittest.TestCase):
         self.assertEqual(installed, payload)
         self.assertIn("WOULD_EXEC", result.stdout)
         self.assertIn(f"{NEW_TAG} 1", result.stdout)
+
+    def test_concurrent_ssm_install_refuses_before_replacing_shared_files(self):
+        result, installed = self.run_install(DEPLOY_SCRIPT.read_bytes(), lock_held=True)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("another deployment is already running", result.stderr)
+        self.assertNotIn("WOULD_EXEC", result.stdout)
+        self.assertEqual(installed, b"#!/usr/bin/env bash\necho installed-before\n")
 
     def test_schema_floor_rejects_past_deploy_replay_but_allows_guarded_recovery(self):
         current = DEPLOY_SCRIPT.read_text(encoding="utf-8")
