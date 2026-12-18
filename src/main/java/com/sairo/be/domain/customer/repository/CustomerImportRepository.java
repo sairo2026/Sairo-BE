@@ -73,23 +73,29 @@ public class CustomerImportRepository {
     return jdbcClient
         .sql(
             """
-            WITH RECURSIVE keys_by_name AS MATERIALIZED (
-                SELECT name_key, array_agg(DISTINCT phone_digits) AS phones
+            WITH RECURSIVE keys AS MATERIALIZED (
+                SELECT DISTINCT name_key, phone_digits
                 FROM unnest(CAST(:keyNames AS text[]), CAST(:keyPhones AS text[]))
                      AS k(name_key, phone_digits)
                 WHERE name_key = ANY(CAST(:names AS text[]))
-                GROUP BY name_key
-                ORDER BY name_key
+                ORDER BY name_key, phone_digits
+            ), hits AS MATERIALIZED (
+                SELECT p.id, k.name_key
+                FROM keys k JOIN customer p ON p.office_id = :officeId
+                 AND lower(regexp_replace(p.name, '\\s+', '', 'g')) = k.name_key
+                 AND regexp_replace(coalesce(p.phone, ''), '\\D', '', 'g') = k.phone_digits
+                UNION
+                SELECT s.id, k.name_key
+                FROM keys k JOIN customer s ON s.office_id = :officeId
+                 AND lower(regexp_replace(s.name, '\\s+', '', 'g')) = k.name_key
+                 AND regexp_replace(coalesce(s.secondary_phone, ''), '\\D', '', 'g') = k.phone_digits
             ), matched AS MATERIALIZED (
-                SELECT c.id, k.name_key,
+                SELECT c.id, h.name_key,
                        regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g') AS phone_digits,
                        regexp_replace(coalesce(c.secondary_phone, ''), '\\D', '', 'g') AS secondary_digits,
                        c.deleted_at IS NOT NULL AS archived
-                FROM keys_by_name k
-                JOIN customer c ON c.office_id = :officeId
-                 AND lower(regexp_replace(c.name, '\\s+', '', 'g')) = k.name_key
-                 AND (regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g') = ANY(k.phones)
-                   OR regexp_replace(coalesce(c.secondary_phone, ''), '\\D', '', 'g') = ANY(k.phones))
+                FROM hits h
+                JOIN customer c ON c.id = h.id AND c.office_id = :officeId
             ), up(start_id, current_id) AS (
                 SELECT m.id, l.primary_customer_id
                 FROM matched m JOIN customer_merge_log l ON l.merged_customer_id = m.id

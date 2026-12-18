@@ -253,6 +253,13 @@ echo "SQL_PASS V52 shared readback and no billing side effects"
 
 role_relation_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
+v111_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '111'")
+if [[ "$v111_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v111.sql") == t ]]
+    migrator -c 'DROP INDEX public.ix_customer_office_name_secondary_contact_key'
+    [[ $(migrator < "$workdir/verify-v111.sql") == f ]]
+fi
 v110_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '110'")
 if [[ "$v110_installed" == 1 ]]; then
@@ -503,6 +510,13 @@ if [[ "$v110_installed" == 1 ]]; then
     migrator < "$workdir/apply-v110.sql"
     [[ $(migrator < "$workdir/verify-v110.sql") == t ]]
     echo "ROLLBACK_PASS V110 고객 검색 자료 재구성과 권한 복구"
+fi
+
+if [[ "$v111_installed" == 1 ]]; then
+    v111_sql="$workdir/../../src/main/resources/db/migration/V111__index_customer_secondary_contact_match.sql"
+    { echo 'BEGIN;'; cat "$v111_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v111.sql") == t ]]
+    echo "ROLLBACK_PASS V111 고객 보조 연락처 색인 재구성"
 fi
 
 restore_sql() {
