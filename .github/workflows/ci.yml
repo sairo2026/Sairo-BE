@@ -18,7 +18,7 @@ jobs:
       - name: Verify release candidate and test sources
         run: |
           set -euo pipefail
-          product=3c3e1f3f236268f7afba0ecea6e38829bf6be0ca
+          product=6dc7a0ac522013862ff81e898f14ff5ba15dcb3b
           git fetch --no-tags --depth=1 origin "$product"
           git diff --exit-code "$product" HEAD -- . ':(exclude).github/workflows/ci.yml'
       - name: Set up JDK 21
