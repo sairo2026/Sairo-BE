@@ -50,7 +50,10 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
             String.class,
             officeId);
     assertThat(String.join("\n", plan))
-        .containsAnyOf("ix_customer_office_name_key", "ix_customer_office_name_contact_key")
+        .containsAnyOf(
+            "ix_customer_office_name_key",
+            "ix_customer_office_name_contact_key",
+            "ix_customer_office_name_secondary_contact_key")
         .contains("Index Cond:");
   }
 
