@@ -1,4 +1,4 @@
-name: Customer and property query regression
+name: Visit coordination list regression
 
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ jobs:
       - name: Verify release candidate and test sources
         run: |
           set -euo pipefail
-          product=518dcef33ac74af8a118a9b363418d641a377b8e
+          product=47b3cb55dc65a02362c658344b71f49417fcf688
           git fetch --no-tags --depth=1 origin "$product"
           git diff --exit-code "$product" HEAD -- . ':(exclude).github/workflows/ci.yml'
       - name: Set up JDK 21
@@ -27,18 +27,15 @@ jobs:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
-      - name: Run customer and property regressions
+      - name: Run visit coordination, cross-office access, and dashboard regressions
         run: |
           bash deploy/scripts/run-ci-gradle.sh spotlessJavaCheck test --no-daemon -PtestMaxHeapSize=2g \
-            --tests '*CustomerRoleRelationIntegrationTest' \
-            --tests '*CustomerKeywordPageEquivalenceIntegrationTest' \
-            --tests '*CustomerKeywordMergeAndPrefixIntegrationTest' \
-            --tests '*CustomerKeywordOfficeIsolationIntegrationTest' \
-            --tests '*CustomerMergeIntegrationTest' \
-            --tests '*PropertyKeywordPageEquivalenceIntegrationTest' \
-            --tests '*PropertyQueryIntegrationTest' \
-            --tests '*PropertyAccessMatrixIntegrationTest' \
-            --tests '*ExactCountGateTest'
+            --tests '*VisitCoordinationQueryIntegrationTest' \
+            --tests '*ApplyGrantIntegrationTest' \
+            --tests '*CandidatePropertyIntegrationTest' \
+            --tests '*VisitScheduleIntegrationTest' \
+            --tests '*DeputyAssignmentIntegrationTest' \
+            --tests '*HomeDashboardIntegrationTest'
       - name: Collect case results without request and response bodies
         if: always()
         run: |
