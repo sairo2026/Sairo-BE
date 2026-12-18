@@ -18,7 +18,7 @@ jobs:
       - name: Verify release candidate and test sources
         run: |
           set -euo pipefail
-          product=5dfa69d97bb5d481827d5c031f1f12b30d608567
+          product=0f9da533ebddc25c317eee163562b907d282cffb
           git fetch --no-tags --depth=1 origin "$product"
           git diff --exit-code "$product" HEAD -- . ':(exclude).github/workflows/ci.yml'
       - name: Set up JDK 21
@@ -34,7 +34,8 @@ jobs:
             --tests '*CustomerKeywordOfficeIsolationIntegrationTest' \
             --tests '*PropertyKeywordPageEquivalenceIntegrationTest' \
             --tests '*PropertyQueryIntegrationTest' \
-            --tests '*PropertyAccessMatrixIntegrationTest'
+            --tests '*PropertyAccessMatrixIntegrationTest' \
+            --tests '*StartupWarmupIntegrationTest'
       - name: Collect case results without request and response bodies
         if: always()
         run: |
