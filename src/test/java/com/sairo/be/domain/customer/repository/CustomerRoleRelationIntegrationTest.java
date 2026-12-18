@@ -9,6 +9,8 @@ import jakarta.servlet.http.Cookie;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class CustomerRoleRelationIntegrationTest extends CustomerIntegrationTestBase {
@@ -46,19 +48,25 @@ class CustomerRoleRelationIntegrationTest extends CustomerIntegrationTestBase {
     jdbcTemplate.update("DELETE FROM customer_demand_condition WHERE id = ?", condition);
     assertThat(related(first)).isFalse();
 
-    String verify = Files.readString(Path.of("deploy/db-runtime/verify-v101.sql"));
-    assertThat(
-            jdbcTemplate.queryForObject(
-                verify
-                    .replace(
-                        "has_function_privilege('sairo_member_runtime', p.oid, 'EXECUTE')", "false")
-                    .replace(
-                        "has_function_privilege('sairo_operator_runtime', p.oid, 'EXECUTE')",
-                        "false")
-                    .strip()
-                    .replaceAll(";$", ""),
-                Boolean.class))
-        .isTrue();
+    String searchPath = "SET search_path = pg_catalog, public;";
+    String verify = Files.readString(Path.of("deploy/db-runtime/verify-v101.sql")).strip();
+    assertThat(verify).startsWith(searchPath);
+    String verificationQuery =
+        verify
+            .substring(searchPath.length())
+            .replace("has_function_privilege('sairo_member_runtime', p.oid, 'EXECUTE')", "false")
+            .replace("has_function_privilege('sairo_operator_runtime', p.oid, 'EXECUTE')", "false")
+            .strip()
+            .replaceAll(";$", "");
+    var transaction =
+        new TransactionTemplate(new DataSourceTransactionManager(jdbcTemplate.getDataSource()));
+    Boolean verified =
+        transaction.execute(
+            ignored -> {
+              jdbcTemplate.execute("SET LOCAL search_path = pg_catalog, public");
+              return jdbcTemplate.queryForObject(verificationQuery, Boolean.class);
+            });
+    assertThat(verified).isTrue();
   }
 
   @Test
