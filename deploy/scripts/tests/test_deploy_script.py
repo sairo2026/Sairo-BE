@@ -3205,14 +3205,18 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(self.upstream_port(), "8081")
         self.assertEqual((self.nginx_dir / "app.conf").read_text(encoding="utf-8"), self.split_app_conf())
 
-    def test_failed_split_operator_rolls_back_and_restores_its_route(self):
+    def test_failed_split_operator_rolls_back_at_v114_floor_and_restores_its_route(self):
         self.prepare_split_nginx(port="8080")
         self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / "healthy-ops-tags").write_text(OLD_TAG + "\n", encoding="utf-8")
         self.mark_verified()
         self.enable_split()
+        for tag in (NEW_TAG, OLD_TAG):
+            (self.stub / f"runtime-schema-{tag}").write_text("114\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("114\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("114\n", encoding="utf-8")
 
-        result = self.run_deploy()
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.started(), ["api-ops", "api-ops"])
@@ -3221,6 +3225,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertNotIn(" down;", self.route_conf().read_text(encoding="utf-8"))
         self.assertEqual(self.upstream_port(), "8080")
         self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+        self.assertEqual(self.read("minimum-runtime-schema"), "114")
 
     def test_split_operator_rollback_refuses_an_image_without_the_split_label(self):
         self.prepare_split_nginx(port="8080")
