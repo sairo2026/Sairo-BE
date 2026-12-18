@@ -363,8 +363,8 @@ public class CustomerReadRepository {
     KeywordPageProbe.useCustomPlans(jdbcClient);
   }
 
-  public void limitExactCount() {
-    KeywordPageProbe.limitExactCount(jdbcClient);
+  public void prepareExactCount() {
+    KeywordPageProbe.prepareExactCount(jdbcClient);
   }
 
   public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
@@ -498,7 +498,20 @@ public class CustomerReadRepository {
     String count = digitPairCountSql(filter, params);
     String ordered = "SELECT c.id FROM customer c" + listWhere(officeId, filter, params, false);
     String matches =
-        keywordBranches(filter, params, KeywordPageProbe.sortColumns("c", filter.sort()));
+        """
+        SELECT c.id, c.updated_at FROM customer c JOIN (
+            SELECT p.customer_id AS id FROM customer_exact_phone_pair p
+            WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
+              AND NOT p.archived AND NOT p.merged_member
+            UNION
+            SELECT c.id FROM customer c
+            WHERE c.office_id = :officeId AND c.deleted_at IS NULL AND (%s)
+            UNION
+            %s
+        ) hits ON hits.id = c.id
+        """
+                .formatted(digitPairText(filter, "c"), mergedMemberRoots(filter, params))
+            + baseWhere(filter);
     String window = " ORDER BY " + order + " LIMIT :limit OFFSET :offset";
     // 넓은 두 자리 연락처 검색은 일치 행 전체를 임시 표에 쓰지 않고 개별 건수로 모은다.
     // 총건수와 페이지 ID는 한 SQL 스냅샷에서 계산한다.
@@ -763,10 +776,6 @@ public class CustomerReadRepository {
 
   private String digitPairCountSql(ListFilter filter, Map<String, Object> params) {
     String rootDirectMatch = directKeyword(filter, params, "c", false);
-    String directText =
-        filter.keyword().contains(filter.keyword().replaceAll("\\D", ""))
-            ? "lower(c.name) LIKE :kw ESCAPE '\\'"
-            : textKeyword("c");
     // 전화 조각으로 이미 센 고객을 원문 일치에서 빼고, 병합 멤버만 일치한 대표를 더한다.
     return """
             (SELECT count(*) FROM customer_exact_phone_pair p
@@ -784,7 +793,16 @@ public class CustomerReadRepository {
                ) matching_root)
             """
         .formatted(
-            baseWhere(filter), directText, mergedMemberRoots(filter, params), rootDirectMatch);
+            baseWhere(filter),
+            digitPairText(filter, "c"),
+            mergedMemberRoots(filter, params),
+            rootDirectMatch);
+  }
+
+  private static String digitPairText(ListFilter filter, String alias) {
+    return filter.keyword().contains(filter.keyword().replaceAll("\\D", ""))
+        ? "lower(" + alias + ".name) LIKE :kw ESCAPE '\\'"
+        : textKeyword(alias);
   }
 
   private static int singleKeywordDigit(String keyword) {
