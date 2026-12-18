@@ -614,7 +614,7 @@ public class CustomerReadRepository {
     prefixParams.put("need", need);
     // 기본 정렬 앞부분에서 쪽을 다 채우거나 사무소 고객을 다 읽으면 그 결과가 전체에서 고른 쪽과 같다.
     // 색인 정렬로 앞부분을 먼저 제한한다. 병합·역할 필터에서 빠진 행은 읽기 종료의 증거가 아니다.
-    // 병합 이력에 유지하는 멤버 사무소로 범위를 먼저 좁히고 검색 속성이 필요한 멤버만 읽는다.
+    // 정렬 앞부분의 대표 ID로 첫 병합 이력을 함께 읽고 실제 멤버에서만 연결 탐색을 이어간다.
     return jdbcClient
         .sql(
             with
@@ -627,16 +627,18 @@ public class CustomerReadRepository {
                 + " WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log l"
                 + " WHERE l.merged_customer_id = c.id)"
                 + rootRole
-                + "), prefix_closure(root_id, member_id) AS (SELECT p.id,"
-                + " p.id FROM prefix p UNION ALL SELECT pc.root_id, l.merged_customer_id FROM"
-                + " prefix_closure pc JOIN customer_merge_log l ON l.primary_customer_id ="
-                + " pc.member_id WHERE l.merged_office_id = :officeId"
+                + "), prefix_closure(root_id, member_id) AS (SELECT l.primary_customer_id,"
+                + " l.merged_customer_id FROM customer_merge_log l WHERE l.primary_customer_id"
+                + " = ANY (ARRAY(SELECT p.id FROM prefix p)) AND l.merged_office_id = :officeId"
                 + memberOffice
-                + "), matched AS MATERIALIZED"
+                + " UNION ALL SELECT pc.root_id, edge.merged_customer_id FROM prefix_closure pc"
+                + " CROSS JOIN LATERAL (SELECT l.merged_customer_id FROM customer_merge_log l"
+                + " WHERE l.primary_customer_id = pc.member_id AND l.merged_office_id = :officeId"
+                + memberOffice
+                + " OFFSET 0) edge), matched AS MATERIALIZED"
                 + " (SELECT c.id, c.updated_at FROM prefix c WHERE ("
                 + directKeyword(filter, prefixParams, "c", false)
-                + ") OR c.id IN (SELECT pc.root_id FROM prefix_closure pc WHERE pc.member_id"
-                + " <> pc.root_id AND (SELECT ("
+                + ") OR c.id IN (SELECT pc.root_id FROM prefix_closure pc WHERE (SELECT ("
                 + directKeyword(filter, prefixParams, "m", false)
                 + ") FROM customer m WHERE m.id = pc.member_id AND m.office_id = :officeId))),"
                 + " proof AS (SELECT (SELECT count(*) FROM ordered_prefix) < :prefixBudget OR"
@@ -992,7 +994,10 @@ public class CustomerReadRepository {
           + indexedOtherDigitPairWhere(filter, roleOf(filter));
     }
     boolean narrow = narrowOther(filter, params);
-    boolean small = !narrow && smallOffice(params);
+    // 활성 OTHER 후보가 사무소 기준을 넘으면 활성 고객 전체도 그 기준을 넘는다.
+    boolean provenLarge =
+        narrowOtherLimit >= smallOfficeLimit && Boolean.FALSE.equals(params.get(NARROW_OTHER));
+    boolean small = !narrow && !provenLarge && smallOffice(params);
     // 고객이 적은 사무소는 모든 사무소에 걸친 부분 문자열 색인을 훑지 않고 그 사무소 행만 읽어 거른다.
     String source =
         small
