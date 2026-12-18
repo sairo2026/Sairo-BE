@@ -651,6 +651,9 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     assertThat(otherExpected).containsExactlyInAnyOrder(root, direct);
     assertThat(repository.countList(office, otherPair)).isEqualTo(otherExpected.size());
     assertThat(repository.countList(other.office().getId(), otherPair)).isEqualTo(1);
+    var largeOther = new CustomerReadRepository(jdbcClient, 100, 0, -1, 2_000);
+    assertThat(largeOther.countList(office, otherPair)).isEqualTo(otherExpected.size());
+    assertThat(largeOther.countList(other.office().getId(), otherPair)).isEqualTo(1);
 
     var zeroPair = new CustomerReadRepository.ListFilter("(0)8", null, false, null);
     jdbcTemplate.update("UPDATE customer SET secondary_phone = '08' WHERE id = ?", member);
@@ -672,6 +675,18 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
 
     jdbcTemplate.update("DELETE FROM customer WHERE id = ?", member);
     assertThat(repository.countList(other.office().getId(), zeroPair)).isZero();
+
+    long primaryPhoneOnly = insertCustomer(office, manager, "주번호 일치");
+    long secondaryPhoneOnly = insertCustomer(office, manager, "보조번호 일치");
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = '1-2', secondary_phone = NULL WHERE id = ?", primaryPhoneOnly);
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = NULL, secondary_phone = '1-2' WHERE id = ?",
+        secondaryPhoneOnly);
+    assertThat(oracle(office, filter.keyword(), "OTHER", false, true))
+        .containsExactlyInAnyOrder(direct, primaryPhoneOnly, secondaryPhoneOnly);
+    assertThat(largeOther.countList(office, otherPair)).isEqualTo(3);
+    assertThat(largeOther.countList(other.office().getId(), otherPair)).isEqualTo(1);
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM customer_exact_phone_pair WHERE customer_id = ?",
