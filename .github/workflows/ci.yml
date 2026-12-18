@@ -1,4 +1,4 @@
-name: Visit coordination list regression
+name: Legacy exact customer page regression
 
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ jobs:
       - name: Verify release candidate and test sources
         run: |
           set -euo pipefail
-          product=47b3cb55dc65a02362c658344b71f49417fcf688
+          product=3c3e1f3f236268f7afba0ecea6e38829bf6be0ca
           git fetch --no-tags --depth=1 origin "$product"
           git diff --exit-code "$product" HEAD -- . ':(exclude).github/workflows/ci.yml'
       - name: Set up JDK 21
@@ -27,15 +27,11 @@ jobs:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
-      - name: Run visit coordination, cross-office access, and dashboard regressions
+      - name: Verify legacy exact totals, merge visibility and ordered pages
         run: |
           bash deploy/scripts/run-ci-gradle.sh spotlessJavaCheck test --no-daemon -PtestMaxHeapSize=2g \
-            --tests '*VisitCoordinationQueryIntegrationTest' \
-            --tests '*ApplyGrantIntegrationTest' \
-            --tests '*CandidatePropertyIntegrationTest' \
-            --tests '*VisitScheduleIntegrationTest' \
-            --tests '*DeputyAssignmentIntegrationTest' \
-            --tests '*HomeTaskNotificationIntegrationTest'
+            --tests '*CustomerKeywordMergeAndPrefixIntegrationTest' \
+            --tests '*CustomerKeywordOfficeIsolationIntegrationTest'
       - name: Collect case results without request and response bodies
         if: always()
         run: |
