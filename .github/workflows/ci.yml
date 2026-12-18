@@ -60,7 +60,7 @@ jobs:
       - name: Run the runtime image on the candidate schema
         env:
           SAIRO_DB_SMOKE_RUNTIME_IMAGE: sairo-be:runtime
-          V93_PROOF_PRODUCT_SHA: 98e1176dbdd048032476ecc55ad3308f7c6a132e
+          V93_PROOF_PRODUCT_SHA: 3dffbcb923b8a9fc577a21f4f333431221e8e5bf
           V93_PROOF_LARGE: ${{ inputs.large_upgrade }}
         run: |
           set -euo pipefail

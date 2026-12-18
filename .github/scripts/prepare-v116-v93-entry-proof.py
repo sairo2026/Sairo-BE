@@ -98,11 +98,20 @@ scale_stage v115-deferred-ddl "$ddl_start"
 pending_search_rows="SELECT count(*) FROM public.customer c
     JOIN public.customer_exact_search_row r ON r.id = c.id AND r.office_id = c.office_id
     WHERE c.data_source = 'v93-entry-proof' AND r.phone_pair_keys IS NULL"
-[[ $(migrator -c "$pending_search_rows") == 2 ]]
+missing_search_rows="SELECT count(*) FROM public.customer c
+    LEFT JOIN public.customer_exact_search_row r ON r.id = c.id AND r.office_id = c.office_id
+    WHERE c.data_source = 'v93-entry-proof' AND r.id IS NULL"
+[[ $(migrator -c "$missing_search_rows") == 2 ]]
+migrator -c "INSERT INTO public.customer_exact_search_row (id, office_id, archived, name_folded, phone_digit_bits)
+    SELECT c.id, c.office_id, c.deleted_at IS NOT NULL, lower(c.name),
+           public.sairo_exact_customer_phone_bits(coalesce(c.phone, '') || coalesce(c.secondary_phone, ''))
+    FROM public.customer c WHERE c.data_source = 'v93-entry-proof' ORDER BY c.id LIMIT 1"
+[[ $(migrator -c "$pending_search_rows") == 1 ]]
 migrator -c "SELECT public.sairo_customer_exact_phone_pair_backfill(
     (SELECT min(id) - 1 FROM public.customer WHERE data_source = 'v93-entry-proof'), 1)" >/dev/null
-[[ $(migrator -c "$pending_search_rows") == 1 ]]
-echo "V115_PARTIAL_PASS deferred DDL, one committed backfill batch, one source row still pending and coverage V93"
+[[ $(migrator -c "$pending_search_rows") == 0 ]]
+[[ $(migrator -c "$missing_search_rows") == 1 ]]
+echo "V115_PARTIAL_PASS one committed projection and phone batch, one missing projection and coverage V93"
 
 ddl_start=$(date +%s%3N)
 "${compose[@]}" run --rm --no-deps -T \
@@ -111,9 +120,10 @@ echo "V116_DDL_RUNNER_MS=$(( $(date +%s%3N) - ddl_start ))"
 scale_stage v116-deferred-ddl "$ddl_start"
 [[ $(migrator -c 'SELECT max(version::int) FROM public.flyway_schema_history WHERE success') == 116 ]]
 [[ $(migrator -c "$coverage_comment") == sairo-split-grants-through=93 ]]
-[[ $(migrator -c "$pending_search_rows") == 1 ]]
+[[ $(migrator -c "$pending_search_rows") == 0 ]]
+[[ $(migrator -c "$missing_search_rows") == 1 ]]
 [[ $(migrator -c "SELECT to_regclass('public.ix_customer_exact_visible_name_trgm') IS NULL") == t ]]
-echo "V116_DEFER_PASS history at V116, coverage at V93, one pending source row, no eager name index"
+echo "V116_DEFER_PASS history at V116, coverage at V93, one missing projection, no eager name index"
 """.strip()
 
 script = script.replace(first_migration, rehearsal)
@@ -193,10 +203,12 @@ smoke.write_text(script, encoding="utf-8", newline="\n")
 
 compose = smoke.with_name("compose.smoke.yml")
 definition = compose.read_text(encoding="utf-8")
+image = "    image: postgres:17-alpine"
+if definition.count(image) != 1:
+    raise ValueError("Expected one isolated database service")
+definition = definition.replace(image, "    image: postgres:17.10-alpine")
 if os.environ.get("V93_PROOF_LARGE") == "true":
-    image = "    image: postgres:17-alpine"
-    if definition.count(image) != 1:
-        raise ValueError("Expected one isolated database service")
+    image = "    image: postgres:17.10-alpine"
     definition = definition.replace(
         image,
         "    image: postgres:17.10-alpine\n"
