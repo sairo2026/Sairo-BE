@@ -8,7 +8,7 @@ export PERF_COLD_QUERY_PLANS=false
 import_trace=false
 if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ||
       "$TRIAL_ORDER" == cold-plan-b || "$TRIAL_ORDER" == import-trace-b ||
-      "$TRIAL_ORDER" == recent-cover-plan-b ]]; then
+      "$TRIAL_ORDER" == recent-cover-plan-b || "$TRIAL_ORDER" == compact-cover-plan-b ]]; then
   if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true || "$CPU_CAP_PERCENT" != 200 ||
         "$PRODUCTION_DB_SETTINGS" != rds-20261217 || "$USERS" != 100 ||
         "${PERF_PHASE_COVERAGE:-false}" != true ]]; then
@@ -17,10 +17,11 @@ if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ||
   fi
   export PERF_COLD_REQUEST_TRACE=true
   if [[ "$TRIAL_ORDER" == cold-edge-b || "$TRIAL_ORDER" == cold-plan-b ||
-        "$TRIAL_ORDER" == recent-cover-plan-b ]]; then
+        "$TRIAL_ORDER" == recent-cover-plan-b || "$TRIAL_ORDER" == compact-cover-plan-b ]]; then
     export PERF_COLD_EDGE_ONLY=true
   fi
-  if [[ "$TRIAL_ORDER" == cold-plan-b || "$TRIAL_ORDER" == recent-cover-plan-b ]]; then
+  if [[ "$TRIAL_ORDER" == cold-plan-b || "$TRIAL_ORDER" == recent-cover-plan-b ||
+        "$TRIAL_ORDER" == compact-cover-plan-b ]]; then
     export PERF_COLD_QUERY_PLANS=true
   fi
   if [[ "$TRIAL_ORDER" == import-trace-b ]]; then
@@ -35,6 +36,8 @@ if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ||
   ORDER=(b)
   if [[ "$TRIAL_ORDER" == recent-cover-plan-b ]]; then
     ORDER=(b j)
+  elif [[ "$TRIAL_ORDER" == compact-cover-plan-b ]]; then
+    ORDER=(b k k b)
   fi
 elif [[ "$TRIAL_ORDER" == focus-b ]]; then
   if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true ]]; then
@@ -51,7 +54,7 @@ has_head=0
 for variant in "${ORDER[@]}"; do
   case "$variant" in
     a | c | e | f | g | w) has_base=1 ;;
-    b | d | h | i | j | n | x) has_head=1 ;;
+    b | d | h | i | j | k | n | x) has_head=1 ;;
     *) printf '지원하지 않는 시도: %s\n' "$variant" >&2; exit 1 ;;
   esac
 done
@@ -645,7 +648,7 @@ ANALYZE customer;
 SELECT pg_size_pretty(pg_relation_size('perf_customer_visible_count_cover'));
 SQL
   fi
-  if [[ "$variant" == "j" ]]; then
+  if [[ "$variant" == "j" || "$variant" == "k" ]]; then
     psql -X -v ON_ERROR_STOP=1 -d "$trial_database" <<'SQL' > "$result/recent-cover-index.txt" || exit 1
 \timing on
 SET statement_timeout = '5min';
@@ -654,6 +657,17 @@ CREATE INDEX perf_customer_recent_visible_cover
     INCLUDE (name, phone, secondary_phone) WHERE deleted_at IS NULL;
 SELECT pg_relation_size('public.perf_customer_recent_visible_cover') AS index_bytes;
 SELECT indisvalid FROM pg_index WHERE indexrelid = 'public.perf_customer_recent_visible_cover'::regclass;
+SQL
+  fi
+  if [[ "$variant" == "k" ]]; then
+    psql -X -v ON_ERROR_STOP=1 -d "$trial_database" <<'SQL' > "$result/phone-count-index.txt" || exit 1
+\timing on
+SET statement_timeout = '5min';
+CREATE INDEX perf_customer_active_phone_pair_count
+    ON public.customer_exact_phone_pair (office_id, pair)
+    WHERE NOT archived AND NOT merged_member;
+SELECT pg_relation_size('public.perf_customer_active_phone_pair_count') AS index_bytes;
+SELECT indisvalid FROM pg_index WHERE indexrelid = 'public.perf_customer_active_phone_pair_count'::regclass;
 SQL
   fi
   export SPRING_APPLICATION_JSON
