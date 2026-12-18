@@ -1937,8 +1937,6 @@ class ScalePerformanceTest {
     if (reset.isBlank()) {
       return;
     }
-    var connections = dataSource.unwrap(HikariDataSource.class);
-    connections.getHikariPoolMXBean().softEvictConnections();
     Process process =
         new ProcessBuilder("bash", reset).redirectErrorStream(true).inheritIO().start();
     if (!process.waitFor(75, TimeUnit.SECONDS)) {
@@ -1948,8 +1946,8 @@ class ScalePerformanceTest {
     if (process.exitValue() != 0) {
       throw new IllegalStateException("격리 PostgreSQL 냉기·CPU 증빙 검증에 실패했습니다.");
     }
-    connections.getHikariPoolMXBean().softEvictConnections();
-    PerfReport.line("- 실제 DB 재시작·호스트 캐시 정리·CPU 재검증 및 제품 버퍼 0 확인.");
+    PerfReport.line(
+        "- 실제 DB 재시작·호스트 캐시 정리·CPU 재검증 및 제품 버퍼 0 확인. 앱의 기존 풀은 정상적인 연결 검증·재접속 절차를 그대로 사용.");
   }
 
   private long settledTempBytes() {

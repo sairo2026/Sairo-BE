@@ -230,6 +230,17 @@ build_v116_name_index() {
   psql -X -v ON_ERROR_STOP=1 -d "$database" -c '\timing on' -f "$HEAD_DIR/deploy/db-runtime/build-v116.sql"
 }
 
+finish_staged_search_projections() {
+  local database="$1" version file
+  for version in 103 107 109 111; do
+    psql -X -v ON_ERROR_STOP=1 -v "index_version=$version" -d "$database" \
+      -c '\timing on' -f "$HEAD_DIR/deploy/db-runtime/build-customer-search-indexes.sql" || return 1
+  done
+  for file in backfill-v109.sql backfill-v110.sql reconcile-v112.sql; do
+    psql -X -v ON_ERROR_STOP=1 -d "$database" -c '\timing on' -f "$HEAD_DIR/deploy/db-runtime/$file" || return 1
+  done
+}
+
 migrate_candidate_template() {
   local database="$1"
   shift
@@ -269,6 +280,9 @@ prepare_candidate_template() {
   fi
   migrate_candidate_template "$database" \
     "SPRING_FLYWAY_INIT_SQLS=SET sairo.defer_customer_phone_pair_backfill = 'on'" || return 1
+  if [[ -f "$HEAD_DIR/deploy/db-runtime/build-customer-search-indexes.sql" ]]; then
+    finish_staged_search_projections "$database" || return 1
+  fi
   if [[ -f "$HEAD_DIR/deploy/db-runtime/build-v114.sql" ]]; then
     psql -X -v ON_ERROR_STOP=1 -d "$database" -c '\timing on' -f "$HEAD_DIR/deploy/db-runtime/build-v114.sql" || return 1
     psql -X -v ON_ERROR_STOP=1 -d "$database" -f "$HEAD_DIR/deploy/db-runtime/verify-v114.sql" || return 1
@@ -362,7 +376,11 @@ probe_new_migrations() {
       stage_start="$(date +%s%3N)"
       {
         printf '\\timing on\n'
-        if [[ "$migration" == V114__index_visible_customer_other_role_search.sql ||
+        if [[ "$migration" == V107__keep_merge_role_and_coordination_status_counts.sql ||
+              "$migration" == V109__cover_exact_property_search_and_customer_preview.sql ||
+              "$migration" == V110__project_customer_one_digit_exact_search.sql ||
+              "$migration" == V111__index_customer_secondary_contact_match.sql ||
+              "$migration" == V114__index_visible_customer_other_role_search.sql ||
               "$migration" == V115__index_customer_exact_phone_pairs.sql ||
               "$migration" == V116__index_customer_exact_visible_names.sql ]]; then
           printf "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';\n"
@@ -376,18 +394,23 @@ probe_new_migrations() {
         psql -X -v ON_ERROR_STOP=1 -d sairo_migration_probe -c '\timing on' \
           -f "$HEAD_DIR/deploy/db-runtime/build-v114.sql" || exit 1
         printf 'V114-concurrent-index-build,%s,%s\n' "$stage_start" "$(( $(date +%s%3N) - stage_start ))" >> "$sample_dir/stages.csv"
-      elif [[ "$migration" == V115__index_customer_exact_phone_pairs.sql ]]; then
-        printf '적용 V115 운영 분리 백필 및 검증\n'
-        stage_start="$(date +%s%3N)"
-        finish_v115_backfill sairo_migration_probe || exit 1
-        printf 'V115-backfill-and-verification,%s,%s\n' "$stage_start" "$(( $(date +%s%3N) - stage_start ))" >> "$sample_dir/stages.csv"
-      elif [[ "$migration" == V116__index_customer_exact_visible_names.sql ]]; then
-        printf '적용 V116 운영 동시 색인 구축\n'
-        stage_start="$(date +%s%3N)"
-        build_v116_name_index sairo_migration_probe || exit 1
-        printf 'V116-concurrent-index-build,%s,%s\n' "$stage_start" "$(( $(date +%s%3N) - stage_start ))" >> "$sample_dir/stages.csv"
       fi
     done
+    if [[ -f "$HEAD_DIR/deploy/db-runtime/build-customer-search-indexes.sql" ]]; then
+      stage_start="$(date +%s%3N)"
+      finish_staged_search_projections sairo_migration_probe || exit 1
+      printf 'V107-V112-staged-search,%s,%s\n' "$stage_start" "$(( $(date +%s%3N) - stage_start ))" >> "$sample_dir/stages.csv"
+    fi
+    if [[ -f "$head_dir/V115__index_customer_exact_phone_pairs.sql" ]]; then
+      stage_start="$(date +%s%3N)"
+      finish_v115_backfill sairo_migration_probe || exit 1
+      printf 'V115-backfill-and-verification,%s,%s\n' "$stage_start" "$(( $(date +%s%3N) - stage_start ))" >> "$sample_dir/stages.csv"
+    fi
+    if [[ -f "$head_dir/V116__index_customer_exact_visible_names.sql" ]]; then
+      stage_start="$(date +%s%3N)"
+      build_v116_name_index sairo_migration_probe || exit 1
+      printf 'V116-concurrent-index-build,%s,%s\n' "$stage_start" "$(( $(date +%s%3N) - stage_start ))" >> "$sample_dir/stages.csv"
+    fi
   ) > "$RUNNER_TEMP/migration-probe.log" 2>&1; then
     finished="$(date +%s%3N)"
     touch "$done_flag"
@@ -467,7 +490,11 @@ if (( cpu_cap > 0 )); then
     "$cpu_cap" "$quota" "$postgres_pid" "$redis_pid" >> "$PUBLISH/environment.txt"
 fi
 status=0
-probe_new_migrations || status=1
+if [[ "$focused_candidate" == true ]]; then
+  printf '별도 V93 운영형 리허설에서 마이그레이션 지연을 검증. 현재 집중 실행은 후보 업무 성능을 측정.\n' >> "$PUBLISH/environment.txt"
+else
+  probe_new_migrations || status=1
+fi
 candidate_template=sairo
 if [[ -f "$HEAD_DIR/src/main/resources/db/migration/V115__index_customer_exact_phone_pairs.sql" ]]; then
   prepare_candidate_template > "$PUBLISH/candidate-template-migration.log" 2>&1 || {
