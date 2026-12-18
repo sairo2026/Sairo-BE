@@ -463,8 +463,22 @@ SQL
 done
 
 fingerprint_mismatches() {
-  awk -F'|' 'NR == FNR { key[FNR] = $1 "|" $2 "|" $3; row[FNR] = $1 "|" $2 "|" $3 "|" $4 "|" $5 "|" $6; ok[FNR] = ($4 == "200"); next }
-    { if ($1 "|" $2 "|" $3 != key[FNR]) bad++; else if (ok[FNR] && $1 "|" $2 "|" $3 "|" $4 "|" $5 "|" $6 != row[FNR]) bad++ }
+  awk -F'|' -v base="$BASE_SHA" '
+    NR == FNR {
+      key[FNR] = $1 "|" $2 "|" $3
+      if (NF != 7 || seen[key[FNR]]++) bad++
+      row[FNR] = key[FNR] "|" $4 "|" $5 "|" $6
+      ok[FNR] = ($4 == "200")
+      known_error = (base == "bf0dd3e94e9def484b380b3fc7ebe85565f64177" &&
+                     $1 == "SLICE createdAt,desc" && $2 == "가상고객 12" &&
+                     ($3 == "0" || $3 == "3" || $3 == "40") && $4 == "500")
+      if (!ok[FNR] && !known_error) bad++
+      next
+    }
+    {
+      if (NF != 7 || $4 != "200" || $1 "|" $2 "|" $3 != key[FNR]) bad++
+      else if (ok[FNR] && $1 "|" $2 "|" $3 "|" $4 "|" $5 "|" $6 != row[FNR]) bad++
+    }
     END { print bad + 0 }' "$PUBLISH/legacy-fingerprint-a.txt" "$PUBLISH/legacy-fingerprint-b.txt"
 }
 
