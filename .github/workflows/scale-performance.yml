@@ -243,17 +243,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
 
-    services:
-      redis:
-        image: redis:7.4-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
-
     env:
       BASE_SHA: ${{ inputs.base_sha }}
       TRIAL_ORDER: ${{ inputs.trial_order }}
@@ -300,8 +289,14 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
-      - name: Start isolated PostgreSQL
+      - name: Start isolated PostgreSQL and Redis
         run: |
+          test "$(docker info --format '{{.CgroupDriver}}')" = systemd
+          printf '[Slice]\nCPUAccounting=yes\n' | sudo tee /run/systemd/system/sairoperf.slice >/dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl start sairoperf.slice
+          docker run -d --name sairo-perf-redis --cgroup-parent sairoperf.slice \
+            -p 6379:6379 redis:7.4-alpine
           network=(-p 5432:5432)
           if [[ "$PG_HOST_NETWORK" == "true" ]]; then network=(--network host); fi
           image=postgres:17
@@ -316,13 +311,14 @@ jobs:
                         -c jit=off -c work_mem=4096kB -c max_parallel_workers_per_gather=2)
               ;;
           esac
-          docker run -d --name pgcontainer --shm-size=256m "${network[@]}" \
+          docker run -d --name pgcontainer --cgroup-parent sairoperf.slice --shm-size=256m "${network[@]}" \
             -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=sairo \
             "$image" \
             -c shared_preload_libraries=pg_stat_statements,auto_explain \
             -c pg_stat_statements.track=all "${settings[@]}"
           for attempt in $(seq 1 30); do
-            if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo; then exit 0; fi
+            if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo &&
+               [[ "$(docker exec sairo-perf-redis redis-cli ping)" == PONG ]]; then exit 0; fi
             sleep 2
           done
           exit 1
