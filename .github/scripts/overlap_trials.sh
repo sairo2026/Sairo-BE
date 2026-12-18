@@ -27,6 +27,7 @@ if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ||
       exit 1
     fi
     import_trace=true
+    export PERF_COLD_QUERY_PLANS=true
   fi
   focused_candidate=true
   ORDER=(b)
@@ -675,7 +676,11 @@ SQL
     ) &
     pending_sampler=$!
   fi
-  python3 "$HEAD_DIR/.github/scripts/cpu_sampler.py" "$result/cpu.csv" &
+  cpu_args=("$result/cpu.csv")
+  if [[ "$PERF_COLD_REQUEST_TRACE" == true && -n "$cap_root" ]]; then
+    cpu_args+=("$cap_root/cpu.stat" "$result/cpu-cgroup.csv")
+  fi
+  python3 "$HEAD_DIR/.github/scripts/cpu_sampler.py" "${cpu_args[@]}" &
   sampler=$!
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   code=0
