@@ -79,6 +79,10 @@ done
 export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
 export PERF_ENFORCE="${ENFORCE_OVERLAP_SLO:-false}" PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
 export PERF_OVERLAP_ENFORCE="$PERF_ENFORCE"
+export PERF_IMPORT_EXECUTOR=sync
+if [[ "$PERF_ENFORCE" == true ]]; then
+  export PERF_IMPORT_EXECUTOR=async
+fi
 unset PERF_COLD_RESET_SCRIPT
 if [[ "$PERF_ENFORCE" == "true" && "$DIAGNOSTICS" == "false" &&
       "$PRODUCTION_DB_SETTINGS" == "rds-20261217" && "$CPU_CAP_PERCENT" == "200" ]]; then
@@ -116,6 +120,7 @@ fi
   printf 'users|%s\n' "$USERS"
   printf 'iterations|%s\n' "$ITERATIONS"
   printf 'business_mix|%s\n' "$PERF_BUSINESS_MIX"
+  printf 'import_executor|%s\n' "$PERF_IMPORT_EXECUTOR"
   printf 'same_fe_paths|%s\n' "$PERF_IDENTICAL_CUSTOMER_READ"
   printf 'property_fe_paths|%s\n' "$PERF_PROPERTY_FE_PATHS"
   printf 'large_customers|%s\n' "$PERF_LARGE_CUSTOMERS"

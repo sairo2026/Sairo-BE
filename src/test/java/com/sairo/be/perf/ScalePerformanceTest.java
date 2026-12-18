@@ -5,6 +5,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
+import com.sairo.be.domain.migration.service.AsyncImportJobExecutor;
+import com.sairo.be.domain.migration.service.ImportJobExecutor;
 import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
 import com.sairo.be.domain.settlement.repository.SettlementMetricRepository;
 import com.sairo.be.domain.settlement.service.SettlementPeriods;
@@ -112,6 +114,7 @@ class ScalePerformanceTest {
   @Autowired SessionRepository sessionRepository;
   @Autowired PublicLinkTokenGenerator tokenGenerator;
   @Autowired InMemoryObjectStorage objectStorage;
+  @Autowired ImportJobExecutor importJobExecutor;
   @LocalServerPort int httpPort;
   private final HttpClient http =
       HttpClient.newBuilder()
@@ -124,6 +127,10 @@ class ScalePerformanceTest {
   private static final java.util.Queue<String> PREVIEW_ATTEMPTS =
       new java.util.concurrent.ConcurrentLinkedQueue<>();
   private static final java.util.Queue<String> IMPORT_STEPS =
+      new java.util.concurrent.ConcurrentLinkedQueue<>();
+  private static final java.util.Queue<String> IMPORT_COMPLETION_POLLS =
+      new java.util.concurrent.ConcurrentLinkedQueue<>();
+  private static final java.util.Queue<String> IMPORT_VERIFICATIONS =
       new java.util.concurrent.ConcurrentLinkedQueue<>();
   private static final long IMPORT_STEP_LIMIT_MS = 15_000;
   private static final Duration HTTP_TIMEOUT = Duration.ofSeconds(25);
@@ -1234,6 +1241,13 @@ class ScalePerformanceTest {
           MixedImportTiming importTiming = null;
           PREVIEW_ATTEMPTS.clear();
           IMPORT_STEPS.clear();
+          IMPORT_COMPLETION_POLLS.clear();
+          IMPORT_VERIFICATIONS.clear();
+          boolean async = importJobExecutor instanceof AsyncImportJobExecutor;
+          if ("async".equals(env("PERF_IMPORT_EXECUTOR", "sync")) && !async) {
+            throw new IllegalStateException("운영 비동기 자료 이전 작업자가 적용되지 않았습니다.");
+          }
+          PerfReport.line("- 자료 이전 작업자 " + importJobExecutor.getClass().getSimpleName());
           ExecutorService workers =
               Executors.newFixedThreadPool(
                   users
@@ -1517,8 +1531,18 @@ class ScalePerformanceTest {
             writePreviewAttempts();
             writeImportSteps("mixed");
           }
-          for (ThrowingRunnable validation : importRequests.validations) {
-            validation.run();
+          try {
+            for (ThrowingRunnable validation : importRequests.validations) {
+              validation.run();
+            }
+          } finally {
+            if (!IMPORT_VERIFICATIONS.isEmpty()) {
+              PerfReport.write(
+                  "mixed-import-verification.csv",
+                  "batch_id,status,expected_succeeded,succeeded,failed,skipped,verified_at\n"
+                      + String.join("\n", IMPORT_VERIFICATIONS)
+                      + "\n");
+            }
           }
           if (verifyLegacyKeywords && !judgeLegacyKeywords(legacyKeywords, began, importTiming)) {
             failures++;
@@ -3037,7 +3061,9 @@ class ScalePerformanceTest {
               "한 시트의 행 수 상한은 10,000행이고 월 실행 한도는 5회이므로 한 번의 이전은 최대 10,000행이다."
                   + " 아래 시험 행 수는 "
                   + IMPORT_ROWS
-                  + "행이다. 실행은 요청 스레드에서 동기로 처리한다.\n");
+                  + "행이다. 자료 이전 작업자는 "
+                  + importJobExecutor.getClass().getSimpleName()
+                  + "이다.\n");
           PerfReport.line("| 단계 | 시간(ms) | 힙 | 비고 |\n|---|---|---|---|");
           jdbc.update(
               "UPDATE import_batch SET executed_at = executed_at - interval '40 days',"
@@ -3221,12 +3247,22 @@ class ScalePerformanceTest {
                   post("/api/import-batches/" + batchId + "/execute")
                       .contentType(MediaType.APPLICATION_JSON)
                       .cookie(cookie));
-          var response =
-              importResponse(httpRequest(request, Duration.ofSeconds(IMPORT_EXPORT_LIMIT_SECONDS)));
+          long executeStarted = System.nanoTime();
+          var executionRequest =
+              httpRequest(request, Duration.ofSeconds(IMPORT_EXPORT_LIMIT_SECONDS));
+          if (importJobExecutor instanceof AsyncImportJobExecutor) {
+            var accepted =
+                observeImportBatch(batchId, "accepted", 0, executeStarted, executionRequest);
+            if (!accepted.path("status").asText().equals("EXECUTING")) {
+              throw new IllegalStateException("비동기 자료 이전이 실행 중 상태로 접수되지 않았습니다.");
+            }
+            awaitImportCompleted(batchId, cookie, executeStarted);
+          } else {
+            require(importResponse(executionRequest), 200);
+          }
           if (window != null) {
             window.afterExecute();
           }
-          require(response, 200);
         });
     ThrowingRunnable validate =
         () -> {
@@ -3240,6 +3276,22 @@ class ScalePerformanceTest {
                       + " 'SKIPPED'",
                   Long.class,
                   batchId);
+          if (window != null) {
+            IMPORT_VERIFICATIONS.add(
+                batchId
+                    + ","
+                    + row.get("status")
+                    + ","
+                    + expectedSucceeded
+                    + ","
+                    + row.get("succeeded_count")
+                    + ","
+                    + row.get("failed_count")
+                    + ","
+                    + skipped
+                    + ","
+                    + Instant.now());
+          }
           PerfReport.line(
               "> `"
                   + name
@@ -3262,6 +3314,61 @@ class ScalePerformanceTest {
       validate.run();
     } else {
       window.validations.add(validate);
+    }
+  }
+
+  private void awaitImportCompleted(long batchId, Cookie cookie, long executeStarted)
+      throws Exception {
+    long deadline = executeStarted + TimeUnit.SECONDS.toNanos(IMPORT_EXPORT_LIMIT_SECONDS);
+    for (int poll = 1; ; poll++) {
+      long remaining = deadline - System.nanoTime();
+      if (remaining <= 0) {
+        throw new IllegalStateException("자료 이전 완료 대기 시간을 초과했습니다.");
+      }
+      var request =
+          httpRequest(
+              as("/api/import-batches/" + batchId, cookie),
+              Duration.ofNanos(Math.min(remaining, HTTP_TIMEOUT.toNanos())));
+      var body = observeImportBatch(batchId, "poll", poll, executeStarted, request);
+      String status = body.path("status").asText();
+      if (status.equals("COMPLETED")) {
+        return;
+      }
+      if (!status.equals("EXECUTING")) {
+        throw new IllegalStateException("비동기 자료 이전을 완료하지 못했습니다. 상태 " + status);
+      }
+      Thread.sleep(2000); // FE 자료 이전 상세와 동일한 간격으로 다시 조회한다.
+    }
+  }
+
+  private JsonNode observeImportBatch(
+      long batchId, String event, int poll, long executeStarted, HttpRequest request)
+      throws Exception {
+    HttpResponse<byte[]> response = null;
+    JsonNode body = null;
+    try {
+      response = importResponse(request);
+      body = importJson(response);
+      if (body.path("batchId").asLong() != batchId
+          || body.path("officeId").asLong() != fixture.largeOffice()) {
+        throw new IllegalStateException("다른 자료 이전 배치 또는 사무소의 실행 응답을 받았습니다.");
+      }
+      return body;
+    } finally {
+      IMPORT_COMPLETION_POLLS.add(
+          batchId
+              + ","
+              + event
+              + ","
+              + poll
+              + ","
+              + (response == null ? 0 : response.statusCode())
+              + ","
+              + (body == null ? "" : body.path("status").asText())
+              + ","
+              + (System.nanoTime() - executeStarted) / 1_000_000.0
+              + ","
+              + traceId(response));
     }
   }
 
@@ -3449,6 +3556,13 @@ class ScalePerformanceTest {
     PerfReport.write(
         label + "-import-steps.csv",
         "who,step,status,total_ms,method,path,trace_id\n" + String.join("\n", IMPORT_STEPS) + "\n");
+    if (!IMPORT_COMPLETION_POLLS.isEmpty()) {
+      PerfReport.write(
+          label + "-import-completion.csv",
+          "batch_id,event,poll,status,batch_status,since_execute_ms,trace_id\n"
+              + String.join("\n", IMPORT_COMPLETION_POLLS)
+              + "\n");
+    }
   }
 
   private void judgeImportSteps(String label, int primaryBatches, int previewOffices) {

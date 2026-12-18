@@ -23,7 +23,7 @@ import org.springframework.test.context.TestPropertySource;
       "sairo.integrations.kakao-oauth=stub",
       "kakao.admin-key=test-admin-key",
       "kakao.app-id=1234567",
-      "sairo.migration.import-executor=sync",
+      "sairo.migration.import-executor=${PERF_IMPORT_EXECUTOR:sync}",
       "sairo.support.scan-dispatch=manual",
       "server.address=127.0.0.1",
       "spring.datasource.hikari.maximum-pool-size=12"
