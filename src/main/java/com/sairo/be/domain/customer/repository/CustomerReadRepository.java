@@ -510,7 +510,7 @@ public class CustomerReadRepository {
       return null;
     }
     String with = other ? OTHER_ROLE_CLOSURE + ", " : "WITH RECURSIVE ";
-    String rootRole = other ? roleClause(filter.role(), true) : "";
+    String rootRole = other ? roleClause(filter.role()) : "";
     String memberOffice = other ? " AND l.office_id = :officeId" : "";
     Map<String, Object> prefixParams = new HashMap<>(params);
     prefixParams.put("prefixBudget", prefixBudget);
@@ -693,7 +693,7 @@ public class CustomerReadRepository {
       where.append(" OR c.id IN (").append(mergedMemberRoots(filter, params)).append("))");
     }
     if (filter.role() != null) {
-      where.append(roleClause(filter.role(), filter.keyword() != null));
+      where.append(roleClause(filter.role()));
     }
     return where.toString();
   }
@@ -743,7 +743,7 @@ public class CustomerReadRepository {
         + " AND ("
         + directKeyword(filter, params, "c", !narrow && !small)
         + ")"
-        + (narrow ? roleClause(filter.role(), false) : roleOf(filter));
+        + roleOf(filter);
   }
 
   private boolean smallOffice(Map<String, Object> params) {
@@ -800,7 +800,7 @@ public class CustomerReadRepository {
   }
 
   private static String roleOf(ListFilter filter) {
-    return filter.role() == null ? "" : roleClause(filter.role(), true);
+    return filter.role() == null ? "" : roleClause(filter.role());
   }
 
   private String mergedMemberRoots(ListFilter filter, Map<String, Object> params) {
@@ -847,7 +847,7 @@ public class CustomerReadRepository {
     return direct.replace("%s", alias);
   }
 
-  private static String roleClause(String role, boolean keyword) {
+  private static String roleClause(String role) {
     String demand =
         "c.id IN (SELECT d.customer_id FROM customer_demand_condition d JOIN customer dc ON dc.id ="
             + " d.customer_id WHERE dc.office_id = :officeId UNION ALL SELECT cl.root_id FROM"
@@ -858,7 +858,7 @@ public class CustomerReadRepository {
       case "OWNER" -> " AND " + indexedOwnerRole();
       case "OCCUPANT" -> " AND " + occupant;
       default ->
-          (keyword ? " AND c.has_role_relation IS NOT TRUE" : " AND NOT c.has_role_relation")
+          " AND NOT c.has_role_relation"
               + " AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)";
     };
   }
