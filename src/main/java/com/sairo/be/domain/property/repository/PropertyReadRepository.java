@@ -255,6 +255,7 @@ public class PropertyReadRepository {
     String directMatch =
         propertyFieldKeywordMatches("lower(p.name)", "lower(coalesce(p.address, ''))");
     // 앞부분만으로 쪽을 채우지 못하면 직접·관계 일치에서 각자 필요한 순위까지 합친다.
+    // 직접 일치는 조건에 맞는 행부터 읽어, 희소 검색이 사무소 정렬 색인 전체를 읽지 않게 한다.
     return jdbcClient
         .sql(
             """
@@ -285,9 +286,12 @@ public class PropertyReadRepository {
             ), page AS MATERIALIZED (
                 SELECT unnest(CASE WHEN cardinality(ids) = :limit THEN ids ELSE ARRAY(
                     SELECT hit.id FROM (
-                        (SELECT p.id, p.updated_at FROM property p
-                         WHERE p.office_id = :officeId AND p.deleted_at IS NULL AND %s
-                         ORDER BY p.updated_at DESC, p.id DESC LIMIT :matchRows)
+                        (SELECT matched.id, matched.updated_at FROM (
+                             SELECT p.id, p.updated_at FROM property p
+                             WHERE p.office_id = :officeId AND p.deleted_at IS NULL AND %s
+                             OFFSET 0
+                         ) matched
+                         ORDER BY matched.updated_at DESC, matched.id DESC LIMIT :matchRows)
                         UNION
                         (SELECT p.id, p.updated_at FROM property p
                          JOIN (SELECT DISTINCT property_id FROM (%s) links) related
