@@ -8,7 +8,7 @@ product_sha=$(tr -d '[:space:]' < "$workdir/.github/scripts/overlap-product-sha"
 
 git -C "$workdir" fetch --no-tags --depth=1 origin "$product_sha"
 [[ "$(git -C "$workdir" rev-parse --verify 'FETCH_HEAD^{commit}')" == "$product_sha" ]]
-git -C "$workdir" diff --exit-code "$product_sha" -- . \
+git -C "$workdir" diff --no-renames --exit-code "$product_sha" -- . \
   ':(exclude)src/test/**' ':(exclude).github/workflows/scale-performance.yml' \
   ':(exclude).github/scripts/cold_overlap_database.sh' \
   ':(exclude).github/scripts/overlap_trials.sh' \
@@ -16,6 +16,13 @@ git -C "$workdir" diff --exit-code "$product_sha" -- . \
   ':(exclude).github/scripts/overlap-product-sha' \
   ':(exclude).github/scripts/run-g10-browser-trial.sh' \
   ':(exclude).github/scripts/verify-g10-mixed.py'
+
+untracked=$(git -C "$workdir" ls-files --others -- src/main deploy Dockerfile .dockerignore \
+  build.gradle settings.gradle gradle.properties gradle gradlew gradlew.bat buildSrc build-logic)
+if [[ -n "$untracked" ]]; then
+  printf '제품 경로에 Git 형상 밖의 파일이 있습니다.\n%s\n' "$untracked" >&2
+  exit 1
+fi
 
 execution_sha=$(git -C "$workdir" rev-parse HEAD)
 product_tree=$(git -C "$workdir" rev-parse "$product_sha^{tree}")
