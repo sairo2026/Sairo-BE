@@ -91,6 +91,15 @@ export PERF_MID_CUSTOMERS="${PERF_MID_CUSTOMERS:-10000}"
 for scale in "$PERF_LARGE_PROPERTIES" "$PERF_LARGE_CUSTOMERS" "$PERF_MID_OFFICES" "$PERF_MID_PROPERTIES" "$PERF_MID_CUSTOMERS"; do
   [[ "$scale" =~ ^(0|[1-9][0-9]*)$ ]] || exit 1
 done
+if [[ "$capacity_candidate" == true ]] &&
+    [[ "$PERF_LARGE_PROPERTIES" != 5000000 || "$PERF_LARGE_CUSTOMERS" != 5000000 ||
+         "$PERF_MID_OFFICES" != 24 || "$PERF_MID_CUSTOMERS" != 10000 || "$PERF_MID_PROPERTIES" != 10000 ||
+         "$USERS" != 100 || "$ITERATIONS" != 45 || "$IMPORT_ROWS" != 10000 ||
+         "$PRODUCTION_DB_SETTINGS" != rds-20261217 || "$CPU_CAP_PERCENT" != 200 ||
+         "${PERF_PHASE_COVERAGE:-false}" != true || "${PERF_MIXED_PREVIEW_OFFICES:-0}" != 4 ]]; then
+  printf '누적 시험에 고정된 500만+500만·중형24곳·100명·운영 DB·CPU200%%·반입 구간 조건이 다릅니다.\n' >&2
+  exit 1
+fi
 export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
 export PERF_ENFORCE="${ENFORCE_OVERLAP_SLO:-false}" PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
 export PERF_OVERLAP_ENFORCE="$PERF_ENFORCE"
