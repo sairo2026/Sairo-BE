@@ -81,9 +81,11 @@ export PERF_ENFORCE="${ENFORCE_OVERLAP_SLO:-false}" PERF_MIXED_IMPORT=true PERF_
 export PERF_OVERLAP_ENFORCE="$PERF_ENFORCE"
 export PERF_IMPORT_EXECUTOR=sync
 export PERF_HIKARI_MAX_POOL_SIZE=12
+export PERF_HIKARI_MIN_IDLE=12
 if [[ "$PERF_ENFORCE" == true ]]; then
   export PERF_IMPORT_EXECUTOR=async
   export PERF_HIKARI_MAX_POOL_SIZE=10
+  export PERF_HIKARI_MIN_IDLE=5
 fi
 unset PERF_COLD_RESET_SCRIPT
 if [[ "$PERF_ENFORCE" == "true" && "$DIAGNOSTICS" == "false" &&
@@ -124,6 +126,7 @@ fi
   printf 'business_mix|%s\n' "$PERF_BUSINESS_MIX"
   printf 'import_executor|%s\n' "$PERF_IMPORT_EXECUTOR"
   printf 'member_hikari_max_pool_size|%s\n' "$PERF_HIKARI_MAX_POOL_SIZE"
+  printf 'member_hikari_min_idle|%s\n' "$PERF_HIKARI_MIN_IDLE"
   printf 'same_fe_paths|%s\n' "$PERF_IDENTICAL_CUSTOMER_READ"
   printf 'property_fe_paths|%s\n' "$PERF_PROPERTY_FE_PATHS"
   printf 'large_customers|%s\n' "$PERF_LARGE_CUSTOMERS"

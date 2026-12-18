@@ -1169,10 +1169,12 @@ class ScalePerformanceTest {
           long cpuBefore = os.getProcessCpuTime();
           var source = dataSource.unwrap(HikariDataSource.class);
           int maxPoolSize = source.getMaximumPoolSize();
-          if (maxPoolSize != intEnv("PERF_HIKARI_MAX_POOL_SIZE", 12)) {
+          int minIdle = source.getMinimumIdle();
+          if (maxPoolSize != intEnv("PERF_HIKARI_MAX_POOL_SIZE", 12)
+              || minIdle != intEnv("PERF_HIKARI_MIN_IDLE", maxPoolSize)) {
             throw new IllegalStateException("지정한 회원 DB 연결 풀 크기가 적용되지 않았습니다.");
           }
-          PerfReport.line("- 회원 DB 연결 풀 최대 " + maxPoolSize);
+          PerfReport.line("- 회원 DB 연결 풀 최대 " + maxPoolSize + ", 최소 유휴 " + minIdle);
           var pool = source.getHikariPoolMXBean();
           var pendingPeak = new AtomicInteger();
           var activePeak = new AtomicInteger();
