@@ -35,5 +35,6 @@ BEGIN
 END;
 $$;
 
+DROP FUNCTION IF EXISTS public.sairo_customer_exact_phone_pair_backfill(bigint, integer);
 DROP FUNCTION IF EXISTS public.sairo_customer_exact_phone_pairs(text, text);
 COMMIT;

@@ -175,6 +175,24 @@ class V13UpgradeTest {
           .isEqualTo(2274);
       assertThat(count(conn, constraintCountSql("p"))).isEqualTo(195);
       assertThat(count(conn, constraintCountSql("f"))).isEqualTo(473);
+      assertThat(
+              count(
+                  conn,
+                  """
+                  WITH phones(phone, secondary_phone) AS (
+                    SELECT '０١-' || lpad(v::text, 2, '0') || '-09', '+８٢-00/' || v
+                    FROM generate_series(0, 99) v
+                    UNION ALL VALUES (NULL, NULL), ('1', '2'), ('1+2', '012'), ('008', '0-0')
+                  ), compared AS (
+                    SELECT public.sairo_customer_exact_phone_pairs(phone, secondary_phone) AS actual,
+                           public.customer_phone_digit_pairs(phone)
+                             || public.customer_phone_digit_pairs(secondary_phone) AS expected
+                    FROM phones
+                  )
+                  SELECT count(*) FROM compared
+                  WHERE NOT (actual @> expected AND actual <@ expected)
+                  """))
+          .isZero();
     }
   }
 

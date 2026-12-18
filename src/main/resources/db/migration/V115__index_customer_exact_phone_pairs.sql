@@ -6,19 +6,43 @@ LOCK TABLE public.customer, public.customer_merge_log IN SHARE ROW EXCLUSIVE MOD
 
 CREATE FUNCTION public.sairo_customer_exact_phone_pairs(primary_phone text, secondary_phone text)
 RETURNS smallint[]
-LANGUAGE sql IMMUTABLE PARALLEL SAFE
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
-RETURN ARRAY(
-    SELECT DISTINCT pair
-    FROM unnest(public.customer_phone_digit_pairs(primary_phone) ||
-                public.customer_phone_digit_pairs(secondary_phone)) AS pairs(pair)
-    ORDER BY pair
-);
+AS $$
+DECLARE
+    numbers text;
+    last_digit integer;
+    digit integer;
+    pair integer;
+    seen bit(100) := repeat('0', 100)::bit(100);
+    pairs smallint[] := '{}'::smallint[];
+BEGIN
+    FOREACH numbers IN ARRAY ARRAY[primary_phone, secondary_phone] LOOP
+        IF numbers IS NULL THEN
+            CONTINUE;
+        END IF;
+        numbers := regexp_replace(numbers, '\D', '', 'g');
+        last_digit := -1;
+        FOR position IN 1..length(numbers) LOOP
+            digit := ascii(substr(numbers, position, 1)) - ascii('0');
+            IF last_digit BETWEEN 0 AND 9 AND digit BETWEEN 0 AND 9 THEN
+                pair := last_digit * 10 + digit;
+                IF get_bit(seen, pair) = 0 THEN
+                    seen := set_bit(seen, pair, 1);
+                    pairs := array_append(pairs, pair::smallint);
+                END IF;
+            END IF;
+            last_digit := digit;
+        END LOOP;
+    END LOOP;
+    RETURN pairs;
+END;
+$$;
 
 REVOKE ALL ON FUNCTION public.sairo_customer_exact_phone_pairs(text, text) FROM PUBLIC;
 
 ALTER TABLE public.customer_exact_search_row
-    ADD COLUMN phone_pair_keys smallint[] NOT NULL DEFAULT '{}'::smallint[];
+    ADD COLUMN phone_pair_keys smallint[];
 
 CREATE TABLE public.customer_exact_phone_pair (
     customer_id bigint NOT NULL,
@@ -27,17 +51,6 @@ CREATE TABLE public.customer_exact_phone_pair (
     archived boolean NOT NULL,
     merged_member boolean NOT NULL
 );
-
-UPDATE public.customer_exact_search_row r
-SET phone_pair_keys = public.sairo_customer_exact_phone_pairs(c.phone, c.secondary_phone)
-FROM public.customer c
-WHERE c.id = r.id AND c.office_id = r.office_id
-  AND (c.phone IS NOT NULL OR c.secondary_phone IS NOT NULL);
-
-INSERT INTO public.customer_exact_phone_pair (customer_id, office_id, pair, archived, merged_member)
-SELECT r.id, r.office_id, pair, r.archived, r.merged_member
-FROM public.customer_exact_search_row r
-CROSS JOIN LATERAL unnest(r.phone_pair_keys) AS pairs(pair);
 
 ALTER TABLE public.customer_exact_phone_pair
     ADD PRIMARY KEY (customer_id, pair),
@@ -99,7 +112,7 @@ BEGIN
            IS NOT DISTINCT FROM (NEW.office_id, NEW.archived, NEW.merged_member, NEW.phone_pair_keys) THEN
             RETURN NULL;
         END IF;
-        IF OLD.phone_pair_keys IS DISTINCT FROM NEW.phone_pair_keys THEN
+        IF OLD.phone_pair_keys IS NOT NULL AND OLD.phone_pair_keys IS DISTINCT FROM NEW.phone_pair_keys THEN
             DELETE FROM public.customer_exact_phone_pair
             WHERE customer_id = NEW.id AND pair <> ALL(NEW.phone_pair_keys);
         END IF;
@@ -126,5 +139,45 @@ CREATE TRIGGER customer_exact_phone_pair_sync
     ON public.customer_exact_search_row
     FOR EACH ROW EXECUTE FUNCTION public.sairo_customer_exact_phone_pair_sync();
 
-ANALYZE public.customer_exact_search_row;
+-- 고객 행을 먼저 잠근 뒤 최신 연락처만 읽는다. 배치 동안 병합 표시는 기존 투영 트리거가 관리한다.
+CREATE FUNCTION public.sairo_customer_exact_phone_pair_backfill(after_id bigint, batch_size integer)
+RETURNS bigint
+LANGUAGE sql VOLATILE
+SET search_path = pg_catalog, pg_temp
+AS $$
+    WITH batch AS MATERIALIZED (
+        SELECT c.id, c.phone, c.secondary_phone
+        FROM public.customer c
+        JOIN public.customer_exact_search_row r ON r.id = c.id AND r.office_id = c.office_id
+        WHERE c.id >= coalesce(after_id, '-9223372036854775808'::bigint)
+          AND c.id IS DISTINCT FROM after_id
+          AND r.phone_pair_keys IS NULL
+        ORDER BY c.id
+        LIMIT batch_size
+        FOR NO KEY UPDATE OF c
+    ), updated AS (
+        UPDATE public.customer_exact_search_row r
+        SET phone_pair_keys = public.sairo_customer_exact_phone_pairs(b.phone, b.secondary_phone)
+        FROM batch b
+        WHERE r.id = b.id AND r.phone_pair_keys IS NULL
+    )
+    SELECT max(id) FROM batch;
+$$;
+
+REVOKE ALL ON FUNCTION public.sairo_customer_exact_phone_pair_backfill(bigint, integer) FROM PUBLIC;
+
+-- 일반 Flyway 실행은 백필을 끝낸다. 운영 분리 런처는 커밋 후 각 배치로 나눠 적용한다.
+DO $$
+DECLARE
+    cursor_id bigint;
+BEGIN
+    IF current_setting('sairo.defer_customer_phone_pair_backfill', true) IS DISTINCT FROM 'on' THEN
+        LOOP
+            cursor_id := public.sairo_customer_exact_phone_pair_backfill(cursor_id, 1000);
+            EXIT WHEN cursor_id IS NULL;
+        END LOOP;
+    END IF;
+END;
+$$;
+
 ANALYZE public.customer_exact_phone_pair;

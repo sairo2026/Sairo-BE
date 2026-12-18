@@ -287,6 +287,7 @@ SQL
       exit 1
     fi
     if [ "${max_version}" -ge 115 ]; then
+      migrator < "${workdir}/backfill-v115.sql"
       migrator < "${workdir}/apply-v115.sql"
       if [ "$(migrator < "${workdir}/verify-v115.sql")" != "t" ]; then
         echo "[split] V115 고객 연락처 검색 색인, 데이터 또는 권한이 원본과 다릅니다" >&2

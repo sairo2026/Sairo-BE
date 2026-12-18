@@ -6,7 +6,7 @@ SELECT EXISTS (
     SELECT FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc f ON f.oid = t.tgfoid
     WHERE t.tgrelid = 'public.customer_exact_search_row'::regclass
       AND t.tgname = 'customer_exact_phone_pair_sync'
-      AND t.tgenabled IN ('O', 'A') AND NOT t.tgisinternal AND f.prosecdef
+      AND t.tgenabled IN ('O', 'A') AND t.tgtype = 21 AND NOT t.tgisinternal AND f.prosecdef
       AND f.oid = 'public.sairo_customer_exact_phone_pair_sync()'::regprocedure
       AND f.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
 ) AND (
@@ -17,10 +17,14 @@ SELECT EXISTS (
       AND (
         (c.conname = 'fk_customer_exact_phone_pair_source'
          AND c.confrelid = 'public.customer'::regclass
-         AND c.condeferrable AND c.condeferred)
+         AND c.condeferrable AND c.condeferred
+         AND pg_get_constraintdef(c.oid) =
+             'FOREIGN KEY (customer_id, office_id) REFERENCES customer(id, office_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED')
         OR (c.conname = 'fk_customer_exact_phone_pair_projection'
             AND c.confrelid = 'public.customer_exact_search_row'::regclass
-            AND NOT c.condeferrable)
+            AND NOT c.condeferrable
+            AND pg_get_constraintdef(c.oid) =
+                'FOREIGN KEY (customer_id) REFERENCES customer_exact_search_row(id) ON DELETE CASCADE')
       )
 ) AND (
     SELECT count(*) = 2
@@ -60,4 +64,6 @@ SELECT EXISTS (
   AND NOT has_function_privilege('sairo_member_runtime', 'public.sairo_customer_exact_phone_pair_sync()', 'EXECUTE')
   AND NOT has_function_privilege('sairo_operator_runtime', 'public.sairo_customer_exact_phone_pair_sync()', 'EXECUTE')
   AND NOT has_function_privilege('sairo_member_runtime', 'public.sairo_customer_exact_phone_pairs(text,text)', 'EXECUTE')
-  AND NOT has_function_privilege('sairo_operator_runtime', 'public.sairo_customer_exact_phone_pairs(text,text)', 'EXECUTE');
+  AND NOT has_function_privilege('sairo_operator_runtime', 'public.sairo_customer_exact_phone_pairs(text,text)', 'EXECUTE')
+  AND NOT has_function_privilege('sairo_member_runtime', 'public.sairo_customer_exact_phone_pair_backfill(bigint,integer)', 'EXECUTE')
+  AND NOT has_function_privilege('sairo_operator_runtime', 'public.sairo_customer_exact_phone_pair_backfill(bigint,integer)', 'EXECUTE');
