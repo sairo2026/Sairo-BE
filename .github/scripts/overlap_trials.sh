@@ -464,8 +464,11 @@ SQL
       stages="$result/mixed-import-partial-stages.csv"
     fi
     if [[ -s "$result/profile.jfr" ]] && [[ -s "$stages" ]]; then
-      python3 "$HEAD_DIR/.github/scripts/jfr_hot.py" "$result/profile.jfr" "$stages" > "$result/jfr-hot.txt" 2>&1 || true
-      rm -f "$result/profile.jfr"
+      if python3 "$HEAD_DIR/.github/scripts/jfr_hot.py" "$result/profile.jfr" "$stages" > "$result/jfr-hot.txt" 2>&1; then
+        rm -f "$result/profile.jfr"
+      else
+        status=1
+      fi
     fi
   fi
   psql -X -d postgres -c "SELECT pg_size_pretty(pg_database_size('sairo_trial_${index}'))" > "$result/dbsize.txt" || true

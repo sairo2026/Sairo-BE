@@ -1510,10 +1510,15 @@ class ScalePerformanceTest {
             sampler.shutdownNow();
           }
 
+          writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
+          writeMixedDiagnostics(samples, dbTiming, activePeak.get(), pendingPeak.get());
+          if (withImport) {
+            writePreviewAttempts();
+            writeImportSteps("mixed");
+          }
           for (ThrowingRunnable validation : importRequests.validations) {
             validation.run();
           }
-          writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
           if (verifyLegacyKeywords && !judgeLegacyKeywords(legacyKeywords, began, importTiming)) {
             failures++;
           }
@@ -1523,7 +1528,6 @@ class ScalePerformanceTest {
             failures++;
           }
           if (!PREVIEW_ATTEMPTS.isEmpty()) {
-            writePreviewAttempts();
             long limited =
                 PREVIEW_ATTEMPTS.stream().filter(line -> "429".equals(line.split(",")[2])).count();
             PerfReport.line(
@@ -1539,7 +1543,6 @@ class ScalePerformanceTest {
             judgeImportSteps(
                 "mixed", Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS), previewOffices);
           }
-          writeMixedDiagnostics(samples, dbTiming, activePeak.get(), pendingPeak.get());
           if (postImportActions > 0) {
             long finished = importTiming.finishedNanos();
             long after = samples.stream().filter(item -> item.startedNanos() >= finished).count();
@@ -3459,6 +3462,9 @@ class ScalePerformanceTest {
 
   private void judgeImportSteps(String label, int primaryBatches, int previewOffices) {
     String mappingWho = label.equals("mixed") ? "large-import" : "standalone-import";
+    if (!label.equals("mixed")) {
+      writeImportSteps(label);
+    }
     var expectedMapping = new java.util.HashMap<String, Long>();
     var expectedPreview = new java.util.HashMap<String, Long>();
     expectedMapping.put(mappingWho, (long) primaryBatches);
@@ -3468,7 +3474,6 @@ class ScalePerformanceTest {
       expectedMapping.put("mid-" + slot, 1L);
       expectedPreview.put("mid-" + slot, 1L);
     }
-    writeImportSteps(label);
     long limited =
         PREVIEW_ATTEMPTS.stream().filter(line -> "429".equals(line.split(",")[2])).count();
     var attempts =
