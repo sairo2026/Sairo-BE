@@ -18,7 +18,7 @@ jobs:
       - name: Verify release candidate and test sources
         run: |
           set -euo pipefail
-          product=68ab23355938c685e53272cf64b1541416e3d3a0
+          product=5dfa69d97bb5d481827d5c031f1f12b30d608567
           git fetch --no-tags --depth=1 origin "$product"
           git diff --exit-code "$product" HEAD -- . ':(exclude).github/workflows/ci.yml'
       - name: Set up JDK 21
@@ -31,7 +31,10 @@ jobs:
         run: |
           bash deploy/scripts/run-ci-gradle.sh spotlessJavaCheck test --no-daemon -PtestMaxHeapSize=2g \
             --tests '*CustomerKeywordMergeAndPrefixIntegrationTest' \
-            --tests '*CustomerKeywordOfficeIsolationIntegrationTest'
+            --tests '*CustomerKeywordOfficeIsolationIntegrationTest' \
+            --tests '*PropertyKeywordPageEquivalenceIntegrationTest' \
+            --tests '*PropertyQueryIntegrationTest' \
+            --tests '*PropertyAccessMatrixIntegrationTest'
       - name: Collect case results without request and response bodies
         if: always()
         run: |
