@@ -8,7 +8,10 @@ on:
     paths:
       - "src/main/resources/db/migration/**"
       - "deploy/db-runtime/**"
+      - "deploy/scripts/run-ci-gradle.sh"
       - ".github/workflows/runtime-compat.yml"
+      - ".dockerignore"
+      - "Dockerfile"
 
 permissions:
   contents: read
@@ -42,11 +45,14 @@ jobs:
           set -euo pipefail
           deployed_sha=64fcbd7175ef0662288f933ddd3df672baff82b0
           git -C runtime-app fetch --no-tags --depth=1 origin "$deployed_sha"
-          git -C runtime-app diff --exit-code "$deployed_sha" HEAD -- \
-            src/main build.gradle settings.gradle gradle gradlew gradlew.bat ':!src/main/resources/db/migration/**'
+          git -C runtime-app diff --exit-code "$deployed_sha" HEAD -- . \
+            ':(exclude)Dockerfile' ':(exclude).dockerignore' ':(exclude)deploy/**' \
+            ':(exclude)src/main/resources/db/migration/**'
           diff -qr src/main/resources/db/migration runtime-app/src/main/resources/db/migration
           diff -qr --exclude=compat-runtime-sha deploy/db-runtime runtime-app/deploy/db-runtime
-          git diff --no-index Dockerfile runtime-app/Dockerfile
+          cmp Dockerfile runtime-app/Dockerfile
+          cmp .dockerignore runtime-app/.dockerignore
+          cmp deploy/scripts/run-ci-gradle.sh runtime-app/deploy/scripts/run-ci-gradle.sh
 
       - name: Set up JDK 21
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
