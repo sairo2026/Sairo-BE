@@ -252,10 +252,11 @@ jobs:
       PG_HOST_NETWORK: ${{ inputs.pg_host_network }}
       ITERATIONS: ${{ inputs.overlap_iterations }}
       USERS: ${{ inputs.overlap_users }}
-      PERF_BUSINESS_MIX: ${{ inputs.mode == 'distinct-business' || inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' }}
-      PERF_MIXED_POST_IMPORT_ACTIONS: ${{ (inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read') && '13' || '0' }}
+      G10_PROFILE: ${{ startsWith(inputs.mode, 'g10-') && inputs.mode || '' }}
+      PERF_BUSINESS_MIX: ${{ inputs.mode == 'distinct-business' || inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' || startsWith(inputs.mode, 'g10-') }}
+      PERF_MIXED_POST_IMPORT_ACTIONS: ${{ (inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' || startsWith(inputs.mode, 'g10-')) && '13' || '0' }}
       PERF_PHASE_COVERAGE: ${{ inputs.phase_coverage }}
-      PERF_IDENTICAL_CUSTOMER_READ: ${{ inputs.mode == 'distinct-same-read' }}
+      PERF_IDENTICAL_CUSTOMER_READ: ${{ inputs.mode == 'distinct-same-read' || startsWith(inputs.mode, 'g10-') }}
       PERF_CUSTOMER_SLICE: ${{ inputs.fe_paths }}
       PERF_CUSTOMER_POST_READ: ${{ inputs.fe_paths }}
       PERF_PROPERTY_FE_PATHS: ${{ inputs.fe_paths }}
@@ -323,8 +324,19 @@ jobs:
           done
           exit 1
 
+      - name: Set up Node.js for the mixed browser trial
+        if: ${{ startsWith(inputs.mode, 'g10-') }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
       - name: Measure trials
-        run: bash .github/scripts/overlap_trials.sh
+        run: |
+          if [[ -n "$G10_PROFILE" ]]; then
+            bash .github/scripts/run-g10-browser-trial.sh
+          else
+            bash .github/scripts/overlap_trials.sh
+          fi
 
       - name: Upload results
         if: always()

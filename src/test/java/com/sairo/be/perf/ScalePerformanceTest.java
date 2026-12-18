@@ -1070,6 +1070,12 @@ class ScalePerformanceTest {
           int actions = Math.max(10, ITERATIONS);
           boolean phaseCoverage = phaseCoverageEnabled();
           boolean businessMix = Boolean.parseBoolean(env("PERF_BUSINESS_MIX", "false"));
+          String g10Directory = env("PERF_G10_DIRECTORY", "");
+          boolean g10 = !g10Directory.isEmpty();
+          if (g10 && (!businessMix || phaseCoverage || users != 99)) {
+            throw new IllegalArgumentException("혼합 브라우저 보조 시험에는 일반 HTTP 세션 99개가 필요합니다.");
+          }
+          int participantCount = g10 ? users + 1 : users;
           var offices =
               jdbc.queryForList(
                   "SELECT s.kind, m.office_id, m.id, m.user_id, m.role FROM perf_seed_office s JOIN"
@@ -1091,14 +1097,26 @@ class ScalePerformanceTest {
                       ) selected ORDER BY id
                       """,
                       phaseCoverage,
-                      users)
+                      participantCount)
                   : List.<Map<String, Object>>of();
           if (businessMix
               && (businessMembers.stream().map(row -> row.get("user_id")).distinct().count()
-                      != users
+                      != participantCount
                   || businessMembers.stream().map(row -> row.get("office_id")).distinct().count()
                       < 3)) {
             throw new IllegalArgumentException("서로 다른 회원과 최소 세 사무소의 성능 시험 데이터가 필요합니다.");
+          }
+          MixedBrowserTrial browser = g10 ? new MixedBrowserTrial(g10Directory) : null;
+          Map<String, Object> browserActor = null;
+          if (browser != null) {
+            browserActor =
+                businessMembers.reversed().stream()
+                    .filter(
+                        row -> "LARGE".equals(row.get("kind")) && "AGENT".equals(row.get("role")))
+                    .findFirst()
+                    .orElseThrow();
+            businessMembers = new ArrayList<>(businessMembers);
+            businessMembers.remove(browserActor);
           }
           SessionTestSupport sessions = new SessionTestSupport(sessionRepository);
           List<Cookie> cookies = new ArrayList<>();
@@ -1151,6 +1169,9 @@ class ScalePerformanceTest {
                       ? "목록·검색·홈·계약·방문 조회·고객 등록 및 수정."
                       : "목록 50%, 검색 30%, 홈 10%, 고객 등록 10%."));
           boolean realHttp = Boolean.parseBoolean(env("PERF_MIXED_HTTP", "false"));
+          if (browser != null && !realHttp) {
+            throw new IllegalStateException("혼합 브라우저 시험의 업무 부하에는 실제 HTTP가 필요합니다.");
+          }
           PerfReport.line(
               realHttp
                   ? "- 로컬 HTTP 소켓·서블릿 컨테이너·격리 PostgreSQL·Redis 측정. 브라우저와 외부 네트워크 지연은 별도."
@@ -1243,6 +1264,9 @@ class ScalePerformanceTest {
           var importRequests = new ImportRequestWindow(importBatches);
           Map<String, long[]> importStages =
               Collections.synchronizedMap(new java.util.LinkedHashMap<>());
+          if (browser != null) {
+            browser.prepare(jdbc, browserActor, httpPort, intEnv("PERF_LARGE_CUSTOMERS", 100_000));
+          }
           prepareColdDatabase();
           long beganEpochMillis = System.currentTimeMillis();
           long began = System.nanoTime();
@@ -1250,6 +1274,7 @@ class ScalePerformanceTest {
           long requestNanos;
           List<MixedSample> samples = new ArrayList<>();
           List<List<MixedSample>> userSamples = new ArrayList<>(users);
+          var g10FirstRequests = new java.util.concurrent.CountDownLatch(g10 ? users : 0);
           List<MixedSample> sweepSamples = Collections.synchronizedList(new ArrayList<>());
           List<List<MixedSample>> phaseCoverageSamples = new ArrayList<>();
           List<List<MixedSample>> coverageSamples = new ArrayList<>(coverage.size());
@@ -1413,6 +1438,9 @@ class ScalePerformanceTest {
                                   updateCustomers[user],
                                   updateVersions[user]);
                           own.add(sample);
+                          if (g10 && n == 0) {
+                            g10FirstRequests.countDown();
+                          }
                           if (phaseCoverage
                               && outstandingWrites.remove(
                                   mixedOfficeScope(office) + " " + sample.kind())) {
@@ -1470,6 +1498,12 @@ class ScalePerformanceTest {
                             null);
                         return measured;
                       }));
+            }
+            if (browser != null) {
+              if (!g10FirstRequests.await(30, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("99개 활동 계정의 실제 첫 HTTP 표본을 확인하지 못했습니다.");
+              }
+              browser.started(users);
             }
             for (var future : futures) {
               samples.addAll(future.get(postImportActions == 0 ? 6 : 12, TimeUnit.MINUTES));
@@ -1536,6 +1570,10 @@ class ScalePerformanceTest {
           } finally {
             workers.shutdownNow();
             sampler.shutdownNow();
+            if (browser != null) {
+              browser.stopped();
+              writeBrowserActorWindows(userSamples, began, beganEpochMillis);
+            }
           }
 
           writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
@@ -2347,6 +2385,32 @@ class ScalePerformanceTest {
           .append('\n');
     }
     PerfReport.write(file, rows.toString());
+  }
+
+  private static void writeBrowserActorWindows(
+      List<List<MixedSample>> userSamples, long began, long beganEpochMillis) {
+    var rows = new StringBuilder("actor,first_epoch_ms,last_response_epoch_ms,http_count\n");
+    for (int actor = 0; actor < userSamples.size(); actor++) {
+      List<MixedSample> samples = List.copyOf(userSamples.get(actor));
+      if (samples.isEmpty()) {
+        rows.append(actor).append(",,,0\n");
+        continue;
+      }
+      var first = samples.getFirst();
+      var last = samples.getLast();
+      rows.append(actor)
+          .append(',')
+          .append(beganEpochMillis + TimeUnit.NANOSECONDS.toMillis(first.startedNanos() - began))
+          .append(',')
+          .append(
+              beganEpochMillis
+                  + TimeUnit.NANOSECONDS.toMillis(last.startedNanos() - began)
+                  + Math.round(last.milliseconds()))
+          .append(',')
+          .append(samples.size())
+          .append('\n');
+    }
+    PerfReport.write("g10-actor-windows.csv", rows.toString());
   }
 
   private static void writeMixedTimeline(
