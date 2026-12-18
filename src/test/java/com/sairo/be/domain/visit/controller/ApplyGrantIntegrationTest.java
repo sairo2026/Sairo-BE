@@ -352,6 +352,18 @@ class ApplyGrantIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(jsonPath("$.totalElements").value(0));
 
     CrossRequest c = crossRequestFrom(g);
+    String propertyName =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM property WHERE id = ?", String.class, g.owner().propertyId());
+    mockMvc
+        .perform(authedGet("/api/visit-coordinations", g.grantee().cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].coordinationId").value(c.coordinationId()))
+        .andExpect(jsonPath("$.items[0].candidateProperties[0].propertyName").value(propertyName));
+    mockMvc
+        .perform(authedGet("/api/visit-coordinations", stranger))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items").isEmpty());
     mockMvc
         .perform(authedGet("/api/visit-coordinations/" + c.coordinationId(), g.grantee().cookie()))
         .andExpect(status().isOk())
