@@ -405,7 +405,11 @@ SQL
     psql -X -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pageinspect' > /dev/null
     (
       while true; do
-        psql -X -At -F, -d "sairo_trial_${index}" -c "SELECT (extract(epoch from clock_timestamp()) * 1000)::bigint, (gin_metapage_info(get_raw_page('ix_customer_name_trgm', 0))).n_pending_pages, (gin_metapage_info(get_raw_page('ix_customer_name_trgm', 0))).n_pending_heap_tuples" >> "$result/gin-pending.csv" 2>/dev/null
+        psql -X -At -F, -d "sairo_trial_${index}" -c "
+          SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint,
+                 m.n_pending_pages, m.n_pending_tuples
+          FROM gin_metapage_info(get_raw_page('ix_customer_name_trgm', 0)) m
+        " >> "$result/gin-pending.csv" 2>> "$result/gin-pending.errors"
         sleep 1
       done
     ) &
@@ -424,6 +428,10 @@ SQL
     kill "$pending_sampler" 2>/dev/null || true
     wait "$pending_sampler" 2>/dev/null || true
     unset pending_sampler
+    if [[ ! -s "$result/gin-pending.csv" || -s "$result/gin-pending.errors" ]]; then
+      printf 'GIN 대기 목록의 진단 표본에 오류가 있습니다. %s\n' "$result" >> "$GITHUB_STEP_SUMMARY"
+      status=1
+    fi
   fi
   printf '%s\n' "$code" > "$result/exit-code.txt"
   if [[ -n "$cap_root" ]]; then
