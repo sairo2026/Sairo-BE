@@ -131,9 +131,11 @@ SET application_name='v93-proof-role';
 SET statement_timeout='20s';
 BEGIN;
 \timing on
-INSERT INTO public.customer_demand_condition (customer_id, deal_type) VALUES ($first, 'SALE');
-UPDATE public.customer_demand_condition SET customer_id=$second WHERE id=currval('public.customer_demand_condition_id_seq');
-DELETE FROM public.customer_demand_condition WHERE id=currval('public.customer_demand_condition_id_seq');
+INSERT INTO public.customer_demand_condition (customer_id, deal_type)
+VALUES ($first, 'SALE') RETURNING id AS condition_id
+\gset
+UPDATE public.customer_demand_condition SET customer_id=$second WHERE id=:condition_id;
+DELETE FROM public.customer_demand_condition WHERE id=:condition_id;
 \timing off
 ROLLBACK;
 SQL
