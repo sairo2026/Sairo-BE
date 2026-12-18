@@ -536,10 +536,12 @@ public class CustomerReadRepository {
         """
         SELECT c.id FROM (
           SELECT c.id, c.updated_at, c.name, c.phone, c.secondary_phone
-          FROM customer c%s ORDER BY %s LIMIT :prefixBudget
-        ) c WHERE (%s) OR c.id IN (%s)
+          FROM customer c WHERE c.office_id = :officeId AND c.deleted_at IS NULL
+          ORDER BY %s LIMIT :prefixBudget
+        ) c WHERE ((%s) OR c.id IN (%s))
+          AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id)
         """
-            .formatted(baseWhere(filter), order, directKeyword(filter, params, "c", false), roots);
+            .formatted(order, directKeyword(filter, params, "c", false), roots);
     // 넓은 두 자리 연락처 검색은 일치 행 전체를 임시 표에 쓰지 않고 개별 건수로 모은다.
     // 같은 스냅샷의 정렬 앞부분에서 페이지를 채우면 일치 ID 전체를 정렬할 필요가 없다.
     KeywordPageProbe page =
@@ -808,6 +810,31 @@ public class CustomerReadRepository {
   private String digitPairCountSql(ListFilter filter, Map<String, Object> params) {
     String rootDirectMatch = directKeyword(filter, params, "c", false);
     String role = roleOf(filter);
+    return directDigitPairCountSql(filter, role)
+        + """
+            + (SELECT count(*) FROM (%s) roots
+               CROSS JOIN LATERAL (
+                 SELECT 1 FROM customer c
+                 WHERE c.id = roots.node AND c.office_id = :officeId AND c.deleted_at IS NULL
+                   AND (%s) IS NOT TRUE%s
+                 OFFSET 0
+               ) matching_root)
+            """
+            .formatted(mergedMemberRoots(filter, params), rootDirectMatch, role);
+  }
+
+  private String directDigitPairCountSql(ListFilter filter, String role) {
+    if (otherRole(filter) && digitPairIsAdjacent(filter)) {
+      // 원문 전화에 붙어 있는 두 숫자도 전화 조각에 포함되므로 원본을 한 번만 읽는다.
+      return """
+          (SELECT count(*) FROM customer c
+           LEFT JOIN customer_exact_phone_pair p
+             ON p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
+               AND NOT p.archived AND NOT p.merged_member AND p.customer_id = c.id
+           %s%s AND (p.customer_id IS NOT NULL OR %s))
+          """
+          .formatted(baseWhere(filter), role, digitPairText(filter, "c"));
+    }
     String phoneScope =
         otherRole(filter)
             ? " JOIN customer c ON c.id = p.customer_id AND c.office_id = p.office_id"
@@ -824,22 +851,14 @@ public class CustomerReadRepository {
                          OR coalesce(c.secondary_phone, '') ~ :digitPattern)
               """
                 .formatted(baseWhere(filter), role, digitPairText(filter, "c"));
-    // 전화 조각으로 이미 센 고객을 원문 일치에서 빼고, 병합 멤버만 일치한 대표를 더한다.
+    // 전화 조각으로 이미 센 고객을 원문 일치에서 뺀다.
     return """
             (SELECT count(*) FROM customer_exact_phone_pair p%s
              WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
                AND NOT p.archived AND NOT p.merged_member%s)
             + (%s)
-            + (SELECT count(*) FROM (%s) roots
-               CROSS JOIN LATERAL (
-                 SELECT 1 FROM customer c
-                 WHERE c.id = roots.node AND c.office_id = :officeId AND c.deleted_at IS NULL
-                   AND (%s) IS NOT TRUE%s
-                 OFFSET 0
-               ) matching_root)
             """
-        .formatted(
-            phoneScope, role, countText, mergedMemberRoots(filter, params), rootDirectMatch, role);
+        .formatted(phoneScope, role, countText);
   }
 
   private static String digitPairText(ListFilter filter, String alias) {
