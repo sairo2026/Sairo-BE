@@ -131,15 +131,11 @@ public class CustomerImportRepository {
                     SELECT c.id, c.phone, c.secondary_phone, c.deleted_at,
                            lower(regexp_replace(c.name, '\\s+', '', 'g')) AS name_key
                     FROM customer c WHERE c.office_id = :officeId OFFSET 0
-                ) c JOIN (SELECT DISTINCT name_key FROM keys) names USING (name_key)
-            ), hits AS (
-                SELECT c.id FROM office_contacts c JOIN keys k
-                  ON k.name_key = c.name_key AND k.phone_digits = c.phone_digits
-                UNION
-                SELECT c.id FROM office_contacts c JOIN keys k
-                  ON k.name_key = c.name_key AND k.phone_digits = c.secondary_digits
+                ) c WHERE c.name_key IN (SELECT name_key FROM keys)
             ), matched AS MATERIALIZED (
-                SELECT c.* FROM office_contacts c JOIN hits h USING (id)
+                SELECT c.* FROM office_contacts c
+                WHERE (c.name_key, c.phone_digits) IN (SELECT name_key, phone_digits FROM keys)
+                   OR (c.name_key, c.secondary_digits) IN (SELECT name_key, phone_digits FROM keys)
               """
             : """
             ), hits AS MATERIALIZED (
@@ -169,8 +165,8 @@ public class CustomerImportRepository {
                      AS k(name_key, phone_digits)
                 JOIN (SELECT DISTINCT unnest(CAST(:names AS text[])) AS allowed_name) n
                   ON n.allowed_name = k.name_key
-                ORDER BY name_key, phone_digits
             """
+                + (scanOffice ? "" : " ORDER BY name_key, phone_digits")
                 + matches
                 + """
             ), up(start_id, current_id) AS (
