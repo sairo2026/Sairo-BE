@@ -810,7 +810,7 @@ public class CustomerReadRepository {
   private String digitPairCountSql(ListFilter filter, Map<String, Object> params) {
     String rootDirectMatch = directKeyword(filter, params, "c", false);
     String role = roleOf(filter);
-    return directDigitPairCountSql(filter, role)
+    return directDigitPairCountSql(filter, params, role)
         + """
             + (SELECT count(*) FROM (%s) roots
                CROSS JOIN LATERAL (
@@ -823,9 +823,18 @@ public class CustomerReadRepository {
             .formatted(mergedMemberRoots(filter, params), rootDirectMatch, role);
   }
 
-  private String directDigitPairCountSql(ListFilter filter, String role) {
+  private String directDigitPairCountSql(
+      ListFilter filter, Map<String, Object> params, String role) {
     if (otherRole(filter) && digitPairIsAdjacent(filter)) {
       // 원문 전화에 붙어 있는 두 숫자도 전화 조각에 포함되므로 원본을 한 번만 읽는다.
+      if (!narrowOther(filter, params)) {
+        return """
+            (SELECT count(*) FROM customer c%s%s
+             AND (%s OR customer_phone_digit_pairs(c.phone) @> ARRAY[CAST(:digitPair AS smallint)]
+                    OR customer_phone_digit_pairs(c.secondary_phone) @> ARRAY[CAST(:digitPair AS smallint)]))
+            """
+            .formatted(baseWhere(filter), role, digitPairText(filter, "c"));
+      }
       return """
           (SELECT count(*) FROM customer c
            LEFT JOIN customer_exact_phone_pair p

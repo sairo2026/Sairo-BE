@@ -331,7 +331,7 @@ public class PropertyReadRepository {
       return countMatches(where, params);
     }
 
-    // 사무소 양쪽에 고루 일치할 때만 사본을 스캔한다. 한쪽에 몰린 이름은 전체에서 희소할 수 있다.
+    // 사무소 양쪽에 고루 일치할 때만 사본을 스캔한다. 연결 매물은 중복을 없애 한 번 조인한다.
     return jdbcClient
         .sql(
             """
@@ -351,26 +351,27 @@ public class PropertyReadRepository {
                 WHERE name_folded LIKE :keyword ESCAPE '\\' OR address_folded LIKE :keyword ESCAPE '\\'
             ) THEN (
                 SELECT count(*) FROM property_exact_search_row p
-                WHERE p.office_id = :officeId AND
-            """
-                + keywordMatches("p.name_folded", "p.address_folded")
-                + """
-                ) ELSE (
-                    SELECT count(*) FROM (
-                        SELECT p.id FROM property p
-                        WHERE p.office_id = :officeId AND p.deleted_at IS NULL
-                          AND %s
-                        UNION
-                        SELECT p.id FROM property p
-                        WHERE p.office_id = :officeId AND p.deleted_at IS NULL
-                          AND p.id IN (%s)
-                    ) matched
-                ) END
+                LEFT JOIN (
+                    SELECT DISTINCT property_id FROM (%s) links
+                ) related ON related.property_id = p.id
+                WHERE p.office_id = :officeId AND (%s OR related.property_id IS NOT NULL)
+            ) ELSE (
+                SELECT count(*) FROM (
+                    SELECT p.id FROM property p
+                    WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                      AND %s
+                    UNION
+                    SELECT p.id FROM property p
+                    WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                      AND p.id IN (%s)
+                ) matched
+            ) END
                 """
-                    .formatted(
-                        propertyFieldKeywordMatches(
-                            "lower(p.name)", "lower(coalesce(p.address, ''))"),
-                        propertiesLinkedToMatchingCustomers()))
+                .formatted(
+                    propertiesLinkedToMatchingCustomers(),
+                    propertyFieldKeywordMatches("p.name_folded", "p.address_folded"),
+                    propertyFieldKeywordMatches("lower(p.name)", "lower(coalesce(p.address, ''))"),
+                    propertiesLinkedToMatchingCustomers()))
         .params(params)
         .query(Long.class)
         .single();
