@@ -311,31 +311,20 @@ if [[ ! "$cpu_cap" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then
   exit 1
 fi
 if (( cpu_cap > 0 )); then
-  cap_root="/sys/fs/cgroup/sairo-perf-$$"
-  sudo mkdir "$cap_root" || exit 1
+  cap_root="/sys/fs/cgroup/sairoperf.slice"
+  app_cgroup="$cap_root/app"
+  sudo systemctl set-property --runtime sairoperf.slice "CPUQuota=${cpu_cap}%" CPUQuotaPeriodSec=100ms || exit 1
+  sudo mkdir "$app_cgroup" || exit 1
   quota="$((cpu_cap * 1000)) 100000"
-  echo "$quota" | sudo tee "$cap_root/cpu.max" >/dev/null || exit 1
   [[ "$(cat "$cap_root/cpu.max")" == "$quota" ]] || exit 1
-  readarray -t containers < <(docker ps --format '{{.ID}}')
-  postgres_pid="$(docker inspect -f '{{.State.Pid}}' pgcontainer)"
-  redis_pid=""
-  for container in "${containers[@]}"; do
-    if [[ "$(docker inspect -f '{{.Config.Image}}' "$container")" == redis:* ]]; then
-      redis_pid="$(docker inspect -f '{{.State.Pid}}' "$container")"
-    fi
-  done
+  postgres_pid="$(docker inspect -f '{{.State.Pid}}' pgcontainer)" || exit 1
+  redis_pid="$(docker inspect -f '{{.State.Pid}}' sairo-perf-redis)" || exit 1
   [[ "$postgres_pid" =~ ^[1-9][0-9]*$ && "$redis_pid" =~ ^[1-9][0-9]*$ ]] || exit 1
   for pid in "$postgres_pid" "$redis_pid"; do
-    group="$(sed -n 's/^0:://p' "/proc/$pid/cgroup")"
-    [[ -n "$group" && "$group" != / ]] || exit 1
-    readarray -t members < <(sudo cat "/sys/fs/cgroup${group}/cgroup.procs")
-    for member in "${members[@]}"; do
-      echo "$member" | sudo tee "$cap_root/cgroup.procs" >/dev/null || exit 1
-    done
-    grep -qxF "0::${cap_root#/sys/fs/cgroup}" "/proc/$pid/cgroup" || exit 1
+    grep -q '^0::/sairoperf[.]slice/' "/proc/$pid/cgroup" || exit 1
   done
-  echo "$$" | sudo tee "$cap_root/cgroup.procs" >/dev/null || exit 1
-  grep -qxF "0::${cap_root#/sys/fs/cgroup}" "/proc/$$/cgroup" || exit 1
+  echo "$$" | sudo tee "$app_cgroup/cgroup.procs" >/dev/null || exit 1
+  grep -qxF '0::/sairoperf.slice/app' "/proc/$$/cgroup" || exit 1
   export PERF_CPU_CGROUP="$cap_root" PERF_CPU_REDIS_PID="$redis_pid"
   printf 'CPU 상한 %s%% (cgroup cpu.max %s, PG PID %s, Redis PID %s)\n' \
     "$cpu_cap" "$quota" "$postgres_pid" "$redis_pid" >> "$PUBLISH/environment.txt"

@@ -3,15 +3,17 @@ set -euo pipefail
 
 if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_OS:-}" != Linux ||
       "${PGHOST:-}" != 127.0.0.1 || ! "${PERF_COLD_DATABASE:-}" =~ ^sairo_trial_[1-9][0-9]*$ ||
-      ! "${PERF_CPU_CGROUP:-}" =~ ^/sys/fs/cgroup/sairo-perf-[1-9][0-9]*$ ||
+      "${PERF_CPU_CGROUP:-}" != /sys/fs/cgroup/sairoperf.slice ||
       ! "${PERF_CPU_REDIS_PID:-}" =~ ^[1-9][0-9]*$ ]]; then
   echo '격리된 Linux 혼합 부하 시험에서만 PostgreSQL 냉기를 준비할 수 있습니다.' >&2
   exit 1
 fi
 [[ "$(docker inspect -f '{{.Config.Image}}' pgcontainer)" == postgres:17.10 ]]
-expected_group="0::${PERF_CPU_CGROUP#/sys/fs/cgroup}"
-grep -qxF "$expected_group" "/proc/$$/cgroup"
-grep -qxF "$expected_group" "/proc/$PERF_CPU_REDIS_PID/cgroup"
+check_service_group() {
+  grep -q '^0::/sairoperf[.]slice/' "/proc/$1/cgroup"
+}
+grep -qxF '0::/sairoperf.slice/app' "/proc/$$/cgroup"
+check_service_group "$PERF_CPU_REDIS_PID"
 [[ "$(cat "$PERF_CPU_CGROUP/cpu.max")" == '200000 100000' ]]
 
 query() {
@@ -21,26 +23,15 @@ query() {
 before="$(query "SELECT extract(epoch FROM pg_postmaster_start_time())")"
 old_pid="$(docker inspect -f '{{.State.Pid}}' pgcontainer)"
 [[ "$old_pid" =~ ^[1-9][0-9]*$ ]]
-grep -qxF "$expected_group" "/proc/$old_pid/cgroup"
+check_service_group "$old_pid"
 docker stop -t 12 pgcontainer >/dev/null
 sudo sync
 sudo sh -c 'printf "%s\n" 3 > /proc/sys/vm/drop_caches'
 docker start pgcontainer >/dev/null
 new_pid="$(docker inspect -f '{{.State.Pid}}' pgcontainer)"
 [[ "$new_pid" =~ ^[1-9][0-9]*$ && "$new_pid" != "$old_pid" ]]
-new_group="$(sed -n 's/^0:://p' "/proc/$new_pid/cgroup")"
-if [[ "0::$new_group" != "$expected_group" ]]; then
-  [[ "$new_group" == /system.slice/docker-*.scope || "$new_group" == /docker/* ]]
-  mapfile -t postgres_processes < <(sudo cat "/sys/fs/cgroup$new_group/cgroup.procs")
-  [[ "${#postgres_processes[@]}" -gt 0 ]]
-  for pid in "${postgres_processes[@]}"; do
-    if [[ -d "/proc/$pid" ]]; then
-      printf '%s\n' "$pid" | sudo tee "$PERF_CPU_CGROUP/cgroup.procs" >/dev/null
-    fi
-  done
-fi
-grep -qxF "$expected_group" "/proc/$new_pid/cgroup"
-grep -qxF "$expected_group" "/proc/$PERF_CPU_REDIS_PID/cgroup"
+check_service_group "$new_pid"
+check_service_group "$PERF_CPU_REDIS_PID"
 [[ "$(cat "$PERF_CPU_CGROUP/cpu.max")" == '200000 100000' ]]
 for retry in {1..30}; do
   if pg_isready -q -d "$PERF_COLD_DATABASE"; then
@@ -53,7 +44,7 @@ mapfile -t postgres_processes < <(docker top pgcontainer -eo pid | tail -n +2)
 for pid in "${postgres_processes[@]}"; do
   read -r pid <<< "$pid"
   [[ "$pid" =~ ^[1-9][0-9]*$ ]]
-  grep -qxF "$expected_group" "/proc/$pid/cgroup"
+  check_service_group "$pid"
 done
 after="$(query "SELECT extract(epoch FROM pg_postmaster_start_time())")"
 awk -v before="$before" -v after="$after" 'BEGIN {exit !(before > 0 && after > before)}'
