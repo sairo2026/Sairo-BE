@@ -2,12 +2,16 @@
 set -uo pipefail
 
 focused_candidate=false
-if [[ "$TRIAL_ORDER" == focus-b ]]; then
+capacity_candidate=false
+if [[ "$TRIAL_ORDER" == focus-b || "$TRIAL_ORDER" == capacity-b ]]; then
   if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true ]]; then
     printf '후보 집중 시험은 비계측, 서비스 기준 강제 설정이 필요합니다.\n' >&2
     exit 1
   fi
   focused_candidate=true
+  if [[ "$TRIAL_ORDER" == capacity-b ]]; then
+    capacity_candidate=true
+  fi
   ORDER=(b)
 else
   IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
@@ -123,6 +127,7 @@ fi
   printf 'base_sha|%s\n' "$BASE_SHA"
   printf 'trial_order|%s\n' "$TRIAL_ORDER"
   printf 'focused_candidate|%s\n' "$focused_candidate"
+  printf 'capacity_candidate|%s\n' "$capacity_candidate"
   printf 'enforce|%s\n' "$PERF_ENFORCE"
   printf 'phase_coverage|%s\n' "${PERF_PHASE_COVERAGE:-false}"
   printf 'diagnostics|%s\n' "$DIAGNOSTICS"
@@ -223,8 +228,10 @@ finish_v115_backfill() {
 }
 
 prepare_candidate_template() {
-  local database=sairo_candidate_template
-  psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE $database TEMPLATE sairo" || return 1
+  local database="$1"
+  if [[ "$database" != sairo ]]; then
+    psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE $database TEMPLATE sairo" || return 1
+  fi
   (
     cd "$HEAD_DIR" || exit 1
     DB_HOST=127.0.0.1 DB_PORT=5432 DB_NAME="$database" DB_SSL_MODE=disable \
@@ -381,10 +388,38 @@ if (( cpu_cap > 0 )); then
     "$cpu_cap" "$quota" "$postgres_pid" "$redis_pid" >> "$PUBLISH/environment.txt"
 fi
 status=0
-probe_new_migrations || status=1
 candidate_template=sairo
-if [[ -f "$HEAD_DIR/src/main/resources/db/migration/V115__index_customer_exact_phone_pairs.sql" ]]; then
-  prepare_candidate_template > "$PUBLISH/candidate-template-migration.log" 2>&1 || {
+if [[ "$capacity_candidate" == true ]]; then
+  # 누적 용량 시험은 같은 격리 DB에서 마이그레이션하고 1,000만 행 복사본을 만들지 않는다.
+  start_lsn="$(psql -XAt -v ON_ERROR_STOP=1 -d sairo -c 'SELECT pg_current_wal_lsn()')" || exit 1
+  docker exec pgcontainer df -k /var/lib/postgresql/data > "$PUBLISH/capacity-disk-before.txt" || exit 1
+  prepare_candidate_template sairo > "$PUBLISH/candidate-template-migration.log" 2>&1 || {
+    tail -80 "$PUBLISH/candidate-template-migration.log" >&2
+    exit 1
+  }
+  docker exec pgcontainer df -k /var/lib/postgresql/data > "$PUBLISH/capacity-disk-after.txt" || exit 1
+  psql -XAt -F'|' -v ON_ERROR_STOP=1 -d sairo > "$PUBLISH/capacity-rows-before-load.txt" <<'SQL' || exit 1
+SELECT 'customer', count(*) FROM public.customer
+UNION ALL
+SELECT 'property', count(*) FROM public.property;
+SQL
+  for relation in customer property; do
+    rows="$(awk -F'|' -v relation="$relation" '$1 == relation {print $2}' "$PUBLISH/capacity-rows-before-load.txt")"
+    if [[ ! "$rows" =~ ^[1-9][0-9]*$ ]] || (( rows < 5000000 )); then
+      printf '누적 용량 시험에서 %s 수가 500만에 못 미칩니다.\n' "$relation" >&2
+      exit 1
+    fi
+  done
+  psql -XAt -v ON_ERROR_STOP=1 -v start_lsn="$start_lsn" -d sairo \
+    > "$PUBLISH/capacity-preparation-wal-bytes.txt" <<'SQL' || exit 1
+SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), :'start_lsn');
+SQL
+  psql -X -v ON_ERROR_STOP=1 -d postgres -c 'ALTER DATABASE sairo RENAME TO sairo_trial_1' || exit 1
+else
+  probe_new_migrations || status=1
+fi
+if [[ "$capacity_candidate" != true && -f "$HEAD_DIR/src/main/resources/db/migration/V115__index_customer_exact_phone_pairs.sql" ]]; then
+  prepare_candidate_template sairo_candidate_template > "$PUBLISH/candidate-template-migration.log" 2>&1 || {
     tail -80 "$PUBLISH/candidate-template-migration.log" >&2
     exit 1
   }
@@ -424,8 +459,10 @@ for variant in "${ORDER[@]}"; do
     template="$candidate_template"
   fi
   trial_database="sairo_trial_${index}"
-  psql -X -v ON_ERROR_STOP=1 -d postgres \
-    -c "CREATE DATABASE $trial_database TEMPLATE $template" || exit 1
+  if [[ "$capacity_candidate" != true ]]; then
+    psql -X -v ON_ERROR_STOP=1 -d postgres \
+      -c "CREATE DATABASE $trial_database TEMPLATE $template" || exit 1
+  fi
   result="$PUBLISH/${index}-${variant}"
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
@@ -572,6 +609,9 @@ fingerprint_mismatches() {
 }
 
 if [[ "$focused_candidate" == true ]]; then
+  if [[ "$capacity_candidate" == true ]]; then
+    printf '후보의 누적 1,000만 규모 검증입니다. 별도 마이그레이션 사본 계측은 실행하지 않았습니다.\n' >> "$GITHUB_STEP_SUMMARY"
+  fi
   printf '이 후보 1회 시험은 최종 분포의 A/B 증빙에 포함하지 않습니다.\n' >> "$GITHUB_STEP_SUMMARY"
   exit "$status"
 fi
