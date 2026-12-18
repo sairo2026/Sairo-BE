@@ -547,7 +547,11 @@ SQL
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
     if [[ -s "$result/profile.jfr" ]]; then
-      jfr print --json --events agency.sairo.ExactCountStages,agency.sairo.JdbcTrace         "$result/profile.jfr" > "$result/request-stages.json" || status=1
+      jfr print --json \
+        --events agency.sairo.ExactCountStages,agency.sairo.JdbcTrace,agency.sairo.PreviewStages,agency.sairo.FileReadStages,jdk.Compilation \
+        "$result/profile.jfr" > "$result/request-stages.json" || status=1
+      python3 "$HEAD_DIR/.github/scripts/verify-preview-stage-traces.py" "$result" \
+        > "$result/preview-stage-validation.txt" 2>&1 || status=1
     else
       status=1
     fi

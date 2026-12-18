@@ -35,6 +35,10 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import jdk.jfr.Event;
+import jdk.jfr.Name;
+import jdk.jfr.StackTrace;
+import jdk.jfr.Timespan;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -94,6 +98,38 @@ public class ImportPreviewService {
       long officeId, long batchId, String fileObjectKey, String sheetName, long mappingVersionId) {}
 
   private record Snapshot(ImportLoadedData data, List<Computed> resolved, Summary summary) {}
+
+  @Name("agency.sairo.PreviewStages")
+  @StackTrace(false)
+  static final class PreviewStages extends Event {
+    long batchId;
+    String traceId;
+    int rows;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long slotWait;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long fileLoad;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long normalize;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long lookups;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long classify;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long relations;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long responseSummary;
+
+    boolean complete;
+    boolean reusedSnapshot;
+  }
 
   private static final class SnapshotEntry {
 
@@ -249,26 +285,52 @@ public class ImportPreviewService {
         throw e;
       }
     }
-    return entry.await(RESULT_WAIT_SECONDS);
+    var reused = new PreviewStages();
+    reused.batchId = batch.getId();
+    reused.traceId = org.slf4j.MDC.get(com.sairo.be.global.error.TraceIds.MDC_KEY);
+    reused.reusedSnapshot = true;
+    reused.begin();
+    try {
+      Snapshot snapshot = entry.await(RESULT_WAIT_SECONDS);
+      reused.rows = snapshot.resolved().size();
+      reused.complete = true;
+      return snapshot;
+    } finally {
+      reused.commit();
+    }
   }
 
   private Snapshot compute(Long officeId, ImportBatch batch, ImportMappingVersion mapping) {
-    boolean acquired;
+    var event = new PreviewStages();
+    event.batchId = batch.getId();
+    event.traceId = org.slf4j.MDC.get(com.sairo.be.global.error.TraceIds.MDC_KEY);
+    event.begin();
+    long started = System.nanoTime();
+    boolean acquired = false;
     try {
       acquired = computeSlots.tryAcquire(COMPUTE_WAIT_SECONDS, TimeUnit.SECONDS);
+      event.slotWait = System.nanoTime() - started;
+      if (!acquired) {
+        throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
+      }
+      long stage = System.nanoTime();
+      ImportLoadedData data = fileReader.load(batch, mapping);
+      event.fileLoad = System.nanoTime() - stage;
+      List<Computed> resolved = resolveAll(officeId, batch, data, event);
+      event.rows = resolved.size();
+      stage = System.nanoTime();
+      Summary summary = summaryOf(resolved);
+      event.responseSummary = System.nanoTime() - stage;
+      event.complete = true;
+      return new Snapshot(data, resolved, summary);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
-    }
-    if (!acquired) {
-      throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
-    }
-    try {
-      ImportLoadedData data = fileReader.load(batch, mapping);
-      List<Computed> resolved = resolveAll(officeId, batch, data);
-      return new Snapshot(data, resolved, summaryOf(resolved));
     } finally {
-      computeSlots.release();
+      if (acquired) {
+        computeSlots.release();
+      }
+      event.commit();
     }
   }
 
@@ -280,10 +342,12 @@ public class ImportPreviewService {
 
   public Summary summarize(Long officeId, ImportBatch batch, Long mappingVersionId) {
     ImportLoadedData data = fileReader.loadWithMapping(batch, mappingVersionId);
-    return summaryOf(resolveAll(officeId, batch, data));
+    return summaryOf(resolveAll(officeId, batch, data, new PreviewStages()));
   }
 
-  private List<Computed> resolveAll(Long officeId, ImportBatch batch, ImportLoadedData data) {
+  private List<Computed> resolveAll(
+      Long officeId, ImportBatch batch, ImportLoadedData data, PreviewStages event) {
+    long stage = System.nanoTime();
     ImportTargetType type = batch.getTargetType();
     String sourceSystem = data.mapping().getSourceSystem();
     Map<String, String> columnByField = data.columnByField();
@@ -296,6 +360,8 @@ public class ImportPreviewService {
               columnByField,
               ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber())));
     }
+    event.normalize = System.nanoTime() - stage;
+    stage = System.nanoTime();
     boolean scanOffice =
         type == ImportTargetType.CUSTOMER
             && normalizedRows.size() >= LOOKUP_CHUNK
@@ -305,6 +371,8 @@ public class ImportPreviewService {
         scanOffice
             ? classifier.open(officeId, type, sourceSystem, normalizedRows, true)
             : classifier.open(officeId, type, sourceSystem, normalizedRows);
+    event.lookups = System.nanoTime() - stage;
+    stage = System.nanoTime();
     String sourceIdField = ImportTargetFields.sourceIdField(type);
     Set<String> seenIds = new HashSet<>();
     List<Computed> resolved = new ArrayList<>(normalizedRows.size());
@@ -328,7 +396,10 @@ public class ImportPreviewService {
       resolved.add(
           new Computed(rows.get(index), normalized, warnings, judgement, new ArrayList<>()));
     }
+    event.classify = System.nanoTime() - stage;
+    stage = System.nanoTime();
     attachRelations(officeId, type, columnByField, resolved, scanOffice);
+    event.relations = System.nanoTime() - stage;
     return resolved;
   }
 
