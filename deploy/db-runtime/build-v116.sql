@@ -14,4 +14,16 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_customer_exact_visible_name_trgm
     ON public.customer_exact_search_row USING gin (name_folded public.gin_trgm_ops)
     WHERE NOT archived AND NOT merged_member;
 
+SELECT 'DROP INDEX CONCURRENTLY public.ix_task_todo_office_due_cover'
+FROM pg_index
+WHERE indexrelid = to_regclass('public.ix_task_todo_office_due_cover')
+  AND indrelid = to_regclass('public.task')
+  AND NOT indisvalid
+\gexec
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_task_todo_office_due_cover
+    ON public.task (office_id, due_date, due_time, id)
+    INCLUDE (title, assignee_membership_id, status, source_type, source_id)
+    WHERE status = 'TODO';
+
 SELECT pg_advisory_unlock(hashtextextended('sairo.customer_exact_visible_names.v116', 0));
