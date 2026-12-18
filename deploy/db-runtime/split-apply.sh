@@ -321,7 +321,7 @@ SQL
     if [ "${max_version}" -ge 116 ]; then
       migrator < "${workdir}/build-v116.sql"
       if [ "$(migrator < "${workdir}/verify-v116.sql")" != "t" ]; then
-        echo "[split] V116 고객 이름 검색 색인이 유효하지 않습니다" >&2
+        echo "[split] V116 고객 이름 검색 또는 미완료 업무 색인이 유효하지 않습니다" >&2
         exit 1
       fi
     fi
