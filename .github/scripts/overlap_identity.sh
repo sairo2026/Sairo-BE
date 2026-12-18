@@ -11,6 +11,7 @@ git -C "$workdir" fetch --no-tags --depth=1 origin "$product_sha"
 git -C "$workdir" diff --no-renames --exit-code "$product_sha" -- . \
   ':(exclude)src/test/**' ':(exclude).github/workflows/scale-performance.yml' \
   ':(exclude).github/scripts/cold_overlap_database.sh' \
+  ':(exclude).github/scripts/cpu_sampler.py' \
   ':(exclude).github/scripts/overlap_trials.sh' \
   ':(exclude).github/scripts/overlap_identity.sh' \
   ':(exclude).github/scripts/overlap-product-sha' \
