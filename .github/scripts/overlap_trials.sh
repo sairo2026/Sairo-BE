@@ -4,7 +4,8 @@ set -uo pipefail
 focused_candidate=false
 export PERF_COLD_REQUEST_TRACE=false
 export PERF_COLD_EDGE_ONLY=false
-if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ]]; then
+export PERF_COLD_QUERY_PLANS=false
+if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b || "$TRIAL_ORDER" == cold-plan-b ]]; then
   if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true || "$CPU_CAP_PERCENT" != 200 ||
         "$PRODUCTION_DB_SETTINGS" != rds-20261217 || "$USERS" != 100 ||
         "${PERF_PHASE_COVERAGE:-false}" != true ]]; then
@@ -12,8 +13,11 @@ if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ]]; then
     exit 1
   fi
   export PERF_COLD_REQUEST_TRACE=true
-  if [[ "$TRIAL_ORDER" == cold-edge-b ]]; then
+  if [[ "$TRIAL_ORDER" == cold-edge-b || "$TRIAL_ORDER" == cold-plan-b ]]; then
     export PERF_COLD_EDGE_ONLY=true
+  fi
+  if [[ "$TRIAL_ORDER" == cold-plan-b ]]; then
+    export PERF_COLD_QUERY_PLANS=true
   fi
   focused_candidate=true
   ORDER=(b)
@@ -141,7 +145,11 @@ fi
   printf 'focused_candidate|%s\n' "$focused_candidate"
   printf 'enforce|%s\n' "$PERF_ENFORCE"
   printf 'phase_coverage|%s\n' "${PERF_PHASE_COVERAGE:-false}"
-  printf 'diagnostics|%s\n' "$DIAGNOSTICS"
+  if [[ "$PERF_COLD_REQUEST_TRACE" == true ]]; then
+    printf 'diagnostics|true\n'
+  else
+    printf 'diagnostics|%s\n' "$DIAGNOSTICS"
+  fi
   if [[ -n "${PERF_COLD_RESET_SCRIPT:-}" ]]; then
     printf 'cold_reset|true\n'
   else
@@ -576,6 +584,21 @@ for variant in "${ORDER[@]}"; do
     export PERF_COLD_DATABASE="sairo_trial_${index}"
     psql -X -v ON_ERROR_STOP=1 -d "$PERF_COLD_DATABASE" -c 'CREATE EXTENSION pg_buffercache' || exit 1
   fi
+  if [[ "$PERF_COLD_QUERY_PLANS" == true ]]; then
+    psql -X -v ON_ERROR_STOP=1 -d postgres > "$result/cold-plan-settings.txt" <<'SQL' || exit 1
+ALTER SYSTEM SET auto_explain.log_min_duration = '100ms';
+ALTER SYSTEM SET auto_explain.log_analyze = on;
+ALTER SYSTEM SET auto_explain.log_buffers = on;
+ALTER SYSTEM SET auto_explain.log_timing = off;
+ALTER SYSTEM SET auto_explain.log_nested_statements = off;
+ALTER SYSTEM SET auto_explain.log_parameter_max_length = 0;
+ALTER SYSTEM SET auto_explain.log_format = 'json';
+ALTER SYSTEM SET log_parameter_max_length = 0;
+ALTER SYSTEM SET log_parameter_max_length_on_error = 0;
+ALTER SYSTEM SET track_io_timing = on;
+SELECT pg_reload_conf();
+SQL
+  fi
   if [[ "$variant" == "i" ]]; then
     # This index exists only on the isolated synthetic trial database.
     psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" <<'SQL' > "${result}/candidate-index.txt" || exit 1
@@ -663,6 +686,13 @@ SQL
   if [[ -s "$result/phase-misses.txt" ]]; then
     cat "$result/phase-misses.txt" >> "$GITHUB_STEP_SUMMARY"
     status=1
+  fi
+  if [[ "$PERF_COLD_QUERY_PLANS" == true ]]; then
+    docker logs --since "$started" pgcontainer > "$result/cold-postgres-plans.log" 2>&1 || status=1
+    if ! grep -q '"Plan":' "$result/cold-postgres-plans.log"; then
+      echo "냉기 계획 진단에서 실행계획 표본이 없습니다." >> "$GITHUB_STEP_SUMMARY"
+      status=1
+    fi
   fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
