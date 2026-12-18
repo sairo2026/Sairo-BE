@@ -1024,7 +1024,23 @@ apply_reviewed_split_grants() (
     bash "${bundle_dir}/split-apply.sh" apply
 )
 
-db_split_preflight() {
+db_split_can_resume_v115() {
+  local result
+  [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" = "1" ] || return 1
+  [ "$(runtime_schema_through "${IMAGE_TAG}")" = "115" ] || return 1
+  [ -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ] && [ "$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" = "115" ] || return 1
+  result="$(db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<'SQL'
+SELECT (SELECT max(version::int) FROM public.flyway_schema_history
+          WHERE success AND version ~ '^[0-9]+$') = 115
+   AND coalesce(substring(obj_description('public.flyway_schema_history'::regclass, 'pg_class')
+         FROM '^sairo-split-grants-through=([0-9]+)$')::int, -1) BETWEEN 52 AND 114
+   AND to_regclass('public.customer_exact_phone_pair') IS NOT NULL;
+SQL
+  )" || return 1
+  [ "${result}" = "t" ]
+}
+
+db_split_role_preflight() {
   local result
   echo "[deploy] checking the database prerequisites of the separated runtimes"
   if ! timeout -k 5s 300s docker pull -q "${DB_CHECK_IMAGE}" >/dev/null 2>&1; then
@@ -1043,7 +1059,6 @@ db_split_preflight() {
     echo "[deploy] sairo_operator_runtime failed the login, attribute, PUBLIC privilege or grant check" >&2
     return 1
   fi
-  db_split_coverage
 }
 
 run_migration() {
@@ -1693,20 +1708,33 @@ if ! launch_gate_allows "${IMAGE_TAG}"; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current api container untouched" >&2
   exit 1
 fi
+RESUME_V115_GRANTS=false
 if [ "${SPLIT_FLOW}" = "split" ]; then
   if ! db_split_allows "${IMAGE_TAG}"; then
     echo "[deploy] refusing ${IMAGE_TAG} before migration, current api container untouched" >&2
     exit 1
   fi
-  if ! db_split_preflight; then
+  if ! db_split_role_preflight; then
     echo "[deploy] database prerequisites of the separated runtimes failed before migration, current api container untouched" >&2
     exit 1
+  fi
+  if ! db_split_coverage quiet; then
+    if db_split_can_resume_v115; then
+      RESUME_V115_GRANTS=true
+    else
+      echo "[deploy] runtime grants are incomplete and no resumable V115 transition was found" >&2
+      exit 1
+    fi
   fi
 fi
 
 if ! prepare_runtime_schema_transition; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current database unchanged" >&2
   exit 1
+fi
+
+if [ "${RESUME_V115_GRANTS}" = "true" ]; then
+  echo "[deploy] resuming the reviewed V115 data and grants before starting API slots"
 fi
 
 if ! run_migration "${IMAGE_TAG}"; then
