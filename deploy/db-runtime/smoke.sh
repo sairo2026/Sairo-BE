@@ -596,7 +596,14 @@ if [[ "$v114_installed" == 1 ]]; then
     echo "ROLLBACK_PASS V114 역할 없는 활성 고객 검색 색인 재구성"
 fi
 if [[ "$v115_installed" == 1 ]]; then
-    { echo 'BEGIN;'; cat "$v115_sql"; echo 'COMMIT;'; } | migrator
+    { echo 'BEGIN;'; echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';";
+        cat "$v115_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator -c "SELECT count(*) > 1 FROM public.customer_exact_search_row
+        WHERE phone_pair_keys IS NULL") == t ]]
+    migrator -c "SELECT public.sairo_customer_exact_phone_pair_backfill(NULL, 1)" >/dev/null
+    [[ $(migrator -c "SELECT EXISTS (SELECT FROM public.customer_exact_search_row
+        WHERE phone_pair_keys IS NULL)") == t ]]
+    migrator < "$workdir/backfill-v115.sql"
     migrator < "$workdir/apply-v115.sql"
     [[ $(migrator < "$workdir/verify-v115.sql") == t ]]
     [[ $(migrator -c "SELECT array_agg(pair ORDER BY pair) FROM public.customer_exact_phone_pair

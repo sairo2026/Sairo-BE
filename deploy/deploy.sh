@@ -1048,9 +1048,13 @@ db_split_preflight() {
 
 run_migration() {
   local tag="$1"
+  local -a migration_env=()
+  if [ "${SPLIT_FLOW}" = "split" ] && [ "$(runtime_schema_through "${tag}")" -ge 115 ]; then
+    migration_env=(-e "SPRING_FLYWAY_INIT_SQLS=SET sairo.defer_customer_phone_pair_backfill = 'on'")
+  fi
   echo "[deploy] running migration for ${tag}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" run --rm migrate
+    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" run --rm "${migration_env[@]}" migrate
 }
 
 compose_run() {

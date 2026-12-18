@@ -106,7 +106,7 @@ RULE
     elif [ -f "${STUB_DIR}/db-check-fail-${PGUSER:-}" ]; then echo f
     elif [ -f "${STUB_DIR}/migrated" ] && [ -f "${STUB_DIR}/db-check-fail-after-migrate" ] && [ ! -f "${STUB_DIR}/reviewed-grants-applied" ]; then echo f
     else echo t; fi ;;
-  *"run --rm migrate"*)
+  *"run --rm migrate"*|*"run --rm -e SPRING_FLYWAY_INIT_SQLS="*" migrate"*)
     touch "${STUB_DIR}/migrated"
     exit "$(cat "${STUB_DIR}/migrate-exit" 2>/dev/null || echo 0)" ;;
   *"up -d api-ops"*)
@@ -2403,6 +2403,28 @@ class DeployScriptTests(unittest.TestCase):
         log = self.docker_log()
         self.assertLess(log.index("run --rm migrate"), log.index("cp sairo-runtime-grant-fixture:"))
         self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api"))
+
+    def test_v115_split_migration_defers_backfill_until_after_flyway_commits(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        for service in ("api", "api-alt", "api-ops"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("115\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("114\n", encoding="utf-8")
+        (self.stub / "db-check-fail-after-migrate").touch()
+        (self.stub / "reviewed-grant-bundle").touch()
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.docker_log()
+        migration = "SPRING_FLYWAY_INIT_SQLS=SET sairo.defer_customer_phone_pair_backfill = 'on'"
+        self.assertLess(log.index(migration), log.index("cp sairo-runtime-grant-fixture:"))
+        self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api-ops"))
+        self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
+        self.assertEqual(self.read("minimum-runtime-schema"), "115")
 
     def test_v69_image_can_be_redeployed_once_the_database_is_at_v69(self):
         self.prepare_split_nginx(port="8080")
