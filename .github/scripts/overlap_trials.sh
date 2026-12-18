@@ -2,6 +2,13 @@
 set -uo pipefail
 
 IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
+focused_candidate="${FOCUSED_CANDIDATE:-false}"
+if [[ "$focused_candidate" == true ]] && {
+  [[ "$TRIAL_ORDER" != b || "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true ]];
+}; then
+  printf '후보 집중 시험은 b 1회, 비계측, 서비스 기준 강제 설정이 필요합니다.\n' >&2
+  exit 1
+fi
 has_base=0
 has_head=0
 for variant in "${ORDER[@]}"; do
@@ -11,7 +18,7 @@ for variant in "${ORDER[@]}"; do
     *) printf '지원하지 않는 시도: %s\n' "$variant" >&2; exit 1 ;;
   esac
 done
-if (( ! has_base || ! has_head )); then
+if [[ "$focused_candidate" != true ]] && (( ! has_base || ! has_head )); then
   printf '시도 순서에 기준 제품과 후보 제품이 모두 있어야 한다: %s\n' "$TRIAL_ORDER" >&2
   exit 1
 fi
@@ -112,6 +119,7 @@ fi
   printf 'run_attempt|%s\n' "${GITHUB_RUN_ATTEMPT:-}"
   printf 'base_sha|%s\n' "$BASE_SHA"
   printf 'trial_order|%s\n' "$TRIAL_ORDER"
+  printf 'focused_candidate|%s\n' "$focused_candidate"
   printf 'enforce|%s\n' "$PERF_ENFORCE"
   printf 'phase_coverage|%s\n' "${PERF_PHASE_COVERAGE:-false}"
   printf 'diagnostics|%s\n' "$DIAGNOSTICS"
@@ -203,6 +211,30 @@ if [[ "${VACUUM_TEMPLATE:-true}" == "true" ]]; then
 fi
 customer_layout > "$PUBLISH/customer-layout.txt" 2>&1
 
+finish_v115_backfill() {
+  local database="$1" status
+  psql -X -v ON_ERROR_STOP=1 -d "$database" -f "$HEAD_DIR/deploy/db-runtime/backfill-v115.sql" || return 1
+  status="$(psql -X -At -v ON_ERROR_STOP=1 -d "$database" -c \
+    'SELECT NOT EXISTS (SELECT FROM public.customer_exact_search_row WHERE phone_pair_keys IS NULL)')" || return 1
+  [[ "$status" == t ]]
+}
+
+prepare_candidate_template() {
+  local database=sairo_candidate_template
+  psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE $database TEMPLATE sairo" || return 1
+  (
+    cd "$HEAD_DIR" || exit 1
+    DB_HOST=127.0.0.1 DB_PORT=5432 DB_NAME="$database" DB_SSL_MODE=disable \
+      DB_MIGRATOR_USERNAME=postgres DB_MIGRATOR_PASSWORD="" \
+      SPRING_FLYWAY_INIT_SQLS="SET sairo.defer_customer_phone_pair_backfill = 'on'" \
+      bash deploy/scripts/run-ci-gradle.sh bootRun --no-daemon --args='--spring.profiles.active=migrate'
+  ) || return 1
+  finish_v115_backfill "$database" || return 1
+  if [[ "${VACUUM_TEMPLATE:-true}" == true ]]; then
+    psql -X -v ON_ERROR_STOP=1 -d "$database" -c 'VACUUM (ANALYZE)' || return 1
+  fi
+}
+
 probe_new_migrations() {
   local base_dir="$BASE_DIR/src/main/resources/db/migration" head_dir="$HEAD_DIR/src/main/resources/db/migration"
   local out="$PUBLISH/migration-probe.txt"
@@ -267,8 +299,17 @@ probe_new_migrations() {
   if (
     for migration in "${fresh[@]}"; do
       printf '적용 %s\n' "$migration"
-      { printf '\\timing on\n'; cat "$head_dir/$migration"; } |
-        psql -X -v ON_ERROR_STOP=1 -1 -d sairo_migration_probe -f - || exit 1
+      {
+        printf '\\timing on\n'
+        if [[ "$migration" == */V115__index_customer_exact_phone_pairs.sql ]]; then
+          printf "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';\n"
+        fi
+        cat "$head_dir/$migration"
+      } | psql -X -v ON_ERROR_STOP=1 -1 -d sairo_migration_probe -f - || exit 1
+      if [[ "$migration" == */V115__index_customer_exact_phone_pairs.sql ]]; then
+        printf '적용 V115 운영 분리 백필 및 검증\n'
+        finish_v115_backfill sairo_migration_probe || exit 1
+      fi
     done
   ) > "$RUNNER_TEMP/migration-probe.log" 2>&1; then
     finished="$(date +%s%3N)"
@@ -311,10 +352,6 @@ probe_new_migrations() {
   cat "$out" >> "$GITHUB_STEP_SUMMARY" || true
   return "$probe_failed"
 }
-for i in "${!ORDER[@]}"; do
-  psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE sairo"
-done
-
 cap_root=""
 cpu_cap="${CPU_CAP_PERCENT:-0}"
 if [[ ! "$cpu_cap" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then
@@ -342,6 +379,23 @@ if (( cpu_cap > 0 )); then
 fi
 status=0
 probe_new_migrations || status=1
+candidate_template=sairo
+if [[ -f "$HEAD_DIR/src/main/resources/db/migration/V115__index_customer_exact_phone_pairs.sql" ]]; then
+  prepare_candidate_template > "$PUBLISH/candidate-template-migration.log" 2>&1 || {
+    tail -80 "$PUBLISH/candidate-template-migration.log" >&2
+    exit 1
+  }
+  candidate_template=sairo_candidate_template
+fi
+for i in "${!ORDER[@]}"; do
+  template=sairo
+  case "${ORDER[$i]}" in
+    b | d | h | i | n | x) template="$candidate_template" ;;
+  esac
+  psql -X -v ON_ERROR_STOP=1 -d postgres \
+    -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE $template" || exit 1
+done
+
 index=0
 for variant in "${ORDER[@]}"; do
   index=$((index + 1))
@@ -507,6 +561,11 @@ fingerprint_mismatches() {
     }
     END { print bad + 0 }' "$PUBLISH/legacy-fingerprint-a.txt" "$PUBLISH/legacy-fingerprint-b.txt"
 }
+
+if [[ "$focused_candidate" == true ]]; then
+  printf '이 후보 1회 시험은 최종 분포의 A/B 증빙에 포함하지 않습니다.\n' >> "$GITHUB_STEP_SUMMARY"
+  exit "$status"
+fi
 
 fingerprint_status=0
 for side in a b; do
