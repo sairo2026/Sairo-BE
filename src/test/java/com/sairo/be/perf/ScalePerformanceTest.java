@@ -1217,14 +1217,18 @@ class ScalePerformanceTest {
           }
           var importRequests =
               new ImportRequestWindow(Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS));
+          Map<String, long[]> importStages =
+              Collections.synchronizedMap(new java.util.LinkedHashMap<>());
           prepareColdDatabase();
           long beganEpochMillis = System.currentTimeMillis();
           long began = System.nanoTime();
           mixedBegan = began;
           long requestNanos;
           List<MixedSample> samples = new ArrayList<>();
+          List<List<MixedSample>> userSamples = new ArrayList<>(users);
           List<MixedSample> sweepSamples = Collections.synchronizedList(new ArrayList<>());
           List<List<MixedSample>> phaseCoverageSamples = new ArrayList<>();
+          List<List<MixedSample>> coverageSamples = new ArrayList<>(coverage.size());
           List<LegacyKeywordSample> legacyKeywords = List.of();
           MixedImportTiming importTiming = null;
           PREVIEW_ATTEMPTS.clear();
@@ -1247,7 +1251,6 @@ class ScalePerformanceTest {
                           int initialDelay = intEnv("PERF_IMPORT_DELAY_MS", 3000);
                           Thread.sleep(
                               phaseCoverage ? Math.max(25_000, initialDelay) : initialDelay);
-                          Map<String, long[]> stages = new java.util.LinkedHashMap<>();
                           if (!beforeCoverage.await(90, TimeUnit.SECONDS)) {
                             throw new IllegalStateException(
                                 "반입 전 순회 또는 일반 업무 쓰기 표본이 부족합니다. " + outstandingWrites);
@@ -1257,10 +1260,13 @@ class ScalePerformanceTest {
                           }
                           pgStatStatementsDump("pre-import");
                           PerfReport.line("- CSV 동시 작업 UTC 시작 " + Instant.now());
-                          runMixedCustomerImports(ownerLarge, stages, primaryCsv, importRequests);
+                          runMixedCustomerImports(
+                              ownerLarge, importStages, primaryCsv, importRequests);
                           PerfReport.line("- CSV 동시 작업 UTC 종료 " + Instant.now());
                           return new MixedImportTiming(
-                              importRequests.startedNanos, importRequests.finishedNanos, stages);
+                              importRequests.startedNanos,
+                              importRequests.finishedNanos,
+                              importStages);
                         })
                     : null;
             Future<List<LegacyKeywordSample>> legacyResult =
@@ -1353,10 +1359,11 @@ class ScalePerformanceTest {
               int user = i;
               var office = actors.get(i);
               long memberId = ((Number) office.get("id")).longValue();
+              List<MixedSample> own = Collections.synchronizedList(new ArrayList<>());
+              userSamples.add(own);
               futures.add(
                   workers.submit(
                       () -> {
-                        List<MixedSample> own = new ArrayList<>();
                         Thread.sleep(user * 30L);
                         for (int n = 0; n < totalActions; n++) {
                           if (n == actions && importResult != null) {
@@ -1395,10 +1402,11 @@ class ScalePerformanceTest {
             for (CoverageTrack track : coverage) {
               int user = track.user();
               long memberId = ((Number) actors.get(user).get("id")).longValue();
+              List<MixedSample> measured = Collections.synchronizedList(new ArrayList<>());
+              coverageSamples.add(measured);
               coverageResults.add(
                   workers.submit(
                       () -> {
-                        List<MixedSample> measured = new ArrayList<>();
                         try {
                           runCoverageCycle(
                               track,
@@ -1466,6 +1474,37 @@ class ScalePerformanceTest {
             if (legacyResult != null) {
               legacyKeywords = legacyResult.get(60, TimeUnit.SECONDS);
             }
+          } catch (Exception | AssertionError failure) {
+            workers.shutdownNow();
+            try {
+              List<MixedSample> observed =
+                  userSamples.stream().flatMap(track -> List.copyOf(track).stream()).toList();
+              writeMixedHttpSamples("mixed-http-timeline.csv", observed, began);
+              List<MixedSample> coverageObserved =
+                  coverageSamples.stream().flatMap(track -> List.copyOf(track).stream()).toList();
+              writeMixedHttpSamples("mixed-coverage-partial.csv", coverageObserved, began);
+              writeMixedHttpSamples("mixed-sweep-partial.csv", List.copyOf(sweepSamples), began);
+              writeMixedDiagnostics(observed, dbTiming, activePeak.get(), pendingPeak.get());
+              writePreviewAttempts();
+              writeImportSteps("mixed");
+              if (importRequests.started.isDone()) {
+                Map<String, long[]> observedStages;
+                synchronized (importStages) {
+                  observedStages = new java.util.LinkedHashMap<>(importStages);
+                }
+                writeMixedImportStages(
+                    "mixed-import-partial-stages.csv",
+                    "observation",
+                    began,
+                    beganEpochMillis,
+                    new MixedImportTiming(
+                        importRequests.startedNanos, System.nanoTime(), observedStages));
+              }
+              PerfReport.line("- 혼합 작업 실패 전에 관측한 표본을 보존했습니다. 필수 구간 판정은 미달입니다.");
+            } catch (RuntimeException evidenceFailure) {
+              failure.addSuppressed(evidenceFailure);
+            }
+            throw failure;
           } finally {
             workers.shutdownNow();
             sampler.shutdownNow();
@@ -1484,11 +1523,7 @@ class ScalePerformanceTest {
             failures++;
           }
           if (!PREVIEW_ATTEMPTS.isEmpty()) {
-            PerfReport.write(
-                "mixed-preview-attempts.csv",
-                "who,attempt,status,started_ms,elapsed_ms,retry_after_s,trace_id\n"
-                    + String.join("\n", PREVIEW_ATTEMPTS)
-                    + "\n");
+            writePreviewAttempts();
             long limited =
                 PREVIEW_ATTEMPTS.stream().filter(line -> "429".equals(line.split(",")[2])).count();
             PerfReport.line(
@@ -2263,8 +2298,7 @@ class ScalePerformanceTest {
     return passed;
   }
 
-  private static void writeMixedTimeline(
-      List<MixedSample> samples, long began, long beganEpochMillis, MixedImportTiming timing) {
+  private static void writeMixedHttpSamples(String file, List<MixedSample> samples, long began) {
     var rows = new StringBuilder("kind,segment,status,start_ms,latency_ms,route,failure\n");
     for (MixedSample sample : samples) {
       rows.append(sample.kind())
@@ -2282,29 +2316,40 @@ class ScalePerformanceTest {
           .append(sample.failure())
           .append('\n');
     }
-    PerfReport.write("mixed-http-timeline.csv", rows.toString());
+    PerfReport.write(file, rows.toString());
+  }
+
+  private static void writeMixedTimeline(
+      List<MixedSample> samples, long began, long beganEpochMillis, MixedImportTiming timing) {
+    writeMixedHttpSamples("mixed-http-timeline.csv", samples, began);
     if (timing != null) {
-      StringBuilder stages =
-          new StringBuilder("began_epoch_ms," + beganEpochMillis + "\nstage,start_ms,finish_ms\n");
-      stages
-          .append("import,")
-          .append((timing.startedNanos() - began) / 1_000_000.0)
-          .append(',')
-          .append((timing.finishedNanos() - began) / 1_000_000.0)
-          .append('\n');
-      timing
-          .stages()
-          .forEach(
-              (name, window) ->
-                  stages
-                      .append(name)
-                      .append(',')
-                      .append((window[0] - began) / 1_000_000.0)
-                      .append(',')
-                      .append((window[1] - began) / 1_000_000.0)
-                      .append('\n'));
-      PerfReport.write("mixed-import-stages.csv", stages.toString());
+      writeMixedImportStages("mixed-import-stages.csv", "import", began, beganEpochMillis, timing);
     }
+  }
+
+  private static void writeMixedImportStages(
+      String file, String windowName, long began, long beganEpochMillis, MixedImportTiming timing) {
+    StringBuilder stages =
+        new StringBuilder("began_epoch_ms," + beganEpochMillis + "\nstage,start_ms,finish_ms\n");
+    stages
+        .append(windowName)
+        .append(',')
+        .append((timing.startedNanos() - began) / 1_000_000.0)
+        .append(',')
+        .append((timing.finishedNanos() - began) / 1_000_000.0)
+        .append('\n');
+    timing
+        .stages()
+        .forEach(
+            (name, window) ->
+                stages
+                    .append(name)
+                    .append(',')
+                    .append((window[0] - began) / 1_000_000.0)
+                    .append(',')
+                    .append((window[1] - began) / 1_000_000.0)
+                    .append('\n'));
+    PerfReport.write(file, stages.toString());
   }
 
   private static double nearestRank(List<Double> sorted, double quantile) {
@@ -3398,6 +3443,20 @@ class ScalePerformanceTest {
     }
   }
 
+  private static void writePreviewAttempts() {
+    PerfReport.write(
+        "mixed-preview-attempts.csv",
+        "who,attempt,status,started_ms,elapsed_ms,retry_after_s,trace_id\n"
+            + String.join("\n", PREVIEW_ATTEMPTS)
+            + "\n");
+  }
+
+  private static void writeImportSteps(String label) {
+    PerfReport.write(
+        label + "-import-steps.csv",
+        "who,step,status,total_ms,method,path,trace_id\n" + String.join("\n", IMPORT_STEPS) + "\n");
+  }
+
   private void judgeImportSteps(String label, int primaryBatches, int previewOffices) {
     String mappingWho = label.equals("mixed") ? "large-import" : "standalone-import";
     var expectedMapping = new java.util.HashMap<String, Long>();
@@ -3409,9 +3468,7 @@ class ScalePerformanceTest {
       expectedMapping.put("mid-" + slot, 1L);
       expectedPreview.put("mid-" + slot, 1L);
     }
-    PerfReport.write(
-        label + "-import-steps.csv",
-        "who,step,status,total_ms,method,path,trace_id\n" + String.join("\n", IMPORT_STEPS) + "\n");
+    writeImportSteps(label);
     long limited =
         PREVIEW_ATTEMPTS.stream().filter(line -> "429".equals(line.split(",")[2])).count();
     var attempts =

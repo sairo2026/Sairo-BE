@@ -459,8 +459,12 @@ SQL
   fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
-    if [[ -s "$result/profile.jfr" ]] && [[ -s "$result/mixed-import-stages.csv" ]]; then
-      python3 "$HEAD_DIR/.github/scripts/jfr_hot.py" "$result/profile.jfr" "$result/mixed-import-stages.csv" > "$result/jfr-hot.txt" 2>&1 || true
+    stages="$result/mixed-import-stages.csv"
+    if [[ ! -s "$stages" ]]; then
+      stages="$result/mixed-import-partial-stages.csv"
+    fi
+    if [[ -s "$result/profile.jfr" ]] && [[ -s "$stages" ]]; then
+      python3 "$HEAD_DIR/.github/scripts/jfr_hot.py" "$result/profile.jfr" "$stages" > "$result/jfr-hot.txt" 2>&1 || true
       rm -f "$result/profile.jfr"
     fi
   fi
