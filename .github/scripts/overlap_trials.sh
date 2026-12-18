@@ -2,7 +2,18 @@
 set -uo pipefail
 
 focused_candidate=false
-if [[ "$TRIAL_ORDER" == focus-b ]]; then
+export PERF_COLD_REQUEST_TRACE=false
+if [[ "$TRIAL_ORDER" == cold-trace-b ]]; then
+  if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true || "$CPU_CAP_PERCENT" != 200 ||
+        "$PRODUCTION_DB_SETTINGS" != rds-20261217 || "$USERS" != 100 ||
+        "${PERF_PHASE_COVERAGE:-false}" != true ]]; then
+    printf '냉기 진단은 운영 DB·CPU 200%%·100명 및 역할별 구간이 필요합니다.\n' >&2
+    exit 1
+  fi
+  export PERF_COLD_REQUEST_TRACE=true
+  focused_candidate=true
+  ORDER=(b)
+elif [[ "$TRIAL_ORDER" == focus-b ]]; then
   if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true ]]; then
     printf '후보 집중 시험은 비계측, 서비스 기준 강제 설정이 필요합니다.\n' >&2
     exit 1
@@ -493,7 +504,9 @@ if (( cpu_cap > 0 )); then
     "$cpu_cap" "$quota" "$postgres_pid" "$redis_pid" >> "$PUBLISH/environment.txt"
 fi
 status=0
-if [[ "$focused_candidate" == true ]]; then
+if [[ "$PERF_COLD_REQUEST_TRACE" == true ]]; then
+  printf '단일 후보 단계 계측 진단: 초기 JDBC·서블릿·JIT만 판독. 배포 이행 계측은 별도 실행.\n' >> "$PUBLISH/environment.txt"
+elif [[ "$focused_candidate" == true ]]; then
   printf '별도 V93 운영형 리허설에서 마이그레이션 지연을 검증. 현재 집중 실행은 후보 업무 성능을 측정.\n' >> "$PUBLISH/environment.txt"
 else
   probe_new_migrations || status=1
@@ -576,6 +589,9 @@ SQL
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}%s},"spring":{"data":{"redis":{"database":%d}}}}' "$prefix_budget" "$index"
   export PERF_PGSS=false
   unset PERF_JVM_ARGS
+  if [[ "$PERF_COLD_REQUEST_TRACE" == true ]]; then
+    export PERF_JVM_ARGS="-XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true -Xlog:gc:file=$result/gc.log:time,uptime"
+  fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     export PERF_PGSS=true
     export PERF_JVM_ARGS="-XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true -Xlog:gc:file=$result/gc.log:time,uptime"

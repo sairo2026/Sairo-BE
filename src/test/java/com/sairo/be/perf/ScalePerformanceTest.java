@@ -1940,6 +1940,9 @@ class ScalePerformanceTest {
 
   private static void writeMixedDiagnostics(
       List<MixedSample> samples, SqlRecorder.MixedTiming timing, int activePeak, int pendingPeak) {
+    if ("true".equals(System.getenv("PERF_COLD_REQUEST_TRACE"))) {
+      PerfReport.write("cold-request-jdbc.csv", timing.traceCsv());
+    }
     var failures = new java.util.TreeMap<String, Integer>();
     for (MixedSample sample : samples) {
       if (!mixedSucceeded(sample)) {
