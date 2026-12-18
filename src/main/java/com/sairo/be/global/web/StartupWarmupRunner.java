@@ -78,6 +78,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
           new Call("GET", "/api/contracts", null),
           new Call("GET", "/api/properties", null),
           new Call("GET", "/api/customers", null),
+          new Call("GET", "/api/customers?keyword=warmup%2012", null),
           new Call("GET", "/api/visit-coordinations", null),
           new Call("POST", "/api/customers/slice", "{\"criteria\":{},\"page\":0,\"size\":25}"),
           new Call(
