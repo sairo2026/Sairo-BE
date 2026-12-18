@@ -105,9 +105,8 @@ jobs:
           SAIRO_DB_SMOKE_GRANTS_IMAGE: sairo-be:rollback-proof
         run: |
           set -euo pipefail
-          proof=5b94d79832b9bfd5abc4b455eb32848f6d581461
-          git fetch --no-tags --depth=1 origin "$proof"
-          git show "$proof:deploy/db-runtime/smoke.sh" > deploy/db-runtime/smoke-proof.sh
+          python3 .github/scripts/prepare-v113-bridge-proof.py deploy/db-runtime/smoke-proof.sh
+          bash -n deploy/db-runtime/smoke-proof.sh
           docker image inspect --format '{{.Id}}' sairo-be:rollback-proof
           bash deploy/db-runtime/smoke-proof.sh
 
