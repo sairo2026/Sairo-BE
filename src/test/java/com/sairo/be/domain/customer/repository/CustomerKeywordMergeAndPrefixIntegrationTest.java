@@ -577,6 +577,74 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   }
 
   @Test
+  void 두_자리_검색의_정확_페이지는_분기_상한_양쪽에서_같다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long root = insertCustomer(office, manager, "일치하지 않는 대표");
+    long member = insertCustomer(office, manager, "병합 고객");
+    long both = insertCustomer(office, manager, "가상고객 12 중복 대표");
+    long secondMember = insertCustomer(office, manager, "두 번째 병합 고객");
+    long direct = insertCustomer(office, manager, "가상고객 12 직접 일치");
+    long near = insertCustomer(office, manager, "다른 고객");
+    long foreign =
+        insertCustomer(other.office().getId(), other.membership().getId(), "가상고객 12 타 사무소");
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = NULL, secondary_phone = NULL WHERE id IN (?, ?, ?, ?, ?, ?, ?)",
+        root,
+        member,
+        both,
+        secondMember,
+        direct,
+        near,
+        foreign);
+    jdbcTemplate.update(
+        "UPDATE customer SET secondary_phone = '1-2' WHERE id IN (?, ?)", member, secondMember);
+    jdbcTemplate.update("UPDATE customer SET phone = '1-3-2' WHERE id = ?", near);
+    mergeRow(root, member, manager);
+    mergeRow(both, secondMember, manager);
+
+    var filter = new CustomerReadRepository.ListFilter("가상고객 12", null, false, null);
+    List<Long> expected = oracle(office, filter.keyword(), false, true);
+    assertThat(expected).containsExactlyInAnyOrder(root, both, direct);
+    for (long threshold : List.of(1L, 100L)) {
+      var repository = new CustomerReadRepository(jdbcClient, threshold, 20_000, -1, 2_000);
+      for (long offset : List.of(0L, 1L, 8L)) {
+        var page = repository.findKeywordPage(office, filter, 2, offset);
+        assertThat(page.total()).isEqualTo(expected.size());
+        assertThat(ids(page.rows())).isEqualTo(window(expected, offset, 2));
+      }
+      assertThat(ids(repository.findKeywordPage(other.office().getId(), filter, 2, 0).rows()))
+          .containsExactly(foreign);
+    }
+  }
+
+  @Test
+  void 앞부분에서_병합_멤버가_빠져도_뒤에_남은_일치_고객을_찾는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long root = insertCustomer(office, manager, "대표 고객");
+    long merged = insertCustomer(office, manager, "병합 멤버");
+    long expected = insertCustomer(office, manager, "목표 고객");
+    mergeRow(root, merged, manager);
+    jdbcTemplate.update(
+        "UPDATE customer SET updated_at = now() + INTERVAL '1 day' WHERE id = ?", merged);
+
+    var repository = new CustomerReadRepository(jdbcClient, 1_000_000, 20_000, -1, 1);
+    for (String role : Arrays.asList(null, "OTHER")) {
+      var filter = new CustomerReadRepository.ListFilter("목표", role, false, null);
+      assertThat(repository.prefixSlice(office, filter, 1, 0)).isNull();
+      List<Long> found =
+          role == null
+              ? ids(repository.findKeywordSlice(office, filter, 1, 0))
+              : ids(repository.findOtherRoleKeywordSlice(office, filter, 1, 0));
+      assertThat(found).containsExactly(expected);
+    }
+  }
+
+  @Test
   void 중개보조원은_고객_키워드_조각과_검색을_부를_수_없다() throws Exception {
     var deputy = newStaff(OfficeMembershipRole.DEPUTY);
     var cookie = cookieOf(deputy);
