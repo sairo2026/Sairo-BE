@@ -38,7 +38,7 @@ jobs:
 
       - name: Verify product and compatibility sources before building either image
         env:
-          V93_PROOF_PRODUCT_SHA: 51a5b455ed34a9d4c7c45e9fc881ff54aac311e0
+          V93_PROOF_PRODUCT_SHA: 63a2aef28f78176d7c2e181152132c09fd36717a
         run: |
           set -euo pipefail
           deployed_sha=64fcbd7175ef0662288f933ddd3df672baff82b0
