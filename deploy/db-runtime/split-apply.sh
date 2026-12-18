@@ -227,8 +227,12 @@ SQL
       exit 1
     fi
     if [ "${max_version}" -ge 101 ] && [ "$(migrator < "${workdir}/verify-v101.sql")" != "t" ]; then
-      echo "[split] V101 customer role relation column, triggers or values differ" >&2
-      exit 1
+      migrator < "${workdir}/backfill-v101.sql"
+      migrator < "${workdir}/build-v101.sql"
+      if [ "$(migrator < "${workdir}/verify-v101.sql")" != "t" ]; then
+        echo "[split] V101 customer role relation column, triggers or values differ" >&2
+        exit 1
+      fi
     fi
     if [ "${max_version}" -ge 103 ] && [ "$(migrator < "${workdir}/verify-v103.sql")" != "t" ]; then
       echo "[split] V103 customer office keyword cover index is missing or invalid" >&2
@@ -283,8 +287,11 @@ SQL
       fi
     fi
     if [ "${max_version}" -ge 114 ] && [ "$(migrator < "${workdir}/verify-v114.sql")" != "t" ]; then
-      echo "[split] V114 역할 없는 활성 고객 검색 색인이 없거나 유효하지 않습니다" >&2
-      exit 1
+      migrator < "${workdir}/build-v114.sql"
+      if [ "$(migrator < "${workdir}/verify-v114.sql")" != "t" ]; then
+        echo "[split] V114 역할 없는 활성 고객 검색 색인이 없거나 유효하지 않습니다" >&2
+        exit 1
+      fi
     fi
     if [ "${max_version}" -ge 115 ]; then
       migrator < "${workdir}/backfill-v115.sql"

@@ -167,15 +167,38 @@ HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)" || exit 1
 # Resolve dependencies before writing the shared seed, so retrying a download cannot replay a trial.
 (cd "$BASE_DIR" && bash "$HEAD_DIR/deploy/scripts/run-ci-gradle.sh" testClasses --no-daemon) || exit 1
 
+migrate_candidate_template() {
+  local database="$1"
+  shift
+  (
+    cd "$HEAD_DIR" || exit 1
+    env DB_HOST=127.0.0.1 DB_PORT=5432 DB_NAME="$database" DB_SSL_MODE=disable \
+      DB_MIGRATOR_USERNAME=postgres DB_MIGRATOR_PASSWORD="" "$@" \
+      bash deploy/scripts/run-ci-gradle.sh bootRun --no-daemon --args='--spring.profiles.active=migrate'
+  )
+}
+
+seed_flyway=true
+if [[ "$capacity_candidate" == true ]]; then
+  baseline_version=$(ls "$BASE_DIR/src/main/resources/db/migration" |
+    sed -nE 's/^V([1-9][0-9]*)__.*[.]sql$/\1/p' | sort -n | tail -1) || exit 1
+  [[ "$baseline_version" =~ ^[1-9][0-9]*$ ]] || exit 1
+  migrate_candidate_template sairo "SPRING_FLYWAY_TARGET=$baseline_version" \
+    > "$PUBLISH/capacity-history-setup.log" 2>&1 || exit 1
+  seed_flyway=false
+fi
 export PERF_RESULT_DIR="$RUNNER_TEMP/seed-result"
-(cd "$BASE_DIR" && ./gradlew perfTest --no-daemon \
+(cd "$BASE_DIR" && SPRING_FLYWAY_ENABLED="$seed_flyway" ./gradlew perfTest --no-daemon \
   --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish') || exit 1
-psql -X -v ON_ERROR_STOP=1 -d sairo -At -F, > "$PUBLISH/seed-counts.csv" <<'SQL' || exit 1
+write_seed_counts() {
+  psql -X -v ON_ERROR_STOP=1 -d "$1" -At -F, <<'SQL'
 SELECT kind, office_id, n_props, n_cust,
     (SELECT count(*) FROM property p WHERE p.office_id = s.office_id),
     (SELECT count(*) FROM customer c WHERE c.office_id = s.office_id)
 FROM perf_seed_office s ORDER BY kind, office_id;
 SQL
+}
+write_seed_counts sairo > "$PUBLISH/seed-counts.csv" || exit 1
 large=0
 mid=0
 general=0
@@ -233,17 +256,40 @@ build_v116_name_index() {
 }
 
 prepare_candidate_template() {
-  local database="$1"
-  if [[ "$database" != sairo ]]; then
+  local database="$1" migration baseline_version
+  local fresh_history=false
+  for migration in V101__track_customer_role_relation.sql V114__index_visible_customer_other_role_search.sql; do
+    if [[ -f "$BASE_DIR/src/main/resources/db/migration/$migration" ]] &&
+        ! cmp -s "$BASE_DIR/src/main/resources/db/migration/$migration" "$HEAD_DIR/src/main/resources/db/migration/$migration"; then
+      fresh_history=true
+    fi
+  done
+  if [[ "$database" == sairo ]]; then
+    # The capacity seed already ran on the candidate history in this same database.
+    :
+  elif [[ "$fresh_history" == true ]]; then
+    baseline_version=$(psql -XAtq -v ON_ERROR_STOP=1 -d sairo -c \
+      "SELECT max(version::int) FROM flyway_schema_history WHERE success AND version ~ '^[0-9]+$'") || return 1
+    [[ "$baseline_version" =~ ^[1-9][0-9]*$ ]] || return 1
+    psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE $database TEMPLATE template0" || return 1
+    migrate_candidate_template "$database" "SPRING_FLYWAY_TARGET=$baseline_version" || return 1
+    (
+      cd "$BASE_DIR" || exit 1
+      SPRING_FLYWAY_ENABLED=false PERF_RESULT_DIR="$RUNNER_TEMP/candidate-seed-result" \
+        SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/$database?options=-c%20statement_timeout=20000" \
+        ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish'
+    ) || return 1
+    write_seed_counts "$database" > "$PUBLISH/candidate-seed-counts.csv" || return 1
+    cmp "$PUBLISH/candidate-seed-counts.csv" "$PUBLISH/seed-counts.csv" || return 1
+  else
     psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE $database TEMPLATE sairo" || return 1
   fi
-  (
-    cd "$HEAD_DIR" || exit 1
-    DB_HOST=127.0.0.1 DB_PORT=5432 DB_NAME="$database" DB_SSL_MODE=disable \
-      DB_MIGRATOR_USERNAME=postgres DB_MIGRATOR_PASSWORD="" \
-      SPRING_FLYWAY_INIT_SQLS="SET sairo.defer_customer_phone_pair_backfill = 'on'" \
-      bash deploy/scripts/run-ci-gradle.sh bootRun --no-daemon --args='--spring.profiles.active=migrate'
-  ) || return 1
+  migrate_candidate_template "$database" \
+    "SPRING_FLYWAY_INIT_SQLS=SET sairo.defer_customer_phone_pair_backfill = 'on'" || return 1
+  if [[ -f "$HEAD_DIR/deploy/db-runtime/build-v114.sql" ]]; then
+    psql -X -v ON_ERROR_STOP=1 -d "$database" -c '\timing on' -f "$HEAD_DIR/deploy/db-runtime/build-v114.sql" || return 1
+    psql -X -v ON_ERROR_STOP=1 -d "$database" -f "$HEAD_DIR/deploy/db-runtime/verify-v114.sql" || return 1
+  fi
   finish_v115_backfill "$database" || return 1
   if [[ -f "$HEAD_DIR/src/main/resources/db/migration/V116__index_customer_exact_visible_names.sql" ]]; then
     build_v116_name_index "$database" || return 1
@@ -333,14 +379,21 @@ probe_new_migrations() {
       stage_start="$(date +%s%3N)"
       {
         printf '\\timing on\n'
-        if [[ "$migration" == V115__index_customer_exact_phone_pairs.sql ||
+        if [[ "$migration" == V114__index_visible_customer_other_role_search.sql ||
+              "$migration" == V115__index_customer_exact_phone_pairs.sql ||
               "$migration" == V116__index_customer_exact_visible_names.sql ]]; then
           printf "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';\n"
         fi
         cat "$head_dir/$migration"
       } | psql -X -v ON_ERROR_STOP=1 -1 -d sairo_migration_probe -f - || exit 1
       printf '%s,%s,%s\n' "$migration" "$stage_start" "$(( $(date +%s%3N) - stage_start ))" >> "$sample_dir/stages.csv"
-      if [[ "$migration" == V115__index_customer_exact_phone_pairs.sql ]]; then
+      if [[ "$migration" == V114__index_visible_customer_other_role_search.sql &&
+            -f "$HEAD_DIR/deploy/db-runtime/build-v114.sql" ]]; then
+        stage_start="$(date +%s%3N)"
+        psql -X -v ON_ERROR_STOP=1 -d sairo_migration_probe -c '\timing on' \
+          -f "$HEAD_DIR/deploy/db-runtime/build-v114.sql" || exit 1
+        printf 'V114-concurrent-index-build,%s,%s\n' "$stage_start" "$(( $(date +%s%3N) - stage_start ))" >> "$sample_dir/stages.csv"
+      elif [[ "$migration" == V115__index_customer_exact_phone_pairs.sql ]]; then
         printf '적용 V115 운영 분리 백필 및 검증\n'
         stage_start="$(date +%s%3N)"
         finish_v115_backfill sairo_migration_probe || exit 1
