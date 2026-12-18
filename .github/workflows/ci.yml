@@ -1,4 +1,4 @@
-name: Customer and property query regression
+name: SD-078 release authorization regression
 
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ jobs:
       - name: Verify release candidate and test sources
         run: |
           set -euo pipefail
-          product=ea435e73d6100fa4b25b3b45228584c4d67d7531
+          product=8fb057826ce220342fb2f374ee3e31128e7f80f5
           git fetch --no-tags --depth=1 origin "$product"
           git diff --exit-code "$product" HEAD -- . ':(exclude).github/workflows/ci.yml'
       - name: Set up JDK 21
@@ -27,18 +27,24 @@ jobs:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
-      - name: Run customer and property regressions
+      - name: Run release authorization and isolation regressions
         run: |
           bash deploy/scripts/run-ci-gradle.sh spotlessJavaCheck test --no-daemon -PtestMaxHeapSize=2g \
-            --tests '*CustomerRoleRelationIntegrationTest' \
-            --tests '*CustomerKeywordPageEquivalenceIntegrationTest' \
-            --tests '*CustomerKeywordMergeAndPrefixIntegrationTest' \
+            --tests '*PropertyCategoryIntegrationTest' \
+            --tests '*ImportRowResultIntegrationTest' \
+            --tests '*OfficeMemberIntegrationTest' \
+            --tests '*ApproverPropertyLinkIntegrationTest' \
+            --tests '*VisitScheduleIntegrationTest' \
+            --tests '*VisitRequestSubmitIntegrationTest' \
+            --tests '*ApproverVisitReviewIntegrationTest' \
+            --tests '*CustomerVisitPortalIntegrationTest' \
+            --tests '*OpsLaunchPromotionPolicyIntegrationTest' \
+            --tests '*LaunchPaidPromotionIntegrationTest' \
+            --tests '*OpsBillingIntegrationTest' \
+            --tests '*ImportCancelIntegrationTest' \
             --tests '*CustomerKeywordOfficeIsolationIntegrationTest' \
-            --tests '*CustomerMergeIntegrationTest' \
-            --tests '*PropertyKeywordPageEquivalenceIntegrationTest' \
-            --tests '*PropertyQueryIntegrationTest' \
             --tests '*PropertyAccessMatrixIntegrationTest' \
-            --tests '*ExactCountGateTest'
+            --tests '*LaunchAccessIntegrationTest'
       - name: Collect case results without request and response bodies
         if: always()
         run: |
