@@ -238,6 +238,24 @@ class OpsBillingIntegrationTest extends OpsConsoleTestBase {
         Timestamp.from(occurred),
         basisId,
         billing2.id());
+    String schedules = "/originals/retention-schedules";
+    mockMvc
+        .perform(get(route + schedules).cookie(billingSession))
+        .andExpect(status().isOk())
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                .string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.length()").value(1))
+        .andExpect(jsonPath("$[0].id").value(scheduleId.toString()));
+    mockMvc
+        .perform(get(otherRoute + schedules).cookie(billingSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(0));
+    assertError(
+        mockMvc.perform(
+            get(REFUNDS + "/" + Long.MAX_VALUE + "/legal-withdrawal" + schedules)
+                .cookie(billingSession)),
+        ErrorCode.RESOURCE_NOT_FOUND);
     assertError(
         post(otherRoute + "/originals", registration, billingSession), ErrorCode.INVALID_REQUEST);
     assertError(
