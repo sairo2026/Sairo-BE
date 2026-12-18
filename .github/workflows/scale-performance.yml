@@ -241,7 +241,7 @@ jobs:
   overlap:
     if: ${{ inputs.overlap_compare }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: ${{ inputs.trial_order == 'capacity-b' && 300 || 150 }}
 
     env:
       BASE_SHA: ${{ inputs.base_sha }}
@@ -275,6 +275,21 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Preserve disk space for the isolated ten-million-row database
+        if: ${{ inputs.trial_order == 'capacity-b' && runner.environment == 'github-hosted' }}
+        run: |
+          set -euo pipefail
+          docker_root="$(docker info --format '{{.DockerRootDir}}')"
+          [[ -n "$docker_root" ]]
+          mkdir -p publish
+          sudo df -Pk "$docker_root" | tee publish/capacity-runner-disk-initial.txt
+          for sdk in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift; do
+            if [[ -d "$sdk" && "$(realpath -- "$sdk")" == "$sdk" ]]; then
+              sudo rm -rf -- "$sdk"
+            fi
+          done
+          sudo df -Pk "$docker_root" | tee publish/capacity-runner-disk-prepared.txt
 
       - name: Set up JDK 21
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
