@@ -5,11 +5,13 @@ focused_candidate=false
 export PERF_COLD_REQUEST_TRACE=false
 export PERF_COLD_EDGE_ONLY=false
 export PERF_COLD_QUERY_PLANS=false
-if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b || "$TRIAL_ORDER" == cold-plan-b ]]; then
+import_trace=false
+if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ||
+      "$TRIAL_ORDER" == cold-plan-b || "$TRIAL_ORDER" == import-trace-b ]]; then
   if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true || "$CPU_CAP_PERCENT" != 200 ||
         "$PRODUCTION_DB_SETTINGS" != rds-20261217 || "$USERS" != 100 ||
         "${PERF_PHASE_COVERAGE:-false}" != true ]]; then
-    printf '냉기 진단은 운영 DB·CPU 200%%·100명 및 역할별 구간이 필요합니다.\n' >&2
+    printf '요청 진단은 운영 DB·CPU 200%%·100명 및 역할별 구간이 필요합니다.\n' >&2
     exit 1
   fi
   export PERF_COLD_REQUEST_TRACE=true
@@ -18,6 +20,13 @@ if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b || "$TRIAL
   fi
   if [[ "$TRIAL_ORDER" == cold-plan-b ]]; then
     export PERF_COLD_QUERY_PLANS=true
+  fi
+  if [[ "$TRIAL_ORDER" == import-trace-b ]]; then
+    if [[ "$IMPORT_ROWS" != 10000 ]]; then
+      printf '반입 경합 진단은 실제 저장할 CSV 1만 행이 필요합니다.\n' >&2
+      exit 1
+    fi
+    import_trace=true
   fi
   focused_candidate=true
   ORDER=(b)
@@ -132,7 +141,7 @@ if [[ "${PERF_PHASE_COVERAGE:-false}" == "true" ]]; then
   fi
   printf '반입 구간별 독립 경로 표본 보강\n' >> "$PUBLISH/environment.txt"
 fi
-if [[ "$PERF_ENFORCE" == "true" ]]; then
+if [[ "$PERF_ENFORCE" == "true" && "$PERF_COLD_REQUEST_TRACE" != true ]]; then
   printf 'Mode: release SLO verification. A failed control or endpoint target fails the run.\n' >> "$GITHUB_STEP_SUMMARY"
 else
   printf 'Mode: diagnostic measurement. Consult each trial report for failed controls and service targets.\n' >> "$GITHUB_STEP_SUMMARY"
@@ -516,7 +525,9 @@ if (( cpu_cap > 0 )); then
     "$cpu_cap" "$quota" "$postgres_pid" "$redis_pid" >> "$PUBLISH/environment.txt"
 fi
 status=0
-if [[ "$PERF_COLD_REQUEST_TRACE" == true ]]; then
+if [[ "$import_trace" == true ]]; then
+  printf '단일 후보 반입 경합 진단: 실제 비동기 1만 행 저장, 구간별 SQL 통계·JFR·JDBC.\n' >> "$PUBLISH/environment.txt"
+elif [[ "$PERF_COLD_REQUEST_TRACE" == true ]]; then
   printf '단일 후보 단계 계측 진단: 초기 JDBC·서블릿·JIT만 판독. 배포 이행 계측은 별도 실행.\n' >> "$PUBLISH/environment.txt"
 elif [[ "$focused_candidate" == true ]]; then
   printf '별도 V93 운영형 리허설에서 마이그레이션 지연을 검증. 현재 집중 실행은 후보 업무 성능을 측정.\n' >> "$PUBLISH/environment.txt"
@@ -616,13 +627,12 @@ SQL
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}%s},"spring":{"data":{"redis":{"database":%d}}}}' "$prefix_budget" "$index"
   export PERF_PGSS=false
   unset PERF_JVM_ARGS
-  if [[ "$PERF_COLD_REQUEST_TRACE" == true ]]; then
+  if [[ "$PERF_COLD_REQUEST_TRACE" == true || "$DIAGNOSTICS" == true ]]; then
     export PERF_JVM_ARGS="-XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true -Xlog:gc:file=$result/gc.log:time,uptime"
   fi
-  if [[ "$DIAGNOSTICS" == "true" ]]; then
+  if [[ "$DIAGNOSTICS" == "true" || "$import_trace" == true ]]; then
     export PERF_PGSS=true
-    export PERF_JVM_ARGS="-XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true -Xlog:gc:file=$result/gc.log:time,uptime"
-    psql -X -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements' > /dev/null
+    psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements' > /dev/null || exit 1
   fi
   if [[ -n "$tweak" ]]; then
     for index_name in ix_customer_name_trgm ix_customer_phone_trgm ix_customer_phone_digits_trgm \
@@ -693,6 +703,14 @@ SQL
       echo "냉기 계획 진단에서 실행계획 표본이 없습니다." >> "$GITHUB_STEP_SUMMARY"
       status=1
     fi
+  fi
+  if [[ "$import_trace" == true ]]; then
+    for evidence in mixed-import-stages.csv profile.jfr cold-request-jdbc.csv pgss-pre-import.csv pgss-post-import-remainder.csv; do
+      if [[ ! -s "$result/$evidence" ]]; then
+        printf '반입 경합 진단 원본이 없습니다: %s\n' "$evidence" >> "$GITHUB_STEP_SUMMARY"
+        status=1
+      fi
+    done
   fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
