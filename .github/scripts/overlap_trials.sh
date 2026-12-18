@@ -419,6 +419,10 @@ for variant in "${ORDER[@]}"; do
     dir="$HEAD_DIR"
     sha="$(git -C "$HEAD_DIR" rev-parse HEAD)"
   fi
+  export PERF_BASELINE_PREVIEW_CAPTURE=false
+  if [[ "$variant" == a && "$PERF_ENFORCE" == true ]]; then
+    export PERF_BASELINE_PREVIEW_CAPTURE=true
+  fi
   export PERF_IMPORT_RECORDER=false
   if [[ "$variant" == "c" || "$variant" == "d" ]]; then
     export PERF_IMPORT_RECORDER=true

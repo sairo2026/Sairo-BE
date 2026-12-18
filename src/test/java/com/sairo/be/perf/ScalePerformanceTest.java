@@ -1233,7 +1233,13 @@ class ScalePerformanceTest {
           }
           int importBatches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
           long importWaitSeconds =
-              importBatches * (IMPORT_EXPORT_LIMIT_SECONDS + 5 * HTTP_TIMEOUT.toSeconds());
+              importBatches
+                  * (IMPORT_EXPORT_LIMIT_SECONDS
+                      + 3 * HTTP_TIMEOUT.toSeconds()
+                      + 2 * previewObservationTimeout().toSeconds());
+          if (baselinePreviewCapture()) {
+            PerfReport.line("- 기준군 미리보기의 응답 관찰 상한은 90초입니다. 서비스 판정은 기존 15초 기준을 적용합니다.");
+          }
           var importRequests = new ImportRequestWindow(importBatches);
           Map<String, long[]> importStages =
               Collections.synchronizedMap(new java.util.LinkedHashMap<>());
@@ -3691,10 +3697,18 @@ class ScalePerformanceTest {
         && milliseconds <= IMPORT_STEP_LIMIT_MS;
   }
 
+  private static boolean baselinePreviewCapture() {
+    return Boolean.parseBoolean(env("PERF_BASELINE_PREVIEW_CAPTURE", "false"));
+  }
+
+  private static Duration previewObservationTimeout() {
+    return baselinePreviewCapture() ? Duration.ofSeconds(90) : HTTP_TIMEOUT;
+  }
+
   private void previewUntilServed(
       String who, String url, Cookie cookie, long began, PreviewExpectation expected)
       throws Exception {
-    var request = httpRequest(as(url, cookie), HTTP_TIMEOUT);
+    var request = httpRequest(as(url, cookie), previewObservationTimeout());
     long firstStart = System.nanoTime();
     for (int attempt = 1; attempt <= 6; attempt++) {
       long start = System.nanoTime();
