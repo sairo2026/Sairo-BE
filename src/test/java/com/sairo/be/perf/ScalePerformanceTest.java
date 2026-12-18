@@ -983,7 +983,8 @@ class ScalePerformanceTest {
       long startedNanos,
       double milliseconds,
       String route,
-      String failure) {}
+      String failure,
+      String traceId) {}
 
   private static final String HOME_FE_PATH = "/api/home?todayVisitLimit=20";
 
@@ -1317,7 +1318,7 @@ class ScalePerformanceTest {
           if (!PREVIEW_ATTEMPTS.isEmpty()) {
             PerfReport.write(
                 "mixed-preview-attempts.csv",
-                "who,attempt,status,started_ms,elapsed_ms,retry_after_s\n"
+                "who,attempt,status,started_ms,elapsed_ms,retry_after_s,trace_id\n"
                     + String.join("\n", PREVIEW_ATTEMPTS)
                     + "\n");
             long limited =
@@ -1702,7 +1703,8 @@ class ScalePerformanceTest {
     if (timing == null) {
       return true;
     }
-    var rows = new StringBuilder("kind,segment,status,start_ms,latency_ms,route,failure\n");
+    var rows =
+        new StringBuilder("kind,segment,status,start_ms,latency_ms,route,failure,trace_id\n");
     for (MixedSample sample : sweep) {
       rows.append(sample.kind())
           .append(',')
@@ -1717,6 +1719,8 @@ class ScalePerformanceTest {
           .append(sample.route())
           .append(',')
           .append(sample.failure())
+          .append(',')
+          .append(sample.traceId())
           .append('\n');
     }
     PerfReport.write("mixed-sweep-timeline.csv", rows.toString());
@@ -1807,7 +1811,8 @@ class ScalePerformanceTest {
 
   private static void writeMixedTimeline(
       List<MixedSample> samples, long began, long beganEpochMillis, MixedImportTiming timing) {
-    var rows = new StringBuilder("kind,segment,status,start_ms,latency_ms,route,failure\n");
+    var rows =
+        new StringBuilder("kind,segment,status,start_ms,latency_ms,route,failure,trace_id\n");
     for (MixedSample sample : samples) {
       rows.append(sample.kind())
           .append(',')
@@ -1822,6 +1827,8 @@ class ScalePerformanceTest {
           .append(sample.route())
           .append(',')
           .append(sample.failure())
+          .append(',')
+          .append(sample.traceId())
           .append('\n');
     }
     PerfReport.write("mixed-http-timeline.csv", rows.toString());
@@ -2151,7 +2158,8 @@ class ScalePerformanceTest {
           started,
           (System.nanoTime() - started) / 1_000_000.0,
           route,
-          result.status() >= 500 ? failures.describe(result.traceId()) : "");
+          result.status() >= 500 ? failures.describe(result.traceId()) : "",
+          java.util.Objects.toString(result.traceId(), ""));
     } catch (Exception e) {
       return new MixedSample(
           kind,
@@ -2160,7 +2168,8 @@ class ScalePerformanceTest {
           started,
           (System.nanoTime() - started) / 1_000_000.0,
           route,
-          MixedFailureRecorder.classify(e));
+          MixedFailureRecorder.classify(e),
+          "");
     }
   }
 
@@ -2870,7 +2879,9 @@ class ScalePerformanceTest {
               String.valueOf(status),
               String.valueOf((start - began) / 1_000_000),
               String.valueOf((System.nanoTime() - start) / 1_000_000),
-              retryAfter == null ? "" : retryAfter));
+              retryAfter == null ? "" : retryAfter,
+              java.util.Objects.toString(
+                  result.getResponse().getHeader(TraceIdFilter.RESPONSE_HEADER), "")));
       if (status != 429) {
         IMPORT_STEPS.add(
             String.join(

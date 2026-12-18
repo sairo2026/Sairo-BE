@@ -41,7 +41,7 @@ psql -X -v ON_ERROR_STOP=1 -d sairo -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_s
 
 if [[ "$DIAGNOSTICS" == "true" ]]; then
   psql -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
-ALTER SYSTEM SET auto_explain.log_min_duration = '100ms';
+ALTER SYSTEM SET auto_explain.log_min_duration = '250ms';
 ALTER SYSTEM SET auto_explain.log_analyze = on;
 ALTER SYSTEM SET auto_explain.log_buffers = on;
 ALTER SYSTEM SET auto_explain.log_timing = on;
@@ -413,7 +413,7 @@ SQL
     docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
     if [[ -s "$result/profile.jfr" ]] && [[ -s "$result/mixed-import-stages.csv" ]]; then
       if [[ "$focus_diagnostic" == true ]]; then
-        jfr print --json --events agency.sairo.PreviewStages,agency.sairo.ExactCountStages \
+        jfr print --json --events agency.sairo.PreviewStages,agency.sairo.ExactCountStages,agency.sairo.JdbcTrace \
           "$result/profile.jfr" > "$result/request-stages.json" || status=1
       fi
       python3 "$HEAD_DIR/.github/scripts/jfr_hot.py" "$result/profile.jfr" "$result/mixed-import-stages.csv" > "$result/jfr-hot.txt" 2>&1 || true

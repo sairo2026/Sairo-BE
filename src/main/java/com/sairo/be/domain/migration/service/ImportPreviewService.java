@@ -101,14 +101,30 @@ public class ImportPreviewService {
   @StackTrace(false)
   static final class PreviewStages extends Event {
     long batchId;
+    String traceId;
     int rows;
-    @Timespan(Timespan.NANOSECONDS) long slotWait;
-    @Timespan(Timespan.NANOSECONDS) long fileLoad;
-    @Timespan(Timespan.NANOSECONDS) long normalize;
-    @Timespan(Timespan.NANOSECONDS) long lookups;
-    @Timespan(Timespan.NANOSECONDS) long classify;
-    @Timespan(Timespan.NANOSECONDS) long relations;
-    @Timespan(Timespan.NANOSECONDS) long responseSummary;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long slotWait;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long fileLoad;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long normalize;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long lookups;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long classify;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long relations;
+
+    @Timespan(Timespan.NANOSECONDS)
+    long responseSummary;
+
     boolean complete;
   }
 
@@ -265,6 +281,7 @@ public class ImportPreviewService {
   private Snapshot compute(Long officeId, ImportBatch batch, ImportMappingVersion mapping) {
     var event = new PreviewStages();
     event.batchId = batch.getId();
+    event.traceId = org.slf4j.MDC.get(com.sairo.be.global.error.TraceIds.MDC_KEY);
     event.begin();
     long started = System.nanoTime();
     boolean acquired = false;
