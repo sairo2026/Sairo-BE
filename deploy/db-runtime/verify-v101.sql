@@ -7,7 +7,9 @@ SELECT EXISTS (
         WHERE i.indisvalid AND i.indisready
           AND i.indexrelid = to_regclass('public.ix_customer_without_role_relation')
           AND i.indrelid = 'public.customer'::regclass
-          AND pg_catalog.pg_get_indexdef(i.indexrelid) LIKE '% USING btree (office_id, updated_at DESC, id DESC) WHERE %'
+          AND i.indnkeyatts = 3 AND i.indnatts = 6
+          AND pg_catalog.pg_get_indexdef(i.indexrelid) LIKE
+              '% USING btree (office_id, updated_at DESC, id DESC) INCLUDE (name, phone, secondary_phone) WHERE %'
           AND pg_catalog.pg_get_expr(i.indpred, i.indrelid, false) =
               '((NOT has_role_relation) AND (deleted_at IS NULL))'
     ) AND (

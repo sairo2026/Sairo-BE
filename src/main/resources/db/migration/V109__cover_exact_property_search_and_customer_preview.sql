@@ -39,16 +39,6 @@ $$;
 
 REVOKE ALL ON FUNCTION public.sairo_property_exact_search_sync() FROM PUBLIC;
 
-CREATE TRIGGER property_exact_search_sync
-    AFTER INSERT OR UPDATE OF id, office_id, deleted_at, name, address ON public.property
-    FOR EACH ROW EXECUTE FUNCTION public.sairo_property_exact_search_sync();
-
-INSERT INTO public.property_exact_search_row (id, office_id, name_folded, address_folded)
-SELECT p.id, p.office_id, lower(p.name), lower(coalesce(p.address, ''))
-FROM public.property p
-WHERE p.deleted_at IS NULL
-ORDER BY p.office_id, p.id;
-
 ALTER TABLE public.property_exact_search_row ADD PRIMARY KEY (id),
     ADD CONSTRAINT fk_property_exact_search_source
         FOREIGN KEY (id, office_id) REFERENCES public.property(id, office_id)
@@ -56,8 +46,24 @@ ALTER TABLE public.property_exact_search_row ADD PRIMARY KEY (id),
 
 CREATE INDEX ix_property_exact_search_scope
     ON public.property_exact_search_row (office_id, id);
-ANALYZE public.property_exact_search_row;
 
-CREATE INDEX ix_customer_office_active_name_id
-    ON public.customer (office_id, (lower(regexp_replace(name, '\s+', '', 'g'))), id)
-    INCLUDE (phone, secondary_phone) WHERE deleted_at IS NULL;
+CREATE TRIGGER property_exact_search_sync
+    AFTER INSERT OR UPDATE OF id, office_id, deleted_at, name, address ON public.property
+    FOR EACH ROW EXECUTE FUNCTION public.sairo_property_exact_search_sync();
+
+DO $$
+BEGIN
+    IF current_setting('sairo.defer_customer_phone_pair_backfill', true) IS DISTINCT FROM 'on' THEN
+        INSERT INTO public.property_exact_search_row (id, office_id, name_folded, address_folded)
+        SELECT p.id, p.office_id, lower(p.name), lower(coalesce(p.address, ''))
+        FROM public.property p
+        WHERE p.deleted_at IS NULL
+        ORDER BY p.office_id, p.id;
+
+        ANALYZE public.property_exact_search_row;
+        CREATE INDEX ix_customer_office_active_name_id
+            ON public.customer (office_id, (lower(regexp_replace(name, '\s+', '', 'g'))), id)
+            INCLUDE (phone, secondary_phone) WHERE deleted_at IS NULL;
+    END IF;
+END;
+$$;

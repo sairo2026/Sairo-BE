@@ -59,20 +59,27 @@ $$;
 REVOKE ALL ON FUNCTION public.sairo_exact_customer_phone_bits(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.sairo_customer_exact_search_sync() FROM PUBLIC;
 
-CREATE TRIGGER customer_exact_search_sync
-    AFTER INSERT OR UPDATE OF id, office_id, deleted_at, name, phone, secondary_phone ON public.customer
-    FOR EACH ROW EXECUTE FUNCTION public.sairo_customer_exact_search_sync();
-
-INSERT INTO public.customer_exact_search_row (id, office_id, archived, name_folded, phone_digit_bits)
-SELECT c.id, c.office_id, c.deleted_at IS NOT NULL, lower(c.name),
-       public.sairo_exact_customer_phone_bits(coalesce(c.phone, '') || coalesce(c.secondary_phone, ''))
-FROM public.customer c
-ORDER BY c.office_id, c.id;
-
 ALTER TABLE public.customer_exact_search_row ADD PRIMARY KEY (id),
     ADD CONSTRAINT fk_customer_exact_search_source
         FOREIGN KEY (id, office_id) REFERENCES public.customer(id, office_id)
         ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;
 
 CREATE INDEX ix_customer_exact_search_scope ON public.customer_exact_search_row (office_id, archived, id);
-ANALYZE public.customer_exact_search_row;
+
+CREATE TRIGGER customer_exact_search_sync
+    AFTER INSERT OR UPDATE OF id, office_id, deleted_at, name, phone, secondary_phone ON public.customer
+    FOR EACH ROW EXECUTE FUNCTION public.sairo_customer_exact_search_sync();
+
+DO $$
+BEGIN
+    IF current_setting('sairo.defer_customer_phone_pair_backfill', true) IS DISTINCT FROM 'on' THEN
+        INSERT INTO public.customer_exact_search_row (id, office_id, archived, name_folded, phone_digit_bits)
+        SELECT c.id, c.office_id, c.deleted_at IS NOT NULL, lower(c.name),
+               public.sairo_exact_customer_phone_bits(coalesce(c.phone, '') || coalesce(c.secondary_phone, ''))
+        FROM public.customer c
+        ORDER BY c.office_id, c.id;
+
+        ANALYZE public.customer_exact_search_row;
+    END IF;
+END;
+$$;
