@@ -44,6 +44,7 @@ import org.springframework.stereotype.Service;
 public class ImportPreviewService {
 
   private static final int LOOKUP_CHUNK = 500;
+  private static final int CUSTOMER_RELATION_LOOKUP_CHUNK = 2_000;
   private static final int MAX_MATCHES_PER_ROW = 3;
   private static final long SNAPSHOT_TTL_NANOS = TimeUnit.SECONDS.toNanos(60);
   private static final long COMPUTE_WAIT_SECONDS = 15;
@@ -420,11 +421,12 @@ public class ImportPreviewService {
     }
     Map<String, List<CustomerImportService.MatchCandidate>> byName = new HashMap<>();
     List<String> nameList = new ArrayList<>(names);
-    for (int start = 0; start < nameList.size(); start += LOOKUP_CHUNK) {
+    for (int start = 0; start < nameList.size(); start += CUSTOMER_RELATION_LOOKUP_CHUNK) {
       for (CustomerImportService.MatchCandidate candidate :
           customerImportService.findMatchCandidates(
               officeId,
-              nameList.subList(start, Math.min(start + LOOKUP_CHUNK, nameList.size())),
+              nameList.subList(
+                  start, Math.min(start + CUSTOMER_RELATION_LOOKUP_CHUNK, nameList.size())),
               MAX_MATCHES_PER_ROW + 1)) {
         byName.computeIfAbsent(candidate.normalizedName(), key -> new ArrayList<>()).add(candidate);
       }
