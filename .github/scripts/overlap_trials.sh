@@ -2,6 +2,10 @@
 set -uo pipefail
 
 IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
+focus_diagnostic=false
+if [[ "$TRIAL_ORDER" == b && "$DIAGNOSTICS" == true && "$PERF_ENFORCE" != true ]]; then
+  focus_diagnostic=true
+fi
 has_base=0
 has_head=0
 for variant in "${ORDER[@]}"; do
@@ -11,7 +15,7 @@ for variant in "${ORDER[@]}"; do
     *) printf '지원하지 않는 시도: %s\n' "$variant" >&2; exit 1 ;;
   esac
 done
-if (( ! has_base || ! has_head )); then
+if [[ "$focus_diagnostic" != true ]] && (( ! has_base || ! has_head )); then
   printf '시도 순서에 기준 제품과 후보 제품이 모두 있어야 한다: %s\n' "$TRIAL_ORDER" >&2
   exit 1
 fi
@@ -55,7 +59,7 @@ psql -X -v ON_ERROR_STOP=1 -d sairo -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_s
 
 if [[ "$DIAGNOSTICS" == "true" ]]; then
   psql -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
-ALTER SYSTEM SET auto_explain.log_min_duration = '100ms';
+ALTER SYSTEM SET auto_explain.log_min_duration = '250ms';
 ALTER SYSTEM SET auto_explain.log_analyze = on;
 ALTER SYSTEM SET auto_explain.log_buffers = on;
 ALTER SYSTEM SET auto_explain.log_timing = on;
@@ -464,7 +468,9 @@ SQL
       stages="$result/mixed-import-partial-stages.csv"
     fi
     if [[ -s "$result/profile.jfr" ]] && [[ -s "$stages" ]]; then
-      if python3 "$HEAD_DIR/.github/scripts/jfr_hot.py" "$result/profile.jfr" "$stages" > "$result/jfr-hot.txt" 2>&1; then
+      if jfr print --json --events agency.sairo.PreviewStages,agency.sairo.ExactCountStages,agency.sairo.JdbcTrace \
+           "$result/profile.jfr" > "$result/request-stages.json" &&
+         python3 "$HEAD_DIR/.github/scripts/jfr_hot.py" "$result/profile.jfr" "$stages" > "$result/jfr-hot.txt" 2>&1; then
         rm -f "$result/profile.jfr"
       else
         status=1
@@ -476,6 +482,21 @@ SQL
     status=1
   fi
 done
+
+if [[ "$focus_diagnostic" == true ]]; then
+  printf '단일 후보 단계 계측 진단. 공식 출시 성능 판정에 사용하지 않습니다.\n' | tee -a "$PUBLISH/environment.txt" "$GITHUB_STEP_SUMMARY"
+  python3 - "$PUBLISH/1-b/request-stages.json" <<'PYTHON' || status=1
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    events = json.load(stream)["recording"]["events"]
+types = {event["type"] for event in events}
+assert "agency.sairo.PreviewStages" in types
+assert "agency.sairo.JdbcTrace" in types
+PYTHON
+  exit "$status"
+fi
 
 fingerprint_mismatches() {
   awk -F'|' -v base="$BASE_SHA" '
