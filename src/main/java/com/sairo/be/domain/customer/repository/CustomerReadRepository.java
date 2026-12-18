@@ -14,6 +14,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
@@ -551,7 +552,7 @@ public class CustomerReadRepository {
         .query(
             rs -> {
               if (!rs.next() || !rs.getBoolean("enough")) {
-                return null;
+                return Optional.<List<ListRow>>empty();
               }
               List<ListRow> result = new ArrayList<>();
               do {
@@ -559,8 +560,9 @@ public class CustomerReadRepository {
                   result.add(mapListRow(rs));
                 }
               } while (rs.next());
-              return result;
-            });
+              return Optional.of(result);
+            })
+        .orElse(null);
   }
 
   private static ListRow mapListRow(ResultSet rs) throws SQLException {
