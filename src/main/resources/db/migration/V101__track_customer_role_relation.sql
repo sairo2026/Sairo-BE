@@ -4,10 +4,12 @@
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '10min';
 
--- 기본값으로 열을 추가하고 같은 트랜잭션에 신규 관계를 추적하는 트리거를 설치한다.
+-- 관계가 있는 기존 고객이 많은 분포에서 전체 행을 다시 쓰지 않도록 기존 행만 true로 읽는다.
+-- 새 고객은 false로 시작하며 관계를 추적하는 트리거가 실제 값을 반영한다.
 -- 운영 전환에서는 기존 관계 백필과 색인 생성을 별도 단계에서 완료한다.
 ALTER TABLE public.customer
-    ADD COLUMN has_role_relation boolean NOT NULL DEFAULT false;
+    ADD COLUMN has_role_relation boolean NOT NULL DEFAULT true;
+ALTER TABLE public.customer ALTER COLUMN has_role_relation SET DEFAULT false;
 
 COMMENT ON COLUMN public.customer.has_role_relation IS
     '희망조건 또는 소유·점유 관계 존재 여부. 관계 표 트리거가 유지한다';
@@ -64,9 +66,9 @@ DO $$
 BEGIN
     IF current_setting('sairo.defer_customer_phone_pair_backfill', true) IS DISTINCT FROM 'on' THEN
         UPDATE public.customer c
-        SET has_role_relation = true
-        WHERE EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id)
-           OR EXISTS (SELECT FROM public.property_owner_occupant o WHERE o.customer_id = c.id);
+        SET has_role_relation = false
+        WHERE NOT EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id)
+          AND NOT EXISTS (SELECT FROM public.property_owner_occupant o WHERE o.customer_id = c.id);
 
         CREATE INDEX ix_customer_without_role_relation
             ON public.customer (office_id, updated_at DESC, id DESC)

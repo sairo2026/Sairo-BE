@@ -23,18 +23,23 @@ BEGIN
             SELECT c.id
             FROM public.customer c
             WHERE (cursor_id IS NULL OR c.id > cursor_id) AND c.id <= through_id
-              AND NOT c.has_role_relation
-              AND (EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id)
-                   OR EXISTS (SELECT FROM public.property_owner_occupant o WHERE o.customer_id = c.id))
+              AND c.has_role_relation IS DISTINCT FROM (
+                  EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id)
+                  OR EXISTS (SELECT FROM public.property_owner_occupant o WHERE o.customer_id = c.id))
             ORDER BY c.id FOR NO KEY UPDATE
         ) locked;
 
         -- 관계를 변경하는 트리거와 같은 고객 행을 잠근 뒤 새 스냅샷에서 다시 검사한다.
+        WITH observed AS MATERIALIZED (
+            SELECT id, EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id)
+                    OR EXISTS (SELECT FROM public.property_owner_occupant o WHERE o.customer_id = c.id) AS related
+            FROM public.customer c
+            WHERE id = ANY(locked_ids)
+        )
         UPDATE public.customer c
-        SET has_role_relation = true
-        WHERE c.id = ANY(locked_ids) AND NOT c.has_role_relation
-          AND (EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id)
-               OR EXISTS (SELECT FROM public.property_owner_occupant o WHERE o.customer_id = c.id));
+        SET has_role_relation = observed.related
+        FROM observed
+        WHERE c.id = observed.id AND c.has_role_relation IS DISTINCT FROM observed.related;
 
         cursor_id := through_id;
         COMMIT;
