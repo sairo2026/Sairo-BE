@@ -374,6 +374,7 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     var dense = new CustomerReadRepository(jdbcClient, 0, 20_000, -1, 0);
     var large = new CustomerReadRepository(jdbcClient, 1_000_000, 20_000, -1, 0);
     var wideOther = new CustomerReadRepository(jdbcClient, 1_000_000, -1, -1, 0);
+    var provenLargeOther = new CustomerReadRepository(jdbcClient, 1_000_000, 0, 0, 0);
     int nonEmpty = 0;
     for (String keyword : KEYWORDS) {
       for (boolean archived : List.of(false, true)) {
@@ -382,6 +383,14 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
           List<Long> scoped = oracle(office, keyword, role, archived, true);
           nonEmpty += scoped.isEmpty() ? 0 : 1;
           String label = keyword + "/" + role + "/" + archived;
+          if ("OTHER".equals(role)) {
+            assertThat(ids(provenLargeOther.findOtherRoleKeywordSlice(office, filter, 4, 0)))
+                .as(label + " 사무소 규모 재조회 없는 조각")
+                .isEqualTo(window(scoped, 0, 4));
+            assertThat(provenLargeOther.countListBounded(office, filter, 1))
+                .as(label + " 사무소 규모 재조회 없는 상한 건수")
+                .isEqualTo(Math.min(scoped.size(), 2));
+          }
           for (var repository : List.of(defaults, dense, large, wideOther)) {
             var page = repository.findKeywordPage(office, filter, 1_000, 0);
             assertThat(ids(page.rows())).as(label + " 전체 쪽").isEqualTo(scoped);
