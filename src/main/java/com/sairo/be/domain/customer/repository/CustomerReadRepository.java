@@ -827,13 +827,7 @@ public class CustomerReadRepository {
 
   private String directDigitPairCountSql(ListFilter filter, String role) {
     if (otherRole(filter) && digitPairIsAdjacent(filter)) {
-      // 두 자리 연락처가 이미 부분 색인에 있어 일치 고객만 읽고 사무소 규모 조회를 생략한다.
-      return """
-          (SELECT count(*) FROM customer c%s%s
-           AND (%s OR customer_phone_digit_pairs(c.phone) @> ARRAY[CAST(:digitPair AS smallint)]
-                  OR customer_phone_digit_pairs(c.secondary_phone) @> ARRAY[CAST(:digitPair AS smallint)]))
-          """
-          .formatted(baseWhere(filter), role, digitPairText(filter, "c"));
+      return "(SELECT count(*) FROM customer c" + indexedOtherDigitPairWhere(filter, role) + ")";
     }
     String phoneScope =
         otherRole(filter)
@@ -859,6 +853,16 @@ public class CustomerReadRepository {
             + (%s)
             """
         .formatted(phoneScope, role, countText);
+  }
+
+  private String indexedOtherDigitPairWhere(ListFilter filter, String role) {
+    // 원문에서 붙은 두 숫자도 전화 조각에 포함된다. 기존 부분 색인으로 일치 후보를 찾는다.
+    return """
+        %s%s
+        AND (%s OR customer_phone_digit_pairs(c.phone) @> ARRAY[CAST(:digitPair AS smallint)]
+                OR customer_phone_digit_pairs(c.secondary_phone) @> ARRAY[CAST(:digitPair AS smallint)])
+        """
+        .formatted(baseWhere(filter), role, digitPairText(filter, "c"));
   }
 
   private static String digitPairText(ListFilter filter, String alias) {
@@ -981,6 +985,12 @@ public class CustomerReadRepository {
   }
 
   private String directBranch(ListFilter filter, Map<String, Object> params, String columns) {
+    if (otherRole(filter) && supportsExactDigitPair(filter) && digitPairIsAdjacent(filter)) {
+      return "SELECT "
+          + columns
+          + " FROM customer c"
+          + indexedOtherDigitPairWhere(filter, roleOf(filter));
+    }
     boolean narrow = narrowOther(filter, params);
     boolean small = !narrow && smallOffice(params);
     // 고객이 적은 사무소는 모든 사무소에 걸친 부분 문자열 색인을 훑지 않고 그 사무소 행만 읽어 거른다.
