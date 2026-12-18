@@ -532,6 +532,7 @@ public class CustomerReadRepository {
                 .formatted(textMatches, roots)
             + baseWhere(filter);
     String window = " ORDER BY " + order + " LIMIT :limit OFFSET :offset";
+    // 정렬된 범위에서 필요한 행만 읽도록 병합 여부를 행별로 확인한다.
     String recent =
         """
         SELECT c.id FROM (
@@ -539,7 +540,8 @@ public class CustomerReadRepository {
           FROM customer c WHERE c.office_id = :officeId AND c.deleted_at IS NULL
           ORDER BY %s LIMIT :prefixBudget
         ) c WHERE ((%s) OR c.id IN (%s))
-          AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id)
+          AND NOT EXISTS (
+            SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id OFFSET 0)
         """
             .formatted(order, directKeyword(filter, params, "c", false), roots);
     // 넓은 두 자리 연락처 검색은 일치 행 전체를 임시 표에 쓰지 않고 개별 건수로 모은다.
