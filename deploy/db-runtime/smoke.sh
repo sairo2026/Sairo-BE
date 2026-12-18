@@ -253,6 +253,19 @@ echo "SQL_PASS V52 shared readback and no billing side effects"
 
 role_relation_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
+v116_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '116'")
+if [[ "$v116_installed" == 1 ]]; then
+    v116_sql="$workdir/../../src/main/resources/db/migration/V116__index_customer_exact_visible_names.sql"
+    [[ $(migrator < "$workdir/verify-v116.sql") == t ]]
+    migrator -c 'DROP INDEX public.ix_customer_exact_visible_name_trgm'
+    if { echo 'BEGIN;'; cat "$v116_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V116 오류가 포함된 마이그레이션이 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator < "$workdir/verify-v116.sql") == f ]]
+fi
+
 v115_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '115'")
 if [[ "$v115_installed" == 1 ]]; then
@@ -611,6 +624,23 @@ if [[ "$v115_installed" == 1 ]]; then
     echo "ROLLBACK_PASS V115 연락처 조각 실패 원복 및 재구성"
 fi
 
+if [[ "$v116_installed" == 1 ]]; then
+    { echo 'BEGIN;'; echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+      cat "$v116_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v116.sql") == f ]]
+    if migrator -c 'CREATE UNIQUE INDEX CONCURRENTLY ix_customer_exact_visible_name_trgm
+        ON public.customer_exact_search_row ((1))'; then
+        echo "V116 재개 시험에 무효 색인을 만들지 못했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator -c "SELECT NOT indisvalid FROM pg_index
+        WHERE indexrelid=to_regclass('public.ix_customer_exact_visible_name_trgm')") == t ]]
+    migrator < "$workdir/build-v116.sql"
+    migrator < "$workdir/build-v116.sql"
+    [[ $(migrator < "$workdir/verify-v116.sql") == t ]]
+    echo "ROLLBACK_PASS V116 실패 원복, 무효 색인 정리 및 동시 색인 재구성이 통과했습니다"
+fi
+
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
         -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_restore -U boundary_admin "$@"
@@ -653,5 +683,8 @@ if [[ "$v114_installed" == 1 ]]; then
 fi
 if [[ "$v115_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v115.sql") == t ]]
+fi
+if [[ "$v116_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v116.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

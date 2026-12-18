@@ -2430,13 +2430,50 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(self.read("minimum-runtime-schema"), "115")
 
     def test_v115_split_migration_resumes_pending_grants_before_any_slot_changes(self):
+        self.assert_v115_resume_before_slot_changes("115", "115")
+
+    def test_v116_split_migration_resumes_v115_backfill_after_floor_is_written(self):
+        self.assert_v115_resume_before_slot_changes("116", "116")
+
+    def test_v116_split_migration_resumes_a_recorded_transition_before_v115(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
         self.set_healthy(NEW_TAG, OLD_TAG)
-        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("115\n", encoding="utf-8")
+        for service in ("api", "api-alt", "api-ops"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("116\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("93\n", encoding="utf-8")
+        (self.stub / "migrate-exit").write_text("1\n", encoding="utf-8")
+        env = {"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"}
+
+        failed = self.run_deploy(extra_env=env)
+        self.assertEqual(failed.returncode, 1, failed.stderr)
+        self.assertIn("migration failed", failed.stderr)
+        self.assertEqual(self.read("minimum-runtime-schema"), "116")
+        self.assertEqual(self.read("pending-split-schema"), f"93 116 {NEW_TAG}")
+        self.assertEqual(self.started(), [])
+
+        (self.stub / "migrate-exit").unlink()
+        (self.stub / "flyway-version").write_text("114\n", encoding="utf-8")
+        (self.stub / "db-check-fail-after-migrate").touch()
+        (self.stub / "reviewed-grant-bundle").touch()
+        (self.stub / "v115-pending").touch()
+        resumed = self.run_deploy(extra_env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
+        self.assertFalse((self.deploy_dir / "pending-split-schema").exists())
+
+    def assert_v115_resume_before_slot_changes(self, target, floor):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        for service in ("api", "api-alt", "api-ops"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text(f"{target}\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("115\n", encoding="utf-8")
-        (self.deploy_dir / "minimum-runtime-schema").write_text("115\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text(f"{floor}\n", encoding="utf-8")
         (self.stub / "migrated").touch()
         (self.stub / "db-check-fail-after-migrate").touch()
         (self.stub / "reviewed-grant-bundle").touch()

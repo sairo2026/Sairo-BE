@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=115
+COVERED_THROUGH=116
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -291,6 +291,13 @@ SQL
       migrator < "${workdir}/apply-v115.sql"
       if [ "$(migrator < "${workdir}/verify-v115.sql")" != "t" ]; then
         echo "[split] V115 고객 연락처 검색 색인, 데이터 또는 권한이 원본과 다릅니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 116 ]; then
+      migrator < "${workdir}/build-v116.sql"
+      if [ "$(migrator < "${workdir}/verify-v116.sql")" != "t" ]; then
+        echo "[split] V116 고객 이름 검색 색인이 유효하지 않습니다" >&2
         exit 1
       fi
     fi

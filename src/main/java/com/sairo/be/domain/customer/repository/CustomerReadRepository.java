@@ -65,6 +65,13 @@ public class CustomerReadRepository {
   private static final String OTHER_MERGED_ROOT_EXCLUSION =
       " AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)";
 
+  private static final String VISIBLE_NAME_HITS =
+      """
+      SELECT r.id FROM customer_exact_search_row r
+      WHERE r.office_id = :officeId AND NOT r.archived AND NOT r.merged_member
+        AND r.name_folded LIKE :kw ESCAPE '\\'
+      """;
+
   private final JdbcClient jdbcClient;
   private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
   private static final long NARROW_OTHER_LIMIT = 20_000;
@@ -502,6 +509,14 @@ public class CustomerReadRepository {
     String count = digitPairCountSql(filter, params);
     String ordered = "SELECT c.id FROM customer c" + listWhere(officeId, filter, params, false);
     String roots = mergedMemberRoots(filter, params);
+    String textMatches =
+        digitPairIsAdjacent(filter)
+            ? VISIBLE_NAME_HITS
+            : """
+              SELECT c.id FROM customer c
+              WHERE c.office_id = :officeId AND c.deleted_at IS NULL AND (%s)
+              """
+                .formatted(textKeyword("c"));
     String matches =
         """
         SELECT c.id, c.updated_at FROM customer c JOIN (
@@ -509,13 +524,12 @@ public class CustomerReadRepository {
             WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
               AND NOT p.archived AND NOT p.merged_member
             UNION
-            SELECT c.id FROM customer c
-            WHERE c.office_id = :officeId AND c.deleted_at IS NULL AND (%s)
+            %s
             UNION
             %s
         ) hits ON hits.id = c.id
         """
-                .formatted(digitPairText(filter, "c"), roots)
+                .formatted(textMatches, roots)
             + baseWhere(filter);
     String window = " ORDER BY " + order + " LIMIT :limit OFFSET :offset";
     String recent =
@@ -755,7 +769,7 @@ public class CustomerReadRepository {
     params.put("kw", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
     // 검색어의 두 숫자가 붙어 있으면 원문 전화 일치도 같은 정규화 조각에 포함된다.
     String rawPhoneMatches =
-        filter.keyword().contains(digits)
+        digitPairIsAdjacent(filter)
             ? ""
             : """
               UNION
@@ -797,15 +811,25 @@ public class CustomerReadRepository {
     String phoneScope =
         otherRole(filter)
             ? " JOIN customer c ON c.id = p.customer_id AND c.office_id = p.office_id"
+                + " AND c.deleted_at IS NULL"
             : "";
+    String countText =
+        filter.role() == null && digitPairIsAdjacent(filter)
+            ? "SELECT count(*) FROM ("
+                + VISIBLE_NAME_HITS
+                + " AND NOT (r.phone_pair_keys @> ARRAY[CAST(:digitPair AS smallint)])) hits"
+            : """
+              SELECT count(*) FROM customer c%s%s AND (%s)
+                AND NOT (coalesce(c.phone, '') ~ :digitPattern
+                         OR coalesce(c.secondary_phone, '') ~ :digitPattern)
+              """
+                .formatted(baseWhere(filter), role, digitPairText(filter, "c"));
     // 전화 조각으로 이미 센 고객을 원문 일치에서 빼고, 병합 멤버만 일치한 대표를 더한다.
     return """
             (SELECT count(*) FROM customer_exact_phone_pair p%s
              WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
                AND NOT p.archived AND NOT p.merged_member%s)
-            + (SELECT count(*) FROM customer c%s%s AND (%s)
-               AND NOT (coalesce(c.phone, '') ~ :digitPattern
-                        OR coalesce(c.secondary_phone, '') ~ :digitPattern))
+            + (%s)
             + (SELECT count(*) FROM (%s) roots
                CROSS JOIN LATERAL (
                  SELECT 1 FROM customer c
@@ -815,20 +839,17 @@ public class CustomerReadRepository {
                ) matching_root)
             """
         .formatted(
-            phoneScope,
-            role,
-            baseWhere(filter),
-            role,
-            digitPairText(filter, "c"),
-            mergedMemberRoots(filter, params),
-            rootDirectMatch,
-            role);
+            phoneScope, role, countText, mergedMemberRoots(filter, params), rootDirectMatch, role);
   }
 
   private static String digitPairText(ListFilter filter, String alias) {
-    return filter.keyword().contains(filter.keyword().replaceAll("\\D", ""))
+    return digitPairIsAdjacent(filter)
         ? "lower(" + alias + ".name) LIKE :kw ESCAPE '\\'"
         : textKeyword(alias);
+  }
+
+  private static boolean digitPairIsAdjacent(ListFilter filter) {
+    return filter.keyword().contains(filter.keyword().replaceAll("\\D", ""));
   }
 
   private static int singleKeywordDigit(String keyword) {
