@@ -1,4 +1,4 @@
-name: Customer query regression
+name: Customer and property query regression
 
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ jobs:
       - name: Verify release candidate and test sources
         run: |
           set -euo pipefail
-          product=63a2aef28f78176d7c2e181152132c09fd36717a
+          product=b0cb6f7a7c9405c3b2e3998bb745106134534441
           git fetch --no-tags --depth=1 origin "$product"
           git diff --exit-code "$product" HEAD -- . ':(exclude).github/workflows/ci.yml'
       - name: Set up JDK 21
@@ -27,14 +27,18 @@ jobs:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
-      - name: Run customer and role regressions
+      - name: Run customer and property regressions
         run: |
           bash deploy/scripts/run-ci-gradle.sh spotlessJavaCheck test --no-daemon -PtestMaxHeapSize=2g \
             --tests '*CustomerRoleRelationIntegrationTest' \
             --tests '*CustomerKeywordPageEquivalenceIntegrationTest' \
             --tests '*CustomerKeywordMergeAndPrefixIntegrationTest' \
             --tests '*CustomerKeywordOfficeIsolationIntegrationTest' \
-            --tests '*CustomerMergeIntegrationTest'
+            --tests '*CustomerMergeIntegrationTest' \
+            --tests '*PropertyKeywordPageEquivalenceIntegrationTest' \
+            --tests '*PropertyQueryIntegrationTest' \
+            --tests '*PropertyAccessMatrixIntegrationTest' \
+            --tests '*ExactCountGateTest'
       - name: Collect case results without request and response bodies
         if: always()
         run: |
