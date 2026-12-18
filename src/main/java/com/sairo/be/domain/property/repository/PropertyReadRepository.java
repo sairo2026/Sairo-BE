@@ -40,6 +40,7 @@ public class PropertyReadRepository {
           + " LEFT JOIN app_user u ON u.id = m.user_id";
 
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
+  private static final long KEYWORD_SLICE_PREFIX_LIMIT = 256;
 
   private final JdbcClient jdbcClient;
   private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
@@ -230,6 +231,15 @@ public class PropertyReadRepository {
   }
 
   public List<ListRow> findKeywordSlice(long officeId, ListFilter filter, int limit, long offset) {
+    if (filter.keyword() != null
+        && !filter.archived()
+        && filter.attributesUnfiltered()
+        && filter.sort() == null
+        && limit > 0
+        && offset >= 0
+        && offset <= KEYWORD_SLICE_PREFIX_LIMIT - limit) {
+      return findLeadingKeywordRows(officeId, filter.keyword(), limit, offset);
+    }
     return keywordPage(
             officeId,
             filter,
@@ -238,6 +248,72 @@ public class PropertyReadRepository {
             Math.min(materializedPageLimit, SLICE_MATERIALIZED_LIMIT),
             false)
         .rows();
+  }
+
+  private List<ListRow> findLeadingKeywordRows(
+      long officeId, String keyword, int limit, long offset) {
+    String directMatch =
+        propertyFieldKeywordMatches("lower(p.name)", "lower(coalesce(p.address, ''))");
+    // 앞부분만으로 쪽을 채우지 못하면 직접·관계 일치에서 각자 필요한 순위까지 합친다.
+    return jdbcClient
+        .sql(
+            """
+            WITH recent AS MATERIALIZED (
+                SELECT p.id, p.updated_at, p.name, p.address
+                FROM property p
+                WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                ORDER BY p.updated_at DESC, p.id DESC LIMIT :prefix
+            ), recent_page AS MATERIALIZED (
+                SELECT ARRAY(
+                    SELECT p.id FROM recent p
+                    WHERE %s OR EXISTS (
+                        SELECT 1 FROM property_owner_occupant oo
+                        WHERE oo.property_id = p.id AND oo.office_id = :officeId
+                          AND (
+                            EXISTS (SELECT 1 FROM customer cu
+                                    WHERE cu.id = oo.customer_id AND cu.office_id = :officeId
+                                      AND lower(cu.name) LIKE :keyword ESCAPE '\\')
+                            OR EXISTS (SELECT 1 FROM customer_merge_log ml
+                                       JOIN customer cu ON cu.id = ml.merged_customer_id
+                                       WHERE ml.primary_customer_id = oo.customer_id
+                                         AND cu.office_id = :officeId
+                                         AND lower(cu.name) LIKE :keyword ESCAPE '\\')
+                          )
+                    )
+                    ORDER BY p.updated_at DESC, p.id DESC LIMIT :limit OFFSET :offset
+                ) AS ids
+            ), page AS MATERIALIZED (
+                SELECT unnest(CASE WHEN cardinality(ids) = :limit THEN ids ELSE ARRAY(
+                    SELECT hit.id FROM (
+                        (SELECT p.id, p.updated_at FROM property p
+                         WHERE p.office_id = :officeId AND p.deleted_at IS NULL AND %s
+                         ORDER BY p.updated_at DESC, p.id DESC LIMIT :matchRows)
+                        UNION
+                        (SELECT p.id, p.updated_at FROM property p
+                         JOIN (SELECT DISTINCT property_id FROM (%s) links) related
+                           ON related.property_id = p.id
+                         WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                         ORDER BY p.updated_at DESC, p.id DESC LIMIT :matchRows)
+                    ) hit
+                    ORDER BY hit.updated_at DESC, hit.id DESC LIMIT :limit OFFSET :offset
+                ) END) AS id
+                FROM recent_page
+            )
+            SELECT
+            """
+                    .formatted(directMatch, directMatch, propertiesLinkedToMatchingCustomers())
+                + LIST_COLUMNS
+                + LIST_JOINS
+                + " JOIN page ON page.id = p.id WHERE p.office_id = :officeId"
+                + " ORDER BY p.updated_at DESC, p.id DESC")
+        .param("officeId", officeId)
+        .param("keyword", "%" + escapeLike(keyword.toLowerCase()) + "%")
+        .param("prefix", KEYWORD_SLICE_PREFIX_LIMIT)
+        .param("limit", limit)
+        .param("offset", offset)
+        .param("matchRows", offset + limit)
+        .query(this::mapListRow)
+        .list();
   }
 
   private PropertyPage keywordPage(
@@ -294,7 +370,13 @@ public class PropertyReadRepository {
     }
     List<ListRow> rows =
         jdbcClient
-            .sql("SELECT " + LIST_COLUMNS + LIST_JOINS + " WHERE p.id IN (:ids) ORDER BY " + order)
+            .sql(
+                "SELECT "
+                    + LIST_COLUMNS
+                    + LIST_JOINS
+                    + " WHERE p.office_id = :officeId AND p.id IN (:ids) ORDER BY "
+                    + order)
+            .param("officeId", officeId)
             .param("ids", ids)
             .query(this::mapListRow)
             .list();
@@ -331,7 +413,8 @@ public class PropertyReadRepository {
       return countMatches(where, params);
     }
 
-    // 사무소 양쪽에 고루 일치할 때만 사본을 스캔한다. 연결 매물은 중복을 없애 한 번 조인한다.
+    // 사무소 양쪽에 고루 일치할 때만 사본을 스캔한다. 직접 일치하지 않은 매물만 고객 관계로 보정한다.
+    String directMatch = propertyFieldKeywordMatches("p.name_folded", "p.address_folded");
     return jdbcClient
         .sql(
             """
@@ -350,11 +433,17 @@ public class PropertyReadRepository {
                 FROM samples
                 WHERE name_folded LIKE :keyword ESCAPE '\\' OR address_folded LIKE :keyword ESCAPE '\\'
             ) THEN (
-                SELECT count(*) FROM property_exact_search_row p
-                LEFT JOIN (
-                    SELECT DISTINCT property_id FROM (%s) links
-                ) related ON related.property_id = p.id
-                WHERE p.office_id = :officeId AND (%s OR related.property_id IS NOT NULL)
+                SELECT direct.direct_count + CASE WHEN direct.direct_count = direct.all_count THEN 0 ELSE (
+                    SELECT count(*)
+                    FROM (SELECT DISTINCT property_id FROM (%s) links) related
+                    JOIN property_exact_search_row p ON p.id = related.property_id
+                    WHERE p.office_id = :officeId AND NOT %s
+                ) END
+                FROM (
+                    SELECT count(*) AS all_count, count(*) FILTER (WHERE %s) AS direct_count
+                    FROM property_exact_search_row p
+                    WHERE p.office_id = :officeId
+                ) direct
             ) ELSE (
                 SELECT count(*) FROM (
                     SELECT p.id FROM property p
@@ -369,7 +458,8 @@ public class PropertyReadRepository {
                 """
                 .formatted(
                     propertiesLinkedToMatchingCustomers(),
-                    propertyFieldKeywordMatches("p.name_folded", "p.address_folded"),
+                    directMatch,
+                    directMatch,
                     propertyFieldKeywordMatches("lower(p.name)", "lower(coalesce(p.address, ''))"),
                     propertiesLinkedToMatchingCustomers()))
         .params(params)

@@ -127,6 +127,8 @@ class VisitCoordinationQueryIntegrationTest extends VisitIntegrationTestBase {
                 cookie, customer, null, today(), today().plusDays(3), newProperty(cookie))
             .get("coordinationId")
             .longValue();
+    long firstCandidate = newProperty(cookie);
+    long secondCandidate = newProperty(cookie);
     long second =
         createCoordination(
                 cookie,
@@ -134,8 +136,8 @@ class VisitCoordinationQueryIntegrationTest extends VisitIntegrationTestBase {
                 null,
                 today(),
                 today().plusDays(3),
-                newProperty(cookie),
-                newProperty(cookie))
+                firstCandidate,
+                secondCandidate)
             .get("coordinationId")
             .longValue();
     long third =
@@ -147,6 +149,10 @@ class VisitCoordinationQueryIntegrationTest extends VisitIntegrationTestBase {
     setCoordinationStatus(third, "CANCELLED");
     jdbcTemplate.update(
         "UPDATE visit_coordination SET updated_at = now() + interval '1 hour' WHERE id = ?", first);
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", customer);
+    jdbcTemplate.update(
+        "UPDATE property SET name = '먼저 볼 매물', deleted_at = now() WHERE id = ?", firstCandidate);
+    jdbcTemplate.update("UPDATE property SET name = '다음에 볼 매물' WHERE id = ?", secondCandidate);
 
     mockMvc
         .perform(authedGet("/api/visit-coordinations", cookie))
@@ -175,6 +181,13 @@ class VisitCoordinationQueryIntegrationTest extends VisitIntegrationTestBase {
         .andExpect(jsonPath("$.totalElements").value(2))
         .andExpect(jsonPath("$.statusCounts.TIME_COLLECTING").value(1))
         .andExpect(jsonPath("$.items.length()").value(2));
+    mockMvc
+        .perform(authedGet("/api/visit-coordinations", cookie).param("status", "COORDINATABLE"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].coordinationId").value(second))
+        .andExpect(jsonPath("$.items[0].customerName").value("이수요"))
+        .andExpect(jsonPath("$.items[0].candidateProperties[0].propertyName").value("먼저 볼 매물"))
+        .andExpect(jsonPath("$.items[0].candidateProperties[1].propertyName").value("다음에 볼 매물"));
     mockMvc
         .perform(
             authedGet("/api/visit-coordinations", cookie).param("size", "25").param("page", "1"))
