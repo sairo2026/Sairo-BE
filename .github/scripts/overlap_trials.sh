@@ -278,22 +278,34 @@ probe_new_migrations() {
   local reader=$!
   local done_flag="$RUNNER_TEMP/migration-probe-done"
   local -a writers=()
-  rm -f "$done_flag" "$RUNNER_TEMP"/migration-probe-write-*.txt "$RUNNER_TEMP"/migration-probe-error-*.txt
-  local table field migration
+  local sample_dir="$PUBLISH/migration-probe-writes"
+  mkdir -p "$sample_dir" || return 1
+  printf 'migration,start_epoch_ms,elapsed_ms\n' > "$sample_dir/stages.csv"
+  rm -f "$done_flag"
+  local table assignment migration stage_start outcome updated
   for table in "${write_tables[@]}"; do
     (
-      field=updated_at
-      if [[ "$table" == property ]]; then
-        field=name
-      fi
+      case "$table" in
+        customer)
+          assignment="secondary_phone = CASE WHEN secondary_phone = '010-0000-0001'
+            THEN '010-0000-0002' ELSE '010-0000-0001' END" ;;
+        property)
+          assignment="name = CASE WHEN name = '합성 쓰기 시험 1'
+            THEN '합성 쓰기 시험 2' ELSE '합성 쓰기 시험 1' END" ;;
+        contract) assignment="updated_at = clock_timestamp()" ;;
+      esac
+      printf 'start_epoch_ms,elapsed_ms,result\n' > "$sample_dir/$table.csv"
       sleep 0.2
       while [[ ! -f "$done_flag" ]]; do
         t0="$(date +%s%3N)"
-        if psql -X -q -v ON_ERROR_STOP=1 -d sairo_migration_probe -c "UPDATE public.$table SET $field = $field WHERE id = (SELECT min(id) FROM public.$table)" >/dev/null 2>&1; then
-          printf '%s\n' "$(( $(date +%s%3N) - t0 ))" >> "$RUNNER_TEMP/migration-probe-write-$table.txt"
+        if updated="$(psql -XqAt -v ON_ERROR_STOP=1 -d sairo_migration_probe \
+            -c "UPDATE public.$table SET $assignment WHERE id = (SELECT min(id) FROM public.$table) RETURNING 1" \
+            2>> "$sample_dir/$table-errors.log")" && [[ "$updated" == 1 ]]; then
+          outcome=ok
         else
-          printf '%s\n' "$(( $(date +%s%3N) - t0 ))" >> "$RUNNER_TEMP/migration-probe-error-$table.txt"
+          outcome=error
         fi
+        printf '%s,%s,%s\n' "$t0" "$(( $(date +%s%3N) - t0 ))" "$outcome" >> "$sample_dir/$table.csv"
         sleep 0.1
       done
     ) &
@@ -302,6 +314,7 @@ probe_new_migrations() {
   if (
     for migration in "${fresh[@]}"; do
       printf '적용 %s\n' "$migration"
+      stage_start="$(date +%s%3N)"
       {
         printf '\\timing on\n'
         if [[ "$migration" == V115__index_customer_exact_phone_pairs.sql ]]; then
@@ -309,9 +322,12 @@ probe_new_migrations() {
         fi
         cat "$head_dir/$migration"
       } | psql -X -v ON_ERROR_STOP=1 -1 -d sairo_migration_probe -f - || exit 1
+      printf '%s,%s,%s\n' "$migration" "$stage_start" "$(( $(date +%s%3N) - stage_start ))" >> "$sample_dir/stages.csv"
       if [[ "$migration" == V115__index_customer_exact_phone_pairs.sql ]]; then
         printf '적용 V115 운영 분리 백필 및 검증\n'
+        stage_start="$(date +%s%3N)"
         finish_v115_backfill sairo_migration_probe || exit 1
+        printf 'V115-backfill-and-verification,%s,%s\n' "$stage_start" "$(( $(date +%s%3N) - stage_start ))" >> "$sample_dir/stages.csv"
       fi
     done
   ) > "$RUNNER_TEMP/migration-probe.log" 2>&1; then
@@ -323,12 +339,23 @@ probe_new_migrations() {
       printf -- '- 전체 적용 소요: %s ms\n' "$((finished - started))"
       printf -- '- 적용 시작 1초 뒤 시작한 customer 단건 읽기의 대기 포함 소요: %s ms\n' "$blocked_ms"
       for table in "${write_tables[@]}"; do
-        sort -n "$RUNNER_TEMP/migration-probe-write-$table.txt" 2>/dev/null | awk -v t="$table" '{ v[NR] = $1 } END { if (NR) printf "- 적용 중 0.1초 간격 %s 단건 수정 %d회, 최대 대기 포함 소요 %d ms, 중앙값 %d ms\n", t, NR, v[NR], v[int((NR + 1) / 2)]; else printf "- 적용 중 %s 단건 수정 표본 없음\n", t }'
-        if [[ ! -s "$RUNNER_TEMP/migration-probe-write-$table.txt" ]]; then
+        if ! awk -F, '$3 == "ok" {print $2}' "$sample_dir/$table.csv" | sort -n |
+          awk -v t="$table" '
+            { v[NR] = $1 }
+            END {
+              if (!NR) {
+                printf "- 적용 중 %s 단건 수정 표본 없음\n", t
+                exit 1
+              }
+              printf "- 적용 중 %s 단건 수정 %d회, 대기 포함 p50 %d ms, p95 %d ms, 최대 %d ms\n",
+                     t, NR, v[int((NR + 1) / 2)], v[int((95 * NR + 99) / 100)], v[NR]
+            }'; then
           probe_failed=1
         fi
-        if [[ -s "$RUNNER_TEMP/migration-probe-error-$table.txt" ]]; then
-          printf -- '- 적용 중 %s 단건 수정 실패 %d회\n' "$table" "$(wc -l < "$RUNNER_TEMP/migration-probe-error-$table.txt")"
+        local errors
+        errors="$(awk -F, '$3 == "error" {count++} END {print count+0}' "$sample_dir/$table.csv")"
+        if (( errors > 0 )); then
+          printf -- '- 적용 중 %s 단건 수정 실패 %d회\n' "$table" "$errors"
           probe_failed=1
         fi
       done
@@ -348,6 +375,7 @@ probe_new_migrations() {
     { printf -- '- 적용 실패\n\n```\n'; tail -20 "$RUNNER_TEMP/migration-probe.log"; printf '```\n'; } >> "$out"
     probe_failed=1
   fi
+  cp "$RUNNER_TEMP/migration-probe.log" "$PUBLISH/migration-probe-full.log" || probe_failed=1
   psql -X -d postgres -c "DROP DATABASE sairo_migration_probe" >/dev/null || true
   if (( probe_failed )); then
     printf -- '- 판정: 실패(적용 실패 또는 표본 누락·오류)\n' >> "$out"
