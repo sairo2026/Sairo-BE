@@ -82,6 +82,15 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     assertThat(repository.countList(office, active)).isEqualTo(2);
     assertThat(repository.countList(office, archived)).isZero();
     assertThat(repository.countList(other.office().getId(), active)).isEqualTo(1);
+    var page = repository.findKeywordPage(office, active, 1, 1);
+    assertThat(ids(page.rows()))
+        .isEqualTo(window(oracle(office, active.keyword(), false, true), 1, 1));
+    assertThat(page.total()).isEqualTo(2);
+    var beyondEnd = repository.findKeywordPage(office, active, 1, 2);
+    assertThat(beyondEnd.rows()).isEmpty();
+    assertThat(beyondEnd.total()).isEqualTo(2);
+    assertThat(ids(repository.findKeywordPage(other.office().getId(), active, 10, 0).rows()))
+        .containsExactly(foreign);
 
     jdbcTemplate.update("UPDATE customer SET phone = '021-820', name = '특정 8' WHERE id = ?", root);
     assertThat(repository.countList(office, active)).isEqualTo(2);
@@ -97,6 +106,9 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", direct);
     assertThat(repository.countList(office, active)).isZero();
     assertThat(repository.countList(office, archived)).isEqualTo(1);
+    var archivedPage = repository.findKeywordPage(office, archived, 10, 0);
+    assertThat(ids(archivedPage.rows())).containsExactly(direct);
+    assertThat(archivedPage.total()).isEqualTo(1);
     jdbcTemplate.update("DELETE FROM customer WHERE id = ?", direct);
     assertThat(repository.countList(office, archived)).isZero();
     assertThat(
@@ -381,9 +393,11 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
                 .as(label + " 상한 건수")
                 .isEqualTo(Math.min(scoped.size(), 2));
             for (long offset : List.of(0L, 2L, 5L)) {
-              assertThat(ids(repository.findKeywordPage(office, filter, 3, offset).rows()))
+              var part = repository.findKeywordPage(office, filter, 3, offset);
+              assertThat(ids(part.rows()))
                   .as(label + " 쪽 " + offset)
                   .isEqualTo(window(scoped, offset, 3));
+              assertThat(part.total()).as(label + " 쪽 총건수 " + offset).isEqualTo(scoped.size());
               List<Long> slice =
                   "OTHER".equals(role)
                       ? ids(repository.findOtherRoleKeywordSlice(office, filter, 4, offset))
@@ -540,9 +554,20 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     assertThat(full.prefixSlice(office, none, 26, 0)).isEmpty();
     var tiny = new CustomerReadRepository(jdbcClient, 1_000_000, 20_000, -1, 1);
     assertThat(tiny.prefixSlice(office, none, 26, 0)).isNull();
+    for (String keyword : KEYWORDS) {
+      var other = new CustomerReadRepository.ListFilter(keyword, "OTHER", false, null);
+      for (long offset : List.of(0L, 2L, 100L)) {
+        List<Long> expected = window(oracle(office, keyword, "OTHER", false, true), offset, 3);
+        assertThat(full.prefixSlice(office, other, 3, offset)).isEqualTo(expected);
+        assertThat(ids(full.findOtherRoleKeywordSlice(office, other, 3, offset)))
+            .isEqualTo(expected);
+        assertThat(ids(tiny.findOtherRoleKeywordSlice(office, other, 3, offset)))
+            .isEqualTo(expected);
+      }
+    }
     for (var filter :
         List.of(
-            new CustomerReadRepository.ListFilter("대상", "OTHER", false, null),
+            new CustomerReadRepository.ListFilter("대상", "OWNER", false, null),
             new CustomerReadRepository.ListFilter("대상", null, true, null),
             new CustomerReadRepository.ListFilter(
                 "대상", null, false, new ListSort("c.name", true)))) {
