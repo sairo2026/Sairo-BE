@@ -43,7 +43,7 @@ class SpreadsheetParserTest {
   }
 
   @Test
-  void CSV는_UTF8_BOM과_CP949를_모두_읽는다() {
+  void CSV는_UTF8_BOM과_CP949와_EUC_KR을_읽는다() {
     byte[] bom = new byte[] {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
     byte[] body = csv("이름,메모", "홍길동,메모");
     byte[] withBom = new byte[bom.length + body.length];
@@ -52,10 +52,29 @@ class SpreadsheetParserTest {
     assertThat(SpreadsheetParser.parse(withBom, "a.csv", "Sheet1").sheets().get(0).headers())
         .containsExactly("이름", "메모");
 
+    for (String encoding : List.of("x-windows-949", "EUC-KR")) {
+      byte[] encoded = csv(Charset.forName(encoding), "이름,메모", "홍길동,메모");
+      ParsedSheet sheet = SpreadsheetParser.parse(encoded, "a.csv", "Sheet1").sheets().get(0);
+      assertThat(sheet.headers()).containsExactly("이름", "메모");
+      assertThat(sheet.rows().get(0).cells()).containsExactly("홍길동", "메모");
+    }
+  }
+
+  @Test
+  void 손상된_CSV와_UTF8_표시와_다른_인코딩은_업로드_전에_거절한다() {
+    byte[] broken = new byte[] {'a', ',', 'b', '\n', 'c', ',', (byte) 0xFF};
+    assertRejected(
+        () -> SpreadsheetParser.parse(broken, "a.csv", "Sheet1"), ErrorCode.UNSUPPORTED_FILE_TYPE);
+
     byte[] cp949 = csv(Charset.forName("x-windows-949"), "이름,메모", "홍길동,메모");
-    ParsedSheet sheet = SpreadsheetParser.parse(cp949, "a.csv", "Sheet1").sheets().get(0);
-    assertThat(sheet.headers()).containsExactly("이름", "메모");
-    assertThat(sheet.rows().get(0).cells()).containsExactly("홍길동", "메모");
+    byte[] mismatched = new byte[3 + cp949.length];
+    mismatched[0] = (byte) 0xEF;
+    mismatched[1] = (byte) 0xBB;
+    mismatched[2] = (byte) 0xBF;
+    System.arraycopy(cp949, 0, mismatched, 3, cp949.length);
+    assertRejected(
+        () -> SpreadsheetParser.parse(mismatched, "a.csv", "Sheet1"),
+        ErrorCode.UNSUPPORTED_FILE_TYPE);
   }
 
   @Test
