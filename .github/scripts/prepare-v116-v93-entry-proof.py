@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 smoke = Path("deploy/db-runtime/smoke.sh")
@@ -49,7 +50,12 @@ source_before=$(migrator -c "$source_snapshot")
 [[ $source_before == '2|'* ]]
 echo "V93_ENTRY_PASS incoming schema and coverage are V93; preserved two customers in two offices"
 
+if [[ "${V93_PROOF_LARGE:-false}" == true ]]; then
+    start_v93_scale_probe
+fi
+ddl_start=$(date +%s%3N)
 "${compose[@]}" run --rm --no-deps -T -e SPRING_FLYWAY_TARGET=114 migrate
+scale_stage v94-v114 "$ddl_start"
 [[ $(migrator -c 'SELECT max(version::int) FROM public.flyway_schema_history WHERE success') == 114 ]]
 [[ $(migrator -c "$coverage_comment") == sairo-split-grants-through=93 ]]
 migrator -c 'CREATE TABLE public.customer_exact_phone_pair (synthetic_collision boolean)'
@@ -77,6 +83,7 @@ ddl_start=$(date +%s%3N)
 "${compose[@]}" run --rm --no-deps -T \
     -e SPRING_FLYWAY_TARGET=115 -e "SPRING_FLYWAY_INIT_SQLS=SET sairo.defer_customer_phone_pair_backfill = 'on'" migrate
 echo "V115_DDL_RUNNER_MS=$(( $(date +%s%3N) - ddl_start ))"
+scale_stage v115-deferred-ddl "$ddl_start"
 [[ $(migrator -c 'SELECT max(version::int) FROM public.flyway_schema_history WHERE success') == 115 ]]
 [[ $(migrator -c "$coverage_comment") == sairo-split-grants-through=93 ]]
 pending_search_rows="SELECT count(*) FROM public.customer c
@@ -92,6 +99,7 @@ ddl_start=$(date +%s%3N)
 "${compose[@]}" run --rm --no-deps -T \
     -e "SPRING_FLYWAY_INIT_SQLS=SET sairo.defer_customer_phone_pair_backfill = 'on'" migrate
 echo "V116_DDL_RUNNER_MS=$(( $(date +%s%3N) - ddl_start ))"
+scale_stage v116-deferred-ddl "$ddl_start"
 [[ $(migrator -c 'SELECT max(version::int) FROM public.flyway_schema_history WHERE success') == 116 ]]
 [[ $(migrator -c "$coverage_comment") == sairo-split-grants-through=93 ]]
 [[ $(migrator -c "$pending_search_rows") == 1 ]]
@@ -100,6 +108,37 @@ echo "V116_DEFER_PASS history at V116, coverage at V93, one pending source row, 
 """.strip()
 
 script = script.replace(first_migration, rehearsal)
+script = script.replace(
+    'trap cleanup EXIT',
+    'source "$GITHUB_WORKSPACE/.github/scripts/v93-scale-proof.sh"\n'
+    'scale_workers=()\n'
+    'trap cleanup EXIT',
+    1,
+)
+script = script.replace(
+    '    trap - EXIT', '    stop_v93_scale_probe\n    trap - EXIT', 1
+)
+psql_dispatch = r'''        docker --context default compose -p "$SAIRO_SMOKE_PROJECT" -f "$SAIRO_SMOKE_COMPOSE" \
+            exec -T -e PGPASSWORD="$PGPASSWORD" db psql -h 127.0.0.1 \
+            -d "$PGDATABASE" -U "$PGUSER" "$@"'''
+if script.count(psql_dispatch) != 1:
+    raise ValueError("Expected one smoke psql dispatcher")
+script = script.replace(
+    psql_dispatch,
+    r'''        local input_file stage_start result=0
+        input_file=$(readlink "/proc/$BASHPID/fd/0") || input_file=""
+        stage_start=$(date +%s%3N)
+''' + psql_dispatch + r''' || result=$?
+        if [[ -n "${SAIRO_V93_PROBE_DIR:-}" && "$input_file" == *.sql ]]; then
+            case "${input_file##*/}" in
+                backfill-v115.sql|build-v116.sql|verify-v116.sql)
+                    printf '%s,%s,%s\n' "${input_file##*/}" "$stage_start" \
+                        "$(( $(date +%s%3N) - stage_start ))" >> "${SAIRO_V93_PROBE_DIR}/stages.csv"
+                    ;;
+            esac
+        fi
+        return "$result"''',
+)
 grant_hook = "\napply_split_grants\nif [[ $(migrator"
 if script.count(grant_hook) != 1:
     raise ValueError("Expected one split grants entry point before starting HTTP services")
@@ -108,6 +147,7 @@ check = r"""
 backfill_start=$(date +%s%3N)
 apply_split_grants
 echo "V115_BACKFILL_V116_INDEX_AND_GRANTS_MS=$(( $(date +%s%3N) - backfill_start ))"
+scale_stage v115-backfill-v116-index-and-grants "$backfill_start"
 [[ $(migrator -c "$coverage_comment") == sairo-split-grants-through=116 ]]
 [[ $(migrator -c "$source_snapshot") == "$source_before" ]]
 [[ $(migrator -c "
@@ -119,7 +159,28 @@ echo "V115_BACKFILL_V116_INDEX_AND_GRANTS_MS=$(( $(date +%s%3N) - backfill_start
 [[ $(migrator < "$workdir/verify-v115.sql") == t ]]
 [[ $(migrator < "$workdir/verify-v116.sql") == t ]]
 echo "V116_RESUME_PASS source rows unchanged, tenant-scoped pair 80 present, concurrent name index verified"
+if [[ "${V93_PROOF_LARGE:-false}" == true ]]; then
+    verify_v93_scale_probe
+    exit 0
+fi
 """.strip()
 
 script = script.replace(grant_hook, "\n" + check + "\nif [[ $(migrator")
-smoke.write_text(script, encoding="utf-8")
+smoke.write_text(script, encoding="utf-8", newline="\n")
+
+if os.environ.get("V93_PROOF_LARGE") == "true":
+    compose = smoke.with_name("compose.smoke.yml")
+    definition = compose.read_text(encoding="utf-8")
+    image = "    image: postgres:17-alpine"
+    if definition.count(image) != 1:
+        raise ValueError("Expected one isolated database service")
+    definition = definition.replace(
+        image,
+        "    image: postgres:17.10-alpine\n"
+        "    cpus: 2.0\n"
+        '    shm_size: "256m"\n'
+        '    command: ["postgres", "-c", "shared_buffers=184648kB", "-c", "effective_cache_size=369296kB",\n'
+        '              "-c", "max_connections=79", "-c", "jit=off", "-c", "work_mem=4096kB",\n'
+        '              "-c", "max_parallel_workers_per_gather=2"]',
+    )
+    compose.write_text(definition, encoding="utf-8", newline="\n")

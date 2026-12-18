@@ -2,6 +2,11 @@ name: Runtime compatibility
 
 on:
   workflow_dispatch:
+    inputs:
+      large_upgrade:
+        description: "V93 진입에서 합성 고객 124만 행 백필 및 쓰기 계측"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -9,7 +14,7 @@ permissions:
 jobs:
   runtime-compat:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 65
     steps:
       - name: Checkout candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,9 +60,12 @@ jobs:
       - name: Run the runtime image on the candidate schema
         env:
           SAIRO_DB_SMOKE_RUNTIME_IMAGE: sairo-be:runtime
+          V93_PROOF_PRODUCT_SHA: de8a3c5142a3b64a4145362b3d82dbfd4aa0ae0a
+          V93_PROOF_LARGE: ${{ inputs.large_upgrade }}
         run: |
           set -euo pipefail
-          git diff --exit-code HEAD^ HEAD -- src/main deploy Dockerfile build.gradle
+          git fetch --no-tags --depth=1 origin "$V93_PROOF_PRODUCT_SHA"
+          git diff --exit-code "$V93_PROOF_PRODUCT_SHA" HEAD -- src/main deploy Dockerfile build.gradle
           diff -qr src/main/resources/db/migration runtime-app/src/main/resources/db/migration
           git diff --no-index Dockerfile runtime-app/Dockerfile
           git diff --no-index deploy/db-runtime/split-apply.sh runtime-app/deploy/db-runtime/split-apply.sh
@@ -68,10 +76,19 @@ jobs:
           bash -n deploy/db-runtime/smoke.sh
           bash deploy/db-runtime/smoke.sh 2>&1 | tee v93-entry-proof.log
 
+      - name: Verify measured writes during large migration
+        if: ${{ inputs.large_upgrade && !cancelled() }}
+        run: |
+          set -o pipefail
+          python3 .github/scripts/summarize-v93-scale.py | tee v93-scale-proof-summary.txt
+
       - name: Preserve migration and compatibility evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: v93-entry-proof
-          path: v93-entry-proof.log
+          path: |
+            v93-entry-proof.log
+            v93-scale-proof/
+            v93-scale-proof-summary.txt
           if-no-files-found: warn

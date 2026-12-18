@@ -1,0 +1,39 @@
+import csv
+import math
+from pathlib import Path
+
+
+def rows(path):
+    with path.open(newline="", encoding="utf-8") as source:
+        return list(csv.DictReader(source))
+
+
+root = Path("v93-scale-proof")
+stages = rows(root / "stages.csv")
+required = {
+    "v94-v114", "v115-deferred-ddl", "v116-deferred-ddl",
+    "backfill-v115.sql", "build-v116.sql", "v115-backfill-v116-index-and-grants",
+}
+missing = required - {stage["phase"] for stage in stages}
+if missing:
+    raise SystemExit(f"미수집 실행 구간: {', '.join(sorted(missing))}")
+failed = []
+for relation in ("customer", "property", "contract"):
+    writes = rows(root / f"{relation}.csv")
+    for stage in stages:
+        start = int(stage["started_epoch_ms"])
+        end = start + int(stage["elapsed_ms"])
+        measured = [write for write in writes if start <= int(write["epoch_ms"]) < end]
+        if not measured:
+            print(f"{stage['phase']} {relation}: 표본 0")
+            if stage["phase"] == "backfill-v115.sql":
+                failed.append(f"{relation} 백필 중 쓰기 표본 없음")
+            continue
+        durations = sorted(int(write["elapsed_ms"]) for write in measured)
+        p95 = durations[math.ceil(0.95 * len(durations)) - 1]
+        errors = sum(write["outcome"] != "ok" for write in measured)
+        print(f"{stage['phase']} {relation}: {len(durations)}건 p95 {p95}ms 최대 {durations[-1]}ms 오류 {errors}건")
+        if stage["phase"] in {"v94-v114", "backfill-v115.sql", "build-v116.sql"} and (errors or p95 > 500):
+            failed.append(f"{stage['phase']} {relation} 쓰기 미달")
+if failed:
+    raise SystemExit("\n".join(failed))
