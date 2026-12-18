@@ -322,23 +322,25 @@ public class PropertyReadRepository {
       return countMatches(where, params);
     }
 
-    // 사무소의 앞뒤 표본은 실행 경로를 고르는 데 쓴다. 총건수는 어느 경로에서도 원래 조건으로 센다.
+    // 사무소 양쪽에 고루 일치할 때만 사본을 스캔한다. 한쪽에 몰린 이름은 전체에서 희소할 수 있다.
     return jdbcClient
         .sql(
             """
             WITH samples AS (
-                (SELECT name_folded, address_folded FROM property_exact_search_row
+                (SELECT 0 AS side, name_folded, address_folded FROM property_exact_search_row
                  WHERE office_id BETWEEN :officeId AND :officeId
                  ORDER BY office_id, id LIMIT 128)
                 UNION ALL
-                (SELECT name_folded, address_folded FROM property_exact_search_row
+                (SELECT 1 AS side, name_folded, address_folded FROM property_exact_search_row
                  WHERE office_id BETWEEN :officeId AND :officeId
                  ORDER BY office_id DESC, id DESC LIMIT 128)
             )
             SELECT CASE WHEN (
-                SELECT count(*) FROM samples
+                SELECT count(*) FILTER (WHERE side = 0) >= 32
+                   AND count(*) FILTER (WHERE side = 1) >= 32
+                FROM samples
                 WHERE name_folded LIKE :keyword ESCAPE '\\' OR address_folded LIKE :keyword ESCAPE '\\'
-            ) >= 64 THEN (
+            ) THEN (
                 SELECT count(*) FROM property_exact_search_row p
                 WHERE p.office_id = :officeId AND
             """
