@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
-focused_candidate="${FOCUSED_CANDIDATE:-false}"
-if [[ "$focused_candidate" == true ]] && {
-  [[ "$TRIAL_ORDER" != b || "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true ]];
-}; then
-  printf '후보 집중 시험은 b 1회, 비계측, 서비스 기준 강제 설정이 필요합니다.\n' >&2
-  exit 1
+focused_candidate=false
+if [[ "$TRIAL_ORDER" == focus-b ]]; then
+  if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true ]]; then
+    printf '후보 집중 시험은 비계측, 서비스 기준 강제 설정이 필요합니다.\n' >&2
+    exit 1
+  fi
+  focused_candidate=true
+  ORDER=(b)
+else
+  IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
 fi
 has_base=0
 has_head=0
