@@ -60,6 +60,10 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
     assertThat(repository.countList(office, active))
         .isEqualTo(repository.findKeywordPage(office, active, 1, 0).total());
 
+    long otherContact = insertCustomer(office, owner.membership().getId(), "대상 연락처 두 번째");
+    linkOwnerOccupant(office, linked, otherContact, "OCCUPANT", "2024-01-01");
+    assertThat(repository.countList(office, active)).isEqualTo(10005);
+
     List<Long> changed =
         jdbcTemplate.queryForList(
             "SELECT id FROM property WHERE office_id = ? AND id <> ? ORDER BY id LIMIT 4",
@@ -85,8 +89,9 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
             "연락처", null, null, null, null, null, null, null, null, null, false, null, null);
     assertThat(repository.countList(office, noMatch)).isZero();
     assertThat(repository.countList(office, linkedOnly)).isEqualTo(1);
-    jdbcTemplate.update("UPDATE property SET name = '연락처와 이름 모두 일치' WHERE id = ?", linked);
+    jdbcTemplate.update("UPDATE property SET name = '대상 연락처와 이름 모두 일치' WHERE id = ?", linked);
     assertThat(repository.countList(office, linkedOnly)).isEqualTo(1);
+    assertThat(repository.countList(office, active)).isEqualTo(10002);
     var byAddress =
         new PropertyReadRepository.ListFilter(
             "대상로", null, null, null, null, null, null, null, null, null, false, null, null);
