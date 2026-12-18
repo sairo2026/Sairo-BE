@@ -3,7 +3,7 @@ set -uo pipefail
 
 IFS=',' read -ra ORDER <<< "$TRIAL_ORDER"
 focus_diagnostic=false
-if [[ "$TRIAL_ORDER" == b && "$DIAGNOSTICS" == true && "$PERF_ENFORCE" != true ]]; then
+if [[ "$TRIAL_ORDER" == b && "$DIAGNOSTICS" == true ]]; then
   focus_diagnostic=true
 fi
 has_base=0
@@ -84,7 +84,7 @@ export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=t
 export PERF_ENFORCE="${ENFORCE_OVERLAP_SLO:-false}" PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
 export PERF_OVERLAP_ENFORCE="$PERF_ENFORCE"
 unset PERF_COLD_RESET_SCRIPT
-if [[ "$PERF_ENFORCE" == "true" && "$DIAGNOSTICS" == "false" &&
+if [[ "$PERF_ENFORCE" == "true" && ( "$DIAGNOSTICS" == "false" || "$focus_diagnostic" == true ) &&
       "$PRODUCTION_DB_SETTINGS" == "rds-20261217" && "$CPU_CAP_PERCENT" == "200" ]]; then
   export PERF_COLD_RESET_SCRIPT="$HEAD_DIR/.github/scripts/cold_overlap_database.sh"
 fi
@@ -98,7 +98,9 @@ if [[ "${PERF_PHASE_COVERAGE:-false}" == "true" ]]; then
   fi
   printf '반입 구간별 독립 경로 표본 보강\n' >> "$PUBLISH/environment.txt"
 fi
-if [[ "$PERF_ENFORCE" == "true" ]]; then
+if [[ "$focus_diagnostic" == true ]]; then
+  printf '단일 후보 단계 계측 진단. 공식 출시 성능 판정에 사용하지 않습니다.\n' | tee -a "$PUBLISH/environment.txt" "$GITHUB_STEP_SUMMARY"
+elif [[ "$PERF_ENFORCE" == "true" ]]; then
   printf 'Mode: release SLO verification. A failed control or endpoint target fails the run.\n' >> "$GITHUB_STEP_SUMMARY"
 else
   printf 'Mode: diagnostic measurement. Consult each trial report for failed controls and service targets.\n' >> "$GITHUB_STEP_SUMMARY"
@@ -484,7 +486,6 @@ SQL
 done
 
 if [[ "$focus_diagnostic" == true ]]; then
-  printf '단일 후보 단계 계측 진단. 공식 출시 성능 판정에 사용하지 않습니다.\n' | tee -a "$PUBLISH/environment.txt" "$GITHUB_STEP_SUMMARY"
   python3 - "$PUBLISH/1-b/request-stages.json" <<'PYTHON' || status=1
 import json
 import sys
