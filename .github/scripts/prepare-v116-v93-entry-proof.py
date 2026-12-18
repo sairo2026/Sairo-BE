@@ -122,8 +122,9 @@ scale_stage v116-deferred-ddl "$ddl_start"
 [[ $(migrator -c "$coverage_comment") == sairo-split-grants-through=93 ]]
 [[ $(migrator -c "$pending_search_rows") == 0 ]]
 [[ $(migrator -c "$missing_search_rows") == 1 ]]
-[[ $(migrator -c "SELECT to_regclass('public.ix_customer_exact_visible_name_trgm') IS NULL") == t ]]
-echo "V116_DEFER_PASS history at V116, coverage at V93, one missing projection, no eager name index"
+[[ $(migrator -c "SELECT to_regclass('public.ix_customer_exact_visible_name_trgm') IS NULL
+    AND to_regclass('public.ix_task_todo_office_due_cover') IS NULL") == t ]]
+echo "V116_DEFER_PASS history at V116, coverage at V93, one missing projection, no eager indexes"
 """.strip()
 
 script = script.replace(first_migration, rehearsal)
@@ -191,7 +192,7 @@ scale_stage v115-backfill-v116-index-and-grants "$backfill_start"
 [[ $(migrator < "$workdir/verify-v116.sql") == t ]]
 [[ $(migrator < "$workdir/verify-v101.sql") == t ]]
 [[ $(migrator < "$workdir/verify-v114.sql") == t ]]
-echo "V116_RESUME_PASS source rows unchanged, tenant-scoped pair 80 present, concurrent name index verified"
+echo "V116_RESUME_PASS source rows unchanged, tenant-scoped pair 80 present, concurrent indexes verified"
 if [[ "${V93_PROOF_LARGE:-false}" == true ]]; then
     verify_v93_scale_probe
     exit 0

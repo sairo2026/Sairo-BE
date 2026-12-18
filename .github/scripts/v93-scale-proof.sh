@@ -38,10 +38,18 @@ WITH seed_property AS (
 INSERT INTO public.contract (office_id, property_id, managing_membership_id, deal_type)
 SELECT office_id, id, managing_membership_id, 'SALE' FROM seed_property;
 
+INSERT INTO public.task (office_id, title, assignee_membership_id, due_date, status)
+SELECT office_id, 'V93 scale task ' || id, managing_membership_id,
+       current_date - 30 + (id % 90)::integer,
+       CASE WHEN id % 100 < 40 THEN 'TODO' WHEN id % 100 < 95 THEN 'DONE' ELSE 'CANCELLED' END
+FROM public.customer
+WHERE data_source='v93-entry-scale' AND id % 2 = 0;
+
 ANALYZE public.customer;
 ANALYZE public.customer_demand_condition;
 ANALYZE public.property;
 ANALYZE public.contract;
+ANALYZE public.task;
 SQL
     scale_source_sql="SELECT count(*) || '|' ||
         sum(hashtextextended(concat_ws('|', id, office_id, name, phone, secondary_phone, deleted_at,
@@ -52,6 +60,13 @@ SQL
     [[ $(migrator -c "SELECT count(*) FROM public.customer_demand_condition d
         JOIN public.customer c ON c.id=d.customer_id WHERE c.data_source='v93-entry-scale'") == 1116000 ]]
     printf '%s\n' "$scale_source_before" > "${SAIRO_V93_PROBE_DIR}/source-before.txt"
+    scale_task_sql="SELECT count(*) || '|' ||
+        sum(hashtextextended(concat_ws('|', id, office_id, title, assignee_membership_id,
+            due_date, due_time, status, source_type, source_id), 0))
+        FROM public.task WHERE title LIKE 'V93 scale task %'"
+    scale_task_before=$(migrator -c "$scale_task_sql")
+    [[ "$scale_task_before" == '620000|'* ]]
+    printf '%s\n' "$scale_task_before" > "${SAIRO_V93_PROBE_DIR}/tasks-before.txt"
     printf 'phase,started_epoch_ms,elapsed_ms\n' > "${SAIRO_V93_PROBE_DIR}/stages.csv"
     scale_mark initial
 
@@ -62,6 +77,11 @@ SQL
         scale_write_loop "$relation" > "${SAIRO_V93_PROBE_DIR}/$relation.csv" &
         scale_workers+=("$!")
     done
+    migrator -F ' ' -c "SELECT office_id, max(id) FROM public.task
+        WHERE status='TODO' AND title LIKE 'V93 scale task %'
+        GROUP BY office_id ORDER BY office_id LIMIT 1" > "${SAIRO_V93_PROBE_DIR}/target-task.txt"
+    scale_write_loop task > "${SAIRO_V93_PROBE_DIR}/task.csv" &
+    scale_workers+=("$!")
     migrator -F ' ' -c "SELECT min(c.id), max(c.id) FROM public.customer c
         JOIN public.office o ON o.id=c.office_id
         WHERE c.data_source='v93-entry-scale' AND o.real_estate_license_number='V93-ENTRY-1'" \
@@ -115,6 +135,7 @@ scale_write_loop() {
         customer) assignment="secondary_phone='021234567'" ;;
         property) assignment="name='V93 concurrent member write'" ;;
         contract) assignment="updated_at=clock_timestamp()" ;;
+        task) assignment="due_time=TIME '17:15'" ;;
         *) return 1 ;;
     esac
     read -r office id < "${SAIRO_V93_PROBE_DIR}/target-$relation.txt"
@@ -192,10 +213,13 @@ stop_v93_scale_probe() {
 verify_v93_scale_probe() {
     stop_v93_scale_probe
     scale_mark verified
-    local source_after
+    local source_after task_after
     source_after=$(migrator -c "$scale_source_sql")
     printf '%s\n' "$source_after" > "${SAIRO_V93_PROBE_DIR}/source-after.txt"
     [[ "$source_after" == "$scale_source_before" ]]
+    task_after=$(migrator -c "$scale_task_sql")
+    printf '%s\n' "$task_after" > "${SAIRO_V93_PROBE_DIR}/tasks-after.txt"
+    [[ "$task_after" == "$scale_task_before" ]]
     [[ $(migrator -c "SELECT count(*) = 1240000 AND count(DISTINCT c.office_id) = 2
         AND bool_and(r.phone_pair_keys IS NOT NULL) FROM public.customer c
         JOIN public.customer_exact_search_row r ON (r.id, r.office_id)=(c.id, c.office_id)

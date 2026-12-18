@@ -22,7 +22,11 @@ missing = required - {stage["phase"] for stage in stages}
 if missing:
     raise SystemExit(f"미수집 실행 구간: {', '.join(sorted(missing))}")
 failed = []
-for relation in ("customer", "property", "contract", "role"):
+for relation in ("customer", "property", "contract", "role", "task"):
+    required_samples = (
+        {"build-v116.sql"} if relation == "task"
+        else {"backfill-v101.sql", "backfill-v109.sql", "backfill-v110.sql", "backfill-v115.sql"}
+    )
     writes = rows(root / f"{relation}.csv")
     v109_writes = root / f"v109-{relation}.csv"
     if v109_writes.is_file():
@@ -33,8 +37,8 @@ for relation in ("customer", "property", "contract", "role"):
         measured = [write for write in writes if start <= int(write["epoch_ms"]) < end]
         if not measured:
             print(f"{stage['phase']} {relation}: 표본 0")
-            if stage["phase"] in {"backfill-v101.sql", "backfill-v109.sql", "backfill-v110.sql", "backfill-v115.sql"}:
-                failed.append(f"{relation} 백필 중 쓰기 표본 없음")
+            if stage["phase"] in required_samples:
+                failed.append(f"{stage['phase']} {relation} 쓰기 표본 없음")
             continue
         durations = sorted(int(write["elapsed_ms"]) for write in measured)
         p95 = durations[math.ceil(0.95 * len(durations)) - 1]
