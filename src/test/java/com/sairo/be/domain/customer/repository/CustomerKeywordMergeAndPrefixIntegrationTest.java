@@ -651,6 +651,9 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     assertThat(otherExpected).containsExactlyInAnyOrder(root, direct);
     assertThat(repository.countList(office, otherPair)).isEqualTo(otherExpected.size());
     assertThat(repository.countList(other.office().getId(), otherPair)).isEqualTo(1);
+    var largeOther = new CustomerReadRepository(jdbcClient, 100, 0, -1, 2_000);
+    assertThat(largeOther.countList(office, otherPair)).isEqualTo(otherExpected.size());
+    assertThat(largeOther.countList(other.office().getId(), otherPair)).isEqualTo(1);
 
     var zeroPair = new CustomerReadRepository.ListFilter("(0)8", null, false, null);
     jdbcTemplate.update("UPDATE customer SET secondary_phone = '08' WHERE id = ?", member);
