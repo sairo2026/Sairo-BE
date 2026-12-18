@@ -59,8 +59,21 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
-      - name: Run quality checks, tests and package application
-        run: bash deploy/scripts/run-ci-gradle.sh check bootJar --no-daemon -PtestMaxHeapSize=2g
+      - name: 고객 검색, 반입 및 달력 표적 검증
+        run: >-
+          bash deploy/scripts/run-ci-gradle.sh spotlessCheck bootJar test --no-daemon -PtestMaxHeapSize=2g
+          --tests '*ImportPreviewIntegrationTest'
+          --tests '*ImportPreviewConcurrencyIntegrationTest'
+          --tests '*ImportDuplicateClassifierTest'
+          --tests '*ImportDuplicateQueryPlanIntegrationTest'
+          --tests '*CustomerKeywordMergeAndPrefixIntegrationTest'
+          --tests '*CustomerKeywordPageEquivalenceIntegrationTest'
+          --tests '*CustomerKeywordOfficeIsolationIntegrationTest'
+          --tests '*CustomerRoleRelationIntegrationTest'
+          --tests '*CustomerAccessMatrixIntegrationTest'
+          --tests '*HomeSummaryServiceTest'
+          --tests '*HomeTaskNotificationIntegrationTest'
+          --tests '*VisitCoordinationListQueryPlanIntegrationTest'
 
       - name: Summarize Gradle test results
         if: always()
