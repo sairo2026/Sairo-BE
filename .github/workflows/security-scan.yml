@@ -89,6 +89,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
 
       - name: Set up Java
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
@@ -104,7 +107,10 @@ jobs:
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
       - name: Build application jar
-        run: bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
+        run: |
+          git diff --exit-code HEAD^ HEAD -- src/main deploy Dockerfile build.gradle settings.gradle gradle
+          bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
+          sha256sum build/libs/*.jar > application-sha256.txt
 
       - name: Store application jar for image scan
         if: github.event_name != 'pull_request'
@@ -128,17 +134,27 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          /tmp/trivy rootfs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
-            --list-all-pkgs --format json --output /tmp/trivy-jar.json --exit-code 1 build/libs
+          /tmp/trivy rootfs --no-progress --scanners vuln --severity HIGH,CRITICAL \
+            --list-all-pkgs --format json --output trivy-jar-all.json --exit-code 0 build/libs
           code=$?
-          packages=$(jq '[.Results[]? | select(.Type == "jar") | .Packages[]?] | length' /tmp/trivy-jar.json)
+          packages=$(jq '[.Results[]? | select(.Type == "jar") | .Packages[]?] | length' trivy-jar-all.json)
           echo "scanned jar packages: ${packages}"
           if [ "${packages}" -lt 50 ]; then
             echo "jar 안의 라이브러리를 읽지 못해 의존성 검사가 비어 있습니다." >&2
             exit 2
           fi
-          jq -r '.Results[]? | select(.Vulnerabilities != null) | .Vulnerabilities[] | "\(.Severity) \(.VulnerabilityID) \(.PkgName) \(.InstalledVersion) fixed=\(.FixedVersion)"' /tmp/trivy-jar.json
+          jq -r '.Results[]? | select(.Vulnerabilities != null) | .Vulnerabilities[] | "\(.Severity) \(.VulnerabilityID) \(.PkgName) \(.InstalledVersion) fixed=\(.FixedVersion)"' trivy-jar-all.json
           exit "${code}"
+
+      - name: Preserve complete application dependency evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unfiltered-dependency-report
+          path: |
+            trivy-jar-all.json
+            application-sha256.txt
+          if-no-files-found: error
 
       - name: Scan repository for misconfiguration
         run: /tmp/trivy config --severity HIGH,CRITICAL --exit-code 1 .
@@ -172,4 +188,39 @@ jobs:
           tar -xzf /tmp/trivy.tgz -C /tmp trivy
 
       - name: Scan image OS and library layers
-        run: /tmp/trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 sairo-be-scan:ci
+        run: |
+          set -euo pipefail
+          docker image inspect --format '{{.Id}} {{index .Config.Labels "agency.sairo.runtime-schema-through"}}' sairo-be-scan:ci > image-identity.txt
+          /tmp/trivy image --no-progress --scanners vuln --severity HIGH,CRITICAL \
+            --list-all-pkgs --format json --output trivy-image-all.json --exit-code 0 sairo-be-scan:ci
+          jq -r '.Results[]? | .Vulnerabilities[]? | "\(.Severity) \(.VulnerabilityID) \(.PkgName) \(.InstalledVersion) fixed=\(.FixedVersion)"' trivy-image-all.json
+      - name: Preserve complete container evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unfiltered-image-report
+          path: |
+            trivy-image-all.json
+            image-identity.txt
+          if-no-files-found: error
+
+  unfiltered-result:
+    if: ${{ always() && !cancelled() }}
+    needs: [dependencies, image]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Read both original vulnerability reports
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: unfiltered-*-report
+          path: reports
+      - name: Confirm scanned results and fail on any high or critical vulnerability
+        run: |
+          set -euo pipefail
+          total=0
+          for report in reports/unfiltered-dependency-report/trivy-jar-all.json reports/unfiltered-image-report/trivy-image-all.json; do
+            count=$(jq -er '[.Results[].Vulnerabilities[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL")] | length' "$report")
+            printf '%s High/Critical %s\n' "$report" "$count" | tee -a "$GITHUB_STEP_SUMMARY"
+            total=$((total + count))
+          done
+          [[ "$total" == 0 ]]
