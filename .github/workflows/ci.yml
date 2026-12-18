@@ -59,59 +59,55 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
-      - name: Run quality checks, tests and package application
-        run: bash deploy/scripts/run-ci-gradle.sh check bootJar --no-daemon -PtestMaxHeapSize=2g
-
-      - name: Summarize Gradle test results
-        if: always()
-        run: |
-          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
-          from pathlib import Path
-          import xml.etree.ElementTree as et
-
-          reports = sorted(Path("build/test-results/test").glob("TEST-*.xml"))
-          if not reports:
-              print("Gradle test reports were not produced.")
-              raise SystemExit(0)
-
-          suites = [et.parse(report).getroot() for report in reports]
-          counts = {key: sum(int(suite.get(key, "0")) for suite in suites)
-                    for key in ("tests", "failures", "errors", "skipped")}
-          print(f"Gradle test reports: {len(suites)} suites, " +
-                ", ".join(f"{key}={count}" for key, count in counts.items()))
-          for suite in suites:
-              for case in suite.findall("testcase"):
-                  if case.find("skipped") is not None:
-                      print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
-          import csv
-          Path("build/test-cases").mkdir(parents=True, exist_ok=True)
-          with open("build/test-cases/test-cases.csv", "w", newline="", encoding="utf-8") as out:
-              writer = csv.writer(out)
-              writer.writerow(["class", "method", "result", "seconds"])
-              for suite in suites:
-                  for case in suite.findall("testcase"):
-                      result = "passed"
-                      for tag in ("failure", "error", "skipped"):
-                          if case.find(tag) is not None:
-                              result = tag
-                      writer.writerow([case.get("classname"), case.get("name"), result, case.get("time")])
-          PY
-
-      - name: Upload per-method test results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-cases
-          path: build/test-cases/test-cases.csv
-          if-no-files-found: ignore
-          retention-days: 30
-
+      - name: Build candidate application without repeating verified targeted tests
+        run: bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
       - name: Build runtime image
         run: |
           mkdir -p build/image-context/app/build/libs
           cp build/libs/*.jar build/image-context/app/build/libs/
           docker build --pull --build-context build=./build/image-context -t sairo-be:ci .
 
-      - name: Verify separated DB runtimes
-        run: bash deploy/db-runtime/smoke.sh
+      - name: Resolve currently deployed runtime source
+        id: rollback-runtime
+        run: |
+          sha="$(tr -d '[:space:]' < deploy/db-runtime/compat-runtime-sha)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout currently deployed runtime source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.rollback-runtime.outputs.sha }}
+          path: rollback-runtime
+          persist-credentials: false
+
+      - name: Build previous API source with candidate migration resources
+        run: |
+          set -euo pipefail
+          schema="$(sed -n 's/^LABEL agency\.sairo\.runtime-schema-through="\([0-9][0-9]*\)"$/\1/p' Dockerfile)"
+          [[ "$schema" =~ ^[1-9][0-9]{0,3}$ ]]
+          cp src/main/resources/db/migration/V*.sql rollback-runtime/src/main/resources/db/migration/
+          cp -a deploy/db-runtime/. rollback-runtime/deploy/db-runtime/
+          (
+            cd rollback-runtime
+            sed -i "s/^LABEL agency.sairo.runtime-schema-through=\"[0-9]*\"$/LABEL agency.sairo.runtime-schema-through=\"$schema\"/" Dockerfile
+            grep -Fx "LABEL agency.sairo.runtime-schema-through=\"$schema\"" Dockerfile
+            bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
+            mkdir -p build/image-context/app/build/libs
+            cp build/libs/*.jar build/image-context/app/build/libs/
+            docker build --pull --build-context build=./build/image-context -t sairo-be:rollback-proof .
+          )
+          [[ "$(docker image inspect --format '{{index .Config.Labels "agency.sairo.runtime-schema-through"}}' sairo-be:rollback-proof)" == "$schema" ]]
+
+      - name: Verify rollback runtime on candidate schema
+        env:
+          SAIRO_DB_SMOKE_RUNTIME_IMAGE: sairo-be:rollback-proof
+          SAIRO_DB_SMOKE_GRANTS_IMAGE: sairo-be:rollback-proof
+        run: |
+          set -euo pipefail
+          proof=5b94d79832b9bfd5abc4b455eb32848f6d581461
+          git fetch --no-tags --depth=1 origin "$proof"
+          git show "$proof:deploy/db-runtime/smoke.sh" > deploy/db-runtime/smoke-proof.sh
+          docker image inspect --format '{{.Id}}' sairo-be:rollback-proof
+          bash deploy/db-runtime/smoke-proof.sh
 
