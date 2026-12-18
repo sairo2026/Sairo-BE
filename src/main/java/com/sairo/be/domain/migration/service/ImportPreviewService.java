@@ -44,6 +44,7 @@ import org.springframework.stereotype.Service;
 public class ImportPreviewService {
 
   private static final int LOOKUP_CHUNK = 500;
+  private static final int MAX_OFFICE_PREVIEW_ROWS = 10_000;
   private static final int CUSTOMER_RELATION_LOOKUP_CHUNK = 2_000;
   private static final int MAX_MATCHES_PER_ROW = 3;
   private static final long SNAPSHOT_TTL_NANOS = TimeUnit.SECONDS.toNanos(60);
@@ -295,8 +296,15 @@ public class ImportPreviewService {
               columnByField,
               ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber())));
     }
+    boolean scanOffice =
+        type == ImportTargetType.CUSTOMER
+            && normalizedRows.size() >= LOOKUP_CHUNK
+            && normalizedRows.size() <= MAX_OFFICE_PREVIEW_ROWS
+            && customerImportService.isSmallPreviewOffice(officeId);
     ImportDuplicateClassifier.Session session =
-        classifier.open(officeId, type, sourceSystem, normalizedRows);
+        scanOffice
+            ? classifier.open(officeId, type, sourceSystem, normalizedRows, true)
+            : classifier.open(officeId, type, sourceSystem, normalizedRows);
     String sourceIdField = ImportTargetFields.sourceIdField(type);
     Set<String> seenIds = new HashSet<>();
     List<Computed> resolved = new ArrayList<>(normalizedRows.size());
@@ -320,7 +328,7 @@ public class ImportPreviewService {
       resolved.add(
           new Computed(rows.get(index), normalized, warnings, judgement, new ArrayList<>()));
     }
-    attachRelations(officeId, type, columnByField, resolved);
+    attachRelations(officeId, type, columnByField, resolved, scanOffice);
     return resolved;
   }
 
@@ -402,16 +410,20 @@ public class ImportPreviewService {
       Long officeId,
       ImportTargetType type,
       Map<String, String> columnByField,
-      List<Computed> computed) {
+      List<Computed> computed,
+      boolean scanOffice) {
     if (type == ImportTargetType.CUSTOMER) {
-      attachCustomerRelations(officeId, columnByField, computed);
+      attachCustomerRelations(officeId, columnByField, computed, scanOffice);
     } else if (type == ImportTargetType.PROPERTY) {
       attachPropertyRelations(officeId, columnByField, computed);
     }
   }
 
   private void attachCustomerRelations(
-      Long officeId, Map<String, String> columnByField, List<Computed> computed) {
+      Long officeId,
+      Map<String, String> columnByField,
+      List<Computed> computed,
+      boolean scanOffice) {
     Set<String> names = new LinkedHashSet<>();
     for (Computed item : computed) {
       String name = compact(item.normalized().values().get(ImportTargetFields.CUSTOMER_NAME));
@@ -421,13 +433,15 @@ public class ImportPreviewService {
     }
     Map<String, List<CustomerImportService.MatchCandidate>> byName = new HashMap<>();
     List<String> nameList = new ArrayList<>(names);
-    for (int start = 0; start < nameList.size(); start += CUSTOMER_RELATION_LOOKUP_CHUNK) {
-      for (CustomerImportService.MatchCandidate candidate :
-          customerImportService.findMatchCandidates(
-              officeId,
-              nameList.subList(
-                  start, Math.min(start + CUSTOMER_RELATION_LOOKUP_CHUNK, nameList.size())),
-              MAX_MATCHES_PER_ROW + 1)) {
+    int chunkSize = scanOffice ? nameList.size() : CUSTOMER_RELATION_LOOKUP_CHUNK;
+    for (int start = 0; start < nameList.size(); start += chunkSize) {
+      List<String> chunk = nameList.subList(start, Math.min(start + chunkSize, nameList.size()));
+      List<CustomerImportService.MatchCandidate> candidates =
+          scanOffice
+              ? customerImportService.findMatchCandidates(
+                  officeId, chunk, MAX_MATCHES_PER_ROW + 1, true)
+              : customerImportService.findMatchCandidates(officeId, chunk, MAX_MATCHES_PER_ROW + 1);
+      for (CustomerImportService.MatchCandidate candidate : candidates) {
         byName.computeIfAbsent(candidate.normalizedName(), key -> new ArrayList<>()).add(candidate);
       }
     }
