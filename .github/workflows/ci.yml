@@ -35,7 +35,7 @@ jobs:
             --tests '*CandidatePropertyIntegrationTest' \
             --tests '*VisitScheduleIntegrationTest' \
             --tests '*DeputyAssignmentIntegrationTest' \
-            --tests '*HomeDashboardIntegrationTest'
+            --tests '*HomeTaskNotificationIntegrationTest'
       - name: Collect case results without request and response bodies
         if: always()
         run: |
