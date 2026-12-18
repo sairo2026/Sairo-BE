@@ -1223,8 +1223,10 @@ class ScalePerformanceTest {
           for (int slot = 0; slot < previewOffices; slot++) {
             burstFiles.add(prepareCustomerCsv("BURST-" + slot + "-", 0, firstRows));
           }
-          var importRequests =
-              new ImportRequestWindow(Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS));
+          int importBatches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
+          long importWaitSeconds =
+              importBatches * (IMPORT_EXPORT_LIMIT_SECONDS + 5 * HTTP_TIMEOUT.toSeconds());
+          var importRequests = new ImportRequestWindow(importBatches);
           Map<String, long[]> importStages =
               Collections.synchronizedMap(new java.util.LinkedHashMap<>());
           prepareColdDatabase();
@@ -1382,8 +1384,7 @@ class ScalePerformanceTest {
                         Thread.sleep(user * 30L);
                         for (int n = 0; n < totalActions; n++) {
                           if (n == actions && importResult != null) {
-                            int batches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
-                            importResult.get(3L * batches, TimeUnit.MINUTES);
+                            importResult.get(importWaitSeconds, TimeUnit.SECONDS);
                             Thread.sleep(user * 30L);
                           }
                           MixedSample sample =
@@ -1463,8 +1464,7 @@ class ScalePerformanceTest {
               phaseCoverageSamples.add(result.get(5, TimeUnit.MINUTES));
             }
             if (sweep != null) {
-              sweep.get(
-                  3L * Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS) + 5, TimeUnit.MINUTES);
+              sweep.get(importWaitSeconds + TimeUnit.MINUTES.toSeconds(5), TimeUnit.SECONDS);
               PerfReport.line("- 대형 경로 순회 표본 " + sweepSamples.size() + "개. 사용자 표본과 따로 판정한다.");
             }
             requestNanos = System.nanoTime() - began;
@@ -1473,8 +1473,7 @@ class ScalePerformanceTest {
             }
             pgStatStatementsDump("post-import-remainder");
             if (importResult != null) {
-              int batches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
-              importTiming = importResult.get(3L * batches, TimeUnit.MINUTES);
+              importTiming = importResult.get(importWaitSeconds, TimeUnit.SECONDS);
               double importSeconds =
                   (importTiming.finishedNanos() - importTiming.startedNanos()) / 1e9;
               PerfReport.line(
@@ -1482,7 +1481,7 @@ class ScalePerformanceTest {
                       "- 대형 사무소 격리 CSV %d행, %d개 반입 완료. 준비 포함 %.1f초, 혼합 HTTP 시작 %d밀리초 뒤 실행. 다른 사무소"
                           + " HTTP는 동시 측정.",
                       IMPORT_ROWS,
-                      batches,
+                      importBatches,
                       importSeconds,
                       (importTiming.startedNanos() - began) / 1_000_000));
             }
@@ -1539,7 +1538,8 @@ class ScalePerformanceTest {
             if (!IMPORT_VERIFICATIONS.isEmpty()) {
               PerfReport.write(
                   "mixed-import-verification.csv",
-                  "batch_id,status,expected_succeeded,succeeded,failed,skipped,verified_at\n"
+                  "batch_id,status,expected_succeeded,succeeded,failed,skipped,total_rows,"
+                      + "first_write_epoch,last_write_epoch,verified_at\n"
                       + String.join("\n", IMPORT_VERIFICATIONS)
                       + "\n");
             }
@@ -3270,12 +3270,14 @@ class ScalePerformanceTest {
               jdbc.queryForMap(
                   "SELECT status, succeeded_count, failed_count FROM import_batch WHERE id = ?",
                   batchId);
-          long skipped =
-              jdbc.queryForObject(
-                  "SELECT COUNT(*) FROM import_row_result WHERE batch_id = ? AND result ="
-                      + " 'SKIPPED'",
-                  Long.class,
+          Map<String, Object> effects =
+              jdbc.queryForMap(
+                  "SELECT count(*) FILTER (WHERE result = 'SKIPPED') AS skipped, count(*) AS total_rows,"
+                      + " extract(epoch FROM min(created_at)) AS first_write_epoch,"
+                      + " extract(epoch FROM max(created_at)) AS last_write_epoch"
+                      + " FROM import_row_result WHERE batch_id = ?",
                   batchId);
+          long skipped = ((Number) effects.get("skipped")).longValue();
           if (window != null) {
             IMPORT_VERIFICATIONS.add(
                 batchId
@@ -3289,6 +3291,12 @@ class ScalePerformanceTest {
                     + row.get("failed_count")
                     + ","
                     + skipped
+                    + ","
+                    + effects.get("total_rows")
+                    + ","
+                    + effects.get("first_write_epoch")
+                    + ","
+                    + effects.get("last_write_epoch")
                     + ","
                     + Instant.now());
           }
@@ -3355,6 +3363,7 @@ class ScalePerformanceTest {
       }
       return body;
     } finally {
+      long observed = System.nanoTime();
       IMPORT_COMPLETION_POLLS.add(
           batchId
               + ","
@@ -3366,7 +3375,11 @@ class ScalePerformanceTest {
               + ","
               + (body == null ? "" : body.path("status").asText())
               + ","
-              + (System.nanoTime() - executeStarted) / 1_000_000.0
+              + (observed - executeStarted) / 1_000_000.0
+              + ","
+              + (observed - mixedBegan) / 1_000_000.0
+              + ","
+              + (body == null ? "" : body.path("executedAt").asText(""))
               + ","
               + traceId(response));
     }
@@ -3559,7 +3572,8 @@ class ScalePerformanceTest {
     if (!IMPORT_COMPLETION_POLLS.isEmpty()) {
       PerfReport.write(
           label + "-import-completion.csv",
-          "batch_id,event,poll,status,batch_status,since_execute_ms,trace_id\n"
+          "batch_id,event,poll,status,batch_status,since_execute_ms,since_mixed_start_ms,"
+              + "database_executed_at,trace_id\n"
               + String.join("\n", IMPORT_COMPLETION_POLLS)
               + "\n");
     }
