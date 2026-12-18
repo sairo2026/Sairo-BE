@@ -77,7 +77,8 @@ public class CustomerImportRepository {
                 SELECT DISTINCT name_key, phone_digits
                 FROM unnest(CAST(:keyNames AS text[]), CAST(:keyPhones AS text[]))
                      AS k(name_key, phone_digits)
-                WHERE name_key = ANY(CAST(:names AS text[]))
+                JOIN (SELECT DISTINCT unnest(CAST(:names AS text[])) AS allowed_name) n
+                  ON n.allowed_name = k.name_key
                 ORDER BY name_key, phone_digits
             ), hits AS MATERIALIZED (
                 SELECT p.id, k.name_key

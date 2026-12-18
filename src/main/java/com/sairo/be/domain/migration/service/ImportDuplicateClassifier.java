@@ -23,6 +23,7 @@ import org.springframework.stereotype.Component;
 public class ImportDuplicateClassifier {
 
   private static final int LOOKUP_CHUNK = 500;
+  private static final int CUSTOMER_CONTACT_LOOKUP_CHUNK = 2_000;
   private static final Pattern WHITESPACE = Pattern.compile("\\s+");
   private static final Pattern NON_DIGIT = Pattern.compile("\\D");
 
@@ -123,8 +124,9 @@ public class ImportDuplicateClassifier {
     }
     Map<String, ExistingCustomer> existing = new HashMap<>();
     List<String> nameList = new ArrayList<>(keysByName.keySet());
-    for (int start = 0; start < nameList.size(); start += LOOKUP_CHUNK) {
-      List<String> chunk = nameList.subList(start, Math.min(start + LOOKUP_CHUNK, nameList.size()));
+    for (int start = 0; start < nameList.size(); start += CUSTOMER_CONTACT_LOOKUP_CHUNK) {
+      List<String> chunk =
+          nameList.subList(start, Math.min(start + CUSTOMER_CONTACT_LOOKUP_CHUNK, nameList.size()));
       Set<CustomerImportRepository.ContactKey> keys = new LinkedHashSet<>();
       for (String name : chunk) {
         keys.addAll(keysByName.get(name));
