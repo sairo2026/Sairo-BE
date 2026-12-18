@@ -14,6 +14,17 @@ JOIN public.office o ON o.id = m.office_id
 CROSS JOIN generate_series(1, 620000) n
 WHERE o.real_estate_license_number IN ('V93-ENTRY-1', 'V93-ENTRY-2');
 
+INSERT INTO public.customer_demand_condition (customer_id, deal_type)
+SELECT id, 'SALE' FROM public.customer WHERE data_source='v93-entry-scale' AND id % 10 <> 0;
+
+INSERT INTO public.customer_merge_log (primary_customer_id, merged_customer_id, executed_by_membership_id)
+SELECT root.id, member.id, root.managing_membership_id
+FROM public.customer root
+JOIN public.customer member ON member.office_id = root.office_id
+WHERE root.data_source='v93-entry-scale' AND root.name='Synthetic migration customer 8'
+    AND member.data_source='v93-entry-scale'
+    AND member.name IN ('Synthetic migration customer 9', 'Synthetic migration customer 10');
+
 WITH seed_property AS (
     INSERT INTO public.property (office_id, category_id, name, address, managing_membership_id, registration_stage)
     SELECT m.office_id, (SELECT min(id) FROM public.property_category WHERE is_system),
@@ -28,6 +39,7 @@ INSERT INTO public.contract (office_id, property_id, managing_membership_id, dea
 SELECT office_id, id, managing_membership_id, 'SALE' FROM seed_property;
 
 ANALYZE public.customer;
+ANALYZE public.customer_demand_condition;
 ANALYZE public.property;
 ANALYZE public.contract;
 SQL
@@ -37,6 +49,8 @@ SQL
         FROM public.customer WHERE data_source = 'v93-entry-scale'"
     scale_source_before=$(migrator -c "$scale_source_sql")
     [[ "$scale_source_before" == '1240000|'* ]]
+    [[ $(migrator -c "SELECT count(*) FROM public.customer_demand_condition d
+        JOIN public.customer c ON c.id=d.customer_id WHERE c.data_source='v93-entry-scale'") == 1116000 ]]
     printf '%s\n' "$scale_source_before" > "${SAIRO_V93_PROBE_DIR}/source-before.txt"
     printf 'phase,started_epoch_ms,elapsed_ms\n' > "${SAIRO_V93_PROBE_DIR}/stages.csv"
     scale_mark initial
@@ -45,6 +59,8 @@ SQL
         scale_write_loop "$relation" > "${SAIRO_V93_PROBE_DIR}/$relation.csv" &
         scale_workers+=("$!")
     done
+    scale_role_loop > "${SAIRO_V93_PROBE_DIR}/role.csv" &
+    scale_workers+=("$!")
     (
         printf 'epoch_ms,blocked_writes,wal_lsn,db_bytes\n'
         while [[ ! -e "${SAIRO_V93_PROBE_DIR}/stop" ]]; do
@@ -83,6 +99,28 @@ scale_write_loop() {
     done
 } # The workers keep each original fixture row unchanged.
 
+scale_role_loop() {
+    local first second started outcome
+    read -r first second < <(migrator -F ' ' -c "SELECT min(c.id), max(c.id) FROM public.customer c
+        JOIN public.office o ON o.id=c.office_id
+        WHERE c.data_source='v93-entry-scale' AND o.real_estate_license_number='V93-ENTRY-1'")
+    printf 'epoch_ms,elapsed_ms,outcome\n'
+    while [[ ! -e "${SAIRO_V93_PROBE_DIR}/stop" ]]; do
+        started=$(date +%s%3N)
+        outcome=ok
+        if ! sql sairo_member_runtime isolated-member -c "SET application_name='v93-proof-role';
+            SET statement_timeout='20s'; BEGIN;
+            INSERT INTO public.customer_demand_condition (customer_id, deal_type) VALUES ($first, 'SALE');
+            UPDATE public.customer_demand_condition SET customer_id=$second WHERE id=currval('public.customer_demand_condition_id_seq');
+            DELETE FROM public.customer_demand_condition WHERE id=currval('public.customer_demand_condition_id_seq');
+            ROLLBACK;" >> "${SAIRO_V93_PROBE_DIR}/role.out" 2>&1; then
+            outcome=error
+        fi
+        printf '%s,%s,%s\n' "$started" "$(( $(date +%s%3N) - started ))" "$outcome"
+        sleep 1
+    done
+}
+
 scale_mark() {
     [[ -n "${SAIRO_V93_PROBE_DIR:-}" ]] || return 0
     migrator -F ',' -c "SELECT '$1', extract(epoch FROM clock_timestamp()), pg_current_wal_insert_lsn(),
@@ -111,6 +149,11 @@ verify_v93_scale_probe() {
     [[ $(migrator -c "SELECT count(*) = 1240000 AND count(DISTINCT c.office_id) = 2
         AND bool_and(r.phone_pair_keys IS NOT NULL) FROM public.customer c
         JOIN public.customer_exact_search_row r ON (r.id, r.office_id)=(c.id, c.office_id)
+        WHERE c.data_source='v93-entry-scale'") == t ]]
+    [[ $(migrator -c "SELECT count(*) = 1240000 AND count(*) FILTER (WHERE has_role_relation) = 1116000
+        FROM public.customer WHERE data_source='v93-entry-scale'") == t ]]
+    [[ $(migrator -c "SELECT count(*)=4 AND bool_and(l.merged_role_relation=c.has_role_relation AND l.office_id=c.office_id)
+        FROM public.customer_merge_log l JOIN public.customer c ON c.id=l.merged_customer_id
         WHERE c.data_source='v93-entry-scale'") == t ]]
     echo "V93_SCALE_SOURCE_PASS 1240000 original rows and scoped search projections verified"
 }

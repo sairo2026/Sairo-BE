@@ -42,6 +42,8 @@ INSERT INTO public.customer (
 SELECT office_id, 'V93 entry proof ' || office_id, '0-8-0', '0-8', id,
        'v93-entry-proof', 'synthetic migration verification', current_date + 30
 FROM members;
+INSERT INTO public.customer_demand_condition (customer_id, deal_type)
+SELECT min(id), 'SALE' FROM public.customer WHERE data_source='v93-entry-proof';
 SQL
 source_snapshot="SELECT count(*) || '|' || md5(string_agg(
     concat_ws('|', id, office_id, name, phone, secondary_phone, managing_membership_id, retention_until),
@@ -54,10 +56,13 @@ if [[ "${V93_PROOF_LARGE:-false}" == true ]]; then
     start_v93_scale_probe
 fi
 ddl_start=$(date +%s%3N)
-"${compose[@]}" run --rm --no-deps -T -e SPRING_FLYWAY_TARGET=114 migrate
+"${compose[@]}" run --rm --no-deps -T -e SPRING_FLYWAY_TARGET=114 \
+    -e "SPRING_FLYWAY_INIT_SQLS=SET sairo.defer_customer_phone_pair_backfill = 'on'" migrate
 scale_stage v94-v114 "$ddl_start"
 [[ $(migrator -c 'SELECT max(version::int) FROM public.flyway_schema_history WHERE success') == 114 ]]
 [[ $(migrator -c "$coverage_comment") == sairo-split-grants-through=93 ]]
+[[ $(migrator -c "SELECT to_regclass('public.ix_customer_without_role_relation') IS NULL
+    AND to_regclass('public.ix_customer_active_without_role_search') IS NULL") == t ]]
 migrator -c 'CREATE TABLE public.customer_exact_phone_pair (synthetic_collision boolean)'
 failure_log=$(mktemp)
 if "${compose[@]}" run --rm --no-deps -T -e SPRING_FLYWAY_TARGET=115 migrate >"$failure_log" 2>&1; then
@@ -131,7 +136,7 @@ script = script.replace(
 ''' + psql_dispatch + r''' || result=$?
         if [[ -n "${SAIRO_V93_PROBE_DIR:-}" && "$input_file" == *.sql ]]; then
             case "${input_file##*/}" in
-                backfill-v115.sql|build-v116.sql|verify-v116.sql)
+                backfill-v101.sql|build-v101.sql|build-v114.sql|backfill-v115.sql|build-v116.sql|verify-v116.sql)
                     printf '%s,%s,%s\n' "${input_file##*/}" "$stage_start" \
                         "$(( $(date +%s%3N) - stage_start ))" >> "${SAIRO_V93_PROBE_DIR}/stages.csv"
                     ;;
@@ -158,19 +163,24 @@ scale_stage v115-backfill-v116-index-and-grants "$backfill_start"
     WHERE c.data_source = 'v93-entry-proof' AND p.pair = 80") == t ]]
 [[ $(migrator < "$workdir/verify-v115.sql") == t ]]
 [[ $(migrator < "$workdir/verify-v116.sql") == t ]]
+[[ $(migrator < "$workdir/verify-v101.sql") == t ]]
+[[ $(migrator < "$workdir/verify-v114.sql") == t ]]
 echo "V116_RESUME_PASS source rows unchanged, tenant-scoped pair 80 present, concurrent name index verified"
 if [[ "${V93_PROOF_LARGE:-false}" == true ]]; then
     verify_v93_scale_probe
     exit 0
 fi
+SAIRO_DB_SMOKE_IMAGE=sairo-be:runtime "${compose[@]}" run --rm --no-deps -T migrate
+[[ $(migrator -c "$coverage_comment") == sairo-split-grants-through=116 ]]
+echo "ROLLBACK_IMAGE_FLYWAY_PASS old Java image validates the same V116 migration history"
 """.strip()
 
 script = script.replace(grant_hook, "\n" + check + "\nif [[ $(migrator")
 smoke.write_text(script, encoding="utf-8", newline="\n")
 
+compose = smoke.with_name("compose.smoke.yml")
+definition = compose.read_text(encoding="utf-8")
 if os.environ.get("V93_PROOF_LARGE") == "true":
-    compose = smoke.with_name("compose.smoke.yml")
-    definition = compose.read_text(encoding="utf-8")
     image = "    image: postgres:17-alpine"
     if definition.count(image) != 1:
         raise ValueError("Expected one isolated database service")
@@ -183,4 +193,4 @@ if os.environ.get("V93_PROOF_LARGE") == "true":
         '              "-c", "max_connections=79", "-c", "jit=off", "-c", "work_mem=4096kB",\n'
         '              "-c", "max_parallel_workers_per_gather=2"]',
     )
-    compose.write_text(definition, encoding="utf-8", newline="\n")
+compose.write_text(definition, encoding="utf-8", newline="\n")
