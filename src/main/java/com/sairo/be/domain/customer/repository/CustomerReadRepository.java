@@ -797,6 +797,7 @@ public class CustomerReadRepository {
     String phoneScope =
         otherRole(filter)
             ? " JOIN customer c ON c.id = p.customer_id AND c.office_id = p.office_id"
+                + " AND c.deleted_at IS NULL"
             : "";
     // 전화 조각으로 이미 센 고객을 원문 일치에서 빼고, 병합 멤버만 일치한 대표를 더한다.
     return """
