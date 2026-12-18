@@ -122,6 +122,8 @@ public class ImportBatch {
     this.sourceSystem = sourceSystem;
     this.rowCount = rowCount;
     this.status = ImportBatchStatus.MAPPING;
+    // 열 대응만 바꿔도 진행 중인 이전 버전 미리보기와 If-Match를 무효로 한다.
+    this.updatedAt = Instant.now();
   }
 
   public void startExecution() {

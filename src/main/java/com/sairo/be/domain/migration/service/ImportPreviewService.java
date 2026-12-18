@@ -179,7 +179,14 @@ public class ImportPreviewService {
                 item.judgement().matchedArchived()));
       }
     }
-    jdbcRepository.markPreviewed(batchId);
+    if (!jdbcRepository.markPreviewed(
+        principal.officeId(),
+        batchId,
+        batch.getVersion(),
+        data.mapping().getId(),
+        batch.getStatus() == ImportBatchStatus.MAPPING)) {
+      throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+    }
     return new ImportPreviewResponse(
         rows, duplicates, summary, pageQuery.page(), pageQuery.size(), resolved.size());
   }
