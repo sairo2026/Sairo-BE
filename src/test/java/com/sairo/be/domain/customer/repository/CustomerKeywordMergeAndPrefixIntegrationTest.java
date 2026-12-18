@@ -601,7 +601,11 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
         foreign);
     jdbcTemplate.update(
         "UPDATE customer SET secondary_phone = '1-2' WHERE id IN (?, ?)", member, secondMember);
-    jdbcTemplate.update("UPDATE customer SET phone = '1-3-2' WHERE id = ?", near);
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", member);
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = '1', secondary_phone = '2' WHERE id = ?", near);
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = '(1) 2', secondary_phone = '1-2' WHERE id = ?", both);
     mergeRow(root, member, manager);
     mergeRow(both, secondMember, manager);
 
@@ -610,6 +614,7 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     assertThat(expected).containsExactlyInAnyOrder(root, both, direct);
     for (long threshold : List.of(1L, 100L)) {
       var repository = new CustomerReadRepository(jdbcClient, threshold, 20_000, -1, 2_000);
+      assertThat(repository.countList(office, filter)).isEqualTo(expected.size());
       for (long offset : List.of(0L, 1L, 8L)) {
         var page = repository.findKeywordPage(office, filter, 2, offset);
         assertThat(page.total()).isEqualTo(expected.size());
@@ -617,7 +622,36 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
       }
       assertThat(ids(repository.findKeywordPage(other.office().getId(), filter, 2, 0).rows()))
           .containsExactly(foreign);
+      assertThat(repository.countList(other.office().getId(), filter)).isEqualTo(1);
     }
+
+    var repository = new CustomerReadRepository(jdbcClient);
+    var zeroPair = new CustomerReadRepository.ListFilter("(0)8", null, false, null);
+    jdbcTemplate.update("UPDATE customer SET secondary_phone = '08' WHERE id = ?", member);
+    assertThat(repository.countList(office, filter)).isEqualTo(2);
+    assertThat(repository.countList(office, zeroPair)).isEqualTo(1);
+    assertThat(ids(repository.findKeywordPage(office, zeroPair, 10, 0).rows()))
+        .containsExactly(root);
+
+    jdbcTemplate.update(
+        "UPDATE customer SET office_id = ?, managing_membership_id = ? WHERE id = ?",
+        other.office().getId(),
+        other.membership().getId(),
+        member);
+    assertThat(repository.countList(office, zeroPair)).isZero();
+    assertThat(repository.countList(other.office().getId(), zeroPair)).isZero();
+    jdbcTemplate.update("DELETE FROM customer_merge_log WHERE merged_customer_id = ?", member);
+    jdbcTemplate.update("UPDATE customer SET deleted_at = NULL WHERE id = ?", member);
+    assertThat(repository.countList(other.office().getId(), zeroPair)).isEqualTo(1);
+
+    jdbcTemplate.update("DELETE FROM customer WHERE id = ?", member);
+    assertThat(repository.countList(other.office().getId(), zeroPair)).isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM customer_exact_phone_pair WHERE customer_id = ?",
+                Long.class,
+                member))
+        .isZero();
   }
 
   @Test

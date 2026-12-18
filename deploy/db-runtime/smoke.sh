@@ -253,6 +253,40 @@ echo "SQL_PASS V52 shared readback and no billing side effects"
 
 role_relation_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
+v115_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '115'")
+if [[ "$v115_installed" == 1 ]]; then
+    v115_sql="$workdir/../../src/main/resources/db/migration/V115__index_customer_exact_phone_pairs.sql"
+    [[ $(migrator < "$workdir/verify-v115.sql") == t ]]
+    read -r pair_office pair_membership < <(migrator -F ' ' -c "
+        SELECT office_id, id FROM public.office_membership ORDER BY id LIMIT 1")
+    pair_customer=$(sql sairo_member_runtime isolated-member -c "
+        INSERT INTO public.customer (office_id, name, phone, secondary_phone, managing_membership_id,
+            data_source, data_purpose, retention_until)
+        VALUES ($pair_office, 'boundary phone pair probe', '0-8-0', '0-8', $pair_membership,
+            'boundary', 'boundary', current_date + 30) RETURNING id" | head -n 1)
+    [[ $(sql sairo_member_runtime isolated-member -c "
+        SELECT array_agg(pair ORDER BY pair) FROM public.customer_exact_phone_pair
+        WHERE customer_id = $pair_customer AND office_id = $pair_office AND NOT archived") == '{8,80}' ]]
+    sql sairo_member_runtime isolated-member -c "
+        UPDATE public.customer SET phone = NULL, secondary_phone = '0-0', deleted_at = now()
+        WHERE id = $pair_customer" >/dev/null
+    [[ $(sql sairo_member_runtime isolated-member -c "
+        SELECT array_agg(pair ORDER BY pair) FROM public.customer_exact_phone_pair
+        WHERE customer_id = $pair_customer AND office_id = $pair_office AND archived") == '{0}' ]]
+    [[ $(migrator < "$workdir/verify-v115.sql") == t ]]
+    migrator < "$workdir/rollback-v115.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.customer_exact_phone_pair') IS NULL") == t ]]
+    if { echo 'BEGIN;'; cat "$v115_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V115 오류가 포함된 마이그레이션이 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator -c "SELECT to_regclass('public.customer_exact_phone_pair') IS NULL
+        AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute
+            WHERE attrelid = 'public.customer_exact_search_row'::regclass
+              AND attname = 'phone_pair_keys' AND NOT attisdropped)") == t ]]
+    [[ $(migrator < "$workdir/verify-v110.sql") == t ]]
+fi
 v114_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '114'")
 if [[ "$v114_installed" == 1 ]]; then
@@ -561,6 +595,14 @@ if [[ "$v114_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v114.sql") == t ]]
     echo "ROLLBACK_PASS V114 역할 없는 활성 고객 검색 색인 재구성"
 fi
+if [[ "$v115_installed" == 1 ]]; then
+    { echo 'BEGIN;'; cat "$v115_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v115.sql"
+    [[ $(migrator < "$workdir/verify-v115.sql") == t ]]
+    [[ $(migrator -c "SELECT array_agg(pair ORDER BY pair) FROM public.customer_exact_phone_pair
+        WHERE customer_id = $pair_customer AND office_id = $pair_office AND archived") == '{0}' ]]
+    echo "ROLLBACK_PASS V115 연락처 조각 실패 원복 및 재구성"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -601,5 +643,8 @@ if [[ "$v113_installed" == 1 ]]; then
 fi
 if [[ "$v114_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v114.sql") == t ]]
+fi
+if [[ "$v115_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v115.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"
