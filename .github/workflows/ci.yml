@@ -20,6 +20,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+          persist-credentials: false
 
       - name: Read reviewed runtime commit
         id: runtime
@@ -34,6 +35,25 @@ jobs:
           ref: ${{ steps.runtime.outputs.sha }}
           path: runtime-app
           persist-credentials: false
+
+      - name: Verify product and compatibility sources before building either image
+        env:
+          V93_PROOF_PRODUCT_SHA: 51a5b455ed34a9d4c7c45e9fc881ff54aac311e0
+        run: |
+          set -euo pipefail
+          deployed_sha=64fcbd7175ef0662288f933ddd3df672baff82b0
+          git fetch --no-tags --depth=1 origin "$V93_PROOF_PRODUCT_SHA"
+          git diff --exit-code "$V93_PROOF_PRODUCT_SHA" HEAD -- \
+            src/main deploy Dockerfile .dockerignore build.gradle settings.gradle gradle gradlew gradlew.bat
+          git -C runtime-app fetch --no-tags --depth=1 origin "$deployed_sha"
+          git -C runtime-app diff --exit-code "$deployed_sha" HEAD -- . \
+            ':(exclude)Dockerfile' ':(exclude).dockerignore' ':(exclude)deploy/**' \
+            ':(exclude)src/main/resources/db/migration/**'
+          diff -qr src/main/resources/db/migration runtime-app/src/main/resources/db/migration
+          diff -qr --exclude=compat-runtime-sha deploy/db-runtime runtime-app/deploy/db-runtime
+          cmp Dockerfile runtime-app/Dockerfile
+          cmp .dockerignore runtime-app/.dockerignore
+          cmp deploy/scripts/run-ci-gradle.sh runtime-app/deploy/scripts/run-ci-gradle.sh
 
       - name: Set up JDK 21
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
@@ -60,21 +80,9 @@ jobs:
       - name: Run the runtime image on the candidate schema
         env:
           SAIRO_DB_SMOKE_RUNTIME_IMAGE: sairo-be:runtime
-          V93_PROOF_PRODUCT_SHA: 3dffbcb923b8a9fc577a21f4f333431221e8e5bf
           V93_PROOF_LARGE: ${{ inputs.large_upgrade }}
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$V93_PROOF_PRODUCT_SHA"
-          git diff --exit-code "$V93_PROOF_PRODUCT_SHA" HEAD -- src/main deploy Dockerfile build.gradle
-          diff -qr src/main/resources/db/migration runtime-app/src/main/resources/db/migration
-          git diff --no-index Dockerfile runtime-app/Dockerfile
-          git diff --no-index deploy/db-runtime/split-apply.sh runtime-app/deploy/db-runtime/split-apply.sh
-          git diff --no-index deploy/db-runtime/build-v116.sql runtime-app/deploy/db-runtime/build-v116.sql
-          git diff --no-index deploy/db-runtime/verify-v116.sql runtime-app/deploy/db-runtime/verify-v116.sql
-          git diff --no-index deploy/db-runtime/backfill-v101.sql runtime-app/deploy/db-runtime/backfill-v101.sql
-          git diff --no-index deploy/db-runtime/build-v101.sql runtime-app/deploy/db-runtime/build-v101.sql
-          git diff --no-index deploy/db-runtime/build-v114.sql runtime-app/deploy/db-runtime/build-v114.sql
-          diff -qr --exclude=compat-runtime-sha deploy/db-runtime runtime-app/deploy/db-runtime
           docker image inspect --format '{{.Id}} {{.Config.User}} {{index .Config.Labels "agency.sairo.runtime-schema-through"}}' sairo-be:runtime
           python3 .github/scripts/prepare-v116-v93-entry-proof.py
           bash -n deploy/db-runtime/smoke.sh
