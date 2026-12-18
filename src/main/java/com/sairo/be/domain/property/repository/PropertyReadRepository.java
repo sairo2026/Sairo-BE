@@ -319,8 +319,8 @@ public class PropertyReadRepository {
     if (filter.unfiltered() && !filter.archived()) {
       return jdbcClient
           .sql(
-              "SELECT coalesce(sum(active_count), 0)::bigint FROM property_active_count"
-                  + " WHERE office_id = :officeId")
+              "SELECT coalesce((SELECT active_count FROM property_active_count"
+                  + " WHERE office_id = :officeId), 0)")
           .param("officeId", officeId)
           .query(Long.class)
           .single();
