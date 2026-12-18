@@ -1,10 +1,10 @@
 WITH actual AS (
-    SELECT office_id, (id & 15)::smallint AS bucket, count(*) AS active_count
+    SELECT office_id, count(*) AS active_count
     FROM public.property_exact_search_row
-    GROUP BY 1, 2
+    GROUP BY office_id
 ), mismatched AS (
     SELECT a.office_id FROM actual a
-    FULL JOIN public.property_active_count c USING (office_id, bucket)
+    FULL JOIN public.property_active_count c USING (office_id)
     WHERE a.active_count IS DISTINCT FROM c.active_count
 )
 SELECT EXISTS (
