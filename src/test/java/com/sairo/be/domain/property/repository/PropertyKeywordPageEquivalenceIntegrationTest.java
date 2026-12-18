@@ -35,6 +35,17 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
         office,
         category,
         owner.membership().getId());
+    var repository = new PropertyReadRepository(jdbcClient, 0);
+    var active =
+        new PropertyReadRepository.ListFilter(
+            "대상", null, null, null, null, null, null, null, null, null, false, null, null);
+    assertThat(repository.countList(office, active)).isEqualTo(10004);
+    for (long offset : List.of(253L, 254L)) {
+      assertThat(repository.findKeywordSlice(office, active, 3, offset))
+          .isEqualTo(repository.findKeywordPage(office, active, 3, offset).rows())
+          .hasSize(3);
+    }
+
     long linked = createProperty(cookie, "관계로 일치", category);
     long customer = insertCustomer(office, owner.membership().getId(), "대상 연락처");
     linkOwnerOccupant(office, linked, customer, "OWNER", "2024-01-01");
@@ -44,10 +55,6 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
         linked);
     createProperty(cookieOf(other), "대상 다른 사무소 매물", category);
 
-    var repository = new PropertyReadRepository(jdbcClient, 0);
-    var active =
-        new PropertyReadRepository.ListFilter(
-            "대상", null, null, null, null, null, null, null, null, null, false, null, null);
     var archived =
         new PropertyReadRepository.ListFilter(
             "대상", null, null, null, null, null, null, null, null, null, true, null, null);
@@ -207,5 +214,22 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
         new PropertyReadRepository.ListFilter(
             "대상", null, null, null, null, null, null, null, null, null, false, null, null);
     assertThat(sparse.findKeywordPage(office, all, 25, 0).total()).isEqualTo(10);
+
+    linkOwnerOccupant(office, byCustomer, merged, "OCCUPANT", "2024-02-01");
+    jdbcTemplate.update("UPDATE property SET updated_at = now() WHERE office_id = ?", office);
+    jdbcTemplate.update(
+        """
+        INSERT INTO property (office_id, category_id, name, address, occupancy_status,
+                              managing_membership_id, registration_stage, updated_at)
+        SELECT ?, ?, '빈 검색 구간 ' || n, '서울시', 'VACANT', ?, 'ACTIVE', now()
+        FROM generate_series(1, 260) n
+        """,
+        office,
+        category,
+        member);
+    for (long offset : List.of(0L, 3L, 9L, 10L)) {
+      assertThat(sparse.findKeywordSlice(office, all, 3, offset))
+          .isEqualTo(sparse.findKeywordPage(office, all, 3, offset).rows());
+    }
   }
 }
