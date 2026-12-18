@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=112
+COVERED_THROUGH=113
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -274,6 +274,13 @@ SQL
     if [ "${max_version}" -ge 112 ] && [ "$(migrator < "${workdir}/verify-v112.sql")" != "t" ]; then
       echo "[split] V112 고객 병합 검색 표식 또는 색인이 원본과 다릅니다" >&2
       exit 1
+    fi
+    if [ "${max_version}" -ge 113 ]; then
+      migrator < "${workdir}/apply-v113.sql"
+      if [ "$(migrator < "${workdir}/verify-v113.sql")" != "t" ]; then
+        echo "[split] V113 활성 매물 건수 또는 권한이 원본과 다릅니다" >&2
+        exit 1
+      fi
     fi
     verify
     migrator -v covered="${COVERED_THROUGH}" < "${workdir}/mark-split.sql"

@@ -316,6 +316,15 @@ public class PropertyReadRepository {
   }
 
   public long countList(long officeId, ListFilter filter) {
+    if (filter.unfiltered() && !filter.archived()) {
+      return jdbcClient
+          .sql(
+              "SELECT coalesce(sum(active_count), 0)::bigint FROM property_active_count"
+                  + " WHERE office_id = :officeId")
+          .param("officeId", officeId)
+          .query(Long.class)
+          .single();
+    }
     Map<String, Object> params = new HashMap<>();
     String where = whereClause(officeId, filter, params);
     if (filter.keyword() == null || filter.archived() || !filter.attributesUnfiltered()) {

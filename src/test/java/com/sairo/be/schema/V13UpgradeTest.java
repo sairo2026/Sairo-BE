@@ -127,6 +127,7 @@ class V13UpgradeTest {
               "visit_coordination_status_count",
               "customer_exact_search_row",
               "property_exact_search_row",
+              "property_active_count",
               "visit_approver_condition",
               "tax_document",
               "pricing_change_notice",
@@ -170,9 +171,9 @@ class V13UpgradeTest {
                       + " t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND"
                       + " t.table_type = 'BASE TABLE' WHERE c.table_schema = 'public' AND"
                       + " c.table_name <> 'flyway_schema_history'"))
-          .isEqualTo(2266);
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(193);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(470);
+          .isEqualTo(2269);
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(194);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(471);
     }
   }
 
