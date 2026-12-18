@@ -516,6 +516,16 @@ class CustomerVisitPortalIntegrationTest extends VisitIntegrationTestBase {
             .get("coordinationId")
             .longValue();
     String otherOfficeToken = issueToken(otherStaff, otherOfficeCoordination);
+    assertError(
+        mockMvc.perform(authedGet(portal(secondToken) + "/reusable-times", null)),
+        ErrorCode.PUBLIC_LINK_NOT_FOUND);
+    assertError(
+        mockMvc.perform(authedGet(portal(otherToken) + "/reusable-times", null).cookie(session)),
+        ErrorCode.PUBLIC_LINK_NOT_FOUND);
+    assertError(
+        mockMvc.perform(
+            authedGet(portal(otherOfficeToken) + "/reusable-times", null).cookie(session)),
+        ErrorCode.PUBLIC_LINK_NOT_FOUND);
     mockMvc
         .perform(authedGet(portal(otherOfficeToken), null).cookie(session))
         .andExpect(status().isOk())
@@ -710,6 +720,9 @@ class CustomerVisitPortalIntegrationTest extends VisitIntegrationTestBase {
     String target = "/api/public/customer-visit-links/portal/requests/" + secondId;
     assertError(mockMvc.perform(authedGet(target, null)), ErrorCode.PUBLIC_LINK_NOT_FOUND);
     assertError(
+        mockMvc.perform(authedGet(target + "/reusable-times", null)),
+        ErrorCode.PUBLIC_LINK_NOT_FOUND);
+    assertError(
         mockMvc.perform(jsonPostAs(target + "/available-times", timeBody(first.start()), null)),
         ErrorCode.PUBLIC_LINK_NOT_FOUND);
     mockMvc
@@ -751,6 +764,9 @@ class CustomerVisitPortalIntegrationTest extends VisitIntegrationTestBase {
         mockMvc.perform(authedGet(otherTarget, null).cookie(session)),
         ErrorCode.PUBLIC_LINK_NOT_FOUND);
     assertError(
+        mockMvc.perform(authedGet(otherTarget + "/reusable-times", null).cookie(session)),
+        ErrorCode.PUBLIC_LINK_NOT_FOUND);
+    assertError(
         mockMvc.perform(
             jsonPostAs(otherTarget + "/available-times", timeBody(first.start()), session)),
         ErrorCode.PUBLIC_LINK_NOT_FOUND);
@@ -774,6 +790,9 @@ class CustomerVisitPortalIntegrationTest extends VisitIntegrationTestBase {
     String otherOfficeTarget = "/api/public/customer-visit-links/portal/requests/" + otherOfficeId;
     assertError(
         mockMvc.perform(authedGet(otherOfficeTarget, null).cookie(session)),
+        ErrorCode.PUBLIC_LINK_NOT_FOUND);
+    assertError(
+        mockMvc.perform(authedGet(otherOfficeTarget + "/reusable-times", null).cookie(session)),
         ErrorCode.PUBLIC_LINK_NOT_FOUND);
     assertError(
         mockMvc.perform(

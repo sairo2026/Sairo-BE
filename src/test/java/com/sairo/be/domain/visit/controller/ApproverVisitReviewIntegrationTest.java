@@ -270,6 +270,16 @@ class ApproverVisitReviewIntegrationTest extends VisitReviewTestBase {
         .andExpect(jsonPath("$.items[0].preferredBrokerId").value(preferredId))
         .andExpect(jsonPath("$.candidates.length()").value(0));
     compare(s.token()).andExpect(jsonPath("$.items[0].isPreferredBroker").value(true));
+    assertError(
+        mockMvc.perform(get(linkUrl("no-such-token") + "/preferred-brokers")),
+        ErrorCode.PUBLIC_LINK_NOT_FOUND);
+    SelectionFixture other = selectionFixture();
+    mockMvc
+        .perform(get(linkUrl(other.token()) + "/preferred-brokers"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items").isEmpty())
+        .andExpect(jsonPath("$.candidates.length()").value(1))
+        .andExpect(jsonPath("$.candidates[0].sourceRequestId").value(other.requestId()));
     assertThat(
             count(
                 "SELECT count(*) FROM visit_preferred_broker WHERE id = ? AND"
