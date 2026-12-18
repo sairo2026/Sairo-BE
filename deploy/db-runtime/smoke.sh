@@ -26,6 +26,19 @@ sql() {
 
 migrator() { sql boundary_migrator isolated-migrator "$@"; }
 
+apply_split_grants() (
+    export SAIRO_SMOKE_PROJECT="$project" SAIRO_SMOKE_COMPOSE="$workdir/compose.smoke.yml"
+    psql() {
+        docker --context default compose -p "$SAIRO_SMOKE_PROJECT" -f "$SAIRO_SMOKE_COMPOSE" \
+            exec -T -e PGPASSWORD="$PGPASSWORD" db psql -h 127.0.0.1 \
+            -d "$PGDATABASE" -U "$PGUSER" "$@"
+    }
+    export -f psql
+    PGHOST=127.0.0.1 PGDATABASE=boundary_test PGSSLMODE=disable SAIRO_PSQL=local \
+        SAIRO_DB_MIGRATOR_USER=boundary_migrator SAIRO_DB_MIGRATOR_PASSWORD=isolated-migrator \
+        bash "$workdir/split-apply.sh" apply
+)
+
 "${compose[@]}" up -d --wait db redis
 sql boundary_admin isolated-admin < "$workdir/revoke-public.sql"
 member_verifier=$(SAIRO_SCRAM_PASSWORD=isolated-member python3 "$workdir/scram_verifier.py")
@@ -175,15 +188,8 @@ fi
 role_check=$(sed -n "/^DB_SPLIT_ROLE_CHECK_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
 coverage_check=$(sed -n "/^DB_SPLIT_COVERAGE_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
 [[ -n $role_check && -n $coverage_check ]]
-for version in 86 87 88 89 90; do
-    if [[ -f "$workdir/apply-v$version.sql" ]] &&
-       [[ $(migrator -v version="$version" <<'SQL'
-SELECT EXISTS (SELECT FROM public.flyway_schema_history WHERE version = :'version' AND success);
-SQL
-       ) == t ]]; then
-        migrator < "$workdir/apply-v$version.sql"
-    fi
-done
+[[ $(migrator <<<"$coverage_check") == f ]]
+apply_split_grants
 if [[ $(migrator -c "SELECT to_regclass('public.billing_general_flat_rate_evidence') IS NOT NULL") == t ]]; then
     [[ $(migrator -c "SELECT has_table_privilege('sairo_member_runtime','public.billing_general_flat_rate_evidence','INSERT')
         AND NOT has_table_privilege('sairo_member_runtime','public.billing_general_flat_rate_evidence','UPDATE,DELETE')
@@ -204,8 +210,6 @@ if [[ $(migrator -c "SELECT to_regclass('public.enterprise_quote_acceptance_evid
 fi
 [[ $(sql sairo_member_runtime isolated-member -v role=sairo_member_runtime -v operator=false <<<"$role_check") == t ]]
 [[ $(sql sairo_operator_runtime isolated-operator -v role=sairo_operator_runtime -v operator=true <<<"$role_check") == t ]]
-[[ $(migrator <<<"$coverage_check") == f ]]
-migrator -v covered="$(sed -n 's/^COVERED_THROUGH=//p' "$workdir/split-apply.sh")" < "$workdir/mark-split.sql"
 [[ $(migrator <<<"$coverage_check") == t ]]
 [[ $(migrator < "$workdir/verify-split.sql") == t ]]
 echo "PREFLIGHT_PASS deploy role checks, grant coverage marker and verification accept the applied grants"
@@ -247,6 +251,301 @@ issued=$(sql sairo_operator_runtime isolated-operator -c "
 [[ $issued == t ]]
 echo "SQL_PASS V52 shared readback and no billing side effects"
 
+role_relation_migration=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
+v113_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '113'")
+if [[ "$v113_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v113.sql") == t ]]
+    migrator < "$workdir/rollback-v113.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.property_active_count') IS NULL") == t ]]
+fi
+v112_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '112'")
+if [[ "$v112_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v112.sql") == t ]]
+    migrator < "$workdir/rollback-v112.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_customer_exact_merged_scope') IS NULL") == t ]]
+fi
+v111_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '111'")
+if [[ "$v111_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v111.sql") == t ]]
+    migrator -c 'DROP INDEX public.ix_customer_office_name_secondary_contact_key'
+    [[ $(migrator < "$workdir/verify-v111.sql") == f ]]
+fi
+v110_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '110'")
+if [[ "$v110_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v110.sql") == t ]]
+    migrator < "$workdir/rollback-v110.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.customer_exact_search_row') IS NULL") == t ]]
+fi
+v109_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '109'")
+if [[ "$v109_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v109.sql") == t ]]
+    migrator < "$workdir/rollback-v109.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.property_exact_search_row') IS NULL") == t ]]
+fi
+v107_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '107'")
+if [[ "$v107_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v107.sql") == t ]]
+    # V107의 역할 동기화 트리거가 V101의 열을 참조하므로 먼저 제거한다.
+    migrator < "$workdir/rollback-v107.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.visit_coordination_status_count') IS NULL
+        AND to_regclass('public.ix_customer_office_name_contact_key') IS NULL
+        AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE
+            attrelid = 'public.customer_merge_log'::regclass
+            AND attname IN ('merged_role_relation', 'merged_office_id')
+            AND NOT attisdropped)") == t ]]
+fi
+if [[ $role_relation_migration == 1 ]]; then
+    read -r probe_office probe_membership < <(migrator -F ' ' -c "
+        SELECT office_id, id FROM public.office_membership ORDER BY id LIMIT 1")
+    probe_customer=$(sql sairo_member_runtime isolated-member -c "
+        INSERT INTO public.customer (office_id, name, managing_membership_id, data_source,
+            data_purpose, retention_until)
+        VALUES ($probe_office, 'boundary role probe', $probe_membership, 'boundary', 'boundary',
+            current_date + 30) RETURNING id" | head -n 1)
+    role_relation() {
+        migrator -c "SELECT has_role_relation FROM public.customer WHERE id = $probe_customer"
+    }
+    [[ $(role_relation) == f ]]
+    probe_condition=$(sql sairo_member_runtime isolated-member -c "
+        INSERT INTO public.customer_demand_condition (customer_id, deal_type)
+        VALUES ($probe_customer, 'SALE') RETURNING id" | head -n 1)
+    [[ $(role_relation) == t ]]
+    sql sairo_operator_runtime isolated-operator -c \
+        "DELETE FROM public.customer_demand_condition WHERE id = $probe_condition" >/dev/null
+    [[ $(role_relation) == f ]]
+    [[ $(migrator < "$workdir/verify-v101.sql") == t ]]
+    echo "SQL_PASS V101 role relation follows member and operator runtime writes"
+    migrator < "$workdir/rollback-v101.sql"
+    [[ $(migrator -c "
+        SELECT count(*) FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'customer'
+          AND column_name = 'has_role_relation'") == 0 ]]
+    { echo 'BEGIN;'; cat "$workdir/../../src/main/resources/db/migration/V101__track_customer_role_relation.sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v101.sql") == t ]]
+    echo "ROLLBACK_PASS V101 rollback removes the column and reapplying restores verified values"
+else
+    echo "SQL_SKIP V101 is not present in this image"
+fi
+
+if [[ $(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '103'") == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v103.sql") == t ]]
+    migrator < "$workdir/rollback-v103.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_customer_office_visible_cover') IS NULL") == t ]]
+    v103_sql="$workdir/../../src/main/resources/db/migration/V103__cover_customer_office_keyword_scan.sql"
+    v103_err=$(mktemp)
+    sql sairo_member_runtime isolated-member -c \
+        "BEGIN; LOCK TABLE public.customer IN ROW EXCLUSIVE MODE; SELECT pg_sleep(8); COMMIT;" >/dev/null &
+    v103_holder=$!
+    for _ in $(seq 1 60); do
+        [[ $(migrator -c "
+            SELECT count(*) FROM pg_catalog.pg_locks l
+            WHERE l.relation = 'public.customer'::regclass AND l.mode = 'RowExclusiveLock'
+              AND l.granted AND l.pid <> pg_backend_pid()") != 0 ]] && break
+        sleep 0.5
+    done
+    if { echo 'BEGIN;'; cat "$v103_sql"; echo 'COMMIT;'; } | migrator 2>"$v103_err"; then
+        echo "V103 must stop at its lock timeout while a customer writer holds the table" >&2
+        exit 1
+    fi
+    grep -q 'lock timeout' "$v103_err"
+    wait "$v103_holder"
+    rm -f "$v103_err"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_customer_office_visible_cover') IS NULL") == t ]]
+    echo "LOCK_PASS V103 stops at its 3s lock timeout behind a customer writer and leaves no index"
+    { echo 'BEGIN;'; cat "$v103_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v103.sql") == t ]]
+    echo "ROLLBACK_PASS V103 rollback drops only the cover index and reapplying restores it"
+else
+    echo "SQL_SKIP V103 is not present in this image"
+fi
+
+if [[ $(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '104'") == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v104.sql") == t ]]
+    migrator < "$workdir/rollback-v104.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_visit_schedule_item_office_start') IS NULL
+        AND to_regclass('public.ix_contract_office_lease_end_open') IS NULL
+        AND to_regclass('public.ix_visit_request_office_open') IS NULL") == t ]]
+    v104_sql="$workdir/../../src/main/resources/db/migration/V104__index_home_visit_and_lease_scans.sql"
+    v104_err=$(mktemp)
+    sql sairo_member_runtime isolated-member -c \
+        "BEGIN; LOCK TABLE public.contract IN ROW EXCLUSIVE MODE; SELECT pg_sleep(8); COMMIT;" >/dev/null &
+    v104_holder=$!
+    for _ in $(seq 1 60); do
+        [[ $(migrator -c "
+            SELECT count(*) FROM pg_catalog.pg_locks l
+            WHERE l.relation = 'public.contract'::regclass AND l.mode = 'RowExclusiveLock'
+              AND l.granted AND l.pid <> pg_backend_pid()") != 0 ]] && break
+        sleep 0.5
+    done
+    if { echo 'BEGIN;'; cat "$v104_sql"; echo 'COMMIT;'; } | migrator 2>"$v104_err"; then
+        echo "V104 must stop at its lock timeout while a contract writer holds the table" >&2
+        exit 1
+    fi
+    grep -q 'lock timeout' "$v104_err"
+    wait "$v104_holder"
+    rm -f "$v104_err"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_visit_schedule_item_office_start') IS NULL
+        AND to_regclass('public.ix_contract_office_lease_end_open') IS NULL
+        AND to_regclass('public.ix_visit_request_office_open') IS NULL") == t ]]
+    echo "LOCK_PASS V104 stops at its 3s lock timeout behind a contract writer and leaves no index"
+    { echo 'BEGIN;'; cat "$v104_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v104.sql") == t ]]
+    echo "ROLLBACK_PASS V104 rollback drops only the home indexes and reapplying restores them"
+else
+    echo "SQL_SKIP V104 is not present in this image"
+fi
+
+if [[ $(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '105'") == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v105.sql") == t ]]
+    read -r merge_office merge_membership < <(migrator -F ' ' -c "
+        SELECT office_id, id FROM public.office_membership ORDER BY id LIMIT 1")
+    merge_customer() {
+        sql sairo_member_runtime isolated-member -c "
+            INSERT INTO public.customer (office_id, name, managing_membership_id, data_source,
+                data_purpose, retention_until)
+            VALUES ($merge_office, 'boundary merge probe', $merge_membership, 'boundary', 'boundary',
+                current_date + 30) RETURNING id" | head -n 1
+    }
+    merge_primary=$(merge_customer)
+    merge_merged=$(merge_customer)
+    merge_log=$(sql sairo_member_runtime isolated-member -c "
+        INSERT INTO public.customer_merge_log (primary_customer_id, merged_customer_id,
+            executed_by_membership_id)
+        VALUES ($merge_primary, $merge_merged, $merge_membership) RETURNING id" | head -n 1)
+    [[ $(migrator -c "SELECT office_id FROM public.customer_merge_log WHERE id = $merge_log") == "$merge_office" ]]
+    migrator -c "DELETE FROM public.customer_merge_log WHERE id = $merge_log" >/dev/null
+    echo "SQL_PASS V105 merge log office follows the primary customer for member runtime writes"
+    migrator < "$workdir/rollback-v105.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_customer_merge_log_office_primary') IS NULL
+        AND to_regclass('public.ix_contract_office_created_active') IS NULL
+        AND NOT EXISTS (
+            SELECT FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'customer_merge_log'
+              AND column_name = 'office_id')") == t ]]
+    v105_sql="$workdir/../../src/main/resources/db/migration/V105__scope_merge_log_and_contract_list_by_office.sql"
+    v105_err=$(mktemp)
+    sql sairo_member_runtime isolated-member -c \
+        "BEGIN; LOCK TABLE public.customer IN ROW EXCLUSIVE MODE; SELECT pg_sleep(8); COMMIT;" >/dev/null &
+    v105_holder=$!
+    for _ in $(seq 1 60); do
+        [[ $(migrator -c "
+            SELECT count(*) FROM pg_catalog.pg_locks l
+            WHERE l.relation = 'public.customer'::regclass AND l.mode = 'RowExclusiveLock'
+              AND l.granted AND l.pid <> pg_backend_pid()") != 0 ]] && break
+        sleep 0.5
+    done
+    if { echo 'BEGIN;'; cat "$v105_sql"; echo 'COMMIT;'; } | migrator 2>"$v105_err"; then
+        echo "V105 must stop at its lock timeout while a customer writer holds the table" >&2
+        exit 1
+    fi
+    grep -q 'lock timeout' "$v105_err"
+    wait "$v105_holder"
+    rm -f "$v105_err"
+    [[ $(migrator -c "SELECT NOT EXISTS (
+            SELECT FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'customer_merge_log'
+              AND column_name = 'office_id')") == t ]]
+    echo "LOCK_PASS V105 stops at its 3s lock timeout behind a customer writer and leaves no column"
+    { echo 'BEGIN;'; cat "$v105_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v105.sql") == t ]]
+    echo "ROLLBACK_PASS V105 rollback drops the merge log office scope and reapplying restores it"
+else
+    echo "SQL_SKIP V105 is not present in this image"
+fi
+
+if [[ $(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '106'") == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v106.sql") == t ]]
+    migrator < "$workdir/rollback-v106.sql"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_visit_schedule_item_office_start_id') IS NULL
+        AND to_regclass('public.ix_visit_coordination_id_scope') IS NULL
+        AND to_regclass('public.ix_visit_coordination_office_cancelled') IS NULL") == t ]]
+    v106_sql="$workdir/../../src/main/resources/db/migration/V106__cover_home_today_visit_count.sql"
+    v106_err=$(mktemp)
+    sql sairo_member_runtime isolated-member -c \
+        "BEGIN; LOCK TABLE public.visit_coordination IN ROW EXCLUSIVE MODE; SELECT pg_sleep(8); COMMIT;" >/dev/null &
+    v106_holder=$!
+    for _ in $(seq 1 60); do
+        [[ $(migrator -c "
+            SELECT count(*) FROM pg_catalog.pg_locks l
+            WHERE l.relation = 'public.visit_coordination'::regclass AND l.mode = 'RowExclusiveLock'
+              AND l.granted AND l.pid <> pg_backend_pid()") != 0 ]] && break
+        sleep 0.5
+    done
+    if { echo 'BEGIN;'; cat "$v106_sql"; echo 'COMMIT;'; } | migrator 2>"$v106_err"; then
+        echo "V106 must stop at its lock timeout while a visit coordination writer holds the table" >&2
+        exit 1
+    fi
+    grep -q 'lock timeout' "$v106_err"
+    wait "$v106_holder"
+    rm -f "$v106_err"
+    [[ $(migrator -c "SELECT to_regclass('public.ix_visit_schedule_item_office_start_id') IS NULL
+        AND to_regclass('public.ix_visit_coordination_id_scope') IS NULL
+        AND to_regclass('public.ix_visit_coordination_office_cancelled') IS NULL") == t ]]
+    echo "LOCK_PASS V106 stops at its 3s lock timeout behind a visit coordination writer and leaves no index"
+    { echo 'BEGIN;'; cat "$v106_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v106.sql") == t ]]
+    echo "ROLLBACK_PASS V106 rollback drops only the home visit count indexes and reapplying restores them"
+else
+    echo "SQL_SKIP V106 is not present in this image"
+fi
+
+if [[ "$v107_installed" == 1 ]]; then
+    v107_sql="$workdir/../../src/main/resources/db/migration/V107__keep_merge_role_and_coordination_status_counts.sql"
+    { echo 'BEGIN;'; cat "$v107_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v107.sql"
+    [[ $(migrator < "$workdir/verify-v107.sql") == t ]]
+    echo "ROLLBACK_PASS V107 derived data rebuilt from the original rows and runtime grants restored"
+else
+    echo "SQL_SKIP V107 is not present in this image"
+fi
+
+if [[ "$v109_installed" == 1 ]]; then
+    v109_sql="$workdir/../../src/main/resources/db/migration/V109__cover_exact_property_search_and_customer_preview.sql"
+    { echo 'BEGIN;'; cat "$v109_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v109.sql"
+    [[ $(migrator < "$workdir/verify-v109.sql") == t ]]
+    echo "ROLLBACK_PASS V109 property rows and preview index rebuilt with runtime grants"
+fi
+
+if [[ "$v110_installed" == 1 ]]; then
+    v110_sql="$workdir/../../src/main/resources/db/migration/V110__project_customer_one_digit_exact_search.sql"
+    { echo 'BEGIN;'; cat "$v110_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v110.sql"
+    [[ $(migrator < "$workdir/verify-v110.sql") == t ]]
+    echo "ROLLBACK_PASS V110 고객 검색 자료 재구성과 권한 복구"
+fi
+
+if [[ "$v111_installed" == 1 ]]; then
+    v111_sql="$workdir/../../src/main/resources/db/migration/V111__index_customer_secondary_contact_match.sql"
+    { echo 'BEGIN;'; cat "$v111_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v111.sql") == t ]]
+    echo "ROLLBACK_PASS V111 고객 보조 연락처 색인 재구성"
+fi
+if [[ "$v112_installed" == 1 ]]; then
+    v112_sql="$workdir/../../src/main/resources/db/migration/V112__separate_customer_exact_merge_members.sql"
+    { echo 'BEGIN;'; cat "$v112_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v112.sql") == t ]]
+    echo "ROLLBACK_PASS V112 고객 병합 검색 표식과 색인 재구성"
+fi
+if [[ "$v113_installed" == 1 ]]; then
+    v113_sql="$workdir/../../src/main/resources/db/migration/V113__count_active_properties_by_office.sql"
+    { echo 'BEGIN;'; cat "$v113_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v113.sql"
+    [[ $(migrator < "$workdir/verify-v113.sql") == t ]]
+    echo "ROLLBACK_PASS V113 활성 매물 건수 재구성과 조회 권한 복구"
+fi
+
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
         -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_restore -U boundary_admin "$@"
@@ -266,4 +565,22 @@ SELECT (SELECT string_agg(version, ',' ORDER BY installed_rank) FROM public.flyw
        (SELECT status FROM public.platform_announcement WHERE title = 'boundary scheduler announcement')"
 [[ $(restore_sql -c "$restore_inventory") == "$(migrator -c "$restore_inventory")" ]]
 [[ $(restore_sql < "$workdir/verify-split.sql") == t ]]
+if [[ "$v107_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v107.sql") == t ]]
+fi
+if [[ "$v109_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v109.sql") == t ]]
+fi
+if [[ "$v110_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v110.sql") == t ]]
+fi
+if [[ "$v111_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v111.sql") == t ]]
+fi
+if [[ "$v112_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v112.sql") == t ]]
+fi
+if [[ "$v113_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v113.sql") == t ]]
+fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

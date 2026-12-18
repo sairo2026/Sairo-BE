@@ -1,7 +1,7 @@
 name: sairo-db-boundary-smoke
 
 x-api: &api
-  image: ${SAIRO_DB_SMOKE_IMAGE:-sairo-be:ci}
+  image: ${SAIRO_DB_SMOKE_RUNTIME_IMAGE:-sairo-be:ci}
   pull_policy: never
   networks: [isolated]
   environment: &app-env
