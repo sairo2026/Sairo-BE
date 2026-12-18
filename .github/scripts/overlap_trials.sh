@@ -222,6 +222,11 @@ finish_v115_backfill() {
   [[ "$status" == t ]]
 }
 
+build_v116_name_index() {
+  local database="$1"
+  psql -X -v ON_ERROR_STOP=1 -d "$database" -c '\timing on' -f "$HEAD_DIR/deploy/db-runtime/build-v116.sql"
+}
+
 prepare_candidate_template() {
   local database=sairo_candidate_template
   psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE $database TEMPLATE sairo" || return 1
@@ -233,6 +238,10 @@ prepare_candidate_template() {
       bash deploy/scripts/run-ci-gradle.sh bootRun --no-daemon --args='--spring.profiles.active=migrate'
   ) || return 1
   finish_v115_backfill "$database" || return 1
+  if [[ -f "$HEAD_DIR/src/main/resources/db/migration/V116__index_customer_exact_visible_names.sql" ]]; then
+    build_v116_name_index "$database" || return 1
+    psql -X -v ON_ERROR_STOP=1 -d "$database" -f "$HEAD_DIR/deploy/db-runtime/verify-v116.sql" || return 1
+  fi
   if [[ "${VACUUM_TEMPLATE:-true}" == true ]]; then
     psql -X -v ON_ERROR_STOP=1 -d "$database" -c 'VACUUM (ANALYZE)' || return 1
   fi
@@ -317,7 +326,8 @@ probe_new_migrations() {
       stage_start="$(date +%s%3N)"
       {
         printf '\\timing on\n'
-        if [[ "$migration" == V115__index_customer_exact_phone_pairs.sql ]]; then
+        if [[ "$migration" == V115__index_customer_exact_phone_pairs.sql ||
+              "$migration" == V116__index_customer_exact_visible_names.sql ]]; then
           printf "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';\n"
         fi
         cat "$head_dir/$migration"
@@ -328,6 +338,11 @@ probe_new_migrations() {
         stage_start="$(date +%s%3N)"
         finish_v115_backfill sairo_migration_probe || exit 1
         printf 'V115-backfill-and-verification,%s,%s\n' "$stage_start" "$(( $(date +%s%3N) - stage_start ))" >> "$sample_dir/stages.csv"
+      elif [[ "$migration" == V116__index_customer_exact_visible_names.sql ]]; then
+        printf '적용 V116 운영 동시 색인 구축\n'
+        stage_start="$(date +%s%3N)"
+        build_v116_name_index sairo_migration_probe || exit 1
+        printf 'V116-concurrent-index-build,%s,%s\n' "$stage_start" "$(( $(date +%s%3N) - stage_start ))" >> "$sample_dir/stages.csv"
       fi
     done
   ) > "$RUNNER_TEMP/migration-probe.log" 2>&1; then
