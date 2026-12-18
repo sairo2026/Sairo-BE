@@ -274,8 +274,8 @@ prepare_candidate_template() {
         SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/$database?options=-c%20statement_timeout=20000" \
         ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish'
     ) || return 1
-    write_seed_counts "$database" > "$PUBLISH/candidate-seed-counts.csv" || return 1
-    cmp "$PUBLISH/candidate-seed-counts.csv" "$PUBLISH/seed-counts.csv" || return 1
+    write_seed_counts "$database" > "$PUBLISH/candidate-seed-initial-counts.csv" || return 1
+    cmp "$PUBLISH/candidate-seed-initial-counts.csv" "$PUBLISH/seed-counts.csv" || return 1
   else
     psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE $database TEMPLATE sairo" || return 1
   fi
@@ -296,6 +296,8 @@ prepare_candidate_template() {
   if [[ "${VACUUM_TEMPLATE:-true}" == true ]]; then
     psql -X -v ON_ERROR_STOP=1 -d "$database" -c 'VACUUM (ANALYZE)' || return 1
   fi
+  write_seed_counts "$database" > "$PUBLISH/candidate-seed-counts.csv" || return 1
+  cmp "$PUBLISH/candidate-seed-counts.csv" "$PUBLISH/seed-counts.csv" || return 1
 }
 
 probe_new_migrations() {
