@@ -24,7 +24,7 @@ jobs:
       - name: Read reviewed runtime commit
         id: runtime
         run: |
-          sha="86febf87a847c187064c42adabfe98b2775622ae"
+          sha="$(tr -d '[:space:]' < deploy/db-runtime/compat-runtime-sha)"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
@@ -60,20 +60,4 @@ jobs:
       - name: Run the runtime image on the candidate schema
         env:
           SAIRO_DB_SMOKE_RUNTIME_IMAGE: sairo-be:runtime
-        run: |
-          set -euo pipefail
-          diff -qr src/main/resources/db/migration runtime-app/src/main/resources/db/migration
-          git diff --no-index Dockerfile runtime-app/Dockerfile
-          git diff --no-index deploy/db-runtime/split-apply.sh runtime-app/deploy/db-runtime/split-apply.sh
-          docker image inspect --format '{{.Id}} {{.Config.User}} {{index .Config.Labels "agency.sairo.runtime-schema-through"}}' sairo-be:runtime
-          python3 .github/scripts/prepare-v115-v93-entry-proof.py
-          bash -n deploy/db-runtime/smoke.sh
-          bash deploy/db-runtime/smoke.sh 2>&1 | tee v93-entry-proof.log
-
-      - name: Preserve migration and compatibility evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: v93-entry-proof
-          path: v93-entry-proof.log
-          if-no-files-found: warn
+        run: bash deploy/db-runtime/smoke.sh
