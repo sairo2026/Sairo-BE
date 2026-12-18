@@ -20,12 +20,14 @@ public record KeywordPageProbe(long total, List<Long> ids) {
         .singleValue();
   }
 
-  public static void limitExactCount(JdbcClient jdbcClient) {
+  public static void prepareExactCount(JdbcClient jdbcClient) {
     jdbcClient
-        .sql("SELECT set_config('statement_timeout', :timeout, true)")
+        .sql(
+            "SELECT set_config('plan_cache_mode', 'force_custom_plan', true),"
+                + " set_config('statement_timeout', :timeout, true)")
         .param("timeout", EXACT_COUNT_TIMEOUT_MILLIS + "ms")
-        .query()
-        .singleValue();
+        .query((rs, rowNumber) -> rs.getString(2))
+        .single();
   }
 
   /**

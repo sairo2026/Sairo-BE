@@ -221,8 +221,8 @@ public class PropertyReadRepository {
     KeywordPageProbe.useCustomPlans(jdbcClient);
   }
 
-  public void limitExactCount() {
-    KeywordPageProbe.limitExactCount(jdbcClient);
+  public void prepareExactCount() {
+    KeywordPageProbe.prepareExactCount(jdbcClient);
   }
 
   public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
