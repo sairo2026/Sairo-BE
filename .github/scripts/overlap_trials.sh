@@ -2,7 +2,16 @@
 set -uo pipefail
 
 focused_candidate=false
-if [[ "$TRIAL_ORDER" == focus-b ]]; then
+cold_diagnostic=false
+if [[ "$TRIAL_ORDER" == cold-b ]]; then
+  if [[ "$DIAGNOSTICS" != true || "$ENFORCE_OVERLAP_SLO" != true ]]; then
+    printf '냉기 원인 시험에는 단계 계측 및 기준 강제가 필요합니다.\n' >&2
+    exit 1
+  fi
+  focused_candidate=true
+  cold_diagnostic=true
+  ORDER=(b)
+elif [[ "$TRIAL_ORDER" == focus-b ]]; then
   if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true ]]; then
     printf '후보 집중 시험은 비계측, 서비스 기준 강제 설정이 필요합니다.\n' >&2
     exit 1
@@ -98,7 +107,7 @@ if [[ "$PERF_ENFORCE" == true ]]; then
   export PERF_HIKARI_MIN_IDLE=5
 fi
 unset PERF_COLD_RESET_SCRIPT
-if [[ "$PERF_ENFORCE" == "true" && "$DIAGNOSTICS" == "false" &&
+if [[ "$PERF_ENFORCE" == "true" && ( "$DIAGNOSTICS" == "false" || "$cold_diagnostic" == "true" ) &&
       "$PRODUCTION_DB_SETTINGS" == "rds-20261217" && "$CPU_CAP_PERCENT" == "200" ]]; then
   export PERF_COLD_RESET_SCRIPT="$HEAD_DIR/.github/scripts/cold_overlap_database.sh"
 fi
@@ -148,6 +157,10 @@ fi
   printf 'import_rows|%s\n' "$IMPORT_ROWS"
   printf 'preview_offices|%s\n' "$PERF_MIXED_PREVIEW_OFFICES"
 } > "$PUBLISH/trial-configuration.txt"
+if [[ "$cold_diagnostic" == true ]]; then
+  printf '단일 후보 단계 계측 진단\n' >> "$PUBLISH/environment.txt"
+fi
+
 export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo?options=-c%20statement_timeout=20000'
 export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
 
@@ -475,6 +488,9 @@ SQL
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     psql -X -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pageinspect' > /dev/null
     (
+      if [[ -n "${PERF_COLD_RESET_SCRIPT:-}" ]]; then
+        while [[ ! -s "$result/pgss-pre-import.csv" ]]; do sleep 1; done
+      fi
       while true; do
         psql -X -At -F, -d "sairo_trial_${index}" -c "
           SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint,
@@ -530,6 +546,11 @@ SQL
   fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
+    if [[ -s "$result/profile.jfr" ]]; then
+      jfr print --json --events agency.sairo.ExactCountStages,agency.sairo.JdbcTrace         "$result/profile.jfr" > "$result/request-stages.json" || status=1
+    else
+      status=1
+    fi
     stages="$result/mixed-import-stages.csv"
     if [[ ! -s "$stages" ]]; then
       stages="$result/mixed-import-partial-stages.csv"

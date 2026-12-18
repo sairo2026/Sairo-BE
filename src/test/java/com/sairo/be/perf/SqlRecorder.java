@@ -61,6 +61,30 @@ public final class SqlRecorder {
 
   private SqlRecorder() {}
 
+  @jdk.jfr.Name("agency.sairo.JdbcTrace")
+  @jdk.jfr.StackTrace(false)
+  static final class JdbcTrace extends jdk.jfr.Event {
+    String traceId;
+    String operation;
+
+    @jdk.jfr.Timespan(jdk.jfr.Timespan.NANOSECONDS)
+    long elapsed;
+  }
+
+  static void recordTrace(String operation, long nanos) {
+    if (nanos < 20_000_000) {
+      return;
+    }
+    String traceId = org.slf4j.MDC.get(com.sairo.be.global.error.TraceIds.MDC_KEY);
+    if (traceId != null) {
+      var event = new JdbcTrace();
+      event.traceId = traceId;
+      event.operation = operation;
+      event.elapsed = nanos;
+      event.commit();
+    }
+  }
+
   static final class Timing {
     private final LongAdder calls = new LongAdder();
     private final LongAdder totalNanos = new LongAdder();
@@ -117,6 +141,7 @@ public final class SqlRecorder {
     MixedTiming timing = mixedTiming;
     if (timing != null) {
       timing.statementExecute.record(nanos);
+      recordTrace("execute", nanos);
     }
     Scenario scenario = current;
     if (scenario == null || sql == null) {
