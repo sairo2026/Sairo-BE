@@ -4,6 +4,8 @@ set -euo pipefail
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 project="sairo-db-smoke-$(date +%s)-$$"
 compose=(docker --context default compose -p "$project" -f "$workdir/compose.smoke.yml")
+runtime_bundle=$(mktemp -d)
+image_container=""
 
 cleanup() {
     local result=$?
@@ -12,6 +14,10 @@ cleanup() {
         "${compose[@]}" ps -a >&2 || true
         "${compose[@]}" logs --tail 50 member operator router >&2 || true
     fi
+    if [[ -n $image_container ]]; then
+        docker --context default rm "$image_container" >/dev/null || result=1
+    fi
+    rm -rf -- "$runtime_bundle"
     "${compose[@]}" down --volumes --remove-orphans >&2 || result=1
     exit "$result"
 }
@@ -36,8 +42,20 @@ apply_split_grants() (
     export -f psql
     PGHOST=127.0.0.1 PGDATABASE=boundary_test PGSSLMODE=disable SAIRO_PSQL=local \
         SAIRO_DB_MIGRATOR_USER=boundary_migrator SAIRO_DB_MIGRATOR_PASSWORD=isolated-migrator \
-        bash "$workdir/split-apply.sh" apply
+        bash "$runtime_bundle/split-apply.sh" apply
 )
+
+image_container=$(docker --context default create --network none "${SAIRO_DB_SMOKE_IMAGE:-sairo-be:ci}")
+docker --context default cp "$image_container:/app/runtime-grants/." "$runtime_bundle"
+shopt -s nullglob
+for source in "$workdir"/split-apply.sh "$workdir"/mark-split.sql \
+    "$workdir"/{apply,backfill,build,reconcile,verify}-*.sql; do
+    cmp "$source" "$runtime_bundle/${source##*/}"
+done
+shopt -u nullglob
+docker --context default rm "$image_container" >/dev/null
+image_container=""
+echo "RUNTIME_BUNDLE_PASS packaged split-apply scripts match the reviewed sources"
 
 "${compose[@]}" up -d --wait db redis
 sql boundary_admin isolated-admin < "$workdir/revoke-public.sql"
