@@ -103,8 +103,11 @@ RULE
     echo "${PGPASSWORD:-}" >> "${STUB_DIR}/psql-passwords"
     if grep -qx "SELECT COALESCE(max(version::int), 0) FROM public.flyway_schema_history" "${STUB_DIR}/psql-last-input"; then
       cat "${STUB_DIR}/flyway-version" 2>/dev/null || echo 63
+    elif grep -q "to_regclass('public.customer_exact_phone_pair')" "${STUB_DIR}/psql-last-input"; then
+      if [ -f "${STUB_DIR}/v115-pending" ]; then echo t; else echo f; fi
     elif [ -f "${STUB_DIR}/db-check-fail-${PGUSER:-}" ]; then echo f
-    elif [ -f "${STUB_DIR}/migrated" ] && [ -f "${STUB_DIR}/db-check-fail-after-migrate" ] && [ ! -f "${STUB_DIR}/reviewed-grants-applied" ]; then echo f
+    elif grep -q 'sairo-split-grants-through' "${STUB_DIR}/psql-last-input" &&
+        [ -f "${STUB_DIR}/migrated" ] && [ -f "${STUB_DIR}/db-check-fail-after-migrate" ] && [ ! -f "${STUB_DIR}/reviewed-grants-applied" ]; then echo f
     else echo t; fi ;;
   *"run --rm migrate"*|*"run --rm -e SPRING_FLYWAY_INIT_SQLS="*" migrate"*)
     touch "${STUB_DIR}/migrated"
@@ -2425,6 +2428,34 @@ class DeployScriptTests(unittest.TestCase):
         self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api-ops"))
         self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
         self.assertEqual(self.read("minimum-runtime-schema"), "115")
+
+    def test_v115_split_migration_resumes_pending_grants_before_any_slot_changes(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("115\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("115\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("115\n", encoding="utf-8")
+        (self.stub / "migrated").touch()
+        (self.stub / "db-check-fail-after-migrate").touch()
+        (self.stub / "reviewed-grant-bundle").touch()
+
+        blocked = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(blocked.returncode, 1, blocked.stderr)
+        self.assertIn("no resumable V115 transition", blocked.stderr)
+        self.assertEqual(self.started(), [])
+        self.assertFalse((self.stub / "reviewed-grants-applied").is_file())
+
+        (self.stub / "v115-pending").touch()
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("resuming the reviewed V115 data and grants", result.stdout)
+        log = self.docker_log()
+        self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api-ops"))
+        self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
 
     def test_v69_image_can_be_redeployed_once_the_database_is_at_v69(self):
         self.prepare_split_nginx(port="8080")
