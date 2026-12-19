@@ -30,6 +30,14 @@ case "$phase" in
       echo '## cgroup CPU 스로틀'
       cat /sys/fs/cgroup/sairoperf.slice/cpu.stat 2>/dev/null || true
     } >"$out/runner-info.txt" 2>&1
+    root_fs="$(findmnt -n -o FSTYPE -T "$(docker info --format '{{.DockerRootDir}}')")"
+    pg_mounts="$(docker inspect pgcontainer --format '{{len .Mounts}}')"
+    pg_tmpfs="$(docker inspect pgcontainer --format '{{len .HostConfig.Tmpfs}}')"
+    if [[ "$root_fs" == tmpfs || "$pg_tmpfs" != 0 ]]; then
+      echo "PG_ON_TMPFS=true root_fs=${root_fs} tmpfs_mounts=${pg_tmpfs}" >>"$out/runner-info.txt"
+    else
+      echo "PG_ON_TMPFS=false root_fs=${root_fs} volume_mounts=${pg_mounts}" >>"$out/runner-info.txt"
+    fi
 
     {
       echo '## PostgreSQL 로케일과 한글 트라이그램'
