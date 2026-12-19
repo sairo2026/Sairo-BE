@@ -291,6 +291,10 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
+      - name: Prepare Gradle dependencies before measurement
+        continue-on-error: true
+        run: bash .github/scripts/prepare_gradle_dependencies.sh
+
       - name: Start isolated PostgreSQL and Redis
         run: |
           test "$(docker info --format '{{.CgroupDriver}}')" = systemd

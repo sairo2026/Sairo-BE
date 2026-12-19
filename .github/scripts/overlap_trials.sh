@@ -235,8 +235,9 @@ for base_attempt in 1 2 3 4 5 6; do
     printf '기반 소스 의존성 해석이 여섯 번 모두 실패했습니다.\n' >&2
     break
   fi
-  printf '기반 소스 의존성 해석 %s번째 시도가 실패했습니다. %s초 뒤 다시 시도합니다.\n' "$base_attempt" "$((base_attempt * 90))" >&2
-  sleep "$((base_attempt * 90))"
+  base_wait="$((base_attempt * 90 + RANDOM % 31))"
+  printf '기반 소스 의존성 해석 %s번째 시도가 실패했습니다. %s초 뒤 다시 시도합니다.\n' "$base_attempt" "$base_wait" >&2
+  sleep "$base_wait"
 done
 [[ "$base_resolved" == true ]] || exit 1
 
@@ -793,7 +794,11 @@ SQL
   sampler=$!
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   code=0
-  (cd "$dir" && ./gradlew perfTest --no-daemon \
+  jvm_log_options=""
+  if [[ "$TRIAL_ORDER" == probe-plan-b ]]; then
+    jvm_log_options="-Xlog:gc*,safepoint:file=$result/jvm-gc-%p.log:time,uptime,level,tags"
+  fi
+  (cd "$dir" && JAVA_TOOL_OPTIONS="$jvm_log_options" ./gradlew perfTest --no-daemon \
     --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.mixedActiveUsers' \
     --tests '*ScalePerformanceTest.finish') || code=$?
   kill "$sampler" 2>/dev/null || true
