@@ -364,4 +364,112 @@ class CountJobIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(body.get("status").asString()).isEqualTo("SUCCEEDED");
     assertThat(body.get("totalElements").asLong()).isEqualTo(7);
   }
+
+  private int visibleMarkers(String marker) {
+    Integer count =
+        jdbcTemplate.queryForObject(
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name = ?",
+            Integer.class,
+            marker);
+    return count == null ? 0 : count;
+  }
+
+  @Test
+  void 표지가_보이지만_질의_시작_전인_트랜잭션에_온_취소도_질의가_시작되면_중단된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    CountJobView view =
+        jobs.start(
+            principalOf(office),
+            CountJobKind.CUSTOMER,
+            "질의 시작 전 취소 시험",
+            (who, marker, timeout) ->
+                jdbcTemplate.execute(
+                    (java.sql.Connection connection) -> {
+                      try (var statement = connection.createStatement()) {
+                        connection.setAutoCommit(false);
+                        statement.execute("SET LOCAL application_name = '" + marker + "'");
+                        statement.execute("SELECT 1");
+                        Thread.sleep(3_000);
+                        statement.execute("SELECT pg_sleep(40)");
+                        return 1L;
+                      } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return 0L;
+                      } finally {
+                        connection.rollback();
+                        connection.setAutoCommit(true);
+                      }
+                    }));
+    String marker = "count-job:" + view.jobId();
+    long deadline = System.currentTimeMillis() + 15_000;
+    while (visibleMarkers(marker) == 0 && System.currentTimeMillis() < deadline) {
+      Thread.sleep(50);
+    }
+    assertThat(visibleMarkers(marker)).isEqualTo(1);
+    assertThat(activeMarkers(marker)).isZero();
+    long canceledAt = System.currentTimeMillis();
+    mockMvc
+        .perform(
+            AuthFlowSupport.withCsrf(
+                delete("/api/customers/count-jobs/" + view.jobId()).cookie(cookie)))
+        .andExpect(status().isNoContent());
+    while (visibleMarkers(marker) > 0 && System.currentTimeMillis() < canceledAt + 20_000) {
+      Thread.sleep(100);
+    }
+    assertThat(visibleMarkers(marker)).isZero();
+    assertThat(System.currentTimeMillis() - canceledAt).isLessThan(20_000);
+    assertThat(poll(cookie, view.jobId()).get("status").asString()).isEqualTo("CANCELED");
+  }
+
+  @Test
+  void 표지가_보이기_전에_온_취소도_질의가_시작되면_중단된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    CountJobView view =
+        jobs.start(
+            principalOf(office),
+            CountJobKind.CUSTOMER,
+            "표지 이전 취소 시험",
+            (who, marker, timeout) -> {
+              try {
+                Thread.sleep(2_000);
+              } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return 0L;
+              }
+              return jdbcTemplate.execute(
+                  (java.sql.Connection connection) -> {
+                    try (var statement = connection.createStatement()) {
+                      statement.execute("SET application_name = '" + marker + "'");
+                      statement.execute("SELECT pg_sleep(40)");
+                      return 1L;
+                    } finally {
+                      try (var reset = connection.createStatement()) {
+                        reset.execute("RESET application_name");
+                      }
+                    }
+                  });
+            });
+    String marker = "count-job:" + view.jobId();
+    long canceledAt = System.currentTimeMillis();
+    mockMvc
+        .perform(
+            AuthFlowSupport.withCsrf(
+                delete("/api/customers/count-jobs/" + view.jobId()).cookie(cookie)))
+        .andExpect(status().isNoContent());
+    long deadline = System.currentTimeMillis() + 20_000;
+    while (activeMarkers(marker) == 0 && System.currentTimeMillis() < deadline) {
+      Thread.sleep(50);
+    }
+    long started = System.currentTimeMillis();
+    while (visibleMarkers(marker) > 0 && System.currentTimeMillis() < started + 15_000) {
+      Thread.sleep(100);
+    }
+    assertThat(visibleMarkers(marker)).isZero();
+    assertThat(System.currentTimeMillis() - canceledAt).isLessThan(30_000);
+    assertThat(poll(cookie, view.jobId()).get("status").asString()).isEqualTo("CANCELED");
+  }
 }

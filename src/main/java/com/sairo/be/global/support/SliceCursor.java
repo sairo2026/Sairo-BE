@@ -65,7 +65,7 @@ public final class SliceCursor {
       Object value;
       if ("name".equals(parts[2])) {
         String name = new String(Base64.getUrlDecoder().decode(parts[4]), StandardCharsets.UTF_8);
-        if (name.indexOf('\u0000') >= 0 || name.isEmpty()) {
+        if (name.indexOf('\u0000') >= 0) {
           throw invalid();
         }
         value = name;

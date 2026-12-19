@@ -28,7 +28,7 @@ class SliceCursorTest {
 
   @Test
   void 이름_키는_한글과_공백과_특수문자를_그대로_왕복한다() {
-    for (String name : new String[] {"가나다 라마", "a.b|c", "Ab Cd", " 앞공백", "😀 이모지"}) {
+    for (String name : new String[] {"가나다 라마", "a.b|c", "", "Ab Cd", " 앞공백", "😀 이모지"}) {
       String token = SliceCursor.encode(true, NAME, name, 5L);
       Seek.Position position = SliceCursor.decode(token, NAME);
       assertThat(position.value()).isEqualTo(name);

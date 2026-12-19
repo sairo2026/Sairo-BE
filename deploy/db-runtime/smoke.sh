@@ -801,7 +801,16 @@ if [[ "$v119_installed" == 1 ]]; then
     migrator < "$workdir/build-v119.sql"
     migrator < "$workdir/build-v119.sql"
     [[ $(migrator < "$workdir/verify-v119.sql") == t ]]
-    echo "ROLLBACK_PASS V119 실패 원복, 무효 색인 정리 및 동시 색인 재구성이 통과했습니다"
+    migrator -c "DROP INDEX public.ix_customer_office_created_active"
+    migrator -c "CREATE INDEX ix_customer_office_created_active
+        ON public.customer (office_id, created_at ASC, id DESC) WHERE deleted_at IS NULL"
+    [[ $(migrator -c "SELECT indisvalid FROM pg_index
+        WHERE indexrelid=to_regclass('public.ix_customer_office_created_active')") == t ]]
+    [[ $(migrator < "$workdir/verify-v119.sql") == f ]]
+    migrator -c "DROP INDEX public.ix_customer_office_created_active"
+    migrator < "$workdir/build-v119.sql"
+    [[ $(migrator < "$workdir/verify-v119.sql") == t ]]
+    echo "ROLLBACK_PASS V119 실패 원복, 무효 색인 정리, 정의가 다른 유효 색인 거부 및 동시 색인 재구성이 통과했습니다"
 fi
 
 restore_sql() {

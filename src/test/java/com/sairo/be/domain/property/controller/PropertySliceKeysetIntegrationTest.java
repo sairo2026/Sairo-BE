@@ -38,8 +38,14 @@ class PropertySliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
         office, categoryIdOf("APARTMENT"), manager);
   }
 
+  private static int allowedSize(int size) {
+    assertThat(size).as("slice 시험은 허용 size 25·50·100만 쓴다").isIn(25, 50, 100);
+    return size;
+  }
+
   private JsonNode slice(Cookie cookie, String sort, String keyword, int size, String extra)
       throws Exception {
+    allowedSize(size);
     String criteria =
         "{\"sort\":"
             + (sort == null ? "null" : "\"" + sort + "\"")
@@ -227,6 +233,7 @@ class PropertySliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
 
   private JsonNode sliceCriteria(Cookie cookie, String criteria, int size, String extra)
       throws Exception {
+    allowedSize(size);
     String body = "{\"criteria\":" + criteria + ",\"size\":" + size + extra + "}";
     return AuthFlowSupport.json(
         mockMvc

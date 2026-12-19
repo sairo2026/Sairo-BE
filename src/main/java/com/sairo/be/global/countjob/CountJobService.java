@@ -277,12 +277,13 @@ public class CountJobService {
       var found =
           jdbcClient
               .sql(
-                  "SELECT pg_cancel_backend(pid) FROM pg_stat_activity"
+                  "SELECT CASE WHEN state = 'active' THEN pg_cancel_backend(pid) ELSE false END"
+                      + " FROM pg_stat_activity"
                       + " WHERE application_name = :marker AND pid <> pg_backend_pid()")
               .param("marker", MARKER_PREFIX + jobId)
               .query((rs, rowNum) -> rs.getBoolean(1))
               .list();
-      return !found.isEmpty();
+      return found.stream().anyMatch(Boolean::booleanValue);
     } catch (RuntimeException failure) {
       log.warn("정확 건수 작업의 질의 취소 실패 cause={}", failure.getClass().getSimpleName());
       return true;

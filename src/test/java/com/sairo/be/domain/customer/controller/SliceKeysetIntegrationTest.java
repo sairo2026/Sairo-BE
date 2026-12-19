@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.support.SliceCursor;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
@@ -36,8 +37,14 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
         office, manager);
   }
 
+  private static int allowedSize(int size) {
+    assertThat(size).as("slice 시험은 허용 size 25·50·100만 쓴다").isIn(25, 50, 100);
+    return size;
+  }
+
   private JsonNode slice(Cookie cookie, String sort, String keyword, int size, String extra)
       throws Exception {
+    allowedSize(size);
     String criteria =
         "{\"sort\":"
             + (sort == null ? "null" : "\"" + sort + "\"")
@@ -244,7 +251,7 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     String valid = slice(cookie, null, null, 25, "").get("nextCursor").asString();
     String[] bodies = {
       "{\"criteria\":{},\"cursor\":\"x\"}",
-      "{\"criteria\":{},\"cursor\":\"" + "A".repeat(513) + "\"}",
+      "{\"criteria\":{},\"cursor\":\"" + "A".repeat(SliceCursor.MAX_LENGTH + 1) + "\"}",
       "{\"criteria\":{},\"cursor\":\"" + valid + "\",\"page\":1}",
       "{\"criteria\":{},\"cursor\":\"" + valid + "\",\"edge\":\"LAST\"}",
       "{\"criteria\":{},\"edge\":\"FIRST\"}",
@@ -289,7 +296,7 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
                 cookie,
                 sort,
                 null,
-                10,
+                25,
                 ",\"cursor\":\"" + current.get("nextCursor").asString() + "\"");
         walked.addAll(ids(current));
       }
@@ -315,6 +322,7 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
 
   private JsonNode sliceCriteria(Cookie cookie, String criteria, int size, String extra)
       throws Exception {
+    allowedSize(size);
     String body = "{\"criteria\":" + criteria + ",\"size\":" + size + extra + "}";
     return AuthFlowSupport.json(
         mockMvc
@@ -386,7 +394,7 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
           .containsExactlyElementsOf(
               expected.subList(expected.size() - ids(last).size(), expected.size()));
       assertThat(ids(last).size()).isLessThanOrEqualTo(size);
-      assertThat(tail).isPositive();
+      assertThat(ids(last)).as(label + " LAST 건수").hasSize(Math.min(tail, expected.size()));
     }
   }
 
