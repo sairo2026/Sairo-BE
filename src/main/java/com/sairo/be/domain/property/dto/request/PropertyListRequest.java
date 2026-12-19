@@ -1,6 +1,7 @@
 package com.sairo.be.domain.property.dto.request;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 
 public record PropertyListRequest(
     String keyword,
@@ -14,4 +15,13 @@ public record PropertyListRequest(
     Long managingMembershipId,
     String registrationStage,
     Boolean archived,
-    String sort) {}
+    String sort,
+    String searchScope,
+    String region,
+    String moveInType,
+    LocalDate moveInBy) {
+  @Override
+  public String toString() {
+    return "PropertyListRequest[redacted]";
+  }
+}

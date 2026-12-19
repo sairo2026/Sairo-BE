@@ -69,9 +69,11 @@ public class SystemJobRunService {
                 UPDATE system_job_run SET status = 'RUNNING', attempt_count = attempt_count + 1,
                   started_at = now(), finished_at = NULL, error_code = NULL
                 WHERE idempotency_key = :key AND status = 'FAILED'
+                  AND error_code IS DISTINCT FROM :unknownMail
                 RETURNING id
                 """)
             .param("key", idempotencyKey)
+            .param("unknownMail", ReconciliationAlertService.MAIL_OUTCOME_UNKNOWN)
             .query(Long.class)
             .list()
             .isEmpty();
@@ -102,11 +104,13 @@ public class SystemJobRunService {
         .sql(
             """
             UPDATE system_job_run SET status = 'FAILED', finished_at = now(),
-              error_code = 'STALE_RUNNING'
+              error_code = CASE WHEN job_name = :mailJob THEN :unknownMail ELSE 'STALE_RUNNING' END
             WHERE status = 'RUNNING' AND job_name IN (:jobNames) AND started_at < :before
             RETURNING id
             """)
         .param("jobNames", jobNames)
+        .param("mailJob", ReconciliationAlertService.JOB_NAME)
+        .param("unknownMail", ReconciliationAlertService.MAIL_OUTCOME_UNKNOWN)
         .param("before", java.sql.Timestamp.from(startedBefore))
         .query(Long.class)
         .list()
@@ -194,9 +198,11 @@ public class SystemJobRunService {
               status = 'RUNNING', attempt_count = system_job_run.attempt_count + 1,
               started_at = now(), finished_at = NULL, error_code = NULL
             WHERE system_job_run.status = 'FAILED'
+              AND system_job_run.error_code IS DISTINCT FROM :unknownMail
             RETURNING attempt_count
             """)
         .param("jobName", jobName)
+        .param("unknownMail", ReconciliationAlertService.MAIL_OUTCOME_UNKNOWN)
         .param("officeId", officeId)
         .param("key", key)
         .param("scheduledAt", scheduledAt == null ? null : java.sql.Timestamp.from(scheduledAt))
@@ -207,8 +213,8 @@ public class SystemJobRunService {
   private void finish(String key, String status, String errorCode) {
     jdbcClient
         .sql(
-            "UPDATE system_job_run SET status = :status, finished_at = now(), error_code ="
-                + " :errorCode WHERE idempotency_key = :key")
+            "UPDATE system_job_run SET status = :status, finished_at = clock_timestamp(),"
+                + " error_code = :errorCode WHERE idempotency_key = :key")
         .param("status", status)
         .param("errorCode", errorCode)
         .param("key", key)

@@ -4,46 +4,62 @@ import com.sairo.be.domain.legal.repository.OfficeSubprocessingConsentRepository
 import com.sairo.be.domain.legal.repository.OfficeSubprocessingConsentRepository.Event;
 import com.sairo.be.domain.legal.service.SubprocessingConsentPolicy.Requirement;
 import com.sairo.be.global.port.OfficeConsentRestriction;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-/**
- * 재위탁 필수 동의가 없는 사무소의 고객 개인정보 신규 저장·수정을 막을지 판정한다. 재위탁 동의 기능과 제한
- * 정책(RESTRICT_NEW_CUSTOMER_DATA_WRITES)이 모두 켜져 있을 때만 동작한다. 필수 동의를 철회한 사무소는 이행 기간 중에도 즉시 막는다. 시행일 이후
- * 심사 승인된 신규 사무소는 동의 전까지 막고(심사 승인 시각은 사무소 등록 심사 기록의 처리 일시이며, 승인 기록이 없으면 신규로 보지 않는다), 그 밖의 사무소는 이행 기간
- * 종료일 다음 날부터 막는다.
- */
+/** 사무소의 고객정보 신규 처리 가능 여부를 확인한다. 출시 가드가 적용되면 승인일과 유예 기간은 현재 필수 동의의 증거가 될 수 없다. */
 @Profile("!migrate")
 @Component
 public class OfficeSubprocessingRestriction implements OfficeConsentRestriction {
 
   private final OfficeSubprocessingConsentRepository repository;
   private final SubprocessingConsentPolicy policy;
+  private final AdvisoryLock advisoryLock;
   private final Clock clock;
 
   public OfficeSubprocessingRestriction(
       OfficeSubprocessingConsentRepository repository,
       SubprocessingConsentPolicy policy,
+      AdvisoryLock advisoryLock,
       Clock clock) {
     this.repository = repository;
     this.policy = policy;
+    this.advisoryLock = advisoryLock;
     this.clock = clock;
+  }
+
+  @Override
+  public void requireWriteAllowed(Long officeId, String restrictedKind) {
+    if (policy.launchGuard() && TransactionSynchronizationManager.isActualTransactionActive()) {
+      advisoryLock.lockSharedForTransaction(
+          OfficeSubprocessingConsentService.consentLockKey(
+              officeId, SubprocessingPurpose.SERVICE_INFRA));
+    }
+    OfficeConsentRestriction.super.requireWriteAllowed(officeId, restrictedKind);
   }
 
   @Override
   public boolean customerDataWriteBlocked(Long officeId) {
     if (!policy.restrictsCustomerDataWrites()) {
-      return false;
+      return policy.launchGuard();
     }
     Optional<Requirement> requirement = policy.current();
+    if (policy.launchGuard() && requirement.isEmpty()) {
+      return true;
+    }
     Optional<Event> latest = repository.latest(officeId, SubprocessingPurpose.SERVICE_INFRA.name());
     if (requirement.isPresent()
         && OfficeSubprocessingConsentService.isEffectiveConsent(latest, requirement.get())) {
       return false;
+    }
+    if (policy.launchGuard()) {
+      return true;
     }
     if (latest.isPresent() && "WITHDRAWAL".equals(latest.get().eventType())) {
       return true;

@@ -197,6 +197,33 @@ class ApproverPropertyLinkIntegrationTest extends ApproverIntegrationTestBase {
   }
 
   @Test
+  void 다른_사무소는_승인자_링크를_대체_발급할_수_없고_기존_링크는_그대로다() throws Exception {
+    Fixture f = fixture(null, 30);
+    issueApproverToken(f.cookie(), f.propertyId(), f.approvalId());
+    Long linkId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM visit_approver_property_link WHERE approval_id = ? AND revoked_at IS"
+                + " NULL",
+            Long.class,
+            f.approvalId());
+    String snapshot =
+        "SELECT string_agg(id || ':' || coalesce(revoked_at::text, '-') || ':' || expires_at::text,"
+            + " ',' ORDER BY id) FROM visit_approver_property_link WHERE approval_id = ?";
+    String before = jdbcTemplate.queryForObject(snapshot, String.class, f.approvalId());
+    String reissue = linkUrl(f) + "/reissue?expectedLinkId=" + linkId;
+
+    assertError(
+        mockMvc.perform(jsonPostAs(reissue, "", cookieOf(newStaff(OfficeMembershipRole.OWNER)))),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertThat(jdbcTemplate.queryForObject(snapshot, String.class, f.approvalId()))
+        .isEqualTo(before);
+
+    assertError(mockMvc.perform(jsonPostAs(reissue, "", f.cookie())), ErrorCode.INVALID_TRANSITION);
+    assertThat(jdbcTemplate.queryForObject(snapshot, String.class, f.approvalId()))
+        .isEqualTo(before);
+  }
+
+  @Test
   void 링크_엔드포인트는_401_403_다른_사무소_404_중개보조원_403을_지킨다() throws Exception {
     Fixture f = fixture(null, 30);
     issueApproverToken(f.cookie(), f.propertyId(), f.approvalId());

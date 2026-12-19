@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import warnings
@@ -149,12 +150,10 @@ class OcrEngineError(Exception):
 
 
 class OcrProcess:
-    def __init__(self):
-        adapter = Path(__file__).with_name("windows_ocr.ps1")
-        powershell = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    def __init__(self, command):
         self.responses = queue.Queue()
         self.process = subprocess.Popen(
-            [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(adapter), "-Server"],
+            command,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding="utf-8", errors="strict", bufsize=1)
         threading.Thread(target=self.read_responses, daemon=True).start()
@@ -189,32 +188,58 @@ class OcrProcess:
         self.process.stdout.close()
 
 
-_ocr = None
+_ocr_workers = {}
+_rapid_model_directory = None
 
 
 @atexit.register
 def close_ocr():
-    global _ocr
-    worker, _ocr = _ocr, None
-    if worker is not None:
+    while _ocr_workers:
+        _, worker = _ocr_workers.popitem()
         worker.close()
 
 
 def windows_ocr(image_path):
-    global _ocr
+    adapter = Path(__file__).with_name("windows_ocr.ps1")
+    powershell = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    return local_ocr(image_path, "windows-ko", [
+        str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(adapter), "-Server"])
+
+
+def rapid_ocr(image_path):
+    if _rapid_model_directory is None:
+        raise OcrEngineError("OCR_LOCAL_MODELS_MISSING")
+    adapter = Path(__file__).with_name("rapid_ocr.py")
+    return local_ocr(image_path, "rapid-ko", [
+        sys.executable, "-u", str(adapter), str(_rapid_model_directory)])
+
+
+def handwriting_ocr(image_path):
+    adapter = Path(__file__).with_name("rapid_ocr.py")
+    return local_ocr(image_path, "handwriting-line", [
+        sys.executable, "-u", str(adapter), str(_rapid_model_directory), "--handwriting-line"])
+
+
+def local_ocr(image_path, engine, command):
+    worker = _ocr_workers.get(engine)
     try:
-        if _ocr is None:
-            _ocr = OcrProcess()
-            startup = _ocr.read()
-            if startup == {"error": "OCR_KOREAN_LANGUAGE_MISSING"}:
-                raise OcrEngineError("OCR_KOREAN_LANGUAGE_MISSING")
+        if worker is None:
+            worker = _ocr_workers[engine] = OcrProcess(command)
+            startup = worker.read()
+            if startup.get("error") in {
+                "OCR_KOREAN_LANGUAGE_MISSING", "OCR_LOCAL_MODELS_MISSING",
+                "OCR_LOCAL_MODEL_CHECKSUM", "OCR_LOCAL_DEPENDENCIES_MISSING"
+            }:
+                raise OcrEngineError(startup["error"])
             if startup != {"ready": True}:
                 raise OcrEngineError("OCR_PROCESS_START_FAILED")
-        _ocr.process.stdin.write(json.dumps(str(image_path), ensure_ascii=False) + "\n")
-        _ocr.process.stdin.flush()
-        response = _ocr.read()
+        worker.process.stdin.write(json.dumps(str(image_path), ensure_ascii=True) + "\n")
+        worker.process.stdin.flush()
+        response = worker.read()
     except (OSError, ValueError, subprocess.SubprocessError, OcrEngineError):
-        close_ocr()
+        worker = _ocr_workers.pop(engine, None)
+        if worker is not None:
+            worker.close()
         raise
     lines = response.get("lines")
     if not isinstance(lines, list):
@@ -232,7 +257,8 @@ def image_result(image, directory, engine):
         image_path = Path(scratch_name)
         with os.fdopen(descriptor, "wb") as scratch_file:
             upright.convert("RGB").save(scratch_file, format="PNG")
-        lines = windows_ocr(image_path)
+        recognize = {"windows-ko": windows_ocr, "rapid-ko": rapid_ocr}[engine]
+        lines = recognize(image_path)
     except OcrEngineError as error:
         return image_hash, "OCR_FAILED", [*flags, error.flag], {}
     except subprocess.TimeoutExpired:
@@ -244,29 +270,35 @@ def image_result(image, directory, engine):
             image_path.unlink(missing_ok=True)
     if not lines:
         return image_hash, "UNREADABLE", flags, {}
-    content = {"engine": "windows-ko", "confidence": None,
+    content = {"engine": engine, "confidence": None,
                "image_width": upright.width, "image_height": upright.height, "lines": lines}
     if len(json.dumps(content, ensure_ascii=False)) > MAX_PAGE_CHARACTERS:
         return image_hash, "UNREADABLE", [*flags, "OUTPUT_LIMIT"], {}
     return image_hash, "REVIEW_REQUIRED", flags, content
 
 
+def render_pdf_page(path, number, output):
+    renderer = shutil.which("pdftoppm")
+    if renderer is None:
+        raise OcrEngineError("PDF_RENDERER_UNAVAILABLE")
+    renderer = Path(renderer).resolve(strict=True)
+    subprocess.run(
+        [str(renderer), "-f", str(number), "-l", str(number), "-scale-to",
+         str(OCR_MAX_DIMENSION), "-png", "-singlefile", str(path), str(output.with_suffix(""))],
+        capture_output=True, timeout=25, check=True,
+    )
+
+
 def scanned_pdf_page(path, number, directory, engine):
     if engine == "none":
         return None, "OCR_REQUIRED", [], {}
-    renderer = shutil.which("pdftoppm")
-    if renderer is None:
-        return None, "OCR_FAILED", ["PDF_RENDERER_UNAVAILABLE"], {}
-    renderer = Path(renderer).resolve(strict=True)
     output = directory / f"page-{number}.png"
     try:
-        subprocess.run(
-            [str(renderer), "-f", str(number), "-l", str(number), "-scale-to",
-             str(OCR_MAX_DIMENSION), "-png", "-singlefile", str(path), str(output.with_suffix(""))],
-            capture_output=True, timeout=25, check=True,
-        )
+        render_pdf_page(path, number, output)
         with Image.open(output) as rendered:
             return image_result(rendered, directory, engine)
+    except OcrEngineError as error:
+        return None, "OCR_FAILED", [error.flag], {}
     except (subprocess.SubprocessError, OSError, ValueError, Image.DecompressionBombError,
             Image.DecompressionBombWarning):
         return None, "OCR_FAILED", ["RASTERIZATION_FAILED"], {}
@@ -486,17 +518,25 @@ def export_review(conn, output, present=None):
         FROM source s JOIN page p ON p.document_digest=s.digest
         ORDER BY s.name,p.number
     """)
+    def items():
+        for record in records:
+            if present is not None and record["name"] not in present:
+                continue
+            item = dict(record)
+            item["flags"] = json.loads(item["flags"])
+            item["content"] = json.loads(item["content"])
+            yield item
+
+    write_review(output, items())
+
+
+def write_review(output, items):
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent,
                                          prefix=".scan-review-", delete=False) as out:
             temporary = Path(out.name)
-            for record in records:
-                if present is not None and record["name"] not in present:
-                    continue
-                item = dict(record)
-                item["flags"] = json.loads(item["flags"])
-                item["content"] = json.loads(item["content"])
+            for item in items:
                 out.write(json.dumps(item, ensure_ascii=False) + "\n")
         os.link(temporary, output)
     finally:
@@ -504,18 +544,115 @@ def export_review(conn, output, present=None):
             temporary.unlink(missing_ok=True)
 
 
+def review_line_region(conn, source, work, name, number, box):
+    return review_handwriting(conn, source, work, name, number, box)[0]
+
+
+def review_handwriting(conn, source, work, name, number, box=None, page_regions=()):
+    path = source / name
+    suffix = path.suffix.lower()
+    if Path(name).name != name or suffix not in IMAGE_TYPES | {".pdf"}:
+        raise ValueError("기존 스캔 이미지 또는 PDF 파일 이름을 지정하세요.")
+    page = conn.execute("""
+        SELECT p.document_digest FROM source s JOIN page p ON p.document_digest=s.digest
+        WHERE s.name=? AND p.number=?
+    """, (name, number)).fetchone()
+    info = path.lstat()
+    if (page is None or linked_file(info) or not stat.S_ISREG(info.st_mode)
+            or not 0 < info.st_size <= MAX_FILE_BYTES):
+        raise ValueError("현재 작업 폴더에 접수된 원본 페이지를 지정하세요.")
+    digest = page["document_digest"]
+    with tempfile.TemporaryDirectory(prefix="line-", dir=work) as temp:
+        directory = Path(temp)
+        snapshot = directory / f"source{suffix}"
+        shutil.copyfile(path, snapshot)
+        if file_digest(snapshot) != digest:
+            raise ValueError("원본이 변경되었습니다. 현재 원본을 다시 접수하세요.")
+        image_path, frame = snapshot, number - 1
+        if suffix == ".pdf":
+            image_path, frame = directory / "page.png", 0
+            render_pdf_page(snapshot, number, image_path)
+        with Image.open(image_path, formats=["JPEG", "PNG", "TIFF"]) as image:
+            image.seek(frame)
+            upright, image_hash, flags = image_review(image)
+        engine = "handwriting-line"
+        if box is None:
+            from handwriting_page import page_lines, selected_region_lines
+
+            engine = "handwriting-page"
+            flags = [*flags, "VERIFY_LAYOUT_AND_MISSING_LINES"]
+            if page_regions:
+                regions = selected_region_lines(upright, page_regions)
+                flags.append("MANUALLY_SELECTED_PAGE_REGIONS")
+            else:
+                try:
+                    found = page_lines(upright)
+                except ImportError:
+                    raise OcrEngineError("OCR_LOCAL_DEPENDENCIES_MISSING") from None
+                regions = [(bounds, region, angle, None) for bounds, region, angle in found]
+        else:
+            x, y, width, height = box
+            if (min(x, y) < 0 or min(width, height) < 1
+                    or x + width > upright.width or y + height > upright.height):
+                raise ValueError("검수 화면의 페이지 픽셀 범위 안에서 한 줄을 선택하세요.")
+            regions = [(box, upright.crop((x, y, x + width, y + height)), 0, None)]
+        items = []
+        remaining = MAX_PAGE_CHARACTERS
+        for bounds, region, angle, selected in regions or [(None, None, 0, None)]:
+            lines = []
+            if region is not None:
+                crop = directory / "line.png"
+                region.convert("RGB").save(crop)
+                lines = handwriting_ocr(crop)
+            text = lines[0].get("text") if len(lines) == 1 and isinstance(lines[0], dict) else None
+            if not isinstance(text, str) or not text.strip() or len(text) > remaining:
+                text = None
+            else:
+                remaining -= len(text)
+            content = {"engine": engine, "image_width": upright.width,
+                       "image_height": upright.height, "box": bounds, "text": text}
+            if box is None:
+                content["deskew_degrees"] = angle
+            if selected is not None:
+                content["selected_region"] = list(selected)
+            items.append({"name": name, "document_digest": digest, "number": number,
+                          "content_hash": image_hash, "state": "REVIEW_REQUIRED" if text else "UNREADABLE",
+                          "flags": flags, "content": content})
+        return items
+
+
 def main():
+    global _rapid_model_directory
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True, help="사용자가 선택한 한 사무소의 스캔 폴더")
     parser.add_argument("--work", type=Path, required=True, help="접근 제한된 별도 기존 작업 폴더")
-    parser.add_argument("--ocr", choices=("none", "windows-ko"), default="none")
+    parser.add_argument("--ocr", choices=("none", "windows-ko", "rapid-ko"), default="none")
+    parser.add_argument("--rapid-model-dir", type=Path, help="검증된 RapidOCR 모델을 보관한 로컬 폴더")
     parser.add_argument("--expected-numbered-images", type=int, choices=range(1, MAX_PAGE_COUNT + 1),
-                        metavar="1–1000")
+                        metavar="1-1000")
     parser.add_argument("--watch-seconds", type=int, default=0, help="유한 시간 동안 로컬 폴더 확인")
     parser.add_argument("--retry-failed", action="store_true", help="실패 문서와 OCR 실패 페이지만 다시 처리")
     parser.add_argument("--write-review", metavar="FILE.jsonl",
                         help="작업 폴더에 새 원문 검수 파일 작성")
+    handwriting = parser.add_mutually_exclusive_group()
+    handwriting.add_argument("--line-region", nargs=6, metavar=("FILE", "PAGE", "X", "Y", "WIDTH", "HEIGHT"),
+                             help="접수된 원본의 검수 좌표(이미지 최대 2400px, PDF 긴 변 2400px)로 선택한 한 줄을 별도 기록")
+    handwriting.add_argument("--handwriting-page", nargs=2, metavar=("FILE", "PAGE"),
+                             help="한 열로 작성된 수기 페이지에서 줄 후보를 찾아 원문 대조용으로 기록")
+    parser.add_argument("--page-region", action="append", type=int, nargs=4, default=[],
+                        metavar=("X", "Y", "WIDTH", "HEIGHT"),
+                        help="수기 페이지에서 줄 후보를 찾을 열·구역을 검수 좌표로 지정. 반복해서 지정할 수 있습니다.")
     args = parser.parse_args()
+    if args.page_region and not args.handwriting_page:
+        parser.error("--page-region에는 --handwriting-page가 필요합니다.")
+    handwriting_request = args.line_region or args.handwriting_page
+    if handwriting_request and (not args.write_review or args.watch_seconds or args.retry_failed
+                                or args.expected_numbered_images or args.ocr != "none"):
+        parser.error("영역 재인식에는 새 --write-review가 필요하며 일반 접수 옵션과 함께 쓸 수 없습니다.")
+    if args.ocr == "rapid-ko" or handwriting_request:
+        if args.rapid_model_dir is None or not args.rapid_model_dir.is_dir():
+            parser.error("RapidOCR에는 기존 --rapid-model-dir이 필요합니다.")
+        _rapid_model_directory = args.rapid_model_dir.resolve(strict=True)
     if not 0 <= args.watch_seconds <= 3600:
         parser.error("감시 시간은 0~3600초여야 합니다.")
     source, work = args.source.resolve(strict=True), args.work.resolve(strict=True)
@@ -543,6 +680,25 @@ def main():
             parser.error("기존 작업 DB는 다른 원본 폴더에 속합니다.")
         with conn:
             conn.execute("INSERT OR IGNORE INTO intake_scope VALUES (?)", (os.path.normcase(str(source)),))
+        if handwriting_request:
+            name, page, *coordinates = handwriting_request
+            try:
+                box = [int(value) for value in coordinates] if coordinates else None
+                items = review_handwriting(
+                    conn, source, work, name, int(page), box, args.page_region)
+            except ValueError as error:
+                parser.error(str(error))
+            except OcrEngineError as error:
+                parser.error(error.flag)
+            except ImportError:
+                parser.error("OCR_LOCAL_DEPENDENCIES_MISSING")
+            except (OSError, EOFError, subprocess.SubprocessError,
+                    Image.DecompressionBombError, Image.DecompressionBombWarning):
+                parser.error("영역 재인식에 필요한 로컬 원본 또는 작업 파일을 열 수 없습니다.")
+            write_review(review, items)
+            print(json.dumps({"line_review": items[0]["state"]} if box is not None
+                             else {"handwriting_page_review": dict(Counter(item["state"] for item in items))}))
+            return
         expires = time.monotonic() + args.watch_seconds
         retry_failed = args.retry_failed
         while True:

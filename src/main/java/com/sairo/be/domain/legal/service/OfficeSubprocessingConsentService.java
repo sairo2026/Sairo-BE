@@ -16,6 +16,7 @@ import com.sairo.be.domain.property.service.ManagingMemberDirectory;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -193,7 +194,11 @@ public class OfficeSubprocessingConsentService {
   static boolean isEffectiveConsent(Event latest, Requirement requirement) {
     return "CONSENT".equals(latest.eventType())
         && SubprocessingConsentCopy.VERSION.equals(latest.copyVersion())
-        && requirement.matches(latest.noticeVersion(), latest.providerListVersion());
+        && requirement.matches(latest.noticeVersion(), latest.providerListVersion())
+        && requirement.notice().sha256().equals(latest.noticeSha256())
+        && requirement.providerList().sha256().equals(latest.providerListSha256())
+        && SubprocessingConsentCopy.labelSha256(SubprocessingPurpose.valueOf(latest.purposeCode()))
+            .equals(latest.copySha256());
   }
 
   private Status buildStatus(StaffPrincipal principal) {
@@ -228,6 +233,7 @@ public class OfficeSubprocessingConsentService {
               event.map(e -> TimeRules.toDisplayOffset(e.recordedAt())).orElse(null),
               owner ? event.map(e -> nameOf(e.recordedByMembershipId())).orElse(null) : null));
     }
+    boolean restricted = restriction.customerDataWriteBlocked(principal.officeId());
     return new Status(
         policy.enabled(),
         requirement.isPresent(),
@@ -238,12 +244,13 @@ public class OfficeSubprocessingConsentService {
             .map(end -> !TimeRules.displayDate(clock.instant()).isAfter(end))
             .orElse(false),
         policy.postGracePolicy(),
-        restriction.customerDataWriteBlocked(principal.officeId()),
+        restricted,
         policy.effectiveOn().orElse(null),
         owner,
         requirement.map(OfficeSubprocessingConsentService::currentOf).orElse(null),
         new Copy(SubprocessingConsentCopy.VERSION, SubprocessingConsentCopy.STATUS),
-        purposes);
+        purposes,
+        restricted ? OfficeConsentRestriction.ALLOWED_TASKS : List.of());
   }
 
   private static String stateOf(Optional<Event> event, Optional<Requirement> requirement) {
@@ -282,9 +289,13 @@ public class OfficeSubprocessingConsentService {
   private void lock(Long officeId) {
     List<String> keys = new ArrayList<>();
     for (SubprocessingPurpose purpose : SubprocessingPurpose.values()) {
-      keys.add("privacy:subprocessing-consent:" + officeId + ":" + purpose.name());
+      keys.add(consentLockKey(officeId, purpose));
     }
     advisoryLock.lockAllForTransaction(keys);
+  }
+
+  static String consentLockKey(Long officeId, SubprocessingPurpose purpose) {
+    return "privacy:subprocessing-consent:" + officeId + ":" + purpose.name();
   }
 
   private static void requireOwner(StaffPrincipal principal) {

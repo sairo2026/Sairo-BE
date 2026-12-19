@@ -4,22 +4,34 @@ import com.sairo.be.domain.customer.dto.response.CustomerAssistantViewResponse;
 import com.sairo.be.domain.customer.dto.response.CustomerCreateResponse;
 import com.sairo.be.domain.customer.dto.response.CustomerDetailResponse;
 import com.sairo.be.domain.customer.dto.response.CustomerListItemResponse;
+import com.sairo.be.domain.customer.dto.response.CustomerListSliceResponse;
 import com.sairo.be.domain.customer.dto.response.DuplicateCustomerCheckResponse;
 import com.sairo.be.domain.customer.service.CustomerCommandService;
+import com.sairo.be.domain.customer.service.CustomerCountService;
 import com.sairo.be.domain.customer.service.CustomerQueryService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
+import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
+import com.sairo.be.global.support.TimeRules;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
+import java.time.OffsetDateTime;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -42,11 +54,15 @@ public class CustomerController {
 
   private final CustomerQueryService queryService;
   private final CustomerCommandService commandService;
+  private final CustomerCountService countService;
 
   public CustomerController(
-      CustomerQueryService queryService, CustomerCommandService commandService) {
+      CustomerQueryService queryService,
+      CustomerCommandService commandService,
+      CustomerCountService countService) {
     this.queryService = queryService;
     this.commandService = commandService;
+    this.countService = countService;
   }
 
   @Operation(
@@ -67,6 +83,97 @@ public class CustomerController {
     return queryService.list(principal, keyword, role, archived, sort, PageQuery.of(page, size));
   }
 
+  public record SearchCriteria(String keyword, String role, Boolean archived, String sort) {
+    @Override
+    public String toString() {
+      return "SearchCriteria[redacted]";
+    }
+  }
+
+  @Schema(name = "CustomerPrivateSearchRequest")
+  public record SearchRequest(@NotNull SearchCriteria criteria, Integer page, Integer size) {}
+
+  @Operation(summary = "고객 목록 검색", description = "기존 목록과 같은 필터와 정렬을 요청 본문으로 받는다.")
+  @PostMapping("/search")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ResponseEntity<PageResponse<CustomerListItemResponse>> search(
+      @Valid @RequestBody SearchRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    SearchCriteria criteria = request.criteria();
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(
+            queryService.list(
+                principal,
+                criteria.keyword(),
+                criteria.role(),
+                criteria.archived(),
+                criteria.sort(),
+                PageQuery.of(request.page(), request.size())));
+  }
+
+  public record CustomerCountResponse(
+      @Schema(description = "일치 건수. capped이면 limit과 같고 실제 일치 건수는 이보다 많다.") long totalElements,
+      @Schema(description = "limit을 보낸 요청에서 일치 건수가 limit을 넘었는지 여부") boolean capped,
+      @Schema(description = "이 건수를 실제로 센 시각. 같은 조건의 정확 건수를 다시 쓴 경우 처음 계산한 시각이다")
+          OffsetDateTime countedAt) {}
+
+  @Operation(summary = "요청 본문을 사용한 고객 목록과 다음 페이지 유무 조회")
+  @PostMapping("/slice")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ResponseEntity<CustomerListSliceResponse> searchSlice(
+      @Valid @RequestBody SearchRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    SearchCriteria criteria = request.criteria();
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(
+            queryService.slice(
+                principal,
+                criteria.keyword(),
+                criteria.role(),
+                criteria.archived(),
+                criteria.sort(),
+                PageQuery.of(request.page(), request.size())));
+  }
+
+  public record CountCriteria(String keyword, String role, Boolean archived) {
+    @Override
+    public String toString() {
+      return "CountCriteria[redacted]";
+    }
+  }
+
+  public record CountRequest(
+      @NotNull CountCriteria criteria,
+      @Schema(description = "검색·필터 결과를 이 수까지만 센다. 없으면 정확한 전체 건수를 센다. 검색어와 역할이 없으면 항상 정확하게 센다.")
+          @Min(1) @Max(BoundedCount.MAX_LIMIT) Integer limit) {}
+
+  @Operation(
+      summary = "요청 본문을 사용한 고객 목록 전체 건수 조회",
+      description =
+          "limit이 없으면 정확한 건수를 센다. limit이 있으면 그 수를 넘는지까지만 세어 capped로 알려 준다."
+              + " 검색·필터가 있는 정확 건수는 같은 사무소의 같은 조건을 한 번만 계산하고 결과를 최대 30초 다시 쓰며,"
+              + " 다시 쓴 결과의 countedAt은 처음 계산한 시각이다."
+              + " 사무소마다 한 번에 한 조건만 계산하며 자리가 없으면 Retry-After와 함께 429로 응답한다.")
+  @PostMapping("/count")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ResponseEntity<CustomerCountResponse> searchCount(
+      @Valid @RequestBody CountRequest request, @AuthenticationPrincipal StaffPrincipal principal) {
+    CountCriteria criteria = request.criteria();
+    BoundedCount count =
+        countService.count(
+            principal,
+            new CustomerCountService.Criteria(
+                criteria.keyword(), criteria.role(), criteria.archived()),
+            request.limit());
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(
+            new CustomerCountResponse(
+                count.total(), count.capped(), TimeRules.toDisplayOffset(count.countedAt())));
+  }
+
   @Operation(
       summary = "고객 등록",
       description =
@@ -83,7 +190,7 @@ public class CustomerController {
     return commandService.create(principal, body, idempotencyKey);
   }
 
-  @Operation(summary = "같은 이름·전화번호 고객 후보 조회")
+  @Operation(summary = "같은 이름·전화번호 고객 후보 조회", deprecated = true)
   @GetMapping("/duplicate-candidates")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public DuplicateCustomerCheckResponse duplicateCandidates(
@@ -91,6 +198,24 @@ public class CustomerController {
       @RequestParam(required = false) String phone,
       @AuthenticationPrincipal StaffPrincipal principal) {
     return queryService.duplicateCandidates(principal, name, phone);
+  }
+
+  public record DuplicateCandidatesRequest(String name, String phone) {
+    @Override
+    public String toString() {
+      return "DuplicateCandidatesRequest[redacted]";
+    }
+  }
+
+  @Operation(summary = "고객 중복 후보 조회", description = "이름과 전화번호를 본문으로 받아 같은 사무소에서 조회한다.")
+  @PostMapping("/duplicate-candidates")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ResponseEntity<DuplicateCustomerCheckResponse> duplicateCandidates(
+      @RequestBody DuplicateCandidatesRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(queryService.duplicateCandidates(principal, request.name(), request.phone()));
   }
 
   @Operation(

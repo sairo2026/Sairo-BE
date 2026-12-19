@@ -93,6 +93,12 @@ def smoke_http():
     assert status["issuedTrial"]["status"] == "ACTIVE" and not status["canApply"]
     print("HTTP_PASS owner login, quote, accept, V52 issuance, replay and readback")
 
+    catalog = router.request("GET", "/api/terms?context=SIGNUP", upstream="member")["items"]
+    tos = [item["version"] for item in catalog if item["termsCode"] == "TOS"]
+    if tos != ["1.1"]:
+        raise RuntimeError(f"signup catalog serves TOS {tos}, expected only 1.1")
+    print("HTTP_PASS signup catalog keeps TOS 1.1")
+
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["wait-member"]:

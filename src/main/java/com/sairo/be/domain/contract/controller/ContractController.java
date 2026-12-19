@@ -21,9 +21,14 @@ import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -86,6 +91,43 @@ public class ContractController {
         PageQuery.of(page, size));
   }
 
+  public record ContractSearchCriteria(
+      String contractStatus,
+      String propertyAddress,
+      String partyName,
+      Boolean includeExcluded,
+      Integer leaseEndWithinDays) {
+    @Override
+    public String toString() {
+      return "ContractSearchCriteria[redacted]";
+    }
+  }
+
+  @Schema(name = "ContractPrivateSearchRequest")
+  public record ContractSearchRequest(
+      @NotNull ContractSearchCriteria criteria, Integer page, Integer size) {}
+
+  @Operation(
+      summary = "계약 목록 검색",
+      description = "기존 목록과 같은 필터를 요청 본문으로 받아 당사자 이름과 주소가 요청 주소에 남지 않게 한다.")
+  @PostMapping("/search")
+  public ResponseEntity<PageResponse<ContractListItem>> search(
+      @Valid @RequestBody ContractSearchRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    ContractSearchCriteria criteria = request.criteria();
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(
+            queryService.list(
+                principal,
+                criteria.contractStatus(),
+                criteria.propertyAddress(),
+                criteria.partyName(),
+                criteria.includeExcluded(),
+                criteria.leaseEndWithinDays(),
+                PageQuery.of(request.page(), request.size())));
+  }
+
   @Operation(summary = "계약 상세", description = "계약·임대기간·잔금 상태와 중복 제외 여부, 현재 당사자, 첨부 서류를 돌려준다.")
   @GetMapping("/{contractId}")
   public ContractDetailResponse detail(
@@ -95,7 +137,9 @@ public class ContractController {
 
   @Operation(
       summary = "계약 초안 수정",
-      description = "보낸 필드만 바꾼다. 당사자 배열을 보내면 그쪽 당사자 전체를 바꾼다. If-Match에 현재 version을 보낸다.")
+      description =
+          "보낸 필드만 바꾼다. 당사자 배열을 보내면 그쪽 당사자 전체를 바꾼다. 기존 당사자 정정 시 상세 응답의 partyId를 보낼 수 있다. "
+              + "If-Match에 현재 version을 보낸다.")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PatchMapping("/{contractId}/draft")
   public ContractStateResponse updateDraft(

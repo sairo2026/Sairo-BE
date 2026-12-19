@@ -2,6 +2,8 @@ package com.sairo.be.domain.visit.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -41,6 +43,36 @@ class CustomerLinkIntegrationTest extends VisitIntegrationTestBase {
 
   private String linkUrl(Fixture f, String suffix) {
     return "/api/visit-coordinations/" + f.coordinationId() + "/customer-link" + suffix;
+  }
+
+  @Test
+  void 고정_경로는_본문_토큰으로_같은_방문을_조회하고_기존_링크도_동작한다() throws Exception {
+    Fixture f = fixture(10, 20);
+    String token = issueToken(f.cookie(), f.coordinationId());
+    String endpoint = "/api/public/customer-visit-links/access/read";
+    JsonNode legacy =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/public/customer-visit-links/" + token, null))
+                .andExpect(status().isOk())
+                .andReturn());
+    JsonNode withBody =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs(endpoint, "{\"token\":\"" + token + "\"}", null))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", containsString("no-store")))
+                .andReturn());
+    assertThat(withBody).isEqualTo(legacy);
+
+    mockMvc.perform(jsonPostAs(endpoint, "{}", null)).andExpect(status().isBadRequest());
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/public/approver-property-links/access/conditions/read",
+                "{\"token\":\"" + token + "\"}",
+                null)),
+        ErrorCode.PUBLIC_LINK_NOT_FOUND);
   }
 
   @Test
@@ -194,16 +226,64 @@ class CustomerLinkIntegrationTest extends VisitIntegrationTestBase {
   }
 
   @Test
-  void 응답을_받을_수_없는_상태에서는_발급과_재발급이_409다() throws Exception {
+  void 신청_진행_중에는_기존_링크를_교체할_수_있지만_고객이_응답할_수_없다() throws Exception {
+    Fixture f = fixture(10, 20);
+    String previousToken = issueToken(f.cookie(), f.coordinationId());
+    setCoordinationStatus(f.coordinationId(), "APPLYING");
+
+    JsonNode reissued =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs(linkUrl(f, "/reissue"), "", f.cookie()))
+                .andExpect(status().isOk())
+                .andReturn());
+    String replacementToken = reissued.get("token").asString();
+    assertThat(replacementToken).isNotEqualTo(previousToken);
+    assertError(
+        mockMvc.perform(authedGet("/api/public/customer-visit-links/" + previousToken, null)),
+        ErrorCode.PUBLIC_LINK_NOT_FOUND);
+
+    String date = today().plusDays(11).toString();
+    String submission =
+        """
+        {"timeSlots":[{"startsAt":"%sT10:00:00+09:00","endsAt":"%sT12:00:00+09:00"}],
+         "acknowledgedNoticeVersion":"%s"}
+        """
+            .formatted(date, date, NOTICE_VERSION);
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/public/customer-visit-links/" + replacementToken + "/available-times",
+                submission,
+                null)),
+        ErrorCode.INVALID_TRANSITION);
+    mockMvc
+        .perform(authedGet("/api/visit-coordinations/" + f.coordinationId(), f.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPLYING"));
+  }
+
+  @Test
+  void 신청_진행_중에는_고객_링크를_처음_발급할_수_없다() throws Exception {
+    Fixture f = fixture(10, 20);
+    setCoordinationStatus(f.coordinationId(), "APPLYING");
+
+    assertError(
+        mockMvc.perform(jsonPostAs(linkUrl(f, ""), "", f.cookie())), ErrorCode.INVALID_TRANSITION);
+    assertError(
+        mockMvc.perform(jsonPostAs(linkUrl(f, "/reissue"), "", f.cookie())),
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 취소된_방문은_고객_링크를_교체할_수_없다() throws Exception {
     Fixture f = fixture(10, 20);
     issueToken(f.cookie(), f.coordinationId());
+    setCoordinationStatus(f.coordinationId(), "CANCELLED");
 
-    for (String statusValue : new String[] {"APPLYING", "CANCELLED"}) {
-      setCoordinationStatus(f.coordinationId(), statusValue);
-      assertError(
-          mockMvc.perform(jsonPostAs(linkUrl(f, "/reissue"), "", f.cookie())),
-          ErrorCode.INVALID_TRANSITION);
-    }
+    assertError(
+        mockMvc.perform(jsonPostAs(linkUrl(f, "/reissue"), "", f.cookie())),
+        ErrorCode.INVALID_TRANSITION);
   }
 
   @Test

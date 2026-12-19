@@ -34,9 +34,9 @@ class ImportDuplicateClassifierTest {
   }
 
   @Test
-  void 기존_고객과_원본_ID_조회는_파일_크기와_상관없이_500건_묶음으로_한다() {
+  void 기존_고객은_이름_2000개씩_원본_ID는_500개씩_조회한다() {
     List<NormalizedRow> rows = new ArrayList<>();
-    for (int i = 0; i < 1200; i++) {
+    for (int i = 0; i < 2200; i++) {
       rows.add(customer("C-" + i, "고객" + i, "010-0000-" + String.format("%04d", i)));
     }
     when(linkRepository.findByOfficeIdAndSourceSystemAndSourceTypeAndSourceIdIn(
@@ -47,9 +47,9 @@ class ImportDuplicateClassifierTest {
 
     classifier.open(1L, ImportTargetType.CUSTOMER, "양셀", rows);
 
-    verify(customerImportService, times(3))
+    verify(customerImportService, times(2))
         .findExistingMatches(anyLong(), anyCollection(), anyCollection());
-    verify(linkRepository, times(3))
+    verify(linkRepository, times(5))
         .findByOfficeIdAndSourceSystemAndSourceTypeAndSourceIdIn(
             anyLong(), any(), any(), anyCollection());
   }

@@ -15,13 +15,27 @@ java {
     }
 }
 
+def javaFormatterVersion = '1.28.0'
+def alternateCentral = providers.environmentVariable('SAIRO_GRADLE_CENTRAL_ALTERNATE').getOrElse('false') == 'true'
+
 repositories {
-    mavenCentral()
+    if (alternateCentral) {
+        maven {
+            name = 'MavenCentralAlternate'
+            url = uri('https://repo1.maven.org/maven2/')
+            mavenContent {
+                releasesOnly()
+            }
+        }
+    } else {
+        mavenCentral()
+    }
 }
 
 dependencies {
     implementation platform('software.amazon.awssdk:bom:2.58.0')
     implementation 'software.amazon.awssdk:sesv2'
+    implementation 'software.amazon.awssdk:sqs'
     implementation 'software.amazon.awssdk:s3'
     implementation 'software.amazon.awssdk:pinpointsmsvoicev2'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
@@ -43,6 +57,7 @@ dependencies {
     implementation 'net.javacrumbs.shedlock:shedlock-provider-jdbc-template:7.10.1'
     compileOnly 'org.projectlombok:lombok'
     runtimeOnly 'org.postgresql:postgresql'
+    implementation 'org.xerial:sqlite-jdbc:3.55.0.0'
     annotationProcessor 'org.projectlombok:lombok'
     annotationProcessor 'org.springframework.boot:spring-boot-configuration-processor'
     testImplementation 'org.springframework.boot:spring-boot-starter-actuator-test'
@@ -99,7 +114,7 @@ tasks.named('bootTestRun') {
 
 spotless {
     java {
-        googleJavaFormat('1.28.0')
+        googleJavaFormat(javaFormatterVersion)
         formatAnnotations()
         removeUnusedImports()
         trimTrailingWhitespace()

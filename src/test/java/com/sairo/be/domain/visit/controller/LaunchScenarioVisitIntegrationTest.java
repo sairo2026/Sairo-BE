@@ -70,6 +70,30 @@ class LaunchScenarioVisitIntegrationTest extends ApproverAccountTestBase {
         itemId);
   }
 
+  private static final String HOME_REQUEST_COUNTS_BEFORE_V104 =
+      "SELECT count(*) FILTER (WHERE r.status = 'PENDING'), count(*) FILTER (WHERE r.status ="
+          + " 'REVALIDATION_FAILED'), count(*) FILTER (WHERE r.status = 'TIME_CLOSED') FROM"
+          + " visit_request r JOIN visit_coordination vc ON vc.id = r.coordination_id AND"
+          + " vc.office_id = r.applicant_office_id WHERE vc.office_id = ? AND vc.status NOT IN"
+          + " ('VISIT_COMPLETED','VISIT_INCOMPLETE','CANCELLED') AND r.status IN"
+          + " ('PENDING','REVALIDATION_FAILED','TIME_CLOSED')";
+
+  private long[] assertHomeRequestCountsMatchJoin(Desk desk) throws Exception {
+    long[] expected =
+        jdbcTemplate.queryForObject(
+            HOME_REQUEST_COUNTS_BEFORE_V104,
+            (rs, rowNum) -> new long[] {rs.getLong(1), rs.getLong(2), rs.getLong(3)},
+            desk.officeId());
+    mockMvc
+        .perform(authedGet("/api/home", desk.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.visitRequestSummary.pendingCount").value((int) expected[0]))
+        .andExpect(
+            jsonPath("$.visitRequestSummary.revalidationFailedCount").value((int) expected[1]))
+        .andExpect(jsonPath("$.visitRequestSummary.timeClosedCount").value((int) expected[2]));
+    return expected;
+  }
+
   private Desk owner() {
     TestData.Staff staff = newStaff(OfficeMembershipRole.OWNER);
     return new Desk(staff, cookieOf(staff));
@@ -485,6 +509,8 @@ class LaunchScenarioVisitIntegrationTest extends ApproverAccountTestBase {
         submitRequest(agent, agentCoordination, agentCandidate, day, "10:15", "10:45");
     assertThat(coordinationStatus(ownerCoordination)).isEqualTo("APPLYING");
     assertThat(coordinationStatus(agentCoordination)).isEqualTo("APPLYING");
+    assertThat(assertHomeRequestCountsMatchJoin(owner)[0]).isEqualTo(2);
+    assertThat(assertHomeRequestCountsMatchJoin(agent)[0]).isEqualTo(2);
 
     JsonNode compared =
         AuthFlowSupport.json(
@@ -514,6 +540,7 @@ class LaunchScenarioVisitIntegrationTest extends ApproverAccountTestBase {
         .isEqualTo(1);
     assertThat(coordinationStatus(ownerCoordination)).isEqualTo("CONFIRMED");
     assertThat(coordinationStatus(agentCoordination)).isEqualTo("FINAL_CONFIRMATION_REQUIRED");
+    assertThat(assertHomeRequestCountsMatchJoin(owner)).containsExactly(0, 0, 1);
     assertThat(
             count(
                 "SELECT count(*) FROM visit_request_revalidation WHERE request_id = ? AND result ="

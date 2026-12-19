@@ -35,5 +35,22 @@ public interface TermsCatalogRepository extends JpaRepository<TermsCatalog, Term
       """)
   Optional<TermsCatalog> findInForceByCode(@Param("code") String code, @Param("now") Instant now);
 
+  @Query(
+      value =
+          """
+          SELECT count(*) = 2 FROM system_job_run
+          WHERE idempotency_key IN (
+              'terms-effective-notice:TOS:1.2',
+              concat('terms-notice-event:TERMS:1.2:', :effectiveDate))
+            AND status = 'SUCCESS' AND error_code IS NULL
+            AND started_at >= :noticeWindowStart
+            AND finished_at >= started_at AND finished_at < :effectiveAt
+          """,
+      nativeQuery = true)
+  boolean tos12NoticesCompleted(
+      @Param("effectiveDate") String effectiveDate,
+      @Param("noticeWindowStart") Instant noticeWindowStart,
+      @Param("effectiveAt") Instant effectiveAt);
+
   List<TermsCatalog> findByTermsCodeOrderByEffectiveAtAsc(String termsCode);
 }

@@ -1,8 +1,13 @@
 spring:
   datasource:
-    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME}?sslmode=${DB_SSL_MODE:require}
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME}?sslmode=${DB_SSL_MODE:require}&logServerErrorDetail=false
     username: ${DB_APP_USERNAME}
     password: ${DB_APP_PASSWORD}
+
+  jpa:
+    properties:
+      hibernate.jdbc.log.errors: false
+      hibernate.jdbc.log.warnings: false
 
   session:
     data:
@@ -29,6 +34,8 @@ kakao:
 sairo:
   db:
     runtime-mode: ${SAIRO_DB_RUNTIME_MODE:LEGACY}
+  warmup:
+    enabled: ${SAIRO_WARMUP_ENABLED:true}
   launch:
     member-signup: ${SAIRO_LAUNCH_MEMBER_SIGNUP:false}
     office-admission: ${SAIRO_LAUNCH_OFFICE_ADMISSION:false}
@@ -46,6 +53,8 @@ sairo:
       enabled: ${SAIRO_PRIVACY_GUEST_CONSENT_ENABLED:false}
       customer-email-gate: ${SAIRO_PRIVACY_GUEST_CONSENT_CUSTOMER_EMAIL_GATE:false}
       subject-hmac-secret: ${SAIRO_PRIVACY_GUEST_CONSENT_SUBJECT_HMAC_SECRET:}
+    guest-followup:
+      enabled: ${SAIRO_PRIVACY_GUEST_FOLLOWUP_ENABLED:false}
     retention:
       extended-targets:
         enabled: ${SAIRO_PRIVACY_RETENTION_EXTENDED_TARGETS_ENABLED:false}
@@ -54,12 +63,15 @@ sairo:
     review:
       enabled: ${SAIRO_VISIT_REVIEW_ENABLED:false}
   support:
-    enterprise-lead-intake-enabled: false
+    enterprise-lead-intake-enabled: ${SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED:false}
+    enterprise-quote-acceptance-enabled: ${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED:false}
   batch:
     enabled: ${SAIRO_BATCH_ENABLED:true}
     lease-period-scan:
       cron: ${SAIRO_LEASE_PERIOD_SCAN_CRON:0 0 0 * * *}
   legal:
+    tos-12-notice-enabled: ${SAIRO_LEGAL_TOS_12_NOTICE_ENABLED:false}
+    tos-12-publication-enabled: ${SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED:false}
     terms-source:
       # 비어 있으면 약관 원문 해시 대조가 NOT_CONFIGURED로 건너뛴다.
       base-url: ${SAIRO_TERMS_SOURCE_BASE_URL:}
@@ -68,6 +80,13 @@ sairo:
       provider: ${SAIRO_MAIL_PROVIDER:ses}
       from: ${SAIRO_MAIL_FROM}
       ses-configuration-set: ${SAIRO_MAIL_SES_CONFIGURATION_SET:}
+      application-feedback:
+        enabled: ${SAIRO_MAIL_APPLICATION_FEEDBACK_ENABLED:false}
+      feedback:
+        required: true
+        enabled: ${SAIRO_MAIL_FEEDBACK_ENABLED:false}
+        queue-url: ${SAIRO_MAIL_FEEDBACK_QUEUE_URL:}
+        topic-arn: ${SAIRO_MAIL_FEEDBACK_TOPIC_ARN:}
       from-name: ${SAIRO_MAIL_FROM_NAME:사이로(SAIRO)}
       logo-url: ${SAIRO_MAIL_LOGO_URL:https://app.sairo.agency/email/sairo-logo.png}
       resend:
@@ -92,6 +111,7 @@ sairo:
   session:
     approver-cookie-name: __Host-APPROVER_SESSION
   public-link:
+    fragment-url-enabled: ${SAIRO_PUBLIC_LINK_FRAGMENT_URL_ENABLED:false}
     hmac-secret: ${PUBLIC_LINK_HMAC_SECRET}
   security:
     ticket-secret: ${AUTH_TICKET_SECRET}

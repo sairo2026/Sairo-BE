@@ -96,6 +96,8 @@ class RefundSendFenceTest {
             mock(BillingNoticeDispatcher.class),
             mock(RepresentativeAuthority.class),
             mock(RefundSubscriptionEndService.class),
+            mock(com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.class),
+            mock(WithdrawalOriginalService.class),
             clock);
   }
 

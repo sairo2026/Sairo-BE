@@ -101,8 +101,8 @@ public class CustomerMergeService {
     if (merged.getVersion() != mergedVersion) {
       throw BusinessException.versionConflict(merged.getVersion());
     }
-    List<Long> primarySet = readRepository.mergedSet(primaryId);
-    List<Long> mergedSet = readRepository.mergedSet(mergedId);
+    List<Long> primarySet = readRepository.mergedSet(principal.officeId(), primaryId);
+    List<Long> mergedSet = readRepository.mergedSet(principal.officeId(), mergedId);
     reclassifyFirstInquiries(principal, primarySet, mergedSet, keepFirstInquiryId);
     if (readRepository.hasScheduleOverlap(primarySet, mergedSet)
         || readRepository.hasScheduleOverlap(mergedSet, primarySet)) {

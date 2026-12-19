@@ -19,6 +19,7 @@ public class VisitCoordinationReadRepository {
   public record ListRow(
       long id,
       long customerId,
+      String customerName,
       long managerMembershipId,
       CoordinationStatus status,
       LocalDate periodStartDate,
@@ -26,6 +27,8 @@ public class VisitCoordinationReadRepository {
       Instant createdAt,
       Instant updatedAt,
       long version) {}
+
+  public record CandidateRow(long coordinationId, long id, String propertyName) {}
 
   private final JdbcClient jdbcClient;
 
@@ -46,16 +49,21 @@ public class VisitCoordinationReadRepository {
     params.put("offset", offset);
     return jdbcClient
         .sql(
-            "SELECT id, customer_id, manager_membership_id, status, period_start_date,"
-                + " period_end_date, created_at, updated_at, version FROM visit_coordination"
+            "SELECT page.*, coalesce(c.name, '') AS customer_name FROM ("
+                + "SELECT id, office_id, customer_id, manager_membership_id, status,"
+                + " period_start_date, period_end_date, created_at, updated_at, version"
+                + " FROM visit_coordination"
                 + where
-                + " ORDER BY updated_at DESC, id DESC LIMIT :limit OFFSET :offset")
+                + " ORDER BY updated_at DESC, id DESC LIMIT :limit OFFSET :offset) page"
+                + " LEFT JOIN customer c ON c.id = page.customer_id AND c.office_id = page.office_id"
+                + " ORDER BY page.updated_at DESC, page.id DESC")
         .params(params)
         .query(
             (rs, rowNum) ->
                 new ListRow(
                     rs.getLong("id"),
                     rs.getLong("customer_id"),
+                    rs.getString("customer_name"),
                     rs.getLong("manager_membership_id"),
                     CoordinationStatus.valueOf(rs.getString("status")),
                     rs.getObject("period_start_date", LocalDate.class),
@@ -63,6 +71,28 @@ public class VisitCoordinationReadRepository {
                     toInstant(rs.getTimestamp("created_at")),
                     toInstant(rs.getTimestamp("updated_at")),
                     rs.getLong("version")))
+        .list();
+  }
+
+  public List<CandidateRow> findCandidates(long officeId, List<Long> coordinationIds) {
+    if (coordinationIds.isEmpty()) {
+      return List.of();
+    }
+    return jdbcClient
+        .sql(
+            """
+            SELECT v.coordination_id, v.id, coalesce(p.name, '') AS property_name
+            FROM visit_candidate_property v
+            LEFT JOIN property p ON p.id = v.property_id AND p.office_id = v.property_office_id
+            WHERE v.office_id = :officeId AND v.coordination_id IN (:coordinationIds)
+            ORDER BY v.sort_order, v.id
+            """)
+        .param("officeId", officeId)
+        .param("coordinationIds", coordinationIds)
+        .query(
+            (rs, rowNum) ->
+                new CandidateRow(
+                    rs.getLong("coordination_id"), rs.getLong("id"), rs.getString("property_name")))
         .list();
   }
 
@@ -86,7 +116,9 @@ public class VisitCoordinationReadRepository {
     String where = where(officeId, managerScope, List.of(), null, params);
     jdbcClient
         .sql(
-            "SELECT status, count(*) AS total FROM visit_coordination" + where + " GROUP BY status")
+            "SELECT status, sum(coordination_count) AS total FROM visit_coordination_status_count"
+                + where
+                + " GROUP BY status")
         .params(params)
         .query(
             (rs, rowNum) -> {

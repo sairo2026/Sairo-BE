@@ -13,6 +13,9 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
@@ -230,6 +233,58 @@ class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
         .hasSize(3);
     assertThat(body.get("cancelledCount").asInt()).isEqualTo(1);
     assertThat(body.get("notCancelled").get(0).get("entityType").asString()).isEqualTo("PROPERTY");
+  }
+
+  @Test
+  void 같은_사무소의_두_매물_반입을_취소하는_중에도_다른_사무소의_매물_등록과_건수가_유지된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie ownerCookie = cookieOf(owner);
+    Cookie otherCookie = cookieOf(other);
+    long first = readyPropertyBatch(ownerCookie, "A-1,첫 매물,서울 1,,,,,", "A-2,둘째 매물,서울 2,,,,,");
+    long second = readyPropertyBatch(ownerCookie, "B-1,셋째 매물,서울 3,,,,,", "B-2,넷째 매물,서울 4,,,,,");
+    executeBatch(ownerCookie, first);
+    executeBatch(ownerCookie, second);
+    mockMvc
+        .perform(authedGet("/api/properties", ownerCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(4));
+
+    long category = categoryIdOf("APARTMENT");
+    var begin = new CountDownLatch(1);
+    try (var workers = Executors.newFixedThreadPool(3)) {
+      var cancelFirst =
+          workers.submit(
+              () -> {
+                begin.await();
+                return cancel(ownerCookie, first);
+              });
+      var cancelSecond =
+          workers.submit(
+              () -> {
+                begin.await();
+                return cancel(ownerCookie, second);
+              });
+      var otherOffice =
+          workers.submit(
+              () -> {
+                begin.await();
+                return createProperty(otherCookie, "유지한 타 사무소 매물", category);
+              });
+      begin.countDown();
+      assertThat(cancelFirst.get(30, TimeUnit.SECONDS).get("cancelledCount").asInt()).isEqualTo(2);
+      assertThat(cancelSecond.get(30, TimeUnit.SECONDS).get("cancelledCount").asInt()).isEqualTo(2);
+      assertThat(otherOffice.get(30, TimeUnit.SECONDS)).isPositive();
+    }
+    mockMvc
+        .perform(authedGet("/api/properties", ownerCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(authedGet("/api/properties", otherCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1));
+    assertThat(count("property")).isEqualTo(1);
   }
 
   @Test

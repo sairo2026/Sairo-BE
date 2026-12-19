@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=79
+COVERED_THROUGH=118
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -154,8 +154,197 @@ SQL
     if [ "${max_version}" -ge 79 ]; then
       migrator < "${workdir}/verify-v79.sql"
     fi
+    if [ "${max_version}" -ge 80 ]; then
+      migrator < "${workdir}/verify-v80.sql"
+    fi
+    if [ "${max_version}" -ge 85 ]; then
+      migrator < "${workdir}/verify-v85.sql"
+    fi
+    if [ "${max_version}" -ge 86 ]; then
+      migrator < "${workdir}/apply-v86.sql"
+    fi
+    if [ "${max_version}" -ge 87 ]; then
+      migrator < "${workdir}/apply-v87.sql"
+    fi
+    if [ "${max_version}" -ge 88 ]; then
+      migrator < "${workdir}/apply-v88.sql"
+    fi
+    if [ "${max_version}" -ge 89 ]; then
+      migrator < "${workdir}/apply-v89.sql"
+    fi
+    if [ "${max_version}" -ge 90 ]; then
+      migrator < "${workdir}/apply-v90.sql"
+    fi
+    if [ "${max_version}" -ge 91 ] && [ "$(migrator < "${workdir}/verify-v91.sql")" != "t" ]; then
+      echo "[split] V91 property area schema or runtime privileges differ" >&2
+      exit 1
+    fi
+    if [ "${max_version}" -ge 92 ] && [ "$(migrator < "${workdir}/verify-v92.sql")" != "t" ]; then
+      echo "[split] V92 refund policy catalog or runtime privileges differ" >&2
+      exit 1
+    fi
+    if [ "${max_version}" -ge 93 ] && [ "$(migrator < "${workdir}/verify-v93.sql")" != "t" ]; then
+      echo "[split] V93 privacy notice or runtime privileges differ" >&2
+      exit 1
+    fi
+    if [ "${max_version}" -ge 95 ]; then
+      migrator < "${workdir}/apply-v95.sql"
+      if [ "$(migrator < "${workdir}/verify-v95.sql")" != "t" ]; then
+        echo "[split] V95 enterprise response privileges differ" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 96 ]; then
+      migrator < "${workdir}/apply-v96.sql"
+      if [ "$(migrator < "${workdir}/verify-v96.sql")" != "t" ]; then
+        echo "[split] V96 legal withdrawal evidence privileges differ" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 97 ]; then
+      migrator < "${workdir}/apply-v97.sql"
+      if [ "$(migrator < "${workdir}/verify-v97.sql")" != "t" ]; then
+        echo "[split] V97 requester notice columns or runtime privileges differ" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 98 ]; then
+      migrator < "${workdir}/apply-v98.sql"
+      if [ "$(migrator < "${workdir}/verify-v98.sql")" != "t" ]; then
+        echo "[split] V98 billing original privileges differ" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 99 ]; then
+      migrator < "${workdir}/apply-v99.sql"
+      if [ "$(migrator < "${workdir}/verify-v99.sql")" != "t" ]; then
+        echo "[split] V99 application mail retention privileges differ" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 100 ] && [ "$(migrator < "${workdir}/verify-v100.sql")" != "t" ]; then
+      echo "[split] V100 customer reference indexes are missing or invalid" >&2
+      exit 1
+    fi
+    if [ "${max_version}" -ge 101 ] && [ "$(migrator < "${workdir}/verify-v101.sql")" != "t" ]; then
+      migrator < "${workdir}/backfill-v101.sql"
+      migrator < "${workdir}/build-v101.sql"
+      if [ "$(migrator < "${workdir}/verify-v101.sql")" != "t" ]; then
+        echo "[split] V101 customer role relation column, triggers or values differ" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 103 ] && [ "$(migrator < "${workdir}/verify-v103.sql")" != "t" ]; then
+      migrator -v index_version=103 < "${workdir}/build-customer-search-indexes.sql"
+      if [ "$(migrator < "${workdir}/verify-v103.sql")" != "t" ]; then
+        echo "[split] V103 customer office keyword cover index is missing or invalid" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 104 ] && [ "$(migrator < "${workdir}/verify-v104.sql")" != "t" ]; then
+      echo "[split] V104 home visit and lease indexes are missing or invalid" >&2
+      exit 1
+    fi
+    if [ "${max_version}" -ge 105 ] && [ "$(migrator < "${workdir}/verify-v105.sql")" != "t" ]; then
+      echo "[split] V105 merge log office scope or contract list index differs" >&2
+      exit 1
+    fi
+    if [ "${max_version}" -ge 106 ] && [ "$(migrator < "${workdir}/verify-v106.sql")" != "t" ]; then
+      echo "[split] V106 home visit count cover indexes are missing or invalid" >&2
+      exit 1
+    fi
+    if [ "${max_version}" -ge 107 ]; then
+      migrator < "${workdir}/apply-v107.sql"
+      migrator -v index_version=107 < "${workdir}/build-customer-search-indexes.sql"
+      if [ "$(migrator < "${workdir}/verify-v107.sql")" != "t" ]; then
+        echo "[split] V107 derived counts, merge roles or grants differ" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 109 ]; then
+      migrator < "${workdir}/apply-v109.sql"
+      migrator -v index_version=109 < "${workdir}/build-customer-search-indexes.sql"
+      if [ "$(migrator < "${workdir}/verify-v109.sql")" != "t" ]; then
+        migrator < "${workdir}/backfill-v109.sql"
+        if [ "$(migrator < "${workdir}/verify-v109.sql")" != "t" ]; then
+          echo "[split] V109 property search rows, preview index or grants differ" >&2
+          exit 1
+        fi
+      fi
+    fi
+    if [ "${max_version}" -ge 110 ]; then
+      migrator < "${workdir}/apply-v110.sql"
+      if [ "$(migrator < "${workdir}/verify-v110.sql")" != "t" ]; then
+        migrator < "${workdir}/backfill-v110.sql"
+        if [ "$(migrator < "${workdir}/verify-v110.sql")" != "t" ]; then
+          echo "[split] V110 고객 검색 자료 또는 권한이 원본과 다릅니다" >&2
+          exit 1
+        fi
+      fi
+    fi
+    if [ "${max_version}" -ge 111 ] && [ "$(migrator < "${workdir}/verify-v111.sql")" != "t" ]; then
+      migrator -v index_version=111 < "${workdir}/build-customer-search-indexes.sql"
+      if [ "$(migrator < "${workdir}/verify-v111.sql")" != "t" ]; then
+        echo "[split] V111 고객 보조 연락처 일치 색인이 없거나 유효하지 않습니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 112 ] && [ "$(migrator < "${workdir}/verify-v112.sql")" != "t" ]; then
+      migrator < "${workdir}/reconcile-v112.sql"
+      if [ "$(migrator < "${workdir}/verify-v112.sql")" != "t" ]; then
+        echo "[split] V112 고객 병합 검색 표식 또는 색인이 원본과 다릅니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 113 ]; then
+      migrator < "${workdir}/apply-v113.sql"
+      if [ "$(migrator < "${workdir}/verify-v113.sql")" != "t" ]; then
+        echo "[split] V113 활성 매물 건수 또는 권한이 원본과 다릅니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 114 ] && [ "$(migrator < "${workdir}/verify-v114.sql")" != "t" ]; then
+      migrator < "${workdir}/build-v114.sql"
+      if [ "$(migrator < "${workdir}/verify-v114.sql")" != "t" ]; then
+        echo "[split] V114 역할 없는 활성 고객 검색 색인이 없거나 유효하지 않습니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 115 ]; then
+      migrator < "${workdir}/backfill-v115.sql"
+      migrator < "${workdir}/apply-v115.sql"
+      if [ "$(migrator < "${workdir}/verify-v115.sql")" != "t" ]; then
+        echo "[split] V115 고객 연락처 검색 색인, 데이터 또는 권한이 원본과 다릅니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 116 ]; then
+      migrator < "${workdir}/build-v116.sql"
+      if [ "$(migrator < "${workdir}/verify-v116.sql")" != "t" ]; then
+        echo "[split] V116 고객 이름 검색 또는 미완료 업무 색인이 유효하지 않습니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 117 ]; then
+      migrator < "${workdir}/build-v117.sql"
+      if [ "$(migrator < "${workdir}/verify-v117.sql")" != "t" ]; then
+        echo "[split] V117 관계 없는 활성 고객 건수 색인이 유효하지 않습니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 118 ]; then
+      migrator < "${workdir}/apply-v118.sql"
+      if [ "$(migrator < "${workdir}/verify-v118.sql")" != "t" ]; then
+        echo "[split] V118 고객 요약 또는 권한이 원본과 다릅니다" >&2
+        exit 1
+      fi
+    fi
     verify
-    migrator -v covered="${COVERED_THROUGH}" < "${workdir}/mark-split.sql"
+    migrator -v covered="${max_version}" < "${workdir}/mark-split.sql"
+    if [ "$(migrator -c "SELECT obj_description('public.flyway_schema_history'::regclass, 'pg_class')")" != "sairo-split-grants-through=${max_version}" ]; then
+      echo "[split] Flyway advanced while applying the grants; reapply the reviewed grant scripts" >&2
+      exit 1
+    fi
     echo "[split] grants applied through V${max_version}"
     ;;
   verify)

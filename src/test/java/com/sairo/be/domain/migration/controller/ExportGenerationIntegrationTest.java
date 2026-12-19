@@ -53,6 +53,7 @@ class ExportGenerationIntegrationTest extends ExportIntegrationTestBase {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long propertyId = createProperty(cookie, "내보낼 매물", categoryIdOf("APARTMENT"));
+    jdbcTemplate.update("UPDATE property SET common_area_sqm = 12.34 WHERE id = ?", propertyId);
     insertCustomer(owner.office().getId(), owner.membership().getId(), "홍길동");
     grantStepUp(cookie);
 
@@ -73,9 +74,11 @@ class ExportGenerationIntegrationTest extends ExportIntegrationTestBase {
             "relations.csv",
             "manifest.json");
     assertThat(entries.get("data/property.csv")[0]).isEqualTo((byte) 0xEF);
-    assertThat(text(entries, "data/property.csv")).contains("내보낼 매물").contains("id");
+    assertThat(text(entries, "data/property.csv"))
+        .contains("내보낼 매물", "id", "common_area_sqm", "12.34");
     assertThat(text(entries, "data/customer.csv")).contains("홍길동");
-    assertThat(text(entries, "field_dictionary.csv")).contains("property").contains("office_id");
+    assertThat(text(entries, "field_dictionary.csv"))
+        .contains("property", "office_id", "common_area_sqm");
     assertThat(text(entries, "relations.csv")).contains("property_photo,property_id,property,id");
     JsonNode manifest = JsonMapper.builder().build().readTree(entries.get("manifest.json"));
     assertThat(manifest.get("exportId").longValue()).isEqualTo(exportId);

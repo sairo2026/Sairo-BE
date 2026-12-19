@@ -14,10 +14,13 @@ import org.springframework.stereotype.Component;
 public class GuestIntakeDeadlineScheduler {
 
   private final GuestIntakeDeadlineScanService service;
+  private final GuestPrivacyFollowupService followup;
   private final Clock clock;
 
-  public GuestIntakeDeadlineScheduler(GuestIntakeDeadlineScanService service, Clock clock) {
+  public GuestIntakeDeadlineScheduler(
+      GuestIntakeDeadlineScanService service, GuestPrivacyFollowupService followup, Clock clock) {
     this.service = service;
+    this.followup = followup;
     this.clock = clock;
   }
 
@@ -28,5 +31,13 @@ public class GuestIntakeDeadlineScheduler {
       lockAtLeastFor = "PT5M")
   public void scan() {
     service.runScheduled(clock.instant());
+  }
+
+  @Scheduled(cron = "0 */15 * * * *", zone = "Asia/Seoul")
+  @SchedulerLock(name = "guest-privacy-followup", lockAtMostFor = "PT12M", lockAtLeastFor = "PT1M")
+  public void notifyFollowups() {
+    var now = clock.instant();
+    followup.runDue(now);
+    service.monitorRequesterNotices(now);
   }
 }

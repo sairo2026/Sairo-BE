@@ -335,13 +335,14 @@ public class OperatorManagementService {
         () ->
             mailSender.send(
                 new MailMessage(
-                    email,
-                    "[사이로] 운영자 초대",
-                    name
-                        + "님, 사이로 운영 콘솔 운영자로 초대되었습니다.\n아래 링크에서 "
-                        + INVITATION_VALIDITY.toHours()
-                        + "시간 안에 카카오 인증과 2차 인증 등록을 마치면 계정이 만들어집니다.\n"
-                        + link)));
+                        email,
+                        "[사이로] 운영자 초대",
+                        name
+                            + "님, 사이로 운영 콘솔 운영자로 초대되었습니다.\n아래 링크에서 "
+                            + INVITATION_VALIDITY.toHours()
+                            + "시간 안에 카카오 인증과 2차 인증 등록을 마치면 계정이 만들어집니다.\n"
+                            + link)
+                    .withEventCode("OPS_OPERATOR_INVITATION")));
     return new OperatorInvitationCreateResponse(
         id,
         name,

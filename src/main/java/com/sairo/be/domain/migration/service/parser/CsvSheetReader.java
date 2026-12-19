@@ -41,7 +41,7 @@ final class CsvSheetReader {
     collector.finish(accumulator);
   }
 
-  private static String decode(byte[] content) {
+  private static String decode(byte[] content) throws CharacterCodingException {
     int offset = 0;
     if (content.length >= 3
         && (content[0] & 0xFF) == 0xEF
@@ -50,24 +50,31 @@ final class CsvSheetReader {
       offset = 3;
     }
     try {
-      return StandardCharsets.UTF_8
-          .newDecoder()
-          .onMalformedInput(CodingErrorAction.REPORT)
-          .onUnmappableCharacter(CodingErrorAction.REPORT)
-          .decode(ByteBuffer.wrap(content, offset, content.length - offset))
-          .toString();
+      return strictDecode(content, offset, StandardCharsets.UTF_8);
     } catch (CharacterCodingException e) {
-      return new String(content, offset, content.length - offset, legacyKoreanCharset());
+      if (offset == 0) {
+        for (String name : List.of("x-windows-949", "EUC-KR")) {
+          if (Charset.isSupported(name)) {
+            try {
+              return strictDecode(content, 0, Charset.forName(name));
+            } catch (CharacterCodingException ignored) {
+              // 다음 지원 인코딩에서도 원본 바이트 전부가 유효해야 한다.
+            }
+          }
+        }
+      }
+      throw e;
     }
   }
 
-  private static Charset legacyKoreanCharset() {
-    for (String name : List.of("x-windows-949", "EUC-KR")) {
-      if (Charset.isSupported(name)) {
-        return Charset.forName(name);
-      }
-    }
-    return StandardCharsets.ISO_8859_1;
+  private static String strictDecode(byte[] content, int offset, Charset charset)
+      throws CharacterCodingException {
+    return charset
+        .newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(content, offset, content.length - offset))
+        .toString();
   }
 
   private static char detectDelimiter(String text) {

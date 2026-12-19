@@ -13,6 +13,7 @@ import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
 import jakarta.servlet.http.Cookie;
+import java.time.Instant;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -86,10 +87,77 @@ class OpsEnterpriseLeadIntegrationTest extends OpsConsoleTestBase {
       assertError(mockMvc.perform(get(path).cookie(billing)), ErrorCode.FORBIDDEN);
     }
     for (String action :
-        new String[] {"assign", "consultation-start", "quote", "contract", "close", "reopen"}) {
+        new String[] {
+          "assign", "consultation-start", "responses", "quote", "contract", "close", "reopen"
+        }) {
       assertError(post(BASE + "/1/" + action, "{}", null), ErrorCode.UNAUTHENTICATED);
       assertError(post(BASE + "/1/" + action, "{}", billing), ErrorCode.FORBIDDEN);
     }
+  }
+
+  @Test
+  void recordsConfirmedResponsesWithoutCustomerContentAndKeepsTheActualLatestTime()
+      throws Exception {
+    long id = consulting();
+    jdbcTemplate.update(
+        "UPDATE enterprise_lead SET created_at = now() - interval '30 days' WHERE id = ?", id);
+    String last =
+        Instant.now()
+            .minusSeconds(3600)
+            .truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+            .toString();
+    String older =
+        Instant.now()
+            .minusSeconds(7200)
+            .truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+            .toString();
+    String latestBody = responseBody("PHONE", last);
+    assertError(act(id, "responses", latestBody, otherSession), ErrorCode.FORBIDDEN);
+    assertFieldError(
+        act(
+            id,
+            "responses",
+            responseBody("PHONE", Instant.now().plusSeconds(60).toString()),
+            supportSession),
+        "respondedAt",
+        "OUT_OF_RANGE");
+    assertFieldError(
+        act(id, "responses", responseBody("PHONE", "2000-01-01T00:00:00Z"), supportSession),
+        "respondedAt",
+        "OUT_OF_RANGE");
+    act(id, "responses", latestBody, supportSession).andExpect(status().isOk());
+    act(id, "responses", latestBody, supportSession).andExpect(status().isOk());
+    assertError(
+        act(id, "responses", responseBody("EMAIL", last), supportSession),
+        ErrorCode.INVALID_TRANSITION);
+    act(id, "responses", responseBody("EMAIL", older), supportSession).andExpect(status().isOk());
+    assertThat(count("SELECT count(*) FROM enterprise_lead_response WHERE lead_id = ?", id))
+        .isEqualTo(2);
+    assertThat(
+            jdbcTemplate
+                .queryForObject(
+                    "SELECT max(responded_at) FROM enterprise_lead_response WHERE lead_id = ?",
+                    java.sql.Timestamp.class,
+                    id)
+                .toInstant())
+        .isEqualTo(Instant.parse(last));
+    assertThat(
+            count(
+                "SELECT count(*) FROM ops_audit_log WHERE target_id = ? AND action_type ="
+                    + " 'ENTERPRISE_LEAD_RESPONSE_RECORDED' AND detail IS NULL",
+                id))
+        .isEqualTo(2);
+    mockMvc
+        .perform(get(BASE + "/" + id).cookie(supportSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.lastManualResponseAt").isString());
+    act(id, "close", "{\"closedReason\":\"NO_RESPONSE\"}", supportSession)
+        .andExpect(status().isOk());
+    assertError(act(id, "responses", latestBody, supportSession), ErrorCode.INVALID_TRANSITION);
+  }
+
+  private static String responseBody(String channel, String instant) {
+    return "{\"channel\":\"%s\",\"respondedAt\":\"%s\"}".formatted(channel, instant);
   }
 
   @Test
@@ -125,7 +193,8 @@ class OpsEnterpriseLeadIntegrationTest extends OpsConsoleTestBase {
         .andExpect(jsonPath("$.history[0].assignedOperatorName").value("김지원"))
         .andExpect(
             jsonPath(
-                "$.allowedActions", Matchers.contains("ASSIGN", "START_CONSULTATION", "CLOSE")));
+                "$.allowedActions",
+                Matchers.contains("ASSIGN", "START_CONSULTATION", "RECORD_RESPONSE", "CLOSE")));
     mockMvc
         .perform(get(BASE + "/" + assigned).cookie(otherSession))
         .andExpect(jsonPath("$.allowedActions", Matchers.contains("ASSIGN")));
@@ -243,6 +312,64 @@ class OpsEnterpriseLeadIntegrationTest extends OpsConsoleTestBase {
         ErrorCode.INVALID_TRANSITION);
     assertError(
         act(id, "reopen", "{\"reason\":\"재문의\"}", supportSession), ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 견적_문구에_문의자의_연락처나_식별정보가_있으면_거절한다() throws Exception {
+    long id = consulting();
+    String[] leaks = {
+      "문의자 contact@example.com 로 회신",
+      "담당 홍길동 님과 협의",
+      "연락처 01000000000 로 안내",
+      "다른 담당 02-1234-5678",
+      "다른 메일 other@sample.kr",
+      "주민번호 900101-1234567",
+      "(주)샘플부동산 전용 구성",
+      "샘플 부동산 도입",
+      "샘플부동산과 협의",
+      "국제 +82 10 1234 5678 안내",
+      "국제 +82-10-1234-5678 안내",
+      "전각 ０１０－１２３４－５６７８ 번호",
+      "전각 ａ＠ｂ．ｃｏｍ 주소",
+      "공백 0 1 0 0 0 0 0 0 0 0 0 번호"
+    };
+    for (String leak : leaks) {
+      assertFieldError(
+          act(id, "quote", QUOTE.replace("3개 지점 통합", leak), supportSession),
+          "serviceScope",
+          "NOT_ALLOWED");
+      assertFieldError(
+          act(id, "quote", QUOTE.replace("계약서 별도 조항", leak), supportSession),
+          "refundTerms",
+          "NOT_ALLOWED");
+    }
+    assertThat(count("SELECT count(*) FROM enterprise_quote WHERE lead_id = ?", id)).isZero();
+    act(id, "quote", QUOTE, supportSession).andExpect(status().isCreated());
+  }
+
+  @Test
+  void 계약서_번호는_문서_번호_형식만_받고_자유_문장이나_연락처는_거절한다() throws Exception {
+    long id = consulting();
+    String quote =
+        act(id, "quote", QUOTE, supportSession).andReturn().getResponse().getContentAsString();
+    jdbcTemplate.update(
+        "UPDATE enterprise_quote SET accepted_at = now() WHERE id = ?", quoteId(quote));
+    jdbcTemplate.update("UPDATE enterprise_lead SET status = 'ACCEPTED' WHERE id = ?", id);
+    String template =
+        "{\"contractReference\":\"%s\",\"contractedAt\":\"2026-01-01T09:00:00+09:00\"}";
+    for (String bad :
+        new String[] {
+          "010-1234-5678", "홍길동 계약", "hong@example.com", "C 2026 0042", "C-2026-0042 홍길동", "C"
+        }) {
+      assertFieldError(
+          act(id, "contract", template.formatted(bad), supportSession),
+          "contractReference",
+          "INVALID_FORMAT");
+    }
+    assertThat(leadStatus(id)).isEqualTo("ACCEPTED");
+    act(id, "contract", template.formatted("SC-2027-003"), supportSession)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractReference").value("SC-2027-003"));
   }
 
   @Test

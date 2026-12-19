@@ -4,18 +4,22 @@ import com.sairo.be.domain.property.dto.request.PropertyListRequest;
 import com.sairo.be.domain.property.dto.response.PropertyDetailResponse;
 import com.sairo.be.domain.property.dto.response.PropertyDuplicateCheckResponse;
 import com.sairo.be.domain.property.dto.response.PropertyListItemResponse;
+import com.sairo.be.domain.property.dto.response.PropertyListSliceResponse;
 import com.sairo.be.domain.property.entity.AreaType;
 import com.sairo.be.domain.property.entity.DealType;
 import com.sairo.be.domain.property.entity.Property;
 import com.sairo.be.domain.property.entity.RegistrationStage;
 import com.sairo.be.domain.property.mapper.PropertyMapper;
 import com.sairo.be.domain.property.repository.PropertyReadRepository;
+import com.sairo.be.domain.property.repository.PropertyReadRepository.ManualSearch;
+import com.sairo.be.domain.property.repository.PropertyReadRepository.MoveInType;
 import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.PageQuery;
@@ -62,26 +66,68 @@ public class PropertyQueryService {
                 readRepository.findListRows(officeId, filter, pageQuery.size(), offset),
                 readRepository.countList(officeId, filter))
             : readRepository.findKeywordPage(officeId, filter, pageQuery.size(), offset);
-    List<PropertyReadRepository.ListRow> rows = page.rows();
+    return PageResponse.of(
+        listItems(officeId, filter, page.rows()), pageQuery.page(), pageQuery.size(), page.total());
+  }
+
+  public PropertyListSliceResponse slice(
+      StaffPrincipal principal, PropertyListRequest request, PageQuery page) {
+    readRepository.useCustomPlans();
+    var filter = toFilter(request);
+    long officeId = principal.officeId();
+    long offset = (long) page.page() * page.size();
+    var rows =
+        filter.keyword() == null
+            ? readRepository.findSliceRows(officeId, filter, page.size() + 1, offset)
+            : readRepository.findKeywordSlice(officeId, filter, page.size() + 1, offset);
+    boolean hasNext = rows.size() > page.size();
+    return new PropertyListSliceResponse(
+        listItems(officeId, filter, hasNext ? rows.subList(0, page.size()) : rows),
+        page.page(),
+        page.size(),
+        hasNext);
+  }
+
+  public long count(StaffPrincipal principal, PropertyListRequest request) {
+    readRepository.prepareExactCount();
+    return readRepository.countList(principal.officeId(), toFilter(request));
+  }
+
+  public BoundedCount countBounded(
+      StaffPrincipal principal, PropertyListRequest request, int limit) {
+    var filter = toFilter(request);
+    readRepository.useCustomPlans();
+    if (filter.unfiltered()) {
+      return BoundedCount.exact(readRepository.countList(principal.officeId(), filter));
+    }
+    return BoundedCount.ofProbe(
+        readRepository.countListBounded(principal.officeId(), filter, limit), limit);
+  }
+
+  private List<PropertyListItemResponse> listItems(
+      long officeId,
+      PropertyReadRepository.ListFilter filter,
+      List<PropertyReadRepository.ListRow> rows) {
     List<Long> ids = rows.stream().map(PropertyReadRepository.ListRow::propertyId).toList();
     LocalDate today = TimeRules.displayDate(clock.instant());
     Map<Long, List<String>> owners = readRepository.findCurrentPartyNames(ids, "OWNER", today);
     Map<Long, List<String>> occupants =
         readRepository.findCurrentPartyNames(ids, "OCCUPANT", today);
-    Map<Long, List<PropertyReadRepository.OfferRow>> offers = readRepository.findActiveOffers(ids);
+    Map<Long, List<PropertyReadRepository.OfferRow>> offers =
+        filter.manualSearch() == null
+            ? readRepository.findActiveOffers(ids)
+            : readRepository.findMatchingOffers(officeId, ids, filter);
     Map<Long, LocalDate> leaseEnds = readRepository.findContractLeaseEnds(ids);
-    List<PropertyListItemResponse> items =
-        rows.stream()
-            .map(
-                row ->
-                    PropertyMapper.toListItem(
-                        row,
-                        owners.getOrDefault(row.propertyId(), List.of()),
-                        occupants.getOrDefault(row.propertyId(), List.of()),
-                        offers.getOrDefault(row.propertyId(), List.of()),
-                        leaseEnds.get(row.propertyId())))
-            .toList();
-    return PageResponse.of(items, pageQuery.page(), pageQuery.size(), page.total());
+    return rows.stream()
+        .map(
+            row ->
+                PropertyMapper.toListItem(
+                    row,
+                    owners.getOrDefault(row.propertyId(), List.of()),
+                    occupants.getOrDefault(row.propertyId(), List.of()),
+                    offers.getOrDefault(row.propertyId(), List.of()),
+                    leaseEnds.get(row.propertyId())))
+        .toList();
   }
 
   public PropertyDetailResponse detail(StaffPrincipal principal, Long propertyId) {
@@ -114,7 +160,7 @@ public class PropertyQueryService {
   private static final Map<String, String> SORT_COLUMNS =
       Map.of("updatedAt", "p.updated_at", "name", "p.name", "createdAt", "p.created_at");
 
-  private PropertyReadRepository.ListFilter toFilter(PropertyListRequest request) {
+  public static PropertyReadRepository.ListFilter toFilter(PropertyListRequest request) {
     String keyword = request.keyword() == null ? null : request.keyword().strip();
     if (keyword != null && keyword.isEmpty()) {
       keyword = null;
@@ -162,7 +208,34 @@ public class PropertyQueryService {
         request.managingMembershipId(),
         stage,
         Boolean.TRUE.equals(request.archived()),
-        ListSort.parse(request.sort(), SORT_COLUMNS));
+        ListSort.parse(request.sort(), SORT_COLUMNS),
+        manualSearch(request));
+  }
+
+  private static ManualSearch manualSearch(PropertyListRequest request) {
+    String scope = request.searchScope();
+    if (scope == null) {
+      if (request.region() != null || request.moveInType() != null || request.moveInBy() != null) {
+        throw invalid("searchScope", FieldErrorCode.REQUIRED, "지역·입주 조건에는 AVAILABLE 범위가 필요합니다.");
+      }
+      return null;
+    }
+    if (!"AVAILABLE".equals(scope)) {
+      throw invalid("searchScope", FieldErrorCode.NOT_ALLOWED, "지원하는 검색 범위가 아닙니다.");
+    }
+    if (Boolean.TRUE.equals(request.archived())) {
+      throw invalid("archived", FieldErrorCode.NOT_ALLOWED, "거래 가능 검색에는 보관 매물을 포함할 수 없습니다.");
+    }
+    List<String> regions =
+        request.region() == null ? List.of() : PropertySearchRegion.patterns(request.region());
+    if (request.region() != null && regions.isEmpty()) {
+      throw invalid("region", FieldErrorCode.INVALID_VALUE, "시·도부터 순서대로 행정 구역을 입력해 주세요.");
+    }
+    MoveInType type = enumValue("moveInType", request.moveInType(), MoveInType.class);
+    if (request.moveInBy() != null && type != null && type != MoveInType.FIXED) {
+      throw invalid("moveInBy", FieldErrorCode.NOT_ALLOWED, "입주 기한은 입주일이 지정된 매물에만 적용합니다.");
+    }
+    return new ManualSearch(regions, type, request.moveInBy());
   }
 
   private static <E extends Enum<E>> E enumValue(String field, String raw, Class<E> type) {

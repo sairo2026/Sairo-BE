@@ -1,0 +1,11 @@
+BEGIN;
+DROP TRIGGER customer_summary_clear ON public.customer;
+DROP TRIGGER customer_summary_compact ON public.customer;
+DROP TRIGGER customer_summary_sync ON public.customer;
+DROP FUNCTION public.sairo_customer_summary_after_statement();
+DROP FUNCTION public.sairo_customer_summary_compact(boolean);
+DROP FUNCTION public.sairo_customer_summary_sync();
+DROP TABLE public.customer_summary_state;
+DROP TABLE public.customer_summary_delta;
+DROP TABLE public.customer_summary_count;
+COMMIT;

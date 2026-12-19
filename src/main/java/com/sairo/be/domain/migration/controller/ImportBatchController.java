@@ -21,6 +21,7 @@ import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.IfMatchVersion;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -78,15 +79,17 @@ public class ImportBatchController {
   @Operation(
       summary = "이전 파일 업로드",
       description =
-          "XLS·XLSX·CSV, 최대 20MB, 시트 50개, 시트당 1만 행·100열, 셀당 32,767자. 수식·매크로·외부 링크는 실행하지 않고 저장된 값만 읽는다.")
+          "XLS·XLSX·CSV, 최대 20MB, 시트 50개, 시트당 1만 행·100열, 셀당 32,767자. 수식·매크로·외부 링크는 실행하지 않고 저장된 값만 읽는다. "
+              + "선택 Idempotency-Key(UUID v4)로 24시간 동안 동일 접수의 현재 상태를 확인할 수 있다.")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
   @RequiresAccess(AccessPermission.OWNER)
   public ImportBatchStatusResponse upload(
       @RequestPart(value = "file", required = false) MultipartFile file,
       @RequestParam(required = false) String targetType,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return uploadService.upload(principal, file, targetType);
+    return uploadService.upload(principal, file, targetType, idempotencyKey);
   }
 
   @Operation(summary = "이전 실행 이력과 이번 달 잔여 횟수", description = "최근 100건을 최신순으로 돌려준다.")
@@ -138,7 +141,12 @@ public class ImportBatchController {
     return mappingService.confirm(principal, batchId, IfMatchVersion.parse(ifMatch), body);
   }
 
-  @Operation(summary = "미리보기", description = "어떤 데이터도 생성하지 않는다. size는 25·50·100이다.")
+  @Operation(
+      summary = "미리보기",
+      description =
+          "어떤 데이터도 생성하지 않는다. size는 25·50·100이다. 같은 배치·매핑의 계산 결과는 서버에서"
+              + " 60초 동안 다시 쓰며, 서버가 다른 미리보기를 계산하느라 차례가 오지 않으면"
+              + " Retry-After와 함께 429를 준다.")
   @GetMapping("/{batchId}/preview")
   @RequiresAccess(AccessPermission.OWNER)
   public ImportPreviewResponse preview(

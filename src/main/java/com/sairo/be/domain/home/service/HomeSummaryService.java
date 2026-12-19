@@ -22,6 +22,7 @@ import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -33,6 +34,9 @@ import org.springframework.transaction.annotation.Transactional;
 public class HomeSummaryService {
 
   /** 조율 상태 9개를 API 명세서 순서대로 모두 돌려준다. */
+  private static final Set<String> FINISHED_COORDINATIONS =
+      Set.of("VISIT_COMPLETED", "VISIT_INCOMPLETE", "CANCELLED");
+
   static final List<String> COORDINATION_STATUSES =
       List.of(
           "TIME_COLLECTING",
@@ -47,6 +51,7 @@ public class HomeSummaryService {
 
   static final String FOLLOWUP_TITLE = "임대 만기 D-90 후속업무";
   static final int OPEN_TASK_LIMIT = 100;
+  static final int TODAY_VISIT_LIMIT_MAX = 100;
   static final int LEASE_WINDOW_DAYS = 90;
 
   private final HomeSummaryRepository repository;
@@ -64,6 +69,15 @@ public class HomeSummaryService {
 
   @Transactional(readOnly = true)
   public HomeSummaryResponse summary(StaffPrincipal principal) {
+    return summary(principal, null);
+  }
+
+  @Transactional(readOnly = true)
+  public HomeSummaryResponse summary(StaffPrincipal principal, Integer todayVisitLimit) {
+    if (todayVisitLimit != null
+        && (todayVisitLimit < 1 || todayVisitLimit > TODAY_VISIT_LIMIT_MAX)) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
     boolean deputy = principal.role() == StaffRole.DEPUTY;
     Long officeId = principal.officeId();
     Long scope = deputy ? principal.membershipId() : null;
@@ -75,7 +89,8 @@ public class HomeSummaryService {
                 officeId,
                 scope,
                 TimeRules.startOfDisplayDay(today),
-                TimeRules.endOfDisplayDayExclusive(today))
+                TimeRules.endOfDisplayDayExclusive(today),
+                todayVisitLimit)
             .stream()
             .map(
                 row ->
@@ -113,6 +128,11 @@ public class HomeSummaryService {
             .toList();
 
     Map<String, Long> counts = repository.coordinationStatusCounts(officeId, scope);
+    long activeCoordinationCount =
+        counts.entrySet().stream()
+            .filter(entry -> !FINISHED_COORDINATIONS.contains(entry.getKey()))
+            .mapToLong(Map.Entry::getValue)
+            .sum();
     List<StatusCount> statusCounts =
         COORDINATION_STATUSES.stream()
             .map(status -> new StatusCount(status, counts.getOrDefault(status, 0L)))
@@ -125,10 +145,20 @@ public class HomeSummaryService {
 
     HomeSummaryRepository.RequestCounts requests = repository.requestCounts(officeId, scope);
 
+    long visitCount =
+        todayVisitLimit == null || visits.size() < todayVisitLimit
+            ? visits.size()
+            : repository.scheduledVisitCount(
+                officeId,
+                scope,
+                TimeRules.startOfDisplayDay(today),
+                TimeRules.endOfDisplayDayExclusive(today));
+
     return new HomeSummaryResponse(
         visits,
+        visitCount,
         followups,
-        repository.activeCoordinations(officeId, scope),
+        activeCoordinationCount,
         openTasks,
         notificationRepository.count(principal.userId(), officeId, true),
         repository.unreadVisitRequestNotices(principal.membershipId()),
@@ -168,9 +198,20 @@ public class HomeSummaryService {
 
   @Transactional(readOnly = true)
   public HomeCalendarResponse dailyCalendar(StaffPrincipal principal, LocalDate date) {
+    return dailyCalendar(principal, date, null, null);
+  }
+
+  @Transactional(readOnly = true)
+  public HomeCalendarResponse dailyCalendar(
+      StaffPrincipal principal, LocalDate date, Integer visitLimit, Integer visitOffset) {
     if (date.getYear() < 1 || date.getYear() > 9999) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
+    if ((visitLimit != null && (visitLimit < 1 || visitLimit > TODAY_VISIT_LIMIT_MAX))
+        || (visitOffset != null && (visitOffset < 0 || visitLimit == null))) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    int offset = visitOffset == null ? 0 : visitOffset;
     boolean deputy = principal.role() == StaffRole.DEPUTY;
     Long office = principal.officeId();
     Long scope = deputy ? principal.membershipId() : null;
@@ -180,7 +221,9 @@ public class HomeSummaryService {
                 office,
                 scope,
                 TimeRules.startOfDisplayDay(date),
-                TimeRules.endOfDisplayDayExclusive(date))
+                TimeRules.endOfDisplayDayExclusive(date),
+                visitLimit,
+                offset)
             .stream()
             .map(
                 row ->
@@ -204,7 +247,15 @@ public class HomeSummaryService {
                         row.sourceType(),
                         row.sourceId()))
             .toList();
+    long visitTotal =
+        visitLimit == null || (!visits.isEmpty() && visits.size() < visitLimit)
+            ? (long) offset + visits.size()
+            : repository.calendarVisitCount(
+                office,
+                scope,
+                TimeRules.startOfDisplayDay(date),
+                TimeRules.endOfDisplayDayExclusive(date));
     return new HomeCalendarResponse(
-        date, calendar(office, scope, deputy, YearMonth.from(date)), visits, tasks);
+        date, calendar(office, scope, deputy, YearMonth.from(date)), visits, visitTotal, tasks);
   }
 }

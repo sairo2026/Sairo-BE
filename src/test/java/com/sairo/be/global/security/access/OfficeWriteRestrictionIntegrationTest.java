@@ -62,6 +62,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "PublicApproverConditionController",
           "PublicApproverRequestController",
           "PublicApproverReviewController",
+          "PublicApproverScheduleController",
           "PublicCustomerVisitLinkController",
           "PublicGuestConsentController",
           "CustomerVisitPortalController",
@@ -73,6 +74,19 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "TermsController",
           "VisitAssistantNoticeController",
           "VisitRequestNoticeController");
+
+  private static final Set<String> MEMBERSHIP_QUERY_POSTS =
+      Set.of(
+          "POST /api/addresses/search",
+          "POST /api/properties/duplicate-check",
+          "POST /api/properties/search",
+          "POST /api/properties/slice",
+          "POST /api/properties/count",
+          "POST /api/customers/duplicate-candidates",
+          "POST /api/customers/search",
+          "POST /api/customers/slice",
+          "POST /api/customers/count",
+          "POST /api/contracts/search");
 
   // 승인된 구성원이 가드 밖에서 호출하는 기존 변경 경로를 명시한다.
   private static final Set<String> MEMBERSHIP_WRITE_EXEMPTIONS =
@@ -312,6 +326,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
     List<String> unclassified = new ArrayList<>();
     Set<String> guardedControllers = new TreeSet<>();
     Set<String> membershipExemptions = new TreeSet<>();
+    Set<String> membershipQueryPosts = new TreeSet<>();
     for (Map.Entry<RequestMappingInfo, HandlerMethod> entry :
         handlerMapping.getHandlerMethods().entrySet()) {
       Class<?> controller = entry.getValue().getBeanType();
@@ -332,12 +347,15 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
         }
         for (String pattern : entry.getKey().getPathPatternsCondition().getPatternValues()) {
           String sample = pattern.replaceAll("\\{[^}]*}", "1");
+          String route = method + " " + pattern;
           if (OfficeWriteRestrictionInterceptor.isRestrictedPath(method.name(), sample)) {
             guardedControllers.add(name);
+          } else if (requiresMembership && MEMBERSHIP_QUERY_POSTS.contains(route)) {
+            membershipQueryPosts.add(route);
           } else if (requiresMembership) {
-            membershipExemptions.add(method + " " + pattern);
+            membershipExemptions.add(route);
           } else if (!exempt) {
-            unclassified.add(method + " " + pattern + " [" + name + "]");
+            unclassified.add(route + " [" + name + "]");
           }
         }
       }
@@ -346,6 +364,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
     assertThat(membershipExemptions)
         .as("가입 승인된 구성원이 쓰기 가드 밖에서 변경할 수 있는 경로")
         .containsExactlyInAnyOrderElementsOf(MEMBERSHIP_WRITE_EXEMPTIONS);
+    assertThat(membershipQueryPosts).containsExactlyInAnyOrderElementsOf(MEMBERSHIP_QUERY_POSTS);
     assertThat(guardedControllers)
         .contains("CustomerRelationController", "CustomerConsultationController");
   }
@@ -356,6 +375,23 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
     assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("PATCH", "/api/properties/3"))
         .isTrue();
     assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("GET", "/api/tasks")).isFalse();
+    assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/addresses/search"))
+        .isFalse();
+    assertThat(
+            OfficeWriteRestrictionInterceptor.isRestrictedPath(
+                "POST", "/api/properties/duplicate-check"))
+        .isFalse();
+    assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/customers/search"))
+        .isFalse();
+    assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/customers/slice"))
+        .isFalse();
+    assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/customers/count"))
+        .isFalse();
+    assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/contracts/search"))
+        .isFalse();
+    assertThat(
+            OfficeWriteRestrictionInterceptor.isRestrictedPath("DELETE", "/api/customers/search"))
+        .isTrue();
     assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/exports"))
         .isFalse();
     assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/support-inquiries"))

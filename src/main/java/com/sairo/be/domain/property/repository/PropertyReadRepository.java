@@ -40,8 +40,11 @@ public class PropertyReadRepository {
           + " LEFT JOIN app_user u ON u.id = m.user_id";
 
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
+  private static final long KEYWORD_SLICE_PREFIX_LIMIT = 256;
 
   private final JdbcClient jdbcClient;
+  private static final long SLICE_MATERIALIZED_LIMIT = 5_000;
+
   private final long materializedPageLimit;
 
   @Autowired
@@ -66,7 +69,51 @@ public class PropertyReadRepository {
       Long managingMembershipId,
       RegistrationStage registrationStage,
       boolean archived,
-      ListSort sort) {}
+      ListSort sort,
+      ManualSearch manualSearch) {
+
+    public boolean unfiltered() {
+      return keyword == null && attributesUnfiltered();
+    }
+
+    private boolean attributesUnfiltered() {
+      return categoryId == null
+          && dealType == null
+          && priceMin == null
+          && priceMax == null
+          && areaMin == null
+          && areaMax == null
+          && managingMembershipId == null
+          && registrationStage == null
+          && manualSearch == null;
+    }
+
+    public ListFilter withoutSort() {
+      return new ListFilter(
+          keyword,
+          categoryId,
+          dealType,
+          priceMin,
+          priceMax,
+          areaMin == null && areaMax == null ? null : areaType,
+          areaMin == null ? null : areaMin.stripTrailingZeros(),
+          areaMax == null ? null : areaMax.stripTrailingZeros(),
+          managingMembershipId,
+          registrationStage,
+          archived,
+          null,
+          manualSearch);
+    }
+  }
+
+  public enum MoveInType {
+    FIXED,
+    NEGOTIABLE,
+    UNKNOWN
+  }
+
+  public record ManualSearch(
+      List<String> regionPatterns, MoveInType moveInType, LocalDate moveInBy) {}
 
   public record ListRow(
       long propertyId,
@@ -152,16 +199,139 @@ public class PropertyReadRepository {
 
   public record PropertyPage(List<ListRow> rows, long total) {}
 
-  public void useCustomPlans() {
-    KeywordPageProbe.useCustomPlans(jdbcClient);
-  }
-
-  public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+  public List<ListRow> findSliceRows(long officeId, ListFilter filter, int limit, long offset) {
     Map<String, Object> params = new HashMap<>();
     String where = whereClause(officeId, filter, params);
     params.put("limit", limit);
     params.put("offset", offset);
-    params.put("probe", materializedPageLimit + 1);
+    String order = orderBy(filter);
+    String sql =
+        "WITH page AS MATERIALIZED (SELECT p.id FROM property p"
+            + where
+            + " ORDER BY "
+            + order
+            + " LIMIT :limit OFFSET :offset) SELECT "
+            + LIST_COLUMNS
+            + LIST_JOINS
+            + " JOIN page ON page.id = p.id WHERE p.office_id = :officeId ORDER BY "
+            + order;
+    return jdbcClient.sql(sql).params(params).query(this::mapListRow).list();
+  }
+
+  public void useCustomPlans() {
+    KeywordPageProbe.useCustomPlans(jdbcClient);
+  }
+
+  public void prepareExactCount() {
+    KeywordPageProbe.prepareExactCount(jdbcClient);
+  }
+
+  public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
+    return keywordPage(officeId, filter, limit, offset, materializedPageLimit, true);
+  }
+
+  public List<ListRow> findKeywordSlice(long officeId, ListFilter filter, int limit, long offset) {
+    if (filter.keyword() != null
+        && !filter.archived()
+        && filter.attributesUnfiltered()
+        && filter.sort() == null
+        && limit > 0
+        && offset >= 0
+        && offset <= KEYWORD_SLICE_PREFIX_LIMIT - limit) {
+      return findLeadingKeywordRows(officeId, filter.keyword(), limit, offset);
+    }
+    return keywordPage(
+            officeId,
+            filter,
+            limit,
+            offset,
+            Math.min(materializedPageLimit, SLICE_MATERIALIZED_LIMIT),
+            false)
+        .rows();
+  }
+
+  private List<ListRow> findLeadingKeywordRows(
+      long officeId, String keyword, int limit, long offset) {
+    String directMatch =
+        propertyFieldKeywordMatches("lower(p.name)", "lower(coalesce(p.address, ''))");
+    // 앞부분만으로 쪽을 채우지 못하면 직접·관계 일치에서 각자 필요한 순위까지 합친다.
+    // 직접 일치는 조건에 맞는 행부터 읽어, 희소 검색이 사무소 정렬 색인 전체를 읽지 않게 한다.
+    return jdbcClient
+        .sql(
+            """
+            WITH recent AS MATERIALIZED (
+                SELECT p.id, p.updated_at, p.name, p.address
+                FROM property p
+                WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                ORDER BY p.updated_at DESC, p.id DESC LIMIT :prefix
+            ), recent_page AS MATERIALIZED (
+                SELECT ARRAY(
+                    SELECT p.id FROM recent p
+                    WHERE %s OR EXISTS (
+                        SELECT 1 FROM property_owner_occupant oo
+                        WHERE oo.property_id = p.id AND oo.office_id = :officeId
+                          AND (
+                            EXISTS (SELECT 1 FROM customer cu
+                                    WHERE cu.id = oo.customer_id AND cu.office_id = :officeId
+                                      AND lower(cu.name) LIKE :keyword ESCAPE '\\')
+                            OR EXISTS (SELECT 1 FROM customer_merge_log ml
+                                       JOIN customer cu ON cu.id = ml.merged_customer_id
+                                       WHERE ml.primary_customer_id = oo.customer_id
+                                         AND cu.office_id = :officeId
+                                         AND lower(cu.name) LIKE :keyword ESCAPE '\\')
+                          )
+                    )
+                    ORDER BY p.updated_at DESC, p.id DESC LIMIT :limit OFFSET :offset
+                ) AS ids
+            ), page AS MATERIALIZED (
+                SELECT unnest(CASE WHEN cardinality(ids) = :limit THEN ids ELSE ARRAY(
+                    SELECT hit.id FROM (
+                        (SELECT matched.id, matched.updated_at FROM (
+                             SELECT p.id, p.updated_at FROM property p
+                             WHERE p.office_id = :officeId AND p.deleted_at IS NULL AND %s
+                             OFFSET 0
+                         ) matched
+                         ORDER BY matched.updated_at DESC, matched.id DESC LIMIT :matchRows)
+                        UNION
+                        (SELECT p.id, p.updated_at FROM property p
+                         JOIN (SELECT DISTINCT property_id FROM (%s) links) related
+                           ON related.property_id = p.id
+                         WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                         ORDER BY p.updated_at DESC, p.id DESC LIMIT :matchRows)
+                    ) hit
+                    ORDER BY hit.updated_at DESC, hit.id DESC LIMIT :limit OFFSET :offset
+                ) END) AS id
+                FROM recent_page
+            )
+            SELECT
+            """
+                    .formatted(directMatch, directMatch, propertiesLinkedToMatchingCustomers())
+                + LIST_COLUMNS
+                + LIST_JOINS
+                + " JOIN page ON page.id = p.id WHERE p.office_id = :officeId"
+                + " ORDER BY p.updated_at DESC, p.id DESC")
+        .param("officeId", officeId)
+        .param("keyword", "%" + escapeLike(keyword.toLowerCase()) + "%")
+        .param("prefix", KEYWORD_SLICE_PREFIX_LIMIT)
+        .param("limit", limit)
+        .param("offset", offset)
+        .param("matchRows", offset + limit)
+        .query(this::mapListRow)
+        .list();
+  }
+
+  private PropertyPage keywordPage(
+      long officeId,
+      ListFilter filter,
+      int limit,
+      long offset,
+      long materializedLimit,
+      boolean exactTotal) {
+    Map<String, Object> params = new HashMap<>();
+    String where = whereClause(officeId, filter, params);
+    params.put("limit", limit);
+    params.put("offset", offset);
+    params.put("probe", materializedLimit + 1);
     String order = orderBy(filter);
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
     KeywordPageProbe probe =
@@ -180,10 +350,12 @@ public class PropertyReadRepository {
             .single();
     long total = probe.total();
     List<Long> ids = probe.ids();
-    if (total > materializedPageLimit) {
-      total = countMatches(where, params);
-      if (total == 0 || offset >= total) {
-        return new PropertyPage(List.of(), total);
+    if (total > materializedLimit) {
+      if (exactTotal) {
+        total = countMatches(where, params);
+        if (total == 0 || offset >= total) {
+          return new PropertyPage(List.of(), total);
+        }
       }
       ids =
           jdbcClient
@@ -202,7 +374,13 @@ public class PropertyReadRepository {
     }
     List<ListRow> rows =
         jdbcClient
-            .sql("SELECT " + LIST_COLUMNS + LIST_JOINS + " WHERE p.id IN (:ids) ORDER BY " + order)
+            .sql(
+                "SELECT "
+                    + LIST_COLUMNS
+                    + LIST_JOINS
+                    + " WHERE p.office_id = :officeId AND p.id IN (:ids) ORDER BY "
+                    + order)
+            .param("officeId", officeId)
             .param("ids", ids)
             .query(this::mapListRow)
             .list();
@@ -224,8 +402,89 @@ public class PropertyReadRepository {
   }
 
   public long countList(long officeId, ListFilter filter) {
+    if (filter.unfiltered() && !filter.archived()) {
+      return jdbcClient
+          .sql(
+              "SELECT coalesce((SELECT active_count FROM property_active_count"
+                  + " WHERE office_id = :officeId), 0)")
+          .param("officeId", officeId)
+          .query(Long.class)
+          .single();
+    }
     Map<String, Object> params = new HashMap<>();
-    return countMatches(whereClause(officeId, filter, params), params);
+    String where = whereClause(officeId, filter, params);
+    if (filter.keyword() == null || filter.archived() || !filter.attributesUnfiltered()) {
+      return countMatches(where, params);
+    }
+
+    // 사무소 양쪽에 고루 일치할 때만 사본을 스캔한다. 직접 일치하지 않은 매물만 고객 관계로 보정한다.
+    String directMatch = propertyFieldKeywordMatches("p.name_folded", "p.address_folded");
+    return jdbcClient
+        .sql(
+            """
+            WITH samples AS (
+                (SELECT 0 AS side, name_folded, address_folded FROM property_exact_search_row
+                 WHERE office_id BETWEEN :officeId AND :officeId
+                 ORDER BY office_id, id LIMIT 128)
+                UNION ALL
+                (SELECT 1 AS side, name_folded, address_folded FROM property_exact_search_row
+                 WHERE office_id BETWEEN :officeId AND :officeId
+                 ORDER BY office_id DESC, id DESC LIMIT 128)
+            )
+            SELECT CASE WHEN (
+                SELECT count(*) FILTER (WHERE side = 0) >= 32
+                   AND count(*) FILTER (WHERE side = 1) >= 32
+                FROM samples
+                WHERE name_folded LIKE :keyword ESCAPE '\\' OR address_folded LIKE :keyword ESCAPE '\\'
+            ) THEN (
+                SELECT direct.direct_count + CASE WHEN direct.direct_count = direct.all_count THEN 0 ELSE (
+                    SELECT count(*)
+                    FROM (SELECT DISTINCT property_id FROM (%s) links) related
+                    JOIN property_exact_search_row p ON p.id = related.property_id
+                    WHERE p.office_id = :officeId AND NOT %s
+                ) END
+                FROM (
+                    SELECT count(*) AS all_count, count(*) FILTER (WHERE %s) AS direct_count
+                    FROM property_exact_search_row p
+                    WHERE p.office_id = :officeId
+                ) direct
+            ) ELSE (
+                SELECT count(*) FROM (
+                    SELECT p.id FROM property p
+                    WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                      AND %s
+                    UNION
+                    SELECT p.id FROM property p
+                    WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                      AND p.id IN (%s)
+                ) matched
+            ) END
+                """
+                .formatted(
+                    propertiesLinkedToMatchingCustomers(),
+                    directMatch,
+                    directMatch,
+                    propertyFieldKeywordMatches("lower(p.name)", "lower(coalesce(p.address, ''))"),
+                    propertiesLinkedToMatchingCustomers()))
+        .params(params)
+        .query(Long.class)
+        .single();
+  }
+
+  public long countListBounded(long officeId, ListFilter filter, long limit) {
+    Map<String, Object> params = new HashMap<>();
+    String where = whereClause(officeId, filter, params);
+    params.put("countProbe", limit + 1);
+    Long count =
+        jdbcClient
+            .sql(
+                "SELECT count(*) FROM (SELECT 1 FROM property p"
+                    + where
+                    + " LIMIT :countProbe) bounded_hits")
+            .params(params)
+            .query(Long.class)
+            .single();
+    return count == null ? 0 : count;
   }
 
   private String whereClause(long officeId, ListFilter filter, Map<String, Object> params) {
@@ -234,28 +493,9 @@ public class PropertyReadRepository {
     where.append(filter.archived() ? " AND p.deleted_at IS NOT NULL" : " AND p.deleted_at IS NULL");
     if (filter.keyword() != null) {
       params.put("keyword", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
-      where.append(
-          """
-           AND (lower(p.name) LIKE :keyword ESCAPE '\\'
-             OR lower(coalesce(p.address, '')) LIKE :keyword ESCAPE '\\'
-             OR p.id = ANY(ARRAY(
-             SELECT link.property_id
-             FROM (
-               SELECT cu.id FROM customer cu
-               WHERE cu.office_id = :officeId AND lower(cu.name) LIKE :keyword ESCAPE '\\'
-               UNION
-               SELECT ml.primary_customer_id
-               FROM customer mc
-               JOIN customer_merge_log ml ON ml.merged_customer_id = mc.id
-               WHERE mc.office_id = :officeId AND lower(mc.name) LIKE :keyword ESCAPE '\\'
-             ) matched_customer
-             CROSS JOIN LATERAL (
-               SELECT oo.property_id FROM property_owner_occupant oo
-               WHERE oo.office_id = :officeId AND oo.customer_id = matched_customer.id
-               OFFSET 0
-             ) link
-             )))
-          """);
+      where
+          .append(" AND ")
+          .append(keywordMatches("lower(p.name)", "lower(coalesce(p.address, ''))"));
     }
     if (filter.categoryId() != null) {
       params.put("categoryId", filter.categoryId());
@@ -280,14 +520,88 @@ public class PropertyReadRepository {
         where.append(" AND p.").append(column).append(" <= :areaMax");
       }
     }
+    if (filter.manualSearch() != null) {
+      appendManualSearch(where, filter.manualSearch(), params);
+    }
+    if (filter.manualSearch() != null || filter.dealType() != null) {
+      where
+          .append(" AND EXISTS (SELECT 1 FROM property_offer o WHERE o.property_id = p.id")
+          .append(offerConditions(filter, params))
+          .append(')');
+    }
+    return where.toString();
+  }
+
+  private static String keywordMatches(String nameKey, String addressKey) {
+    return "("
+        + propertyFieldKeywordMatches(nameKey, addressKey)
+        + " OR p.id = ANY(ARRAY("
+        + propertiesLinkedToMatchingCustomers()
+        + ")))";
+  }
+
+  private static String propertyFieldKeywordMatches(String nameKey, String addressKey) {
+    return "(%s LIKE :keyword ESCAPE '\\' OR %s LIKE :keyword ESCAPE '\\')"
+        .formatted(nameKey, addressKey);
+  }
+
+  private static String propertiesLinkedToMatchingCustomers() {
+    return """
+           WITH matching_names AS MATERIALIZED (
+             SELECT cu.id FROM customer cu
+             WHERE cu.office_id = :officeId AND lower(cu.name) LIKE :keyword ESCAPE '\\'
+           )
+           SELECT link.property_id
+           FROM (
+             SELECT id FROM matching_names
+             UNION
+             SELECT ml.primary_customer_id
+             FROM matching_names mc
+             JOIN customer_merge_log ml ON ml.merged_customer_id = mc.id
+           ) matched_customer
+           CROSS JOIN LATERAL (
+             SELECT oo.property_id FROM property_owner_occupant oo
+             WHERE oo.office_id = :officeId AND oo.customer_id = matched_customer.id
+             OFFSET 0
+           ) link
+        """;
+  }
+
+  private static void appendManualSearch(
+      StringBuilder where, ManualSearch search, Map<String, Object> params) {
+    if (!search.regionPatterns().isEmpty()) {
+      params.put("regionPatterns", search.regionPatterns());
+      where.append(
+          " AND btrim(regexp_replace(p.address, '[[:space:]]+', ' ', 'g'))"
+              + " LIKE ANY (ARRAY[:regionPatterns])");
+    }
+    if (search.moveInBy() != null) {
+      params.put("moveInBy", search.moveInBy());
+      where.append(" AND NOT p.move_in_negotiable AND p.move_in_date <= :moveInBy");
+    } else if (search.moveInType() != null) {
+      where.append(
+          switch (search.moveInType()) {
+            case FIXED -> " AND NOT p.move_in_negotiable AND p.move_in_date IS NOT NULL";
+            case NEGOTIABLE -> " AND p.move_in_negotiable";
+            case UNKNOWN -> " AND NOT p.move_in_negotiable AND p.move_in_date IS NULL";
+          });
+    }
+  }
+
+  private static String offerConditions(ListFilter filter, Map<String, Object> params) {
+    var offer = new StringBuilder(" AND o.status IN ").append(ACTIVE_OFFER_STATUSES);
+    if (filter.manualSearch() != null) {
+      offer.append(
+          """
+           AND NOT EXISTS (SELECT 1 FROM contract signed
+             WHERE signed.office_id = :officeId AND signed.property_id = o.property_id
+               AND signed.deal_type = o.deal_type AND signed.contract_status = 'SIGNED'
+               AND signed.duplicate_excluded_at IS NULL)
+          """);
+    }
     if (filter.dealType() != null) {
       params.put("dealType", filter.dealType().name());
-      StringBuilder offer =
-          new StringBuilder(
-              " AND EXISTS (SELECT 1 FROM property_offer o WHERE o.property_id = p.id AND"
-                  + " o.status IN "
-                  + ACTIVE_OFFER_STATUSES
-                  + " AND o.deal_type = :dealType");
+      offer.append(" AND o.deal_type = :dealType");
       String priceColumn = priceColumn(filter.dealType());
       if (filter.priceMin() != null) {
         params.put("priceMin", filter.priceMin());
@@ -297,14 +611,14 @@ public class PropertyReadRepository {
         params.put("priceMax", filter.priceMax());
         offer.append(" AND o.").append(priceColumn).append(" <= :priceMax");
       }
-      where.append(offer).append(")");
     }
-    return where.toString();
+    return offer.toString();
   }
 
   private static String areaColumn(AreaType areaType) {
     return switch (areaType) {
       case EXCLUSIVE -> "exclusive_area_sqm";
+      case COMMON -> "common_area_sqm";
       case SUPPLY -> "supply_area_sqm";
       case LAND -> "land_area_sqm";
       case GROSS_FLOOR -> "gross_floor_area_sqm";
@@ -347,14 +661,22 @@ public class PropertyReadRepository {
   }
 
   public Map<Long, List<OfferRow>> findActiveOffers(Collection<Long> propertyIds) {
-    return groupOffers(propertyIds, " AND status IN " + ACTIVE_OFFER_STATUSES);
+    return groupOffers(propertyIds, " AND o.status IN " + ACTIVE_OFFER_STATUSES, Map.of());
+  }
+
+  public Map<Long, List<OfferRow>> findMatchingOffers(
+      long officeId, Collection<Long> propertyIds, ListFilter filter) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("officeId", officeId);
+    return groupOffers(propertyIds, offerConditions(filter, params), params);
   }
 
   public Map<Long, List<OfferRow>> findOffers(Collection<Long> propertyIds) {
-    return groupOffers(propertyIds, "");
+    return groupOffers(propertyIds, "", Map.of());
   }
 
-  private Map<Long, List<OfferRow>> groupOffers(Collection<Long> propertyIds, String extra) {
+  private Map<Long, List<OfferRow>> groupOffers(
+      Collection<Long> propertyIds, String extra, Map<String, Object> params) {
     Map<Long, List<OfferRow>> grouped = new LinkedHashMap<>();
     if (propertyIds.isEmpty()) {
       return grouped;
@@ -362,11 +684,12 @@ public class PropertyReadRepository {
     jdbcClient
         .sql(
             "SELECT property_id, id, deal_type, status, sale_price, deposit_amount,"
-                + " monthly_rent_amount, premium_amount FROM property_offer WHERE property_id IN"
+                + " monthly_rent_amount, premium_amount FROM property_offer o WHERE property_id IN"
                 + " (:ids)"
                 + extra
                 + " ORDER BY id")
         .param("ids", propertyIds)
+        .params(params)
         .query(
             (rs, rowNum) ->
                 new OfferRow(

@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
@@ -55,6 +56,39 @@ class ImportPreviewIntegrationTest extends ImportIntegrationTestBase {
     assertThat(count("entity_lifecycle_event")).isZero();
     assertThat(batchStatus(batchId)).isEqualTo("PREVIEW");
     assertThat(batchVersion(batchId)).isEqualTo(versionBefore);
+  }
+
+  @Test
+  void 다량_고객_미리보기는_사무소_안에서만_중복과_관계_후보를_찾는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long existing = createCustomer(cookie, "홍길동", "010-1234-5678", owner.membership().getId());
+    createCustomer(cookieOf(other), "김철수", "010-3333-4444", other.membership().getId());
+
+    String[] rows = new String[600];
+    rows[0] = "1,홍길동,01012345678,,";
+    rows[1] = "2,홍길동,,,";
+    rows[2] = "3,김철수,01033334444,,";
+    for (int i = 3; i < rows.length; i++) {
+      rows[i] = (i + 1) + ",고객" + (i + 1) + ",,,";
+    }
+    long batchId = readyCustomerBatch(cookie, rows);
+
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(600))
+        .andExpect(jsonPath("$.rows[0].duplicateJudgement").value("DUPLICATE_EXISTING"))
+        .andExpect(jsonPath("$.rows[0].matchedTargetId").value(existing))
+        .andExpect(jsonPath("$.rows[0].relationMatches.length()").value(0))
+        .andExpect(jsonPath("$.rows[1].relationMatches[0].targetId").value(existing))
+        .andExpect(jsonPath("$.rows[2].duplicateJudgement").value("NEW"))
+        .andExpect(jsonPath("$.rows[2].relationMatches.length()").value(0))
+        .andExpect(jsonPath("$.summary.duplicateCount").value(1))
+        .andExpect(jsonPath("$.summary.relationMatchCount").value(1));
+    assertThat(count("customer")).isEqualTo(2);
+    assertThat(count("import_record_link")).isZero();
   }
 
   @Test
@@ -131,6 +165,11 @@ class ImportPreviewIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(jsonPath("$.size").value(50));
     mockMvc
         .perform(authedGet(url, cookie).param("page", "5"))
+        .andExpect(jsonPath("$.rows", hasSize(0)))
+        .andExpect(jsonPath("$.totalElements").value(30));
+    mockMvc
+        .perform(authedGet(url, cookie).param("page", "2147483647").param("size", "50"))
+        .andExpect(status().isOk())
         .andExpect(jsonPath("$.rows", hasSize(0)))
         .andExpect(jsonPath("$.totalElements").value(30));
     assertFieldError(
@@ -238,6 +277,42 @@ class ImportPreviewIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 같은_주소의_매물_후보는_사무소_안에서_기존_순서대로_최대_세개다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long categoryId = categoryIdOf("APARTMENT");
+    long[] propertyIds = new long[6];
+    for (int index = 0; index < propertyIds.length; index++) {
+      var response =
+          mockMvc
+              .perform(
+                  jsonPostAs(
+                      "/api/properties",
+                      """
+                      {"name":"매물 %d","address":"서울 강남구 1","addressDetail":"%d호","categoryId":%d}
+                      """
+                          .formatted(index, 100 + index, categoryId),
+                      index == 0 ? cookieOf(other) : cookie))
+              .andExpect(status().isCreated())
+              .andReturn();
+      propertyIds[index] = AuthFlowSupport.json(response).get("propertyId").asLong();
+    }
+    jdbcTemplate.update("UPDATE property SET deleted_at = now() WHERE id = ?", propertyIds[1]);
+    long batchId = readyPropertyBatch(cookie, "P1,반입 매물,서울 강남구 1,103호,,,,");
+
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows[0].relationMatches.length()").value(3))
+        .andExpect(jsonPath("$.rows[0].relationMatches[0].targetId").value(propertyIds[2]))
+        .andExpect(jsonPath("$.rows[0].relationMatches[1].targetId").value(propertyIds[3]))
+        .andExpect(jsonPath("$.rows[0].relationMatches[1].confidence").value(0.9))
+        .andExpect(jsonPath("$.rows[0].relationMatches[2].targetId").value(propertyIds[4]))
+        .andExpect(jsonPath("$.summary.relationMatchCount").value(1));
+  }
+
+  @Test
   void 매핑_확정_전이거나_실행_뒤에는_미리보기를_할_수_없다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
@@ -280,5 +355,51 @@ class ImportPreviewIntegrationTest extends ImportIntegrationTestBase {
     assertError(
         mockMvc.perform(authedGet("/api/import-batches/99999/preview", cookieOf(owner))),
         ErrorCode.RESOURCE_NOT_FOUND);
+  }
+
+  @Test
+  void 같은_배치를_다시_보면_같은_응답을_주고_매핑을_다시_확정하면_새_매핑으로_계산한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batchId = readyCustomerBatch(cookie, "1,홍길동,01012345678,,첫 메모", "2,김철수,,,");
+    String url = "/api/import-batches/" + batchId + "/preview";
+
+    String first =
+        mockMvc
+            .perform(authedGet(url, cookie))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String again =
+        mockMvc
+            .perform(authedGet(url, cookie))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    assertThat(again).isEqualTo(first);
+    assertError(mockMvc.perform(authedGet(url, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
+    mockMvc
+        .perform(authedGet(url + "?page=1&size=25", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows.length()").value(0))
+        .andExpect(jsonPath("$.totalElements").value(2));
+
+    confirmMapping(
+        cookie,
+        batchId,
+        "{\"sourceSystem\":\"양셀\",\"mappings\":["
+            + "{\"sourceColumn\":\"고객번호\",\"targetField\":\"customerSourceId\"},"
+            + "{\"sourceColumn\":\"성명\",\"targetField\":\"customerName\"},"
+            + "{\"sourceColumn\":\"메모\",\"targetField\":\"customerMemo\"}]}");
+
+    mockMvc
+        .perform(authedGet(url, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows[0].normalizedValues.customerName").value("홍길동"))
+        .andExpect(jsonPath("$.rows[0].normalizedValues.customerPhone").doesNotExist())
+        .andExpect(jsonPath("$.rows[0].normalizedValues.customerMemo").value("첫 메모"));
   }
 }

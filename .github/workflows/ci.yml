@@ -25,6 +25,9 @@ jobs:
       - name: Run aggregate analytics contract tests
         run: python3 -B -m unittest discover -s deploy/scripts/analytics -v
 
+      - name: Run Gradle dependency retry tests
+        run: python3 -B deploy/scripts/tests/test_run_ci_gradle.py -v
+
       - name: Lint deploy script
         run: shellcheck deploy/deploy.sh
 
@@ -35,11 +38,20 @@ jobs:
         run: python3 deploy/scripts/tests/test_redis_compose.py -v
 
       - name: Set up JDK 21
+        id: java
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
+
+      - name: Restore previously resolved Gradle dependencies
+        if: steps.java.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ~/.gradle/caches
+          key: setup-java-Linux-x64-gradle-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle-wrapper.properties', 'gradle/*.versions.toml') }}
+          restore-keys: setup-java-Linux-x64-gradle-
 
       - name: Verify patched JDK
         run: |
@@ -48,7 +60,7 @@ jobs:
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
       - name: Run quality checks, tests and package application
-        run: ./gradlew check bootJar --no-daemon -PtestMaxHeapSize=2g
+        run: bash deploy/scripts/run-ci-gradle.sh check bootJar --no-daemon -PtestMaxHeapSize=2g
 
       - name: Summarize Gradle test results
         if: always()
@@ -71,7 +83,28 @@ jobs:
               for case in suite.findall("testcase"):
                   if case.find("skipped") is not None:
                       print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
+          import csv
+          Path("build/test-cases").mkdir(parents=True, exist_ok=True)
+          with open("build/test-cases/test-cases.csv", "w", newline="", encoding="utf-8") as out:
+              writer = csv.writer(out)
+              writer.writerow(["class", "method", "result", "seconds"])
+              for suite in suites:
+                  for case in suite.findall("testcase"):
+                      result = "passed"
+                      for tag in ("failure", "error", "skipped"):
+                          if case.find(tag) is not None:
+                              result = tag
+                      writer.writerow([case.get("classname"), case.get("name"), result, case.get("time")])
           PY
+
+      - name: Upload per-method test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-cases
+          path: build/test-cases/test-cases.csv
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Build runtime image
         run: |
@@ -81,3 +114,4 @@ jobs:
 
       - name: Verify separated DB runtimes
         run: bash deploy/db-runtime/smoke.sh
+

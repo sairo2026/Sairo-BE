@@ -2,6 +2,10 @@ package com.sairo.be.domain.billing.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Channel;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Decision;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determination;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService.Alert;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService.ScanResult;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService.Severity;
@@ -9,6 +13,7 @@ import com.sairo.be.domain.billing.service.ReconciliationAlertService.Type;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
+import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.stub.StubMailSender;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
@@ -20,6 +25,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -165,6 +171,33 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
     assertThat(again.opened()).isZero();
     assertThat(mailSender.sent()).hasSize(1);
     assertThat(openIncidents()).isEqualTo(1);
+  }
+
+  @Test
+  void 대사_경보의_발송_결과가_불명이면_같은_알림을_재실행하지_않는다() {
+    entry("AMOUNT_MISMATCH", "ORDER-UNKNOWN", null, 33_000, 30_000);
+    AtomicInteger sends = new AtomicInteger();
+    var uncertain =
+        new ReconciliationAlertService(
+            jdbcClient,
+            jobRunService,
+            message -> {
+              sends.incrementAndGet();
+              throw MailDeliveryException.uncertainProviderOutcome("SES_500");
+            },
+            "ops@sairo.test");
+
+    assertThat(uncertain.scan(NOW).sent()).isZero();
+    assertThat(uncertain.scan(NOW.plusSeconds(1)).sent()).isZero();
+    assertThat(sends.get()).isEqualTo(1);
+    String key =
+        jdbcTemplate.queryForObject(
+            "SELECT idempotency_key FROM system_job_run WHERE error_code ="
+                + " 'ALERT_MAIL_OUTCOME_UNKNOWN'",
+            String.class);
+    assertThat(jobRunService.rerunFailed(key, sends::incrementAndGet))
+        .isEqualTo(SystemJobRunService.RerunOutcome.NOT_STARTED);
+    assertThat(sends.get()).isEqualTo(1);
   }
 
   @Test
@@ -337,6 +370,58 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
         .extracting(Alert::type, Alert::severity)
         .containsExactly(
             org.assertj.core.groups.Tuple.tuple(Type.UNDETERMINED_REFUND, Severity.HIGH));
+  }
+
+  @Test
+  void 법정_청약철회_접수는_즉시_경보로_남고_최종_결정_뒤_사라진다() {
+    long invoice = invoice(33_000, "PAID");
+    long refund =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
+                + " status, requested_at) VALUES (?, ?, 'LEGAL_WITHDRAWAL', 'USER_REQUEST',"
+                + " 'RECEIVED', ?) RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            invoice,
+            Timestamp.from(NOW));
+
+    assertThat(detect(NOW))
+        .filteredOn(alert -> alert.type() == Type.LEGAL_WITHDRAWAL_PENDING)
+        .singleElement()
+        .satisfies(
+            alert -> {
+              assertThat(alert.subject()).isEqualTo("refund:" + refund);
+              assertThat(alert.severity()).isEqualTo(Severity.HIGH);
+            });
+    var legalWithdrawals = new LegalWithdrawalRepository(jdbcClient);
+    long reviewer = fixtures.creatorOperator();
+    legalWithdrawals.assign(refund, reviewer, NOW);
+    LocalDate sentInWriting = LocalDate.parse("2026-12-18");
+    LocalDate verifiedDeadline = LocalDate.parse("2026-12-24");
+    legalWithdrawals.record(
+        refund,
+        reviewer,
+        NOW,
+        new Determination(
+            Channel.WRITTEN,
+            sentInWriting,
+            UUID.randomUUID(),
+            Decision.FULL,
+            UUID.randomUUID(),
+            verifiedDeadline,
+            UUID.randomUUID(),
+            0L,
+            33_000L));
+    assertThat(detect(NOW))
+        .filteredOn(alert -> alert.type() == Type.LEGAL_WITHDRAWAL_PENDING)
+        .singleElement()
+        .satisfies(
+            alert -> {
+              assertThat(alert.severity()).isEqualTo(Severity.CRITICAL);
+              assertThat(alert.detail()).contains("법정 환급 기한 경과");
+            });
+    jdbcTemplate.update("UPDATE refund_request SET status = 'REJECTED' WHERE id = ?", refund);
+    assertThat(detect(NOW)).extracting(Alert::type).doesNotContain(Type.LEGAL_WITHDRAWAL_PENDING);
   }
 
   @Test
