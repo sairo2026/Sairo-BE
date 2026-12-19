@@ -416,6 +416,47 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 두_자리_숫자_키워드의_전화번호_일치는_색인_걷기에서도_자릿수_쌍_함수와_같은_행을_고른다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    jdbcTemplate.update(
+        "INSERT INTO customer (office_id, name, phone, secondary_phone, managing_membership_id,"
+            + " data_source, data_purpose, retention_until, created_at, updated_at) SELECT ?,"
+            + " '번호 시험 ' || g, CASE g % 8 WHEN 0 THEN '010-12' || lpad((g % 100)::text, 2, '0')"
+            + " || '-0000' WHEN 1 THEN '+82 10 1 2' || g WHEN 2 THEN '(02) 1-2-' || g WHEN 3 THEN"
+            + " '010' || g || '12' WHEN 4 THEN '010-21' || g WHEN 5 THEN 'x1y2z' || g WHEN 6 THEN"
+            + " NULL ELSE '' END, CASE WHEN g % 5 = 0 THEN '02-12-' || g END, ?, 'test', 'test',"
+            + " current_date + 30, timestamptz '2026-04-01 00:00:00+00' + (g * interval '1"
+            + " second'), timestamptz '2026-05-01 00:00:00+00' + ((g / 3) * interval '1 second')"
+            + " FROM generate_series(1, 12000) g",
+        office, owner.membership().getId());
+    List<Long> expected =
+        jdbcTemplate.queryForList(
+            "SELECT id FROM customer c WHERE office_id = ? AND deleted_at IS NULL AND NOT EXISTS"
+                + " (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AND"
+                + " (lower(name) LIKE '%번호 12%' OR customer_phone_digit_pairs(phone) @>"
+                + " ARRAY[12::smallint] OR customer_phone_digit_pairs(secondary_phone) @>"
+                + " ARRAY[12::smallint]) ORDER BY updated_at DESC, id DESC",
+            Long.class, office);
+    assertThat(expected.size()).isGreaterThan(5_000);
+    List<Long> walked = new ArrayList<>();
+    JsonNode current = slice(cookie, null, "번호 12", 100, "");
+    walked.addAll(ids(current));
+    while (current.get("hasNext").asBoolean()) {
+      current =
+          slice(
+              cookie,
+              null,
+              "번호 12",
+              100,
+              ",\"cursor\":\"" + current.get("nextCursor").asString() + "\"");
+      walked.addAll(ids(current));
+    }
+    assertThat(walked).containsExactlyElementsOf(expected);
+  }
+
+  @Test
   void 일치가_5000건을_넘는_키워드도_색인을_걸어_cursor로_끝까지_순회한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

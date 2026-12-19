@@ -517,7 +517,7 @@ public class CustomerReadRepository {
         exactTotal && indexedOrder
             ? "CASE WHEN n.total <= :materialized THEN ARRAY(SELECT id FROM page) ELSE"
                 + " ARRAY(SELECT c.id FROM customer c"
-                + listWhere(officeId, filter, params)
+                + orderedWalkWhere(officeId, filter, params)
                 + " ORDER BY "
                 + order
                 + " LIMIT :limit OFFSET :offset) END"
@@ -551,7 +551,7 @@ public class CustomerReadRepository {
       // 생성일에는 정렬 색인이 없어 사무소 고객 전체를 거르게 되므로 일치 분기를 모은 뒤 정렬한다.
       String source =
           indexedOrder
-              ? "SELECT c.id FROM customer c" + listWhere(officeId, filter, params) + seekAnd
+              ? "SELECT c.id FROM customer c" + orderedWalkWhere(officeId, filter, params) + seekAnd
               : "SELECT c.id FROM (" + keywordBranches(filter, params, columns) + ") c" + seekWhere;
       ids =
           jdbcClient
@@ -1008,6 +1008,16 @@ public class CustomerReadRepository {
 
   private String listWhere(long officeId, ListFilter filter, Map<String, Object> params) {
     return listWhere(officeId, filter, params, true);
+  }
+
+  private String orderedWalkWhere(long officeId, ListFilter filter, Map<String, Object> params) {
+    return listWhere(officeId, filter, params, !digitPairKeyword(filter));
+  }
+
+  private static boolean digitPairKeyword(ListFilter filter) {
+    return filter.keyword() != null
+        && filter.keyword().replaceAll("\\D", "").length() == 2
+        && filter.keyword().length() >= 3;
   }
 
   private String listWhere(
