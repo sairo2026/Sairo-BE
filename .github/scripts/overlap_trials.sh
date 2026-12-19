@@ -225,7 +225,16 @@ HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)" || exit 1
     ':(exclude)src/test/java/com/sairo/be/perf/AssistedImportScaleIntegrationTest.java') || exit 1
 
 # Resolve dependencies before writing the shared seed, so retrying a download cannot replay a trial.
-(cd "$BASE_DIR" && bash "$HEAD_DIR/deploy/scripts/run-ci-gradle.sh" testClasses --no-daemon) || exit 1
+base_resolved=false
+for base_attempt in 1 2 3 4 5 6; do
+  if (cd "$BASE_DIR" && bash "$HEAD_DIR/deploy/scripts/run-ci-gradle.sh" testClasses --no-daemon); then
+    base_resolved=true
+    break
+  fi
+  printf '기반 소스 의존성 해석 %s번째 시도가 실패했습니다. %s초 뒤 다시 시도합니다.\n' "$base_attempt" "$((base_attempt * 90))" >&2
+  sleep "$((base_attempt * 90))"
+done
+[[ "$base_resolved" == true ]] || exit 1
 
 export PERF_RESULT_DIR="$RUNNER_TEMP/seed-result"
 (cd "$BASE_DIR" && ./gradlew perfTest --no-daemon \
