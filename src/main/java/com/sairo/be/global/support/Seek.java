@@ -40,21 +40,22 @@ public record Seek(ListSort sort, boolean reverse, Position position) {
     boolean before = position.before();
     String main = descending != before ? " < " : " > ";
     String tie = before ? " > " : " < ";
-    return " AND ("
+    return " AND "
+        + sort.column()
+        + main.stripTrailing()
+        + "= :"
+        + VALUE
+        + " AND ("
         + sort.column()
         + main
         + ":"
         + VALUE
-        + " OR ("
-        + sort.column()
-        + " = :"
-        + VALUE
-        + " AND "
+        + " OR "
         + idColumn
         + tie
         + ":"
         + ID
-        + "))";
+        + ")";
   }
 
   public void bind(Map<String, Object> params) {

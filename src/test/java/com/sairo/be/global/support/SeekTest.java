@@ -18,7 +18,7 @@ class SeekTest {
     Seek seek = Seek.of(null, "c.updated_at", false, AFTER);
     assertThat(seek.predicate("c.id"))
         .isEqualTo(
-            " AND (c.updated_at < :seekValue OR (c.updated_at = :seekValue AND c.id < :seekId))");
+            " AND c.updated_at <= :seekValue AND (c.updated_at < :seekValue OR c.id < :seekId)");
     assertThat(seek.orderBy("c.id")).isEqualTo("c.updated_at DESC, c.id DESC");
   }
 
@@ -27,7 +27,7 @@ class SeekTest {
     Seek seek = Seek.of(null, "c.updated_at", true, BEFORE);
     assertThat(seek.predicate("c.id"))
         .isEqualTo(
-            " AND (c.updated_at > :seekValue OR (c.updated_at = :seekValue AND c.id > :seekId))");
+            " AND c.updated_at >= :seekValue AND (c.updated_at > :seekValue OR c.id > :seekId)");
     assertThat(seek.orderBy("c.id")).isEqualTo("c.updated_at ASC, c.id ASC");
   }
 
@@ -35,11 +35,11 @@ class SeekTest {
   void 오름차순_정렬은_부등호가_반대이고_id는_계속_내림차순_기준이다() {
     var name = new ListSort("c.name", false);
     assertThat(Seek.of(name, "c.updated_at", false, AFTER).predicate("c.id"))
-        .isEqualTo(" AND (c.name > :seekValue OR (c.name = :seekValue AND c.id < :seekId))");
+        .isEqualTo(" AND c.name >= :seekValue AND (c.name > :seekValue OR c.id < :seekId)");
     assertThat(Seek.of(name, "c.updated_at", false, AFTER).orderBy("c.id"))
         .isEqualTo("c.name ASC, c.id DESC");
     assertThat(Seek.of(name, "c.updated_at", true, BEFORE).predicate("c.id"))
-        .isEqualTo(" AND (c.name < :seekValue OR (c.name = :seekValue AND c.id > :seekId))");
+        .isEqualTo(" AND c.name <= :seekValue AND (c.name < :seekValue OR c.id > :seekId)");
     assertThat(Seek.of(name, "c.updated_at", true, BEFORE).orderBy("c.id"))
         .isEqualTo("c.name DESC, c.id ASC");
   }
