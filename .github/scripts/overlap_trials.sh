@@ -98,11 +98,27 @@ mkdir -p "$PUBLISH"
 bash "$HEAD_DIR/.github/scripts/overlap_identity.sh" "$HEAD_DIR" "$PUBLISH/runtime-identity.txt" || exit 1
 export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=""
 stamp() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+relation_sizes() {
+  psql -X -Atq -F ' ' -d sairo -c "SELECT relname || '=' || pg_total_relation_size(oid) FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace AND relname IN ('customer', 'property', 'property_owner_occupant', 'customer_consultation', 'property_offer', 'customer_demand_condition', 'customer_summary_delta', 'customer_summary_count') ORDER BY relname" 2>&1 | tr '\n' ' ' | head -c 700
+}
 heartbeat() {
   while true; do
-    sleep 300
-    stamp "진행 표시: $(psql -X -Atq -d postgres -c "SELECT count(*) FILTER (WHERE state = 'active') || ' 활성/' || count(*) || ' 세션, ' || coalesce((SELECT string_agg(datname || '=' || pg_size_pretty(pg_database_size(datname)), ' ') FROM pg_database WHERE datname LIKE 'sairo%'), '') FROM pg_stat_activity" 2>&1 | head -c 400)"
+    sleep 120
+    line="진행 표시: $(psql -X -Atq -d postgres -c "SELECT count(*) FILTER (WHERE state = 'active') || ' active/' || count(*) || ' sessions, ' || coalesce((SELECT string_agg(datname || '=' || pg_size_pretty(pg_database_size(datname)), ' ') FROM pg_database WHERE datname LIKE 'sairo%'), '') FROM pg_stat_activity" 2>&1 | head -c 400) 관계 크기(바이트): $(relation_sizes)"
+    stamp "$line"
+    printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$line" >> "$PUBLISH/heartbeat.log"
   done
+}
+dump_stall_state() {
+  local dir="$1"
+  mkdir -p "$dir"
+  psql -X -d postgres -c "SELECT pid, datname, state, wait_event_type, wait_event, now() - query_start AS running, now() - xact_start AS in_xact, left(query, 300) AS query FROM pg_stat_activity WHERE pid <> pg_backend_pid() ORDER BY query_start" > "$dir/pg_stat_activity.txt" 2>&1 || true
+  psql -X -d postgres -c "SELECT locktype, mode, granted, count(*) FROM pg_locks GROUP BY 1, 2, 3 ORDER BY 4 DESC" > "$dir/pg_locks.txt" 2>&1 || true
+  psql -X -d postgres -c "SELECT pid, pg_blocking_pids(pid) AS blocked_by, wait_event_type, wait_event FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0" > "$dir/pg_blocking.txt" 2>&1 || true
+  psql -X -d postgres -c "SELECT datname, pg_size_pretty(pg_database_size(datname)) FROM pg_database ORDER BY datname" > "$dir/database-sizes.txt" 2>&1 || true
+  psql -X -d sairo -c "SELECT relname, relkind, pg_size_pretty(pg_total_relation_size(oid)) AS total FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'i') ORDER BY pg_total_relation_size(oid) DESC LIMIT 25" > "$dir/relation-sizes.txt" 2>&1 || true
+  docker logs --tail 300 pgcontainer > "$dir/pg-log-tail.txt" 2>&1 || true
+  ps -eo pid,etimes,pcpu,rss,args --sort=-pcpu 2>/dev/null | head -15 | cut -c1-220 > "$dir/processes.txt" || true
 }
 heartbeat &
 heartbeat_pid=$!
@@ -253,9 +269,20 @@ done
 
 export PERF_RESULT_DIR="$RUNNER_TEMP/seed-result"
 stamp "기준 소스 시드 시작 base_sha=$BASE_SHA"
-(cd "$BASE_DIR" && ./gradlew perfTest --no-daemon \
-  --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish') || exit 1
-stamp "기준 소스 시드 끝"
+seed_started_epoch="$(date +%s)"
+seed_status=0
+(cd "$BASE_DIR" && timeout --kill-after=30 2400 ./gradlew perfTest --no-daemon \
+  --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish') || seed_status=$?
+if [[ "$seed_status" -ne 0 ]]; then
+  stamp "기준 소스 시드 실패 또는 40분 초과 status=$seed_status, 정지 상태를 산출물에 기록"
+  dump_stall_state "$PUBLISH/seed-stall"
+  exit 1
+fi
+seed_seconds=$(( $(date +%s) - seed_started_epoch ))
+stamp "기준 소스 시드 끝 ${seed_seconds}초"
+seed_rows="$(psql -X -Atq -d sairo -c "SELECT (SELECT count(*) FROM customer) || '|' || (SELECT count(*) FROM property) || '|' || (SELECT count(*) FROM customer_summary_delta)" 2>&1)"
+stamp "시드 적재 처리량: 고객|매물|요약 변경분 행 수 $seed_rows, 소요 ${seed_seconds}초(고객+매물 합계 행/초는 위 행 수를 소요 초로 나눈 값)"
+printf 'seed_seconds|%s\nseed_rows|%s\n' "$seed_seconds" "$seed_rows" > "$PUBLISH/seed-throughput.txt"
 write_seed_counts() {
   psql -X -v ON_ERROR_STOP=1 -d "$1" -At -F, <<'SQL'
 SELECT kind, office_id, n_props, n_cust,
