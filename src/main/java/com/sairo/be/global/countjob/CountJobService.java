@@ -3,6 +3,7 @@ package com.sairo.be.global.countjob;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.TimeRules;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import java.nio.charset.StandardCharsets;
@@ -42,6 +43,8 @@ public class CountJobService {
   private static final Logger log = LoggerFactory.getLogger(CountJobService.class);
   private static final long RETRY_AFTER_SECONDS = 5;
   private static final String MARKER_PREFIX = "count-job:";
+  private static final int CANCEL_ATTEMPTS = 4;
+  private static final long CANCEL_RETRY_MILLIS = 150;
 
   private final CountJobStore store;
   private final JdbcClient jdbcClient;
@@ -54,6 +57,7 @@ public class CountJobService {
   private final Duration laneTtl;
   private final Duration resultTtl;
   private final Duration reuseTtl;
+  private final Duration officeInterval;
 
   public CountJobService(
       CountJobStore store,
@@ -63,7 +67,8 @@ public class CountJobService {
       @Value("${sairo.count-job.concurrency:1}") int concurrency,
       @Value("${sairo.count-job.timeout-ms:60000}") long timeoutMillis,
       @Value("${sairo.count-job.result-ttl-seconds:600}") long resultTtlSeconds,
-      @Value("${sairo.count-job.reuse-seconds:30}") long reuseSeconds) {
+      @Value("${sairo.count-job.reuse-seconds:30}") long reuseSeconds,
+      @Value("${sairo.count-job.office-interval-seconds:3}") long officeIntervalSeconds) {
     this.store = store;
     this.jdbcClient = jdbcClient;
     this.clock = clock;
@@ -82,6 +87,7 @@ public class CountJobService {
     this.laneTtl = Duration.ofMillis(timeoutMillis).plusSeconds(30);
     this.resultTtl = Duration.ofSeconds(resultTtlSeconds);
     this.reuseTtl = Duration.ofSeconds(reuseSeconds);
+    this.officeInterval = Duration.ofSeconds(officeIntervalSeconds);
   }
 
   @PreDestroy
@@ -113,17 +119,24 @@ public class CountJobService {
       }
       throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
     }
+    if (!officeInterval.isZero() && store.intervalActive(officeId)) {
+      releaseLaneQuietly(kind, officeId, jobId);
+      throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
+    }
     if (!permits.tryAcquire()) {
-      store.releaseLane(kind, officeId, jobId);
+      releaseLaneQuietly(kind, officeId, jobId);
       throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
     }
     long now = clock.millis();
     try {
+      if (!officeInterval.isZero()) {
+        store.markInterval(officeId, officeInterval);
+      }
       store.create(jobId, kind, officeId, condition, now, runTtl);
       executor.execute(() -> run(jobId, kind, principal, condition, task));
     } catch (RuntimeException | Error failure) {
       permits.release();
-      store.releaseLane(kind, officeId, jobId);
+      releaseLaneQuietly(kind, officeId, jobId);
       if (failure instanceof RejectedExecutionException) {
         throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
       }
@@ -136,6 +149,9 @@ public class CountJobService {
       String jobId, CountJobKind kind, StaffPrincipal principal, String condition, CountTask task) {
     long officeId = principal.officeId();
     try {
+      if (!store.isRunning(jobId)) {
+        return;
+      }
       long total = task.count(principal, MARKER_PREFIX + jobId, timeoutMillis);
       long now = clock.millis();
       if (store.finish(jobId, CountJobStatus.SUCCEEDED, now, total, now, null, resultTtl)) {
@@ -144,14 +160,30 @@ public class CountJobService {
       }
     } catch (RuntimeException failure) {
       String error = isCanceled(failure) ? "COUNT_TIMEOUT" : "COUNT_FAILED";
-      if (store.finish(
-          jobId, CountJobStatus.FAILED, clock.millis(), null, null, error, resultTtl)) {
-        count(kind, CountJobStatus.FAILED);
-        log.warn("정확 건수 작업 실패 kind={} error={}", kind.key(), error);
+      log.warn(
+          "정확 건수 작업 실패 kind={} error={} cause={}",
+          kind.key(),
+          error,
+          failure.getClass().getSimpleName());
+      try {
+        if (store.finish(
+            jobId, CountJobStatus.FAILED, clock.millis(), null, null, error, resultTtl)) {
+          count(kind, CountJobStatus.FAILED);
+        }
+      } catch (RuntimeException storeFailure) {
+        log.warn("정확 건수 작업 상태 기록 실패 cause={}", storeFailure.getClass().getSimpleName());
       }
     } finally {
-      store.releaseLane(kind, officeId, jobId);
       permits.release();
+      releaseLaneQuietly(kind, officeId, jobId);
+    }
+  }
+
+  private void releaseLaneQuietly(CountJobKind kind, long officeId, String jobId) {
+    try {
+      store.releaseLane(kind, officeId, jobId);
+    } catch (RuntimeException failure) {
+      log.warn("정확 건수 작업 자리 반납 실패 cause={}", failure.getClass().getSimpleName());
     }
   }
 
@@ -196,21 +228,34 @@ public class CountJobService {
     if (store.finish(jobId, CountJobStatus.CANCELED, clock.millis(), null, null, null, resultTtl)) {
       count(kind, CountJobStatus.CANCELED);
       cancelQuery(jobId);
-      store.releaseLane(kind, principal.officeId(), jobId);
+      releaseLaneQuietly(kind, principal.officeId(), jobId);
     }
   }
 
   private void cancelQuery(String jobId) {
-    try {
-      jdbcClient
-          .sql(
-              "SELECT pg_cancel_backend(pid) FROM pg_stat_activity"
-                  + " WHERE application_name = :marker AND pid <> pg_backend_pid()")
-          .param("marker", MARKER_PREFIX + jobId)
-          .query((rs, rowNum) -> rs.getBoolean(1))
-          .list();
-    } catch (RuntimeException failure) {
-      log.warn("정확 건수 작업의 질의 취소 실패", failure);
+    for (int attempt = 0; attempt < CANCEL_ATTEMPTS; attempt++) {
+      try {
+        var found =
+            jdbcClient
+                .sql(
+                    "SELECT pg_cancel_backend(pid) FROM pg_stat_activity"
+                        + " WHERE application_name = :marker AND pid <> pg_backend_pid()")
+                .param("marker", MARKER_PREFIX + jobId)
+                .query((rs, rowNum) -> rs.getBoolean(1))
+                .list();
+        if (!found.isEmpty()) {
+          return;
+        }
+      } catch (RuntimeException failure) {
+        log.warn("정확 건수 작업의 질의 취소 실패 cause={}", failure.getClass().getSimpleName());
+        return;
+      }
+      try {
+        Thread.sleep(CANCEL_RETRY_MILLIS);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return;
+      }
     }
   }
 
@@ -237,9 +282,8 @@ public class CountJobService {
     if (status == CountJobStatus.SUCCEEDED) {
       total = Long.parseLong(fields.get(CountJobStore.TOTAL));
       countedAt =
-          OffsetDateTime.ofInstant(
-              Instant.ofEpochMilli(Long.parseLong(fields.get(CountJobStore.COUNTED_AT))),
-              clock.getZone());
+          TimeRules.toDisplayOffset(
+              Instant.ofEpochMilli(Long.parseLong(fields.get(CountJobStore.COUNTED_AT))));
     }
     String error = fields.get(CountJobStore.ERROR);
     return new CountJobView(

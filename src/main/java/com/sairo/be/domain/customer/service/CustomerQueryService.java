@@ -20,6 +20,7 @@ import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageTotals;
+import com.sairo.be.global.support.SliceNavigation;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.util.List;
@@ -92,28 +93,54 @@ public class CustomerQueryService {
       String role,
       Boolean archived,
       String sort,
-      PageQuery page) {
+      PageQuery page,
+      String cursor,
+      String edge,
+      Integer requestedPage) {
     var filter = listFilter(keyword, role, archived, sort);
     long officeId = principal.officeId();
     long offset = (long) page.page() * page.size();
+    var navigation = SliceNavigation.of(requestedPage, cursor, edge, filter.sort(), "c.updated_at");
     readRepository.useCustomPlans();
-    var rows =
-        filter.keyword() != null && "OTHER".equals(filter.role())
-            ? readRepository.findOtherRoleKeywordSlice(officeId, filter, page.size() + 1, offset)
-            : filter.keyword() != null
-                ? readRepository.findKeywordSlice(officeId, filter, page.size() + 1, offset)
-                : readRepository.findListRows(
-                    officeId,
-                    filter,
-                    TimeRules.displayDate(clock.instant()),
-                    page.size() + 1,
-                    offset);
-    boolean hasNext = rows.size() > page.size();
+    List<CustomerReadRepository.ListRow> rows;
+    if (navigation.seekMode()) {
+      rows =
+          readRepository.findSeekRows(
+              officeId,
+              filter,
+              TimeRules.displayDate(clock.instant()),
+              page.size() + 1,
+              navigation.seek());
+    } else {
+      rows =
+          filter.keyword() != null && "OTHER".equals(filter.role())
+              ? readRepository.findOtherRoleKeywordSlice(officeId, filter, page.size() + 1, offset)
+              : filter.keyword() != null
+                  ? readRepository.findKeywordSlice(officeId, filter, page.size() + 1, offset)
+                  : readRepository.findListRows(
+                      officeId,
+                      filter,
+                      TimeRules.displayDate(clock.instant()),
+                      page.size() + 1,
+                      offset);
+    }
+    var result =
+        navigation.finish(
+            rows,
+            page.size(),
+            row ->
+                SliceNavigation.key(
+                    navigation.effective(), row.updatedAt(), row.createdAt(), row.name()),
+            CustomerReadRepository.ListRow::customerId,
+            page.page());
     return new CustomerListSliceResponse(
-        listItems(officeId, hasNext ? rows.subList(0, page.size()) : rows),
+        listItems(officeId, result.rows()),
         page.page(),
         page.size(),
-        hasNext);
+        result.hasNext(),
+        result.nextCursor(),
+        result.prevCursor(),
+        result.hasPrevious());
   }
 
   public long countForJob(

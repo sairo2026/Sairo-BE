@@ -148,17 +148,33 @@ public class PropertyController {
                 principal, request.criteria(), PageQuery.of(request.page(), request.size())));
   }
 
-  @Operation(summary = "매물 목록 일부", description = "본문 검색 조건으로 현재 쪽과 다음 쪽 여부를 조회한다.")
+  @Schema(name = "PropertySliceRequest")
+  public record SliceRequest(
+      @NotNull PropertyListRequest criteria,
+      Integer page,
+      Integer size,
+      @Schema(description = "이전 응답의 nextCursor나 prevCursor. 보내면 page를 보낼 수 없다") String cursor,
+      @Schema(description = "LAST이면 정렬의 끝에서 size건을 돌려준다. cursor·page와 함께 보낼 수 없다") String edge) {}
+
+  @Operation(
+      summary = "매물 목록 일부",
+      description =
+          "본문 검색 조건으로 현재 쪽과 다음 쪽 여부를 조회한다. page 대신 cursor로 앞뒤 쪽을 이어 읽거나"
+              + " edge=LAST로 끝 쪽을 읽을 수 있고 cursor가 올바르지 않으면 400이다.")
   @PostMapping("/slice")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public ResponseEntity<PropertyListSliceResponse> slice(
-      @Valid @RequestBody SearchRequest request,
-      @AuthenticationPrincipal StaffPrincipal principal) {
+      @Valid @RequestBody SliceRequest request, @AuthenticationPrincipal StaffPrincipal principal) {
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
         .body(
             queryService.slice(
-                principal, request.criteria(), PageQuery.of(request.page(), request.size())));
+                principal,
+                request.criteria(),
+                PageQuery.of(request.page(), request.size()),
+                request.cursor(),
+                request.edge(),
+                request.page()));
   }
 
   public record PropertyCountRequest(
@@ -170,8 +186,7 @@ public class PropertyController {
       @Schema(description = "일치 건수. capped이면 limit과 같고 실제 일치 건수는 이보다 많다.") long totalElements,
       @Schema(description = "일치 건수가 cappedAt을 넘었는지 여부") boolean capped,
       @Schema(description = "건수를 센 상한. limit을 보냈으면 limit, 없으면 10,000") int cappedAt,
-      @Schema(description = "이 건수를 실제로 센 시각. 같은 조건의 정확 건수를 다시 쓴 경우 처음 계산한 시각이다")
-          OffsetDateTime countedAt) {}
+      @Schema(description = "이 건수를 센 시각") OffsetDateTime countedAt) {}
 
   @Operation(
       summary = "매물 검색 전체 건수",

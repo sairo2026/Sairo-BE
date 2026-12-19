@@ -2,6 +2,7 @@ package com.sairo.be.domain.customer.repository;
 
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
+import com.sairo.be.global.support.Seek;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -400,7 +401,39 @@ public class CustomerReadRepository {
 
   public CustomerPage findKeywordPageBounded(
       long officeId, ListFilter filter, int limit, long offset, long probeLimit) {
-    return keywordPage(officeId, filter, limit, offset, probeLimit, false, false);
+    return keywordPage(officeId, filter, limit, offset, probeLimit, false, false, null);
+  }
+
+  public List<ListRow> findSeekRows(
+      long officeId, ListFilter filter, LocalDate today, int limit, Seek seek) {
+    if (filter.keyword() != null) {
+      return keywordPage(
+              officeId,
+              filter,
+              limit,
+              0,
+              Math.min(materializedPageLimit, SLICE_MATERIALIZED_LIMIT),
+              false,
+              false,
+              seek)
+          .rows();
+    }
+    Map<String, Object> params = new HashMap<>();
+    String where = listWhere(officeId, filter, params) + seek.predicate("c.id");
+    seek.bind(params);
+    params.put("limit", limit);
+    return jdbcClient
+        .sql(
+            closureWith(filter, params)
+                + "SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
+                + " c.created_at, c.updated_at, c.version FROM customer c"
+                + where
+                + " ORDER BY "
+                + seek.orderBy("c.id")
+                + " LIMIT :limit")
+        .params(params)
+        .query((rs, rowNum) -> mapListRow(rs))
+        .list();
   }
 
   private CustomerPage keywordPage(
@@ -410,7 +443,8 @@ public class CustomerReadRepository {
       long offset,
       long materializedLimit,
       boolean exactTotal) {
-    return keywordPage(officeId, filter, limit, offset, materializedLimit, exactTotal, !exactTotal);
+    return keywordPage(
+        officeId, filter, limit, offset, materializedLimit, exactTotal, !exactTotal, null);
   }
 
   private CustomerPage keywordPage(
@@ -420,14 +454,24 @@ public class CustomerReadRepository {
       long offset,
       long materializedLimit,
       boolean exactTotal,
-      boolean usePrefix) {
+      boolean usePrefix,
+      Seek seek) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("limit", limit);
     params.put("offset", offset);
     params.put("probe", materializedLimit + 1);
     String order =
-        filter.sort() == null ? "c.updated_at DESC, c.id DESC" : filter.sort().orderBy("c.id");
+        seek != null
+            ? seek.orderBy("c.id")
+            : filter.sort() == null
+                ? "c.updated_at DESC, c.id DESC"
+                : filter.sort().orderBy("c.id");
+    String seekAnd = seek == null ? "" : seek.predicate("c.id");
+    String seekWhere = seek == null ? "" : " WHERE TRUE" + seekAnd;
+    if (seek != null) {
+      seek.bind(params);
+    }
     int digit = singleKeywordDigit(filter.keyword());
     if (exactTotal && filter.role() == null && filter.sort() == null && digit >= 0) {
       String where = listWhere(officeId, filter, params);
@@ -484,7 +528,9 @@ public class CustomerReadRepository {
             + ", hits AS MATERIALIZED ("
             + branches
             + (exactTotal ? "" : " LIMIT :probe")
-            + "), page AS (SELECT c.id FROM hits c ORDER BY "
+            + "), page AS (SELECT c.id FROM hits c"
+            + seekWhere
+            + " ORDER BY "
             + order
             + " LIMIT :limit OFFSET :offset), n AS (SELECT count(*) AS total FROM hits) SELECT"
             + " n.total AS total, "
@@ -505,8 +551,8 @@ public class CustomerReadRepository {
       // 생성일에는 정렬 색인이 없어 사무소 고객 전체를 거르게 되므로 일치 분기를 모은 뒤 정렬한다.
       String source =
           indexedOrder
-              ? "SELECT c.id FROM customer c" + listWhere(officeId, filter, params)
-              : "SELECT c.id FROM (" + keywordBranches(filter, params, columns) + ") c";
+              ? "SELECT c.id FROM customer c" + listWhere(officeId, filter, params) + seekAnd
+              : "SELECT c.id FROM (" + keywordBranches(filter, params, columns) + ") c" + seekWhere;
       ids =
           jdbcClient
               .sql(

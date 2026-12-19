@@ -116,15 +116,23 @@ public class CustomerController {
       @Schema(description = "일치 건수. capped이면 limit과 같고 실제 일치 건수는 이보다 많다.") long totalElements,
       @Schema(description = "일치 건수가 cappedAt을 넘었는지 여부") boolean capped,
       @Schema(description = "건수를 센 상한. limit을 보냈으면 limit, 없으면 10,000") int cappedAt,
-      @Schema(description = "이 건수를 실제로 센 시각. 같은 조건의 정확 건수를 다시 쓴 경우 처음 계산한 시각이다")
-          OffsetDateTime countedAt) {}
+      @Schema(description = "이 건수를 센 시각") OffsetDateTime countedAt) {}
 
-  @Operation(summary = "요청 본문을 사용한 고객 목록과 다음 페이지 유무 조회")
+  @Schema(name = "CustomerSliceRequest")
+  public record SliceRequest(
+      @NotNull SearchCriteria criteria,
+      Integer page,
+      Integer size,
+      @Schema(description = "이전 응답의 nextCursor나 prevCursor. 보내면 page를 보낼 수 없다") String cursor,
+      @Schema(description = "LAST이면 정렬의 끝에서 size건을 돌려준다. cursor·page와 함께 보낼 수 없다") String edge) {}
+
+  @Operation(
+      summary = "요청 본문을 사용한 고객 목록과 다음 페이지 유무 조회",
+      description = "page 대신 cursor로 앞뒤 쪽을 이어 읽거나 edge=LAST로 끝 쪽을 읽을 수 있다. cursor가 올바르지 않으면 400이다.")
   @PostMapping("/slice")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public ResponseEntity<CustomerListSliceResponse> searchSlice(
-      @Valid @RequestBody SearchRequest request,
-      @AuthenticationPrincipal StaffPrincipal principal) {
+      @Valid @RequestBody SliceRequest request, @AuthenticationPrincipal StaffPrincipal principal) {
     SearchCriteria criteria = request.criteria();
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
@@ -135,7 +143,10 @@ public class CustomerController {
                 criteria.role(),
                 criteria.archived(),
                 criteria.sort(),
-                PageQuery.of(request.page(), request.size())));
+                PageQuery.of(request.page(), request.size()),
+                request.cursor(),
+                request.edge(),
+                request.page()));
   }
 
   public record CountCriteria(String keyword, String role, Boolean archived) {

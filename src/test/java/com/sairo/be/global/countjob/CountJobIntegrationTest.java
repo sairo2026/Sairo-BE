@@ -195,4 +195,149 @@ class CountJobIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(body.get("status").asString()).isEqualTo("FAILED");
     assertThat(body.get("errorCode").asString()).isEqualTo("COUNT_FAILED");
   }
+
+  private void awaitSucceeded(StaffPrincipal principal, String jobId) throws Exception {
+    for (int i = 0; i < 100; i++) {
+      if (jobs.get(principal, CountJobKind.CUSTOMER, jobId).status() == CountJobStatus.SUCCEEDED) {
+        return;
+      }
+      Thread.sleep(50);
+    }
+    throw new AssertionError("작업이 끝나지 않았다");
+  }
+
+  @Test
+  void 같은_조건이어도_다른_사무소의_결과는_공유하지_않는다() throws Exception {
+    var first = newStaff(OfficeMembershipRole.OWNER);
+    var second = newStaff(OfficeMembershipRole.OWNER);
+    var firstPrincipal = principalOf(first.office().getId());
+    var secondPrincipal = principalOf(second.office().getId());
+    CountJobView one =
+        jobs.start(firstPrincipal, CountJobKind.CUSTOMER, "공통 조건", (who, m, t) -> 11);
+    awaitSucceeded(firstPrincipal, one.jobId());
+    CountJobView two =
+        jobs.start(secondPrincipal, CountJobKind.CUSTOMER, "공통 조건", (who, m, t) -> 22);
+    awaitSucceeded(secondPrincipal, two.jobId());
+    assertThat(two.jobId()).isNotEqualTo(one.jobId());
+    assertThat(two.deduplicated()).isFalse();
+    assertThat(jobs.get(secondPrincipal, CountJobKind.CUSTOMER, two.jobId()).totalElements())
+        .isEqualTo(22);
+    assertThat(jobs.get(firstPrincipal, CountJobKind.CUSTOMER, one.jobId()).totalElements())
+        .isEqualTo(11);
+  }
+
+  @Test
+  void 실행_자리가_사라진_진행_중_작업은_조회할_때_INTERRUPTED로_실패한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    CountDownLatch started = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    CountJobView view =
+        jobs.start(
+            principalOf(office),
+            CountJobKind.CUSTOMER,
+            "중단 시험",
+            (who, marker, timeout) -> {
+              started.countDown();
+              try {
+                release.await(20, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+              return 1;
+            });
+    assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+    redisTemplate.delete("sairo:count-job:lane:customer:" + office);
+    JsonNode body =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(get("/api/customers/count-jobs/" + view.jobId()).cookie(cookie))
+                .andExpect(status().isOk())
+                .andReturn());
+    assertThat(body.get("status").asString()).isEqualTo("FAILED");
+    assertThat(body.get("errorCode").asString()).isEqualTo("INTERRUPTED");
+    release.countDown();
+  }
+
+  private int activeMarkers(String marker) {
+    Integer count =
+        jdbcTemplate.queryForObject(
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name = ? AND state = 'active'",
+            Integer.class,
+            marker);
+    return count == null ? 0 : count;
+  }
+
+  @Test
+  void 취소하면_실제_질의가_pg_stat_activity의_표지로_보이다가_중단된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    CountJobView view =
+        jobs.start(
+            principalOf(office),
+            CountJobKind.CUSTOMER,
+            "질의 취소 시험",
+            (who, marker, timeout) ->
+                jdbcTemplate.execute(
+                    (java.sql.Connection connection) -> {
+                      try (var statement = connection.createStatement()) {
+                        statement.execute("SET application_name = '" + marker + "'");
+                        statement.execute("SELECT pg_sleep(40)");
+                        return 1L;
+                      } finally {
+                        try (var reset = connection.createStatement()) {
+                          reset.execute("RESET application_name");
+                        }
+                      }
+                    }));
+    String marker = "count-job:" + view.jobId();
+    long deadline = System.currentTimeMillis() + 15_000;
+    while (activeMarkers(marker) == 0 && System.currentTimeMillis() < deadline) {
+      Thread.sleep(100);
+    }
+    assertThat(activeMarkers(marker)).isEqualTo(1);
+    long canceledAt = System.currentTimeMillis();
+    mockMvc
+        .perform(
+            AuthFlowSupport.withCsrf(
+                delete("/api/customers/count-jobs/" + view.jobId()).cookie(cookie)))
+        .andExpect(status().isNoContent());
+    while (activeMarkers(marker) > 0 && System.currentTimeMillis() < canceledAt + 15_000) {
+      Thread.sleep(100);
+    }
+    assertThat(activeMarkers(marker)).isZero();
+    assertThat(System.currentTimeMillis() - canceledAt).isLessThan(15_000);
+    JsonNode body = poll(cookie, view.jobId());
+    assertThat(body.get("status").asString()).isEqualTo("CANCELED");
+  }
+
+  @Test
+  void 매물_정확_건수_작업도_접수하고_끝까지_센다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    JsonNode accepted =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs("/api/properties/count-jobs", "{\"criteria\":{}}", cookie))
+                .andExpect(status().isAccepted())
+                .andReturn());
+    String jobId = accepted.get("jobId").asString();
+    JsonNode body = null;
+    for (int i = 0; i < 100; i++) {
+      body =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(get("/api/properties/count-jobs/" + jobId).cookie(cookie))
+                  .andExpect(status().isOk())
+                  .andReturn());
+      if (!"RUNNING".equals(body.get("status").asString())) {
+        break;
+      }
+      Thread.sleep(100);
+    }
+    assertThat(body.get("status").asString()).isEqualTo("SUCCEEDED");
+    assertThat(body.get("totalElements").asLong()).isZero();
+  }
 }

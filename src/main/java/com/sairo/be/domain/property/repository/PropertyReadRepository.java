@@ -5,6 +5,7 @@ import com.sairo.be.domain.property.entity.DealType;
 import com.sairo.be.domain.property.entity.RegistrationStage;
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
+import com.sairo.be.global.support.Seek;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -227,7 +228,7 @@ public class PropertyReadRepository {
   }
 
   public PropertyPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {
-    return keywordPage(officeId, filter, limit, offset, materializedPageLimit, true);
+    return keywordPage(officeId, filter, limit, offset, materializedPageLimit, true, null);
   }
 
   public PropertyPage findKeywordPageBounded(
@@ -237,7 +238,37 @@ public class PropertyReadRepository {
 
   public PropertyPage findKeywordPageBounded(
       long officeId, ListFilter filter, int limit, long offset, long probeLimit) {
-    return keywordPage(officeId, filter, limit, offset, probeLimit, false);
+    return keywordPage(officeId, filter, limit, offset, probeLimit, false, null);
+  }
+
+  public List<ListRow> findSeekRows(long officeId, ListFilter filter, int limit, Seek seek) {
+    if (filter.keyword() != null) {
+      return keywordPage(
+              officeId,
+              filter,
+              limit,
+              0,
+              Math.min(materializedPageLimit, SLICE_MATERIALIZED_LIMIT),
+              false,
+              seek)
+          .rows();
+    }
+    Map<String, Object> params = new HashMap<>();
+    String where = whereClause(officeId, filter, params) + seek.predicate("p.id");
+    seek.bind(params);
+    params.put("limit", limit);
+    String order = seek.orderBy("p.id");
+    String sql =
+        "WITH page AS MATERIALIZED (SELECT p.id FROM property p"
+            + where
+            + " ORDER BY "
+            + order
+            + " LIMIT :limit) SELECT "
+            + LIST_COLUMNS
+            + LIST_JOINS
+            + " JOIN page ON page.id = p.id WHERE p.office_id = :officeId ORDER BY "
+            + order;
+    return jdbcClient.sql(sql).params(params).query(this::mapListRow).list();
   }
 
   public List<ListRow> findKeywordSlice(long officeId, ListFilter filter, int limit, long offset) {
@@ -256,7 +287,8 @@ public class PropertyReadRepository {
             limit,
             offset,
             Math.min(materializedPageLimit, SLICE_MATERIALIZED_LIMIT),
-            false)
+            false,
+            null)
         .rows();
   }
 
@@ -336,13 +368,18 @@ public class PropertyReadRepository {
       int limit,
       long offset,
       long materializedLimit,
-      boolean exactTotal) {
+      boolean exactTotal,
+      Seek seek) {
     Map<String, Object> params = new HashMap<>();
     String where = whereClause(officeId, filter, params);
     params.put("limit", limit);
     params.put("offset", offset);
     params.put("probe", materializedLimit + 1);
-    String order = orderBy(filter);
+    String order = seek == null ? orderBy(filter) : seek.orderBy("p.id");
+    String seekAnd = seek == null ? "" : seek.predicate("p.id");
+    if (seek != null) {
+      seek.bind(params);
+    }
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
     KeywordPageProbe probe =
         jdbcClient
@@ -351,7 +388,9 @@ public class PropertyReadRepository {
                     + KeywordPageProbe.sortColumns("p", filter.sort())
                     + " FROM property p"
                     + where
-                    + " LIMIT :probe), page AS (SELECT p.id FROM hits p ORDER BY "
+                    + " LIMIT :probe), page AS (SELECT p.id FROM hits p"
+                    + (seek == null ? "" : " WHERE TRUE" + seekAnd)
+                    + " ORDER BY "
                     + order
                     + " LIMIT :limit OFFSET :offset) SELECT (SELECT count(*) FROM hits) AS total,"
                     + " ARRAY(SELECT id FROM page) AS ids")
@@ -372,6 +411,7 @@ public class PropertyReadRepository {
               .sql(
                   "SELECT p.id FROM property p"
                       + where
+                      + seekAnd
                       + " ORDER BY "
                       + order
                       + " LIMIT :limit OFFSET :offset")

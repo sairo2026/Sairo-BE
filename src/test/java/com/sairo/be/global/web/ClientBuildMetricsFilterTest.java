@@ -3,30 +3,40 @@ package com.sairo.be.global.web;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 class ClientBuildMetricsFilterTest {
 
   private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
   private final ClientBuildMetricsFilter filter = new ClientBuildMetricsFilter(registry);
 
-  private void call(String uri, String header) throws Exception {
-    call(uri, header, 200);
+  @BeforeEach
+  void signIn() {
+    SecurityContextHolder.getContext()
+        .setAuthentication(new TestingAuthenticationToken("직원", "자격", "ROLE_AGENT"));
   }
 
-  private void call(String uri, String header, int status) throws Exception {
+  @AfterEach
+  void signOut() {
+    SecurityContextHolder.clearContext();
+  }
+
+  private void call(String uri, String header) throws Exception {
     var request = new MockHttpServletRequest("GET", uri);
     request.setRequestURI(uri);
     if (header != null) {
       request.addHeader(ClientBuildMetricsFilter.HEADER, header);
     }
     var response = new MockHttpServletResponse();
-    filter.doFilter(
-        request,
-        response,
-        (req, res) -> ((jakarta.servlet.http.HttpServletResponse) res).setStatus(status));
+    filter.doFilter(request, response, (req, res) -> {});
   }
 
   private double count(String build) {
@@ -57,12 +67,20 @@ class ClientBuildMetricsFilterTest {
   }
 
   @Test
-  void 인증되지_않은_요청은_세지_않아_자리를_채울_수_없다() throws Exception {
+  void 인증되지_않았거나_익명인_요청은_세지_않아_자리를_채울_수_없다() throws Exception {
+    SecurityContextHolder.clearContext();
     for (int i = 0; i < ClientBuildMetricsFilter.MAX_BUILDS + 5; i++) {
-      call("/api/customers", String.format("%08x", i + 500), 401);
-      call("/api/customers", String.format("%08x", i + 900), 403);
+      call("/api/customers", String.format("%08x", i + 500));
+    }
+    SecurityContextHolder.getContext()
+        .setAuthentication(
+            new AnonymousAuthenticationToken(
+                "키", "익명", java.util.List.of(new SimpleGrantedAuthority("ROLE_ANONYMOUS"))));
+    for (int i = 0; i < ClientBuildMetricsFilter.MAX_BUILDS + 5; i++) {
+      call("/api/customers", String.format("%08x", i + 900));
     }
     assertThat(registry.find(ClientBuildMetricsFilter.METER).counters()).isEmpty();
+    signIn();
     call("/api/customers", "0a1b2c3d");
     assertThat(count("0a1b2c3d")).isEqualTo(1);
   }

@@ -10,15 +10,17 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
-import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
-/** 요청 헤더의 프런트 빌드 식별자별 요청 수만 센다. 식별자 외의 요청 정보는 기록하지 않는다. */
+/** 인증된 요청 헤더의 프런트 빌드 식별자별 요청 수만 센다. 보안 필터 뒤에서 실행해 공개 경로 요청은 세지 않는다. */
 @Profile("!migrate")
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE + 2)
+@Order(-50)
 public class ClientBuildMetricsFilter extends OncePerRequestFilter {
 
   static final String HEADER = "X-Sairo-Client-Build";
@@ -43,12 +45,17 @@ public class ClientBuildMetricsFilter extends OncePerRequestFilter {
   protected void doFilterInternal(
       HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
       throws ServletException, IOException {
-    filterChain.doFilter(request, response);
-    int status = response.getStatus();
-    if (status != HttpServletResponse.SC_UNAUTHORIZED
-        && status != HttpServletResponse.SC_FORBIDDEN) {
+    if (authenticated()) {
       registry.counter(METER, "build", label(request.getHeader(HEADER))).increment();
     }
+    filterChain.doFilter(request, response);
+  }
+
+  private static boolean authenticated() {
+    Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+    return authentication != null
+        && authentication.isAuthenticated()
+        && !(authentication instanceof AnonymousAuthenticationToken);
   }
 
   private String label(String header) {

@@ -25,6 +25,7 @@ import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageTotals;
+import com.sairo.be.global.support.SliceNavigation;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -84,21 +85,43 @@ public class PropertyQueryService {
   }
 
   public PropertyListSliceResponse slice(
-      StaffPrincipal principal, PropertyListRequest request, PageQuery page) {
+      StaffPrincipal principal,
+      PropertyListRequest request,
+      PageQuery page,
+      String cursor,
+      String edge,
+      Integer requestedPage) {
     readRepository.useCustomPlans();
     var filter = toFilter(request);
     long officeId = principal.officeId();
     long offset = (long) page.page() * page.size();
-    var rows =
-        filter.keyword() == null
-            ? readRepository.findSliceRows(officeId, filter, page.size() + 1, offset)
-            : readRepository.findKeywordSlice(officeId, filter, page.size() + 1, offset);
-    boolean hasNext = rows.size() > page.size();
+    var navigation = SliceNavigation.of(requestedPage, cursor, edge, filter.sort(), "p.updated_at");
+    List<PropertyReadRepository.ListRow> rows;
+    if (navigation.seekMode()) {
+      rows = readRepository.findSeekRows(officeId, filter, page.size() + 1, navigation.seek());
+    } else {
+      rows =
+          filter.keyword() == null
+              ? readRepository.findSliceRows(officeId, filter, page.size() + 1, offset)
+              : readRepository.findKeywordSlice(officeId, filter, page.size() + 1, offset);
+    }
+    var result =
+        navigation.finish(
+            rows,
+            page.size(),
+            row ->
+                SliceNavigation.key(
+                    navigation.effective(), row.updatedAt(), row.createdAt(), row.name()),
+            PropertyReadRepository.ListRow::propertyId,
+            page.page());
     return new PropertyListSliceResponse(
-        listItems(officeId, filter, hasNext ? rows.subList(0, page.size()) : rows),
+        listItems(officeId, filter, result.rows()),
         page.page(),
         page.size(),
-        hasNext);
+        result.hasNext(),
+        result.nextCursor(),
+        result.prevCursor(),
+        result.hasPrevious());
   }
 
   public long countForJob(

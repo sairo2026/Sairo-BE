@@ -1,0 +1,294 @@
+package com.sairo.be.domain.customer.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+
+@IntegrationTest
+class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
+
+  private static final String[] SORTS = {
+    null, "updatedAt,asc", "createdAt,desc", "createdAt,asc", "name,asc", "name,desc"
+  };
+
+  private void seed(long office, long manager) {
+    jdbcTemplate.update(
+        "INSERT INTO customer (office_id, name, managing_membership_id, data_source, data_purpose,"
+            + " retention_until, created_at, updated_at)"
+            + " SELECT ?, CASE g % 5 WHEN 0 THEN '가나다 ' || g WHEN 1 THEN 'Abc ' || g"
+            + " WHEN 2 THEN 'abc ' || g WHEN 3 THEN '한글 ' || g ELSE ' 공백 ' || g END, ?,"
+            + " 'test', 'test', current_date + 30,"
+            + " timestamptz '2026-01-01 00:00:00+00' + ((g / 7) * interval '1 second')"
+            + " + ((g % 3) * interval '1 microsecond'),"
+            + " timestamptz '2026-02-01 00:00:00+00' + ((g / 11) * interval '1 second')"
+            + " + ((g % 2) * interval '1 microsecond')"
+            + " FROM generate_series(1, 137) g",
+        office, manager);
+  }
+
+  private JsonNode slice(Cookie cookie, String sort, String keyword, int size, String extra)
+      throws Exception {
+    String criteria =
+        "{\"sort\":"
+            + (sort == null ? "null" : "\"" + sort + "\"")
+            + (keyword == null ? "" : ",\"keyword\":\"" + keyword + "\"")
+            + "}";
+    String body = "{\"criteria\":" + criteria + ",\"size\":" + size + extra + "}";
+    return AuthFlowSupport.json(
+        mockMvc
+            .perform(jsonPostAs("/api/customers/slice", body, cookie))
+            .andExpect(status().isOk())
+            .andReturn());
+  }
+
+  private JsonNode offsetPage(Cookie cookie, String sort, String keyword, int size, int page)
+      throws Exception {
+    var request =
+        get("/api/customers").cookie(cookie).param("page", "" + page).param("size", "" + size);
+    if (sort != null) {
+      request = request.param("sort", sort);
+    }
+    if (keyword != null) {
+      request = request.param("keyword", keyword);
+    }
+    return AuthFlowSupport.json(mockMvc.perform(request).andExpect(status().isOk()).andReturn());
+  }
+
+  private static List<Long> ids(JsonNode page) {
+    List<Long> ids = new ArrayList<>();
+    page.get("items").forEach(item -> ids.add(item.get("customerId").asLong()));
+    return ids;
+  }
+
+  private List<Long> oracle(Cookie cookie, String sort, String keyword, int size) throws Exception {
+    List<Long> all = new ArrayList<>();
+    for (int page = 0; ; page++) {
+      JsonNode current = offsetPage(cookie, sort, keyword, size, page);
+      all.addAll(ids(current));
+      if (!current.get("hasNext").asBoolean()) {
+        return all;
+      }
+    }
+  }
+
+  @Test
+  void 정렬_다섯_종류_모두_cursor_순회가_쪽_번호_순회와_같고_중복과_누락이_없다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    seed(owner.office().getId(), owner.membership().getId());
+    for (String sort : SORTS) {
+      for (String keyword : new String[] {null, "abc"}) {
+        List<Long> expected = oracle(cookie, sort, keyword, 25);
+        List<Long> walked = new ArrayList<>();
+        JsonNode current = slice(cookie, sort, keyword, 25, "");
+        walked.addAll(ids(current));
+        while (current.get("hasNext").asBoolean()) {
+          assertThat(current.get("nextCursor").asString()).isNotBlank();
+          current =
+              slice(
+                  cookie,
+                  sort,
+                  keyword,
+                  25,
+                  ",\"cursor\":\"" + current.get("nextCursor").asString() + "\"");
+          walked.addAll(ids(current));
+          assertThat(current.get("hasPrevious").asBoolean()).isTrue();
+        }
+        assertThat(walked).as("정렬 %s 키워드 %s", sort, keyword).containsExactlyElementsOf(expected);
+        assertThat(walked).doesNotHaveDuplicates();
+        assertThat(current.get("nextCursor").isNull()).isTrue();
+      }
+    }
+  }
+
+  @Test
+  void 앞으로_이동하는_cursor는_이전_쪽을_그대로_되돌리고_첫_쪽에서는_hasPrevious가_거짓이다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    seed(owner.office().getId(), owner.membership().getId());
+    for (String sort : SORTS) {
+      JsonNode first = slice(cookie, sort, null, 20, "");
+      assertThat(first.get("hasPrevious").asBoolean()).isFalse();
+      assertThat(first.get("prevCursor").isNull()).isTrue();
+      JsonNode second =
+          slice(
+              cookie, sort, null, 20, ",\"cursor\":\"" + first.get("nextCursor").asString() + "\"");
+      JsonNode third =
+          slice(
+              cookie,
+              sort,
+              null,
+              20,
+              ",\"cursor\":\"" + second.get("nextCursor").asString() + "\"");
+      JsonNode back =
+          slice(
+              cookie, sort, null, 20, ",\"cursor\":\"" + third.get("prevCursor").asString() + "\"");
+      assertThat(ids(back)).as("정렬 %s", sort).containsExactlyElementsOf(ids(second));
+      assertThat(back.get("hasNext").asBoolean()).isTrue();
+      assertThat(back.get("hasPrevious").asBoolean()).isTrue();
+      JsonNode backToFirst =
+          slice(
+              cookie, sort, null, 20, ",\"cursor\":\"" + back.get("prevCursor").asString() + "\"");
+      assertThat(ids(backToFirst)).containsExactlyElementsOf(ids(first));
+      assertThat(backToFirst.get("hasPrevious").asBoolean()).isFalse();
+      assertThat(backToFirst.get("prevCursor").isNull()).isTrue();
+      assertThat(backToFirst.get("hasNext").asBoolean()).isTrue();
+    }
+  }
+
+  @Test
+  void 끝으로_이동하면_마지막_쪽을_정렬_순서대로_돌려주고_거기서_이전으로_거슬러_갈_수_있다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    seed(owner.office().getId(), owner.membership().getId());
+    for (String sort : SORTS) {
+      List<Long> expected = oracle(cookie, sort, null, 25);
+      JsonNode last = slice(cookie, sort, null, 25, ",\"edge\":\"LAST\"");
+      List<Long> tail = expected.subList(expected.size() - 25, expected.size());
+      assertThat(ids(last)).as("정렬 %s", sort).containsExactlyElementsOf(tail);
+      assertThat(last.get("hasNext").asBoolean()).isFalse();
+      assertThat(last.get("nextCursor").isNull()).isTrue();
+      assertThat(last.get("hasPrevious").asBoolean()).isTrue();
+      JsonNode before =
+          slice(
+              cookie, sort, null, 25, ",\"cursor\":\"" + last.get("prevCursor").asString() + "\"");
+      assertThat(ids(before))
+          .containsExactlyElementsOf(expected.subList(expected.size() - 50, expected.size() - 25));
+      assertThat(before.get("hasNext").asBoolean()).isTrue();
+    }
+  }
+
+  @Test
+  void 쪽_크기와_행_수가_같거나_하나_더_많은_경계에서_hasNext와_hasPrevious가_정확하다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    seed(owner.office().getId(), owner.membership().getId());
+    JsonNode all = slice(cookie, null, null, 100, ",\"edge\":\"LAST\"");
+    assertThat(all.get("items").size()).isEqualTo(100);
+    jdbcTemplate.update(
+        "DELETE FROM customer WHERE office_id = ? AND id NOT IN (SELECT id FROM customer"
+            + " WHERE office_id = ? ORDER BY id LIMIT 50)",
+        owner.office().getId(),
+        owner.office().getId());
+    JsonNode exact = slice(cookie, null, null, 50, "");
+    assertThat(exact.get("items").size()).isEqualTo(50);
+    assertThat(exact.get("hasNext").asBoolean()).isFalse();
+    assertThat(exact.get("hasPrevious").asBoolean()).isFalse();
+    JsonNode exactLast = slice(cookie, null, null, 50, ",\"edge\":\"LAST\"");
+    assertThat(exactLast.get("hasPrevious").asBoolean()).isFalse();
+    assertThat(exactLast.get("hasNext").asBoolean()).isFalse();
+    JsonNode small = slice(cookie, null, null, 49, ",\"edge\":\"LAST\"");
+    assertThat(small.get("hasPrevious").asBoolean()).isTrue();
+    JsonNode empty = slice(cookie, null, "없는검색어", 50, ",\"edge\":\"LAST\"");
+    assertThat(empty.get("items").size()).isZero();
+    assertThat(empty.get("hasNext").asBoolean()).isFalse();
+    assertThat(empty.get("hasPrevious").asBoolean()).isFalse();
+  }
+
+  @Test
+  void 변조한_cursor는_사무소와_권한을_넘지_못하고_다른_사무소_행을_돌려주지_않는다() throws Exception {
+    var first = newStaff(OfficeMembershipRole.OWNER);
+    var second = newStaff(OfficeMembershipRole.OWNER);
+    seed(first.office().getId(), first.membership().getId());
+    seed(second.office().getId(), second.membership().getId());
+    Cookie cookie = cookieOf(first);
+    JsonNode page = slice(cookie, null, null, 20, "");
+    String cursor = page.get("nextCursor").asString();
+    long secondOfficeId =
+        jdbcTemplate.queryForObject(
+            "SELECT min(id) FROM customer WHERE office_id = ?",
+            Long.class,
+            second.office().getId());
+    String[] parts = cursor.split("\\.");
+    parts[5] = Long.toString(secondOfficeId);
+    JsonNode tampered =
+        slice(cookie, null, null, 20, ",\"cursor\":\"" + String.join(".", parts) + "\"");
+    for (Long id : ids(tampered)) {
+      Long office =
+          jdbcTemplate.queryForObject(
+              "SELECT office_id FROM customer WHERE id = ?", Long.class, id);
+      assertThat(office).isEqualTo(first.office().getId());
+    }
+  }
+
+  @Test
+  void 올바르지_않은_cursor와_배타_조합은_400_INVALID_REQUEST이다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    seed(owner.office().getId(), owner.membership().getId());
+    String valid = slice(cookie, null, null, 20, "").get("nextCursor").asString();
+    String[] bodies = {
+      "{\"criteria\":{},\"cursor\":\"x\"}",
+      "{\"criteria\":{},\"cursor\":\"" + "A".repeat(513) + "\"}",
+      "{\"criteria\":{},\"cursor\":\"" + valid + "\",\"page\":1}",
+      "{\"criteria\":{},\"cursor\":\"" + valid + "\",\"edge\":\"LAST\"}",
+      "{\"criteria\":{},\"edge\":\"FIRST\"}",
+      "{\"criteria\":{\"sort\":\"name,asc\"},\"cursor\":\"" + valid + "\"}"
+    };
+    for (String body : bodies) {
+      JsonNode error =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(jsonPostAs("/api/customers/slice", body, cookie))
+                  .andExpect(status().isBadRequest())
+                  .andReturn());
+      assertThat(error.toString()).contains("INVALID_REQUEST");
+    }
+  }
+
+  @Test
+  void 매우_긴_이름과_같은_시각이_많은_행도_쪽_경계에서_누락되지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    jdbcTemplate.update(
+        "INSERT INTO customer (office_id, name, managing_membership_id, data_source, data_purpose,"
+            + " retention_until, created_at, updated_at) SELECT ?, repeat('가', 99) || (g % 10),"
+            + " ?, 'test', 'test', current_date + 30, timestamptz '2026-03-01 00:00:00.123456+00',"
+            + " timestamptz '2026-03-01 00:00:00.123456+00' FROM generate_series(1, 90) g",
+        owner.office().getId(), owner.membership().getId());
+    for (String sort : SORTS) {
+      List<Long> expected = oracle(cookie, sort, null, 10);
+      List<Long> walked = new ArrayList<>();
+      JsonNode current = slice(cookie, sort, null, 10, "");
+      walked.addAll(ids(current));
+      while (current.get("hasNext").asBoolean()) {
+        assertThat(current.get("nextCursor").asString().length()).isLessThanOrEqualTo(512);
+        current =
+            slice(
+                cookie,
+                sort,
+                null,
+                10,
+                ",\"cursor\":\"" + current.get("nextCursor").asString() + "\"");
+        walked.addAll(ids(current));
+      }
+      assertThat(walked).as("정렬 %s", sort).containsExactlyElementsOf(expected);
+    }
+  }
+
+  @Test
+  void 지원하는_정렬_열은_모두_NOT_NULL이다() {
+    for (String table : new String[] {"customer", "property"}) {
+      for (String column : new String[] {"name", "created_at", "updated_at"}) {
+        String nullable =
+            jdbcTemplate.queryForObject(
+                "SELECT is_nullable FROM information_schema.columns WHERE table_schema = 'public'"
+                    + " AND table_name = ? AND column_name = ?",
+                String.class,
+                table,
+                column);
+        assertThat(nullable).as("%s.%s", table, column).isEqualTo("NO");
+      }
+    }
+  }
+}

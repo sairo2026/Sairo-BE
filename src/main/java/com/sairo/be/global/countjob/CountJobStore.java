@@ -46,6 +46,17 @@ class CountJobStore {
           """,
           Long.class);
 
+  private static final DefaultRedisScript<Long> CREATE =
+      new DefaultRedisScript<>(
+          """
+          redis.call('HSET', KEYS[1], 'status', ARGV[1], 'officeId', ARGV[2], 'kind', ARGV[3],
+                     'condition', ARGV[4], 'createdAt', ARGV[5])
+          redis.call('EXPIRE', KEYS[1], tonumber(ARGV[6]))
+          redis.call('SET', KEYS[2], ARGV[7], 'EX', tonumber(ARGV[8]))
+          return 1
+          """,
+          Long.class);
+
   private final StringRedisTemplate redis;
 
   CountJobStore(StringRedisTemplate redis) {
@@ -87,15 +98,33 @@ class CountJobStore {
       String condition,
       long createdAtMillis,
       Duration ttl) {
-    Map<String, String> fields = new HashMap<>();
-    fields.put(STATUS, CountJobStatus.RUNNING.name());
-    fields.put(OFFICE, Long.toString(officeId));
-    fields.put(KIND, kind.key());
-    fields.put(CONDITION, condition);
-    fields.put(CREATED_AT, Long.toString(createdAtMillis));
-    redis.opsForHash().putAll(job(jobId), fields);
-    redis.expire(job(jobId), ttl);
-    redis.opsForValue().set(tomb(jobId), officeId + "|" + kind.key(), ttl.plus(ttl));
+    redis.execute(
+        CREATE,
+        List.of(job(jobId), tomb(jobId)),
+        CountJobStatus.RUNNING.name(),
+        Long.toString(officeId),
+        kind.key(),
+        condition,
+        Long.toString(createdAtMillis),
+        Long.toString(ttl.toSeconds()),
+        officeId + "|" + kind.key(),
+        Long.toString(ttl.plus(ttl).toSeconds()));
+  }
+
+  boolean isRunning(String jobId) {
+    return CountJobStatus.RUNNING.name().equals(redis.opsForHash().get(job(jobId), STATUS));
+  }
+
+  boolean intervalActive(long officeId) {
+    return Boolean.TRUE.equals(redis.hasKey(interval(officeId)));
+  }
+
+  void markInterval(long officeId, Duration ttl) {
+    redis.opsForValue().set(interval(officeId), "1", ttl);
+  }
+
+  private static String interval(long officeId) {
+    return PREFIX + "interval:" + officeId;
   }
 
   Map<String, String> load(String jobId) {
