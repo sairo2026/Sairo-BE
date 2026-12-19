@@ -31,6 +31,9 @@ public record SliceNavigation(Seek seek, ListSort effective, boolean seekMode) {
     if (edge != null && !EDGE_LAST.equals(edge)) {
       throw invalid("edge", "허용되지 않는 값입니다.");
     }
+    if (edge != null && requestedPage != null) {
+      throw invalid("edge", "edge는 page와 함께 보낼 수 없습니다.");
+    }
     if (cursor == null) {
       return new SliceNavigation(Seek.of(sort, defaultColumn, true, null), effective, true);
     }
@@ -62,7 +65,9 @@ public record SliceNavigation(Seek seek, ListSort effective, boolean seekMode) {
       hasPrevious = true;
     }
     if (items.isEmpty()) {
-      return new Result<>(items, false, false, null, null);
+      boolean cameWithCursor = seekMode && seek.position() != null;
+      return new Result<>(
+          items, false, cameWithCursor || (!seekMode && requestedPage > 0), null, null);
     }
     R first = items.get(0);
     R last = items.get(items.size() - 1);

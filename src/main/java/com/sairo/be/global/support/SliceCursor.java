@@ -12,7 +12,9 @@ import java.util.List;
 /** 목록 쪽 이동에 쓰는 위치 표지다. 정렬 키 값과 id만 담고 사무소·조건은 담지 않는다. */
 public final class SliceCursor {
 
-  public static final int MAX_LENGTH = 512;
+  public static final int MAX_LENGTH = 640;
+  private static final long MIN_MICROS = -62_135_596_800L * 1_000_000L;
+  private static final long MAX_MICROS = 253_402_300_799L * 1_000_000L;
   private static final String VERSION = "1";
 
   private SliceCursor() {}
@@ -60,10 +62,20 @@ public final class SliceCursor {
       if (id <= 0) {
         throw invalid();
       }
-      Object value =
-          "name".equals(parts[2])
-              ? new String(Base64.getUrlDecoder().decode(parts[4]), StandardCharsets.UTF_8)
-              : instant(Long.parseLong(parts[4]));
+      Object value;
+      if ("name".equals(parts[2])) {
+        String name = new String(Base64.getUrlDecoder().decode(parts[4]), StandardCharsets.UTF_8);
+        if (name.indexOf('\u0000') >= 0 || name.isEmpty()) {
+          throw invalid();
+        }
+        value = name;
+      } else {
+        long micros = Long.parseLong(parts[4]);
+        if (micros < MIN_MICROS || micros > MAX_MICROS) {
+          throw invalid();
+        }
+        value = instant(micros);
+      }
       return new Seek.Position(before, value, id);
     } catch (IllegalArgumentException | ArithmeticException e) {
       throw invalid();

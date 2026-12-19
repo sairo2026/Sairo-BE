@@ -42,6 +42,7 @@ class CountJobStoreFailureTest {
     when(store.recentResult(any(), anyLong(), anyString())).thenReturn(java.util.Optional.empty());
     when(store.acquireLane(any(), anyLong(), anyString(), any())).thenReturn(true);
     when(store.isRunning(anyString())).thenReturn(true);
+    when(store.claimInterval(anyLong(), any())).thenReturn(true);
     when(store.load(anyString()))
         .thenReturn(
             java.util.Map.of(
@@ -207,7 +208,7 @@ class CountJobStoreFailureTest {
 
   @Test
   void 같은_사무소가_간격_안에_다시_접수하면_429이고_자리를_돌려준다() {
-    when(store.intervalActive(7L)).thenReturn(true);
+    when(store.claimInterval(eq(7L), any())).thenReturn(false);
     var jobs = service(2, 3);
     assertThatThrownBy(() -> jobs.start(principal, CountJobKind.CUSTOMER, "조건", (w, m, t) -> 1))
         .isInstanceOfSatisfying(
@@ -233,7 +234,7 @@ class CountJobStoreFailureTest {
           return 1;
         });
     assertThat(done.await(5, TimeUnit.SECONDS)).isTrue();
-    verify(store).markInterval(7L, Duration.ofSeconds(3));
+    verify(store).claimInterval(7L, Duration.ofSeconds(3));
   }
 
   @Test
@@ -317,5 +318,20 @@ class CountJobStoreFailureTest {
           }
         });
     verify(store, never()).rememberResult(any(), anyLong(), anyString(), anyString(), any());
+  }
+
+  @Test
+  void 허가를_얻은_뒤_Redis가_끊기면_허가와_사무소_자리를_모두_돌려준다() {
+    when(store.claimInterval(anyLong(), any()))
+        .thenThrow(new RedisConnectionFailureException("끊김"));
+    var jobs = service(1, 3);
+    for (int i = 0; i < 3; i++) {
+      assertThatThrownBy(() -> jobs.start(principal, CountJobKind.CUSTOMER, "조건", (w, m, t) -> 1))
+          .isInstanceOf(RedisConnectionFailureException.class);
+    }
+    verify(store, org.mockito.Mockito.times(3))
+        .releaseLane(eq(CountJobKind.CUSTOMER), eq(7L), anyString());
+    org.mockito.Mockito.doReturn(true).when(store).claimInterval(anyLong(), any());
+    assertThat(jobs.start(principal, CountJobKind.CUSTOMER, "조건", (w, m, t) -> 1)).isNotNull();
   }
 }

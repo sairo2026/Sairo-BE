@@ -117,28 +117,28 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     Cookie cookie = cookieOf(owner);
     seed(owner.office().getId(), owner.membership().getId());
     for (String sort : SORTS) {
-      JsonNode first = slice(cookie, sort, null, 20, "");
+      JsonNode first = slice(cookie, sort, null, 25, "");
       assertThat(first.get("hasPrevious").asBoolean()).isFalse();
       assertThat(first.get("prevCursor").isNull()).isTrue();
       JsonNode second =
           slice(
-              cookie, sort, null, 20, ",\"cursor\":\"" + first.get("nextCursor").asString() + "\"");
+              cookie, sort, null, 25, ",\"cursor\":\"" + first.get("nextCursor").asString() + "\"");
       JsonNode third =
           slice(
               cookie,
               sort,
               null,
-              20,
+              25,
               ",\"cursor\":\"" + second.get("nextCursor").asString() + "\"");
       JsonNode back =
           slice(
-              cookie, sort, null, 20, ",\"cursor\":\"" + third.get("prevCursor").asString() + "\"");
+              cookie, sort, null, 25, ",\"cursor\":\"" + third.get("prevCursor").asString() + "\"");
       assertThat(ids(back)).as("정렬 %s", sort).containsExactlyElementsOf(ids(second));
       assertThat(back.get("hasNext").asBoolean()).isTrue();
       assertThat(back.get("hasPrevious").asBoolean()).isTrue();
       JsonNode backToFirst =
           slice(
-              cookie, sort, null, 20, ",\"cursor\":\"" + back.get("prevCursor").asString() + "\"");
+              cookie, sort, null, 25, ",\"cursor\":\"" + back.get("prevCursor").asString() + "\"");
       assertThat(ids(backToFirst)).containsExactlyElementsOf(ids(first));
       assertThat(backToFirst.get("hasPrevious").asBoolean()).isFalse();
       assertThat(backToFirst.get("prevCursor").isNull()).isTrue();
@@ -187,7 +187,21 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     JsonNode exactLast = slice(cookie, null, null, 50, ",\"edge\":\"LAST\"");
     assertThat(exactLast.get("hasPrevious").asBoolean()).isFalse();
     assertThat(exactLast.get("hasNext").asBoolean()).isFalse();
-    JsonNode small = slice(cookie, null, null, 49, ",\"edge\":\"LAST\"");
+    jdbcTemplate.update(
+        "INSERT INTO customer (office_id, name, managing_membership_id, data_source, data_purpose,"
+            + " retention_until) VALUES (?, '경계 하나 더', ?, 'test', 'test', current_date + 30)",
+        owner.office().getId(),
+        owner.membership().getId());
+    JsonNode oneMore = slice(cookie, null, null, 50, "");
+    assertThat(oneMore.get("items").size()).isEqualTo(50);
+    assertThat(oneMore.get("hasNext").asBoolean()).isTrue();
+    JsonNode oneMoreTail =
+        slice(
+            cookie, null, null, 50, ",\"cursor\":\"" + oneMore.get("nextCursor").asString() + "\"");
+    assertThat(oneMoreTail.get("items").size()).isEqualTo(1);
+    assertThat(oneMoreTail.get("hasNext").asBoolean()).isFalse();
+    assertThat(oneMoreTail.get("hasPrevious").asBoolean()).isTrue();
+    JsonNode small = slice(cookie, null, null, 25, ",\"edge\":\"LAST\"");
     assertThat(small.get("hasPrevious").asBoolean()).isTrue();
     JsonNode empty = slice(cookie, null, "없는검색어", 50, ",\"edge\":\"LAST\"");
     assertThat(empty.get("items").size()).isZero();
@@ -202,7 +216,7 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     seed(first.office().getId(), first.membership().getId());
     seed(second.office().getId(), second.membership().getId());
     Cookie cookie = cookieOf(first);
-    JsonNode page = slice(cookie, null, null, 20, "");
+    JsonNode page = slice(cookie, null, null, 25, "");
     String cursor = page.get("nextCursor").asString();
     long secondOfficeId =
         jdbcTemplate.queryForObject(
@@ -212,7 +226,8 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     String[] parts = cursor.split("\\.");
     parts[5] = Long.toString(secondOfficeId);
     JsonNode tampered =
-        slice(cookie, null, null, 20, ",\"cursor\":\"" + String.join(".", parts) + "\"");
+        slice(cookie, null, null, 25, ",\"cursor\":\"" + String.join(".", parts) + "\"");
+    assertThat(ids(tampered)).isNotEmpty();
     for (Long id : ids(tampered)) {
       Long office =
           jdbcTemplate.queryForObject(
@@ -226,13 +241,15 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     seed(owner.office().getId(), owner.membership().getId());
-    String valid = slice(cookie, null, null, 20, "").get("nextCursor").asString();
+    String valid = slice(cookie, null, null, 25, "").get("nextCursor").asString();
     String[] bodies = {
       "{\"criteria\":{},\"cursor\":\"x\"}",
       "{\"criteria\":{},\"cursor\":\"" + "A".repeat(513) + "\"}",
       "{\"criteria\":{},\"cursor\":\"" + valid + "\",\"page\":1}",
       "{\"criteria\":{},\"cursor\":\"" + valid + "\",\"edge\":\"LAST\"}",
       "{\"criteria\":{},\"edge\":\"FIRST\"}",
+      "{\"criteria\":{},\"edge\":\"LAST\",\"page\":2}",
+      "{\"criteria\":{},\"cursor\":\"\\u0000\"}",
       "{\"criteria\":{\"sort\":\"name,asc\"},\"cursor\":\"" + valid + "\"}"
     };
     for (String body : bodies) {
@@ -242,7 +259,11 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
                   .perform(jsonPostAs("/api/customers/slice", body, cookie))
                   .andExpect(status().isBadRequest())
                   .andReturn());
-      assertThat(error.toString()).contains("INVALID_REQUEST");
+      assertThat(error.get("code").asString()).isEqualTo("INVALID_REQUEST");
+      assertThat(error.get("fieldErrors").size()).isEqualTo(1);
+      String field = error.get("fieldErrors").get(0).get("field").asString();
+      assertThat(field)
+          .isEqualTo(body.contains("\"edge\"") && !body.contains("\"cursor\"") ? "edge" : "cursor");
     }
   }
 
@@ -257,9 +278,9 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
             + " timestamptz '2026-03-01 00:00:00.123456+00' FROM generate_series(1, 90) g",
         owner.office().getId(), owner.membership().getId());
     for (String sort : SORTS) {
-      List<Long> expected = oracle(cookie, sort, null, 10);
+      List<Long> expected = oracle(cookie, sort, null, 25);
       List<Long> walked = new ArrayList<>();
-      JsonNode current = slice(cookie, sort, null, 10, "");
+      JsonNode current = slice(cookie, sort, null, 25, "");
       walked.addAll(ids(current));
       while (current.get("hasNext").asBoolean()) {
         assertThat(current.get("nextCursor").asString().length()).isLessThanOrEqualTo(512);
@@ -290,5 +311,175 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
         assertThat(nullable).as("%s.%s", table, column).isEqualTo("NO");
       }
     }
+  }
+
+  private JsonNode sliceCriteria(Cookie cookie, String criteria, int size, String extra)
+      throws Exception {
+    String body = "{\"criteria\":" + criteria + ",\"size\":" + size + extra + "}";
+    return AuthFlowSupport.json(
+        mockMvc
+            .perform(jsonPostAs("/api/customers/slice", body, cookie))
+            .andExpect(status().isOk())
+            .andReturn());
+  }
+
+  private List<Long> oracleFor(
+      Cookie cookie, String role, boolean archived, String sort, String keyword, int size)
+      throws Exception {
+    List<Long> all = new ArrayList<>();
+    for (int page = 0; ; page++) {
+      var request =
+          get("/api/customers").cookie(cookie).param("page", "" + page).param("size", "" + size);
+      if (role != null) {
+        request = request.param("role", role);
+      }
+      if (archived) {
+        request = request.param("archived", "true");
+      }
+      if (sort != null) {
+        request = request.param("sort", sort);
+      }
+      if (keyword != null) {
+        request = request.param("keyword", keyword);
+      }
+      JsonNode current =
+          AuthFlowSupport.json(mockMvc.perform(request).andExpect(status().isOk()).andReturn());
+      all.addAll(ids(current));
+      if (!current.get("hasNext").asBoolean()) {
+        return all;
+      }
+    }
+  }
+
+  private void assertWalkMatches(
+      Cookie cookie, String role, boolean archived, String sort, String keyword, int size)
+      throws Exception {
+    String criteria =
+        "{\"sort\":"
+            + (sort == null ? "null" : "\"" + sort + "\"")
+            + (role == null ? "" : ",\"role\":\"" + role + "\"")
+            + (archived ? ",\"archived\":true" : "")
+            + (keyword == null ? "" : ",\"keyword\":\"" + keyword + "\"")
+            + "}";
+    List<Long> expected = oracleFor(cookie, role, archived, sort, keyword, size);
+    List<Long> walked = new ArrayList<>();
+    JsonNode current = sliceCriteria(cookie, criteria, size, "");
+    walked.addAll(ids(current));
+    while (current.get("hasNext").asBoolean()) {
+      current =
+          sliceCriteria(
+              cookie,
+              criteria,
+              size,
+              ",\"cursor\":\"" + current.get("nextCursor").asString() + "\"");
+      walked.addAll(ids(current));
+    }
+    String label = role + "/" + archived + "/" + sort + "/" + keyword;
+    assertThat(walked).as(label).containsExactlyElementsOf(expected);
+    assertThat(walked).doesNotHaveDuplicates();
+    if (!expected.isEmpty()) {
+      JsonNode last = sliceCriteria(cookie, criteria, size, ",\"edge\":\"LAST\"");
+      int tail = expected.size() % size == 0 ? size : expected.size() % size;
+      tail = Math.min(tail, size);
+      assertThat(ids(last))
+          .as(label + " LAST")
+          .containsExactlyElementsOf(
+              expected.subList(expected.size() - ids(last).size(), expected.size()));
+      assertThat(ids(last).size()).isLessThanOrEqualTo(size);
+      assertThat(tail).isPositive();
+    }
+  }
+
+  @Test
+  void 역할_필터와_보관_목록과_숫자_키워드에서도_cursor_순회가_쪽_번호_순회와_같다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    seed(owner.office().getId(), owner.membership().getId());
+    jdbcTemplate.update(
+        "UPDATE customer SET deleted_at = now() WHERE office_id = ? AND id % 4 = 0",
+        owner.office().getId());
+    for (String sort : new String[] {null, "createdAt,asc", "name,desc"}) {
+      for (String keyword : new String[] {null, "1", "13"}) {
+        assertWalkMatches(cookie, "OTHER", false, sort, keyword, 25);
+        assertWalkMatches(cookie, null, true, sort, keyword, 25);
+        assertWalkMatches(cookie, null, false, sort, keyword, 25);
+      }
+    }
+  }
+
+  @Test
+  void 일치가_5000건을_넘는_키워드도_색인을_걸어_cursor로_끝까지_순회한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    jdbcTemplate.update(
+        "INSERT INTO customer (office_id, name, managing_membership_id, data_source, data_purpose,"
+            + " retention_until, created_at, updated_at) SELECT ?, '대량 고객 ' || g, ?, 'test',"
+            + " 'test', current_date + 30, timestamptz '2026-04-01 00:00:00+00' + (g * interval"
+            + " '1 second'), timestamptz '2026-05-01 00:00:00+00' + ((g / 3) * interval '1 second')"
+            + " FROM generate_series(1, 6200) g",
+        owner.office().getId(),
+        owner.membership().getId());
+    for (String sort : new String[] {null, "createdAt,asc", "name,asc"}) {
+      assertWalkMatches(cookie, null, false, sort, "대량", 100);
+      assertWalkMatches(cookie, "OTHER", false, sort, "대량", 100);
+    }
+  }
+
+  @Test
+  void 이동하는_사이_행이_지워져_쪽이_비면_hasNext는_거짓이고_hasPrevious만_참이며_표지가_없다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    seed(owner.office().getId(), owner.membership().getId());
+    JsonNode first = slice(cookie, "createdAt,asc", null, 25, "");
+    JsonNode last = slice(cookie, "createdAt,asc", null, 25, ",\"edge\":\"LAST\"");
+    String cursor = last.get("nextCursor").isNull() ? null : last.get("nextCursor").asString();
+    assertThat(cursor).isNull();
+    String afterFirst = first.get("nextCursor").asString();
+    jdbcTemplate.update(
+        "DELETE FROM customer WHERE office_id = ? AND id NOT IN (SELECT id FROM customer WHERE"
+            + " office_id = ? ORDER BY created_at LIMIT 25)",
+        owner.office().getId(),
+        owner.office().getId());
+    JsonNode empty = slice(cookie, "createdAt,asc", null, 25, ",\"cursor\":\"" + afterFirst + "\"");
+    assertThat(empty.get("items").size()).isZero();
+    assertThat(empty.get("hasNext").asBoolean()).isFalse();
+    assertThat(empty.get("hasPrevious").asBoolean()).isTrue();
+    assertThat(empty.get("nextCursor").isNull()).isTrue();
+    assertThat(empty.get("prevCursor").isNull()).isTrue();
+  }
+
+  @Test
+  void 이모지로_이루어진_가장_긴_이름도_서버가_낸_cursor를_다음_요청이_받아들인다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    jdbcTemplate.update(
+        "INSERT INTO customer (office_id, name, managing_membership_id, data_source, data_purpose,"
+            + " retention_until) SELECT ?, repeat('😀', 99) || chr(65 + g % 26), ?, 'test', 'test',"
+            + " current_date + 30 FROM generate_series(1, 60) g",
+        owner.office().getId(), owner.membership().getId());
+    JsonNode page = slice(cookie, "name,asc", null, 25, "");
+    String cursor = page.get("nextCursor").asString();
+    assertThat(cursor.length()).isLessThanOrEqualTo(640);
+    JsonNode next = slice(cookie, "name,asc", null, 25, ",\"cursor\":\"" + cursor + "\"");
+    assertThat(next.get("items").size()).isEqualTo(25);
+    assertThat(oracle(cookie, "name,asc", null, 25))
+        .containsExactlyElementsOf(walkAll(cookie, "name,asc"));
+  }
+
+  private List<Long> walkAll(Cookie cookie, String sort) throws Exception {
+    List<Long> walked = new ArrayList<>();
+    JsonNode current = slice(cookie, sort, null, 25, "");
+    walked.addAll(ids(current));
+    while (current.get("hasNext").asBoolean()) {
+      current =
+          slice(
+              cookie,
+              sort,
+              null,
+              25,
+              ",\"cursor\":\"" + current.get("nextCursor").asString() + "\"");
+      walked.addAll(ids(current));
+    }
+    return walked;
   }
 }

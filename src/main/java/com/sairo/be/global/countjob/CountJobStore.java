@@ -115,12 +115,8 @@ class CountJobStore {
     return CountJobStatus.RUNNING.name().equals(redis.opsForHash().get(job(jobId), STATUS));
   }
 
-  boolean intervalActive(long officeId) {
-    return Boolean.TRUE.equals(redis.hasKey(interval(officeId)));
-  }
-
-  void markInterval(long officeId, Duration ttl) {
-    redis.opsForValue().set(interval(officeId), "1", ttl);
+  boolean claimInterval(long officeId, Duration ttl) {
+    return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(interval(officeId), "1", ttl));
   }
 
   private static String interval(long officeId) {

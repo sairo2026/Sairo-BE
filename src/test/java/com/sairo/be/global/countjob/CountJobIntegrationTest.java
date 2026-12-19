@@ -176,6 +176,16 @@ class CountJobIntegrationTest extends CustomerIntegrationTestBase {
         .isInstanceOfSatisfying(
             BusinessException.class,
             e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.RATE_LIMITED));
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/customers/count-jobs",
+                "{\"criteria\":{\"keyword\":\"다른 조건\"}}",
+                cookieOf(owner)))
+        .andExpect(status().isTooManyRequests())
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                .string("Retry-After", "5"));
     release.countDown();
   }
 
@@ -317,10 +327,24 @@ class CountJobIntegrationTest extends CustomerIntegrationTestBase {
   void 매물_정확_건수_작업도_접수하고_끝까지_센다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
+    jdbcTemplate.update(
+        """
+        INSERT INTO property (office_id, category_id, name, address, occupancy_status,
+                              managing_membership_id, registration_stage)
+        SELECT ?, ?, '작업 매물 ' || n, '서울시', 'VACANT', ?, 'ACTIVE'
+        FROM generate_series(1, 7) n
+        """,
+        owner.office().getId(),
+        categoryIdOf("APARTMENT"),
+        owner.membership().getId());
     JsonNode accepted =
         AuthFlowSupport.json(
             mockMvc
-                .perform(jsonPostAs("/api/properties/count-jobs", "{\"criteria\":{}}", cookie))
+                .perform(
+                    jsonPostAs(
+                        "/api/properties/count-jobs",
+                        "{\"criteria\":{\"keyword\":\"작업\"}}",
+                        cookie))
                 .andExpect(status().isAccepted())
                 .andReturn());
     String jobId = accepted.get("jobId").asString();
@@ -338,6 +362,6 @@ class CountJobIntegrationTest extends CustomerIntegrationTestBase {
       Thread.sleep(100);
     }
     assertThat(body.get("status").asString()).isEqualTo("SUCCEEDED");
-    assertThat(body.get("totalElements").asLong()).isZero();
+    assertThat(body.get("totalElements").asLong()).isEqualTo(7);
   }
 }

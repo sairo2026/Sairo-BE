@@ -37,11 +37,12 @@ class SliceCursorTest {
   }
 
   @Test
-  void 이름이_가장_길어도_표지는_512자_이내이다() {
-    String longest = "가".repeat(100);
-    String token = SliceCursor.encode(false, NAME, longest, 9_223_372_036_854_775_807L);
-    assertThat(token.length()).isLessThanOrEqualTo(SliceCursor.MAX_LENGTH);
-    assertThat(SliceCursor.decode(token, NAME).value()).isEqualTo(longest);
+  void 이름이_가장_길어도_표지는_한도_이내이고_서버가_낸_표지를_다시_받아들인다() {
+    for (String longest : new String[] {"가".repeat(100), "😀".repeat(100)}) {
+      String token = SliceCursor.encode(false, NAME, longest, 9_223_372_036_854_775_807L);
+      assertThat(token.length()).isLessThanOrEqualTo(SliceCursor.MAX_LENGTH);
+      assertThat(SliceCursor.decode(token, NAME).value()).isEqualTo(longest);
+    }
   }
 
   @Test
@@ -58,15 +59,29 @@ class SliceCursorTest {
       "1.A.name.A.!!!.3",
       good + ".extra",
       "1.A.updated_at.D." + "9".repeat(30) + ".3",
-      "A".repeat(SliceCursor.MAX_LENGTH + 1)
+      "A".repeat(SliceCursor.MAX_LENGTH + 1),
+      "1.A.updated_at.D." + Long.MAX_VALUE + ".3",
+      "1.A.updated_at.D." + Long.MIN_VALUE + ".3",
+      "1.A.updated_at.D.253402300800000000.3",
+      "1.A.updated_at.D.-62135596800000001.3"
     };
     for (String token : bad) {
       assertThatThrownBy(() -> SliceCursor.decode(token, UPDATED))
           .as(token)
           .isInstanceOfSatisfying(
               BusinessException.class,
-              e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_REQUEST));
+              e -> {
+                assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_REQUEST);
+                assertThat(e.getFieldErrors()).extracting("field").containsExactly("cursor");
+              });
     }
+    String nul =
+        "1.A.name.A."
+            + java.util.Base64.getUrlEncoder()
+                .withoutPadding()
+                .encodeToString("가\u0000나".getBytes(java.nio.charset.StandardCharsets.UTF_8))
+            + ".3";
+    assertThatThrownBy(() -> SliceCursor.decode(nul, NAME)).isInstanceOf(BusinessException.class);
     assertThatThrownBy(() -> SliceCursor.decode(good, NAME)).isInstanceOf(BusinessException.class);
     assertThatThrownBy(() -> SliceCursor.decode(good, new ListSort("c.updated_at", false)))
         .isInstanceOf(BusinessException.class);

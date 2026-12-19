@@ -61,6 +61,6 @@ class SeekTest {
     assertThat(params.get(Seek.VALUE)).isInstanceOf(OffsetDateTime.class);
     assertThat(params.get(Seek.ID)).isEqualTo(5L);
     assertThat(Seek.of(null, "c.updated_at", false, AFTER).predicate("c.id"))
-        .doesNotContain("1970");
+        .doesNotContainPattern("[0-9]");
   }
 }

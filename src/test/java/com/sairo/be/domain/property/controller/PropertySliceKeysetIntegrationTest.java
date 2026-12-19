@@ -86,9 +86,9 @@ class PropertySliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     seed(owner.office().getId(), owner.membership().getId());
     for (String sort : SORTS) {
       for (String keyword : new String[] {null, "abc"}) {
-        List<Long> expected = oracle(cookie, sort, keyword, 20);
+        List<Long> expected = oracle(cookie, sort, keyword, 25);
         List<Long> walked = new ArrayList<>();
-        JsonNode current = slice(cookie, sort, keyword, 20, "");
+        JsonNode current = slice(cookie, sort, keyword, 25, "");
         walked.addAll(ids(current));
         while (current.get("hasNext").asBoolean()) {
           current =
@@ -96,7 +96,7 @@ class PropertySliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
                   cookie,
                   sort,
                   keyword,
-                  20,
+                  25,
                   ",\"cursor\":\"" + current.get("nextCursor").asString() + "\"");
           walked.addAll(ids(current));
         }
@@ -112,19 +112,19 @@ class PropertySliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     Cookie cookie = cookieOf(owner);
     seed(owner.office().getId(), owner.membership().getId());
     for (String sort : SORTS) {
-      List<Long> expected = oracle(cookie, sort, null, 20);
-      JsonNode last = slice(cookie, sort, null, 20, ",\"edge\":\"LAST\"");
+      List<Long> expected = oracle(cookie, sort, null, 25);
+      JsonNode last = slice(cookie, sort, null, 25, ",\"edge\":\"LAST\"");
       assertThat(ids(last))
           .as("정렬 %s", sort)
-          .containsExactlyElementsOf(expected.subList(expected.size() - 20, expected.size()));
+          .containsExactlyElementsOf(expected.subList(expected.size() - 25, expected.size()));
       assertThat(last.get("hasNext").asBoolean()).isFalse();
       assertThat(last.get("hasPrevious").asBoolean()).isTrue();
       JsonNode before =
           slice(
-              cookie, sort, null, 20, ",\"cursor\":\"" + last.get("prevCursor").asString() + "\"");
+              cookie, sort, null, 25, ",\"cursor\":\"" + last.get("prevCursor").asString() + "\"");
       assertThat(ids(before))
-          .containsExactlyElementsOf(expected.subList(expected.size() - 40, expected.size() - 20));
-      JsonNode first = slice(cookie, sort, null, 20, "");
+          .containsExactlyElementsOf(expected.subList(expected.size() - 50, expected.size() - 25));
+      JsonNode first = slice(cookie, sort, null, 25, "");
       assertThat(first.get("hasPrevious").asBoolean()).isFalse();
       assertThat(first.get("prevCursor").isNull()).isTrue();
     }
@@ -137,7 +137,7 @@ class PropertySliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     seed(first.office().getId(), first.membership().getId());
     seed(second.office().getId(), second.membership().getId());
     Cookie cookie = cookieOf(first);
-    String cursor = slice(cookie, null, null, 20, "").get("nextCursor").asString();
+    String cursor = slice(cookie, null, null, 25, "").get("nextCursor").asString();
     long other =
         jdbcTemplate.queryForObject(
             "SELECT min(id) FROM property WHERE office_id = ?",
@@ -146,7 +146,8 @@ class PropertySliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     String[] parts = cursor.split("\\.");
     parts[5] = Long.toString(other);
     JsonNode tampered =
-        slice(cookie, null, null, 20, ",\"cursor\":\"" + String.join(".", parts) + "\"");
+        slice(cookie, null, null, 25, ",\"cursor\":\"" + String.join(".", parts) + "\"");
+    assertThat(ids(tampered)).isNotEmpty();
     for (Long id : ids(tampered)) {
       Long office =
           jdbcTemplate.queryForObject(
@@ -163,5 +164,85 @@ class PropertySliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
                 "{\"criteria\":{},\"cursor\":\"" + cursor + "\",\"edge\":\"LAST\"}",
                 cookie))
         .andExpect(status().isBadRequest());
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/properties/slice", "{\"criteria\":{},\"edge\":\"LAST\",\"page\":1}", cookie))
+        .andExpect(status().isBadRequest())
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.fieldErrors[0].field")
+                .value("edge"));
+  }
+
+  @Test
+  void 매물_카테고리_보관_담당자_필터와_키워드에서도_cursor_순회가_쪽_번호_순회와_같다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    seed(owner.office().getId(), owner.membership().getId());
+    jdbcTemplate.update(
+        "UPDATE property SET category_id = ? WHERE office_id = ? AND id % 3 = 0",
+        categoryIdOf("OFFICETEL"), owner.office().getId());
+    jdbcTemplate.update(
+        "UPDATE property SET deleted_at = now() WHERE office_id = ? AND id % 5 = 0",
+        owner.office().getId());
+    long officetel = categoryIdOf("OFFICETEL");
+    long membership = owner.membership().getId();
+    String[] filters = {
+      "\"categoryId\":" + officetel,
+      "\"archived\":true",
+      "\"managingMembershipId\":" + membership,
+      "\"categoryId\":" + officetel + ",\"keyword\":\"abc\"",
+      "\"archived\":true,\"keyword\":\"1\""
+    };
+    for (String sort : new String[] {null, "createdAt,asc", "name,desc"}) {
+      for (String filter : filters) {
+        String criteria =
+            "{\"sort\":" + (sort == null ? "null" : "\"" + sort + "\"") + "," + filter + "}";
+        List<Long> walked = new ArrayList<>();
+        JsonNode current = sliceCriteria(cookie, criteria, 25, "");
+        walked.addAll(ids(current));
+        while (current.get("hasNext").asBoolean()) {
+          current =
+              sliceCriteria(
+                  cookie,
+                  criteria,
+                  25,
+                  ",\"cursor\":\"" + current.get("nextCursor").asString() + "\"");
+          walked.addAll(ids(current));
+        }
+        List<Long> expected = new ArrayList<>();
+        for (int page = 0; ; page++) {
+          JsonNode oracle = offsetFor(cookie, sort, filter, page);
+          expected.addAll(ids(oracle));
+          if (!oracle.get("hasNext").asBoolean()) {
+            break;
+          }
+        }
+        assertThat(walked).as("%s %s", sort, filter).containsExactlyElementsOf(expected);
+        assertThat(walked).isNotEmpty().doesNotHaveDuplicates();
+      }
+    }
+  }
+
+  private JsonNode sliceCriteria(Cookie cookie, String criteria, int size, String extra)
+      throws Exception {
+    String body = "{\"criteria\":" + criteria + ",\"size\":" + size + extra + "}";
+    return AuthFlowSupport.json(
+        mockMvc
+            .perform(jsonPostAs("/api/properties/slice", body, cookie))
+            .andExpect(status().isOk())
+            .andReturn());
+  }
+
+  private JsonNode offsetFor(Cookie cookie, String sort, String filter, int page) throws Exception {
+    String criteria =
+        "{\"sort\":" + (sort == null ? "null" : "\"" + sort + "\"") + "," + filter + "}";
+    String body = "{\"criteria\":" + criteria + ",\"page\":" + page + ",\"size\":25}";
+    return AuthFlowSupport.json(
+        mockMvc
+            .perform(jsonPostAs("/api/properties/search", body, cookie))
+            .andExpect(status().isOk())
+            .andReturn());
   }
 }
