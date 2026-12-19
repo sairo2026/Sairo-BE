@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=118
+COVERED_THROUGH=119
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -336,6 +336,13 @@ SQL
       migrator < "${workdir}/apply-v118.sql"
       if [ "$(migrator < "${workdir}/verify-v118.sql")" != "t" ]; then
         echo "[split] V118 고객 요약 또는 권한이 원본과 다릅니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 119 ]; then
+      migrator < "${workdir}/build-v119.sql"
+      if [ "$(migrator < "${workdir}/verify-v119.sql")" != "t" ]; then
+        echo "[split] V119 등록일 정렬 색인이 유효하지 않습니다" >&2
         exit 1
       fi
     fi
