@@ -82,6 +82,8 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/properties/search",
           "POST /api/properties/slice",
           "POST /api/properties/count",
+          "POST /api/properties/count-jobs",
+          "POST /api/customers/count-jobs",
           "POST /api/customers/duplicate-candidates",
           "POST /api/customers/search",
           "POST /api/customers/slice",
@@ -91,6 +93,8 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
   // 승인된 구성원이 가드 밖에서 호출하는 기존 변경 경로를 명시한다.
   private static final Set<String> MEMBERSHIP_WRITE_EXEMPTIONS =
       Set.of(
+          "DELETE /api/customers/count-jobs/{jobId}",
+          "DELETE /api/properties/count-jobs/{jobId}",
           "DELETE /api/memberships/{membershipId}",
           "DELETE /api/subscriptions/billing-key",
           "PATCH /api/memberships/{membershipId}/role",
