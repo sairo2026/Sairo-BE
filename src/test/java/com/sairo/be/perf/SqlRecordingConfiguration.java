@@ -1,5 +1,7 @@
 package com.sairo.be.perf;
 
+import com.sairo.be.global.error.TraceIds;
+import jakarta.servlet.Filter;
 import java.io.Closeable;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -10,12 +12,40 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
+import org.springframework.core.Ordered;
 
 @TestConfiguration(proxyBeanMethods = false)
 public class SqlRecordingConfiguration {
+
+  @Bean
+  FilterRegistrationBean<Filter> perfRequestTiming() {
+    Filter filter =
+        (request, response, chain) -> {
+          var timing = SqlRecorder.mixedTiming();
+          String trace = MDC.get(TraceIds.MDC_KEY);
+          if (timing == null || trace == null) {
+            chain.doFilter(request, response);
+            return;
+          }
+          var current = new SqlRecorder.RequestTiming();
+          timing.requests.put(trace, current);
+          long began = System.nanoTime();
+          try {
+            chain.doFilter(request, response);
+          } finally {
+            current.nanos = System.nanoTime() - began;
+          }
+        };
+    var registration = new FilterRegistrationBean<>(filter);
+    registration.setEnabled("true".equals(System.getenv("PERF_COLD_REQUEST_TRACE")));
+    registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 1);
+    return registration;
+  }
 
   @Bean
   static BeanPostProcessor sqlRecordingPostProcessor() {
@@ -59,7 +89,7 @@ public class SqlRecordingConfiguration {
                 return wrapConnection((Connection) invoke(target, method, args));
               } finally {
                 if (timing != null) {
-                  timing.connectionAcquire.record(System.nanoTime() - started);
+                  timing.recordConnection(System.nanoTime() - started);
                 }
               }
             });
