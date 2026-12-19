@@ -13,7 +13,9 @@ public record KeywordPageProbe(long total, List<Long> ids) {
   /** 이 트랜잭션 안의 조회가 범용 계획 대신 매번 값에 맞는 계획을 쓰도록 한다. */
   public static final long EXACT_COUNT_TIMEOUT_MILLIS = 15_000;
 
-  /** 정확 건수 트랜잭션에서만 비트맵 힙 읽기를 미리 요청하는 개수. 전역 설정은 건드리지 않는다. */
+  /**
+   * 정확 건수 트랜잭션에서만 비트맵 힙 읽기를 미리 요청하는 개수. 전역 설정은 건드리지 않고 posix_fadvise가 없는 서버(리눅스가 아닌 곳)에서는 0으로 둔다.
+   */
   public static final int EXACT_COUNT_IO_CONCURRENCY = 32;
 
   public static void useCustomPlans(JdbcClient jdbcClient) {
@@ -27,17 +29,14 @@ public record KeywordPageProbe(long total, List<Long> ids) {
     jdbcClient
         .sql(
             "SELECT set_config('plan_cache_mode', 'force_custom_plan', true),"
-                + " set_config('statement_timeout', :timeout, true)")
+                + " set_config('statement_timeout', :timeout, true),"
+                + " set_config('effective_io_concurrency',"
+                + " CASE WHEN position('linux' IN lower(version())) > 0 THEN :ioConcurrency"
+                + " ELSE '0' END, true)")
         .param("timeout", EXACT_COUNT_TIMEOUT_MILLIS + "ms")
+        .param("ioConcurrency", String.valueOf(EXACT_COUNT_IO_CONCURRENCY))
         .query((rs, rowNumber) -> rs.getString(2))
         .single();
-    jdbcClient
-        .sql(
-            "DO $$ BEGIN PERFORM pg_catalog.set_config('effective_io_concurrency', '"
-                + EXACT_COUNT_IO_CONCURRENCY
-                + "', true);"
-                + " EXCEPTION WHEN invalid_parameter_value THEN NULL; END $$")
-        .update();
   }
 
   /**
