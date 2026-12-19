@@ -119,6 +119,13 @@ for edge_path in sorted(glob.glob(os.path.join(publish, "*", "cold-edge", "cold-
             )
         )
 lines.append("")
+lines.append("## JVM 기록 요약 (GC·JIT·클래스 로딩, 시험 JVM과 Gradle JVM 파일이 pid별로 따로 있음)")
+for kind, label in (("gc", "GC·세이프포인트 일시정지 줄"), ("jit", "JIT 컴파일 이벤트 줄"), ("classload", "클래스 로딩 줄")):
+    for path in sorted(glob.glob(os.path.join(publish, "*", "jvm-" + kind + "-*.log"))):
+        text = read(path)
+        count = text.count("\n")
+        lines.append("- {}: {} = {}".format(os.path.basename(path), label, count))
+lines.append("")
 lines.append("## 진단 실패 표지")
 lines.append(failed if failed else "없음")
 lines.append("")

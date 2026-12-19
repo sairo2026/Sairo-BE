@@ -797,6 +797,8 @@ SQL
   jvm_log_options=""
   if [[ "$TRIAL_ORDER" == probe-plan-b ]]; then
     jvm_log_options="-Xlog:gc*,safepoint:file=$result/jvm-gc-%p.log:time,uptime,level,tags"
+    jvm_log_options+=" -Xlog:jit+compilation=debug:file=$result/jvm-jit-%p.log:uptime"
+    jvm_log_options+=" -Xlog:class+load=info:file=$result/jvm-classload-%p.log:uptime"
   fi
   (cd "$dir" && JAVA_TOOL_OPTIONS="$jvm_log_options" ./gradlew perfTest --no-daemon \
     --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.mixedActiveUsers' \
