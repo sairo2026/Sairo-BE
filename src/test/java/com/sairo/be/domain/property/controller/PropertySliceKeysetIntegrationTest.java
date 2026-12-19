@@ -245,4 +245,56 @@ class PropertySliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
             .andExpect(status().isOk())
             .andReturn());
   }
+
+  @Test
+  void 매물_면적_거래유형_상태_필터에서도_cursor_순회가_쪽_번호_순회와_같다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    seed(owner.office().getId(), owner.membership().getId());
+    jdbcTemplate.update(
+        "UPDATE property SET exclusive_area_sqm = 20 + (id % 40) WHERE office_id = ?",
+        owner.office().getId());
+    jdbcTemplate.update(
+        "INSERT INTO property_offer (property_id, deal_type, status, sale_price) SELECT id,"
+            + " 'SALE', 'AVAILABLE', 100000000 + id FROM property WHERE office_id = ? AND id % 2 = 0",
+        owner.office().getId());
+    jdbcTemplate.update(
+        "INSERT INTO property_offer (property_id, deal_type, status, deposit_amount) SELECT id,"
+            + " 'JEONSE', 'AVAILABLE', 50000000 + id FROM property WHERE office_id = ? AND id % 3 = 0",
+        owner.office().getId());
+    String[] filters = {
+      "\"areaType\":\"EXCLUSIVE\",\"areaMin\":30,\"areaMax\":50",
+      "\"dealType\":\"SALE\"",
+      "\"dealType\":\"JEONSE\",\"areaType\":\"EXCLUSIVE\",\"areaMin\":25",
+      "\"registrationStage\":\"ACTIVE\",\"dealType\":\"SALE\",\"keyword\":\"abc\""
+    };
+    for (String sort : new String[] {null, "createdAt,desc", "name,asc"}) {
+      for (String filter : filters) {
+        String criteria =
+            "{\"sort\":" + (sort == null ? "null" : "\"" + sort + "\"") + "," + filter + "}";
+        List<Long> walked = new ArrayList<>();
+        JsonNode current = sliceCriteria(cookie, criteria, 25, "");
+        walked.addAll(ids(current));
+        while (current.get("hasNext").asBoolean()) {
+          current =
+              sliceCriteria(
+                  cookie,
+                  criteria,
+                  25,
+                  ",\"cursor\":\"" + current.get("nextCursor").asString() + "\"");
+          walked.addAll(ids(current));
+        }
+        List<Long> expected = new ArrayList<>();
+        for (int page = 0; ; page++) {
+          JsonNode oracle = offsetFor(cookie, sort, filter, page);
+          expected.addAll(ids(oracle));
+          if (!oracle.get("hasNext").asBoolean()) {
+            break;
+          }
+        }
+        assertThat(walked).as("%s %s", sort, filter).containsExactlyElementsOf(expected);
+        assertThat(walked).isNotEmpty().doesNotHaveDuplicates();
+      }
+    }
+  }
 }

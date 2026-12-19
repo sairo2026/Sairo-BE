@@ -482,4 +482,56 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     }
     return walked;
   }
+
+  @Test
+  void 수요_소유자_입주자_역할과_병합_고객이_있어도_cursor_순회가_쪽_번호_순회와_같다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long membership = owner.membership().getId();
+    seed(office, membership);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type) SELECT id, 'SALE' FROM"
+            + " customer WHERE office_id = ? AND id % 6 = 0",
+        office);
+    jdbcTemplate.update(
+        """
+        INSERT INTO property (office_id, category_id, name, address, occupancy_status,
+                              managing_membership_id, registration_stage)
+        VALUES (?, ?, '관계 시험 매물', '서울시', 'VACANT', ?, 'ACTIVE')
+        """,
+        office,
+        categoryIdOf("APARTMENT"),
+        membership);
+    long property =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM property WHERE office_id = ? AND name = '관계 시험 매물'",
+            Long.class,
+            office);
+    jdbcTemplate.update(
+        "INSERT INTO property_owner_occupant (office_id, property_id, customer_id, role,"
+            + " start_date) SELECT ?, ?, id, 'OWNER', DATE '2024-01-01' FROM customer WHERE"
+            + " office_id = ? AND id % 7 = 0",
+        office, property, office);
+    jdbcTemplate.update(
+        "INSERT INTO property_owner_occupant (office_id, property_id, customer_id, role,"
+            + " start_date) SELECT ?, ?, id, 'OCCUPANT', DATE '2024-01-01' FROM customer WHERE"
+            + " office_id = ? AND id % 5 = 0",
+        office, property, office);
+    long primary =
+        jdbcTemplate.queryForObject(
+            "SELECT min(id) FROM customer WHERE office_id = ?", Long.class, office);
+    jdbcTemplate.update(
+        "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
+            + " executed_by_membership_id) SELECT ?, id, ? FROM customer WHERE office_id = ? AND"
+            + " id <> ? AND id % 11 = 0",
+        primary, membership, office, primary);
+    for (String role : new String[] {"DEMAND", "OWNER", "OCCUPANT", "OTHER"}) {
+      for (String sort : new String[] {null, "createdAt,asc", "name,asc"}) {
+        for (String keyword : new String[] {null, "1", "13"}) {
+          assertWalkMatches(cookie, role, false, sort, keyword, 25);
+        }
+      }
+    }
+  }
 }
