@@ -25,7 +25,7 @@ def fio_latency_ms():
                 rows[row["job"].strip('"')] = row
     except OSError:
         return rows, None
-    base = rows.get("rand8k-qd1")
+    base = rows.get("docker-root:rand8k-qd1")
     return rows, (float(base["clat_p50_us"].strip('"')) / 1000.0 if base else None)
 
 
@@ -36,8 +36,10 @@ def cold_probe_rows():
         name = os.path.basename(os.path.dirname(path))[5:]
         execution = re.search(r"Execution Time: ([0-9.]+) ms", text)
         planning = re.search(r"Planning Time: ([0-9.]+) ms", text)
-        reads = [int(v) for v in re.findall(r"shared (?:hit=\d+ )?read=(\d+)", text)]
-        hits = [int(v) for v in re.findall(r"shared hit=(\d+)", text)]
+        buffers = re.search(r"Buffers: shared([^\n]*)", text)
+        top = buffers.group(1) if buffers else ""
+        reads = [int(v) for v in re.findall(r"read=(\d+)", top)]
+        hits = [int(v) for v in re.findall(r"hit=(\d+)", top)]
         io_read = re.findall(r"I/O Timings: shared read=([0-9.]+)", text)
         out.append(
             {
@@ -62,6 +64,10 @@ lines.append(
     "운영과 같은 기동→준비 완료 순서의 예열 효과는 이 하네스로는 측정하지 않았다."
 )
 lines.append("")
+failed = read(os.path.join(diag, "diagnostic-failures.txt")).strip()
+lines.append("## 진단 실패 표지")
+lines.append(failed if failed else "없음")
+lines.append("")
 lines.append("## 러너 DB 환경")
 lines.append("```")
 lines.append(read(os.path.join(diag, "runner-db-locale.txt")).strip()[-1500:])
@@ -71,7 +77,7 @@ tmpfs = [line for line in info.splitlines() if line.startswith("PG_ON_TMPFS")]
 lines.append("")
 lines.append("PG 데이터 위치: " + (tmpfs[0] if tmpfs else "기록 없음"))
 lines.append("")
-lines.append("## 러너 디스크 지연 (fio, DB와 같은 볼륨, direct=1)")
+lines.append("## 러너 디스크 지연 (fio direct=1, docker-root는 DB와 같은 볼륨 필수, instance-store는 선택 진단)")
 lines.append("| job | rw | bs | iodepth | IOPS | p50(us) | p95(us) | p99(us) |")
 lines.append("|---|---|---|---|---|---|---|---|")
 for job, row in rows.items():

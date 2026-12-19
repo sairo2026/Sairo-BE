@@ -327,6 +327,7 @@ jobs:
 
       - name: Runner and database diagnostics
         if: ${{ contains(inputs.b5_options, 'runner_diagnostics') }}
+        continue-on-error: true
         run: bash .github/scripts/runner_diagnostics.sh pre
 
       - name: Measure trials
@@ -334,10 +335,12 @@ jobs:
 
       - name: Finish runner diagnostics
         if: ${{ always() && contains(inputs.b5_options, 'runner_diagnostics') }}
+        continue-on-error: true
         run: bash .github/scripts/runner_diagnostics.sh post
 
       - name: Summarize runner diagnostics
         if: ${{ always() && contains(inputs.b5_options, 'runner_diagnostics') }}
+        continue-on-error: true
         run: python3 .github/scripts/b5_summary.py b5-diagnostics publish || true
 
       - name: Upload runner diagnostics
