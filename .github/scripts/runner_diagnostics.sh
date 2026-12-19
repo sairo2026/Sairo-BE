@@ -41,8 +41,8 @@ case "$phase" in
 
     {
       echo '## PostgreSQL 로케일과 한글 트라이그램'
-      psql_pg -d postgres -c "SHOW lc_ctype" -c "SHOW lc_collate" -c "SELECT version()"
-      psql_pg -d postgres -c "SELECT datname, datcollate, datctype, encoding FROM pg_database WHERE datname = 'sairo'"
+      psql_pg -d postgres -c "SELECT version()"
+      psql_pg -d postgres -c "SELECT datname, datcollate, datctype, pg_encoding_to_char(encoding), datlocprovider FROM pg_database ORDER BY datname"
       psql_pg -d postgres -c "DROP DATABASE IF EXISTS b5diag" -c "CREATE DATABASE b5diag"
       psql_pg -d b5diag -c "CREATE EXTENSION IF NOT EXISTS pg_trgm" -c "SELECT show_trgm('없는고객')" -c "SELECT cardinality(show_trgm('없는고객'))"
       psql_pg -d postgres -c "DROP DATABASE IF EXISTS b5diag"
