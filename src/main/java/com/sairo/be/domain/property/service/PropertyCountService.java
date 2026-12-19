@@ -3,32 +3,22 @@ package com.sairo.be.domain.property.service;
 import com.sairo.be.domain.property.dto.request.PropertyListRequest;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.BoundedCount;
-import com.sairo.be.global.support.ExactCountGate;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
-/** 트랜잭션을 열기 전에 조건을 검증하고 정확한 건수 계산의 중복과 동시 실행을 정리하며, 상한 건수는 바로 읽는다. */
+/** 트랜잭션을 열기 전에 조건을 검증하고 상한 건수를 바로 읽는다. 정확한 건수는 건수 작업 API가 따로 센다. */
 @Profile("!migrate")
 @Service
 public class PropertyCountService {
 
   private final PropertyQueryService queryService;
-  private final ExactCountGate gate;
 
-  public PropertyCountService(PropertyQueryService queryService, ExactCountGate gate) {
+  public PropertyCountService(PropertyQueryService queryService) {
     this.queryService = queryService;
-    this.gate = gate;
   }
 
   public BoundedCount count(StaffPrincipal principal, PropertyListRequest request, Integer limit) {
     return queryService.countBounded(
         principal, request, limit == null ? BoundedCount.MAX_LIMIT : limit);
-  }
-
-  public BoundedCount countExact(StaffPrincipal principal, PropertyListRequest request) {
-    var filter = PropertyQueryService.toFilter(request);
-    var key = new ExactCountGate.Key("property", principal.officeId(), filter.withoutSort());
-    return BoundedCount.exact(
-        gate.countWithTime(key, () -> queryService.count(principal, request)));
   }
 }

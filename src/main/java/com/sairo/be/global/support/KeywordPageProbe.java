@@ -37,15 +37,18 @@ public record KeywordPageProbe(long total, List<Long> ids) {
         .single();
   }
 
-  public static void prepareExactCount(JdbcClient jdbcClient) {
+  /** 작업용 정확 건수 트랜잭션이다. 표지가 있으면 접속 이름에 달아 취소할 때 이 질의만 찾을 수 있게 한다. */
+  public static void prepareExactCount(JdbcClient jdbcClient, long timeoutMillis, String marker) {
     jdbcClient
         .sql(
             "SELECT set_config('plan_cache_mode', 'force_custom_plan', true),"
                 + " set_config('statement_timeout', :timeout, true),"
+                + " set_config('application_name', coalesce(:marker, current_setting('application_name')), true),"
                 + " set_config('effective_io_concurrency',"
                 + " CASE WHEN position('linux' IN lower(version())) > 0 THEN :ioConcurrency"
                 + " ELSE '0' END, true)")
-        .param("timeout", EXACT_COUNT_TIMEOUT_MILLIS + "ms")
+        .param("timeout", timeoutMillis + "ms")
+        .param("marker", marker)
         .param("ioConcurrency", String.valueOf(EXACT_COUNT_IO_CONCURRENCY))
         .query((rs, rowNumber) -> rs.getString(2))
         .single();

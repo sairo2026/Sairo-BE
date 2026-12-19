@@ -1,0 +1,275 @@
+package com.sairo.be.global.countjob;
+
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.StaffPrincipal;
+import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.annotation.PreDestroy;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.sql.SQLException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+
+/**
+ * 정확한 건수를 요청 밖에서 계산하는 작업을 접수·조회·취소한다. 사무소마다 종류별로 한 번에 하나만 실행하고, 서버 한 대에서도 정해진 수만 동시에 실행한다. 상태는
+ * Redis에 두어 여러 서버가 같은 작업을 본다.
+ */
+@Profile("!migrate")
+@Service
+public class CountJobService {
+
+  public interface CountTask {
+    long count(StaffPrincipal principal, String marker, long timeoutMillis);
+  }
+
+  private static final Logger log = LoggerFactory.getLogger(CountJobService.class);
+  private static final long RETRY_AFTER_SECONDS = 5;
+  private static final String MARKER_PREFIX = "count-job:";
+
+  private final CountJobStore store;
+  private final JdbcClient jdbcClient;
+  private final Clock clock;
+  private final MeterRegistry meters;
+  private final Semaphore permits;
+  private final ExecutorService executor;
+  private final long timeoutMillis;
+  private final Duration runTtl;
+  private final Duration laneTtl;
+  private final Duration resultTtl;
+  private final Duration reuseTtl;
+
+  public CountJobService(
+      CountJobStore store,
+      JdbcClient jdbcClient,
+      Clock clock,
+      MeterRegistry meters,
+      @Value("${sairo.count-job.concurrency:1}") int concurrency,
+      @Value("${sairo.count-job.timeout-ms:60000}") long timeoutMillis,
+      @Value("${sairo.count-job.result-ttl-seconds:600}") long resultTtlSeconds,
+      @Value("${sairo.count-job.reuse-seconds:30}") long reuseSeconds) {
+    this.store = store;
+    this.jdbcClient = jdbcClient;
+    this.clock = clock;
+    this.meters = meters;
+    this.permits = new Semaphore(concurrency);
+    this.executor =
+        Executors.newFixedThreadPool(
+            concurrency,
+            runnable -> {
+              Thread thread = new Thread(runnable, "count-job");
+              thread.setDaemon(true);
+              return thread;
+            });
+    this.timeoutMillis = timeoutMillis;
+    this.runTtl = Duration.ofMillis(timeoutMillis).plusSeconds(120);
+    this.laneTtl = Duration.ofMillis(timeoutMillis).plusSeconds(30);
+    this.resultTtl = Duration.ofSeconds(resultTtlSeconds);
+    this.reuseTtl = Duration.ofSeconds(reuseSeconds);
+  }
+
+  @PreDestroy
+  void shutdown() {
+    executor.shutdownNow();
+  }
+
+  public CountJobView start(
+      StaffPrincipal principal, CountJobKind kind, String conditionKey, CountTask task) {
+    long officeId = principal.officeId();
+    String condition = hash(kind.key() + "|" + conditionKey);
+    var recent = store.recentResult(kind, officeId, condition);
+    if (recent.isPresent()) {
+      var fields = store.load(recent.get());
+      if (CountJobStatus.SUCCEEDED.name().equals(fields.get(CountJobStore.STATUS))
+          && condition.equals(fields.get(CountJobStore.CONDITION))) {
+        return view(recent.get(), fields, true);
+      }
+    }
+    String jobId = UUID.randomUUID().toString();
+    if (!store.acquireLane(kind, officeId, jobId, laneTtl)) {
+      var owner = store.laneOwner(kind, officeId);
+      if (owner.isPresent()) {
+        var fields = store.load(owner.get());
+        if (condition.equals(fields.get(CountJobStore.CONDITION))
+            && CountJobStatus.RUNNING.name().equals(fields.get(CountJobStore.STATUS))) {
+          return view(owner.get(), fields, true);
+        }
+      }
+      throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
+    }
+    if (!permits.tryAcquire()) {
+      store.releaseLane(kind, officeId, jobId);
+      throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
+    }
+    long now = clock.millis();
+    try {
+      store.create(jobId, kind, officeId, condition, now, runTtl);
+      executor.execute(() -> run(jobId, kind, principal, condition, task));
+    } catch (RuntimeException | Error failure) {
+      permits.release();
+      store.releaseLane(kind, officeId, jobId);
+      if (failure instanceof RejectedExecutionException) {
+        throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
+      }
+      throw failure;
+    }
+    return view(jobId, store.load(jobId), false);
+  }
+
+  private void run(
+      String jobId, CountJobKind kind, StaffPrincipal principal, String condition, CountTask task) {
+    long officeId = principal.officeId();
+    try {
+      long total = task.count(principal, MARKER_PREFIX + jobId, timeoutMillis);
+      long now = clock.millis();
+      if (store.finish(jobId, CountJobStatus.SUCCEEDED, now, total, now, null, resultTtl)) {
+        store.rememberResult(kind, officeId, condition, jobId, reuseTtl);
+        count(kind, CountJobStatus.SUCCEEDED);
+      }
+    } catch (RuntimeException failure) {
+      String error = isCanceled(failure) ? "COUNT_TIMEOUT" : "COUNT_FAILED";
+      if (store.finish(
+          jobId, CountJobStatus.FAILED, clock.millis(), null, null, error, resultTtl)) {
+        count(kind, CountJobStatus.FAILED);
+        log.warn("정확 건수 작업 실패 kind={} error={}", kind.key(), error);
+      }
+    } finally {
+      store.releaseLane(kind, officeId, jobId);
+      permits.release();
+    }
+  }
+
+  private static boolean isCanceled(Throwable failure) {
+    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SQLException sql && "57014".equals(sql.getSQLState())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public CountJobView get(StaffPrincipal principal, CountJobKind kind, String jobId) {
+    var fields = owned(principal, kind, jobId);
+    if (fields == null) {
+      var tomb = store.tombstone(jobId);
+      if (tomb.isPresent() && tomb.get().equals(principal.officeId() + "|" + kind.key())) {
+        return new CountJobView(jobId, CountJobStatus.EXPIRED, null, null, 0, null, false, null);
+      }
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    if (CountJobStatus.RUNNING.name().equals(fields.get(CountJobStore.STATUS))
+        && !store.laneOwner(kind, principal.officeId()).filter(jobId::equals).isPresent()) {
+      store.finish(
+          jobId, CountJobStatus.FAILED, clock.millis(), null, null, "INTERRUPTED", resultTtl);
+      fields = store.load(jobId);
+    }
+    return view(jobId, fields, false);
+  }
+
+  public void cancel(StaffPrincipal principal, CountJobKind kind, String jobId) {
+    var fields = owned(principal, kind, jobId);
+    if (fields == null) {
+      if (store
+          .tombstone(jobId)
+          .filter(t -> t.equals(principal.officeId() + "|" + kind.key()))
+          .isPresent()) {
+        return;
+      }
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    if (store.finish(jobId, CountJobStatus.CANCELED, clock.millis(), null, null, null, resultTtl)) {
+      count(kind, CountJobStatus.CANCELED);
+      cancelQuery(jobId);
+      store.releaseLane(kind, principal.officeId(), jobId);
+    }
+  }
+
+  private void cancelQuery(String jobId) {
+    try {
+      jdbcClient
+          .sql(
+              "SELECT pg_cancel_backend(pid) FROM pg_stat_activity"
+                  + " WHERE application_name = :marker AND pid <> pg_backend_pid()")
+          .param("marker", MARKER_PREFIX + jobId)
+          .query((rs, rowNum) -> rs.getBoolean(1))
+          .list();
+    } catch (RuntimeException failure) {
+      log.warn("정확 건수 작업의 질의 취소 실패", failure);
+    }
+  }
+
+  private Map<String, String> owned(StaffPrincipal principal, CountJobKind kind, String jobId) {
+    if (jobId == null || jobId.length() > 64) {
+      return null;
+    }
+    var fields = store.load(jobId);
+    if (fields.isEmpty()
+        || !Long.toString(principal.officeId()).equals(fields.get(CountJobStore.OFFICE))
+        || !kind.key().equals(fields.get(CountJobStore.KIND))) {
+      return null;
+    }
+    return fields;
+  }
+
+  private CountJobView view(String jobId, Map<String, String> fields, boolean deduplicated) {
+    CountJobStatus status = CountJobStatus.valueOf(fields.get(CountJobStore.STATUS));
+    long created = Long.parseLong(fields.get(CountJobStore.CREATED_AT));
+    String finished = fields.get(CountJobStore.FINISHED_AT);
+    long end = finished == null || finished.isEmpty() ? clock.millis() : Long.parseLong(finished);
+    Long total = null;
+    OffsetDateTime countedAt = null;
+    if (status == CountJobStatus.SUCCEEDED) {
+      total = Long.parseLong(fields.get(CountJobStore.TOTAL));
+      countedAt =
+          OffsetDateTime.ofInstant(
+              Instant.ofEpochMilli(Long.parseLong(fields.get(CountJobStore.COUNTED_AT))),
+              clock.getZone());
+    }
+    String error = fields.get(CountJobStore.ERROR);
+    return new CountJobView(
+        jobId,
+        status,
+        total,
+        countedAt,
+        Math.max(0, end - created),
+        status == CountJobStatus.RUNNING ? pollAfter(end - created) : null,
+        deduplicated,
+        status == CountJobStatus.FAILED && error != null && !error.isEmpty() ? error : null);
+  }
+
+  private static int pollAfter(long elapsedMillis) {
+    return elapsedMillis < 3_000 ? 1_000 : 2_000;
+  }
+
+  private void count(CountJobKind kind, CountJobStatus status) {
+    meters
+        .counter("sairo_count_job_finished", "kind", kind.key(), "status", status.name())
+        .increment();
+  }
+
+  private static String hash(String value) {
+    try {
+      return HexFormat.of()
+          .formatHex(
+              MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+}

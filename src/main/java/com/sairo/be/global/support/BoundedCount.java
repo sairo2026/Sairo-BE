@@ -11,10 +11,6 @@ public record BoundedCount(long total, boolean capped, Instant countedAt) {
     return new BoundedCount(total, false, Instant.now());
   }
 
-  public static BoundedCount exact(ExactCountGate.Counted counted) {
-    return new BoundedCount(counted.value(), false, counted.countedAt());
-  }
-
   public static BoundedCount ofProbe(long probe, long limit) {
     Instant now = Instant.now();
     return probe > limit ? new BoundedCount(limit, true, now) : new BoundedCount(probe, false, now);

@@ -14,7 +14,10 @@ public record CappedPageResponse<T>(
             example = "0")
         long totalElements,
     @Schema(description = "일치 건수가 cappedAt을 넘어 totalElements가 하한값인지 여부") boolean capped,
-    @Schema(description = "총건수를 센 상한", example = "10000") int cappedAt,
+    @Schema(
+            description = "총건수를 센 상한이다. capped가 false이면 적용된 상한값일 뿐 건수가 이 값 이하임을 뜻한다",
+            example = "10000")
+        int cappedAt,
     @Schema(description = "다음 쪽이 있는지 여부") boolean hasNext) {
 
   public static <T> CappedPageResponse<T> of(

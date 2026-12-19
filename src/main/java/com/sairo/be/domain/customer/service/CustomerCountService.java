@@ -2,11 +2,10 @@ package com.sairo.be.domain.customer.service;
 
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.BoundedCount;
-import com.sairo.be.global.support.ExactCountGate;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
-/** 트랜잭션을 열기 전에 조건을 검증하고 정확한 건수 계산의 중복과 동시 실행을 정리하며, 상한 건수는 바로 읽는다. */
+/** 트랜잭션을 열기 전에 조건을 검증하고 상한 건수를 바로 읽는다. 정확한 건수는 건수 작업 API가 따로 센다. */
 @Profile("!migrate")
 @Service
 public class CustomerCountService {
@@ -14,11 +13,9 @@ public class CustomerCountService {
   public record Criteria(String keyword, String role, Boolean archived) {}
 
   private final CustomerQueryService queryService;
-  private final ExactCountGate gate;
 
-  public CustomerCountService(CustomerQueryService queryService, ExactCountGate gate) {
+  public CustomerCountService(CustomerQueryService queryService) {
     this.queryService = queryService;
-    this.gate = gate;
   }
 
   public BoundedCount count(StaffPrincipal principal, Criteria criteria, Integer limit) {
@@ -28,20 +25,5 @@ public class CustomerCountService {
         criteria.role(),
         criteria.archived(),
         limit == null ? BoundedCount.MAX_LIMIT : limit);
-  }
-
-  public BoundedCount countExact(StaffPrincipal principal, Criteria criteria) {
-    var filter =
-        CustomerQueryService.countFilter(criteria.keyword(), criteria.role(), criteria.archived());
-    var key =
-        new ExactCountGate.Key(
-            "customer",
-            principal.officeId(),
-            new Criteria(filter.keyword(), filter.role(), filter.archived()));
-    return BoundedCount.exact(gate.countWithTime(key, () -> exact(principal, criteria)));
-  }
-
-  private long exact(StaffPrincipal principal, Criteria criteria) {
-    return queryService.count(principal, criteria.keyword(), criteria.role(), criteria.archived());
   }
 }

@@ -43,8 +43,12 @@ public class ClientBuildMetricsFilter extends OncePerRequestFilter {
   protected void doFilterInternal(
       HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
       throws ServletException, IOException {
-    registry.counter(METER, "build", label(request.getHeader(HEADER))).increment();
     filterChain.doFilter(request, response);
+    int status = response.getStatus();
+    if (status != HttpServletResponse.SC_UNAUTHORIZED
+        && status != HttpServletResponse.SC_FORBIDDEN) {
+      registry.counter(METER, "build", label(request.getHeader(HEADER))).increment();
+    }
   }
 
   private String label(String header) {

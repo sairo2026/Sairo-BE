@@ -25,7 +25,7 @@ public final class PageTotals {
       return new Resolved(Math.max(CAP + 1L, offset + size + 1L), true, true);
     }
     if (items == 0) {
-      return new Resolved(CAP + 1L, true, false);
+      return new Resolved(Math.max(CAP + 1L, offset + 1L), true, false);
     }
     long exact = offset + items;
     return new Resolved(exact, exact > CAP, false);

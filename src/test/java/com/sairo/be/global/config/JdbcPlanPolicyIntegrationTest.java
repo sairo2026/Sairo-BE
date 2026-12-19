@@ -37,6 +37,14 @@ class JdbcPlanPolicyIntegrationTest {
     return jdbcClient.sql("SHOW effective_io_concurrency").query(String.class).single();
   }
 
+  private String setting(String name) {
+    return jdbcClient
+        .sql("SELECT current_setting(:name)")
+        .param("name", name)
+        .query(String.class)
+        .single();
+  }
+
   private String ioConcurrencyOutside() {
     return transactionTemplate.execute(status -> ioConcurrency());
   }
@@ -81,12 +89,29 @@ class JdbcPlanPolicyIntegrationTest {
       String inside =
           transactionTemplate.execute(
               status -> {
-                customerQueryService.count(PRINCIPAL, keyword, null, false);
+                customerQueryService.countForJob(
+                    PRINCIPAL, keyword, null, false, "count-job:test", 20_000);
                 return ioConcurrency();
               });
       assertThat(inside).isEqualTo("32");
       assertThat(ioConcurrencyOutside()).isEqualTo(before);
     }
+  }
+
+  @Test
+  void 건수_작업은_해당_트랜잭션에서만_표지와_제한_시간을_설정한다() {
+    String name = setting("application_name");
+    String timeout = setting("statement_timeout");
+    String inside =
+        transactionTemplate.execute(
+            status -> {
+              customerQueryService.countForJob(
+                  PRINCIPAL, "가", null, false, "count-job:test", 20_000);
+              return setting("application_name") + "|" + setting("statement_timeout");
+            });
+    assertThat(inside).isEqualTo("count-job:test|20s");
+    assertThat(setting("application_name")).isEqualTo(name);
+    assertThat(setting("statement_timeout")).isEqualTo(timeout);
   }
 
   @Test
@@ -100,7 +125,7 @@ class JdbcPlanPolicyIntegrationTest {
       String inside =
           transactionTemplate.execute(
               status -> {
-                propertyQueryService.count(PRINCIPAL, request);
+                propertyQueryService.countForJob(PRINCIPAL, request, "count-job:test", 20_000);
                 return ioConcurrency();
               });
       assertThat(inside).isEqualTo("32");

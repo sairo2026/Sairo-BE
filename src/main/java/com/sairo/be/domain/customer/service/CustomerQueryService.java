@@ -116,9 +116,15 @@ public class CustomerQueryService {
         hasNext);
   }
 
-  public long count(StaffPrincipal principal, String keyword, String role, Boolean archived) {
+  public long countForJob(
+      StaffPrincipal principal,
+      String keyword,
+      String role,
+      Boolean archived,
+      String marker,
+      long timeoutMillis) {
     var filter = listFilter(keyword, role, archived, null);
-    readRepository.prepareExactCount();
+    readRepository.prepareJobCount(timeoutMillis, marker);
     return readRepository.countList(principal.officeId(), filter);
   }
 

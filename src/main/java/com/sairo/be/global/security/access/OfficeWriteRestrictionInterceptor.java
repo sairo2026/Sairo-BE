@@ -41,8 +41,15 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/customers/search",
               "/api/customers/slice",
               "/api/customers/count",
+              "/api/properties/count-jobs",
+              "/api/customers/count-jobs",
               "/api/contracts/search")
           .stream()
+          .map(PARSER::parse)
+          .toList();
+
+  private static final List<PathPattern> READ_ONLY_DELETE_PATHS =
+      List.of("/api/properties/count-jobs/*", "/api/customers/count-jobs/*").stream()
           .map(PARSER::parse)
           .toList();
 
@@ -132,6 +139,8 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
     PathContainer container = PathContainer.parsePath(path);
     return !("POST".equalsIgnoreCase(method)
             && READ_ONLY_POST_PATHS.stream().anyMatch(p -> p.matches(container)))
+        && !("DELETE".equalsIgnoreCase(method)
+            && READ_ONLY_DELETE_PATHS.stream().anyMatch(p -> p.matches(container)))
         && RESTRICTED_PATHS.stream().anyMatch(p -> p.matches(container));
   }
 

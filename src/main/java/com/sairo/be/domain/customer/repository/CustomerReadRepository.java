@@ -374,8 +374,8 @@ public class CustomerReadRepository {
     KeywordPageProbe.useKeywordListPlans(jdbcClient);
   }
 
-  public void prepareExactCount() {
-    KeywordPageProbe.prepareExactCount(jdbcClient);
+  public void prepareJobCount(long timeoutMillis, String marker) {
+    KeywordPageProbe.prepareExactCount(jdbcClient, timeoutMillis, marker);
   }
 
   public CustomerPage findKeywordPage(long officeId, ListFilter filter, int limit, long offset) {

@@ -101,8 +101,9 @@ public class PropertyQueryService {
         hasNext);
   }
 
-  public long count(StaffPrincipal principal, PropertyListRequest request) {
-    readRepository.prepareExactCount();
+  public long countForJob(
+      StaffPrincipal principal, PropertyListRequest request, String marker, long timeoutMillis) {
+    readRepository.prepareJobCount(timeoutMillis, marker);
     return readRepository.countList(principal.officeId(), toFilter(request));
   }
 

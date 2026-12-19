@@ -42,6 +42,21 @@ class PageTotalsTest {
   }
 
   @Test
+  void 끝을_넘은_빈_쪽도_총건수가_현재_쪽_시작_위치보다_작지_않다() {
+    var beyond = PageTotals.resolve(10_001, 0, 25, 20_000);
+    assertThat(beyond.totalElements()).isEqualTo(20_001);
+    assertThat(beyond.capped()).isTrue();
+    assertThat(beyond.hasNext()).isFalse();
+    var near = PageTotals.resolve(10_001, 0, 25, 10_025);
+    assertThat(near.totalElements()).isEqualTo(10_026);
+    var small = PageTotals.resolve(10_001, 0, 25, 100);
+    assertThat(small.totalElements()).isEqualTo(10_001);
+    var exactEmpty = PageTotals.resolve(40, 0, 25, 100);
+    assertThat(exactEmpty.totalElements()).isEqualTo(40);
+    assertThat(exactEmpty.capped()).isFalse();
+  }
+
+  @Test
   void 앞으로_이동하면_총건수가_줄지_않는다() {
     long previous = 0;
     for (int page = 0; page < 200; page++) {
@@ -56,9 +71,10 @@ class PageTotalsTest {
   @Test
   void 총건수는_항상_현재_쪽까지_확인된_행_수_이상이다() {
     for (long offset : new long[] {0, 25, 9_975, 10_000, 54_321}) {
-      for (int fetched : new int[] {1, 25, 26}) {
+      for (int fetched : new int[] {0, 1, 25, 26}) {
         var totals = PageTotals.resolve(10_001, fetched, 25, offset);
         assertThat(totals.totalElements()).isGreaterThanOrEqualTo(offset + Math.min(fetched, 25));
+        assertThat(totals.totalElements()).isGreaterThanOrEqualTo(offset);
       }
     }
   }
