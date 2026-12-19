@@ -919,6 +919,40 @@ SELECT count(*) FROM (SELECT 1 FROM public.customer_exact_search_row c
 WHERE c.office_id = :probe_office AND c.archived = false AND NOT c.merged_member
   AND ((c.phone_digit_bits & 2) <> 0 OR c.name_folded LIKE '%가상고객 1%' ESCAPE '\') LIMIT 20001) capped;
 COLD_SQL
+    run_cold_probe customer-keyword-few <<'COLD_SQL'
+\timing on
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING ON, SUMMARY ON)
+SELECT c.id FROM public.customer c
+WHERE c.office_id = :probe_office
+  AND NOT EXISTS (SELECT 1 FROM public.customer_merge_log l WHERE l.merged_customer_id = c.id)
+  AND c.deleted_at IS NULL
+  AND (lower(c.name) LIKE '%가상고객 19999%' ESCAPE '\' OR lower(coalesce(c.phone, '')) LIKE '%가상고객 19999%' ESCAPE '\'
+       OR regexp_replace(coalesce(c.phone, ''), '\D', '', 'g') LIKE '%19999%'
+       OR regexp_replace(coalesce(c.secondary_phone, ''), '\D', '', 'g') LIKE '%19999%')
+LIMIT 5001;
+COLD_SQL
+    run_cold_probe customer-first-get-exact <<'COLD_SQL'
+\timing on
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING ON, SUMMARY ON)
+SELECT count(*) FROM public.customer c
+WHERE c.office_id = :probe_office AND c.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM public.customer_merge_log l WHERE l.merged_customer_id = c.id);
+COLD_SQL
+    run_cold_probe customer-first-get-bounded <<'COLD_SQL'
+\timing on
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING ON, SUMMARY ON)
+SELECT count(*) FROM (SELECT 1 FROM public.customer c
+WHERE c.office_id = :probe_office AND c.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM public.customer_merge_log l WHERE l.merged_customer_id = c.id)
+LIMIT 10001) capped;
+COLD_SQL
+    run_cold_probe v119-index-sizes <<'COLD_SQL'
+\timing on
+SELECT c.relname, c.relpages, c.reltuples::bigint, pg_relation_size(c.oid) AS bytes, i.indisvalid, i.indisready
+FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
+WHERE c.relname IN ('ix_customer_office_created_active', 'ix_customer_office_created_archived',
+                    'ix_property_office_created_active', 'ix_property_office_created_archived') ORDER BY 1;
+COLD_SQL
     property_slice_sql=$(cat <<'COLD_SQL'
 \timing on
 EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING ON, SUMMARY ON)
