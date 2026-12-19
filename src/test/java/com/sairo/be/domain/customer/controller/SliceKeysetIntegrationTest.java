@@ -387,14 +387,12 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(walked).doesNotHaveDuplicates();
     if (!expected.isEmpty()) {
       JsonNode last = sliceCriteria(cookie, criteria, size, ",\"edge\":\"LAST\"");
-      int tail = expected.size() % size == 0 ? size : expected.size() % size;
-      tail = Math.min(tail, size);
       assertThat(ids(last))
           .as(label + " LAST")
           .containsExactlyElementsOf(
               expected.subList(expected.size() - ids(last).size(), expected.size()));
       assertThat(ids(last).size()).isLessThanOrEqualTo(size);
-      assertThat(ids(last)).as(label + " LAST 건수").hasSize(Math.min(tail, expected.size()));
+      assertThat(ids(last)).as(label + " LAST 건수").hasSize(Math.min(size, expected.size()));
     }
   }
 

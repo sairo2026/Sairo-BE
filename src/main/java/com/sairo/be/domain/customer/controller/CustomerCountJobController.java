@@ -1,9 +1,10 @@
-package com.sairo.be.global.countjob;
+package com.sairo.be.domain.customer.controller;
 
 import com.sairo.be.domain.customer.controller.CustomerController.CountCriteria;
 import com.sairo.be.domain.customer.service.CustomerQueryService;
-import com.sairo.be.domain.property.dto.request.PropertyListRequest;
-import com.sairo.be.domain.property.service.PropertyQueryService;
+import com.sairo.be.global.countjob.CountJobKind;
+import com.sairo.be.global.countjob.CountJobService;
+import com.sairo.be.global.countjob.CountJobView;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
@@ -27,21 +28,16 @@ import org.springframework.web.bind.annotation.RestController;
 @Profile("!migrate")
 @RestController
 @Tag(name = "COUNT_JOB", description = "정확한 건수 계산 작업")
-public class CountJobController {
+public class CustomerCountJobController {
 
   public record CustomerCountJobRequest(@NotNull CountCriteria criteria) {}
 
-  public record PropertyCountJobRequest(@NotNull PropertyListRequest criteria) {}
-
   private final CountJobService jobs;
   private final CustomerQueryService customers;
-  private final PropertyQueryService properties;
 
-  public CountJobController(
-      CountJobService jobs, CustomerQueryService customers, PropertyQueryService properties) {
+  public CustomerCountJobController(CountJobService jobs, CustomerQueryService customers) {
     this.jobs = jobs;
     this.customers = customers;
-    this.properties = properties;
   }
 
   @Operation(
@@ -55,14 +51,14 @@ public class CountJobController {
   public ResponseEntity<CountJobView> startCustomers(
       @Valid @RequestBody CustomerCountJobRequest request,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    var filter =
-        CustomerQueryService.countFilter(
-            request.criteria().keyword(), request.criteria().role(), request.criteria().archived());
     CountJobView view =
         jobs.start(
             principal,
             CountJobKind.CUSTOMER,
-            filter.keyword() + "|" + filter.role() + "|" + filter.archived(),
+            CustomerQueryService.countJobCondition(
+                request.criteria().keyword(),
+                request.criteria().role(),
+                request.criteria().archived()),
             (who, marker, timeout) ->
                 customers.countForJob(
                     who,
@@ -89,42 +85,6 @@ public class CountJobController {
   public ResponseEntity<Void> cancelCustomers(
       @PathVariable String jobId, @AuthenticationPrincipal StaffPrincipal principal) {
     jobs.cancel(principal, CountJobKind.CUSTOMER, jobId);
-    return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
-  }
-
-  @Operation(summary = "매물 정확 건수 계산 작업 접수", description = "고객 정확 건수 계산 작업 접수와 같은 규칙이다.")
-  @PostMapping("/api/properties/count-jobs")
-  @ResponseStatus(HttpStatus.ACCEPTED)
-  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
-  public ResponseEntity<CountJobView> startProperties(
-      @Valid @RequestBody PropertyCountJobRequest request,
-      @AuthenticationPrincipal StaffPrincipal principal) {
-    var filter = PropertyQueryService.toFilter(request.criteria());
-    CountJobView view =
-        jobs.start(
-            principal,
-            CountJobKind.PROPERTY,
-            String.valueOf(filter.withoutSort()),
-            (who, marker, timeout) ->
-                properties.countForJob(who, request.criteria(), marker, timeout));
-    return accepted(view);
-  }
-
-  @Operation(summary = "매물 정확 건수 계산 작업 조회")
-  @GetMapping("/api/properties/count-jobs/{jobId}")
-  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
-  public ResponseEntity<CountJobView> getProperties(
-      @PathVariable String jobId, @AuthenticationPrincipal StaffPrincipal principal) {
-    return noStore(jobs.get(principal, CountJobKind.PROPERTY, jobId));
-  }
-
-  @Operation(summary = "매물 정확 건수 계산 작업 취소", description = "끝난 작업이나 이미 만료된 작업도 204로 응답한다.")
-  @DeleteMapping("/api/properties/count-jobs/{jobId}")
-  @ResponseStatus(HttpStatus.NO_CONTENT)
-  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
-  public ResponseEntity<Void> cancelProperties(
-      @PathVariable String jobId, @AuthenticationPrincipal StaffPrincipal principal) {
-    jobs.cancel(principal, CountJobKind.PROPERTY, jobId);
     return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
   }
 

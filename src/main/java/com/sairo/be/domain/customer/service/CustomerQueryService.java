@@ -163,9 +163,9 @@ public class CustomerQueryService {
         readRepository.countListBounded(principal.officeId(), filter, limit), limit);
   }
 
-  public static CustomerReadRepository.ListFilter countFilter(
-      String keyword, String role, Boolean archived) {
-    return listFilter(keyword, role, archived, null);
+  public static String countJobCondition(String keyword, String role, Boolean archived) {
+    var filter = listFilter(keyword, role, archived, null);
+    return filter.keyword() + "|" + filter.role() + "|" + filter.archived();
   }
 
   private static CustomerReadRepository.ListFilter listFilter(

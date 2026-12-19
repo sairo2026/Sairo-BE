@@ -197,6 +197,10 @@ public class PropertyQueryService {
   private static final Map<String, String> SORT_COLUMNS =
       Map.of("updatedAt", "p.updated_at", "name", "p.name", "createdAt", "p.created_at");
 
+  public static String countJobCondition(PropertyListRequest request) {
+    return String.valueOf(toFilter(request).withoutSort());
+  }
+
   public static PropertyReadRepository.ListFilter toFilter(PropertyListRequest request) {
     String keyword = request.keyword() == null ? null : request.keyword().strip();
     if (keyword != null && keyword.isEmpty()) {

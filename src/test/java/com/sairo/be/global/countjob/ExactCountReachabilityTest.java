@@ -30,8 +30,9 @@ class ExactCountReachabilityTest {
   }
 
   @Test
-  void 정확_건수_작업_메서드는_건수_작업_컨트롤러만_호출한다() throws IOException {
-    assertThat(filesContaining(".countForJob(")).containsExactly("CountJobController.java");
+  void 정확_건수_작업_메서드는_건수_작업_컨트롤러들만_호출한다() throws IOException {
+    assertThat(filesContaining(".countForJob("))
+        .containsExactly("CustomerCountJobController.java", "PropertyCountJobController.java");
   }
 
   @Test
