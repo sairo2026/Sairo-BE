@@ -1022,8 +1022,11 @@ public class CustomerReadRepository {
     Long officeRows =
         jdbcClient
             .sql(
-                "SELECT count(*) FROM (SELECT 1 FROM customer c WHERE c.office_id = :officeId AND"
-                    + " c.deleted_at IS NULL LIMIT :probe) office_rows")
+                summaryOrProbe(
+                    "active_count",
+                    "active_delta",
+                    "SELECT count(*) FROM (SELECT 1 FROM customer c WHERE c.office_id = :officeId AND"
+                        + " c.deleted_at IS NULL LIMIT :probe) office_rows"))
             .param("officeId", params.get("officeId"))
             .param("probe", smallOfficeLimit + 1)
             .query(Long.class)
@@ -1031,6 +1034,20 @@ public class CustomerReadRepository {
     boolean small = officeRows != null && officeRows <= smallOfficeLimit;
     params.put(SMALL_OFFICE, small);
     return small;
+  }
+
+  // 요약이 유효하면 사무소별 요약과 아직 합치지 않은 변동분만 읽고, 아니면 기존 탐침으로 센다.
+  private static String summaryOrProbe(String countColumn, String deltaColumn, String probeSql) {
+    return "SELECT CASE WHEN (SELECT valid FROM customer_summary_state) THEN"
+        + " GREATEST(0, LEAST(:probe, (SELECT coalesce(max(s."
+        + countColumn
+        + "), 0) FROM customer_summary_count s WHERE s.office_id = :officeId)"
+        + " + (SELECT coalesce(sum(d."
+        + deltaColumn
+        + "), 0) FROM customer_summary_delta d WHERE d.office_id = :officeId)))"
+        + " ELSE ("
+        + probeSql
+        + ") END";
   }
 
   private boolean narrowOther(ListFilter filter, Map<String, Object> params) {
@@ -1043,9 +1060,12 @@ public class CustomerReadRepository {
     Long withoutRelation =
         jdbcClient
             .sql(
-                "SELECT count(*) FROM (SELECT 1 FROM customer c WHERE c.office_id = :officeId AND"
-                    + " NOT c.has_role_relation AND c.deleted_at IS NULL LIMIT :probe)"
-                    + " without_relation")
+                summaryOrProbe(
+                    "no_relation_count",
+                    "no_relation_delta",
+                    "SELECT count(*) FROM (SELECT 1 FROM customer c WHERE c.office_id = :officeId AND"
+                        + " NOT c.has_role_relation AND c.deleted_at IS NULL LIMIT :probe)"
+                        + " without_relation"))
             .param("officeId", params.get("officeId"))
             .param("probe", narrowOtherLimit + 1)
             .query(Long.class)

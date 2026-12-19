@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=117
+COVERED_THROUGH=120
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -329,6 +329,27 @@ SQL
       migrator < "${workdir}/build-v117.sql"
       if [ "$(migrator < "${workdir}/verify-v117.sql")" != "t" ]; then
         echo "[split] V117 관계 없는 활성 고객 건수 색인이 유효하지 않습니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 118 ]; then
+      migrator < "${workdir}/apply-v118.sql"
+      if [ "$(migrator < "${workdir}/verify-v118.sql")" != "t" ]; then
+        echo "[split] V118 고객 요약 또는 권한이 원본과 다릅니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 119 ]; then
+      migrator < "${workdir}/build-v119.sql"
+      if [ "$(migrator < "${workdir}/verify-v119.sql")" != "t" ]; then
+        echo "[split] V119 소유·점유 연결 색인이 유효하지 않습니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 120 ]; then
+      migrator < "${workdir}/build-v120.sql"
+      if [ "$(migrator < "${workdir}/verify-v120.sql")" != "t" ]; then
+        echo "[split] V120 고객 정확 검색 비트 색인이 유효하지 않습니다" >&2
         exit 1
       fi
     fi
