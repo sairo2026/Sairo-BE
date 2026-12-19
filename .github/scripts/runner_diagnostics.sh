@@ -93,7 +93,7 @@ install_tools() {
 run_fio() {
   local dir="$1" label="$2" name="$3" rw="$4" bs="$5" depth="$6"
   sudo sh -c 'printf "%s\n" 3 > /proc/sys/vm/drop_caches'
-  fio --name="$name" --directory="$dir" --size=1g --rw="$rw" --bs="$bs" --iodepth="$depth" \
+  sudo fio --name="$name" --directory="$dir" --size=1g --rw="$rw" --bs="$bs" --iodepth="$depth" \
     --ioengine=libaio --direct=1 --runtime=30 --time_based --randrepeat=0 --group_reporting \
     --output-format=json >"$out/fio-${label}-${name}.json" || return 1
   jq -r --arg n "${label}:${name}" --arg rw "$rw" --arg bs "$bs" --arg d "$depth" \
