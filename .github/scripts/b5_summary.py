@@ -65,6 +65,60 @@ lines.append(
 )
 lines.append("")
 failed = read(os.path.join(diag, "diagnostic-failures.txt")).strip()
+lines.append("## 설계서 이름과 실제 산출물 대응")
+lines.append("| 설계서 이름 | 이 하네스의 실제 산출물 |")
+lines.append("|---|---|")
+lines.append("| first-call-plans.log | cold-postgres-plans.log (auto_explain JSON, Buffers·I/O Timings) 와 cold-*/result.txt (냉기 프로브 EXPLAIN) |")
+lines.append("| first-call-distinct.csv | cold-edge-http.csv (클라이언트 측 요청별 latency) + cold-request-jdbc.csv (서버 측 server_ms·acquire·sql) 를 trace_id로 결합한 아래 분해표 |")
+lines.append("| GC·JIT·Tomcat 큐 | jvm-gc-<pid>.log (GC·세이프포인트), JIT·Tomcat은 해당 파일이 있을 때만 (없으면 미수집) |")
+lines.append("")
+lines.append("## 첫 호출 분해표 (군집별)")
+lines.append(
+    "분해식: 클라이언트 latency − server_ms = 수신·큐·앞단 대기, server_ms − acquire − sql = 필터·서비스 계산·직렬화·초기화, "
+    "sql 합 = DB 실행(냉기 프로브 EXPLAIN과 대조)."
+)
+lines.append("")
+lines.append("| run | route | status | client latency(ms) | server(ms) | 앞단 대기(ms) | acquire(ms) | sql(ms) | 잔차(ms) | sql 횟수 |")
+lines.append("|---|---|---|---|---|---|---|---|---|---|")
+
+
+def csv_rows(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace", newline="") as handle:
+            return list(csv.DictReader(handle))
+    except OSError:
+        return []
+
+
+for edge_path in sorted(glob.glob(os.path.join(publish, "*", "cold-edge", "cold-edge-http.csv")) + glob.glob(os.path.join(publish, "*", "cold-edge-http.csv"))):
+    run_dir = os.path.dirname(edge_path)
+    jdbc = {row["trace_id"]: row for row in csv_rows(os.path.join(run_dir, "cold-request-jdbc.csv"))}
+    for row in csv_rows(edge_path):
+        server = jdbc.get(row.get("trace_id", ""))
+        if not server:
+            continue
+        try:
+            client_ms = float(row["latency_ms"])
+            server_ms = float(server["server_ms"])
+            acquire_ms = float(server["acquire_total_ms"])
+            sql_ms = float(server["sql_total_ms"])
+        except (KeyError, ValueError):
+            continue
+        lines.append(
+            "| {} | {} | {} | {:.1f} | {:.1f} | {:.1f} | {:.1f} | {:.1f} | {:.1f} | {} |".format(
+                os.path.basename(run_dir),
+                row.get("route", ""),
+                row.get("status", ""),
+                client_ms,
+                server_ms,
+                client_ms - server_ms,
+                acquire_ms,
+                sql_ms,
+                server_ms - acquire_ms - sql_ms,
+                server.get("sql_count", ""),
+            )
+        )
+lines.append("")
 lines.append("## 진단 실패 표지")
 lines.append(failed if failed else "없음")
 lines.append("")
