@@ -25,6 +25,18 @@ public record KeywordPageProbe(long total, List<Long> ids) {
         .singleValue();
   }
 
+  public static void useKeywordListPlans(JdbcClient jdbcClient) {
+    jdbcClient
+        .sql(
+            "SELECT set_config('plan_cache_mode', 'force_custom_plan', true),"
+                + " set_config('effective_io_concurrency',"
+                + " CASE WHEN position('linux' IN lower(version())) > 0 THEN :ioConcurrency"
+                + " ELSE '0' END, true)")
+        .param("ioConcurrency", String.valueOf(EXACT_COUNT_IO_CONCURRENCY))
+        .query((rs, rowNumber) -> rs.getString(2))
+        .single();
+  }
+
   public static void prepareExactCount(JdbcClient jdbcClient) {
     jdbcClient
         .sql(

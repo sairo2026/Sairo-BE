@@ -67,7 +67,11 @@ public class CustomerQueryService {
     var filter = listFilter(keyword, role, archived, sort);
     long officeId = principal.officeId();
     long offset = (long) page.page() * page.size();
-    readRepository.useCustomPlans();
+    if (filter.keyword() == null) {
+      readRepository.useCustomPlans();
+    } else {
+      readRepository.useKeywordListPlans();
+    }
     CustomerReadRepository.CustomerPage result =
         filter.keyword() == null
             ? new CustomerReadRepository.CustomerPage(

@@ -370,6 +370,10 @@ public class CustomerReadRepository {
     KeywordPageProbe.useCustomPlans(jdbcClient);
   }
 
+  public void useKeywordListPlans() {
+    KeywordPageProbe.useKeywordListPlans(jdbcClient);
+  }
+
   public void prepareExactCount() {
     KeywordPageProbe.prepareExactCount(jdbcClient);
   }
