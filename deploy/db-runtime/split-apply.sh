@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=116
+COVERED_THROUGH=117
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -322,6 +322,13 @@ SQL
       migrator < "${workdir}/build-v116.sql"
       if [ "$(migrator < "${workdir}/verify-v116.sql")" != "t" ]; then
         echo "[split] V116 고객 이름 검색 또는 미완료 업무 색인이 유효하지 않습니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 117 ]; then
+      migrator < "${workdir}/build-v117.sql"
+      if [ "$(migrator < "${workdir}/verify-v117.sql")" != "t" ]; then
+        echo "[split] V117 관계 없는 활성 고객 건수 색인이 유효하지 않습니다" >&2
         exit 1
       fi
     fi
