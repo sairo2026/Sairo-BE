@@ -74,6 +74,7 @@ SQL
   printf 'old_postgres_pid|%s\nnew_postgres_pid|%s\nredis_pid|%s\n' "$old_pid" "$new_pid" "$PERF_CPU_REDIS_PID"
   printf 'cpu_max|%s\ndropped_host_page_cache|true\n' "$(cat "$PERF_CPU_CGROUP/cpu.max")"
   printf 'cached_business_blocks|%s\n' "$cached_business_blocks"
+  printf 'effective_io_concurrency|%s\n' "$(query "SHOW effective_io_concurrency")"
 } > "$PERF_RESULT_DIR/db-cold-window.txt"
 [[ "$cached_business_blocks" == 0 ]]
 

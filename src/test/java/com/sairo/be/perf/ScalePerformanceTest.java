@@ -1916,7 +1916,24 @@ class ScalePerformanceTest {
             new ColdBusinessRoute(
                 "대형", StaffRole.AGENT, "정확 건수",
                 "POST /api/customers/count keyword-with-OTHER exact match-many", 2036),
-            new ColdBusinessRoute("대형", StaffRole.OWNER, "홈", "GET /api/home?todayVisitLimit", 2546));
+            new ColdBusinessRoute("대형", StaffRole.OWNER, "홈", "GET /api/home?todayVisitLimit", 2546),
+            new ColdBusinessRoute("일반", StaffRole.AGENT, "홈 달력", "GET /api/home/calendar?visitLimit", 3000),
+            new ColdBusinessRoute("중형", StaffRole.OWNER, "목록", "POST /api/customers/slice", 3300),
+            new ColdBusinessRoute(
+                "중형", StaffRole.AGENT, "검색", "POST /api/customers/slice keyword-only match-few", 3600),
+            new ColdBusinessRoute(
+                "대형", StaffRole.OWNER, "검색",
+                "POST /api/customers/slice keyword-with-OTHER match-many", 3900),
+            new ColdBusinessRoute(
+                "대형", StaffRole.OWNER, "검색",
+                "POST /api/customers/slice keyword-with-OTHER match-few", 4200),
+            new ColdBusinessRoute(
+                "대형", StaffRole.OWNER, "정확 건수",
+                "POST /api/customers/count keyword-only exact match-many", 4500),
+            new ColdBusinessRoute(
+                "대형", StaffRole.AGENT, "검색", "POST /api/properties/slice match-none", 4800),
+            new ColdBusinessRoute(
+                "대형", StaffRole.AGENT, "정확 건수", "POST /api/properties/count exact match-few", 5100));
     int owner =
         tracks.stream()
             .filter(track -> track.scope().equals("대형") && track.role() == StaffRole.OWNER)

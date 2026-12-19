@@ -8,7 +8,8 @@ export PERF_COLD_QUERY_PLANS=false
 import_trace=false
 if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ||
       "$TRIAL_ORDER" == cold-plan-b || "$TRIAL_ORDER" == import-trace-b ||
-      "$TRIAL_ORDER" == recent-cover-plan-b || "$TRIAL_ORDER" == compact-cover-plan-b ]]; then
+      "$TRIAL_ORDER" == recent-cover-plan-b || "$TRIAL_ORDER" == compact-cover-plan-b ||
+      "$TRIAL_ORDER" == io-plan-b ]]; then
   if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true || "$CPU_CAP_PERCENT" != 200 ||
         "$PRODUCTION_DB_SETTINGS" != rds-20261217 || "$USERS" != 100 ||
         "${PERF_PHASE_COVERAGE:-false}" != true ]]; then
@@ -17,11 +18,12 @@ if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ||
   fi
   export PERF_COLD_REQUEST_TRACE=true
   if [[ "$TRIAL_ORDER" == cold-edge-b || "$TRIAL_ORDER" == cold-plan-b ||
-        "$TRIAL_ORDER" == recent-cover-plan-b || "$TRIAL_ORDER" == compact-cover-plan-b ]]; then
+        "$TRIAL_ORDER" == recent-cover-plan-b || "$TRIAL_ORDER" == compact-cover-plan-b ||
+        "$TRIAL_ORDER" == io-plan-b ]]; then
     export PERF_COLD_EDGE_ONLY=true
   fi
   if [[ "$TRIAL_ORDER" == cold-plan-b || "$TRIAL_ORDER" == recent-cover-plan-b ||
-        "$TRIAL_ORDER" == compact-cover-plan-b ]]; then
+        "$TRIAL_ORDER" == compact-cover-plan-b || "$TRIAL_ORDER" == io-plan-b ]]; then
     export PERF_COLD_QUERY_PLANS=true
   fi
   if [[ "$TRIAL_ORDER" == import-trace-b ]]; then
@@ -38,6 +40,23 @@ if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ||
     ORDER=(b j)
   elif [[ "$TRIAL_ORDER" == compact-cover-plan-b ]]; then
     ORDER=(b k k b)
+  elif [[ "$TRIAL_ORDER" == io-plan-b ]]; then
+    ORDER=(b b b)
+    IFS=',' read -ra IO_VALUES <<< "${PG_IO_CONCURRENCY:-}"
+    if [[ "${#IO_VALUES[@]}" -ne 3 ]]; then
+      printf 'io-plan-b에는 pg_io_concurrency에 값 세 개가 필요합니다.\n' >&2
+      exit 1
+    fi
+    for io_value in "${IO_VALUES[@]}"; do
+      if [[ ! "$io_value" =~ ^[0-9]{1,4}$ ]]; then
+        printf 'effective_io_concurrency는 0~9999 정수여야 합니다: %s\n' "$io_value" >&2
+        exit 1
+      fi
+    done
+  fi
+  if [[ "$TRIAL_ORDER" != io-plan-b && -n "${PG_IO_CONCURRENCY:-}" ]]; then
+    printf 'pg_io_concurrency는 io-plan-b에서만 쓸 수 있습니다.\n' >&2
+    exit 1
   fi
 elif [[ "$TRIAL_ORDER" == focus-b ]]; then
   if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true ]]; then
@@ -638,6 +657,12 @@ ALTER SYSTEM SET log_parameter_max_length_on_error = 0;
 ALTER SYSTEM SET track_io_timing = on;
 SELECT pg_reload_conf();
 SQL
+  fi
+  if [[ "$TRIAL_ORDER" == io-plan-b ]]; then
+    io_value="${IO_VALUES[$((index - 1))]}"
+    psql -X -v ON_ERROR_STOP=1 -d postgres \
+      -c "ALTER SYSTEM SET effective_io_concurrency = ${io_value}" \
+      -c 'SELECT pg_reload_conf()' > "$result/io-setting.txt" || exit 1
   fi
   if [[ "$variant" == "i" ]]; then
     # This index exists only on the isolated synthetic trial database.
