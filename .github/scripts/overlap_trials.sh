@@ -97,6 +97,16 @@ PUBLISH="$GITHUB_WORKSPACE/publish"
 mkdir -p "$PUBLISH"
 bash "$HEAD_DIR/.github/scripts/overlap_identity.sh" "$HEAD_DIR" "$PUBLISH/runtime-identity.txt" || exit 1
 export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=""
+stamp() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+heartbeat() {
+  while true; do
+    sleep 300
+    stamp "진행 표시: $(psql -X -Atq -d postgres -c "SELECT count(*) FILTER (WHERE state = 'active') || ' 활성/' || count(*) || ' 세션, ' || coalesce((SELECT string_agg(datname || '=' || pg_size_pretty(pg_database_size(datname)), ' ') FROM pg_database WHERE datname LIKE 'sairo%'), '') FROM pg_stat_activity" 2>&1 | head -c 400)"
+  done
+}
+heartbeat &
+heartbeat_pid=$!
+trap 'kill "$heartbeat_pid" 2>/dev/null' EXIT
 
 {
   printf 'CPU %s\n' "$(nproc)"
@@ -242,8 +252,10 @@ done
 [[ "$base_resolved" == true ]] || exit 1
 
 export PERF_RESULT_DIR="$RUNNER_TEMP/seed-result"
+stamp "기준 소스 시드 시작 base_sha=$BASE_SHA"
 (cd "$BASE_DIR" && ./gradlew perfTest --no-daemon \
   --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.finish') || exit 1
+stamp "기준 소스 시드 끝"
 write_seed_counts() {
   psql -X -v ON_ERROR_STOP=1 -d "$1" -At -F, <<'SQL'
 SELECT kind, office_id, n_props, n_cust,
@@ -615,10 +627,12 @@ else
 fi
 candidate_template=sairo
 if [[ -f "$HEAD_DIR/src/main/resources/db/migration/V115__index_customer_exact_phone_pairs.sql" ]]; then
+  stamp "후보 템플릿 이행 시작"
   prepare_candidate_template > "$PUBLISH/candidate-template-migration.log" 2>&1 || {
     tail -80 "$PUBLISH/candidate-template-migration.log" >&2
     exit 1
   }
+  stamp "후보 템플릿 이행 끝"
   candidate_template=sairo_candidate_template
 fi
 
@@ -793,6 +807,7 @@ SQL
   python3 "$HEAD_DIR/.github/scripts/cpu_sampler.py" "${cpu_args[@]}" &
   sampler=$!
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  stamp "시도 시작 index=$index variant=$variant"
   code=0
   jvm_log_options=""
   if [[ "$TRIAL_ORDER" == probe-plan-b ]]; then
@@ -803,6 +818,7 @@ SQL
   (cd "$dir" && JAVA_TOOL_OPTIONS="$jvm_log_options" ./gradlew perfTest --no-daemon \
     --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.mixedActiveUsers' \
     --tests '*ScalePerformanceTest.finish') || code=$?
+  stamp "시도 끝 index=$index variant=$variant code=$code"
   kill "$sampler" 2>/dev/null || true
   wait "$sampler" 2>/dev/null || true
   if [[ -n "${pending_sampler:-}" ]]; then
