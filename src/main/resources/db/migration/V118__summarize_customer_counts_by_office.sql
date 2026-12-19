@@ -77,8 +77,6 @@ CREATE FUNCTION public.sairo_customer_summary_compact(force boolean) RETURNS voi
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-DECLARE
-    bulk boolean;
 BEGIN
     IF NOT force AND (
         SELECT count(*) FROM (SELECT 1 FROM public.customer_summary_delta LIMIT 2000) pending
@@ -87,27 +85,6 @@ BEGIN
     END IF;
     IF NOT pg_try_advisory_xact_lock(hashtextextended('sairo.customer_summary_compact', 0)) THEN
         RETURN;
-    END IF;
-    bulk := (
-        SELECT count(*) FROM (SELECT 1 FROM public.customer_summary_delta LIMIT 20000) pending
-    ) >= 20000;
-    IF bulk THEN
-        -- 대량 반입은 죽은 행을 남기지 않도록 다른 세션이 표를 쓰지 않을 때만 비운다.
-        BEGIN
-            LOCK TABLE public.customer_summary_delta IN ACCESS EXCLUSIVE MODE NOWAIT;
-            INSERT INTO public.customer_summary_count AS c
-                (office_id, active_count, no_relation_count)
-            SELECT office_id, sum(active_delta)::bigint, sum(no_relation_delta)::bigint
-            FROM public.customer_summary_delta
-            GROUP BY office_id
-            ON CONFLICT (office_id) DO UPDATE
-                SET active_count = c.active_count + EXCLUDED.active_count,
-                    no_relation_count = c.no_relation_count + EXCLUDED.no_relation_count;
-            TRUNCATE public.customer_summary_delta;
-            RETURN;
-        EXCEPTION WHEN lock_not_available THEN
-            NULL;
-        END;
     END IF;
     WITH consumed AS (
         DELETE FROM public.customer_summary_delta
