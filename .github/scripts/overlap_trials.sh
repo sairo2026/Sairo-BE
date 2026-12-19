@@ -321,7 +321,7 @@ verify_staged_indexes() {
 
 build_late_indexes() {
   local database="$1" version
-  for version in 117; do
+  for version in 117 119; do
     if [[ -f "$HEAD_DIR/deploy/db-runtime/build-v${version}.sql" ]]; then
       psql -X -v ON_ERROR_STOP=1 -d "$database" -c '\timing on' \
         -f "$HEAD_DIR/deploy/db-runtime/build-v${version}.sql" || return 1
@@ -491,7 +491,8 @@ probe_new_migrations() {
               "$migration" == V111__index_customer_secondary_contact_match.sql ||
               "$migration" == V114__index_visible_customer_other_role_search.sql ||
               "$migration" == V115__index_customer_exact_phone_pairs.sql ||
-              "$migration" == V116__*.sql || "$migration" == V117__*.sql ]]; then
+              "$migration" == V116__*.sql || "$migration" == V117__*.sql ||
+              "$migration" == V119__*.sql ]]; then
           printf "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';\n"
         fi
         cat "$head_dir/$migration"
@@ -642,9 +643,11 @@ for variant in "${ORDER[@]}"; do
   if [[ "$variant" == "a" || "$variant" == "c" || "$variant" == "e" || "$variant" == "f" || "$variant" == "g" || "$variant" == "w" ]]; then
     dir="$BASE_DIR"
     sha="$BASE_SHA"
+    export SAIRO_WARMUP_ENABLED="${WARMUP_BASE:-true}"
   else
     dir="$HEAD_DIR"
     sha="$(git -C "$HEAD_DIR" rev-parse HEAD)"
+    export SAIRO_WARMUP_ENABLED="${WARMUP_HEAD:-true}"
   fi
   export PERF_BASELINE_PREVIEW_CAPTURE=false
   if [[ "$variant" == a && "$PERF_ENFORCE" == true ]]; then
@@ -664,11 +667,12 @@ for variant in "${ORDER[@]}"; do
   result="$PUBLISH/${index}-${variant}"
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
+  printf '%s\n' "$SAIRO_WARMUP_ENABLED" > "$result/warmup-enabled.txt"
   if [[ "$dir" == "$HEAD_DIR" ]] && has_v116; then
     verify_staged_indexes "$trial_database" 116 > "$result/v116-index-verification.txt" || exit 1
   fi
   if [[ "$dir" == "$HEAD_DIR" ]]; then
-    for late_version in 117; do
+    for late_version in 117 119; do
       if [[ -f "$HEAD_DIR/deploy/db-runtime/verify-v${late_version}.sql" ]]; then
         verify_staged_indexes "$trial_database" "$late_version" > "$result/v${late_version}-index-verification.txt" || exit 1
       fi

@@ -96,6 +96,22 @@ on:
         description: "앱·PostgreSQL·Redis의 합산 CPU 상한(200은 2코어, 0은 제한 없음)"
         required: false
         default: "0"
+      warmup_base:
+        description: "기준(a 계열) 시도의 기동 예열(sairo.warmup.enabled) 설정, 같은 제품 SHA끼리 예열 켜기·끄기를 비교할 때 쓴다"
+        type: choice
+        required: false
+        default: "true"
+        options:
+          - "true"
+          - "false"
+      warmup_head:
+        description: "후보(b 계열) 시도의 기동 예열(sairo.warmup.enabled) 설정"
+        type: choice
+        required: false
+        default: "true"
+        options:
+          - "true"
+          - "false"
       runner_diagnostics:
         description: "겹침 대조 전에 러너 디스크 지연(fio)·iostat·PostgreSQL 로케일·track_io_timing을 기록(진단 전용, 판정 제외)"
         required: false
@@ -252,6 +268,8 @@ jobs:
       BASE_SHA: ${{ inputs.base_sha }}
       TRIAL_ORDER: ${{ inputs.trial_order }}
       DIAGNOSTICS: ${{ inputs.diagnostics }}
+      WARMUP_BASE: ${{ inputs.warmup_base }}
+      WARMUP_HEAD: ${{ inputs.warmup_head }}
       VACUUM_TEMPLATE: ${{ inputs.vacuum_template }}
       ENFORCE_OVERLAP_SLO: ${{ inputs.enforce_overlap_slo }}
       PG_HOST_NETWORK: ${{ inputs.pg_host_network }}
