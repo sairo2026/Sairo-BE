@@ -2,6 +2,11 @@
 set -uo pipefail
 
 focused_candidate=false
+IO_SPEC=""
+if [[ "$TRIAL_ORDER" == io-plan-b=* ]]; then
+  IO_SPEC="${TRIAL_ORDER#io-plan-b=}"
+  TRIAL_ORDER=io-plan-b
+fi
 export PERF_COLD_REQUEST_TRACE=false
 export PERF_COLD_EDGE_ONLY=false
 export PERF_COLD_QUERY_PLANS=false
@@ -42,9 +47,9 @@ if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ||
     ORDER=(b k k b)
   elif [[ "$TRIAL_ORDER" == io-plan-b ]]; then
     ORDER=(b b b)
-    IFS=',' read -ra IO_VALUES <<< "${PG_IO_CONCURRENCY:-}"
+    IFS=',' read -ra IO_VALUES <<< "$IO_SPEC"
     if [[ "${#IO_VALUES[@]}" -ne 3 ]]; then
-      printf 'io-plan-b에는 pg_io_concurrency에 값 세 개가 필요합니다.\n' >&2
+      printf 'io-plan-b에는 시도 순서를 io-plan-b=1,200,1처럼 값 세 개와 함께 줘야 합니다.\n' >&2
       exit 1
     fi
     for io_value in "${IO_VALUES[@]}"; do
@@ -53,10 +58,6 @@ if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ||
         exit 1
       fi
     done
-  fi
-  if [[ "$TRIAL_ORDER" != io-plan-b && -n "${PG_IO_CONCURRENCY:-}" ]]; then
-    printf 'pg_io_concurrency는 io-plan-b에서만 쓸 수 있습니다.\n' >&2
-    exit 1
   fi
 elif [[ "$TRIAL_ORDER" == focus-b ]]; then
   if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true ]]; then

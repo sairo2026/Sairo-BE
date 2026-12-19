@@ -105,10 +105,6 @@ on:
           - "false"
           - "true"
           - "rds-20261217"
-      pg_io_concurrency:
-        description: "io-plan-b 전용: 세 시도의 effective_io_concurrency를 쉼표로 나열(예: 1,200,1)"
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -267,7 +263,6 @@ jobs:
       PERF_MIXED_PREVIEW_OFFICES: ${{ inputs.preview_offices || '0' }}
       CPU_CAP_PERCENT: ${{ inputs.cpu_cap_percent || '0' }}
       PRODUCTION_DB_SETTINGS: ${{ inputs.production_db_settings }}
-      PG_IO_CONCURRENCY: ${{ inputs.pg_io_concurrency }}
       SAIRO_COUNT_EXACT_CACHE_MS: '0'
       SPRING_FLYWAY_IGNOREMIGRATIONPATTERNS: '*:missing'
       IMPORT_ROWS: ${{ inputs.import_rows }}
