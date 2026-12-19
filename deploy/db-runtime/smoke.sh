@@ -276,6 +276,61 @@ v118_installed=$(migrator -c "
 if [[ "$v118_installed" == 1 ]]; then
     v118_sql="$workdir/../../src/main/resources/db/migration/V118__summarize_customer_counts_by_office.sql"
     [[ $(migrator < "$workdir/verify-v118.sql") == t ]]
+    read -r sum_office sum_membership < <(migrator -F ' ' -c "
+        SELECT office_id, id FROM public.office_membership ORDER BY id LIMIT 1")
+    sum_customer=$(sql sairo_member_runtime isolated-member -c "
+        INSERT INTO public.customer (office_id, name, phone, managing_membership_id,
+            data_source, data_purpose, retention_until)
+        VALUES ($sum_office, 'boundary summary probe', '010', $sum_membership,
+            'boundary', 'boundary', current_date + 30) RETURNING id" | head -n 1)
+    [[ $(migrator < "$workdir/verify-v118.sql") == t ]]
+    sql sairo_member_runtime isolated-member -c "
+        UPDATE public.customer SET has_role_relation = true WHERE id = $sum_customer" >/dev/null
+    [[ $(migrator < "$workdir/verify-v118.sql") == t ]]
+    sql sairo_member_runtime isolated-member -c "
+        UPDATE public.customer SET name = 'boundary summary probe renamed' WHERE id = $sum_customer" >/dev/null
+    [[ $(migrator < "$workdir/verify-v118.sql") == t ]]
+    sql sairo_member_runtime isolated-member -c "
+        UPDATE public.customer SET deleted_at = now() WHERE id = $sum_customer" >/dev/null
+    [[ $(migrator < "$workdir/verify-v118.sql") == t ]]
+    sql sairo_member_runtime isolated-member -c "
+        UPDATE public.customer SET deleted_at = NULL, has_role_relation = false
+        WHERE id = $sum_customer" >/dev/null
+    [[ $(migrator < "$workdir/verify-v118.sql") == t ]]
+    sql sairo_member_runtime isolated-member -c "
+        INSERT INTO public.customer (office_id, name, phone, managing_membership_id,
+            data_source, data_purpose, retention_until)
+        SELECT $sum_office, 'boundary summary bulk ' || n, '010', $sum_membership,
+            'boundary', 'boundary', current_date + 30
+        FROM generate_series(1, 2100) AS n" >/dev/null
+    [[ $(migrator < "$workdir/verify-v118.sql") == t ]]
+    [[ $(migrator -c "SELECT count(*) < 2000 FROM public.customer_summary_delta") == t ]]
+    (migrator -c "BEGIN;
+        SELECT pg_advisory_xact_lock(hashtextextended('sairo.customer_summary_compact', 0));
+        SELECT pg_sleep(8); COMMIT;" >/dev/null) &
+    summary_lock_holder=$!
+    sleep 2
+    summary_started=$SECONDS
+    sql sairo_member_runtime isolated-member -c "
+        INSERT INTO public.customer (office_id, name, phone, managing_membership_id,
+            data_source, data_purpose, retention_until)
+        SELECT $sum_office, 'boundary summary locked ' || n, '010', $sum_membership,
+            'boundary', 'boundary', current_date + 30
+        FROM generate_series(1, 2100) AS n" >/dev/null
+    if (( SECONDS - summary_started >= 5 )); then
+        echo "요약 병합 잠금을 다른 세션이 쥐고 있을 때 고객 쓰기가 기다렸습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator -c "SELECT count(*) >= 2000 FROM public.customer_summary_delta") == t ]]
+    [[ $(migrator < "$workdir/verify-v118.sql") == t ]]
+    wait "$summary_lock_holder"
+    sql sairo_member_runtime isolated-member -c "
+        UPDATE public.customer SET name = 'boundary summary probe again' WHERE id = $sum_customer" >/dev/null
+    sql sairo_member_runtime isolated-member -c "
+        UPDATE public.customer SET deleted_at = now() WHERE id = $sum_customer" >/dev/null
+    [[ $(migrator -c "SELECT count(*) < 2000 FROM public.customer_summary_delta") == t ]]
+    [[ $(migrator < "$workdir/verify-v118.sql") == t ]]
+    echo "SQL_PASS V118 구 런타임 롤의 고객 쓰기가 요약과 일치하고 병합 중 쓰기가 기다리지 않습니다"
     migrator < "$workdir/rollback-v118.sql"
     [[ $(migrator -c "SELECT to_regclass('public.customer_summary_count') IS NULL
         AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE NOT tgisinternal
