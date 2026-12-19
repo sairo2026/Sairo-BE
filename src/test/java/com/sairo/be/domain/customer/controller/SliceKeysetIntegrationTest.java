@@ -359,7 +359,7 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     }
   }
 
-  private void assertWalkMatches(
+  private int assertWalkMatches(
       Cookie cookie, String role, boolean archived, String sort, String keyword, int size)
       throws Exception {
     String criteria =
@@ -394,6 +394,7 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
       assertThat(ids(last).size()).isLessThanOrEqualTo(size);
       assertThat(ids(last)).as(label + " LAST 건수").hasSize(Math.min(size, expected.size()));
     }
+    return expected.size();
   }
 
   @Test
@@ -429,6 +430,18 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
             + " second'), timestamptz '2026-05-01 00:00:00+00' + ((g / 3) * interval '1 second')"
             + " FROM generate_series(1, 12000) g",
         office, owner.membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO customer (office_id, name, phone, managing_membership_id, data_source,"
+            + " data_purpose, retention_until, created_at, updated_at) SELECT ?, '특수 ' || v.n,"
+            + " v.p, ?, 'test', 'test', current_date + 30, timestamptz '2026-06-01 00:00:00+00'"
+            + " + (v.n * interval '1 second'), timestamptz '2026-07-01 00:00:00+00' + (v.n *"
+            + " interval '1 second') FROM (VALUES (1, '010-1' || chr(65298) || '-34'), (2,"
+            + " chr(65297) || chr(65298)), (3, '1' || chr(10) || '2'), (4, '1' || chr(1634)),"
+            + " (5, '0101' || chr(1633) || '2'), (6, 'x1' || chr(13) || chr(10) || '2'), (7, '1'"
+            + " || chr(8232) || '2'), (8, '1' || chr(160) || '2'), (9, '1' || chr(65298) || '2'),"
+            + " (10, '11' || chr(10) || '2')) AS v(n, p)",
+        office,
+        owner.membership().getId());
     List<Long> expected =
         jdbcTemplate.queryForList(
             "SELECT id FROM customer c WHERE office_id = ? AND deleted_at IS NULL AND NOT EXISTS"
@@ -576,7 +589,12 @@ class SliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     for (String role : new String[] {"DEMAND", "OWNER", "OCCUPANT", "OTHER"}) {
       for (String sort : new String[] {null, "createdAt,asc", "name,asc"}) {
         for (String keyword : new String[] {null, "1", "13"}) {
-          assertWalkMatches(cookie, role, false, sort, keyword, 25);
+          int matched = assertWalkMatches(cookie, role, false, sort, keyword, 25);
+          if (keyword == null) {
+            assertThat(matched)
+                .as("%s/%s 키워드 없는 목록이 비어 있으면 순회 시험이 의미가 없다", role, sort)
+                .isGreaterThan(0);
+          }
         }
       }
     }
