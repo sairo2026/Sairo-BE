@@ -22,15 +22,17 @@ public class CustomerCountService {
   }
 
   public BoundedCount count(StaffPrincipal principal, Criteria criteria, Integer limit) {
+    return queryService.countBounded(
+        principal,
+        criteria.keyword(),
+        criteria.role(),
+        criteria.archived(),
+        limit == null ? BoundedCount.MAX_LIMIT : limit);
+  }
+
+  public BoundedCount countExact(StaffPrincipal principal, Criteria criteria) {
     var filter =
         CustomerQueryService.countFilter(criteria.keyword(), criteria.role(), criteria.archived());
-    if (limit != null) {
-      return queryService.countBounded(
-          principal, criteria.keyword(), criteria.role(), criteria.archived(), limit);
-    }
-    if (filter.keyword() == null && filter.role() == null) {
-      return BoundedCount.exact(ExactCountGate.translateCanceled(() -> exact(principal, criteria)));
-    }
     var key =
         new ExactCountGate.Key(
             "customer",

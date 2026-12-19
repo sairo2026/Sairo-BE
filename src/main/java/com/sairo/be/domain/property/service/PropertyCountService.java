@@ -21,14 +21,12 @@ public class PropertyCountService {
   }
 
   public BoundedCount count(StaffPrincipal principal, PropertyListRequest request, Integer limit) {
+    return queryService.countBounded(
+        principal, request, limit == null ? BoundedCount.MAX_LIMIT : limit);
+  }
+
+  public BoundedCount countExact(StaffPrincipal principal, PropertyListRequest request) {
     var filter = PropertyQueryService.toFilter(request);
-    if (limit != null) {
-      return queryService.countBounded(principal, request, limit);
-    }
-    if (filter.unfiltered()) {
-      return BoundedCount.exact(
-          ExactCountGate.translateCanceled(() -> queryService.count(principal, request)));
-    }
     var key = new ExactCountGate.Key("property", principal.officeId(), filter.withoutSort());
     return BoundedCount.exact(
         gate.countWithTime(key, () -> queryService.count(principal, request)));

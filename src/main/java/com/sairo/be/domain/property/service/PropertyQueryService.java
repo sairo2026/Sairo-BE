@@ -20,10 +20,11 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.BoundedCount;
+import com.sairo.be.global.support.CappedPageResponse;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.PageQuery;
-import com.sairo.be.global.support.PageResponse;
+import com.sairo.be.global.support.PageTotals;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -54,20 +55,32 @@ public class PropertyQueryService {
     this.clock = clock;
   }
 
-  public PageResponse<PropertyListItemResponse> list(
+  public CappedPageResponse<PropertyListItemResponse> list(
       StaffPrincipal principal, PropertyListRequest request, PageQuery pageQuery) {
     readRepository.useCustomPlans();
     PropertyReadRepository.ListFilter filter = toFilter(request);
     long officeId = principal.officeId();
     long offset = (long) pageQuery.page() * pageQuery.size();
-    PropertyReadRepository.PropertyPage page =
-        filter.keyword() == null
-            ? new PropertyReadRepository.PropertyPage(
-                readRepository.findListRows(officeId, filter, pageQuery.size(), offset),
-                readRepository.countList(officeId, filter))
-            : readRepository.findKeywordPage(officeId, filter, pageQuery.size(), offset);
-    return PageResponse.of(
-        listItems(officeId, filter, page.rows()), pageQuery.page(), pageQuery.size(), page.total());
+    int fetch = pageQuery.size() + 1;
+    boolean exactTotal = filter.keyword() == null && filter.unfiltered() && !filter.archived();
+    PropertyReadRepository.PropertyPage page;
+    if (filter.keyword() != null) {
+      page = readRepository.findKeywordPageBounded(officeId, filter, fetch, offset);
+    } else {
+      page =
+          new PropertyReadRepository.PropertyPage(
+              readRepository.findListRows(officeId, filter, fetch, offset),
+              exactTotal
+                  ? readRepository.countList(officeId, filter)
+                  : readRepository.countListBounded(officeId, filter, BoundedCount.MAX_LIMIT));
+    }
+    var rows = page.rows().subList(0, Math.min(page.rows().size(), pageQuery.size()));
+    var totals =
+        exactTotal
+            ? new PageTotals.Resolved(page.total(), false, page.rows().size() > pageQuery.size())
+            : PageTotals.resolve(page.total(), page.rows().size(), pageQuery.size(), offset);
+    return CappedPageResponse.of(
+        listItems(officeId, filter, rows), pageQuery.page(), pageQuery.size(), totals);
   }
 
   public PropertyListSliceResponse slice(
@@ -97,7 +110,7 @@ public class PropertyQueryService {
       StaffPrincipal principal, PropertyListRequest request, int limit) {
     var filter = toFilter(request);
     readRepository.useCustomPlans();
-    if (filter.unfiltered()) {
+    if (filter.unfiltered() && !filter.archived()) {
       return BoundedCount.exact(readRepository.countList(principal.officeId(), filter));
     }
     return BoundedCount.ofProbe(

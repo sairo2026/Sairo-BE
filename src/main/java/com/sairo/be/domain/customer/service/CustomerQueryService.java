@@ -15,10 +15,11 @@ import com.sairo.be.global.port.AssistantAssignments;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.BoundedCount;
+import com.sairo.be.global.support.CappedPageResponse;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.PageQuery;
-import com.sairo.be.global.support.PageResponse;
+import com.sairo.be.global.support.PageTotals;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.util.List;
@@ -57,7 +58,7 @@ public class CustomerQueryService {
   private static final Map<String, String> SORT_COLUMNS =
       Map.of("updatedAt", "c.updated_at", "name", "c.name", "createdAt", "c.created_at");
 
-  public PageResponse<CustomerListItemResponse> list(
+  public CappedPageResponse<CustomerListItemResponse> list(
       StaffPrincipal principal,
       String keyword,
       String role,
@@ -67,20 +68,22 @@ public class CustomerQueryService {
     var filter = listFilter(keyword, role, archived, sort);
     long officeId = principal.officeId();
     long offset = (long) page.page() * page.size();
+    int fetch = page.size() + 1;
+    CustomerReadRepository.CustomerPage result;
     if (filter.keyword() == null) {
       readRepository.useCustomPlans();
+      result =
+          new CustomerReadRepository.CustomerPage(
+              readRepository.findListRows(
+                  officeId, filter, TimeRules.displayDate(clock.instant()), fetch, offset),
+              readRepository.countListBounded(officeId, filter, BoundedCount.MAX_LIMIT));
     } else {
       readRepository.useKeywordListPlans();
+      result = readRepository.findKeywordPageBounded(officeId, filter, fetch, offset);
     }
-    CustomerReadRepository.CustomerPage result =
-        filter.keyword() == null
-            ? new CustomerReadRepository.CustomerPage(
-                readRepository.findListRows(
-                    officeId, filter, TimeRules.displayDate(clock.instant()), page.size(), offset),
-                readRepository.countList(officeId, filter))
-            : readRepository.findKeywordPage(officeId, filter, page.size(), offset);
-    return PageResponse.of(
-        listItems(officeId, result.rows()), page.page(), page.size(), result.total());
+    var totals = PageTotals.resolve(result.total(), result.rows().size(), page.size(), offset);
+    var rows = result.rows().subList(0, Math.min(result.rows().size(), page.size()));
+    return CappedPageResponse.of(listItems(officeId, rows), page.page(), page.size(), totals);
   }
 
   public CustomerListSliceResponse slice(
@@ -123,9 +126,6 @@ public class CustomerQueryService {
       StaffPrincipal principal, String keyword, String role, Boolean archived, int limit) {
     var filter = listFilter(keyword, role, archived, null);
     readRepository.useCustomPlans();
-    if (filter.keyword() == null && filter.role() == null) {
-      return BoundedCount.exact(readRepository.countList(principal.officeId(), filter));
-    }
     return BoundedCount.ofProbe(
         readRepository.countListBounded(principal.officeId(), filter, limit), limit);
   }

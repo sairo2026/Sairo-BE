@@ -230,6 +230,16 @@ public class PropertyReadRepository {
     return keywordPage(officeId, filter, limit, offset, materializedPageLimit, true);
   }
 
+  public PropertyPage findKeywordPageBounded(
+      long officeId, ListFilter filter, int limit, long offset) {
+    return findKeywordPageBounded(officeId, filter, limit, offset, materializedPageLimit);
+  }
+
+  public PropertyPage findKeywordPageBounded(
+      long officeId, ListFilter filter, int limit, long offset, long probeLimit) {
+    return keywordPage(officeId, filter, limit, offset, probeLimit, false);
+  }
+
   public List<ListRow> findKeywordSlice(long officeId, ListFilter filter, int limit, long offset) {
     if (filter.keyword() != null
         && !filter.archived()

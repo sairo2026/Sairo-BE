@@ -393,6 +393,16 @@ public class CustomerReadRepository {
         .rows();
   }
 
+  public CustomerPage findKeywordPageBounded(
+      long officeId, ListFilter filter, int limit, long offset) {
+    return findKeywordPageBounded(officeId, filter, limit, offset, materializedPageLimit);
+  }
+
+  public CustomerPage findKeywordPageBounded(
+      long officeId, ListFilter filter, int limit, long offset, long probeLimit) {
+    return keywordPage(officeId, filter, limit, offset, probeLimit, false, false);
+  }
+
   private CustomerPage keywordPage(
       long officeId,
       ListFilter filter,
@@ -400,6 +410,17 @@ public class CustomerReadRepository {
       long offset,
       long materializedLimit,
       boolean exactTotal) {
+    return keywordPage(officeId, filter, limit, offset, materializedLimit, exactTotal, !exactTotal);
+  }
+
+  private CustomerPage keywordPage(
+      long officeId,
+      ListFilter filter,
+      int limit,
+      long offset,
+      long materializedLimit,
+      boolean exactTotal,
+      boolean usePrefix) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("limit", limit);
@@ -434,7 +455,7 @@ public class CustomerReadRepository {
         && supportsExactDigitPair(filter)) {
       return exactDigitPairPage(officeId, filter, params, order, materializedLimit);
     }
-    if (!exactTotal) {
+    if (usePrefix) {
       List<ListRow> prefix = prefixPage(filter, params, limit, offset);
       if (prefix != null) {
         return new CustomerPage(prefix, prefix.size());

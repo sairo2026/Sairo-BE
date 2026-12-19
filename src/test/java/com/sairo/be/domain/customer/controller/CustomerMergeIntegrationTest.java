@@ -156,8 +156,14 @@ class CustomerMergeIntegrationTest extends CustomerIntegrationTestBase {
             jsonPostAs(
                 "/api/customers/count", "{\"criteria\":{\"keyword\":\"  \"},\"limit\":1}", cookie))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.totalElements").value(all))
-        .andExpect(jsonPath("$.capped").value(false));
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.capped").value(true))
+        .andExpect(jsonPath("$.cappedAt").value(1));
+    mockMvc
+        .perform(jsonPostAs("/api/customers/count", "{\"criteria\":{}}", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.capped").value(false))
+        .andExpect(jsonPath("$.cappedAt").value(10_000));
     for (int limit : new int[] {0, 10_001}) {
       mockMvc
           .perform(
