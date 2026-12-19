@@ -251,28 +251,28 @@ public class CountJobService {
     }
     if (store.finish(jobId, CountJobStatus.CANCELED, clock.millis(), null, null, null, resultTtl)) {
       count(kind, CountJobStatus.CANCELED);
-      if (!cancelQuery(jobId)) {
-        retryCancel(jobId, 1);
-      }
+      cancelAttempt(jobId, 0, false);
       releaseLaneQuietly(kind, principal.officeId(), jobId);
     }
   }
 
-  private void retryCancel(String jobId, int attempt) {
-    if (attempt > CANCEL_ATTEMPTS) {
+  private void cancelAttempt(String jobId, int attempt, boolean seen) {
+    Boolean visible = cancelQuery(jobId);
+    boolean nowSeen = seen || Boolean.TRUE.equals(visible);
+    if ((seen && Boolean.FALSE.equals(visible)) || attempt >= CANCEL_ATTEMPTS) {
       return;
     }
-    canceller.schedule(
-        () -> {
-          if (!cancelQuery(jobId)) {
-            retryCancel(jobId, attempt + 1);
-          }
-        },
-        Math.min(CANCEL_RETRY_MILLIS * attempt, 2_000),
-        TimeUnit.MILLISECONDS);
+    try {
+      canceller.schedule(
+          () -> cancelAttempt(jobId, attempt + 1, nowSeen),
+          Math.min(CANCEL_RETRY_MILLIS * (attempt + 1), 2_000),
+          TimeUnit.MILLISECONDS);
+    } catch (RejectedExecutionException shuttingDown) {
+      log.warn("정확 건수 작업의 질의 취소 재시도 예약 실패");
+    }
   }
 
-  private boolean cancelQuery(String jobId) {
+  private Boolean cancelQuery(String jobId) {
     try {
       var found =
           jdbcClient
@@ -283,10 +283,10 @@ public class CountJobService {
               .param("marker", MARKER_PREFIX + jobId)
               .query((rs, rowNum) -> rs.getBoolean(1))
               .list();
-      return found.stream().anyMatch(Boolean::booleanValue);
+      return !found.isEmpty();
     } catch (RuntimeException failure) {
       log.warn("정확 건수 작업의 질의 취소 실패 cause={}", failure.getClass().getSimpleName());
-      return true;
+      return null;
     }
   }
 

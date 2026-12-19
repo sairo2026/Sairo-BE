@@ -472,4 +472,57 @@ class CountJobIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(System.currentTimeMillis() - canceledAt).isLessThan(30_000);
     assertThat(poll(cookie, view.jobId()).get("status").asString()).isEqualTo("CANCELED");
   }
+
+  @Test
+  void 취소_신호가_짧은_문장에_닿아_버려져도_표지가_남아_있으면_뒤따르는_긴_질의를_중단한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    CountJobView view =
+        jobs.start(
+            principalOf(office),
+            CountJobKind.CUSTOMER,
+            "신호 유실 시험",
+            (who, marker, timeout) ->
+                jdbcTemplate.execute(
+                    (java.sql.Connection connection) -> {
+                      try (var statement = connection.createStatement()) {
+                        connection.setAutoCommit(false);
+                        statement.execute("SET LOCAL application_name = '" + marker + "'");
+                        try {
+                          statement.execute("SELECT pg_sleep(1.5)");
+                        } catch (java.sql.SQLException absorbed) {
+                          connection.rollback();
+                          statement.execute("SET LOCAL application_name = '" + marker + "'");
+                        }
+                        Thread.sleep(3_000);
+                        statement.execute("SELECT pg_sleep(40)");
+                        return 1L;
+                      } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return 0L;
+                      } finally {
+                        connection.rollback();
+                        connection.setAutoCommit(true);
+                      }
+                    }));
+    String marker = "count-job:" + view.jobId();
+    long deadline = System.currentTimeMillis() + 15_000;
+    while (activeMarkers(marker) == 0 && System.currentTimeMillis() < deadline) {
+      Thread.sleep(20);
+    }
+    assertThat(activeMarkers(marker)).isEqualTo(1);
+    long canceledAt = System.currentTimeMillis();
+    mockMvc
+        .perform(
+            AuthFlowSupport.withCsrf(
+                delete("/api/customers/count-jobs/" + view.jobId()).cookie(cookie)))
+        .andExpect(status().isNoContent());
+    while (visibleMarkers(marker) > 0 && System.currentTimeMillis() < canceledAt + 20_000) {
+      Thread.sleep(100);
+    }
+    assertThat(visibleMarkers(marker)).isZero();
+    assertThat(System.currentTimeMillis() - canceledAt).isLessThan(20_000);
+    assertThat(poll(cookie, view.jobId()).get("status").asString()).isEqualTo("CANCELED");
+  }
 }
