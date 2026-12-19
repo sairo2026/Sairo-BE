@@ -271,19 +271,6 @@ echo "SQL_PASS V52 shared readback and no billing side effects"
 
 role_relation_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
-v120_installed=$(migrator -c "
-    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '120'")
-if [[ "$v120_installed" == 1 ]]; then
-    v120_sql="$workdir/../../src/main/resources/db/migration/V120__cover_customer_exact_search_bits.sql"
-    [[ $(migrator < "$workdir/verify-v120.sql") == t ]]
-    migrator -c 'DROP INDEX public.ix_customer_exact_search_bits_cover'
-    if { echo 'BEGIN;'; cat "$v120_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
-        echo "V120 오류가 포함된 마이그레이션이 성공했습니다" >&2
-        exit 1
-    fi
-    [[ $(migrator < "$workdir/verify-v120.sql") == f ]]
-    [[ $(migrator -c "SELECT to_regclass('public.ix_customer_exact_search_bits_cover') IS NULL") == t ]]
-fi
 v119_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '119'")
 if [[ "$v119_installed" == 1 ]]; then
@@ -752,15 +739,6 @@ if [[ "$v119_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v119.sql") == t ]]
     echo "ROLLBACK_PASS V119 실패 원복 및 동시 색인 재구성이 통과했습니다"
 fi
-if [[ "$v120_installed" == 1 ]]; then
-    { echo 'BEGIN;'; echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
-      cat "$v120_sql"; echo 'COMMIT;'; } | migrator
-    [[ $(migrator < "$workdir/verify-v120.sql") == f ]]
-    migrator < "$workdir/build-v120.sql"
-    migrator < "$workdir/build-v120.sql"
-    [[ $(migrator < "$workdir/verify-v120.sql") == t ]]
-    echo "ROLLBACK_PASS V120 실패 원복 및 동시 색인 재구성이 통과했습니다"
-fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -816,8 +794,5 @@ if [[ "$v118_installed" == 1 ]]; then
 fi
 if [[ "$v119_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v119.sql") == t ]]
-fi
-if [[ "$v120_installed" == 1 ]]; then
-    [[ $(restore_sql < "$workdir/verify-v120.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"
