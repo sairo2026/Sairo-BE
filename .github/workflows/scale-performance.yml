@@ -51,7 +51,7 @@ on:
         required: false
         default: "c2ac222087d96cafe42eb5bce74a5265684aad46"
       trial_order:
-        description: "겹침 대조 시도 순서. a는 기준 소스, b는 이 브랜치 소스, c와 d는 각각 단계별 SQL 기록과 EXPLAIN을 켠 이전 방식 계측, w와 x는 각각 기준·이 브랜치 소스에서 반입을 30초 뒤에 시작, n은 이 브랜치 소스에서 고객 키워드 앞부분 확인을 끈 시도"
+        description: "겹침 대조 시도 순서. a는 기준 소스, b는 이 브랜치 소스, c와 d는 각각 단계별 SQL 기록과 EXPLAIN을 켠 이전 방식 계측, w와 x는 각각 기준·이 브랜치 소스에서 반입을 30초 뒤에 시작, n은 이 브랜치 소스에서 고객 키워드 앞부분 확인을 끈 시도, focus-b는 후보 1회 집중 시험"
         required: false
         default: "a,b,b,a"
       diagnostics:
@@ -73,6 +73,11 @@ on:
         description: "Fail Release verification when any measured service target or control fails"
         type: boolean
         default: false
+      phase_coverage:
+        description: "정규 100명 부하와 함께 반입 전·중·후 규모·역할·개별 경로 표본을 별도 검증"
+        required: false
+        type: boolean
+        default: false
       overlap_iterations:
         required: false
         default: "45"
@@ -91,6 +96,11 @@ on:
         description: "앱·PostgreSQL·Redis의 합산 CPU 상한(200은 2코어, 0은 제한 없음)"
         required: false
         default: "0"
+      runner_diagnostics:
+        description: "겹침 대조 전에 러너 디스크 지연(fio)·iostat·PostgreSQL 로케일·track_io_timing을 기록(진단 전용, 판정 제외)"
+        required: false
+        type: boolean
+        default: false
       production_db_settings:
         description: "PostgreSQL 설정: 기본값, 기존 비교값, 12/17 운영 실측값"
         type: choice
@@ -238,17 +248,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
 
-    services:
-      redis:
-        image: redis:7.4-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
-
     env:
       BASE_SHA: ${{ inputs.base_sha }}
       TRIAL_ORDER: ${{ inputs.trial_order }}
@@ -260,6 +259,7 @@ jobs:
       USERS: ${{ inputs.overlap_users }}
       PERF_BUSINESS_MIX: ${{ inputs.mode == 'distinct-business' || inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' }}
       PERF_MIXED_POST_IMPORT_ACTIONS: ${{ (inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read') && '13' || '0' }}
+      PERF_PHASE_COVERAGE: ${{ inputs.phase_coverage }}
       PERF_IDENTICAL_CUSTOMER_READ: ${{ inputs.mode == 'distinct-same-read' }}
       PERF_CUSTOMER_SLICE: ${{ inputs.fe_paths }}
       PERF_CUSTOMER_POST_READ: ${{ inputs.fe_paths }}
@@ -294,8 +294,14 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
-      - name: Start isolated PostgreSQL
+      - name: Start isolated PostgreSQL and Redis
         run: |
+          test "$(docker info --format '{{.CgroupDriver}}')" = systemd
+          printf '[Slice]\nCPUAccounting=yes\n' | sudo tee /run/systemd/system/sairoperf.slice >/dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl start sairoperf.slice
+          docker run -d --name sairo-perf-redis --cgroup-parent sairoperf.slice \
+            -p 6379:6379 redis:7.4-alpine
           network=(-p 5432:5432)
           if [[ "$PG_HOST_NETWORK" == "true" ]]; then network=(--network host); fi
           image=postgres:17
@@ -310,19 +316,36 @@ jobs:
                         -c jit=off -c work_mem=4096kB -c max_parallel_workers_per_gather=2)
               ;;
           esac
-          docker run -d --name pgcontainer --shm-size=256m "${network[@]}" \
+          docker run -d --name pgcontainer --cgroup-parent sairoperf.slice --shm-size=256m "${network[@]}" \
             -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=sairo \
             "$image" \
             -c shared_preload_libraries=pg_stat_statements,auto_explain \
             -c pg_stat_statements.track=all "${settings[@]}"
           for attempt in $(seq 1 30); do
-            if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo; then exit 0; fi
+            if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo &&
+               [[ "$(docker exec sairo-perf-redis redis-cli ping)" == PONG ]]; then exit 0; fi
             sleep 2
           done
           exit 1
 
+      - name: Runner and database diagnostics
+        if: ${{ inputs.runner_diagnostics }}
+        run: bash .github/scripts/runner_diagnostics.sh pre
+
       - name: Measure trials
         run: bash .github/scripts/overlap_trials.sh
+
+      - name: Finish runner diagnostics
+        if: ${{ always() && inputs.runner_diagnostics }}
+        run: bash .github/scripts/runner_diagnostics.sh post
+
+      - name: Upload runner diagnostics
+        if: ${{ always() && inputs.runner_diagnostics }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-diagnostics
+          path: b5-diagnostics
+          if-no-files-found: warn
 
       - name: Upload results
         if: always()
