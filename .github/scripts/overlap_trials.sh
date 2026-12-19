@@ -14,7 +14,7 @@ import_trace=false
 if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ||
       "$TRIAL_ORDER" == cold-plan-b || "$TRIAL_ORDER" == import-trace-b ||
       "$TRIAL_ORDER" == recent-cover-plan-b || "$TRIAL_ORDER" == compact-cover-plan-b ||
-      "$TRIAL_ORDER" == io-plan-b ]]; then
+      "$TRIAL_ORDER" == io-plan-b || "$TRIAL_ORDER" == probe-plan-b ]]; then
   if [[ "$DIAGNOSTICS" != false || "$ENFORCE_OVERLAP_SLO" != true || "$CPU_CAP_PERCENT" != 200 ||
         "$PRODUCTION_DB_SETTINGS" != rds-20261217 || "$USERS" != 100 ||
         "${PERF_PHASE_COVERAGE:-false}" != true ]]; then
@@ -24,11 +24,12 @@ if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ||
   export PERF_COLD_REQUEST_TRACE=true
   if [[ "$TRIAL_ORDER" == cold-edge-b || "$TRIAL_ORDER" == cold-plan-b ||
         "$TRIAL_ORDER" == recent-cover-plan-b || "$TRIAL_ORDER" == compact-cover-plan-b ||
-        "$TRIAL_ORDER" == io-plan-b ]]; then
+        "$TRIAL_ORDER" == io-plan-b || "$TRIAL_ORDER" == probe-plan-b ]]; then
     export PERF_COLD_EDGE_ONLY=true
   fi
   if [[ "$TRIAL_ORDER" == cold-plan-b || "$TRIAL_ORDER" == recent-cover-plan-b ||
-        "$TRIAL_ORDER" == compact-cover-plan-b || "$TRIAL_ORDER" == io-plan-b ]]; then
+        "$TRIAL_ORDER" == compact-cover-plan-b || "$TRIAL_ORDER" == io-plan-b ||
+        "$TRIAL_ORDER" == probe-plan-b ]]; then
     export PERF_COLD_QUERY_PLANS=true
   fi
   if [[ "$TRIAL_ORDER" == import-trace-b ]]; then
@@ -45,6 +46,8 @@ if [[ "$TRIAL_ORDER" == cold-trace-b || "$TRIAL_ORDER" == cold-edge-b ||
     ORDER=(b j)
   elif [[ "$TRIAL_ORDER" == compact-cover-plan-b ]]; then
     ORDER=(b k k b)
+  elif [[ "$TRIAL_ORDER" == probe-plan-b ]]; then
+    ORDER=(b)
   elif [[ "$TRIAL_ORDER" == io-plan-b ]]; then
     ORDER=(b b b)
     IFS=',' read -ra IO_VALUES <<< "$IO_SPEC"
@@ -659,6 +662,11 @@ ALTER SYSTEM SET track_io_timing = on;
 SELECT pg_reload_conf();
 SQL
   fi
+  if [[ "$TRIAL_ORDER" == probe-plan-b ]]; then
+    psql -X -v ON_ERROR_STOP=1 -d postgres \
+      -c "ALTER SYSTEM SET auto_explain.log_min_duration = '10ms'" \
+      -c 'SELECT pg_reload_conf()' > "$result/probe-plan-settings.txt" || exit 1
+  fi
   if [[ "$TRIAL_ORDER" == io-plan-b ]]; then
     io_value="${IO_VALUES[$((index - 1))]}"
     psql -X -v ON_ERROR_STOP=1 -d postgres \
@@ -755,6 +763,10 @@ SQL
     fi
   fi
   printf '%s\n' "$code" > "$result/exit-code.txt"
+  if [[ "$TRIAL_ORDER" == probe-plan-b ]]; then
+    timeout 1200 psql -X -d "$trial_database" -f "$HEAD_DIR/.github/scripts/plan_probe.sql" \
+      > "$result/plan-probe.txt" 2>&1 || true
+  fi
   if [[ -n "$cap_root" ]]; then
     cat "$cap_root/cpu.stat" > "$result/cpu-cap.stat"
   fi
