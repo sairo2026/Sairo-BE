@@ -1,5 +1,6 @@
 package com.sairo.be.perf;
 
+import com.sairo.be.global.error.TraceIds;
 import java.lang.reflect.Method;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -12,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAccumulator;
 import java.util.concurrent.atomic.LongAdder;
 import javax.sql.DataSource;
+import org.slf4j.MDC;
 
 public final class SqlRecorder {
 
@@ -86,11 +88,62 @@ public final class SqlRecorder {
   static final class MixedTiming implements AutoCloseable {
     final Timing connectionAcquire = new Timing();
     final Timing statementExecute = new Timing();
+    final Map<String, RequestTiming> requests = new ConcurrentHashMap<>();
+
+    void recordConnection(long nanos) {
+      connectionAcquire.record(nanos);
+      RequestTiming request = request();
+      if (request != null) {
+        request.connectionAcquire.record(nanos);
+      }
+    }
+
+    void recordStatement(long nanos) {
+      statementExecute.record(nanos);
+      RequestTiming request = request();
+      if (request != null) {
+        request.statementExecute.record(nanos);
+      }
+    }
+
+    private RequestTiming request() {
+      String trace = MDC.get(TraceIds.MDC_KEY);
+      return trace == null ? null : requests.get(trace);
+    }
+
+    String traceCsv() {
+      StringBuilder csv =
+          new StringBuilder(
+              "trace_id,epoch_ms,server_ms,acquire_count,acquire_total_ms,acquire_max_ms,sql_count,sql_total_ms,sql_max_ms\n");
+      requests.forEach(
+          (trace, request) ->
+              csv.append(
+                  String.format(
+                      java.util.Locale.ROOT,
+                      "%s,%d,%.3f,%d,%.3f,%.3f,%d,%.3f,%.3f%n",
+                      trace,
+                      request.epochMillis,
+                      request.nanos / 1e6,
+                      request.connectionAcquire.calls.sum(),
+                      request.connectionAcquire.totalNanos.sum() / 1e6,
+                      request.connectionAcquire.maxNanos.get() / 1e6,
+                      request.statementExecute.calls.sum(),
+                      request.statementExecute.totalNanos.sum() / 1e6,
+                      request.statementExecute.maxNanos.get() / 1e6)));
+      return csv.toString();
+    }
 
     @Override
     public void close() {
       mixedTiming = null;
     }
+  }
+
+  static final class RequestTiming {
+    final long epochMillis = System.currentTimeMillis();
+    final Timing connectionAcquire = new Timing();
+    final Timing statementExecute = new Timing();
+    volatile long nanos;
   }
 
   static MixedTiming beginMixedTiming() {
@@ -116,7 +169,7 @@ public final class SqlRecorder {
   static void record(String sql, List<ParamCall> params, long nanos) {
     MixedTiming timing = mixedTiming;
     if (timing != null) {
-      timing.statementExecute.record(nanos);
+      timing.recordStatement(nanos);
     }
     Scenario scenario = current;
     if (scenario == null || sql == null) {
