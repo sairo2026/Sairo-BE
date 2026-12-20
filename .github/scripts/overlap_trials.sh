@@ -251,11 +251,23 @@ HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)" || exit 1
     ':(exclude)src/test/java/com/sairo/be/perf/AssistedImportScaleIntegrationTest.java') || exit 1
 
 # Resolve dependencies before writing the shared seed, so retrying a download cannot replay a trial.
+mkdir -p "$HOME/.gradle/init.d"
+cp "$HEAD_DIR/.github/scripts/gradle-harness-mirror.init.gradle" "$HOME/.gradle/init.d/gradle-harness-mirror.init.gradle"
+base_log="$RUNNER_TEMP/base-resolve.log"
 base_resolved=false
 for base_attempt in 1 2 3 4 5 6; do
-  if (cd "$BASE_DIR" && bash "$HEAD_DIR/deploy/scripts/run-ci-gradle.sh" testClasses --no-daemon); then
+  if (cd "$BASE_DIR" && bash "$HEAD_DIR/deploy/scripts/run-ci-gradle.sh" testClasses sairoHarnessResolveJars --no-daemon) 2>&1 | tee "$base_log"; then
     base_resolved=true
     break
+  fi
+  if grep -Eq "Received status code 429|Too Many Requests" "$base_log" && [[ "${SAIRO_HARNESS_MAVEN_MIRROR:-false}" != true ]]; then
+    export SAIRO_HARNESS_MAVEN_MIRROR=true
+    {
+      printf '기준 소스 의존성 해석이 HTTP 429를 만나 시험 하네스에서만 공용 Maven Central 미러를 앞에 두었다.\n'
+      printf '미러: https://maven-central.storage-download.googleapis.com/maven2/ (계정·키 없음, 읽기 전용)\n'
+      printf '시각: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    } >> "$PUBLISH/gradle-mirror-used.txt"
+    printf '기준 소스 의존성 해석이 429를 만나 이후 시도부터 공용 미러를 앞에 둡니다.\n' >&2
   fi
   if (( base_attempt == 6 )); then
     printf '기반 소스 의존성 해석이 여섯 번 모두 실패했습니다.\n' >&2

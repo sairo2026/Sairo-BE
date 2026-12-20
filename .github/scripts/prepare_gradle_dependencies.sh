@@ -4,6 +4,7 @@ set -uo pipefail
 delays=(30 60 120 180 240)
 tasks=(
   "testClasses"
+  "sairoHarnessResolveJars"
   "dependencies --configuration runtimeClasspath"
   "dependencies --configuration testRuntimeClasspath"
 )

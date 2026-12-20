@@ -26,3 +26,19 @@ if (mirrorEnabled) {
         }
     }
 }
+
+allprojects {
+    if (parent == null) {
+        tasks.register('sairoHarnessResolveJars') {
+            description = '시험 하네스 전용: 실행 클래스패스의 jar까지 미리 내려받아 측정 중 의존성 429를 피한다.'
+            doLast {
+                ['runtimeClasspath', 'testRuntimeClasspath'].each { name ->
+                    def candidate = configurations.findByName(name)
+                    if (candidate != null && candidate.canBeResolved) {
+                        println "resolved ${name}: ${candidate.files.size()} files"
+                    }
+                }
+            }
+        }
+    }
+}
