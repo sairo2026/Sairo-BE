@@ -64,25 +64,28 @@ class CustomerKeywordPrefixStageIntegrationTest extends CustomerIntegrationTestB
             office,
             position,
             position);
-    jdbcTemplate.update(
-        "INSERT INTO customer (office_id, name, managing_membership_id, data_source, data_purpose,"
-            + " retention_until, updated_at) VALUES (?, ?, ?, 'test', 'test', current_date + 30,"
-            + " now() - interval '3 days')",
-        office,
-        "단계경계 고객 12 병합원본 " + position,
-        manager);
-    long member =
-        jdbcTemplate.queryForObject(
-            "SELECT id FROM customer WHERE office_id = ? AND name = ?",
-            Long.class,
-            office,
-            "단계경계 고객 12 병합원본 " + position);
-    jdbcTemplate.update(
-        "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
-            + " executed_by_membership_id) VALUES (?, ?, ?)",
-        primary,
-        member,
-        manager);
+    for (String suffix : new String[] {"", " 둘째"}) {
+      String memberName = "단계경계 고객 12 병합원본 " + position + suffix;
+      jdbcTemplate.update(
+          "INSERT INTO customer (office_id, name, managing_membership_id, data_source,"
+              + " data_purpose, retention_until, updated_at) VALUES (?, ?, ?, 'test', 'test',"
+              + " current_date + 30, now() - interval '3 days')",
+          office,
+          memberName,
+          manager);
+      long member =
+          jdbcTemplate.queryForObject(
+              "SELECT id FROM customer WHERE office_id = ? AND name = ?",
+              Long.class,
+              office,
+              memberName);
+      jdbcTemplate.update(
+          "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
+              + " executed_by_membership_id) VALUES (?, ?, ?)",
+          primary,
+          member,
+          manager);
+    }
   }
 
   private static final String VISIBLE_MATCH =
