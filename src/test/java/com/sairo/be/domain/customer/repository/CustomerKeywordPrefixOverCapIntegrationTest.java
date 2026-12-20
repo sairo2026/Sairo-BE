@@ -60,4 +60,38 @@ class CustomerKeywordPrefixOverCapIntegrationTest extends CustomerIntegrationTes
       }
     }
   }
+
+  @Test
+  void 일치가_탐색_한도를_넘어도_한도_뒤_쪽을_정확한_행으로_돌려주고_끝_쪽은_부분_쪽이다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    int rows = 60_010;
+    jdbcTemplate.update(
+        "INSERT INTO customer (office_id, name, managing_membership_id, data_source, data_purpose,"
+            + " retention_until, updated_at) SELECT ?, '한도초과 고객 ' || g, ?, 'test', 'test',"
+            + " current_date + 30, now() - g * interval '1 second'"
+            + " FROM generate_series(1, ?) g",
+        office,
+        manager,
+        rows);
+    var repository = new CustomerReadRepository(jdbcClient);
+    var filter = new CustomerReadRepository.ListFilter("한도초과 고객", null, false, null);
+    for (int[] window :
+        new int[][] {{26, 49_975}, {26, 50_000}, {26, 55_000}, {26, 59_975}, {26, 59_990}}) {
+      var bounded = repository.findKeywordPageBounded(office, filter, window[0], window[1]);
+      var slice = repository.findKeywordSlice(office, filter, window[0], window[1]);
+      List<Long> expected =
+          jdbcTemplate.queryForList(
+              "SELECT id FROM customer WHERE office_id = ? AND deleted_at IS NULL"
+                  + " AND lower(name) LIKE '%한도초과 고객%'"
+                  + " ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+              Long.class, office, window[0], window[1]);
+      assertThat(ids(bounded.rows())).as("목록 offset=%d", window[1]).isEqualTo(expected);
+      assertThat(ids(slice)).as("slice offset=%d", window[1]).isEqualTo(expected);
+      assertThat(bounded.total()).as("offset=%d", window[1]).isGreaterThan(BoundedCount.MAX_LIMIT);
+    }
+    assertThat(repository.findKeywordPageBounded(office, filter, 26, 59_990).rows().size())
+        .isEqualTo(20);
+  }
 }
