@@ -92,7 +92,7 @@ on:
         required: false
         default: "0"
       b5_options:
-        description: "진단 전용 선택: runner_diagnostics(러너 디스크 지연·로케일·track_io_timing 기록), warmup_base=false, warmup_head=false를 공백으로 구분"
+        description: "진단 전용 선택: runner_diagnostics(러너 디스크 지연·로케일·track_io_timing 기록), cold_distribution(냉기 전용에서 몰림 분포 3종×일치 9천·2만·6만 구 GET 프로브), required_cpu=모델 부분 문자열(여러 개는 | 로 구분, 불일치 러너는 측정 전 종료), warmup_base=false, warmup_head=false를 공백으로 구분"
         required: false
         type: string
         default: ""
@@ -247,6 +247,7 @@ jobs:
       BASE_SHA: ${{ inputs.base_sha }}
       TRIAL_ORDER: ${{ inputs.trial_order }}
       DIAGNOSTICS: ${{ inputs.diagnostics }}
+      PERF_COLD_DISTRIBUTION: ${{ contains(inputs.b5_options, 'cold_distribution') }}
       WARMUP_BASE: ${{ contains(inputs.b5_options, 'warmup_base=false') && 'false' || 'true' }}
       WARMUP_HEAD: ${{ contains(inputs.b5_options, 'warmup_head=false') && 'false' || 'true' }}
       VACUUM_TEMPLATE: ${{ inputs.vacuum_template }}
