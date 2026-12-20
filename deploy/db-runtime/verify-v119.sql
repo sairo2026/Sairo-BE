@@ -19,4 +19,13 @@ SELECT EXISTS (
       AND i.indisvalid AND i.indisready AND NOT i.indisunique
       AND i.indnatts = 3 AND i.indnkeyatts = 3
       AND pg_get_indexdef(i.indexrelid) = expected.definition
-) = 4;
+) = 4 AND (
+    SELECT count(*) = 2 FROM pg_catalog.pg_proc p
+    WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef
+      AND ((p.proname = 'sairo_customer_summary_after_statement'
+            AND position('pg_trigger_depth() > 1' IN p.prosrc) > 0)
+        OR (p.proname = 'sairo_customer_summary_compact'
+            AND position('LIMIT (CASE WHEN force THEN NULL ELSE 10000 END)' IN p.prosrc) > 0))
+      AND NOT has_function_privilege('sairo_member_runtime', p.oid, 'EXECUTE')
+      AND NOT has_function_privilege('sairo_operator_runtime', p.oid, 'EXECUTE')
+);

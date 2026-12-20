@@ -21,3 +21,59 @@ BEGIN
     END IF;
 END;
 $$;
+
+-- 고객 요약 합산은 다른 표의 행 트리거가 일으킨 내부 고객 갱신에서는 건너뛰고 최상위 고객 문장에서만 한다.
+-- 한 트랜잭션에서 관계 행을 대량으로 쌓을 때 내부 갱신마다 쌓인 변동분을 세어 도는 이차 비용을 없앤다.
+-- 합산은 최적화일 뿐이고 읽기는 요약과 변동분을 함께 더하므로 합산이 미뤄져도 값은 같다.
+CREATE OR REPLACE FUNCTION public.sairo_customer_summary_after_statement() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        DELETE FROM public.customer_summary_delta;
+        DELETE FROM public.customer_summary_count;
+        RETURN NULL;
+    END IF;
+    IF pg_trigger_depth() > 1 THEN
+        RETURN NULL;
+    END IF;
+    PERFORM public.sairo_customer_summary_compact(false);
+    RETURN NULL;
+END;
+$$;
+
+-- 평상시 합산은 한 번에 최대 10,000행만 소비해 미뤄진 변동분이 쌓여 있어도 한 요청이 오래 붙들리지 않게 한다.
+-- 강제 합산(force)은 전부 소비한다.
+CREATE OR REPLACE FUNCTION public.sairo_customer_summary_compact(force boolean) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF NOT force AND (
+        SELECT count(*) FROM (SELECT 1 FROM public.customer_summary_delta LIMIT 2000) pending
+    ) < 2000 THEN
+        RETURN;
+    END IF;
+    IF NOT pg_try_advisory_xact_lock(hashtextextended('sairo.customer_summary_compact', 0)) THEN
+        RETURN;
+    END IF;
+    WITH consumed AS (
+        DELETE FROM public.customer_summary_delta
+        WHERE ctid = ANY (ARRAY(
+            SELECT d.ctid FROM public.customer_summary_delta d
+            LIMIT (CASE WHEN force THEN NULL ELSE 10000 END)))
+        RETURNING office_id, active_delta, no_relation_delta
+    ), merged AS (
+        SELECT office_id, sum(active_delta)::bigint AS active_delta,
+               sum(no_relation_delta)::bigint AS no_relation_delta
+        FROM consumed
+        GROUP BY office_id
+    )
+    INSERT INTO public.customer_summary_count AS c (office_id, active_count, no_relation_count)
+    SELECT office_id, active_delta, no_relation_delta FROM merged
+    ON CONFLICT (office_id) DO UPDATE
+        SET active_count = c.active_count + EXCLUDED.active_count,
+            no_relation_count = c.no_relation_count + EXCLUDED.no_relation_count;
+END;
+$$;
