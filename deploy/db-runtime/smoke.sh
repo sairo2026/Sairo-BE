@@ -276,6 +276,13 @@ v119_installed=$(migrator -c "
 if [[ "$v119_installed" == 1 ]]; then
     v119_sql="$workdir/../../src/main/resources/db/migration/V119__index_office_created_at_lists.sql"
     [[ $(migrator < "$workdir/verify-v119.sql") == t ]]
+    migrator -c 'GRANT EXECUTE ON FUNCTION public.sairo_customer_summary_compact(boolean) TO sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v119.sql") == f ]]
+    migrator -c 'REVOKE EXECUTE ON FUNCTION public.sairo_customer_summary_compact(boolean) FROM sairo_member_runtime'
+    migrator -c 'GRANT EXECUTE ON FUNCTION public.sairo_customer_summary_after_statement() TO sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v119.sql") == f ]]
+    migrator -c 'REVOKE EXECUTE ON FUNCTION public.sairo_customer_summary_after_statement() FROM sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v119.sql") == t ]]
     migrator -c 'DROP INDEX public.ix_customer_office_created_active, public.ix_customer_office_created_archived, public.ix_property_office_created_active, public.ix_property_office_created_archived'
     if { echo 'BEGIN;'; cat "$v119_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
         echo "V119 오류가 포함된 마이그레이션이 성공했습니다" >&2
