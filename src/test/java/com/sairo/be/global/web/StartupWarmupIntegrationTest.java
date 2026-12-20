@@ -3,6 +3,7 @@ package com.sairo.be.global.web;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.sairo.be.TestcontainersConfiguration;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,6 +30,7 @@ class StartupWarmupIntegrationTest {
   @Autowired StartupWarmupRunner runner;
   @Autowired FindByIndexNameSessionRepository<?> sessions;
   @Autowired JdbcTemplate jdbc;
+  @Autowired MeterRegistry registry;
 
   @Test
   void 기동_예열은_준비_전에_대표_업무_경로를_불러보고_자료를_남기지_않으며_임시_세션을_지운다() {
@@ -55,5 +57,34 @@ class StartupWarmupIntegrationTest {
                 Long.class,
                 StartupWarmupRunner.ABSENT_ID))
         .isZero();
+  }
+
+  @Test
+  void 예열_요청은_warmup_라벨로만_세고_빌드_없음에_섞이지_않는다() {
+    var warmup = registry.find(ClientBuildMetricsFilter.METER).tag("build", "warmup").counter();
+    assertThat(warmup).isNotNull();
+    assertThat(warmup.count()).isGreaterThanOrEqualTo(StartupWarmupRunner.CALLS.size());
+    assertThat(registry.find(ClientBuildMetricsFilter.METER).tag("build", "none").counter())
+        .isNull();
+  }
+
+  @Test
+  void 예열은_사무소_범위_표_어디에도_자료를_쓰지_않는다() {
+    List<String> tables =
+        jdbc.queryForList(
+            "SELECT table_name FROM information_schema.columns"
+                + " WHERE table_schema = 'public' AND column_name = 'office_id'"
+                + " AND table_name NOT IN (SELECT table_name FROM information_schema.views"
+                + " WHERE table_schema = 'public')",
+            String.class);
+    assertThat(tables).isNotEmpty();
+    for (String table : tables) {
+      Long rows =
+          jdbc.queryForObject(
+              "SELECT count(*) FROM public.\"" + table + "\" WHERE office_id = ?",
+              Long.class,
+              StartupWarmupRunner.ABSENT_ID);
+      assertThat(rows).as("표 %s", table).isZero();
+    }
   }
 }
