@@ -20,6 +20,9 @@ final class MixedBrowserTrial {
   private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
   private final Path directory;
   private final String frontendSha;
+  private long propertyExactCount;
+  private long propertyExactRows;
+  private long propertyLiveRows;
   private final String productSha;
   private final String executionSha;
   private final ObjectMapper json = new ObjectMapper();
@@ -144,6 +147,7 @@ final class MixedBrowserTrial {
             Map.entry("officeId", officeId),
             Map.entry("role", actor.get("role").toString()),
             Map.entry("rowsEach", rowsEach),
+            Map.entry("propertyExactCount", propertyExactCount),
             Map.entry("email", email),
             Map.entry("password", password),
             Map.entry("customerListMarker", customer),
@@ -158,21 +162,18 @@ final class MixedBrowserTrial {
             """
             SELECT coalesce((SELECT active_count FROM property_active_count WHERE office_id=?), -1)
                      AS counter,
-                   (SELECT count(*) FROM property WHERE office_id=? AND deleted_at IS NULL) AS actual
+                   (SELECT count(*) FROM property_exact_search_row WHERE office_id=?) AS exact_rows,
+                   (SELECT count(*) FROM property WHERE office_id=? AND deleted_at IS NULL) AS live
             """,
             officeId,
-            officeId);
-    record(
-        "property-count-check.json",
-        Map.of(
-            "officeId",
             officeId,
-            "counter",
-            propertyCounts.get("counter"),
-            "actual",
-            propertyCounts.get("actual"),
-            "rowsEach",
-            rowsEach));
+            officeId);
+    propertyExactCount = ((Number) propertyCounts.get("counter")).longValue();
+    propertyExactRows = ((Number) propertyCounts.get("exact_rows")).longValue();
+    propertyLiveRows = ((Number) propertyCounts.get("live")).longValue();
+    if (propertyExactCount != propertyExactRows) {
+      throw new IllegalStateException("매물 활성 건수 카운터가 정확 검색 행 수와 다릅니다.");
+    }
     var ready = directory.resolve("ready.json");
     long deadline = System.nanoTime() + Duration.ofMinutes(12).toNanos();
     while (!Files.exists(ready) && System.nanoTime() < deadline) {
@@ -198,7 +199,13 @@ final class MixedBrowserTrial {
             "startedAtEpochMs",
             System.currentTimeMillis(),
             "activeHttpUsers",
-            activeUsers));
+            activeUsers,
+            "propertyExactCount",
+            propertyExactCount,
+            "propertyExactRows",
+            propertyExactRows,
+            "propertyLiveRows",
+            propertyLiveRows));
   }
 
   void stopped() throws IOException {
