@@ -2461,6 +2461,28 @@ class DeployScriptTests(unittest.TestCase):
     def test_v119_split_migration_resumes_v115_backfill_after_floor_is_written(self):
         self.assert_v115_resume_before_slot_changes("119", "119")
 
+    def test_v120_target_is_not_resumable_until_the_resume_range_is_reviewed(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        for service in ("api", "api-alt", "api-ops"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("120\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("115\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("120\n", encoding="utf-8")
+        (self.stub / "migrated").touch()
+        (self.stub / "db-check-fail-after-migrate").touch()
+        (self.stub / "reviewed-grant-bundle").touch()
+        (self.stub / "v115-pending").touch()
+
+        blocked = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(blocked.returncode, 1, blocked.stderr)
+        self.assertIn("no resumable V115 transition", blocked.stderr)
+        self.assertEqual(self.started(), [])
+        self.assertFalse((self.stub / "reviewed-grants-applied").is_file())
+
     def test_v116_split_migration_resumes_a_recorded_transition_before_v115(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()

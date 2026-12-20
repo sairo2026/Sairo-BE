@@ -963,7 +963,7 @@ SQL
       done <<<"${running}"
     done
   fi
-  if [ "${SPLIT_FLOW}" = "split" ] && [ "${planned}" -ge 115 ] && [ "${current}" -lt "${planned}" ] &&
+  if [ "${planned}" -ge 115 ] && [ "${current}" -lt "${planned}" ] &&
       [ "${RESUME_V115_GRANTS:-false}" = "false" ]; then
     pending="$(mktemp "${PENDING_SPLIT_SCHEMA_FILE}.XXXXXX")" || return 1
     printf '%s %s %s\n' "${current}" "${planned}" "${IMAGE_TAG}" > "${pending}" &&
