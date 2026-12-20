@@ -14,6 +14,7 @@ import com.sairo.be.domain.property.repository.PropertyReadRepository;
 import com.sairo.be.domain.property.repository.PropertyReadRepository.ManualSearch;
 import com.sairo.be.domain.property.repository.PropertyReadRepository.MoveInType;
 import com.sairo.be.domain.property.repository.PropertyRepository;
+import com.sairo.be.global.countjob.CountJobKeys;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
@@ -198,7 +199,8 @@ public class PropertyQueryService {
       Map.of("updatedAt", "p.updated_at", "name", "p.name", "createdAt", "p.created_at");
 
   public static String countJobCondition(PropertyListRequest request) {
-    return String.valueOf(toFilter(request).withoutSort());
+    var filter = toFilter(request).withoutSort();
+    return CountJobKeys.part(filter.keyword()) + "#" + filter;
   }
 
   public static PropertyReadRepository.ListFilter toFilter(PropertyListRequest request) {

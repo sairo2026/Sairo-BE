@@ -963,7 +963,7 @@ SQL
       done <<<"${running}"
     done
   fi
-  if [ "${planned}" -ge 115 ] && [ "${current}" -lt "${planned}" ] &&
+  if [ "${SPLIT_FLOW}" = "split" ] && [ "${planned}" -ge 115 ] && [ "${current}" -lt "${planned}" ] &&
       [ "${RESUME_V115_GRANTS:-false}" = "false" ]; then
     pending="$(mktemp "${PENDING_SPLIT_SCHEMA_FILE}.XXXXXX")" || return 1
     printf '%s %s %s\n' "${current}" "${planned}" "${IMAGE_TAG}" > "${pending}" &&
@@ -1045,10 +1045,10 @@ db_split_can_resume_v115() {
   local result target floor starting=-1 minimum=115 recorded_target recorded_tag extra
   [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" = "1" ] || return 1
   target="$(runtime_schema_through "${IMAGE_TAG}")" || return 1
-  [[ "${target}" =~ ^11[56]$ ]] || return 1
+  [[ "${target}" =~ ^11[5-9]$ ]] || return 1
   [ -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ] || return 1
   floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" || return 1
-  [[ "${floor}" =~ ^11[56]$ ]] || return 1
+  [[ "${floor}" =~ ^11[5-9]$ ]] || return 1
   [ "${floor}" -le "${target}" ] || return 1
   if [ -e "${PENDING_SPLIT_SCHEMA_FILE}" ]; then
     read -r starting recorded_target recorded_tag extra < "${PENDING_SPLIT_SCHEMA_FILE}" || return 1

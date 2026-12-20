@@ -8,6 +8,7 @@ import com.sairo.be.domain.customer.dto.response.CustomerListSliceResponse;
 import com.sairo.be.domain.customer.dto.response.DuplicateCustomerCheckResponse;
 import com.sairo.be.domain.customer.entity.Customer;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
+import com.sairo.be.global.countjob.CountJobKeys;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
@@ -165,7 +166,11 @@ public class CustomerQueryService {
 
   public static String countJobCondition(String keyword, String role, Boolean archived) {
     var filter = listFilter(keyword, role, archived, null);
-    return filter.keyword() + "|" + filter.role() + "|" + filter.archived();
+    return CountJobKeys.part(filter.keyword())
+        + "|"
+        + CountJobKeys.part(filter.role())
+        + "|"
+        + filter.archived();
   }
 
   private static CustomerReadRepository.ListFilter listFilter(
