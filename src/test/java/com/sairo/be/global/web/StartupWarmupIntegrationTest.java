@@ -5,7 +5,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.sairo.be.TestcontainersConfiguration;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.List;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
@@ -25,6 +28,7 @@ import org.springframework.session.FindByIndexNameSessionRepository;
       "sairo.migration.import-executor=sync",
       "sairo.support.scan-dispatch=manual"
     })
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class StartupWarmupIntegrationTest {
 
   @Autowired StartupWarmupRunner runner;
@@ -33,6 +37,7 @@ class StartupWarmupIntegrationTest {
   @Autowired MeterRegistry registry;
 
   @Test
+  @Order(1)
   void 기동_예열은_준비_전에_대표_업무_경로를_불러보고_자료를_남기지_않으며_임시_세션을_지운다() {
     StartupWarmupRunner.Result result = runner.lastResult();
 
@@ -60,6 +65,7 @@ class StartupWarmupIntegrationTest {
   }
 
   @Test
+  @Order(2)
   void 예열_요청은_warmup_라벨로만_세고_빌드_없음에_섞이지_않는다() {
     var warmup = registry.find(ClientBuildMetricsFilter.METER).tag("build", "warmup").counter();
     assertThat(warmup).isNotNull();
@@ -69,6 +75,7 @@ class StartupWarmupIntegrationTest {
   }
 
   @Test
+  @Order(4)
   void 예열을_한_번_더_돌려도_고객_매물_계약_업무_전체_건수가_그대로다() {
     List<String> tables = List.of("customer", "property", "contract", "task");
     List<Long> before = tables.stream().map(this::countAll).toList();
@@ -85,6 +92,7 @@ class StartupWarmupIntegrationTest {
   }
 
   @Test
+  @Order(3)
   void 예열은_사무소_범위_표_어디에도_자료를_쓰지_않는다() {
     List<String> tables =
         jdbc.queryForList(

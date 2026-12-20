@@ -36,7 +36,8 @@ import org.springframework.stereotype.Service;
  *
  * <p>점유 규칙: 서버 동시 실행 허가는 접수할 때 얻고, 실행 스레드가 끝날 때만 돌려준다. 접수 중 실패하면 그 자리에서 돌려준다. 사무소·종류별 자리(lane)는
  * Redis 키 하나로 한 작업만 쥐며, 취소하면 자리는 바로 돌려주어 같은 사무소가 새 작업을 접수할 수 있다. 취소는 허가를 돌려주지 않는다. 이미 시작한 DB 문장이 취소
- * 신호를 받고 돌아올 때까지 허가를 쥐므로 서버 동시 실행 수는 취소가 겹쳐도 정해진 수를 넘지 않는다. 같은 사무소의 연속 접수는 사무소 간격 표지로 늦춘다.
+ * 신호를 받고 돌아올 때까지 허가를 쥐므로 서버 동시 실행 수는 취소가 겹쳐도 정해진 수를 넘지 않는다. 같은 사무소의 연속 접수는 사무소 간격 표지로 늦춘다. 작업이 간격보다
+ * 오래 걸리면 끝난 뒤 실행 시간(제한 시간 이내)만큼 간격 표지를 다시 걸므로, 취소한 사용자도 DB 문장이 끝난 뒤에는 같은 제한을 받는다.
  */
 @Profile("!migrate")
 @Service
@@ -237,9 +238,12 @@ public class CountJobService {
         log.warn("정확 건수 작업 상태 기록 실패 cause={}", storeFailure.getClass().getSimpleName());
       }
     } finally {
-      extendIntervalQuietly(officeId, clock.millis() - startedMillis);
-      permits.release();
-      releaseLaneQuietly(kind, officeId, jobId);
+      try {
+        extendIntervalQuietly(officeId, clock.millis() - startedMillis);
+      } finally {
+        permits.release();
+        releaseLaneQuietly(kind, officeId, jobId);
+      }
     }
   }
 

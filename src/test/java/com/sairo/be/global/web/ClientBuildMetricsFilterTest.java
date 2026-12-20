@@ -149,33 +149,41 @@ class ClientBuildMetricsFilterTest {
         .detachAppender(appender);
   }
 
+  private static java.util.List<String> mine(
+      ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender) {
+    return new java.util.ArrayList<>(appender.list)
+        .stream()
+            .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+            .filter(message -> message.contains("slot[OPERATOR]") && message.contains("7e57ab1e="))
+            .toList();
+  }
+
   @Test
   void 짧은_주기로_돌리면_값이_바뀔_때만_슬롯_역할이_든_한_줄을_내고_멈춘_뒤에는_내지_않는다() throws Exception {
     var appender = capture();
     var reporter =
         new ClientBuildMetricsReporter(registry, "OPERATOR", java.time.Duration.ofMillis(100));
     try {
-      call("/api/customers", "0a1b2c3d");
+      call("/api/customers", "7e57ab1e");
       reporter.start();
       org.awaitility.Awaitility.await()
           .atMost(java.time.Duration.ofSeconds(5))
-          .until(() -> appender.list.size() >= 1);
+          .until(() -> mine(appender).size() >= 1);
       Thread.sleep(500);
-      assertThat(appender.list).as("값이 그대로면 다시 내지 않는다").hasSize(1);
-      assertThat(appender.list.get(0).getFormattedMessage())
-          .contains("slot[OPERATOR]", "0a1b2c3d=1");
+      assertThat(mine(appender)).as("값이 그대로면 다시 내지 않는다").hasSize(1);
+      assertThat(mine(appender).get(0)).contains("slot[OPERATOR]", "7e57ab1e=1");
 
-      call("/api/customers", "0a1b2c3d");
+      call("/api/customers", "7e57ab1e");
       org.awaitility.Awaitility.await()
           .atMost(java.time.Duration.ofSeconds(5))
-          .until(() -> appender.list.size() >= 2);
-      assertThat(appender.list.get(1).getFormattedMessage()).contains("0a1b2c3d=2");
+          .until(() -> mine(appender).size() >= 2);
+      assertThat(mine(appender).get(1)).contains("7e57ab1e=2");
 
       reporter.stop();
-      int afterStop = appender.list.size();
-      call("/api/customers", "0a1b2c3d");
+      int afterStop = mine(appender).size();
+      call("/api/customers", "7e57ab1e");
       Thread.sleep(600);
-      assertThat(appender.list).as("멈춘 뒤에는 다시 내지 않는다").hasSize(afterStop);
+      assertThat(mine(appender)).as("멈춘 뒤에는 다시 내지 않는다").hasSize(afterStop);
     } finally {
       reporter.stop();
       release(appender);

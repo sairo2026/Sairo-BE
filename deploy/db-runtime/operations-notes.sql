@@ -5,7 +5,8 @@
 -- 1. 분리 배포가 V117~V119 적용 뒤 중간에 멈췄을 때 (deploy.sh 재개 경로)
 -- ==========================================================================
 -- 코드 대조: deploy/deploy.sh db_split_can_resume_v115(목표 버전 115~119 허용), pending-split-schema 기록은 SPLIT_FLOW=split일 때만.
--- 자동 재개 조건: 같은 이미지 태그로 다시 배포하고, 런타임 스키마 하한 파일(115~119)이 목표 이하이며, flyway_schema_history에 실패 행이 없어야 한다.
+-- 자동 재개 조건: 배포 환경에 SAIRO_SSM_RUNTIME_SCHEMA_GUARD=1이 있어야 하고(기본 SSM 설치 경로가 설정), 런타임 스키마 하한 파일(115~119)이 목표 이하이며,
+--   flyway_schema_history에 실패 행이 없어야 한다. pending-split-schema 파일이 있으면 그 기록의 이미지 태그·목표와 같은 이미지로 배포해야 한다(없으면 태그는 강제되지 않는다).
 --   권한 적용 범위(flyway_schema_history 표 설명의 sairo-split-grants-through)는 pending-split-schema 파일이 있으면 그 시작 버전과 같아야 하고,
 --   파일이 없으면 52 이상 적용된 최대 버전 미만이어야 한다. 하나라도 어긋나면 자동 재개는 거부되고 배포는 "no resumable V115 transition"으로 멈춘다.
 -- 재개 범위는 목표 버전 115~119로 닫혀 있다(deploy.sh db_split_can_resume_v115, 하한 파일 검사도 같은 범위). V120 이상을 배포할 때는 새 버전의 재개 가능 여부를
@@ -16,7 +17,7 @@
 --   1) flyway_schema_history에 success = false 행이 없는지, 실제 적용 최대 버전과 권한 적용 범위를 읽기 전용으로 확인한다.
 --   2) 마이그레이션 계정으로 split-apply.sh apply를 실행해 권한 적용 범위를 적용된 최대 버전까지 맞춘다.
 --   3) 해당 버전의 verify-vNNN.sql(예: verify-v118.sql, verify-v119.sql)이 모두 t인지 확인한다.
---   4) 같은 이미지 태그로 deploy.sh를 다시 실행한다. 비분리 흐름에서는 pending-split-schema를 만들지 않는다.
+--   4) deploy.sh를 다시 실행한다. pending-split-schema 파일이 남아 있으면 같은 이미지 태그로 실행해야 한다.
 --
 -- ==========================================================================
 -- 2. 고객 요약 델타 운영 특성 (compact-customer-summary.sql 보완)
@@ -33,7 +34,7 @@
 -- ==========================================================================
 -- 코드 대조: deploy/db-runtime/apply-v99.sql 13행이 application_mail_feedback·application_mail_suppression의 DELETE를 런타임 역할에서 회수한다.
 -- 정리는 V99가 만든 SECURITY DEFINER 함수 sairo_purge_application_mail_feedback()로 옮겨졌다(ApplicationMailFeedbackStore.purgeExpiredBatch).
--- V99 이전 코드는 ApplicationMailFeedbackStore.purge(Instant)에서 두 표를 직접 DELETE한다(배포본 64fcbd71과 호환 기준 d40b8bef 모두 동일, 코드 대조).
+-- V99 이전 코드는 ApplicationMailFeedbackStore.purge(Instant)에서 두 표를 직접 DELETE한다(배포본 64fcbd71과 compat-runtime-sha가 가리키는 호환 기준 커밋 모두 동일, 코드 대조. 호환 기준은 앱 코드가 배포본과 같고 db-runtime 안내 문구만 후보와 맞춘 것이다).
 -- 따라서 V99 적용 뒤에도 옛 슬롯이 살아 있는 동안 옛 정리 작업은 권한 오류로 실패해 정리가 늦어지고 로그가 늘 수 있다.
 -- 새 슬롯이 올라와 옛 슬롯이 내려가면 새 함수가 정리를 이어받는다. 옛 정리 작업이 실패해 다른 기능을 막는지는 확인하지 않았다.
 --
