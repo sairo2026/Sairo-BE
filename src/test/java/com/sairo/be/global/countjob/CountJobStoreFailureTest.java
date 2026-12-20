@@ -464,4 +464,57 @@ class CountJobStoreFailureTest {
     Thread.sleep(300);
     verify(store, never()).setInterval(anyLong(), any());
   }
+
+  private void failWith(RuntimeException failure, String expectedError) throws Exception {
+    var jobs = service(1, 0);
+    jobs.start(
+        principal,
+        CountJobKind.CUSTOMER,
+        "실패 조건",
+        (w, m, t) -> {
+          throw failure;
+        });
+    org.mockito.Mockito.verify(store, org.mockito.Mockito.timeout(5_000))
+        .finish(
+            anyString(),
+            eq(CountJobStatus.FAILED),
+            anyLong(),
+            any(),
+            any(),
+            eq(expectedError),
+            any());
+    awaitTrue(
+        () -> {
+          try {
+            verify(store).releaseLane(eq(CountJobKind.CUSTOMER), eq(7L), anyString());
+            return true;
+          } catch (AssertionError e) {
+            return false;
+          }
+        });
+    CountDownLatch next = new CountDownLatch(1);
+    jobs.start(
+        principal,
+        CountJobKind.CUSTOMER,
+        "실패 뒤 조건",
+        (w, m, t) -> {
+          next.countDown();
+          return 1;
+        });
+    assertThat(next.await(5, TimeUnit.SECONDS)).as("실패한 작업이 서버 허가를 돌려줘야 한다").isTrue();
+  }
+
+  @Test
+  void 문장_제한_시간_취소_57014는_COUNT_TIMEOUT으로_기록하고_허가와_자리를_돌려준다() throws Exception {
+    failWith(
+        new org.springframework.dao.QueryTimeoutException(
+            "취소됨",
+            new java.sql.SQLException("canceling statement due to statement timeout", "57014")),
+        "COUNT_TIMEOUT");
+  }
+
+  @Test
+  void 그_밖의_실패는_COUNT_FAILED로_기록하고_허가와_자리를_돌려준다() throws Exception {
+    failWith(new IllegalStateException("그 밖의 실패"), "COUNT_FAILED");
+  }
 }
