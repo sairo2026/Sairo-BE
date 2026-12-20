@@ -24,6 +24,7 @@ SELECT EXISTS (
 ) = 5 AND (
     SELECT count(*) = 2 FROM pg_catalog.pg_proc p
     WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef
+      AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
       AND ((p.proname = 'sairo_customer_summary_after_statement'
             AND position('pg_trigger_depth() > 1' IN p.prosrc) > 0)
         OR (p.proname = 'sairo_customer_summary_compact'

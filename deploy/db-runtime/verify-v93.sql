@@ -14,6 +14,8 @@ SELECT EXISTS (
             AND prior_notice.effective_at < current_notice.effective_at
     ) AND has_table_privilege('sairo_member_runtime', 'public.terms_catalog', 'SELECT')
       AND has_table_privilege('sairo_operator_runtime', 'public.terms_catalog', 'SELECT')
+      AND has_table_privilege('sairo_member_runtime', 'public.system_job_run', 'SELECT')
+      AND has_table_privilege('sairo_operator_runtime', 'public.system_job_run', 'SELECT')
       AND NOT has_any_column_privilege('sairo_member_runtime', 'public.terms_catalog', 'INSERT,UPDATE')
       AND NOT has_table_privilege('sairo_member_runtime', 'public.terms_catalog', 'DELETE,TRUNCATE')
       AND NOT has_table_privilege('public', 'public.terms_catalog', 'SELECT');
