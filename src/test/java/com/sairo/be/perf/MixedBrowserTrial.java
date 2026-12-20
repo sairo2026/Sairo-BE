@@ -153,6 +153,26 @@ final class MixedBrowserTrial {
             Map.entry("todayTaskTitle", todayTask),
             Map.entry("otherTaskTitle", nextTask),
             Map.entry("device", System.getenv("PERF_G10_DEVICE"))));
+    var propertyCounts =
+        jdbc.queryForMap(
+            """
+            SELECT coalesce((SELECT active_count FROM property_active_count WHERE office_id=?), -1)
+                     AS counter,
+                   (SELECT count(*) FROM property WHERE office_id=? AND deleted_at IS NULL) AS actual
+            """,
+            officeId,
+            officeId);
+    record(
+        "property-count-check.json",
+        Map.of(
+            "officeId",
+            officeId,
+            "counter",
+            propertyCounts.get("counter"),
+            "actual",
+            propertyCounts.get("actual"),
+            "rowsEach",
+            rowsEach));
     var ready = directory.resolve("ready.json");
     long deadline = System.nanoTime() + Duration.ofMinutes(12).toNanos();
     while (!Files.exists(ready) && System.nanoTime() < deadline) {
