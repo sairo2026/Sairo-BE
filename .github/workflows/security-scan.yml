@@ -147,6 +147,7 @@ jobs:
           name: trivy-dependency-report
           path: /tmp/trivy-jar.json
           if-no-files-found: warn
+          retention-days: 14
 
       - name: Scan repository for misconfiguration
         run: /tmp/trivy config --severity HIGH,CRITICAL --exit-code 1 .
@@ -203,3 +204,4 @@ jobs:
           name: trivy-image-report
           path: /tmp/trivy-image.json
           if-no-files-found: warn
+          retention-days: 14
