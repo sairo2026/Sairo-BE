@@ -280,7 +280,11 @@ if [[ "$seed_status" -ne 0 ]]; then
 fi
 seed_seconds=$(( $(date +%s) - seed_started_epoch ))
 stamp "기준 소스 시드 끝 ${seed_seconds}초"
-seed_rows="$(psql -X -Atq -d sairo -c "SELECT (SELECT count(*) FROM customer) || '|' || (SELECT count(*) FROM property) || '|' || (SELECT count(*) FROM customer_summary_delta)" 2>&1)"
+seed_delta_expr="'표 없음'"
+if [[ "$(psql -X -Atq -d sairo -c "SELECT to_regclass('public.customer_summary_delta') IS NOT NULL" 2>&1)" == t ]]; then
+  seed_delta_expr="(SELECT count(*) FROM customer_summary_delta)::text"
+fi
+seed_rows="$(psql -X -Atq -d sairo -c "SELECT (SELECT count(*) FROM customer) || '|' || (SELECT count(*) FROM property) || '|' || $seed_delta_expr" 2>&1)"
 stamp "시드 적재 처리량: 고객|매물|요약 변경분 행 수 $seed_rows, 소요 ${seed_seconds}초(고객+매물 합계 행/초는 위 행 수를 소요 초로 나눈 값)"
 printf 'seed_seconds|%s\nseed_rows|%s\n' "$seed_seconds" "$seed_rows" > "$PUBLISH/seed-throughput.txt"
 write_seed_counts() {
@@ -348,8 +352,25 @@ has_v116() {
     [[ -f "$HEAD_DIR/deploy/db-runtime/build-v116.sql" ]]
 }
 
+ensure_runtime_roles() {
+  psql -X -Atq -v ON_ERROR_STOP=1 -d postgres <<'SQL' || return 1
+DO $roles$
+DECLARE
+  role_name text;
+BEGIN
+  FOREACH role_name IN ARRAY ARRAY['sairo_member_runtime', 'sairo_operator_runtime'] LOOP
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = role_name) THEN
+      EXECUTE format('CREATE ROLE %I NOLOGIN', role_name);
+    END IF;
+  END LOOP;
+END
+$roles$;
+SQL
+}
+
 verify_staged_indexes() {
   local database="$1" version="$2" status
+  ensure_runtime_roles || return 1
   status="$(psql -X -Atq -v ON_ERROR_STOP=1 -d "$database" \
     -f "$HEAD_DIR/deploy/db-runtime/verify-v${version}.sql")" || return 1
   if [[ "$status" != t ]]; then
