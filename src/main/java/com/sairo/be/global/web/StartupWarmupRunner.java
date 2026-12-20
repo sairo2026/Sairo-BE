@@ -13,6 +13,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -55,6 +57,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
 
   private static final Logger log = LoggerFactory.getLogger(StartupWarmupRunner.class);
   static final long ABSENT_ID = -1L;
+  private static final String TODAY_PLACEHOLDER = "{today}";
+  private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
   private static final String CSRF_HEADER = "X-XSRF-TOKEN";
   private static final String CSRF_COOKIE = "XSRF-TOKEN";
   private static final int WORKERS = 2;
@@ -80,6 +84,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
           new Call("GET", "/api/customers", null),
           new Call("GET", "/api/customers?keyword=warmup%2012", null),
           new Call("GET", "/api/visit-coordinations", null),
+          new Call("GET", "/api/home/calendar?date=" + TODAY_PLACEHOLDER + "&visitLimit=25", null),
           new Call("POST", "/api/customers/slice", "{\"criteria\":{},\"page\":0,\"size\":25}"),
           new Call(
               "POST",
@@ -274,10 +279,17 @@ public class StartupWarmupRunner implements ApplicationRunner {
     return left < REQUEST_TIMEOUT.toNanos() ? Duration.ofNanos(left) : REQUEST_TIMEOUT;
   }
 
-  private static int call(
+  private int call(
       HttpClient client, int port, String cookie, String csrf, Call call, Duration timeout) {
     HttpRequest.Builder request =
-        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + call.path()))
+        HttpRequest.newBuilder(
+                URI.create(
+                    "http://127.0.0.1:"
+                        + port
+                        + call.path()
+                            .replace(
+                                TODAY_PLACEHOLDER,
+                                LocalDate.now(clock.withZone(SEOUL)).toString())))
             .timeout(timeout)
             .header("Cookie", cookie)
             .header(CSRF_HEADER, csrf);

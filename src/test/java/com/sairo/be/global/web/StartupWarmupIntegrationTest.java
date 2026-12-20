@@ -41,7 +41,7 @@ class StartupWarmupIntegrationTest {
     assertThat(result.lastStatuses())
         .as("경로별 마지막 상태 %s", StartupWarmupRunner.CALLS)
         .containsExactlyElementsOf(
-            List.of(200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 400, 404));
+            List.of(200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 400, 404));
     assertThat(result.healthWhileWarming()).as("예열 중 집계 health는 준비 전이라 트래픽을 받지 않는다").isEqualTo(503);
     assertThat(result.readinessWhileWarming()).isEqualTo(503);
     assertThat(
