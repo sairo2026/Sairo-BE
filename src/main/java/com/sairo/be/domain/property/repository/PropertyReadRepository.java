@@ -3,6 +3,7 @@ package com.sairo.be.domain.property.repository;
 import com.sairo.be.domain.property.entity.AreaType;
 import com.sairo.be.domain.property.entity.DealType;
 import com.sairo.be.domain.property.entity.RegistrationStage;
+import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.Seek;
@@ -238,6 +239,19 @@ public class PropertyReadRepository {
 
   public PropertyPage findKeywordPageBounded(
       long officeId, ListFilter filter, int limit, long offset, long probeLimit) {
+    if (filter.keyword() != null
+        && !filter.archived()
+        && filter.attributesUnfiltered()
+        && filter.sort() == null
+        && limit > 0
+        && offset >= 0
+        && offset <= KEYWORD_SLICE_PREFIX_LIMIT - limit) {
+      long total = countListBounded(officeId, filter, BoundedCount.MAX_LIMIT);
+      if (total > BoundedCount.MAX_LIMIT) {
+        return new PropertyPage(
+            findLeadingKeywordRows(officeId, filter.keyword(), limit, offset), total);
+      }
+    }
     return keywordPage(officeId, filter, limit, offset, probeLimit, false, null);
   }
 
