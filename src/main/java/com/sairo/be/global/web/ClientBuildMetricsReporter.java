@@ -9,6 +9,8 @@ import java.util.Comparator;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.stereotype.Component;
@@ -25,14 +27,32 @@ public class ClientBuildMetricsReporter {
   private static final Logger log = LoggerFactory.getLogger(ClientBuildMetricsReporter.class);
   private static final String COUNT_JOB_METER = "sairo_count_job_finished";
 
-  private static final Duration PERIOD = Duration.ofSeconds(60);
+  private static final Duration DEFAULT_PERIOD = Duration.ofSeconds(60);
 
   private final MeterRegistry registry;
+  private final String slot;
+  private final Duration period;
   private final ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
   private String last = "";
 
-  public ClientBuildMetricsReporter(MeterRegistry registry) {
+  @Autowired
+  public ClientBuildMetricsReporter(
+      MeterRegistry registry, @Value("${sairo.db.runtime-mode:LEGACY}") String runtimeMode) {
+    this(registry, runtimeMode, DEFAULT_PERIOD);
+  }
+
+  ClientBuildMetricsReporter(MeterRegistry registry, String runtimeMode, Duration period) {
     this.registry = registry;
+    this.slot = slotOf(runtimeMode);
+    this.period = period;
+  }
+
+  private static String slotOf(String runtimeMode) {
+    String mode = runtimeMode == null ? "" : runtimeMode.strip().toUpperCase(java.util.Locale.ROOT);
+    return switch (mode) {
+      case "MEMBER", "OPERATOR", "LEGACY" -> mode;
+      default -> "OTHER";
+    };
   }
 
   String snapshot() {
@@ -55,7 +75,7 @@ public class ClientBuildMetricsReporter {
                         + "="
                         + (long) counter.count())
             .collect(Collectors.joining(","));
-    return "builds[" + builds + "] countJobs[" + jobs + "]";
+    return "slot[" + slot + "] builds[" + builds + "] countJobs[" + jobs + "]";
   }
 
   @PostConstruct
@@ -65,7 +85,15 @@ public class ClientBuildMetricsReporter {
     scheduler.setErrorHandler(
         e -> log.warn("클라이언트 빌드 지표 기록 실패 유형={}", e.getClass().getSimpleName()));
     scheduler.initialize();
-    scheduler.scheduleWithFixedDelay(this::report, java.time.Instant.now().plus(PERIOD), PERIOD);
+    scheduler.scheduleWithFixedDelay(this::report, java.time.Instant.now().plus(period), period);
+  }
+
+  boolean started() {
+    try {
+      return !scheduler.getScheduledExecutor().isShutdown();
+    } catch (IllegalStateException notInitialized) {
+      return false;
+    }
   }
 
   @PreDestroy

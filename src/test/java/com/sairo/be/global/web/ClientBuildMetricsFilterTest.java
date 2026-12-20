@@ -104,19 +104,19 @@ class ClientBuildMetricsFilterTest {
 
   @Test
   void 보고기는_값이_바뀐_경우의_요약_문장을_만든다() throws Exception {
-    var reporter = new ClientBuildMetricsReporter(registry);
+    var reporter = new ClientBuildMetricsReporter(registry, "MEMBER");
     call("/api/customers", "0a1b2c3d");
     call("/api/customers", "warmup");
     registry
         .counter("sairo_count_job_finished", "kind", "customer", "status", "SUCCEEDED")
         .increment();
     assertThat(reporter.snapshot())
-        .isEqualTo("builds[0a1b2c3d=1,warmup=1] countJobs[customer/SUCCEEDED=1]");
+        .isEqualTo("slot[MEMBER] builds[0a1b2c3d=1,warmup=1] countJobs[customer/SUCCEEDED=1]");
   }
 
   @Test
   void 보고기는_예약_주석_없이_자체_스케줄러를_시작하고_멈출_수_있다() throws Exception {
-    var reporter = new ClientBuildMetricsReporter(registry);
+    var reporter = new ClientBuildMetricsReporter(registry, "MEMBER");
     reporter.start();
     reporter.report();
     reporter.report();
@@ -129,5 +129,80 @@ class ClientBuildMetricsFilterTest {
                             org.springframework.scheduling.annotation.Scheduled.class)))
         .as("API 슬롯은 배치가 꺼져 예약 주석이 동작하지 않는다")
         .isFalse();
+  }
+
+  private static ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>
+      capture() {
+    var appender =
+        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    appender.start();
+    ((ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(ClientBuildMetricsReporter.class))
+        .addAppender(appender);
+    return appender;
+  }
+
+  private static void release(
+      ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender) {
+    ((ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(ClientBuildMetricsReporter.class))
+        .detachAppender(appender);
+  }
+
+  @Test
+  void 짧은_주기로_돌리면_값이_바뀔_때만_슬롯_역할이_든_한_줄을_내고_멈춘_뒤에는_내지_않는다() throws Exception {
+    var appender = capture();
+    var reporter =
+        new ClientBuildMetricsReporter(registry, "OPERATOR", java.time.Duration.ofMillis(100));
+    try {
+      call("/api/customers", "0a1b2c3d");
+      reporter.start();
+      org.awaitility.Awaitility.await()
+          .atMost(java.time.Duration.ofSeconds(5))
+          .until(() -> appender.list.size() >= 1);
+      Thread.sleep(500);
+      assertThat(appender.list).as("값이 그대로면 다시 내지 않는다").hasSize(1);
+      assertThat(appender.list.get(0).getFormattedMessage())
+          .contains("slot[OPERATOR]", "0a1b2c3d=1");
+
+      call("/api/customers", "0a1b2c3d");
+      org.awaitility.Awaitility.await()
+          .atMost(java.time.Duration.ofSeconds(5))
+          .until(() -> appender.list.size() >= 2);
+      assertThat(appender.list.get(1).getFormattedMessage()).contains("0a1b2c3d=2");
+
+      reporter.stop();
+      int afterStop = appender.list.size();
+      call("/api/customers", "0a1b2c3d");
+      Thread.sleep(600);
+      assertThat(appender.list).as("멈춘 뒤에는 다시 내지 않는다").hasSize(afterStop);
+    } finally {
+      reporter.stop();
+      release(appender);
+    }
+  }
+
+  @Test
+  void 슬롯_역할은_알려진_값만_싣고_모르는_값은_OTHER로_가린다() {
+    assertThat(new ClientBuildMetricsReporter(registry, " member ").snapshot())
+        .startsWith("slot[MEMBER]");
+    assertThat(new ClientBuildMetricsReporter(registry, "x@y.z").snapshot())
+        .startsWith("slot[OTHER]");
+    assertThat(new ClientBuildMetricsReporter(registry, null).snapshot()).startsWith("slot[OTHER]");
+  }
+
+  @Test
+  void 배치가_꺼진_설정에서도_보고기가_만들어지고_시작되며_종료하면_멈춘다() {
+    new org.springframework.boot.test.context.runner.ApplicationContextRunner()
+        .withPropertyValues("sairo.batch.enabled=false", "sairo.db.runtime-mode=MEMBER")
+        .withBean(io.micrometer.core.instrument.MeterRegistry.class, () -> registry)
+        .withUserConfiguration(ClientBuildMetricsReporter.class)
+        .run(
+            context -> {
+              var reporter = context.getBean(ClientBuildMetricsReporter.class);
+              assertThat(reporter.started()).isTrue();
+              context.getSourceApplicationContext().close();
+              assertThat(reporter.started()).isFalse();
+            });
   }
 }
