@@ -86,23 +86,51 @@ class CustomerKeywordPrefixStageIntegrationTest extends CustomerIntegrationTestB
         manager);
   }
 
+  private static final String VISIBLE_MATCH =
+      " FROM customer c WHERE c.office_id = ? AND c.deleted_at IS NULL"
+          + " AND NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id)"
+          + " AND (lower(c.name) LIKE ? OR EXISTS (SELECT 1 FROM customer_merge_log l"
+          + " JOIN customer m ON m.id = l.merged_customer_id"
+          + " WHERE l.primary_customer_id = c.id AND lower(m.name) LIKE ?))";
+
+  private List<Long> groundTruthIds(long office, String keyword, int size, long offset) {
+    String pattern = "%" + keyword.toLowerCase() + "%";
+    return jdbcTemplate.queryForList(
+        "SELECT c.id" + VISIBLE_MATCH + " ORDER BY c.updated_at DESC, c.id DESC LIMIT ? OFFSET ?",
+        Long.class,
+        office,
+        pattern,
+        pattern,
+        size,
+        offset);
+  }
+
+  private long groundTruthTotal(long office, String keyword) {
+    String pattern = "%" + keyword.toLowerCase() + "%";
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*)" + VISIBLE_MATCH, Long.class, office, pattern, pattern);
+  }
+
   private void verify(int topMatches, int[][] windows) {
     long office = office(topMatches);
     var repository = new CustomerReadRepository(jdbcClient);
     for (String keyword : KEYWORDS) {
+      long total = groundTruthTotal(office, keyword);
+      assertThat(total).as("총건수가 상한 안이어야 정확 건수를 비교할 수 있다").isBetween(2_001L, 10_000L);
       for (String role : ROLES) {
         var filter = new CustomerReadRepository.ListFilter(keyword, role, false, null);
         for (int[] window : windows) {
           int size = window[0];
           long offset = window[1];
-          var exact = repository.findKeywordPage(office, filter, size, offset);
           var bounded = repository.findKeywordPageBounded(office, filter, size, offset);
           assertThat(ids(bounded.rows()))
               .as(
                   "top=%d keyword=%s role=%s size=%d offset=%d",
                   topMatches, keyword, role, size, offset)
-              .isEqualTo(ids(exact.rows()));
-          assertThat(bounded.total()).isEqualTo(exact.total());
+              .isEqualTo(groundTruthIds(office, keyword, size, offset));
+          assertThat(bounded.total())
+              .as("top=%d keyword=%s role=%s total", topMatches, keyword, role)
+              .isEqualTo(total);
         }
       }
     }
