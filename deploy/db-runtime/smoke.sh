@@ -818,6 +818,28 @@ if [[ "$v119_installed" == 1 ]]; then
     migrator -c "DROP INDEX public.ix_customer_office_created_active"
     migrator < "$workdir/build-v119.sql"
     [[ $(migrator < "$workdir/verify-v119.sql") == t ]]
+    migrator -c "SELECT public.sairo_customer_summary_compact(true)" >/dev/null
+    migrator -c "INSERT INTO public.customer (office_id, name, phone, managing_membership_id,
+        data_source, data_purpose, retention_until)
+        SELECT office_id, 'summary compact probe ' || n, '010', managing_membership_id,
+            'boundary', 'boundary', current_date + 30
+        FROM public.customer, generate_series(1, 1500) AS n
+        WHERE id = (SELECT min(id) FROM public.customer WHERE deleted_at IS NULL)" >/dev/null
+    [[ $(migrator -c "SELECT count(*) > 0 FROM public.customer_summary_delta") == t ]]
+    [[ $(migrator < "$workdir/compact-customer-summary.sql" | tail -1) == t ]]
+    [[ $(migrator < "$workdir/verify-v118.sql") == t ]]
+    migrator < "$workdir/rollback-v119.sql"
+    [[ $(migrator < "$workdir/verify-v119.sql") == f ]]
+    [[ $(migrator < "$workdir/verify-v118.sql") == t ]]
+    [[ $(migrator -c "SELECT count(*) = 0 FROM pg_catalog.pg_class WHERE relname IN (
+        'ix_customer_office_created_active', 'ix_customer_office_created_archived',
+        'ix_property_office_created_active', 'ix_property_office_created_archived',
+        'ix_customer_office_updated_cover')") == t ]]
+    { echo 'BEGIN;'; echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+      cat "$v119_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/build-v119.sql"
+    [[ $(migrator < "$workdir/verify-v119.sql") == t ]]
+    echo "ROLLBACK_PASS V119 되돌리기 SQL이 색인 5개를 지우고 V118 합산 함수를 복원한 뒤 다시 적용됩니다"
     echo "ROLLBACK_PASS V119 실패 원복, 무효 색인 정리, 정의가 다른 유효 색인 거부 및 동시 색인 재구성이 통과했습니다"
 fi
 
