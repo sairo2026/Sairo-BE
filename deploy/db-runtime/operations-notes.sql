@@ -41,9 +41,8 @@
 --     만드는 동안 해당 표의 쓰기를 막는다. 큰 표에서는 CONCURRENTLY와 별도 실행 창구가 필요하다.
 --   - V105: customer_merge_log에 열과 외래키를 더하고 VALIDATE CONSTRAINT를 한 트랜잭션에서 수행한다. V107도 같은 표에 외래키를 더한다.
 --   - V113: property_exact_search_row를 SHARE ROW EXCLUSIVE로 잠근 채 카운터를 채운다.
---   - V115: customer, customer_merge_log를 SHARE ROW EXCLUSIVE로 잠근 채 시작한다. 지연 설정(sairo.defer_customer_phone_pair_backfill)이
---     'on'이면 색인 생성을 건너뛰는 V101·V107과 달리 V115는 그 설정 없이는 잠금을 쥔 채 진행한다.
---   - V101·V107의 색인 생성은 지연 설정이 'on'이 아니면 같은 트랜잭션 안에서 만든다.
+--   - V115: customer, customer_merge_log를 SHARE ROW EXCLUSIVE로 잠근 채 시작하고, 색인 두 개를 지연 설정 확인 없이 같은 마이그레이션에서 만든다.
+--   - V101·V107: 지연 설정(sairo.defer_customer_phone_pair_backfill)이 'on'이면 색인 생성을 건너뛰고, 아니면 같은 트랜잭션 안에서 만든다.
 --   - 설계 불일치: 매물 활성 건수(V113)는 사무소당 단일 카운터 행(행 잠금 직렬화), 고객 요약(V118)은 델타 행 방식이다.
 --     로컬 측정에서 같은 사무소 단건 INSERT 8연결 처리량이 카운터 때문에 41% 낮았다(동기 커밋 pgbench, 로컬 한 대, 운영 값 아님).
 --     실제 반입은 행별 트랜잭션이라 장기 점유는 없으나, 1,000만 건 설계에서는 두 방식을 하나로 맞출지 판단해야 한다.
