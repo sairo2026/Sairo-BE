@@ -15,6 +15,28 @@ cp .github/scripts/gradle-harness-mirror.init.gradle "$HOME/.gradle/init.d/gradl
 
 mirror_used=false
 mirror_stopped=false
+budget="${PREPARE_BUDGET_SECONDS:-1200}"
+started_at="$(date +%s)"
+
+remaining_seconds() {
+  echo $(( budget - ($(date +%s) - started_at) ))
+}
+
+fail_prepare_timeout() {
+  {
+    printf '의존성 준비가 총 시간 상한 %s초를 넘어 환경 실패로 종료했습니다.\n' "$budget"
+    printf '시각: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf '미러 사용: %s\n' "$mirror_used"
+  } > "$publish/prepare-timeout.txt"
+  printf 'ENV_FAILURE_PREPARE_TIMEOUT budget=%s mirror_used=%s (측정 전 외부 저장소 지연, 제품·하네스 결함 아님)\n' "$budget" "$mirror_used"
+  tail -n 20 "$work/gradle-prepare-last.log" 2>/dev/null || true
+  exit 1
+}
+
+registry_failure() {
+  grep -Eq "Received status code 429|Too Many Requests|was not found in any of the following sources|Could not (GET|HEAD|resolve)" \
+    "$work/gradle-prepare-last.log" "$work/gradle-prepare-last.out" 2>/dev/null
+}
 
 use_mirror() {
   if [[ "$mirror_used" == true ]]; then
@@ -29,8 +51,9 @@ use_mirror() {
     printf '정식 저장소가 HTTP 429를 돌려줘 시험 하네스에서만 공용 Maven Central 미러를 앞에 두었다.\n'
     printf '미러: https://maven-central.storage-download.googleapis.com/maven2/ (계정·키 없음, 읽기 전용)\n'
     printf '시각: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    printf '429 근거 로그 꼬리:\n'
-    grep -E "Received status code 429|Too Many Requests" "$work/gradle-prepare-last.log" | head -5
+    printf '정식 저장소 실패 근거 로그 꼬리:\n'
+    grep -hE "Received status code 429|Too Many Requests|was not found in any of the following sources|Could not (GET|HEAD|resolve)" \
+      "$work/gradle-prepare-last.log" "$work/gradle-prepare-last.out" 2>/dev/null | head -5
   } > "$publish/gradle-mirror-used.txt"
   printf '정식 저장소가 429를 돌려줘 이후 시도부터 공용 Maven Central 미러를 앞에 둡니다.\n'
 }
@@ -60,9 +83,13 @@ record_mirror_downloads() {
 for task in "${tasks[@]}"; do
   resolved=false
   for attempt in 1 2 3 4 5 6; do
+    left="$(remaining_seconds)"
+    if (( left <= 0 )); then
+      fail_prepare_timeout
+    fi
     if [[ "$mirror_used" == true ]]; then
       # shellcheck disable=SC2086
-      if bash deploy/scripts/run-ci-gradle.sh $task --no-daemon --info >"$work/gradle-prepare-last.out" 2>"$work/gradle-prepare-last.log"; then
+      if timeout --kill-after=30 "$left" bash deploy/scripts/run-ci-gradle.sh $task --no-daemon --info >"$work/gradle-prepare-last.out" 2>"$work/gradle-prepare-last.log"; then
         resolved=true
         record_mirror_downloads "$work/gradle-prepare-last.out"
         break
@@ -75,11 +102,11 @@ for task in "${tasks[@]}"; do
       fi
     else
       # shellcheck disable=SC2086
-      if bash deploy/scripts/run-ci-gradle.sh $task --no-daemon >/dev/null 2>"$work/gradle-prepare-last.log"; then
+      if timeout --kill-after=30 "$left" bash deploy/scripts/run-ci-gradle.sh $task --no-daemon >"$work/gradle-prepare-last.out" 2>"$work/gradle-prepare-last.log"; then
         resolved=true
         break
       fi
-      if grep -Eq "Received status code 429|Too Many Requests" "$work/gradle-prepare-last.log"; then
+      if registry_failure; then
         use_mirror
         continue
       fi
@@ -88,6 +115,10 @@ for task in "${tasks[@]}"; do
       break
     fi
     wait_seconds=$(( ${delays[$((attempt - 1))]} + RANDOM % 21 ))
+    left="$(remaining_seconds)"
+    if (( wait_seconds > left )); then
+      wait_seconds=$(( left > 0 ? left : 0 ))
+    fi
     printf '의존성 준비 "%s" %s번째 시도가 실패했습니다. %s초 뒤 다시 시도합니다.\n' "$task" "$attempt" "$wait_seconds"
     sleep "$wait_seconds"
   done
