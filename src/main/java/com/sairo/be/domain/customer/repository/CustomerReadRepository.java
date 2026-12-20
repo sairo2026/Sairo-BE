@@ -450,9 +450,7 @@ public class CustomerReadRepository {
     String prefix = otherRole(filter) ? OTHER_ROLE_CLOSURE + ", " : "WITH RECURSIVE ";
     String sql =
         digitPairClosure(filter, params, prefix)
-            + "SELECT LEAST("
-            + digitPairCountSql(filter, params, limit + 1)
-            + ", :countProbe)";
+            + cappedSum(digitPairCountParts(filter, params, limit + 1));
     Long count =
         KeywordPageProbe.withoutSeqScan(
             jdbcClient, () -> jdbcClient.sql(sql).params(params).query(Long.class).single());
@@ -971,28 +969,52 @@ public class CustomerReadRepository {
   }
 
   private String digitPairCountSql(ListFilter filter, Map<String, Object> params, Long cap) {
-    String rootDirectMatch = directKeyword(filter, params, "c", false);
-    String role = roleOf(filter);
-    return directDigitPairCountSql(filter, role, cap)
-        + """
-            + (SELECT count(*) FROM (%s) roots
-               CROSS JOIN LATERAL (
-                 SELECT 1 FROM customer c
-                 WHERE c.id = roots.node AND c.office_id = :officeId AND c.deleted_at IS NULL
-                   AND (%s) IS NOT TRUE%s
-                 OFFSET 0
-               ) matching_root)
-            """
-            .formatted(mergedMemberRoots(filter, params), rootDirectMatch, role);
+    return String.join(" + ", digitPairCountParts(filter, params, cap));
   }
 
-  private String directDigitPairCountSql(ListFilter filter, String role, Long cap) {
+  // 앞 항이 이미 상한 이상이면 뒤 항은 실행하지 않도록 항마다 따로 센다. 합이 상한을 넘는지만 중요하다.
+  private static String cappedSum(List<String> parts) {
+    StringBuilder from = new StringBuilder("(SELECT " + parts.get(0) + " AS n) p0");
+    StringBuilder sum = new StringBuilder("p0.n");
+    for (int i = 1; i < parts.size(); i++) {
+      from.append(", LATERAL (SELECT CASE WHEN ")
+          .append(sum)
+          .append(" >= :countProbe THEN 0 ELSE ")
+          .append(parts.get(i))
+          .append(" END AS n) p")
+          .append(i);
+      sum.append(" + p").append(i).append(".n");
+    }
+    return "SELECT LEAST(" + sum + ", :countProbe) FROM " + from;
+  }
+
+  private List<String> digitPairCountParts(
+      ListFilter filter, Map<String, Object> params, Long cap) {
+    String rootDirectMatch = directKeyword(filter, params, "c", false);
+    String role = roleOf(filter);
+    List<String> parts = new ArrayList<>(directDigitPairCountParts(filter, role, cap));
+    parts.add(
+        """
+        (SELECT count(*) FROM (%s) roots
+           CROSS JOIN LATERAL (
+             SELECT 1 FROM customer c
+             WHERE c.id = roots.node AND c.office_id = :officeId AND c.deleted_at IS NULL
+               AND (%s) IS NOT TRUE%s
+             OFFSET 0
+           ) matching_root)
+        """
+            .formatted(mergedMemberRoots(filter, params), rootDirectMatch, role));
+    return parts;
+  }
+
+  private List<String> directDigitPairCountParts(ListFilter filter, String role, Long cap) {
     String capLimit = cap == null ? "" : " LIMIT " + cap;
     if (otherRole(filter) && digitPairIsAdjacent(filter)) {
       String other = "SELECT 1 FROM customer c" + indexedOtherDigitPairWhere(filter, role);
-      return cap == null
-          ? "(SELECT count(*) FROM customer c" + indexedOtherDigitPairWhere(filter, role) + ")"
-          : "(SELECT count(*) FROM (" + other + capLimit + ") capped_other)";
+      return List.of(
+          cap == null
+              ? "(SELECT count(*) FROM customer c" + indexedOtherDigitPairWhere(filter, role) + ")"
+              : "(SELECT count(*) FROM (" + other + capLimit + ") capped_other)");
     }
     String phoneScope =
         otherRole(filter)
@@ -1033,7 +1055,7 @@ public class CustomerReadRepository {
               """
                 .formatted(phoneScope, role, capLimit);
     // 전화 조각으로 이미 센 고객을 원문 일치에서 뺀다.
-    return "(" + pairs + ") + (" + countText + ")";
+    return List.of("(" + pairs + ")", "(" + countText + ")");
   }
 
   private String indexedOtherDigitPairWhere(ListFilter filter, String role) {
