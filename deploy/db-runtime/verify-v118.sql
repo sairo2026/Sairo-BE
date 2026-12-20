@@ -32,6 +32,7 @@ SELECT EXISTS (
 ) AND (
     SELECT count(*) = 3 FROM pg_catalog.pg_proc p
     WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef
+      AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
       AND p.proname IN ('sairo_customer_summary_sync', 'sairo_customer_summary_compact',
                         'sairo_customer_summary_after_statement')
       AND NOT has_function_privilege('sairo_member_runtime', p.oid, 'EXECUTE')
