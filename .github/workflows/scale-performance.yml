@@ -399,6 +399,20 @@ jobs:
         with:
           node-version: "24"
 
+      - name: Apply optional preview slot override
+        env:
+          B5_OPTIONS: ${{ inputs.b5_options }}
+        run: |
+          for token in $B5_OPTIONS; do
+            if [[ "$token" =~ ^preview_slots=([1-9])$ ]]; then
+              slots="${BASH_REMATCH[1]}"
+              snapshots=$(( slots > 4 ? slots : 4 ))
+              echo "SAIRO_MIGRATION_PREVIEW_SLOTS=$slots" >> "$GITHUB_ENV"
+              echo "SAIRO_MIGRATION_PREVIEW_SNAPSHOTS=$snapshots" >> "$GITHUB_ENV"
+              echo "미리보기 계산 슬롯 시험 값 slots=$slots snapshots=$snapshots"
+            fi
+          done
+
       - name: Measure trials
         run: |
           if [[ -n "$G10_PROFILE" ]]; then
