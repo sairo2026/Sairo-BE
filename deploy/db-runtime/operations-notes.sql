@@ -5,9 +5,13 @@
 -- 1. 분리 배포가 V117~V119 적용 뒤 중간에 멈췄을 때 (deploy.sh 재개 경로)
 -- ==========================================================================
 -- 코드 대조: deploy/deploy.sh db_split_can_resume_v115(목표 버전 115~119 허용), pending-split-schema 기록은 SPLIT_FLOW=split일 때만.
--- 자동 재개 조건: 같은 이미지 태그로 다시 배포하고, 런타임 스키마 하한 파일과 pending-split-schema 기록이 서로 맞으며,
---   flyway_schema_history에 실패 행이 없고 split 권한 적용 범위(flyway_schema_history 표 설명의 sairo-split-grants-through)가
---   시작 버전과 같아야 한다. 하나라도 어긋나면 자동 재개는 거부되고 배포는 "no resumable V115 transition"으로 멈춘다.
+-- 자동 재개 조건: 같은 이미지 태그로 다시 배포하고, 런타임 스키마 하한 파일(115~119)이 목표 이하이며, flyway_schema_history에 실패 행이 없어야 한다.
+--   권한 적용 범위(flyway_schema_history 표 설명의 sairo-split-grants-through)는 pending-split-schema 파일이 있으면 그 시작 버전과 같아야 하고,
+--   파일이 없으면 52 이상 적용된 최대 버전 미만이어야 한다. 하나라도 어긋나면 자동 재개는 거부되고 배포는 "no resumable V115 transition"으로 멈춘다.
+-- 재개 범위는 목표 버전 115~119로 닫혀 있다(deploy.sh db_split_can_resume_v115, 하한 파일 검사도 같은 범위). V120 이상을 배포할 때는 새 버전의 재개 가능 여부를
+--   검토한 뒤 이 범위를 넓혀야 한다. 넓히지 않으면 V120 이상 배포가 중간에 멈췄을 때 자동 재개가 항상 거부된다(시험 test_v120_target_is_not_resumable...로 고정).
+-- 비분리 흐름에서는 pending-split-schema를 만들지 않는다. 비분리 흐름의 115 이상 배포는 prepare_runtime_schema_transition에서
+--   "requires separated database roles"로 먼저 거부되므로 이 파일 자체가 분리 흐름 전용이다.
 -- 수동 복구 순서(코드 근거 기반 절차이며 운영에서 시험된 적은 없다):
 --   1) flyway_schema_history에 success = false 행이 없는지, 실제 적용 최대 버전과 권한 적용 범위를 읽기 전용으로 확인한다.
 --   2) 마이그레이션 계정으로 split-apply.sh apply를 실행해 권한 적용 범위를 적용된 최대 버전까지 맞춘다.
@@ -29,7 +33,7 @@
 -- ==========================================================================
 -- 코드 대조: deploy/db-runtime/apply-v99.sql 13행이 application_mail_feedback·application_mail_suppression의 DELETE를 런타임 역할에서 회수한다.
 -- 정리는 V99가 만든 SECURITY DEFINER 함수 sairo_purge_application_mail_feedback()로 옮겨졌다(ApplicationMailFeedbackStore.purgeExpiredBatch).
--- V99 이전 코드는 ApplicationMailFeedbackStore.purge(Instant)에서 두 표를 직접 DELETE한다(커밋 2f069e05 기준).
+-- V99 이전 코드는 ApplicationMailFeedbackStore.purge(Instant)에서 두 표를 직접 DELETE한다(배포본 64fcbd71과 호환 기준 d40b8bef 모두 동일, 코드 대조).
 -- 따라서 V99 적용 뒤에도 옛 슬롯이 살아 있는 동안 옛 정리 작업은 권한 오류로 실패해 정리가 늦어지고 로그가 늘 수 있다.
 -- 새 슬롯이 올라와 옛 슬롯이 내려가면 새 함수가 정리를 이어받는다. 옛 정리 작업이 실패해 다른 기능을 막는지는 확인하지 않았다.
 --
@@ -46,3 +50,9 @@
 --   - 설계 불일치: 매물 활성 건수(V113)는 사무소당 단일 카운터 행(행 잠금 직렬화), 고객 요약(V118)은 델타 행 방식이다.
 --     로컬 측정에서 같은 사무소 단건 INSERT 8연결 처리량이 카운터 때문에 41% 낮았다(동기 커밋 pgbench, 로컬 한 대, 운영 값 아님).
 --     실제 반입은 행별 트랜잭션이라 장기 점유는 없으나, 1,000만 건 설계에서는 두 방식을 하나로 맞출지 판단해야 한다.
+--
+-- ==========================================================================
+-- 5. 브랜치 보존
+-- ==========================================================================
+-- compat-runtime-sha가 가리키는 구 운영 앱 호환 런타임 커밋은 원격 브랜치 rollback/v119-staged-64fc-20261220에 있다.
+-- runtime-compat 검사가 그 커밋을 내려받으므로 후보가 이 파일을 쓰는 동안 그 브랜치를 삭제하거나 되돌리지 않는다.
