@@ -155,15 +155,28 @@ public class CustomerReadRepository {
       return digitPairClosure(filter, params, closure + ", ");
     }
     boolean indexPhoneSearch = digits.length() >= 3;
+    if (smallOffice(params)) {
+      return closure
+          + ", member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN"
+          + " customer m ON m.id = l.merged_customer_id WHERE l.office_id = :officeId AND"
+          + " l.merged_office_id = :officeId"
+          // 역할 있는 시작 멤버의 대표는 이미 merged_role_roots가 OTHER에서 제외한다.
+          + (otherRole(filter) ? " AND NOT l.merged_role_relation" : "")
+          + " AND ("
+          + directKeyword(filter, params, "m", indexPhoneSearch)
+          + ") UNION SELECT l.primary_customer_id FROM member_up u JOIN"
+          + " customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId) ";
+    }
+    // 큰 사무소는 병합 멤버를 하나씩 고객 기본키로 읽지 않고 키워드 일치 고객을 색인으로 한 번만 모은 뒤 병합 로그와 맞춘다.
     return closure
-        + ", member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l JOIN"
-        + " customer m ON m.id = l.merged_customer_id WHERE l.office_id = :officeId AND"
-        + " l.merged_office_id = :officeId"
-        // 역할 있는 시작 멤버의 대표는 이미 merged_role_roots가 OTHER에서 제외한다.
-        + (otherRole(filter) ? " AND NOT l.merged_role_relation" : "")
-        + " AND ("
+        + ", keyword_members AS MATERIALIZED (SELECT m.id FROM customer m WHERE m.office_id ="
+        + " :officeId AND ("
         + directKeyword(filter, params, "m", indexPhoneSearch)
-        + ") UNION SELECT l.primary_customer_id FROM member_up u JOIN"
+        + ")), member_up(node) AS (SELECT l.primary_customer_id FROM keyword_members k JOIN"
+        + " customer_merge_log l ON l.merged_customer_id = k.id WHERE l.office_id = :officeId"
+        + " AND l.merged_office_id = :officeId"
+        + (otherRole(filter) ? " AND NOT l.merged_role_relation" : "")
+        + " UNION SELECT l.primary_customer_id FROM member_up u JOIN"
         + " customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId) ";
   }
 
