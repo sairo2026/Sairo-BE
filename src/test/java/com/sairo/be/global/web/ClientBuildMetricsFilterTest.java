@@ -113,4 +113,21 @@ class ClientBuildMetricsFilterTest {
     assertThat(reporter.snapshot())
         .isEqualTo("builds[0a1b2c3d=1,warmup=1] countJobs[customer/SUCCEEDED=1]");
   }
+
+  @Test
+  void 보고기는_예약_주석_없이_자체_스케줄러를_시작하고_멈출_수_있다() throws Exception {
+    var reporter = new ClientBuildMetricsReporter(registry);
+    reporter.start();
+    reporter.report();
+    reporter.report();
+    reporter.stop();
+    assertThat(
+            java.util.Arrays.stream(ClientBuildMetricsReporter.class.getDeclaredMethods())
+                .anyMatch(
+                    m ->
+                        m.isAnnotationPresent(
+                            org.springframework.scheduling.annotation.Scheduled.class)))
+        .as("API 슬롯은 배치가 꺼져 예약 주석이 동작하지 않는다")
+        .isFalse();
+  }
 }
