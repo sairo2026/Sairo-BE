@@ -12,13 +12,14 @@ INSERT INTO office (name, entity_type, registration_authority, real_estate_licen
     business_registration_number, representative_name, representative_phone, address)
 SELECT '성능시험 사무소 ' || g, 'INDIVIDUAL', '가상구청', 'PERF-' || lpad(g::text, 6, '0'),
     lpad((9000000000 + g)::text, 10, '0'), '가상대표', '000-0000-0000', '가상시 가상구 가상로 ' || g
-FROM generate_series(1, 1 + @@MID_OFFICES@@) g
+FROM generate_series(1, 1 + @@MID_OFFICES@@ + @@GENERAL_OFFICES@@) g
 ORDER BY g;
 
 INSERT INTO perf_seed_office (office_id, kind, n_props, n_cust)
-SELECT o.id, CASE WHEN o.rn = 1 THEN 'LARGE' ELSE 'MID' END,
-    CASE WHEN o.rn = 1 THEN @@LARGE_PROPERTIES@@ ELSE @@MID_PROPERTIES@@ END,
-    CASE WHEN o.rn = 1 THEN @@LARGE_CUSTOMERS@@ ELSE @@MID_CUSTOMERS@@ END
+SELECT o.id,
+    CASE WHEN o.rn = 1 THEN 'LARGE' WHEN o.rn > 1 + @@MID_OFFICES@@ THEN 'GENERAL' ELSE 'MID' END,
+    CASE WHEN o.rn = 1 THEN @@LARGE_PROPERTIES@@ WHEN o.rn > 1 + @@MID_OFFICES@@ THEN 1000 ELSE @@MID_PROPERTIES@@ END,
+    CASE WHEN o.rn = 1 THEN @@LARGE_CUSTOMERS@@ WHEN o.rn > 1 + @@MID_OFFICES@@ THEN 1000 ELSE @@MID_CUSTOMERS@@ END
 FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM office
       WHERE real_estate_license_number LIKE 'PERF-%') o;
 
@@ -94,14 +95,28 @@ UPDATE perf_seed_office s SET first_property_id =
 INSERT INTO property_owner_occupant (office_id, property_id, customer_id, role, start_date,
     confirmed_at)
 SELECT s.office_id, s.first_property_id + g - 1,
-    s.first_customer_id + ((g * 13) % s.n_cust), 'OWNER', current_date - 365 - (g % 365),
+    s.first_customer_id + assigned.customer_no - 1, 'OWNER', current_date - 365 - (g % 365),
     CASE WHEN g % 3 = 0 THEN now() END
-FROM perf_seed_office s CROSS JOIN LATERAL generate_series(1, s.n_props) g;
+FROM perf_seed_office s CROSS JOIN LATERAL generate_series(1, s.n_props) g
+CROSS JOIN LATERAL (SELECT (g * 13) % s.n_cust + 1 AS candidate) raw
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN @@GENERAL_OFFICES@@ = 1 AND raw.candidate = 19998
+             THEN ((raw.candidate + 1) % s.n_cust) + 1
+             WHEN @@GENERAL_OFFICES@@ = 1 AND (raw.candidate % 11 = 0 OR raw.candidate = 19999)
+             THEN (raw.candidate % s.n_cust) + 1 ELSE raw.candidate END AS customer_no
+) assigned;
 
 INSERT INTO property_owner_occupant (office_id, property_id, customer_id, role, start_date)
 SELECT s.office_id, s.first_property_id + g - 1,
-    s.first_customer_id + ((g * 17 + 1) % s.n_cust), 'OCCUPANT', current_date - 100
+    s.first_customer_id + assigned.customer_no - 1, 'OCCUPANT', current_date - 100
 FROM perf_seed_office s CROSS JOIN LATERAL generate_series(1, s.n_props) g
+CROSS JOIN LATERAL (SELECT (g * 17 + 1) % s.n_cust + 1 AS candidate) raw
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN @@GENERAL_OFFICES@@ = 1 AND raw.candidate = 19998
+             THEN ((raw.candidate + 1) % s.n_cust) + 1
+             WHEN @@GENERAL_OFFICES@@ = 1 AND (raw.candidate % 11 = 0 OR raw.candidate = 19999)
+             THEN (raw.candidate % s.n_cust) + 1 ELSE raw.candidate END AS customer_no
+) assigned
 WHERE g % 5 < 2;
 
 INSERT INTO property_offer (property_id, deal_type, status, sale_price, deposit_amount,
@@ -154,7 +169,7 @@ SELECT s.first_customer_id + g - 1,
     CASE (g / 3) % 3 WHEN 0 THEN 'SALE' WHEN 1 THEN 'JEONSE' ELSE 'MONTHLY' END,
     100000000, 900000000, 10000000, 300000000, 300000, 900000
 FROM perf_seed_office s CROSS JOIN LATERAL generate_series(1, s.n_cust) g
-WHERE g % 3 = 0;
+WHERE g % 3 = 0 AND (@@GENERAL_OFFICES@@ = 0 OR (g % 11 <> 0 AND g <> 19999));
 
 INSERT INTO customer_consultation (customer_id, occurred_at, author_membership_id, content,
     consultation_type)
