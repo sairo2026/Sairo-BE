@@ -16,6 +16,7 @@ git -C "$workdir" diff --no-renames --exit-code "$product_sha" -- . \
   ':(exclude).github/scripts/runner_diagnostics.sh' \
   ':(exclude).github/scripts/b5_summary.py' \
   ':(exclude).github/scripts/prepare_gradle_dependencies.sh' \
+  ':(exclude).github/scripts/gradle-harness-mirror.init.gradle' \
   ':(exclude).github/scripts/overlap_identity.sh' \
   ':(exclude).github/scripts/overlap-product-sha' \
   ':(exclude).github/scripts/run-g10-browser-trial.sh' \
