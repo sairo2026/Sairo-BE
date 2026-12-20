@@ -43,6 +43,18 @@ class PropertySliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
     return size;
   }
 
+  private static JsonNode consistent(JsonNode page) {
+    if (page.get("items").size() > 0) {
+      assertThat(page.get("hasPrevious").asBoolean())
+          .as("비어 있지 않은 쪽의 hasPrevious와 prevCursor")
+          .isEqualTo(!page.get("prevCursor").isNull());
+      assertThat(page.get("hasNext").asBoolean())
+          .as("비어 있지 않은 쪽의 hasNext와 nextCursor")
+          .isEqualTo(!page.get("nextCursor").isNull());
+    }
+    return page;
+  }
+
   private JsonNode slice(Cookie cookie, String sort, String keyword, int size, String extra)
       throws Exception {
     allowedSize(size);
@@ -52,11 +64,12 @@ class PropertySliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
             + (keyword == null ? "" : ",\"keyword\":\"" + keyword + "\"")
             + "}";
     String body = "{\"criteria\":" + criteria + ",\"size\":" + size + extra + "}";
-    return AuthFlowSupport.json(
-        mockMvc
-            .perform(jsonPostAs("/api/properties/slice", body, cookie))
-            .andExpect(status().isOk())
-            .andReturn());
+    return consistent(
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs("/api/properties/slice", body, cookie))
+                .andExpect(status().isOk())
+                .andReturn()));
   }
 
   private static List<Long> ids(JsonNode page) {
@@ -235,11 +248,12 @@ class PropertySliceKeysetIntegrationTest extends CustomerIntegrationTestBase {
       throws Exception {
     allowedSize(size);
     String body = "{\"criteria\":" + criteria + ",\"size\":" + size + extra + "}";
-    return AuthFlowSupport.json(
-        mockMvc
-            .perform(jsonPostAs("/api/properties/slice", body, cookie))
-            .andExpect(status().isOk())
-            .andReturn());
+    return consistent(
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs("/api/properties/slice", body, cookie))
+                .andExpect(status().isOk())
+                .andReturn()));
   }
 
   private JsonNode offsetFor(Cookie cookie, String sort, String filter, int page) throws Exception {

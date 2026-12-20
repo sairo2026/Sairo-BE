@@ -191,8 +191,11 @@ public class CountJobService {
     } catch (RuntimeException | Error failure) {
       permits.release();
       releaseLaneQuietly(kind, officeId, jobId);
+      if (hourlyBudget > 0) {
+        refundBudgetQuietly(officeId);
+      }
       if (failure instanceof RejectedExecutionException) {
-        throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
+        throw BusinessException.countJobRateLimited(REASON_BUSY, RETRY_AFTER_SECONDS);
       }
       throw failure;
     }

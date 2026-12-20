@@ -185,7 +185,14 @@ class CountJobIntegrationTest extends CustomerIntegrationTestBase {
         .andExpect(status().isTooManyRequests())
         .andExpect(
             org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
-                .string("Retry-After", "5"));
+                .string("Retry-After", "5"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.reason")
+                .value("COUNT_JOB_BUSY"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.retryAfterSeconds")
+                .value(5));
     release.countDown();
   }
 
