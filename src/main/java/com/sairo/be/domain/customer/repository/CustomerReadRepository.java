@@ -1,5 +1,6 @@
 package com.sairo.be.domain.customer.repository;
 
+import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.Seek;
@@ -396,7 +397,8 @@ public class CustomerReadRepository {
 
   public CustomerPage findKeywordPageBounded(
       long officeId, ListFilter filter, int limit, long offset) {
-    return findKeywordPageBounded(officeId, filter, limit, offset, materializedPageLimit);
+    return findKeywordPageBounded(
+        officeId, filter, limit, offset, Math.min(materializedPageLimit, BoundedCount.MAX_LIMIT));
   }
 
   public CustomerPage findKeywordPageBounded(
