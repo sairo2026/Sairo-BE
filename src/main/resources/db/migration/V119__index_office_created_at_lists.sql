@@ -22,6 +22,21 @@ BEGIN
 END;
 $$;
 
+-- 고객 키워드 목록의 정렬 앞부분 예산 걷기는 활성 고객을 수정 시각 순으로 읽는다.
+-- 이름·전화를 색인에 함께 담아 걷는 동안 표를 읽지 않게 한다. 아래 블록만 다른 번호로 옮겨도 된다.
+-- [색인 블록 시작]
+DO $$
+BEGIN
+    IF current_setting('sairo.defer_customer_phone_pair_backfill', true) IS DISTINCT FROM 'on' THEN
+        CREATE INDEX ix_customer_office_updated_cover
+            ON public.customer (office_id, updated_at DESC, id DESC)
+            INCLUDE (name, phone, secondary_phone)
+            WHERE deleted_at IS NULL;
+    END IF;
+END;
+$$;
+-- [색인 블록 끝]
+
 -- 고객 요약 합산은 다른 표의 행 트리거가 일으킨 내부 고객 갱신에서는 건너뛰고 최상위 고객 문장에서만 한다.
 -- 한 트랜잭션에서 관계 행을 대량으로 쌓을 때 내부 갱신마다 쌓인 변동분을 세어 도는 이차 비용을 없앤다.
 -- 합산은 최적화일 뿐이고 읽기는 요약과 변동분을 함께 더하므로 합산이 미뤄져도 값은 같다.

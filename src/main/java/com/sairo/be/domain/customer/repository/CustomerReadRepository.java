@@ -83,6 +83,7 @@ public class CustomerReadRepository {
   private static final int MAX_PHONE_DIGITS = 30;
 
   private static final long PREFIX_BUDGET = 2_000;
+  private static final long PREFIX_FIRST_STAGE = 500;
 
   private final long materializedPageLimit;
   private final long narrowOtherLimit;
@@ -720,19 +721,31 @@ public class CustomerReadRepository {
   private List<ListRow> prefixPage(
       ListFilter filter, Map<String, Object> params, int limit, long offset) {
     long need = offset + limit;
+    if (prefixBudget > PREFIX_FIRST_STAGE && need <= PREFIX_FIRST_STAGE) {
+      List<ListRow> first = prefixPage(filter, params, limit, offset, PREFIX_FIRST_STAGE);
+      if (first != null) {
+        return first;
+      }
+    }
+    return prefixPage(filter, params, limit, offset, prefixBudget);
+  }
+
+  private List<ListRow> prefixPage(
+      ListFilter filter, Map<String, Object> params, int limit, long offset, long budget) {
+    long need = offset + limit;
     boolean other = otherRole(filter);
-    if (prefixBudget <= 0
+    if (budget <= 0
         || (filter.role() != null && !other)
         || filter.sort() != null
         || filter.archived()
-        || need > prefixBudget) {
+        || need > budget) {
       return null;
     }
     String with = other ? OTHER_ROLE_CLOSURE + ", " : "WITH RECURSIVE ";
     String rootRole = other ? OTHER_MERGED_ROOT_EXCLUSION : "";
     String memberOffice = other ? " AND l.office_id = :officeId" : "";
     Map<String, Object> prefixParams = new HashMap<>(params);
-    prefixParams.put("prefixBudget", prefixBudget);
+    prefixParams.put("prefixBudget", budget);
     prefixParams.put("need", need);
     // 기본 정렬 앞부분에서 쪽을 다 채우거나 사무소 고객을 다 읽으면 그 결과가 전체에서 고른 쪽과 같다.
     // 색인 정렬로 앞부분을 먼저 제한한다. 병합·역할 필터에서 빠진 행은 읽기 종료의 증거가 아니다.

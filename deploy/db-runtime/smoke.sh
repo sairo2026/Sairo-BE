@@ -283,7 +283,7 @@ if [[ "$v119_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v119.sql") == f ]]
     migrator -c 'REVOKE EXECUTE ON FUNCTION public.sairo_customer_summary_after_statement() FROM sairo_operator_runtime'
     [[ $(migrator < "$workdir/verify-v119.sql") == t ]]
-    migrator -c 'DROP INDEX public.ix_customer_office_created_active, public.ix_customer_office_created_archived, public.ix_property_office_created_active, public.ix_property_office_created_archived'
+    migrator -c 'DROP INDEX public.ix_customer_office_created_active, public.ix_customer_office_created_archived, public.ix_property_office_created_active, public.ix_property_office_created_archived, public.ix_customer_office_updated_cover'
     if { echo 'BEGIN;'; cat "$v119_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
         echo "V119 오류가 포함된 마이그레이션이 성공했습니다" >&2
         exit 1
@@ -291,7 +291,8 @@ if [[ "$v119_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v119.sql") == f ]]
     [[ $(migrator -c "SELECT count(*) FROM pg_class WHERE relname IN (
         'ix_customer_office_created_active', 'ix_customer_office_created_archived',
-        'ix_property_office_created_active', 'ix_property_office_created_archived')") == 0 ]]
+        'ix_property_office_created_active', 'ix_property_office_created_archived',
+        'ix_customer_office_updated_cover')") == 0 ]]
 fi
 v118_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '118'")
