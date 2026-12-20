@@ -1,0 +1,44 @@
+// 시험 하네스 전용: 환경 변수가 켜진 때만 공용 Maven Central 미러를 정식 저장소보다 앞에 둔다.
+// 정식 저장소가 429를 돌려줄 때 prepare_gradle_dependencies.sh가 켠다. 릴리스 빌드와 CI 본 파이프라인은 켜지 않는다.
+def mirrorEnabled = System.getenv('SAIRO_HARNESS_MAVEN_MIRROR') == 'true'
+if (mirrorEnabled) {
+    def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+    beforeSettings { settings ->
+        settings.pluginManagement.repositories {
+            maven {
+                name = 'HarnessMavenCentralMirror'
+                url = uri(mirrorUrl)
+                mavenContent {
+                    releasesOnly()
+                }
+            }
+        }
+    }
+    allprojects {
+        repositories {
+            maven {
+                name = 'HarnessMavenCentralMirror'
+                url = uri(mirrorUrl)
+                mavenContent {
+                    releasesOnly()
+                }
+            }
+        }
+    }
+}
+
+allprojects {
+    if (parent == null) {
+        tasks.register('sairoHarnessResolveJars') {
+            description = '시험 하네스 전용: 실행 클래스패스의 jar까지 미리 내려받아 측정 중 의존성 429를 피한다.'
+            doLast {
+                ['runtimeClasspath', 'testRuntimeClasspath'].each { name ->
+                    def candidate = configurations.findByName(name)
+                    if (candidate != null && candidate.canBeResolved) {
+                        println "resolved ${name}: ${candidate.files.size()} files"
+                    }
+                }
+            }
+        }
+    }
+}

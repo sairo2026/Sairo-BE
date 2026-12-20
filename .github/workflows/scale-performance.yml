@@ -51,16 +51,11 @@ on:
         required: false
         default: "c2ac222087d96cafe42eb5bce74a5265684aad46"
       trial_order:
-        description: "겹침 대조 시도 순서. a는 기준 소스, b는 이 브랜치 소스, c와 d는 각각 단계별 SQL 기록과 EXPLAIN을 켠 이전 방식 계측, w와 x는 각각 기준·이 브랜치 소스에서 반입을 30초 뒤에 시작, n은 이 브랜치 소스에서 고객 키워드 앞부분 확인을 끈 시도"
+        description: "겹침 대조 시도 순서. a는 기준 소스, b는 이 브랜치 소스, c와 d는 각각 단계별 SQL 기록과 EXPLAIN을 켠 이전 방식 계측, w와 x는 각각 기준·이 브랜치 소스에서 반입을 30초 뒤에 시작, n은 이 브랜치 소스에서 고객 키워드 앞부분 확인을 끈 시도, focus-b는 후보 1회 집중 시험"
         required: false
         default: "a,b,b,a"
       diagnostics:
         description: "겹침 대조의 pg_stat_statements 단계별 수집, auto_explain, JFR, GC 로그"
-        required: false
-        type: boolean
-        default: false
-      pg_host_network:
-        description: "겹침 대조의 PostgreSQL 컨테이너를 호스트 네트워크로 실행해 사용자 영역 포트 프록시를 제거"
         required: false
         type: boolean
         default: false
@@ -71,6 +66,11 @@ on:
         default: true
       enforce_overlap_slo:
         description: "Fail Release verification when any measured service target or control fails"
+        type: boolean
+        default: false
+      phase_coverage:
+        description: "정규 100명 부하와 함께 반입 전·중·후 규모·역할·개별 경로 표본을 별도 검증"
+        required: false
         type: boolean
         default: false
       overlap_iterations:
@@ -91,6 +91,11 @@ on:
         description: "앱·PostgreSQL·Redis의 합산 CPU 상한(200은 2코어, 0은 제한 없음)"
         required: false
         default: "0"
+      b5_options:
+        description: "진단 전용 선택: runner_diagnostics(러너 디스크 지연·로케일·track_io_timing 기록), cold_distribution(냉기 전용에서 몰림 분포 3종×일치 9천·2만·6만 구 GET 프로브), required_cpu=모델 부분 문자열(여러 개는 | 로 구분, 불일치 러너는 측정 전 종료), warmup_base=false, warmup_head=false를 공백으로 구분"
+        required: false
+        type: string
+        default: ""
       production_db_settings:
         description: "PostgreSQL 설정: 기본값, 기존 비교값, 12/17 운영 실측값"
         type: choice
@@ -224,7 +229,7 @@ jobs:
           done
 
       - name: Upload results
-        if: always()
+        if: ${{ always() && steps.cpu_gate.outcome != 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scale-performance-results
@@ -238,28 +243,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
 
-    services:
-      redis:
-        image: redis:7.4-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
-
     env:
       BASE_SHA: ${{ inputs.base_sha }}
       TRIAL_ORDER: ${{ inputs.trial_order }}
       DIAGNOSTICS: ${{ inputs.diagnostics }}
+      PERF_COLD_DISTRIBUTION: ${{ contains(inputs.b5_options, 'cold_distribution') }}
+      WARMUP_BASE: ${{ contains(inputs.b5_options, 'warmup_base=false') && 'false' || 'true' }}
+      WARMUP_HEAD: ${{ contains(inputs.b5_options, 'warmup_head=false') && 'false' || 'true' }}
       VACUUM_TEMPLATE: ${{ inputs.vacuum_template }}
       ENFORCE_OVERLAP_SLO: ${{ inputs.enforce_overlap_slo }}
-      PG_HOST_NETWORK: ${{ inputs.pg_host_network }}
+      PG_HOST_NETWORK: 'false'
       ITERATIONS: ${{ inputs.overlap_iterations }}
       USERS: ${{ inputs.overlap_users }}
       PERF_BUSINESS_MIX: ${{ inputs.mode == 'distinct-business' || inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' }}
       PERF_MIXED_POST_IMPORT_ACTIONS: ${{ (inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read') && '13' || '0' }}
+      PERF_PHASE_COVERAGE: ${{ inputs.phase_coverage }}
       PERF_IDENTICAL_CUSTOMER_READ: ${{ inputs.mode == 'distinct-same-read' }}
       PERF_CUSTOMER_SLICE: ${{ inputs.fe_paths }}
       PERF_CUSTOMER_POST_READ: ${{ inputs.fe_paths }}
@@ -281,6 +279,43 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Record runner CPU and apply required CPU
+        id: cpu_gate
+        env:
+          B5_OPTIONS: ${{ inputs.b5_options }}
+        run: |
+          cpuinfo="${SAIRO_CPUINFO:-/proc/cpuinfo}"
+          model="$(grep -m1 -i '^model name' "$cpuinfo" | cut -d: -f2- | sed 's/^ *//;s/ *$//')"
+          required=""
+          for token in $B5_OPTIONS; do
+            if [[ "$token" == required_cpu=* ]]; then required="${token#required_cpu=}"; fi
+          done
+          mkdir -p publish
+          if [[ "$B5_OPTIONS" == *required_cpu* && -z "$required" ]]; then
+            printf 'CPU_GATE_PARSE_FAILURE b5_options="%s" (required_cpu 토큰이 있으나 값이 비어 조용히 통과시키지 않고 실패)\n' "$B5_OPTIONS"
+            exit 1
+          fi
+          matched=true
+          if [[ -n "$required" ]]; then
+            matched=false
+            IFS='|' read -ra wanted <<< "$required"
+            for want in "${wanted[@]}"; do
+              if [[ "$want" =~ [[:alnum:]]{3,} ]] && grep -qiF -- "$want" <<< "$model"; then matched=true; fi
+            done
+          fi
+          {
+            printf 'cpu_model|%s\n' "$model"
+            printf 'required_cpu|%s\n' "${required:-없음}"
+            printf 'b5_options|%s\n' "$B5_OPTIONS"
+            printf 'matched|%s\n' "$matched"
+            printf 'run_attempt|%s\n' "$GITHUB_RUN_ATTEMPT"
+          } > publish/cpu-select.txt
+          printf 'CPU_MODEL=%s required=%s matched=%s attempt=%s\n' "$model" "${required:-none}" "$matched" "$GITHUB_RUN_ATTEMPT"
+          if [[ "$matched" != true ]]; then
+            printf 'ENV_CPU_MISMATCH model="%s" required="%s" attempt=%s (측정 전 환경 선별, 제품·하네스 결함 아님)\n' "$model" "$required" "$GITHUB_RUN_ATTEMPT"
+            exit 1
+          fi
+
       - name: Set up JDK 21
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
@@ -294,8 +329,16 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
-      - name: Start isolated PostgreSQL
+      - name: Prepare Gradle dependencies before measurement
+        continue-on-error: true
+        run: bash .github/scripts/prepare_gradle_dependencies.sh
+
+      - name: Start isolated PostgreSQL and Redis
         run: |
+          test "$(docker info --format '{{.CgroupDriver}}')" = systemd
+          printf '[Slice]\nCPUAccounting=yes\n' | sudo tee /run/systemd/system/sairoperf.slice >/dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl start sairoperf.slice
           network=(-p 5432:5432)
           if [[ "$PG_HOST_NETWORK" == "true" ]]; then network=(--network host); fi
           image=postgres:17
@@ -310,19 +353,65 @@ jobs:
                         -c jit=off -c work_mem=4096kB -c max_parallel_workers_per_gather=2)
               ;;
           esac
-          docker run -d --name pgcontainer --shm-size=256m "${network[@]}" \
+          pull_with_retry() {
+            local target="$1" attempt delay
+            for attempt in 1 2 3 4 5 6; do
+              if docker pull -q "$target" >/dev/null; then
+                echo "IMAGE_PULL_OK image=$target attempt=$attempt"
+                return 0
+              fi
+              delay=$(( (5 << (attempt - 1)) + RANDOM % 5 ))
+              if [[ "$attempt" -lt 6 ]]; then
+                echo "IMAGE_PULL_RETRY image=$target attempt=$attempt wait=${delay}s"
+                sleep "$delay"
+              else
+                echo "IMAGE_PULL_FAILED image=$target attempt=$attempt"
+              fi
+            done
+            echo "ENV_FAILURE_DOCKER_REGISTRY image=$target attempts=6 (측정 전 외부 저장소 실패, 제품·하네스 결함 아님)"
+            return 1
+          }
+          pull_with_retry redis:7.4-alpine
+          pull_with_retry "$image"
+          docker run -d --name sairo-perf-redis --cgroup-parent sairoperf.slice \
+            -p 6379:6379 redis:7.4-alpine
+          docker run -d --name pgcontainer --cgroup-parent sairoperf.slice --shm-size=256m "${network[@]}" \
             -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=sairo \
             "$image" \
             -c shared_preload_libraries=pg_stat_statements,auto_explain \
             -c pg_stat_statements.track=all "${settings[@]}"
           for attempt in $(seq 1 30); do
-            if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo; then exit 0; fi
+            if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo &&
+               [[ "$(docker exec sairo-perf-redis redis-cli ping)" == PONG ]]; then exit 0; fi
             sleep 2
           done
           exit 1
 
+      - name: Runner and database diagnostics
+        if: ${{ contains(inputs.b5_options, 'runner_diagnostics') }}
+        continue-on-error: true
+        run: bash .github/scripts/runner_diagnostics.sh pre
+
       - name: Measure trials
         run: bash .github/scripts/overlap_trials.sh
+
+      - name: Finish runner diagnostics
+        if: ${{ always() && steps.cpu_gate.outcome != 'failure' && contains(inputs.b5_options, 'runner_diagnostics') }}
+        continue-on-error: true
+        run: bash .github/scripts/runner_diagnostics.sh post
+
+      - name: Summarize runner diagnostics
+        if: ${{ always() && steps.cpu_gate.outcome != 'failure' && contains(inputs.b5_options, 'runner_diagnostics') }}
+        continue-on-error: true
+        run: python3 .github/scripts/b5_summary.py b5-diagnostics publish || true
+
+      - name: Upload runner diagnostics
+        if: ${{ always() && steps.cpu_gate.outcome != 'failure' && contains(inputs.b5_options, 'runner_diagnostics') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-diagnostics
+          path: b5-diagnostics
+          if-no-files-found: warn
 
       - name: Upload results
         if: always()
