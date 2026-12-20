@@ -62,6 +62,8 @@ class TaskListPageEquivalenceIntegrationTest extends CustomerIntegrationTestBase
     long office = owner.office().getId();
     long manager = owner.membership().getId();
     long otherManager = other.membership().getId();
+    var second = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    long secondManager = second.membership().getId();
     long customer = insertCustomer(office, manager, "업무 고객");
     String[] statuses = {"TODO", "DONE", "CANCELLED"};
     String[] sources = {"MANUAL", "VISIT", "CONTRACT_BALANCE", "CONTRACT_MATURITY"};
@@ -74,7 +76,7 @@ class TaskListPageEquivalenceIntegrationTest extends CustomerIntegrationTestBase
               + " => ?) END, ?, ?, ?, ?)",
           office,
           "업무 " + i,
-          manager,
+          i % 3 == 0 ? secondManager : manager,
           i % 7,
           i % 4 == 0,
           i % 5,
@@ -107,10 +109,11 @@ class TaskListPageEquivalenceIntegrationTest extends CustomerIntegrationTestBase
     windows.add(Map.entry(1, 59L));
     for (Set<String> statusSet : statusSets) {
       for (boolean excludeContract : new boolean[] {false, true}) {
-        for (Long assignee : new Long[] {null, manager}) {
+        for (Long assignee : new Long[] {null, manager, secondManager}) {
           for (var window : windows) {
             var filter =
-                new TaskRepository.ListFilter(office, assignee, statusSet, excludeContract, null);
+                new TaskRepository.ListFilter(
+                    office, assignee, statusSet, excludeContract, secondManager);
             List<Long> expected =
                 oracle(
                     office,
@@ -123,6 +126,9 @@ class TaskListPageEquivalenceIntegrationTest extends CustomerIntegrationTestBase
                 repository.list(filter, window.getKey(), window.getValue()).stream()
                     .map(row -> row.task().id())
                     .toList();
+            repository
+                .list(filter, window.getKey(), window.getValue())
+                .forEach(row -> assertThat(row.relatedCustomerName()).isNull());
             assertThat(actual)
                 .as("상태=%s 계약제외=%s 담당=%s 쪽=%s", statusSet, excludeContract, assignee, window)
                 .isEqualTo(expected);
