@@ -63,7 +63,8 @@ class CountJobStoreFailureTest {
         60_000,
         600,
         30,
-        intervalSeconds);
+        intervalSeconds,
+        30);
   }
 
   private static void awaitTrue(java.util.function.BooleanSupplier condition) throws Exception {
@@ -98,7 +99,8 @@ class CountJobStoreFailureTest {
             60_000,
             600,
             30,
-            3);
+            3,
+            30);
     for (int i = 0; i < 3; i++) {
       assertThatThrownBy(() -> broken.start(principal, CountJobKind.CUSTOMER, "조건", (w, m, t) -> 1))
           .isInstanceOf(RedisConnectionFailureException.class);
@@ -333,5 +335,95 @@ class CountJobStoreFailureTest {
         .releaseLane(eq(CountJobKind.CUSTOMER), eq(7L), anyString());
     org.mockito.Mockito.doReturn(true).when(store).claimInterval(anyLong(), any());
     assertThat(jobs.start(principal, CountJobKind.CUSTOMER, "조건", (w, m, t) -> 1)).isNotNull();
+  }
+
+  private static String reason(BusinessException e) {
+    return String.valueOf(e.getDetails().get("reason"));
+  }
+
+  @Test
+  void 사무소_시간당_예산을_넘으면_예산_사유로_429를_내고_예산과_허가와_자리를_돌려준다() {
+    when(store.consumeBudget(eq(7L), any())).thenReturn(31L);
+    when(store.budgetRemainingSeconds(7L)).thenReturn(1800L);
+    var jobs = service(1, 3);
+    assertThatThrownBy(() -> jobs.start(principal, CountJobKind.CUSTOMER, "조건", (w, m, t) -> 1))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> {
+              assertThat(e.getErrorCode()).isEqualTo(ErrorCode.RATE_LIMITED);
+              assertThat(reason(e)).isEqualTo("COUNT_JOB_BUDGET");
+              assertThat(retryAfter(e)).isEqualTo(1800);
+            });
+    verify(store).refundBudget(7L);
+    verify(store).releaseLane(eq(CountJobKind.CUSTOMER), eq(7L), anyString());
+    verify(store, never()).claimInterval(anyLong(), any());
+    verify(store, never()).create(anyString(), any(), anyLong(), anyString(), anyLong(), any());
+    when(store.consumeBudget(eq(7L), any())).thenReturn(1L);
+    jobs.start(principal, CountJobKind.CUSTOMER, "조건", (w, m, t) -> 1);
+  }
+
+  @Test
+  void 간격_안의_재접수는_간격_사유와_남은_초로_429를_내고_예산을_돌려준다() {
+    when(store.consumeBudget(eq(7L), any())).thenReturn(1L);
+    when(store.claimInterval(eq(7L), any())).thenReturn(false);
+    when(store.intervalRemainingSeconds(7L)).thenReturn(2L);
+    var jobs = service(1, 3);
+    assertThatThrownBy(() -> jobs.start(principal, CountJobKind.CUSTOMER, "조건", (w, m, t) -> 1))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> {
+              assertThat(reason(e)).isEqualTo("COUNT_JOB_INTERVAL");
+              assertThat(retryAfter(e)).isEqualTo(2);
+            });
+    verify(store).refundBudget(7L);
+    verify(store).releaseLane(eq(CountJobKind.CUSTOMER), eq(7L), anyString());
+  }
+
+  @Test
+  void 허가가_없으면_점유_사유로_429를_낸다() throws Exception {
+    var jobs = service(1, 0);
+    CountDownLatch started = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    jobs.start(
+        principal,
+        CountJobKind.CUSTOMER,
+        "점유",
+        (w, m, t) -> {
+          started.countDown();
+          try {
+            release.await(10, TimeUnit.SECONDS);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+          return 1;
+        });
+    assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+    var other = new StaffPrincipal(2L, 2L, 8L, "다른", StaffRole.OWNER);
+    assertThatThrownBy(() -> jobs.start(other, CountJobKind.CUSTOMER, "다른 조건", (w, m, t) -> 1))
+        .isInstanceOfSatisfying(
+            BusinessException.class, e -> assertThat(reason(e)).isEqualTo("COUNT_JOB_BUSY"));
+    release.countDown();
+  }
+
+  @Test
+  void 작업이_간격보다_오래_걸리면_끝난_뒤_그_시간만큼_사무소_간격을_다시_건다() throws Exception {
+    when(store.claimInterval(eq(7L), any())).thenReturn(true);
+    var jobs = service(1, 1);
+    jobs.start(
+        principal,
+        CountJobKind.CUSTOMER,
+        "오래 걸림",
+        (w, m, t) -> {
+          try {
+            Thread.sleep(1_300);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+          return 1;
+        });
+    var captured = org.mockito.ArgumentCaptor.forClass(Duration.class);
+    org.mockito.Mockito.verify(store, org.mockito.Mockito.timeout(5_000))
+        .setInterval(eq(7L), captured.capture());
+    assertThat(captured.getValue()).isGreaterThanOrEqualTo(Duration.ofMillis(1_300));
   }
 }

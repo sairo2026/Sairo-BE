@@ -119,6 +119,37 @@ class CountJobStore {
     return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(interval(officeId), "1", ttl));
   }
 
+  void setInterval(long officeId, Duration ttl) {
+    redis.opsForValue().set(interval(officeId), "1", ttl);
+  }
+
+  long intervalRemainingSeconds(long officeId) {
+    Long seconds = redis.getExpire(interval(officeId));
+    return seconds == null || seconds < 0 ? 0 : seconds;
+  }
+
+  long consumeBudget(long officeId, Duration window) {
+    String key = budget(officeId);
+    Long used = redis.opsForValue().increment(key);
+    if (used != null && used == 1L) {
+      redis.expire(key, window);
+    }
+    return used == null ? 0 : used;
+  }
+
+  void refundBudget(long officeId) {
+    redis.opsForValue().decrement(budget(officeId));
+  }
+
+  long budgetRemainingSeconds(long officeId) {
+    Long seconds = redis.getExpire(budget(officeId));
+    return seconds == null || seconds < 0 ? 0 : seconds;
+  }
+
+  private static String budget(long officeId) {
+    return PREFIX + "budget:" + officeId;
+  }
+
   private static String interval(long officeId) {
     return PREFIX + "interval:" + officeId;
   }

@@ -51,6 +51,10 @@ public class CountJobService {
   private static final String MARKER_PREFIX = "count-job:";
   private static final int CANCEL_ATTEMPTS = 12;
   private static final long CANCEL_RETRY_MILLIS = 250;
+  private static final Duration BUDGET_WINDOW = Duration.ofHours(1);
+  static final String REASON_BUSY = "COUNT_JOB_BUSY";
+  static final String REASON_INTERVAL = "COUNT_JOB_INTERVAL";
+  static final String REASON_BUDGET = "COUNT_JOB_BUDGET";
 
   private final CountJobStore store;
   private final JdbcClient jdbcClient;
@@ -65,6 +69,7 @@ public class CountJobService {
   private final Duration resultTtl;
   private final Duration reuseTtl;
   private final Duration officeInterval;
+  private final int hourlyBudget;
 
   public CountJobService(
       CountJobStore store,
@@ -75,7 +80,8 @@ public class CountJobService {
       @Value("${sairo.count-job.timeout-ms:60000}") long timeoutMillis,
       @Value("${sairo.count-job.result-ttl-seconds:600}") long resultTtlSeconds,
       @Value("${sairo.count-job.reuse-seconds:30}") long reuseSeconds,
-      @Value("${sairo.count-job.office-interval-seconds:3}") long officeIntervalSeconds) {
+      @Value("${sairo.count-job.office-interval-seconds:3}") long officeIntervalSeconds,
+      @Value("${sairo.count-job.office-hourly-budget:30}") int hourlyBudget) {
     this.store = store;
     this.jdbcClient = jdbcClient;
     this.clock = clock;
@@ -102,6 +108,7 @@ public class CountJobService {
     this.resultTtl = Duration.ofSeconds(resultTtlSeconds);
     this.reuseTtl = Duration.ofSeconds(reuseSeconds);
     this.officeInterval = Duration.ofSeconds(officeIntervalSeconds);
+    this.hourlyBudget = hourlyBudget;
   }
 
   @PreDestroy
@@ -132,24 +139,47 @@ public class CountJobService {
           return view(owner.get(), fields, true);
         }
       }
-      throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
+      throw BusinessException.countJobRateLimited(REASON_BUSY, RETRY_AFTER_SECONDS);
     }
     boolean permitted = false;
+    boolean budgeted = false;
     try {
       permitted = permits.tryAcquire();
-      if (!permitted || !claimInterval(officeId)) {
-        if (permitted) {
+      if (!permitted) {
+        releaseLaneQuietly(kind, officeId, jobId);
+        throw BusinessException.countJobRateLimited(REASON_BUSY, RETRY_AFTER_SECONDS);
+      }
+      if (hourlyBudget > 0) {
+        budgeted = true;
+        if (store.consumeBudget(officeId, BUDGET_WINDOW) > hourlyBudget) {
+          long wait = waitOr(store.budgetRemainingSeconds(officeId));
+          refundBudgetQuietly(officeId);
+          budgeted = false;
           permits.release();
           permitted = false;
+          releaseLaneQuietly(kind, officeId, jobId);
+          throw BusinessException.countJobRateLimited(REASON_BUDGET, wait);
         }
+      }
+      if (!claimInterval(officeId)) {
+        long wait = waitOr(store.intervalRemainingSeconds(officeId));
+        if (budgeted) {
+          refundBudgetQuietly(officeId);
+          budgeted = false;
+        }
+        permits.release();
+        permitted = false;
         releaseLaneQuietly(kind, officeId, jobId);
-        throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
+        throw BusinessException.countJobRateLimited(REASON_INTERVAL, wait);
       }
     } catch (RuntimeException | Error failure) {
       if (permitted) {
         permits.release();
       }
       if (!(failure instanceof BusinessException)) {
+        if (budgeted) {
+          refundBudgetQuietly(officeId);
+        }
         releaseLaneQuietly(kind, officeId, jobId);
       }
       throw failure;
@@ -157,7 +187,7 @@ public class CountJobService {
     long now = clock.millis();
     try {
       store.create(jobId, kind, officeId, condition, now, runTtl);
-      executor.execute(() -> run(jobId, kind, principal, condition, task));
+      executor.execute(() -> run(jobId, kind, principal, condition, task, now));
     } catch (RuntimeException | Error failure) {
       permits.release();
       releaseLaneQuietly(kind, officeId, jobId);
@@ -170,7 +200,12 @@ public class CountJobService {
   }
 
   private void run(
-      String jobId, CountJobKind kind, StaffPrincipal principal, String condition, CountTask task) {
+      String jobId,
+      CountJobKind kind,
+      StaffPrincipal principal,
+      String condition,
+      CountTask task,
+      long startedMillis) {
     long officeId = principal.officeId();
     try {
       if (!store.isRunning(jobId)) {
@@ -200,6 +235,30 @@ public class CountJobService {
     } finally {
       permits.release();
       releaseLaneQuietly(kind, officeId, jobId);
+      extendIntervalQuietly(officeId, clock.millis() - startedMillis);
+    }
+  }
+
+  private static long waitOr(long remainingSeconds) {
+    return remainingSeconds > 0 ? remainingSeconds : RETRY_AFTER_SECONDS;
+  }
+
+  private void refundBudgetQuietly(long officeId) {
+    try {
+      store.refundBudget(officeId);
+    } catch (RuntimeException failure) {
+      log.warn("정확 건수 작업 예산 반납 실패 cause={}", failure.getClass().getSimpleName());
+    }
+  }
+
+  private void extendIntervalQuietly(long officeId, long ranMillis) {
+    if (officeInterval.isZero() || ranMillis <= officeInterval.toMillis()) {
+      return;
+    }
+    try {
+      store.setInterval(officeId, Duration.ofMillis(ranMillis));
+    } catch (RuntimeException failure) {
+      log.warn("정확 건수 작업 사무소 간격 연장 실패 cause={}", failure.getClass().getSimpleName());
     }
   }
 
