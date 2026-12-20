@@ -72,6 +72,12 @@ final class MixedBrowserTrial {
             userId,
             membershipId,
             officeId));
+    jdbc.update(
+        """
+        INSERT INTO subscription (office_id, plan, status) VALUES (?, 'TEAM', 'ACTIVE')
+        ON CONFLICT (office_id) DO UPDATE SET status='ACTIVE', past_due_since=NULL, ended_at=NULL
+        """,
+        officeId);
     requireOne(
         jdbc.update(
             """
