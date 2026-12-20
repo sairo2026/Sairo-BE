@@ -1047,25 +1047,30 @@ COLD_SQL
   if [[ -n "$cap_root" ]]; then
     cat "$cap_root/cpu.stat" > "$result/cpu-cap.stat"
   fi
-  awk -F'|' '$2 ~ /^ (before|overlap|after) $/ && (NF == 11 || NF == 13) {
-    seen[$2]++
-    kind = $3; gsub(/ /, "", kind)
-    limit = (kind == "목록" || kind == "홈" || kind == "홈달력" || kind == "알림건수" || kind == "계약" || kind == "방문") ? 300 : 500
-    p95 = $(NF - 3); p99 = $(NF - 2); verdict = $(NF - 1)
-    if (p95 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
-        p99 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
-        p95 + 0 > limit || p99 + 0 > 1000 || verdict !~ /^ 통과 $/) {
-      print $0 " p95 기준 " limit "ms"
+  if [[ "$PERF_COLD_EDGE_ONLY" == true ]]; then
+    printf '냉기 전용 진단이라 구간 판정 표가 없어 구간 표본 검사를 적용하지 않습니다.\n' > "$result/phase-skipped.txt"
+    : > "$result/phase-misses.txt"
+  else
+    awk -F'|' '$2 ~ /^ (before|overlap|after) $/ && (NF == 11 || NF == 13) {
+      seen[$2]++
+      kind = $3; gsub(/ /, "", kind)
+      limit = (kind == "목록" || kind == "홈" || kind == "홈달력" || kind == "알림건수" || kind == "계약" || kind == "방문") ? 300 : 500
+      p95 = $(NF - 3); p99 = $(NF - 2); verdict = $(NF - 1)
+      if (p95 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
+          p99 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
+          p95 + 0 > limit || p99 + 0 > 1000 || verdict !~ /^ 통과 $/) {
+        print $0 " p95 기준 " limit "ms"
+      }
     }
-  }
-  END {
-    if (!seen[" before "] || !seen[" overlap "] || !seen[" after "]) {
-      print "반입 전·중·후 구간 표본이 부족합니다."
-    }
-  }' "$result/summary.md" > "$result/phase-misses.txt" || status=1
-  if [[ -s "$result/phase-misses.txt" ]]; then
-    cat "$result/phase-misses.txt" >> "$GITHUB_STEP_SUMMARY"
-    status=1
+    END {
+      if (!seen[" before "] || !seen[" overlap "] || !seen[" after "]) {
+        print "반입 전·중·후 구간 표본이 부족합니다."
+      }
+    }' "$result/summary.md" > "$result/phase-misses.txt" || status=1
+    if [[ -s "$result/phase-misses.txt" ]]; then
+      cat "$result/phase-misses.txt" >> "$GITHUB_STEP_SUMMARY"
+      status=1
+    fi
   fi
   if [[ "$PERF_COLD_QUERY_PLANS" == true ]]; then
     docker logs --since "$started" pgcontainer > "$result/cold-postgres-plans.log" 2>&1 || status=1
