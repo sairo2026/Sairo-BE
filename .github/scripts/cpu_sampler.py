@@ -2,6 +2,7 @@ import os
 import re
 import sys
 import time
+from contextlib import ExitStack
 
 DIGITS = re.compile(r"[0-9]+")
 
@@ -69,7 +70,12 @@ def snapshot():
 def main():
     target = sys.argv[1]
     cpus = os.cpu_count() or 1
-    with open(target, "w") as out:
+    with ExitStack() as files:
+        out = files.enter_context(open(target, "w"))
+        cap_path = sys.argv[2] if len(sys.argv) == 4 else None
+        cap = files.enter_context(open(sys.argv[3], "w")) if cap_path else None
+        if cap:
+            cap.write("epoch_ms,usage_usec,nr_periods,nr_throttled,throttled_usec\n")
         out.write("epoch_ms,group,core_pct\n")
         previous_total, previous_idle = read_total()
         previous = snapshot()
@@ -94,6 +100,14 @@ def main():
                 if value >= 1.0:
                     out.write("%d,%s,%.1f\n" % (now, group, value))
             out.flush()
+            if cap:
+                with open(cap_path) as stat:
+                    values = dict(line.split() for line in stat)
+                cap.write(
+                    f"{now},{values['usage_usec']},{values['nr_periods']},"
+                    f"{values['nr_throttled']},{values['throttled_usec']}\n"
+                )
+                cap.flush()
             previous_total, previous_idle, previous = total, idle, current
 
 
