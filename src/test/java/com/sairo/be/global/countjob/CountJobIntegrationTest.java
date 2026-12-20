@@ -532,4 +532,21 @@ class CountJobIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(System.currentTimeMillis() - canceledAt).isLessThan(20_000);
     assertThat(poll(cookie, view.jobId()).get("status").asString()).isEqualTo("CANCELED");
   }
+
+  @Test
+  void 대리인은_접수_조회_취소_모두_403이고_로그인하지_않으면_401이다() throws Exception {
+    var deputy = newStaff(OfficeMembershipRole.DEPUTY);
+    Cookie cookie = cookieOf(deputy);
+    mockMvc
+        .perform(
+            jsonPostAs("/api/customers/count-jobs", "{\"criteria\":{\"keyword\":\"대리\"}}", cookie))
+        .andExpect(status().isForbidden());
+    mockMvc
+        .perform(get("/api/customers/count-jobs/아무작업").cookie(cookie))
+        .andExpect(status().isForbidden());
+    mockMvc
+        .perform(AuthFlowSupport.withCsrf(delete("/api/customers/count-jobs/아무작업").cookie(cookie)))
+        .andExpect(status().isForbidden());
+    mockMvc.perform(get("/api/customers/count-jobs/아무작업")).andExpect(status().isUnauthorized());
+  }
 }
