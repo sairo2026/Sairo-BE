@@ -52,6 +52,7 @@ public class CountJobService {
   private static final int CANCEL_ATTEMPTS = 12;
   private static final long CANCEL_RETRY_MILLIS = 250;
   private static final Duration BUDGET_WINDOW = Duration.ofHours(1);
+  private static final int MAX_CAUSE_DEPTH = 32;
   static final String REASON_BUSY = "COUNT_JOB_BUSY";
   static final String REASON_INTERVAL = "COUNT_JOB_INTERVAL";
   static final String REASON_BUDGET = "COUNT_JOB_BUDGET";
@@ -236,14 +237,14 @@ public class CountJobService {
         log.warn("정확 건수 작업 상태 기록 실패 cause={}", storeFailure.getClass().getSimpleName());
       }
     } finally {
+      extendIntervalQuietly(officeId, clock.millis() - startedMillis);
       permits.release();
       releaseLaneQuietly(kind, officeId, jobId);
-      extendIntervalQuietly(officeId, clock.millis() - startedMillis);
     }
   }
 
   private static long waitOr(long remainingSeconds) {
-    return remainingSeconds > 0 ? remainingSeconds : RETRY_AFTER_SECONDS;
+    return remainingSeconds < 0 ? RETRY_AFTER_SECONDS : Math.max(1, remainingSeconds);
   }
 
   private void refundBudgetQuietly(long officeId) {
@@ -255,11 +256,12 @@ public class CountJobService {
   }
 
   private void extendIntervalQuietly(long officeId, long ranMillis) {
-    if (officeInterval.isZero() || ranMillis <= officeInterval.toMillis()) {
+    long held = Math.min(ranMillis, timeoutMillis);
+    if (officeInterval.isZero() || held <= officeInterval.toMillis()) {
       return;
     }
     try {
-      store.setInterval(officeId, Duration.ofMillis(ranMillis));
+      store.setInterval(officeId, Duration.ofMillis(held));
     } catch (RuntimeException failure) {
       log.warn("정확 건수 작업 사무소 간격 연장 실패 cause={}", failure.getClass().getSimpleName());
     }
@@ -278,10 +280,12 @@ public class CountJobService {
   }
 
   private static boolean isCanceled(Throwable failure) {
-    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+    Throwable cause = failure;
+    for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
       if (cause instanceof SQLException sql && "57014".equals(sql.getSQLState())) {
         return true;
       }
+      cause = cause.getCause();
     }
     return false;
   }

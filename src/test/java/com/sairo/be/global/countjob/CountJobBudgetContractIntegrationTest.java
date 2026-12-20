@@ -10,6 +10,7 @@ import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
@@ -22,6 +23,8 @@ import tools.jackson.databind.JsonNode;
     })
 class CountJobBudgetContractIntegrationTest extends CustomerIntegrationTestBase {
 
+  @Autowired private CountJobStore store;
+
   private MvcResult start(Cookie cookie, String keyword) throws Exception {
     return mockMvc
         .perform(
@@ -32,7 +35,7 @@ class CountJobBudgetContractIntegrationTest extends CustomerIntegrationTestBase 
         .andReturn();
   }
 
-  private void awaitFinished(Cookie cookie, String jobId) throws Exception {
+  private void awaitFinished(Cookie cookie, long officeId, String jobId) throws Exception {
     for (int i = 0; i < 100; i++) {
       JsonNode body =
           AuthFlowSupport.json(
@@ -40,12 +43,13 @@ class CountJobBudgetContractIntegrationTest extends CustomerIntegrationTestBase 
                   .perform(get("/api/customers/count-jobs/" + jobId).cookie(cookie))
                   .andExpect(status().isOk())
                   .andReturn());
-      if (!"RUNNING".equals(body.get("status").asString())) {
+      if (!"RUNNING".equals(body.get("status").asString())
+          && store.laneOwner(CountJobKind.CUSTOMER, officeId).isEmpty()) {
         return;
       }
       Thread.sleep(100);
     }
-    throw new AssertionError("작업이 끝나지 않았다");
+    throw new AssertionError("작업과 자리 반납이 끝나지 않았다");
   }
 
   @Test
@@ -55,7 +59,8 @@ class CountJobBudgetContractIntegrationTest extends CustomerIntegrationTestBase 
     for (int i = 0; i < 2; i++) {
       MvcResult accepted = start(cookie, "계약 시험 " + i);
       assertThat(accepted.getResponse().getStatus()).isEqualTo(202);
-      awaitFinished(cookie, AuthFlowSupport.json(accepted).get("jobId").asString());
+      awaitFinished(
+          cookie, owner.office().getId(), AuthFlowSupport.json(accepted).get("jobId").asString());
     }
     MvcResult limited = start(cookie, "계약 시험 제한");
     assertThat(limited.getResponse().getStatus()).isEqualTo(429);

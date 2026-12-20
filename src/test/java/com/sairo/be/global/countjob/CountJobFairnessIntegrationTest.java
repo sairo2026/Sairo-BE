@@ -21,6 +21,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 class CountJobFairnessIntegrationTest extends CustomerIntegrationTestBase {
 
   @Autowired private CountJobStore store;
+  @Autowired private org.springframework.data.redis.core.StringRedisTemplate redis;
   @Autowired private JdbcClient jdbcClient;
 
   private CountJobService service(long intervalSeconds, int hourlyBudget) {
@@ -45,15 +46,16 @@ class CountJobFairnessIntegrationTest extends CustomerIntegrationTestBase {
     return String.valueOf(e.getDetails().get("reason"));
   }
 
-  private static void awaitFinished(CountJobService jobs, StaffPrincipal who, String jobId)
+  private void awaitFinished(CountJobService jobs, StaffPrincipal who, String jobId)
       throws Exception {
     for (int i = 0; i < 300; i++) {
-      if (jobs.get(who, CountJobKind.CUSTOMER, jobId).status() != CountJobStatus.RUNNING) {
+      if (jobs.get(who, CountJobKind.CUSTOMER, jobId).status() != CountJobStatus.RUNNING
+          && store.laneOwner(CountJobKind.CUSTOMER, who.officeId()).isEmpty()) {
         return;
       }
       Thread.sleep(50);
     }
-    throw new AssertionError("작업이 끝나지 않았다");
+    throw new AssertionError("작업과 자리 반납이 끝나지 않았다");
   }
 
   @Test
@@ -146,7 +148,7 @@ class CountJobFairnessIntegrationTest extends CustomerIntegrationTestBase {
             "긴 조건",
             (w, m, t) -> {
               try {
-                Thread.sleep(4_200);
+                Thread.sleep(5_200);
               } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
               }
@@ -159,7 +161,25 @@ class CountJobFairnessIntegrationTest extends CustomerIntegrationTestBase {
             e -> {
               assertThat(reason(e)).isEqualTo("COUNT_JOB_INTERVAL");
               assertThat(((Number) e.getDetails().get("retryAfterSeconds")).longValue())
-                  .isBetween(3L, 4L);
+                  .isBetween(3L, 6L);
             });
+  }
+
+  @Test
+  void 예산_키에_만료가_빠져_있어도_다음_접수가_만료를_다시_걸고_만료_뒤_환원은_음수_키를_만들지_않는다() {
+    long officeId = newStaff(OfficeMembershipRole.OWNER).office().getId();
+    String key = "sairo:count-job:budget:" + officeId;
+    redis.opsForValue().set(key, "29");
+    assertThat(redis.getExpire(key)).as("만료가 빠진 키").isLessThan(0L);
+    assertThat(store.consumeBudget(officeId, java.time.Duration.ofHours(1))).isEqualTo(30L);
+    assertThat(redis.getExpire(key)).as("접수가 만료를 복구해야 한다").isPositive();
+    assertThat(store.consumeBudget(officeId, java.time.Duration.ofHours(1))).isEqualTo(31L);
+    redis.delete(key);
+    store.refundBudget(officeId);
+    assertThat(redis.hasKey(key)).as("만료된 키에 환원해도 -1 키가 생기지 않는다").isFalse();
+    store.consumeBudget(officeId, java.time.Duration.ofHours(1));
+    store.refundBudget(officeId);
+    store.refundBudget(officeId);
+    assertThat(redis.opsForValue().get(key)).isEqualTo("0");
   }
 }

@@ -211,6 +211,7 @@ class CountJobStoreFailureTest {
   @Test
   void 같은_사무소가_간격_안에_다시_접수하면_429이고_자리를_돌려준다() {
     when(store.claimInterval(eq(7L), any())).thenReturn(false);
+    when(store.intervalRemainingSeconds(7L)).thenReturn(-1L);
     var jobs = service(2, 3);
     assertThatThrownBy(() -> jobs.start(principal, CountJobKind.CUSTOMER, "조건", (w, m, t) -> 1))
         .isInstanceOfSatisfying(
@@ -459,9 +460,8 @@ class CountJobStoreFailureTest {
           return 1;
         });
     assertThat(done.await(5, TimeUnit.SECONDS)).isTrue();
-    org.mockito.Mockito.verify(store, org.mockito.Mockito.timeout(2_000))
-        .finish(anyString(), any(), anyLong(), any(), any(), any(), any());
-    Thread.sleep(300);
+    org.mockito.Mockito.verify(store, org.mockito.Mockito.timeout(5_000))
+        .releaseLane(eq(CountJobKind.CUSTOMER), eq(7L), anyString());
     verify(store, never()).setInterval(anyLong(), any());
   }
 
@@ -516,5 +516,55 @@ class CountJobStoreFailureTest {
   @Test
   void 그_밖의_실패는_COUNT_FAILED로_기록하고_허가와_자리를_돌려준다() throws Exception {
     failWith(new IllegalStateException("그 밖의 실패"), "COUNT_FAILED");
+  }
+
+  @Test
+  void 남은_시간이_초_미만으로_읽혀_0이면_대기_초는_1로_알리고_모르면_5로_알린다() {
+    when(store.claimInterval(eq(7L), any())).thenReturn(false);
+    var jobs = service(2, 3);
+    when(store.intervalRemainingSeconds(7L)).thenReturn(0L);
+    assertThatThrownBy(() -> jobs.start(principal, CountJobKind.CUSTOMER, "조건", (w, m, t) -> 1))
+        .isInstanceOfSatisfying(
+            BusinessException.class, e -> assertThat(retryAfter(e)).isEqualTo(1));
+    when(store.intervalRemainingSeconds(7L)).thenReturn(-1L);
+    assertThatThrownBy(() -> jobs.start(principal, CountJobKind.CUSTOMER, "조건", (w, m, t) -> 1))
+        .isInstanceOfSatisfying(
+            BusinessException.class, e -> assertThat(retryAfter(e)).isEqualTo(5));
+  }
+
+  @Test
+  void 간격은_허가와_자리를_돌려주기_전에_연장하고_작업_제한_시간을_넘겨_걸지_않는다() throws Exception {
+    when(store.claimInterval(eq(7L), any())).thenReturn(true);
+    var jobs =
+        new CountJobService(
+            store,
+            mock(JdbcClient.class),
+            Clock.systemUTC(),
+            new SimpleMeterRegistry(),
+            1,
+            2_000,
+            600,
+            30,
+            1,
+            30);
+    jobs.start(
+        principal,
+        CountJobKind.CUSTOMER,
+        "제한 시간보다 오래 걸림",
+        (w, m, t) -> {
+          try {
+            Thread.sleep(2_600);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+          return 1;
+        });
+    var order = org.mockito.Mockito.inOrder(store);
+    var captured = org.mockito.ArgumentCaptor.forClass(Duration.class);
+    order.verify(store, org.mockito.Mockito.timeout(8_000)).setInterval(eq(7L), captured.capture());
+    order
+        .verify(store, org.mockito.Mockito.timeout(8_000))
+        .releaseLane(eq(CountJobKind.CUSTOMER), eq(7L), anyString());
+    assertThat(captured.getValue()).isLessThanOrEqualTo(Duration.ofMillis(2_000));
   }
 }

@@ -46,6 +46,26 @@ class CountJobStore {
           """,
           Long.class);
 
+  private static final DefaultRedisScript<Long> CONSUME_BUDGET =
+      new DefaultRedisScript<>(
+          """
+          local used = redis.call('INCR', KEYS[1])
+          if used == 1 or redis.call('TTL', KEYS[1]) < 0 then
+            redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+          end
+          return used
+          """,
+          Long.class);
+
+  private static final DefaultRedisScript<Long> REFUND_BUDGET =
+      new DefaultRedisScript<>(
+          """
+          local current = tonumber(redis.call('GET', KEYS[1]))
+          if current and current > 0 then return redis.call('DECR', KEYS[1]) end
+          return 0
+          """,
+          Long.class);
+
   private static final DefaultRedisScript<Long> CREATE =
       new DefaultRedisScript<>(
           """
@@ -125,25 +145,22 @@ class CountJobStore {
 
   long intervalRemainingSeconds(long officeId) {
     Long seconds = redis.getExpire(interval(officeId));
-    return seconds == null || seconds < 0 ? 0 : seconds;
+    return seconds == null || seconds < 0 ? -1 : seconds;
   }
 
   long consumeBudget(long officeId, Duration window) {
-    String key = budget(officeId);
-    Long used = redis.opsForValue().increment(key);
-    if (used != null && used == 1L) {
-      redis.expire(key, window);
-    }
+    Long used =
+        redis.execute(CONSUME_BUDGET, List.of(budget(officeId)), Long.toString(window.toSeconds()));
     return used == null ? 0 : used;
   }
 
   void refundBudget(long officeId) {
-    redis.opsForValue().decrement(budget(officeId));
+    redis.execute(REFUND_BUDGET, List.of(budget(officeId)));
   }
 
   long budgetRemainingSeconds(long officeId) {
     Long seconds = redis.getExpire(budget(officeId));
-    return seconds == null || seconds < 0 ? 0 : seconds;
+    return seconds == null || seconds < 0 ? -1 : seconds;
   }
 
   private static String budget(long officeId) {
