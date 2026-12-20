@@ -291,6 +291,10 @@ jobs:
             if [[ "$token" == required_cpu=* ]]; then required="${token#required_cpu=}"; fi
           done
           mkdir -p publish
+          if [[ "$B5_OPTIONS" == *required_cpu* && -z "$required" ]]; then
+            printf 'CPU_GATE_PARSE_FAILURE b5_options="%s" (required_cpu 토큰이 있으나 값이 비어 조용히 통과시키지 않고 실패)\n' "$B5_OPTIONS"
+            exit 1
+          fi
           matched=true
           if [[ -n "$required" ]]; then
             matched=false
@@ -302,6 +306,7 @@ jobs:
           {
             printf 'cpu_model|%s\n' "$model"
             printf 'required_cpu|%s\n' "${required:-없음}"
+            printf 'b5_options|%s\n' "$B5_OPTIONS"
             printf 'matched|%s\n' "$matched"
             printf 'run_attempt|%s\n' "$GITHUB_RUN_ATTEMPT"
           } > publish/cpu-select.txt
