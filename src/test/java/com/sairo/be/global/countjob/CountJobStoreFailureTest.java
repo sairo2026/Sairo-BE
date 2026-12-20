@@ -426,4 +426,42 @@ class CountJobStoreFailureTest {
         .setInterval(eq(7L), captured.capture());
     assertThat(captured.getValue()).isGreaterThanOrEqualTo(Duration.ofMillis(1_300));
   }
+
+  @Test
+  void 실행기가_작업을_거절하면_점유_사유로_429를_내고_예산과_허가와_자리를_돌려준다() {
+    when(store.consumeBudget(eq(7L), any())).thenReturn(1L);
+    when(store.claimInterval(eq(7L), any())).thenReturn(true);
+    var jobs = service(1, 3);
+    jobs.shutdown();
+    assertThatThrownBy(() -> jobs.start(principal, CountJobKind.CUSTOMER, "조건", (w, m, t) -> 1))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> {
+              assertThat(e.getErrorCode()).isEqualTo(ErrorCode.RATE_LIMITED);
+              assertThat(reason(e)).isEqualTo("COUNT_JOB_BUSY");
+              assertThat(retryAfter(e)).isEqualTo(5);
+            });
+    verify(store).refundBudget(7L);
+    verify(store).releaseLane(eq(CountJobKind.CUSTOMER), eq(7L), anyString());
+  }
+
+  @Test
+  void 작업이_간격보다_짧게_끝나면_간격을_다시_걸지_않는다() throws Exception {
+    when(store.claimInterval(eq(7L), any())).thenReturn(true);
+    var jobs = service(1, 30);
+    CountDownLatch done = new CountDownLatch(1);
+    jobs.start(
+        principal,
+        CountJobKind.CUSTOMER,
+        "짧음",
+        (w, m, t) -> {
+          done.countDown();
+          return 1;
+        });
+    assertThat(done.await(5, TimeUnit.SECONDS)).isTrue();
+    org.mockito.Mockito.verify(store, org.mockito.Mockito.timeout(2_000))
+        .finish(anyString(), any(), anyLong(), any(), any(), any(), any());
+    Thread.sleep(300);
+    verify(store, never()).setInterval(anyLong(), any());
+  }
 }
