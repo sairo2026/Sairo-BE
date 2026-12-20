@@ -160,6 +160,7 @@ class CountJobFairnessIntegrationTest extends CustomerIntegrationTestBase {
             BusinessException.class,
             e -> {
               assertThat(reason(e)).isEqualTo("COUNT_JOB_INTERVAL");
+              // 제품의 한도를 푼 것이 아니라 시험 시간 변동을 흡수하기 위한 범위다.
               assertThat(((Number) e.getDetails().get("retryAfterSeconds")).longValue())
                   .isBetween(3L, 6L);
             });

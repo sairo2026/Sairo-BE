@@ -69,6 +69,22 @@ class StartupWarmupIntegrationTest {
   }
 
   @Test
+  void 예열을_한_번_더_돌려도_고객_매물_계약_업무_전체_건수가_그대로다() {
+    List<String> tables = List.of("customer", "property", "contract", "task");
+    List<Long> before = tables.stream().map(this::countAll).toList();
+
+    runner.run(new org.springframework.boot.DefaultApplicationArguments());
+
+    assertThat(runner.lastResult().serverError()).isZero();
+    assertThat(runner.lastResult().lastStatuses().subList(13, 15)).containsExactly(400, 404);
+    assertThat(tables.stream().map(this::countAll).toList()).isEqualTo(before);
+  }
+
+  private Long countAll(String table) {
+    return jdbc.queryForObject("SELECT count(*) FROM public." + table, Long.class);
+  }
+
+  @Test
   void 예열은_사무소_범위_표_어디에도_자료를_쓰지_않는다() {
     List<String> tables =
         jdbc.queryForList(
