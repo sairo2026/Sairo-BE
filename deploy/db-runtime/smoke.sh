@@ -271,6 +271,29 @@ echo "SQL_PASS V52 shared readback and no billing side effects"
 
 role_relation_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
+v119_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '119'")
+if [[ "$v119_installed" == 1 ]]; then
+    v119_sql="$workdir/../../src/main/resources/db/migration/V119__index_office_created_at_lists.sql"
+    [[ $(migrator < "$workdir/verify-v119.sql") == t ]]
+    migrator -c 'GRANT EXECUTE ON FUNCTION public.sairo_customer_summary_compact(boolean) TO sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v119.sql") == f ]]
+    migrator -c 'REVOKE EXECUTE ON FUNCTION public.sairo_customer_summary_compact(boolean) FROM sairo_member_runtime'
+    migrator -c 'GRANT EXECUTE ON FUNCTION public.sairo_customer_summary_after_statement() TO sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v119.sql") == f ]]
+    migrator -c 'REVOKE EXECUTE ON FUNCTION public.sairo_customer_summary_after_statement() FROM sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v119.sql") == t ]]
+    migrator -c 'DROP INDEX public.ix_customer_office_created_active, public.ix_customer_office_created_archived, public.ix_property_office_created_active, public.ix_property_office_created_archived, public.ix_customer_office_updated_cover'
+    if { echo 'BEGIN;'; cat "$v119_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V119 오류가 포함된 마이그레이션이 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator < "$workdir/verify-v119.sql") == f ]]
+    [[ $(migrator -c "SELECT count(*) FROM pg_class WHERE relname IN (
+        'ix_customer_office_created_active', 'ix_customer_office_created_archived',
+        'ix_property_office_created_active', 'ix_property_office_created_archived',
+        'ix_customer_office_updated_cover')") == 0 ]]
+fi
 v118_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '118'")
 if [[ "$v118_installed" == 1 ]]; then
@@ -772,6 +795,53 @@ if [[ "$v118_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v118.sql") == t ]]
     echo "ROLLBACK_PASS V118 고객 요약 재구성, 조회 권한 복구 및 무효 표시 검증"
 fi
+if [[ "$v119_installed" == 1 ]]; then
+    { echo 'BEGIN;'; echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+      cat "$v119_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v119.sql") == f ]]
+    if migrator -c 'CREATE UNIQUE INDEX CONCURRENTLY ix_customer_office_created_active
+        ON public.customer ((1))'; then
+        echo "V119 재개 시험에 무효 색인을 만들지 못했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator -c "SELECT NOT indisvalid FROM pg_index
+        WHERE indexrelid=to_regclass('public.ix_customer_office_created_active')") == t ]]
+    migrator < "$workdir/build-v119.sql"
+    migrator < "$workdir/build-v119.sql"
+    [[ $(migrator < "$workdir/verify-v119.sql") == t ]]
+    migrator -c "DROP INDEX public.ix_customer_office_created_active"
+    migrator -c "CREATE INDEX ix_customer_office_created_active
+        ON public.customer (office_id, created_at ASC, id DESC) WHERE deleted_at IS NULL"
+    [[ $(migrator -c "SELECT indisvalid FROM pg_index
+        WHERE indexrelid=to_regclass('public.ix_customer_office_created_active')") == t ]]
+    [[ $(migrator < "$workdir/verify-v119.sql") == f ]]
+    migrator -c "DROP INDEX public.ix_customer_office_created_active"
+    migrator < "$workdir/build-v119.sql"
+    [[ $(migrator < "$workdir/verify-v119.sql") == t ]]
+    migrator -c "SELECT public.sairo_customer_summary_compact(true)" >/dev/null
+    migrator -c "INSERT INTO public.customer (office_id, name, phone, managing_membership_id,
+        data_source, data_purpose, retention_until)
+        SELECT office_id, 'summary compact probe ' || n, '010', managing_membership_id,
+            'boundary', 'boundary', current_date + 30
+        FROM public.customer, generate_series(1, 1500) AS n
+        WHERE id = (SELECT min(id) FROM public.customer WHERE deleted_at IS NULL)" >/dev/null
+    [[ $(migrator -c "SELECT count(*) > 0 FROM public.customer_summary_delta") == t ]]
+    [[ $(migrator < "$workdir/compact-customer-summary.sql" | tail -1) == t ]]
+    [[ $(migrator < "$workdir/verify-v118.sql") == t ]]
+    migrator < "$workdir/rollback-v119.sql"
+    [[ $(migrator < "$workdir/verify-v119.sql") == f ]]
+    [[ $(migrator < "$workdir/verify-v118.sql") == t ]]
+    [[ $(migrator -c "SELECT count(*) = 0 FROM pg_catalog.pg_class WHERE relname IN (
+        'ix_customer_office_created_active', 'ix_customer_office_created_archived',
+        'ix_property_office_created_active', 'ix_property_office_created_archived',
+        'ix_customer_office_updated_cover')") == t ]]
+    { echo 'BEGIN;'; echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+      cat "$v119_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/build-v119.sql"
+    [[ $(migrator < "$workdir/verify-v119.sql") == t ]]
+    echo "ROLLBACK_PASS V119 되돌리기 SQL이 색인 5개를 지우고 V118 합산 함수를 복원한 뒤 다시 적용됩니다"
+    echo "ROLLBACK_PASS V119 실패 원복, 무효 색인 정리, 정의가 다른 유효 색인 거부 및 동시 색인 재구성이 통과했습니다"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -824,5 +894,8 @@ if [[ "$v117_installed" == 1 ]]; then
 fi
 if [[ "$v118_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v118.sql") == t ]]
+fi
+if [[ "$v119_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v119.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"
