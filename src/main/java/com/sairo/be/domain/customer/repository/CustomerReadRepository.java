@@ -80,6 +80,7 @@ public class CustomerReadRepository {
   private static final String NARROW_OTHER = "narrowOther";
   private static final long SMALL_OFFICE_LIMIT = 20_000;
   private static final String SMALL_OFFICE = "smallOffice";
+  private static final long SORT_FALLBACK_LIMIT = 100_000;
   private static final int MAX_PHONE_DIGITS = 30;
 
   private static final long PREFIX_BUDGET = 2_000;
@@ -89,6 +90,7 @@ public class CustomerReadRepository {
   private final long narrowOtherLimit;
   private final long smallOfficeLimit;
   private final long prefixBudget;
+  private final long sortFallbackLimit;
 
   @Autowired
   public CustomerReadRepository(JdbcClient jdbcClient, Environment environment) {
@@ -126,6 +128,23 @@ public class CustomerReadRepository {
       long narrowOtherLimit,
       long smallOfficeLimit,
       long prefixBudget) {
+    this(
+        jdbcClient,
+        materializedPageLimit,
+        narrowOtherLimit,
+        smallOfficeLimit,
+        prefixBudget,
+        SORT_FALLBACK_LIMIT);
+  }
+
+  CustomerReadRepository(
+      JdbcClient jdbcClient,
+      long materializedPageLimit,
+      long narrowOtherLimit,
+      long smallOfficeLimit,
+      long prefixBudget,
+      long sortFallbackLimit) {
+    this.sortFallbackLimit = sortFallbackLimit;
     this.jdbcClient = jdbcClient;
     this.materializedPageLimit = materializedPageLimit;
     this.narrowOtherLimit = narrowOtherLimit;
@@ -617,23 +636,53 @@ public class CustomerReadRepository {
     List<Long> ids = probe.ids();
     if (!exactTotal && total > materializedLimit) {
       // 생성일에는 정렬 색인이 없어 사무소 고객 전체를 거르게 되므로 일치 분기를 모은 뒤 정렬한다.
-      // 정렬 앞부분을 예산만큼 걸어도 쪽을 못 채웠으면 일치 행이 정렬 뒤쪽에 몰려 있으니 색인 끝까지 걷지 않고 일치 분기를 모아 정렬한다.
-      boolean walk = indexedOrder && !(prefixTried && offset + limit <= prefixBudget);
-      String source =
-          walk
-              ? "SELECT c.id FROM customer c" + orderedWalkWhere(officeId, filter, params) + seekAnd
-              : "SELECT c.id FROM (" + keywordBranches(filter, params, columns) + ") c" + seekWhere;
-      ids =
-          jdbcClient
-              .sql(
-                  closureWith(filter, params)
-                      + source
-                      + " ORDER BY "
-                      + order
-                      + " LIMIT :limit OFFSET :offset")
-              .params(params)
-              .query(Long.class)
-              .list();
+      // 정렬 앞부분을 예산만큼 걸어도 쪽을 못 채웠으면 일치 행이 정렬 뒤쪽에 몰려 있을 수 있다.
+      // 일치 행이 상한 이하이면 일치 분기를 한 번 모아 정렬하고, 넘으면 정렬 색인을 걷는다.
+      boolean prefixFailed = indexedOrder && prefixTried && offset + limit <= prefixBudget;
+      boolean sorted = false;
+      if (prefixFailed) {
+        params.put("sortCap", sortFallbackLimit + 1);
+        KeywordPageProbe collected =
+            jdbcClient
+                .sql(
+                    closureWith(filter, params)
+                        + ", sort_hits AS MATERIALIZED ("
+                        + keywordBranches(filter, params, columns)
+                        + " LIMIT :sortCap), n AS (SELECT count(*) AS total FROM sort_hits)"
+                        + " SELECT n.total AS total, ARRAY(SELECT c.id FROM sort_hits c ORDER BY "
+                        + order
+                        + " LIMIT :limit OFFSET :offset) AS ids FROM n")
+                .params(params)
+                .query((rs, rowNum) -> KeywordPageProbe.read(rs))
+                .single();
+        if (collected.total() <= sortFallbackLimit) {
+          ids = collected.ids();
+          sorted = true;
+        }
+      }
+      if (!sorted) {
+        boolean walk = indexedOrder;
+        String source =
+            walk
+                ? "SELECT c.id FROM customer c"
+                    + orderedWalkWhere(officeId, filter, params)
+                    + seekAnd
+                : "SELECT c.id FROM ("
+                    + keywordBranches(filter, params, columns)
+                    + ") c"
+                    + seekWhere;
+        ids =
+            jdbcClient
+                .sql(
+                    closureWith(filter, params)
+                        + source
+                        + " ORDER BY "
+                        + order
+                        + " LIMIT :limit OFFSET :offset")
+                .params(params)
+                .query(Long.class)
+                .list();
+      }
     }
     return new CustomerPage(rows(officeId, ids, order), total);
   }

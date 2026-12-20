@@ -755,7 +755,7 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
         "UPDATE customer SET updated_at = now() - make_interval(hours => 600) WHERE id IN (?, ?)",
         root,
         member);
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < 30; i++) {
       long id = insertCustomer(office, manager, "기타 고객 " + i);
       jdbcTemplate.update(
           "UPDATE customer SET updated_at = now() - make_interval(hours => ?) WHERE id = ?", i, id);
@@ -767,18 +767,25 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     List<Long> expected = oracle(office, filter.keyword(), false, true);
     assertThat(expected).hasSize(12);
     assertThat(expected).contains(root).doesNotContain(member);
-    var sorted = new CustomerReadRepository(jdbcClient, 3, 20_000, -1, 4);
+    var otherOwner = newStaff(OfficeMembershipRole.OWNER);
+    insertCustomer(otherOwner.office().getId(), otherOwner.membership().getId(), "후보 다른 사무소 고객");
+    var sorted = new CustomerReadRepository(jdbcClient, 3, 20_000, -1, 20);
+    var capped = new CustomerReadRepository(jdbcClient, 3, 20_000, -1, 20, 5);
     var walked = new CustomerReadRepository(jdbcClient, 3, 20_000, -1, 0);
     for (long offset : new long[] {0, 3, 8, 11}) {
       List<Long> window = window(expected, offset, 4);
       assertThat(ids(sorted.findKeywordSlice(office, filter, 4, offset))).isEqualTo(window);
       assertThat(ids(walked.findKeywordSlice(office, filter, 4, offset))).isEqualTo(window);
+      assertThat(ids(capped.findKeywordSlice(office, filter, 4, offset))).isEqualTo(window);
       var bounded = sorted.findKeywordPageBounded(office, filter, 4, offset);
       assertThat(ids(bounded.rows())).isEqualTo(window);
       assertThat(bounded.total())
           .isEqualTo(walked.findKeywordPageBounded(office, filter, 4, offset).total());
     }
     assertThat(sorted.countListBounded(office, filter, 10_000)).isEqualTo(expected.size());
+    assertThat(sorted.countListBounded(office, filter, 11)).isEqualTo(12);
+    assertThat(sorted.countListBounded(office, filter, 12)).isEqualTo(12);
+    assertThat(sorted.countListBounded(office, filter, 13)).isEqualTo(12);
   }
 
   @Test
