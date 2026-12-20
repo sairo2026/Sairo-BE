@@ -416,7 +416,8 @@ public class CustomerReadRepository {
 
   public CustomerPage findKeywordPageBounded(
       long officeId, ListFilter filter, int limit, long offset, long probeLimit) {
-    if (prefixFirstEligible(filter, limit, offset)) {
+    boolean prefixFirstEligible = prefixFirstEligible(filter, limit, offset);
+    if (prefixFirstEligible) {
       long total = keywordTotalBounded(officeId, filter);
       if (total > prefixBudget) {
         List<ListRow> rows = prefixRows(officeId, filter, limit, offset);
@@ -425,7 +426,8 @@ public class CustomerReadRepository {
         }
       }
     }
-    return keywordPage(officeId, filter, limit, offset, probeLimit, false, false, null);
+    return keywordPage(
+        officeId, filter, limit, offset, probeLimit, false, false, null, prefixFirstEligible);
   }
 
   // 일치가 많은 키워드는 정렬 앞부분 예산 걷기로 쪽을 채우고, 총건수는 상한까지만 센다.
@@ -521,6 +523,20 @@ public class CustomerReadRepository {
       boolean exactTotal,
       boolean usePrefix,
       Seek seek) {
+    return keywordPage(
+        officeId, filter, limit, offset, materializedLimit, exactTotal, usePrefix, seek, false);
+  }
+
+  private CustomerPage keywordPage(
+      long officeId,
+      ListFilter filter,
+      int limit,
+      long offset,
+      long materializedLimit,
+      boolean exactTotal,
+      boolean usePrefix,
+      Seek seek,
+      boolean prefixTried) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("limit", limit);
@@ -569,6 +585,7 @@ public class CustomerReadRepository {
       if (prefix != null) {
         return new CustomerPage(prefix, prefix.size());
       }
+      prefixTried = prefixFirstEligible(filter, limit, offset);
     }
     String columns = KeywordPageProbe.sortColumns("c", filter.sort());
     String branches =
@@ -614,8 +631,10 @@ public class CustomerReadRepository {
     List<Long> ids = probe.ids();
     if (!exactTotal && total > materializedLimit) {
       // 생성일에는 정렬 색인이 없어 사무소 고객 전체를 거르게 되므로 일치 분기를 모은 뒤 정렬한다.
+      // 정렬 앞부분을 예산만큼 걸어도 쪽을 못 채웠으면 일치 행이 정렬 뒤쪽에 몰려 있으니 색인 끝까지 걷지 않고 일치 분기를 모아 정렬한다.
+      boolean walk = indexedOrder && !(prefixTried && offset + limit <= prefixBudget);
       String source =
-          indexedOrder
+          walk
               ? "SELECT c.id FROM customer c" + orderedWalkWhere(officeId, filter, params) + seekAnd
               : "SELECT c.id FROM (" + keywordBranches(filter, params, columns) + ") c" + seekWhere;
       ids =
