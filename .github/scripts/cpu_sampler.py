@@ -2,6 +2,7 @@ import os
 import re
 import sys
 import time
+from contextlib import ExitStack
 
 DIGITS = re.compile(r"[0-9]+")
 
@@ -10,7 +11,8 @@ def read_total():
     with open("/proc/stat") as handle:
         fields = handle.readline().split()[1:]
     values = [int(value) for value in fields]
-    return sum(values), values[3] + (values[4] if len(values) > 4 else 0)
+    steal = values[7] if len(values) > 7 else 0
+    return sum(values), values[3] + (values[4] if len(values) > 4 else 0), steal
 
 
 def stat_ticks(path):
@@ -69,13 +71,18 @@ def snapshot():
 def main():
     target = sys.argv[1]
     cpus = os.cpu_count() or 1
-    with open(target, "w") as out:
+    with ExitStack() as files:
+        out = files.enter_context(open(target, "w"))
+        cap_path = sys.argv[2] if len(sys.argv) == 4 else None
+        cap = files.enter_context(open(sys.argv[3], "w")) if cap_path else None
+        if cap:
+            cap.write("epoch_ms,usage_usec,nr_periods,nr_throttled,throttled_usec\n")
         out.write("epoch_ms,group,core_pct\n")
-        previous_total, previous_idle = read_total()
+        previous_total, previous_idle, previous_steal = read_total()
         previous = snapshot()
         while True:
             time.sleep(1.0)
-            total, idle = read_total()
+            total, idle, steal = read_total()
             current = snapshot()
             span = total - previous_total
             if span <= 0:
@@ -89,12 +96,21 @@ def main():
             now = int(time.time() * 1000)
             busy = 100.0 * (1 - (idle - previous_idle) / span)
             out.write("%d,total-busy-pct-of-all-cpus,%.1f\n" % (now, busy))
+            out.write("%d,total-steal-pct-of-all-cpus,%.2f\n" % (now, 100.0 * (steal - previous_steal) / span))
             for group, ticks in totals.items():
                 value = ticks * scale
                 if value >= 1.0:
                     out.write("%d,%s,%.1f\n" % (now, group, value))
             out.flush()
-            previous_total, previous_idle, previous = total, idle, current
+            if cap:
+                with open(cap_path) as stat:
+                    values = dict(line.split() for line in stat)
+                cap.write(
+                    f"{now},{values['usage_usec']},{values['nr_periods']},"
+                    f"{values['nr_throttled']},{values['throttled_usec']}\n"
+                )
+                cap.flush()
+            previous_total, previous_idle, previous_steal, previous = total, idle, steal, current
 
 
 if __name__ == "__main__":
