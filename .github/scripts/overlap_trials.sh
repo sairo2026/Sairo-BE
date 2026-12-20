@@ -1115,7 +1115,10 @@ COLD_SQL
   fi
   psql -X -d postgres -c "SELECT pg_size_pretty(pg_database_size('sairo_trial_${index}'))" > "$result/dbsize.txt" || true
   df -h > "$result/disk-usage.txt" 2>&1 || true
-  if (( code != 0 )) || [[ ! -s "$result/mixed-http-timeline.csv" ]]; then
+  if (( code != 0 )); then
+    status=1
+  fi
+  if [[ "$PERF_COLD_EDGE_ONLY" != true && ! -s "$result/mixed-http-timeline.csv" ]]; then
     status=1
   fi
   if ! psql -X -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE $trial_database WITH (FORCE)"; then
