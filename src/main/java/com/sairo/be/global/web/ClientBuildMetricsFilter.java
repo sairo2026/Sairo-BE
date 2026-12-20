@@ -25,7 +25,8 @@ public class ClientBuildMetricsFilter extends OncePerRequestFilter {
 
   static final String HEADER = "X-Sairo-Client-Build";
   static final String METER = "sairo_client_build_requests";
-  static final int MAX_BUILDS = 32;
+  static final int MAX_BUILDS = 64;
+  static final String WARMUP_LABEL = "warmup";
   private static final Pattern BUILD = Pattern.compile("[0-9a-f]{8}");
 
   private final MeterRegistry registry;
@@ -61,6 +62,9 @@ public class ClientBuildMetricsFilter extends OncePerRequestFilter {
   private String label(String header) {
     if (header == null) {
       return "none";
+    }
+    if (WARMUP_LABEL.equals(header)) {
+      return WARMUP_LABEL;
     }
     if (!BUILD.matcher(header).matches()) {
       return "invalid";

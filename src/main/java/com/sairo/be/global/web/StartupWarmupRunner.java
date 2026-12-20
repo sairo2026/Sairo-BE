@@ -292,6 +292,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
                                 LocalDate.now(clock.withZone(SEOUL)).toString())))
             .timeout(timeout)
             .header("Cookie", cookie)
+            .header(ClientBuildMetricsFilter.HEADER, ClientBuildMetricsFilter.WARMUP_LABEL)
             .header(CSRF_HEADER, csrf);
     if (call.body() == null) {
       request.GET();

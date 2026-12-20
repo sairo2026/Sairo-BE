@@ -90,4 +90,27 @@ class ClientBuildMetricsFilterTest {
     call("/actuator/health", "0a1b2c3d");
     assertThat(registry.find(ClientBuildMetricsFilter.METER).counters()).isEmpty();
   }
+
+  @Test
+  void 예열_요청은_warmup_라벨로_분리하고_슬롯을_쓰지_않는다() throws Exception {
+    call("/api/customers", ClientBuildMetricsFilter.WARMUP_LABEL);
+    call("/api/customers", ClientBuildMetricsFilter.WARMUP_LABEL);
+    for (int i = 0; i < ClientBuildMetricsFilter.MAX_BUILDS; i++) {
+      call("/api/customers", String.format("%08x", i + 2000));
+    }
+    assertThat(count("warmup")).isEqualTo(2);
+    assertThat(count("other")).isZero();
+  }
+
+  @Test
+  void 보고기는_값이_바뀐_경우의_요약_문장을_만든다() throws Exception {
+    var reporter = new ClientBuildMetricsReporter(registry);
+    call("/api/customers", "0a1b2c3d");
+    call("/api/customers", "warmup");
+    registry
+        .counter("sairo_count_job_finished", "kind", "customer", "status", "SUCCEEDED")
+        .increment();
+    assertThat(reporter.snapshot())
+        .isEqualTo("builds[0a1b2c3d=1,warmup=1] countJobs[customer/SUCCEEDED=1]");
+  }
 }

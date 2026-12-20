@@ -58,13 +58,12 @@ class CustomerKeywordPrefixStageIntegrationTest extends CustomerIntegrationTestB
   private void mergeInto(long office, long manager, int position) {
     Long primary =
         jdbcTemplate.queryForObject(
-            "SELECT id FROM customer WHERE office_id = ? AND name = '무관 ' || ?",
+            "SELECT id FROM customer WHERE office_id = ? AND deleted_at IS NULL"
+                + " AND name IN ('무관 ' || ?, '단계경계 고객 12 ' || ?)",
             Long.class,
             office,
+            position,
             position);
-    if (primary == null) {
-      return;
-    }
     jdbcTemplate.update(
         "INSERT INTO customer (office_id, name, managing_membership_id, data_source, data_purpose,"
             + " retention_until, updated_at) VALUES (?, ?, ?, 'test', 'test', current_date + 30,"
