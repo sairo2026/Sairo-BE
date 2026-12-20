@@ -1,5 +1,6 @@
 package com.sairo.be.domain.customer.repository;
 
+import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.Seek;
@@ -401,7 +402,57 @@ public class CustomerReadRepository {
 
   public CustomerPage findKeywordPageBounded(
       long officeId, ListFilter filter, int limit, long offset, long probeLimit) {
+    if (prefixFirstEligible(filter, limit, offset)) {
+      long total = keywordTotalBounded(officeId, filter);
+      if (total > prefixBudget) {
+        List<ListRow> rows = prefixRows(officeId, filter, limit, offset);
+        if (rows != null) {
+          return new CustomerPage(rows, total);
+        }
+      }
+    }
     return keywordPage(officeId, filter, limit, offset, probeLimit, false, false, null);
+  }
+
+  // 일치가 많은 키워드는 정렬 앞부분 예산 걷기로 쪽을 채우고, 총건수는 상한까지만 센다.
+  private boolean prefixFirstEligible(ListFilter filter, int limit, long offset) {
+    return prefixBudget > 0
+        && filter.keyword() != null
+        && (filter.role() == null || otherRole(filter))
+        && filter.sort() == null
+        && !filter.archived()
+        && offset + limit <= prefixBudget;
+  }
+
+  private List<ListRow> prefixRows(long officeId, ListFilter filter, int limit, long offset) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("officeId", officeId);
+    params.put("limit", limit);
+    params.put("offset", offset);
+    return prefixPage(filter, params, limit, offset);
+  }
+
+  private long keywordTotalBounded(long officeId, ListFilter filter) {
+    if (supportsExactDigitPair(filter)) {
+      return countDigitPairBounded(officeId, filter, BoundedCount.MAX_LIMIT);
+    }
+    return countListBounded(officeId, filter, BoundedCount.MAX_LIMIT);
+  }
+
+  private long countDigitPairBounded(long officeId, ListFilter filter, long limit) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("officeId", officeId);
+    params.put("countProbe", limit + 1);
+    String prefix = otherRole(filter) ? OTHER_ROLE_CLOSURE + ", " : "WITH RECURSIVE ";
+    String sql =
+        digitPairClosure(filter, params, prefix)
+            + "SELECT LEAST("
+            + digitPairCountSql(filter, params, limit + 1)
+            + ", :countProbe)";
+    Long count =
+        KeywordPageProbe.withoutSeqScan(
+            jdbcClient, () -> jdbcClient.sql(sql).params(params).query(Long.class).single());
+    return count == null ? 0 : count;
   }
 
   public List<ListRow> findSeekRows(
@@ -883,9 +934,13 @@ public class CustomerReadRepository {
   }
 
   private String digitPairCountSql(ListFilter filter, Map<String, Object> params) {
+    return digitPairCountSql(filter, params, null);
+  }
+
+  private String digitPairCountSql(ListFilter filter, Map<String, Object> params, Long cap) {
     String rootDirectMatch = directKeyword(filter, params, "c", false);
     String role = roleOf(filter);
-    return directDigitPairCountSql(filter, role)
+    return directDigitPairCountSql(filter, role, cap)
         + """
             + (SELECT count(*) FROM (%s) roots
                CROSS JOIN LATERAL (
@@ -898,9 +953,13 @@ public class CustomerReadRepository {
             .formatted(mergedMemberRoots(filter, params), rootDirectMatch, role);
   }
 
-  private String directDigitPairCountSql(ListFilter filter, String role) {
+  private String directDigitPairCountSql(ListFilter filter, String role, Long cap) {
+    String capLimit = cap == null ? "" : " LIMIT " + cap;
     if (otherRole(filter) && digitPairIsAdjacent(filter)) {
-      return "(SELECT count(*) FROM customer c" + indexedOtherDigitPairWhere(filter, role) + ")";
+      String other = "SELECT 1 FROM customer c" + indexedOtherDigitPairWhere(filter, role);
+      return cap == null
+          ? "(SELECT count(*) FROM customer c" + indexedOtherDigitPairWhere(filter, role) + ")"
+          : "(SELECT count(*) FROM (" + other + capLimit + ") capped_other)";
     }
     String phoneScope =
         otherRole(filter)
@@ -911,21 +970,37 @@ public class CustomerReadRepository {
         filter.role() == null && digitPairIsAdjacent(filter)
             ? "SELECT count(*) FROM ("
                 + VISIBLE_NAME_HITS
-                + " AND NOT (r.phone_pair_keys @> ARRAY[CAST(:digitPair AS smallint)])) hits"
-            : """
-              SELECT count(*) FROM customer c%s%s AND (%s)
-                AND NOT (coalesce(c.phone, '') ~ :digitPattern
-                         OR coalesce(c.secondary_phone, '') ~ :digitPattern)
+                + " AND NOT (r.phone_pair_keys @> ARRAY[CAST(:digitPair AS smallint)])"
+                + capLimit
+                + ") hits"
+            : (cap == null
+                    ? """
+                  SELECT count(*) FROM customer c%s%s AND (%s)
+                    AND NOT (coalesce(c.phone, '') ~ :digitPattern
+                             OR coalesce(c.secondary_phone, '') ~ :digitPattern)
+                  """
+                    : """
+                  SELECT count(*) FROM (SELECT 1 FROM customer c%s%s AND (%s)
+                    AND NOT (coalesce(c.phone, '') ~ :digitPattern
+                             OR coalesce(c.secondary_phone, '') ~ :digitPattern)%s) capped_text
+                  """)
+                .formatted(baseWhere(filter), role, digitPairText(filter, "c"), capLimit);
+    String pairs =
+        cap == null
+            ? """
+              SELECT count(*) FROM customer_exact_phone_pair p%s
+               WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
+                 AND NOT p.archived AND NOT p.merged_member%s
               """
-                .formatted(baseWhere(filter), role, digitPairText(filter, "c"));
+                .formatted(phoneScope, role)
+            : """
+              SELECT count(*) FROM (SELECT 1 FROM customer_exact_phone_pair p%s
+               WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
+                 AND NOT p.archived AND NOT p.merged_member%s%s) capped_pairs
+              """
+                .formatted(phoneScope, role, capLimit);
     // 전화 조각으로 이미 센 고객을 원문 일치에서 뺀다.
-    return """
-            (SELECT count(*) FROM customer_exact_phone_pair p%s
-             WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
-               AND NOT p.archived AND NOT p.merged_member%s)
-            + (%s)
-            """
-        .formatted(phoneScope, role, countText);
+    return "(" + pairs + ") + (" + countText + ")";
   }
 
   private String indexedOtherDigitPairWhere(ListFilter filter, String role) {
