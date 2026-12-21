@@ -238,11 +238,9 @@ public class OfficeSubprocessingConsentService {
         policy.enabled(),
         requirement.isPresent(),
         policy.customerEmailGate(),
-        policy.graceEndsOn().orElse(null),
-        policy
-            .graceEndsOn()
-            .map(end -> !TimeRules.displayDate(clock.instant()).isAfter(end))
-            .orElse(false),
+        exposedGraceEndsOn(policy.launchGuard(), policy.graceEndsOn()).orElse(null),
+        graceActive(
+            policy.launchGuard(), policy.graceEndsOn(), TimeRules.displayDate(clock.instant())),
         policy.postGracePolicy(),
         restricted,
         policy.effectiveOn().orElse(null),
@@ -251,6 +249,16 @@ public class OfficeSubprocessingConsentService {
         new Copy(SubprocessingConsentCopy.VERSION, SubprocessingConsentCopy.STATUS),
         purposes,
         restricted ? OfficeConsentRestriction.ALLOWED_TASKS : List.of());
+  }
+
+  static Optional<java.time.LocalDate> exposedGraceEndsOn(
+      boolean launchGuard, Optional<java.time.LocalDate> graceEndsOn) {
+    return launchGuard ? Optional.empty() : graceEndsOn;
+  }
+
+  static boolean graceActive(
+      boolean launchGuard, Optional<java.time.LocalDate> graceEndsOn, java.time.LocalDate today) {
+    return !launchGuard && graceEndsOn.map(end -> !today.isAfter(end)).orElse(false);
   }
 
   private static String stateOf(Optional<Event> event, Optional<Requirement> requirement) {
