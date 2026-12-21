@@ -95,6 +95,38 @@ class CustomerKeywordPageEquivalenceIntegrationTest extends CustomerIntegrationT
     }
   }
 
+  @Test
+  void 붙은_두_숫자_키워드의_OTHER_건수는_역할이_있는_고객과_역할이_있는_병합_묶음을_뺀다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long member = owner.membership().getId();
+    long office = owner.office().getId();
+    createCustomer(cookie, "열두 12 하나", "010-0000-0001", member);
+    createCustomer(cookie, "전화 일치", "010-1200-0002", member);
+    long related = createCustomer(cookie, "열두 12 수요", "010-0000-0003", member);
+    long primary = createCustomer(cookie, "열두 12 대표", "010-0000-0004", member);
+    long mergedDemand = createCustomer(cookie, "병합 수요", "010-0000-0005", member);
+    long plainPrimary = createCustomer(cookie, "열두 12 단순 대표", "010-0000-0006", member);
+    long mergedPlain = createCustomer(cookie, "병합 단순", "010-0000-0007", member);
+    createCustomer(cookie, "무관 고객", "010-0000-0008", member);
+    mergeRow(primary, mergedDemand, member);
+    mergeRow(plainPrimary, mergedPlain, member);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')",
+        related);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')",
+        mergedDemand);
+    var filter = new CustomerReadRepository.ListFilter("열두 12", "OTHER", false, null);
+    var repository = new CustomerReadRepository(jdbcClient, 1_000_000);
+    assertThat(repository.countList(office, filter)).isEqualTo(3);
+    assertThat(repository.countListBounded(office, filter, 100)).isEqualTo(3);
+    assertThat(repository.countListBounded(office, filter, 2)).isEqualTo(3);
+    var wide = new CustomerReadRepository.ListFilter("전화 12", "OTHER", false, null);
+    assertThat(repository.countListBounded(office, wide, 100))
+        .isEqualTo(repository.countList(office, wide));
+  }
+
   private static String seqScan(JdbcClient client) {
     return client.sql("SELECT current_setting('enable_seqscan')").query(String.class).single();
   }

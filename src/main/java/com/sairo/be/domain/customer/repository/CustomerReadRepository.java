@@ -67,6 +67,12 @@ public class CustomerReadRepository {
   private static final String OTHER_MERGED_ROOT_EXCLUSION =
       " AND NOT EXISTS (SELECT 1 FROM merged_role_roots r WHERE r.root_id = c.id)";
 
+  // 색인으로 후보를 찾는 키워드의 OTHER 직접 일치 조건이다. 관계 없는 고객 부분 색인 조건(NOT has_role_relation)과
+  // 일치하지 않게 IS NOT TRUE로 써서, 대량 반입 직후 통계가 낡아 행 수가 1로 잡힌 부분 색인을 계획기가
+  // 전수로 걷지 않고 전화 조각·이름 색인에서 출발하게 한다. 병합 대표 제외는 해시 조회로 고정한다.
+  private static final String OTHER_INDEXED_KEYWORD_ROLE =
+      " AND c.has_role_relation IS NOT TRUE AND c.id NOT IN (SELECT root_id FROM merged_role_roots)";
+
   private static final String VISIBLE_NAME_HITS =
       """
       SELECT r.id FROM customer_exact_search_row r
@@ -1059,10 +1065,10 @@ public class CustomerReadRepository {
   private List<String> directDigitPairCountParts(ListFilter filter, String role, Long cap) {
     String capLimit = cap == null ? "" : " LIMIT " + cap;
     if (otherRole(filter) && digitPairIsAdjacent(filter)) {
-      String other = "SELECT 1 FROM customer c" + indexedOtherDigitPairWhere(filter, role);
+      String other = "SELECT 1 FROM customer c" + indexedOtherDigitPairWhere(filter);
       return List.of(
           cap == null
-              ? "(SELECT count(*) FROM customer c" + indexedOtherDigitPairWhere(filter, role) + ")"
+              ? "(SELECT count(*) FROM customer c" + indexedOtherDigitPairWhere(filter) + ")"
               : "(SELECT count(*) FROM (" + other + capLimit + ") capped_other)");
     }
     String phoneScope =
@@ -1107,14 +1113,14 @@ public class CustomerReadRepository {
     return List.of("(" + pairs + ")", "(" + countText + ")");
   }
 
-  private String indexedOtherDigitPairWhere(ListFilter filter, String role) {
-    // 원문에서 붙은 두 숫자도 전화 조각에 포함된다. 기존 부분 색인으로 일치 후보를 찾는다.
+  private String indexedOtherDigitPairWhere(ListFilter filter) {
+    // 원문에서 붙은 두 숫자도 전화 조각에 포함된다. 전화 조각·이름 색인으로 일치 후보를 찾고 역할 관계는 그 뒤에 거른다.
     return """
         %s%s
         AND (%s OR customer_phone_digit_pairs(c.phone) @> ARRAY[CAST(:digitPair AS smallint)]
                 OR customer_phone_digit_pairs(c.secondary_phone) @> ARRAY[CAST(:digitPair AS smallint)])
         """
-        .formatted(baseWhere(filter), role, digitPairText(filter, "c"));
+        .formatted(baseWhere(filter), OTHER_INDEXED_KEYWORD_ROLE, digitPairText(filter, "c"));
   }
 
   private static String digitPairText(ListFilter filter, String alias) {
@@ -1248,10 +1254,7 @@ public class CustomerReadRepository {
 
   private String directBranch(ListFilter filter, Map<String, Object> params, String columns) {
     if (otherRole(filter) && supportsExactDigitPair(filter) && digitPairIsAdjacent(filter)) {
-      return "SELECT "
-          + columns
-          + " FROM customer c"
-          + indexedOtherDigitPairWhere(filter, roleOf(filter));
+      return "SELECT " + columns + " FROM customer c" + indexedOtherDigitPairWhere(filter);
     }
     boolean narrow = narrowOther(filter, params);
     // 활성 OTHER 후보가 사무소 기준을 넘으면 활성 고객 전체도 그 기준을 넘는다.
@@ -1272,7 +1275,7 @@ public class CustomerReadRepository {
         + " AND ("
         + directKeyword(filter, params, "c", !narrow && !small)
         + ")"
-        + roleOf(filter);
+        + (otherRole(filter) && !narrow && !small ? OTHER_INDEXED_KEYWORD_ROLE : roleOf(filter));
   }
 
   private boolean smallOffice(Map<String, Object> params) {
