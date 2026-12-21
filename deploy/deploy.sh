@@ -911,7 +911,7 @@ runtime_schema_allows() {
 }
 
 prepare_runtime_schema_transition() {
-  local planned current running pending status container guard
+  local planned current running pending status container guard v120
   runtime_schema_allows "${IMAGE_TAG}" || return 1
   planned="$(runtime_schema_through "${IMAGE_TAG}")"
   if [ "${planned}" -gt 0 ] && [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" != "1" ]; then
@@ -930,6 +930,14 @@ SQL
   )" || return 1
   if ! [[ "${current}" =~ ^(0|[1-9][0-9]{0,3})$ ]]; then
     echo "[deploy] the current Flyway version is unverified" >&2
+    return 1
+  fi
+  v120="$(db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<'SQL'
+SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '120';
+SQL
+  )" || return 1
+  if [ "${v120}" != "0" ]; then
+    echo "[deploy] Flyway V120 is recorded as applied, but its grants were never reviewed; refusing every deploy and resume path" >&2
     return 1
   fi
   if [ "${planned}" -eq 0 ] && [ "${current}" -lt 66 ]; then
@@ -1083,6 +1091,7 @@ SELECT applied.version BETWEEN ${minimum} AND ${target}
    AND coverage.version BETWEEN 52 AND applied.version - 1
    AND (${starting} < 0 OR coverage.version = ${starting})
    AND NOT EXISTS (SELECT FROM public.flyway_schema_history WHERE NOT success)
+   AND NOT EXISTS (SELECT FROM public.flyway_schema_history WHERE success AND version = '120')
    AND (applied.version < 115 OR to_regclass('public.customer_exact_phone_pair') IS NOT NULL)
 FROM applied CROSS JOIN coverage;
 SQL

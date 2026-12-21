@@ -108,6 +108,8 @@ RULE
     echo "${PGPASSWORD:-}" >> "${STUB_DIR}/psql-passwords"
     if grep -qx "SELECT COALESCE(max(version::int), 0) FROM public.flyway_schema_history" "${STUB_DIR}/psql-last-input"; then
       cat "${STUB_DIR}/flyway-version" 2>/dev/null || echo 63
+    elif grep -qx "SELECT count([*]) FROM public.flyway_schema_history WHERE success AND version = '120';" "${STUB_DIR}/psql-last-input"; then
+      if [ -f "${STUB_DIR}/flyway-v120" ]; then echo 1; else echo 0; fi
     elif grep -q "to_regclass('public.customer_exact_phone_pair')" "${STUB_DIR}/psql-last-input"; then
       if [ -f "${STUB_DIR}/v115-pending" ]; then echo t; else echo f; fi
     elif [ -f "${STUB_DIR}/db-check-fail-${PGUSER:-}" ]; then echo f
@@ -2577,6 +2579,28 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(blocked.returncode, 1, blocked.stderr)
         self.assertIn("no resumable V115 transition", blocked.stderr)
+        self.assertEqual(self.started(), [])
+        self.assertFalse((self.stub / "reviewed-grants-applied").is_file())
+
+    def test_recorded_v120_history_blocks_every_split_deploy_path(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        for service in ("api", "api-alt", "api-ops"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("121\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("120\n", encoding="utf-8")
+        (self.stub / "flyway-v120").touch()
+        (self.deploy_dir / "minimum-runtime-schema").write_text("121\n", encoding="utf-8")
+        (self.stub / "reviewed-grant-bundle").touch()
+        (self.stub / "v115-pending").touch()
+
+        blocked = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(blocked.returncode, 1, blocked.stderr)
+        self.assertIn("V120 is recorded as applied", blocked.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
         self.assertEqual(self.started(), [])
         self.assertFalse((self.stub / "reviewed-grants-applied").is_file())
 

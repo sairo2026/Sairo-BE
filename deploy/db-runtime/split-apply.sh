@@ -84,11 +84,16 @@ SELECT COALESCE(max(version::int), 0),
        count(*) FILTER (WHERE version = '65'),
        count(*) FILTER (WHERE version = '70'),
        count(*) FILTER (WHERE version = '76'),
-       count(*) FILTER (WHERE version = '77')
+       count(*) FILTER (WHERE version = '77'),
+       count(*) FILTER (WHERE version = '120')
 FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$';
 SQL
 )
-    IFS='|' read -r max_version commerce paid trusted promotion representative contact_record lead_notification refund_closure consent_event guest_consent_event <<<"${info}"
+    IFS='|' read -r max_version commerce paid trusted promotion representative contact_record lead_notification refund_closure consent_event guest_consent_event unsupported_v120 <<<"${info}"
+    if [ "${unsupported_v120}" != 0 ]; then
+      echo "[split] Flyway V120 is recorded as applied, but its grants were never reviewed; refusing to apply" >&2
+      exit 1
+    fi
     if [ "${max_version}" -lt 52 ]; then
       echo "[split] V52 must be installed before the split grants" >&2
       exit 1
@@ -368,6 +373,13 @@ SELECT COALESCE(max(version::int), 0)
 FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$';
 SQL
 )
+    if [ "$(migrator <<'SQL'
+SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '120';
+SQL
+)" != 0 ]; then
+      echo "[split] Flyway V120 is recorded as applied, but its grants were never reviewed; refusing to verify" >&2
+      exit 1
+    fi
     if [ "${verified_version}" -ge 121 ] && [ "$(migrator < "${workdir}/verify-v121.sql")" != "t" ]; then
       echo "[split] V121 현장 확인 승인 표 또는 권한이 원본과 다릅니다" >&2
       exit 1
