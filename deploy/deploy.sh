@@ -1033,8 +1033,8 @@ db_split_coverage() {
   fi
 }
 
-apply_reviewed_split_grants() (
-  local bundle_dir image_container=""
+run_reviewed_split_step() (
+  local step="$1" bundle_dir image_container=""
   bundle_dir="$(mktemp -d)" || exit 1
   trap 'if [ -n "${image_container}" ]; then docker rm "${image_container}" >/dev/null 2>&1 || true; fi
         rm -rf -- "${bundle_dir}"' EXIT
@@ -1043,8 +1043,16 @@ apply_reviewed_split_grants() (
   PGHOST="${DB_HOST}" PGPORT="${DB_PORT}" PGDATABASE="${DB_NAME}" PGSSLMODE=require \
     SAIRO_DB_MIGRATOR_USER="${DB_MIGRATOR_USERNAME}" \
     SAIRO_DB_MIGRATOR_PASSWORD="${SPLIT_MIGRATOR_PASSWORD}" \
-    bash "${bundle_dir}/split-apply.sh" apply
+    bash "${bundle_dir}/split-apply.sh" "${step}"
 )
+
+apply_reviewed_split_grants() {
+  run_reviewed_split_step apply
+}
+
+verify_reviewed_split_grants() {
+  run_reviewed_split_step verify
+}
 
 db_split_can_resume_v115() {
   local result target floor starting=-1 minimum=115 recorded_target recorded_tag extra
@@ -1787,6 +1795,11 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
   if ! db_split_coverage quiet; then
     if ! apply_reviewed_split_grants || ! db_split_coverage; then
       echo "[deploy] migration applied, split-apply.sh apply did not establish coverage; current containers are untouched" >&2
+      exit 1
+    fi
+  elif [ "$(runtime_schema_through "${IMAGE_TAG}")" -ge 121 ]; then
+    if ! verify_reviewed_split_grants; then
+      echo "[deploy] the applied runtime grants and V121 objects differ from the reviewed ones (split-apply.sh verify failed); current containers are untouched" >&2
       exit 1
     fi
   fi

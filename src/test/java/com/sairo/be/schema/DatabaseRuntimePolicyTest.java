@@ -316,8 +316,10 @@ class DatabaseRuntimePolicyTest {
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v52.sql")));
         denied(operator, "SELECT * FROM public.office_onsite_designation");
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v121.sql")));
-        assertThat(read(migrator, Files.readString(Path.of("deploy/db-runtime/verify-v121.sql"))))
-            .isEqualTo("t");
+        String verifyV121 =
+            Files.readString(Path.of("deploy/db-runtime/verify-v121.sql"))
+                .replaceFirst("(?s)^SET search_path[^;]*;\\s*", "");
+        assertThat(read(migrator, verifyV121)).isEqualTo("t");
 
         String recorder =
             read(
@@ -348,41 +350,71 @@ class DatabaseRuntimePolicyTest {
                     + ", 'INDIVIDUAL', '서울특별시 종로구', 'L-1', '1234567890', '사무소', '대표',"
                     + " '02-123-4567', '주소', 'REPRESENTATIVE', 'DRAFT') RETURNING id");
 
+        String insertDesignation =
+            "INSERT INTO public.office_onsite_designation (registration_id, registration_authority,"
+                + " real_estate_license_number, business_registration_number, basis, reason_note,"
+                + " status, proposed_by_operator_id, proposed_at) VALUES (%s, '서울특별시 종로구', '%s',"
+                + " '%s', 'DIRECT_VISIT', '직접 방문', '%s', %s, now())";
+        var startsApproved =
+            catchThrowableOfType(
+                SQLException.class,
+                () ->
+                    execute(
+                        operator,
+                        "INSERT INTO public.office_onsite_designation (registration_id,"
+                            + " registration_authority, real_estate_license_number,"
+                            + " business_registration_number, basis, reason_note, status,"
+                            + " proposed_by_operator_id, proposed_at, approved_by_operator_id,"
+                            + " approved_at, expires_at) VALUES ("
+                            + registration
+                            + ", '서울특별시 종로구', 'L-1', '1234567890', 'DIRECT_VISIT', '직접 방문',"
+                            + " 'APPROVED', "
+                            + recorder
+                            + ", now(), "
+                            + approver
+                            + ", now(), now() + interval '1 day')"));
+        assertThat(startsApproved.getSQLState()).isEqualTo("23514");
+        var otherTarget =
+            catchThrowableOfType(
+                SQLException.class,
+                () ->
+                    execute(
+                        operator,
+                        insertDesignation.formatted(
+                            registration, "L-OTHER", "1234567890", "PROPOSED", recorder)));
+        assertThat(otherTarget.getSQLState()).isEqualTo("23514");
+
         String designation =
             read(
                 operator,
-                "INSERT INTO public.office_onsite_designation (registration_authority,"
-                    + " real_estate_license_number, business_registration_number, basis,"
-                    + " reason_note, status, proposed_by_operator_id, proposed_at) VALUES"
-                    + " ('서울특별시 종로구', 'L-1', '1234567890', 'DIRECT_VISIT', '직접 방문', 'PROPOSED',"
-                    + recorder
-                    + ", now()) RETURNING id");
+                insertDesignation.formatted(registration, "L-1", "1234567890", "PROPOSED", recorder)
+                    + " RETURNING id");
         var duplicate =
             catchThrowableOfType(
                 SQLException.class,
                 () ->
                     execute(
                         operator,
-                        "INSERT INTO public.office_onsite_designation (registration_authority,"
-                            + " real_estate_license_number, business_registration_number, basis,"
-                            + " reason_note, status, proposed_by_operator_id, proposed_at) VALUES"
-                            + " ('서울특별시 종로구', 'L-1', '1234567890', 'DIRECT_VISIT', '중복',"
-                            + " 'PROPOSED', "
-                            + approver
-                            + ", now())"));
+                        insertDesignation.formatted(
+                            registration, "L-1", "1234567890", "PROPOSED", approver)));
         assertThat(duplicate.getSQLState()).isEqualTo("23505");
 
         String approveDesignation =
             "UPDATE public.office_onsite_designation SET status = 'APPROVED',"
                 + " approved_by_operator_id = %s, approved_at = now(),"
-                + " expires_at = now() + interval '30 days' WHERE id = "
+                + " expires_at = now() + interval '%s' WHERE id = "
                 + designation;
         var selfDesignation =
             catchThrowableOfType(
                 SQLException.class,
-                () -> execute(operator, approveDesignation.formatted(recorder)));
+                () -> execute(operator, approveDesignation.formatted(recorder, "30 days")));
         assertThat(selfDesignation.getSQLState()).isEqualTo("23514");
-        execute(operator, approveDesignation.formatted(approver));
+        var tooLong =
+            catchThrowableOfType(
+                SQLException.class,
+                () -> execute(operator, approveDesignation.formatted(approver, "31 days")));
+        assertThat(tooLong.getSQLState()).isEqualTo("23514");
+        execute(operator, approveDesignation.formatted(approver, "720 hours"));
         denied(
             operator,
             "UPDATE public.office_onsite_designation SET real_estate_license_number = 'L-2'"
@@ -397,6 +429,31 @@ class DatabaseRuntimePolicyTest {
                         migrator,
                         "DELETE FROM public.office_onsite_designation WHERE id = " + designation));
         assertThat(deleteByOwner.getSQLState()).isEqualTo("P0001");
+        var extendExpiry =
+            catchThrowableOfType(
+                SQLException.class,
+                () ->
+                    execute(
+                        migrator,
+                        "UPDATE public.office_onsite_designation SET status = 'REVOKED',"
+                            + " revoked_by_operator_id = "
+                            + recorder
+                            + ", revoked_at = now(), revoke_reason = 'x', expires_at = now() WHERE"
+                            + " id = "
+                            + designation));
+        assertThat(extendExpiry.getSQLState()).isEqualTo("P0001");
+        var consumeWithoutApproval =
+            catchThrowableOfType(
+                SQLException.class,
+                () ->
+                    execute(
+                        operator,
+                        "UPDATE public.office_onsite_designation SET status = 'CONSUMED',"
+                            + " consumed_registration_id = "
+                            + registration
+                            + ", consumed_at = now() WHERE id = "
+                            + designation));
+        assertThat(consumeWithoutApproval.getSQLState()).isEqualTo("23514");
 
         String checkColumns =
             "INSERT INTO public.office_registration_onsite_check (registration_id,"
@@ -440,20 +497,52 @@ class DatabaseRuntimePolicyTest {
                 + check
                 + ", "
                 + designation
-                + ", 0, "
+                + ", %s, "
                 + recorder
                 + ", %s, now(), 'ONSITE_VISIT', 'APPROVED', true, true, true, true, '근거')";
+        var beforeRegistrationApproved =
+            catchThrowableOfType(
+                SQLException.class,
+                () -> execute(operator, approvalColumns.formatted("0", approver)));
+        assertThat(beforeRegistrationApproved.getSQLState()).isEqualTo("23514");
+
+        String office =
+            read(
+                migrator,
+                "INSERT INTO public.office (name, entity_type, registration_authority,"
+                    + " real_estate_license_number, business_registration_number,"
+                    + " representative_name, representative_phone, address) VALUES ('사무소',"
+                    + " 'INDIVIDUAL', '서울특별시 종로구', 'L-1', '1234567890', '대표', '02-123-4567',"
+                    + " '주소') RETURNING id");
+        execute(
+            migrator,
+            "UPDATE public.office_registration SET status = 'APPROVED', reviewed_at = now(),"
+                + " resulting_office_id = "
+                + office
+                + " WHERE id = "
+                + registration);
         var selfApproval =
             catchThrowableOfType(
-                SQLException.class, () -> execute(operator, approvalColumns.formatted(recorder)));
+                SQLException.class,
+                () -> execute(operator, approvalColumns.formatted(office, recorder)));
         assertThat(selfApproval.getSQLState()).isEqualTo("23514");
-        var missingOffice =
+        var wrongOffice =
             catchThrowableOfType(
-                SQLException.class, () -> execute(operator, approvalColumns.formatted(approver)));
-        assertThat(missingOffice.getSQLState()).isEqualTo("23503");
+                SQLException.class,
+                () -> execute(operator, approvalColumns.formatted("0", approver)));
+        assertThat(wrongOffice.getSQLState()).isEqualTo("23514");
+        execute(operator, approvalColumns.formatted(office, approver));
+        execute(
+            operator,
+            "UPDATE public.office_onsite_designation SET status = 'CONSUMED',"
+                + " consumed_registration_id = "
+                + registration
+                + ", consumed_at = now() WHERE id = "
+                + designation);
         denied(operator, "UPDATE public.office_registration_onsite_approval SET memo = 'x'");
         denied(operator, "DELETE FROM public.office_registration_onsite_approval");
         denied(operator, "TRUNCATE TABLE public.office_registration_onsite_approval");
+        assertThat(read(migrator, verifyV121)).isEqualTo("t");
 
         for (String table :
             new String[] {

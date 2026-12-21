@@ -86,11 +86,16 @@ case "$*" in
     cat > "$3/split-apply.sh" <<'RULE'
 #!/usr/bin/env bash
 set -eu
-[ "$1" = "apply" ]
 [ -n "${SAIRO_DB_MIGRATOR_USER}" ]
 [ -n "${SAIRO_DB_MIGRATOR_PASSWORD}" ]
 test -f "${STUB_DIR}/migrated"
-touch "${STUB_DIR}/reviewed-grants-applied"
+case "$1" in
+  apply) touch "${STUB_DIR}/reviewed-grants-applied" ;;
+  verify)
+    if [ -f "${STUB_DIR}/reviewed-verify-fails" ]; then exit 1; fi
+    touch "${STUB_DIR}/reviewed-grants-verified" ;;
+  *) exit 2 ;;
+esac
 RULE
     ;;
   *"ps --all --status "*)
@@ -3288,6 +3293,35 @@ class DeployScriptTests(unittest.TestCase):
         log = self.docker_log()
         self.assertLess(log.index("run --rm migrate"), log.index("cp sairo-runtime-grant-fixture:"))
         self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api"))
+
+    def test_same_schema_redeploy_verifies_the_v121_objects_without_reapplying_grants(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.enable_split()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("121\n", encoding="utf-8")
+        (self.stub / "reviewed-grant-bundle").touch()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.stub / "reviewed-grants-verified").is_file())
+        self.assertFalse((self.stub / "reviewed-grants-applied").is_file())
+        log = self.docker_log()
+        self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api"))
+
+    def test_failed_v121_verification_on_a_covered_database_leaves_containers_untouched(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.enable_split()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("121\n", encoding="utf-8")
+        (self.stub / "reviewed-grant-bundle").touch()
+        (self.stub / "reviewed-verify-fails").touch()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("split-apply.sh verify failed", result.stderr)
+        self.assertNotIn("up -d", self.docker_log())
 
     def test_split_refuses_an_image_without_the_split_label(self):
         self.prepare_managed_nginx(port="8080")

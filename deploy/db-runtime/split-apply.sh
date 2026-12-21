@@ -363,6 +363,15 @@ SQL
     ;;
   verify)
     verify
+    verified_version=$(migrator <<'SQL'
+SELECT COALESCE(max(version::int), 0)
+FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$';
+SQL
+)
+    if [ "${verified_version}" -ge 121 ] && [ "$(migrator < "${workdir}/verify-v121.sql")" != "t" ]; then
+      echo "[split] V121 현장 확인 승인 표 또는 권한이 원본과 다릅니다" >&2
+      exit 1
+    fi
     ;;
   rollback)
     migrator < "${workdir}/rollback-v52.sql"

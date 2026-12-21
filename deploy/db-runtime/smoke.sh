@@ -290,6 +290,31 @@ if [[ "$v121_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
     migrator -c 'GRANT USAGE ON SEQUENCE public.office_registration_onsite_check_id_seq TO sairo_operator_runtime'
     [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    v121_mutations=(
+        'ALTER TABLE public.office_registration_onsite_approval DROP CONSTRAINT fk_office_onsite_approval_recorder;'
+        'ALTER TABLE public.office_registration_onsite_approval DROP CONSTRAINT fk_office_onsite_approval_registration;'
+        'ALTER TABLE public.office_registration_onsite_approval DROP CONSTRAINT fk_office_onsite_approval_designation;'
+        'ALTER TABLE public.office_registration_onsite_approval DROP CONSTRAINT ck_office_onsite_approval_maker_checker;'
+        'ALTER TABLE public.office_onsite_designation DROP CONSTRAINT office_onsite_designation_registration_id_fkey;'
+        'ALTER TABLE public.office_onsite_designation DROP CONSTRAINT ck_office_onsite_designation_consumed_registration;'
+        'ALTER TABLE public.office_onsite_designation DROP CONSTRAINT ck_office_onsite_designation_maker_checker;'
+        'DROP INDEX public.uq_office_onsite_designation_open;'
+        'ALTER TABLE public.office_onsite_designation DISABLE TRIGGER office_onsite_designation_guard;'
+        'ALTER TABLE public.office_registration_onsite_approval DISABLE TRIGGER office_registration_onsite_approval_validate;'
+        'ALTER TABLE public.office_registration_onsite_approval DISABLE TRIGGER office_registration_onsite_approval_append_only;'
+        'DROP TRIGGER office_registration_onsite_check_append_only ON public.office_registration_onsite_check;'
+        'GRANT UPDATE (reason_note) ON public.office_onsite_designation TO sairo_operator_runtime;'
+        'REVOKE UPDATE (status) ON public.office_onsite_designation FROM sairo_operator_runtime;'
+        'REVOKE UPDATE (consumed_at) ON public.office_onsite_designation FROM sairo_operator_runtime;'
+        'REVOKE INSERT ON public.office_registration_onsite_approval FROM sairo_operator_runtime;'
+        'REVOKE SELECT ON public.office_registration_onsite_check FROM sairo_operator_runtime;'
+        'REVOKE USAGE ON SEQUENCE public.office_onsite_designation_id_seq FROM sairo_operator_runtime;'
+    )
+    for mutation in "${v121_mutations[@]}"; do
+        [[ $({ echo 'BEGIN;'; echo "$mutation"; cat "$workdir/verify-v121.sql"; echo 'ROLLBACK;'; } | migrator) == f ]]
+    done
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    echo "VERIFY_PASS V121 검증이 핵심 외래키·검사·트리거·색인·열 권한 중 하나만 빠져도 실패합니다"
 fi
 if [[ "$v119_installed" == 1 ]]; then
     v119_sql="$workdir/../../src/main/resources/db/migration/V119__index_office_created_at_lists.sql"
@@ -871,6 +896,84 @@ if [[ "$v121_installed" == 1 ]]; then
     migrator < "$workdir/apply-v121.sql"
     [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
     echo "ROLLBACK_PASS V121 되돌리기 SQL이 현장 확인 승인 표 3개를 지우고 다시 적용됩니다"
+    migrator <<'SQL'
+INSERT INTO public.operator_account (kakao_provider_key, name, status, totp_secret_encrypted)
+VALUES ('v121-a', 'V121 기록자', 'ACTIVE', 'x'), ('v121-b', 'V121 승인자', 'ACTIVE', 'x');
+INSERT INTO public.app_user (name, kakao_provider_key) VALUES ('V121 신청자', 'test:v121');
+INSERT INTO public.office_registration (applicant_user_id, entity_type, registration_authority,
+    real_estate_license_number, business_registration_number, requested_office_name,
+    requested_representative_name, requested_representative_phone, requested_address,
+    applicant_registration_relation, status)
+SELECT id, 'INDIVIDUAL', '서울특별시 종로구', 'V121-L1', '1210000001', '사무소', '대표',
+       '02-123-4567', '주소', 'REPRESENTATIVE', 'DRAFT'
+FROM public.app_user WHERE kakao_provider_key = 'test:v121';
+SQL
+    migrator -c "BEGIN;
+        INSERT INTO public.office_onsite_designation (registration_id, registration_authority,
+            real_estate_license_number, business_registration_number, basis, reason_note, status,
+            proposed_by_operator_id, proposed_at)
+        SELECT r.id, r.registration_authority, r.real_estate_license_number,
+               r.business_registration_number, 'DIRECT_VISIT', 'direct visit', 'PROPOSED',
+               (SELECT id FROM public.operator_account WHERE kakao_provider_key = 'v121-a'), now()
+        FROM public.office_registration r WHERE r.real_estate_license_number = 'V121-L1';
+        SELECT pg_sleep(2); COMMIT;" >/dev/null &
+    v121_writer=$!
+    sleep 0.7
+    if migrator < "$workdir/rollback-v121.sql" >/dev/null 2>&1; then
+        echo "V121 되돌리기가 먼저 커밋된 쓰기 트랜잭션의 지정 행을 지웠습니다" >&2
+        exit 1
+    fi
+    wait "$v121_writer"
+    [[ $(migrator -c "SELECT count(*) FROM public.office_onsite_designation") == 1 ]]
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    sql sairo_operator_runtime isolated-operator <<'SQL'
+UPDATE public.office_onsite_designation SET status = 'APPROVED',
+    approved_by_operator_id = (SELECT id FROM public.operator_account WHERE kakao_provider_key = 'v121-b'),
+    approved_at = now(), expires_at = now() + interval '30 days'
+WHERE real_estate_license_number = 'V121-L1';
+INSERT INTO public.office_registration_onsite_check (registration_id, designation_id,
+    applicant_user_id, recorded_by_operator_id, recorded_at, basis, outcome, official_source_type,
+    official_lookup_result, official_checked_at, business_status, license_number_verified,
+    business_status_verified, representative_authority_verified, identity_verified,
+    official_source_note, field_check_note, facts_digest)
+SELECT d.registration_id, d.id, r.applicant_user_id, d.proposed_by_operator_id, now(),
+       'ONSITE_VISIT', 'READY', 'OTHER_OFFICIAL', 'MATCHED', now(), 'OPERATING', true, true, true,
+       true, '근거', '현장', repeat('a', 64)
+FROM public.office_onsite_designation d
+JOIN public.office_registration r ON r.id = d.registration_id
+WHERE d.real_estate_license_number = 'V121-L1';
+SQL
+    migrator <<'SQL'
+INSERT INTO public.office (name, entity_type, registration_authority, real_estate_license_number,
+    business_registration_number, representative_name, representative_phone, address)
+VALUES ('사무소', 'INDIVIDUAL', '서울특별시 종로구', 'V121-L1', '1210000001', '대표', '02-123-4567', '주소');
+UPDATE public.office_registration SET status = 'APPROVED', reviewed_at = now(),
+    resulting_office_id = (SELECT id FROM public.office WHERE real_estate_license_number = 'V121-L1')
+WHERE real_estate_license_number = 'V121-L1';
+SQL
+    sql sairo_operator_runtime isolated-operator <<'SQL'
+INSERT INTO public.office_registration_onsite_approval (registration_id, check_id, designation_id,
+    office_id, recorded_by_operator_id, approved_by_operator_id, approved_at, basis, result,
+    license_number_verified, business_status_verified, representative_authority_verified,
+    identity_verified, official_source_note)
+SELECT c.registration_id, c.id, c.designation_id, r.resulting_office_id, c.recorded_by_operator_id,
+       (SELECT id FROM public.operator_account WHERE kakao_provider_key = 'v121-b'), now(),
+       'ONSITE_VISIT', 'APPROVED', true, true, true, true, '근거'
+FROM public.office_registration_onsite_check c
+JOIN public.office_registration r ON r.id = c.registration_id
+WHERE r.real_estate_license_number = 'V121-L1';
+UPDATE public.office_onsite_designation SET status = 'CONSUMED',
+    consumed_registration_id = registration_id, consumed_at = now()
+WHERE real_estate_license_number = 'V121-L1';
+SQL
+    [[ $(migrator -c "SELECT count(*) FROM public.office_registration_onsite_approval a
+        JOIN public.office_onsite_designation d ON d.id = a.designation_id AND d.status = 'CONSUMED'") == 1 ]]
+    if migrator < "$workdir/rollback-v121.sql" >/dev/null 2>&1; then
+        echo "V121 되돌리기가 승인 기록이 있는 표를 지웠습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    echo "ROLLBACK_PASS V121 되돌리기는 겹친 쓰기가 먼저 커밋되거나 기록이 있으면 거부하고 행을 보존하며 운영 계정의 승인 INSERT가 트리거 검증을 통과합니다"
 fi
 
 restore_sql() {
