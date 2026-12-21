@@ -3295,13 +3295,18 @@ class DeployScriptTests(unittest.TestCase):
         self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api"))
 
     def test_same_schema_redeploy_verifies_the_v121_objects_without_reapplying_grants(self):
-        self.prepare_managed_nginx(port="8080")
-        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.prepare_split_nginx(port="8080")
         self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        for service in ("api", "api-alt", "api-ops"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("121\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("121\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("121\n", encoding="utf-8")
         (self.stub / "reviewed-grant-bundle").touch()
 
-        result = self.run_deploy()
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.stub / "reviewed-grants-verified").is_file())
@@ -3310,14 +3315,19 @@ class DeployScriptTests(unittest.TestCase):
         self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api"))
 
     def test_failed_v121_verification_on_a_covered_database_leaves_containers_untouched(self):
-        self.prepare_managed_nginx(port="8080")
-        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.prepare_split_nginx(port="8080")
         self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        for service in ("api", "api-alt", "api-ops"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("121\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("121\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("121\n", encoding="utf-8")
         (self.stub / "reviewed-grant-bundle").touch()
         (self.stub / "reviewed-verify-fails").touch()
 
-        result = self.run_deploy()
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("split-apply.sh verify failed", result.stderr)

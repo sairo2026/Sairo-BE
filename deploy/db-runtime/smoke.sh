@@ -918,7 +918,15 @@ SQL
         FROM public.office_registration r WHERE r.real_estate_license_number = 'V121-L1';
         SELECT pg_sleep(2); COMMIT;" >/dev/null &
     v121_writer=$!
-    sleep 0.7
+    v121_writer_locked=f
+    for _ in $(seq 1 100); do
+        v121_writer_locked=$(migrator -c "SELECT count(*) >= 1 FROM pg_catalog.pg_locks
+            WHERE relation = 'public.office_onsite_designation'::regclass
+              AND mode = 'RowExclusiveLock' AND granted")
+        [[ $v121_writer_locked == t ]] && break
+        sleep 0.1
+    done
+    [[ $v121_writer_locked == t ]]
     if migrator < "$workdir/rollback-v121.sql" >/dev/null 2>&1; then
         echo "V121 되돌리기가 먼저 커밋된 쓰기 트랜잭션의 지정 행을 지웠습니다" >&2
         exit 1
