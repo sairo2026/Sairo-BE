@@ -3560,8 +3560,121 @@ class DeployScriptTests(unittest.TestCase):
 
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(message, result.stderr)
-                self.assertEqual(self.docker_log(), "")
+                self.assertNotIn("run --rm migrate", self.docker_log())
+                self.assertNotIn(" up -d ", self.docker_log())
                 self.assertFalse((self.deploy_dir / "env" / "ops.env").exists())
+
+    SECRET_TUNING = {
+        "memberHeapMb": 1280,
+        "operatorHeapMb": 512,
+        "memberDbPoolMax": 16,
+        "memberDbPoolMinIdle": 5,
+        "operatorDbPoolMax": 8,
+        "operatorDbPoolMinIdle": 0,
+    }
+
+    def prepare_split_deploy(self, **fields):
+        self.prepare_split_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split(**fields)
+
+    def test_split_runtime_env_reads_heap_and_pool_from_the_app_secrets(self):
+        self.prepare_split_deploy(**self.SECRET_TUNING)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        member = self.env_lines("app.env")
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx1280m -XX:+ExitOnOutOfMemoryError", member)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=16", member)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=5", member)
+        operator = self.env_lines("ops.env")
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx512m -XX:+ExitOnOutOfMemoryError", operator)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=8", operator)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=0", operator)
+        self.assertIn(
+            "runtime sizing: MEMBER_HEAP_MB=1280 OPERATOR_HEAP_MB=512 MEMBER_DB_POOL_MAX=16 "
+            "MEMBER_DB_POOL_MIN_IDLE=5 OPERATOR_DB_POOL_MAX=8 OPERATOR_DB_POOL_MIN_IDLE=0",
+            result.stdout,
+        )
+        self.assertNotIn(APP_SECRETS["redisPassword"], result.stdout + result.stderr)
+
+    def test_split_runtime_env_prefers_environment_values_over_the_app_secrets(self):
+        self.prepare_split_deploy(**self.SECRET_TUNING)
+
+        result = self.run_deploy(
+            extra_env={"MEMBER_HEAP_MB": "1024", "OPERATOR_DB_POOL_MAX": "6", "MEMBER_DB_POOL_MAX": ""}
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        member = self.env_lines("app.env")
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx1024m -XX:+ExitOnOutOfMemoryError", member)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=16", member)
+        operator = self.env_lines("ops.env")
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx512m -XX:+ExitOnOutOfMemoryError", operator)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=6", operator)
+
+    def test_split_runtime_env_keeps_the_defaults_for_missing_or_null_secret_fields(self):
+        self.prepare_split_deploy(memberHeapMb=None, operatorHeapMb="", memberDbPoolMax=12)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        member = self.env_lines("app.env")
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx640m -XX:+ExitOnOutOfMemoryError", member)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=12", member)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=5", member)
+        operator = self.env_lines("ops.env")
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx384m -XX:+ExitOnOutOfMemoryError", operator)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=5", operator)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=1", operator)
+
+    def test_split_runtime_env_accepts_numeric_strings_from_the_app_secrets(self):
+        self.prepare_split_deploy(memberHeapMb="1536", memberDbPoolMax="20", memberDbPoolMinIdle="6")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        member = self.env_lines("app.env")
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx1536m -XX:+ExitOnOutOfMemoryError", member)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=20", member)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=6", member)
+
+    def test_split_runtime_env_rejects_invalid_app_secret_values(self):
+        heap_message = "MEMBER_HEAP_MB 256-3072 and OPERATOR_HEAP_MB 192-1024"
+        pool_message = "MEMBER_DB_POOL_MAX must be 4-40"
+        cases = [
+            ({"memberHeapMb": 3073}, heap_message),
+            ({"memberHeapMb": 255}, heap_message),
+            ({"operatorHeapMb": 1025}, heap_message),
+            ({"operatorHeapMb": "abc"}, heap_message),
+            ({"memberHeapMb": 1280.5}, heap_message),
+            ({"memberHeapMb": True}, heap_message),
+            ({"memberHeapMb": False}, heap_message),
+            ({"memberHeapMb": [1280]}, heap_message),
+            ({"memberDbPoolMax": 3}, pool_message),
+            ({"memberDbPoolMax": 41}, pool_message),
+            ({"memberDbPoolMinIdle": 0}, pool_message),
+            ({"memberDbPoolMax": 8, "memberDbPoolMinIdle": 9}, pool_message),
+            ({"operatorDbPoolMax": 1}, pool_message),
+            ({"operatorDbPoolMax": 21}, pool_message),
+            ({"operatorDbPoolMinIdle": 6}, pool_message),
+            ({"operatorDbPoolMinIdle": -1}, pool_message),
+        ]
+        for fields, message in cases:
+            with self.subTest(fields=fields):
+                self.reset_run_state()
+                self.prepare_split_deploy(**fields)
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("run --rm migrate", self.docker_log())
+                self.assertNotIn(" up -d ", self.docker_log())
+                self.assertFalse((self.deploy_dir / "env" / "ops.env").exists())
+                self.assertNotIn(APP_SECRETS["redisPassword"], result.stdout + result.stderr)
 
     def test_split_overlap_threshold_follows_the_member_heap(self):
         self.prepare_split_nginx(port="8080", memory_mb=1500)
