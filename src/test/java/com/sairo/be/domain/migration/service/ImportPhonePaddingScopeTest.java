@@ -169,4 +169,103 @@ class ImportPhonePaddingScopeTest {
     assertThat(raw.get(ImportTargetFields.CUSTOMER_SECONDARY_PHONE)).isEqualTo("010-8765-4321");
     assertThat(data.sourceValues(parsed)).containsEntry("원본ID", "0000123");
   }
+
+  private static byte[] wideCustomerXlsx(String phoneHeader) {
+    List<Object> header = row("열1", "열2", "열3", "열4", "열5", "열6", "열7", "열8", "이름", phoneHeader);
+    Object[] values = new Object[10];
+    for (int index = 0; index < 8; index++) {
+      values[index] = new FormattedNumber(1012345678d, "00000000000");
+    }
+    values[8] = "홍길동";
+    values[9] = new FormattedNumber(212345678d, "0000000000");
+    return xlsx(sheets("S", List.of(header, row(values))));
+  }
+
+  @Test
+  void 앞쪽에_채움_서식_열이_많아도_전화_헤더_열은_앞_0을_복원한다() {
+    ImportLoadedData data =
+        loaded(
+            wideCustomerXlsx("연락처"),
+            "a.xlsx",
+            item("이름", ImportTargetFields.CUSTOMER_NAME),
+            item("연락처", ImportTargetFields.CUSTOMER_PHONE));
+    ParsedRow parsed = data.sheet().rows().get(0);
+
+    NormalizedRow normalized =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            data.rawByField(parsed),
+            data.columnByField(),
+            null,
+            data.lostPhoneFields(parsed, Map.of()));
+
+    assertThat(normalized.hasError()).isFalse();
+    assertThat(normalized.values().get(ImportTargetFields.CUSTOMER_PHONE)).isEqualTo("0212345678");
+  }
+
+  @Test
+  void 일반_이름_헤더의_9번째_이후_열을_전화로_매핑하면_행_오류로_막고_보정값이_있으면_통과한다() {
+    ImportLoadedData data =
+        loaded(
+            wideCustomerXlsx("열10"),
+            "a.xlsx",
+            item("이름", ImportTargetFields.CUSTOMER_NAME),
+            item("열10", ImportTargetFields.CUSTOMER_PHONE));
+    ParsedRow parsed = data.sheet().rows().get(0);
+
+    assertThat(data.lostPhoneFields(parsed, Map.of()))
+        .containsExactly(ImportTargetFields.CUSTOMER_PHONE);
+    NormalizedRow blocked =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            data.rawByField(parsed),
+            data.columnByField(),
+            null,
+            data.lostPhoneFields(parsed, Map.of()));
+
+    assertThat(blocked.hasError()).isTrue();
+    assertThat(blocked.warnings())
+        .anyMatch(
+            warning ->
+                warning.code().equals("PHONE_PADDING_LOST")
+                    && ImportTargetFields.CUSTOMER_PHONE.equals(warning.field())
+                    && warning.message().contains("앞자리 0을 복원할 수 없습니다"));
+    assertThat(blocked.values().get(ImportTargetFields.CUSTOMER_PHONE)).isNull();
+    assertThat(blocked.errorSummary()).contains("PHONE_PADDING_LOST");
+
+    Map<String, String> corrections = Map.of(ImportTargetFields.CUSTOMER_PHONE, "02-1234-5678");
+    assertThat(data.lostPhoneFields(parsed, corrections)).isEmpty();
+  }
+
+  @Test
+  void 전화로_매핑하지_않은_열이나_채움이_없었던_행은_오류가_아니다() {
+    ImportLoadedData unmapped =
+        loaded(
+            wideCustomerXlsx("열10"),
+            "a.xlsx",
+            item("이름", ImportTargetFields.CUSTOMER_NAME),
+            item("열1", ImportTargetFields.CUSTOMER_MEMO));
+    ImportLoadedData plainRow =
+        loaded(
+            xlsx(
+                sheets(
+                    "S",
+                    List.of(
+                        row("열1", "열2", "열3", "열4", "열5", "열6", "열7", "열8", "열9"),
+                        row(
+                            new FormattedNumber(1012345678d, "00000000000"),
+                            new FormattedNumber(1012345678d, "00000000000"),
+                            new FormattedNumber(1012345678d, "00000000000"),
+                            new FormattedNumber(1012345678d, "00000000000"),
+                            new FormattedNumber(1012345678d, "00000000000"),
+                            new FormattedNumber(1012345678d, "00000000000"),
+                            new FormattedNumber(1012345678d, "00000000000"),
+                            new FormattedNumber(1012345678d, "00000000000"),
+                            "010-1234-5678")))),
+            "a.xlsx",
+            item("열9", ImportTargetFields.CUSTOMER_PHONE));
+
+    assertThat(unmapped.lostPhoneFields(unmapped.sheet().rows().get(0), Map.of())).isEmpty();
+    assertThat(plainRow.lostPhoneFields(plainRow.sheet().rows().get(0), Map.of())).isEmpty();
+  }
 }

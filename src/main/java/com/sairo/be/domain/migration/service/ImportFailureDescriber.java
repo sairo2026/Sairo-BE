@@ -22,6 +22,7 @@ public final class ImportFailureDescriber {
           Map.entry("VALUE_TOO_LONG", "글자 수를 줄여 주세요."),
           Map.entry("SENSITIVE_DATA_DETECTED", "주민등록번호·카드번호처럼 보이는 숫자를 지워 주세요. 사이로에는 저장하지 않습니다."),
           Map.entry("INVALID_PHONE_FORMAT", "010-1234-5678 형식의 번호로 고쳐 주세요."),
+          Map.entry("PHONE_PADDING_LOST", "이 열을 앞쪽 열로 옮기거나 텍스트 서식으로 바꿔 다시 올려 주세요."),
           Map.entry("INVALID_EMAIL_FORMAT", "name@example.com 형식으로 고쳐 주세요."),
           Map.entry("INVALID_DATE", "2026-01-31 형식의 실제 있는 날짜로 고쳐 주세요."),
           Map.entry("INVALID_NUMBER", "숫자만 입력해 주세요. 단위는 평, ㎡, 만원, 원만 붙일 수 있습니다."),

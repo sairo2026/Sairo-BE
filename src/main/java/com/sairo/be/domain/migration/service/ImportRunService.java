@@ -80,13 +80,15 @@ public class ImportRunService {
       Map<String, String> columnByField = data.columnByField();
       for (ParsedRow row : rows) {
         Map<String, String> raw = data.rawByField(row);
-        raw.putAll(corrections.getOrDefault(row.rowNumber(), Map.of()));
+        Map<String, String> rowCorrections = corrections.getOrDefault(row.rowNumber(), Map.of());
+        raw.putAll(rowCorrections);
         normalizedRows.add(
             normalizer.normalize(
                 batch.getTargetType(),
                 raw,
                 columnByField,
-                ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber())));
+                ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber()),
+                data.lostPhoneFields(row, rowCorrections)));
       }
       ImportDuplicateClassifier.Session session =
           classifier.open(batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);

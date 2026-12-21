@@ -83,6 +83,15 @@ public class ImportRowNormalizer {
       Map<String, String> rawByField,
       Map<String, String> columnByField,
       String autoSourceId) {
+    return normalize(type, rawByField, columnByField, autoSourceId, Set.of());
+  }
+
+  public NormalizedRow normalize(
+      ImportTargetType type,
+      Map<String, String> rawByField,
+      Map<String, String> columnByField,
+      String autoSourceId,
+      Set<String> lostPaddingFields) {
     Map<String, Object> values = new LinkedHashMap<>();
     List<UnitConversion> conversions = new ArrayList<>();
     List<RowWarning> warnings = new ArrayList<>();
@@ -91,6 +100,15 @@ public class ImportRowNormalizer {
     for (ImportTargetField target : ImportTargetFields.forType(type)) {
       String field = target.field();
       if (!rawByField.containsKey(field)) {
+        continue;
+      }
+      if (lostPaddingFields.contains(field)) {
+        values.put(field, null);
+        warnings.add(
+            error(
+                "PHONE_PADDING_LOST",
+                field,
+                "전화번호 앞자리 0을 복원할 수 없습니다. 이 열을 앞쪽 열로 옮기거나 텍스트 서식으로 바꿔 다시 올려 주세요."));
         continue;
       }
       String raw = clean(rawByField.get(field));

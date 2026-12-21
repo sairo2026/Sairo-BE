@@ -207,7 +207,8 @@ public class ImportRowResultService {
               type,
               raw,
               data.columnByField(),
-              ImportTargetFields.autoSourceId(batch.getId(), result.getSourceRowNumber()));
+              ImportTargetFields.autoSourceId(batch.getId(), result.getSourceRowNumber()),
+              data.lostPhoneFields(parsed, corrections));
       sourceId = normalized.sourceId();
       displayId = normalized.displaySourceId();
       Object name = normalized.values().get(ImportTargetFields.nameField(type));

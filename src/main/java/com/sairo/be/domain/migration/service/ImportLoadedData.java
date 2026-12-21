@@ -41,6 +41,20 @@ public record ImportLoadedData(
     return result;
   }
 
+  public Set<String> lostPhoneFields(ParsedRow row, Map<String, String> corrections) {
+    Set<String> result = new HashSet<>();
+    for (ImportMappingItem item : items) {
+      String field = item.getTargetField();
+      if (ImportTargetFields.isPhone(field) && !corrections.containsKey(field)) {
+        int index = sheet.headers().indexOf(item.getSourceColumn());
+        if (row.paddingLost(index)) {
+          result.add(field);
+        }
+      }
+    }
+    return result;
+  }
+
   public Map<String, String> sourceValues(ParsedRow row) {
     List<String> texts = cellTexts(row);
     Map<String, String> result = new LinkedHashMap<>();

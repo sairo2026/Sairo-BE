@@ -329,6 +329,77 @@ class SpreadsheetNumberFormatTest {
   }
 
   @Test
+  void 채움_서식_열이_앞에_8개_있어도_전화_헤더_열은_앞_0을_복원한다() {
+    List<Object> header = row("열1", "열2", "열3", "열4", "열5", "열6", "열7", "열8", "연락처");
+    Object[] values = new Object[9];
+    for (int index = 0; index < 9; index++) {
+      values[index] = new FormattedNumber(1012345678d, "00000000000");
+    }
+    List<Object> data = row(values);
+
+    byte[] xlsxContent = xlsx(sheets("S", List.of(header, data)));
+    byte[] xlsContent = xls(sheets("S", List.of(header, data)));
+
+    for (List<String> phone :
+        List.of(readPhone(xlsxContent, "a.xlsx"), readPhone(xlsContent, "a.xls"))) {
+      assertThat(phone.subList(0, 6)).containsOnly("01012345678");
+      assertThat(phone.subList(6, 8)).containsOnly("1012345678");
+      assertThat(phone.get(8)).isEqualTo("01012345678");
+    }
+  }
+
+  @Test
+  void 헤더가_전화_관련_영문이어도_대소문자와_상관없이_전화_후보_열이다() {
+    SheetAccumulator accumulator = new SheetAccumulator("S", true);
+    List<String> header = new java.util.ArrayList<>(Collections.nCopies(8, "열"));
+    header.addAll(List.of("Mobile", "TEL", "휴대폰", "핸드폰", "Phone No", "Cell", "모바일", "전화"));
+    accumulator.addRow(1, header);
+    Map<Integer, String> padded = new HashMap<>();
+    for (int column = 0; column < header.size(); column++) {
+      padded.put(column, "0" + column);
+    }
+    accumulator.addRow(2, Collections.nCopies(header.size(), "1"), padded);
+
+    ParsedRow row = accumulator.finish().rows().get(0);
+
+    assertThat(row.paddedCells().keySet())
+        .containsExactlyInAnyOrder(0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13);
+    assertThat(row.paddingLost(6)).isTrue();
+    assertThat(row.paddingLost(7)).isTrue();
+    assertThat(row.paddingLost(14)).isTrue();
+    assertThat(row.paddingLost(15)).isTrue();
+    assertThat(row.paddingLost(8)).isFalse();
+  }
+
+  @Test
+  void 헤더가_모두_전화여도_채움_보관은_6열이고_섞여_있어도_총_12열이다() {
+    int columns = SpreadsheetParser.MAX_COLUMNS;
+    List<String> allPhone = Collections.nCopies(columns, "전화");
+    List<String> mixed = new java.util.ArrayList<>();
+    for (int column = 0; column < columns; column++) {
+      mixed.add(column % 2 == 0 ? "전화" : "열");
+    }
+    Map<Integer, String> padded = new HashMap<>();
+    for (int column = 0; column < columns; column++) {
+      padded.put(column, "0".repeat(19) + "5");
+    }
+    for (List<String> header : List.of(allPhone, mixed)) {
+      SheetAccumulator accumulator = new SheetAccumulator("S", true);
+      accumulator.addRow(1, header);
+      for (int rowNumber = 2; rowNumber <= SpreadsheetParser.MAX_ROWS + 1; rowNumber++) {
+        accumulator.addRow(rowNumber, Collections.nCopies(columns, "5"), padded);
+      }
+
+      ParsedSheet sheet = accumulator.finish();
+
+      long retained = sheet.rows().stream().mapToLong(row -> row.paddedCells().size()).sum();
+      long expected = header == allPhone ? 6L : 12L;
+      assertThat(retained).isEqualTo(expected * SpreadsheetParser.MAX_ROWS);
+      assertThat(sheet.rows().get(0).paddingLost(columns - 1)).isTrue();
+    }
+  }
+
+  @Test
   void 만_행_백_열_전_셀이_채움_서식이어도_보관_항목은_6만_개_이하다() {
     SheetAccumulator accumulator = new SheetAccumulator("S", true);
     int columns = SpreadsheetParser.MAX_COLUMNS;

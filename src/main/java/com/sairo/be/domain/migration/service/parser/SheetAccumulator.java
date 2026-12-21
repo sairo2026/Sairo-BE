@@ -3,15 +3,20 @@ package com.sairo.be.domain.migration.service.parser;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 final class SheetAccumulator {
 
   private static final int HEADER_MAX_LENGTH = 200;
+  private static final BitSet NO_DROPPED = new BitSet();
+  private static final List<String> PHONE_HEADER_KEYWORDS =
+      List.of("전화", "연락처", "휴대", "핸드폰", "모바일", "phone", "tel", "mobile", "cell");
 
   private final String name;
   private final boolean keepRows;
@@ -21,6 +26,8 @@ final class SheetAccumulator {
   private int columnCount;
   private long retainedCharacters;
   private final List<Integer> paddedColumns = new ArrayList<>();
+  private final List<Integer> candidatePaddedColumns = new ArrayList<>();
+  private final Map<BitSet, BitSet> internedDropped = new HashMap<>();
 
   SheetAccumulator(String name, boolean keepRows) {
     this.name = name;
@@ -64,11 +71,12 @@ final class SheetAccumulator {
       for (String value : trimmed) {
         retainedCharacters += value == null ? 0 : value.length();
       }
-      Map<Integer, String> padded = cleanPadded(rawPadded, trimmed.size());
+      BitSet dropped = new BitSet();
+      Map<Integer, String> padded = cleanPadded(rawPadded, trimmed.size(), dropped);
       if (retainedCharacters > SpreadsheetParser.MAX_RETAINED_CHARACTERS) {
         throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
       }
-      rawRows.add(new ParsedRow(rowNumber, trimmed, padded));
+      rawRows.add(new ParsedRow(rowNumber, trimmed, padded, intern(dropped)));
     }
   }
 
@@ -83,7 +91,8 @@ final class SheetAccumulator {
       for (int i = 0; i < columnCount; i++) {
         padded.add(raw.cell(i));
       }
-      rows.add(new ParsedRow(raw.rowNumber(), padded, raw.paddedCells()));
+      rows.add(
+          new ParsedRow(raw.rowNumber(), padded, raw.paddedCells(), raw.droppedPaddedColumns()));
     }
     return new ParsedSheet(name, dataRowCount, columnCount, headers, rows);
   }
@@ -109,7 +118,8 @@ final class SheetAccumulator {
     return headers;
   }
 
-  private Map<Integer, String> cleanPadded(Map<Integer, String> rawPadded, int width) {
+  private Map<Integer, String> cleanPadded(
+      Map<Integer, String> rawPadded, int width, BitSet dropped) {
     if (rawPadded == null || rawPadded.isEmpty()) {
       return Map.of();
     }
@@ -119,15 +129,45 @@ final class SheetAccumulator {
       if (cleaned == null) {
         continue;
       }
-      if (!paddedColumns.contains(column)) {
-        if (paddedColumns.size() >= SpreadsheetParser.MAX_PADDED_COLUMNS) {
-          continue;
-        }
-        paddedColumns.add(column);
+      if (admit(column)) {
+        result.put(column, cleaned);
+      } else {
+        dropped.set(column);
       }
-      result.put(column, cleaned);
     }
     return result.isEmpty() ? Map.of() : Map.copyOf(result);
+  }
+
+  private boolean admit(int column) {
+    List<Integer> columns = phoneCandidate(column) ? candidatePaddedColumns : paddedColumns;
+    if (columns.contains(column)) {
+      return true;
+    }
+    if (columns.size() >= SpreadsheetParser.MAX_PADDED_COLUMNS) {
+      return false;
+    }
+    columns.add(column);
+    return true;
+  }
+
+  private boolean phoneCandidate(int column) {
+    if (headerCells == null || column >= headerCells.size() || headerCells.get(column) == null) {
+      return false;
+    }
+    String header = headerCells.get(column).toLowerCase(Locale.ROOT);
+    for (String keyword : PHONE_HEADER_KEYWORDS) {
+      if (header.contains(keyword)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private BitSet intern(BitSet dropped) {
+    if (dropped.isEmpty()) {
+      return NO_DROPPED;
+    }
+    return internedDropped.computeIfAbsent(dropped, key -> key);
   }
 
   private static String clean(String value) {
