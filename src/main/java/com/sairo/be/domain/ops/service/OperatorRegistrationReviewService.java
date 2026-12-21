@@ -30,7 +30,9 @@ import com.sairo.be.domain.ops.dto.response.OpsOfficeRevokeResponse;
 import com.sairo.be.domain.ops.dto.response.OpsRegistrationResponse;
 import com.sairo.be.domain.ops.dto.response.ReviewChecklistItemResponse;
 import com.sairo.be.domain.ops.entity.ReviewItemCode;
+import com.sairo.be.domain.ops.mapper.OpsOnsiteMapper;
 import com.sairo.be.domain.ops.mapper.OpsReviewMapper;
+import com.sairo.be.domain.ops.repository.OfficeOnsiteRepository;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
 import com.sairo.be.domain.ops.repository.OpsConsoleQueryRepository;
 import com.sairo.be.domain.ops.repository.RegistrationReviewCheckRepository;
@@ -57,6 +59,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
@@ -79,6 +82,7 @@ public class OperatorRegistrationReviewService {
   private final JdbcClient jdbcClient;
   private final OpsConsoleQueryRepository consoleQueries;
   private final BillingNoticeDispatcher noticeDispatcher;
+  private final OfficeOnsiteRepository onsiteRepository;
   private final Clock clock;
 
   public OperatorRegistrationReviewService(
@@ -95,6 +99,7 @@ public class OperatorRegistrationReviewService {
       JdbcClient jdbcClient,
       OpsConsoleQueryRepository consoleQueries,
       BillingNoticeDispatcher noticeDispatcher,
+      OfficeOnsiteRepository onsiteRepository,
       Clock clock) {
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
@@ -109,6 +114,7 @@ public class OperatorRegistrationReviewService {
     this.jdbcClient = jdbcClient;
     this.consoleQueries = consoleQueries;
     this.noticeDispatcher = noticeDispatcher;
+    this.onsiteRepository = onsiteRepository;
     this.clock = clock;
   }
 
@@ -136,7 +142,14 @@ public class OperatorRegistrationReviewService {
         recordRepository.evidenceTypesByRevision(registrationId),
         checklist,
         recordRepository.history(registrationId),
-        reviewDueAt(registration));
+        reviewDueAt(registration),
+        onsiteRepository
+            .latestDesignation(
+                registration.getRegistrationAuthority(), registration.getRealEstateLicenseNumber())
+            .map(OpsOnsiteMapper::toDesignation)
+            .orElse(null),
+        onsiteRepository.latestCheck(registrationId).map(OpsOnsiteMapper::toCheck).orElse(null),
+        onsiteRepository.approval(registrationId).map(OpsOnsiteMapper::toApproval).orElse(null));
   }
 
   private Instant reviewDueAt(OfficeRegistration registration) {
@@ -203,6 +216,36 @@ public class OperatorRegistrationReviewService {
       throw new BusinessException(ErrorCode.REVIEW_CHECKLIST_INCOMPLETE);
     }
     Instant now = clock.instant();
+    return finalizeApproval(
+        new Approval(
+            operatorId,
+            registration,
+            RegistrationStatus.PENDING_REVIEW,
+            null,
+            "OFFICE_REGISTRATION_APPROVED",
+            null,
+            false,
+            now,
+            now));
+  }
+
+  public record Approval(
+      long operatorId,
+      OfficeRegistration registration,
+      RegistrationStatus from,
+      String historyReason,
+      String auditAction,
+      String auditDetail,
+      boolean onsite,
+      Instant now,
+      Instant firstApplicationFallback) {}
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public OpsRegistrationResponse finalizeApproval(Approval approval) {
+    OfficeRegistration registration = approval.registration();
+    Long registrationId = registration.getId();
+    long operatorId = approval.operatorId();
+    Instant now = approval.now();
     Office office;
     try {
       office =
@@ -239,26 +282,34 @@ public class OperatorRegistrationReviewService {
         null,
         "사무소 인증 승인",
         now);
-    registration.approve(office.getId(), now);
+    if (approval.onsite()) {
+      registration.approveOnsite(office.getId(), now);
+    } else {
+      registration.approve(office.getId(), now);
+    }
     registrationRepository.saveAndFlush(registration);
     recordRepository.insertHistory(
         registrationId,
-        RegistrationStatus.PENDING_REVIEW,
+        approval.from(),
         RegistrationStatus.APPROVED,
         RegistrationActor.OPERATOR,
         operatorId,
-        null,
+        approval.historyReason(),
         now);
     auditLogRepository.insert(
         operatorId,
-        "OFFICE_REGISTRATION_APPROVED",
+        approval.auditAction(),
         "OFFICE_REGISTRATION",
         registrationId,
-        null,
+        approval.auditDetail(),
         now);
     subscriptionAllocation.allocateOnVerification(
         new VerificationFacts(
-            office.getId(), now, now, firstApplicationAt(registration.getApplicantUserId(), now)));
+            office.getId(),
+            now,
+            now,
+            firstApplicationAt(
+                registration.getApplicantUserId(), approval.firstApplicationFallback())));
     sessionRefreshService.refreshAfterCommit(registration.getApplicantUserId());
     return OpsReviewMapper.toRegistrationResponse(registration);
   }

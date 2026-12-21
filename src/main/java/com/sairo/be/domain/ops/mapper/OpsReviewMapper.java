@@ -10,6 +10,7 @@ import com.sairo.be.domain.ops.dto.response.OperatorRegistrationDetailResponse;
 import com.sairo.be.domain.ops.dto.response.OperatorRegistrationListItemResponse;
 import com.sairo.be.domain.ops.dto.response.OpsOfficeChangeItemResponse;
 import com.sairo.be.domain.ops.dto.response.OpsOfficeChangeResultResponse;
+import com.sairo.be.domain.ops.dto.response.OpsOnsiteResponses;
 import com.sairo.be.domain.ops.dto.response.OpsRegistrationResponse;
 import com.sairo.be.domain.ops.dto.response.ReviewChecklistItemResponse;
 import com.sairo.be.domain.ops.entity.ReviewItemCode;
@@ -69,7 +70,10 @@ public final class OpsReviewMapper {
       Map<Integer, List<EvidenceType>> evidenceByRevision,
       List<ReviewChecklistItemResponse> checklist,
       List<OfficeRegistrationRecordRepository.HistoryRow> history,
-      Instant reviewDueAt) {
+      Instant reviewDueAt,
+      OpsOnsiteResponses.Designation onsiteDesignation,
+      OpsOnsiteResponses.Check onsiteCheck,
+      OpsOnsiteResponses.Approval onsiteApproval) {
     boolean hasEvidence =
         !evidenceByRevision.getOrDefault(registration.getCurrentRevisionNo(), List.of()).isEmpty();
     return new OperatorRegistrationDetailResponse(
@@ -115,7 +119,10 @@ public final class OpsReviewMapper {
                         TimeRules.toDisplayOffset(row.createdAt())))
             .toList(),
         registration.getResultingOfficeId(),
-        TimeRules.toDisplayOffset(reviewDueAt));
+        TimeRules.toDisplayOffset(reviewDueAt),
+        onsiteDesignation,
+        onsiteCheck,
+        onsiteApproval);
   }
 
   public static OpsRegistrationResponse toRegistrationResponse(OfficeRegistration registration) {

@@ -518,10 +518,14 @@ LAUNCH_ENV_LINES=$(jq -er '
           or privacy_grace_ends_on == "" or privacy_effective_on == "")
   then error("launchCustomerIntake requires an active subprocessing restriction with effective and grace dates")
   else . end |
+  if allowed("launchOfficeOnsiteApproval") and (allowed("dbRuntimeSplit") | not)
+  then error("launchOfficeOnsiteApproval requires the separated database runtimes")
+  else . end |
   "SAIRO_LAUNCH_MEMBER_SIGNUP=\(allowed("launchMemberSignup"))",
   "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
   "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",
   "SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION=\(allowed("launchCustomerEmailVerification"))",
+  "SAIRO_LAUNCH_OFFICE_ONSITE_APPROVAL=\(allowed("launchOfficeOnsiteApproval"))",
   "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED=\(allowed("privacySubprocessingConsentEnabled"))",
   "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE=\(allowed("privacySubprocessingCustomerEmailGate"))",
   "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_GRACE_ENDS_ON=\(privacy_grace_ends_on)",

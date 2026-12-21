@@ -26,6 +26,7 @@ sairo:
     office-admission: false
     customer-intake: true
     customer-email-verification: true
+    office-onsite-approval: false
   batch:
     enabled: false
   toss:

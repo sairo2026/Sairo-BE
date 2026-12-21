@@ -189,6 +189,23 @@ public class OfficeRegistration {
     reviewedAt = now;
   }
 
+  public boolean acceptsOnsiteApproval() {
+    return status == RegistrationStatus.DRAFT
+        || status == RegistrationStatus.PENDING_REVIEW
+        || status == RegistrationStatus.SUPPLEMENT_REQUESTED;
+  }
+
+  public void approveOnsite(Long officeId, Instant now) {
+    if (!acceptsOnsiteApproval()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    status = RegistrationStatus.APPROVED;
+    resultingOfficeId = officeId;
+    reviewedAt = now;
+    supplementReason = null;
+    supplementDueAt = null;
+  }
+
   public void reject(String reason, Instant now) {
     if (status != RegistrationStatus.PENDING_REVIEW
         && status != RegistrationStatus.SUPPLEMENT_REQUESTED) {

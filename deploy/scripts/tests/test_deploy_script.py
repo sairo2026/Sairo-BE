@@ -969,6 +969,30 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("launchCustomerIntake requires an active subprocessing restriction", result.stderr)
         self.assertNotIn("up -d api", self.docker_log())
 
+    def test_office_onsite_approval_defaults_to_closed(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_LAUNCH_OFFICE_ONSITE_APPROVAL=false", self.read_env_lines())
+
+    def test_office_onsite_approval_rejects_non_boolean_or_unseparated_settings(self):
+        for value, expected in (
+            ("true", "launchOfficeOnsiteApproval must be a boolean"),
+            (True, "launchOfficeOnsiteApproval requires the separated database runtimes"),
+        ):
+            with self.subTest(value=value):
+                self.write_secret(
+                    "sairo_be_app-secrets", {**APP_SECRETS, "launchOfficeOnsiteApproval": value}
+                )
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
+
     def test_tos12_notice_and_publication_are_separate(self):
         self.set_healthy(NEW_TAG)
 
@@ -2387,6 +2411,17 @@ class DeployScriptTests(unittest.TestCase):
             self.assertNotIn(secret, self.docker_log() + result.stdout + result.stderr)
             self.assertIn(secret, self.lines("psql-passwords"))
         self.assertEqual(self.read("last-good-tag"), NEW_TAG)
+
+    def test_split_deploy_can_open_office_onsite_approval_for_the_operator_runtime(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split(launchOfficeOnsiteApproval=True)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_LAUNCH_OFFICE_ONSITE_APPROVAL=true", self.env_lines("ops.env"))
 
     def test_split_route_follows_the_operator_path_constants(self):
         resolver = (
