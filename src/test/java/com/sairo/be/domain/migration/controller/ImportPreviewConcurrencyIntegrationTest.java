@@ -1,0 +1,194 @@
+package com.sairo.be.domain.migration.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.migration.service.ImportFileReader;
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.support.ImportIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+
+@IntegrationTest
+class ImportPreviewConcurrencyIntegrationTest extends ImportIntegrationTestBase {
+
+  @MockitoSpyBean private ImportFileReader fileReader;
+
+  @Test
+  void 같은_배치에_동시에_온_미리보기는_파일을_한_번만_읽고_같은_응답을_준다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batchId = readyCustomerBatch(cookie, "1,홍길동,01012345678,,", "2,김철수,,,");
+    slowLoads(new AtomicInteger(), new AtomicInteger());
+
+    List<MockHttpServletResponse> responses = concurrently(4, () -> preview(batchId, cookie));
+
+    verify(fileReader, times(1)).load(any(), any());
+    for (MockHttpServletResponse response : responses) {
+      assertThat(response.getStatus()).isEqualTo(200);
+      assertThat(response.getContentAsString()).isEqualTo(responses.get(0).getContentAsString());
+    }
+  }
+
+  @Test
+  void 완료된_미리보기_네_건을_재사용하고_다섯째가_완료되면_가장_오래된_결과만_비운다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    var batchIds = new ArrayList<Long>();
+    for (int i = 0; i < 5; i++) {
+      batchIds.add(readyCustomerBatch(cookie, "1,고객" + i + ",01012345678,,"));
+    }
+    for (long batchId : batchIds.subList(0, 4)) {
+      assertThat(preview(batchId, cookie).getStatus()).isEqualTo(200);
+    }
+    for (long batchId : batchIds.subList(0, 4)) {
+      assertThat(preview(batchId, cookie).getStatus()).isEqualTo(200);
+    }
+    verify(fileReader, times(4)).load(any(), any());
+
+    assertThat(preview(batchIds.get(4), cookie).getStatus()).isEqualTo(200);
+    for (long batchId : batchIds.subList(1, 5)) {
+      assertThat(preview(batchId, cookie).getStatus()).isEqualTo(200);
+    }
+    verify(fileReader, times(5)).load(any(), any());
+    assertThat(preview(batchIds.get(0), cookie).getStatus()).isEqualTo(200);
+    verify(fileReader, times(6)).load(any(), any());
+  }
+
+  @Test
+  void 계산_중_열_대응을_바꾸면_이전_미리보기는_새_매핑의_상태를_바꾸지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batchId = readyCustomerBatch(cookie, "1,기존이름,01012345678,,새이름");
+    long firstVersion = batchVersion(batchId);
+    var loading = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    var first = new AtomicBoolean(true);
+    doAnswer(
+            invocation -> {
+              if (first.getAndSet(false)) {
+                loading.countDown();
+                assertThat(release.await(15, TimeUnit.SECONDS)).isTrue();
+              }
+              return invocation.callRealMethod();
+            })
+        .when(fileReader)
+        .load(any(), any());
+
+    try (var worker = Executors.newSingleThreadExecutor()) {
+      Future<MockHttpServletResponse> outdated = worker.submit(() -> preview(batchId, cookie));
+      try {
+        assertThat(loading.await(15, TimeUnit.SECONDS)).isTrue();
+        String remapped =
+            CUSTOMER_MAPPING
+                .replace(
+                    "성명\",\"targetField\":\"customerName", "성명\",\"targetField\":\"customerMemo")
+                .replace(
+                    "메모\",\"targetField\":\"customerMemo", "메모\",\"targetField\":\"customerName");
+        assertThat(confirmMapping(cookie, batchId, remapped).path("version").asLong())
+            .isEqualTo(firstVersion + 1);
+      } finally {
+        release.countDown();
+      }
+      assertThat(outdated.get(15, TimeUnit.SECONDS).getStatus()).isEqualTo(409);
+    }
+    assertThat(batchStatus(batchId)).isEqualTo("MAPPING");
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows[0].normalizedValues.customerName").value("새이름"));
+    assertThat(batchStatus(batchId)).isEqualTo("PREVIEW");
+  }
+
+  @Test
+  void 서로_다른_배치의_미리보기는_최대_두_건을_계산하고_사무소가_섞이지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie ownerCookie = cookieOf(owner);
+    Cookie otherCookie = cookieOf(other);
+    long first = readyCustomerBatch(ownerCookie, "1,홍길동,01012345678,,");
+    long second = readyCustomerBatch(otherCookie, "1,김철수,01022223333,,");
+    long third = readyCustomerBatch(otherCookie, "1,박민수,01033334444,,");
+    AtomicInteger running = new AtomicInteger();
+    AtomicInteger peak = new AtomicInteger();
+    slowLoads(running, peak);
+
+    List<MockHttpServletResponse> responses = new ArrayList<>();
+    ExecutorService pool = Executors.newFixedThreadPool(3);
+    try {
+      Future<MockHttpServletResponse> a = pool.submit(() -> preview(first, ownerCookie));
+      Future<MockHttpServletResponse> b = pool.submit(() -> preview(second, otherCookie));
+      Future<MockHttpServletResponse> c = pool.submit(() -> preview(third, otherCookie));
+      responses.add(a.get());
+      responses.add(b.get());
+      responses.add(c.get());
+    } finally {
+      pool.shutdownNow();
+    }
+
+    verify(fileReader, times(3)).load(any(), any());
+    assertThat(peak.get()).isEqualTo(2);
+    assertThat(responses).allSatisfy(response -> assertThat(response.getStatus()).isEqualTo(200));
+    assertThat(responses.get(0).getContentAsString()).contains("홍길동").doesNotContain("김철수");
+    assertThat(responses.get(1).getContentAsString()).contains("김철수").doesNotContain("홍길동");
+    assertThat(responses.get(2).getContentAsString()).contains("박민수").doesNotContain("홍길동", "김철수");
+  }
+
+  private void slowLoads(AtomicInteger running, AtomicInteger peak) {
+    doAnswer(
+            invocation -> {
+              peak.accumulateAndGet(running.incrementAndGet(), Math::max);
+              try {
+                Thread.sleep(400);
+                return invocation.callRealMethod();
+              } finally {
+                running.decrementAndGet();
+              }
+            })
+        .when(fileReader)
+        .load(any(), any());
+  }
+
+  private MockHttpServletResponse preview(long batchId, Cookie cookie) throws Exception {
+    return mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
+        .andReturn()
+        .getResponse();
+  }
+
+  private static List<MockHttpServletResponse> concurrently(
+      int count, Callable<MockHttpServletResponse> call) throws Exception {
+    ExecutorService pool = Executors.newFixedThreadPool(count);
+    try {
+      List<Future<MockHttpServletResponse>> futures = new ArrayList<>();
+      for (int i = 0; i < count; i++) {
+        futures.add(pool.submit(call));
+      }
+      List<MockHttpServletResponse> responses = new ArrayList<>();
+      for (Future<MockHttpServletResponse> future : futures) {
+        responses.add(future.get());
+      }
+      return responses;
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+}

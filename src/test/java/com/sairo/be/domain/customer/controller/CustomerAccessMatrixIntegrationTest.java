@@ -2,10 +2,13 @@ package com.sairo.be.domain.customer.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
@@ -13,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.RequestBuilder;
 
 @IntegrationTest
@@ -20,21 +24,106 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
 
   private record Ids(long customer, long property, long link, long interest, long condition) {}
 
+  @Test
+  void 본문_검색과_중복_조회는_기존_응답과_사무소_경계를_유지한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie cookie = cookieOf(agent);
+    long own =
+        createCustomer(cookieOf(owner), "합성 조회", "010-9000-3000", owner.membership().getId());
+    for (int i = 0; i < 2; i++) {
+      var other = newStaff(OfficeMembershipRole.OWNER);
+      createCustomer(cookieOf(other), "합성 조회", "010-9000-3000", other.membership().getId());
+    }
+    var expected =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/customers", cookie).param("keyword", "01090003000"))
+                .andExpect(status().isOk())
+                .andReturn());
+    String search = "{\"criteria\":{\"keyword\":\"01090003000\"},\"page\":0,\"size\":25}";
+    var actual =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs("/api/customers/search", search, cookie))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn());
+    assertThat(actual).isEqualTo(expected);
+    assertThat(actual.get("totalElements").longValue()).isEqualTo(1);
+    assertThat(actual.get("items").get(0).get("customerId").longValue()).isEqualTo(own);
+    var slice =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs("/api/customers/slice", search, cookie))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn());
+    assertThat(slice.get("items")).isEqualTo(actual.get("items"));
+    assertThat(slice.get("hasNext").booleanValue()).isFalse();
+    assertThat(slice.has("totalElements")).isFalse();
+    var count =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    jsonPostAs(
+                        "/api/customers/count",
+                        "{\"criteria\":{\"keyword\":\"01090003000\"}}",
+                        cookie))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn());
+    assertThat(count.get("totalElements").longValue()).isEqualTo(1);
+
+    var legacyDuplicates =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    authedGet("/api/customers/duplicate-candidates", cookie)
+                        .param("name", "합성 조회")
+                        .param("phone", "010-9000-3000"))
+                .andExpect(status().isOk())
+                .andReturn());
+    var duplicates =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    jsonPostAs(
+                        "/api/customers/duplicate-candidates",
+                        "{\"name\":\"합성 조회\",\"phone\":\"010-9000-3000\"}",
+                        cookie))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn());
+    assertThat(duplicates).isEqualTo(legacyDuplicates);
+    mockMvc
+        .perform(jsonPostAs("/api/customers/search", "{}", cookie))
+        .andExpect(status().isBadRequest());
+    mockMvc
+        .perform(
+            post("/api/customers/search")
+                .cookie(cookie)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(search))
+        .andExpect(status().isForbidden());
+  }
+
   private Ids fixture(Cookie cookie, long membershipId, long officeId) throws Exception {
     long customer = createCustomer(cookie, "기준", "010-1111-2222", membershipId);
     long property = createProperty(cookie, "기준 매물", categoryIdOf("APARTMENT"));
     long link = linkOwnerOccupant(officeId, property, customer, "OWNER", "2024-01-01");
     Long interest =
         jdbcTemplate.queryForObject(
-            "INSERT INTO customer_property_interest (office_id, customer_id, property_id, start_date)"
-                + " VALUES (?, ?, ?, '2024-01-01') RETURNING id",
+            "INSERT INTO customer_property_interest (office_id, customer_id, property_id,"
+                + " start_date) VALUES (?, ?, ?, '2024-01-01') RETURNING id",
             Long.class,
             officeId,
             customer,
             property);
     Long condition =
         jdbcTemplate.queryForObject(
-            "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE') RETURNING id",
+            "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')"
+                + " RETURNING id",
             Long.class,
             customer);
     return new Ids(
@@ -48,6 +137,15 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
   private Map<String, Function<Cookie, RequestBuilder>> endpoints(Ids ids) {
     Map<String, Function<Cookie, RequestBuilder>> map = new LinkedHashMap<>();
     map.put("GET /api/customers", c -> authedGet("/api/customers", c));
+    map.put(
+        "POST /api/customers/search",
+        c -> jsonPostAs("/api/customers/search", "{\"criteria\":{}}", c));
+    map.put(
+        "POST /api/customers/slice",
+        c -> jsonPostAs("/api/customers/slice", "{\"criteria\":{}}", c));
+    map.put(
+        "POST /api/customers/count",
+        c -> jsonPostAs("/api/customers/count", "{\"criteria\":{}}", c));
     map.put("POST /api/customers", c -> jsonPostAs("/api/customers", "{}", c));
     map.put(
         "GET /api/customers/duplicate-candidates",
@@ -55,6 +153,11 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
             authedGet("/api/customers/duplicate-candidates", c)
                 .param("name", "가")
                 .param("phone", "010"));
+    map.put(
+        "POST /api/customers/duplicate-candidates",
+        c ->
+            jsonPostAs(
+                "/api/customers/duplicate-candidates", "{\"name\":\"가\",\"phone\":\"010\"}", c));
     map.put("GET /api/customers/{id}", c -> authedGet("/api/customers/" + ids.customer(), c));
     map.put(
         "PATCH /api/customers/{id}",
@@ -140,12 +243,76 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Ids ids = fixture(cookieOf(owner), owner.membership().getId(), owner.office().getId());
     Cookie foreign = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String before = rowsOf(ids);
     for (var entry : endpoints(ids).entrySet()) {
       if (!entry.getKey().contains("{id}")) {
         continue;
       }
       mockMvc.perform(entry.getValue().apply(foreign)).andExpect(status().isNotFound());
     }
+    assertThat(rowsOf(ids)).isEqualTo(before);
+  }
+
+  private String rowsOf(Ids ids) {
+    return jdbcTemplate.queryForObject(
+        "SELECT (SELECT c.version || ':' || c.updated_at::text || ':'"
+            + " || coalesce(c.deleted_at::text, '-') || ':' || c.name FROM customer c WHERE c.id = ?)"
+            + " || '|' || (SELECT coalesce(string_agg(o.id || ':' || o.role || ':'"
+            + " || coalesce(o.end_date::text, '-'), ',' ORDER BY o.id), '-')"
+            + " FROM property_owner_occupant o WHERE o.customer_id = ?)"
+            + " || '|' || (SELECT coalesce(string_agg(i.id || ':' || coalesce(i.note, '-'), ','"
+            + " ORDER BY i.id), '-') FROM customer_property_interest i WHERE i.customer_id = ?)"
+            + " || '|' || (SELECT coalesce(string_agg(d.id || ':' || coalesce(d.rent_max::text,"
+            + " '-'), ',' ORDER BY d.id), '-') FROM customer_demand_condition d"
+            + " WHERE d.customer_id = ?)",
+        String.class,
+        ids.customer(),
+        ids.customer(),
+        ids.customer(),
+        ids.customer());
+  }
+
+  @Test
+  void 다른_사무소_고객의_희망조건은_만들거나_바꾸거나_후보를_볼_수_없고_행도_그대로다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Ids ids = fixture(cookieOf(owner), owner.membership().getId(), owner.office().getId());
+    Cookie foreign = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String snapshot =
+        "SELECT count(*) || ':' || coalesce(max(rent_max)::text, '-') || ':'"
+            + " || string_agg(id::text, ',' ORDER BY id)"
+            + " FROM customer_demand_condition WHERE customer_id = ?";
+    String before = jdbcTemplate.queryForObject(snapshot, String.class, ids.customer());
+    Long version =
+        jdbcTemplate.queryForObject(
+            "SELECT version FROM customer WHERE id = ?", Long.class, ids.customer());
+
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/customers/" + ids.customer() + "/demand-conditions",
+                "{\"dealType\":\"SALE\"}",
+                foreign))
+        .andExpect(status().isNotFound());
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/demand-conditions/" + ids.condition(),
+                "{\"rentMax\":1}",
+                foreign,
+                version == null ? 1 : version))
+        .andExpect(status().isNotFound());
+    mockMvc
+        .perform(
+            authedGet(
+                "/api/demand-conditions/" + ids.condition() + "/candidate-properties", foreign))
+        .andExpect(status().isNotFound());
+
+    assertThat(jdbcTemplate.queryForObject(snapshot, String.class, ids.customer()))
+        .isEqualTo(before);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT version FROM customer WHERE id = ?", Long.class, ids.customer()))
+        .isEqualTo(version);
   }
 
   @Test

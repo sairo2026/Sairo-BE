@@ -250,7 +250,7 @@ public class CustomerCommandService {
       guard.requireVersion(customer, expectedVersion);
     }
     guard.requireNotArchived(customer);
-    if (readRepository.isDeletable(readRepository.mergedSet(customerId))) {
+    if (readRepository.isDeletable(readRepository.mergedSet(principal.officeId(), customerId))) {
       readRepository.deleteCustomerRows(customerId);
       return;
     }

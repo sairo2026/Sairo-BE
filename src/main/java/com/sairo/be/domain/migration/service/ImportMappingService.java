@@ -26,11 +26,13 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @Profile("!migrate")
@@ -45,6 +47,7 @@ public class ImportMappingService {
   private final ImportMappingItemRepository itemRepository;
   private final ImportFileReader fileReader;
   private final HeaderMappingSuggester suggester;
+  private final TransactionTemplate transactionTemplate;
 
   public ImportMappingService(
       ImportGuard guard,
@@ -52,16 +55,17 @@ public class ImportMappingService {
       ImportMappingVersionRepository versionRepository,
       ImportMappingItemRepository itemRepository,
       ImportFileReader fileReader,
-      HeaderMappingSuggester suggester) {
+      HeaderMappingSuggester suggester,
+      TransactionTemplate transactionTemplate) {
     this.guard = guard;
     this.batchRepository = batchRepository;
     this.versionRepository = versionRepository;
     this.itemRepository = itemRepository;
     this.fileReader = fileReader;
     this.suggester = suggester;
+    this.transactionTemplate = transactionTemplate;
   }
 
-  @Transactional(readOnly = true)
   public ImportMappingSuggestionResponse suggestion(StaffPrincipal principal, Long batchId) {
     ImportBatch batch = guard.find(principal.officeId(), batchId);
     ParsedSheet sheet = fileReader.readSelectedSheet(batch);
@@ -103,20 +107,34 @@ public class ImportMappingService {
             .toList());
   }
 
-  @Transactional
   public ImportMappingConfirmResponse confirm(
       StaffPrincipal principal, Long batchId, long expectedVersion, JsonNode body) {
     ImportMappingConfirmRequest request = ImportRequestParser.mappingConfirm(body);
-    ImportBatch batch = guard.lock(principal.officeId(), batchId);
-    guard.requireNotManagedBySupport(batchId);
+    ImportBatch source = guard.find(principal.officeId(), batchId);
+    requireMemberMapping(source, expectedVersion);
+    ParsedSheet sheet = fileReader.readSelectedSheet(source);
+    return transactionTemplate.execute(
+        status -> {
+          ImportBatch batch = guard.lock(principal.officeId(), batchId);
+          requireMemberMapping(batch, expectedVersion);
+          if (!Objects.equals(source.getFileObjectKey(), batch.getFileObjectKey())
+              || !Objects.equals(source.getSelectedSheetName(), batch.getSelectedSheetName())) {
+            throw BusinessException.versionConflict(batch.getVersion());
+          }
+          return persistMapping(
+              batch,
+              request,
+              sheet,
+              versionNo ->
+                  ImportMappingVersion.byMembership(
+                      batch, versionNo, request.sourceSystem(), principal.membershipId()));
+        });
+  }
+
+  private void requireMemberMapping(ImportBatch batch, long expectedVersion) {
+    guard.requireNotManagedBySupport(batch.getId());
     guard.requireEditable(batch);
     guard.requireVersion(batch, expectedVersion);
-    return persistMapping(
-        batch,
-        request,
-        (versionNo) ->
-            ImportMappingVersion.byMembership(
-                batch, versionNo, request.sourceSystem(), principal.membershipId()));
   }
 
   @Transactional
@@ -130,6 +148,7 @@ public class ImportMappingService {
     return persistMapping(
         batch,
         request,
+        fileReader.readSelectedSheet(batch),
         (versionNo) ->
             ImportMappingVersion.byOperator(batch, versionNo, request.sourceSystem(), operatorId));
   }
@@ -137,8 +156,8 @@ public class ImportMappingService {
   private ImportMappingConfirmResponse persistMapping(
       ImportBatch batch,
       ImportMappingConfirmRequest request,
+      ParsedSheet sheet,
       java.util.function.IntFunction<ImportMappingVersion> versionFactory) {
-    ParsedSheet sheet = fileReader.readSelectedSheet(batch);
     validate(batch, request, sheet);
     Map<String, Double> suggested =
         suggester.suggest(batch.getTargetType(), sheet.headers()).stream()

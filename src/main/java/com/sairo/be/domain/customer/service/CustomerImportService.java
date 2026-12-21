@@ -43,10 +43,20 @@ public class CustomerImportService {
     return commandService.createImported(principal, body).customerId();
   }
 
+  public boolean isSmallPreviewOffice(long officeId) {
+    return importRepository.isSmallPreviewOffice(officeId);
+  }
+
   @Transactional(readOnly = true)
   public List<MatchCandidate> findMatchCandidates(
       long officeId, Collection<String> names, int perNameLimit) {
-    return importRepository.findMatchCandidates(officeId, names, perNameLimit).stream()
+    return findMatchCandidates(officeId, names, perNameLimit, false);
+  }
+
+  @Transactional(readOnly = true)
+  public List<MatchCandidate> findMatchCandidates(
+      long officeId, Collection<String> names, int perNameLimit, boolean scanOffice) {
+    return importRepository.findMatchCandidates(officeId, names, perNameLimit, scanOffice).stream()
         .map(
             row ->
                 new MatchCandidate(
@@ -62,7 +72,16 @@ public class CustomerImportService {
       long officeId,
       Collection<String> names,
       Collection<CustomerImportRepository.ContactKey> contactKeys) {
-    return importRepository.findExistingMatches(officeId, names, contactKeys).stream()
+    return findExistingMatches(officeId, names, contactKeys, false);
+  }
+
+  @Transactional(readOnly = true)
+  public List<ExistingMatch> findExistingMatches(
+      long officeId,
+      Collection<String> names,
+      Collection<CustomerImportRepository.ContactKey> contactKeys,
+      boolean scanOffice) {
+    return importRepository.findExistingMatches(officeId, names, contactKeys, scanOffice).stream()
         .map(
             row ->
                 new ExistingMatch(

@@ -181,11 +181,13 @@ public class TaskRepository {
                 + " AS customer_name, "
                 + propertyName(filter)
                 + " AS property_name FROM"
-                + " task t JOIN office_membership m ON m.id = t.assignee_membership_id JOIN"
-                + " app_user u ON u.id = m.user_id LEFT JOIN customer c ON c.id ="
-                + " t.related_customer_id LEFT JOIN property p ON p.id = t.related_property_id"
+                + " (SELECT t.id FROM task t"
                 + where(filter)
-                + " ORDER BY t.due_date, t.due_time NULLS LAST, t.id LIMIT :limit OFFSET :offset")
+                + " ORDER BY t.due_date, t.due_time NULLS LAST, t.id LIMIT :limit OFFSET :offset)"
+                + " page JOIN task t ON t.id = page.id JOIN office_membership m ON m.id ="
+                + " t.assignee_membership_id JOIN app_user u ON u.id = m.user_id LEFT JOIN"
+                + " customer c ON c.id = t.related_customer_id LEFT JOIN property p ON p.id ="
+                + " t.related_property_id ORDER BY t.due_date, t.due_time NULLS LAST, t.id")
         .params(params)
         .param("limit", limit)
         .param("offset", offset)

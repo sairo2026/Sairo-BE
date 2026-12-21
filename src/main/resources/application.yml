@@ -19,6 +19,10 @@ spring:
       timeout: 3s
       connect-timeout: 3s
 
+  mvc:
+    servlet:
+      load-on-startup: 1
+
   servlet:
     multipart:
       max-file-size: 20MB

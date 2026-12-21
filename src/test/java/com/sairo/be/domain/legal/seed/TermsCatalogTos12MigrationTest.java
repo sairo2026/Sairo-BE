@@ -37,7 +37,7 @@ class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
   @Test
   void 두_번째_알림에서_실패해도_다음_주기에_수신자별로_한_번만_알린다() throws Exception {
     jdbcTemplate.execute(
-        new ClassPathResource("db/migration/V94__schedule_tos_1_2.sql")
+        new ClassPathResource("legal/tos-1-2-scheduled-fixture.sql")
             .getContentAsString(StandardCharsets.UTF_8));
     long first = saveEmailUser("terms-test-first@example.test", "010-1000-1001").getId();
     long second = saveEmailUser("terms-test-second@example.test", "010-1000-1002").getId();
@@ -96,7 +96,7 @@ class TermsCatalogTos12MigrationTest extends AuthIntegrationTestBase {
             TIMESTAMPTZ '2026-12-01 00:00:00+09', 'SIGNUP', false)
         """);
     String migration =
-        new ClassPathResource("db/migration/V94__schedule_tos_1_2.sql")
+        new ClassPathResource("legal/tos-1-2-scheduled-fixture.sql")
             .getContentAsString(StandardCharsets.UTF_8);
     jdbcTemplate.execute(migration);
     jdbcTemplate.execute(migration);

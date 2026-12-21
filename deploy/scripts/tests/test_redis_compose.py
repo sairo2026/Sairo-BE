@@ -133,12 +133,22 @@ class RedisComposeTests(unittest.TestCase):
         else:
             self.fail("redis did not report the missing password: " + logs)
         self.assertNotIn("Ready to accept connections", logs)
-        ps = self.compose("ps", "-a", "redis", "--format", "json", check=False).stdout.strip().splitlines()
-        states = [json.loads(line) for line in ps if line.strip()]
-        self.assertTrue(states)
-        for state in states:
-            self.assertIn(state.get("State"), ("restarting", "exited"))
-            self.assertNotEqual(state.get("Health"), "healthy")
+        # 재시작 정책 때문에 컨테이너는 종료 사이에 짧게 running으로 보일 수 있으므로,
+        # 한 번만 읽지 않고 restarting 또는 exited가 될 때까지 최대 20초 기다린다.
+        # 끝내 그 상태가 되지 않거나 healthy가 한 번이라도 보이면 실패한다.
+        last_states = []
+        for _ in range(40):
+            ps = self.compose("ps", "-a", "redis", "--format", "json", check=False).stdout.strip().splitlines()
+            states = [json.loads(line) for line in ps if line.strip()]
+            last_states = [(state.get("State"), state.get("Health")) for state in states]
+            self.assertTrue(states)
+            for state in states:
+                self.assertNotEqual(state.get("Health"), "healthy")
+            if all(state.get("State") in ("restarting", "exited") for state in states):
+                break
+            time.sleep(0.5)
+        else:
+            self.fail("redis never reached restarting or exited: " + repr(last_states))
 
     def test_empty_password_value_also_refuses_to_start(self):
         (self.tmp / "env" / "redis.env").write_text("REDIS_PASSWORD=\n", encoding="utf-8")

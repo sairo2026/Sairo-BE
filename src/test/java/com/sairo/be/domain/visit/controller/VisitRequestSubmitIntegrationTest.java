@@ -117,6 +117,44 @@ class VisitRequestSubmitIntegrationTest extends VisitRequestIntegrationTestBase 
   }
 
   @Test
+  void 진행_중인_승인자_방문이_있으면_소유_사무소는_링크를_대체_발급하고_이전_링크는_폐기된다() throws Exception {
+    RequestFixture f = requestFixture();
+    String oldToken = issueApproverToken(f.cookie(), f.propertyId(), f.approvalId());
+    mockMvc
+        .perform(jsonPostAs(requestUrl(f.coordinationId()), validBody(f), f.cookie()))
+        .andExpect(status().isCreated());
+    String active =
+        "SELECT id FROM visit_approver_property_link WHERE approval_id = ? AND revoked_at IS NULL";
+    Long previous = jdbcTemplate.queryForObject(active, Long.class, f.approvalId());
+    String reissue =
+        approvalsUrl(f.propertyId())
+            + "/"
+            + f.approvalId()
+            + "/approver-property-link/reissue?expectedLinkId=";
+
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(reissue + previous, "", cookieOf(newStaff(OfficeMembershipRole.OWNER)))),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertThat(jdbcTemplate.queryForObject(active, Long.class, f.approvalId())).isEqualTo(previous);
+
+    mockMvc.perform(jsonPostAs(reissue + previous, "", f.cookie())).andExpect(status().isCreated());
+    Long current = jdbcTemplate.queryForObject(active, Long.class, f.approvalId());
+    assertThat(current).isNotEqualTo(previous);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT revoked_at IS NOT NULL FROM visit_approver_property_link WHERE id = ?",
+                Boolean.class,
+                previous))
+        .isTrue();
+    assertError(
+        mockMvc.perform(jsonPostAs(reissue + previous, "", f.cookie())),
+        ErrorCode.VERSION_CONFLICT);
+    assertError(
+        mockMvc.perform(authedGet(conditionsUrl(oldToken), null)), ErrorCode.PUBLIC_LINK_NOT_FOUND);
+  }
+
+  @Test
   void 로그인이_없으면_401이고_다른_사무소_조율_건은_404다() throws Exception {
     RequestFixture f = requestFixture();
     var stranger = newStaff(OfficeMembershipRole.OWNER);

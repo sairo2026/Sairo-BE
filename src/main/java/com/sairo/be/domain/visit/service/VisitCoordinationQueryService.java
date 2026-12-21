@@ -120,33 +120,31 @@ public class VisitCoordinationQueryService {
             customerId,
             pageQuery.size(),
             (long) pageQuery.page() * pageQuery.size());
-    long total = readRepository.count(officeId, scope, statuses, customerId);
     Map<CoordinationStatus, Long> counts = readRepository.statusCounts(officeId, scope);
+    long total =
+        customerId == null
+            ? counts.entrySet().stream()
+                .filter(entry -> statuses.isEmpty() || statuses.contains(entry.getKey()))
+                .mapToLong(Map.Entry::getValue)
+                .sum()
+            : readRepository.count(officeId, scope, statuses, customerId);
 
     List<Long> coordinationIds =
         rows.stream().map(VisitCoordinationReadRepository.ListRow::id).toList();
-    Map<Long, List<VisitCandidateProperty>> candidatesByCoordination = new LinkedHashMap<>();
-    Set<Long> propertyIds = new LinkedHashSet<>();
-    if (!coordinationIds.isEmpty()) {
-      for (VisitCandidateProperty candidate :
-          candidateRepository.findByCoordinationIdInOrderBySortOrderAscIdAsc(coordinationIds)) {
-        candidatesByCoordination
-            .computeIfAbsent(candidate.getCoordinationId(), key -> new ArrayList<>())
-            .add(candidate);
-        propertyIds.add(candidate.getPropertyId());
-      }
+    Map<Long, List<VisitCoordinationListResponse.Candidate>> candidatesByCoordination =
+        new LinkedHashMap<>();
+    for (var candidate : readRepository.findCandidates(officeId, coordinationIds)) {
+      candidatesByCoordination
+          .computeIfAbsent(candidate.coordinationId(), key -> new ArrayList<>())
+          .add(
+              new VisitCoordinationListResponse.Candidate(
+                  candidate.id(), candidate.propertyName()));
     }
-    Map<Long, PropertySummary> properties = propertyReferences.findAll(propertyIds);
-    Map<Long, String> customerNames =
-        customerReferences.names(
-            rows.stream().map(VisitCoordinationReadRepository.ListRow::customerId).toList());
     Map<Long, String> managerNames = managerNames(rows);
     return VisitCoordinationMapper.toList(
         rows,
         counts,
         candidatesByCoordination,
-        properties,
-        customerNames,
         managerNames,
         officeId,
         pageQuery,

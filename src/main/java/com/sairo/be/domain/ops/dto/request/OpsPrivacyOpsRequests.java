@@ -18,7 +18,10 @@ public final class OpsPrivacyOpsRequests {
   public record RequesterNoticeConfirmation(
       @NotNull @Pattern(regexp = "EMAIL|PHONE") String channel,
       @NotNull OffsetDateTime notifiedAt,
-      boolean verifiedChannel) {}
+      boolean verifiedChannel,
+      @Pattern(regexp = "PROGRESS") String noticeOutcome,
+      @Pattern(regexp = "OFFICE_REVIEW|RECORD_COLLECTION|IDENTITY_VERIFICATION|OTHER_DOCUMENTED") String delayReason,
+      OffsetDateTime extendedDueAt) {}
 
   @Schema(description = "개인정보 권리 요청 처리 단계 기록")
   public record PrivacyRequestProcessRequest(

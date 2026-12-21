@@ -62,6 +62,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "PublicApproverConditionController",
           "PublicApproverRequestController",
           "PublicApproverReviewController",
+          "PublicApproverScheduleController",
           "PublicCustomerVisitLinkController",
           "PublicGuestConsentController",
           "CustomerVisitPortalController",
@@ -75,11 +76,25 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "VisitRequestNoticeController");
 
   private static final Set<String> MEMBERSHIP_QUERY_POSTS =
-      Set.of("POST /api/addresses/search", "POST /api/properties/duplicate-check");
+      Set.of(
+          "POST /api/addresses/search",
+          "POST /api/properties/duplicate-check",
+          "POST /api/properties/search",
+          "POST /api/properties/slice",
+          "POST /api/properties/count",
+          "POST /api/properties/count-jobs",
+          "POST /api/customers/count-jobs",
+          "POST /api/customers/duplicate-candidates",
+          "POST /api/customers/search",
+          "POST /api/customers/slice",
+          "POST /api/customers/count",
+          "POST /api/contracts/search");
 
   // 승인된 구성원이 가드 밖에서 호출하는 기존 변경 경로를 명시한다.
   private static final Set<String> MEMBERSHIP_WRITE_EXEMPTIONS =
       Set.of(
+          "DELETE /api/customers/count-jobs/{jobId}",
+          "DELETE /api/properties/count-jobs/{jobId}",
           "DELETE /api/memberships/{membershipId}",
           "DELETE /api/subscriptions/billing-key",
           "PATCH /api/memberships/{membershipId}/role",
@@ -370,6 +385,17 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
             OfficeWriteRestrictionInterceptor.isRestrictedPath(
                 "POST", "/api/properties/duplicate-check"))
         .isFalse();
+    assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/customers/search"))
+        .isFalse();
+    assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/customers/slice"))
+        .isFalse();
+    assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/customers/count"))
+        .isFalse();
+    assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/contracts/search"))
+        .isFalse();
+    assertThat(
+            OfficeWriteRestrictionInterceptor.isRestrictedPath("DELETE", "/api/customers/search"))
+        .isTrue();
     assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/exports"))
         .isFalse();
     assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/support-inquiries"))

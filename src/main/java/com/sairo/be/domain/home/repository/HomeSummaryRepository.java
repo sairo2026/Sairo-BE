@@ -64,6 +64,15 @@ public class HomeSummaryRepository {
   }
 
   public List<VisitRow> scheduledVisits(Long officeId, Long manager, Instant from, Instant to) {
+    return scheduledVisits(officeId, manager, from, to, null);
+  }
+
+  public List<VisitRow> scheduledVisits(
+      Long officeId, Long manager, Instant from, Instant to, Integer limit) {
+    Map<String, Object> params = scope(officeId, manager);
+    if (limit != null) {
+      params.put("limit", limit);
+    }
     return jdbcClient
         .sql(
             "SELECT si.id, si.coordination_id, si.scheduled_start_at, p.address, p.name AS"
@@ -75,8 +84,9 @@ public class HomeSummaryRepository {
                 + " si.office_id = :office AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'"
                 + " AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
                 + managerClause(manager)
-                + " ORDER BY si.scheduled_start_at, si.id")
-        .params(scope(officeId, manager))
+                + " ORDER BY si.scheduled_start_at, si.id"
+                + (limit == null ? "" : " LIMIT :limit"))
+        .params(params)
         .param("from", Timestamp.from(from))
         .param("to", Timestamp.from(to))
         .query(
@@ -91,8 +101,42 @@ public class HomeSummaryRepository {
         .list();
   }
 
+  public long scheduledVisitCount(Long officeId, Long manager, Instant from, Instant to) {
+    String source =
+        manager == null
+            ? "SELECT count(*) FROM visit_schedule_item si WHERE si.office_id = :office AND"
+                + " si.result = 'SCHEDULED' AND NOT EXISTS (SELECT 1 FROM visit_coordination vc"
+                + " WHERE vc.office_id = :office AND vc.status = 'CANCELLED' AND vc.id ="
+                + " si.coordination_id)"
+            : "SELECT count(*) FROM visit_schedule_item si JOIN visit_coordination vc ON vc.id ="
+                + " si.coordination_id AND vc.office_id = si.office_id WHERE si.office_id ="
+                + " :office AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'";
+    Long count =
+        jdbcClient
+            .sql(
+                source
+                    + " AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
+                    + managerClause(manager))
+            .params(scope(officeId, manager))
+            .param("from", Timestamp.from(from))
+            .param("to", Timestamp.from(to))
+            .query(Long.class)
+            .single();
+    return count == null ? 0 : count;
+  }
+
   public List<CalendarVisitRow> calendarVisits(
       Long officeId, Long manager, Instant from, Instant to) {
+    return calendarVisits(officeId, manager, from, to, null, 0);
+  }
+
+  public List<CalendarVisitRow> calendarVisits(
+      Long officeId, Long manager, Instant from, Instant to, Integer limit, int offset) {
+    Map<String, Object> params = scope(officeId, manager);
+    if (limit != null) {
+      params.put("limit", limit);
+      params.put("offset", offset);
+    }
     return jdbcClient
         .sql(
             """
@@ -107,8 +151,9 @@ public class HomeSummaryRepository {
               AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to
             """
                 + managerClause(manager)
-                + " ORDER BY si.scheduled_start_at, si.id")
-        .params(scope(officeId, manager))
+                + " ORDER BY si.scheduled_start_at, si.id"
+                + (limit == null ? "" : " LIMIT :limit OFFSET :offset"))
+        .params(params)
         .param("from", Timestamp.from(from))
         .param("to", Timestamp.from(to))
         .query(
@@ -121,6 +166,27 @@ public class HomeSummaryRepository {
                     rs.getString("property_name"),
                     rs.getString("result")))
         .list();
+  }
+
+  public long calendarVisitCount(Long officeId, Long manager, Instant from, Instant to) {
+    String managerJoin =
+        manager == null
+            ? ""
+            : " JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id = si.office_id";
+    Long count =
+        jdbcClient
+            .sql(
+                "SELECT count(*) FROM visit_schedule_item si"
+                    + managerJoin
+                    + " WHERE si.office_id = :office AND si.result <> 'CANCELLED' AND"
+                    + " si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
+                    + managerClause(manager))
+            .params(scope(officeId, manager))
+            .param("from", Timestamp.from(from))
+            .param("to", Timestamp.from(to))
+            .query(Long.class)
+            .single();
+    return count == null ? 0 : count;
   }
 
   public List<CalendarTaskRow> calendarTasks(
@@ -167,10 +233,10 @@ public class HomeSummaryRepository {
     Map<String, Long> counts = new HashMap<>();
     jdbcClient
         .sql(
-            "SELECT vc.status, count(*) AS cnt FROM visit_coordination vc WHERE vc.office_id ="
-                + " :office"
-                + managerClause(manager)
-                + " GROUP BY vc.status")
+            "SELECT s.status, sum(s.coordination_count) AS cnt FROM"
+                + " visit_coordination_status_count s WHERE s.office_id = :office"
+                + (manager == null ? "" : " AND s.manager_membership_id = :manager")
+                + " GROUP BY s.status")
         .params(scope(officeId, manager))
         .query(
             (rs, rowNum) -> {
@@ -271,12 +337,13 @@ public class HomeSummaryRepository {
         .sql(
             "SELECT count(*) FILTER (WHERE r.status = 'PENDING') AS pending, count(*) FILTER"
                 + " (WHERE r.status = 'REVALIDATION_FAILED') AS failed, count(*) FILTER (WHERE"
-                + " r.status = 'TIME_CLOSED') AS closed FROM visit_request r JOIN"
-                + " visit_coordination vc ON vc.id = r.coordination_id AND vc.office_id ="
-                + " r.applicant_office_id WHERE vc.office_id = :office AND vc.status NOT IN"
+                + " r.status = 'TIME_CLOSED') AS closed FROM visit_request r CROSS JOIN LATERAL"
+                + " (SELECT 1 FROM visit_coordination vc WHERE vc.id = r.coordination_id AND"
+                + " vc.office_id = r.applicant_office_id AND vc.status NOT IN"
                 + " ('VISIT_COMPLETED','VISIT_INCOMPLETE','CANCELLED')"
-                + " AND r.status IN ('PENDING','REVALIDATION_FAILED','TIME_CLOSED')"
-                + managerClause(manager))
+                + managerClause(manager)
+                + " LIMIT 1) open_coordination WHERE r.applicant_office_id = :office"
+                + " AND r.status IN ('PENDING','REVALIDATION_FAILED','TIME_CLOSED')")
         .params(scope(officeId, manager))
         .query(
             (rs, rowNum) ->

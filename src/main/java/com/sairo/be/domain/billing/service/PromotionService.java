@@ -4,9 +4,11 @@ import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.entity.SubscriptionStatus;
 import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository.FlatRateTerms;
 import com.sairo.be.domain.billing.repository.PromotionRepository;
 import com.sairo.be.domain.billing.repository.PromotionRepository.Campaign;
 import com.sairo.be.domain.billing.repository.PromotionRepository.Grant;
+import com.sairo.be.domain.billing.repository.PromotionRepository.LaunchTerms;
 import com.sairo.be.domain.billing.repository.SubscriptionCancellationRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.FlatRateQuoteService.PlanCode;
@@ -615,14 +617,7 @@ public class PromotionService {
             grant -> {
               Campaign campaign = promotions.campaign(grant.campaignId()).orElseThrow();
               Instant priceAt = "ACTIVE".equals(grant.status()) ? grant.freeEndsAt() : now();
-              Long potentialPaidAmount =
-                  prices
-                      .find(officeId, priceAt)
-                      .map(
-                          price ->
-                              PriceCalculator.monthlyAmount(
-                                  price.table(), context.billableMembers(officeId)))
-                      .orElse(null);
+              Long potentialPaidAmount = potentialPaidAmount(officeId, grant, priceAt);
               return new CurrentPromotion(
                   campaign.name(),
                   displayCode(campaign),
@@ -639,6 +634,23 @@ public class PromotionService {
                           : "CONVERSION_PENDING",
                   potentialPaidAmount);
             });
+  }
+
+  private Long potentialPaidAmount(long officeId, Grant grant, Instant priceAt) {
+    Optional<Long> seatPlanAmount =
+        queries
+            .findFlatRateTerms(officeId)
+            .map(FlatRateTerms::monthlyAmountWon)
+            .or(() -> promotions.launchTerms(grant.id()).map(LaunchTerms::monthlyAmount));
+    return seatPlanAmount.orElseGet(
+        () ->
+            prices
+                .find(officeId, priceAt)
+                .map(
+                    price ->
+                        PriceCalculator.monthlyAmount(
+                            price.table(), context.billableMembers(officeId)))
+                .orElse(null));
   }
 
   @Transactional(readOnly = true)

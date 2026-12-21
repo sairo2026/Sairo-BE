@@ -31,8 +31,27 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
   private static final PathPatternParser PARSER = new PathPatternParser();
 
   private static final Set<String> MUTATING_METHODS = Set.of("POST", "PUT", "PATCH", "DELETE");
-  private static final PathPattern PROPERTY_DUPLICATE_QUERY =
-      PARSER.parse("/api/properties/duplicate-check");
+  private static final List<PathPattern> READ_ONLY_POST_PATHS =
+      List.of(
+              "/api/properties/duplicate-check",
+              "/api/properties/search",
+              "/api/properties/slice",
+              "/api/properties/count",
+              "/api/customers/duplicate-candidates",
+              "/api/customers/search",
+              "/api/customers/slice",
+              "/api/customers/count",
+              "/api/properties/count-jobs",
+              "/api/customers/count-jobs",
+              "/api/contracts/search")
+          .stream()
+          .map(PARSER::parse)
+          .toList();
+
+  private static final List<PathPattern> READ_ONLY_DELETE_PATHS =
+      List.of("/api/properties/count-jobs/*", "/api/customers/count-jobs/*").stream()
+          .map(PARSER::parse)
+          .toList();
 
   private static final List<PathPattern> RESTRICTED_PATHS =
       List.of(
@@ -118,7 +137,10 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
       return false;
     }
     PathContainer container = PathContainer.parsePath(path);
-    return !("POST".equalsIgnoreCase(method) && PROPERTY_DUPLICATE_QUERY.matches(container))
+    return !("POST".equalsIgnoreCase(method)
+            && READ_ONLY_POST_PATHS.stream().anyMatch(p -> p.matches(container)))
+        && !("DELETE".equalsIgnoreCase(method)
+            && READ_ONLY_DELETE_PATHS.stream().anyMatch(p -> p.matches(container)))
         && RESTRICTED_PATHS.stream().anyMatch(p -> p.matches(container));
   }
 

@@ -181,6 +181,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/ops/enterprise-leads/{leadId}", Set.of("200")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/assign", Set.of("200")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/consultation-start", Set.of("200")),
+          Map.entry("POST /api/ops/enterprise-leads/{leadId}/responses", Set.of("200")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/quote", Set.of("201")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/contract", Set.of("200")),
           Map.entry("POST /api/ops/enterprise-leads/{leadId}/close", Set.of("200")),
@@ -203,6 +204,34 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/ops/billing/invoices/{invoiceId}", Set.of("200")),
           Map.entry("GET /api/ops/refund-requests", Set.of("200")),
           Map.entry("GET /api/ops/refund-requests/{refundId}", Set.of("200")),
+          Map.entry("GET /api/ops/refund-requests/{refundId}/legal-withdrawal", Set.of("200")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/assignment",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/evidence", Set.of("200")),
+          Map.entry(
+              "GET /api/ops/refund-requests/{refundId}/legal-withdrawal/originals", Set.of("200")),
+          Map.entry(
+              "GET /api/ops/refund-requests/{refundId}/legal-withdrawal/originals/{originalId}",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/originals", Set.of("200")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/originals/review",
+              Set.of("204")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/originals/{originalId}/revoke",
+              Set.of("204")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/originals/{originalId}/hold",
+              Set.of("204")),
+          Map.entry(
+              "POST /api/ops/refund-requests/{refundId}/legal-withdrawal/originals/{originalId}/hold/release",
+              Set.of("204")),
+          Map.entry(
+              "GET /api/ops/refund-requests/{refundId}/legal-withdrawal/originals/retention-schedules",
+              Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/review", Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/execute", Set.of("200")),
           Map.entry("POST /api/ops/refund-requests/{refundId}/reopen", Set.of("200")),
@@ -257,6 +286,7 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/ops/import-support-requests/{requestId}/execute", Set.of("202")),
           Map.entry("POST /api/ops/import-support-requests/{requestId}/deliver", Set.of("200")),
           Map.entry("GET /api/ops/privacy-requests", Set.of("200")),
+          Map.entry("GET /api/ops/privacy-requests/requester-notice-queue", Set.of("200")),
           Map.entry("GET /api/ops/privacy-requests/{requestId}", Set.of("200")),
           Map.entry("GET /api/ops/privacy-requests/{requestId}/requester-notices", Set.of("200")),
           Map.entry(
@@ -405,8 +435,18 @@ class OpenApiDocumentationTest {
           Map.entry("PATCH /api/customer-consultations/{consultationId}", Set.of("200")),
           Map.entry("GET /api/customer-consultations/{consultationId}/revisions", Set.of("200")),
           Map.entry("GET /api/customers", Set.of("200")),
+          Map.entry("POST /api/customers/search", Set.of("200")),
+          Map.entry("POST /api/customers/slice", Set.of("200")),
+          Map.entry("POST /api/customers/count", Set.of("200")),
+          Map.entry("POST /api/customers/count-jobs", Set.of("202")),
+          Map.entry("GET /api/customers/count-jobs/{jobId}", Set.of("200")),
+          Map.entry("DELETE /api/customers/count-jobs/{jobId}", Set.of("204")),
+          Map.entry("POST /api/properties/count-jobs", Set.of("202")),
+          Map.entry("GET /api/properties/count-jobs/{jobId}", Set.of("200")),
+          Map.entry("DELETE /api/properties/count-jobs/{jobId}", Set.of("204")),
           Map.entry("POST /api/customers", Set.of("201")),
           Map.entry("GET /api/customers/duplicate-candidates", Set.of("200")),
+          Map.entry("POST /api/customers/duplicate-candidates", Set.of("200")),
           Map.entry("GET /api/customers/{customerId}", Set.of("200")),
           Map.entry("PATCH /api/customers/{customerId}", Set.of("200")),
           Map.entry("DELETE /api/customers/{customerId}", Set.of("204")),
@@ -426,6 +466,56 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/visit-coordinations/{coordinationId}/customer-link", Set.of("201")),
           Map.entry(
               "POST /api/visit-coordinations/{coordinationId}/customer-link/reissue",
+              Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/read", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/confirmed/read", Set.of("200")),
+          Map.entry(
+              "POST /api/public/customer-visit-links/access/reusable-times/read", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/reusable-times", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/available-times", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/portal/otp", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/portal/verify", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/portal/read", Set.of("200")),
+          Map.entry(
+              "POST /api/public/customer-visit-links/access/portal/reusable-times/read",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/public/customer-visit-links/access/portal/preferences/read",
+              Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/portal/logout", Set.of("204")),
+          Map.entry("POST /api/public/customer-visit-links/access/consents/read", Set.of("200")),
+          Map.entry("POST /api/public/customer-visit-links/access/consents", Set.of("200")),
+          Map.entry(
+              "POST /api/public/customer-visit-links/access/consents/withdrawals", Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/conditions/read", Set.of("200")),
+          Map.entry("PUT /api/public/approver-property-links/access/conditions", Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/conditions/impact-preview",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/visit-requests/read", Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/visit-requests/{requestId}/select",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/visit-reviews/read", Set.of("200")),
+          Map.entry(
+              "PUT /api/public/approver-property-links/access/visit-reviews/{scheduleItemId}",
+              Set.of("200", "201")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/visit-reviews/{scheduleItemId}/withdraw",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/preferred-brokers/read",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/preferred-brokers", Set.of("201")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/preferred-brokers/{preferredBrokerId}/release",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/public/approver-property-links/access/confirmed-schedules/read",
               Set.of("200")),
           Map.entry("GET /api/public/customer-visit-links/{token}", Set.of("200")),
           Map.entry("POST /api/public/customer-visit-links/{token}/reusable-times", Set.of("200")),
@@ -598,6 +688,9 @@ class OpenApiDocumentationTest {
           Map.entry("PATCH /api/demand-conditions/{conditionId}", Set.of("200")),
           Map.entry("GET /api/demand-conditions/{conditionId}/candidate-properties", Set.of("200")),
           Map.entry("GET /api/properties", Set.of("200")),
+          Map.entry("POST /api/properties/search", Set.of("200")),
+          Map.entry("POST /api/properties/slice", Set.of("200")),
+          Map.entry("POST /api/properties/count", Set.of("200")),
           Map.entry("POST /api/properties", Set.of("201")),
           Map.entry("GET /api/properties/duplicate-check", Set.of("200")),
           Map.entry("POST /api/properties/duplicate-check", Set.of("200")),
@@ -677,6 +770,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/settlements/{yearMonth}/export.xlsx", Set.of("200")),
           Map.entry("POST /api/entity-lifecycle-events/{eventId}/corrections", Set.of("201")),
           Map.entry("GET /api/contracts", Set.of("200")),
+          Map.entry("POST /api/contracts/search", Set.of("200")),
           Map.entry("POST /api/properties/{propertyId}/contracts/drafts", Set.of("201")),
           Map.entry("PATCH /api/contracts/{contractId}/draft", Set.of("200")),
           Map.entry("POST /api/contracts/{contractId}/sign", Set.of("200")),
@@ -781,6 +875,32 @@ class OpenApiDocumentationTest {
     assertThat(properties(schemas, "GrantStatusResponse")).contains("officeId");
     assertThat(properties(schemas, "ArchiveGrantCreateResponse")).contains("officeId");
     assertThat(properties(schemas, "ExportResponse")).contains("failureReason");
+  }
+
+  @Test
+  void privateSearchSchemasKeepTheirDifferentRequestShapes() throws Exception {
+    JsonNode schemas = objectMapper.readTree(apiDocs()).get("components").get("schemas");
+    assertThat(properties(schemas, "CustomerPrivateSearchRequest"))
+        .containsExactlyInAnyOrder("criteria", "page", "size");
+    assertThat(properties(schemas, "PropertyPrivateSearchRequest"))
+        .containsExactlyInAnyOrder("criteria", "page", "size");
+    assertThat(properties(schemas, "PropertyAddressLookupRequest")).containsExactly("query");
+    assertThat(
+            schemas
+                .path("CustomerPrivateSearchRequest")
+                .path("properties")
+                .path("criteria")
+                .path("$ref")
+                .asString())
+        .endsWith("/SearchCriteria");
+    assertThat(
+            schemas
+                .path("PropertyPrivateSearchRequest")
+                .path("properties")
+                .path("criteria")
+                .path("$ref")
+                .asString())
+        .endsWith("/PropertyListRequest");
   }
 
   private Set<String> properties(JsonNode schemas, String name) {

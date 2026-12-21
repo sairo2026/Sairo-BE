@@ -10,6 +10,7 @@ import com.sairo.be.global.web.ClientRequestInfo;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
@@ -24,7 +25,7 @@ import tools.jackson.databind.JsonNode;
 
 @Profile("!migrate")
 @RestController
-@RequestMapping("/api/public/approver-property-links/{token}/visit-requests")
+@RequestMapping("/api/public/approver-property-links")
 @Tag(name = "RESPOND", description = "승인자 링크 응답")
 public class PublicApproverRequestController {
 
@@ -40,7 +41,7 @@ public class PublicApproverRequestController {
   @Operation(
       summary = "승인자 신청 비교 목록",
       description = "신청 대기 신청만 돌려준다. 고객 이름과 연락처는 없고 신뢰 요약과 선호 표시는 참고 정보이며 정렬·선택 기준이 아니다.")
-  @GetMapping
+  @GetMapping("/{token}/visit-requests")
   @RequiresAccess(AccessPermission.GUEST_LINK)
   public ResponseEntity<ApproverVisitRequestCompareResponse> list(
       @PathVariable String token, HttpServletRequest request) {
@@ -52,7 +53,7 @@ public class PublicApproverRequestController {
   @Operation(
       summary = "승인자 신청 선택",
       description = "선택을 기록한 뒤 최신 조건·권한·일정 충돌을 재검증해 통과하면 확정한다. 재검증 실패도 200이다.")
-  @PostMapping("/{requestId}/select")
+  @PostMapping("/{token}/visit-requests/{requestId}/select")
   @RequiresAccess(AccessPermission.GUEST_LINK)
   public ResponseEntity<ApproverSelectionResponse> select(
       @PathVariable String token,
@@ -70,5 +71,24 @@ public class PublicApproverRequestController {
             body,
             ClientRequestInfo.from(request).ipAddress());
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(response);
+  }
+
+  @PostMapping("/access/visit-requests/read")
+  @RequiresAccess(AccessPermission.GUEST_LINK)
+  public ResponseEntity<ApproverVisitRequestCompareResponse> listFromBody(
+      @Valid @RequestBody PublicLinkBody<Void> body, HttpServletRequest request) {
+    return list(body.token(), request);
+  }
+
+  @PostMapping("/access/visit-requests/{requestId}/select")
+  @RequiresAccess(AccessPermission.GUEST_LINK)
+  public ResponseEntity<ApproverSelectionResponse> selectFromBody(
+      @Valid @RequestBody PublicLinkBody<JsonNode> body,
+      @PathVariable Long requestId,
+      @RequestHeader(value = "If-Match", required = false) String ifMatch,
+      @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+      HttpServletRequest request) {
+    return select(
+        body.token(), requestId, ifMatch, idempotencyKey, body.requiredPayload(), request);
   }
 }

@@ -7,9 +7,13 @@ import static com.sairo.be.support.SpreadsheetFixtures.row;
 import static com.sairo.be.support.SpreadsheetFixtures.sheets;
 import static com.sairo.be.support.SpreadsheetFixtures.xlsx;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.entity.ImportBatch;
+import com.sairo.be.domain.migration.service.ImportFileReader;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
@@ -18,11 +22,19 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @IntegrationTest
 class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
+
+  @MockitoSpyBean private ImportFileReader fileReader;
 
   private static String mapping(String sourceColumn, String targetField) {
     return "{\"sourceSystem\":\"양셀\",\"mappings\":[{\"sourceColumn\":\""
@@ -30,6 +42,56 @@ class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
         + "\",\"targetField\":\""
         + targetField
         + "\"}]}";
+  }
+
+  @Test
+  void 원본을_읽는_동안_다른_탭이_확정하면_먼저_시작한_탭은_409다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batchId = uploadCustomers(cookie, "1,홍길동,010-1111-2222,a@b.co,메모");
+    long version = batchVersion(batchId);
+    String path = "/api/import-batches/" + batchId + "/mapping";
+    var first = new AtomicBoolean(true);
+    var reading = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    doAnswer(
+            invocation -> {
+              ImportBatch batch = invocation.getArgument(0);
+              if (batch.getId().equals(batchId) && first.compareAndSet(true, false)) {
+                reading.countDown();
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                assertThat(release.await(20, TimeUnit.SECONDS)).isTrue();
+              }
+              return invocation.callRealMethod();
+            })
+        .when(fileReader)
+        .readSelectedSheet(any(ImportBatch.class));
+
+    var executor = Executors.newSingleThreadExecutor();
+    try {
+      var stale =
+          executor.submit(
+              () -> mockMvc.perform(jsonPutAs(path, CUSTOMER_MAPPING, cookie, version)));
+      assertThat(reading.await(10, TimeUnit.SECONDS)).isTrue();
+      mockMvc
+          .perform(jsonPutAs(path, CUSTOMER_MAPPING, cookie, version))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.version").value(version + 1));
+      release.countDown();
+      stale
+          .get(10, TimeUnit.SECONDS)
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.code").value("VERSION_CONFLICT"));
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT count(*) FROM import_mapping_version WHERE import_batch_id = ?",
+                  Long.class,
+                  batchId))
+          .isEqualTo(1L);
+    } finally {
+      release.countDown();
+      executor.shutdownNow();
+    }
   }
 
   @Test

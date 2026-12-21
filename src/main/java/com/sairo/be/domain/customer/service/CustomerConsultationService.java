@@ -66,7 +66,9 @@ public class CustomerConsultationService {
       return new CustomerConsultationListResponse(List.of());
     }
     return new CustomerConsultationListResponse(
-        readRepository.findConsultations(readRepository.mergedSet(customerId)).stream()
+        readRepository
+            .findConsultations(readRepository.mergedSet(principal.officeId(), customerId))
+            .stream()
             .map(
                 row ->
                     new CustomerConsultationListResponse.Item(
@@ -95,7 +97,9 @@ public class CustomerConsultationService {
     Customer customer = guard.lockFinal(principal.officeId(), customerId);
     guard.requireNotArchived(customer);
     if (type == ConsultationType.FIRST_INQUIRY
-        && !readRepository.firstInquiryIds(readRepository.mergedSet(customer.getId())).isEmpty()) {
+        && !readRepository
+            .firstInquiryIds(readRepository.mergedSet(customer.getOfficeId(), customer.getId()))
+            .isEmpty()) {
       throw new BusinessException(ErrorCode.FIRST_INQUIRY_ALREADY_EXISTS);
     }
     CustomerConsultation saved =
@@ -141,7 +145,9 @@ public class CustomerConsultationService {
     ConsultationType nextType = type != null ? type : consultation.getConsultationType();
     if (nextType == ConsultationType.FIRST_INQUIRY
         && consultation.getConsultationType() != ConsultationType.FIRST_INQUIRY
-        && !readRepository.firstInquiryIds(readRepository.mergedSet(customer.getId())).isEmpty()) {
+        && !readRepository
+            .firstInquiryIds(readRepository.mergedSet(customer.getOfficeId(), customer.getId()))
+            .isEmpty()) {
       throw new BusinessException(ErrorCode.FIRST_INQUIRY_ALREADY_EXISTS);
     }
     boolean unchanged =

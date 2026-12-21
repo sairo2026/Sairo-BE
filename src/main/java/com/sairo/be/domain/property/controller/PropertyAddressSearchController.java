@@ -6,6 +6,7 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -23,6 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/addresses")
 public class PropertyAddressSearchController {
 
+  @Schema(name = "PropertyAddressLookupRequest")
   public record SearchRequest(@NotBlank @Size(max = 100) String query) {}
 
   private final PropertyAddressCatalog catalog;

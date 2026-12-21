@@ -4,6 +4,7 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -17,6 +18,7 @@ import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.LocalDate;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
@@ -115,13 +117,43 @@ class ContractRegistrationIntegrationTest extends ContractIntegrationTestBase {
     Cookie otherCookie = cookieOf(other);
     var map = endpoints(property, contractId, other.membership().getId());
     map.remove("GET /api/contracts");
+    String snapshot =
+        "SELECT (SELECT string_agg(c.id || ':' || c.contract_status || ':' || c.version || ':'"
+            + " || c.updated_at::text, ',' ORDER BY c.id) FROM contract c WHERE c.property_id = ?)"
+            + " || '|' || (SELECT p.version || ':' || p.updated_at::text FROM property p WHERE p.id = ?)";
+    String before = jdbcTemplate.queryForObject(snapshot, String.class, property, property);
     for (var entry : map.entrySet()) {
       assertError(
           mockMvc.perform(entry.getValue().apply(otherCookie)), ErrorCode.RESOURCE_NOT_FOUND);
     }
+    assertThat(jdbcTemplate.queryForObject(snapshot, String.class, property, property))
+        .isEqualTo(before);
     mockMvc
         .perform(authedGet("/api/contracts", otherCookie))
         .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(jsonPostAs("/api/contracts/search", "{\"criteria\":{}}", otherCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(0));
+    assertThat(jdbcTemplate.queryForObject(snapshot, String.class, property, property))
+        .isEqualTo(before);
+    long otherContract =
+        create(
+                addressedProperty(otherCookie, "다른 사무소 매물", "서울시 중구 다른동 1"),
+                sale(other.membership().getId(), today(), ""),
+                otherCookie)
+            .get("contractId")
+            .longValue();
+    mockMvc
+        .perform(jsonPostAs("/api/contracts/search", "{\"criteria\":{}}", otherCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].contractId").value(otherContract));
+    mockMvc
+        .perform(jsonPostAs("/api/contracts/search", "{\"criteria\":{}}", ownerCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].contractId").value(contractId));
   }
 
   @Test
@@ -469,6 +501,51 @@ class ContractRegistrationIntegrationTest extends ContractIntegrationTestBase {
         "OUT_OF_RANGE");
     assertFieldError(
         mockMvc.perform(authedGet("/api/contracts?size=20", ownerCookie)), "size", "NOT_ALLOWED");
+
+    var byParty =
+        mockMvc
+            .perform(
+                jsonPostAs(
+                    "/api/contracts/search",
+                    "{\"criteria\":{\"partyName\":\"최매\"},\"page\":0,\"size\":25}",
+                    ownerCookie))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andReturn();
+    assertThat(AuthFlowSupport.json(byParty))
+        .isEqualTo(getJson("/api/contracts?partyName=최매", ownerCookie));
+    for (String criteria :
+        List.of(
+            "{\"propertyAddress\":\"해운대\"}",
+            "{\"contractStatus\":\"SIGNED\"}",
+            "{\"leaseEndWithinDays\":90}",
+            "{\"includeExcluded\":true}",
+            "{}")) {
+      String query =
+          criteria.equals("{}") ? "" : "?" + criteria.replaceAll("[{}\"]", "").replace(":", "=");
+      var body =
+          mockMvc
+              .perform(
+                  jsonPostAs(
+                      "/api/contracts/search", "{\"criteria\":" + criteria + "}", ownerCookie))
+              .andExpect(status().isOk())
+              .andReturn();
+      assertThat(AuthFlowSupport.json(body))
+          .isEqualTo(getJson("/api/contracts" + query, ownerCookie));
+    }
+    assertFieldError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/contracts/search",
+                "{\"criteria\":{\"contractStatus\":\"SIGNED,ENDED\"}}",
+                ownerCookie)),
+        "contractStatus",
+        "NOT_ALLOWED");
+    assertFieldError(
+        mockMvc.perform(
+            jsonPostAs("/api/contracts/search", "{\"criteria\":{},\"size\":20}", ownerCookie)),
+        "size",
+        "NOT_ALLOWED");
   }
 
   @Test

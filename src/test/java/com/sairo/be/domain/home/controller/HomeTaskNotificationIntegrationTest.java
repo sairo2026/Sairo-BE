@@ -16,7 +16,9 @@ import com.sairo.be.support.VisitOutcomeTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 @IntegrationTest
 class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
@@ -702,6 +705,393 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
           .andExpect(jsonPath("$.monthDays.length()").value(0));
     }
     mockMvc.perform(authedGet(path, null)).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  void 홈_오늘_방문_상한은_앞쪽만_돌려주고_전체_건수는_상한_없는_목록과_같다() throws Exception {
+    SelectionFixture fixture = confirmed();
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = fixture.base().owner().office().getId();
+    long first = scheduledItem(fixture.coordinationId());
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET scheduled_start_at = ?, scheduled_end_at = ? WHERE id = ?",
+        java.sql.Timestamp.from(at(today(), "12:00")),
+        java.sql.Timestamp.from(at(today(), "12:30")),
+        first);
+    List<Long> items = new ArrayList<>(List.of(first));
+    for (String time : List.of("09:00", "15:00", "10:00", "10:00", "10:00")) {
+      long candidate =
+          jdbcTemplate.queryForObject(
+              """
+              INSERT INTO visit_candidate_property
+                (coordination_id,office_id,property_id,property_office_id,sort_order)
+              VALUES (?,?,?,?,?) RETURNING id
+              """,
+              Long.class,
+              fixture.coordinationId(),
+              office,
+              newProperty(cookieOf(other)),
+              other.office().getId(),
+              60 + items.size());
+      items.add(
+          jdbcTemplate.queryForObject(
+              """
+              INSERT INTO visit_schedule_item
+                (coordination_id,office_id,candidate_property_id,scheduled_start_at,scheduled_end_at,sort_order)
+              VALUES (?,?,?,?,?,?) RETURNING id
+              """,
+              Long.class,
+              fixture.coordinationId(),
+              office,
+              candidate,
+              java.sql.Timestamp.from(at(today(), time)),
+              java.sql.Timestamp.from(at(today(), time).plusSeconds(1800)),
+              60 + items.size()));
+    }
+    long completed = items.get(2);
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET result = 'NO_SHOW' WHERE id = ?", completed);
+
+    JsonNode full =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/home", fixture.cookie()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.todayScheduledVisits.length()").value(5))
+                .andExpect(jsonPath("$.todayScheduledVisitCount").value(5))
+                .andReturn());
+    JsonNode fullVisits = full.get("todayScheduledVisits");
+    ObjectNode fullRest = (ObjectNode) full.deepCopy();
+    fullRest.remove("todayScheduledVisits");
+    assertThat(fullVisits.get(0).get("scheduleItemId").asLong()).isEqualTo(items.get(1));
+    assertThat(fullVisits.get(1).get("scheduleItemId").asLong()).isEqualTo(items.get(3));
+    assertThat(fullVisits.get(2).get("scheduleItemId").asLong()).isEqualTo(items.get(4));
+    assertThat(fullVisits.get(3).get("scheduleItemId").asLong()).isEqualTo(items.get(5));
+    assertThat(fullVisits.get(4).get("scheduleItemId").asLong()).isEqualTo(first);
+    for (int limit : List.of(1, 2, 3, 4, 5, 6, 100)) {
+      JsonNode limited =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(authedGet("/api/home?todayVisitLimit=" + limit, fixture.cookie()))
+                  .andExpect(status().isOk())
+                  .andExpect(jsonPath("$.todayScheduledVisitCount").value(5))
+                  .andReturn());
+      JsonNode visits = limited.get("todayScheduledVisits");
+      assertThat(visits.size()).as("상한 " + limit).isEqualTo(Math.min(limit, 5));
+      for (int i = 0; i < visits.size(); i++) {
+        assertThat(visits.get(i)).as("상한 " + limit + " 순서 " + i).isEqualTo(fullVisits.get(i));
+      }
+      ObjectNode rest = (ObjectNode) limited.deepCopy();
+      rest.remove("todayScheduledVisits");
+      assertThat(rest).as("상한 " + limit + " 나머지 항목").isEqualTo(fullRest);
+    }
+
+    String calendarPath = "/api/home/calendar?date=" + today();
+    JsonNode calendar =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet(calendarPath, fixture.cookie()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.visits.length()").value(6))
+                .andExpect(jsonPath("$.visitTotal").value(6))
+                .andReturn());
+    JsonNode calendarVisits = calendar.get("visits");
+    ObjectNode calendarRest = (ObjectNode) calendar.deepCopy();
+    calendarRest.remove("visits");
+    assertThat(calendarVisits.get(1).get("scheduleItemId").asLong()).isEqualTo(items.get(3));
+    assertThat(calendarVisits.get(2).get("scheduleItemId").asLong()).isEqualTo(items.get(4));
+    assertThat(calendarVisits.get(3).get("scheduleItemId").asLong()).isEqualTo(items.get(5));
+    for (int limit : List.of(1, 2, 3, 4, 5, 6, 7, 100)) {
+      for (int offset : List.of(0, 1, 2, 3, 4, 5, 6, 7)) {
+        JsonNode page =
+            AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        authedGet(
+                            calendarPath + "&visitLimit=" + limit + "&visitOffset=" + offset,
+                            fixture.cookie()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.visitTotal").value(6))
+                    .andReturn());
+        JsonNode visits = page.get("visits");
+        String label = "달력 상한 " + limit + " 시작 " + offset;
+        assertThat(visits.size()).as(label).isEqualTo(Math.max(0, Math.min(limit, 6 - offset)));
+        for (int i = 0; i < visits.size(); i++) {
+          assertThat(visits.get(i))
+              .as(label + " 순서 " + i)
+              .isEqualTo(calendarVisits.get(offset + i));
+        }
+        ObjectNode rest = (ObjectNode) page.deepCopy();
+        rest.remove("visits");
+        assertThat(rest).as(label + " 나머지 항목").isEqualTo(calendarRest);
+      }
+    }
+    for (int size = 1; size < 6; size++) {
+      JsonNode firstPage =
+          AuthFlowSupport.json(
+                  mockMvc
+                      .perform(
+                          authedGet(
+                              calendarPath + "&visitLimit=" + size + "&visitOffset=0",
+                              fixture.cookie()))
+                      .andReturn())
+              .get("visits");
+      JsonNode nextPage =
+          AuthFlowSupport.json(
+                  mockMvc
+                      .perform(
+                          authedGet(
+                              calendarPath
+                                  + "&visitLimit="
+                                  + (size + 1)
+                                  + "&visitOffset="
+                                  + (size - 1),
+                              fixture.cookie()))
+                      .andReturn())
+              .get("visits");
+      assertThat(nextPage.get(0)).as("겹침 쪽 " + size).isEqualTo(firstPage.get(size - 1));
+    }
+    for (String bad :
+        List.of(
+            "&visitLimit=0", "&visitLimit=101", "&visitLimit=2&visitOffset=-1", "&visitOffset=1")) {
+      mockMvc
+          .perform(authedGet(calendarPath + bad, fixture.cookie()))
+          .andExpect(status().isBadRequest());
+    }
+
+    long cancelledCoordination =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO visit_coordination
+              (office_id,customer_id,manager_membership_id,status,period_start_date,period_end_date,cancelled_at)
+            SELECT office_id,customer_id,manager_membership_id,'CANCELLED',period_start_date,period_end_date,now()
+            FROM visit_coordination WHERE id = ? RETURNING id
+            """,
+            Long.class,
+            fixture.coordinationId());
+    long cancelledCandidate =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO visit_candidate_property
+              (coordination_id,office_id,property_id,property_office_id,sort_order)
+            VALUES (?,?,?,?,?) RETURNING id
+            """,
+            Long.class,
+            cancelledCoordination,
+            office,
+            newProperty(cookieOf(other)),
+            other.office().getId(),
+            1);
+    long cancelledItem =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO visit_schedule_item
+              (coordination_id,office_id,candidate_property_id,scheduled_start_at,scheduled_end_at,sort_order)
+            VALUES (?,?,?,?,?,?) RETURNING id
+            """,
+            Long.class,
+            cancelledCoordination,
+            office,
+            cancelledCandidate,
+            java.sql.Timestamp.from(at(today(), "23:00")),
+            java.sql.Timestamp.from(at(today(), "23:00").plusSeconds(1800)),
+            1);
+    for (String limit : List.of("", "?todayVisitLimit=1", "?todayVisitLimit=5")) {
+      JsonNode withCancelled =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(authedGet("/api/home" + limit, fixture.cookie()))
+                  .andExpect(status().isOk())
+                  .andExpect(jsonPath("$.todayScheduledVisitCount").value(5))
+                  .andReturn());
+      for (JsonNode visit : withCancelled.get("todayScheduledVisits")) {
+        assertThat(visit.get("scheduleItemId").asLong())
+            .as("취소 조정 " + limit)
+            .isNotEqualTo(cancelledItem);
+      }
+    }
+    JsonNode calendarWithCancelled =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet(calendarPath, fixture.cookie()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.visits.length()").value(7))
+                .andExpect(jsonPath("$.visitTotal").value(7))
+                .andReturn());
+    assertThat(calendarWithCancelled.get("visits").get(6).get("scheduleItemId").asLong())
+        .isEqualTo(cancelledItem);
+    mockMvc
+        .perform(authedGet(calendarPath + "&visitLimit=1&visitOffset=6", fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.visits.length()").value(1))
+        .andExpect(jsonPath("$.visitTotal").value(7));
+
+    SelectionFixture otherOffice = confirmed();
+    long otherItem = scheduledItem(otherOffice.coordinationId());
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET scheduled_start_at = ?, scheduled_end_at = ? WHERE id = ?",
+        java.sql.Timestamp.from(at(today(), "11:00")),
+        java.sql.Timestamp.from(at(today(), "11:30")),
+        otherItem);
+    mockMvc
+        .perform(authedGet("/api/home?todayVisitLimit=1", otherOffice.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.todayScheduledVisits.length()").value(1))
+        .andExpect(jsonPath("$.todayScheduledVisits[0].scheduleItemId").value(otherItem))
+        .andExpect(jsonPath("$.todayScheduledVisitCount").value(1));
+    mockMvc
+        .perform(authedGet(calendarPath + "&visitLimit=1&visitOffset=0", otherOffice.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.visitTotal").value(1));
+    mockMvc
+        .perform(authedGet("/api/home?todayVisitLimit=1", fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.todayScheduledVisitCount").value(5));
+    mockMvc
+        .perform(authedGet(calendarPath + "&visitLimit=1&visitOffset=0", fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.visitTotal").value(7));
+
+    TestData.Staff deputy = staffIn(fixture.base().owner().office(), OfficeMembershipRole.DEPUTY);
+    Cookie deputyCookie = cookieOf(deputy);
+    mockMvc
+        .perform(authedGet("/api/home?todayVisitLimit=1", deputyCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.todayScheduledVisitCount").value(0));
+    mockMvc
+        .perform(authedGet(calendarPath + "&visitLimit=1&visitOffset=0", deputyCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.visitTotal").value(0));
+    jdbcTemplate.update(
+        "UPDATE visit_coordination SET manager_membership_id = ? WHERE id IN (?, ?)",
+        deputy.membership().getId(),
+        fixture.coordinationId(),
+        cancelledCoordination);
+    for (String limit : List.of("?todayVisitLimit=1", "?todayVisitLimit=5", "")) {
+      mockMvc
+          .perform(authedGet("/api/home" + limit, deputyCookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.todayScheduledVisitCount").value(5));
+    }
+    mockMvc
+        .perform(authedGet(calendarPath + "&visitLimit=1&visitOffset=0", deputyCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.visitTotal").value(7));
+    jdbcTemplate.update(
+        "UPDATE visit_coordination SET manager_membership_id = ? WHERE id = ?",
+        fixture.base().owner().membership().getId(),
+        cancelledCoordination);
+    mockMvc
+        .perform(authedGet("/api/home?todayVisitLimit=1", deputyCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.todayScheduledVisitCount").value(5));
+    mockMvc
+        .perform(authedGet(calendarPath + "&visitLimit=1&visitOffset=0", deputyCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.visitTotal").value(6));
+    mockMvc
+        .perform(authedGet("/api/home?todayVisitLimit=1", fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.todayScheduledVisitCount").value(5));
+
+    jdbcTemplate.update(
+        "UPDATE visit_coordination SET status = 'CANCELLED', cancelled_at = now() WHERE id = ?",
+        fixture.coordinationId());
+    mockMvc
+        .perform(authedGet("/api/home?todayVisitLimit=1", fixture.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.todayScheduledVisits.length()").value(0))
+        .andExpect(jsonPath("$.todayScheduledVisitCount").value(0));
+    for (String bad : List.of("0", "101", "-1")) {
+      mockMvc
+          .perform(authedGet("/api/home?todayVisitLimit=" + bad, fixture.cookie()))
+          .andExpect(status().isBadRequest());
+    }
+  }
+
+  @Test
+  void 홈_방문_상한과_건수는_다른_사무소와_중개보조원_담당_밖의_방문을_세지_않는다() throws Exception {
+    SelectionFixture mine = confirmed();
+    SelectionFixture theirs = confirmed();
+    long mineItem = scheduledItem(mine.coordinationId());
+    long theirItem = scheduledItem(theirs.coordinationId());
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET scheduled_start_at = ?, scheduled_end_at = ? WHERE id = ?",
+        java.sql.Timestamp.from(at(today(), "12:00")),
+        java.sql.Timestamp.from(at(today(), "12:30")),
+        mineItem);
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET scheduled_start_at = ?, scheduled_end_at = ? WHERE id = ?",
+        java.sql.Timestamp.from(at(today(), "09:00")),
+        java.sql.Timestamp.from(at(today(), "09:30")),
+        theirItem);
+    String calendarPath = "/api/home/calendar?date=" + today();
+
+    for (var expected :
+        List.of(
+            new Object[] {mine.cookie(), mineItem}, new Object[] {theirs.cookie(), theirItem})) {
+      Cookie cookie = (Cookie) expected[0];
+      long item = (Long) expected[1];
+      for (String query : List.of("", "?todayVisitLimit=1", "?todayVisitLimit=100")) {
+        mockMvc
+            .perform(authedGet("/api/home" + query, cookie))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.todayScheduledVisits.length()").value(1))
+            .andExpect(jsonPath("$.todayScheduledVisits[0].scheduleItemId").value(item))
+            .andExpect(jsonPath("$.todayScheduledVisitCount").value(1));
+      }
+      for (String query : List.of("", "&visitLimit=1", "&visitLimit=100&visitOffset=0")) {
+        mockMvc
+            .perform(authedGet(calendarPath + query, cookie))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.visits.length()").value(1))
+            .andExpect(jsonPath("$.visits[0].scheduleItemId").value(item))
+            .andExpect(jsonPath("$.visitTotal").value(1));
+      }
+      mockMvc
+          .perform(authedGet(calendarPath + "&visitLimit=1&visitOffset=1", cookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.visits.length()").value(0))
+          .andExpect(jsonPath("$.visitTotal").value(1));
+    }
+
+    TestData.Staff deputy = staffIn(mine.base().owner().office(), OfficeMembershipRole.DEPUTY);
+    Cookie deputyCookie = cookieOf(deputy);
+    for (String query : List.of("", "?todayVisitLimit=1")) {
+      mockMvc
+          .perform(authedGet("/api/home" + query, deputyCookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.todayScheduledVisits.length()").value(0))
+          .andExpect(jsonPath("$.todayScheduledVisitCount").value(0));
+    }
+    for (String query : List.of("", "&visitLimit=1", "&visitLimit=1&visitOffset=1")) {
+      mockMvc
+          .perform(authedGet(calendarPath + query, deputyCookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.visits.length()").value(0))
+          .andExpect(jsonPath("$.visitTotal").value(0));
+    }
+
+    jdbcTemplate.update(
+        "UPDATE visit_coordination SET manager_membership_id = ? WHERE id = ?",
+        deputy.membership().getId(),
+        mine.coordinationId());
+    for (String query : List.of("", "?todayVisitLimit=1")) {
+      mockMvc
+          .perform(authedGet("/api/home" + query, deputyCookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.todayScheduledVisits.length()").value(1))
+          .andExpect(jsonPath("$.todayScheduledVisits[0].scheduleItemId").value(mineItem))
+          .andExpect(jsonPath("$.todayScheduledVisitCount").value(1));
+    }
+    for (String query : List.of("", "&visitLimit=1")) {
+      mockMvc
+          .perform(authedGet(calendarPath + query, deputyCookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.visits.length()").value(1))
+          .andExpect(jsonPath("$.visits[0].scheduleItemId").value(mineItem))
+          .andExpect(jsonPath("$.visitTotal").value(1));
+    }
   }
 
   @Test

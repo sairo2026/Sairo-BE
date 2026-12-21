@@ -22,18 +22,27 @@ env:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up JDK 21
+        id: java
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
+
+      - name: Restore previously resolved Gradle dependencies
+        if: steps.java.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ~/.gradle/caches
+          key: setup-java-Linux-x64-gradle-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle-wrapper.properties', 'gradle/*.versions.toml') }}
+          restore-keys: setup-java-Linux-x64-gradle-
 
       - name: Verify patched JDK
         run: |
@@ -90,12 +99,12 @@ jobs:
             docker push "${image}"
           fi
 
-      - name: Check Flyway V94 staging
+      - name: Check staged schema rollout
         id: rollout-mode
         run: |
-          if [[ -f deploy/db-runtime/v94-staged-rollout ]]; then
+          if [[ -f deploy/db-runtime/staged-rollout ]]; then
             echo "staged=true" >> "${GITHUB_OUTPUT}"
-            echo "V94 image prepared. SSM application is held for verified legal publication." >> "${GITHUB_STEP_SUMMARY}"
+            echo "Image prepared. SSM application is held for the manual split-apply rollout." >> "${GITHUB_STEP_SUMMARY}"
           else
             echo "staged=false" >> "${GITHUB_OUTPUT}"
           fi

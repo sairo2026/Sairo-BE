@@ -21,19 +21,31 @@ public class PropertyImportRepository {
     this.jdbcClient = jdbcClient;
   }
 
-  public List<MatchRow> findMatchCandidates(long officeId, Collection<String> normalizedAddresses) {
+  public List<MatchRow> findMatchCandidates(
+      long officeId, Collection<String> normalizedAddresses, int perAddressLimit) {
     if (normalizedAddresses.isEmpty()) {
       return List.of();
     }
     return jdbcClient
         .sql(
-            "SELECT p.id, lower(regexp_replace(coalesce(p.address, ''), '\\s+', '', 'g')),"
-                + " lower(regexp_replace(coalesce(p.address_detail, ''), '\\s+', '', 'g'))"
-                + " FROM property p WHERE p.office_id = :officeId AND p.deleted_at IS NULL"
-                + " AND lower(regexp_replace(coalesce(p.address, ''), '\\s+', '', 'g'))"
-                + " IN (:addresses) ORDER BY p.id")
+            """
+            SELECT matched.id, wanted.address_key,
+                   lower(regexp_replace(coalesce(matched.address_detail, ''), '\\s+', '', 'g'))
+            FROM (SELECT DISTINCT unnest(CAST(:addresses AS text[])) AS address_key) wanted
+            CROSS JOIN LATERAL (
+                SELECT p.id, p.address_detail
+                FROM property p
+                WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                  AND lower(regexp_replace(coalesce(p.address, ''), '\\s+', '', 'g'))
+                      = wanted.address_key
+                ORDER BY p.id
+                LIMIT :perAddressLimit
+            ) matched
+            ORDER BY matched.id
+            """)
         .param("officeId", officeId)
-        .param("addresses", normalizedAddresses)
+        .param("addresses", normalizedAddresses.toArray(String[]::new))
+        .param("perAddressLimit", perAddressLimit)
         .query((rs, rowNum) -> new MatchRow(rs.getLong(1), rs.getString(2), rs.getString(3)))
         .list();
   }

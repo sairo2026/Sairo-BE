@@ -14,6 +14,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -22,6 +23,9 @@ import org.springframework.stereotype.Component;
 public class ImportDuplicateClassifier {
 
   private static final int LOOKUP_CHUNK = 500;
+  private static final int CUSTOMER_CONTACT_LOOKUP_CHUNK = 2_000;
+  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+  private static final Pattern NON_DIGIT = Pattern.compile("\\D");
 
   public record Judgement(ImportSkipReason reason, Long matchedEntityId, boolean matchedArchived) {
 
@@ -45,9 +49,21 @@ public class ImportDuplicateClassifier {
 
   public Session open(
       Long officeId, ImportTargetType type, String sourceSystem, List<NormalizedRow> rows) {
-    Map<String, Long> linked = loadLinked(officeId, type, sourceSystem, rows);
+    return open(officeId, type, sourceSystem, rows, false);
+  }
+
+  Session open(
+      Long officeId,
+      ImportTargetType type,
+      String sourceSystem,
+      List<NormalizedRow> rows,
+      boolean scanOffice) {
+    int linkChunk = scanOffice ? CUSTOMER_CONTACT_LOOKUP_CHUNK : LOOKUP_CHUNK;
+    Map<String, Long> linked = loadLinked(officeId, type, sourceSystem, rows, linkChunk);
     Map<String, ExistingCustomer> existing =
-        type == ImportTargetType.CUSTOMER ? loadExistingCustomers(officeId, rows) : Map.of();
+        type == ImportTargetType.CUSTOMER
+            ? loadExistingCustomers(officeId, rows, scanOffice)
+            : Map.of();
     return new Session(type, linked, existing);
   }
 
@@ -56,11 +72,11 @@ public class ImportDuplicateClassifier {
   }
 
   private static String compact(Object value) {
-    return value == null ? "" : value.toString().replaceAll("\\s+", "").toLowerCase();
+    return value == null ? "" : WHITESPACE.matcher(value.toString()).replaceAll("").toLowerCase();
   }
 
   private static String digits(Object value) {
-    return value == null ? "" : value.toString().replaceAll("\\D", "");
+    return value == null ? "" : NON_DIGIT.matcher(value.toString()).replaceAll("");
   }
 
   private static Set<String> customerKeys(NormalizedRow row) {
@@ -80,7 +96,11 @@ public class ImportDuplicateClassifier {
   }
 
   private Map<String, Long> loadLinked(
-      Long officeId, ImportTargetType type, String sourceSystem, List<NormalizedRow> rows) {
+      Long officeId,
+      ImportTargetType type,
+      String sourceSystem,
+      List<NormalizedRow> rows,
+      int linkChunk) {
     Set<String> ids = new LinkedHashSet<>();
     for (NormalizedRow row : rows) {
       if (row.sourceId() != null) {
@@ -89,8 +109,8 @@ public class ImportDuplicateClassifier {
     }
     Map<String, Long> linked = new HashMap<>();
     List<String> idList = new ArrayList<>(ids);
-    for (int start = 0; start < idList.size(); start += LOOKUP_CHUNK) {
-      List<String> chunk = idList.subList(start, Math.min(start + LOOKUP_CHUNK, idList.size()));
+    for (int start = 0; start < idList.size(); start += linkChunk) {
+      List<String> chunk = idList.subList(start, Math.min(start + linkChunk, idList.size()));
       for (ImportRecordLink link :
           linkRepository.findByOfficeIdAndSourceSystemAndSourceTypeAndSourceIdIn(
               officeId, sourceSystem, type, chunk)) {
@@ -101,7 +121,7 @@ public class ImportDuplicateClassifier {
   }
 
   private Map<String, ExistingCustomer> loadExistingCustomers(
-      Long officeId, List<NormalizedRow> rows) {
+      Long officeId, List<NormalizedRow> rows, boolean scanOffice) {
     Map<String, List<CustomerImportRepository.ContactKey>> keysByName = new LinkedHashMap<>();
     for (NormalizedRow row : rows) {
       if (row.hasError()) {
@@ -120,14 +140,18 @@ public class ImportDuplicateClassifier {
     }
     Map<String, ExistingCustomer> existing = new HashMap<>();
     List<String> nameList = new ArrayList<>(keysByName.keySet());
-    for (int start = 0; start < nameList.size(); start += LOOKUP_CHUNK) {
-      List<String> chunk = nameList.subList(start, Math.min(start + LOOKUP_CHUNK, nameList.size()));
+    int chunkSize = scanOffice ? nameList.size() : CUSTOMER_CONTACT_LOOKUP_CHUNK;
+    for (int start = 0; start < nameList.size(); start += chunkSize) {
+      List<String> chunk = nameList.subList(start, Math.min(start + chunkSize, nameList.size()));
       Set<CustomerImportRepository.ContactKey> keys = new LinkedHashSet<>();
       for (String name : chunk) {
         keys.addAll(keysByName.get(name));
       }
-      for (CustomerImportService.ExistingMatch match :
-          customerImportService.findExistingMatches(officeId, chunk, keys)) {
+      List<CustomerImportService.ExistingMatch> matches =
+          scanOffice
+              ? customerImportService.findExistingMatches(officeId, chunk, keys, true)
+              : customerImportService.findExistingMatches(officeId, chunk, keys);
+      for (CustomerImportService.ExistingMatch match : matches) {
         for (String phone : List.of(match.phoneDigits(), match.secondaryPhoneDigits())) {
           if (!phone.isEmpty()) {
             existing.putIfAbsent(

@@ -30,6 +30,11 @@ if [ "${log_status}" -ne 0 ] ||
   exit "${status}"
 fi
 
+plugin_classpath_limited=false
+if grep -Eq "Could not resolve all (files|artifacts) for configuration 'classpath'" "${log_file}"; then
+  plugin_classpath_limited=true
+fi
+
 printf '%s\n' 'Maven Central returned HTTP 429. Checking the existing Gradle dependency cache with the same tasks.'
 if run_gradle "$@" --offline; then
   exit 0
@@ -42,6 +47,11 @@ if [ "${log_status}" -ne 0 ] ||
   exit "${status}"
 fi
 
-printf '%s\n' 'The Gradle cache lacks a required dependency. Retrying the same online tasks once after 30 seconds.'
+printf '%s\n' 'The Gradle cache lacks a required dependency. Retrying the same tasks once on the other official Maven Central HTTPS endpoint after 30 seconds.'
 sleep 30
+export SAIRO_GRADLE_CENTRAL_ALTERNATE=true
+if [ "${plugin_classpath_limited}" = true ]; then
+  printf '%s\n' 'Resolving affected plugin classpath dependencies through official Maven Central HTTPS.'
+  export SAIRO_GRADLE_PLUGIN_CENTRAL_ALTERNATE=true
+fi
 ./gradlew --console=plain "$@"

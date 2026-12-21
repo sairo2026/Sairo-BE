@@ -4,22 +4,26 @@ import com.sairo.be.domain.customer.dto.response.CandidatePropertyResponse;
 import com.sairo.be.domain.customer.dto.response.CustomerAssistantViewResponse;
 import com.sairo.be.domain.customer.dto.response.CustomerDetailResponse;
 import com.sairo.be.domain.customer.dto.response.CustomerListItemResponse;
+import com.sairo.be.domain.customer.dto.response.CustomerListSliceResponse;
 import com.sairo.be.domain.customer.dto.response.DuplicateCustomerCheckResponse;
 import com.sairo.be.domain.customer.entity.Customer;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
+import com.sairo.be.global.countjob.CountJobKeys;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.AssistantAssignments;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.support.BoundedCount;
+import com.sairo.be.global.support.CappedPageResponse;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.PageQuery;
-import com.sairo.be.global.support.PageResponse;
+import com.sairo.be.global.support.PageTotals;
+import com.sairo.be.global.support.SliceNavigation;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
-import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -56,13 +60,121 @@ public class CustomerQueryService {
   private static final Map<String, String> SORT_COLUMNS =
       Map.of("updatedAt", "c.updated_at", "name", "c.name", "createdAt", "c.created_at");
 
-  public PageResponse<CustomerListItemResponse> list(
+  public CappedPageResponse<CustomerListItemResponse> list(
       StaffPrincipal principal,
       String keyword,
       String role,
       Boolean archived,
       String sort,
       PageQuery page) {
+    var filter = listFilter(keyword, role, archived, sort);
+    long officeId = principal.officeId();
+    long offset = (long) page.page() * page.size();
+    int fetch = page.size() + 1;
+    CustomerReadRepository.CustomerPage result;
+    if (filter.keyword() == null) {
+      readRepository.useCustomPlans();
+      result =
+          new CustomerReadRepository.CustomerPage(
+              readRepository.findListRows(
+                  officeId, filter, TimeRules.displayDate(clock.instant()), fetch, offset),
+              readRepository.countListBounded(officeId, filter, BoundedCount.MAX_LIMIT));
+    } else {
+      readRepository.useKeywordListPlans();
+      result = readRepository.findKeywordPageBounded(officeId, filter, fetch, offset);
+    }
+    var totals = PageTotals.resolve(result.total(), result.rows().size(), page.size(), offset);
+    var rows = result.rows().subList(0, Math.min(result.rows().size(), page.size()));
+    return CappedPageResponse.of(listItems(officeId, rows), page.page(), page.size(), totals);
+  }
+
+  public CustomerListSliceResponse slice(
+      StaffPrincipal principal,
+      String keyword,
+      String role,
+      Boolean archived,
+      String sort,
+      PageQuery page,
+      String cursor,
+      String edge,
+      Integer requestedPage) {
+    var filter = listFilter(keyword, role, archived, sort);
+    long officeId = principal.officeId();
+    long offset = (long) page.page() * page.size();
+    var navigation = SliceNavigation.of(requestedPage, cursor, edge, filter.sort(), "c.updated_at");
+    readRepository.useCustomPlans();
+    List<CustomerReadRepository.ListRow> rows;
+    if (navigation.seekMode()) {
+      rows =
+          readRepository.findSeekRows(
+              officeId,
+              filter,
+              TimeRules.displayDate(clock.instant()),
+              page.size() + 1,
+              navigation.seek());
+    } else {
+      rows =
+          filter.keyword() != null && "OTHER".equals(filter.role())
+              ? readRepository.findOtherRoleKeywordSlice(officeId, filter, page.size() + 1, offset)
+              : filter.keyword() != null
+                  ? readRepository.findKeywordSlice(officeId, filter, page.size() + 1, offset)
+                  : readRepository.findListRows(
+                      officeId,
+                      filter,
+                      TimeRules.displayDate(clock.instant()),
+                      page.size() + 1,
+                      offset);
+    }
+    var result =
+        navigation.finish(
+            rows,
+            page.size(),
+            row ->
+                SliceNavigation.key(
+                    navigation.effective(), row.updatedAt(), row.createdAt(), row.name()),
+            CustomerReadRepository.ListRow::customerId,
+            page.page());
+    return new CustomerListSliceResponse(
+        listItems(officeId, result.rows()),
+        page.page(),
+        page.size(),
+        result.hasNext(),
+        result.nextCursor(),
+        result.prevCursor(),
+        result.hasPrevious());
+  }
+
+  public long countForJob(
+      StaffPrincipal principal,
+      String keyword,
+      String role,
+      Boolean archived,
+      String marker,
+      long timeoutMillis) {
+    var filter = listFilter(keyword, role, archived, null);
+    readRepository.prepareJobCount(timeoutMillis, marker);
+    return readRepository.countList(principal.officeId(), filter);
+  }
+
+  public BoundedCount countBounded(
+      StaffPrincipal principal, String keyword, String role, Boolean archived, int limit) {
+    var filter = listFilter(keyword, role, archived, null);
+    readRepository.useCustomPlans();
+    return BoundedCount.ofProbe(
+        readRepository.countListBounded(principal.officeId(), filter, limit), limit);
+  }
+
+  public static String countJobCondition(String keyword, String role, Boolean archived) {
+    var filter = listFilter(keyword, role, archived, null);
+    return CountJobKeys.part(filter.keyword())
+        + "|"
+        + CountJobKeys.part(filter.role())
+        + "|"
+        + filter.archived();
+  }
+
+  private static CustomerReadRepository.ListFilter listFilter(
+      String keyword, String role, Boolean archived, String sort) {
     String normalizedKeyword = keyword == null ? null : keyword.strip();
     if (normalizedKeyword != null && normalizedKeyword.isEmpty()) {
       normalizedKeyword = null;
@@ -73,44 +185,30 @@ public class CustomerQueryService {
     if (role != null && !ROLES.contains(role)) {
       throw CustomerInput.invalid("role", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 값입니다.");
     }
-    CustomerReadRepository.ListFilter filter =
-        new CustomerReadRepository.ListFilter(
-            normalizedKeyword,
-            role,
-            Boolean.TRUE.equals(archived),
-            ListSort.parse(sort, SORT_COLUMNS));
-    LocalDate today = TimeRules.displayDate(clock.instant());
-    long officeId = principal.officeId();
-    long offset = (long) page.page() * page.size();
-    readRepository.useCustomPlans();
-    CustomerReadRepository.CustomerPage result =
-        filter.keyword() == null
-            ? new CustomerReadRepository.CustomerPage(
-                readRepository.findListRows(officeId, filter, today, page.size(), offset),
-                readRepository.countList(officeId, filter))
-            : readRepository.findKeywordPage(officeId, filter, page.size(), offset);
-    List<CustomerReadRepository.ListRow> rows = result.rows();
+    return new CustomerReadRepository.ListFilter(
+        normalizedKeyword, role, Boolean.TRUE.equals(archived), ListSort.parse(sort, SORT_COLUMNS));
+  }
+
+  private List<CustomerListItemResponse> listItems(
+      long officeId, List<CustomerReadRepository.ListRow> rows) {
     Map<Long, CustomerReadRepository.RoleFlags> roles =
         readRepository.findRoles(
-            principal.officeId(),
-            rows.stream().map(CustomerReadRepository.ListRow::customerId).toList());
-    List<CustomerListItemResponse> items =
-        rows.stream()
-            .map(
-                row ->
-                    new CustomerListItemResponse(
-                        row.customerId(),
-                        row.name(),
-                        row.corporation(),
-                        row.phone(),
-                        CustomerDetailAssembler.rolesOf(roles.get(row.customerId())),
-                        TimeRules.toDisplayOffset(row.deletedAt()),
-                        TimeRules.toDisplayOffset(row.updatedAt()),
-                        row.officeId(),
-                        TimeRules.toDisplayOffset(row.createdAt()),
-                        row.version()))
-            .toList();
-    return PageResponse.of(items, page.page(), page.size(), result.total());
+            officeId, rows.stream().map(CustomerReadRepository.ListRow::customerId).toList());
+    return rows.stream()
+        .map(
+            row ->
+                new CustomerListItemResponse(
+                    row.customerId(),
+                    row.name(),
+                    row.corporation(),
+                    row.phone(),
+                    CustomerDetailAssembler.rolesOf(roles.get(row.customerId())),
+                    TimeRules.toDisplayOffset(row.deletedAt()),
+                    TimeRules.toDisplayOffset(row.updatedAt()),
+                    row.officeId(),
+                    TimeRules.toDisplayOffset(row.createdAt()),
+                    row.version()))
+        .toList();
   }
 
   public CustomerDetailResponse detail(StaffPrincipal principal, Long customerId) {

@@ -20,6 +20,7 @@ public class BillingScheduler {
   private final ReconciliationAlertService alertService;
   private final BillingKeyCleanup billingKeyCleanup;
   private final LaunchPromotionEnrollmentService launchPromotions;
+  private final WithdrawalOriginalService withdrawalOriginals;
   private final Clock clock;
 
   public BillingScheduler(
@@ -29,6 +30,7 @@ public class BillingScheduler {
       ReconciliationAlertService alertService,
       BillingKeyCleanup billingKeyCleanup,
       LaunchPromotionEnrollmentService launchPromotions,
+      WithdrawalOriginalService withdrawalOriginals,
       Clock clock) {
     this.activationService = activationService;
     this.jobService = jobService;
@@ -36,6 +38,7 @@ public class BillingScheduler {
     this.alertService = alertService;
     this.billingKeyCleanup = billingKeyCleanup;
     this.launchPromotions = launchPromotions;
+    this.withdrawalOriginals = withdrawalOriginals;
     this.clock = clock;
   }
 
@@ -56,6 +59,23 @@ public class BillingScheduler {
     } catch (RuntimeException e) {
       log.error(
           "LAUNCH_PROMOTION_PERIOD_CALCULATION_FAILED reason={}", e.getClass().getSimpleName());
+    }
+  }
+
+  @Scheduled(fixedDelayString = "PT5M", initialDelayString = "PT1M")
+  @SchedulerLock(
+      name = "withdrawal-original-retention",
+      lockAtMostFor = "PT20M",
+      lockAtLeastFor = "PT10S")
+  public void purgeWithdrawalOriginals() {
+    int total = 0;
+    int batch;
+    do {
+      batch = withdrawalOriginals.purgeDue();
+      total += batch;
+    } while (batch == 100 && total < 1000);
+    if (total > 0) {
+      log.info("WITHDRAWAL_ORIGINAL_RETENTION purged={}", total);
     }
   }
 

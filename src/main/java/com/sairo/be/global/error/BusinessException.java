@@ -47,6 +47,13 @@ public class BusinessException extends RuntimeException {
     return withDetails(ErrorCode.RATE_LIMITED, Map.of("retryAfterSeconds", retryAfterSeconds));
   }
 
+  public static BusinessException countJobRateLimited(String reason, long retryAfterSeconds) {
+    Map<String, Object> details = new LinkedHashMap<>();
+    details.put("retryAfterSeconds", retryAfterSeconds);
+    details.put("reason", reason);
+    return withDetails(ErrorCode.RATE_LIMITED, details);
+  }
+
   public static BusinessException visitRequestQuotaExceeded(
       long retryAfterSeconds, QuotaScope scope, int limit, Long current) {
     Map<String, Object> details = new LinkedHashMap<>();

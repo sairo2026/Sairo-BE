@@ -6,7 +6,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitIntegrationTestBase;
-import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -42,8 +41,18 @@ class ApplicationMailFeedbackStoreIntegrationTest extends VisitIntegrationTestBa
               assertThat(ex.isPermanent()).isTrue();
               assertThat(ex.requestNotSent()).isTrue();
             });
-    assertThat(store.reserve("unrelated@example.invalid", "AUTH_SIGNUP", null)).isNotNull();
-    store.purge(Instant.now().plusSeconds(91L * 86400));
+    UUID recent = store.reserve("unrelated@example.invalid", "AUTH_SIGNUP", null);
+    jdbcTemplate.update(
+        "UPDATE application_mail_feedback SET created_at = now() - interval '91 days' WHERE id = ?",
+        id);
+    jdbcTemplate.update(
+        "UPDATE application_mail_suppression SET expires_at = now() - interval '1 day'");
+    assertThat(store.purgeExpiredBatch()).isFalse();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM application_mail_feedback WHERE id = ?", Integer.class, id))
+        .isZero();
+    assertThat(outcome(recent)).isZero();
     assertThat(store.reserve(RECIPIENT, "AUTH_PASSWORD_RESET", null)).isNotNull();
   }
 

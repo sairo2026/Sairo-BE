@@ -2,6 +2,10 @@ package com.sairo.be.domain.billing.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Channel;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Decision;
+import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determination;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService.Alert;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService.ScanResult;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService.Severity;
@@ -388,6 +392,33 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
             alert -> {
               assertThat(alert.subject()).isEqualTo("refund:" + refund);
               assertThat(alert.severity()).isEqualTo(Severity.HIGH);
+            });
+    var legalWithdrawals = new LegalWithdrawalRepository(jdbcClient);
+    long reviewer = fixtures.creatorOperator();
+    legalWithdrawals.assign(refund, reviewer, NOW);
+    LocalDate sentInWriting = LocalDate.parse("2026-12-18");
+    LocalDate verifiedDeadline = LocalDate.parse("2026-12-24");
+    legalWithdrawals.record(
+        refund,
+        reviewer,
+        NOW,
+        new Determination(
+            Channel.WRITTEN,
+            sentInWriting,
+            UUID.randomUUID(),
+            Decision.FULL,
+            UUID.randomUUID(),
+            verifiedDeadline,
+            UUID.randomUUID(),
+            0L,
+            33_000L));
+    assertThat(detect(NOW))
+        .filteredOn(alert -> alert.type() == Type.LEGAL_WITHDRAWAL_PENDING)
+        .singleElement()
+        .satisfies(
+            alert -> {
+              assertThat(alert.severity()).isEqualTo(Severity.CRITICAL);
+              assertThat(alert.detail()).contains("법정 환급 기한 경과");
             });
     jdbcTemplate.update("UPDATE refund_request SET status = 'REJECTED' WHERE id = ?", refund);
     assertThat(detect(NOW)).extracting(Alert::type).doesNotContain(Type.LEGAL_WITHDRAWAL_PENDING);

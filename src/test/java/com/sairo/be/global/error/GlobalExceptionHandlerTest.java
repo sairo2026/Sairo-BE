@@ -17,6 +17,9 @@ import jakarta.validation.constraints.Min;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
@@ -29,6 +32,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+@ExtendWith(OutputCaptureExtension.class)
 class GlobalExceptionHandlerTest {
 
   private static final String UUID_PATTERN =
@@ -256,7 +260,7 @@ class GlobalExceptionHandlerTest {
   }
 
   @Test
-  void DB_규칙이_상태를_이유로_거절하면_500이_아니라_409_상태_충돌이다() throws Exception {
+  void DB_규칙이_상태를_이유로_거절하면_500이_아니라_409_상태_충돌이다(CapturedOutput output) throws Exception {
     mockMvc
         .perform(get("/db-state").param("state", "55000"))
         .andExpect(status().isConflict())
@@ -267,10 +271,13 @@ class GlobalExceptionHandlerTest {
                 org.assertj.core.api.Assertions.assertThat(
                         result.getResponse().getContentAsString())
                     .doesNotContain("trigger_detail"));
+    org.assertj.core.api.Assertions.assertThat(output.getAll())
+        .contains("sqlState=55000")
+        .doesNotContain("trigger_detail");
   }
 
   @Test
-  void 다른_DB_오류는_내부_정보를_숨기고_계속_500이다() throws Exception {
+  void 다른_DB_오류는_내부_정보를_숨기고_계속_500이다(CapturedOutput output) throws Exception {
     mockMvc
         .perform(get("/db-state").param("state", "23505"))
         .andExpect(status().isInternalServerError())
@@ -280,6 +287,9 @@ class GlobalExceptionHandlerTest {
                 org.assertj.core.api.Assertions.assertThat(
                         result.getResponse().getContentAsString())
                     .doesNotContain("trigger_detail"));
+    org.assertj.core.api.Assertions.assertThat(output.getAll())
+        .contains("sqlState=23505")
+        .doesNotContain("trigger_detail");
   }
 
   @Test

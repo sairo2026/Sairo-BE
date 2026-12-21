@@ -120,10 +120,18 @@ class V13UpgradeTest {
 
     try (Connection conn = connect()) {
       TreeSet<String> tables = publicTables(conn);
-      assertThat(tables).hasSize(183);
+      assertThat(tables).hasSize(198);
       assertThat(tables)
           .contains(
               "visit_request",
+              "visit_coordination_status_count",
+              "customer_exact_phone_pair",
+              "customer_exact_search_row",
+              "property_exact_search_row",
+              "property_active_count",
+              "customer_summary_count",
+              "customer_summary_delta",
+              "customer_summary_state",
               "visit_approver_condition",
               "tax_document",
               "pricing_change_notice",
@@ -154,7 +162,10 @@ class V13UpgradeTest {
               "enterprise_quote_acceptance_evidence",
               "billing_launch_paid_promotion_refund_closure",
               "billing_internal_test_office_event",
-              "billing_internal_test_annotation")
+              "billing_internal_test_annotation",
+              "enterprise_lead_response",
+              "billing_legal_withdrawal_case",
+              "billing_legal_withdrawal_evidence")
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
       assertThat(
@@ -164,9 +175,27 @@ class V13UpgradeTest {
                       + " t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND"
                       + " t.table_type = 'BASE TABLE' WHERE c.table_schema = 'public' AND"
                       + " c.table_name <> 'flyway_schema_history'"))
-          .isEqualTo(2183);
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(183);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(447);
+          .isEqualTo(2282);
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(197);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(473);
+      assertThat(
+              count(
+                  conn,
+                  """
+                  WITH phones(phone, secondary_phone) AS (
+                    SELECT '０١-' || lpad(v::text, 2, '0') || '-09', '+８٢-00/' || v
+                    FROM generate_series(0, 99) v
+                    UNION ALL VALUES (NULL, NULL), ('1', '2'), ('1+2', '012'), ('008', '0-0')
+                  ), compared AS (
+                    SELECT public.sairo_customer_exact_phone_pairs(phone, secondary_phone) AS actual,
+                           public.customer_phone_digit_pairs(phone)
+                             || public.customer_phone_digit_pairs(secondary_phone) AS expected
+                    FROM phones
+                  )
+                  SELECT count(*) FROM compared
+                  WHERE NOT (actual @> expected AND actual <@ expected)
+                  """))
+          .isZero();
     }
   }
 
@@ -371,7 +400,7 @@ class V13UpgradeTest {
     flyway("latest").migrate();
 
     try (Connection conn = connect()) {
-      assertThat(publicTables(conn)).hasSize(183);
+      assertThat(publicTables(conn)).hasSize(198);
 
       assertThat(count(conn, "SELECT count(*) FROM terms_agreement")).isEqualTo(1);
       assertThat(text(conn, "SELECT consent_path FROM terms_agreement")).isEqualTo("UNKNOWN");

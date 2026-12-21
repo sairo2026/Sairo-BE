@@ -32,17 +32,27 @@ public class HomeController {
   @Operation(
       summary = "홈 요약",
       description =
-          "오늘 방문, 진행 중 조율, 조율 상태별 건수, 미완료 업무, 미읽음 알림, 이번 달 캘린더를 돌려준다. 중개보조원은 본인 담당만 집계한다.")
+          "오늘 방문, 진행 중 조율, 조율 상태별 건수, 미완료 업무, 미읽음 알림, 이번 달 캘린더를 돌려준다. 중개보조원은 본인 담당만 집계한다."
+              + " todayVisitLimit(1~100)을 주면 오늘 방문은 예정 시작 시각 순 앞쪽 그 수만큼만 돌려주고,"
+              + " todayScheduledVisitCount는 언제나 오늘 방문 전체 건수다. 나머지는 방문 목록과 캘린더에서 볼 수 있다.")
   @GetMapping("/api/home")
-  public HomeSummaryResponse summary(@AuthenticationPrincipal StaffPrincipal principal) {
-    return summaryService.summary(principal);
+  public HomeSummaryResponse summary(
+      @AuthenticationPrincipal StaffPrincipal principal,
+      @RequestParam(required = false) Integer todayVisitLimit) {
+    return summaryService.summary(principal, todayVisitLimit);
   }
 
-  @Operation(summary = "선택한 날짜의 방문·업무와 같은 달의 캘린더 집계")
+  @Operation(
+      summary = "선택한 날짜의 방문·업무와 같은 달의 캘린더 집계",
+      description =
+          "visitLimit(1~100)을 주면 그날 방문을 예정 시작 시각 순으로 visitOffset(0 이상, 기본 0)부터 그 수만큼 돌려준다."
+              + " visitTotal은 언제나 그날 방문 전체 건수다.")
   @GetMapping("/api/home/calendar")
   public HomeCalendarResponse dailyCalendar(
       @AuthenticationPrincipal StaffPrincipal principal,
-      @RequestParam @DateTimeFormat(iso = ISO.DATE) LocalDate date) {
-    return summaryService.dailyCalendar(principal, date);
+      @RequestParam @DateTimeFormat(iso = ISO.DATE) LocalDate date,
+      @RequestParam(required = false) Integer visitLimit,
+      @RequestParam(required = false) Integer visitOffset) {
+    return summaryService.dailyCalendar(principal, date, visitLimit, visitOffset);
   }
 }

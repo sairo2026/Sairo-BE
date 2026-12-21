@@ -11,11 +11,111 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class VisitCoordinationQueryIntegrationTest extends VisitIntegrationTestBase {
+
+  @Autowired private PlatformTransactionManager transactions;
+
+  @Test
+  void 집계는_동시_상태_변경과_삭제를_반영하고_롤백하면_원본과_함께_복원된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long customer = insertCustomer(office, manager, "조정 집계 고객");
+    var ids =
+        jdbcTemplate.queryForList(
+            "INSERT INTO visit_coordination (office_id, customer_id, manager_membership_id,"
+                + " status, period_start_date, period_end_date) SELECT ?, ?, ?, 'TIME_COLLECTING',"
+                + " current_date, current_date FROM generate_series(1, 12) RETURNING id",
+            Long.class,
+            office,
+            customer,
+            manager);
+    assertStatusCountsMatch(office);
+
+    var ready = new CountDownLatch(4);
+    var start = new CountDownLatch(1);
+    var changes = new ArrayList<Callable<Void>>();
+    for (int group = 0; group < 4; group++) {
+      var rows = ids.subList(group * 3, group * 3 + 3);
+      changes.add(
+          () -> {
+            ready.countDown();
+            assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
+            setCoordinationStatus(rows.get(0), "VISIT_COMPLETED");
+            setCoordinationStatus(rows.get(1), "CANCELLED");
+            jdbcTemplate.update("DELETE FROM visit_coordination WHERE id = ?", rows.get(2));
+            return null;
+          });
+    }
+    var workers = Executors.newFixedThreadPool(4);
+    try {
+      var tasks = changes.stream().map(workers::submit).toList();
+      assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+      start.countDown();
+      for (var task : tasks) {
+        task.get(15, TimeUnit.SECONDS);
+      }
+    } finally {
+      workers.shutdownNow();
+    }
+
+    assertStatusCountsMatch(office);
+    var before =
+        jdbcTemplate.queryForList(
+            "SELECT status, coordination_count FROM visit_coordination_status_count"
+                + " WHERE office_id = ? ORDER BY status",
+            office);
+    assertThat(before)
+        .extracting(row -> row.get("status"), row -> row.get("coordination_count"))
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("CANCELLED", 4L),
+            org.assertj.core.groups.Tuple.tuple("VISIT_COMPLETED", 4L));
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            tx -> {
+              jdbcTemplate.update("DELETE FROM visit_coordination WHERE office_id = ?", office);
+              assertStatusCountsMatch(office);
+              assertThat(
+                      jdbcTemplate.queryForList(
+                          "SELECT status FROM visit_coordination_status_count WHERE office_id = ?",
+                          office))
+                  .isEmpty();
+              tx.setRollbackOnly();
+            });
+    assertStatusCountsMatch(office);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT status, coordination_count FROM visit_coordination_status_count"
+                    + " WHERE office_id = ? ORDER BY status",
+                office))
+        .isEqualTo(before);
+  }
+
+  private void assertStatusCountsMatch(long officeId) {
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT manager_membership_id, status, coordination_count"
+                    + " FROM visit_coordination_status_count WHERE office_id = ?"
+                    + " ORDER BY manager_membership_id, status",
+                officeId))
+        .isEqualTo(
+            jdbcTemplate.queryForList(
+                "SELECT manager_membership_id, status, count(*) AS coordination_count"
+                    + " FROM visit_coordination WHERE office_id = ? GROUP BY 1, 2 ORDER BY 1, 2",
+                officeId));
+  }
 
   @Test
   void 목록은_상태별_건수와_필터와_페이지를_돌려주고_최근_수정순이다() throws Exception {
@@ -27,6 +127,8 @@ class VisitCoordinationQueryIntegrationTest extends VisitIntegrationTestBase {
                 cookie, customer, null, today(), today().plusDays(3), newProperty(cookie))
             .get("coordinationId")
             .longValue();
+    long firstCandidate = newProperty(cookie);
+    long secondCandidate = newProperty(cookie);
     long second =
         createCoordination(
                 cookie,
@@ -34,8 +136,8 @@ class VisitCoordinationQueryIntegrationTest extends VisitIntegrationTestBase {
                 null,
                 today(),
                 today().plusDays(3),
-                newProperty(cookie),
-                newProperty(cookie))
+                firstCandidate,
+                secondCandidate)
             .get("coordinationId")
             .longValue();
     long third =
@@ -47,6 +149,10 @@ class VisitCoordinationQueryIntegrationTest extends VisitIntegrationTestBase {
     setCoordinationStatus(third, "CANCELLED");
     jdbcTemplate.update(
         "UPDATE visit_coordination SET updated_at = now() + interval '1 hour' WHERE id = ?", first);
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", customer);
+    jdbcTemplate.update(
+        "UPDATE property SET name = '먼저 볼 매물', deleted_at = now() WHERE id = ?", firstCandidate);
+    jdbcTemplate.update("UPDATE property SET name = '다음에 볼 매물' WHERE id = ?", secondCandidate);
 
     mockMvc
         .perform(authedGet("/api/visit-coordinations", cookie))
@@ -75,6 +181,13 @@ class VisitCoordinationQueryIntegrationTest extends VisitIntegrationTestBase {
         .andExpect(jsonPath("$.totalElements").value(2))
         .andExpect(jsonPath("$.statusCounts.TIME_COLLECTING").value(1))
         .andExpect(jsonPath("$.items.length()").value(2));
+    mockMvc
+        .perform(authedGet("/api/visit-coordinations", cookie).param("status", "COORDINATABLE"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].coordinationId").value(second))
+        .andExpect(jsonPath("$.items[0].customerName").value("이수요"))
+        .andExpect(jsonPath("$.items[0].candidateProperties[0].propertyName").value("먼저 볼 매물"))
+        .andExpect(jsonPath("$.items[0].candidateProperties[1].propertyName").value("다음에 볼 매물"));
     mockMvc
         .perform(
             authedGet("/api/visit-coordinations", cookie).param("size", "25").param("page", "1"))

@@ -136,8 +136,20 @@ class OpsLaunchPromotionPolicyIntegrationTest extends OpsConsoleTestBase {
     post(ROOT + "/" + id + "/approve", body, approverSession)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("APPROVED"));
+    String detail = ROOT + "/" + id;
+    Cookie supportReader = sessionOf(operator("Support reader", OperatorRole.SUPPORT));
+    for (String path : java.util.List.of(detail, detail + "/issuance")) {
+      mockMvc.perform(get(path)).andExpect(status().isUnauthorized());
+      mockMvc.perform(get(path).cookie(supportReader)).andExpect(status().isForbidden());
+      mockMvc.perform(get(path).cookie(approverSession)).andExpect(status().isOk());
+    }
     mockMvc
-        .perform(get(ROOT + "/" + id + "/issuance").cookie(proposerSession))
+        .perform(get(detail).cookie(proposerSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").value(id))
+        .andExpect(jsonPath("$.status").value("APPROVED"));
+    mockMvc
+        .perform(get(detail + "/issuance").cookie(proposerSession))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.capacity").value(50))
         .andExpect(jsonPath("$.remainingCapacity").value(50))

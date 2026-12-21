@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service;
 
+import com.sairo.be.global.support.LogMasking;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -41,7 +42,10 @@ public class AsyncImportJobExecutor implements ImportJobExecutor, DisposableBean
           try {
             job.run();
           } catch (RuntimeException e) {
-            log.error("데이터 이전 작업이 예기치 않게 중단됐습니다.", e);
+            log.error(
+                "데이터 이전 작업이 예기치 않게 중단됐습니다. failureType={} sqlState={}",
+                e.getClass().getSimpleName(),
+                LogMasking.sqlState(e));
           }
         });
   }

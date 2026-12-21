@@ -1,8 +1,13 @@
 spring:
   datasource:
-    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME}?sslmode=${DB_SSL_MODE:require}
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME}?sslmode=${DB_SSL_MODE:require}&logServerErrorDetail=false
     username: ${DB_APP_USERNAME}
     password: ${DB_APP_PASSWORD}
+
+  jpa:
+    properties:
+      hibernate.jdbc.log.errors: false
+      hibernate.jdbc.log.warnings: false
 
   session:
     data:
@@ -29,6 +34,8 @@ kakao:
 sairo:
   db:
     runtime-mode: ${SAIRO_DB_RUNTIME_MODE:LEGACY}
+  warmup:
+    enabled: ${SAIRO_WARMUP_ENABLED:true}
   launch:
     member-signup: ${SAIRO_LAUNCH_MEMBER_SIGNUP:false}
     office-admission: ${SAIRO_LAUNCH_OFFICE_ADMISSION:false}
@@ -56,7 +63,7 @@ sairo:
     review:
       enabled: ${SAIRO_VISIT_REVIEW_ENABLED:false}
   support:
-    enterprise-lead-intake-enabled: false
+    enterprise-lead-intake-enabled: ${SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED:false}
     enterprise-quote-acceptance-enabled: ${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED:false}
   batch:
     enabled: ${SAIRO_BATCH_ENABLED:true}
@@ -104,6 +111,7 @@ sairo:
   session:
     approver-cookie-name: __Host-APPROVER_SESSION
   public-link:
+    fragment-url-enabled: ${SAIRO_PUBLIC_LINK_FRAGMENT_URL_ENABLED:false}
     hmac-secret: ${PUBLIC_LINK_HMAC_SECRET}
   security:
     ticket-secret: ${AUTH_TICKET_SECRET}
