@@ -6,7 +6,9 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import org.apache.poi.openxml4j.opc.OPCPackage;
@@ -28,8 +30,6 @@ import org.xml.sax.XMLReader;
 
 final class XlsxSheetReader {
 
-  private static final DataFormatter RAW_FORMATTER = new RawValueFormatter();
-
   static {
     ZipSecureFile.setMinInflateRatio(SpreadsheetParser.MIN_INFLATE_RATIO);
     ZipSecureFile.setMaxEntrySize(SpreadsheetParser.MAX_ZIP_ENTRY_BYTES);
@@ -49,9 +49,10 @@ final class XlsxSheetReader {
         try (InputStream stream = sheets.next()) {
           SheetAccumulator accumulator = collector.start(sheets.getSheetName());
           XMLReader parser = XMLHelper.newXMLReader();
+          RawValueFormatter formatter = new RawValueFormatter();
           parser.setContentHandler(
               new XSSFSheetXMLHandler(
-                  styles, strings, new RowCollector(accumulator), RAW_FORMATTER, false));
+                  styles, strings, new RowCollector(accumulator, formatter), formatter, false));
           parser.parse(new InputSource(stream));
           collector.finish(accumulator);
         }
@@ -111,36 +112,52 @@ final class XlsxSheetReader {
 
   private static final class RawValueFormatter extends DataFormatter {
 
+    private String pendingPadded;
+
     @Override
     public String formatRawCellContents(double value, int formatIndex, String formatString) {
+      pendingPadded = null;
       if (DateUtil.isADateFormat(formatIndex, formatString)) {
         return CellValues.date(value);
       }
-      return CellValues.number(value, formatString);
+      pendingPadded = CellValues.zeroPadded(value, formatString);
+      return CellValues.plain(value);
+    }
+
+    private String takePadded() {
+      String padded = pendingPadded;
+      pendingPadded = null;
+      return padded;
     }
   }
 
   private static final class RowCollector implements SheetContentsHandler {
 
     private final SheetAccumulator accumulator;
+    private final RawValueFormatter formatter;
     private final List<String> cells = new ArrayList<>();
+    private final Map<Integer, String> paddedCells = new HashMap<>();
 
-    private RowCollector(SheetAccumulator accumulator) {
+    private RowCollector(SheetAccumulator accumulator, RawValueFormatter formatter) {
       this.accumulator = accumulator;
+      this.formatter = formatter;
     }
 
     @Override
     public void startRow(int rowNum) {
       cells.clear();
+      paddedCells.clear();
+      formatter.takePadded();
     }
 
     @Override
     public void endRow(int rowNum) {
-      accumulator.addRow(rowNum + 1, new ArrayList<>(cells));
+      accumulator.addRow(rowNum + 1, new ArrayList<>(cells), new HashMap<>(paddedCells));
     }
 
     @Override
     public void cell(String cellReference, String formattedValue, XSSFComment comment) {
+      String padded = formatter.takePadded();
       if (formattedValue == null) {
         return;
       }
@@ -149,6 +166,11 @@ final class XlsxSheetReader {
         cells.add(null);
       }
       cells.set(column, formattedValue);
+      if (padded != null) {
+        paddedCells.put(column, padded);
+      } else {
+        paddedCells.remove(column);
+      }
     }
   }
 }

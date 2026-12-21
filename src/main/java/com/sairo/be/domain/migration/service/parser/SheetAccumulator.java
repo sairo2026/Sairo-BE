@@ -3,8 +3,10 @@ package com.sairo.be.domain.migration.service.parser;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 final class SheetAccumulator {
@@ -25,6 +27,10 @@ final class SheetAccumulator {
   }
 
   void addRow(int rowNumber, List<String> rawCells) {
+    addRow(rowNumber, rawCells, null);
+  }
+
+  void addRow(int rowNumber, List<String> rawCells, Map<Integer, String> rawPadded) {
     List<String> cells = new ArrayList<>(rawCells.size());
     int lastIndex = -1;
     for (int i = 0; i < rawCells.size(); i++) {
@@ -57,10 +63,14 @@ final class SheetAccumulator {
       for (String value : trimmed) {
         retainedCharacters += value == null ? 0 : value.length();
       }
+      Map<Integer, String> padded = cleanPadded(rawPadded, trimmed.size());
+      for (String value : padded.values()) {
+        retainedCharacters += value.length();
+      }
       if (retainedCharacters > SpreadsheetParser.MAX_RETAINED_CHARACTERS) {
         throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
       }
-      rawRows.add(new ParsedRow(rowNumber, trimmed));
+      rawRows.add(new ParsedRow(rowNumber, trimmed, padded));
     }
   }
 
@@ -75,7 +85,7 @@ final class SheetAccumulator {
       for (int i = 0; i < columnCount; i++) {
         padded.add(raw.cell(i));
       }
-      rows.add(new ParsedRow(raw.rowNumber(), padded));
+      rows.add(new ParsedRow(raw.rowNumber(), padded, raw.paddedCells()));
     }
     return new ParsedSheet(name, dataRowCount, columnCount, headers, rows);
   }
@@ -99,6 +109,21 @@ final class SheetAccumulator {
       headers.add(candidate);
     }
     return headers;
+  }
+
+  private static Map<Integer, String> cleanPadded(Map<Integer, String> rawPadded, int width) {
+    if (rawPadded == null || rawPadded.isEmpty()) {
+      return Map.of();
+    }
+    Map<Integer, String> result = new HashMap<>();
+    rawPadded.forEach(
+        (column, value) -> {
+          String cleaned = column < width ? clean(value) : null;
+          if (cleaned != null && cleaned.length() <= SpreadsheetParser.MAX_CELL_CHARACTERS) {
+            result.put(column, cleaned);
+          }
+        });
+    return result.isEmpty() ? Map.of() : result;
   }
 
   private static String clean(String value) {

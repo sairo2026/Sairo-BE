@@ -75,6 +75,10 @@ public final class ImportTargetFields {
     return forType(type).stream().filter(item -> item.field().equals(field)).findFirst();
   }
 
+  public static boolean isPhone(String field) {
+    return CUSTOMER_PHONE.equals(field) || CUSTOMER_SECONDARY_PHONE.equals(field);
+  }
+
   public static String sourceIdField(ImportTargetType type) {
     return switch (type) {
       case CUSTOMER -> CUSTOMER_SOURCE_ID;

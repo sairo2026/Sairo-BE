@@ -16,11 +16,6 @@ final class CellValues {
     return BigDecimal.valueOf(value).stripTrailingZeros().toPlainString();
   }
 
-  static String number(double value, String formatString) {
-    String padded = zeroPadded(value, formatString);
-    return padded != null ? padded : plain(value);
-  }
-
   static String zeroPadded(double value, String formatString) {
     if (formatString == null || !(value >= 0) || value != Math.rint(value) || value >= 1e15) {
       return null;

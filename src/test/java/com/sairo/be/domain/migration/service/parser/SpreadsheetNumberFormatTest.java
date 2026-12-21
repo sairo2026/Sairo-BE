@@ -9,7 +9,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.sairo.be.support.SpreadsheetFixtures.FormattedNumber;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.stream.IntStream;
 import org.apache.poi.hssf.usermodel.HSSFWorkbook;
 import org.apache.poi.ss.usermodel.CellStyle;
 import org.apache.poi.ss.usermodel.Row;
@@ -20,9 +22,23 @@ import org.junit.jupiter.api.Test;
 
 class SpreadsheetNumberFormatTest {
 
+  private static String keepSheetOf(String fileName) {
+    return fileName.endsWith(".csv") ? "Sheet1" : "S";
+  }
+
+  private static ParsedRow firstRow(byte[] content, String fileName) {
+    ParsedSheet sheet =
+        SpreadsheetParser.parse(content, fileName, keepSheetOf(fileName)).sheets().get(0);
+    return sheet.rows().get(0);
+  }
+
   private static List<String> read(byte[] content, String fileName) {
-    ParsedSheet sheet = SpreadsheetParser.parse(content, fileName, "S").sheets().get(0);
-    return sheet.rows().get(0).cells();
+    return firstRow(content, fileName).cells();
+  }
+
+  private static List<String> readPhone(byte[] content, String fileName) {
+    ParsedRow row = firstRow(content, fileName);
+    return IntStream.range(0, row.cells().size()).mapToObj(row::phoneCell).toList();
   }
 
   private static List<Object> phones() {
@@ -35,6 +51,16 @@ class SpreadsheetNumberFormatTest {
         new FormattedNumber(212345678d, "00\"-\"0000\"-\"0000"),
         new FormattedNumber(212345678d, "(00) 0000-0000"));
   }
+
+  private static final List<String> PHONES_AS_STORED =
+      List.of(
+          "1012345678",
+          "111234567",
+          "212345678",
+          "1012345678",
+          "1012345678",
+          "212345678",
+          "212345678");
 
   private static final List<String> EXPECTED_PHONES =
       List.of(
@@ -80,17 +106,31 @@ class SpreadsheetNumberFormatTest {
           "-5");
 
   @Test
-  void XLSX는_0_채움_서식의_전화번호_숫자_셀을_표시_문자열대로_읽는다() {
+  void XLSX는_0_채움_서식의_숫자_셀을_저장된_값과_채운_값_둘_다_보존한다() {
     byte[] content = xlsx(sheets("S", List.of(row("연락처"), phones())));
 
-    assertThat(read(content, "a.xlsx")).isEqualTo(EXPECTED_PHONES);
+    assertThat(read(content, "a.xlsx")).isEqualTo(PHONES_AS_STORED);
+    assertThat(readPhone(content, "a.xlsx")).isEqualTo(EXPECTED_PHONES);
   }
 
   @Test
-  void XLS도_0_채움_서식의_전화번호_숫자_셀을_표시_문자열대로_읽는다() {
+  void XLS도_0_채움_서식의_숫자_셀을_저장된_값과_채운_값_둘_다_보존한다() {
     byte[] content = xls(sheets("S", List.of(row("연락처"), phones())));
 
-    assertThat(read(content, "a.xls")).isEqualTo(EXPECTED_PHONES);
+    assertThat(read(content, "a.xls")).isEqualTo(PHONES_AS_STORED);
+    assertThat(readPhone(content, "a.xls")).isEqualTo(EXPECTED_PHONES);
+  }
+
+  @Test
+  void 채움이_해당_없는_셀은_채운_값을_따로_갖지_않는다() {
+    byte[] content = xlsx(sheets("S", List.of(row("값"), plainNumbers())));
+
+    assertThat(firstRow(content, "a.xlsx").paddedCells()).isEmpty();
+    assertThat(
+            firstRow(xlsx(sheets("S", List.of(row("연락처"), phones()))), "a.xlsx")
+                .paddedCells()
+                .keySet())
+        .containsExactlyInAnyOrder(0, 1, 2, 3, 4, 5, 6);
   }
 
   @Test
@@ -98,6 +138,7 @@ class SpreadsheetNumberFormatTest {
     byte[] content = xlsx(sheets("S", List.of(row("값"), plainNumbers())));
 
     assertThat(read(content, "a.xlsx")).isEqualTo(EXPECTED_PLAIN);
+    assertThat(readPhone(content, "a.xlsx")).isEqualTo(EXPECTED_PLAIN);
   }
 
   @Test
@@ -105,6 +146,7 @@ class SpreadsheetNumberFormatTest {
     byte[] content = xls(sheets("S", List.of(row("값"), plainNumbers())));
 
     assertThat(read(content, "a.xls")).isEqualTo(EXPECTED_PLAIN);
+    assertThat(readPhone(content, "a.xls")).isEqualTo(EXPECTED_PLAIN);
   }
 
   @Test
@@ -112,12 +154,30 @@ class SpreadsheetNumberFormatTest {
     List<Object> cells = row("01012345678", "010-1234-5678", "0212345678", "84.5", "'0123");
     List<String> expected = List.of("01012345678", "010-1234-5678", "0212345678", "84.5", "'0123");
 
-    assertThat(read(xlsx(sheets("S", List.of(row("값"), cells))), "a.xlsx")).isEqualTo(expected);
-    assertThat(read(xls(sheets("S", List.of(row("값"), cells))), "a.xls")).isEqualTo(expected);
+    byte[] xlsxContent = xlsx(sheets("S", List.of(row("값"), cells)));
+    byte[] xlsContent = xls(sheets("S", List.of(row("값"), cells)));
+
+    assertThat(read(xlsxContent, "a.xlsx")).isEqualTo(expected);
+    assertThat(read(xlsContent, "a.xls")).isEqualTo(expected);
+    assertThat(readPhone(xlsxContent, "a.xlsx")).isEqualTo(expected);
+    assertThat(readPhone(xlsContent, "a.xls")).isEqualTo(expected);
   }
 
   @Test
-  void 수식_셀은_캐시된_값을_읽고_서식이_0_채움이면_표시대로_채운다() throws IOException {
+  void CSV는_0이_앞에_붙은_텍스트도_숫자_모양_텍스트도_변하지_않는다() {
+    byte[] content =
+        "A,B,C,D\n0000123,01012345678,1012345678,012-345\n".getBytes(StandardCharsets.UTF_8);
+
+    ParsedRow row = firstRow(content, "a.csv");
+
+    assertThat(row.cells()).containsExactly("0000123", "01012345678", "1012345678", "012-345");
+    assertThat(row.paddedCells()).isEmpty();
+    assertThat(readPhone(content, "a.csv"))
+        .containsExactly("0000123", "01012345678", "1012345678", "012-345");
+  }
+
+  @Test
+  void 수식_셀은_캐시된_값을_읽고_서식이_0_채움이면_채운_값도_보존한다() throws IOException {
     for (String extension : List.of("xlsx", "xls")) {
       try (Workbook workbook = extension.equals("xlsx") ? new XSSFWorkbook() : new HSSFWorkbook()) {
         Sheet sheet = workbook.createSheet("S");
@@ -135,6 +195,8 @@ class SpreadsheetNumberFormatTest {
         workbook.write(out);
 
         assertThat(read(out.toByteArray(), "a." + extension))
+            .containsExactly("2", "1012345678", "84.5");
+        assertThat(readPhone(out.toByteArray(), "a." + extension))
             .containsExactly("2", "01012345678", "84.5");
       }
     }
@@ -148,14 +210,15 @@ class SpreadsheetNumberFormatTest {
   }
 
   @Test
-  void 숫자_셀_변환은_정수와_전각_자릿수가_모자랄_때만_채운다() {
-    assertThat(CellValues.number(1012345678d, "00000000000")).isEqualTo("01012345678");
-    assertThat(CellValues.number(1012345678d, "0000000000")).isEqualTo("1012345678");
-    assertThat(CellValues.number(1012345678d, "000000000")).isEqualTo("1012345678");
-    assertThat(CellValues.number(5.5, "0000")).isEqualTo("5.5");
-    assertThat(CellValues.number(5, null)).isEqualTo("5");
-    assertThat(CellValues.number(5, "0000;0000")).isEqualTo("5");
-    assertThat(CellValues.number(5, "0000\"원\"")).isEqualTo("5");
-    assertThat(CellValues.number(5, "0000\"-")).isEqualTo("5");
+  void 채움_변환은_정수이고_자릿수가_모자랄_때만_값을_돌려준다() {
+    assertThat(CellValues.zeroPadded(1012345678d, "00000000000")).isEqualTo("01012345678");
+    assertThat(CellValues.zeroPadded(1012345678d, "0000000000")).isNull();
+    assertThat(CellValues.zeroPadded(1012345678d, "000000000")).isNull();
+    assertThat(CellValues.zeroPadded(5.5, "0000")).isNull();
+    assertThat(CellValues.zeroPadded(5, null)).isNull();
+    assertThat(CellValues.zeroPadded(5, "0000;0000")).isNull();
+    assertThat(CellValues.zeroPadded(5, "0000\"원\"")).isNull();
+    assertThat(CellValues.zeroPadded(5, "0000\"-")).isNull();
+    assertThat(CellValues.zeroPadded(12345, "000-000")).isEqualTo("012-345");
   }
 }

@@ -169,8 +169,12 @@ public class ImportRowResultService {
               corrections.getOrDefault(result.getSourceRowNumber(), Map.of()));
       List<String> cells = new ArrayList<>();
       cells.add(String.valueOf(result.getSourceRowNumber()));
-      for (int index = 0; index < data.sheet().headers().size(); index++) {
-        cells.add(row == null ? "" : row.cell(index));
+      if (row == null) {
+        for (int index = 0; index < data.sheet().headers().size(); index++) {
+          cells.add("");
+        }
+      } else {
+        cells.addAll(data.cellTexts(row));
       }
       cells.add(view.issues().stream().map(Issue::message).collect(Collectors.joining(" / ")));
       cells.add(view.issues().stream().map(Issue::fix).collect(Collectors.joining(" / ")));

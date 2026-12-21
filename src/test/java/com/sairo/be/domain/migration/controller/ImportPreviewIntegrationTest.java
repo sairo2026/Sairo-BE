@@ -2,6 +2,9 @@ package com.sairo.be.domain.migration.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
+import static com.sairo.be.support.SpreadsheetFixtures.row;
+import static com.sairo.be.support.SpreadsheetFixtures.sheets;
+import static com.sairo.be.support.SpreadsheetFixtures.xlsx;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -12,7 +15,9 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.SpreadsheetFixtures.FormattedNumber;
 import jakarta.servlet.http.Cookie;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 @IntegrationTest
@@ -401,5 +406,75 @@ class ImportPreviewIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(jsonPath("$.rows[0].normalizedValues.customerName").value("홍길동"))
         .andExpect(jsonPath("$.rows[0].normalizedValues.customerPhone").doesNotExist())
         .andExpect(jsonPath("$.rows[0].normalizedValues.customerMemo").value("첫 메모"));
+  }
+
+  @Test
+  void 엑셀_전화_열만_0_채움_서식을_따르고_원본_ID_열은_저장된_값으로_기존_연결과_맞춘다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long existing = insertCustomer(owner.office().getId(), owner.membership().getId(), "기존");
+    long firstBatch = insertExecutedBatch(owner, "unused");
+    jdbcTemplate.update(
+        "INSERT INTO import_record_link (batch_id, office_id, source_system, source_type,"
+            + " source_id, target_entity_type, target_entity_id) VALUES (?, ?, '양셀', 'CUSTOMER',"
+            + " '123', 'CUSTOMER', ?)",
+        firstBatch,
+        owner.office().getId(),
+        existing);
+    byte[] content =
+        xlsx(
+            sheets(
+                "S",
+                List.of(
+                    row("고객번호", "성명", "연락처", "이메일", "메모"),
+                    row(
+                        new FormattedNumber(123, "0000000"),
+                        "홍길동",
+                        new FormattedNumber(1012345678d, "00000000000"),
+                        "a@b.co",
+                        "메모"))));
+    long batchId = uploadBatch(cookie, "고객.xlsx", content, "CUSTOMER");
+    confirmMapping(cookie, batchId, CUSTOMER_MAPPING);
+
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows[0].sourceValues['고객번호']").value("123"))
+        .andExpect(jsonPath("$.rows[0].sourceValues['연락처']").value("01012345678"))
+        .andExpect(jsonPath("$.rows[0].normalizedValues.customerPhone").value("010-1234-5678"))
+        .andExpect(jsonPath("$.rows[0].duplicateJudgement").value("ALREADY_IMPORTED"))
+        .andExpect(jsonPath("$.summary.alreadyImportedCount").value(1));
+  }
+
+  @Test
+  void 엑셀_0_채움_서식_관리비_열은_거부되지_않고_저장된_값으로_읽는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    byte[] content =
+        xlsx(
+            sheets(
+                "S",
+                List.of(
+                    row("매물번호", "매물명", "주소", "상세주소", "전용면적(평)", "관리비(만원)", "입주가능일", "점유상태"),
+                    row(
+                        new FormattedNumber(7, "0000000"),
+                        "테스트 빌딩",
+                        "서울특별시 강남구 테헤란로 1",
+                        "101호",
+                        new FormattedNumber(30, "0000"),
+                        new FormattedNumber(12, "000-000"),
+                        "2026-12-31",
+                        "공실"))));
+    long batchId = uploadBatch(cookie, "매물.xlsx", content, "PROPERTY");
+    confirmMapping(cookie, batchId, PROPERTY_MAPPING);
+
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rows[0].sourceValues['매물번호']").value("7"))
+        .andExpect(jsonPath("$.rows[0].sourceValues['관리비(만원)']").value("12"))
+        .andExpect(jsonPath("$.rows[0].sourceValues['전용면적(평)']").value("30"))
+        .andExpect(jsonPath("$.rows[0].normalizedValues.maintenanceFeeAmount").value(120000))
+        .andExpect(jsonPath("$.rows[0].warnings[?(@.code=='INVALID_NUMBER')]").isEmpty());
   }
 }
