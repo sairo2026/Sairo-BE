@@ -298,6 +298,26 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void promotionCurrentShowsTheSeatPlanAmountBeforeAndAfterContractConfirmation() throws Exception {
+    Trial trial = issueTrial();
+    Cookie session = trial.session();
+    mockMvc
+        .perform(get("/api/billing/promotion-periods/current").cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.potentialPaidAmount").value(39000));
+
+    JsonNode offer =
+        json(mockMvc.perform(get(CONTRACT).cookie(session)).andExpect(status().isOk()).andReturn())
+            .get("offer");
+    post(CONTRACT, confirmation(offer), session).andExpect(status().isOk());
+
+    mockMvc
+        .perform(get("/api/billing/promotion-periods/current").cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.potentialPaidAmount").value(39000));
+  }
+
+  @Test
   void confirmationRechecksTheLatestPriceAndTheDatabaseRejectsForgedSnapshots() throws Exception {
     Trial trial = issueTrial();
     JsonNode offer =
