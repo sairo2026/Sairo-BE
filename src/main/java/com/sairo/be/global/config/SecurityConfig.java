@@ -23,6 +23,8 @@ import org.springframework.security.web.header.writers.DelegatingRequestMatcherH
 import org.springframework.security.web.header.writers.HstsHeaderWriter;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.AnyRequestMatcher;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 
 @Profile("!migrate")
 @Configuration
@@ -48,13 +50,24 @@ public class SecurityConfig {
     return repository;
   }
 
+  static RequestMatcher probeRequests(boolean probesOnMainPort) {
+    if (!probesOnMainPort) {
+      return request -> false;
+    }
+    return new OrRequestMatcher(
+        PathPatternRequestMatcher.pathPattern("/livez"),
+        PathPatternRequestMatcher.pathPattern("/readyz"));
+  }
+
   @Bean
   SecurityFilterChain securityFilterChain(
       HttpSecurity http,
       ErrorResponseWriter errorResponseWriter,
       Clock clock,
       DatabaseRuntimeMode databaseRuntimeMode,
-      @Value("${kakao.admin-key:}") String kakaoAdminKey)
+      @Value("${kakao.admin-key:}") String kakaoAdminKey,
+      @Value("${management.endpoint.health.probes.add-additional-paths:false}")
+          boolean probesOnMainPort)
       throws Exception {
     return http.authorizeHttpRequests(
             authorize ->
@@ -62,6 +75,8 @@ public class SecurityConfig {
                     .requestMatchers(databaseRuntimeMode.blockedRequests())
                     .denyAll()
                     .requestMatchers("/actuator/health", "/actuator/health/**")
+                    .permitAll()
+                    .requestMatchers(probeRequests(probesOnMainPort))
                     .permitAll()
                     .requestMatchers("/api/**")
                     .permitAll()

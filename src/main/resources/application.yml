@@ -124,6 +124,8 @@ sairo:
     privacy-request-path: ${COMPANY_PRIVACY_REQUEST_PATH:}
 
 management:
+  # 관리 포트(SAIRO_MANAGEMENT_PORT)와 주소(SAIRO_MANAGEMENT_ADDRESS)는 값이 있을 때만 ManagementMetricsEnvironmentPostProcessor가 설정한다.
+  # 비어 있으면 아무 속성도 더하지 않는다. management.server.address는 포트가 같을 때 값이 있으면 기동이 실패하므로 이 파일에 두지 않는다.
   endpoint:
     health:
       probes:
@@ -132,6 +134,11 @@ management:
     web:
       exposure:
         include: health
+  prometheus:
+    metrics:
+      export:
+        # prometheus 의존성만 있어도 레지스트리가 기본으로 켜지므로 관리 포트가 정해졌을 때만 후처리기가 켠다.
+        enabled: false
   metrics:
     web:
       server:
