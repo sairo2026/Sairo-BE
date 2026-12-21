@@ -867,6 +867,60 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_retention_extended_targets_default_to_closed(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_PRIVACY_RETENTION_EXTENDED_TARGETS_ENABLED=false", self.read_env_lines())
+
+    def test_retention_extended_targets_are_delivered_when_configured(self):
+        for value in (True, False):
+            with self.subTest(value=value):
+                self.set_healthy(NEW_TAG)
+                self.write_secret(
+                    "sairo_be_app-secrets",
+                    {**APP_SECRETS, "privacyRetentionExtendedTargetsEnabled": value},
+                )
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(
+                    f"SAIRO_PRIVACY_RETENTION_EXTENDED_TARGETS_ENABLED={str(value).lower()}",
+                    self.read_env_lines(),
+                )
+
+    def test_retention_extended_targets_reach_both_split_runtimes(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split(privacyRetentionExtendedTargetsEnabled=True)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        line = "SAIRO_PRIVACY_RETENTION_EXTENDED_TARGETS_ENABLED=true"
+        self.assertIn(line, self.env_lines("app.env"))
+        self.assertIn(line, self.env_lines("ops.env"))
+
+    def test_retention_extended_targets_reject_non_boolean_values(self):
+        for value in ("true", "yes", 1, "false"):
+            with self.subTest(value=value):
+                self.write_secret(
+                    "sairo_be_app-secrets",
+                    {**APP_SECRETS, "privacyRetentionExtendedTargetsEnabled": value},
+                )
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    "privacyRetentionExtendedTargetsEnabled must be a boolean", result.stderr
+                )
+                self.assertNotIn("up -d api", self.docker_log())
+
     def test_privacy_subprocessing_controls_default_to_closed(self):
         self.set_healthy(NEW_TAG)
 
