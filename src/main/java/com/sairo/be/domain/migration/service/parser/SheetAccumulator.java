@@ -22,6 +22,7 @@ final class SheetAccumulator {
   private final boolean keepRows;
   private final List<ParsedRow> rawRows = new ArrayList<>();
   private List<String> headerCells;
+  private BitSet phoneHeaderColumns = new BitSet();
   private int dataRowCount;
   private int columnCount;
   private long retainedCharacters;
@@ -61,6 +62,7 @@ final class SheetAccumulator {
     List<String> trimmed = new ArrayList<>(cells.subList(0, lastIndex + 1));
     if (headerCells == null) {
       headerCells = trimmed;
+      phoneHeaderColumns = phoneHeaderColumns(trimmed);
       return;
     }
     dataRowCount++;
@@ -151,16 +153,25 @@ final class SheetAccumulator {
   }
 
   private boolean phoneCandidate(int column) {
-    if (headerCells == null || column >= headerCells.size() || headerCells.get(column) == null) {
-      return false;
-    }
-    String header = headerCells.get(column).toLowerCase(Locale.ROOT);
-    for (String keyword : PHONE_HEADER_KEYWORDS) {
-      if (header.contains(keyword)) {
-        return true;
+    return phoneHeaderColumns.get(column);
+  }
+
+  private static BitSet phoneHeaderColumns(List<String> headers) {
+    BitSet result = new BitSet();
+    for (int column = 0; column < headers.size(); column++) {
+      String header = headers.get(column);
+      if (header == null) {
+        continue;
+      }
+      String lower = header.toLowerCase(Locale.ROOT);
+      for (String keyword : PHONE_HEADER_KEYWORDS) {
+        if (lower.contains(keyword)) {
+          result.set(column);
+          break;
+        }
       }
     }
-    return false;
+    return result;
   }
 
   private BitSet intern(BitSet dropped) {

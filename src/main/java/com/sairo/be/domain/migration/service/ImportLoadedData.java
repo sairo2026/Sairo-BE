@@ -42,6 +42,9 @@ public record ImportLoadedData(
   }
 
   public Set<String> lostPhoneFields(ParsedRow row, Map<String, String> corrections) {
+    if (row.droppedPaddedColumns().isEmpty()) {
+      return Set.of();
+    }
     Set<String> result = new HashSet<>();
     for (ImportMappingItem item : items) {
       String field = item.getTargetField();
