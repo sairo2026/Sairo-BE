@@ -11,6 +11,8 @@ final class CellValues {
 
   static final int MAX_PADDED_LENGTH = 24;
   static final int MAX_FORMAT_LENGTH = 64;
+  static final int MIN_PHONE_DIGITS = 9;
+  static final int MAX_PHONE_DIGITS = 11;
   static final int MAX_CACHED_FORMATS = 64;
 
   private CellValues() {}
@@ -27,6 +29,25 @@ final class CellValues {
       return null;
     }
     return apply(value, parseTemplate(formatString));
+  }
+
+  static String phoneForm(String padded) {
+    if (padded == null) {
+      return null;
+    }
+    int digits = 0;
+    for (int index = 0; index < padded.length(); index++) {
+      char current = padded.charAt(index);
+      if (current >= '0' && current <= '9') {
+        if (digits == 0 && current != '0') {
+          return null;
+        }
+        digits++;
+      } else if (!isSeparator(current)) {
+        return null;
+      }
+    }
+    return digits >= MIN_PHONE_DIGITS && digits <= MAX_PHONE_DIGITS ? padded : null;
   }
 
   private static boolean paddable(double value, String formatString) {
@@ -113,7 +134,7 @@ final class CellValues {
           templates.put(formatString, template == null ? NONE : template);
         }
       }
-      return template == NONE ? null : apply(value, template);
+      return template == NONE ? null : phoneForm(apply(value, template));
     }
   }
 

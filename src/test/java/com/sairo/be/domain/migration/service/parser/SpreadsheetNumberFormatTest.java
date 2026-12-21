@@ -446,10 +446,34 @@ class SpreadsheetNumberFormatTest {
         for (double value : new double[] {0, 5, 12345, 1012345678d, 5.5, -3}) {
           assertThat(formats.zeroPadded(value, format))
               .as(format + " / " + value)
-              .isEqualTo(CellValues.zeroPadded(value, format));
+              .isEqualTo(CellValues.phoneForm(CellValues.zeroPadded(value, format)));
         }
       }
     }
     assertThat(formats.zeroPadded(5, null)).isNull();
+  }
+
+  @Test
+  void 채움값이_전화형이_아니면_채움_없이_저장된_값으로_읽는다() {
+    assertThat(CellValues.phoneForm("01012345678")).isEqualTo("01012345678");
+    assertThat(CellValues.phoneForm("010-1234-5678")).isEqualTo("010-1234-5678");
+    assertThat(CellValues.phoneForm("(02) 1234-5678")).isEqualTo("(02) 1234-5678");
+    assertThat(CellValues.phoneForm("015881234")).isEqualTo("015881234");
+    assertThat(CellValues.phoneForm("000015881234")).isNull();
+    assertThat(CellValues.phoneForm("00000000123456789012")).isNull();
+    assertThat(CellValues.phoneForm("01234567")).isNull();
+    assertThat(CellValues.phoneForm(null)).isNull();
+
+    byte[] twelve =
+        xlsx(sheets("S", List.of(row("값"), row(new FormattedNumber(15881234d, "0".repeat(12))))));
+    ParsedRow row = firstRow(twelve, "a.xlsx");
+    assertThat(row.cells()).containsExactly("15881234");
+    assertThat(row.paddedCells()).isEmpty();
+    assertThat(readPhone(twelve, "a.xlsx")).containsExactly("15881234");
+
+    byte[] nine =
+        xls(sheets("S", List.of(row("값"), row(new FormattedNumber(15881234d, "0".repeat(9))))));
+    assertThat(readPhone(nine, "a.xls")).containsExactly("015881234");
+    assertThat(read(nine, "a.xls")).containsExactly("15881234");
   }
 }

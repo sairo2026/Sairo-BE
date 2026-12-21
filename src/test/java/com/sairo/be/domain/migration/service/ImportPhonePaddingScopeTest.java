@@ -378,4 +378,15 @@ class ImportPhonePaddingScopeTest {
       assertThat(sensitive(phoneCell(denied, "0".repeat(20)))).as("" + denied).isTrue();
     }
   }
+
+  @Test
+  void 채움값이_전화형이_아닌_서식은_원본_값으로_Y2와_같이_처리한다() {
+    NormalizedRow short12 = phoneCell(15881234d, "0".repeat(12));
+    assertThat(short12.hasError()).isFalse();
+    assertThat(short12.values().get(ImportTargetFields.CUSTOMER_PHONE)).isEqualTo("15881234");
+
+    NormalizedRow nine = phoneCell(15881234d, "0".repeat(9));
+    assertThat(nine.hasError()).isFalse();
+    assertThat(nine.values().get(ImportTargetFields.CUSTOMER_PHONE)).isEqualTo("015881234");
+  }
 }
