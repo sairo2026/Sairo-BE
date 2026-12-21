@@ -273,6 +273,24 @@ role_relation_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
 v119_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '119'")
+v121_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '121'")
+if [[ "$v121_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    migrator -c 'GRANT UPDATE ON public.office_registration_onsite_check TO sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    migrator -c 'REVOKE UPDATE ON public.office_registration_onsite_check FROM sairo_operator_runtime'
+    migrator -c 'GRANT DELETE ON public.office_registration_onsite_approval TO sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    migrator -c 'REVOKE DELETE ON public.office_registration_onsite_approval FROM sairo_operator_runtime'
+    migrator -c 'GRANT SELECT ON public.office_onsite_designation TO sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    migrator -c 'REVOKE SELECT ON public.office_onsite_designation FROM sairo_member_runtime'
+    migrator -c 'REVOKE USAGE ON SEQUENCE public.office_registration_onsite_check_id_seq FROM sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    migrator -c 'GRANT USAGE ON SEQUENCE public.office_registration_onsite_check_id_seq TO sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+fi
 if [[ "$v119_installed" == 1 ]]; then
     v119_sql="$workdir/../../src/main/resources/db/migration/V119__index_office_created_at_lists.sql"
     [[ $(migrator < "$workdir/verify-v119.sql") == t ]]
@@ -842,6 +860,18 @@ if [[ "$v119_installed" == 1 ]]; then
     echo "ROLLBACK_PASS V119 되돌리기 SQL이 색인 5개를 지우고 V118 합산 함수를 복원한 뒤 다시 적용됩니다"
     echo "ROLLBACK_PASS V119 실패 원복, 무효 색인 정리, 정의가 다른 유효 색인 거부 및 동시 색인 재구성이 통과했습니다"
 fi
+if [[ "$v121_installed" == 1 ]]; then
+    v121_sql="$workdir/../../src/main/resources/db/migration/V121__record_onsite_office_approval.sql"
+    migrator < "$workdir/rollback-v121.sql"
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    [[ $(migrator -c "SELECT count(*) = 0 FROM pg_catalog.pg_class
+        WHERE relname IN ('office_onsite_designation', 'office_registration_onsite_check',
+                          'office_registration_onsite_approval')") == t ]]
+    { echo 'BEGIN;'; cat "$v121_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v121.sql"
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    echo "ROLLBACK_PASS V121 되돌리기 SQL이 현장 확인 승인 표 3개를 지우고 다시 적용됩니다"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -897,5 +927,8 @@ if [[ "$v118_installed" == 1 ]]; then
 fi
 if [[ "$v119_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v119.sql") == t ]]
+fi
+if [[ "$v121_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v121.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

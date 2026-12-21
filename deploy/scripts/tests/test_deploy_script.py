@@ -2515,6 +2515,9 @@ class DeployScriptTests(unittest.TestCase):
     def test_v119_split_migration_resumes_v115_backfill_after_floor_is_written(self):
         self.assert_v115_resume_before_slot_changes("119", "119")
 
+    def test_v121_split_migration_resumes_v115_backfill_after_floor_is_written(self):
+        self.assert_v115_resume_before_slot_changes("121", "121")
+
     def test_v120_target_is_not_resumable_until_the_resume_range_is_reviewed(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()

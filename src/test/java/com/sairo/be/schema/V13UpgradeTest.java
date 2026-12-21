@@ -165,7 +165,10 @@ class V13UpgradeTest {
               "billing_internal_test_annotation",
               "enterprise_lead_response",
               "billing_legal_withdrawal_case",
-              "billing_legal_withdrawal_evidence")
+              "billing_legal_withdrawal_evidence",
+              "office_onsite_designation",
+              "office_registration_onsite_check",
+              "office_registration_onsite_approval")
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
       assertThat(
@@ -175,9 +178,9 @@ class V13UpgradeTest {
                       + " t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND"
                       + " t.table_type = 'BASE TABLE' WHERE c.table_schema = 'public' AND"
                       + " c.table_name <> 'flyway_schema_history'"))
-          .isEqualTo(2282);
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(197);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(473);
+          .isEqualTo(2335);
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(200);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(488);
       assertThat(
               count(
                   conn,
