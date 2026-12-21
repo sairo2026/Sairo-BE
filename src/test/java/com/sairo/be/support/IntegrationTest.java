@@ -22,6 +22,7 @@ import org.springframework.test.context.TestPropertySource;
       "sairo.integrations.kakao-oauth=stub",
       "sairo.launch.member-signup=true",
       "sairo.launch.office-admission=true",
+      "sairo.launch.office-onsite-approval=true",
       "sairo.launch.customer-intake=true",
       "sairo.launch.customer-email-verification=true",
       "kakao.admin-key=test-admin-key",
