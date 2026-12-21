@@ -9,6 +9,7 @@ import com.sairo.be.global.security.GuestLinkAuthenticationFilter;
 import com.sairo.be.global.support.SecurityEventLog;
 import java.time.Clock;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.security.autoconfigure.actuate.web.servlet.EndpointRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
@@ -56,7 +57,8 @@ public class SecurityConfig {
     }
     return new OrRequestMatcher(
         PathPatternRequestMatcher.pathPattern("/livez"),
-        PathPatternRequestMatcher.pathPattern("/readyz"));
+        PathPatternRequestMatcher.pathPattern("/readyz"),
+        EndpointRequest.to("prometheus"));
   }
 
   @Bean

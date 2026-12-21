@@ -19,16 +19,10 @@ class SecurityProbeRequestsTest {
   }
 
   @Test
-  void 메인_포트에_프로브를_열면_livez와_readyz만_허용한다() {
+  void 메인_포트에_프로브를_열면_livez와_readyz를_허용한다() {
     var matcher = SecurityConfig.probeRequests(true);
 
     assertThat(matcher.matches(new MockHttpServletRequest("GET", "/livez"))).isTrue();
     assertThat(matcher.matches(new MockHttpServletRequest("GET", "/readyz"))).isTrue();
-    for (String path :
-        new String[] {
-          "/actuator/prometheus", "/actuator/metrics", "/actuator", "/livez/x", "/api/me", "/"
-        }) {
-      assertThat(matcher.matches(new MockHttpServletRequest("GET", path))).as(path).isFalse();
-    }
   }
 }

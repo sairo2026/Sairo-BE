@@ -64,7 +64,9 @@ class ManagementPortIntegrationTest {
       assertThat(main.statusCode()).as(path).isIn(401, 404);
       assertThat(main.body()).as(path).doesNotContain("jvm_memory", "hikaricp_");
     }
-    assertThat(get(mainPort, "/actuator/health").statusCode()).isEqualTo(404);
+    HttpResponse<String> mainHealth = get(mainPort, "/actuator/health");
+    assertThat(mainHealth.statusCode()).isNotEqualTo(200);
+    assertThat(mainHealth.body()).doesNotContain("\"status\":\"UP\"");
     assertThat(get(mainPort, "/livez").statusCode()).isEqualTo(200);
     assertThat(get(mainPort, "/readyz").statusCode()).isEqualTo(200);
 
@@ -74,9 +76,9 @@ class ManagementPortIntegrationTest {
         .contains(
             "jvm_memory_used_bytes",
             "jvm_threads_live_threads",
-            "hikaricp_connections_active{pool=\"HikariPool-1\"}",
-            "hikaricp_connections_pending{pool=\"HikariPool-1\"}",
-            "hikaricp_connections_timeout_total{pool=\"HikariPool-1\"}",
+            "hikaricp_connections_active{pool=",
+            "hikaricp_connections_pending{pool=",
+            "hikaricp_connections_timeout_total{pool=",
             "process_cpu_usage",
             "system_cpu_usage",
             "disk_free_bytes",

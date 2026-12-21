@@ -21,6 +21,9 @@ import org.springframework.boot.test.context.TestComponent;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -89,12 +92,46 @@ class ManagementPortMetricsEndpointTest {
     }
   }
 
+  @TestConfiguration(proxyBeanMethods = false)
+  @ImportAutoConfiguration({
+    org.springframework.boot.security.autoconfigure.SecurityAutoConfiguration.class,
+    org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSecurityAutoConfiguration
+        .class,
+    org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterAutoConfiguration
+        .class,
+    org.springframework.boot.security.autoconfigure.actuate.web.servlet
+        .ManagementWebSecurityAutoConfiguration.class
+  })
+  static class SecurityLayer {
+
+    @Bean
+    SecurityFilterChain authenticatedByDefault(HttpSecurity http) throws Exception {
+      return http.authorizeHttpRequests(
+              authorize ->
+                  authorize
+                      .requestMatchers("/actuator/health", "/actuator/health/**")
+                      .permitAll()
+                      .requestMatchers(SecurityConfig.probeRequests(true))
+                      .permitAll()
+                      .requestMatchers("/api/**")
+                      .permitAll()
+                      .anyRequest()
+                      .authenticated())
+          .csrf(csrf -> csrf.disable())
+          .build();
+    }
+  }
+
   private record Reply(int status, String body) {}
 
   private final HttpClient client = HttpClient.newHttpClient();
 
   private ConfigurableApplicationContext start(String... properties) {
-    return new SpringApplicationBuilder(MinimalApplication.class)
+    return start(new Class<?>[] {MinimalApplication.class}, properties);
+  }
+
+  private ConfigurableApplicationContext start(Class<?>[] sources, String... properties) {
+    return new SpringApplicationBuilder(sources)
         .web(WebApplicationType.SERVLET)
         .properties(properties)
         .properties(
@@ -208,6 +245,28 @@ class ManagementPortMetricsEndpointTest {
     try (ConfigurableApplicationContext context = start("sairo.management.port=0")) {
       assertThat(context.getEnvironment().getProperty("management.server.address"))
           .isEqualTo("127.0.0.1");
+    }
+  }
+
+  @Test
+  void 메인_포트의_인증_사슬은_관리_서버에_적용되지_않고_메인_포트의_지표_경로는_인증_없이_열리지_않는다() throws Exception {
+    try (ConfigurableApplicationContext context =
+        start(
+            new Class<?>[] {MinimalApplication.class, SecurityLayer.class},
+            "sairo.management.port=0")) {
+      int main = mainPort(context);
+      int management = managementPort(context);
+
+      assertThat(get(main, "/api/hello").status()).isEqualTo(200);
+      assertThat(get(main, "/actuator/prometheus").status()).isIn(401, 403);
+      assertThat(get(main, "/actuator/metrics").status()).isIn(401, 403);
+      assertThat(get(main, "/livez").status()).isEqualTo(200);
+      assertThat(get(main, "/readyz").status()).isEqualTo(200);
+
+      Reply scrape = get(management, "/actuator/prometheus");
+      assertThat(scrape.status()).isEqualTo(200);
+      assertThat(scrape.body()).contains("jvm_memory_used_bytes");
+      assertThat(get(management, "/actuator/health").status()).isEqualTo(200);
     }
   }
 }
