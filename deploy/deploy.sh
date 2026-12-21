@@ -529,6 +529,7 @@ LAUNCH_ENV_LINES=$(jq -er '
   "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_POST_GRACE_POLICY=\(privacy_post_grace_policy)",
   "SAIRO_PRIVACY_GUEST_CONSENT_ENABLED=\(allowed("privacyGuestConsentEnabled"))",
   "SAIRO_PRIVACY_GUEST_CONSENT_CUSTOMER_EMAIL_GATE=\(allowed("privacyGuestConsentCustomerEmailGate"))",
+  "SAIRO_PRIVACY_RETENTION_EXTENDED_TARGETS_ENABLED=\(allowed("privacyRetentionExtendedTargetsEnabled"))",
   "APP_OPS_TRUSTED_DEVICE_ENABLED=\(allowed("operatorTrustedDeviceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=\(allowed("flatRateQuoteAcceptanceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_CONTRACT_CONFIRMATION_ENABLED=\(allowed("flatRateContractConfirmationEnabled"))",
