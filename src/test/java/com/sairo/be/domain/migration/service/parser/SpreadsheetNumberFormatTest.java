@@ -51,19 +51,11 @@ class SpreadsheetNumberFormatTest {
         new FormattedNumber(212345678d, "0000000000"),
         new FormattedNumber(1012345678d, "000-0000-0000"),
         new FormattedNumber(1012345678d, "000\\-0000\\-0000"),
-        new FormattedNumber(212345678d, "00\"-\"0000\"-\"0000"),
-        new FormattedNumber(212345678d, "(00) 0000-0000"));
+        new FormattedNumber(212345678d, "00\"-\"0000\"-\"0000"));
   }
 
   private static final List<String> PHONES_AS_STORED =
-      List.of(
-          "1012345678",
-          "111234567",
-          "212345678",
-          "1012345678",
-          "1012345678",
-          "212345678",
-          "212345678");
+      List.of("1012345678", "111234567", "212345678", "1012345678", "1012345678", "212345678");
 
   private static final List<String> EXPECTED_PHONES =
       List.of(
@@ -72,8 +64,7 @@ class SpreadsheetNumberFormatTest {
           "0212345678",
           "010-1234-5678",
           "010-1234-5678",
-          "02-1234-5678",
-          "(02) 1234-5678");
+          "02-1234-5678");
 
   private static List<Object> plainNumbers() {
     return row(
@@ -125,6 +116,17 @@ class SpreadsheetNumberFormatTest {
   }
 
   @Test
+  void 괄호가_있는_서식도_채운_값을_보존한다() {
+    byte[] content =
+        xlsx(
+            sheets(
+                "S", List.of(row("연락처"), row(new FormattedNumber(212345678d, "(00) 0000-0000")))));
+
+    assertThat(readPhone(content, "a.xlsx")).containsExactly("(02) 1234-5678");
+    assertThat(read(content, "a.xlsx")).containsExactly("212345678");
+  }
+
+  @Test
   void 채움이_해당_없는_셀은_채운_값을_따로_갖지_않는다() {
     byte[] content = xlsx(sheets("S", List.of(row("값"), plainNumbers())));
 
@@ -133,7 +135,7 @@ class SpreadsheetNumberFormatTest {
             firstRow(xlsx(sheets("S", List.of(row("연락처"), phones()))), "a.xlsx")
                 .paddedCells()
                 .keySet())
-        .containsExactlyInAnyOrder(0, 1, 2, 3, 4, 5, 6);
+        .containsExactlyInAnyOrder(0, 1, 2, 3, 4, 5);
   }
 
   @Test
@@ -262,7 +264,89 @@ class SpreadsheetNumberFormatTest {
     ParsedSheet sheet = accumulator.finish();
 
     assertThat(sheet.rows()).hasSize(9_000);
-    assertThat(sheet.rows().get(8_999).phoneCell(94)).isEqualTo("00000000000000012345");
+    assertThat(sheet.rows().get(8_999).phoneCell(5)).isEqualTo("00000000000000012345");
+    assertThat(sheet.rows().get(8_999).phoneCell(94)).isEqualTo("12345");
     assertThat(sheet.rows().get(8_999).cell(94)).isEqualTo("12345");
+  }
+
+  @Test
+  void 시트당_채움을_보관하는_열은_처음_채움이_생긴_순서로_6개까지다() {
+    SheetAccumulator accumulator = new SheetAccumulator("S", true);
+    accumulator.addRow(1, Collections.nCopies(10, "열"));
+    Map<Integer, String> first = new HashMap<>();
+    for (int column = 2; column < 10; column++) {
+      first.put(column, "0" + column);
+    }
+    accumulator.addRow(2, Collections.nCopies(10, "1"), first);
+    Map<Integer, String> second = new HashMap<>();
+    second.put(0, "00");
+    second.put(9, "09");
+    second.put(7, "07");
+    accumulator.addRow(3, Collections.nCopies(10, "1"), second);
+
+    ParsedSheet sheet = accumulator.finish();
+    ParsedRow row = sheet.rows().get(0);
+
+    assertThat(row.paddedCells().keySet()).containsExactlyInAnyOrder(2, 3, 4, 5, 6, 7);
+    assertThat(row.phoneCell(7)).isEqualTo("07");
+    assertThat(row.phoneCell(8)).isEqualTo("1");
+    assertThat(row.phoneCell(9)).isEqualTo("1");
+    ParsedRow next = sheet.rows().get(1);
+    assertThat(next.paddedCells().keySet()).containsExactly(7);
+    assertThat(next.phoneCell(0)).isEqualTo("1");
+    assertThat(next.phoneCell(9)).isEqualTo("1");
+  }
+
+  @Test
+  void XLSX와_XLS도_채움_열이_7개_이상이면_앞_6열만_채움을_보관한다() {
+    List<Object> cells =
+        row(
+            new FormattedNumber(1012345678d, "00000000000"),
+            new FormattedNumber(1012345678d, "00000000000"),
+            new FormattedNumber(1012345678d, "00000000000"),
+            new FormattedNumber(1012345678d, "00000000000"),
+            new FormattedNumber(1012345678d, "00000000000"),
+            new FormattedNumber(1012345678d, "00000000000"),
+            new FormattedNumber(1012345678d, "00000000000"),
+            new FormattedNumber(1012345678d, "00000000000"));
+    List<String> expected =
+        List.of(
+            "01012345678",
+            "01012345678",
+            "01012345678",
+            "01012345678",
+            "01012345678",
+            "01012345678",
+            "1012345678",
+            "1012345678");
+
+    byte[] xlsxContent = xlsx(sheets("S", List.of(row("값"), cells)));
+    byte[] xlsContent = xls(sheets("S", List.of(row("값"), cells)));
+
+    assertThat(readPhone(xlsxContent, "a.xlsx")).isEqualTo(expected);
+    assertThat(readPhone(xlsContent, "a.xls")).isEqualTo(expected);
+    assertThat(read(xlsxContent, "a.xlsx")).doesNotContain("01012345678");
+  }
+
+  @Test
+  void 만_행_백_열_전_셀이_채움_서식이어도_보관_항목은_6만_개_이하다() {
+    SheetAccumulator accumulator = new SheetAccumulator("S", true);
+    int columns = SpreadsheetParser.MAX_COLUMNS;
+    accumulator.addRow(1, Collections.nCopies(columns, "열"));
+    Map<Integer, String> padded = new HashMap<>();
+    for (int column = 0; column < columns; column++) {
+      padded.put(column, "0".repeat(19) + "5");
+    }
+    for (int rowNumber = 2; rowNumber <= SpreadsheetParser.MAX_ROWS + 1; rowNumber++) {
+      accumulator.addRow(rowNumber, Collections.nCopies(columns, "5"), padded);
+    }
+
+    ParsedSheet sheet = accumulator.finish();
+
+    long retained = sheet.rows().stream().mapToLong(row -> row.paddedCells().size()).sum();
+    assertThat(sheet.rows()).hasSize(SpreadsheetParser.MAX_ROWS);
+    assertThat(retained)
+        .isEqualTo((long) SpreadsheetParser.MAX_PADDED_COLUMNS * SpreadsheetParser.MAX_ROWS)
+        .isLessThanOrEqualTo(60_000L);
   }
 }

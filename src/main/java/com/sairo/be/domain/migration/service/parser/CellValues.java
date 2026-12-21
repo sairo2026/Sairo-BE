@@ -26,6 +26,9 @@ final class CellValues {
     int placeholders = 0;
     int length = formatString.length();
     for (int index = 0; index < length; index++) {
+      if (template.length() > MAX_PADDED_LENGTH) {
+        return null;
+      }
       char current = formatString.charAt(index);
       if (current == '0') {
         template.append('0');
@@ -53,7 +56,9 @@ final class CellValues {
       }
     }
     String digits = Long.toString((long) value);
-    if (placeholders == 0 || digits.length() >= placeholders) {
+    if (template.length() > MAX_PADDED_LENGTH
+        || placeholders == 0
+        || digits.length() >= placeholders) {
       return null;
     }
     String padded = "0".repeat(placeholders - digits.length()) + digits;
@@ -63,7 +68,7 @@ final class CellValues {
       char current = template.charAt(index);
       result.append(current == '0' ? padded.charAt(next++) : current);
     }
-    return result.length() > MAX_PADDED_LENGTH ? null : result.toString();
+    return result.toString();
   }
 
   private static boolean isSeparator(char value) {

@@ -20,6 +20,7 @@ final class SheetAccumulator {
   private int dataRowCount;
   private int columnCount;
   private long retainedCharacters;
+  private final List<Integer> paddedColumns = new ArrayList<>();
 
   SheetAccumulator(String name, boolean keepRows) {
     this.name = name;
@@ -108,19 +109,25 @@ final class SheetAccumulator {
     return headers;
   }
 
-  private static Map<Integer, String> cleanPadded(Map<Integer, String> rawPadded, int width) {
+  private Map<Integer, String> cleanPadded(Map<Integer, String> rawPadded, int width) {
     if (rawPadded == null || rawPadded.isEmpty()) {
       return Map.of();
     }
     Map<Integer, String> result = new HashMap<>();
-    rawPadded.forEach(
-        (column, value) -> {
-          String cleaned = column < width ? clean(value) : null;
-          if (cleaned != null) {
-            result.put(column, cleaned);
-          }
-        });
-    return result.isEmpty() ? Map.of() : result;
+    for (int column = 0; column < width; column++) {
+      String cleaned = clean(rawPadded.get(column));
+      if (cleaned == null) {
+        continue;
+      }
+      if (!paddedColumns.contains(column)) {
+        if (paddedColumns.size() >= SpreadsheetParser.MAX_PADDED_COLUMNS) {
+          continue;
+        }
+        paddedColumns.add(column);
+      }
+      result.put(column, cleaned);
+    }
+    return result.isEmpty() ? Map.of() : Map.copyOf(result);
   }
 
   private static String clean(String value) {

@@ -19,6 +19,7 @@ public final class SpreadsheetParser {
   public static final int MAX_SHEETS = 50;
   public static final int MAX_CELL_CHARACTERS = 32_767;
   public static final long MAX_RETAINED_CHARACTERS = 20_000_000L;
+  public static final int MAX_PADDED_COLUMNS = 6;
   public static final int MAX_SHARED_STRINGS = 500_000;
   public static final long MAX_SHARED_STRING_CHARACTERS = 20_000_000L;
   public static final long MAX_ZIP_ENTRY_BYTES = 64L * 1024 * 1024;
