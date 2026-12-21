@@ -84,7 +84,7 @@ class StartupWarmupIntegrationTest {
     runner.run(new org.springframework.boot.DefaultApplicationArguments());
 
     assertThat(runner.lastResult().serverError()).isZero();
-    assertThat(runner.lastResult().lastStatuses().subList(13, 15)).containsExactly(400, 404);
+    assertThat(runner.lastResult().lastStatuses().subList(23, 25)).containsExactly(400, 404);
     assertThat(tables.stream().map(this::countAll).toList()).isEqualTo(before);
   }
 
