@@ -1,5 +1,7 @@
 SET search_path = pg_catalog, public;
+-- 트리거 함수 본문은 md5로 대조한다. V121의 함수 본문을 바꾸면 이 파일의 md5 값도 함께 바꾼다.
 
+SELECT COALESCE((
 SELECT EXISTS (
         SELECT FROM public.flyway_schema_history WHERE success AND version = '121')
    AND NOT EXISTS (
@@ -7,19 +9,23 @@ SELECT EXISTS (
                             ('public.office_registration_onsite_check'),
                             ('public.office_registration_onsite_approval')) AS tables(name)
         WHERE to_regclass(tables.name) IS NULL
-           OR NOT has_table_privilege('sairo_operator_runtime', tables.name, 'SELECT')
-           OR NOT has_table_privilege('sairo_operator_runtime', tables.name, 'INSERT')
-           OR has_table_privilege('sairo_operator_runtime', tables.name,
+           OR NOT has_table_privilege('sairo_operator_runtime', to_regclass(tables.name), 'SELECT')
+           OR NOT has_table_privilege('sairo_operator_runtime', to_regclass(tables.name), 'INSERT')
+           OR has_table_privilege('sairo_operator_runtime', to_regclass(tables.name),
                                   'DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
-           OR has_any_column_privilege('sairo_member_runtime', tables.name, 'SELECT,INSERT,UPDATE')
-           OR has_table_privilege('sairo_member_runtime', tables.name,
+           OR has_any_column_privilege('sairo_member_runtime', to_regclass(tables.name), 'SELECT,INSERT,UPDATE')
+           OR has_table_privilege('sairo_member_runtime', to_regclass(tables.name),
                                   'DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
-           OR has_any_column_privilege('public', tables.name, 'SELECT,INSERT,UPDATE'))
+           OR has_any_column_privilege('public', to_regclass(tables.name), 'SELECT,INSERT,UPDATE')
+           OR has_any_column_privilege('sairo_operator_runtime', to_regclass(tables.name), 'REFERENCES')
+           OR has_any_column_privilege('sairo_member_runtime', to_regclass(tables.name), 'REFERENCES')
+           OR has_any_column_privilege('public', to_regclass(tables.name), 'REFERENCES'))
    AND NOT EXISTS (
         SELECT FROM (VALUES ('public.office_registration_onsite_check'),
                             ('public.office_registration_onsite_approval')) AS tables(name)
-        WHERE has_any_column_privilege('sairo_operator_runtime', tables.name, 'UPDATE'))
-   AND NOT has_table_privilege('sairo_operator_runtime', 'public.office_onsite_designation', 'UPDATE')
+        WHERE has_any_column_privilege('sairo_operator_runtime', to_regclass(tables.name), 'UPDATE'))
+   AND NOT COALESCE(has_table_privilege('sairo_operator_runtime',
+                           to_regclass('public.office_onsite_designation'), 'UPDATE'), true)
    AND NOT EXISTS (
         SELECT FROM pg_catalog.pg_attribute a
         WHERE a.attrelid = to_regclass('public.office_onsite_designation')
@@ -33,15 +39,106 @@ SELECT EXISTS (
                             ('public.office_registration_onsite_check_id_seq'),
                             ('public.office_registration_onsite_approval_id_seq')) AS sequences(name)
         WHERE to_regclass(sequences.name) IS NULL
-           OR NOT has_sequence_privilege('sairo_operator_runtime', sequences.name, 'USAGE')
-           OR has_sequence_privilege('sairo_operator_runtime', sequences.name, 'UPDATE')
-           OR has_sequence_privilege('sairo_member_runtime', sequences.name, 'USAGE,SELECT,UPDATE')
-           OR has_sequence_privilege('public', sequences.name, 'USAGE,SELECT,UPDATE'))
-   AND (SELECT count(*) = 1 FROM pg_catalog.pg_attribute a
-        WHERE a.attrelid = to_regclass('public.office_onsite_designation')
-          AND a.attname = 'registration_id' AND a.attnotnull AND NOT a.attisdropped)
+           OR NOT has_sequence_privilege('sairo_operator_runtime', to_regclass(sequences.name), 'USAGE')
+           OR has_sequence_privilege('sairo_operator_runtime', to_regclass(sequences.name), 'SELECT,UPDATE')
+           OR has_sequence_privilege('sairo_member_runtime', to_regclass(sequences.name), 'USAGE,SELECT,UPDATE')
+           OR has_sequence_privilege('public', to_regclass(sequences.name), 'USAGE,SELECT,UPDATE'))
+   AND (SELECT count(*) = 54 FROM pg_catalog.pg_attribute a
+        WHERE a.attrelid IN (to_regclass('public.office_onsite_designation'),
+                             to_regclass('public.office_registration_onsite_check'),
+                             to_regclass('public.office_registration_onsite_approval'))
+          AND a.attnum > 0 AND NOT a.attisdropped)
+   AND (SELECT count(*) = 54
+        FROM (VALUES
+        ('office_onsite_designation', 'id', 'bigint', 't', 'd'),
+        ('office_onsite_designation', 'registration_id', 'bigint', 't', ''),
+        ('office_onsite_designation', 'registration_authority', 'character varying(100)', 't', ''),
+        ('office_onsite_designation', 'real_estate_license_number', 'character varying(30)', 't', ''),
+        ('office_onsite_designation', 'business_registration_number', 'character varying(10)', 't', ''),
+        ('office_onsite_designation', 'basis', 'character varying(20)', 't', ''),
+        ('office_onsite_designation', 'reason_note', 'character varying(300)', 't', ''),
+        ('office_onsite_designation', 'status', 'character varying(10)', 't', ''),
+        ('office_onsite_designation', 'proposed_by_operator_id', 'bigint', 't', ''),
+        ('office_onsite_designation', 'proposed_at', 'timestamp with time zone', 't', ''),
+        ('office_onsite_designation', 'approved_by_operator_id', 'bigint', 'f', ''),
+        ('office_onsite_designation', 'approved_at', 'timestamp with time zone', 'f', ''),
+        ('office_onsite_designation', 'expires_at', 'timestamp with time zone', 'f', ''),
+        ('office_onsite_designation', 'revoked_by_operator_id', 'bigint', 'f', ''),
+        ('office_onsite_designation', 'revoked_at', 'timestamp with time zone', 'f', ''),
+        ('office_onsite_designation', 'revoke_reason', 'character varying(300)', 'f', ''),
+        ('office_onsite_designation', 'consumed_registration_id', 'bigint', 'f', ''),
+        ('office_onsite_designation', 'consumed_at', 'timestamp with time zone', 'f', ''),
+        ('office_registration_onsite_approval', 'id', 'bigint', 't', 'd'),
+        ('office_registration_onsite_approval', 'registration_id', 'bigint', 't', ''),
+        ('office_registration_onsite_approval', 'check_id', 'bigint', 't', ''),
+        ('office_registration_onsite_approval', 'designation_id', 'bigint', 't', ''),
+        ('office_registration_onsite_approval', 'office_id', 'bigint', 't', ''),
+        ('office_registration_onsite_approval', 'recorded_by_operator_id', 'bigint', 't', ''),
+        ('office_registration_onsite_approval', 'approved_by_operator_id', 'bigint', 't', ''),
+        ('office_registration_onsite_approval', 'approved_at', 'timestamp with time zone', 't', ''),
+        ('office_registration_onsite_approval', 'basis', 'character varying(20)', 't', ''),
+        ('office_registration_onsite_approval', 'result', 'character varying(10)', 't', ''),
+        ('office_registration_onsite_approval', 'license_number_verified', 'boolean', 't', ''),
+        ('office_registration_onsite_approval', 'business_status_verified', 'boolean', 't', ''),
+        ('office_registration_onsite_approval', 'representative_authority_verified', 'boolean', 't', ''),
+        ('office_registration_onsite_approval', 'identity_verified', 'boolean', 't', ''),
+        ('office_registration_onsite_approval', 'official_source_note', 'character varying(500)', 't', ''),
+        ('office_registration_onsite_approval', 'memo', 'character varying(500)', 'f', ''),
+        ('office_registration_onsite_check', 'id', 'bigint', 't', 'd'),
+        ('office_registration_onsite_check', 'registration_id', 'bigint', 't', ''),
+        ('office_registration_onsite_check', 'designation_id', 'bigint', 't', ''),
+        ('office_registration_onsite_check', 'applicant_user_id', 'bigint', 't', ''),
+        ('office_registration_onsite_check', 'recorded_by_operator_id', 'bigint', 't', ''),
+        ('office_registration_onsite_check', 'recorded_at', 'timestamp with time zone', 't', ''),
+        ('office_registration_onsite_check', 'basis', 'character varying(20)', 't', ''),
+        ('office_registration_onsite_check', 'outcome', 'character varying(24)', 't', ''),
+        ('office_registration_onsite_check', 'official_source_type', 'character varying(30)', 't', ''),
+        ('office_registration_onsite_check', 'official_lookup_result', 'character varying(20)', 't', ''),
+        ('office_registration_onsite_check', 'official_checked_at', 'timestamp with time zone', 't', ''),
+        ('office_registration_onsite_check', 'business_status', 'character varying(12)', 't', ''),
+        ('office_registration_onsite_check', 'license_number_verified', 'boolean', 't', ''),
+        ('office_registration_onsite_check', 'business_status_verified', 'boolean', 't', ''),
+        ('office_registration_onsite_check', 'representative_authority_verified', 'boolean', 't', ''),
+        ('office_registration_onsite_check', 'identity_verified', 'boolean', 't', ''),
+        ('office_registration_onsite_check', 'official_source_note', 'character varying(500)', 't', ''),
+        ('office_registration_onsite_check', 'field_check_note', 'character varying(1000)', 't', ''),
+        ('office_registration_onsite_check', 'memo', 'character varying(500)', 'f', ''),
+        ('office_registration_onsite_check', 'facts_digest', 'character(64)', 't', '')
+        ) AS expected(tbl, col, type_name, not_null, identity)
+        JOIN pg_catalog.pg_attribute a
+          ON a.attrelid = to_regclass('public.' || expected.tbl) AND a.attname = expected.col
+         AND a.attnum > 0 AND NOT a.attisdropped
+         AND format_type(a.atttypid, a.atttypmod) = expected.type_name
+         AND a.attnotnull = expected.not_null::boolean
+         AND a.attidentity = expected.identity::"char"
+         AND NOT a.atthasdef AND a.attgenerated = '')
+   AND NOT EXISTS (
+        SELECT FROM pg_catalog.pg_class c
+        CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) acl
+        WHERE c.oid IN (to_regclass('public.office_onsite_designation'),
+                        to_regclass('public.office_registration_onsite_check'),
+                        to_regclass('public.office_registration_onsite_approval'),
+                        to_regclass('public.office_onsite_designation_id_seq'),
+                        to_regclass('public.office_registration_onsite_check_id_seq'),
+                        to_regclass('public.office_registration_onsite_approval_id_seq'))
+          AND acl.grantee <> c.relowner
+          AND (acl.grantee <> 'sairo_operator_runtime'::regrole
+               OR acl.is_grantable
+               OR acl.privilege_type NOT IN ('SELECT', 'INSERT', 'USAGE')))
+   AND NOT EXISTS (
+        SELECT FROM pg_catalog.pg_attribute a
+        CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl
+        WHERE a.attrelid IN (to_regclass('public.office_onsite_designation'),
+                             to_regclass('public.office_registration_onsite_check'),
+                             to_regclass('public.office_registration_onsite_approval'))
+          AND a.attacl IS NOT NULL
+          AND (a.attrelid <> to_regclass('public.office_onsite_designation')
+               OR acl.grantee <> 'sairo_operator_runtime'::regrole
+               OR acl.is_grantable
+               OR acl.privilege_type <> 'UPDATE'))
    AND (SELECT count(*) = 52 FROM pg_catalog.pg_constraint c
-        WHERE c.conrelid IN (to_regclass('public.office_onsite_designation'),
+        WHERE c.contype NOT IN ('t', 'n')
+          AND c.conrelid IN (to_regclass('public.office_onsite_designation'),
                              to_regclass('public.office_registration_onsite_check'),
                              to_regclass('public.office_registration_onsite_approval')))
    AND (SELECT count(*) = 52
@@ -154,9 +251,9 @@ SELECT EXISTS (
         JOIN pg_catalog.pg_constraint c
           ON c.conrelid = expected.tbl AND c.contype = expected.kind::"char"
          AND c.convalidated AND NOT c.condeferrable
-         AND pg_get_constraintdef(c.oid) = expected.definition
+         AND regexp_replace(regexp_replace(pg_get_constraintdef(c.oid), '\(('||chr(39)||'[A-Z_]+'||chr(39)||'::character varying)\)::text', '\1', 'g'), 'ANY \(ARRAY\[([^\]]*)\]\)', 'ANY ((ARRAY[\1])::text[])', 'g') = expected.definition
          AND (expected.name IS NULL OR c.conname = expected.name))
-   AND (SELECT count(*) = 4
+   AND (SELECT count(*) = 5
         FROM (VALUES
         (to_regclass('public.office_onsite_designation'), 'office_onsite_designation_guard',
          'guard_office_onsite_designation', 31),
@@ -165,7 +262,9 @@ SELECT EXISTS (
         (to_regclass('public.office_registration_onsite_approval'),
          'office_registration_onsite_approval_append_only', 'reject_office_onsite_record_mutation', 27),
         (to_regclass('public.office_registration_onsite_approval'),
-         'office_registration_onsite_approval_validate', 'validate_office_onsite_approval', 7)
+         'office_registration_onsite_approval_validate', 'validate_office_onsite_approval', 7),
+        (to_regclass('public.office_registration_onsite_check'),
+         'office_registration_onsite_check_validate', 'validate_office_onsite_check', 7)
         ) AS expected(tbl, name, function_name, trigger_type)
         JOIN pg_catalog.pg_trigger t
           ON t.tgrelid = expected.tbl AND t.tgname = expected.name
@@ -173,27 +272,38 @@ SELECT EXISTS (
          AND t.tgtype = expected.trigger_type AND t.tgenabled = 'O'
          AND NOT t.tgisinternal AND NOT t.tgdeferrable AND t.tgqual IS NULL
          AND t.tgnargs = 0 AND t.tgattr::text = '')
-   AND (SELECT count(*) = 4 FROM pg_catalog.pg_trigger t
+   AND (SELECT count(*) = 1 FROM pg_catalog.pg_trigger t
+        WHERE t.tgrelid = to_regclass('public.office_registration_onsite_approval')
+          AND t.tgname = 'office_registration_onsite_approval_consumed'
+          AND t.tgfoid = to_regproc('public.verify_office_onsite_approval_consumed')
+          AND t.tgtype = 5 AND t.tgenabled = 'O' AND NOT t.tgisinternal
+          AND t.tgdeferrable AND t.tginitdeferred AND t.tgconstraint <> 0
+          AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgattr::text = '')
+   AND (SELECT count(*) = 6 FROM pg_catalog.pg_trigger t
         WHERE NOT t.tgisinternal
           AND t.tgrelid IN (to_regclass('public.office_onsite_designation'),
                             to_regclass('public.office_registration_onsite_check'),
                             to_regclass('public.office_registration_onsite_approval')))
-   AND (SELECT count(*) = 3 FROM pg_catalog.pg_proc p
-        WHERE p.pronamespace = 'public'::regnamespace AND NOT p.prosecdef
-          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, public']
-          AND ((p.proname = 'guard_office_onsite_designation'
-                AND position('office onsite designation must start as PROPOSED' IN p.prosrc) > 0
-                AND position('720 hours' IN p.prosrc) > 0
-                AND position('can be consumed only by its approval record' IN p.prosrc) > 0
-                AND position('approval cannot be changed' IN p.prosrc) > 0
-                AND position('must match its registration' IN p.prosrc) > 0)
-            OR (p.proname = 'reject_office_onsite_record_mutation'
-                AND position('append-only' IN p.prosrc) > 0)
-            OR (p.proname = 'validate_office_onsite_approval'
-                AND position('needs a READY check record' IN p.prosrc) > 0
-                AND position('has not expired' IN p.prosrc) > 0
-                AND position('own registration' IN p.prosrc) > 0
-                AND position('resulting_office_id' IN p.prosrc) > 0)))
+   AND (SELECT count(*) = 5
+        FROM (VALUES
+        ('guard_office_onsite_designation', 'd6ce82a1c7a8cea8eb04d3f9caabde42', 'trigger'),
+        ('reject_office_onsite_record_mutation', 'e4133884df86054d33b80e3a66ec8196', 'trigger'),
+        ('validate_office_onsite_approval', 'f9d867fbeb229320034e0492003f4434', 'trigger'),
+        ('validate_office_onsite_check', 'ebba70c002513b5c3ce5d0fc328398ba', 'trigger'),
+        ('verify_office_onsite_approval_consumed', 'e7695bda361b55d8356e69e2aebfd0e4', 'trigger')
+        ) AS expected(name, source_md5, return_type)
+        JOIN pg_catalog.pg_proc p
+          ON p.pronamespace = 'public'::regnamespace AND p.proname = expected.name
+         AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
+         AND p.prorettype = expected.return_type::regtype
+         AND NOT p.prosecdef AND p.pronargs = 0
+         AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, public']
+         AND md5(p.prosrc) = expected.source_md5)
+   AND (SELECT count(*) = 5 FROM pg_catalog.pg_proc p
+        WHERE p.pronamespace = 'public'::regnamespace
+          AND p.proname IN ('guard_office_onsite_designation', 'reject_office_onsite_record_mutation',
+                            'validate_office_onsite_approval', 'validate_office_onsite_check',
+                            'verify_office_onsite_approval_consumed'))
    AND (SELECT count(*) = 2
         FROM (VALUES
         ('uq_office_onsite_designation_open', true,
@@ -203,4 +313,5 @@ SELECT EXISTS (
         ) AS expected(name, is_unique, definition)
         JOIN pg_catalog.pg_index i ON i.indexrelid = to_regclass('public.' || expected.name)
         WHERE i.indisvalid AND i.indisready AND i.indislive AND i.indisunique = expected.is_unique
-          AND pg_get_indexdef(i.indexrelid) = expected.definition);
+          AND regexp_replace(regexp_replace(pg_get_indexdef(i.indexrelid), '\(('||chr(39)||'[A-Z_]+'||chr(39)||'::character varying)\)::text', '\1', 'g'), 'ANY \(ARRAY\[([^\]]*)\]\)', 'ANY ((ARRAY[\1])::text[])', 'g') = expected.definition)
+), false);

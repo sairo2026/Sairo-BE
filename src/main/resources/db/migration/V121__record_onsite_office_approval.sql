@@ -1,6 +1,7 @@
 -- 직접 방문한 초기 고객의 현장 확인 승인: 대상 지정, 현장 확인 기록, 승인 기록을 둔다.
 -- 지정 표는 정해진 상태 전이만 하고 지울 수 없다. 기록 표와 승인 표는 넣기만 하며 고치거나 지울 수 없다.
--- 지정은 제안할 때 대상 신청 한 건에 묶이며, 승인 기록은 DB 트리거가 기록·지정·신청·결과 사무소의 일관성을 다시 확인한다.
+-- 지정은 제안할 때 대상 신청 한 건에 묶이며, 확인 기록과 승인 기록은 DB 트리거가 신청자·신청·지정·결과 사무소의 일관성을 다시 확인한다.
+-- 승인 기록은 커밋될 때 같은 지정이 같은 신청으로 소진되어 있어야 하며(지연 제약 트리거), 두 트리거는 신청 → 지정 순서로 잠근다.
 SET LOCAL lock_timeout = '3s';
 
 CREATE TABLE public.office_onsite_designation (
@@ -200,6 +201,31 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION public.validate_office_onsite_check()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    registration_row public.office_registration%ROWTYPE;
+    designation_row public.office_onsite_designation%ROWTYPE;
+BEGIN
+    SELECT * INTO registration_row
+    FROM public.office_registration r WHERE r.id = NEW.registration_id FOR SHARE;
+    IF FOUND AND registration_row.applicant_user_id <> NEW.applicant_user_id THEN
+        RAISE EXCEPTION 'office onsite check must record the applicant of its registration'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT * INTO designation_row
+    FROM public.office_onsite_designation d WHERE d.id = NEW.designation_id FOR SHARE;
+    IF FOUND AND designation_row.registration_id <> NEW.registration_id THEN
+        RAISE EXCEPTION 'office onsite check must use the designation of its own registration'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
 CREATE FUNCTION public.validate_office_onsite_approval()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -216,6 +242,13 @@ BEGIN
         RAISE EXCEPTION 'office onsite approval needs a READY check record'
             USING ERRCODE = 'check_violation';
     END IF;
+    SELECT * INTO registration_row
+    FROM public.office_registration r WHERE r.id = NEW.registration_id FOR SHARE;
+    IF FOUND AND (registration_row.status <> 'APPROVED'
+        OR registration_row.resulting_office_id IS DISTINCT FROM NEW.office_id) THEN
+        RAISE EXCEPTION 'office onsite approval must match the office created by the approved registration'
+            USING ERRCODE = 'check_violation';
+    END IF;
     SELECT * INTO designation_row
     FROM public.office_onsite_designation d WHERE d.id = NEW.designation_id FOR SHARE;
     IF FOUND THEN
@@ -227,16 +260,7 @@ BEGIN
             RAISE EXCEPTION 'office onsite approval must use the designation of its own registration'
                 USING ERRCODE = 'check_violation';
         END IF;
-    END IF;
-    SELECT * INTO registration_row
-    FROM public.office_registration r WHERE r.id = NEW.registration_id FOR SHARE;
-    IF FOUND THEN
-        IF registration_row.status <> 'APPROVED'
-            OR registration_row.resulting_office_id IS DISTINCT FROM NEW.office_id THEN
-            RAISE EXCEPTION 'office onsite approval must match the office created by the approved registration'
-                USING ERRCODE = 'check_violation';
-        END IF;
-        IF designation_row.id IS NOT NULL AND (
+        IF registration_row.id IS NOT NULL AND (
             designation_row.registration_authority <> registration_row.registration_authority
             OR designation_row.real_estate_license_number <> registration_row.real_estate_license_number
             OR designation_row.business_registration_number <> registration_row.business_registration_number) THEN
@@ -248,9 +272,36 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION public.verify_office_onsite_approval_consumed()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT FROM public.office_onsite_designation d
+        WHERE d.id = NEW.designation_id
+          AND d.status = 'CONSUMED'
+          AND d.consumed_registration_id = NEW.registration_id) THEN
+        RAISE EXCEPTION 'office onsite approval must consume its designation in the same transaction'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER office_registration_onsite_check_validate
+BEFORE INSERT ON public.office_registration_onsite_check
+FOR EACH ROW EXECUTE FUNCTION public.validate_office_onsite_check();
+
 CREATE TRIGGER office_registration_onsite_approval_validate
 BEFORE INSERT ON public.office_registration_onsite_approval
 FOR EACH ROW EXECUTE FUNCTION public.validate_office_onsite_approval();
+
+CREATE CONSTRAINT TRIGGER office_registration_onsite_approval_consumed
+AFTER INSERT ON public.office_registration_onsite_approval
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION public.verify_office_onsite_approval_consumed();
 
 CREATE TRIGGER office_registration_onsite_check_append_only
 BEFORE UPDATE OR DELETE ON public.office_registration_onsite_check

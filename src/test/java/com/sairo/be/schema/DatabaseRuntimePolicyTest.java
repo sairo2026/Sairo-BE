@@ -465,17 +465,25 @@ class DatabaseRuntimePolicyTest {
                 + registration
                 + ", "
                 + designation
-                + ", "
-                + user
-                + ", "
+                + ", %s, "
                 + recorder
                 + ", now(), 'ONSITE_VISIT', 'READY', 'OTHER_OFFICIAL', 'MATCHED', now(),"
                 + " 'OPERATING', true, true, %s, true, '근거', '현장', repeat('a', 64))";
+        String otherUser =
+            read(
+                migrator,
+                "INSERT INTO public.app_user (name, kakao_provider_key)"
+                    + " VALUES ('synthetic-other', 'test:onsite-other') RETURNING id");
+        var wrongApplicant =
+            catchThrowableOfType(
+                SQLException.class,
+                () -> execute(operator, checkColumns.formatted(otherUser, "true")));
+        assertThat(wrongApplicant.getSQLState()).isEqualTo("23514");
         var notReady =
             catchThrowableOfType(
-                SQLException.class, () -> execute(operator, checkColumns.formatted("false")));
+                SQLException.class, () -> execute(operator, checkColumns.formatted(user, "false")));
         assertThat(notReady.getSQLState()).isEqualTo("23514");
-        String check = read(operator, checkColumns.formatted("true") + " RETURNING id");
+        String check = read(operator, checkColumns.formatted(user, "true") + " RETURNING id");
         denied(operator, "UPDATE public.office_registration_onsite_check SET memo = 'x'");
         denied(operator, "DELETE FROM public.office_registration_onsite_check");
         var updateByOwner =
@@ -531,14 +539,28 @@ class DatabaseRuntimePolicyTest {
                 SQLException.class,
                 () -> execute(operator, approvalColumns.formatted("0", approver)));
         assertThat(wrongOffice.getSQLState()).isEqualTo("23514");
-        execute(operator, approvalColumns.formatted(office, approver));
-        execute(
-            operator,
-            "UPDATE public.office_onsite_designation SET status = 'CONSUMED',"
-                + " consumed_registration_id = "
-                + registration
-                + ", consumed_at = now() WHERE id = "
-                + designation);
+        var approvalWithoutConsume =
+            catchThrowableOfType(
+                SQLException.class,
+                () -> execute(operator, approvalColumns.formatted(office, approver)));
+        assertThat(approvalWithoutConsume.getSQLState()).isEqualTo("23514");
+        assertThat(
+                read(migrator, "SELECT count(*) FROM public.office_registration_onsite_approval"))
+            .isEqualTo("0");
+        operator.setAutoCommit(false);
+        try {
+          execute(operator, approvalColumns.formatted(office, approver));
+          execute(
+              operator,
+              "UPDATE public.office_onsite_designation SET status = 'CONSUMED',"
+                  + " consumed_registration_id = "
+                  + registration
+                  + ", consumed_at = now() WHERE id = "
+                  + designation);
+          operator.commit();
+        } finally {
+          operator.setAutoCommit(true);
+        }
         denied(operator, "UPDATE public.office_registration_onsite_approval SET memo = 'x'");
         denied(operator, "DELETE FROM public.office_registration_onsite_approval");
         denied(operator, "TRUNCATE TABLE public.office_registration_onsite_approval");
