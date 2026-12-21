@@ -192,7 +192,7 @@ public class ImportRowNormalizer {
     if (SENSITIVE_CHECKED.contains(field)
         && (SensitiveDataDetector.detect(raw)
             || (plainRaw != null
-                && !SensitiveDataDetector.isPhoneLike(raw)
+                && !SensitiveDataDetector.isKoreanMobileOrVoipNumber(raw)
                 && SensitiveDataDetector.detect(plainRaw)))) {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, "민감 번호가 감지됐습니다."));
       return raw;

@@ -103,7 +103,7 @@ final class CellValues {
     private final Map<String, Template> templates = new HashMap<>();
 
     String zeroPadded(double value, String formatString) {
-      if (!paddable(value, formatString)) {
+      if (!paddable(value, formatString) || formatString.length() > MAX_FORMAT_LENGTH) {
         return null;
       }
       Template template = templates.get(formatString);

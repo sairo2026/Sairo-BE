@@ -8,14 +8,15 @@ public final class SensitiveDataDetector {
   private static final Pattern RESIDENT_NUMBER =
       Pattern.compile("(?<!\\d)\\d{6}[- ]?[1-8]\\d{6}(?!\\d)");
   private static final Pattern DIGIT_RUN = Pattern.compile("(?<!\\d)\\d(?:[\\d-]{7,22})\\d(?!\\d)");
+  private static final Pattern MOBILE_OR_VOIP = Pattern.compile("^(?:01[016789]|070)\\d{8}$");
   private static final Pattern PHONE_LIKE = Pattern.compile("^0\\d{1,2}-?\\d{3,4}-?\\d{4}$");
   private static final int ACCOUNT_MIN_DIGITS = 10;
   private static final int ACCOUNT_MAX_DIGITS = 16;
 
   private SensitiveDataDetector() {}
 
-  public static boolean isPhoneLike(String text) {
-    return text != null && PHONE_LIKE.matcher(text.strip()).matches();
+  public static boolean isKoreanMobileOrVoipNumber(String text) {
+    return text != null && MOBILE_OR_VOIP.matcher(text.strip().replace("-", "")).matches();
   }
 
   public static boolean detectIdentityNumber(String text) {

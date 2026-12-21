@@ -330,4 +330,52 @@ class ImportPhonePaddingScopeTest {
 
     assertThat(normalized.hasError()).isFalse();
   }
+
+  private NormalizedRow phoneCell(double value, String format) {
+    byte[] content =
+        xlsx(
+            sheets("S", List.of(row("이름", "연락처"), row("홍길동", new FormattedNumber(value, format)))));
+    ImportLoadedData data =
+        loaded(
+            content,
+            "a.xlsx",
+            item("이름", ImportTargetFields.CUSTOMER_NAME),
+            item("연락처", ImportTargetFields.CUSTOMER_PHONE));
+    ParsedRow parsed = data.sheet().rows().get(0);
+    return normalizer.normalize(
+        ImportTargetType.CUSTOMER,
+        data.rawByField(parsed),
+        data.columnByField(),
+        null,
+        data.phoneCells(parsed, Map.of()));
+  }
+
+  private static boolean sensitive(NormalizedRow row) {
+    return row.warnings().stream().anyMatch(w -> w.code().equals("SENSITIVE_DATA_DETECTED"));
+  }
+
+  @Test
+  void 원본_10자리는_한국_휴대_인터넷전화_접두_11자리로_채워질_때만_일반_값_검사를_생략한다() {
+    String eleven = "0".repeat(11);
+    String dashed = "000-0000-0000";
+
+    for (double allowed :
+        new double[] {
+          1012345678d, 1112345678d, 1612345678d, 1712345678d, 1812345678d, 1912345678d, 7012345678d
+        }) {
+      assertThat(sensitive(phoneCell(allowed, eleven))).as("" + allowed).isFalse();
+      assertThat(phoneCell(allowed, eleven).hasError()).as("" + allowed).isFalse();
+      assertThat(sensitive(phoneCell(allowed, dashed))).as("dashed " + allowed).isFalse();
+    }
+    for (double denied :
+        new double[] {
+          9912345678d, 9012345678d, 5012345678d, 3012345678d, 1212345678d, 2012345678d
+        }) {
+      assertThat(sensitive(phoneCell(denied, eleven))).as("" + denied).isTrue();
+    }
+    for (double denied : new double[] {123456789012d, 9001011234567d, 1234567890123456d}) {
+      assertThat(sensitive(phoneCell(denied, eleven))).as("" + denied).isTrue();
+      assertThat(sensitive(phoneCell(denied, "0".repeat(20)))).as("" + denied).isTrue();
+    }
+  }
 }
