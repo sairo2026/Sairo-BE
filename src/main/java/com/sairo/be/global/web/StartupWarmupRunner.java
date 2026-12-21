@@ -104,6 +104,31 @@ public class StartupWarmupRunner implements ApplicationRunner {
               "POST",
               "/api/properties/count",
               "{\"criteria\":{\"keyword\":\"예열\"},\"limit\":1000}"),
+          new Call("GET", "/api/home?todayVisitLimit=20", null),
+          new Call("GET", "/api/notifications?unreadOnly=true&page=0&size=25", null),
+          new Call("GET", "/api/tasks?page=0&size=25", null),
+          new Call(
+              "POST",
+              "/api/customers/slice",
+              "{\"criteria\":{\"keyword\":\"예열 9999\"},\"page\":0,\"size\":25}"),
+          new Call("POST", "/api/customers/count", "{\"criteria\":{\"keyword\":\"예열\"}}"),
+          new Call(
+              "POST",
+              "/api/customers/count",
+              "{\"criteria\":{\"keyword\":\"예열\",\"role\":\"OTHER\"}}"),
+          new Call(
+              "POST",
+              "/api/customers/count",
+              "{\"criteria\":{\"keyword\":\"예열\",\"role\":\"OTHER\"},\"limit\":10000}"),
+          new Call(
+              "POST",
+              "/api/properties/slice",
+              "{\"criteria\":{\"keyword\":\"-9999\"},\"page\":0,\"size\":25}"),
+          new Call("POST", "/api/properties/count", "{\"criteria\":{\"keyword\":\"-9999\"}}"),
+          new Call(
+              "POST",
+              "/api/properties/count",
+              "{\"criteria\":{\"keyword\":\"예열\"},\"limit\":10000}"),
           new Call("POST", "/api/customers", "{}"),
           new Call("PATCH", "/api/customers/0", "{\"memo\":\"예열\"}"));
 

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.sairo.be.TestcontainersConfiguration;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.List;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -48,7 +49,7 @@ class StartupWarmupIntegrationTest {
     assertThat(result.lastStatuses())
         .as("경로별 마지막 상태 %s", StartupWarmupRunner.CALLS)
         .containsExactlyElementsOf(
-            List.of(200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 400, 404));
+            Stream.concat(Stream.generate(() -> 200).limit(23), Stream.of(400, 404)).toList());
     assertThat(result.healthWhileWarming()).as("예열 중 집계 health는 준비 전이라 트래픽을 받지 않는다").isEqualTo(503);
     assertThat(result.readinessWhileWarming()).isEqualTo(503);
     assertThat(

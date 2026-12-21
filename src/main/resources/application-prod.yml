@@ -3,6 +3,9 @@ spring:
     url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME}?sslmode=${DB_SSL_MODE:require}&logServerErrorDetail=false
     username: ${DB_APP_USERNAME}
     password: ${DB_APP_PASSWORD}
+    hikari:
+      # 유휴 연결을 2분마다 확인해 오래 쉰 뒤 첫 요청이 죽은 연결을 만나 재연결을 떠안지 않게 한다.
+      keepalive-time: ${SAIRO_DB_KEEPALIVE_TIME:120000}
 
   jpa:
     properties:

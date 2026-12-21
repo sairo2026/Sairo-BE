@@ -64,4 +64,31 @@ class StartupWarmupRunnerTest {
     assertThat(runner.lastResult().ok()).isZero();
     verify(sessions).deleteById(anyString());
   }
+
+  @Test
+  void 예열_호출은_읽기와_검증_실패_쓰기만_담고_대표_업무_경로를_빠짐없이_덮는다() {
+    var paths = StartupWarmupRunner.CALLS.stream().map(StartupWarmupRunner.Call::path).toList();
+    assertThat(paths)
+        .contains(
+            "/api/home?todayVisitLimit=20",
+            "/api/notifications?unreadOnly=true&page=0&size=25",
+            "/api/visit-coordinations",
+            "/api/customers/count",
+            "/api/properties/count",
+            "/api/properties/slice");
+    for (var call : StartupWarmupRunner.CALLS) {
+      boolean read = call.method().equals("GET") || call.path().matches(".*/(slice|count)$");
+      boolean rejectedWrite =
+          (call.method().equals("POST") && call.path().equals("/api/customers"))
+              || (call.method().equals("PATCH") && call.path().equals("/api/customers/0"));
+      assertThat(read || rejectedWrite).as("%s %s", call.method(), call.path()).isTrue();
+      if (call.body() != null) {
+        assertThatCode(
+                () ->
+                    tools.jackson.databind.json.JsonMapper.builder().build().readTree(call.body()))
+            .doesNotThrowAnyException();
+      }
+    }
+    assertThat(StartupWarmupRunner.CALLS.getLast().method()).isEqualTo("PATCH");
+  }
 }
