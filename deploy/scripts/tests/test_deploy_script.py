@@ -3448,6 +3448,140 @@ class DeployScriptTests(unittest.TestCase):
         self.assertNotIn(" down;", self.upstream_conf().read_text(encoding="utf-8"))
         self.assertTrue(self.route_conf().exists())
 
+    def test_split_runtime_env_defaults_keep_the_current_heap_and_pool(self):
+        self.prepare_split_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        member = self.env_lines("app.env")
+        operator = self.env_lines("ops.env")
+        self.assertEqual(
+            [line for line in member if line.startswith(("JAVA_TOOL_OPTIONS=", "SPRING_DATASOURCE_HIKARI"))],
+            [
+                "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=10",
+                "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=5",
+                "JAVA_TOOL_OPTIONS=-Xmx640m -XX:+ExitOnOutOfMemoryError",
+            ],
+        )
+        self.assertEqual(
+            [line for line in operator if line.startswith(("JAVA_TOOL_OPTIONS=", "SPRING_DATASOURCE_HIKARI"))],
+            [
+                "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=5",
+                "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=1",
+                "JAVA_TOOL_OPTIONS=-Xmx384m -XX:+ExitOnOutOfMemoryError",
+            ],
+        )
+
+    def test_split_runtime_env_follows_the_heap_and_pool_environment_values(self):
+        self.prepare_split_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split()
+
+        result = self.run_deploy(
+            extra_env={
+                "MEMBER_HEAP_MB": "1280",
+                "OPERATOR_HEAP_MB": "512",
+                "MEMBER_DB_POOL_MAX": "16",
+                "MEMBER_DB_POOL_MIN_IDLE": "5",
+                "OPERATOR_DB_POOL_MAX": "8",
+                "OPERATOR_DB_POOL_MIN_IDLE": "0",
+            }
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        member = self.env_lines("app.env")
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx1280m -XX:+ExitOnOutOfMemoryError", member)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=16", member)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=5", member)
+        operator = self.env_lines("ops.env")
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx512m -XX:+ExitOnOutOfMemoryError", operator)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=8", operator)
+        self.assertIn("SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=0", operator)
+
+    def test_split_runtime_env_accepts_the_widened_heap_limits(self):
+        self.prepare_split_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split()
+
+        result = self.run_deploy(
+            extra_env={
+                "MEMBER_HEAP_MB": "3072",
+                "OPERATOR_HEAP_MB": "1024",
+                "MEMBER_DB_POOL_MAX": "40",
+                "MEMBER_DB_POOL_MIN_IDLE": "40",
+                "OPERATOR_DB_POOL_MAX": "20",
+                "OPERATOR_DB_POOL_MIN_IDLE": "20",
+            }
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx3072m -XX:+ExitOnOutOfMemoryError", self.env_lines("app.env"))
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx1024m -XX:+ExitOnOutOfMemoryError", self.env_lines("ops.env"))
+
+    def test_split_runtime_env_rejects_out_of_range_heap_and_pool_values(self):
+        heap_message = "MEMBER_HEAP_MB 256-3072 and OPERATOR_HEAP_MB 192-1024"
+        pool_message = "MEMBER_DB_POOL_MAX must be 4-40"
+        cases = [
+            ({"MEMBER_HEAP_MB": "3073"}, heap_message),
+            ({"MEMBER_HEAP_MB": "255"}, heap_message),
+            ({"OPERATOR_HEAP_MB": "1025"}, heap_message),
+            ({"OPERATOR_HEAP_MB": "191"}, heap_message),
+            ({"MEMBER_HEAP_MB": "abc"}, heap_message),
+            ({"MEMBER_DB_POOL_MAX": "3"}, pool_message),
+            ({"MEMBER_DB_POOL_MAX": "41"}, pool_message),
+            ({"MEMBER_DB_POOL_MAX": "10x"}, pool_message),
+            ({"MEMBER_DB_POOL_MAX": "010"}, pool_message),
+            ({"MEMBER_DB_POOL_MAX": "99999999999999999999"}, pool_message),
+            ({"MEMBER_DB_POOL_MIN_IDLE": "0"}, pool_message),
+            ({"MEMBER_DB_POOL_MAX": "8", "MEMBER_DB_POOL_MIN_IDLE": "9"}, pool_message),
+            ({"MEMBER_DB_POOL_MIN_IDLE": "11"}, pool_message),
+            ({"OPERATOR_DB_POOL_MAX": "1"}, pool_message),
+            ({"OPERATOR_DB_POOL_MAX": "21"}, pool_message),
+            ({"OPERATOR_DB_POOL_MIN_IDLE": "6"}, pool_message),
+            ({"OPERATOR_DB_POOL_MIN_IDLE": "-1"}, pool_message),
+        ]
+        for extra_env, message in cases:
+            with self.subTest(extra_env=extra_env):
+                self.reset_run_state()
+                self.prepare_split_nginx(port="8080")
+                self.set_healthy(NEW_TAG, OLD_TAG)
+                self.mark_verified()
+                self.enable_split()
+
+                result = self.run_deploy(extra_env=extra_env)
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(self.docker_log(), "")
+                self.assertFalse((self.deploy_dir / "env" / "ops.env").exists())
+
+    def test_split_overlap_threshold_follows_the_member_heap(self):
+        self.prepare_split_nginx(port="8080", memory_mb=1500)
+        self.set_healthy(NEW_TAG)
+        self.enable_split()
+
+        result = self.run_deploy(extra_env={"MEMBER_HEAP_MB": "1280"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("1500MB available, 1940MB needed", result.stdout)
+
+    def test_split_overlap_threshold_keeps_the_configured_value_at_the_default_heap(self):
+        self.prepare_split_nginx(port="8080", memory_mb=1300)
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("deploy mode: blue/green (1300MB available)", result.stdout)
+
     def test_turning_split_off_returns_every_route_to_the_legacy_runtime(self):
         self.prepare_split_nginx(port="8080")
         self.set_healthy(NEW_TAG, OLD_TAG)
@@ -3657,7 +3791,7 @@ def compose_available():
 
 @unittest.skipUnless(compose_available(), "docker with the compose plugin is required")
 class ApiSlotComposeTests(unittest.TestCase):
-    def rendered(self, *options, env_files=None):
+    def rendered(self, *options, env_files=None, extra_env=None):
         tmp = Path(tempfile.mkdtemp(prefix="slot-compose-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         shutil.copy(COMPOSE_FILE, tmp / "docker-compose.prod.yml")
@@ -3665,7 +3799,9 @@ class ApiSlotComposeTests(unittest.TestCase):
         for name, text in {"app.env": "", "migrate.env": "", **(env_files or {})}.items():
             (tmp / "env" / name).write_text(text, encoding="utf-8")
         env = dict(os.environ)
+        env.pop("SAIRO_OPS_MEM_LIMIT", None)
         env.update({"ECR_REPOSITORY_URI": "example.invalid/sairo-be", "IMAGE_TAG": NEW_TAG})
+        env.update(extra_env or {})
         result = subprocess.run(
             [
                 "docker", "compose",
@@ -3743,6 +3879,15 @@ class ApiSlotComposeTests(unittest.TestCase):
         self.assertTrue(ops.get("mem_limit"))
         for name in ("api", "api-alt"):
             self.assertEqual(services[name]["environment"]["SAIRO_DB_RUNTIME_MODE"], "MEMBER")
+
+    def test_operator_memory_limit_defaults_to_900m_and_follows_the_deploy_value(self):
+        default = self.rendered("--profile", "db-split")["api-ops"]
+        self.assertEqual(int(default["mem_limit"]), 900 * 1024 * 1024)
+
+        sized = self.rendered(
+            "--profile", "db-split", extra_env={"SAIRO_OPS_MEM_LIMIT": "1540m"}
+        )["api-ops"]
+        self.assertEqual(int(sized["mem_limit"]), 1540 * 1024 * 1024)
 
     def test_compose_renders_without_an_operator_env_file(self):
         services = self.rendered("--profile", "db-split")

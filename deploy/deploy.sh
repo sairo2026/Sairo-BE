@@ -108,12 +108,33 @@ LEGACY_ENV_FILE="${ENV_DIR}/legacy.env"
 SPLIT_OVERLAP_MIN_AVAILABLE_MB="${SPLIT_OVERLAP_MIN_AVAILABLE_MB:-1300}"
 MEMBER_HEAP_MB="${MEMBER_HEAP_MB:-640}"
 OPERATOR_HEAP_MB="${OPERATOR_HEAP_MB:-384}"
+MEMBER_DB_POOL_MAX="${MEMBER_DB_POOL_MAX:-10}"
+MEMBER_DB_POOL_MIN_IDLE="${MEMBER_DB_POOL_MIN_IDLE:-5}"
+OPERATOR_DB_POOL_MAX="${OPERATOR_DB_POOL_MAX:-5}"
+OPERATOR_DB_POOL_MIN_IDLE="${OPERATOR_DB_POOL_MIN_IDLE:-1}"
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 if [[ ! "${SPLIT_OVERLAP_MIN_AVAILABLE_MB}" =~ ^[0-9]+$ ]] \
-  || [[ ! "${MEMBER_HEAP_MB}" =~ ^[0-9]+$ ]] || [ "${MEMBER_HEAP_MB}" -lt 256 ] || [ "${MEMBER_HEAP_MB}" -gt 1536 ] \
-  || [[ ! "${OPERATOR_HEAP_MB}" =~ ^[0-9]+$ ]] || [ "${OPERATOR_HEAP_MB}" -lt 192 ] || [ "${OPERATOR_HEAP_MB}" -gt 640 ]; then
-  echo "[deploy] SPLIT_OVERLAP_MIN_AVAILABLE_MB must be a non-negative integer, MEMBER_HEAP_MB 256-1536 and OPERATOR_HEAP_MB 192-640" >&2
+  || [[ ! "${MEMBER_HEAP_MB}" =~ ^[0-9]+$ ]] || [ "${MEMBER_HEAP_MB}" -lt 256 ] || [ "${MEMBER_HEAP_MB}" -gt 3072 ] \
+  || [[ ! "${OPERATOR_HEAP_MB}" =~ ^[0-9]+$ ]] || [ "${OPERATOR_HEAP_MB}" -lt 192 ] || [ "${OPERATOR_HEAP_MB}" -gt 1024 ]; then
+  echo "[deploy] SPLIT_OVERLAP_MIN_AVAILABLE_MB must be a non-negative integer, MEMBER_HEAP_MB 256-3072 and OPERATOR_HEAP_MB 192-1024" >&2
   exit 1
+fi
+pool_number='^(0|[1-9][0-9]{0,3})$'
+if [[ ! "${MEMBER_DB_POOL_MAX}" =~ ${pool_number} ]] || [ "${MEMBER_DB_POOL_MAX}" -lt 4 ] || [ "${MEMBER_DB_POOL_MAX}" -gt 40 ] \
+  || [[ ! "${MEMBER_DB_POOL_MIN_IDLE}" =~ ${pool_number} ]] || [ "${MEMBER_DB_POOL_MIN_IDLE}" -lt 1 ] || [ "${MEMBER_DB_POOL_MIN_IDLE}" -gt "${MEMBER_DB_POOL_MAX}" ] \
+  || [[ ! "${OPERATOR_DB_POOL_MAX}" =~ ${pool_number} ]] || [ "${OPERATOR_DB_POOL_MAX}" -lt 2 ] || [ "${OPERATOR_DB_POOL_MAX}" -gt 20 ] \
+  || [[ ! "${OPERATOR_DB_POOL_MIN_IDLE}" =~ ${pool_number} ]] || [ "${OPERATOR_DB_POOL_MIN_IDLE}" -gt "${OPERATOR_DB_POOL_MAX}" ]; then
+  echo "[deploy] MEMBER_DB_POOL_MAX must be 4-40, MEMBER_DB_POOL_MIN_IDLE 1-MEMBER_DB_POOL_MAX, OPERATOR_DB_POOL_MAX 2-20 and OPERATOR_DB_POOL_MIN_IDLE 0-OPERATOR_DB_POOL_MAX" >&2
+  exit 1
+fi
+OPS_MEM_LIMIT_MB=$((OPERATOR_HEAP_MB + 516))
+if [ "${OPS_MEM_LIMIT_MB}" -lt 900 ]; then
+  OPS_MEM_LIMIT_MB=900
+fi
+export SAIRO_OPS_MEM_LIMIT="${OPS_MEM_LIMIT_MB}m"
+MEMBER_OVERLAP_FLOOR_MB=$((MEMBER_HEAP_MB + 660))
+if [ "${SPLIT_OVERLAP_MIN_AVAILABLE_MB}" -lt "${MEMBER_OVERLAP_FLOOR_MB}" ]; then
+  SPLIT_OVERLAP_MIN_AVAILABLE_MB="${MEMBER_OVERLAP_FLOOR_MB}"
 fi
 
 mkdir -p "${ENV_DIR}"
@@ -780,8 +801,8 @@ write_runtime_env() {
 }
 
 if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
-  write_runtime_env "${ENV_FILE}.next" MEMBER "${DB_MEMBER_USERNAME}" "${DB_MEMBER_PASSWORD}" "${MEMBER_HEAP_MB}" 10 5
-  write_runtime_env "${OPS_ENV_FILE}.next" OPERATOR "${DB_OPERATOR_USERNAME}" "${DB_OPERATOR_PASSWORD}" "${OPERATOR_HEAP_MB}" 5 1
+  write_runtime_env "${ENV_FILE}.next" MEMBER "${DB_MEMBER_USERNAME}" "${DB_MEMBER_PASSWORD}" "${MEMBER_HEAP_MB}" "${MEMBER_DB_POOL_MAX}" "${MEMBER_DB_POOL_MIN_IDLE}"
+  write_runtime_env "${OPS_ENV_FILE}.next" OPERATOR "${DB_OPERATOR_USERNAME}" "${DB_OPERATOR_PASSWORD}" "${OPERATOR_HEAP_MB}" "${OPERATOR_DB_POOL_MAX}" "${OPERATOR_DB_POOL_MIN_IDLE}"
 fi
 
 umask 077
