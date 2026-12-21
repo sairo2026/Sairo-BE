@@ -10,7 +10,10 @@ import com.sairo.be.support.SpreadsheetFixtures.FormattedNumber;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.IntStream;
 import org.apache.poi.hssf.usermodel.HSSFWorkbook;
 import org.apache.poi.ss.usermodel.CellStyle;
@@ -220,5 +223,46 @@ class SpreadsheetNumberFormatTest {
     assertThat(CellValues.zeroPadded(5, "0000\"원\"")).isNull();
     assertThat(CellValues.zeroPadded(5, "0000\"-")).isNull();
     assertThat(CellValues.zeroPadded(12345, "000-000")).isEqualTo("012-345");
+  }
+
+  @Test
+  void 채운_결과가_24자를_넘는_서식은_채움_없이_저장된_값으로_읽는다() {
+    String twentyFour = "0".repeat(24);
+    String twentyFive = "0".repeat(25);
+
+    assertThat(CellValues.zeroPadded(12345, twentyFour)).isEqualTo("0".repeat(19) + "12345");
+    assertThat(CellValues.zeroPadded(12345, twentyFive)).isNull();
+    assertThat(CellValues.zeroPadded(12345, "0".repeat(20) + "-0000")).isNull();
+
+    byte[] content =
+        xlsx(sheets("S", List.of(row("값"), row(new FormattedNumber(12345, twentyFive)))));
+    ParsedRow parsed = firstRow(content, "a.xlsx");
+    assertThat(parsed.cells()).containsExactly("12345");
+    assertThat(parsed.paddedCells()).isEmpty();
+    assertThat(
+            readPhone(
+                xls(sheets("S", List.of(row("값"), row(new FormattedNumber(12345, twentyFive))))),
+                "a.xls"))
+        .containsExactly("12345");
+  }
+
+  @Test
+  void 채움_셀이_많아도_보유_문자_수_상한_검사는_일반_문자열_기준이라_Y2와_같다() {
+    SheetAccumulator accumulator = new SheetAccumulator("S", true);
+    int columns = 95;
+    accumulator.addRow(1, Collections.nCopies(columns, "열"));
+    Map<Integer, String> padded = new HashMap<>();
+    for (int column = 0; column < columns; column++) {
+      padded.put(column, "0".repeat(15) + "12345");
+    }
+    for (int rowNumber = 2; rowNumber <= 9_001; rowNumber++) {
+      accumulator.addRow(rowNumber, Collections.nCopies(columns, "12345"), padded);
+    }
+
+    ParsedSheet sheet = accumulator.finish();
+
+    assertThat(sheet.rows()).hasSize(9_000);
+    assertThat(sheet.rows().get(8_999).phoneCell(94)).isEqualTo("00000000000000012345");
+    assertThat(sheet.rows().get(8_999).cell(94)).isEqualTo("12345");
   }
 }

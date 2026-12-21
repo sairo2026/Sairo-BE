@@ -7,6 +7,8 @@ import org.apache.poi.ss.usermodel.DateUtil;
 
 final class CellValues {
 
+  static final int MAX_PADDED_LENGTH = 24;
+
   private CellValues() {}
 
   static String plain(double value) {
@@ -61,7 +63,7 @@ final class CellValues {
       char current = template.charAt(index);
       result.append(current == '0' ? padded.charAt(next++) : current);
     }
-    return result.toString();
+    return result.length() > MAX_PADDED_LENGTH ? null : result.toString();
   }
 
   private static boolean isSeparator(char value) {

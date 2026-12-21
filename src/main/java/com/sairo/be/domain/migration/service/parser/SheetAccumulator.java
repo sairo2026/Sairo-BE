@@ -64,9 +64,6 @@ final class SheetAccumulator {
         retainedCharacters += value == null ? 0 : value.length();
       }
       Map<Integer, String> padded = cleanPadded(rawPadded, trimmed.size());
-      for (String value : padded.values()) {
-        retainedCharacters += value.length();
-      }
       if (retainedCharacters > SpreadsheetParser.MAX_RETAINED_CHARACTERS) {
         throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
       }
@@ -119,7 +116,7 @@ final class SheetAccumulator {
     rawPadded.forEach(
         (column, value) -> {
           String cleaned = column < width ? clean(value) : null;
-          if (cleaned != null && cleaned.length() <= SpreadsheetParser.MAX_CELL_CHARACTERS) {
+          if (cleaned != null) {
             result.put(column, cleaned);
           }
         });
