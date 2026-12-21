@@ -16,10 +16,16 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsIntegrationTestBase;
 import com.sairo.be.support.fixture.AppUserBuilder;
 import jakarta.servlet.http.Cookie;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessException;
@@ -91,7 +97,9 @@ class OfficeOnsiteApprovalIntegrationTest extends OpsIntegrationTestBase {
     Map<String, Object> row = registrationRow(registrationId);
     return post(
         "/api/ops/office-onsite-designations",
-        "{\"registrationAuthority\":\""
+        "{\"registrationId\":"
+            + registrationId
+            + ",\"registrationAuthority\":\""
             + row.get("registration_authority")
             + "\",\"realEstateLicenseNumber\":\""
             + row.get("real_estate_license_number")
@@ -174,6 +182,86 @@ class OfficeOnsiteApprovalIntegrationTest extends OpsIntegrationTestBase {
         cookie);
   }
 
+  private static String sqlState(Runnable action) {
+    try {
+      action.run();
+    } catch (DataAccessException e) {
+      Throwable cause = e;
+      while (cause != null) {
+        if (cause instanceof SQLException sql) {
+          return sql.getSQLState();
+        }
+        cause = cause.getCause();
+      }
+    }
+    return null;
+  }
+
+  private <T> T whileHolding(String lockSql, String changeSql, long holdMillis, Callable<T> blocked)
+      throws Exception {
+    var pool = Executors.newSingleThreadExecutor();
+    try (Connection holder = jdbcTemplate.getDataSource().getConnection()) {
+      holder.setAutoCommit(false);
+      try (Statement statement = holder.createStatement()) {
+        statement.execute(lockSql);
+      }
+      Future<T> future = pool.submit(blocked);
+      awaitLockWaiter();
+      if (holdMillis > 0) {
+        Thread.sleep(holdMillis);
+      }
+      if (changeSql != null) {
+        try (Statement statement = holder.createStatement()) {
+          statement.execute(changeSql);
+        }
+      }
+      holder.commit();
+      return future.get(30, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  private void awaitLockWaiter() throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+    while (System.nanoTime() < deadline) {
+      if (count(
+              "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                  + " AND wait_event_type = 'Lock'")
+          > 0) {
+        return;
+      }
+      Thread.sleep(50);
+    }
+    throw new AssertionError("다른 트랜잭션의 잠금을 기다리는 요청이 시작되지 않았습니다.");
+  }
+
+  private void setDesignationColumn(long designationId, String assignment) {
+    jdbcTemplate.execute("ALTER TABLE office_onsite_designation DISABLE TRIGGER USER");
+    try {
+      jdbcTemplate.update(
+          "UPDATE office_onsite_designation SET " + assignment + " WHERE id = ?", designationId);
+    } finally {
+      jdbcTemplate.execute("ALTER TABLE office_onsite_designation ENABLE TRIGGER USER");
+    }
+  }
+
+  private long registrationWithSameTarget(long sourceId, long applicantId) {
+    return jdbcTemplate.queryForObject(
+        "INSERT INTO office_registration (applicant_user_id, status, entity_type,"
+            + " registration_authority, real_estate_license_number,"
+            + " business_registration_number, requested_office_name,"
+            + " requested_representative_name, requested_representative_phone,"
+            + " requested_address, applicant_registration_relation) SELECT ?, 'DRAFT', entity_type,"
+            + " registration_authority, real_estate_license_number, business_registration_number,"
+            + " requested_office_name, requested_representative_name,"
+            + " requested_representative_phone, requested_address,"
+            + " applicant_registration_relation FROM office_registration WHERE id = ? RETURNING id",
+        Long.class,
+        applicantId,
+        sourceId);
+  }
+
   private long count(String sql, Object... args) {
     return jdbcTemplate.queryForObject(sql, Long.class, args);
   }
@@ -204,21 +292,28 @@ class OfficeOnsiteApprovalIntegrationTest extends OpsIntegrationTestBase {
   void 일반_회원_세션으로는_현장_승인을_호출할_수_없고_아무것도_만들지_않는다() throws Exception {
     AppUser user = applicant();
     long id = registration(user.getId(), "DRAFT");
-    Cookie member =
-        sessions.cookie(
-            sessions.createMemberSession(
-                new StaffPrincipal(user.getId(), null, null, user.getName(), null),
-                Instant.now(),
-                Instant.now()));
+    String memberSessionId =
+        sessions.createMemberSession(
+            new StaffPrincipal(user.getId(), null, null, user.getName(), null),
+            Instant.now(),
+            Instant.now());
+    Cookie member = sessions.cookie(memberSessionId);
+    Cookie memberUnderOpsName = opsCookie(memberSessionId);
+    List<String> urls =
+        List.of(
+            "/api/ops/office-registrations/" + id + "/approve-onsite",
+            "/api/ops/office-registrations/" + id + "/onsite-check",
+            "/api/ops/office-onsite-designations",
+            "/api/ops/office-onsite-designations/1/approve",
+            "/api/ops/office-onsite-designations/1/revoke");
 
-    post("/api/ops/office-registrations/" + id + "/approve-onsite", approveBody(1), member)
-        .andExpect(status().is4xxClientError());
-    post("/api/ops/office-registrations/" + id + "/onsite-check", readyBody(), member)
-        .andExpect(status().is4xxClientError());
-    post("/api/ops/office-onsite-designations", "{}", member)
-        .andExpect(status().is4xxClientError());
+    for (String url : urls) {
+      assertError(post(url, approveBody(1), member), ErrorCode.UNAUTHENTICATED);
+      assertError(post(url, approveBody(1), memberUnderOpsName), ErrorCode.FORBIDDEN);
+    }
 
     assertThat(count("SELECT count(*) FROM office")).isZero();
+    assertThat(count("SELECT count(*) FROM office_onsite_designation")).isZero();
     assertThat(registrationRow(id)).containsEntry("status", "DRAFT");
   }
 
@@ -463,8 +558,72 @@ class OfficeOnsiteApprovalIntegrationTest extends OpsIntegrationTestBase {
     jdbcTemplate.update(
         "INSERT INTO office (name, entity_type, registration_authority,"
             + " real_estate_license_number, business_registration_number, representative_name,"
-            + " representative_phone, address) VALUES ('기존', 'INDIVIDUAL', '서울특별시 종로구', 'DB-1',"
-            + " '9999999991', '김', '02', '서울')");
+            + " representative_phone, address) SELECT '기존', 'INDIVIDUAL', registration_authority,"
+            + " real_estate_license_number, business_registration_number, '김', '02', '서울' FROM"
+            + " office_registration WHERE id = ?",
+        id);
+    long officeId = count("SELECT id FROM office");
+    jdbcTemplate.update(
+        "UPDATE office_registration SET status = 'APPROVED', reviewed_at = now(),"
+            + " resulting_office_id = ? WHERE id = ?",
+        officeId,
+        id);
+    String insert =
+        "INSERT INTO office_registration_onsite_approval (registration_id, check_id,"
+            + " designation_id, office_id, recorded_by_operator_id, approved_by_operator_id,"
+            + " approved_at, basis, result, license_number_verified, business_status_verified,"
+            + " representative_authority_verified, identity_verified, official_source_note)"
+            + " VALUES (?, ?, ?, ?, ?, ?, now(), 'ONSITE_VISIT', 'APPROVED', true, true, true,"
+            + " true, '근거')";
+
+    assertThat(
+            sqlState(
+                () ->
+                    jdbcTemplate.update(
+                        insert, id, checkId, designation, officeId, recorder.id(), recorder.id())))
+        .isEqualTo("23514");
+    assertThat(
+            sqlState(
+                () ->
+                    jdbcTemplate.update(
+                        insert,
+                        otherId,
+                        checkId,
+                        designation,
+                        officeId,
+                        recorder.id(),
+                        approver.id())))
+        .isEqualTo("23514");
+    assertThat(
+            sqlState(
+                () ->
+                    jdbcTemplate.update(
+                        insert, id, checkId, designation, officeId, approver.id(), recorder.id())))
+        .isEqualTo("23503");
+    assertThat(count("SELECT count(*) FROM office_registration_onsite_approval")).isZero();
+  }
+
+  @Test
+  void 데이터베이스는_READY가_아닌_기록과_승인_행_없는_소진을_거부한다() throws Exception {
+    long id = registration(applicant().getId(), "DRAFT");
+    long designation = designate(id);
+    String hold =
+        post(
+                "/api/ops/office-registrations/" + id + "/onsite-check",
+                checkBody("HOLD", "NOT_REFLECTED", "UNKNOWN", false, null, null),
+                recorderSession)
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    long holdId = Long.parseLong(hold.replaceAll("(?s).*\"checkId\":(\\d+).*", "$1"));
+    jdbcTemplate.update(
+        "INSERT INTO office (name, entity_type, registration_authority,"
+            + " real_estate_license_number, business_registration_number, representative_name,"
+            + " representative_phone, address) SELECT '기존', 'INDIVIDUAL', registration_authority,"
+            + " real_estate_license_number, business_registration_number, '김', '02', '서울' FROM"
+            + " office_registration WHERE id = ?",
+        id);
     long officeId = count("SELECT id FROM office");
     String insert =
         "INSERT INTO office_registration_onsite_approval (registration_id, check_id,"
@@ -474,21 +633,32 @@ class OfficeOnsiteApprovalIntegrationTest extends OpsIntegrationTestBase {
             + " VALUES (?, ?, ?, ?, ?, ?, now(), 'ONSITE_VISIT', 'APPROVED', true, true, true,"
             + " true, '근거')";
 
-    assertThatThrownBy(
-            () ->
-                jdbcTemplate.update(
-                    insert, id, checkId, designation, officeId, recorder.id(), recorder.id()))
-        .isInstanceOf(DataAccessException.class);
-    assertThatThrownBy(
-            () ->
-                jdbcTemplate.update(
-                    insert, otherId, checkId, designation, officeId, recorder.id(), approver.id()))
-        .isInstanceOf(DataAccessException.class);
-    assertThatThrownBy(
-            () ->
-                jdbcTemplate.update(
-                    insert, id, checkId, designation, officeId, approver.id(), recorder.id()))
-        .isInstanceOf(DataAccessException.class);
+    assertThat(
+            sqlState(
+                () ->
+                    jdbcTemplate.update(
+                        insert, id, holdId, designation, officeId, recorder.id(), approver.id())))
+        .isEqualTo("23514");
+    jdbcTemplate.update(
+        "UPDATE office_registration SET status = 'APPROVED', reviewed_at = now(),"
+            + " resulting_office_id = ? WHERE id = ?",
+        officeId,
+        id);
+    assertThat(
+            sqlState(
+                () ->
+                    jdbcTemplate.update(
+                        insert, id, holdId, designation, officeId, recorder.id(), approver.id())))
+        .isEqualTo("23514");
+    assertThat(
+            sqlState(
+                () ->
+                    jdbcTemplate.update(
+                        "UPDATE office_onsite_designation SET status = 'CONSUMED',"
+                            + " consumed_registration_id = ?, consumed_at = now() WHERE id = ?",
+                        id,
+                        designation)))
+        .isEqualTo("23514");
     assertThat(count("SELECT count(*) FROM office_registration_onsite_approval")).isZero();
   }
 
@@ -792,5 +962,215 @@ class OfficeOnsiteApprovalIntegrationTest extends OpsIntegrationTestBase {
                 "SELECT count(*) FROM ops_audit_log WHERE action_type ="
                     + " 'OFFICE_REGISTRATION_APPROVED'"))
         .isEqualTo(1L);
+  }
+
+  @Test
+  void 같은_지정_대상을_쓰는_별도_신청은_기록도_승인도_제안도_거부되고_소진은_한_번뿐이다() throws Exception {
+    long first = registration(applicant().getId(), "DRAFT");
+    long designation = designate(first);
+    long firstCheck = recordReady(first);
+    long second = registrationWithSameTarget(first, applicant().getId());
+    String secondCheck = "/api/ops/office-registrations/" + second + "/onsite-check";
+
+    assertError(proposeFor(second, approverSession), ErrorCode.INVALID_TRANSITION);
+    assertError(post(secondCheck, readyBody(), recorderSession), ErrorCode.FORBIDDEN);
+    assertError(approveOnsite(second, firstCheck, approverSession), ErrorCode.INVALID_TRANSITION);
+    mockMvc
+        .perform(get("/api/ops/office-registrations/" + second).cookie(recorderSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.onsiteDesignation").doesNotExist());
+
+    approveOnsite(first, firstCheck, approverSession).andExpect(status().isOk());
+
+    assertError(post(secondCheck, readyBody(), recorderSession), ErrorCode.FORBIDDEN);
+    assertThat(count("SELECT count(*) FROM office_registration_onsite_approval")).isEqualTo(1L);
+    assertThat(
+            count(
+                "SELECT count(*) FROM office_onsite_designation WHERE id = ? AND status ="
+                    + " 'CONSUMED' AND consumed_registration_id = ?",
+                designation,
+                first))
+        .isEqualTo(1L);
+    assertThat(registrationRow(second)).containsEntry("status", "DRAFT");
+  }
+
+  @Test
+  void 신청자_연락처_변경이_먼저_커밋되면_잠금을_기다린_승인은_무효가_되고_아무것도_남지_않는다() throws Exception {
+    AppUser user = applicant();
+    long id = registration(user.getId(), "DRAFT");
+    long designation = designate(id);
+    long checkId = recordReady(id);
+
+    ResultActions result =
+        whileHolding(
+            "SELECT id FROM app_user WHERE id = " + user.getId() + " FOR UPDATE",
+            "UPDATE app_user SET phone = '010-0000-"
+                + String.format("%04d", id)
+                + "' WHERE id = "
+                + user.getId(),
+            0,
+            () -> approveOnsite(id, checkId, approverSession));
+
+    assertError(result, ErrorCode.APPROVAL_INVALIDATED);
+    assertThat(registrationRow(id)).containsEntry("status", "DRAFT");
+    assertThat(count("SELECT count(*) FROM office")).isZero();
+    assertThat(count("SELECT count(*) FROM office_registration_onsite_approval")).isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_onsite_designation WHERE id = ?",
+                String.class,
+                designation))
+        .isEqualTo("APPROVED");
+  }
+
+  @Test
+  void 지정_잠금을_기다리는_동안_지정이_만료되면_승인은_거부되고_아무것도_남지_않는다() throws Exception {
+    long id = registration(applicant().getId(), "DRAFT");
+    long designation = designate(id);
+    long checkId = recordReady(id);
+    setDesignationColumn(designation, "expires_at = now() + interval '3 seconds'");
+
+    ResultActions result =
+        whileHolding(
+            "SELECT id FROM office_onsite_designation WHERE id = " + designation + " FOR UPDATE",
+            null,
+            3_500,
+            () -> approveOnsite(id, checkId, approverSession));
+
+    assertError(result, ErrorCode.FORBIDDEN);
+    assertThat(registrationRow(id)).containsEntry("status", "DRAFT");
+    assertThat(count("SELECT count(*) FROM office")).isZero();
+    assertThat(count("SELECT count(*) FROM office_registration_onsite_approval")).isZero();
+  }
+
+  @Test
+  void 지정_잠금을_기다리는_동안_72시간이_지나면_승인이_무효가_된다() throws Exception {
+    long id = registration(applicant().getId(), "DRAFT");
+    long designation = designate(id);
+    long checkId = recordReady(id);
+    jdbcTemplate.execute("ALTER TABLE office_registration_onsite_check DISABLE TRIGGER USER");
+    try {
+      jdbcTemplate.update(
+          "UPDATE office_registration_onsite_check SET recorded_at = now() - interval '71 hours"
+              + " 59 minutes 58 seconds' WHERE id = ?",
+          checkId);
+    } finally {
+      jdbcTemplate.execute("ALTER TABLE office_registration_onsite_check ENABLE TRIGGER USER");
+    }
+
+    ResultActions result =
+        whileHolding(
+            "SELECT id FROM office_onsite_designation WHERE id = " + designation + " FOR UPDATE",
+            null,
+            2_500,
+            () -> approveOnsite(id, checkId, approverSession));
+
+    assertError(result, ErrorCode.APPROVAL_INVALIDATED);
+    assertThat(registrationRow(id)).containsEntry("status", "DRAFT");
+    assertThat(count("SELECT count(*) FROM office")).isZero();
+  }
+
+  @Test
+  void 지정_잠금을_기다리는_동안_지정이_회수되면_기록은_거부되고_저장되지_않는다() throws Exception {
+    long id = registration(applicant().getId(), "DRAFT");
+    long designation = designate(id);
+
+    ResultActions result =
+        whileHolding(
+            "SELECT id FROM office_onsite_designation WHERE id = " + designation + " FOR UPDATE",
+            "UPDATE office_onsite_designation SET status = 'REVOKED', revoked_by_operator_id = "
+                + approver.id()
+                + ", revoked_at = now(), revoke_reason = '경합' WHERE id = "
+                + designation,
+            0,
+            () ->
+                post(
+                    "/api/ops/office-registrations/" + id + "/onsite-check",
+                    readyBody(),
+                    recorderSession));
+
+    assertError(result, ErrorCode.FORBIDDEN);
+    assertThat(count("SELECT count(*) FROM office_registration_onsite_check")).isZero();
+  }
+
+  @Test
+  void 지정_소진이_실패하면_사무소_소속_구독_이력_감사_승인_행까지_모두_되돌린다() throws Exception {
+    long id = registration(applicant().getId(), "DRAFT");
+    long designation = designate(id);
+    long checkId = recordReady(id);
+    jdbcTemplate.execute(
+        "CREATE FUNCTION zz_fail_consume() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE"
+            + " EXCEPTION 'injected'; END; $$");
+    jdbcTemplate.execute(
+        "CREATE TRIGGER zz_fail_consume BEFORE UPDATE ON office_onsite_designation FOR EACH ROW"
+            + " WHEN (NEW.status = 'CONSUMED') EXECUTE FUNCTION zz_fail_consume()");
+    try {
+      approveOnsite(id, checkId, approverSession).andExpect(status().isInternalServerError());
+    } finally {
+      jdbcTemplate.execute("DROP TRIGGER zz_fail_consume ON office_onsite_designation");
+      jdbcTemplate.execute("DROP FUNCTION zz_fail_consume()");
+    }
+
+    assertThat(registrationRow(id))
+        .containsEntry("status", "DRAFT")
+        .containsEntry("resulting_office_id", null);
+    assertThat(count("SELECT count(*) FROM office")).isZero();
+    assertThat(count("SELECT count(*) FROM office_membership")).isZero();
+    assertThat(count("SELECT count(*) FROM subscription")).isZero();
+    assertThat(count("SELECT count(*) FROM office_registration_onsite_approval")).isZero();
+    assertThat(
+            count(
+                "SELECT count(*) FROM office_registration_status_history WHERE registration_id = ?"
+                    + " AND to_status = 'APPROVED'",
+                id))
+        .isZero();
+    assertThat(
+            count(
+                "SELECT count(*) FROM ops_audit_log WHERE action_type ="
+                    + " 'OFFICE_REGISTRATION_ONSITE_APPROVED'"))
+        .isZero();
+    assertThat(
+            jdbcTemplate.queryForMap(
+                "SELECT status, consumed_registration_id FROM office_onsite_designation WHERE id"
+                    + " = ?",
+                designation))
+        .containsEntry("status", "APPROVED")
+        .containsEntry("consumed_registration_id", null);
+  }
+
+  @Test
+  void 제안할_때_같은_신청의_만료된_승인_지정은_먼저_회수된다() throws Exception {
+    long id = registration(applicant().getId(), "DRAFT");
+    long expired = designate(id);
+    setDesignationColumn(expired, "expires_at = now() - interval '1 second'");
+
+    proposeFor(id, recorderSession)
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.status").value("PROPOSED"))
+        .andExpect(jsonPath("$.registrationId").value(id));
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_onsite_designation WHERE id = ?", String.class, expired))
+        .isEqualTo("REVOKED");
+  }
+
+  @Test
+  void 지정을_제안할_때_신청서와_다른_대상이면_거부한다() throws Exception {
+    long id = registration(applicant().getId(), "DRAFT");
+    Map<String, Object> row = registrationRow(id);
+    assertError(
+        post(
+            "/api/ops/office-onsite-designations",
+            "{\"registrationId\":"
+                + id
+                + ",\"registrationAuthority\":\""
+                + row.get("registration_authority")
+                + "\",\"realEstateLicenseNumber\":\""
+                + row.get("real_estate_license_number")
+                + "\",\"businessRegistrationNumber\":\"9999999999\",\"reasonNote\":\"직접 방문\"}",
+            recorderSession),
+        ErrorCode.INVALID_REQUEST);
+    assertThat(count("SELECT count(*) FROM office_onsite_designation")).isZero();
   }
 }
