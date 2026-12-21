@@ -47,7 +47,7 @@ git init -q "$frontend"
 git -C "$frontend" remote add origin https://github.com/sairo2026/Sairo-FE.git
 git -C "$frontend" fetch --no-tags --depth=1 origin "$PERF_G10_FRONTEND_SHA"
 git -C "$frontend" checkout --quiet --detach "$PERF_G10_FRONTEND_SHA"
-driver_sha=c2cc339e31d821c2804e4e9d788d4dc30dc45b08
+driver_sha=0da1641b1a53f8abed3aa26e6f36c78a36135f05
 git -C "$frontend" fetch --no-tags --depth=1 origin "$driver_sha"
 git -C "$frontend" show "$driver_sha:scripts/release/g10-mixed.cjs" > "$runner"
 git -C "$frontend" show "$driver_sha:scripts/release/browser-g10.cjs" > "$PERF_G10_DIRECTORY/browser-g10.cjs"
