@@ -2402,7 +2402,7 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(
             self.lines("psql-users"),
-            ["sairo_member_runtime", "sairo_operator_runtime", "user", "user", "user"],
+            ["sairo_member_runtime", "sairo_operator_runtime", "user", "user", "user", "user"],
         )
         self.assertEqual(
             self.lines("aws-secrets.log"),
