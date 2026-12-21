@@ -3,11 +3,15 @@ package com.sairo.be.domain.migration.service.parser;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.HashMap;
+import java.util.Map;
 import org.apache.poi.ss.usermodel.DateUtil;
 
 final class CellValues {
 
   static final int MAX_PADDED_LENGTH = 24;
+  static final int MAX_FORMAT_LENGTH = 64;
+  static final int MAX_CACHED_FORMATS = 64;
 
   private CellValues() {}
 
@@ -19,12 +23,41 @@ final class CellValues {
   }
 
   static String zeroPadded(double value, String formatString) {
-    if (formatString == null || !(value >= 0) || value != Math.rint(value) || value >= 1e15) {
+    if (!paddable(value, formatString)) {
+      return null;
+    }
+    return apply(value, parseTemplate(formatString));
+  }
+
+  private static boolean paddable(double value, String formatString) {
+    return formatString != null && value >= 0 && value == Math.rint(value) && value < 1e15;
+  }
+
+  private static String apply(double value, Template template) {
+    if (template == null) {
+      return null;
+    }
+    String digits = Long.toString((long) value);
+    if (digits.length() >= template.placeholders()) {
+      return null;
+    }
+    String padded = "0".repeat(template.placeholders() - digits.length()) + digits;
+    StringBuilder result = new StringBuilder(template.pattern().length());
+    int next = 0;
+    for (int index = 0; index < template.pattern().length(); index++) {
+      char current = template.pattern().charAt(index);
+      result.append(current == '0' ? padded.charAt(next++) : current);
+    }
+    return result.toString();
+  }
+
+  private static Template parseTemplate(String formatString) {
+    int length = formatString.length();
+    if (length > MAX_FORMAT_LENGTH) {
       return null;
     }
     StringBuilder template = new StringBuilder();
     int placeholders = 0;
-    int length = formatString.length();
     for (int index = 0; index < length; index++) {
       if (template.length() > MAX_PADDED_LENGTH) {
         return null;
@@ -55,20 +88,33 @@ final class CellValues {
         return null;
       }
     }
-    String digits = Long.toString((long) value);
-    if (template.length() > MAX_PADDED_LENGTH
-        || placeholders == 0
-        || digits.length() >= placeholders) {
+    if (template.length() > MAX_PADDED_LENGTH || placeholders == 0) {
       return null;
     }
-    String padded = "0".repeat(placeholders - digits.length()) + digits;
-    StringBuilder result = new StringBuilder();
-    int next = 0;
-    for (int index = 0; index < template.length(); index++) {
-      char current = template.charAt(index);
-      result.append(current == '0' ? padded.charAt(next++) : current);
+    return new Template(template.toString(), placeholders);
+  }
+
+  private record Template(String pattern, int placeholders) {}
+
+  static final class PaddingFormats {
+
+    private static final Template NONE = new Template("", 0);
+
+    private final Map<String, Template> templates = new HashMap<>();
+
+    String zeroPadded(double value, String formatString) {
+      if (!paddable(value, formatString)) {
+        return null;
+      }
+      Template template = templates.get(formatString);
+      if (template == null) {
+        template = parseTemplate(formatString);
+        if (templates.size() < MAX_CACHED_FORMATS) {
+          templates.put(formatString, template == null ? NONE : template);
+        }
+      }
+      return template == NONE ? null : apply(value, template);
     }
-    return result.toString();
   }
 
   private static boolean isSeparator(char value) {

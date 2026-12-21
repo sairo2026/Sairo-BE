@@ -23,13 +23,14 @@ final class XlsSheetReader {
         HSSFWorkbook workbook = new HSSFWorkbook(fileSystem)) {
       for (int index = 0; index < workbook.getNumberOfSheets(); index++) {
         Sheet sheet = workbook.getSheetAt(index);
+        CellValues.PaddingFormats formats = new CellValues.PaddingFormats();
         SheetAccumulator accumulator = collector.start(sheet.getSheetName());
         for (Row row : sheet) {
           List<String> cells = new ArrayList<>();
           Map<Integer, String> padded = new HashMap<>();
           int last = Math.max(row.getLastCellNum(), 0);
           for (int column = 0; column < last; column++) {
-            cells.add(value(row.getCell(column), column, padded));
+            cells.add(value(row.getCell(column), column, padded, formats));
           }
           accumulator.addRow(row.getRowNum() + 1, cells, padded);
         }
@@ -38,7 +39,8 @@ final class XlsSheetReader {
     }
   }
 
-  private static String value(Cell cell, int column, Map<Integer, String> padded) {
+  private static String value(
+      Cell cell, int column, Map<Integer, String> padded, CellValues.PaddingFormats formats) {
     if (cell == null) {
       return null;
     }
@@ -53,8 +55,7 @@ final class XlsSheetReader {
         if (DateUtil.isCellDateFormatted(cell)) {
           yield CellValues.date(number);
         }
-        String zeroPadded =
-            CellValues.zeroPadded(number, cell.getCellStyle().getDataFormatString());
+        String zeroPadded = formats.zeroPadded(number, cell.getCellStyle().getDataFormatString());
         if (zeroPadded != null) {
           padded.put(column, zeroPadded);
         }

@@ -14,6 +14,10 @@ public final class SensitiveDataDetector {
 
   private SensitiveDataDetector() {}
 
+  public static boolean isPhoneLike(String text) {
+    return text != null && PHONE_LIKE.matcher(text.strip()).matches();
+  }
+
   public static boolean detectIdentityNumber(String text) {
     return text != null && !text.isEmpty() && RESIDENT_NUMBER.matcher(text).find();
   }

@@ -73,6 +73,11 @@ public class ImportRowNormalizer {
   private static final Set<String> FALSE_VALUES =
       Set.of("false", "f", "n", "no", "0", "아니오", "아니요", "x", "개인", "불가");
 
+  public record PhoneCells(Set<String> lostPaddingFields, Map<String, String> plainValues) {
+
+    public static final PhoneCells NONE = new PhoneCells(Set.of(), Map.of());
+  }
+
   public NormalizedRow normalize(
       ImportTargetType type, Map<String, String> rawByField, Map<String, String> columnByField) {
     return normalize(type, rawByField, columnByField, null);
@@ -83,7 +88,7 @@ public class ImportRowNormalizer {
       Map<String, String> rawByField,
       Map<String, String> columnByField,
       String autoSourceId) {
-    return normalize(type, rawByField, columnByField, autoSourceId, Set.of());
+    return normalize(type, rawByField, columnByField, autoSourceId, PhoneCells.NONE);
   }
 
   public NormalizedRow normalize(
@@ -91,7 +96,7 @@ public class ImportRowNormalizer {
       Map<String, String> rawByField,
       Map<String, String> columnByField,
       String autoSourceId,
-      Set<String> lostPaddingFields) {
+      PhoneCells phoneCells) {
     Map<String, Object> values = new LinkedHashMap<>();
     List<UnitConversion> conversions = new ArrayList<>();
     List<RowWarning> warnings = new ArrayList<>();
@@ -102,7 +107,7 @@ public class ImportRowNormalizer {
       if (!rawByField.containsKey(field)) {
         continue;
       }
-      if (lostPaddingFields.contains(field)) {
+      if (phoneCells.lostPaddingFields().contains(field)) {
         values.put(field, null);
         warnings.add(
             error(
@@ -124,7 +129,7 @@ public class ImportRowNormalizer {
             case "number" -> number(field, raw, columnByField.get(field), conversions, warnings);
             case "date" -> date(field, raw, warnings);
             case "boolean" -> bool(field, raw, warnings);
-            default -> text(field, raw, warnings);
+            default -> text(field, raw, phoneCells.plainValues().get(field), warnings);
           };
       values.put(field, value);
     }
@@ -171,7 +176,7 @@ public class ImportRowNormalizer {
     }
   }
 
-  private Object text(String field, String raw, List<RowWarning> warnings) {
+  private Object text(String field, String raw, String plainRaw, List<RowWarning> warnings) {
     if (ImportTargetFields.OCCUPANCY_STATUS.equals(field)) {
       return occupancy(raw, warnings);
     }
@@ -184,7 +189,11 @@ public class ImportRowNormalizer {
       warnings.add(error("VALUE_TOO_LONG", field, max + "자 이하여야 합니다."));
       return raw;
     }
-    if (SENSITIVE_CHECKED.contains(field) && SensitiveDataDetector.detect(raw)) {
+    if (SENSITIVE_CHECKED.contains(field)
+        && (SensitiveDataDetector.detect(raw)
+            || (plainRaw != null
+                && !SensitiveDataDetector.isPhoneLike(raw)
+                && SensitiveDataDetector.detect(plainRaw)))) {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, "민감 번호가 감지됐습니다."));
       return raw;
     }

@@ -420,4 +420,36 @@ class SpreadsheetNumberFormatTest {
         .isEqualTo((long) SpreadsheetParser.MAX_PADDED_COLUMNS * SpreadsheetParser.MAX_ROWS)
         .isLessThanOrEqualTo(60_000L);
   }
+
+  @Test
+  void 서식_문자열이_64자를_넘으면_바로_채움_없음으로_돌려준다() {
+    String longFormat = "0".repeat(10) + " ".repeat(60);
+
+    assertThat(CellValues.zeroPadded(5, longFormat)).isNull();
+    assertThat(CellValues.zeroPadded(5, "0".repeat(64))).isNull();
+    assertThat(CellValues.zeroPadded(5, "0".repeat(11))).isEqualTo("00000000005");
+    assertThat(new CellValues.PaddingFormats().zeroPadded(5, longFormat)).isNull();
+  }
+
+  @Test
+  void 서식_템플릿_캐시를_써도_결과가_같고_캐시가_가득_차도_계속_맞게_읽는다() {
+    CellValues.PaddingFormats formats = new CellValues.PaddingFormats();
+    List<String> samples = new java.util.ArrayList<>();
+    for (int width = 1; width <= 24; width++) {
+      samples.add("0".repeat(width));
+      samples.add("0".repeat(width) + "-0");
+      samples.add("(" + "0".repeat(width) + ")");
+    }
+    samples.addAll(List.of("0.0", "#,##0", "0\"원\"", "General", "0000;0000", "0".repeat(25)));
+    for (int round = 0; round < 3; round++) {
+      for (String format : samples) {
+        for (double value : new double[] {0, 5, 12345, 1012345678d, 5.5, -3}) {
+          assertThat(formats.zeroPadded(value, format))
+              .as(format + " / " + value)
+              .isEqualTo(CellValues.zeroPadded(value, format));
+        }
+      }
+    }
+    assertThat(formats.zeroPadded(5, null)).isNull();
+  }
 }

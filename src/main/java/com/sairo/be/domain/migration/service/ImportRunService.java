@@ -88,7 +88,7 @@ public class ImportRunService {
                 raw,
                 columnByField,
                 ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber()),
-                data.lostPhoneFields(row, rowCorrections)));
+                data.phoneCells(row, rowCorrections)));
       }
       ImportDuplicateClassifier.Session session =
           classifier.open(batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);

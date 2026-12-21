@@ -41,21 +41,26 @@ public record ImportLoadedData(
     return result;
   }
 
-  public Set<String> lostPhoneFields(ParsedRow row, Map<String, String> corrections) {
-    if (row.droppedPaddedColumns().isEmpty()) {
-      return Set.of();
+  public ImportRowNormalizer.PhoneCells phoneCells(ParsedRow row, Map<String, String> corrections) {
+    if (row.droppedPaddedColumns().isEmpty() && row.paddedCells().isEmpty()) {
+      return ImportRowNormalizer.PhoneCells.NONE;
     }
-    Set<String> result = new HashSet<>();
+    Set<String> lost = new HashSet<>();
+    Map<String, String> plain = new LinkedHashMap<>();
     for (ImportMappingItem item : items) {
       String field = item.getTargetField();
       if (ImportTargetFields.isPhone(field) && !corrections.containsKey(field)) {
         int index = sheet.headers().indexOf(item.getSourceColumn());
         if (row.paddingLost(index)) {
-          result.add(field);
+          lost.add(field);
+        } else if (row.paddedCells().containsKey(index)) {
+          plain.put(field, row.cell(index));
         }
       }
     }
-    return result;
+    return lost.isEmpty() && plain.isEmpty()
+        ? ImportRowNormalizer.PhoneCells.NONE
+        : new ImportRowNormalizer.PhoneCells(lost, plain);
   }
 
   public Map<String, String> sourceValues(ParsedRow row) {

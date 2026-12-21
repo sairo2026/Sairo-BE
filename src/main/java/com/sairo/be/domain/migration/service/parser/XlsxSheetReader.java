@@ -112,6 +112,7 @@ final class XlsxSheetReader {
 
   private static final class RawValueFormatter extends DataFormatter {
 
+    private final CellValues.PaddingFormats paddingFormats = new CellValues.PaddingFormats();
     private String pendingPadded;
 
     @Override
@@ -120,7 +121,7 @@ final class XlsxSheetReader {
       if (DateUtil.isADateFormat(formatIndex, formatString)) {
         return CellValues.date(value);
       }
-      pendingPadded = CellValues.zeroPadded(value, formatString);
+      pendingPadded = paddingFormats.zeroPadded(value, formatString);
       return CellValues.plain(value);
     }
 

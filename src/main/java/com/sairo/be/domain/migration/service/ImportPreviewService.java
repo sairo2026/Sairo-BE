@@ -295,7 +295,7 @@ public class ImportPreviewService {
               data.rawByField(row),
               columnByField,
               ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber()),
-              data.lostPhoneFields(row, Map.of())));
+              data.phoneCells(row, Map.of())));
     }
     boolean scanOffice =
         type == ImportTargetType.CUSTOMER

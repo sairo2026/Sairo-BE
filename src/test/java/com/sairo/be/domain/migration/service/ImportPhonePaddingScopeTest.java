@@ -197,7 +197,7 @@ class ImportPhonePaddingScopeTest {
             data.rawByField(parsed),
             data.columnByField(),
             null,
-            data.lostPhoneFields(parsed, Map.of()));
+            data.phoneCells(parsed, Map.of()));
 
     assertThat(normalized.hasError()).isFalse();
     assertThat(normalized.values().get(ImportTargetFields.CUSTOMER_PHONE)).isEqualTo("0212345678");
@@ -213,7 +213,7 @@ class ImportPhonePaddingScopeTest {
             item("열10", ImportTargetFields.CUSTOMER_PHONE));
     ParsedRow parsed = data.sheet().rows().get(0);
 
-    assertThat(data.lostPhoneFields(parsed, Map.of()))
+    assertThat(data.phoneCells(parsed, Map.of()).lostPaddingFields())
         .containsExactly(ImportTargetFields.CUSTOMER_PHONE);
     NormalizedRow blocked =
         normalizer.normalize(
@@ -221,7 +221,7 @@ class ImportPhonePaddingScopeTest {
             data.rawByField(parsed),
             data.columnByField(),
             null,
-            data.lostPhoneFields(parsed, Map.of()));
+            data.phoneCells(parsed, Map.of()));
 
     assertThat(blocked.hasError()).isTrue();
     assertThat(blocked.warnings())
@@ -234,7 +234,7 @@ class ImportPhonePaddingScopeTest {
     assertThat(blocked.errorSummary()).contains("PHONE_PADDING_LOST");
 
     Map<String, String> corrections = Map.of(ImportTargetFields.CUSTOMER_PHONE, "02-1234-5678");
-    assertThat(data.lostPhoneFields(parsed, corrections)).isEmpty();
+    assertThat(data.phoneCells(parsed, corrections).lostPaddingFields()).isEmpty();
   }
 
   @Test
@@ -265,7 +265,69 @@ class ImportPhonePaddingScopeTest {
             "a.xlsx",
             item("열9", ImportTargetFields.CUSTOMER_PHONE));
 
-    assertThat(unmapped.lostPhoneFields(unmapped.sheet().rows().get(0), Map.of())).isEmpty();
-    assertThat(plainRow.lostPhoneFields(plainRow.sheet().rows().get(0), Map.of())).isEmpty();
+    assertThat(unmapped.phoneCells(unmapped.sheet().rows().get(0), Map.of()).lostPaddingFields())
+        .isEmpty();
+    assertThat(plainRow.phoneCells(plainRow.sheet().rows().get(0), Map.of()).lostPaddingFields())
+        .isEmpty();
+  }
+
+  @Test
+  void 전화_필드로_매핑된_민감_번호_숫자_셀은_채움_서식과_무관하게_거부한다() {
+    for (double sensitive : new double[] {123456789012d, 9001011234567d, 1234567890123456d}) {
+      for (String format : new String[] {"0".repeat(20), "0".repeat(18), "General"}) {
+        byte[] content =
+            xlsx(
+                sheets(
+                    "S",
+                    List.of(row("이름", "연락처"), row("홍길동", new FormattedNumber(sensitive, format)))));
+        ImportLoadedData data =
+            loaded(
+                content,
+                "a.xlsx",
+                item("이름", ImportTargetFields.CUSTOMER_NAME),
+                item("연락처", ImportTargetFields.CUSTOMER_PHONE));
+        ParsedRow parsed = data.sheet().rows().get(0);
+
+        NormalizedRow normalized =
+            normalizer.normalize(
+                ImportTargetType.CUSTOMER,
+                data.rawByField(parsed),
+                data.columnByField(),
+                null,
+                data.phoneCells(parsed, Map.of()));
+
+        assertThat(normalized.warnings())
+            .as(format + " / " + sensitive)
+            .anyMatch(warning -> warning.code().equals("SENSITIVE_DATA_DETECTED"));
+      }
+    }
+  }
+
+  @Test
+  void 정상_전화번호_숫자_셀은_민감_번호로_오탐하지_않는다() {
+    byte[] content =
+        xlsx(
+            sheets(
+                "S",
+                List.of(
+                    row("이름", "연락처"),
+                    row("홍길동", new FormattedNumber(1012345678d, "00000000000")))));
+    ImportLoadedData data =
+        loaded(
+            content,
+            "a.xlsx",
+            item("이름", ImportTargetFields.CUSTOMER_NAME),
+            item("연락처", ImportTargetFields.CUSTOMER_PHONE));
+    ParsedRow parsed = data.sheet().rows().get(0);
+
+    NormalizedRow normalized =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            data.rawByField(parsed),
+            data.columnByField(),
+            null,
+            data.phoneCells(parsed, Map.of()));
+
+    assertThat(normalized.hasError()).isFalse();
   }
 }
