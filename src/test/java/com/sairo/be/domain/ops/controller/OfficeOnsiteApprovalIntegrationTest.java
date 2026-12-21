@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.entity.AppUser;
+import com.sairo.be.domain.office.service.OfficeWithdrawalService;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -28,14 +29,20 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class OfficeOnsiteApprovalIntegrationTest extends OpsIntegrationTestBase {
 
   private static final String REP_NAME = "홍대표";
   private static final String REP_PHONE = "02-123-4567";
+
+  @Autowired private OfficeWithdrawalService officeWithdrawalService;
+  @Autowired private PlatformTransactionManager transactionManager;
 
   private Operator recorder;
   private Operator approver;
@@ -1172,5 +1179,50 @@ class OfficeOnsiteApprovalIntegrationTest extends OpsIntegrationTestBase {
             recorderSession),
         ErrorCode.INVALID_REQUEST);
     assertThat(count("SELECT count(*) FROM office_onsite_designation")).isZero();
+  }
+
+  @Test
+  void 탈퇴가_승인_커밋을_기다린_뒤에는_승인된_신청을_취소하지_않고_이력도_남기지_않는다() throws Exception {
+    AppUser user = applicant();
+    long id = registration(user.getId(), "DRAFT");
+    jdbcTemplate.update(
+        "INSERT INTO office (name, entity_type, registration_authority,"
+            + " real_estate_license_number, business_registration_number, representative_name,"
+            + " representative_phone, address) SELECT '사무소', 'INDIVIDUAL',"
+            + " registration_authority, real_estate_license_number,"
+            + " business_registration_number, '김', '02-123-4567', '서울' FROM"
+            + " office_registration WHERE id = ?",
+        id);
+    long officeId = count("SELECT id FROM office");
+    long historyBefore =
+        count(
+            "SELECT count(*) FROM office_registration_status_history WHERE registration_id = ?",
+            id);
+
+    whileHolding(
+        "SELECT id FROM office_registration WHERE id = " + id + " FOR UPDATE",
+        "UPDATE office_registration SET status = 'APPROVED', reviewed_at = now(),"
+            + " resulting_office_id = "
+            + officeId
+            + " WHERE id = "
+            + id,
+        0,
+        () ->
+            new TransactionTemplate(transactionManager)
+                .execute(
+                    status -> {
+                      officeWithdrawalService.lockOpenRegistrations(user.getId());
+                      officeWithdrawalService.releaseForWithdrawal(user.getId(), Instant.now());
+                      return null;
+                    }));
+
+    assertThat(registrationRow(id))
+        .containsEntry("status", "APPROVED")
+        .containsEntry("resulting_office_id", officeId);
+    assertThat(
+            count(
+                "SELECT count(*) FROM office_registration_status_history WHERE registration_id = ?",
+                id))
+        .isEqualTo(historyBefore);
   }
 }

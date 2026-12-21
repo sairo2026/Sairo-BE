@@ -276,7 +276,8 @@ public class OfficeOnsiteRepository {
 
   public ApplicantRow lockApplicant(long userId) {
     return jdbcClient
-        .sql("SELECT id, name, phone, account_status FROM app_user WHERE id = :id FOR UPDATE")
+        .sql(
+            "SELECT id, name, phone, account_status FROM app_user WHERE id = :id FOR NO KEY UPDATE")
         .param("id", userId)
         .query(
             (rs, i) ->
