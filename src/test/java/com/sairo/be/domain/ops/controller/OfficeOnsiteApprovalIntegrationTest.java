@@ -1149,7 +1149,9 @@ class OfficeOnsiteApprovalIntegrationTest extends OpsIntegrationTestBase {
   void 제안할_때_같은_신청의_만료된_승인_지정은_먼저_회수된다() throws Exception {
     long id = registration(applicant().getId(), "DRAFT");
     long expired = designate(id);
-    setDesignationColumn(expired, "expires_at = now() - interval '1 second'");
+    setDesignationColumn(
+        expired,
+        "approved_at = now() - interval '2 seconds', expires_at = now() - interval '1 second'");
 
     proposeFor(id, recorderSession)
         .andExpect(status().isCreated())
