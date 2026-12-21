@@ -3533,6 +3533,8 @@ class DeployScriptTests(unittest.TestCase):
             ({"OPERATOR_HEAP_MB": "1025"}, heap_message),
             ({"OPERATOR_HEAP_MB": "191"}, heap_message),
             ({"MEMBER_HEAP_MB": "abc"}, heap_message),
+            ({"MEMBER_HEAP_MB": "99999999999999999999"}, heap_message),
+            ({"OPERATOR_HEAP_MB": "99999999999999999999"}, heap_message),
             ({"MEMBER_DB_POOL_MAX": "3"}, pool_message),
             ({"MEMBER_DB_POOL_MAX": "41"}, pool_message),
             ({"MEMBER_DB_POOL_MAX": "10x"}, pool_message),
@@ -3570,6 +3572,30 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("1500MB available, 1940MB needed", result.stdout)
+
+    def test_split_overlap_threshold_keeps_an_explicit_value_whatever_the_heap(self):
+        self.prepare_split_nginx(port="8080", memory_mb=1500)
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split()
+
+        result = self.run_deploy(
+            extra_env={"MEMBER_HEAP_MB": "1280", "SPLIT_OVERLAP_MIN_AVAILABLE_MB": "1400"}
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("deploy mode: blue/green (1500MB available)", result.stdout)
+
+    def test_split_runtime_env_accepts_leading_zero_heap_values(self):
+        self.prepare_split_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split()
+
+        result = self.run_deploy(extra_env={"MEMBER_HEAP_MB": "0900", "OPERATOR_HEAP_MB": "0900"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx0900m -XX:+ExitOnOutOfMemoryError", self.env_lines("app.env"))
 
     def test_split_overlap_threshold_keeps_the_configured_value_at_the_default_heap(self):
         self.prepare_split_nginx(port="8080", memory_mb=1300)
