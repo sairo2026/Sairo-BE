@@ -30,6 +30,7 @@ public final class OpsOnsiteRequests {
 
   @Schema(description = "현장 확인 대상 지정 제안")
   public record DesignationProposeRequest(
+      @Schema(description = "지정 대상 신청 ID. 이 신청만 지정을 쓸 수 있다") @NotNull Long registrationId,
       @Schema(description = "등록관청", example = "서울특별시 종로구") @NotBlank @PlainText(max = 100)
           String registrationAuthority,
       @Schema(description = "개설등록번호", example = "11110-2026-00001") @NotBlank @PlainText(max = 30)

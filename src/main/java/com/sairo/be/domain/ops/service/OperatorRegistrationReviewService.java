@@ -27,6 +27,7 @@ import com.sairo.be.domain.ops.dto.response.OfficeRegistrationReviewChecklistRes
 import com.sairo.be.domain.ops.dto.response.OperatorRegistrationDetailResponse;
 import com.sairo.be.domain.ops.dto.response.OperatorRegistrationListItemResponse;
 import com.sairo.be.domain.ops.dto.response.OpsOfficeRevokeResponse;
+import com.sairo.be.domain.ops.dto.response.OpsOnsiteResponses;
 import com.sairo.be.domain.ops.dto.response.OpsRegistrationResponse;
 import com.sairo.be.domain.ops.dto.response.ReviewChecklistItemResponse;
 import com.sairo.be.domain.ops.entity.ReviewItemCode;
@@ -54,6 +55,7 @@ import java.time.LocalDate;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Sort;
@@ -83,6 +85,7 @@ public class OperatorRegistrationReviewService {
   private final OpsConsoleQueryRepository consoleQueries;
   private final BillingNoticeDispatcher noticeDispatcher;
   private final OfficeOnsiteRepository onsiteRepository;
+  private final boolean onsiteApprovalOpen;
   private final Clock clock;
 
   public OperatorRegistrationReviewService(
@@ -100,6 +103,7 @@ public class OperatorRegistrationReviewService {
       OpsConsoleQueryRepository consoleQueries,
       BillingNoticeDispatcher noticeDispatcher,
       OfficeOnsiteRepository onsiteRepository,
+      @Value("${sairo.launch.office-onsite-approval:false}") boolean onsiteApprovalOpen,
       Clock clock) {
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
@@ -115,6 +119,7 @@ public class OperatorRegistrationReviewService {
     this.consoleQueries = consoleQueries;
     this.noticeDispatcher = noticeDispatcher;
     this.onsiteRepository = onsiteRepository;
+    this.onsiteApprovalOpen = onsiteApprovalOpen;
     this.clock = clock;
   }
 
@@ -143,13 +148,39 @@ public class OperatorRegistrationReviewService {
         checklist,
         recordRepository.history(registrationId),
         reviewDueAt(registration),
-        onsiteRepository
-            .latestDesignation(
-                registration.getRegistrationAuthority(), registration.getRealEstateLicenseNumber())
-            .map(OpsOnsiteMapper::toDesignation)
-            .orElse(null),
-        onsiteRepository.latestCheck(registrationId).map(OpsOnsiteMapper::toCheck).orElse(null),
-        onsiteRepository.approval(registrationId).map(OpsOnsiteMapper::toApproval).orElse(null));
+        onsiteDesignation(registration),
+        onsiteCheck(registrationId),
+        onsiteApproval(registrationId));
+  }
+
+  private OpsOnsiteResponses.Designation onsiteDesignation(OfficeRegistration registration) {
+    if (!onsiteApprovalOpen) {
+      return null;
+    }
+    return onsiteRepository
+        .approval(registration.getId())
+        .flatMap(approval -> onsiteRepository.findDesignation(approval.designationId()))
+        .or(
+            () ->
+                onsiteRepository
+                    .latestDesignation(registration.getId())
+                    .filter(d -> OnsiteApprovalRules.designationMatches(d, registration)))
+        .map(OpsOnsiteMapper::toDesignation)
+        .orElse(null);
+  }
+
+  private OpsOnsiteResponses.Check onsiteCheck(Long registrationId) {
+    if (!onsiteApprovalOpen) {
+      return null;
+    }
+    return onsiteRepository.latestCheck(registrationId).map(OpsOnsiteMapper::toCheck).orElse(null);
+  }
+
+  private OpsOnsiteResponses.Approval onsiteApproval(Long registrationId) {
+    if (!onsiteApprovalOpen) {
+      return null;
+    }
+    return onsiteRepository.approval(registrationId).map(OpsOnsiteMapper::toApproval).orElse(null);
   }
 
   private Instant reviewDueAt(OfficeRegistration registration) {

@@ -65,14 +65,16 @@ public class OfficeOnsiteApprovalService {
     if (!registration.acceptsOnsiteApproval() || onsite.hasSwitchedToEvidence(registrationId)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    ApplicantRow applicant = onsite.applicant(registration.getApplicantUserId());
+    ApplicantRow applicant = onsite.lockApplicant(registration.getApplicantUserId());
     Facts facts = OnsiteApprovalRules.facts(registration, applicant);
-    Instant now = clock.instant();
     DesignationRow designation =
         onsite
-            .findOpenDesignation(facts.registrationAuthority(), facts.realEstateLicenseNumber())
-            .filter(d -> d.usableAt(now) && OnsiteApprovalRules.designationMatches(d, facts))
+            .lockOpenDesignation(registrationId)
             .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));
+    Instant now = clock.instant();
+    if (!designation.usableAt(now) || !OnsiteApprovalRules.designationMatches(designation, facts)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
 
     List<FieldErrorItem> errors = new ArrayList<>(OnsiteApprovalRules.textViolations(request));
     Instant checkedAt = request.officialCheckedAt().toInstant();
@@ -160,20 +162,22 @@ public class OfficeOnsiteApprovalService {
     if (!accounts.isActiveWithRole(check.recordedByOperatorId(), OperatorRole.REVIEW)) {
       throw new BusinessException(ErrorCode.APPROVAL_INVALIDATED);
     }
+    ApplicantRow applicant = onsite.lockApplicant(registration.getApplicantUserId());
+    DesignationRow designation =
+        onsite
+            .lockOpenDesignation(registrationId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));
     Instant now = clock.instant();
     if (!OnsiteApprovalRules.approvalWindowOpen(check.recordedAt(), now)) {
       throw new BusinessException(ErrorCode.APPROVAL_INVALIDATED);
     }
-    ApplicantRow applicant = onsite.applicant(registration.getApplicantUserId());
     if (!applicant.active()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     Facts facts = OnsiteApprovalRules.facts(registration, applicant);
-    DesignationRow designation =
-        onsite
-            .lockOpenDesignation(facts.registrationAuthority(), facts.realEstateLicenseNumber())
-            .filter(d -> d.usableAt(now) && OnsiteApprovalRules.designationMatches(d, facts))
-            .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));
+    if (!designation.usableAt(now) || !OnsiteApprovalRules.designationMatches(designation, facts)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
     if (designation.id() != check.designationId()) {
       throw new BusinessException(ErrorCode.APPROVAL_INVALIDATED);
     }

@@ -17,7 +17,7 @@ public class OfficeOnsiteRepository {
 
   private static final String DESIGNATION_SELECT =
       """
-      SELECT d.id, d.registration_authority, d.real_estate_license_number,
+      SELECT d.id, d.registration_id, d.registration_authority, d.real_estate_license_number,
              d.business_registration_number, d.basis, d.reason_note, d.status,
              d.proposed_by_operator_id, pa.name AS proposed_by_name, d.proposed_at,
              d.approved_by_operator_id, aa.name AS approved_by_name, d.approved_at, d.expires_at,
@@ -47,6 +47,7 @@ public class OfficeOnsiteRepository {
 
   public record DesignationRow(
       long id,
+      long registrationId,
       String registrationAuthority,
       String realEstateLicenseNumber,
       String businessRegistrationNumber,
@@ -112,6 +113,7 @@ public class OfficeOnsiteRepository {
   public record ApplicantRow(long userId, String name, String phone, boolean active) {}
 
   public Optional<Long> insertDesignation(
+      long registrationId,
       String authority,
       String license,
       String businessNumber,
@@ -122,15 +124,16 @@ public class OfficeOnsiteRepository {
         .sql(
             """
             INSERT INTO office_onsite_designation
-                (registration_authority, real_estate_license_number,
+                (registration_id, registration_authority, real_estate_license_number,
                  business_registration_number, basis, reason_note, status,
                  proposed_by_operator_id, proposed_at)
-            VALUES (:authority, :license, :businessNumber, 'DIRECT_VISIT', :reason, 'PROPOSED',
-                    :operator, :now)
+            VALUES (:registration, :authority, :license, :businessNumber, 'DIRECT_VISIT', :reason,
+                    'PROPOSED', :operator, :now)
             ON CONFLICT (registration_authority, real_estate_license_number)
                 WHERE status IN ('PROPOSED', 'APPROVED') DO NOTHING
             RETURNING id
             """)
+        .param("registration", registrationId)
         .param("authority", authority)
         .param("license", license)
         .param("businessNumber", businessNumber)
@@ -169,42 +172,42 @@ public class OfficeOnsiteRepository {
     return findDesignation(id);
   }
 
-  public Optional<DesignationRow> findOpenDesignation(String authority, String license) {
-    return jdbcClient
-        .sql(
-            DESIGNATION_SELECT
-                + " WHERE d.registration_authority = :authority AND d.real_estate_license_number"
-                + " = :license AND d.status IN ('PROPOSED', 'APPROVED')")
-        .param("authority", authority)
-        .param("license", license)
-        .query(this::mapDesignation)
-        .optional();
-  }
-
-  public Optional<DesignationRow> lockOpenDesignation(String authority, String license) {
+  public Optional<DesignationRow> lockOpenDesignation(long registrationId) {
     Optional<Long> id =
         jdbcClient
             .sql(
-                "SELECT id FROM office_onsite_designation WHERE registration_authority ="
-                    + " :authority AND real_estate_license_number = :license AND status IN"
-                    + " ('PROPOSED', 'APPROVED') FOR UPDATE")
-            .param("authority", authority)
-            .param("license", license)
+                "SELECT id FROM office_onsite_designation WHERE registration_id = :registration"
+                    + " AND status IN ('PROPOSED', 'APPROVED') FOR UPDATE")
+            .param("registration", registrationId)
             .query(Long.class)
             .optional();
     return id.flatMap(this::findDesignation);
   }
 
-  public Optional<DesignationRow> latestDesignation(String authority, String license) {
+  public Optional<DesignationRow> latestDesignation(long registrationId) {
     return jdbcClient
         .sql(
             DESIGNATION_SELECT
-                + " WHERE d.registration_authority = :authority AND d.real_estate_license_number"
-                + " = :license ORDER BY d.id DESC LIMIT 1")
-        .param("authority", authority)
-        .param("license", license)
+                + " WHERE d.registration_id = :registration ORDER BY d.id DESC LIMIT 1")
+        .param("registration", registrationId)
         .query(this::mapDesignation)
         .optional();
+  }
+
+  public List<Long> revokeExpiredDesignations(
+      String authority, String license, long operatorId, Instant now) {
+    return jdbcClient
+        .sql(
+            "UPDATE office_onsite_designation SET status = 'REVOKED', revoked_by_operator_id ="
+                + " :operator, revoked_at = :now, revoke_reason = '지정 만료로 자동 회수' WHERE"
+                + " registration_authority = :authority AND real_estate_license_number ="
+                + " :license AND status = 'APPROVED' AND expires_at <= :now RETURNING id")
+        .param("operator", operatorId)
+        .param("now", Timestamp.from(now))
+        .param("authority", authority)
+        .param("license", license)
+        .query(Long.class)
+        .list();
   }
 
   public List<DesignationRow> listDesignations(String status, int limit, int offset) {
@@ -271,9 +274,9 @@ public class OfficeOnsiteRepository {
             .update());
   }
 
-  public ApplicantRow applicant(long userId) {
+  public ApplicantRow lockApplicant(long userId) {
     return jdbcClient
-        .sql("SELECT id, name, phone, account_status FROM app_user WHERE id = :id")
+        .sql("SELECT id, name, phone, account_status FROM app_user WHERE id = :id FOR UPDATE")
         .param("id", userId)
         .query(
             (rs, i) ->
@@ -449,6 +452,7 @@ public class OfficeOnsiteRepository {
   private DesignationRow mapDesignation(ResultSet rs, int rowNum) throws SQLException {
     return new DesignationRow(
         rs.getLong("id"),
+        rs.getLong("registration_id"),
         rs.getString("registration_authority"),
         rs.getString("real_estate_license_number"),
         rs.getString("business_registration_number"),

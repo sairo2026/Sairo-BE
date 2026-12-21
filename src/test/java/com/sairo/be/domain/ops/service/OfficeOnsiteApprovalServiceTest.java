@@ -35,6 +35,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -53,6 +55,8 @@ class OfficeOnsiteApprovalServiceTest {
   private static final String LICENSE = "11110-2026-00001";
   private static final String BUSINESS_NUMBER = "1234567890";
 
+  private final List<String> events = new ArrayList<>();
+  private final TestClock clock = new TestClock(events);
   private final OfficeRegistrationRepository registrations =
       mock(OfficeRegistrationRepository.class);
   private final OfficeOnsiteRepository onsite = mock(OfficeOnsiteRepository.class);
@@ -62,12 +66,36 @@ class OfficeOnsiteApprovalServiceTest {
       mock(OperatorRegistrationReviewService.class);
   private final OfficeOnsiteApprovalService service =
       new OfficeOnsiteApprovalService(
-          registrations,
-          onsite,
-          accounts,
-          auditLog,
-          reviewService,
-          Clock.fixed(NOW, ZoneOffset.UTC));
+          registrations, onsite, accounts, auditLog, reviewService, clock);
+
+  private static final class TestClock extends Clock {
+    private final List<String> events;
+    private Instant now = NOW;
+
+    private TestClock(List<String> events) {
+      this.events = events;
+    }
+
+    private void advanceTo(Instant instant) {
+      now = instant;
+    }
+
+    @Override
+    public ZoneOffset getZone() {
+      return ZoneOffset.UTC;
+    }
+
+    @Override
+    public Clock withZone(java.time.ZoneId zone) {
+      return this;
+    }
+
+    @Override
+    public Instant instant() {
+      events.add("clock");
+      return now;
+    }
+  }
 
   private OfficeRegistration registration;
   private final ApplicantRow applicant = new ApplicantRow(7L, "김대표", "010-1234-5678", true);
@@ -75,14 +103,26 @@ class OfficeOnsiteApprovalServiceTest {
   @BeforeEach
   void setUp() {
     registration = newRegistration();
-    when(registrations.findByIdForUpdate(REGISTRATION_ID)).thenReturn(Optional.of(registration));
     when(accounts.isActiveWithRole(RECORDER, OperatorRole.REVIEW)).thenReturn(true);
     when(accounts.isActiveWithRole(APPROVER, OperatorRole.REVIEW)).thenReturn(true);
-    when(onsite.applicant(7L)).thenReturn(applicant);
-    when(onsite.findOpenDesignation(AUTHORITY, LICENSE))
-        .thenReturn(Optional.of(designation(NOW.plusSeconds(86_400))));
-    when(onsite.lockOpenDesignation(AUTHORITY, LICENSE))
-        .thenReturn(Optional.of(designation(NOW.plusSeconds(86_400))));
+    when(registrations.findByIdForUpdate(REGISTRATION_ID))
+        .thenAnswer(
+            invocation -> {
+              events.add("registration");
+              return Optional.of(registration);
+            });
+    when(onsite.lockApplicant(7L))
+        .thenAnswer(
+            invocation -> {
+              events.add("applicant");
+              return applicant;
+            });
+    when(onsite.lockOpenDesignation(REGISTRATION_ID))
+        .thenAnswer(
+            invocation -> {
+              events.add("designation");
+              return Optional.of(designation(NOW.plusSeconds(86_400)));
+            });
     when(onsite.insertCheck(any())).thenReturn(CHECK_ID);
   }
 
@@ -108,6 +148,7 @@ class OfficeOnsiteApprovalServiceTest {
   private static DesignationRow designation(Instant expiresAt) {
     return new DesignationRow(
         DESIGNATION_ID,
+        REGISTRATION_ID,
         AUTHORITY,
         LICENSE,
         BUSINESS_NUMBER,
@@ -130,6 +171,7 @@ class OfficeOnsiteApprovalServiceTest {
       long id, String businessNumber, OnsiteTypes.DesignationStatus status) {
     return new DesignationRow(
         id,
+        REGISTRATION_ID,
         AUTHORITY,
         LICENSE,
         businessNumber,
@@ -233,7 +275,7 @@ class OfficeOnsiteApprovalServiceTest {
 
   @Test
   void 승인된_지정이_없는_신청은_현장_확인을_기록할_수_없다() {
-    when(onsite.findOpenDesignation(AUTHORITY, LICENSE)).thenReturn(Optional.empty());
+    when(onsite.lockOpenDesignation(REGISTRATION_ID)).thenReturn(Optional.empty());
 
     assertThat(recordCode(OnsiteTypes.Decision.PROCEED)).isEqualTo(ErrorCode.FORBIDDEN);
     verify(onsite, never()).insertCheck(any());
@@ -241,14 +283,14 @@ class OfficeOnsiteApprovalServiceTest {
 
   @Test
   void 제안만_된_지정이나_만료된_지정은_쓸_수_없다() {
-    when(onsite.findOpenDesignation(AUTHORITY, LICENSE))
+    when(onsite.lockOpenDesignation(REGISTRATION_ID))
         .thenReturn(
             Optional.of(
                 designationWith(
                     DESIGNATION_ID, BUSINESS_NUMBER, OnsiteTypes.DesignationStatus.PROPOSED)));
     assertThat(recordCode(OnsiteTypes.Decision.PROCEED)).isEqualTo(ErrorCode.FORBIDDEN);
 
-    when(onsite.findOpenDesignation(AUTHORITY, LICENSE))
+    when(onsite.lockOpenDesignation(REGISTRATION_ID))
         .thenReturn(Optional.of(designation(NOW.minusSeconds(1))));
     assertThat(recordCode(OnsiteTypes.Decision.PROCEED)).isEqualTo(ErrorCode.FORBIDDEN);
     verify(onsite, never()).insertCheck(any());
@@ -256,7 +298,7 @@ class OfficeOnsiteApprovalServiceTest {
 
   @Test
   void 지정의_사업자번호가_신청과_다르면_기록할_수_없다() {
-    when(onsite.findOpenDesignation(AUTHORITY, LICENSE))
+    when(onsite.lockOpenDesignation(REGISTRATION_ID))
         .thenReturn(
             Optional.of(
                 designationWith(
@@ -278,7 +320,7 @@ class OfficeOnsiteApprovalServiceTest {
 
   @Test
   void 신청자_계정이_활성이_아니면_진행_기록을_남길_수_없다() {
-    when(onsite.applicant(7L)).thenReturn(new ApplicantRow(7L, "김대표", "010-1234-5678", false));
+    when(onsite.lockApplicant(7L)).thenReturn(new ApplicantRow(7L, "김대표", "010-1234-5678", false));
 
     assertThat(recordCode(OnsiteTypes.Decision.PROCEED)).isEqualTo(ErrorCode.INVALID_TRANSITION);
     verify(onsite, never()).insertCheck(any());
@@ -509,7 +551,7 @@ class OfficeOnsiteApprovalServiceTest {
   @Test
   void 신청자_계정이_활성이_아니면_승인할_수_없다() {
     readyCheck(NOW.minusSeconds(600));
-    when(onsite.applicant(7L)).thenReturn(new ApplicantRow(7L, "김대표", "010-1234-5678", false));
+    when(onsite.lockApplicant(7L)).thenReturn(new ApplicantRow(7L, "김대표", "010-1234-5678", false));
 
     assertThat(approveCode(APPROVER)).isEqualTo(ErrorCode.INVALID_TRANSITION);
     verify(reviewService, never()).finalizeApproval(any());
@@ -518,10 +560,10 @@ class OfficeOnsiteApprovalServiceTest {
   @Test
   void 지정이_회수됐거나_만료됐으면_승인할_수_없다() {
     readyCheck(NOW.minusSeconds(600));
-    when(onsite.lockOpenDesignation(AUTHORITY, LICENSE)).thenReturn(Optional.empty());
+    when(onsite.lockOpenDesignation(REGISTRATION_ID)).thenReturn(Optional.empty());
     assertThat(approveCode(APPROVER)).isEqualTo(ErrorCode.FORBIDDEN);
 
-    when(onsite.lockOpenDesignation(AUTHORITY, LICENSE))
+    when(onsite.lockOpenDesignation(REGISTRATION_ID))
         .thenReturn(Optional.of(designation(NOW.minusSeconds(1))));
     assertThat(approveCode(APPROVER)).isEqualTo(ErrorCode.FORBIDDEN);
     verify(reviewService, never()).finalizeApproval(any());
@@ -530,7 +572,7 @@ class OfficeOnsiteApprovalServiceTest {
   @Test
   void 기록한_뒤_지정이_다른_지정으로_바뀌었으면_승인이_무효가_된다() {
     readyCheck(NOW.minusSeconds(600));
-    when(onsite.lockOpenDesignation(AUTHORITY, LICENSE))
+    when(onsite.lockOpenDesignation(REGISTRATION_ID))
         .thenReturn(
             Optional.of(
                 designationWith(
@@ -595,5 +637,135 @@ class OfficeOnsiteApprovalServiceTest {
 
     assertThat(codeOf(() -> service.approveOnsite(APPROVER, 999L, approveRequest())))
         .isEqualTo(ErrorCode.RESOURCE_NOT_FOUND);
+  }
+
+  @Test
+  void 기록은_신청_신청자_지정_순서로_잠근_뒤에_시각을_읽는다() {
+    when(onsite.findCheck(CHECK_ID))
+        .thenReturn(Optional.of(check(OnsiteTypes.Outcome.READY, NOW, currentDigest())));
+
+    service.recordCheck(RECORDER, REGISTRATION_ID, checkRequest(OnsiteTypes.Decision.PROCEED));
+
+    assertThat(events).startsWith("registration", "applicant", "designation", "clock");
+    assertThat(events.subList(0, 3)).doesNotContain("clock");
+  }
+
+  @Test
+  void 승인은_신청_신청자_지정_순서로_잠근_뒤에_시각을_읽는다() {
+    readyCheck(NOW.minusSeconds(600));
+    when(reviewService.finalizeApproval(any()))
+        .thenReturn(
+            new OpsRegistrationResponse(REGISTRATION_ID, "APPROVED", 99L, 1, null, null, 1L));
+    ReflectionTestUtils.setField(registration, "resultingOfficeId", 99L);
+
+    service.approveOnsite(APPROVER, REGISTRATION_ID, approveRequest());
+
+    assertThat(events).startsWith("registration", "applicant", "designation", "clock");
+    assertThat(events.subList(0, 3)).doesNotContain("clock");
+  }
+
+  @Test
+  void 지정_잠금을_기다리는_동안_지정이_만료되면_기록할_수_없다() {
+    when(onsite.lockOpenDesignation(REGISTRATION_ID))
+        .thenAnswer(
+            invocation -> {
+              events.add("designation");
+              clock.advanceTo(NOW.plusSeconds(120));
+              return Optional.of(designation(NOW.plusSeconds(60)));
+            });
+
+    assertThat(recordCode(OnsiteTypes.Decision.PROCEED)).isEqualTo(ErrorCode.FORBIDDEN);
+    verify(onsite, never()).insertCheck(any());
+  }
+
+  @Test
+  void 지정_잠금을_기다리는_동안_지정이_만료되면_승인할_수_없다() {
+    readyCheck(NOW.minusSeconds(600));
+    when(onsite.lockOpenDesignation(REGISTRATION_ID))
+        .thenAnswer(
+            invocation -> {
+              events.add("designation");
+              clock.advanceTo(NOW.plusSeconds(120));
+              return Optional.of(designation(NOW.plusSeconds(60)));
+            });
+
+    assertThat(approveCode(APPROVER)).isEqualTo(ErrorCode.FORBIDDEN);
+    verify(reviewService, never()).finalizeApproval(any());
+  }
+
+  @Test
+  void 지정_잠금을_기다리는_동안_72시간이_지나면_승인이_무효가_된다() {
+    readyCheck(NOW.minusSeconds(72 * 3600 - 30));
+    when(onsite.lockOpenDesignation(REGISTRATION_ID))
+        .thenAnswer(
+            invocation -> {
+              events.add("designation");
+              clock.advanceTo(NOW.plusSeconds(60));
+              return Optional.of(designation(NOW.plusSeconds(86_400)));
+            });
+
+    assertThat(approveCode(APPROVER)).isEqualTo(ErrorCode.APPROVAL_INVALIDATED);
+    verify(reviewService, never()).finalizeApproval(any());
+  }
+
+  @Test
+  void 지정을_기다리는_사이_다른_승인이_지정을_소진하거나_회수하면_기록도_승인도_거부된다() {
+    readyCheck(NOW.minusSeconds(600));
+    when(onsite.lockOpenDesignation(REGISTRATION_ID)).thenReturn(Optional.empty());
+
+    assertThat(recordCode(OnsiteTypes.Decision.PROCEED)).isEqualTo(ErrorCode.FORBIDDEN);
+    assertThat(approveCode(APPROVER)).isEqualTo(ErrorCode.FORBIDDEN);
+    verify(onsite, never()).insertCheck(any());
+    verify(reviewService, never()).finalizeApproval(any());
+  }
+
+  @Test
+  void 연락처_변경이_먼저_커밋돼_잠금한_최신_계정과_기록이_다르면_승인이_무효가_된다() {
+    readyCheck(NOW.minusSeconds(600));
+    when(onsite.lockApplicant(7L)).thenReturn(new ApplicantRow(7L, "김대표", "010-9999-0000", true));
+
+    assertThat(approveCode(APPROVER)).isEqualTo(ErrorCode.APPROVAL_INVALIDATED);
+    verify(reviewService, never()).finalizeApproval(any());
+    verify(onsite, never()).insertApproval(any());
+  }
+
+  @Test
+  void 잠금한_최신_계정이_비활성이면_승인할_수_없다() {
+    readyCheck(NOW.minusSeconds(600));
+    when(onsite.lockApplicant(7L)).thenReturn(new ApplicantRow(7L, "김대표", "010-1234-5678", false));
+
+    assertThat(approveCode(APPROVER)).isEqualTo(ErrorCode.INVALID_TRANSITION);
+    verify(reviewService, never()).finalizeApproval(any());
+  }
+
+  @Test
+  void 승인_기록은_공용_승인_다음에_남기고_지정_소진은_그_다음이다() {
+    readyCheck(NOW.minusSeconds(600));
+    ReflectionTestUtils.setField(registration, "resultingOfficeId", 99L);
+    when(reviewService.finalizeApproval(any()))
+        .thenReturn(
+            new OpsRegistrationResponse(REGISTRATION_ID, "APPROVED", 99L, 1, null, null, 1L));
+
+    service.approveOnsite(APPROVER, REGISTRATION_ID, approveRequest());
+
+    var order = org.mockito.Mockito.inOrder(reviewService, onsite);
+    order.verify(reviewService).finalizeApproval(any());
+    order.verify(onsite).insertApproval(any());
+    order.verify(onsite).consumeDesignation(DESIGNATION_ID, REGISTRATION_ID, NOW);
+  }
+
+  @Test
+  void 소진이_실패하면_예외를_그대로_올려_같은_트랜잭션이_되돌아간다() {
+    readyCheck(NOW.minusSeconds(600));
+    ReflectionTestUtils.setField(registration, "resultingOfficeId", 99L);
+    when(reviewService.finalizeApproval(any()))
+        .thenReturn(
+            new OpsRegistrationResponse(REGISTRATION_ID, "APPROVED", 99L, 1, null, null, 1L));
+    org.mockito.Mockito.doThrow(new IllegalStateException("소진 실패"))
+        .when(onsite)
+        .consumeDesignation(anyLong(), anyLong(), any());
+
+    assertThatThrownBy(() -> service.approveOnsite(APPROVER, REGISTRATION_ID, approveRequest()))
+        .isInstanceOf(IllegalStateException.class);
   }
 }

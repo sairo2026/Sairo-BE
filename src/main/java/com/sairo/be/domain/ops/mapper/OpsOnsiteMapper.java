@@ -15,6 +15,7 @@ public final class OpsOnsiteMapper {
   public static OpsOnsiteResponses.Designation toDesignation(DesignationRow row) {
     return new OpsOnsiteResponses.Designation(
         row.id(),
+        row.registrationId(),
         row.registrationAuthority(),
         row.realEstateLicenseNumber(),
         row.businessRegistrationNumber(),

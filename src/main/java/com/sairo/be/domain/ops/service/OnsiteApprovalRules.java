@@ -29,6 +29,8 @@ final class OnsiteApprovalRules {
       Pattern.compile("(?<!\\d)\\d{6}[- ]?[1-8]\\d{6}(?!\\d)");
   private static final Pattern LONG_DIGIT_RUN =
       Pattern.compile("(?<!\\d)\\d(?:[\\d-]{8,22})\\d(?!\\d)");
+  private static final Pattern SPACED_DIGIT_RUN =
+      Pattern.compile("(?<!\\d)\\d(?:[\\d ]{8,22})\\d(?!\\d)");
   private static final int LONG_DIGIT_RUN_MIN_DIGITS = 10;
 
   private OnsiteApprovalRules() {}
@@ -94,6 +96,14 @@ final class OnsiteApprovalRules {
         && designation.businessRegistrationNumber().equals(facts.businessRegistrationNumber());
   }
 
+  static boolean designationMatches(DesignationRow designation, OfficeRegistration registration) {
+    return designation.registrationAuthority().equals(registration.getRegistrationAuthority())
+        && designation.realEstateLicenseNumber().equals(registration.getRealEstateLicenseNumber())
+        && designation
+            .businessRegistrationNumber()
+            .equals(registration.getBusinessRegistrationNumber());
+  }
+
   static boolean approvalWindowOpen(Instant recordedAt, Instant now) {
     return !now.isBefore(recordedAt) && !now.isAfter(recordedAt.plus(CHECK_VALIDITY));
   }
@@ -120,10 +130,12 @@ final class OnsiteApprovalRules {
     if (RESIDENT_NUMBER.matcher(text).find()) {
       return true;
     }
-    var matcher = LONG_DIGIT_RUN.matcher(text);
-    while (matcher.find()) {
-      if (matcher.group().replace("-", "").length() >= LONG_DIGIT_RUN_MIN_DIGITS) {
-        return true;
+    for (Pattern pattern : new Pattern[] {LONG_DIGIT_RUN, SPACED_DIGIT_RUN}) {
+      var matcher = pattern.matcher(text);
+      while (matcher.find()) {
+        if (matcher.group().replaceAll("[ -]", "").length() >= LONG_DIGIT_RUN_MIN_DIGITS) {
+          return true;
+        }
       }
     }
     return false;

@@ -298,6 +298,9 @@ class OnsiteApprovalRulesTest {
     assertThat(OnsiteApprovalRules.leaksSensitiveData("900101-1234567")).isTrue();
     assertThat(OnsiteApprovalRules.leaksSensitiveData("계좌 110-123-456789")).isTrue();
     assertThat(OnsiteApprovalRules.leaksSensitiveData("공식 사이트에서 2026-12-21 확인")).isFalse();
+    assertThat(OnsiteApprovalRules.leaksSensitiveData("계좌 1234 5678 9012")).isTrue();
+    assertThat(OnsiteApprovalRules.leaksSensitiveData("번호 900101 1234567")).isTrue();
+    assertThat(OnsiteApprovalRules.leaksSensitiveData("공식 사이트에서 2026-12-21 14:30 확인")).isFalse();
     assertThat(OnsiteApprovalRules.leaksSensitiveData("신분증 대조 완료")).isFalse();
     assertThat(OnsiteApprovalRules.leaksSensitiveData(null)).isFalse();
   }

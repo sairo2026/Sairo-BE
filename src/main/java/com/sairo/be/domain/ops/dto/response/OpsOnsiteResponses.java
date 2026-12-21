@@ -10,6 +10,7 @@ public final class OpsOnsiteResponses {
   @Schema(description = "현장 확인 대상 지정")
   public record Designation(
       Long designationId,
+      Long registrationId,
       String registrationAuthority,
       String realEstateLicenseNumber,
       String businessRegistrationNumber,
