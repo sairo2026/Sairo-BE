@@ -136,6 +136,23 @@ final class MixedBrowserTrial {
     if (backendPort <= 1024 || frontendPort <= 1024 || backendPort == frontendPort) {
       throw new IllegalArgumentException("서로 다른 격리 HTTP 포트가 필요합니다.");
     }
+    var propertyCounts =
+        jdbc.queryForMap(
+            """
+            SELECT coalesce((SELECT active_count FROM property_active_count WHERE office_id=?), -1)
+                     AS counter,
+                   (SELECT count(*) FROM property_exact_search_row WHERE office_id=?) AS exact_rows,
+                   (SELECT count(*) FROM property WHERE office_id=? AND deleted_at IS NULL) AS live
+            """,
+            officeId,
+            officeId,
+            officeId);
+    propertyExactCount = ((Number) propertyCounts.get("counter")).longValue();
+    propertyExactRows = ((Number) propertyCounts.get("exact_rows")).longValue();
+    propertyLiveRows = ((Number) propertyCounts.get("live")).longValue();
+    if (propertyExactCount != propertyExactRows) {
+      throw new IllegalStateException("매물 활성 건수 카운터가 정확 검색 행 수와 다릅니다.");
+    }
     record(
         "contract.json",
         Map.ofEntries(
@@ -157,23 +174,6 @@ final class MixedBrowserTrial {
             Map.entry("todayTaskTitle", todayTask),
             Map.entry("otherTaskTitle", nextTask),
             Map.entry("device", System.getenv("PERF_G10_DEVICE"))));
-    var propertyCounts =
-        jdbc.queryForMap(
-            """
-            SELECT coalesce((SELECT active_count FROM property_active_count WHERE office_id=?), -1)
-                     AS counter,
-                   (SELECT count(*) FROM property_exact_search_row WHERE office_id=?) AS exact_rows,
-                   (SELECT count(*) FROM property WHERE office_id=? AND deleted_at IS NULL) AS live
-            """,
-            officeId,
-            officeId,
-            officeId);
-    propertyExactCount = ((Number) propertyCounts.get("counter")).longValue();
-    propertyExactRows = ((Number) propertyCounts.get("exact_rows")).longValue();
-    propertyLiveRows = ((Number) propertyCounts.get("live")).longValue();
-    if (propertyExactCount != propertyExactRows) {
-      throw new IllegalStateException("매물 활성 건수 카운터가 정확 검색 행 수와 다릅니다.");
-    }
     var ready = directory.resolve("ready.json");
     long deadline = System.nanoTime() + Duration.ofMinutes(12).toNanos();
     while (!Files.exists(ready) && System.nanoTime() < deadline) {
