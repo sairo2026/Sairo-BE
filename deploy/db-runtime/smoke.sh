@@ -275,21 +275,35 @@ v119_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '119'")
 v121_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '121'")
+smoke_expect_contains() {
+    local label=$1 actual=$2 fragment=$3
+    if [[ "$actual" != *"$fragment"* ]]; then
+        echo "SMOKE_FAIL ${label} (포함해야 할 문구: ${fragment}, 실제: ${actual:-비어 있음})" >&2
+        exit 1
+    fi
+}
+smoke_expect() {
+    local label=$1 actual=$2 expected=$3
+    if [[ "$actual" != "$expected" ]]; then
+        echo "SMOKE_FAIL ${label} (기대: ${expected}, 실제: ${actual:-비어 있음})" >&2
+        exit 1
+    fi
+}
 if [[ "$v121_installed" == 1 ]]; then
-    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    smoke_expect "V121 verify가 처음 적용 상태에서 통과해야 함" "$(migrator < "$workdir/verify-v121.sql")" t
     migrator -c 'GRANT UPDATE ON public.office_registration_onsite_check TO sairo_operator_runtime'
-    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    smoke_expect "운영 역할에 검사 표 UPDATE를 주면 V121 verify가 실패해야 함" "$(migrator < "$workdir/verify-v121.sql")" f
     migrator -c 'REVOKE UPDATE ON public.office_registration_onsite_check FROM sairo_operator_runtime'
     migrator -c 'GRANT DELETE ON public.office_registration_onsite_approval TO sairo_operator_runtime'
-    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    smoke_expect "운영 역할에 승인 표 DELETE를 주면 V121 verify가 실패해야 함" "$(migrator < "$workdir/verify-v121.sql")" f
     migrator -c 'REVOKE DELETE ON public.office_registration_onsite_approval FROM sairo_operator_runtime'
     migrator -c 'GRANT SELECT ON public.office_onsite_designation TO sairo_member_runtime'
-    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    smoke_expect "회원 역할에 지정 표 SELECT를 주면 V121 verify가 실패해야 함" "$(migrator < "$workdir/verify-v121.sql")" f
     migrator -c 'REVOKE SELECT ON public.office_onsite_designation FROM sairo_member_runtime'
     migrator -c 'REVOKE USAGE ON SEQUENCE public.office_registration_onsite_check_id_seq FROM sairo_operator_runtime'
-    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    smoke_expect "운영 역할에서 검사 표 시퀀스 USAGE를 빼면 V121 verify가 실패해야 함" "$(migrator < "$workdir/verify-v121.sql")" f
     migrator -c 'GRANT USAGE ON SEQUENCE public.office_registration_onsite_check_id_seq TO sairo_operator_runtime'
-    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    smoke_expect "시퀀스 권한을 되돌린 뒤 V121 verify가 통과해야 함" "$(migrator < "$workdir/verify-v121.sql")" t
     v121_mutations=(
         'ALTER TABLE public.office_registration_onsite_approval DROP CONSTRAINT fk_office_onsite_approval_recorder;'
         'ALTER TABLE public.office_registration_onsite_approval DROP CONSTRAINT fk_office_onsite_approval_registration;'
@@ -309,11 +323,21 @@ if [[ "$v121_installed" == 1 ]]; then
         'REVOKE INSERT ON public.office_registration_onsite_approval FROM sairo_operator_runtime;'
         'REVOKE SELECT ON public.office_registration_onsite_check FROM sairo_operator_runtime;'
         'REVOKE USAGE ON SEQUENCE public.office_onsite_designation_id_seq FROM sairo_operator_runtime;'
+        'ALTER TABLE public.office_registration_onsite_check DISABLE TRIGGER office_registration_onsite_check_validate;'
+        'DROP TRIGGER office_registration_onsite_approval_consumed ON public.office_registration_onsite_approval;'
+        'ALTER TABLE public.office_registration_onsite_check ALTER COLUMN outcome DROP NOT NULL;'
+        'ALTER TABLE public.office_registration_onsite_approval ALTER COLUMN approved_at DROP NOT NULL;'
+        'ALTER TABLE public.office_registration_onsite_check ALTER COLUMN facts_digest TYPE VARCHAR(64);'
+        'GRANT SELECT ON SEQUENCE public.office_registration_onsite_approval_id_seq TO sairo_operator_runtime;'
+        'GRANT REFERENCES (id) ON public.office_registration_onsite_check TO sairo_operator_runtime;'
+        'GRANT SELECT ON public.office_registration_onsite_check TO sairo_member_runtime;'
+        'CREATE OR REPLACE FUNCTION public.reject_office_onsite_record_mutation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public AS $f$ BEGIN RETURN NEW; END; $f$;'
+        'ALTER TABLE public.office_registration_onsite_approval DROP CONSTRAINT office_registration_onsite_approval_check_id_key;'
     )
     for mutation in "${v121_mutations[@]}"; do
-        [[ $({ echo 'BEGIN;'; echo "$mutation"; cat "$workdir/verify-v121.sql"; echo 'ROLLBACK;'; } | migrator) == f ]]
+        smoke_expect "V121 변이 후 verify가 실패해야 함: ${mutation}" "$({ echo 'BEGIN;'; echo "$mutation"; cat "$workdir/verify-v121.sql"; echo 'ROLLBACK;'; } | migrator)" f
     done
-    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    smoke_expect "변이를 모두 되돌린 뒤 V121 verify가 통과해야 함" "$(migrator < "$workdir/verify-v121.sql")" t
     echo "VERIFY_PASS V121 검증이 핵심 외래키·검사·트리거·색인·열 권한 중 하나만 빠져도 실패합니다"
 fi
 if [[ "$v119_installed" == 1 ]]; then
@@ -888,13 +912,13 @@ fi
 if [[ "$v121_installed" == 1 ]]; then
     v121_sql="$workdir/../../src/main/resources/db/migration/V121__record_onsite_office_approval.sql"
     migrator < "$workdir/rollback-v121.sql"
-    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
-    [[ $(migrator -c "SELECT count(*) = 0 FROM pg_catalog.pg_class
+    smoke_expect "되돌리기 직후 V121 verify가 실패해야 함" "$(migrator < "$workdir/verify-v121.sql")" f
+    smoke_expect "되돌리기 뒤 V121 표 3개가 모두 없어야 함" "$(migrator -c "SELECT count(*) = 0 FROM pg_catalog.pg_class
         WHERE relname IN ('office_onsite_designation', 'office_registration_onsite_check',
-                          'office_registration_onsite_approval')") == t ]]
+                          'office_registration_onsite_approval')")" t
     { echo 'BEGIN;'; cat "$v121_sql"; echo 'COMMIT;'; } | migrator
     migrator < "$workdir/apply-v121.sql"
-    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    smoke_expect "되돌리기 뒤 V121 표 재적용 후 verify가 통과해야 함" "$(migrator < "$workdir/verify-v121.sql")" t
     echo "ROLLBACK_PASS V121 되돌리기 SQL이 현장 확인 승인 표 3개를 지우고 다시 적용됩니다"
     migrator <<'SQL'
 INSERT INTO public.operator_account (kakao_provider_key, name, status, totp_secret_encrypted)
@@ -916,7 +940,23 @@ SQL
                r.business_registration_number, 'DIRECT_VISIT', 'direct visit', 'PROPOSED',
                (SELECT id FROM public.operator_account WHERE kakao_provider_key = 'v121-a'), now()
         FROM public.office_registration r WHERE r.real_estate_license_number = 'V121-L1';
-        SELECT pg_sleep(2); COMMIT;" >/dev/null &
+        DO \$\$
+        DECLARE waiting BOOLEAN := false;
+        BEGIN
+            FOR i IN 1..300 LOOP
+                PERFORM pg_catalog.pg_stat_clear_snapshot();
+                waiting := EXISTS (SELECT FROM pg_catalog.pg_stat_activity
+                    WHERE pid <> pg_backend_pid() AND wait_event_type = 'Lock'
+                      AND query LIKE '%LOCK TABLE public.office_onsite_designation%');
+                EXIT WHEN waiting;
+                PERFORM pg_sleep(0.1);
+            END LOOP;
+            IF NOT waiting THEN
+                RAISE EXCEPTION 'V121 rollback never waited for the table lock';
+            END IF;
+        END
+        \$\$;
+        COMMIT;" >/dev/null &
     v121_writer=$!
     v121_writer_locked=f
     for _ in $(seq 1 100); do
@@ -926,14 +966,18 @@ SQL
         [[ $v121_writer_locked == t ]] && break
         sleep 0.1
     done
-    [[ $v121_writer_locked == t ]]
-    if migrator < "$workdir/rollback-v121.sql" >/dev/null 2>&1; then
+    smoke_expect "V121 작성자의 지정 표 행 잠금이 관측되어야 함" "$v121_writer_locked" t
+    if v121_rollback_error=$(migrator < "$workdir/rollback-v121.sql" 2>&1 >/dev/null); then
         echo "V121 되돌리기가 먼저 커밋된 쓰기 트랜잭션의 지정 행을 지웠습니다" >&2
         exit 1
     fi
-    wait "$v121_writer"
-    [[ $(migrator -c "SELECT count(*) FROM public.office_onsite_designation") == 1 ]]
-    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    smoke_expect_contains "V121 되돌리기는 기록 존재를 이유로 거부해야 함" "${v121_rollback_error}" "V121 records exist"
+    if ! wait "$v121_writer"; then
+        echo "SMOKE_FAIL V121 작성자가 되돌리기의 표 잠금 대기를 관측하지 못했거나 실패했습니다" >&2
+        exit 1
+    fi
+    smoke_expect "겹친 쓰기 되돌리기 거부 뒤 지정 행 1건이 보존되어야 함" "$(migrator -c "SELECT count(*) FROM public.office_onsite_designation")" 1
+    smoke_expect "겹친 쓰기 되돌리기 거부 뒤 V121 verify가 통과해야 함" "$(migrator < "$workdir/verify-v121.sql")" t
     sql sairo_operator_runtime isolated-operator <<'SQL'
 UPDATE public.office_onsite_designation SET status = 'APPROVED',
     approved_by_operator_id = (SELECT id FROM public.operator_account WHERE kakao_provider_key = 'v121-b'),
@@ -959,7 +1003,24 @@ UPDATE public.office_registration SET status = 'APPROVED', reviewed_at = now(),
     resulting_office_id = (SELECT id FROM public.office WHERE real_estate_license_number = 'V121-L1')
 WHERE real_estate_license_number = 'V121-L1';
 SQL
+    if sql sairo_operator_runtime isolated-operator <<'SQL' >/dev/null 2>&1
+INSERT INTO public.office_registration_onsite_approval (registration_id, check_id, designation_id,
+    office_id, recorded_by_operator_id, approved_by_operator_id, approved_at, basis, result,
+    license_number_verified, business_status_verified, representative_authority_verified,
+    identity_verified, official_source_note)
+SELECT c.registration_id, c.id, c.designation_id, r.resulting_office_id, c.recorded_by_operator_id,
+       (SELECT id FROM public.operator_account WHERE kakao_provider_key = 'v121-b'), now(),
+       'ONSITE_VISIT', 'APPROVED', true, true, true, true, '근거'
+FROM public.office_registration_onsite_check c
+JOIN public.office_registration r ON r.id = c.registration_id
+WHERE r.real_estate_license_number = 'V121-L1';
+SQL
+    then
+        echo "V121 승인 기록이 지정 소진 없이 커밋되었습니다" >&2
+        exit 1
+    fi
     sql sairo_operator_runtime isolated-operator <<'SQL'
+BEGIN;
 INSERT INTO public.office_registration_onsite_approval (registration_id, check_id, designation_id,
     office_id, recorded_by_operator_id, approved_by_operator_id, approved_at, basis, result,
     license_number_verified, business_status_verified, representative_authority_verified,
@@ -973,14 +1034,16 @@ WHERE r.real_estate_license_number = 'V121-L1';
 UPDATE public.office_onsite_designation SET status = 'CONSUMED',
     consumed_registration_id = registration_id, consumed_at = now()
 WHERE real_estate_license_number = 'V121-L1';
+COMMIT;
 SQL
-    [[ $(migrator -c "SELECT count(*) FROM public.office_registration_onsite_approval a
-        JOIN public.office_onsite_designation d ON d.id = a.designation_id AND d.status = 'CONSUMED'") == 1 ]]
-    if migrator < "$workdir/rollback-v121.sql" >/dev/null 2>&1; then
+    smoke_expect "승인 행과 소진된 지정이 한 쌍 생겨야 함" "$(migrator -c "SELECT count(*) FROM public.office_registration_onsite_approval a
+        JOIN public.office_onsite_designation d ON d.id = a.designation_id AND d.status = 'CONSUMED'")" 1
+    if v121_rollback_error=$(migrator < "$workdir/rollback-v121.sql" 2>&1 >/dev/null); then
         echo "V121 되돌리기가 승인 기록이 있는 표를 지웠습니다" >&2
         exit 1
     fi
-    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    smoke_expect_contains "V121 되돌리기는 기록 존재를 이유로 거부해야 함" "${v121_rollback_error}" "V121 records exist"
+    smoke_expect "기록이 있는 상태의 되돌리기 거부 뒤 verify가 통과해야 함" "$(migrator < "$workdir/verify-v121.sql")" t
     echo "ROLLBACK_PASS V121 되돌리기는 겹친 쓰기가 먼저 커밋되거나 기록이 있으면 거부하고 행을 보존하며 운영 계정의 승인 INSERT가 트리거 검증을 통과합니다"
 fi
 
@@ -1001,45 +1064,45 @@ SELECT (SELECT string_agg(version, ',' ORDER BY installed_rank) FROM public.flyw
        (SELECT count(*) FROM public.billing_invoice),
        (SELECT count(*) FROM public.billing_charge_attempt),
        (SELECT status FROM public.platform_announcement WHERE title = 'boundary scheduler announcement')"
-[[ $(restore_sql -c "$restore_inventory") == "$(migrator -c "$restore_inventory")" ]]
-[[ $(restore_sql < "$workdir/verify-split.sql") == t ]]
+smoke_expect "복원본 이력·청구·공지 인벤토리가 원본과 같아야 함" "$(restore_sql -c "$restore_inventory")" "$(migrator -c "$restore_inventory")"
+smoke_expect "복원본 verify-split가 통과해야 함" "$(restore_sql < "$workdir/verify-split.sql")" t
 if [[ "$v107_installed" == 1 ]]; then
-    [[ $(restore_sql < "$workdir/verify-v107.sql") == t ]]
+    smoke_expect "복원본 verify-v107가 통과해야 함" "$(restore_sql < "$workdir/verify-v107.sql")" t
 fi
 if [[ "$v109_installed" == 1 ]]; then
-    [[ $(restore_sql < "$workdir/verify-v109.sql") == t ]]
+    smoke_expect "복원본 verify-v109가 통과해야 함" "$(restore_sql < "$workdir/verify-v109.sql")" t
 fi
 if [[ "$v110_installed" == 1 ]]; then
-    [[ $(restore_sql < "$workdir/verify-v110.sql") == t ]]
+    smoke_expect "복원본 verify-v110가 통과해야 함" "$(restore_sql < "$workdir/verify-v110.sql")" t
 fi
 if [[ "$v111_installed" == 1 ]]; then
-    [[ $(restore_sql < "$workdir/verify-v111.sql") == t ]]
+    smoke_expect "복원본 verify-v111가 통과해야 함" "$(restore_sql < "$workdir/verify-v111.sql")" t
 fi
 if [[ "$v112_installed" == 1 ]]; then
-    [[ $(restore_sql < "$workdir/verify-v112.sql") == t ]]
+    smoke_expect "복원본 verify-v112가 통과해야 함" "$(restore_sql < "$workdir/verify-v112.sql")" t
 fi
 if [[ "$v113_installed" == 1 ]]; then
-    [[ $(restore_sql < "$workdir/verify-v113.sql") == t ]]
+    smoke_expect "복원본 verify-v113가 통과해야 함" "$(restore_sql < "$workdir/verify-v113.sql")" t
 fi
 if [[ "$v114_installed" == 1 ]]; then
-    [[ $(restore_sql < "$workdir/verify-v114.sql") == t ]]
+    smoke_expect "복원본 verify-v114가 통과해야 함" "$(restore_sql < "$workdir/verify-v114.sql")" t
 fi
 if [[ "$v115_installed" == 1 ]]; then
-    [[ $(restore_sql < "$workdir/verify-v115.sql") == t ]]
+    smoke_expect "복원본 verify-v115가 통과해야 함" "$(restore_sql < "$workdir/verify-v115.sql")" t
 fi
 if [[ "$v116_installed" == 1 ]]; then
-    [[ $(restore_sql < "$workdir/verify-v116.sql") == t ]]
+    smoke_expect "복원본 verify-v116가 통과해야 함" "$(restore_sql < "$workdir/verify-v116.sql")" t
 fi
 if [[ "$v117_installed" == 1 ]]; then
-    [[ $(restore_sql < "$workdir/verify-v117.sql") == t ]]
+    smoke_expect "복원본 verify-v117가 통과해야 함" "$(restore_sql < "$workdir/verify-v117.sql")" t
 fi
 if [[ "$v118_installed" == 1 ]]; then
-    [[ $(restore_sql < "$workdir/verify-v118.sql") == t ]]
+    smoke_expect "복원본 verify-v118가 통과해야 함" "$(restore_sql < "$workdir/verify-v118.sql")" t
 fi
 if [[ "$v119_installed" == 1 ]]; then
-    [[ $(restore_sql < "$workdir/verify-v119.sql") == t ]]
+    smoke_expect "복원본 verify-v119가 통과해야 함" "$(restore_sql < "$workdir/verify-v119.sql")" t
 fi
 if [[ "$v121_installed" == 1 ]]; then
-    [[ $(restore_sql < "$workdir/verify-v121.sql") == t ]]
+    smoke_expect "복원본 verify-v121가 통과해야 함" "$(restore_sql < "$workdir/verify-v121.sql")" t
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

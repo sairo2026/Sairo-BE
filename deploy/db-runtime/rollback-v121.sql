@@ -3,6 +3,8 @@
 -- 표를 ACCESS EXCLUSIVE로 잠근 뒤에 행을 확인하므로, 되돌리기와 겹친 쓰기 트랜잭션이 먼저 커밋되면 이 SQL은 거부되고 행은 남는다.
 -- 실행 뒤 flyway_schema_history의 121 행을 별도 절차로 지운다. 지우지 않으면 deploy.sh가 이전 이미지를 'exceeds the target runtime coverage'로 거부하고,
 -- 새 이미지를 다시 배포해도 V121이 이미 적용된 것으로 보여 다시 적용되지 않은 채 객체가 없는 상태로 남는다.
+-- 되돌린 뒤 DB 최대 Flyway 버전은 119이고 분리 권한 표지(sairo-split-grants-through)는 121로 남으므로, V119 이미지를 다시 배포하기 전에 split-apply.sh apply로 표지를 다시 맞춘다.
+-- 점검 시간에 실행한다. DROP TABLE이 참조 대상 표의 잠금을 요구하므로 승인 트랜잭션과 겹치면 한쪽이 교착 감지로 중단될 수 있다.
 -- 순서: 하한 파일(minimum-runtime-schema)이 이미지의 적용 범위보다 높으면 deploy.sh가 이력 검사보다 먼저 이전 이미지를 거부한다.
 -- 이 SQL은 배포 호스트의 minimum-runtime-schema 하한 파일과 flyway_schema_history 표 설명의 sairo-split-grants-through 표지를 바꾸지 않는다.
 BEGIN;
@@ -24,6 +26,8 @@ DROP TABLE public.office_registration_onsite_approval;
 DROP TABLE public.office_registration_onsite_check;
 DROP TABLE public.office_onsite_designation;
 DROP FUNCTION public.validate_office_onsite_approval();
+DROP FUNCTION public.verify_office_onsite_approval_consumed();
+DROP FUNCTION public.validate_office_onsite_check();
 DROP FUNCTION public.reject_office_onsite_record_mutation();
 DROP FUNCTION public.guard_office_onsite_designation();
 COMMIT;
