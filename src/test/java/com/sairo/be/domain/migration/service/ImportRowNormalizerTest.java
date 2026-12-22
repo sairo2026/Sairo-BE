@@ -383,4 +383,66 @@ class ImportRowNormalizerTest {
             ImportTargetFields.CUSTOMER_MEMO);
     assertThat(row.values().get(ImportTargetFields.CUSTOMER_MEMO)).isNull();
   }
+
+  private NormalizedRow customerWithPhone(String phone) {
+    return normalizer.normalize(
+        ImportTargetType.CUSTOMER,
+        raw(
+            ImportTargetFields.CUSTOMER_SOURCE_ID, "1",
+            ImportTargetFields.CUSTOMER_NAME, "홍길동",
+            ImportTargetFields.CUSTOMER_PHONE, phone,
+            ImportTargetFields.CUSTOMER_IS_CORPORATION, "개인"),
+        Map.of());
+  }
+
+  @Test
+  void 앞_0이_빠진_휴대전화는_0을_붙이고_확인_경고를_남긴다() {
+    String[][] cases = {
+      {"1012345678", "010-1234-5678"},
+      {"10-1234-5678", "010-1234-5678"},
+      {"101234567", "010-123-4567"},
+      {"1112345678", "011-1234-5678"},
+    };
+    for (String[] item : cases) {
+      NormalizedRow row = customerWithPhone(item[0]);
+      assertThat(row.hasError()).as(item[0]).isFalse();
+      assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE))
+          .as(item[0])
+          .isEqualTo(item[1]);
+      assertThat(warning(row, "PHONE_LEADING_ZERO_ASSUMED").severity()).isEqualTo(Severity.WARNING);
+    }
+  }
+
+  @Test
+  void 앞_0이_있는_휴대전화는_경고_없이_정규화한다() {
+    for (String phone : new String[] {"01012345678", "010-1234-5678"}) {
+      NormalizedRow row = customerWithPhone(phone);
+      assertThat(row.warnings()).as(phone).isEmpty();
+      assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE))
+          .as(phone)
+          .isEqualTo("010-1234-5678");
+    }
+  }
+
+  @Test
+  void 지역번호_앞_0이_빠졌을_수_있는_번호는_바꾸지_않고_경고만_남긴다() {
+    for (String phone : new String[] {"212345678", "311234567"}) {
+      NormalizedRow row = customerWithPhone(phone);
+      assertThat(row.hasError()).as(phone).isFalse();
+      assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE)).as(phone).isEqualTo(phone);
+      assertThat(warning(row, "PHONE_LEADING_ZERO_SUSPECTED").severity())
+          .isEqualTo(Severity.WARNING);
+    }
+    for (String phone : new String[] {"1234567", "02-1234-5678"}) {
+      assertThat(customerWithPhone(phone).warnings()).as(phone).isEmpty();
+    }
+  }
+
+  @Test
+  void 열자리_이상의_앞_0_없는_지역번호_숫자는_계좌번호와_구분할_수_없어_기존처럼_오류다() {
+    for (String phone : new String[] {"2123456789", "3112345678"}) {
+      NormalizedRow row = customerWithPhone(phone);
+      assertThat(warning(row, "SENSITIVE_DATA_DETECTED").severity()).isEqualTo(Severity.ERROR);
+    }
+  }
 }

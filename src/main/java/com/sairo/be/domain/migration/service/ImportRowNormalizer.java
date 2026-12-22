@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -166,6 +167,18 @@ public class ImportRowNormalizer {
       warnings.add(error("VALUE_TOO_LONG", field, max + "자 이하여야 합니다."));
       return raw;
     }
+    if (ImportTargetFields.CUSTOMER_PHONE.equals(field)
+        || ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(field)) {
+      Optional<String> restored = PhoneNumbers.restoreMobileLeadingZero(raw);
+      if (restored.isPresent()) {
+        warnings.add(
+            warning(
+                "PHONE_LEADING_ZERO_ASSUMED",
+                field,
+                "앞자리 0이 빠진 휴대전화 번호로 보고 0을 붙였습니다. 원본 번호와 맞는지 확인해 주세요."));
+        return restored.get();
+      }
+    }
     if (SENSITIVE_CHECKED.contains(field) && SensitiveDataDetector.detect(raw)) {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, "민감 번호가 감지됐습니다."));
       return raw;
@@ -177,6 +190,12 @@ public class ImportRowNormalizer {
               () -> {
                 if (!PhoneNumbers.isContactNumber(raw)) {
                   warnings.add(error("INVALID_PHONE_FORMAT", field, "전화번호 형식이 올바르지 않습니다."));
+                } else if (PhoneNumbers.suspectsLandlineLeadingZero(raw)) {
+                  warnings.add(
+                      warning(
+                          "PHONE_LEADING_ZERO_SUSPECTED",
+                          field,
+                          "지역번호 앞의 0이 빠졌을 수 있어 그대로 두었습니다. 원본 번호를 확인해 주세요."));
                 }
                 return raw;
               });
