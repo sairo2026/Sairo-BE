@@ -10,6 +10,7 @@ public record MembershipDetailResponse(
     Long userId,
     String displayName,
     String role,
+    String roleGroup,
     String status,
     String requestSource,
     String qualificationNumber,

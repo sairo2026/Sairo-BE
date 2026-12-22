@@ -1302,6 +1302,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         .andExpect(jsonPath("$.plannedGeneralPromotion").isEmpty())
         .andExpect(jsonPath("$.launchPaidPromotion.status").value("OPEN"))
         .andExpect(jsonPath("$.launchPaidPromotion.applicationOpen").value(true))
+        .andExpect(jsonPath("$.limitedIntroduction.active").value(false))
         .andExpect(jsonPath("$.launchPaidPromotion.firstPaymentDiscountPercent").value(50))
         .andExpect(jsonPath("$.launchPaidPromotion.freeMonthsAfterFirstPayment").value(3))
         .andExpect(jsonPath("$.launchPaidPromotion.plans[0].planCode").value("PERSONAL"))

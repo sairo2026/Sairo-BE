@@ -5,6 +5,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipStatus;
 import com.sairo.be.domain.office.entity.OfficeRequestSource;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.RoleGroup;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.PageQuery;
@@ -83,6 +84,7 @@ public class OfficeMemberListService {
                         null,
                         name,
                         rs.getString("role"),
+                        RoleGroup.of(rs.getString("role")),
                         status,
                         null,
                         null,
@@ -115,6 +117,7 @@ public class OfficeMemberListService {
                       rs.getLong("user_id"),
                       name,
                       rs.getString("role"),
+                      RoleGroup.of(rs.getString("role")),
                       status,
                       approved == null ? null : TimeRules.toDisplayOffset(approved.toInstant()),
                       source.name(),

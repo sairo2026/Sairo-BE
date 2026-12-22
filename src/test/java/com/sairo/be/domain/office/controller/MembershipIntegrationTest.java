@@ -1286,6 +1286,158 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     assertThat(statusOf(pending)).isEqualTo("PENDING");
   }
 
+  private String roleOf(long membershipId) {
+    return jdbcTemplate.queryForObject(
+        "SELECT role FROM office_membership WHERE id = ?", String.class, membershipId);
+  }
+
+  @Test
+  void 직원_합류_요청은_역할을_생략하거나_STAFF면_자격증_번호_유무로_서버가_역할을_정한다() throws Exception {
+    String url = "/api/offices/" + office.getId() + "/memberships";
+    String withNumber =
+        "{\"qualificationNumber\":\"서울-2020-0007\",\"employmentReportConfirmed\":true,"
+            + "\"trainingConfirmed\":true}";
+    String withoutNumber = "{\"employmentReportConfirmed\":true,\"trainingConfirmed\":true}";
+    String staffWithoutNumber =
+        "{\"role\":\"STAFF\",\"employmentReportConfirmed\":true,\"trainingConfirmed\":true}";
+
+    AppUser first = plainUser();
+    post(url, withNumber, plainCookie(first))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.role").value("AGENT"))
+        .andExpect(jsonPath("$.roleGroup").value("STAFF"));
+    AppUser second = plainUser();
+    post(url, withoutNumber, plainCookie(second))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.role").value("DEPUTY"))
+        .andExpect(jsonPath("$.roleGroup").value("STAFF"));
+    AppUser third = plainUser();
+    post(url, staffWithoutNumber, plainCookie(third))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.role").value("DEPUTY"));
+    mockMvc
+        .perform(get("/api/memberships/me").cookie(plainCookie(first)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.role").value("AGENT"))
+        .andExpect(jsonPath("$.roleGroup").value("STAFF"));
+  }
+
+  @Test
+  void 직원_합류_요청은_모르는_역할이면_400이고_자격번호만_있는_명시_DEPUTY는_지금처럼_400이다() throws Exception {
+    String url = "/api/offices/" + office.getId() + "/memberships";
+    Cookie cookie = plainCookie(plainUser());
+    assertError(
+        post(
+            url,
+            "{\"role\":\"MANAGER\",\"qualificationNumber\":\"1\",\"employmentReportConfirmed\":true,"
+                + "\"trainingConfirmed\":true}",
+            cookie),
+        ErrorCode.INVALID_REQUEST);
+    assertError(
+        post(
+            url,
+            "{\"role\":\"DEPUTY\",\"qualificationNumber\":\"1\",\"employmentReportConfirmed\":true,"
+                + "\"trainingConfirmed\":true}",
+            cookie),
+        ErrorCode.INVALID_REQUEST);
+    assertError(
+        post(
+            url,
+            "{\"qualificationNumber\":\"1\",\"employmentReportConfirmed\":false,"
+                + "\"trainingConfirmed\":true}",
+            cookie),
+        ErrorCode.INVALID_REQUEST);
+  }
+
+  @Test
+  void 역할을_생략한_초대는_수락할_때_자격증_번호_유무로_역할이_정해지고_대표가_승인한다() throws Exception {
+    String url = "/api/offices/current/memberships/invite";
+    AppUser withNumber = plainUser();
+    AppUser withoutNumber = plainUser();
+    var first =
+        post(url, "{\"email\":\"" + withNumber.getEmail() + "\"}", ownerCookie)
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.roleGroup").value("STAFF"))
+            .andReturn();
+    var second =
+        post(
+                url,
+                "{\"email\":\"" + withoutNumber.getEmail() + "\",\"role\":\"STAFF\"}",
+                ownerCookie)
+            .andExpect(status().isCreated())
+            .andReturn();
+    long firstId = com.sairo.be.support.AuthFlowSupport.json(first).get("membershipId").asLong();
+    long secondId = com.sairo.be.support.AuthFlowSupport.json(second).get("membershipId").asLong();
+    assertThat(roleOf(firstId)).isEqualTo("DEPUTY");
+
+    String acceptWithNumber =
+        "{\"qualificationNumber\":\"서울-2020-0009\",\"employmentReportConfirmed\":true,"
+            + "\"trainingConfirmed\":true}";
+    String acceptWithoutNumber = "{\"employmentReportConfirmed\":true,\"trainingConfirmed\":true}";
+    post(
+            "/api/memberships/" + firstId + "/accept-invitation",
+            acceptWithNumber,
+            plainCookie(withNumber))
+        .andExpect(status().isOk());
+    post(
+            "/api/memberships/" + secondId + "/accept-invitation",
+            acceptWithoutNumber,
+            plainCookie(withoutNumber))
+        .andExpect(status().isOk());
+    assertThat(roleOf(firstId)).isEqualTo("AGENT");
+    assertThat(roleOf(secondId)).isEqualTo("DEPUTY");
+    post("/api/memberships/" + firstId + "/approve", "", ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.role").value("AGENT"))
+        .andExpect(jsonPath("$.roleGroup").value("STAFF"));
+    post("/api/memberships/" + secondId + "/approve", "", ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.role").value("DEPUTY"));
+  }
+
+  @Test
+  void 역할을_생략한_초대를_자격증_번호_없이_수락해도_중개보조원_5배_한도는_승인에서_막는다() throws Exception {
+    AppUser target = plainUser();
+    var invited =
+        post(
+                "/api/offices/current/memberships/invite",
+                "{\"email\":\"" + target.getEmail() + "\"}",
+                ownerCookie)
+            .andExpect(status().isCreated())
+            .andReturn();
+    long id = com.sairo.be.support.AuthFlowSupport.json(invited).get("membershipId").asLong();
+    post(
+            "/api/memberships/" + id + "/accept-invitation",
+            "{\"employmentReportConfirmed\":true,\"trainingConfirmed\":true}",
+            plainCookie(target))
+        .andExpect(status().isOk());
+    for (int i = 0; i < 5; i++) {
+      staffIn(OfficeMembershipRole.DEPUTY);
+    }
+    assertError(
+        post("/api/memberships/" + id + "/approve", "", ownerCookie),
+        ErrorCode.DEPUTY_QUOTA_EXCEEDED);
+    assertThat(statusOf(id)).isEqualTo("PENDING");
+  }
+
+  @Test
+  void 대표_세션의_역할_묶음은_OWNER이고_구성원_목록은_직원을_STAFF로_묶는다() throws Exception {
+    staffIn(OfficeMembershipRole.AGENT);
+    staffIn(OfficeMembershipRole.DEPUTY);
+    mockMvc
+        .perform(get("/api/offices/current/memberships").cookie(ownerCookie))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.items[?(@.role=='OWNER')].roleGroup")
+                .value(org.hamcrest.Matchers.hasItem("OWNER")))
+        .andExpect(
+            jsonPath("$.items[?(@.role=='AGENT')].roleGroup")
+                .value(org.hamcrest.Matchers.hasItem("STAFF")))
+        .andExpect(
+            jsonPath("$.items[?(@.role=='DEPUTY')].roleGroup")
+                .value(org.hamcrest.Matchers.hasItem("STAFF")));
+  }
+
   @Test
   void 검증_오류_메시지는_요청_언어와_관계없이_한국어다() throws Exception {
     for (String language : new String[] {"en-US", "ko-KR"}) {

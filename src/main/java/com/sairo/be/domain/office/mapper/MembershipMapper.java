@@ -4,6 +4,7 @@ import com.sairo.be.domain.office.dto.response.MembershipInvitationResponse;
 import com.sairo.be.domain.office.dto.response.MembershipResultResponse;
 import com.sairo.be.domain.office.dto.response.MembershipRoleUpdateResponse;
 import com.sairo.be.domain.office.repository.MembershipRecordRepository.Row;
+import com.sairo.be.global.security.RoleGroup;
 import com.sairo.be.global.support.TimeRules;
 
 public final class MembershipMapper {
@@ -15,6 +16,7 @@ public final class MembershipMapper {
         row.id(),
         row.status().name(),
         row.role().name(),
+        RoleGroup.of(row.role().name()),
         row.officeId(),
         TimeRules.toDisplayOffset(row.createdAt()),
         TimeRules.toDisplayOffset(row.updatedAt()),
@@ -37,6 +39,7 @@ public final class MembershipMapper {
         TimeRules.toDisplayOffset(row.invitationExpiresAt()),
         row.status().name(),
         row.role().name(),
+        RoleGroup.of(row.role().name()),
         row.officeId(),
         TimeRules.toDisplayOffset(row.createdAt()),
         TimeRules.toDisplayOffset(row.updatedAt()),

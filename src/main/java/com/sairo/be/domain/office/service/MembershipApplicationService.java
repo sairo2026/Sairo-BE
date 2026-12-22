@@ -16,6 +16,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
+import com.sairo.be.global.security.RoleGroup;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
@@ -56,7 +57,8 @@ public class MembershipApplicationService {
   @Transactional
   public MembershipResultResponse create(
       Long userId, Long officeId, MembershipCreateRequest request) {
-    OfficeMembershipRole role = MembershipRules.requestedRole(request.role());
+    OfficeMembershipRole role =
+        MembershipRules.requestedRole(request.role(), request.qualificationNumber());
     MembershipRules.requireQualification(
         role,
         request.qualificationNumber(),
@@ -87,6 +89,7 @@ public class MembershipApplicationService {
         row.officeId(),
         officeName,
         row.role().name(),
+        RoleGroup.of(row.role().name()),
         expired ? OfficeMembershipStatus.EXPIRED.name() : row.status().name(),
         rejected ? row.rejectionReason() : null,
         rejected ? row.resolvedAt() != null : null,
@@ -125,7 +128,8 @@ public class MembershipApplicationService {
     if (row.status() != OfficeMembershipStatus.REJECTED || row.resolvedAt() != null) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    OfficeMembershipRole role = MembershipRules.requestedRole(request.role());
+    OfficeMembershipRole role =
+        MembershipRules.requestedRole(request.role(), request.qualificationNumber());
     MembershipRules.requireQualification(
         role,
         request.qualificationNumber(),
@@ -145,17 +149,24 @@ public class MembershipApplicationService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     MembershipRules.requireLivePending(row, now);
+    OfficeMembershipRole acceptedRole =
+        MembershipRules.isGenericStaff(request.role())
+            ? MembershipRules.requestedRole(null, request.qualificationNumber())
+            : row.role();
     MembershipRules.requireQualification(
-        row.role(),
+        acceptedRole,
         request.qualificationNumber(),
         request.employmentReportConfirmed(),
         request.trainingConfirmed());
     repository.acceptInvitation(
         membershipId,
-        MembershipRules.normalizedNumber(row.role(), request.qualificationNumber()),
+        MembershipRules.normalizedNumber(acceptedRole, request.qualificationNumber()),
         true,
         true,
         now);
+    if (acceptedRole != row.role()) {
+      repository.changeRole(membershipId, acceptedRole, now);
+    }
     Row updated = repository.find(membershipId).orElseThrow();
     publishApprovalNeeded(membershipId, updated.officeId(), userId, updated.role());
     return new MembershipInvitationAcceptResponse(
