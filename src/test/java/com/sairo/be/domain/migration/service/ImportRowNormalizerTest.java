@@ -398,10 +398,9 @@ class ImportRowNormalizerTest {
   @Test
   void 앞_0이_빠진_휴대전화는_0을_붙이고_확인_경고를_남긴다() {
     String[][] cases = {
-      {"1012345678", "010-1234-5678"},
-      {"10-1234-5678", "010-1234-5678"},
       {"101234567", "010-123-4567"},
-      {"1112345678", "011-1234-5678"},
+      {"10-123-4567", "010-123-4567"},
+      {"161234567", "016-123-4567"},
     };
     for (String[] item : cases) {
       NormalizedRow row = customerWithPhone(item[0]);
@@ -411,6 +410,38 @@ class ImportRowNormalizerTest {
           .isEqualTo(item[1]);
       assertThat(warning(row, "PHONE_LEADING_ZERO_ASSUMED").severity()).isEqualTo(Severity.WARNING);
     }
+  }
+
+  @Test
+  void 열자리_앞_0_없는_휴대전화는_계좌번호와_구분할_수_없어_복원하지_않고_안내_오류다() {
+    for (String phone : new String[] {"1012345678", "10-1234-5678", "1112345678"}) {
+      NormalizedRow row = customerWithPhone(phone);
+      assertThat(warning(row, "PHONE_LEADING_ZERO_MISSING").severity()).isEqualTo(Severity.ERROR);
+      assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE)).as(phone).isEqualTo(phone);
+      assertThat(row.warnings().stream().map(RowWarning::code))
+          .as(phone)
+          .doesNotContain("PHONE_LEADING_ZERO_ASSUMED", "SENSITIVE_DATA_DETECTED");
+    }
+  }
+
+  @Test
+  void 보조_전화도_같은_규칙을_쓰고_전화가_아닌_항목은_바꾸지_않는다() {
+    NormalizedRow row =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            raw(
+                ImportTargetFields.CUSTOMER_SOURCE_ID, "1012345678",
+                ImportTargetFields.CUSTOMER_NAME, "홍길동",
+                ImportTargetFields.CUSTOMER_SECONDARY_PHONE, "101234567",
+                ImportTargetFields.CUSTOMER_IS_CORPORATION, "개인"),
+            Map.of());
+    assertThat(row.values().get(ImportTargetFields.CUSTOMER_SECONDARY_PHONE))
+        .isEqualTo("010-123-4567");
+    assertThat(warning(row, "PHONE_LEADING_ZERO_ASSUMED").field())
+        .isEqualTo(ImportTargetFields.CUSTOMER_SECONDARY_PHONE);
+    assertThat(row.sourceId()).isEqualTo("1012345678");
+    assertThat(row.warnings().stream().map(RowWarning::field))
+        .doesNotContain(ImportTargetFields.CUSTOMER_SOURCE_ID);
   }
 
   @Test
