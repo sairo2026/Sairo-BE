@@ -420,7 +420,8 @@ class ImportRowNormalizerTest {
       assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE)).as(phone).isEqualTo(phone);
       assertThat(row.warnings().stream().map(RowWarning::code))
           .as(phone)
-          .doesNotContain("PHONE_LEADING_ZERO_ASSUMED", "SENSITIVE_DATA_DETECTED");
+          .contains("SENSITIVE_DATA_DETECTED")
+          .doesNotContain("PHONE_LEADING_ZERO_ASSUMED");
     }
   }
 

@@ -13,14 +13,24 @@ final class CellValues {
   private static final DataFormatter ZERO_PADDED_FORMATTER = new DataFormatter(Locale.US);
   private static final Pattern FORMAT_LITERALS = Pattern.compile("\"[^\"]*\"|\\\\.|_.|\\*.");
   private static final int ZERO_PADDED_MIN_PLACEHOLDERS = 9;
+  private static final Pattern PHONE_DIGITS =
+      Pattern.compile("^(?:01[016789]\\d{7,8}|02\\d{7,8}|0[3-6][1-5]\\d{7,8})$");
 
   private CellValues() {}
 
   static String numeric(double value, int formatIndex, String formatString) {
     if (value == Math.rint(value) && value >= 0 && value < 1e15 && zeroPaddedFormat(formatString)) {
-      return ZERO_PADDED_FORMATTER.formatRawCellContents(value, formatIndex, formatString);
+      String formatted =
+          ZERO_PADDED_FORMATTER.formatRawCellContents(value, formatIndex, formatString);
+      if (phoneShaped(formatted)) {
+        return formatted;
+      }
     }
     return plain(value);
+  }
+
+  private static boolean phoneShaped(String formatted) {
+    return PHONE_DIGITS.matcher(formatted.replaceAll("[-\\s()]", "")).matches();
   }
 
   static boolean zeroPaddedFormat(String formatString) {

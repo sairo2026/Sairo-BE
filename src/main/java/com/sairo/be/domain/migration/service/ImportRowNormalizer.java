@@ -172,6 +172,7 @@ public class ImportRowNormalizer {
       Optional<String> restored = PhoneNumbers.restoreMobileLeadingZero(raw);
       if (restored.isPresent()) {
         if (SensitiveDataDetector.detect(raw)) {
+          warnings.add(error("SENSITIVE_DATA_DETECTED", field, "민감 번호가 감지됐습니다."));
           warnings.add(
               error(
                   "PHONE_LEADING_ZERO_MISSING",

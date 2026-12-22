@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.service.parser;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.sairo.be.domain.customer.service.SensitiveDataDetector;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -77,6 +78,32 @@ class SpreadsheetPhoneZeroTest {
     byte[] csv = "이름,연락처\n홍길동,010-1234-5678\n김철수,01012345678".getBytes(StandardCharsets.UTF_8);
     assertThat(phone(csv, "a.csv", 0)).isEqualTo("010-1234-5678");
     assertThat(phone(csv, "a.csv", 1)).isEqualTo("01012345678");
+  }
+
+  @Test
+  void 전화번호_모양이_아닌_숫자는_0으로_채우는_서식이어도_복원하지_않아_민감정보_검사를_받는다() throws IOException {
+    for (double value : new double[] {1234567890d, 7712345678d}) {
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      try (Workbook book = new XSSFWorkbook()) {
+        Row row = book.createSheet("Sheet1").createRow(0);
+        row.createCell(0).setCellValue("연락처");
+        Row data = book.getSheet("Sheet1").createRow(1);
+        data.createCell(0).setCellValue(value);
+        CellStyle style = book.createCellStyle();
+        style.setDataFormat(book.createDataFormat().getFormat("00000000000"));
+        data.getCell(0).setCellStyle(style);
+        book.write(out);
+      }
+      String cell =
+          SpreadsheetParser.parse(out.toByteArray(), "a.xlsx", "Sheet1")
+              .sheets()
+              .get(0)
+              .rows()
+              .get(0)
+              .cell(0);
+      assertThat(cell).isEqualTo(CellValues.plain(value));
+      assertThat(SensitiveDataDetector.detect(cell)).isTrue();
+    }
   }
 
   @Test
