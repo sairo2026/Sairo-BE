@@ -10,6 +10,7 @@ import com.sairo.be.domain.auth.service.AccessJudgement;
 import com.sairo.be.domain.auth.service.ReconsentService.PendingReconsent;
 import com.sairo.be.domain.legal.service.TermsVersionView;
 import com.sairo.be.global.security.AbsoluteSessionTimeoutFilter;
+import com.sairo.be.global.security.RoleGroup;
 import com.sairo.be.global.security.SessionKind;
 import com.sairo.be.global.support.TimeRules;
 import jakarta.servlet.http.HttpSession;
@@ -27,6 +28,7 @@ public final class AuthMapper {
         judgement.accessCondition().name(),
         judgement.officeId(),
         judgement.role(),
+        RoleGroup.of(judgement.role()),
         judgement.pendingRegistrationId(),
         judgement.pendingMembershipId(),
         rejection(judgement),
@@ -43,6 +45,7 @@ public final class AuthMapper {
         judgement.officeId(),
         officeName,
         judgement.role(),
+        RoleGroup.of(judgement.role()),
         judgement.pendingRegistrationId(),
         judgement.pendingMembershipId(),
         rejection(judgement),

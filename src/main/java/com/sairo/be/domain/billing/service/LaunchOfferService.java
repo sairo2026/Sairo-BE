@@ -35,6 +35,7 @@ public class LaunchOfferService {
   private final boolean quoteAcceptanceEnabled;
   private final boolean promotionEnabled;
   private final boolean launchPaidPromotionEnabled;
+  private final boolean limitedIntroduction;
 
   public LaunchOfferService(
       JdbcClient jdbc,
@@ -49,7 +50,9 @@ public class LaunchOfferService {
           boolean quoteAcceptanceEnabled,
       @Value("${sairo.billing.launch-promotion-enabled:false}") boolean promotionEnabled,
       @Value("${sairo.billing.launch-paid-promotion-enabled:false}")
-          boolean launchPaidPromotionEnabled) {
+          boolean launchPaidPromotionEnabled,
+      @Value("${sairo.billing.launch-paid-promotion-test-office-ids:}")
+          java.util.List<Long> launchPaidPromotionTestOfficeIds) {
     this.jdbc = jdbc;
     this.terms = terms;
     this.clock = clock;
@@ -60,12 +63,16 @@ public class LaunchOfferService {
     this.quoteAcceptanceEnabled = quoteAcceptanceEnabled;
     this.promotionEnabled = promotionEnabled;
     this.launchPaidPromotionEnabled = launchPaidPromotionEnabled;
+    this.limitedIntroduction =
+        !launchPaidPromotionEnabled
+            && launchPaidPromotionTestOfficeIds != null
+            && !launchPaidPromotionTestOfficeIds.isEmpty();
   }
 
   public OfferResponse current() {
     List<Plan> plans = publishedPlans().orElseGet(List::of);
     if (plans.size() != 3) {
-      return withheld();
+      return withheld(limitedIntroduction());
     }
     return new OfferResponse(
         true,
@@ -74,7 +81,8 @@ public class LaunchOfferService {
         quoteAcceptanceEnabled,
         false,
         promotionEnabled ? policies.publishedGeneralWindow() : null,
-        launchPaidPromotion(plans));
+        launchPaidPromotion(plans),
+        limitedIntroduction());
   }
 
   Optional<List<Plan>> publishedPlans() {
@@ -170,6 +178,12 @@ public class LaunchOfferService {
         promoted);
   }
 
+  private LimitedIntroduction limitedIntroduction() {
+    return limitedIntroduction
+        ? new LimitedIntroduction(true, "APPROVED_OFFICES_ONLY")
+        : new LimitedIntroduction(false, null);
+  }
+
   /** 옛 일반 무료 정책 요약은 신청 스위치와 공개 안내가 모두 켜져 있을 때만 보여 준다. 새 유료 프로모션 요약은 공개 안내만 켜져 있으면 함께 싣는다. */
   public LaunchPromotionPolicyService.PolicySummary publicPolicySummary() {
     OfferResponse offer = current();
@@ -189,8 +203,9 @@ public class LaunchOfferService {
     return policies.publicSummary().withLaunchPaidPromotion(offer.launchPaidPromotion());
   }
 
-  private static OfferResponse withheld() {
-    return new OfferResponse(false, List.of(), false, false, false, null, null);
+  private static OfferResponse withheld(LimitedIntroduction limitedIntroduction) {
+    return new OfferResponse(
+        false, List.of(), false, false, false, null, null, limitedIntroduction);
   }
 
   public record OfferResponse(
@@ -200,7 +215,10 @@ public class LaunchOfferService {
       boolean quoteAcceptanceEnabled,
       boolean purchaseEnabled,
       GeneralWindow plannedGeneralPromotion,
-      @JsonInclude(JsonInclude.Include.NON_NULL) PaidPromotion launchPaidPromotion) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) PaidPromotion launchPaidPromotion,
+      LimitedIntroduction limitedIntroduction) {}
+
+  public record LimitedIntroduction(boolean active, String mode) {}
 
   /**
    * 출시 유료 프로모션 공개 요약이다. 신청 마감 {@code applicationEndsAt}은 그 시각 미만까지 신청할 수 있다는 뜻이다. 남은 정원이 비어 있으면 상한이

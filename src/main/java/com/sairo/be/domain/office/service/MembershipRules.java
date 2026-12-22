@@ -35,12 +35,34 @@ final class MembershipRules {
     }
   }
 
-  static OfficeMembershipRole requestedRole(OfficeMembershipRole role) {
-    OfficeMembershipRole resolved = role == null ? OfficeMembershipRole.AGENT : role;
-    if (resolved == OfficeMembershipRole.OWNER) {
-      throw invalid("role", FieldErrorCode.NOT_ALLOWED, "대표 역할은 선택할 수 없습니다.");
+  static boolean isGenericStaff(String role) {
+    return role == null || role.isBlank() || "STAFF".equals(role.strip());
+  }
+
+  static boolean hasQualificationNumber(String qualificationNumber) {
+    return qualificationNumber != null && !qualificationNumber.isBlank();
+  }
+
+  static OfficeMembershipRole requestedRole(String role, String qualificationNumber) {
+    if (isGenericStaff(role)) {
+      return hasQualificationNumber(qualificationNumber)
+          ? OfficeMembershipRole.AGENT
+          : OfficeMembershipRole.DEPUTY;
     }
-    return resolved;
+    return switch (role.strip()) {
+      case "AGENT" -> OfficeMembershipRole.AGENT;
+      case "DEPUTY" -> OfficeMembershipRole.DEPUTY;
+      case "OWNER" -> throw invalid("role", FieldErrorCode.NOT_ALLOWED, "대표 역할은 선택할 수 없습니다.");
+      default ->
+          throw invalid("role", FieldErrorCode.INVALID_VALUE, "STAFF, AGENT, DEPUTY 중 하나여야 합니다.");
+    };
+  }
+
+  static OfficeMembershipRole invitedRole(String role) {
+    if (isGenericStaff(role)) {
+      return OfficeMembershipRole.AGENT;
+    }
+    return requestedRole(role, null);
   }
 
   static void requireQualification(

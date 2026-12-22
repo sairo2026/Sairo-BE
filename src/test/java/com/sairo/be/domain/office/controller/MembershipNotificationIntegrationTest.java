@@ -125,7 +125,7 @@ class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
       assertThat(targetOf(row)).isEqualTo(membershipId);
       assertThat((String) row.get("message"))
           .contains(applicant.getName())
-          .contains("공인중개사")
+          .contains("직원")
           .doesNotContain("서울-2020-0001")
           .doesNotContain(applicant.getPhone())
           .doesNotContain(applicant.getEmail());
@@ -170,7 +170,7 @@ class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
                 .filter(row -> targetOf(row) == second)
                 .map(row -> (String) row.get("message")))
         .hasSize(1)
-        .allMatch(message -> message.contains("중개보조원"));
+        .allMatch(message -> message.contains("직원"));
   }
 
   @Test

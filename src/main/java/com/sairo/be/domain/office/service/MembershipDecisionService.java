@@ -21,6 +21,7 @@ import com.sairo.be.global.port.MemberWorkHandover.WorkKind;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.port.OfficeWriteRestriction;
+import com.sairo.be.global.security.RoleGroup;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.AfterCommit;
@@ -130,7 +131,7 @@ public class MembershipDecisionService {
   public MembershipInvitationResponse invite(
       StaffPrincipal owner, MembershipInviteRequest request) {
     requireWritable(owner);
-    OfficeMembershipRole role = MembershipRules.requestedRole(request.role());
+    OfficeMembershipRole role = MembershipRules.invitedRole(request.role());
     Long targetUserId =
         jdbcClient
             .sql(
@@ -256,6 +257,7 @@ public class MembershipDecisionService {
         row.userId(),
         WithdrawnMemberDisplay.name("WITHDRAWN".equals(user[1]), user[0], alias),
         row.role().name(),
+        RoleGroup.of(row.role().name()),
         row.status().name(),
         row.requestSource().name(),
         row.qualificationNumber(),

@@ -9,6 +9,7 @@ public record MembershipInvitationResponse(
     OffsetDateTime expiresAt,
     String status,
     String role,
+    String roleGroup,
     Long officeId,
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,

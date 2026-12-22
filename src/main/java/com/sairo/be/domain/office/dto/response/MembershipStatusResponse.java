@@ -9,6 +9,7 @@ public record MembershipStatusResponse(
     Long officeId,
     String officeName,
     String role,
+    String roleGroup,
     String status,
     String rejectionReason,
     Boolean resolved,

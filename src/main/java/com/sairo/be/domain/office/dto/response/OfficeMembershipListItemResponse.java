@@ -9,6 +9,7 @@ public record OfficeMembershipListItemResponse(
     Long userId,
     String displayName,
     String role,
+    String roleGroup,
     String status,
     OffsetDateTime approvedAt,
     String requestSource,
