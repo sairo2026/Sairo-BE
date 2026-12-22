@@ -8,11 +8,14 @@ final class MembershipNotices {
   private MembershipNotices() {}
 
   static String approvalNeeded(String applicantName, OfficeMembershipRole role) {
-    return applicantName + "님이 " + roleWithEuro(role) + " 사무소 참여를 요청했습니다. 요청을 확인하고 승인 여부를 정해 주세요.";
+    return applicantName
+        + "님이 "
+        + joinRoleWithEuro(role)
+        + " 사무소 참여를 요청했습니다. 요청을 확인하고 승인 여부를 정해 주세요.";
   }
 
   static String invitation(String officeName, OfficeMembershipRole role) {
-    return officeName + " 사무소가 " + roleWithEuro(role) + " 초대했습니다. 초대를 확인하고 수락해 주세요.";
+    return officeName + " 사무소가 " + joinRoleWithEuro(role) + " 초대했습니다. 초대를 확인하고 수락해 주세요.";
   }
 
   static String suspended(String officeName) {
@@ -34,6 +37,10 @@ final class MembershipNotices {
     return officeName.endsWith("사무소") ? officeName : officeName + " 사무소";
   }
 
+  private static String joinRoleWithEuro(OfficeMembershipRole role) {
+    return KoreanParticles.withEuro(role == OfficeMembershipRole.OWNER ? "대표" : "직원");
+  }
+
   private static String roleWithEuro(OfficeMembershipRole role) {
     return KoreanParticles.withEuro(roleLabel(role));
   }
@@ -41,7 +48,8 @@ final class MembershipNotices {
   private static String roleLabel(OfficeMembershipRole role) {
     return switch (role) {
       case OWNER -> "대표";
-      case AGENT, DEPUTY -> "직원";
+      case AGENT -> "공인중개사";
+      case DEPUTY -> "중개보조원";
     };
   }
 }

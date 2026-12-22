@@ -60,7 +60,7 @@ final class MembershipRules {
 
   static OfficeMembershipRole invitedRole(String role) {
     if (isGenericStaff(role)) {
-      return OfficeMembershipRole.DEPUTY;
+      return OfficeMembershipRole.AGENT;
     }
     return requestedRole(role, null);
   }

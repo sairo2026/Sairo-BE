@@ -1368,7 +1368,7 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
             .andReturn();
     long firstId = com.sairo.be.support.AuthFlowSupport.json(first).get("membershipId").asLong();
     long secondId = com.sairo.be.support.AuthFlowSupport.json(second).get("membershipId").asLong();
-    assertThat(roleOf(firstId)).isEqualTo("DEPUTY");
+    assertThat(roleOf(firstId)).isEqualTo("AGENT");
 
     String acceptWithNumber =
         "{\"qualificationNumber\":\"서울-2020-0009\",\"employmentReportConfirmed\":true,"
@@ -1436,6 +1436,94 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
         .andExpect(
             jsonPath("$.items[?(@.role=='DEPUTY')].roleGroup")
                 .value(org.hamcrest.Matchers.hasItem("STAFF")));
+  }
+
+  @Test
+  void 명시한_중개보조원_초대는_역할을_생략한_수락에서도_올라가지_않고_번호를_주면_400이다() throws Exception {
+    AppUser target = plainUser();
+    var invited =
+        post(
+                "/api/offices/current/memberships/invite",
+                "{\"email\":\"" + target.getEmail() + "\",\"role\":\"DEPUTY\"}",
+                ownerCookie)
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.role").value("DEPUTY"))
+            .andReturn();
+    long id = com.sairo.be.support.AuthFlowSupport.json(invited).get("membershipId").asLong();
+    assertError(
+        post(
+            "/api/memberships/" + id + "/accept-invitation",
+            "{\"qualificationNumber\":\"서울-2020-0011\",\"employmentReportConfirmed\":true,"
+                + "\"trainingConfirmed\":true}",
+            plainCookie(target)),
+        ErrorCode.INVALID_REQUEST);
+    assertThat(roleOf(id)).isEqualTo("DEPUTY");
+    post(
+            "/api/memberships/" + id + "/accept-invitation",
+            "{\"employmentReportConfirmed\":true,\"trainingConfirmed\":true}",
+            plainCookie(target))
+        .andExpect(status().isOk());
+    assertThat(roleOf(id)).isEqualTo("DEPUTY");
+  }
+
+  @Test
+  void 수락_본문의_모르는_역할은_400이고_명시_AGENT_초대는_역할을_생략하고_번호가_없으면_중개보조원으로만_내려간다() throws Exception {
+    AppUser target = plainUser();
+    var invited =
+        post(
+                "/api/offices/current/memberships/invite",
+                "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}",
+                ownerCookie)
+            .andExpect(status().isCreated())
+            .andReturn();
+    long id = com.sairo.be.support.AuthFlowSupport.json(invited).get("membershipId").asLong();
+    assertError(
+        post(
+            "/api/memberships/" + id + "/accept-invitation",
+            "{\"role\":\"MANAGER\",\"employmentReportConfirmed\":true,\"trainingConfirmed\":true}",
+            plainCookie(target)),
+        ErrorCode.INVALID_REQUEST);
+    assertThat(roleOf(id)).isEqualTo("AGENT");
+    post(
+            "/api/memberships/" + id + "/accept-invitation",
+            "{\"employmentReportConfirmed\":true,\"trainingConfirmed\":true}",
+            plainCookie(target))
+        .andExpect(status().isOk());
+    assertThat(roleOf(id)).isEqualTo("DEPUTY");
+  }
+
+  @Test
+  void 명시한_AGENT_수락은_이전처럼_번호가_없으면_400이고_저장_역할을_따른다() throws Exception {
+    AppUser target = plainUser();
+    var invited =
+        post(
+                "/api/offices/current/memberships/invite",
+                "{\"email\":\"" + target.getEmail() + "\"}",
+                ownerCookie)
+            .andExpect(status().isCreated())
+            .andReturn();
+    long id = com.sairo.be.support.AuthFlowSupport.json(invited).get("membershipId").asLong();
+    assertError(
+        post(
+            "/api/memberships/" + id + "/accept-invitation",
+            "{\"role\":\"AGENT\",\"employmentReportConfirmed\":true,\"trainingConfirmed\":true}",
+            plainCookie(target)),
+        ErrorCode.INVALID_REQUEST);
+    assertThat(roleOf(id)).isEqualTo("AGENT");
+  }
+
+  @Test
+  void 승인된_AGENT는_고객_목록을_쓰고_번호_없는_DEPUTY는_403이다() throws Exception {
+    Cookie agent = cookieOf(staffIn(OfficeMembershipRole.AGENT));
+    Cookie deputy = cookieOf(staffIn(OfficeMembershipRole.DEPUTY));
+    assertError(mockMvc.perform(get("/api/customers").cookie(deputy)), ErrorCode.FORBIDDEN);
+    assertThat(
+            mockMvc
+                .perform(get("/api/customers").cookie(agent))
+                .andReturn()
+                .getResponse()
+                .getStatus())
+        .isNotEqualTo(403);
   }
 
   @Test

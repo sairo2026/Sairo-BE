@@ -149,10 +149,15 @@ public class MembershipApplicationService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     MembershipRules.requireLivePending(row, now);
-    OfficeMembershipRole acceptedRole =
-        MembershipRules.isGenericStaff(request.role())
-            ? MembershipRules.requestedRole(null, request.qualificationNumber())
-            : row.role();
+    OfficeMembershipRole acceptedRole = row.role();
+    if (MembershipRules.isGenericStaff(request.role())) {
+      if (row.role() == OfficeMembershipRole.AGENT
+          && !MembershipRules.hasQualificationNumber(request.qualificationNumber())) {
+        acceptedRole = OfficeMembershipRole.DEPUTY;
+      }
+    } else {
+      MembershipRules.requestedRole(request.role(), request.qualificationNumber());
+    }
     MembershipRules.requireQualification(
         acceptedRole,
         request.qualificationNumber(),

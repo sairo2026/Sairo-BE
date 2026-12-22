@@ -218,10 +218,6 @@ public class LaunchOfferService {
       @JsonInclude(JsonInclude.Include.NON_NULL) PaidPromotion launchPaidPromotion,
       LimitedIntroduction limitedIntroduction) {}
 
-  /**
-   * 전체 개방 전 승인된 사무소만 결제까지 진행하는 초기 도입 상태다. 공개 구매({@code purchaseEnabled})와 별개이며, 사무소별 가능 여부는 로그인한
-   * 대표의 프로모션 상태 조회가 정한다.
-   */
   public record LimitedIntroduction(boolean active, String mode) {}
 
   /**
