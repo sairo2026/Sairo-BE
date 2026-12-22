@@ -42,6 +42,11 @@ DOCKER_STUB = """#!/usr/bin/env bash
 echo "IMAGE_TAG=${IMAGE_TAG:-} $*" >> "${STUB_DIR}/docker.log"
 if [ "$1" = "login" ]; then cat > /dev/null; exit 0; fi
 case "$*" in
+  *" pull "*)
+    pull_fail="${STUB_DIR}/pull-fail-${*: -1}"
+    if [ -f "${pull_fail}" ] && { [ "$(cat "${pull_fail}")" = any ] || [ "$(cat "${pull_fail}")" = "${IMAGE_TAG}" ]; }; then exit 1; fi ;;
+esac
+case "$*" in
   *" ps -q api"*)
     if [ ! -f "${STUB_DIR}/no-runtime-container" ]; then echo stub-container; fi ;;
   "inspect --format {{.Config.Image}} "*)
@@ -2207,6 +2212,14 @@ class DeployScriptTests(unittest.TestCase):
             encoding="utf-8",
         )
         (self.stub / "running-api-ops").write_text((running or OLD_TAG) + "\n", encoding="utf-8")
+        env_dir = self.deploy_dir / "env"
+        env_dir.mkdir(exist_ok=True)
+        for name, text in (
+            ("app.env", "SEEDED_PREVIOUS=1\n"),
+            ("ops.env", "JAVA_TOOL_OPTIONS=-Xmx384m -XX:+ExitOnOutOfMemoryError\n"),
+        ):
+            if not (env_dir / name).exists():
+                (env_dir / name).write_text(text, encoding="utf-8")
 
     def mark_verified(self, tag=OLD_TAG):
         (self.deploy_dir / "last-good-tag").write_text(tag + "\n", encoding="utf-8")
@@ -3743,7 +3756,10 @@ class DeployScriptTests(unittest.TestCase):
         (env_dir / "app.env").write_text(self.PREVIOUS_MEMBER_ENV, encoding="utf-8")
         (env_dir / "ops.env").write_text(self.PREVIOUS_OPERATOR_ENV, encoding="utf-8")
 
-    def record_runtime_starts(self, *, drop_member_snapshot=False):
+    def fail_pull(self, service, tag="any"):
+        (self.stub / f"pull-fail-{service}").write_text(tag + "\n", encoding="utf-8")
+
+    def record_runtime_starts(self, *, drop_snapshot=None):
         docker = self.bin / "docker"
         text = docker.read_text(encoding="utf-8")
         operator_probe = (
@@ -3753,8 +3769,8 @@ class DeployScriptTests(unittest.TestCase):
             '    stat -c %a "${SAIRO_DEPLOY_DIR}/env/ops.env.prev" "${SAIRO_DEPLOY_DIR}/env/app.env.prev"'
             ' >> "${STUB_DIR}/snapshot-modes" 2>/dev/null || true'
         )
-        if drop_member_snapshot:
-            operator_probe += '\n    rm -f "${SAIRO_DEPLOY_DIR}/env/app.env.prev"'
+        if drop_snapshot:
+            operator_probe += f'\n    rm -f "${{SAIRO_DEPLOY_DIR}}/env/{drop_snapshot}.env.prev"'
         member_probe = (
             '    grep -E "^(DB_APP_USERNAME|JAVA_TOOL_OPTIONS)=" "${SAIRO_DEPLOY_DIR}/env/app.env"'
             ' >> "${STUB_DIR}/up-member"; echo -- >> "${STUB_DIR}/up-member"'
@@ -3895,16 +3911,108 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_deploy()
         self.seed_running_split_env()
         (self.stub / "healthy-ops-tags").write_text(OLD_TAG + "\n", encoding="utf-8")
-        self.record_runtime_starts(drop_member_snapshot=True)
+        self.record_runtime_starts(drop_snapshot="app")
 
         result = self.run_deploy(extra_env=self.RESIZED_ENV)
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.started(), ["api-ops"])
-        self.assertIn("could not restore the previous member runtime env file", result.stderr)
-        self.assertIn("rollback was not started", result.stderr)
+        self.assertIn("could not prepare the previous runtime env files", result.stderr)
+        self.assertIn("was not started for api-ops", result.stderr)
         self.assertEqual(self.snapshot_files(), ["ops.env.prev"])
         self.assertEqual(self.file_mode(self.deploy_dir / "env" / "ops.env.prev"), "600")
+        self.assert_env_secret_not_echoed(result)
+
+    def test_failed_operator_env_restore_replaces_neither_runtime_env_file(self):
+        self.prepare_split_deploy()
+        self.seed_running_split_env()
+        (self.stub / "healthy-ops-tags").write_text(OLD_TAG + "\n", encoding="utf-8")
+        self.record_runtime_starts(drop_snapshot="ops")
+
+        result = self.run_deploy(extra_env=self.RESIZED_ENV)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops"])
+        self.assertIn("could not prepare the previous runtime env files", result.stderr)
+        self.assertEqual(self.snapshot_files(), ["app.env.prev"])
+        self.assertIn("-Xmx1024m", (self.deploy_dir / "env" / "ops.env").read_text(encoding="utf-8"))
+        self.assertEqual(list((self.deploy_dir / "env").glob("*.restoring")), [])
+        self.assert_env_secret_not_echoed(result)
+
+    def test_operator_image_pull_failure_keeps_the_running_runtime_env(self):
+        self.prepare_split_deploy()
+        self.seed_running_split_env()
+        self.fail_pull("api-ops")
+
+        result = self.run_deploy(extra_env=self.RESIZED_ENV)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), [])
+        self.assertEqual((self.deploy_dir / "env" / "app.env").read_text(encoding="utf-8"), self.PREVIOUS_MEMBER_ENV)
+        self.assertEqual((self.deploy_dir / "env" / "ops.env").read_text(encoding="utf-8"), self.PREVIOUS_OPERATOR_ENV)
+        self.assertEqual(self.snapshot_files(), [])
+
+    def test_operator_rollback_image_pull_failure_leaves_the_env_of_the_running_operator(self):
+        self.prepare_split_deploy()
+        self.seed_running_split_env()
+        (self.stub / "healthy-ops-tags").write_text(OLD_TAG + "\n", encoding="utf-8")
+        self.fail_pull("api-ops", OLD_TAG)
+
+        result = self.run_deploy(extra_env=self.RESIZED_ENV)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops"])
+        self.assertEqual((self.deploy_dir / "env" / "app.env").read_text(encoding="utf-8"), self.PREVIOUS_MEMBER_ENV)
+        self.assertIn("-Xmx1024m", (self.deploy_dir / "env" / "ops.env").read_text(encoding="utf-8"))
+        self.assertEqual(self.snapshot_files(), [])
+
+    def test_in_place_member_image_pull_failure_restores_only_the_member_env(self):
+        self.prepare_split_nginx(port="8080", memory_mb=500)
+        self.set_healthy(OLD_TAG)
+        (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
+        self.mark_verified()
+        self.enable_split()
+        self.seed_running_split_env()
+        self.fail_pull("api")
+
+        result = self.run_deploy(extra_env=self.RESIZED_ENV)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops"])
+        self.assertEqual((self.deploy_dir / "env" / "app.env").read_text(encoding="utf-8"), self.PREVIOUS_MEMBER_ENV)
+        self.assertIn("-Xmx1024m", (self.deploy_dir / "env" / "ops.env").read_text(encoding="utf-8"))
+        self.assertEqual(self.snapshot_files(), [])
+
+    def test_error_after_the_blue_green_switch_keeps_the_new_member_env(self):
+        self.prepare_split_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.enable_split()
+        self.seed_running_split_env()
+        (self.deploy_dir / "last-good-tag").mkdir()
+
+        result = self.run_deploy(extra_env=self.RESIZED_ENV)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops", "api-alt"])
+        self.assertEqual(self.upstream_port(), "8081")
+        app_env = self.env_lines("app.env")
+        self.assertIn("DB_APP_USERNAME=sairo_member_runtime", app_env)
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx1280m -XX:+ExitOnOutOfMemoryError", app_env)
+        self.assertEqual(self.snapshot_files(), [])
+
+    def test_incomplete_running_env_disables_the_automatic_rollback(self):
+        self.prepare_split_deploy()
+        self.seed_running_split_env()
+        (self.deploy_dir / "env" / "ops.env").unlink()
+        (self.stub / "healthy-ops-tags").write_text(OLD_TAG + "\n", encoding="utf-8")
+
+        result = self.run_deploy(extra_env=self.RESIZED_ENV)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops"])
+        self.assertIn("automatic rollback is disabled for this deploy", result.stderr)
+        self.assertIn("no usable rollback target", result.stderr)
+        self.assertEqual(self.snapshot_files(), [])
         self.assert_env_secret_not_echoed(result)
 
     def test_healthy_split_deploy_leaves_no_snapshot_and_keeps_the_default_memory_limit(self):

@@ -1163,9 +1163,14 @@ compose_run() {
 deploy_tag() {
   local tag="$1"
   local service="$2"
+  local before_start="${3:-}"
   echo "[deploy] pulling ${tag} for ${service}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
     docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" pull "${service}"
+  if [ -n "${before_start}" ] && ! "${before_start}"; then
+    echo "[deploy] ${tag} was not started for ${service}" >&2
+    exit 1
+  fi
   echo "[deploy] starting ${tag} as ${service}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
     docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" up -d "${service}"
@@ -1568,13 +1573,15 @@ fi
 OPS_ROUTE_DOWN=false
 ENV_SNAPSHOT_TAKEN=false
 ENV_SNAPSHOT_KEEP=false
+ENV_ROLLBACK_BLOCKED=false
 OPS_REPLACED=false
 MEMBER_REPLACED=false
 
 snapshot_runtime_env() {
   [ "${SPLIT_ACTIVE}" = "true" ] || return 0
   if [ ! -f "${ENV_FILE}" ] || [ ! -f "${OPS_ENV_FILE}" ]; then
-    echo "[deploy] WARNING: the running runtime env files are incomplete, an automatic rollback cannot restore them" >&2
+    ENV_ROLLBACK_BLOCKED=true
+    echo "[deploy] WARNING: the running runtime env files are incomplete, automatic rollback is disabled for this deploy" >&2
     return 0
   fi
   if ( umask 077; cp -f "${ENV_FILE}" "${ENV_FILE}.prev" && cp -f "${OPS_ENV_FILE}" "${OPS_ENV_FILE}.prev" ) \
@@ -1587,27 +1594,30 @@ snapshot_runtime_env() {
   fi
 }
 
-restore_env_file() {
-  local snapshot="$1" target="$2"
-  ( umask 077; cp -f "${snapshot}" "${target}.restoring" ) \
-    && chmod 600 "${target}.restoring" \
-    && mv -f "${target}.restoring" "${target}"
-}
-
 restore_runtime_env() {
-  local scope="$1"
+  local scope="$1" file
+  local files=("${ENV_FILE}")
   [ "${ENV_SNAPSHOT_TAKEN}" = "true" ] || return 0
-  if ! restore_env_file "${ENV_FILE}.prev" "${ENV_FILE}"; then
-    ENV_SNAPSHOT_KEEP=true
-    echo "[deploy] could not restore the previous member runtime env file, the snapshot ${ENV_FILE}.prev was kept" >&2
-    return 1
-  fi
   if [ "${scope}" = "all" ]; then
-    if ! restore_env_file "${OPS_ENV_FILE}.prev" "${OPS_ENV_FILE}"; then
+    files+=("${OPS_ENV_FILE}")
+  fi
+  for file in "${files[@]}"; do
+    if ! ( umask 077; cp -f "${file}.prev" "${file}.restoring" ) || ! chmod 600 "${file}.restoring"; then
       ENV_SNAPSHOT_KEEP=true
-      echo "[deploy] could not restore the previous operator runtime env file, the snapshot ${OPS_ENV_FILE}.prev was kept" >&2
+      rm -f "${ENV_FILE}.restoring" "${OPS_ENV_FILE}.restoring"
+      echo "[deploy] could not prepare the previous runtime env files, the snapshots were kept" >&2
       return 1
     fi
+  done
+  for file in "${files[@]}"; do
+    if ! mv -f "${file}.restoring" "${file}"; then
+      ENV_SNAPSHOT_KEEP=true
+      rm -f "${ENV_FILE}.restoring" "${OPS_ENV_FILE}.restoring"
+      echo "[deploy] could not install the previous runtime env files, the snapshots were kept" >&2
+      return 1
+    fi
+  done
+  if [ "${scope}" = "all" ]; then
     local heap_mb
     heap_mb=$(sed -n 's/^JAVA_TOOL_OPTIONS=-Xmx\([0-9]\{1,6\}\)m.*/\1/p' "${OPS_ENV_FILE}" | tail -n 1)
     if [[ "${heap_mb}" =~ ^[0-9]{1,6}$ ]] && [ $((10#${heap_mb} + 516)) -gt 900 ]; then
@@ -1616,6 +1626,22 @@ restore_runtime_env() {
       export SAIRO_OPS_MEM_LIMIT="900m"
     fi
   fi
+}
+
+mark_ops_replaced() {
+  OPS_REPLACED=true
+}
+
+mark_member_replaced() {
+  MEMBER_REPLACED=true
+}
+
+restore_all_runtime_env() {
+  restore_runtime_env all
+}
+
+restore_member_runtime_env() {
+  restore_runtime_env member
 }
 
 restore_split_routing() {
@@ -1662,6 +1688,7 @@ abandon_first_split() {
 
 split_rollback_allows() {
   local tag="$1"
+  [ "${ENV_ROLLBACK_BLOCKED}" != "true" ] || return 1
   runtime_schema_allows "${tag}" || return 1
   consent_rule_allows "${tag}" || return 1
   launch_gate_allows "${tag}" || return 1
@@ -1703,8 +1730,7 @@ split_flow() {
       fi
       OPS_ROUTE_DOWN=true
     fi
-    OPS_REPLACED=true
-    deploy_tag "${IMAGE_TAG}" "${OPS_SERVICE}"
+    deploy_tag "${IMAGE_TAG}" "${OPS_SERVICE}" mark_ops_replaced
     echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for the ${OPS_SERVICE} health check"
     if ! wait_for_healthy "${OPS_PORT}"; then
       echo "[deploy] ${OPS_SERVICE} health check failed for ${IMAGE_TAG}" >&2
@@ -1714,11 +1740,7 @@ split_flow() {
       elif [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ] \
         && split_rollback_allows "${ROLLBACK_TAG}"; then
         echo "[deploy] rolling ${OPS_SERVICE} back to ${ROLLBACK_TAG}"
-        if ! restore_runtime_env all; then
-          echo "[deploy] the previous runtime env could not be restored, ${OPS_SERVICE} rollback was not started" >&2
-          exit 1
-        fi
-        deploy_tag "${ROLLBACK_TAG}" "${OPS_SERVICE}"
+        deploy_tag "${ROLLBACK_TAG}" "${OPS_SERVICE}" restore_all_runtime_env
         if wait_for_healthy "${OPS_PORT}"; then
           echo "[deploy] ${OPS_SERVICE} rollback to ${ROLLBACK_TAG} is healthy"
         else
@@ -1770,10 +1792,11 @@ split_flow() {
     fi
   fi
 
+  member_before_start=""
   if [ "${USE_BLUE_GREEN}" != "true" ]; then
-    MEMBER_REPLACED=true
+    member_before_start="mark_member_replaced"
   fi
-  deploy_tag "${IMAGE_TAG}" "${TARGET_SERVICE}"
+  deploy_tag "${IMAGE_TAG}" "${TARGET_SERVICE}" "${member_before_start}"
   echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for health check"
   if wait_for_healthy "${TARGET_PORT}"; then
     echo "[deploy] ${TARGET_SERVICE} is ready, applying the ${routing} routing on port ${TARGET_PORT}"
@@ -1788,6 +1811,7 @@ split_flow() {
       exit 1
     fi
     FIRST_SPLIT_COMMITTED=true
+    MEMBER_REPLACED=true
     MAINTENANCE_ACTIVE=false
     if [ "${USE_BLUE_GREEN}" = "true" ]; then
       sleep "${DRAIN_SECONDS}"
@@ -1839,12 +1863,7 @@ split_flow() {
     compose_run logs --tail 80 "${TARGET_SERVICE}" >&2 || true
   elif [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ]; then
     echo "[deploy] rolling back to ${ROLLBACK_TAG}"
-    if ! restore_runtime_env member; then
-      echo "[deploy] the previous runtime env could not be restored, the rollback to ${ROLLBACK_TAG} was not started" >&2
-      abandon_first_split
-      exit 1
-    fi
-    deploy_tag "${ROLLBACK_TAG}" "${TARGET_SERVICE}"
+    deploy_tag "${ROLLBACK_TAG}" "${TARGET_SERVICE}" restore_member_runtime_env
     echo "[deploy] waiting for health check after rollback"
     if wait_for_healthy "${TARGET_PORT}"; then
       echo "[deploy] rollback to ${ROLLBACK_TAG} is healthy"
