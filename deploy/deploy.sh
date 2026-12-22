@@ -265,8 +265,9 @@ validate_app_secrets_shape() {
 
 validate_app_secrets_shape "${APP_SECRETS_JSON}"
 
+SECRET_TUNING_INVALID="invalid-secret-value"
 secret_tuning_value() {
-  jq -r --arg key "$1" 'if has($key) and .[$key] != null then (.[$key] | tostring) else "" end' <<<"${APP_SECRETS_JSON}"
+  jq -r --arg key "$1" --arg invalid "${SECRET_TUNING_INVALID}" 'if has($key) and .[$key] != null then (.[$key] | tostring | if test("\\A\\s*\\z|[\\r\\n]") then $invalid else . end) else "" end' <<<"${APP_SECRETS_JSON}"
 }
 
 SPLIT_OVERLAP_EXPLICIT="${SPLIT_OVERLAP_MIN_AVAILABLE_MB:+true}"
@@ -283,6 +284,12 @@ OPERATOR_DB_POOL_MAX="${OPERATOR_DB_POOL_MAX:-$(secret_tuning_value operatorDbPo
 OPERATOR_DB_POOL_MAX="${OPERATOR_DB_POOL_MAX:-5}"
 OPERATOR_DB_POOL_MIN_IDLE="${OPERATOR_DB_POOL_MIN_IDLE:-$(secret_tuning_value operatorDbPoolMinIdle)}"
 OPERATOR_DB_POOL_MIN_IDLE="${OPERATOR_DB_POOL_MIN_IDLE:-1}"
+for tuning_name in MEMBER_HEAP_MB OPERATOR_HEAP_MB MEMBER_DB_POOL_MAX MEMBER_DB_POOL_MIN_IDLE OPERATOR_DB_POOL_MAX OPERATOR_DB_POOL_MIN_IDLE; do
+  if [ "${!tuning_name}" = "${SECRET_TUNING_INVALID}" ]; then
+    echo "[deploy] ${tuning_name} from the app secret must not be empty or span lines; remove the field to use the default" >&2
+    exit 1
+  fi
+done
 if [[ ! "${SPLIT_OVERLAP_MIN_AVAILABLE_MB}" =~ ^[0-9]+$ ]] \
   || [[ ! "${MEMBER_HEAP_MB}" =~ ^[0-9]{1,6}$ ]] || [ "${MEMBER_HEAP_MB}" -lt 256 ] || [ "${MEMBER_HEAP_MB}" -gt 3072 ] \
   || [[ ! "${OPERATOR_HEAP_MB}" =~ ^[0-9]{1,6}$ ]] || [ "${OPERATOR_HEAP_MB}" -lt 192 ] || [ "${OPERATOR_HEAP_MB}" -gt 1024 ]; then
@@ -302,10 +309,12 @@ if [ "${OPS_MEM_LIMIT_MB}" -lt 900 ]; then
   OPS_MEM_LIMIT_MB=900
 fi
 export SAIRO_OPS_MEM_LIMIT="${OPS_MEM_LIMIT_MB}m"
-if [ "${SPLIT_OVERLAP_EXPLICIT}" != "true" ]; then
-  MEMBER_OVERLAP_FLOOR_MB=$((10#${MEMBER_HEAP_MB} + 660))
-  if [ "${SPLIT_OVERLAP_MIN_AVAILABLE_MB}" -lt "${MEMBER_OVERLAP_FLOOR_MB}" ]; then
+MEMBER_OVERLAP_FLOOR_MB=$((10#${MEMBER_HEAP_MB} + 660))
+if [ "${SPLIT_OVERLAP_MIN_AVAILABLE_MB}" -lt "${MEMBER_OVERLAP_FLOOR_MB}" ]; then
+  if [ "${SPLIT_OVERLAP_EXPLICIT}" != "true" ]; then
     SPLIT_OVERLAP_MIN_AVAILABLE_MB="${MEMBER_OVERLAP_FLOOR_MB}"
+  else
+    echo "[deploy] WARNING: SPLIT_OVERLAP_MIN_AVAILABLE_MB=${SPLIT_OVERLAP_MIN_AVAILABLE_MB} is below MEMBER_HEAP_MB+660=${MEMBER_OVERLAP_FLOOR_MB}, blue/green may start with too little memory" >&2
   fi
 fi
 echo "[deploy] runtime sizing: MEMBER_HEAP_MB=${MEMBER_HEAP_MB} OPERATOR_HEAP_MB=${OPERATOR_HEAP_MB} MEMBER_DB_POOL_MAX=${MEMBER_DB_POOL_MAX} MEMBER_DB_POOL_MIN_IDLE=${MEMBER_DB_POOL_MIN_IDLE} OPERATOR_DB_POOL_MAX=${OPERATOR_DB_POOL_MAX} OPERATOR_DB_POOL_MIN_IDLE=${OPERATOR_DB_POOL_MIN_IDLE}"
@@ -1557,11 +1566,76 @@ if [ "${SPLIT_FLOW}" = "split" ] && [ "${SPLIT_ACTIVE}" != "true" ]; then
   FIRST_SPLIT=true
 fi
 OPS_ROUTE_DOWN=false
+ENV_SNAPSHOT_TAKEN=false
+ENV_SNAPSHOT_KEEP=false
+OPS_REPLACED=false
+MEMBER_REPLACED=false
+
+snapshot_runtime_env() {
+  [ "${SPLIT_ACTIVE}" = "true" ] || return 0
+  if [ ! -f "${ENV_FILE}" ] || [ ! -f "${OPS_ENV_FILE}" ]; then
+    echo "[deploy] WARNING: the running runtime env files are incomplete, an automatic rollback cannot restore them" >&2
+    return 0
+  fi
+  if ( umask 077; cp -f "${ENV_FILE}" "${ENV_FILE}.prev" && cp -f "${OPS_ENV_FILE}" "${OPS_ENV_FILE}.prev" ) \
+    && chmod 600 "${ENV_FILE}.prev" "${OPS_ENV_FILE}.prev"; then
+    ENV_SNAPSHOT_TAKEN=true
+  else
+    rm -f "${ENV_FILE}.prev" "${OPS_ENV_FILE}.prev"
+    echo "[deploy] could not keep the running runtime env files for a rollback, current containers untouched" >&2
+    return 1
+  fi
+}
+
+restore_env_file() {
+  local snapshot="$1" target="$2"
+  ( umask 077; cp -f "${snapshot}" "${target}.restoring" ) \
+    && chmod 600 "${target}.restoring" \
+    && mv -f "${target}.restoring" "${target}"
+}
+
+restore_runtime_env() {
+  local scope="$1"
+  [ "${ENV_SNAPSHOT_TAKEN}" = "true" ] || return 0
+  if ! restore_env_file "${ENV_FILE}.prev" "${ENV_FILE}"; then
+    ENV_SNAPSHOT_KEEP=true
+    echo "[deploy] could not restore the previous member runtime env file, the snapshot ${ENV_FILE}.prev was kept" >&2
+    return 1
+  fi
+  if [ "${scope}" = "all" ]; then
+    if ! restore_env_file "${OPS_ENV_FILE}.prev" "${OPS_ENV_FILE}"; then
+      ENV_SNAPSHOT_KEEP=true
+      echo "[deploy] could not restore the previous operator runtime env file, the snapshot ${OPS_ENV_FILE}.prev was kept" >&2
+      return 1
+    fi
+    local heap_mb
+    heap_mb=$(sed -n 's/^JAVA_TOOL_OPTIONS=-Xmx\([0-9]\{1,6\}\)m.*/\1/p' "${OPS_ENV_FILE}" | tail -n 1)
+    if [[ "${heap_mb}" =~ ^[0-9]{1,6}$ ]] && [ $((10#${heap_mb} + 516)) -gt 900 ]; then
+      export SAIRO_OPS_MEM_LIMIT="$((10#${heap_mb} + 516))m"
+    else
+      export SAIRO_OPS_MEM_LIMIT="900m"
+    fi
+  fi
+}
 
 restore_split_routing() {
   local exit_code=$?
   if [ "${exit_code}" -ne 0 ] && [ "${FIRST_SPLIT}" = "true" ] && [ "${FIRST_SPLIT_COMMITTED}" != "true" ]; then
     abandon_first_split
+  fi
+  if [ "${ENV_SNAPSHOT_TAKEN}" = "true" ]; then
+    if [ "${exit_code}" -ne 0 ]; then
+      if [ "${MEMBER_REPLACED}" != "true" ]; then
+        restore_runtime_env member || true
+      fi
+      if [ "${OPS_REPLACED}" != "true" ]; then
+        restore_runtime_env all || true
+      fi
+    fi
+    if [ "${ENV_SNAPSHOT_KEEP}" != "true" ]; then
+      rm -f "${ENV_FILE}.prev" "${OPS_ENV_FILE}.prev"
+      ENV_SNAPSHOT_TAKEN=false
+    fi
   fi
   if [ "${OPS_ROUTE_DOWN}" = "true" ]; then
     if nginx_apply "${ACTIVE_PORT}" "" "" split; then
@@ -1614,6 +1688,9 @@ split_flow() {
   trap restore_split_routing EXIT
 
   if [ "${SPLIT_FLOW}" = "split" ]; then
+    if ! snapshot_runtime_env; then
+      exit 1
+    fi
     if ! { mv -f "${ENV_FILE}.next" "${ENV_FILE}" && mv -f "${OPS_ENV_FILE}.next" "${OPS_ENV_FILE}"; }; then
       echo "[deploy] could not install the runtime env files" >&2
       abandon_first_split
@@ -1626,6 +1703,7 @@ split_flow() {
       fi
       OPS_ROUTE_DOWN=true
     fi
+    OPS_REPLACED=true
     deploy_tag "${IMAGE_TAG}" "${OPS_SERVICE}"
     echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for the ${OPS_SERVICE} health check"
     if ! wait_for_healthy "${OPS_PORT}"; then
@@ -1636,6 +1714,10 @@ split_flow() {
       elif [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ] \
         && split_rollback_allows "${ROLLBACK_TAG}"; then
         echo "[deploy] rolling ${OPS_SERVICE} back to ${ROLLBACK_TAG}"
+        if ! restore_runtime_env all; then
+          echo "[deploy] the previous runtime env could not be restored, ${OPS_SERVICE} rollback was not started" >&2
+          exit 1
+        fi
         deploy_tag "${ROLLBACK_TAG}" "${OPS_SERVICE}"
         if wait_for_healthy "${OPS_PORT}"; then
           echo "[deploy] ${OPS_SERVICE} rollback to ${ROLLBACK_TAG} is healthy"
@@ -1688,6 +1770,9 @@ split_flow() {
     fi
   fi
 
+  if [ "${USE_BLUE_GREEN}" != "true" ]; then
+    MEMBER_REPLACED=true
+  fi
   deploy_tag "${IMAGE_TAG}" "${TARGET_SERVICE}"
   echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for health check"
   if wait_for_healthy "${TARGET_PORT}"; then
@@ -1754,6 +1839,11 @@ split_flow() {
     compose_run logs --tail 80 "${TARGET_SERVICE}" >&2 || true
   elif [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ]; then
     echo "[deploy] rolling back to ${ROLLBACK_TAG}"
+    if ! restore_runtime_env member; then
+      echo "[deploy] the previous runtime env could not be restored, the rollback to ${ROLLBACK_TAG} was not started" >&2
+      abandon_first_split
+      exit 1
+    fi
     deploy_tag "${ROLLBACK_TAG}" "${TARGET_SERVICE}"
     echo "[deploy] waiting for health check after rollback"
     if wait_for_healthy "${TARGET_PORT}"; then

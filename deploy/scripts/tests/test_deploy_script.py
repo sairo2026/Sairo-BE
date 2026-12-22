@@ -3616,7 +3616,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=6", operator)
 
     def test_split_runtime_env_keeps_the_defaults_for_missing_or_null_secret_fields(self):
-        self.prepare_split_deploy(memberHeapMb=None, operatorHeapMb="", memberDbPoolMax=12)
+        self.prepare_split_deploy(memberHeapMb=None, memberDbPoolMax=12)
 
         result = self.run_deploy()
 
@@ -3720,6 +3720,261 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("deploy mode: blue/green (1300MB available)", result.stdout)
+
+    PREVIOUS_MEMBER_ENV = (
+        "DB_APP_USERNAME=previous_member\n"
+        "DB_APP_PASSWORD=previous-member-password-value\n"
+        "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=10\n"
+        "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=5\n"
+        "JAVA_TOOL_OPTIONS=-Xmx640m -XX:+ExitOnOutOfMemoryError\n"
+    )
+    PREVIOUS_OPERATOR_ENV = (
+        "DB_APP_USERNAME=previous_operator\n"
+        "DB_APP_PASSWORD=previous-operator-password-value\n"
+        "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=5\n"
+        "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=1\n"
+        "JAVA_TOOL_OPTIONS=-Xmx512m -XX:+ExitOnOutOfMemoryError\n"
+    )
+    RESIZED_ENV = {"MEMBER_HEAP_MB": "1280", "OPERATOR_HEAP_MB": "1024"}
+
+    def seed_running_split_env(self):
+        env_dir = self.deploy_dir / "env"
+        env_dir.mkdir(exist_ok=True)
+        (env_dir / "app.env").write_text(self.PREVIOUS_MEMBER_ENV, encoding="utf-8")
+        (env_dir / "ops.env").write_text(self.PREVIOUS_OPERATOR_ENV, encoding="utf-8")
+
+    def record_runtime_starts(self, *, drop_member_snapshot=False):
+        docker = self.bin / "docker"
+        text = docker.read_text(encoding="utf-8")
+        operator_probe = (
+            '*"up -d api-ops"*)\n'
+            '    echo "${SAIRO_OPS_MEM_LIMIT:-unset} $(grep ^JAVA_TOOL_OPTIONS= "${SAIRO_DEPLOY_DIR}/env/ops.env")"'
+            ' >> "${STUB_DIR}/up-operator"\n'
+            '    stat -c %a "${SAIRO_DEPLOY_DIR}/env/ops.env.prev" "${SAIRO_DEPLOY_DIR}/env/app.env.prev"'
+            ' >> "${STUB_DIR}/snapshot-modes" 2>/dev/null || true'
+        )
+        if drop_member_snapshot:
+            operator_probe += '\n    rm -f "${SAIRO_DEPLOY_DIR}/env/app.env.prev"'
+        member_probe = (
+            '    grep -E "^(DB_APP_USERNAME|JAVA_TOOL_OPTIONS)=" "${SAIRO_DEPLOY_DIR}/env/app.env"'
+            ' >> "${STUB_DIR}/up-member"; echo -- >> "${STUB_DIR}/up-member"'
+        )
+        for pattern, probe in (
+            ('*"up -d api-ops"*)', operator_probe),
+            ('*"up -d api-alt"*)', '*"up -d api-alt"*)\n' + member_probe),
+            ('*"up -d api"*)', '*"up -d api"*)\n' + member_probe),
+        ):
+            self.assertIn(pattern, text)
+            text = text.replace(pattern, probe, 1)
+        docker.write_text(text, encoding="utf-8")
+
+    def file_mode(self, path):
+        bash = os.environ.get("DEPLOY_TEST_BASH", "bash")
+        done = subprocess.run(
+            [bash, "-c", 'stat -c %a "$1"', "stat", Path(path).as_posix()],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        return done.stdout.strip()
+
+    def snapshot_files(self):
+        return sorted(path.name for path in (self.deploy_dir / "env").glob("*.prev"))
+
+    def assert_env_secret_not_echoed(self, result):
+        output = result.stdout + result.stderr
+        for secret in ("previous-member-password-value", "previous-operator-password-value", self.MEMBER_PASSWORD, self.OPERATOR_PASSWORD):
+            self.assertNotIn(secret, output)
+
+    def test_failed_split_operator_rolls_back_with_the_previous_env_and_memory_limit(self):
+        self.prepare_split_deploy()
+        self.seed_running_split_env()
+        (self.stub / "healthy-ops-tags").write_text(OLD_TAG + "\n", encoding="utf-8")
+        self.record_runtime_starts()
+
+        result = self.run_deploy(extra_env=self.RESIZED_ENV)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops", "api-ops"])
+        self.assertIn(f"{OLD_TAG} is healthy", result.stdout)
+        self.assertEqual(
+            self.lines("up-operator"),
+            [
+                "1540m JAVA_TOOL_OPTIONS=-Xmx1024m -XX:+ExitOnOutOfMemoryError",
+                "1028m JAVA_TOOL_OPTIONS=-Xmx512m -XX:+ExitOnOutOfMemoryError",
+            ],
+        )
+        self.assertEqual((self.deploy_dir / "env" / "app.env").read_text(encoding="utf-8"), self.PREVIOUS_MEMBER_ENV)
+        self.assertEqual((self.deploy_dir / "env" / "ops.env").read_text(encoding="utf-8"), self.PREVIOUS_OPERATOR_ENV)
+        self.assertEqual(self.lines("snapshot-modes"), ["600", "600", "600", "600"])
+        self.assertEqual(self.snapshot_files(), [])
+        self.assertEqual(self.file_mode(self.deploy_dir / "env" / "ops.env"), "600")
+        self.assertEqual(self.file_mode(self.deploy_dir / "env" / "app.env"), "600")
+        self.assert_env_secret_not_echoed(result)
+
+    def test_failed_split_operator_without_a_rollback_target_restores_only_the_member_env(self):
+        self.prepare_split_deploy()
+        self.seed_running_split_env()
+        (self.stub / "healthy-ops-tags").write_text("", encoding="utf-8")
+        (self.stub / f"unlabelled-split-{OLD_TAG}").touch()
+        self.record_runtime_starts()
+
+        result = self.run_deploy(extra_env=self.RESIZED_ENV)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops"])
+        self.assertIn("no usable rollback target", result.stderr)
+        self.assertEqual((self.deploy_dir / "env" / "app.env").read_text(encoding="utf-8"), self.PREVIOUS_MEMBER_ENV)
+        self.assertIn("-Xmx1024m", (self.deploy_dir / "env" / "ops.env").read_text(encoding="utf-8"))
+        self.assertEqual(self.snapshot_files(), [])
+
+    def test_failed_in_place_split_member_rolls_back_with_the_previous_member_env(self):
+        self.prepare_split_nginx(port="8080", memory_mb=500)
+        self.set_healthy(OLD_TAG)
+        (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
+        self.mark_verified()
+        self.enable_split()
+        self.seed_running_split_env()
+        self.record_runtime_starts()
+
+        result = self.run_deploy(extra_env=self.RESIZED_ENV)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops", "api", "api"])
+        self.assertIn(f"rollback to {OLD_TAG} is healthy", result.stdout)
+        self.assertEqual(
+            self.lines("up-member"),
+            [
+                "DB_APP_USERNAME=sairo_member_runtime",
+                "JAVA_TOOL_OPTIONS=-Xmx1280m -XX:+ExitOnOutOfMemoryError",
+                "--",
+                "DB_APP_USERNAME=previous_member",
+                "JAVA_TOOL_OPTIONS=-Xmx640m -XX:+ExitOnOutOfMemoryError",
+                "--",
+            ],
+        )
+        self.assertEqual(self.lines("up-operator"), ["1540m JAVA_TOOL_OPTIONS=-Xmx1024m -XX:+ExitOnOutOfMemoryError"])
+        self.assertEqual((self.deploy_dir / "env" / "app.env").read_text(encoding="utf-8"), self.PREVIOUS_MEMBER_ENV)
+        self.assertIn("-Xmx1024m", (self.deploy_dir / "env" / "ops.env").read_text(encoding="utf-8"))
+        self.assertEqual(self.snapshot_files(), [])
+        self.assert_env_secret_not_echoed(result)
+
+    def test_failed_blue_green_split_member_keeps_the_previous_member_env(self):
+        self.prepare_split_nginx(port="8080")
+        self.set_healthy(OLD_TAG)
+        (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
+        self.mark_verified()
+        self.enable_split()
+        self.seed_running_split_env()
+        self.record_runtime_starts()
+
+        result = self.run_deploy(extra_env=self.RESIZED_ENV)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops", "api-alt"])
+        self.assertIn(["api-alt"], self.stopped())
+        self.assertEqual((self.deploy_dir / "env" / "app.env").read_text(encoding="utf-8"), self.PREVIOUS_MEMBER_ENV)
+        self.assertIn("-Xmx1024m", (self.deploy_dir / "env" / "ops.env").read_text(encoding="utf-8"))
+        self.assertEqual(self.snapshot_files(), [])
+        self.assert_env_secret_not_echoed(result)
+
+    def test_split_deploy_aborted_before_the_operator_restart_restores_both_env_files(self):
+        self.prepare_split_deploy()
+        self.seed_running_split_env()
+        (self.stub / "nginx-reject").write_text("max_fails=0 down;", encoding="utf-8")
+
+        result = self.run_deploy(extra_env=self.RESIZED_ENV)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), [])
+        self.assertEqual((self.deploy_dir / "env" / "app.env").read_text(encoding="utf-8"), self.PREVIOUS_MEMBER_ENV)
+        self.assertEqual((self.deploy_dir / "env" / "ops.env").read_text(encoding="utf-8"), self.PREVIOUS_OPERATOR_ENV)
+        self.assertEqual(self.snapshot_files(), [])
+
+    def test_failed_env_restore_stops_the_rollback_and_keeps_the_snapshot(self):
+        self.prepare_split_deploy()
+        self.seed_running_split_env()
+        (self.stub / "healthy-ops-tags").write_text(OLD_TAG + "\n", encoding="utf-8")
+        self.record_runtime_starts(drop_member_snapshot=True)
+
+        result = self.run_deploy(extra_env=self.RESIZED_ENV)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.started(), ["api-ops"])
+        self.assertIn("could not restore the previous member runtime env file", result.stderr)
+        self.assertIn("rollback was not started", result.stderr)
+        self.assertEqual(self.snapshot_files(), ["ops.env.prev"])
+        self.assertEqual(self.file_mode(self.deploy_dir / "env" / "ops.env.prev"), "600")
+        self.assert_env_secret_not_echoed(result)
+
+    def test_healthy_split_deploy_leaves_no_snapshot_and_keeps_the_default_memory_limit(self):
+        self.prepare_split_deploy()
+        self.seed_running_split_env()
+        self.record_runtime_starts()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lines("up-operator"), ["900m JAVA_TOOL_OPTIONS=-Xmx384m -XX:+ExitOnOutOfMemoryError"])
+        self.assertEqual(self.lines("snapshot-modes"), ["600", "600"])
+        self.assertEqual(self.snapshot_files(), [])
+        self.assertNotIn("runtime env files are incomplete", result.stderr)
+
+    def test_first_split_attempt_takes_no_snapshot(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        (self.stub / "healthy-ops-tags").write_text("", encoding="utf-8")
+        self.mark_verified()
+        self.enable_split()
+        self.record_runtime_starts()
+
+        result = self.run_deploy(extra_env=self.RESIZED_ENV)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.lines("snapshot-modes"), [])
+        self.assertEqual(self.snapshot_files(), [])
+        self.assertIn("DB_APP_USERNAME=user", self.env_lines("app.env"))
+
+    def test_split_runtime_env_rejects_empty_or_malformed_app_secret_values(self):
+        cases = [
+            {"memberHeapMb": ""},
+            {"memberHeapMb": "\n"},
+            {"memberHeapMb": " "},
+            {"memberHeapMb": "1280\n"},
+            {"memberHeapMb": "\r"},
+            {"operatorHeapMb": ""},
+            {"memberDbPoolMax": ""},
+            {"memberDbPoolMinIdle": "\n\n"},
+            {"operatorDbPoolMax": ""},
+            {"operatorDbPoolMinIdle": ""},
+        ]
+        for fields in cases:
+            with self.subTest(fields=fields):
+                self.reset_run_state()
+                self.prepare_split_deploy(**fields)
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("from the app secret must not be empty or span lines", result.stderr)
+                self.assertNotIn("run --rm migrate", self.docker_log())
+                self.assertNotIn(" up -d ", self.docker_log())
+                self.assertFalse((self.deploy_dir / "env" / "ops.env").exists())
+
+    def test_split_overlap_threshold_below_the_heap_floor_warns_and_still_deploys(self):
+        self.prepare_split_nginx(port="8080", memory_mb=1500)
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split()
+
+        result = self.run_deploy(
+            extra_env={"MEMBER_HEAP_MB": "1280", "SPLIT_OVERLAP_MIN_AVAILABLE_MB": "1400"}
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "WARNING: SPLIT_OVERLAP_MIN_AVAILABLE_MB=1400 is below MEMBER_HEAP_MB+660=1940", result.stderr
+        )
 
     def test_turning_split_off_returns_every_route_to_the_legacy_runtime(self):
         self.prepare_split_nginx(port="8080")
