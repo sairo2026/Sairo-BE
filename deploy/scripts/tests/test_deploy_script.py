@@ -3575,7 +3575,7 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertIn(message, result.stderr)
                 self.assertNotIn("run --rm migrate", self.docker_log())
                 self.assertNotIn(" up -d ", self.docker_log())
-                self.assertFalse((self.deploy_dir / "env" / "ops.env").exists())
+                self.assertEqual(self.env_lines("ops.env"), ["JAVA_TOOL_OPTIONS=-Xmx384m -XX:+ExitOnOutOfMemoryError"])
 
     SECRET_TUNING = {
         "memberHeapMb": 1280,
@@ -3686,7 +3686,7 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertIn(message, result.stderr)
                 self.assertNotIn("run --rm migrate", self.docker_log())
                 self.assertNotIn(" up -d ", self.docker_log())
-                self.assertFalse((self.deploy_dir / "env" / "ops.env").exists())
+                self.assertEqual(self.env_lines("ops.env"), ["JAVA_TOOL_OPTIONS=-Xmx384m -XX:+ExitOnOutOfMemoryError"])
                 self.assertNotIn(APP_SECRETS["redisPassword"], result.stdout + result.stderr)
 
     def test_split_overlap_threshold_follows_the_member_heap(self):
@@ -4070,7 +4070,7 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertIn("from the app secret must not be empty or span lines", result.stderr)
                 self.assertNotIn("run --rm migrate", self.docker_log())
                 self.assertNotIn(" up -d ", self.docker_log())
-                self.assertFalse((self.deploy_dir / "env" / "ops.env").exists())
+                self.assertEqual(self.env_lines("ops.env"), ["JAVA_TOOL_OPTIONS=-Xmx384m -XX:+ExitOnOutOfMemoryError"])
 
     def test_split_overlap_threshold_below_the_heap_floor_warns_and_still_deploys(self):
         self.prepare_split_nginx(port="8080", memory_mb=1500)
@@ -4091,7 +4091,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.set_healthy(NEW_TAG, OLD_TAG)
         self.mark_verified()
-        (self.deploy_dir / "env").mkdir()
+        (self.deploy_dir / "env").mkdir(exist_ok=True)
         (self.deploy_dir / "env" / "ops.env").write_text("OLD=1\n", encoding="utf-8")
 
         result = self.run_deploy()
