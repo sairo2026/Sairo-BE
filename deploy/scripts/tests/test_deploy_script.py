@@ -3918,6 +3918,9 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(self.lines("up-operator"), ["900m JAVA_TOOL_OPTIONS=-Xmx384m -XX:+ExitOnOutOfMemoryError"])
         self.assertEqual(self.lines("snapshot-modes"), ["600", "600"])
         self.assertEqual(self.snapshot_files(), [])
+        self.assertIn("JAVA_TOOL_OPTIONS=-Xmx384m -XX:+ExitOnOutOfMemoryError", self.env_lines("ops.env"))
+        self.assertIn("DB_APP_USERNAME=sairo_member_runtime", self.env_lines("app.env"))
+        self.assertNotIn("DB_APP_USERNAME=previous_member", self.env_lines("app.env"))
         self.assertNotIn("runtime env files are incomplete", result.stderr)
 
     def test_first_split_attempt_takes_no_snapshot(self):
