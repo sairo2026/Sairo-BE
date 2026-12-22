@@ -397,7 +397,8 @@ class ImportRowNormalizerTest {
 
   @Test
   void 앞_0이_빠진_휴대전화는_바꾸지_않고_원본_서식을_고치도록_안내하는_오류다() {
-    for (String phone : new String[] {"101234567", "10-123-4567", "10 123 4567", "161234567"}) {
+    for (String phone :
+        new String[] {"101234567", "10-123-4567", "10 123 4567", "(10) 123-4567", "161234567"}) {
       NormalizedRow row = customerWithPhone(phone);
       assertThat(warning(row, "PHONE_LEADING_ZERO_MISSING").severity()).isEqualTo(Severity.ERROR);
       assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE)).as(phone).isEqualTo(phone);
@@ -409,7 +410,10 @@ class ImportRowNormalizerTest {
 
   @Test
   void 열자리_앞_0_없는_휴대전화는_민감정보_오류와_안내_오류를_함께_낸다() {
-    for (String phone : new String[] {"1012345678", "10-1234-5678", "10 1234 5678", "1112345678"}) {
+    for (String phone :
+        new String[] {
+          "1012345678", "10-1234-5678", "10 1234 5678", "(10) 1234-5678", "1112345678"
+        }) {
       NormalizedRow row = customerWithPhone(phone);
       assertThat(warning(row, "PHONE_LEADING_ZERO_MISSING").severity()).isEqualTo(Severity.ERROR);
       assertThat(warning(row, "SENSITIVE_DATA_DETECTED").severity()).isEqualTo(Severity.ERROR);
