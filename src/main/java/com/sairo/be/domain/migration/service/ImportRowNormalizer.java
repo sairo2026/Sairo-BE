@@ -17,7 +17,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -169,23 +168,16 @@ public class ImportRowNormalizer {
     }
     if (ImportTargetFields.CUSTOMER_PHONE.equals(field)
         || ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(field)) {
-      Optional<String> restored = PhoneNumbers.restoreMobileLeadingZero(raw);
-      if (restored.isPresent()) {
+      if (PhoneNumbers.missingMobileLeadingZero(raw)) {
         if (SensitiveDataDetector.detect(raw)) {
           warnings.add(error("SENSITIVE_DATA_DETECTED", field, "민감 번호가 감지됐습니다."));
-          warnings.add(
-              error(
-                  "PHONE_LEADING_ZERO_MISSING",
-                  field,
-                  "앞자리 0이 빠진 휴대전화 번호로 보이지만 계좌번호와 구분할 수 없어 읽지 못했습니다. 원본의 전화번호 열을 텍스트 서식으로 바꾸거나 0을 붙여 다시 올려 주세요."));
-          return raw;
         }
         warnings.add(
-            warning(
-                "PHONE_LEADING_ZERO_ASSUMED",
+            error(
+                "PHONE_LEADING_ZERO_MISSING",
                 field,
-                "앞자리 0이 빠진 휴대전화 번호로 보고 0을 붙였습니다. 원본 번호와 맞는지 확인해 주세요."));
-        return restored.get();
+                "앞자리 0이 빠진 휴대전화 번호로 보입니다. 원본의 전화번호 열을 텍스트 서식으로 바꾸거나 0을 붙여 다시 올려 주세요."));
+        return raw;
       }
     }
     if (SENSITIVE_CHECKED.contains(field) && SensitiveDataDetector.detect(raw)) {

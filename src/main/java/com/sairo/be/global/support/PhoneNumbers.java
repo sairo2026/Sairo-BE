@@ -31,15 +31,8 @@ public final class PhoneNumbers {
     return Optional.of(matcher.group(1) + "-" + matcher.group(2) + "-" + matcher.group(3));
   }
 
-  public static Optional<String> restoreMobileLeadingZero(String raw) {
-    if (raw == null) {
-      return Optional.empty();
-    }
-    Matcher matcher = MOBILE_WITHOUT_ZERO.matcher(raw.strip());
-    if (!matcher.matches()) {
-      return Optional.empty();
-    }
-    return Optional.of("0" + matcher.group(1) + "-" + matcher.group(2) + "-" + matcher.group(3));
+  public static boolean missingMobileLeadingZero(String raw) {
+    return raw != null && MOBILE_WITHOUT_ZERO.matcher(raw.strip()).matches();
   }
 
   public static boolean suspectsLandlineLeadingZero(String raw) {

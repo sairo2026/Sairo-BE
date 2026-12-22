@@ -396,32 +396,24 @@ class ImportRowNormalizerTest {
   }
 
   @Test
-  void 앞_0이_빠진_휴대전화는_0을_붙이고_확인_경고를_남긴다() {
-    String[][] cases = {
-      {"101234567", "010-123-4567"},
-      {"10-123-4567", "010-123-4567"},
-      {"161234567", "016-123-4567"},
-    };
-    for (String[] item : cases) {
-      NormalizedRow row = customerWithPhone(item[0]);
-      assertThat(row.hasError()).as(item[0]).isFalse();
-      assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE))
-          .as(item[0])
-          .isEqualTo(item[1]);
-      assertThat(warning(row, "PHONE_LEADING_ZERO_ASSUMED").severity()).isEqualTo(Severity.WARNING);
-    }
-  }
-
-  @Test
-  void 열자리_앞_0_없는_휴대전화는_계좌번호와_구분할_수_없어_복원하지_않고_안내_오류다() {
-    for (String phone : new String[] {"1012345678", "10-1234-5678", "1112345678"}) {
+  void 앞_0이_빠진_휴대전화는_바꾸지_않고_원본_서식을_고치도록_안내하는_오류다() {
+    for (String phone : new String[] {"101234567", "10-123-4567", "161234567"}) {
       NormalizedRow row = customerWithPhone(phone);
       assertThat(warning(row, "PHONE_LEADING_ZERO_MISSING").severity()).isEqualTo(Severity.ERROR);
       assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE)).as(phone).isEqualTo(phone);
       assertThat(row.warnings().stream().map(RowWarning::code))
           .as(phone)
-          .contains("SENSITIVE_DATA_DETECTED")
-          .doesNotContain("PHONE_LEADING_ZERO_ASSUMED");
+          .doesNotContain("SENSITIVE_DATA_DETECTED");
+    }
+  }
+
+  @Test
+  void 열자리_앞_0_없는_휴대전화는_민감정보_오류와_안내_오류를_함께_낸다() {
+    for (String phone : new String[] {"1012345678", "10-1234-5678", "1112345678"}) {
+      NormalizedRow row = customerWithPhone(phone);
+      assertThat(warning(row, "PHONE_LEADING_ZERO_MISSING").severity()).isEqualTo(Severity.ERROR);
+      assertThat(warning(row, "SENSITIVE_DATA_DETECTED").severity()).isEqualTo(Severity.ERROR);
+      assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE)).as(phone).isEqualTo(phone);
     }
   }
 
@@ -431,16 +423,14 @@ class ImportRowNormalizerTest {
         normalizer.normalize(
             ImportTargetType.CUSTOMER,
             raw(
-                ImportTargetFields.CUSTOMER_SOURCE_ID, "1012345678",
+                ImportTargetFields.CUSTOMER_SOURCE_ID, "101234567",
                 ImportTargetFields.CUSTOMER_NAME, "홍길동",
                 ImportTargetFields.CUSTOMER_SECONDARY_PHONE, "101234567",
                 ImportTargetFields.CUSTOMER_IS_CORPORATION, "개인"),
             Map.of());
-    assertThat(row.values().get(ImportTargetFields.CUSTOMER_SECONDARY_PHONE))
-        .isEqualTo("010-123-4567");
-    assertThat(warning(row, "PHONE_LEADING_ZERO_ASSUMED").field())
+    assertThat(warning(row, "PHONE_LEADING_ZERO_MISSING").field())
         .isEqualTo(ImportTargetFields.CUSTOMER_SECONDARY_PHONE);
-    assertThat(row.sourceId()).isEqualTo("1012345678");
+    assertThat(row.sourceId()).isEqualTo("101234567");
     assertThat(row.warnings().stream().map(RowWarning::field))
         .doesNotContain(ImportTargetFields.CUSTOMER_SOURCE_ID);
   }
