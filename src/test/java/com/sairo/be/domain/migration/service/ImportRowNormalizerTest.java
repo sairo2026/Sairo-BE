@@ -383,4 +383,92 @@ class ImportRowNormalizerTest {
             ImportTargetFields.CUSTOMER_MEMO);
     assertThat(row.values().get(ImportTargetFields.CUSTOMER_MEMO)).isNull();
   }
+
+  private NormalizedRow customerWithPhone(String phone) {
+    return normalizer.normalize(
+        ImportTargetType.CUSTOMER,
+        raw(
+            ImportTargetFields.CUSTOMER_SOURCE_ID, "1",
+            ImportTargetFields.CUSTOMER_NAME, "홍길동",
+            ImportTargetFields.CUSTOMER_PHONE, phone,
+            ImportTargetFields.CUSTOMER_IS_CORPORATION, "개인"),
+        Map.of());
+  }
+
+  @Test
+  void 앞_0이_빠진_휴대전화는_바꾸지_않고_원본_서식을_고치도록_안내하는_오류다() {
+    for (String phone :
+        new String[] {"101234567", "10-123-4567", "10 123 4567", "(10) 123-4567", "161234567"}) {
+      NormalizedRow row = customerWithPhone(phone);
+      assertThat(warning(row, "PHONE_LEADING_ZERO_MISSING").severity()).isEqualTo(Severity.ERROR);
+      assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE)).as(phone).isEqualTo(phone);
+      assertThat(row.warnings().stream().map(RowWarning::code))
+          .as(phone)
+          .doesNotContain("SENSITIVE_DATA_DETECTED");
+    }
+  }
+
+  @Test
+  void 열자리_앞_0_없는_휴대전화는_민감정보_오류와_안내_오류를_함께_낸다() {
+    for (String phone :
+        new String[] {
+          "1012345678", "10-1234-5678", "10 1234 5678", "(10) 1234-5678", "1112345678"
+        }) {
+      NormalizedRow row = customerWithPhone(phone);
+      assertThat(warning(row, "PHONE_LEADING_ZERO_MISSING").severity()).isEqualTo(Severity.ERROR);
+      assertThat(warning(row, "SENSITIVE_DATA_DETECTED").severity()).isEqualTo(Severity.ERROR);
+      assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE)).as(phone).isEqualTo(phone);
+    }
+  }
+
+  @Test
+  void 보조_전화도_같은_규칙을_쓰고_전화가_아닌_항목은_바꾸지_않는다() {
+    NormalizedRow row =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            raw(
+                ImportTargetFields.CUSTOMER_SOURCE_ID, "101234567",
+                ImportTargetFields.CUSTOMER_NAME, "홍길동",
+                ImportTargetFields.CUSTOMER_SECONDARY_PHONE, "101234567",
+                ImportTargetFields.CUSTOMER_IS_CORPORATION, "개인"),
+            Map.of());
+    assertThat(warning(row, "PHONE_LEADING_ZERO_MISSING").field())
+        .isEqualTo(ImportTargetFields.CUSTOMER_SECONDARY_PHONE);
+    assertThat(row.sourceId()).isEqualTo("101234567");
+    assertThat(row.warnings().stream().map(RowWarning::field))
+        .doesNotContain(ImportTargetFields.CUSTOMER_SOURCE_ID);
+  }
+
+  @Test
+  void 앞_0이_있는_휴대전화는_경고_없이_정규화한다() {
+    for (String phone : new String[] {"01012345678", "010-1234-5678"}) {
+      NormalizedRow row = customerWithPhone(phone);
+      assertThat(row.warnings()).as(phone).isEmpty();
+      assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE))
+          .as(phone)
+          .isEqualTo("010-1234-5678");
+    }
+  }
+
+  @Test
+  void 지역번호_앞_0이_빠졌을_수_있는_번호는_바꾸지_않고_경고만_남긴다() {
+    for (String phone : new String[] {"212345678", "311234567"}) {
+      NormalizedRow row = customerWithPhone(phone);
+      assertThat(row.hasError()).as(phone).isFalse();
+      assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE)).as(phone).isEqualTo(phone);
+      assertThat(warning(row, "PHONE_LEADING_ZERO_SUSPECTED").severity())
+          .isEqualTo(Severity.WARNING);
+    }
+    for (String phone : new String[] {"1234567", "02-1234-5678"}) {
+      assertThat(customerWithPhone(phone).warnings()).as(phone).isEmpty();
+    }
+  }
+
+  @Test
+  void 열자리_이상의_앞_0_없는_지역번호_숫자는_계좌번호와_구분할_수_없어_기존처럼_오류다() {
+    for (String phone : new String[] {"2123456789", "3112345678"}) {
+      NormalizedRow row = customerWithPhone(phone);
+      assertThat(warning(row, "SENSITIVE_DATA_DETECTED").severity()).isEqualTo(Severity.ERROR);
+    }
+  }
 }

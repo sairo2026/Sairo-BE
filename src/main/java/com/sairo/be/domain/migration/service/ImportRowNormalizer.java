@@ -166,6 +166,20 @@ public class ImportRowNormalizer {
       warnings.add(error("VALUE_TOO_LONG", field, max + "자 이하여야 합니다."));
       return raw;
     }
+    if (ImportTargetFields.CUSTOMER_PHONE.equals(field)
+        || ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(field)) {
+      if (PhoneNumbers.missingMobileLeadingZero(raw)) {
+        if (SensitiveDataDetector.detect(raw) || raw.replaceAll("\\D", "").length() >= 10) {
+          warnings.add(error("SENSITIVE_DATA_DETECTED", field, "민감 번호가 감지됐습니다."));
+        }
+        warnings.add(
+            error(
+                "PHONE_LEADING_ZERO_MISSING",
+                field,
+                "앞자리 0이 빠진 휴대전화 번호로 보입니다. 전화번호가 맞다면 원본의 전화번호 열을 텍스트 서식으로 바꾸거나 0을 붙여 다시 올려 주세요. 전화번호가 아니라면 열 선택을 확인해 주세요."));
+        return raw;
+      }
+    }
     if (SENSITIVE_CHECKED.contains(field) && SensitiveDataDetector.detect(raw)) {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, "민감 번호가 감지됐습니다."));
       return raw;
@@ -177,6 +191,12 @@ public class ImportRowNormalizer {
               () -> {
                 if (!PhoneNumbers.isContactNumber(raw)) {
                   warnings.add(error("INVALID_PHONE_FORMAT", field, "전화번호 형식이 올바르지 않습니다."));
+                } else if (PhoneNumbers.suspectsLandlineLeadingZero(raw)) {
+                  warnings.add(
+                      warning(
+                          "PHONE_LEADING_ZERO_SUSPECTED",
+                          field,
+                          "지역번호 앞의 0이 빠졌을 수 있어 그대로 두었습니다. 원본 번호를 확인해 주세요."));
                 }
                 return raw;
               });
