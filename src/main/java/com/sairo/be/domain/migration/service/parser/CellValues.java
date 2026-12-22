@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service.parser;
 
+import com.sairo.be.domain.customer.service.SensitiveDataDetector;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -22,7 +23,7 @@ final class CellValues {
     if (value == Math.rint(value) && value >= 0 && value < 1e15 && zeroPaddedFormat(formatString)) {
       String formatted =
           ZERO_PADDED_FORMATTER.formatRawCellContents(value, formatIndex, formatString);
-      if (phoneShaped(formatted)) {
+      if (phoneShaped(formatted) && !SensitiveDataDetector.detect(plain(value))) {
         return formatted;
       }
     }

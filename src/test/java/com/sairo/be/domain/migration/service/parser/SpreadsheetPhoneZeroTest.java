@@ -24,7 +24,7 @@ class SpreadsheetPhoneZeroTest {
       header.createCell(1).setCellValue("연락처");
       Row row = sheet.createRow(1);
       row.createCell(0).setCellValue("홍길동");
-      row.createCell(1).setCellValue(1012345678d);
+      row.createCell(1).setCellValue(101234567d);
       if (format != null) {
         CellStyle style = workbook.createCellStyle();
         style.setDataFormat(workbook.createDataFormat().getFormat(format));
@@ -45,18 +45,14 @@ class SpreadsheetPhoneZeroTest {
 
   @Test
   void XLSX는_0으로_채우는_서식의_숫자_셀을_서식_자릿수대로_복원한다() throws IOException {
-    assertThat(phone(workbook(new XSSFWorkbook(), "00000000000"), "a.xlsx", 0))
-        .isEqualTo("01012345678");
-    assertThat(phone(workbook(new XSSFWorkbook(), "000-0000-0000"), "a.xlsx", 0))
-        .isEqualTo("010-1234-5678");
+    assertThat(phone(workbook(new XSSFWorkbook(), "0000000000"), "a.xlsx", 0))
+        .isEqualTo("0101234567");
   }
 
   @Test
   void XLS도_0으로_채우는_서식의_숫자_셀을_서식_자릿수대로_복원한다() throws IOException {
-    assertThat(phone(workbook(new HSSFWorkbook(), "00000000000"), "a.xls", 0))
-        .isEqualTo("01012345678");
-    assertThat(phone(workbook(new HSSFWorkbook(), "000-0000-0000"), "a.xls", 0))
-        .isEqualTo("010-1234-5678");
+    assertThat(phone(workbook(new HSSFWorkbook(), "0000000000"), "a.xls", 0))
+        .isEqualTo("0101234567");
   }
 
   @Test
@@ -64,10 +60,10 @@ class SpreadsheetPhoneZeroTest {
     for (String format : new String[] {null, "General", "#,##0", "0.00", "00000"}) {
       assertThat(phone(workbook(new XSSFWorkbook(), format), "a.xlsx", 0))
           .as("xlsx " + format)
-          .isEqualTo("1012345678");
+          .isEqualTo("101234567");
       assertThat(phone(workbook(new HSSFWorkbook(), format), "a.xls", 0))
           .as("xls " + format)
-          .isEqualTo("1012345678");
+          .isEqualTo("101234567");
     }
   }
 
@@ -81,8 +77,8 @@ class SpreadsheetPhoneZeroTest {
   }
 
   @Test
-  void 전화번호_모양이_아닌_숫자는_0으로_채우는_서식이어도_복원하지_않아_민감정보_검사를_받는다() throws IOException {
-    for (double value : new double[] {1234567890d, 7712345678d}) {
+  void 열_자리_이상이라_계좌번호와_구분할_수_없는_숫자는_0으로_채우는_서식이어도_복원하지_않아_민감정보_검사를_받는다() throws IOException {
+    for (double value : new double[] {1012345678d, 1234567890d, 7712345678d}) {
       ByteArrayOutputStream out = new ByteArrayOutputStream();
       try (Workbook book = new XSSFWorkbook()) {
         Row row = book.createSheet("Sheet1").createRow(0);
