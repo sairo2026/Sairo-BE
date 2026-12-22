@@ -397,7 +397,7 @@ class ImportRowNormalizerTest {
 
   @Test
   void 앞_0이_빠진_휴대전화는_바꾸지_않고_원본_서식을_고치도록_안내하는_오류다() {
-    for (String phone : new String[] {"101234567", "10-123-4567", "161234567"}) {
+    for (String phone : new String[] {"101234567", "10-123-4567", "10 123 4567", "161234567"}) {
       NormalizedRow row = customerWithPhone(phone);
       assertThat(warning(row, "PHONE_LEADING_ZERO_MISSING").severity()).isEqualTo(Severity.ERROR);
       assertThat(row.values().get(ImportTargetFields.CUSTOMER_PHONE)).as(phone).isEqualTo(phone);
