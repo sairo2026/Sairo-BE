@@ -409,7 +409,7 @@ class ImportRowNormalizerTest {
 
   @Test
   void 열자리_앞_0_없는_휴대전화는_민감정보_오류와_안내_오류를_함께_낸다() {
-    for (String phone : new String[] {"1012345678", "10-1234-5678", "1112345678"}) {
+    for (String phone : new String[] {"1012345678", "10-1234-5678", "10 1234 5678", "1112345678"}) {
       NormalizedRow row = customerWithPhone(phone);
       assertThat(warning(row, "PHONE_LEADING_ZERO_MISSING").severity()).isEqualTo(Severity.ERROR);
       assertThat(warning(row, "SENSITIVE_DATA_DETECTED").severity()).isEqualTo(Severity.ERROR);

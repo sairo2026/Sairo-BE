@@ -169,7 +169,7 @@ public class ImportRowNormalizer {
     if (ImportTargetFields.CUSTOMER_PHONE.equals(field)
         || ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(field)) {
       if (PhoneNumbers.missingMobileLeadingZero(raw)) {
-        if (SensitiveDataDetector.detect(raw)) {
+        if (SensitiveDataDetector.detect(raw) || raw.replaceAll("\\D", "").length() >= 10) {
           warnings.add(error("SENSITIVE_DATA_DETECTED", field, "민감 번호가 감지됐습니다."));
         }
         warnings.add(
