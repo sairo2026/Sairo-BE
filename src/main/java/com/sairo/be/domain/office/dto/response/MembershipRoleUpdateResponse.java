@@ -7,6 +7,7 @@ import java.time.OffsetDateTime;
 public record MembershipRoleUpdateResponse(
     Long membershipId,
     String role,
+    String roleGroup,
     Long officeId,
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,

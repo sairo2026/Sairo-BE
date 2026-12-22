@@ -22,19 +22,23 @@ class MembershipNoticesTest {
         .containsExactlyInAnyOrder(OfficeMembershipRole.values());
   }
 
+  private static String joinLabel(OfficeMembershipRole role) {
+    return role == OfficeMembershipRole.OWNER ? "대표로" : "직원으로";
+  }
+
   @ParameterizedTest
   @EnumSource(OfficeMembershipRole.class)
-  void 참여_요청_알림은_역할_이름_받침에_맞는_조사를_쓴다(OfficeMembershipRole role) {
+  void 참여_요청_알림은_직원을_하나의_이름으로_쓴다(OfficeMembershipRole role) {
     assertThat(MembershipNotices.approvalNeeded("김직원", role))
-        .startsWith("김직원님이 " + ROLE_WITH_PARTICLE.get(role) + " 사무소 참여를 요청했습니다.")
+        .startsWith("김직원님이 " + joinLabel(role) + " 사무소 참여를 요청했습니다.")
         .doesNotContain("원로 ");
   }
 
   @ParameterizedTest
   @EnumSource(OfficeMembershipRole.class)
-  void 초대_알림은_역할_이름_받침에_맞는_조사를_쓴다(OfficeMembershipRole role) {
+  void 초대_알림은_직원을_하나의_이름으로_쓴다(OfficeMembershipRole role) {
     assertThat(MembershipNotices.invitation("하늘", role))
-        .startsWith("하늘 사무소가 " + ROLE_WITH_PARTICLE.get(role) + " 초대했습니다.")
+        .startsWith("하늘 사무소가 " + joinLabel(role) + " 초대했습니다.")
         .doesNotContain("원로 ");
   }
 

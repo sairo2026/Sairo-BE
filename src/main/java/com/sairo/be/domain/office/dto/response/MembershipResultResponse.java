@@ -8,6 +8,7 @@ public record MembershipResultResponse(
     Long membershipId,
     String status,
     String role,
+    String roleGroup,
     Long officeId,
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
