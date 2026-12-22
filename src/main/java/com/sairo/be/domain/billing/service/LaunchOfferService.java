@@ -72,7 +72,7 @@ public class LaunchOfferService {
   public OfferResponse current() {
     List<Plan> plans = publishedPlans().orElseGet(List::of);
     if (plans.size() != 3) {
-      return withheld();
+      return withheld(limitedIntroduction());
     }
     return new OfferResponse(
         true,
@@ -203,9 +203,9 @@ public class LaunchOfferService {
     return policies.publicSummary().withLaunchPaidPromotion(offer.launchPaidPromotion());
   }
 
-  private static OfferResponse withheld() {
+  private static OfferResponse withheld(LimitedIntroduction limitedIntroduction) {
     return new OfferResponse(
-        false, List.of(), false, false, false, null, null, new LimitedIntroduction(false, null));
+        false, List.of(), false, false, false, null, null, limitedIntroduction);
   }
 
   public record OfferResponse(

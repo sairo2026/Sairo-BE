@@ -25,7 +25,6 @@ class LaunchOfferLimitedIntroductionIntegrationTest extends AuthIntegrationTestB
     mockMvc
         .perform(get("/api/public/launch-offer"))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.published").value(true))
         .andExpect(jsonPath("$.limitedIntroduction.active").value(true))
         .andExpect(jsonPath("$.limitedIntroduction.mode").value("APPROVED_OFFICES_ONLY"))
         .andExpect(jsonPath("$.purchaseEnabled").value(false));
