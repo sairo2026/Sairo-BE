@@ -116,7 +116,7 @@ final class XlsxSheetReader {
       if (DateUtil.isADateFormat(formatIndex, formatString)) {
         return CellValues.date(value);
       }
-      return CellValues.numeric(value, formatIndex, formatString);
+      return CellValues.plain(value);
     }
   }
 
