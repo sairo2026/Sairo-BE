@@ -294,6 +294,291 @@ class DatabaseRuntimePolicyTest {
     }
   }
 
+  @Test
+  void grantsOnlyAppendAccessToTheOnsiteApprovalTablesAndEnforcesMakerChecker() throws Exception {
+    try (var postgres = new PostgreSQLContainer(DockerImageName.parse("postgres:17-alpine"))) {
+      postgres.start();
+      String password = UUID.randomUUID().toString();
+      try (var admin = connect(postgres, postgres.getUsername(), postgres.getPassword())) {
+        for (String role : new String[] {MEMBER, OPERATOR, MIGRATOR}) {
+          execute(admin, "CREATE ROLE " + role + " LOGIN NOINHERIT PASSWORD '" + password + "'");
+        }
+        execute(admin, "ALTER DATABASE " + postgres.getDatabaseName() + " OWNER TO " + MIGRATOR);
+        execute(
+            admin,
+            "REVOKE CREATE, TEMP ON DATABASE " + postgres.getDatabaseName() + " FROM PUBLIC");
+      }
+      Flyway.configure().dataSource(postgres.getJdbcUrl(), MIGRATOR, password).load().migrate();
+
+      try (var migrator = connect(postgres, MIGRATOR, password);
+          var member = connect(postgres, MEMBER, password);
+          var operator = connect(postgres, OPERATOR, password)) {
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v52.sql")));
+        denied(operator, "SELECT * FROM public.office_onsite_designation");
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v121.sql")));
+        String verifyV121 =
+            Files.readString(Path.of("deploy/db-runtime/verify-v121.sql"))
+                .replaceFirst("(?s)^SET search_path[^;]*;\\s*", "");
+        assertThat(read(migrator, verifyV121)).isEqualTo("t");
+
+        String recorder =
+            read(
+                migrator,
+                "INSERT INTO public.operator_account (kakao_provider_key, name, status,"
+                    + " totp_secret_encrypted) VALUES ('onsite-a', '기록자', 'ACTIVE', 'x')"
+                    + " RETURNING id");
+        String approver =
+            read(
+                migrator,
+                "INSERT INTO public.operator_account (kakao_provider_key, name, status,"
+                    + " totp_secret_encrypted) VALUES ('onsite-b', '승인자', 'ACTIVE', 'x')"
+                    + " RETURNING id");
+        String user =
+            read(
+                migrator,
+                "INSERT INTO public.app_user (name, kakao_provider_key)"
+                    + " VALUES ('synthetic', 'test:onsite') RETURNING id");
+        String registration =
+            read(
+                migrator,
+                "INSERT INTO public.office_registration (applicant_user_id, entity_type,"
+                    + " registration_authority, real_estate_license_number,"
+                    + " business_registration_number, requested_office_name,"
+                    + " requested_representative_name, requested_representative_phone,"
+                    + " requested_address, applicant_registration_relation, status) VALUES ("
+                    + user
+                    + ", 'INDIVIDUAL', '서울특별시 종로구', 'L-1', '1234567890', '사무소', '대표',"
+                    + " '02-123-4567', '주소', 'REPRESENTATIVE', 'DRAFT') RETURNING id");
+
+        String insertDesignation =
+            "INSERT INTO public.office_onsite_designation (registration_id, registration_authority,"
+                + " real_estate_license_number, business_registration_number, basis, reason_note,"
+                + " status, proposed_by_operator_id, proposed_at) VALUES (%s, '서울특별시 종로구', '%s',"
+                + " '%s', 'DIRECT_VISIT', '직접 방문', '%s', %s, now())";
+        var startsApproved =
+            catchThrowableOfType(
+                SQLException.class,
+                () ->
+                    execute(
+                        operator,
+                        "INSERT INTO public.office_onsite_designation (registration_id,"
+                            + " registration_authority, real_estate_license_number,"
+                            + " business_registration_number, basis, reason_note, status,"
+                            + " proposed_by_operator_id, proposed_at, approved_by_operator_id,"
+                            + " approved_at, expires_at) VALUES ("
+                            + registration
+                            + ", '서울특별시 종로구', 'L-1', '1234567890', 'DIRECT_VISIT', '직접 방문',"
+                            + " 'APPROVED', "
+                            + recorder
+                            + ", now(), "
+                            + approver
+                            + ", now(), now() + interval '1 day')"));
+        assertThat(startsApproved.getSQLState()).isEqualTo("23514");
+        var otherTarget =
+            catchThrowableOfType(
+                SQLException.class,
+                () ->
+                    execute(
+                        operator,
+                        insertDesignation.formatted(
+                            registration, "L-OTHER", "1234567890", "PROPOSED", recorder)));
+        assertThat(otherTarget.getSQLState()).isEqualTo("23514");
+
+        String designation =
+            read(
+                operator,
+                insertDesignation.formatted(registration, "L-1", "1234567890", "PROPOSED", recorder)
+                    + " RETURNING id");
+        var duplicate =
+            catchThrowableOfType(
+                SQLException.class,
+                () ->
+                    execute(
+                        operator,
+                        insertDesignation.formatted(
+                            registration, "L-1", "1234567890", "PROPOSED", approver)));
+        assertThat(duplicate.getSQLState()).isEqualTo("23505");
+
+        String approveDesignation =
+            "UPDATE public.office_onsite_designation SET status = 'APPROVED',"
+                + " approved_by_operator_id = %s, approved_at = now(),"
+                + " expires_at = now() + interval '%s' WHERE id = "
+                + designation;
+        var selfDesignation =
+            catchThrowableOfType(
+                SQLException.class,
+                () -> execute(operator, approveDesignation.formatted(recorder, "30 days")));
+        assertThat(selfDesignation.getSQLState()).isEqualTo("23514");
+        var tooLong =
+            catchThrowableOfType(
+                SQLException.class,
+                () -> execute(operator, approveDesignation.formatted(approver, "31 days")));
+        assertThat(tooLong.getSQLState()).isEqualTo("23514");
+        execute(operator, approveDesignation.formatted(approver, "720 hours"));
+        denied(
+            operator,
+            "UPDATE public.office_onsite_designation SET real_estate_license_number = 'L-2'"
+                + " WHERE id = "
+                + designation);
+        denied(operator, "DELETE FROM public.office_onsite_designation WHERE id = " + designation);
+        var deleteByOwner =
+            catchThrowableOfType(
+                SQLException.class,
+                () ->
+                    execute(
+                        migrator,
+                        "DELETE FROM public.office_onsite_designation WHERE id = " + designation));
+        assertThat(deleteByOwner.getSQLState()).isEqualTo("P0001");
+        var extendExpiry =
+            catchThrowableOfType(
+                SQLException.class,
+                () ->
+                    execute(
+                        migrator,
+                        "UPDATE public.office_onsite_designation SET status = 'REVOKED',"
+                            + " revoked_by_operator_id = "
+                            + recorder
+                            + ", revoked_at = now(), revoke_reason = 'x', expires_at = now() WHERE"
+                            + " id = "
+                            + designation));
+        assertThat(extendExpiry.getSQLState()).isEqualTo("P0001");
+        var consumeWithoutApproval =
+            catchThrowableOfType(
+                SQLException.class,
+                () ->
+                    execute(
+                        operator,
+                        "UPDATE public.office_onsite_designation SET status = 'CONSUMED',"
+                            + " consumed_registration_id = "
+                            + registration
+                            + ", consumed_at = now() WHERE id = "
+                            + designation));
+        assertThat(consumeWithoutApproval.getSQLState()).isEqualTo("23514");
+
+        String checkColumns =
+            "INSERT INTO public.office_registration_onsite_check (registration_id,"
+                + " designation_id, applicant_user_id, recorded_by_operator_id, recorded_at, basis,"
+                + " outcome, official_source_type, official_lookup_result, official_checked_at,"
+                + " business_status, license_number_verified, business_status_verified,"
+                + " representative_authority_verified, identity_verified, official_source_note,"
+                + " field_check_note, facts_digest) VALUES ("
+                + registration
+                + ", "
+                + designation
+                + ", %s, "
+                + recorder
+                + ", now(), 'ONSITE_VISIT', 'READY', 'OTHER_OFFICIAL', 'MATCHED', now(),"
+                + " 'OPERATING', true, true, %s, true, '근거', '현장', repeat('a', 64))";
+        String otherUser =
+            read(
+                migrator,
+                "INSERT INTO public.app_user (name, kakao_provider_key)"
+                    + " VALUES ('synthetic-other', 'test:onsite-other') RETURNING id");
+        var wrongApplicant =
+            catchThrowableOfType(
+                SQLException.class,
+                () -> execute(operator, checkColumns.formatted(otherUser, "true")));
+        assertThat(wrongApplicant.getSQLState()).isEqualTo("23514");
+        var notReady =
+            catchThrowableOfType(
+                SQLException.class, () -> execute(operator, checkColumns.formatted(user, "false")));
+        assertThat(notReady.getSQLState()).isEqualTo("23514");
+        String check = read(operator, checkColumns.formatted(user, "true") + " RETURNING id");
+        denied(operator, "UPDATE public.office_registration_onsite_check SET memo = 'x'");
+        denied(operator, "DELETE FROM public.office_registration_onsite_check");
+        var updateByOwner =
+            catchThrowableOfType(
+                SQLException.class,
+                () ->
+                    execute(
+                        migrator, "UPDATE public.office_registration_onsite_check SET memo = 'x'"));
+        assertThat(updateByOwner.getSQLState()).isEqualTo("P0001");
+
+        String approvalColumns =
+            "INSERT INTO public.office_registration_onsite_approval (registration_id, check_id,"
+                + " designation_id, office_id, recorded_by_operator_id, approved_by_operator_id,"
+                + " approved_at, basis, result, license_number_verified,"
+                + " business_status_verified, representative_authority_verified,"
+                + " identity_verified, official_source_note) VALUES ("
+                + registration
+                + ", "
+                + check
+                + ", "
+                + designation
+                + ", %s, "
+                + recorder
+                + ", %s, now(), 'ONSITE_VISIT', 'APPROVED', true, true, true, true, '근거')";
+        var beforeRegistrationApproved =
+            catchThrowableOfType(
+                SQLException.class,
+                () -> execute(operator, approvalColumns.formatted("0", approver)));
+        assertThat(beforeRegistrationApproved.getSQLState()).isEqualTo("23514");
+
+        String office =
+            read(
+                migrator,
+                "INSERT INTO public.office (name, entity_type, registration_authority,"
+                    + " real_estate_license_number, business_registration_number,"
+                    + " representative_name, representative_phone, address) VALUES ('사무소',"
+                    + " 'INDIVIDUAL', '서울특별시 종로구', 'L-1', '1234567890', '대표', '02-123-4567',"
+                    + " '주소') RETURNING id");
+        execute(
+            migrator,
+            "UPDATE public.office_registration SET status = 'APPROVED', reviewed_at = now(),"
+                + " resulting_office_id = "
+                + office
+                + " WHERE id = "
+                + registration);
+        var selfApproval =
+            catchThrowableOfType(
+                SQLException.class,
+                () -> execute(operator, approvalColumns.formatted(office, recorder)));
+        assertThat(selfApproval.getSQLState()).isEqualTo("23514");
+        var wrongOffice =
+            catchThrowableOfType(
+                SQLException.class,
+                () -> execute(operator, approvalColumns.formatted("0", approver)));
+        assertThat(wrongOffice.getSQLState()).isEqualTo("23514");
+        var approvalWithoutConsume =
+            catchThrowableOfType(
+                SQLException.class,
+                () -> execute(operator, approvalColumns.formatted(office, approver)));
+        assertThat(approvalWithoutConsume.getSQLState()).isEqualTo("23514");
+        assertThat(
+                read(migrator, "SELECT count(*) FROM public.office_registration_onsite_approval"))
+            .isEqualTo("0");
+        operator.setAutoCommit(false);
+        try {
+          execute(operator, approvalColumns.formatted(office, approver));
+          execute(
+              operator,
+              "UPDATE public.office_onsite_designation SET status = 'CONSUMED',"
+                  + " consumed_registration_id = "
+                  + registration
+                  + ", consumed_at = now() WHERE id = "
+                  + designation);
+          operator.commit();
+        } finally {
+          operator.setAutoCommit(true);
+        }
+        denied(operator, "UPDATE public.office_registration_onsite_approval SET memo = 'x'");
+        denied(operator, "DELETE FROM public.office_registration_onsite_approval");
+        denied(operator, "TRUNCATE TABLE public.office_registration_onsite_approval");
+        assertThat(read(migrator, verifyV121)).isEqualTo("t");
+
+        for (String table :
+            new String[] {
+              "office_onsite_designation",
+              "office_registration_onsite_check",
+              "office_registration_onsite_approval"
+            }) {
+          denied(member, "SELECT * FROM public." + table);
+          denied(member, "INSERT INTO public." + table + " DEFAULT VALUES");
+        }
+      }
+    }
+  }
+
   private static void verifyAcl(Connection member, Connection operator) throws SQLException {
     assertThat(read(member, "SELECT current_user")).isEqualTo(MEMBER);
     assertThat(read(operator, "SELECT current_user")).isEqualTo(OPERATOR);

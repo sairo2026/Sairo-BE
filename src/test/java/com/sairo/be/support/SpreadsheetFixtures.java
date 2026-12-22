@@ -91,6 +91,7 @@ public final class SpreadsheetFixtures {
     CellStyle dateStyle = workbook.createCellStyle();
     dateStyle.setDataFormat(
         workbook.getCreationHelper().createDataFormat().getFormat("yyyy-mm-dd"));
+    Map<String, CellStyle> numberStyles = new LinkedHashMap<>();
     for (Map.Entry<String, List<List<Object>>> entry : sheets.entrySet()) {
       Sheet sheet = workbook.createSheet(entry.getKey());
       int rowIndex = 0;
@@ -109,6 +110,17 @@ public final class SpreadsheetFixtures {
           } else if (value instanceof LocalDate date) {
             cell.setCellValue(date);
             cell.setCellStyle(dateStyle);
+          } else if (value instanceof FormattedNumber formatted) {
+            cell.setCellValue(formatted.value());
+            cell.setCellStyle(
+                numberStyles.computeIfAbsent(
+                    formatted.format(),
+                    format -> {
+                      CellStyle style = workbook.createCellStyle();
+                      style.setDataFormat(
+                          workbook.getCreationHelper().createDataFormat().getFormat(format));
+                      return style;
+                    }));
           } else if (value instanceof Formula formula) {
             cell.setCellFormula(formula.expression());
           } else {
@@ -123,4 +135,6 @@ public final class SpreadsheetFixtures {
   }
 
   public record Formula(String expression) {}
+
+  public record FormattedNumber(double value, String format) {}
 }

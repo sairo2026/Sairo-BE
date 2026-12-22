@@ -37,6 +37,7 @@ class LaunchAccessIntegrationTest extends VisitIntegrationTestBase {
   static void closeUnapprovedFeatures(DynamicPropertyRegistry registry) {
     registry.add("sairo.launch.member-signup", () -> false);
     registry.add("sairo.launch.office-admission", () -> false);
+    registry.add("sairo.launch.office-onsite-approval", () -> false);
     registry.add("sairo.launch.customer-intake", () -> false);
     registry.add("sairo.launch.customer-email-verification", () -> false);
   }

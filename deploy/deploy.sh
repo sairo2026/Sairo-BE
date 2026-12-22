@@ -518,10 +518,14 @@ LAUNCH_ENV_LINES=$(jq -er '
           or privacy_grace_ends_on == "" or privacy_effective_on == "")
   then error("launchCustomerIntake requires an active subprocessing restriction with effective and grace dates")
   else . end |
+  if allowed("launchOfficeOnsiteApproval") and (allowed("dbRuntimeSplit") | not)
+  then error("launchOfficeOnsiteApproval requires the separated database runtimes")
+  else . end |
   "SAIRO_LAUNCH_MEMBER_SIGNUP=\(allowed("launchMemberSignup"))",
   "SAIRO_LAUNCH_OFFICE_ADMISSION=\(allowed("launchOfficeAdmission"))",
   "SAIRO_LAUNCH_CUSTOMER_INTAKE=\(allowed("launchCustomerIntake"))",
   "SAIRO_LAUNCH_CUSTOMER_EMAIL_VERIFICATION=\(allowed("launchCustomerEmailVerification"))",
+  "SAIRO_LAUNCH_OFFICE_ONSITE_APPROVAL=\(allowed("launchOfficeOnsiteApproval"))",
   "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_ENABLED=\(allowed("privacySubprocessingConsentEnabled"))",
   "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_CUSTOMER_EMAIL_GATE=\(allowed("privacySubprocessingCustomerEmailGate"))",
   "SAIRO_PRIVACY_SUBPROCESSING_CONSENT_GRACE_ENDS_ON=\(privacy_grace_ends_on)",
@@ -907,7 +911,7 @@ runtime_schema_allows() {
 }
 
 prepare_runtime_schema_transition() {
-  local planned current running pending status container guard
+  local planned current running pending status container guard v120
   runtime_schema_allows "${IMAGE_TAG}" || return 1
   planned="$(runtime_schema_through "${IMAGE_TAG}")"
   if [ "${planned}" -gt 0 ] && [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" != "1" ]; then
@@ -926,6 +930,14 @@ SQL
   )" || return 1
   if ! [[ "${current}" =~ ^(0|[1-9][0-9]{0,3})$ ]]; then
     echo "[deploy] the current Flyway version is unverified" >&2
+    return 1
+  fi
+  v120="$(db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<'SQL'
+SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '120';
+SQL
+  )" || return 1
+  if [ "${v120}" != "0" ]; then
+    echo "[deploy] Flyway V120 is recorded as applied, but its grants were never reviewed; refusing every deploy and resume path" >&2
     return 1
   fi
   if [ "${planned}" -eq 0 ] && [ "${current}" -lt 66 ]; then
@@ -1029,8 +1041,8 @@ db_split_coverage() {
   fi
 }
 
-apply_reviewed_split_grants() (
-  local bundle_dir image_container=""
+run_reviewed_split_step() (
+  local step="$1" bundle_dir image_container=""
   bundle_dir="$(mktemp -d)" || exit 1
   trap 'if [ -n "${image_container}" ]; then docker rm "${image_container}" >/dev/null 2>&1 || true; fi
         rm -rf -- "${bundle_dir}"' EXIT
@@ -1039,17 +1051,25 @@ apply_reviewed_split_grants() (
   PGHOST="${DB_HOST}" PGPORT="${DB_PORT}" PGDATABASE="${DB_NAME}" PGSSLMODE=require \
     SAIRO_DB_MIGRATOR_USER="${DB_MIGRATOR_USERNAME}" \
     SAIRO_DB_MIGRATOR_PASSWORD="${SPLIT_MIGRATOR_PASSWORD}" \
-    bash "${bundle_dir}/split-apply.sh" apply
+    bash "${bundle_dir}/split-apply.sh" "${step}"
 )
+
+apply_reviewed_split_grants() {
+  run_reviewed_split_step apply
+}
+
+verify_reviewed_split_grants() {
+  run_reviewed_split_step verify
+}
 
 db_split_can_resume_v115() {
   local result target floor starting=-1 minimum=115 recorded_target recorded_tag extra
   [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" = "1" ] || return 1
   target="$(runtime_schema_through "${IMAGE_TAG}")" || return 1
-  [[ "${target}" =~ ^11[5-9]$ ]] || return 1
+  [[ "${target}" =~ ^(11[5-9]|121)$ ]] || return 1
   [ -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ] || return 1
   floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" || return 1
-  [[ "${floor}" =~ ^11[5-9]$ ]] || return 1
+  [[ "${floor}" =~ ^(11[5-9]|121)$ ]] || return 1
   [ "${floor}" -le "${target}" ] || return 1
   if [ -e "${PENDING_SPLIT_SCHEMA_FILE}" ]; then
     read -r starting recorded_target recorded_tag extra < "${PENDING_SPLIT_SCHEMA_FILE}" || return 1
@@ -1071,6 +1091,7 @@ SELECT applied.version BETWEEN ${minimum} AND ${target}
    AND coverage.version BETWEEN 52 AND applied.version - 1
    AND (${starting} < 0 OR coverage.version = ${starting})
    AND NOT EXISTS (SELECT FROM public.flyway_schema_history WHERE NOT success)
+   AND NOT EXISTS (SELECT FROM public.flyway_schema_history WHERE success AND version = '120')
    AND (applied.version < 115 OR to_regclass('public.customer_exact_phone_pair') IS NOT NULL)
 FROM applied CROSS JOIN coverage;
 SQL
@@ -1783,6 +1804,11 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
   if ! db_split_coverage quiet; then
     if ! apply_reviewed_split_grants || ! db_split_coverage; then
       echo "[deploy] migration applied, split-apply.sh apply did not establish coverage; current containers are untouched" >&2
+      exit 1
+    fi
+  elif [ "$(runtime_schema_through "${IMAGE_TAG}")" -ge 121 ]; then
+    if ! verify_reviewed_split_grants; then
+      echo "[deploy] the applied runtime grants and V121 objects differ from the reviewed ones (split-apply.sh verify failed); current containers are untouched" >&2
       exit 1
     fi
   fi

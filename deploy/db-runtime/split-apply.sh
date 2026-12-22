@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=119
+COVERED_THROUGH=121
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -84,11 +84,16 @@ SELECT COALESCE(max(version::int), 0),
        count(*) FILTER (WHERE version = '65'),
        count(*) FILTER (WHERE version = '70'),
        count(*) FILTER (WHERE version = '76'),
-       count(*) FILTER (WHERE version = '77')
+       count(*) FILTER (WHERE version = '77'),
+       count(*) FILTER (WHERE version = '120')
 FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$';
 SQL
 )
-    IFS='|' read -r max_version commerce paid trusted promotion representative contact_record lead_notification refund_closure consent_event guest_consent_event <<<"${info}"
+    IFS='|' read -r max_version commerce paid trusted promotion representative contact_record lead_notification refund_closure consent_event guest_consent_event unsupported_v120 <<<"${info}"
+    if [ "${unsupported_v120}" != 0 ]; then
+      echo "[split] Flyway V120 is recorded as applied, but its grants were never reviewed; refusing to apply" >&2
+      exit 1
+    fi
     if [ "${max_version}" -lt 52 ]; then
       echo "[split] V52 must be installed before the split grants" >&2
       exit 1
@@ -346,6 +351,13 @@ SQL
         exit 1
       fi
     fi
+    if [ "${max_version}" -ge 121 ]; then
+      migrator < "${workdir}/apply-v121.sql"
+      if [ "$(migrator < "${workdir}/verify-v121.sql")" != "t" ]; then
+        echo "[split] V121 현장 확인 승인 표 또는 권한이 원본과 다릅니다" >&2
+        exit 1
+      fi
+    fi
     verify
     migrator -v covered="${max_version}" < "${workdir}/mark-split.sql"
     if [ "$(migrator -c "SELECT obj_description('public.flyway_schema_history'::regclass, 'pg_class')")" != "sairo-split-grants-through=${max_version}" ]; then
@@ -356,6 +368,22 @@ SQL
     ;;
   verify)
     verify
+    verified_version=$(migrator <<'SQL'
+SELECT COALESCE(max(version::int), 0)
+FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$';
+SQL
+)
+    if [ "$(migrator <<'SQL'
+SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '120';
+SQL
+)" != 0 ]; then
+      echo "[split] Flyway V120 is recorded as applied, but its grants were never reviewed; refusing to verify" >&2
+      exit 1
+    fi
+    if [ "${verified_version}" -ge 121 ] && [ "$(migrator < "${workdir}/verify-v121.sql")" != "t" ]; then
+      echo "[split] V121 현장 확인 승인 표 또는 권한이 원본과 다릅니다" >&2
+      exit 1
+    fi
     ;;
   rollback)
     migrator < "${workdir}/rollback-v52.sql"

@@ -26,7 +26,11 @@ public record OperatorRegistrationDetailResponse(
     String rejectionReason,
     List<History> statusHistory,
     @Schema(description = "승인으로 만들어진 사무소. 승인 전에는 null") Long officeId,
-    @Schema(description = "심사 목표 기한. 심사 대기 상태가 아니면 null") OffsetDateTime reviewDueAt) {
+    @Schema(description = "심사 목표 기한. 심사 대기 상태가 아니면 null") OffsetDateTime reviewDueAt,
+    @Schema(description = "이 신청의 대상 현장 확인 지정. 지정이 없으면 null")
+        OpsOnsiteResponses.Designation onsiteDesignation,
+    @Schema(description = "가장 최근 현장 확인 기록. 없으면 null") OpsOnsiteResponses.Check onsiteCheck,
+    @Schema(description = "현장 확인 승인 결과. 승인 전에는 null") OpsOnsiteResponses.Approval onsiteApproval) {
 
   public record Revision(
       int revisionNo,

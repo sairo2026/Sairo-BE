@@ -48,7 +48,8 @@ final class XlsSheetReader {
       case NUMERIC ->
           DateUtil.isCellDateFormatted(cell)
               ? CellValues.date(cell.getNumericCellValue())
-              : CellValues.plain(cell.getNumericCellValue());
+              : CellValues.number(
+                  cell.getNumericCellValue(), cell.getCellStyle().getDataFormatString());
       case BOOLEAN -> String.valueOf(cell.getBooleanCellValue());
       default -> null;
     };

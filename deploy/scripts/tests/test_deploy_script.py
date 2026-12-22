@@ -86,11 +86,16 @@ case "$*" in
     cat > "$3/split-apply.sh" <<'RULE'
 #!/usr/bin/env bash
 set -eu
-[ "$1" = "apply" ]
 [ -n "${SAIRO_DB_MIGRATOR_USER}" ]
 [ -n "${SAIRO_DB_MIGRATOR_PASSWORD}" ]
 test -f "${STUB_DIR}/migrated"
-touch "${STUB_DIR}/reviewed-grants-applied"
+case "$1" in
+  apply) touch "${STUB_DIR}/reviewed-grants-applied" ;;
+  verify)
+    if [ -f "${STUB_DIR}/reviewed-verify-fails" ]; then exit 1; fi
+    touch "${STUB_DIR}/reviewed-grants-verified" ;;
+  *) exit 2 ;;
+esac
 RULE
     ;;
   *"ps --all --status "*)
@@ -103,6 +108,8 @@ RULE
     echo "${PGPASSWORD:-}" >> "${STUB_DIR}/psql-passwords"
     if grep -qx "SELECT COALESCE(max(version::int), 0) FROM public.flyway_schema_history" "${STUB_DIR}/psql-last-input"; then
       cat "${STUB_DIR}/flyway-version" 2>/dev/null || echo 63
+    elif grep -qx "SELECT count([*]) FROM public.flyway_schema_history WHERE success AND version = '120';" "${STUB_DIR}/psql-last-input"; then
+      if [ -f "${STUB_DIR}/flyway-v120" ]; then echo 1; else echo 0; fi
     elif grep -q "to_regclass('public.customer_exact_phone_pair')" "${STUB_DIR}/psql-last-input"; then
       if [ -f "${STUB_DIR}/v115-pending" ]; then echo t; else echo f; fi
     elif [ -f "${STUB_DIR}/db-check-fail-${PGUSER:-}" ]; then echo f
@@ -968,6 +975,30 @@ class DeployScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("launchCustomerIntake requires an active subprocessing restriction", result.stderr)
         self.assertNotIn("up -d api", self.docker_log())
+
+    def test_office_onsite_approval_defaults_to_closed(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_LAUNCH_OFFICE_ONSITE_APPROVAL=false", self.read_env_lines())
+
+    def test_office_onsite_approval_rejects_non_boolean_or_unseparated_settings(self):
+        for value, expected in (
+            ("true", "launchOfficeOnsiteApproval must be a boolean"),
+            (True, "launchOfficeOnsiteApproval requires the separated database runtimes"),
+        ):
+            with self.subTest(value=value):
+                self.write_secret(
+                    "sairo_be_app-secrets", {**APP_SECRETS, "launchOfficeOnsiteApproval": value}
+                )
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
 
     def test_tos12_notice_and_publication_are_separate(self):
         self.set_healthy(NEW_TAG)
@@ -2371,7 +2402,7 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(
             self.lines("psql-users"),
-            ["sairo_member_runtime", "sairo_operator_runtime", "user", "user", "user"],
+            ["sairo_member_runtime", "sairo_operator_runtime", "user", "user", "user", "user"],
         )
         self.assertEqual(
             self.lines("aws-secrets.log"),
@@ -2387,6 +2418,17 @@ class DeployScriptTests(unittest.TestCase):
             self.assertNotIn(secret, self.docker_log() + result.stdout + result.stderr)
             self.assertIn(secret, self.lines("psql-passwords"))
         self.assertEqual(self.read("last-good-tag"), NEW_TAG)
+
+    def test_split_deploy_can_open_office_onsite_approval_for_the_operator_runtime(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split(launchOfficeOnsiteApproval=True)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_LAUNCH_OFFICE_ONSITE_APPROVAL=true", self.env_lines("ops.env"))
 
     def test_split_route_follows_the_operator_path_constants(self):
         resolver = (
@@ -2515,6 +2557,9 @@ class DeployScriptTests(unittest.TestCase):
     def test_v119_split_migration_resumes_v115_backfill_after_floor_is_written(self):
         self.assert_v115_resume_before_slot_changes("119", "119")
 
+    def test_v121_split_migration_resumes_v115_backfill_after_floor_is_written(self):
+        self.assert_v115_resume_before_slot_changes("121", "121")
+
     def test_v120_target_is_not_resumable_until_the_resume_range_is_reviewed(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
@@ -2534,6 +2579,28 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(blocked.returncode, 1, blocked.stderr)
         self.assertIn("no resumable V115 transition", blocked.stderr)
+        self.assertEqual(self.started(), [])
+        self.assertFalse((self.stub / "reviewed-grants-applied").is_file())
+
+    def test_recorded_v120_history_blocks_every_split_deploy_path(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        for service in ("api", "api-alt", "api-ops"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("121\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("120\n", encoding="utf-8")
+        (self.stub / "flyway-v120").touch()
+        (self.deploy_dir / "minimum-runtime-schema").write_text("121\n", encoding="utf-8")
+        (self.stub / "reviewed-grant-bundle").touch()
+        (self.stub / "v115-pending").touch()
+
+        blocked = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(blocked.returncode, 1, blocked.stderr)
+        self.assertIn("V120 is recorded as applied", blocked.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
         self.assertEqual(self.started(), [])
         self.assertFalse((self.stub / "reviewed-grants-applied").is_file())
 
@@ -3250,6 +3317,45 @@ class DeployScriptTests(unittest.TestCase):
         log = self.docker_log()
         self.assertLess(log.index("run --rm migrate"), log.index("cp sairo-runtime-grant-fixture:"))
         self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api"))
+
+    def test_same_schema_redeploy_verifies_the_v121_objects_without_reapplying_grants(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        for service in ("api", "api-alt", "api-ops"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("121\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("121\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("121\n", encoding="utf-8")
+        (self.stub / "reviewed-grant-bundle").touch()
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.stub / "reviewed-grants-verified").is_file())
+        self.assertFalse((self.stub / "reviewed-grants-applied").is_file())
+        log = self.docker_log()
+        self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api"))
+
+    def test_failed_v121_verification_on_a_covered_database_leaves_containers_untouched(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        for service in ("api", "api-alt", "api-ops"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("121\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("121\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("121\n", encoding="utf-8")
+        (self.stub / "reviewed-grant-bundle").touch()
+        (self.stub / "reviewed-verify-fails").touch()
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("split-apply.sh verify failed", result.stderr)
+        self.assertNotIn("up -d", self.docker_log())
 
     def test_split_refuses_an_image_without_the_split_label(self):
         self.prepare_managed_nginx(port="8080")

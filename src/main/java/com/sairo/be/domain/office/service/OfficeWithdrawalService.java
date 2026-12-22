@@ -42,6 +42,18 @@ public class OfficeWithdrawalService {
   }
 
   @Transactional
+  public void lockOpenRegistrations(Long userId) {
+    jdbcClient
+        .sql(
+            "SELECT id FROM office_registration WHERE applicant_user_id = :userId"
+                + " AND status IN ('DRAFT','PENDING_REVIEW','SUPPLEMENT_REQUESTED')"
+                + " ORDER BY id FOR UPDATE")
+        .param("userId", userId)
+        .query(Long.class)
+        .list();
+  }
+
+  @Transactional
   public void releaseForWithdrawal(Long userId, Instant now) {
     Timestamp at = Timestamp.from(now);
     cancelOpenRegistrations(userId, at);
@@ -57,19 +69,25 @@ public class OfficeWithdrawalService {
         jdbcClient
             .sql(
                 "SELECT id, status FROM office_registration WHERE applicant_user_id = :userId"
-                    + " AND status IN ('DRAFT','PENDING_REVIEW','SUPPLEMENT_REQUESTED')")
+                    + " AND status IN ('DRAFT','PENDING_REVIEW','SUPPLEMENT_REQUESTED')"
+                    + " ORDER BY id FOR UPDATE")
             .param("userId", userId)
             .query((rs, i) -> new Object[] {rs.getLong("id"), rs.getString("status")})
             .list();
     for (Object[] row : rows) {
-      jdbcClient
-          .sql(
-              "UPDATE office_registration SET status = 'CANCELLED', cancelled_at = :at,"
-                  + " supplement_reason = NULL, supplement_due_at = NULL, updated_at = :at,"
-                  + " version = version + 1 WHERE id = :id")
-          .param("at", at)
-          .param("id", row[0])
-          .update();
+      int cancelled =
+          jdbcClient
+              .sql(
+                  "UPDATE office_registration SET status = 'CANCELLED', cancelled_at = :at,"
+                      + " supplement_reason = NULL, supplement_due_at = NULL, updated_at = :at,"
+                      + " version = version + 1 WHERE id = :id"
+                      + " AND status IN ('DRAFT','PENDING_REVIEW','SUPPLEMENT_REQUESTED')")
+              .param("at", at)
+              .param("id", row[0])
+              .update();
+      if (cancelled == 0) {
+        continue;
+      }
       jdbcClient
           .sql(
               "INSERT INTO office_registration_status_history (registration_id, from_status,"

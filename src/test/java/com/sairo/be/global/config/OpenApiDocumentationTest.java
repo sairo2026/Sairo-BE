@@ -102,6 +102,16 @@ class OpenApiDocumentationTest {
           Map.entry("PUT /api/ops/office-registrations/{registrationId}/checklist", Set.of("200")),
           Map.entry("POST /api/ops/office-registrations/{registrationId}/approve", Set.of("200")),
           Map.entry(
+              "POST /api/ops/office-registrations/{registrationId}/onsite-check", Set.of("200")),
+          Map.entry(
+              "POST /api/ops/office-registrations/{registrationId}/approve-onsite", Set.of("200")),
+          Map.entry("POST /api/ops/office-onsite-designations", Set.of("201")),
+          Map.entry("GET /api/ops/office-onsite-designations", Set.of("200")),
+          Map.entry(
+              "POST /api/ops/office-onsite-designations/{designationId}/approve", Set.of("200")),
+          Map.entry(
+              "POST /api/ops/office-onsite-designations/{designationId}/revoke", Set.of("200")),
+          Map.entry(
               "POST /api/ops/office-registrations/{registrationId}/request-supplement",
               Set.of("200")),
           Map.entry(

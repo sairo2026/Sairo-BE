@@ -18,7 +18,8 @@ public class LaunchAccess implements HandlerInterceptor {
     MEMBER_SIGNUP,
     OFFICE_ADMISSION,
     CUSTOMER_INTAKE,
-    CUSTOMER_EMAIL_VERIFICATION
+    CUSTOMER_EMAIL_VERIFICATION,
+    OFFICE_ONSITE_APPROVAL
   }
 
   public record Availability(
@@ -28,15 +29,17 @@ public class LaunchAccess implements HandlerInterceptor {
       boolean customerEmailVerification) {}
 
   private final Availability availability;
+  private final boolean officeOnsiteApproval;
 
   public LaunchAccess(
       @Value("${sairo.launch.member-signup:false}") boolean memberSignup,
       @Value("${sairo.launch.office-admission:false}") boolean officeAdmission,
       @Value("${sairo.launch.customer-intake:false}") boolean customerIntake,
-      @Value("${sairo.launch.customer-email-verification:false}")
-          boolean customerEmailVerification) {
+      @Value("${sairo.launch.customer-email-verification:false}") boolean customerEmailVerification,
+      @Value("${sairo.launch.office-onsite-approval:false}") boolean officeOnsiteApproval) {
     availability =
         new Availability(memberSignup, officeAdmission, customerIntake, customerEmailVerification);
+    this.officeOnsiteApproval = officeOnsiteApproval;
   }
 
   public Availability availability() {
@@ -49,6 +52,7 @@ public class LaunchAccess implements HandlerInterceptor {
       case OFFICE_ADMISSION -> !availability.officeAdmission();
       case CUSTOMER_INTAKE -> !availability.customerIntake();
       case CUSTOMER_EMAIL_VERIFICATION -> !availability.customerEmailVerification();
+      case OFFICE_ONSITE_APPROVAL -> !officeOnsiteApproval;
     }) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
@@ -60,7 +64,9 @@ public class LaunchAccess implements HandlerInterceptor {
     if (handler instanceof HandlerMethod method) {
       RequiresLaunchFeature feature = method.getMethodAnnotation(RequiresLaunchFeature.class);
       if (feature != null) {
-        require(feature.value());
+        for (Feature required : feature.value()) {
+          require(required);
+        }
       }
     }
     return true;
