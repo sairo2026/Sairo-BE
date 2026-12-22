@@ -27,6 +27,7 @@ public final class MembershipMapper {
     return new MembershipRoleUpdateResponse(
         row.id(),
         row.role().name(),
+        RoleGroup.of(row.role().name()),
         row.officeId(),
         TimeRules.toDisplayOffset(row.createdAt()),
         TimeRules.toDisplayOffset(row.updatedAt()),

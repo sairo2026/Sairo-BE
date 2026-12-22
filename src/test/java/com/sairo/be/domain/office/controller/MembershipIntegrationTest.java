@@ -674,6 +674,7 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     roleRequest(url, "DEPUTY", versionOf(id), ownerCookie)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.role").value("DEPUTY"))
+        .andExpect(jsonPath("$.roleGroup").value("STAFF"))
         .andExpect(jsonPath("$.version").value(2));
     assertError(roleRequest(url, "AGENT", versionOf(id), ownerCookie), ErrorCode.STEP_UP_REQUIRED);
     assertThat(agentCookie).isNotNull();
