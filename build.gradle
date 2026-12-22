@@ -9,6 +9,8 @@ group = 'com.sairo'
 version = '0.0.1-SNAPSHOT'
 description = 'sairo-be'
 
+ext['tomcat.version'] = '11.0.29'
+
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(21)
