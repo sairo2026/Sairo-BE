@@ -1172,8 +1172,12 @@ deploy_tag() {
     exit 1
   fi
   echo "[deploy] starting ${tag} as ${service}"
-  IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" up -d "${service}"
+  if ! IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
+    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" up -d "${service}"; then
+    ENV_SNAPSHOT_KEEP=true
+    echo "[deploy] starting ${tag} as ${service} failed, ${service} may be partly replaced" >&2
+    return 1
+  fi
 }
 
 report_runtime() {
@@ -1574,6 +1578,8 @@ OPS_ROUTE_DOWN=false
 ENV_SNAPSHOT_TAKEN=false
 ENV_SNAPSHOT_KEEP=false
 ENV_ROLLBACK_BLOCKED=false
+ENV_SNAPSHOT_REPORTED=false
+ROLLBACK_DONE=false
 OPS_REPLACED=false
 MEMBER_REPLACED=false
 
@@ -1584,6 +1590,9 @@ snapshot_runtime_env() {
     echo "[deploy] WARNING: the running runtime env files are incomplete, automatic rollback is disabled for this deploy" >&2
     return 0
   fi
+  rm -f "${ENV_FILE}.prev.kept" "${OPS_ENV_FILE}.prev.kept"
+  [ ! -f "${ENV_FILE}.prev" ] || mv -f "${ENV_FILE}.prev" "${ENV_FILE}.prev.kept"
+  [ ! -f "${OPS_ENV_FILE}.prev" ] || mv -f "${OPS_ENV_FILE}.prev" "${OPS_ENV_FILE}.prev.kept"
   if ( umask 077; cp -f "${ENV_FILE}" "${ENV_FILE}.prev" && cp -f "${OPS_ENV_FILE}" "${OPS_ENV_FILE}.prev" ) \
     && chmod 600 "${ENV_FILE}.prev" "${OPS_ENV_FILE}.prev"; then
     ENV_SNAPSHOT_TAKEN=true
@@ -1594,14 +1603,62 @@ snapshot_runtime_env() {
   fi
 }
 
+undo_env_replacement() {
+  local dst
+  for dst in "$@"; do
+    if [ -f "${dst}.replaced" ]; then
+      mv -f "${dst}.replaced" "${dst}" || ENV_SNAPSHOT_KEEP=true
+    else
+      rm -f "${dst}" || ENV_SNAPSHOT_KEEP=true
+    fi
+  done
+}
+
+replace_env_files() {
+  local pair src dst
+  local moved=()
+  for pair in "$@"; do
+    dst="${pair#*|}"
+    rm -f "${dst}.replaced"
+    if [ -f "${dst}" ] && ! ( umask 077; cp -f "${dst}" "${dst}.replaced" ); then
+      for pair in "$@"; do
+        rm -f "${pair#*|}.replaced"
+      done
+      return 1
+    fi
+  done
+  for pair in "$@"; do
+    src="${pair%%|*}"
+    dst="${pair#*|}"
+    if ! mv -f "${src}" "${dst}"; then
+      undo_env_replacement ${moved[@]+"${moved[@]}"}
+      if [ "${ENV_SNAPSHOT_KEEP}" = "true" ]; then
+        echo "[deploy] could not undo a partly installed runtime env pair, the snapshots were kept" >&2
+      fi
+      for pair in "$@"; do
+        rm -f "${pair#*|}.replaced"
+      done
+      return 1
+    fi
+    moved+=("${dst}")
+  done
+  for pair in "$@"; do
+    rm -f "${pair#*|}.replaced"
+  done
+}
+
 restore_runtime_env() {
-  local scope="$1" file
-  local files=("${ENV_FILE}")
+  local scope="$1" file pair
+  local pairs=("${ENV_FILE}.restoring|${ENV_FILE}")
   [ "${ENV_SNAPSHOT_TAKEN}" = "true" ] || return 0
   if [ "${scope}" = "all" ]; then
-    files+=("${OPS_ENV_FILE}")
+    pairs+=("${OPS_ENV_FILE}.restoring|${OPS_ENV_FILE}")
   fi
-  for file in "${files[@]}"; do
+  for file in "${ENV_FILE}" "${OPS_ENV_FILE}"; do
+    rm -f "${file}.restoring"
+  done
+  for pair in "${pairs[@]}"; do
+    file="${pair#*|}"
     if ! ( umask 077; cp -f "${file}.prev" "${file}.restoring" ) || ! chmod 600 "${file}.restoring"; then
       ENV_SNAPSHOT_KEEP=true
       rm -f "${ENV_FILE}.restoring" "${OPS_ENV_FILE}.restoring"
@@ -1609,14 +1666,12 @@ restore_runtime_env() {
       return 1
     fi
   done
-  for file in "${files[@]}"; do
-    if ! mv -f "${file}.restoring" "${file}"; then
-      ENV_SNAPSHOT_KEEP=true
-      rm -f "${ENV_FILE}.restoring" "${OPS_ENV_FILE}.restoring"
-      echo "[deploy] could not install the previous runtime env files, the snapshots were kept" >&2
-      return 1
-    fi
-  done
+  if ! replace_env_files "${pairs[@]}"; then
+    ENV_SNAPSHOT_KEEP=true
+    rm -f "${ENV_FILE}.restoring" "${OPS_ENV_FILE}.restoring"
+    echo "[deploy] could not install the previous runtime env files, the snapshots were kept" >&2
+    return 1
+  fi
   if [ "${scope}" = "all" ]; then
     local heap_mb
     heap_mb=$(sed -n 's/^JAVA_TOOL_OPTIONS=-Xmx\([0-9]\{1,6\}\)m.*/\1/p' "${OPS_ENV_FILE}" | tail -n 1)
@@ -1658,9 +1713,16 @@ restore_split_routing() {
         restore_runtime_env all || true
       fi
     fi
+    if [ "${exit_code}" -ne 0 ] && [ "${ROLLBACK_DONE}" != "true" ] \
+      && { [ "${OPS_REPLACED}" = "true" ] || [ "${MEMBER_REPLACED}" = "true" ]; }; then
+      ENV_SNAPSHOT_KEEP=true
+    fi
     if [ "${ENV_SNAPSHOT_KEEP}" != "true" ]; then
-      rm -f "${ENV_FILE}.prev" "${OPS_ENV_FILE}.prev"
+      rm -f "${ENV_FILE}.prev" "${OPS_ENV_FILE}.prev" "${ENV_FILE}.prev.kept" "${OPS_ENV_FILE}.prev.kept"
       ENV_SNAPSHOT_TAKEN=false
+    elif [ "${ENV_SNAPSHOT_REPORTED}" != "true" ]; then
+      ENV_SNAPSHOT_REPORTED=true
+      echo "[deploy] ACTION REQUIRED: the runtime env files before this deploy were kept as ${ENV_FILE}.prev and ${OPS_ENV_FILE}.prev for a manual recovery" >&2
     fi
   fi
   if [ "${OPS_ROUTE_DOWN}" = "true" ]; then
@@ -1718,7 +1780,7 @@ split_flow() {
     if ! snapshot_runtime_env; then
       exit 1
     fi
-    if ! { mv -f "${ENV_FILE}.next" "${ENV_FILE}" && mv -f "${OPS_ENV_FILE}.next" "${OPS_ENV_FILE}"; }; then
+    if ! replace_env_files "${ENV_FILE}.next|${ENV_FILE}" "${OPS_ENV_FILE}.next|${OPS_ENV_FILE}"; then
       echo "[deploy] could not install the runtime env files" >&2
       abandon_first_split
       exit 1
@@ -1742,6 +1804,7 @@ split_flow() {
         echo "[deploy] rolling ${OPS_SERVICE} back to ${ROLLBACK_TAG}"
         deploy_tag "${ROLLBACK_TAG}" "${OPS_SERVICE}" restore_all_runtime_env
         if wait_for_healthy "${OPS_PORT}"; then
+          ROLLBACK_DONE=true
           echo "[deploy] ${OPS_SERVICE} rollback to ${ROLLBACK_TAG} is healthy"
         else
           echo "[deploy] ${OPS_SERVICE} rollback failed health check" >&2
@@ -1866,6 +1929,7 @@ split_flow() {
     deploy_tag "${ROLLBACK_TAG}" "${TARGET_SERVICE}" restore_member_runtime_env
     echo "[deploy] waiting for health check after rollback"
     if wait_for_healthy "${TARGET_PORT}"; then
+      ROLLBACK_DONE=true
       echo "[deploy] rollback to ${ROLLBACK_TAG} is healthy"
     else
       echo "[deploy] rollback failed health check" >&2
