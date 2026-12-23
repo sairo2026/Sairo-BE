@@ -38,6 +38,17 @@ class ImportFailureDescriberTest {
   }
 
   @Test
+  void 민감_번호_실패는_파일_전체_재업로드가_아니라_실패한_줄_재처리를_안내한다() {
+    List<Issue> issues =
+        ImportFailureDescriber.describe(
+            ImportTargetType.CUSTOMER, "SENSITIVE_DATA_DETECTED(memo): 민감 번호가 감지됐습니다.");
+    assertThat(issues.get(0).fix())
+        .contains("실패한 줄 다시 처리")
+        .contains("파일 전체를 다시 올리면")
+        .doesNotContain("원본 파일에서도");
+  }
+
+  @Test
   void 저장_오류는_잠시_뒤_다시_처리하라고_안내한다() {
     List<Issue> issues =
         ImportFailureDescriber.describe(ImportTargetType.CUSTOMER, "SAVE_ERROR: 저장 중 오류가 발생했습니다.");
