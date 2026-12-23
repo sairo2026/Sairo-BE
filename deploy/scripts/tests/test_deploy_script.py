@@ -713,6 +713,32 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_CHARGING_STARTED=false", lines)
         self.assertNotIn(key, result.stdout + result.stderr)
 
+    def test_file_retention_delete_switch_defaults_to_off(self):
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_FILE_RETENTION_DELETE_ENABLED=false", self.read_env_lines())
+
+    def test_file_retention_delete_switch_is_delivered_when_on(self):
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "fileRetentionDeleteEnabled": True}
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_FILE_RETENTION_DELETE_ENABLED=true", self.read_env_lines())
+
+    def test_file_retention_delete_switch_rejects_other_values(self):
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "fileRetentionDeleteEnabled": "yes"}
+        )
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("fileRetentionDeleteEnabled must be true or false", result.stderr)
+
     def test_live_routing_and_blocked_issuers_are_delivered(self):
         self.set_healthy(NEW_TAG)
         self.write_secret(
@@ -2515,16 +2541,19 @@ class DeployScriptTests(unittest.TestCase):
     def test_v119_split_migration_resumes_v115_backfill_after_floor_is_written(self):
         self.assert_v115_resume_before_slot_changes("119", "119")
 
-    def test_v120_target_is_not_resumable_until_the_resume_range_is_reviewed(self):
+    def test_v120_split_migration_resumes_v115_backfill_after_floor_is_written(self):
+        self.assert_v115_resume_before_slot_changes("120", "120")
+
+    def test_v121_target_is_not_resumable_until_the_resume_range_is_reviewed(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
         self.set_healthy(NEW_TAG, OLD_TAG)
         for service in ("api", "api-alt", "api-ops"):
             (self.stub / f"terms-guard-stub-{service}").touch()
-        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("120\n", encoding="utf-8")
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("121\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("115\n", encoding="utf-8")
-        (self.deploy_dir / "minimum-runtime-schema").write_text("120\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("121\n", encoding="utf-8")
         (self.stub / "migrated").touch()
         (self.stub / "db-check-fail-after-migrate").touch()
         (self.stub / "reviewed-grant-bundle").touch()

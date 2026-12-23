@@ -1,0 +1,136 @@
+package com.sairo.be.domain.ops.service;
+
+import com.sairo.be.domain.legal.service.StoredFileRetentionRepository;
+import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.Row;
+import com.sairo.be.domain.legal.service.StoredFileRetentionService;
+import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.HoldRequest;
+import com.sairo.be.domain.ops.dto.response.OpsFileRetentionResponses.Item;
+import com.sairo.be.domain.ops.dto.response.OpsFileRetentionResponses.Summary;
+import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.PageQuery;
+import com.sairo.be.global.support.PageResponse;
+import com.sairo.be.global.support.TimeRules;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Set;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Profile("!migrate")
+@Service
+public class OpsFileRetentionService {
+
+  private static final Set<String> STATES =
+      Set.of("PENDING", "OVERDUE", "HELD", "FAILED", "DELETED");
+  private static final Set<String> TYPES =
+      Set.of(
+          StoredFileRetentionRepository.REGISTRATION_EVIDENCE,
+          StoredFileRetentionRepository.IMPORT_SOURCE_FILE);
+
+  private final StoredFileRetentionRepository repository;
+  private final StoredFileRetentionService retentionService;
+  private final OpsAuditLogRepository auditLogRepository;
+  private final Clock clock;
+
+  public OpsFileRetentionService(
+      StoredFileRetentionRepository repository,
+      StoredFileRetentionService retentionService,
+      OpsAuditLogRepository auditLogRepository,
+      Clock clock) {
+    this.repository = repository;
+    this.retentionService = retentionService;
+    this.auditLogRepository = auditLogRepository;
+    this.clock = clock;
+  }
+
+  @Transactional(readOnly = true)
+  public Summary summary() {
+    var summary = repository.summary(clock.instant());
+    return new Summary(
+        retentionService.deleteEnabled(),
+        summary.pending(),
+        summary.overdue(),
+        summary.held(),
+        summary.deleted(),
+        TimeRules.toDisplayOffset(summary.oldestOverdueDueAt()));
+  }
+
+  @Transactional(readOnly = true)
+  public PageResponse<Item> list(String targetType, String state, PageQuery page) {
+    String type = blankToNull(targetType);
+    String filter = blankToNull(state);
+    if ((type != null && !TYPES.contains(type)) || (filter != null && !STATES.contains(filter))) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    Instant now = clock.instant();
+    return PageResponse.of(
+        repository.list(type, filter, now, page.size(), (long) page.page() * page.size()).stream()
+            .map(OpsFileRetentionService::toItem)
+            .toList(),
+        page.page(),
+        page.size(),
+        repository.count(type, filter, now));
+  }
+
+  @Transactional
+  public Item hold(long operatorId, long id, HoldRequest request) {
+    Instant now = clock.instant();
+    if (repository.hold(
+            id,
+            now.plus(Duration.ofDays(request.days())),
+            request.reason().strip(),
+            operatorId,
+            now)
+        == 0) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    auditLogRepository.insert(
+        operatorId, "FILE_RETENTION_HELD", "FILE_RETENTION", id, "days=" + request.days(), now);
+    return find(id);
+  }
+
+  @Transactional
+  public Item release(long operatorId, long id) {
+    Instant now = clock.instant();
+    if (repository.release(id, operatorId, now) == 0) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    auditLogRepository.insert(
+        operatorId, "FILE_RETENTION_RELEASED", "FILE_RETENTION", id, null, now);
+    return find(id);
+  }
+
+  private Item find(long id) {
+    return repository
+        .find(id)
+        .map(OpsFileRetentionService::toItem)
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  private static String blankToNull(String value) {
+    return value == null || value.isBlank() ? null : value.strip();
+  }
+
+  private static Item toItem(Row row) {
+    return new Item(
+        row.id(),
+        row.targetType(),
+        row.targetId(),
+        row.officeId(),
+        row.ruleCode(),
+        TimeRules.toDisplayOffset(row.anchorAt()),
+        TimeRules.toDisplayOffset(row.dueAt()),
+        row.status(),
+        row.objectCount(),
+        row.attemptCount(),
+        TimeRules.toDisplayOffset(row.lastAttemptAt()),
+        row.lastErrorCode(),
+        TimeRules.toDisplayOffset(row.deletedAt()),
+        TimeRules.toDisplayOffset(row.holdUntil()),
+        row.holdReason());
+  }
+}

@@ -78,6 +78,7 @@ public enum ErrorCode {
       HttpStatus.CONFLICT, "같은 청구서에 PG 취소 결과를 확인하지 못한 환불이 있어 새 PG 취소를 실행할 수 없음"),
   CANCELLATION_ALREADY_EFFECTIVE(HttpStatus.CONFLICT, "이미 발효된 해지 예약의 철회 시도"),
   IMPORT_NOT_CANCELLABLE(HttpStatus.CONFLICT, "취소 기한 경과 또는 취소할 수 있는 신규 데이터 없음"),
+  IMPORT_FILE_DELETED(HttpStatus.CONFLICT, "보관 기간이 지나 이전 원본 파일이 삭제되어 원본이 필요한 처리를 할 수 없음"),
   APPROVAL_INVALIDATED(HttpStatus.CONFLICT, "운영 승인 실행 직전 무효화 확인"),
   CONTRACT_REVISION_CONFLICT(HttpStatus.CONFLICT, "계약 핵심정보 버전 불일치 또는 체결 전 서류 첨부 시도"),
   CUSTOMER_ARCHIVED(HttpStatus.CONFLICT, "보관된 고객의 일반 수정"),

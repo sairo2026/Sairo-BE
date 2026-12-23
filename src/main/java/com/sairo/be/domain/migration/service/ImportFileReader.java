@@ -32,6 +32,9 @@ public class ImportFileReader {
   }
 
   public ParsedSheet readSelectedSheet(ImportBatch batch) {
+    if (batch.getFileDeletedAt() != null) {
+      throw new BusinessException(ErrorCode.IMPORT_FILE_DELETED);
+    }
     byte[] content =
         objectStorage
             .find(batch.getFileObjectKey())
