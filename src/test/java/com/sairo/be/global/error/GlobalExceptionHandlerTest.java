@@ -341,11 +341,13 @@ class GlobalExceptionHandlerTest {
     mockMvc
         .perform(get("/business").param("code", "MFA_LOCKED"))
         .andExpect(jsonPath("$.retryable").value(false));
-    mockMvc
-        .perform(get("/oauth/callback"))
-        .andExpect(status().isServiceUnavailable())
-        .andExpect(jsonPath("$.retryable").doesNotExist())
-        .andExpect(header().doesNotExist("Retry-After"));
+    for (String oneTime : List.of("/oauth/callback", "/ops/raw-access-grants/1/file")) {
+      mockMvc
+          .perform(get(oneTime))
+          .andExpect(status().isServiceUnavailable())
+          .andExpect(jsonPath("$.retryable").doesNotExist())
+          .andExpect(header().doesNotExist("Retry-After"));
+    }
     mockMvc
         .perform(get("/business").param("code", "RATE_LIMITED"))
         .andExpect(jsonPath("$.retryable").value(true));
@@ -496,7 +498,7 @@ class GlobalExceptionHandlerTest {
           "secret_conn_detail", new java.sql.SQLTransientConnectionException("secret_conn_detail"));
     }
 
-    @GetMapping("/oauth/callback")
+    @GetMapping({"/oauth/callback", "/ops/raw-access-grants/{id}/file"})
     void oauthCallback() {
       throw new org.springframework.transaction.CannotCreateTransactionException(
           "secret_conn_detail", new java.sql.SQLTransientConnectionException("secret_conn_detail"));
