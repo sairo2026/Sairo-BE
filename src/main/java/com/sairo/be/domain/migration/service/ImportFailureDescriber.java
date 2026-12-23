@@ -21,6 +21,9 @@ public final class ImportFailureDescriber {
           Map.entry("HTML_NOT_ALLOWED", "'<', '>' 같은 태그 문자를 지우고 일반 글자만 입력해 주세요."),
           Map.entry("VALUE_TOO_LONG", "글자 수를 줄여 주세요."),
           Map.entry("SENSITIVE_DATA_DETECTED", "주민등록번호·카드번호처럼 보이는 숫자를 지워 주세요. 사이로에는 저장하지 않습니다."),
+          Map.entry(
+              "PHONE_LEADING_ZERO_MISSING",
+              "원본과 대조해 전화번호가 맞으면 올바른 번호로 고치고, 전화번호가 아니면 그 숫자를 지운 뒤 다시 처리해 주세요."),
           Map.entry("INVALID_PHONE_FORMAT", "010-1234-5678 형식의 번호로 고쳐 주세요."),
           Map.entry("INVALID_EMAIL_FORMAT", "name@example.com 형식으로 고쳐 주세요."),
           Map.entry("INVALID_DATE", "2026-01-31 형식의 실제 있는 날짜로 고쳐 주세요."),
