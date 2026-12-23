@@ -1039,9 +1039,73 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     var deputy = staffIn(OfficeMembershipRole.DEPUTY);
     long id = deputy.membership().getId();
     grantStepUp(ownerCookie);
-    roleRequest("/api/memberships/" + id + "/role", "AGENT", versionOf(id), ownerCookie)
+    promoteRequest(
+            id,
+            "{\"role\":\"AGENT\",\"qualificationNumber\":\"서울-2020-0007\",\"ownerConfirmed\":true}")
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.role").value("AGENT"));
+  }
+
+  @Test
+  void 보조원을_공인중개사로_올릴_때는_자격번호와_대표_확인이_없으면_거절하고_이력을_남긴다() throws Exception {
+    var deputy = staffIn(OfficeMembershipRole.DEPUTY);
+    long id = deputy.membership().getId();
+    grantStepUp(ownerCookie);
+    assertError(promoteRequest(id, "{\"role\":\"AGENT\"}"), ErrorCode.INVALID_REQUEST);
+    assertError(
+        promoteRequest(id, "{\"role\":\"AGENT\",\"qualificationNumber\":\"12-34\"}"),
+        ErrorCode.INVALID_REQUEST);
+    assertError(
+        promoteRequest(id, "{\"role\":\"AGENT\",\"ownerConfirmed\":true}"),
+        ErrorCode.INVALID_REQUEST);
+    assertError(
+        promoteRequest(
+            id, "{\"role\":\"AGENT\",\"qualificationNumber\":\"???\",\"ownerConfirmed\":true}"),
+        ErrorCode.INVALID_REQUEST);
+    assertThat(versionOf(id)).isEqualTo(1);
+    promoteRequest(
+            id,
+            "{\"role\":\"AGENT\",\"qualificationNumber\":\" 서울-2020-0007 \",\"ownerConfirmed\":true}")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.role").value("AGENT"));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT qualification_number FROM office_membership WHERE id = ?",
+                String.class,
+                id))
+        .isEqualTo("서울-2020-0007");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM office_membership_status_history WHERE membership_id = ?"
+                    + " AND reason LIKE 'ROLE_PROMOTED_TO_AGENT%'",
+                Integer.class, id))
+        .isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT changed_by_membership_id FROM office_membership_status_history"
+                    + " WHERE membership_id = ? AND reason LIKE 'ROLE_PROMOTED_TO_AGENT%'",
+                Long.class, id))
+        .isEqualTo(
+            jdbcTemplate.queryForObject(
+                "SELECT id FROM office_membership WHERE role = 'OWNER' AND office_id ="
+                    + " (SELECT office_id FROM office_membership WHERE id = ?)",
+                Long.class,
+                id));
+  }
+
+  @Test
+  void 형식이_맞지_않는_번호로_접수된_공인중개사_합류_요청은_승인하지_못한다() throws Exception {
+    long id = pendingRequest(plainUser(), "AGENT");
+    jdbcTemplate.update(
+        "UPDATE office_membership SET qualification_number = '???' WHERE id = ?", id);
+    assertError(
+        post("/api/memberships/" + id + "/approve", "", ownerCookie), ErrorCode.INVALID_REQUEST);
+  }
+
+  private ResultActions promoteRequest(long id, String body) throws Exception {
+    return mockMvc.perform(
+        jsonPatch("/api/memberships/" + id + "/role", body, ownerCookie)
+            .header("If-Match", String.valueOf(versionOf(id))));
   }
 
   @Test

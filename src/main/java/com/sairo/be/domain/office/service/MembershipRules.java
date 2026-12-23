@@ -81,11 +81,37 @@ final class MembershipRules {
       if (!hasNumber) {
         throw invalid("qualificationNumber", FieldErrorCode.REQUIRED, "자격증 번호가 필요합니다.");
       }
-      if (qualificationNumber.strip().length() > 30) {
-        throw invalid("qualificationNumber", FieldErrorCode.TOO_LONG, "30자 이하로 입력해야 합니다.");
-      }
+      requireNumberFormat(qualificationNumber.strip());
     } else if (hasNumber) {
       throw invalid("qualificationNumber", FieldErrorCode.NOT_ALLOWED, "중개보조원은 자격증 번호를 받지 않습니다.");
+    }
+  }
+
+  static String requirePromotionNumber(String qualificationNumber, Boolean ownerConfirmed) {
+    if (!Boolean.TRUE.equals(ownerConfirmed)) {
+      throw invalid("ownerConfirmed", FieldErrorCode.REQUIRED, "자격을 직접 확인했다는 대표 확인이 필요합니다.");
+    }
+    if (qualificationNumber == null || qualificationNumber.isBlank()) {
+      throw invalid("qualificationNumber", FieldErrorCode.REQUIRED, "자격증 번호가 필요합니다.");
+    }
+    String number = qualificationNumber.strip();
+    requireNumberFormat(number);
+    return number;
+  }
+
+  static void requireApprovableNumber(OfficeMembershipRole role, String qualificationNumber) {
+    if (role == OfficeMembershipRole.AGENT && hasQualificationNumber(qualificationNumber)) {
+      requireNumberFormat(qualificationNumber.strip());
+    }
+  }
+
+  private static void requireNumberFormat(String number) {
+    if (number.length() > 30) {
+      throw invalid("qualificationNumber", FieldErrorCode.TOO_LONG, "30자 이하로 입력해야 합니다.");
+    }
+    if (!number.matches("[0-9A-Za-z가-힣][0-9A-Za-z가-힣\\-./ ]*")) {
+      throw invalid(
+          "qualificationNumber", FieldErrorCode.INVALID_VALUE, "자격증 번호는 글자·숫자·하이픈으로 입력해야 합니다.");
     }
   }
 

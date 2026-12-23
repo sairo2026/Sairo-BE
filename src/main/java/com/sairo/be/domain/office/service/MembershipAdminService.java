@@ -71,7 +71,9 @@ public class MembershipAdminService {
       HttpSession session,
       Long membershipId,
       long expectedVersion,
-      OfficeMembershipRole role) {
+      OfficeMembershipRole role,
+      String qualificationNumber,
+      Boolean ownerConfirmed) {
     if (role == OfficeMembershipRole.OWNER) {
       throw MembershipRules.invalid("role", FieldErrorCode.NOT_ALLOWED, "대표 변경은 대표 이전 절차를 써야 합니다.");
     }
@@ -95,7 +97,22 @@ public class MembershipAdminService {
       throw new BusinessException(ErrorCode.DEPUTY_QUOTA_EXCEEDED);
     }
     Instant now = clock.instant();
-    repository.changeRole(membershipId, role, now);
+    boolean promotion =
+        role == OfficeMembershipRole.AGENT && row.role() == OfficeMembershipRole.DEPUTY;
+    if (promotion) {
+      String number = MembershipRules.requirePromotionNumber(qualificationNumber, ownerConfirmed);
+      repository.promoteToAgent(membershipId, number, now);
+      historyRepository.insert(
+          membershipId,
+          OfficeMembershipStatus.APPROVED,
+          OfficeMembershipStatus.APPROVED,
+          Actor.OWNER,
+          owner.membershipId(),
+          "ROLE_PROMOTED_TO_AGENT: 대표가 자격을 직접 확인하고 자격증 번호를 입력",
+          now);
+    } else {
+      repository.changeRole(membershipId, role, now);
+    }
     if (role == OfficeMembershipRole.DEPUTY) {
       workHandoverService.handOverToOwner(owner.officeId(), membershipId, now);
     }
