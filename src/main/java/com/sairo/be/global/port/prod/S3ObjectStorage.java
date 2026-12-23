@@ -88,13 +88,31 @@ class S3ObjectStorage implements ObjectStorage {
 
   @Override
   public void delete(String key) {
-    client.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());
+    client.deleteObject(
+        DeleteObjectRequest.builder()
+            .bucket(bucket)
+            .key(key)
+            .overrideConfiguration(
+                config ->
+                    config
+                        .apiCallTimeout(Duration.ofSeconds(60))
+                        .apiCallAttemptTimeout(Duration.ofSeconds(20)))
+            .build());
   }
 
   @Override
   public boolean exists(String key) {
     try {
-      client.headObject(HeadObjectRequest.builder().bucket(bucket).key(key).build());
+      client.headObject(
+          HeadObjectRequest.builder()
+              .bucket(bucket)
+              .key(key)
+              .overrideConfiguration(
+                  config ->
+                      config
+                          .apiCallTimeout(Duration.ofSeconds(60))
+                          .apiCallAttemptTimeout(Duration.ofSeconds(20)))
+              .build());
       return true;
     } catch (NoSuchKeyException missing) {
       return false;
