@@ -22,6 +22,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class StoredFileRetentionService {
 
   static final String LOG_TOKEN = "FILE_RETENTION";
+  private static final Duration DELETE_TIME_BUDGET = Duration.ofMinutes(15);
   static final String INCIDENT_PREFIX = "[파일보관] ";
   static final String FAILURE_TITLE = INCIDENT_PREFIX + "삭제 실패";
   static final String BACKLOG_TITLE = INCIDENT_PREFIX + "삭제 적체";
@@ -149,8 +150,12 @@ public class StoredFileRetentionService {
       return Outcome.DRY_RUN;
     }
     String error = null;
+    long startedAt = System.nanoTime();
     try {
       for (String key : prepared.keys()) {
+        if (System.nanoTime() - startedAt > DELETE_TIME_BUDGET.toNanos()) {
+          throw new IllegalStateException("DELETE_TIME_BUDGET_EXCEEDED");
+        }
         objectStorage.delete(key);
         if (objectStorage.exists(key)) {
           throw new IllegalStateException("OBJECT_STILL_EXISTS");
