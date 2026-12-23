@@ -358,7 +358,7 @@ public class StoredFileRetentionRepository {
                 "UPDATE stored_file_retention SET hold_until = :until, hold_reason = :reason,"
                     + " hold_operator_id = :operator, updated_at = :now WHERE id = :id AND status ="
                     + " 'PENDING' AND (last_attempt_at IS NULL OR last_attempt_at < now() -"
-                    + " interval '5 minutes')")
+                    + " interval '30 minutes')")
             .param("until", Timestamp.from(until))
             .param("reason", reason)
             .param("operator", operatorId)
