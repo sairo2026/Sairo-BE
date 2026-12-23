@@ -367,6 +367,32 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 이전_원본_삭제가_저장소에서_실패해도_원본은_먼저_쓸_수_없게_표시하고_다시_시도한다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long batchId = importBatch(owner, "imp/hide.csv", 40, "COMPLETED");
+    doThrow(new IllegalStateException("S3_DOWN")).when(storage).delete(anyString());
+
+    var first = service(true).sweep();
+
+    assertThat(first.failed()).isEqualTo(1);
+    assertThat(objectStorage.find("imp/hide.csv")).isPresent();
+    assertThat(retentionStatus("IMPORT_SOURCE_FILE", batchId)).isEqualTo("PENDING");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT file_deleted_at IS NOT NULL FROM import_batch WHERE id = ?",
+                Boolean.class,
+                batchId))
+        .isTrue();
+
+    org.mockito.Mockito.reset(storage);
+    var second = service(true).sweep();
+
+    assertThat(second.deleted()).isEqualTo(1);
+    assertThat(objectStorage.find("imp/hide.csv")).isEmpty();
+    assertThat(retentionStatus("IMPORT_SOURCE_FILE", batchId)).isEqualTo("DELETED");
+  }
+
+  @Test
   void 처리_중이거나_지원_요청이_진행_중이거나_기간_안인_이전_원본은_지우지_않는다() {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     long executing = importBatch(owner, "imp/executing.csv", 40, "EXECUTING");

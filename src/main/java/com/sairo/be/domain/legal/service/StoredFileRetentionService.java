@@ -131,62 +131,81 @@ public class StoredFileRetentionService {
     }
   }
 
+  private record Prepared(Item item, List<String> keys, int totalKeys, boolean dryRun) {}
+
   Outcome process(long id, Instant now) {
-    Item item = repository.lockDue(id, now).orElse(null);
-    if (item == null) {
+    Prepared prepared = transaction.execute(status -> prepare(id, now));
+    if (prepared == null) {
       return Outcome.SKIPPED;
     }
-    repository.lockSource(item);
-    if (!repository.sourceStillDue(item, now)) {
-      return Outcome.SKIPPED;
-    }
-    List<String> keys = repository.objectKeys(item.targetType(), item.targetId());
-    if (!deleteEnabled) {
+    Item item = prepared.item();
+    if (prepared.dryRun()) {
       log.info(
           "{}_DRY_RUN targetType={} targetId={} objects={}",
           LOG_TOKEN,
           item.targetType(),
           item.targetId(),
-          keys.size());
+          prepared.keys().size());
       return Outcome.DRY_RUN;
     }
+    String error = null;
     try {
-      for (String key : keys) {
+      for (String key : prepared.keys()) {
         objectStorage.delete(key);
         if (objectStorage.exists(key)) {
           throw new IllegalStateException("OBJECT_STILL_EXISTS");
         }
       }
+      if (prepared.totalKeys() > prepared.keys().size()) {
+        error = "SHARED_OBJECT_KEY";
+      }
     } catch (RuntimeException e) {
-      String error = errorCode(e);
-      repository.markFailed(item, error, now);
+      error = errorCode(e);
+    }
+    String failure = error;
+    transaction.executeWithoutResult(
+        status -> {
+          if (failure == null) {
+            repository.markDeleted(item, prepared.keys().size(), now);
+          } else {
+            repository.markFailed(item, failure, now);
+          }
+        });
+    if (failure != null) {
       log.error(
           "{}_DELETE_FAILED targetType={} targetId={} attempts={} reason={}",
           LOG_TOKEN,
           item.targetType(),
           item.targetId(),
           item.attemptCount() + 1,
-          error);
+          failure);
       return Outcome.FAILED;
     }
-    if (repository.totalKeyCount(item.targetType(), item.targetId()) > keys.size()) {
-      repository.markFailed(item, "SHARED_OBJECT_KEY", now);
-      log.error(
-          "{}_DELETE_FAILED targetType={} targetId={} attempts={} reason=SHARED_OBJECT_KEY",
-          LOG_TOKEN,
-          item.targetType(),
-          item.targetId(),
-          item.attemptCount() + 1);
-      return Outcome.FAILED;
-    }
-    repository.markDeleted(item, keys.size(), now);
     log.info(
         "{}_DELETED targetType={} targetId={} objects={}",
         LOG_TOKEN,
         item.targetType(),
         item.targetId(),
-        keys.size());
+        prepared.keys().size());
     return Outcome.DELETED;
+  }
+
+  private Prepared prepare(long id, Instant now) {
+    Item item = repository.lockDue(id, now).orElse(null);
+    if (item == null) {
+      return null;
+    }
+    repository.lockSource(item);
+    if (!repository.sourceStillDue(item, now)) {
+      return null;
+    }
+    List<String> keys = repository.objectKeys(item.targetType(), item.targetId());
+    int total = repository.totalKeyCount(item.targetType(), item.targetId());
+    if (!deleteEnabled) {
+      return new Prepared(item, keys, total, true);
+    }
+    repository.hideSourceFile(item, now);
+    return new Prepared(item, keys, total, false);
   }
 
   private static String errorCode(RuntimeException e) {

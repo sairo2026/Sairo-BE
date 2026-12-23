@@ -22,7 +22,8 @@ public class ImportBatchJdbcRepository {
 
   private static final ObjectMapper MAPPER = JsonMapper.builder().build();
   private static final String CURRENT_MAPPING =
-      "b.id = :id AND b.office_id = :officeId AND b.version = :version AND :mappingId ="
+      "b.id = :id AND b.office_id = :officeId AND b.version = :version AND"
+          + " b.file_deleted_at IS NULL AND :mappingId ="
           + " (SELECT v.id FROM import_mapping_version v WHERE v.import_batch_id = b.id"
           + " ORDER BY v.version_no DESC LIMIT 1)";
 

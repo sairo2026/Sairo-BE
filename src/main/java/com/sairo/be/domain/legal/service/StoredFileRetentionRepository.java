@@ -41,7 +41,6 @@ public class StoredFileRetentionRepository {
       WHERE b.status <> 'EXECUTING'
         AND b.created_at >= (SELECT protect_before FROM stored_file_retention_scope
                              WHERE target_type = 'IMPORT_SOURCE_FILE')
-        AND b.file_deleted_at IS NULL
         AND NOT EXISTS (
           SELECT 1 FROM import_support_request s
           WHERE s.import_batch_id = b.id
@@ -204,6 +203,17 @@ public class StoredFileRetentionRepository {
         .param("id", targetId)
         .query(String.class)
         .list();
+  }
+
+  public void hideSourceFile(Item item, Instant now) {
+    if (IMPORT_SOURCE_FILE.equals(item.targetType())) {
+      jdbc.sql(
+              "UPDATE import_batch SET file_deleted_at = :now WHERE id = :id AND file_deleted_at"
+                  + " IS NULL")
+          .param("now", Timestamp.from(now))
+          .param("id", item.targetId())
+          .update();
+    }
   }
 
   public void markDeleted(Item item, int objectCount, Instant now) {
