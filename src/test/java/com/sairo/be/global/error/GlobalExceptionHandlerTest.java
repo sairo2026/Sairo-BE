@@ -324,6 +324,7 @@ class GlobalExceptionHandlerTest {
         .andExpect(status().isServiceUnavailable())
         .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
         .andExpect(jsonPath("$.retryable").doesNotExist())
+        .andExpect(jsonPath("$.message").value(containsString("먼저 확인")))
         .andExpect(header().doesNotExist("Retry-After"));
     mockMvc
         .perform(get("/business").param("code", "EMAIL_DELIVERY_UNAVAILABLE"))
