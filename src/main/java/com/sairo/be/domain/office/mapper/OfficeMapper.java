@@ -12,14 +12,15 @@ public final class OfficeMapper {
 
   private OfficeMapper() {}
 
-  public static OfficeDetailResponse toDetail(Office office, boolean includePhone) {
+  public static OfficeDetailResponse toDetail(
+      Office office, boolean includePhone, boolean includeRegistrationNumbers) {
     return new OfficeDetailResponse(
         office.getId(),
         office.getName(),
         office.getEntityType().name(),
         office.getRegistrationAuthority(),
-        office.getRealEstateLicenseNumber(),
-        office.getBusinessRegistrationNumber(),
+        includeRegistrationNumbers ? office.getRealEstateLicenseNumber() : null,
+        includeRegistrationNumbers ? office.getBusinessRegistrationNumber() : null,
         office.getRepresentativeName(),
         includePhone ? office.getRepresentativePhone() : null,
         office.getAddress(),
