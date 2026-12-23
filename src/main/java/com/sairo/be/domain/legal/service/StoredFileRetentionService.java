@@ -160,6 +160,9 @@ public class StoredFileRetentionService {
         if (!repository.claimStillValid(item.id(), prepared.claimToken())) {
           throw new IllegalStateException("CLAIM_NOT_VALID");
         }
+        if (!repository.sourceStillDue(item, now)) {
+          throw new IllegalStateException("SOURCE_NO_LONGER_DUE");
+        }
         objectStorage.delete(key);
         if (objectStorage.exists(key)) {
           throw new IllegalStateException("OBJECT_STILL_EXISTS");
