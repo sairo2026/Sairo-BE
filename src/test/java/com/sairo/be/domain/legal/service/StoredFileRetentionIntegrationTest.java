@@ -375,6 +375,11 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
         .isEqualTo(1);
 
     org.mockito.Mockito.reset(storage);
+    assertThat(service(true).sweep().deleted()).isZero();
+    jdbcTemplate.update(
+        "UPDATE stored_file_retention SET claimed_at = claimed_at - interval '31 minutes'"
+            + " WHERE target_id = ?",
+        id);
     var second = service(true).sweep();
 
     assertThat(second.deleted()).isEqualTo(1);
@@ -385,6 +390,29 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
                 Long.class,
                 StoredFileRetentionService.FAILURE_TITLE))
         .isEqualTo(1);
+  }
+
+  @Test
+  void 사무소_파기_보류가_있으면_그_사무소의_이전_원본은_지우지_않는다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long batchId = importBatch(owner, "imp/office-hold.csv", 40, "COMPLETED");
+    long officeId =
+        jdbcTemplate.queryForObject(
+            "SELECT office_id FROM import_batch WHERE id = ?", Long.class, batchId);
+    jdbcTemplate.update(
+        "INSERT INTO deletion_queue (target_type, target_id, office_id, reason, scheduled_at,"
+            + " result, exclusion_reason, hold_approved_by_operator_id, hold_expires_at,"
+            + " exclusion_reviewed_at) VALUES ('OFFICE_DATA', ?, ?, '분쟁', now(), 'EXCLUDED',"
+            + " '분쟁', ?, now() + interval '30 days', now())",
+        officeId,
+        officeId,
+        operatorId());
+
+    var result = service(true).sweep();
+
+    assertThat(result.deleted()).isZero();
+    assertThat(objectStorage.find("imp/office-hold.csv")).isPresent();
+    assertThat(retentionStatus("IMPORT_SOURCE_FILE", batchId)).isEqualTo("PENDING");
   }
 
   @Test
@@ -445,6 +473,10 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
         .isTrue();
 
     org.mockito.Mockito.reset(storage);
+    jdbcTemplate.update(
+        "UPDATE stored_file_retention SET claimed_at = claimed_at - interval '31 minutes'"
+            + " WHERE target_id = ?",
+        batchId);
     var second = service(true).sweep();
 
     assertThat(second.deleted()).isEqualTo(1);

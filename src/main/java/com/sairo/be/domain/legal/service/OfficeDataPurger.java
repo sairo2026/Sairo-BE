@@ -178,6 +178,19 @@ public class OfficeDataPurger {
     if (!closed) {
       reasons.add("종료되지 않은 사무소");
     }
+    boolean fileHeld =
+        jdbcClient
+                .sql(
+                    "SELECT count(*) FROM stored_file_retention WHERE office_id = :o AND status ="
+                        + " 'PENDING' AND hold_until > :now")
+                .param("o", officeId)
+                .param("now", Timestamp.from(now))
+                .query(Long.class)
+                .single()
+            > 0;
+    if (fileHeld) {
+      reasons.add("업로드 파일 보관 보류 중");
+    }
     boolean returnActive =
         jdbcClient
                 .sql(

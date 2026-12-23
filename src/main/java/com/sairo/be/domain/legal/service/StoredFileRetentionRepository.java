@@ -229,6 +229,23 @@ public class StoredFileRetentionRepository {
         .single();
   }
 
+  public boolean officeHoldActive(Long officeId) {
+    if (officeId == null) {
+      return false;
+    }
+    Boolean held =
+        jdbc.sql(
+                "SELECT EXISTS (SELECT 1 FROM deletion_queue h WHERE h.cancelled_at IS NULL AND"
+                    + " (h.result = 'EXCLUDED' OR (h.result IS NULL AND h.executed_at IS NULL AND"
+                    + " h.hold_request_version IS NOT NULL)) AND h.hold_expires_at >"
+                    + " clock_timestamp() AND ((h.target_type = 'OFFICE_DATA' AND h.target_id ="
+                    + " :office) OR h.office_id = :office))")
+            .param("office", officeId)
+            .query(Boolean.class)
+            .single();
+    return Boolean.TRUE.equals(held);
+  }
+
   public boolean claimStillValid(long id, Timestamp claimToken) {
     Integer count =
         jdbc.sql(

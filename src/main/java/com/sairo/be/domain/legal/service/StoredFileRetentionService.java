@@ -151,6 +151,7 @@ public class StoredFileRetentionService {
       return Outcome.DRY_RUN;
     }
     String error = null;
+    boolean storageCallStarted = false;
     long startedAt = System.nanoTime();
     try {
       for (String key : prepared.keys()) {
@@ -160,13 +161,15 @@ public class StoredFileRetentionService {
         if (!repository.claimStillValid(item.id(), prepared.claimToken())) {
           throw new IllegalStateException("CLAIM_NOT_VALID");
         }
-        if (!repository.sourceStillDue(item, now)) {
+        if (!repository.sourceStillDue(item, now) || repository.officeHoldActive(item.officeId())) {
           throw new IllegalStateException("SOURCE_NO_LONGER_DUE");
         }
+        storageCallStarted = true;
         objectStorage.delete(key);
         if (objectStorage.exists(key)) {
           throw new IllegalStateException("OBJECT_STILL_EXISTS");
         }
+        storageCallStarted = false;
       }
       if (prepared.totalKeys() > prepared.keys().size()) {
         error = "SHARED_OBJECT_KEY";
@@ -175,6 +178,7 @@ public class StoredFileRetentionService {
       error = errorCode(e);
     }
     String failure = error;
+    boolean releaseClaim = !storageCallStarted;
     boolean owned =
         Boolean.TRUE.equals(
             transaction.execute(
@@ -187,7 +191,7 @@ public class StoredFileRetentionService {
                   if (failure == null) {
                     repository.markDeleted(locked, prepared.keys().size(), now);
                   } else {
-                    repository.markFailed(locked, failure, now, true);
+                    repository.markFailed(locked, failure, now, releaseClaim);
                   }
                   return true;
                 }));
@@ -220,7 +224,7 @@ public class StoredFileRetentionService {
       return null;
     }
     repository.lockSource(item);
-    if (!repository.sourceStillDue(item, now)) {
+    if (!repository.sourceStillDue(item, now) || repository.officeHoldActive(item.officeId())) {
       return null;
     }
     List<String> keys = repository.objectKeys(item.targetType(), item.targetId());
