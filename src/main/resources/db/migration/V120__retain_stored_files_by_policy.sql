@@ -16,6 +16,7 @@ CREATE TABLE stored_file_retention (
     object_count      INT          NOT NULL DEFAULT 0 CHECK (object_count >= 0),
     attempt_count     INT          NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
     last_attempt_at   TIMESTAMPTZ,
+    claimed_at        TIMESTAMPTZ,
     last_error_code   VARCHAR(60),
     deleted_at        TIMESTAMPTZ,
     hold_until        TIMESTAMPTZ,
