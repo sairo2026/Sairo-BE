@@ -278,12 +278,11 @@ public class CustomerVisitPortalService {
     int at = scope.email().indexOf('@');
     String masked = scope.email().substring(0, 1) + "***" + scope.email().substring(at);
     int remaining = linkHit == null ? 0 : Math.max(0, SEND_LINK.limit() - linkHit.count());
-    return new SendResult(
-        true,
-        masked,
-        (int) CODE_TTL.toSeconds(),
-        (int) SEND_INTERVAL.window().toSeconds(),
-        remaining);
+    int resendIn = (int) SEND_INTERVAL.window().toSeconds();
+    if (linkHit != null && remaining == 0) {
+      resendIn = (int) Math.max(resendIn, linkHit.retryAfterSeconds());
+    }
+    return new SendResult(true, masked, (int) CODE_TTL.toSeconds(), resendIn, remaining);
   }
 
   public void discardPendingCode(String linkToken) {
