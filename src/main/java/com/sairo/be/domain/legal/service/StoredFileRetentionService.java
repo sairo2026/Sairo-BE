@@ -219,6 +219,7 @@ public class StoredFileRetentionService {
   }
 
   private Prepared prepare(long id, Instant now) {
+    repository.lockHoldScope();
     Item item = repository.lockDue(id, now).orElse(null);
     if (item == null) {
       return null;

@@ -184,6 +184,13 @@ public class OpsDeletionQueueService {
     if (!hasPendingHold(row, now) || !Objects.equals(row.holdRequestVersion(), version)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    Long holdOfficeId =
+        row.officeId() != null
+            ? row.officeId()
+            : ("OFFICE_DATA".equals(row.targetType()) ? row.targetId() : null);
+    if (holds.fileDeletionInFlight(holdOfficeId)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
     if (Objects.equals(row.holdRequestedByOperatorId(), operatorId)) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }

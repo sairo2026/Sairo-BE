@@ -31,16 +31,19 @@ public class OpsFileRetentionService {
           StoredFileRetentionRepository.REGISTRATION_EVIDENCE,
           StoredFileRetentionRepository.IMPORT_SOURCE_FILE);
 
+  private final com.sairo.be.domain.legal.service.DeletionHoldService holds;
   private final StoredFileRetentionRepository repository;
   private final StoredFileRetentionService retentionService;
   private final OpsAuditLogRepository auditLogRepository;
   private final Clock clock;
 
   public OpsFileRetentionService(
+      com.sairo.be.domain.legal.service.DeletionHoldService holds,
       StoredFileRetentionRepository repository,
       StoredFileRetentionService retentionService,
       OpsAuditLogRepository auditLogRepository,
       Clock clock) {
+    this.holds = holds;
     this.repository = repository;
     this.retentionService = retentionService;
     this.auditLogRepository = auditLogRepository;
@@ -78,6 +81,7 @@ public class OpsFileRetentionService {
 
   @Transactional
   public Item hold(long operatorId, long id, HoldRequest request) {
+    holds.lock();
     Instant now = clock.instant();
     if (repository.hold(
             id,
@@ -98,6 +102,7 @@ public class OpsFileRetentionService {
 
   @Transactional
   public Item release(long operatorId, long id) {
+    holds.lock();
     Instant now = clock.instant();
     if (repository.release(id, operatorId, now) == 0) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);

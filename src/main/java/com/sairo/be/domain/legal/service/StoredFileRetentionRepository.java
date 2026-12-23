@@ -146,6 +146,12 @@ public class StoredFileRetentionRepository {
         .list();
   }
 
+  public void lockHoldScope() {
+    jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended('deletion-hold-scope', 0))")
+        .query()
+        .listOfRows();
+  }
+
   public Optional<Item> lockDue(long id, Instant now) {
     return lockDue(id, now, false);
   }
