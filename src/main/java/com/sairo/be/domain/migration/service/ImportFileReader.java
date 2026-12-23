@@ -38,7 +38,7 @@ public class ImportFileReader {
     byte[] content =
         objectStorage
             .find(batch.getFileObjectKey())
-            .orElseThrow(() -> new IllegalStateException("업로드 원본 파일을 찾을 수 없습니다."));
+            .orElseThrow(() -> new BusinessException(ErrorCode.IMPORT_FILE_DELETED));
     return SpreadsheetParser.parse(content, batch.getFileName(), batch.getSelectedSheetName())
         .find(batch.getSelectedSheetName())
         .orElseThrow(() -> new IllegalStateException("선택한 시트를 찾을 수 없습니다."));

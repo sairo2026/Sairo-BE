@@ -157,6 +157,22 @@ public class StoredFileRetentionRepository {
         .optional();
   }
 
+  public int totalKeyCount(String targetType, long targetId) {
+    if (REGISTRATION_EVIDENCE.equals(targetType)) {
+      return jdbc.sql(
+              "SELECT count(DISTINCT e.object_key) FROM office_registration_evidence e JOIN"
+                  + " office_registration_revision v ON v.id = e.revision_id WHERE"
+                  + " v.registration_id = :id")
+          .param("id", targetId)
+          .query(Integer.class)
+          .single();
+    }
+    return jdbc.sql("SELECT count(*) FROM import_batch WHERE id = :id")
+        .param("id", targetId)
+        .query(Integer.class)
+        .single();
+  }
+
   public void lockSource(Item item) {
     String table =
         REGISTRATION_EVIDENCE.equals(item.targetType()) ? "office_registration" : "import_batch";

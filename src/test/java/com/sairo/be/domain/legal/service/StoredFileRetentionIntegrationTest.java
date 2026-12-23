@@ -233,17 +233,24 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 다른_신청이_함께_쓰는_키는_지우지_않는다() {
+  void 다른_신청이_함께_쓰는_키는_지우지_않고_삭제_완료로_기록하지_않는다() {
     long applicant = applicant();
     long first = registration(applicant, 40, "reg/own.pdf", "reg/shared.pdf");
     long other = registration(applicant(), 5, "reg/shared.pdf");
 
     var result = service(true).sweep();
 
-    assertThat(result.deleted()).isEqualTo(1);
+    assertThat(result.deleted()).isZero();
+    assertThat(result.failed()).isEqualTo(1);
     assertThat(objectStorage.find("reg/own.pdf")).isEmpty();
     assertThat(objectStorage.find("reg/shared.pdf")).isPresent();
-    assertThat(retentionStatus("REGISTRATION_EVIDENCE", first)).isEqualTo("DELETED");
+    assertThat(retentionStatus("REGISTRATION_EVIDENCE", first)).isEqualTo("PENDING");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT last_error_code FROM stored_file_retention WHERE target_id = ?",
+                String.class,
+                first))
+        .isEqualTo("SHARED_OBJECT_KEY");
     assertThat(retentionStatus("REGISTRATION_EVIDENCE", other)).isEqualTo("PENDING");
   }
 

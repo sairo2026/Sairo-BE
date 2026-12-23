@@ -169,6 +169,16 @@ public class StoredFileRetentionService {
           error);
       return Outcome.FAILED;
     }
+    if (repository.totalKeyCount(item.targetType(), item.targetId()) > keys.size()) {
+      repository.markFailed(item, "SHARED_OBJECT_KEY", now);
+      log.error(
+          "{}_DELETE_FAILED targetType={} targetId={} attempts={} reason=SHARED_OBJECT_KEY",
+          LOG_TOKEN,
+          item.targetType(),
+          item.targetId(),
+          item.attemptCount() + 1);
+      return Outcome.FAILED;
+    }
     repository.markDeleted(item, keys.size(), now);
     log.info(
         "{}_DELETED targetType={} targetId={} objects={}",
