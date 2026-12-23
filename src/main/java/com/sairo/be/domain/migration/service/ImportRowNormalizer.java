@@ -30,6 +30,15 @@ public class ImportRowNormalizer {
   public static final String PYEONG_TO_SQM = "PYEONG_TO_SQM";
   public static final String MAN_WON_TO_WON = "MAN_WON_TO_WON";
 
+  private static final String LEADING_ZERO_MESSAGE =
+      "앞자리 0이 빠진 휴대전화 번호로 보입니다. 원본과 대조해 전화번호가 맞으면 앞에 0이 있는 올바른 번호로 고쳐 주세요."
+          + " 원본 파일에서 앞의 0만 사라진 것이라면 전화번호 열을 텍스트 서식으로 바꿔 다시 올려도 됩니다."
+          + " 전화번호가 아니면 열 선택을 확인해 주세요.";
+  private static final String LEADING_ZERO_OR_SENSITIVE_MESSAGE =
+      "앞자리 0이 빠진 휴대전화 번호로 보이지만 주민등록번호·카드번호 같은 민감 번호일 수도 있습니다."
+          + " 원본과 대조해 전화번호가 맞으면 앞에 0이 있는 올바른 번호로 고치고,"
+          + " 전화번호가 아니면 그 숫자를 지워 주세요. 이 줄은 고치기 전에는 이전되지 않습니다.";
+
   private static final BigDecimal SQM_PER_PYEONG = new BigDecimal("3.305785");
   private static final BigDecimal MAN_WON = BigDecimal.valueOf(10_000);
   private static final BigDecimal AREA_LIMIT = new BigDecimal("9999999999.99");
@@ -169,14 +178,13 @@ public class ImportRowNormalizer {
     if (ImportTargetFields.CUSTOMER_PHONE.equals(field)
         || ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(field)) {
       if (PhoneNumbers.missingMobileLeadingZero(raw)) {
-        if (SensitiveDataDetector.detect(raw) || raw.replaceAll("\\D", "").length() >= 10) {
-          warnings.add(error("SENSITIVE_DATA_DETECTED", field, "민감 번호가 감지됐습니다."));
-        }
+        boolean mayBeSensitive =
+            SensitiveDataDetector.detect(raw) || raw.replaceAll("\\D", "").length() >= 10;
         warnings.add(
             error(
                 "PHONE_LEADING_ZERO_MISSING",
                 field,
-                "앞자리 0이 빠진 휴대전화 번호로 보입니다. 전화번호가 맞다면 원본의 전화번호 열을 텍스트 서식으로 바꾸거나 0을 붙여 다시 올려 주세요. 전화번호가 아니라면 열 선택을 확인해 주세요."));
+                mayBeSensitive ? LEADING_ZERO_OR_SENSITIVE_MESSAGE : LEADING_ZERO_MESSAGE));
         return raw;
       }
     }
