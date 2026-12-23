@@ -269,6 +269,27 @@ issued=$(sql sairo_operator_runtime isolated-operator -c "
 [[ $issued == t ]]
 echo "SQL_PASS V52 shared readback and no billing side effects"
 
+v121_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '121'")
+if [[ "$v121_installed" == 1 ]]; then
+    v121_sql="$workdir/../../src/main/resources/db/migration/V121__index_property_office_name_lists.sql"
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    migrator -c 'DROP INDEX public.ix_property_office_name_active, public.ix_property_office_name_archived'
+    if { echo 'BEGIN;'; cat "$v121_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V121 오류가 포함된 마이그레이션이 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    [[ $(migrator -c "SELECT count(*) FROM pg_class WHERE relname IN (
+        'ix_property_office_name_active', 'ix_property_office_name_archived')") == 0 ]]
+    { echo 'BEGIN;'; echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+      cat "$v121_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    migrator < "$workdir/build-v121.sql"
+    migrator < "$workdir/build-v121.sql"
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    echo "SQL_PASS V121 property name indexes build, failed-migration rollback and idempotent rebuild"
+fi
 v120_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '120'")
 if [[ "$v120_installed" == 1 ]]; then
@@ -917,5 +938,8 @@ if [[ "$v118_installed" == 1 ]]; then
 fi
 if [[ "$v119_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v119.sql") == t ]]
+fi
+if [[ "$v121_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v121.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"
