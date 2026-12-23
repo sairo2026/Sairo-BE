@@ -147,7 +147,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                   ErrorCode.SERVICE_UNAVAILABLE.name(),
                   isOneTimePath()
                       ? "일시적인 장애로 처리하지 못했습니다. 이 화면을 새로고침하지 말고 처음부터 다시 시작해 주세요."
-                      : ErrorCode.SERVICE_UNAVAILABLE.getMessage(),
+                      : "일시적인 장애로 처리 결과를 확인하지 못했습니다. 같은 요청을 반복하기 전에 처리 결과를 먼저 확인해 주세요.",
                   traceId,
                   null,
                   List.of(),
