@@ -17,6 +17,12 @@ public interface ImportRowResultRepository extends JpaRepository<ImportRowResult
   long countByBatchIdAndResult(Long batchId, ImportRowOutcome result);
 
   @Query(
+      "select count(r) > 0 from ImportRowResult r"
+          + " where r.batchId = :batchId and r.updatedAt >= :since")
+  boolean existsUpdatedSince(
+      @Param("batchId") Long batchId, @Param("since") java.time.Instant since);
+
+  @Query(
       "select r.sourceRowNumber from ImportRowResult r"
           + " where r.batchId = :batchId and r.result <> 'FAILED'")
   List<Integer> findFinishedRowNumbers(@Param("batchId") Long batchId);

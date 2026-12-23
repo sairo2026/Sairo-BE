@@ -172,8 +172,11 @@ public class ImportSupportOperatorService {
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     long batchId = saved.getId();
     Long mappingVersionId = request.getApprovedMappingVersionId();
+    java.time.Instant generation = batchRepository.findUpdatedAtById(batchId);
     AfterCommit.run(
-        () -> jobExecutor.submit(() -> runService.run(batchId, owner, false, mappingVersionId)));
+        () ->
+            jobExecutor.submit(
+                () -> runService.run(batchId, owner, false, mappingVersionId, generation)));
     return ImportBatchMapper.toExecute(saved);
   }
 

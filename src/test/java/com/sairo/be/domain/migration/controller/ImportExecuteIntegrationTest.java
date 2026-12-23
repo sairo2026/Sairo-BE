@@ -22,6 +22,9 @@ import tools.jackson.databind.JsonNode;
 @IntegrationTest
 class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
 
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sairo.be.domain.migration.service.ImportRunTransactions importRunTransactions;
+
   @Test
   void 실행하면_EXECUTING으로_응답하고_끝난_뒤_COMPLETED가_된다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
@@ -53,6 +56,54 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
     assertThat(count("customer")).isEqualTo(2);
     assertThat(count("import_record_link")).isEqualTo(2);
     assertThat(count("import_row_result")).isEqualTo(2);
+  }
+
+  @Test
+  void 오래_멈춘_EXECUTING_배치만_실패로_돌려_다시_시도할_수_있게_한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long stuck = readyCustomerBatch(cookie, "C-1,홍길동,01012345678,a@b.co,메모", "C-2,김철수,,,");
+    long fresh = readyCustomerBatch(cookie, "C-3,박영희,01099998888,c@d.co,메모");
+    long progressing = readyCustomerBatch(cookie, "C-4,최민수,01077776666,e@f.co,메모");
+    jdbcTemplate.update(
+        "UPDATE import_batch SET status = 'EXECUTING', updated_at = now() - interval '2 hours'"
+            + " WHERE id IN (?, ?)",
+        stuck,
+        progressing);
+    jdbcTemplate.update(
+        "INSERT INTO import_row_result (batch_id, office_id, source_row_number, result)"
+            + " SELECT id, office_id, 1, 'SUCCEEDED' FROM import_batch WHERE id = ?",
+        progressing);
+    jdbcTemplate.update("UPDATE import_batch SET status = 'EXECUTING' WHERE id = ?", fresh);
+
+    java.time.Instant oldGeneration =
+        jdbcTemplate
+            .queryForObject(
+                "SELECT updated_at FROM import_batch WHERE id = ?", java.sql.Timestamp.class, stuck)
+            .toInstant();
+
+    int recovered =
+        new com.sairo.be.domain.migration.service.ImportStuckBatchRecovery(
+                org.springframework.jdbc.core.simple.JdbcClient.create(jdbcTemplate),
+                importRunTransactions)
+            .recover();
+
+    assertThat(recovered).isEqualTo(1);
+    assertThat(batchStatus(stuck)).isEqualTo("FAILED");
+    assertThat(batchStatus(fresh)).isEqualTo("EXECUTING");
+    assertThat(batchStatus(progressing)).isEqualTo("EXECUTING");
+
+    importRunTransactions.finish(stuck, oldGeneration);
+    assertThat(batchStatus(stuck)).isEqualTo("FAILED");
+
+    var staleBatch =
+        org.mockito.Mockito.mock(com.sairo.be.domain.migration.entity.ImportBatch.class);
+    org.mockito.Mockito.when(staleBatch.getId()).thenReturn(stuck);
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> importRunTransactions.recordFailure(staleBatch, 1, "x", false, oldGeneration))
+        .isInstanceOf(
+            com.sairo.be.domain.migration.service.ImportRunTransactions.StaleExecutionException
+                .class);
   }
 
   @Test
