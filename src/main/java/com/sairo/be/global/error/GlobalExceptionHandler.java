@@ -140,10 +140,30 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         traceId,
         exception.getClass().getSimpleName(),
         LogMasking.sqlState(exception));
+    if (!isSafeMethod()) {
+      return ResponseEntity.status(ErrorCode.SERVICE_UNAVAILABLE.getStatus())
+          .body(
+              new ErrorResponse(
+                  ErrorCode.SERVICE_UNAVAILABLE.name(),
+                  ErrorCode.SERVICE_UNAVAILABLE.getMessage(),
+                  traceId,
+                  null,
+                  List.of(),
+                  Map.of()));
+    }
     return respond(
         BusinessException.withDetails(
             ErrorCode.SERVICE_UNAVAILABLE,
             Map.of("retryAfterSeconds", OUTAGE_RETRY_AFTER_SECONDS)));
+  }
+
+  private static boolean isSafeMethod() {
+    if (org.springframework.web.context.request.RequestContextHolder.getRequestAttributes()
+        instanceof org.springframework.web.context.request.ServletRequestAttributes attributes) {
+      String method = attributes.getRequest().getMethod();
+      return "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
+    }
+    return false;
   }
 
   static boolean isDatabaseUnavailable(Throwable failure) {

@@ -206,8 +206,11 @@ public enum ErrorCode {
     if (this == SMS_UNAVAILABLE) {
       return Boolean.FALSE;
     }
+    if (this == SERVICE_UNAVAILABLE || this == SESSION_STORE_UNAVAILABLE) {
+      return Boolean.TRUE;
+    }
     int value = status.value();
-    if (value == 429 || value == 408 || value == 502 || value == 503 || value == 504) {
+    if (value == 429 || value == 408) {
       return Boolean.TRUE;
     }
     if (value >= 500) {

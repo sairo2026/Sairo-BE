@@ -316,6 +316,23 @@ class GlobalExceptionHandlerTest {
   }
 
   @Test
+  void 저장_요청에서는_DB_연결_장애여도_재시도_가능으로_단정하지_않는다() throws Exception {
+    mockMvc
+        .perform(post("/db-outage-write"))
+        .andExpect(status().isServiceUnavailable())
+        .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
+        .andExpect(jsonPath("$.retryable").doesNotExist())
+        .andExpect(header().doesNotExist("Retry-After"));
+    mockMvc
+        .perform(get("/business").param("code", "EMAIL_DELIVERY_UNAVAILABLE"))
+        .andExpect(status().isServiceUnavailable())
+        .andExpect(jsonPath("$.retryable").doesNotExist());
+    mockMvc
+        .perform(get("/business").param("code", "SMS_UNAVAILABLE"))
+        .andExpect(jsonPath("$.retryable").value(false));
+  }
+
+  @Test
   void 처리_결과를_알_수_없는_DB_오류와_시간_초과는_503으로_단정하지_않고_500으로_둔다() throws Exception {
     for (String kind : List.of("timeout", "sqlstate-08006", "sqlstate-57014", "sqlstate-08007")) {
       mockMvc
@@ -452,6 +469,12 @@ class GlobalExceptionHandlerTest {
     void dbState(@RequestParam String state) {
       throw new org.springframework.jdbc.UncategorizedSQLException(
           "task", "sql", new java.sql.SQLException("trigger_detail", state));
+    }
+
+    @PostMapping("/db-outage-write")
+    void dbOutageWrite() {
+      throw new org.springframework.transaction.CannotCreateTransactionException(
+          "secret_conn_detail", new java.sql.SQLTransientConnectionException("secret_conn_detail"));
     }
 
     @GetMapping("/db-outage")
