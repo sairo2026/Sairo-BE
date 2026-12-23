@@ -7,6 +7,7 @@
 -- 이전 이미지를 배포하려면 하한 파일을 사전에 낮추고 이력을 지운 뒤 split-apply.sh apply로 표지를 다시 맞춰야 한다(코드 대조, 운영에서 시험된 적 없음).
 BEGIN;
 SET LOCAL lock_timeout = '3s';
+SELECT pg_advisory_xact_lock(hashtextextended('deletion-hold-scope', 0));
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM public.stored_file_retention WHERE status = 'PENDING' AND hold_until > now()) THEN
