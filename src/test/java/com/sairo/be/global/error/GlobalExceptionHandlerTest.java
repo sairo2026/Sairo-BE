@@ -91,6 +91,8 @@ class GlobalExceptionHandlerTest {
         .perform(get("/quota").param("scope", "MEMBERSHIP"))
         .andExpect(status().isTooManyRequests())
         .andExpect(jsonPath("$.code").value("VISIT_REQUEST_QUOTA_EXCEEDED"))
+        .andExpect(header().doesNotExist("Retry-After"))
+        .andExpect(jsonPath("$.retryable").value(false))
         .andExpect(jsonPath("$.retryAfterSeconds").value(60))
         .andExpect(jsonPath("$.quotaScope").value("MEMBERSHIP"))
         .andExpect(jsonPath("$.limit").value(40))
@@ -337,6 +339,14 @@ class GlobalExceptionHandlerTest {
         .perform(get("/business").param("code", "VISIT_REQUEST_QUOTA_EXCEEDED"))
         .andExpect(jsonPath("$.retryable").value(false));
     mockMvc
+        .perform(get("/business").param("code", "MFA_LOCKED"))
+        .andExpect(jsonPath("$.retryable").value(false));
+    mockMvc
+        .perform(get("/oauth/callback"))
+        .andExpect(status().isServiceUnavailable())
+        .andExpect(jsonPath("$.retryable").doesNotExist())
+        .andExpect(header().doesNotExist("Retry-After"));
+    mockMvc
         .perform(get("/business").param("code", "RATE_LIMITED"))
         .andExpect(jsonPath("$.retryable").value(true));
   }
@@ -482,6 +492,12 @@ class GlobalExceptionHandlerTest {
 
     @PostMapping("/db-outage-write")
     void dbOutageWrite() {
+      throw new org.springframework.transaction.CannotCreateTransactionException(
+          "secret_conn_detail", new java.sql.SQLTransientConnectionException("secret_conn_detail"));
+    }
+
+    @GetMapping("/oauth/callback")
+    void oauthCallback() {
       throw new org.springframework.transaction.CannotCreateTransactionException(
           "secret_conn_detail", new java.sql.SQLTransientConnectionException("secret_conn_detail"));
     }
