@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service;
 
+import java.time.Duration;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
@@ -19,7 +20,7 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "sairo.batch.enabled", havingValue = "true")
 public class ImportStuckBatchRecovery {
 
-  static final int STALE_MINUTES = 30;
+  static final int STALE_MINUTES = 60;
   private static final int BATCH_LIMIT = 20;
 
   private final JdbcClient jdbcClient;
@@ -55,9 +56,10 @@ public class ImportStuckBatchRecovery {
     int recovered = 0;
     for (Long batchId : stuck) {
       try {
-        transactions.markFailed(batchId);
-        recovered++;
-        log.error("IMPORT_STUCK_RECOVERED batchId={} staleMinutes={}", batchId, STALE_MINUTES);
+        if (transactions.markFailedIfStale(batchId, Duration.ofMinutes(STALE_MINUTES))) {
+          recovered++;
+          log.error("IMPORT_STUCK_RECOVERED batchId={} staleMinutes={}", batchId, STALE_MINUTES);
+        }
       } catch (RuntimeException e) {
         log.error(
             "IMPORT_STUCK_RECOVERY_FAILED batchId={} failureType={}",

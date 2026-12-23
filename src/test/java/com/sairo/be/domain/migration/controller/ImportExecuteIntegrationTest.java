@@ -64,10 +64,16 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
     Cookie cookie = cookieOf(owner);
     long stuck = readyCustomerBatch(cookie, "C-1,홍길동,01012345678,a@b.co,메모", "C-2,김철수,,,");
     long fresh = readyCustomerBatch(cookie, "C-3,박영희,01099998888,c@d.co,메모");
+    long progressing = readyCustomerBatch(cookie, "C-4,최민수,01077776666,e@f.co,메모");
     jdbcTemplate.update(
         "UPDATE import_batch SET status = 'EXECUTING', updated_at = now() - interval '2 hours'"
-            + " WHERE id = ?",
-        stuck);
+            + " WHERE id IN (?, ?)",
+        stuck,
+        progressing);
+    jdbcTemplate.update(
+        "INSERT INTO import_row_result (batch_id, office_id, source_row_number, result)"
+            + " SELECT id, office_id, 1, 'SUCCEEDED' FROM import_batch WHERE id = ?",
+        progressing);
     jdbcTemplate.update("UPDATE import_batch SET status = 'EXECUTING' WHERE id = ?", fresh);
 
     int recovered =
@@ -79,6 +85,7 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
     assertThat(recovered).isEqualTo(1);
     assertThat(batchStatus(stuck)).isEqualTo("FAILED");
     assertThat(batchStatus(fresh)).isEqualTo("EXECUTING");
+    assertThat(batchStatus(progressing)).isEqualTo("EXECUTING");
   }
 
   @Test

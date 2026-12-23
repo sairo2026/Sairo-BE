@@ -141,6 +141,26 @@ public class ImportRunTransactions {
     batchRepository.saveAndFlush(batch);
   }
 
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public boolean markFailedIfStale(long batchId, java.time.Duration staleAfter) {
+    ImportBatch batch = lock(batchId);
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    Instant since = now.minus(staleAfter);
+    if (batch.getStatus() != com.sairo.be.domain.migration.entity.ImportBatchStatus.EXECUTING
+        || !batch.getUpdatedAt().isBefore(since)
+        || rowResultRepository.existsUpdatedSince(batchId, since)) {
+      return false;
+    }
+    batch.failExecution(
+        (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
+        (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED),
+        (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED),
+        now,
+        linkRepository.existsByBatchId(batchId));
+    batchRepository.saveAndFlush(batch);
+    return true;
+  }
+
   private ImportBatch lock(long batchId) {
     return batchRepository
         .findForUpdateById(batchId)
