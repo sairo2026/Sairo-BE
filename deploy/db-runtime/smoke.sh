@@ -269,6 +269,26 @@ issued=$(sql sairo_operator_runtime isolated-operator -c "
 [[ $issued == t ]]
 echo "SQL_PASS V52 shared readback and no billing side effects"
 
+v120_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '120'")
+if [[ "$v120_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v120.sql") == t ]]
+    migrator -c 'GRANT DELETE ON TABLE public.stored_file_retention TO sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v120.sql") == f ]]
+    migrator -c 'REVOKE DELETE ON TABLE public.stored_file_retention FROM sairo_operator_runtime'
+    migrator -c 'GRANT SELECT ON TABLE public.stored_file_retention TO sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v120.sql") == f ]]
+    migrator -c 'REVOKE SELECT ON TABLE public.stored_file_retention FROM sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v120.sql") == t ]]
+    [[ $(sql sairo_operator_runtime isolated-operator -c "
+        WITH row AS (
+            INSERT INTO public.stored_file_retention (target_type, target_id, rule_code, anchor_at, due_at)
+            VALUES ('IMPORT_SOURCE_FILE', 1, 'IMPORT_SOURCE_FILE', now(), now() + interval '30 days')
+            RETURNING id)
+        SELECT count(*) = 1 FROM row") == t ]]
+    migrator -c "DELETE FROM public.stored_file_retention WHERE target_id = 1 AND target_type = 'IMPORT_SOURCE_FILE'"
+    echo "SQL_PASS V120 file retention tables and grants"
+fi
 role_relation_migration=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '101'")
 v119_installed=$(migrator -c "
