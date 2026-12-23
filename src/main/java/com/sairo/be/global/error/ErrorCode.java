@@ -203,6 +203,9 @@ public enum ErrorCode {
   }
 
   public Boolean retryable() {
+    if (this == SMS_UNAVAILABLE) {
+      return Boolean.FALSE;
+    }
     int value = status.value();
     if (value == 429 || value == 408 || value == 502 || value == 503 || value == 504) {
       return Boolean.TRUE;

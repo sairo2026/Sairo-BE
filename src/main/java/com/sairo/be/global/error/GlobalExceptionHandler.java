@@ -7,8 +7,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import java.sql.SQLException;
-import java.sql.SQLRecoverableException;
-import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
 import java.util.ArrayList;
 import java.util.List;
@@ -16,13 +14,12 @@ import java.util.Map;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
-import org.springframework.dao.DataAccessResourceFailureException;
-import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.transaction.CannotCreateTransactionException;
@@ -47,8 +44,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
   private static final String OBJECT_NOT_IN_PREREQUISITE_STATE = "55000";
   private static final int MAX_CAUSE_DEPTH = 32;
   private static final long OUTAGE_RETRY_AFTER_SECONDS = 5;
-  private static final java.util.Set<String> OUTAGE_SQL_STATES =
-      java.util.Set.of("53300", "57014", "57P01", "57P02", "57P03");
+  private static final java.util.Set<String> NOT_PROCESSED_SQL_STATES =
+      java.util.Set.of("08001", "08004", "53300", "57P03");
 
   @ExceptionHandler(BusinessException.class)
   public ResponseEntity<ErrorResponse> handleBusinessException(
@@ -153,18 +150,14 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     Throwable cause = failure;
     for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
       if (cause instanceof CannotCreateTransactionException
-          || cause instanceof DataAccessResourceFailureException
-          || cause instanceof QueryTimeoutException
-          || cause instanceof SQLTransientConnectionException
-          || cause instanceof SQLTimeoutException
-          || cause instanceof SQLRecoverableException) {
+          || cause instanceof CannotGetJdbcConnectionException
+          || cause instanceof SQLTransientConnectionException) {
         return true;
       }
-      if (cause instanceof SQLException sql && sql.getSQLState() != null) {
-        String state = sql.getSQLState();
-        if (state.startsWith("08") || OUTAGE_SQL_STATES.contains(state)) {
-          return true;
-        }
+      if (cause instanceof SQLException sql
+          && sql.getSQLState() != null
+          && NOT_PROCESSED_SQL_STATES.contains(sql.getSQLState())) {
+        return true;
       }
       cause = cause.getCause();
     }

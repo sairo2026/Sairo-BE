@@ -293,8 +293,8 @@ class GlobalExceptionHandlerTest {
   }
 
   @Test
-  void DB_연결_장애와_풀_고갈과_쿼리_시간초과는_500이_아니라_재시도_안내가_있는_503이다(CapturedOutput output) throws Exception {
-    for (String kind : List.of("connect", "pool", "timeout", "sqlstate-08", "sqlstate-53300")) {
+  void DB_연결을_얻지_못한_경우만_500이_아니라_재시도_안내가_있는_503이다(CapturedOutput output) throws Exception {
+    for (String kind : List.of("connect", "pool", "sqlstate-08001", "sqlstate-53300")) {
       mockMvc
           .perform(get("/db-outage").param("kind", kind))
           .andExpect(status().isServiceUnavailable())
@@ -313,6 +313,17 @@ class GlobalExceptionHandlerTest {
     org.assertj.core.api.Assertions.assertThat(output.getAll())
         .contains("DB 연결 또는 응답 장애")
         .doesNotContain("secret_conn_detail");
+  }
+
+  @Test
+  void 처리_결과를_알_수_없는_DB_오류와_시간_초과는_503으로_단정하지_않고_500으로_둔다() throws Exception {
+    for (String kind : List.of("timeout", "sqlstate-08006", "sqlstate-57014", "sqlstate-08007")) {
+      mockMvc
+          .perform(get("/db-outage").param("kind", kind))
+          .andExpect(status().isInternalServerError())
+          .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
+          .andExpect(jsonPath("$.retryable").doesNotExist());
+    }
   }
 
   @Test
@@ -457,9 +468,18 @@ class GlobalExceptionHandlerTest {
         case "timeout" ->
             throw new org.springframework.dao.QueryTimeoutException(
                 "secret_conn_detail", new java.sql.SQLTimeoutException("secret_conn_detail"));
-        case "sqlstate-08" ->
+        case "sqlstate-08001" ->
+            throw new org.springframework.jdbc.UncategorizedSQLException(
+                "task", "sql", new java.sql.SQLException("secret_conn_detail", "08001"));
+        case "sqlstate-08006" ->
             throw new org.springframework.jdbc.UncategorizedSQLException(
                 "task", "sql", new java.sql.SQLException("secret_conn_detail", "08006"));
+        case "sqlstate-08007" ->
+            throw new org.springframework.jdbc.UncategorizedSQLException(
+                "task", "sql", new java.sql.SQLException("secret_conn_detail", "08007"));
+        case "sqlstate-57014" ->
+            throw new org.springframework.jdbc.UncategorizedSQLException(
+                "task", "sql", new java.sql.SQLException("secret_conn_detail", "57014"));
         default ->
             throw new org.springframework.jdbc.UncategorizedSQLException(
                 "task", "sql", new java.sql.SQLException("secret_conn_detail", "53300"));
