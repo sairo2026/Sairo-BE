@@ -293,6 +293,38 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
     assertThat(longValue("SELECT count(*) FROM contract_payment_schedule")).isEqualTo(1);
   }
 
+  @Test
+  void 재생_기간이_지난_멱등_기록만_정리하고_기간_안의_기록은_남긴다() throws Exception {
+    String contractBody = sale(ownerMembership, today().minusDays(3), "");
+    String contractsUrl = "/api/properties/" + property + "/contracts";
+    keyedPost(contractsUrl, contractBody, "purge-old");
+    long before = longValue("SELECT count(*) FROM idempotency_record");
+    assertThat(before).isPositive();
+    jdbcTemplate.update(
+        "UPDATE idempotency_record SET created_at = now() - interval '25 hours'"
+            + " WHERE idempotency_key = 'purge-old'");
+    jdbcTemplate.update(
+        "INSERT INTO idempotency_record (office_id, membership_id, operation, idempotency_key,"
+            + " request_hash, response_status, response_body, created_at)"
+            + " SELECT office_id, membership_id, operation, 'purge-recent', request_hash,"
+            + " response_status, response_body, now() FROM idempotency_record"
+            + " WHERE idempotency_key = 'purge-old'");
+    int removed =
+        new com.sairo.be.global.support.IdempotencyRecordPurger(
+                org.springframework.jdbc.core.simple.JdbcClient.create(jdbcTemplate),
+                java.time.Clock.systemUTC())
+            .purge();
+    assertThat(removed).isEqualTo(1);
+    assertThat(
+            longValue(
+                "SELECT count(*) FROM idempotency_record WHERE idempotency_key = 'purge-old'"))
+        .isZero();
+    assertThat(
+            longValue(
+                "SELECT count(*) FROM idempotency_record WHERE idempotency_key = 'purge-recent'"))
+        .isEqualTo(1);
+  }
+
   private JsonNode keyedPost(String url, String body, String key) throws Exception {
     return AuthFlowSupport.json(
         mockMvc
