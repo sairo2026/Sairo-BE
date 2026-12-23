@@ -609,10 +609,12 @@ class ScalePerformanceTest {
     List<Double> samples = new ArrayList<>();
     int errors = 0;
     long budgetEnd = System.nanoTime() + BUDGET_SECONDS * 1_000_000_000L;
+    int responseBytes = 0;
     for (int i = 0; i < ITERATIONS; i++) {
       long start = System.nanoTime();
       MvcResult result = mockMvc.perform(api.request().apply(i)).andReturn();
       samples.add((System.nanoTime() - start) / 1_000_000.0);
+      responseBytes = result.getResponse().getContentAsByteArray().length;
       if (result.getResponse().getStatus() != api.expectedStatus()) {
         errors++;
         if (errors == 1) {
@@ -631,6 +633,9 @@ class ScalePerformanceTest {
       }
     }
     SqlRecorder.end();
+    if (api.name().contains(".cursor.")) {
+      PerfReport.line("> `" + api.name() + "` 응답 " + responseBytes + "바이트");
+    }
     long tempPerRequest = (settledTempBytes() - tempBefore) / Math.max(1, samples.size());
     if (tempPerRequest > 0) {
       PerfReport.line("> `" + api.name() + "` 요청당 임시 파일 기록 " + tempPerRequest + "바이트");
