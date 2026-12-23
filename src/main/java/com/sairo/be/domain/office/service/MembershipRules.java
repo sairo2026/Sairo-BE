@@ -81,9 +81,7 @@ final class MembershipRules {
       if (!hasNumber) {
         throw invalid("qualificationNumber", FieldErrorCode.REQUIRED, "자격증 번호가 필요합니다.");
       }
-      if (qualificationNumber.strip().length() > 30) {
-        throw invalid("qualificationNumber", FieldErrorCode.TOO_LONG, "30자 이하로 입력해야 합니다.");
-      }
+      requireNumberFormat(qualificationNumber.strip());
     } else if (hasNumber) {
       throw invalid("qualificationNumber", FieldErrorCode.NOT_ALLOWED, "중개보조원은 자격증 번호를 받지 않습니다.");
     }
@@ -97,16 +95,18 @@ final class MembershipRules {
       throw invalid("qualificationNumber", FieldErrorCode.REQUIRED, "자격증 번호가 필요합니다.");
     }
     String number = qualificationNumber.strip();
+    requireNumberFormat(number);
+    return number;
+  }
+
+  private static void requireNumberFormat(String number) {
     if (number.length() > 30) {
       throw invalid("qualificationNumber", FieldErrorCode.TOO_LONG, "30자 이하로 입력해야 합니다.");
     }
-    if (number.length() < 2 || !number.matches("[0-9A-Za-z가-힣][0-9A-Za-z가-힣\\-./ ]*")) {
+    if (!number.matches("[0-9A-Za-z가-힣][0-9A-Za-z가-힣\\-./ ]*")) {
       throw invalid(
-          "qualificationNumber",
-          FieldErrorCode.INVALID_VALUE,
-          "자격증 번호는 글자·숫자·하이픈으로 2자 이상 입력해야 합니다.");
+          "qualificationNumber", FieldErrorCode.INVALID_VALUE, "자격증 번호는 글자·숫자·하이픈으로 입력해야 합니다.");
     }
-    return number;
   }
 
   static String normalizedNumber(OfficeMembershipRole role, String qualificationNumber) {
