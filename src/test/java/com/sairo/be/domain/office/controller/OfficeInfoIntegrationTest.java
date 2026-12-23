@@ -51,7 +51,7 @@ class OfficeInfoIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 사무소_조회는_대표와_중개사에게_연락처를_주고_중개보조원에게는_주지_않는다() throws Exception {
+  void 사무소_조회는_대표와_중개사에게_연락처와_등록번호를_주고_중개보조원에게는_주지_않는다() throws Exception {
     var owner = staff(OfficeMembershipRole.OWNER);
     var deputy =
         new TestData(appUserRepository, officeRepository, officeMembershipRepository)
@@ -65,11 +65,15 @@ class OfficeInfoIntegrationTest extends AuthIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.officeId").value(owner.office().getId()))
         .andExpect(jsonPath("$.representativePhone").value("010-0000-0000"))
+        .andExpect(jsonPath("$.realEstateLicenseNumber").isNotEmpty())
+        .andExpect(jsonPath("$.businessRegistrationNumber").isNotEmpty())
         .andExpect(jsonPath("$.version").value(1));
     mockMvc
         .perform(get("/api/offices/current").cookie(cookieOf(deputy)))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.representativePhone").doesNotExist())
+        .andExpect(jsonPath("$.realEstateLicenseNumber").doesNotExist())
+        .andExpect(jsonPath("$.businessRegistrationNumber").doesNotExist())
         .andExpect(jsonPath("$.name").value("테스트공인중개사사무소"));
   }
 
