@@ -15,6 +15,7 @@ import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.IfMatchVersion;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -110,8 +111,9 @@ public class ContractRecordController {
   public ContractFeeResponse createFee(
       @PathVariable Long contractId,
       @RequestBody JsonNode body,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return feeService.create(principal, contractId, body);
+    return feeService.create(principal, contractId, body, idempotencyKey);
   }
 
   @Operation(summary = "중개보수 내역", description = "청구·조정·수납·환급 내역과 지급의무자별 미수금·초과수납이다.")
@@ -153,8 +155,9 @@ public class ContractRecordController {
   public ContractFeeResponse.FeeTransactionResult feeTransaction(
       @PathVariable Long feeId,
       @RequestBody JsonNode body,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return feeService.transact(principal, feeId, body);
+    return feeService.transact(principal, feeId, body, idempotencyKey);
   }
 
   @Operation(summary = "계약대금 예정 등록", description = "체결 뒤에만 등록한다. 합계가 매매가·보증금과 다르면 경고만 돌려준다.")
@@ -163,8 +166,9 @@ public class ContractRecordController {
   public ContractPaymentScheduleResponse createSchedule(
       @PathVariable Long contractId,
       @RequestBody JsonNode body,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return paymentService.createSchedule(principal, contractId, body);
+    return paymentService.createSchedule(principal, contractId, body, idempotencyKey);
   }
 
   @Operation(summary = "계약대금 예정과 실지급 내역", description = "예정 합계와 매매가·보증금 대조 결과를 함께 돌려준다.")
@@ -180,8 +184,9 @@ public class ContractRecordController {
   public ContractPaymentScheduleResponse.PaymentResult pay(
       @PathVariable Long scheduleId,
       @RequestBody JsonNode body,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return paymentService.pay(principal, scheduleId, body);
+    return paymentService.pay(principal, scheduleId, body, idempotencyKey);
   }
 
   @Operation(summary = "서류·신고 후속업무 목록", description = "잔금·만기 업무는 홈 업무 목록에 있다.")

@@ -8,6 +8,7 @@ import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
+import com.sairo.be.global.support.IdempotentRequests;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.context.annotation.Profile;
@@ -16,6 +17,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -43,8 +45,9 @@ public class PropertyContractController {
   public ContractStateResponse createDraft(
       @PathVariable Long propertyId,
       @RequestBody JsonNode body,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return commandService.createDraft(principal, propertyId, body);
+    return commandService.createDraft(principal, propertyId, body, idempotencyKey);
   }
 
   @Operation(
@@ -56,7 +59,8 @@ public class PropertyContractController {
   public ContractCreateResponse create(
       @PathVariable Long propertyId,
       @RequestBody JsonNode body,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return commandService.create(principal, propertyId, body);
+    return commandService.create(principal, propertyId, body, idempotencyKey);
   }
 }
