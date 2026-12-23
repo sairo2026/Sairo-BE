@@ -190,7 +190,11 @@ public class MembershipController {
     return decisionService.detail(principal, membershipId);
   }
 
-  @Operation(summary = "역할 변경", description = "재인증이 필요하고 If-Match에 소속 version을 보낸다.")
+  @Operation(
+      summary = "역할 변경",
+      description =
+          "재인증이 필요하고 If-Match에 소속 version을 보낸다. 중개보조원을 공인중개사로 올릴 때는 qualificationNumber와"
+              + " ownerConfirmed=true가 필요하다.")
   @PatchMapping("/memberships/{membershipId}/role")
   @RequiresAccess(AccessPermission.OWNER)
   public MembershipRoleUpdateResponse changeRole(
@@ -200,7 +204,13 @@ public class MembershipController {
       @AuthenticationPrincipal StaffPrincipal principal,
       HttpSession session) {
     return adminService.changeRole(
-        principal, session, membershipId, IfMatchVersion.parse(ifMatch), request.role());
+        principal,
+        session,
+        membershipId,
+        IfMatchVersion.parse(ifMatch),
+        request.role(),
+        request.qualificationNumber(),
+        request.ownerConfirmed());
   }
 
   @Operation(summary = "접근정지")

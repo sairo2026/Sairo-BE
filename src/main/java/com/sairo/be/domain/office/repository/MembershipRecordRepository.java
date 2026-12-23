@@ -232,6 +232,18 @@ public class MembershipRecordRepository {
         .update();
   }
 
+  public void promoteToAgent(long id, String qualificationNumber, Instant now) {
+    jdbcClient
+        .sql(
+            "UPDATE office_membership SET role = 'AGENT', qualification_number = :qualification,"
+                + BUMP
+                + " WHERE id = :id")
+        .param("qualification", qualificationNumber)
+        .param("now", Timestamp.from(now))
+        .param("id", id)
+        .update();
+  }
+
   public void extendInvitation(long id, Instant expiresAt, Instant now) {
     jdbcClient
         .sql(
