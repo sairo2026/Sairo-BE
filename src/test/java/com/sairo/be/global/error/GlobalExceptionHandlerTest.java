@@ -346,7 +346,8 @@ class GlobalExceptionHandlerTest {
           .perform(get(oneTime))
           .andExpect(status().isServiceUnavailable())
           .andExpect(jsonPath("$.retryable").doesNotExist())
-          .andExpect(header().doesNotExist("Retry-After"));
+          .andExpect(header().doesNotExist("Retry-After"))
+          .andExpect(jsonPath("$.message").value(containsString("처음부터 다시 시작")));
     }
     mockMvc
         .perform(get("/business").param("code", "RATE_LIMITED"))
