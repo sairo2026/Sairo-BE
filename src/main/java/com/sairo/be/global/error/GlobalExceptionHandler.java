@@ -58,7 +58,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     ResponseEntity.BodyBuilder builder =
         ResponseEntity.status(exception.getErrorCode().getStatus());
     Object retryAfter = exception.getDetails().get("retryAfterSeconds");
-    if (retryAfter != null) {
+    if (retryAfter != null && !Boolean.FALSE.equals(exception.getErrorCode().retryable())) {
       builder.header(HttpHeaders.RETRY_AFTER, String.valueOf(retryAfter));
     }
     return builder.body(ErrorResponse.of(exception, TraceIds.currentOrNew()));
@@ -161,6 +161,10 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     if (org.springframework.web.context.request.RequestContextHolder.getRequestAttributes()
         instanceof org.springframework.web.context.request.ServletRequestAttributes attributes) {
       String method = attributes.getRequest().getMethod();
+      String path = attributes.getRequest().getRequestURI();
+      if (path != null && path.endsWith("/callback")) {
+        return false;
+      }
       return "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
     }
     return false;
@@ -327,7 +331,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     ResponseEntity.BodyBuilder builder =
         ResponseEntity.status(exception.getErrorCode().getStatus());
     Object retryAfter = exception.getDetails().get("retryAfterSeconds");
-    if (retryAfter != null) {
+    if (retryAfter != null && !Boolean.FALSE.equals(exception.getErrorCode().retryable())) {
       builder.header(HttpHeaders.RETRY_AFTER, String.valueOf(retryAfter));
     }
     return builder.body(ErrorResponse.of(exception, TraceIds.currentOrNew()));

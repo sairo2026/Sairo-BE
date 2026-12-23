@@ -209,7 +209,9 @@ public enum ErrorCode {
     if (this == SERVICE_UNAVAILABLE) {
       return Boolean.TRUE;
     }
-    if (this == IMPORT_QUOTA_EXCEEDED || this == VISIT_REQUEST_QUOTA_EXCEEDED) {
+    if (this == IMPORT_QUOTA_EXCEEDED
+        || this == VISIT_REQUEST_QUOTA_EXCEEDED
+        || this == MFA_LOCKED) {
       return Boolean.FALSE;
     }
     int value = status.value();
