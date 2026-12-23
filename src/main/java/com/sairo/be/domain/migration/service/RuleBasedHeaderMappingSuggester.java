@@ -112,7 +112,11 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
     weak(ImportTargetFields.PROPERTY_MEMO, "메모", "비고", "참고", "memo", "note");
   }
 
-  private record Candidate(int index, String field, double confidence) {}
+  private record Candidate(int index, String field, double confidence, String reason) {}
+
+  private record Score(double confidence, String reason) {}
+
+  private static final Score NONE = new Score(0, "NONE");
 
   @Override
   public List<Suggestion> suggest(ImportTargetType targetType, List<String> headers) {
@@ -124,9 +128,9 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
         continue;
       }
       for (ImportTargetField field : fields) {
-        double confidence = score(normalized, field.field());
-        if (confidence >= MIN_CONFIDENCE) {
-          candidates.add(new Candidate(index, field.field(), confidence));
+        Score score = score(normalized, field.field());
+        if (score.confidence() >= MIN_CONFIDENCE) {
+          candidates.add(new Candidate(index, field.field(), score.confidence(), score.reason()));
         }
       }
     }
@@ -146,7 +150,12 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
       picked.put(
           candidate.index(),
           new Suggestion(
-              headers.get(candidate.index()), candidate.field(), candidate.confidence()));
+              headers.get(candidate.index()),
+              candidate.field(),
+              candidate.confidence(),
+              candidate.reason(),
+              candidate.confidence() < 0.9
+                  || isSourceIdField(candidate.field()) && !"EXACT".equals(candidate.reason())));
     }
     return picked.entrySet().stream()
         .sorted(Map.Entry.comparingByKey())
@@ -154,25 +163,34 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
         .toList();
   }
 
-  private static double score(String header, String field) {
+  private static boolean isSourceIdField(String field) {
+    return ImportTargetFields.CUSTOMER_SOURCE_ID.equals(field)
+        || ImportTargetFields.PROPERTY_SOURCE_ID.equals(field);
+  }
+
+  private static Score score(String header, String field) {
     List<String> strong = STRONG.getOrDefault(field, List.of());
     List<String> weak = WEAK.getOrDefault(field, List.of());
     if (strong.contains(header)) {
-      return 0.95;
+      return new Score(0.95, "EXACT");
     }
     String stripped = stripUnit(header);
     if (!stripped.equals(header) && strong.contains(stripped)) {
-      return 0.9;
+      return new Score(0.9, "UNIT_STRIPPED");
     }
     if (weak.contains(header) || weak.contains(stripped)) {
-      return 0.6;
+      return new Score(0.6, "WEAK_ALIAS");
     }
-    double best = 0;
+    Score best = NONE;
     for (String synonym : strong) {
       if (synonym.length() >= 3 && header.contains(synonym)) {
-        best = Math.max(best, 0.7);
+        if (best.confidence() < 0.7) {
+          best = new Score(0.7, "CONTAINS");
+        }
       } else if (synonym.length() >= 3 && similarity(header, synonym) >= 0.8) {
-        best = Math.max(best, 0.6);
+        if (best.confidence() < 0.6) {
+          best = new Score(0.6, "SIMILAR");
+        }
       }
     }
     return best;

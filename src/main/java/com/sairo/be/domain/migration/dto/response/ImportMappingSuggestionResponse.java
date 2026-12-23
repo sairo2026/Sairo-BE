@@ -24,7 +24,16 @@ public record ImportMappingSuggestionResponse(
               description = "EXCLUDED일 때의 사유 코드. EMPTY, DUPLICATE, NOT_NEEDED, SENSITIVE 중 하나다.")
           String excludedReason) {}
 
-  public record SuggestedMapping(String sourceColumn, String targetField, double confidence) {}
+  @Schema(
+      description =
+          "confidence는 열 제목이 규칙과 얼마나 맞는지의 점수(0~1)이며 값 정확도나 이전 성공률이 아니다."
+              + " reason은 EXACT, UNIT_STRIPPED, CONTAINS, SIMILAR, WEAK_ALIAS, ROW_NUMBER_LIKE, DUPLICATE_VALUES 중 하나다.")
+  public record SuggestedMapping(
+      String sourceColumn,
+      String targetField,
+      double confidence,
+      String reason,
+      @Schema(description = "true이면 사용자가 연결을 직접 확인해야 한다.") boolean needsConfirmation) {}
 
   public record AvailableTargetField(String field, String label, String type, boolean required) {}
 

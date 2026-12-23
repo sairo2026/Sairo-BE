@@ -70,7 +70,9 @@ public class ImportMappingService {
   public ImportMappingSuggestionResponse suggestion(StaffPrincipal principal, Long batchId) {
     ImportBatch batch = guard.find(principal.officeId(), batchId);
     ParsedSheet sheet = fileReader.readSelectedSheet(batch);
-    List<Suggestion> suggestions = suggester.suggest(batch.getTargetType(), sheet.headers());
+    List<Suggestion> suggestions =
+        ImportSuggestionRefiner.refine(
+            suggester.suggest(batch.getTargetType(), sheet.headers()), sheet);
     Map<String, String> mapped = new HashMap<>();
     suggestions.forEach(item -> mapped.put(item.sourceColumn(), item.targetField()));
     if (batch.getStatus() == ImportBatchStatus.MAPPING
@@ -123,7 +125,11 @@ public class ImportMappingService {
             .map(
                 item ->
                     new ImportMappingSuggestionResponse.SuggestedMapping(
-                        item.sourceColumn(), item.targetField(), item.confidence()))
+                        item.sourceColumn(),
+                        item.targetField(),
+                        item.confidence(),
+                        item.reason(),
+                        item.needsConfirmation()))
             .toList(),
         ImportTargetFields.forType(batch.getTargetType()).stream()
             .map(
