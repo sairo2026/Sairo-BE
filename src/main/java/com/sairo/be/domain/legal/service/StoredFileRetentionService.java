@@ -92,7 +92,7 @@ public class StoredFileRetentionService {
             LOG_TOKEN,
             id,
             e.getClass().getSimpleName());
-        outcome = recordFailure(id, e, now, null);
+        outcome = recordFailure(id, e, now);
       }
       if (outcome == Outcome.DELETED) {
         deleted++;
@@ -115,19 +115,15 @@ public class StoredFileRetentionService {
     return new SweepResult(inserted, ids.size(), deleted, failed, dryRun, deleteEnabled);
   }
 
-  private Outcome recordFailure(long id, RuntimeException e, Instant now, Timestamp claimToken) {
+  private Outcome recordFailure(long id, RuntimeException e, Instant now) {
     try {
       return transaction.execute(
           status -> {
-            Item item =
-                (claimToken == null
-                        ? repository.lockDue(id, now, false)
-                        : repository.lockClaimed(id, claimToken))
-                    .orElse(null);
+            Item item = repository.lockDue(id, now, false).orElse(null);
             if (item == null) {
               return Outcome.SKIPPED;
             }
-            repository.markFailed(item, errorCode(e), now);
+            repository.markFailed(item, errorCode(e), now, false);
             return Outcome.FAILED;
           });
     } catch (RuntimeException second) {
@@ -161,6 +157,9 @@ public class StoredFileRetentionService {
         if (System.nanoTime() - startedAt > DELETE_TIME_BUDGET.toNanos()) {
           throw new IllegalStateException("DELETE_TIME_BUDGET_EXCEEDED");
         }
+        if (!repository.claimStillValid(item.id(), prepared.claimToken())) {
+          throw new IllegalStateException("CLAIM_NOT_VALID");
+        }
         objectStorage.delete(key);
         if (objectStorage.exists(key)) {
           throw new IllegalStateException("OBJECT_STILL_EXISTS");
@@ -185,7 +184,7 @@ public class StoredFileRetentionService {
                   if (failure == null) {
                     repository.markDeleted(locked, prepared.keys().size(), now);
                   } else {
-                    repository.markFailed(locked, failure, now);
+                    repository.markFailed(locked, failure, now, true);
                   }
                   return true;
                 }));

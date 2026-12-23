@@ -223,11 +223,24 @@ public class StoredFileRetentionRepository {
         .single();
   }
 
+  public boolean claimStillValid(long id, Timestamp claimToken) {
+    Integer count =
+        jdbc.sql(
+                "SELECT count(*) FROM stored_file_retention WHERE id = :id AND status = 'PENDING'"
+                    + " AND claimed_at = :token AND claimed_at > clock_timestamp() - interval"
+                    + " '20 minutes' AND (hold_until IS NULL OR hold_until <= clock_timestamp())")
+            .param("id", id)
+            .param("token", claimToken)
+            .query(Integer.class)
+            .single();
+    return count != null && count > 0;
+  }
+
   public Optional<Item> lockClaimed(long id, Timestamp claimToken) {
     return jdbc.sql(
             "SELECT id, target_type, target_id, office_id, attempt_count FROM"
                 + " stored_file_retention WHERE id = :id AND status = 'PENDING' AND claimed_at ="
-                + " :token FOR UPDATE SKIP LOCKED")
+                + " :token FOR UPDATE")
         .param("id", id)
         .param("token", claimToken)
         .query(
@@ -272,11 +285,12 @@ public class StoredFileRetentionRepository {
     insertEvent(item.id(), "DELETED", objectCount, null, null, now);
   }
 
-  public void markFailed(Item item, String errorCode, Instant now) {
+  public void markFailed(Item item, String errorCode, Instant now, boolean releaseClaim) {
     jdbc.sql(
             "UPDATE stored_file_retention SET attempt_count = attempt_count + 1, last_attempt_at ="
-                + " :now, claimed_at = NULL, last_error_code = :error, updated_at = :now WHERE id"
-                + " = :id")
+                + " :now, claimed_at = CASE WHEN :release THEN NULL ELSE claimed_at END,"
+                + " last_error_code = :error, updated_at = :now WHERE id = :id")
+        .param("release", releaseClaim)
         .param("now", Timestamp.from(now))
         .param("error", errorCode)
         .param("id", item.id())

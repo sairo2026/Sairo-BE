@@ -323,6 +323,17 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
         .isEmpty();
     assertThat(repository.lockDue(retentionId, clock.instant())).isEmpty();
     assertThat(repository.findDueIds(clock.instant(), 10)).doesNotContain(retentionId);
+    assertThat(repository.claimStillValid(retentionId, token)).isTrue();
+
+    jdbcTemplate.update(
+        "UPDATE stored_file_retention SET claimed_at = claimed_at - interval '25 minutes' WHERE id = ?",
+        retentionId);
+    var oldToken =
+        jdbcTemplate.queryForObject(
+            "SELECT claimed_at FROM stored_file_retention WHERE id = ?",
+            java.sql.Timestamp.class,
+            retentionId);
+    assertThat(repository.claimStillValid(retentionId, oldToken)).isFalse();
   }
 
   @Test
