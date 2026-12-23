@@ -857,7 +857,8 @@ class OpenApiDocumentationTest {
     assertThat(errorResponse).isNotNull();
     Set<String> properties = new HashSet<>();
     errorResponse.get("properties").propertyNames().forEach(properties::add);
-    assertThat(properties).containsExactlyInAnyOrder("code", "message", "traceId", "fieldErrors");
+    assertThat(properties)
+        .containsExactlyInAnyOrder("code", "message", "traceId", "retryable", "fieldErrors");
 
     JsonNode fieldErrorItem = schemas.get("FieldErrorItem");
     assertThat(fieldErrorItem).isNotNull();
