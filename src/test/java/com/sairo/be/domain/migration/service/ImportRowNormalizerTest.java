@@ -434,7 +434,9 @@ class ImportRowNormalizerTest {
     assertThat(warning.message())
         .contains("주민등록번호·카드번호 같은 민감 번호가 감지됐습니다")
         .contains("올리지 마세요")
-        .contains("숫자를 지우고 다시 올려 주세요")
+        .contains("숫자를 지워 주세요")
+        .contains("이전 전이면 파일을 고쳐 다시 올리고")
+        .contains("'실패한 줄 다시 처리'")
         .contains("이 줄을 고치기 전에는 이전되지 않습니다")
         .doesNotContain("1234567");
   }
