@@ -145,7 +145,9 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
           .body(
               new ErrorResponse(
                   ErrorCode.SERVICE_UNAVAILABLE.name(),
-                  ErrorCode.SERVICE_UNAVAILABLE.getMessage(),
+                  isOneTimePath()
+                      ? "일시적인 장애로 처리하지 못했습니다. 이 화면을 새로고침하지 말고 처음부터 다시 시작해 주세요."
+                      : ErrorCode.SERVICE_UNAVAILABLE.getMessage(),
                   traceId,
                   null,
                   List.of(),
@@ -157,14 +159,22 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             Map.of("retryAfterSeconds", OUTAGE_RETRY_AFTER_SECONDS)));
   }
 
+  private static boolean isOneTimePath() {
+    if (org.springframework.web.context.request.RequestContextHolder.getRequestAttributes()
+        instanceof org.springframework.web.context.request.ServletRequestAttributes attributes) {
+      String path = attributes.getRequest().getRequestURI();
+      return path != null && (path.endsWith("/callback") || path.contains("/raw-access-grants/"));
+    }
+    return false;
+  }
+
   private static boolean isSafeMethod() {
+    if (isOneTimePath()) {
+      return false;
+    }
     if (org.springframework.web.context.request.RequestContextHolder.getRequestAttributes()
         instanceof org.springframework.web.context.request.ServletRequestAttributes attributes) {
       String method = attributes.getRequest().getMethod();
-      String path = attributes.getRequest().getRequestURI();
-      if (path != null && (path.endsWith("/callback") || path.contains("/raw-access-grants/"))) {
-        return false;
-      }
       return "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
     }
     return false;
