@@ -293,6 +293,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
             .timeout(timeout)
             .header("Cookie", cookie)
             .header(ClientBuildMetricsFilter.HEADER, ClientBuildMetricsFilter.WARMUP_LABEL)
+            .header(WarmupRequestToken.HEADER, WarmupRequestToken.value())
             .header(CSRF_HEADER, csrf);
     if (call.body() == null) {
       request.GET();
