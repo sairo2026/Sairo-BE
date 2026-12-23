@@ -2266,16 +2266,42 @@ class ScalePerformanceTest {
     String prefix = "mixed." + scope + "." + kind + ".cursor." + label;
     MvcResult first =
         mockMvc.perform(sliceBody(owner, path, criteria, "\"page\":0,\"size\":25")).andReturn();
-    java.util.regex.Matcher cursor =
-        java.util.regex.Pattern.compile("\"nextCursor\":\"([^\"]+)\"")
-            .matcher(first.getResponse().getContentAsString(StandardCharsets.UTF_8));
-    if (cursor.find()) {
-      String token = cursor.group(1);
-      String body = "\"cursor\":\"" + token + "\",\"size\":25";
-      measureFirst(prefix + ".next.first", sliceBody(owner, path, criteria, body));
-      measure(new Api(prefix + ".next", "LIST", 200, i -> sliceBody(owner, path, criteria, body)));
+    String firstBody = first.getResponse().getContentAsString(StandardCharsets.UTF_8);
+    if (first.getResponse().getStatus() != 200) {
+      failures++;
+      PerfReport.line(
+          "> `" + prefix + "` 0쪽 응답 " + first.getResponse().getStatus() + "로 cursor 측정 불가");
+    } else {
+      java.util.regex.Matcher cursor =
+          java.util.regex.Pattern.compile("\"nextCursor\"\\s*:\\s*\"([^\"]+)\"").matcher(firstBody);
+      boolean hasNext =
+          java.util.regex.Pattern.compile("\"hasNext\"\\s*:\\s*true").matcher(firstBody).find();
+      if (cursor.find()) {
+        String token = cursor.group(1);
+        String body = "\"cursor\":\"" + token + "\",\"size\":25";
+        measureFirst(prefix + ".next.first", sliceBody(owner, path, criteria, body));
+        measure(
+            new Api(prefix + ".next", "LIST", 200, i -> sliceBody(owner, path, criteria, body)));
+      } else if (hasNext) {
+        failures++;
+        PerfReport.line("> `" + prefix + "` 다음 쪽이 있는데 nextCursor가 없어 cursor 측정 불가");
+      } else {
+        PerfReport.line("> `" + prefix + "` 0쪽 결과가 25건 이하라 cursor 이동 없음");
+      }
     }
     String edge = "\"edge\":\"LAST\",\"size\":25";
+    MvcResult edgeProbe = mockMvc.perform(sliceBody(owner, path, criteria, edge)).andReturn();
+    if (edgeProbe.getResponse().getStatus() != 200) {
+      failures++;
+      PerfReport.line("> `" + prefix + "` edge=LAST 응답 " + edgeProbe.getResponse().getStatus());
+      return;
+    }
+    PerfReport.line(
+        "> `"
+            + prefix
+            + ".edge-last` 응답 "
+            + edgeProbe.getResponse().getContentAsByteArray().length
+            + "바이트");
     measureFirst(prefix + ".edge-last.first", sliceBody(owner, path, criteria, edge));
     measure(
         new Api(prefix + ".edge-last", "LIST", 200, i -> sliceBody(owner, path, criteria, edge)));
