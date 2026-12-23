@@ -310,6 +310,22 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 착수_표시는_착수한_실행만_이어받을_수_있고_다른_실행에는_보이지_않는다() {
+    long id = registration(applicant(), 40, "reg/token.pdf");
+    service(false).sweep();
+    long retentionId = retentionId("REGISTRATION_EVIDENCE", id);
+    var item = repository.lockDue(retentionId, clock.instant()).orElseThrow();
+
+    var token = repository.claim(item, clock.instant());
+
+    assertThat(repository.lockClaimed(retentionId, token)).isPresent();
+    assertThat(repository.lockClaimed(retentionId, new java.sql.Timestamp(token.getTime() - 1)))
+        .isEmpty();
+    assertThat(repository.lockDue(retentionId, clock.instant())).isEmpty();
+    assertThat(repository.findDueIds(clock.instant(), 10)).doesNotContain(retentionId);
+  }
+
+  @Test
   void 삭제가_실패하면_남기고_재시도하며_알림을_열었다가_복구로_닫는다() {
     long id = registration(applicant(), 40, "reg/fail.pdf");
     doThrow(new IllegalStateException("S3_DOWN")).when(storage).delete(anyString());

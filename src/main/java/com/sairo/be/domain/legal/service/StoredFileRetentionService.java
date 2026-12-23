@@ -92,7 +92,7 @@ public class StoredFileRetentionService {
             LOG_TOKEN,
             id,
             e.getClass().getSimpleName());
-        outcome = recordFailure(id, e, now);
+        outcome = recordFailure(id, e, now, null);
       }
       if (outcome == Outcome.DELETED) {
         deleted++;
@@ -115,11 +115,15 @@ public class StoredFileRetentionService {
     return new SweepResult(inserted, ids.size(), deleted, failed, dryRun, deleteEnabled);
   }
 
-  private Outcome recordFailure(long id, RuntimeException e, Instant now) {
+  private Outcome recordFailure(long id, RuntimeException e, Instant now, Timestamp claimToken) {
     try {
       return transaction.execute(
           status -> {
-            Item item = repository.lockDue(id, now, true).orElse(null);
+            Item item =
+                (claimToken == null
+                        ? repository.lockDue(id, now, false)
+                        : repository.lockClaimed(id, claimToken))
+                    .orElse(null);
             if (item == null) {
               return Outcome.SKIPPED;
             }
@@ -132,7 +136,8 @@ public class StoredFileRetentionService {
     }
   }
 
-  private record Prepared(Item item, List<String> keys, int totalKeys, boolean dryRun) {}
+  private record Prepared(
+      Item item, List<String> keys, int totalKeys, boolean dryRun, Timestamp claimToken) {}
 
   Outcome process(long id, Instant now) {
     Prepared prepared = transaction.execute(status -> prepare(id, now));
@@ -168,14 +173,26 @@ public class StoredFileRetentionService {
       error = errorCode(e);
     }
     String failure = error;
-    transaction.executeWithoutResult(
-        status -> {
-          if (failure == null) {
-            repository.markDeleted(item, prepared.keys().size(), now);
-          } else {
-            repository.markFailed(item, failure, now);
-          }
-        });
+    boolean owned =
+        Boolean.TRUE.equals(
+            transaction.execute(
+                status -> {
+                  Item locked =
+                      repository.lockClaimed(item.id(), prepared.claimToken()).orElse(null);
+                  if (locked == null) {
+                    return false;
+                  }
+                  if (failure == null) {
+                    repository.markDeleted(locked, prepared.keys().size(), now);
+                  } else {
+                    repository.markFailed(locked, failure, now);
+                  }
+                  return true;
+                }));
+    if (!owned) {
+      log.error("{}_CLAIM_LOST retentionId={}", LOG_TOKEN, item.id());
+      return Outcome.FAILED;
+    }
     if (failure != null) {
       log.error(
           "{}_DELETE_FAILED targetType={} targetId={} attempts={} reason={}",
@@ -207,11 +224,11 @@ public class StoredFileRetentionService {
     List<String> keys = repository.objectKeys(item.targetType(), item.targetId());
     int total = repository.totalKeyCount(item.targetType(), item.targetId());
     if (!deleteEnabled) {
-      return new Prepared(item, keys, total, true);
+      return new Prepared(item, keys, total, true, null);
     }
-    repository.claim(item, now);
+    Timestamp claimToken = repository.claim(item, now);
     repository.hideSourceFile(item, now);
-    return new Prepared(item, keys, total, false);
+    return new Prepared(item, keys, total, false, claimToken);
   }
 
   private static String errorCode(RuntimeException e) {

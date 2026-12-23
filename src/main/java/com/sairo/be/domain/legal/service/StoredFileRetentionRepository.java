@@ -214,12 +214,31 @@ public class StoredFileRetentionRepository {
         .list();
   }
 
-  public void claim(Item item, Instant now) {
-    jdbc.sql(
+  public Timestamp claim(Item item, Instant now) {
+    return jdbc.sql(
             "UPDATE stored_file_retention SET last_attempt_at = clock_timestamp(), claimed_at ="
-                + " clock_timestamp() WHERE id = :id")
+                + " clock_timestamp() WHERE id = :id RETURNING claimed_at")
         .param("id", item.id())
-        .update();
+        .query(Timestamp.class)
+        .single();
+  }
+
+  public Optional<Item> lockClaimed(long id, Timestamp claimToken) {
+    return jdbc.sql(
+            "SELECT id, target_type, target_id, office_id, attempt_count FROM"
+                + " stored_file_retention WHERE id = :id AND status = 'PENDING' AND claimed_at ="
+                + " :token FOR UPDATE SKIP LOCKED")
+        .param("id", id)
+        .param("token", claimToken)
+        .query(
+            (rs, n) ->
+                new Item(
+                    rs.getLong("id"),
+                    rs.getString("target_type"),
+                    rs.getLong("target_id"),
+                    (Long) rs.getObject("office_id"),
+                    rs.getInt("attempt_count")))
+        .optional();
   }
 
   public void hideSourceFile(Item item, Instant now) {
