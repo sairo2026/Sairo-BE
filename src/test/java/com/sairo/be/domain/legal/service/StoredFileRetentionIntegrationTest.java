@@ -179,6 +179,21 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 규칙_일수를_줄여도_이미_기록된_대상의_기한은_당겨지지_않는다() {
+    long id = registration(applicant(), 20, "reg/rule-change.pdf");
+    service(true).sweep();
+    jdbcTemplate.update(
+        "UPDATE legal_retention_rule SET retention_days = 10 WHERE rule_code = ?",
+        StoredFileRetentionRepository.REGISTRATION_RULE);
+
+    var result = service(true).sweep();
+
+    assertThat(result.deleted()).isZero();
+    assertThat(objectStorage.find("reg/rule-change.pdf")).isPresent();
+    assertThat(retentionStatus("REGISTRATION_EVIDENCE", id)).isEqualTo("PENDING");
+  }
+
+  @Test
   void 자동_삭제_스위치가_꺼져_있으면_대상만_기록하고_지우지_않는다() {
     long id = registration(applicant(), 40, "reg/off.pdf");
 

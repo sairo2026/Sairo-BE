@@ -36,7 +36,14 @@ public class StoredFileRetentionRepository {
       """
       SELECT b.id AS target_id, b.office_id AS office_id,
              GREATEST(b.updated_at, COALESCE(b.executed_at, b.updated_at),
-                      COALESCE(b.cancelled_at, b.updated_at)) AS anchor
+                      COALESCE(b.cancelled_at, b.updated_at),
+                      COALESCE((SELECT max(GREATEST(s2.updated_at,
+                                                    COALESCE(s2.delivered_at, s2.updated_at),
+                                                    COALESCE(s2.cancelled_at, s2.updated_at),
+                                                    COALESCE(s2.rejected_at, s2.updated_at),
+                                                    COALESCE(s2.approved_at, s2.updated_at)))
+                                FROM import_support_request s2
+                                WHERE s2.import_batch_id = b.id), b.updated_at)) AS anchor
       FROM import_batch b
       WHERE b.status <> 'EXECUTING'
         AND b.created_at >= (SELECT protect_before FROM stored_file_retention_scope
@@ -96,8 +103,7 @@ public class StoredFileRetentionRepository {
                 + source
                 + ") src, legal_retention_rule lr WHERE lr.rule_code = :rule AND s.target_type ="
                 + " :type AND s.target_id = src.target_id AND s.status = 'PENDING' AND src.anchor IS"
-                + " NOT NULL AND (s.anchor_at <> src.anchor OR s.due_at <> src.anchor +"
-                + " make_interval(days => lr.retention_days))")
+                + " NOT NULL AND s.anchor_at <> src.anchor")
         .param("type", targetType)
         .param("rule", rule)
         .update();
@@ -117,10 +123,10 @@ public class StoredFileRetentionRepository {
     return jdbc.sql(
             "SELECT EXISTS (SELECT 1 FROM ("
                 + (registration ? REGISTRATION_SOURCE : IMPORT_SOURCE)
-                + ") src JOIN legal_retention_rule lr ON lr.rule_code = :rule WHERE src.target_id ="
-                + " :id AND src.anchor IS NOT NULL AND src.anchor + make_interval(days =>"
-                + " lr.retention_days) <= :now)")
-        .param("rule", registration ? REGISTRATION_RULE : IMPORT_RULE)
+                + ") src JOIN stored_file_retention s ON s.target_type = :type AND s.target_id ="
+                + " src.target_id WHERE src.target_id = :id AND src.anchor IS NOT NULL AND"
+                + " src.anchor = s.anchor_at AND s.due_at <= :now)")
+        .param("type", item.targetType())
         .param("id", item.targetId())
         .param("now", Timestamp.from(now))
         .query(Boolean.class)
