@@ -330,6 +330,15 @@ class GlobalExceptionHandlerTest {
     mockMvc
         .perform(get("/business").param("code", "SMS_UNAVAILABLE"))
         .andExpect(jsonPath("$.retryable").value(false));
+    mockMvc
+        .perform(get("/business").param("code", "IMPORT_QUOTA_EXCEEDED"))
+        .andExpect(jsonPath("$.retryable").value(false));
+    mockMvc
+        .perform(get("/business").param("code", "VISIT_REQUEST_QUOTA_EXCEEDED"))
+        .andExpect(jsonPath("$.retryable").value(false));
+    mockMvc
+        .perform(get("/business").param("code", "RATE_LIMITED"))
+        .andExpect(jsonPath("$.retryable").value(true));
   }
 
   @Test
