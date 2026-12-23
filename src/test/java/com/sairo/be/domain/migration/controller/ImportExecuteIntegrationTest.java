@@ -95,6 +95,15 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
 
     importRunTransactions.finish(stuck, oldGeneration);
     assertThat(batchStatus(stuck)).isEqualTo("FAILED");
+
+    var staleBatch =
+        org.mockito.Mockito.mock(com.sairo.be.domain.migration.entity.ImportBatch.class);
+    org.mockito.Mockito.when(staleBatch.getId()).thenReturn(stuck);
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> importRunTransactions.recordFailure(staleBatch, 1, "x", false, oldGeneration))
+        .isInstanceOf(
+            com.sairo.be.domain.migration.service.ImportRunTransactions.StaleExecutionException
+                .class);
   }
 
   @Test

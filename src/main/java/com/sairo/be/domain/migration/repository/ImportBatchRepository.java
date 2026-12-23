@@ -18,6 +18,9 @@ public interface ImportBatchRepository extends JpaRepository<ImportBatch, Long> 
   @Query("select b from ImportBatch b where b.id = :id and b.officeId = :officeId")
   Optional<ImportBatch> findForUpdate(@Param("id") Long id, @Param("officeId") Long officeId);
 
+  @Query("select b.updatedAt from ImportBatch b where b.id = :id")
+  java.time.Instant findUpdatedAtById(@Param("id") Long id);
+
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select b from ImportBatch b where b.id = :id")
   Optional<ImportBatch> findForUpdateById(@Param("id") Long id);

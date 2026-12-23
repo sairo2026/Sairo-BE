@@ -64,10 +64,21 @@ public class ImportRunService {
 
   public void run(
       long batchId, StaffPrincipal principal, boolean retryOnly, Long mappingVersionId) {
-    Instant generation = null;
+    run(batchId, principal, retryOnly, mappingVersionId, null);
+  }
+
+  public void run(
+      long batchId,
+      StaffPrincipal principal,
+      boolean retryOnly,
+      Long mappingVersionId,
+      Instant queuedGeneration) {
+    Instant generation = queuedGeneration;
     try {
       ImportBatch batch = batchRepository.findById(batchId).orElseThrow();
-      generation = batch.getUpdatedAt();
+      if (generation == null) {
+        generation = batch.getUpdatedAt();
+      }
       consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
       ImportLoadedData data =
           mappingVersionId == null
@@ -105,9 +116,12 @@ public class ImportRunService {
             row,
             normalizedRows.get(index),
             session,
-            recorded.contains(row.rowNumber()));
+            recorded.contains(row.rowNumber()),
+            generation);
       }
       transactions.finish(batchId, generation);
+    } catch (ImportRunTransactions.StaleExecutionException e) {
+      log.warn("데이터 이전 작업이 복구되었거나 다시 시작되어 중단합니다. batchId={}", batchId);
     } catch (RuntimeException e) {
       log.error(
           "데이터 이전 실행이 중단됐습니다. batchId={} failureType={} sqlState={}",
@@ -125,30 +139,45 @@ public class ImportRunService {
       ParsedRow row,
       NormalizedRow normalized,
       ImportDuplicateClassifier.Session session,
-      boolean resultRecorded) {
+      boolean resultRecorded,
+      Instant generation) {
     if (normalized.hasError()) {
       transactions.recordFailure(
-          batch, row.rowNumber(), truncate(normalized.errorSummary()), resultRecorded);
+          batch, row.rowNumber(), truncate(normalized.errorSummary()), resultRecorded, generation);
       return;
     }
     ImportDuplicateClassifier.Judgement judgement = session.judge(normalized);
     if (judgement.skipped()) {
       transactions.recordSkipped(
-          batch, row.rowNumber(), judgement.reason(), judgement.matchedEntityId(), resultRecorded);
+          batch,
+          row.rowNumber(),
+          judgement.reason(),
+          judgement.matchedEntityId(),
+          resultRecorded,
+          generation);
       return;
     }
     try {
       ImportRunTransactions.RowDisposition disposition =
           transactions.writeRow(
-              principal, batch, sourceSystem, normalized, row.rowNumber(), resultRecorded);
+              principal,
+              batch,
+              sourceSystem,
+              normalized,
+              row.rowNumber(),
+              resultRecorded,
+              generation);
       if (disposition == ImportRunTransactions.RowDisposition.CREATED) {
         session.markCreated(normalized);
       }
+    } catch (ImportRunTransactions.StaleExecutionException e) {
+      throw e;
     } catch (BusinessException e) {
       if (e.getErrorCode() == ErrorCode.SUBPROCESSING_CONSENT_REQUIRED) {
         throw e;
       }
-      transactions.recordFailure(batch, row.rowNumber(), truncate(describe(e)), resultRecorded);
+      transactions.recordFailure(
+          batch, row.rowNumber(), truncate(describe(e)), resultRecorded, generation);
     } catch (RuntimeException e) {
       log.warn(
           "데이터 이전 줄 처리에 실패했습니다. batchId={} row={} failureType={} sqlState={}",
@@ -157,7 +186,7 @@ public class ImportRunService {
           e.getClass().getSimpleName(),
           LogMasking.sqlState(e));
       transactions.recordFailure(
-          batch, row.rowNumber(), "SAVE_ERROR: 저장 중 오류가 발생했습니다.", resultRecorded);
+          batch, row.rowNumber(), "SAVE_ERROR: 저장 중 오류가 발생했습니다.", resultRecorded, generation);
     }
   }
 

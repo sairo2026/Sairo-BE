@@ -72,7 +72,9 @@ public class ImportRunTransactions {
       String sourceSystem,
       NormalizedRow normalized,
       int rowNumber,
-      boolean resultRecorded) {
+      boolean resultRecorded,
+      Instant generation) {
+    requireOwnedExecution(batch.getId(), generation);
     consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
     ImportTargetType type = batch.getTargetType();
     String sourceId = normalized.sourceId();
@@ -104,14 +106,17 @@ public class ImportRunTransactions {
       int rowNumber,
       ImportSkipReason reason,
       Long matchedEntityId,
-      boolean resultRecorded) {
+      boolean resultRecorded,
+      Instant generation) {
+    requireOwnedExecution(batch.getId(), generation);
     saveResult(
         batch, rowNumber, ImportRowOutcome.SKIPPED, null, reason, matchedEntityId, resultRecorded);
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void recordFailure(
-      ImportBatch batch, int rowNumber, String reason, boolean resultRecorded) {
+      ImportBatch batch, int rowNumber, String reason, boolean resultRecorded, Instant generation) {
+    requireOwnedExecution(batch.getId(), generation);
     saveResult(batch, rowNumber, ImportRowOutcome.FAILED, reason, null, null, resultRecorded);
   }
 
@@ -165,6 +170,18 @@ public class ImportRunTransactions {
         linkRepository.existsByBatchId(batchId));
     batchRepository.saveAndFlush(batch);
     return true;
+  }
+
+  public static class StaleExecutionException extends RuntimeException {
+    public StaleExecutionException() {
+      super("IMPORT_EXECUTION_NOT_OWNED");
+    }
+  }
+
+  private void requireOwnedExecution(long batchId, Instant generation) {
+    if (!ownsExecution(lock(batchId), generation)) {
+      throw new StaleExecutionException();
+    }
   }
 
   private boolean ownsExecution(ImportBatch batch, Instant generation) {

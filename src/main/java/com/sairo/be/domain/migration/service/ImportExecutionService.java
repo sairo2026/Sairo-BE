@@ -15,6 +15,7 @@ import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.AfterCommit;
+import java.time.Instant;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -67,7 +68,10 @@ public class ImportExecutionService {
     quotaService.requireAvailable(principal.officeId());
     batch.startExecution();
     ImportBatch saved = batchRepository.saveAndFlush(batch);
-    AfterCommit.run(() -> jobExecutor.submit(() -> runService.run(batchId, principal, false)));
+    Instant generation = batchRepository.findUpdatedAtById(batchId);
+    AfterCommit.run(
+        () ->
+            jobExecutor.submit(() -> runService.run(batchId, principal, false, null, generation)));
     return ImportBatchMapper.toExecute(saved);
   }
 
@@ -91,7 +95,9 @@ public class ImportExecutionService {
     }
     batch.startExecution();
     ImportBatch saved = batchRepository.saveAndFlush(batch);
-    AfterCommit.run(() -> jobExecutor.submit(() -> runService.run(batchId, principal, true)));
+    Instant generation = batchRepository.findUpdatedAtById(batchId);
+    AfterCommit.run(
+        () -> jobExecutor.submit(() -> runService.run(batchId, principal, true, null, generation)));
     return ImportBatchMapper.toExecute(saved);
   }
 }
