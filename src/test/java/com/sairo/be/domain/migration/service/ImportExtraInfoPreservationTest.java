@@ -1,0 +1,294 @@
+package com.sairo.be.domain.migration.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.sairo.be.domain.migration.entity.ImportMappingItem;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
+import com.sairo.be.domain.migration.service.parser.ParsedRow;
+import com.sairo.be.domain.migration.service.parser.ParsedSheet;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+class ImportExtraInfoPreservationTest {
+
+  private final ImportRowNormalizer normalizer = new ImportRowNormalizer();
+
+  private static Map<String, String> raw(String... pairs) {
+    Map<String, String> map = new LinkedHashMap<>();
+    for (int i = 0; i < pairs.length; i += 2) {
+      map.put(pairs[i], pairs[i + 1]);
+    }
+    return map;
+  }
+
+  private static ImportLoadedData loaded(
+      List<String> headers, List<String[]> items, List<List<String>> rows) {
+    List<ImportMappingItem> mappingItems = new ArrayList<>();
+    for (String[] item : items) {
+      mappingItems.add(ImportMappingItem.of(1L, item[0], item[1], null));
+    }
+    List<ParsedRow> parsed = new ArrayList<>();
+    for (int i = 0; i < rows.size(); i++) {
+      parsed.add(new ParsedRow(i + 2, rows.get(i)));
+    }
+    return new ImportLoadedData(
+        null,
+        null,
+        mappingItems,
+        new ParsedSheet("s", rows.size(), headers.size(), headers, parsed));
+  }
+
+  @Test
+  void 연결되지_않은_열은_원본_열_이름과_값으로_매물_메모에_보존한다() {
+    NormalizedRow row =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(ImportTargetFields.PROPERTY_NAME, "해든빌", ImportTargetFields.PROPERTY_MEMO, "기존 메모"),
+            Map.of(),
+            null,
+            List.of(
+                new ImportExtraValue("비고", "집주인과 협의 필요"),
+                new ImportExtraValue("급매", "예"),
+                new ImportExtraValue("주차", "2대 가능"),
+                new ImportExtraValue("수리 상태", "전체 리모델링")));
+
+    assertThat(row.hasError()).isFalse();
+    assertThat(row.values().get(ImportTargetFields.PROPERTY_MEMO))
+        .isEqualTo("기존 메모\n\n[이전 자료 원본 열]\n비고: 집주인과 협의 필요\n급매: 예\n주차: 2대 가능\n수리 상태: 전체 리모델링");
+  }
+
+  @Test
+  void 메모가_연결되지_않았거나_비어_있어도_보존_블록만_만든다() {
+    NormalizedRow unmapped =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            raw(ImportTargetFields.CUSTOMER_NAME, "홍길동"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("특이사항", "재방문 고객")));
+    NormalizedRow blank =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            raw(ImportTargetFields.CUSTOMER_NAME, "홍길동", ImportTargetFields.CUSTOMER_MEMO, "   "),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("특이사항", "재방문 고객")));
+
+    assertThat(unmapped.values().get(ImportTargetFields.CUSTOMER_MEMO))
+        .isEqualTo("[이전 자료 원본 열]\n특이사항: 재방문 고객");
+    assertThat(blank.values().get(ImportTargetFields.CUSTOMER_MEMO))
+        .isEqualTo("[이전 자료 원본 열]\n특이사항: 재방문 고객");
+  }
+
+  @Test
+  void 보존할_열이_없으면_메모는_그대로_둔다() {
+    NormalizedRow row =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            raw(ImportTargetFields.CUSTOMER_NAME, "홍길동", ImportTargetFields.CUSTOMER_MEMO, "기존"),
+            Map.of(),
+            null,
+            List.of());
+
+    assertThat(row.values().get(ImportTargetFields.CUSTOMER_MEMO)).isEqualTo("기존");
+  }
+
+  @Test
+  void 값_0과_아니오와_거래_종료는_빈_값이_아니므로_보존하고_줄바꿈은_들여쓴다() {
+    NormalizedRow row =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(ImportTargetFields.PROPERTY_NAME, "해든빌"),
+            Map.of(),
+            null,
+            List.of(
+                new ImportExtraValue("층수", "0"),
+                new ImportExtraValue("엘리베이터", "아니오"),
+                new ImportExtraValue("거래상태", "거래 종료"),
+                new ImportExtraValue("특이", "첫 줄\r\n둘째 줄")));
+
+    assertThat((String) row.values().get(ImportTargetFields.PROPERTY_MEMO))
+        .contains("층수: 0")
+        .contains("엘리베이터: 아니오")
+        .contains("거래상태: 거래 종료")
+        .contains("특이: 첫 줄\n  둘째 줄");
+  }
+
+  @Test
+  void 합친_메모가_길이를_넘으면_자르지_않고_오류로_막는다() {
+    String longValue = "가".repeat(9_990);
+    NormalizedRow row =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(ImportTargetFields.PROPERTY_NAME, "해든빌", ImportTargetFields.PROPERTY_MEMO, "기존 메모"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("비고", longValue)));
+
+    assertThat(row.hasError()).isTrue();
+    assertThat(row.warnings())
+        .anyMatch(
+            warning ->
+                warning.code().equals("EXTRA_INFO_TOO_LONG")
+                    && warning.field().equals(ImportTargetFields.PROPERTY_MEMO));
+    assertThat(row.values().get(ImportTargetFields.PROPERTY_MEMO)).isEqualTo("기존 메모");
+  }
+
+  @Test
+  void 보존하려는_열의_주민번호와_계좌번호는_오류로_막고_금액_열의_큰_숫자는_허용한다() {
+    NormalizedRow resident =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            raw(ImportTargetFields.CUSTOMER_NAME, "홍길동"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("비고", "900101-1234567")));
+    NormalizedRow account =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(ImportTargetFields.PROPERTY_NAME, "해든빌"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("입금 안내", "110-1234-567890")));
+    NormalizedRow amount =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(ImportTargetFields.PROPERTY_NAME, "해든빌"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("매매가", "1200000000")));
+
+    assertThat(resident.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
+    assertThat(account.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
+    assertThat(amount.hasError()).isFalse();
+    assertThat((String) amount.values().get(ImportTargetFields.PROPERTY_MEMO))
+        .contains("매매가: 1200000000");
+  }
+
+  @Test
+  void 저장_제한_정보로_보이는_열_제목과_HTML은_보존하지_않는다() {
+    NormalizedRow password =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            raw(ImportTargetFields.CUSTOMER_NAME, "홍길동"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("현관 비밀번호", "1234")));
+    NormalizedRow html =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            raw(ImportTargetFields.CUSTOMER_NAME, "홍길동"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("비고", "<script>x</script>")));
+
+    assertThat(password.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
+    assertThat(html.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_HTML"));
+  }
+
+  @Test
+  void 매물_메모와_설명에도_민감_번호_검사를_한다() {
+    NormalizedRow memo =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(
+                ImportTargetFields.PROPERTY_NAME,
+                "해든빌",
+                ImportTargetFields.PROPERTY_MEMO,
+                "입금 110-1234-567890"),
+            Map.of());
+    NormalizedRow description =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(
+                ImportTargetFields.PROPERTY_NAME,
+                "해든빌",
+                ImportTargetFields.PROPERTY_DESCRIPTION,
+                "900101-1234567"),
+            Map.of());
+
+    assertThat(memo.warnings()).anyMatch(w -> w.code().equals("SENSITIVE_DATA_DETECTED"));
+    assertThat(description.warnings()).anyMatch(w -> w.code().equals("SENSITIVE_DATA_DETECTED"));
+  }
+
+  @Test
+  void 값이_바뀌거나_버려지는_항목은_원본_값을_메모에_보존한다() {
+    NormalizedRow row =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(
+                ImportTargetFields.PROPERTY_NAME,
+                "해든빌",
+                ImportTargetFields.MOVE_IN_NEGOTIABLE,
+                "협의후결정",
+                ImportTargetFields.OCCUPANCY_STATUS,
+                "반전세 거주",
+                ImportTargetFields.EXCLUSIVE_AREA,
+                "84.1234"),
+            Map.of(
+                ImportTargetFields.MOVE_IN_NEGOTIABLE, "입주 협의",
+                ImportTargetFields.OCCUPANCY_STATUS, "점유",
+                ImportTargetFields.EXCLUSIVE_AREA, "전용"));
+
+    assertThat((String) row.values().get(ImportTargetFields.PROPERTY_MEMO))
+        .contains("입주 협의(원본값): 협의후결정")
+        .contains("점유(원본값): 반전세 거주")
+        .contains("전용(원본값): 84.1234");
+  }
+
+  @Test
+  void 여러_열을_메모_항목에_연결하면_열_이름과_함께_모두_합친다() {
+    ImportLoadedData data =
+        loaded(
+            List.of("이름", "비고1", "비고2", "급매", "주차"),
+            List.of(
+                new String[] {"이름", ImportTargetFields.CUSTOMER_NAME},
+                new String[] {"비고1", ImportTargetFields.CUSTOMER_MEMO},
+                new String[] {"비고2", ImportTargetFields.CUSTOMER_MEMO},
+                new String[] {"급매", ImportTargetFields.EXTRA_INFO},
+                new String[] {"주차", ImportTargetFields.EXCLUDED_PREFIX + "NOT_NEEDED"}),
+            List.of(List.of("홍길동", "첫 메모", "둘째 메모", "예", "2대"), List.of("김철수", "", "", "", "")));
+
+    Map<String, String> first = data.rawByField(data.sheet().rows().get(0));
+    Map<String, String> second = data.rawByField(data.sheet().rows().get(1));
+
+    assertThat(first.get(ImportTargetFields.CUSTOMER_MEMO)).isEqualTo("비고1: 첫 메모\n비고2: 둘째 메모");
+    assertThat(second.get(ImportTargetFields.CUSTOMER_MEMO)).isNull();
+    assertThat(data.extras(data.sheet().rows().get(0)))
+        .containsExactly(new ImportExtraValue("급매", "예"));
+    assertThat(data.extras(data.sheet().rows().get(1))).isEmpty();
+    assertThat(data.excludedColumns())
+        .containsExactly(new ImportLoadedData.ExcludedColumn("주차", "NOT_NEEDED"));
+    assertThat(data.columnByField())
+        .containsEntry(ImportTargetFields.CUSTOMER_MEMO, "비고1")
+        .doesNotContainKey(ImportTargetFields.EXTRA_INFO);
+  }
+
+  @Test
+  void 단일_열_연결은_원본_값을_그대로_넘긴다() {
+    ImportLoadedData data =
+        loaded(
+            List.of("이름", "메모"),
+            List.of(
+                new String[] {"이름", ImportTargetFields.CUSTOMER_NAME},
+                new String[] {"메모", ImportTargetFields.CUSTOMER_MEMO}),
+            List.of(List.of("홍길동", "그대로 둘 메모")));
+
+    assertThat(data.rawByField(data.sheet().rows().get(0)))
+        .containsEntry(ImportTargetFields.CUSTOMER_MEMO, "그대로 둘 메모");
+  }
+
+  @Test
+  void 열_제목_규칙은_저장_제한_열과_금액_열을_가려낸다() {
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("주민등록번호")).isTrue();
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("카드번호")).isTrue();
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("입금 계좌")).isTrue();
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("Password")).isTrue();
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("비고")).isFalse();
+    assertThat(ImportSensitiveColumns.isAmountLike("보증금")).isTrue();
+    assertThat(ImportSensitiveColumns.isAmountLike("메모")).isFalse();
+  }
+}

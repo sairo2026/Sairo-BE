@@ -1,0 +1,145 @@
+package com.sairo.be.domain.migration.service;
+
+import com.sairo.be.domain.migration.dto.response.ImportPreservationResponse;
+import com.sairo.be.domain.migration.entity.ImportBatch;
+import com.sairo.be.domain.migration.entity.ImportBatchStatus;
+import com.sairo.be.domain.migration.entity.ImportMappingItem;
+import com.sairo.be.domain.migration.entity.ImportRowOutcome;
+import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
+import com.sairo.be.domain.migration.service.parser.ParsedRow;
+import com.sairo.be.domain.migration.service.parser.ParsedSheet;
+import com.sairo.be.global.security.StaffPrincipal;
+import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.List;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Profile("!migrate")
+@Service
+public class ImportPreservationService {
+
+  private final ImportGuard guard;
+  private final ImportFileReader fileReader;
+  private final ImportRowResultRepository rowResultRepository;
+
+  public ImportPreservationService(
+      ImportGuard guard,
+      ImportFileReader fileReader,
+      ImportRowResultRepository rowResultRepository) {
+    this.guard = guard;
+    this.fileReader = fileReader;
+    this.rowResultRepository = rowResultRepository;
+  }
+
+  @Transactional(readOnly = true)
+  public ImportPreservationResponse report(StaffPrincipal principal, Long batchId) {
+    ImportBatch batch = guard.find(principal.officeId(), batchId);
+    ImportLoadedData data = fileReader.loadWithLatestMapping(batch);
+    ParsedSheet sheet = data.sheet();
+    boolean executed =
+        batch.getStatus() == ImportBatchStatus.COMPLETED
+            || batch.getStatus() == ImportBatchStatus.FAILED;
+    BitSet succeeded = new BitSet();
+    long succeededCount = 0;
+    long failedCount = 0;
+    long skippedCount = 0;
+    if (executed) {
+      for (Integer number :
+          rowResultRepository.findRowNumbersByResult(batchId, ImportRowOutcome.SUCCEEDED)) {
+        succeeded.set(number);
+      }
+      succeededCount = succeeded.cardinality();
+      failedCount = rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED);
+      skippedCount = rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED);
+    }
+    long total = sheet.rows().size();
+    long unprocessed =
+        executed ? Math.max(0, total - succeededCount - failedCount - skippedCount) : 0;
+    List<ImportPreservationResponse.Column> columns = new ArrayList<>();
+    boolean excludedHasData = false;
+    for (int index = 0; index < sheet.headers().size(); index++) {
+      String header = sheet.headers().get(index);
+      ImportMappingItem item = find(data, header);
+      String target = item == null ? null : item.getTargetField();
+      String disposition;
+      String excludedReason = null;
+      String targetField = null;
+      if (target == null || ImportTargetFields.isExtraInfo(target)) {
+        disposition = target == null ? "EXCLUDED" : "EXTRA_INFO";
+        if (target == null) {
+          excludedReason = ImportTargetFields.EXCLUDE_NOT_NEEDED;
+        }
+      } else if (ImportTargetFields.isExcluded(target)) {
+        disposition = "EXCLUDED";
+        excludedReason = ImportTargetFields.excludedReason(target);
+      } else {
+        disposition = "MAPPED";
+        targetField = target;
+      }
+      long nonEmpty = 0;
+      long preserved = 0;
+      for (ParsedRow row : sheet.rows()) {
+        String value = row.cell(index);
+        if (value == null || value.strip().isEmpty()) {
+          continue;
+        }
+        nonEmpty++;
+        if (!"EXCLUDED".equals(disposition) && succeeded.get(row.rowNumber())) {
+          preserved++;
+        }
+      }
+      if ("EXCLUDED".equals(disposition) && nonEmpty > 0) {
+        excludedHasData = true;
+      }
+      columns.add(
+          new ImportPreservationResponse.Column(
+              header,
+              disposition,
+              targetField,
+              excludedReason,
+              nonEmpty,
+              executed ? preserved : null,
+              executed ? nonEmpty - preserved : null));
+    }
+    return new ImportPreservationResponse(
+        executed,
+        completeness(executed, failedCount, unprocessed, excludedHasData, skippedCount),
+        total,
+        succeededCount,
+        failedCount,
+        skippedCount,
+        unprocessed,
+        columns);
+  }
+
+  private static String completeness(
+      boolean executed, long failed, long unprocessed, boolean excludedHasData, long skipped) {
+    if (!executed) {
+      return "NOT_EXECUTED";
+    }
+    if (failed > 0) {
+      return "INCOMPLETE_FAILED_ROWS";
+    }
+    if (unprocessed > 0) {
+      return "INCOMPLETE_UNPROCESSED";
+    }
+    if (excludedHasData) {
+      return "COMPLETE_WITH_EXCLUDED_COLUMNS";
+    }
+    if (skipped > 0) {
+      return "COMPLETE_WITH_SKIPPED_DUPLICATES";
+    }
+    return "COMPLETE";
+  }
+
+  private static ImportMappingItem find(ImportLoadedData data, String header) {
+    for (ImportMappingItem item : data.items()) {
+      if (item.getSourceColumn().equals(header)) {
+        return item;
+      }
+    }
+    return null;
+  }
+}

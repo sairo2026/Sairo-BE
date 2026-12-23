@@ -100,7 +100,8 @@ public class ImportRunService {
                 batch.getTargetType(),
                 raw,
                 columnByField,
-                ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber())));
+                ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber()),
+                data.extras(row)));
       }
       ImportDuplicateClassifier.Session session =
           classifier.open(batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);

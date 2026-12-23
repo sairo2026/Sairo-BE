@@ -32,6 +32,15 @@ public final class ImportFailureDescriber {
           Map.entry("INVALID_NUMBER", "숫자만 입력해 주세요. 단위는 평, ㎡, 만원, 원만 붙일 수 있습니다."),
           Map.entry("OUT_OF_RANGE", "허용 범위 안의 값으로 고쳐 주세요."),
           Map.entry("MOVE_IN_CONFLICT", "입주일 협의 가능 여부를 아니오로 바꾸거나 입주 가능일을 비워 주세요."),
+          Map.entry(
+              "EXTRA_INFO_TOO_LONG",
+              "같은 줄을 고치려면 원본 파일의 해당 칸을 고쳐 다시 올리거나(실패한 줄만 내려받아 고칠 수 있습니다), 필요 없는 열이면 이전 설정에서 '제외'로 바꿔 주세요."),
+          Map.entry(
+              "EXTRA_INFO_SENSITIVE",
+              "같은 줄을 고치려면 원본 파일의 해당 칸을 고쳐 다시 올리거나(실패한 줄만 내려받아 고칠 수 있습니다), 필요 없는 열이면 이전 설정에서 '제외'로 바꿔 주세요."),
+          Map.entry(
+              "EXTRA_INFO_HTML",
+              "같은 줄을 고치려면 원본 파일의 해당 칸을 고쳐 다시 올리거나(실패한 줄만 내려받아 고칠 수 있습니다), 필요 없는 열이면 이전 설정에서 '제외'로 바꿔 주세요."),
           Map.entry("SAVE_ERROR", "잠시 뒤 실패한 줄만 다시 처리해 주세요. 계속 실패하면 문의해 주세요."));
 
   private ImportFailureDescriber() {}

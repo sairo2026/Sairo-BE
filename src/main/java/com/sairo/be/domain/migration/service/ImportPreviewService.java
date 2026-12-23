@@ -294,7 +294,8 @@ public class ImportPreviewService {
               type,
               data.rawByField(row),
               columnByField,
-              ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber())));
+              ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber()),
+              data.extras(row)));
     }
     boolean scanOffice =
         type == ImportTargetType.CUSTOMER
