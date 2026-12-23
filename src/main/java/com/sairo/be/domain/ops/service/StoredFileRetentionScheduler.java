@@ -18,9 +18,7 @@ public class StoredFileRetentionScheduler {
     this.service = service;
   }
 
-  @Scheduled(
-      initialDelayString = "PT3M",
-      fixedDelayString = "${sairo.file-retention.sweep-delay:PT10M}")
+  @Scheduled(initialDelayString = "PT3M", fixedDelayString = "PT10M")
   @SchedulerLock(
       name = "stored-file-retention-sweep",
       lockAtMostFor = "PT30M",

@@ -631,6 +631,10 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/ops/visit-review-disputes", Set.of("200")),
           Map.entry("POST /api/ops/visit-review-disputes/{disputeId}/decision", Set.of("200")),
           Map.entry("POST /api/ops/visit-reviews/{reviewId}/remove", Set.of("200")),
+          Map.entry("GET /api/ops/file-retention/summary", Set.of("200")),
+          Map.entry("GET /api/ops/file-retention", Set.of("200")),
+          Map.entry("POST /api/ops/file-retention/{id}/hold", Set.of("200")),
+          Map.entry("POST /api/ops/file-retention/{id}/release", Set.of("200")),
           Map.entry(
               "POST /api/properties/{propertyId}/access-approvals/{approvalId}/apply-grants",
               Set.of("201")),
