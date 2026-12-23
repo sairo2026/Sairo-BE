@@ -41,7 +41,7 @@ public class OfficeController {
     this.officeInfoService = officeInfoService;
   }
 
-  @Operation(summary = "사무소 기본정보 조회", description = "중개보조원에게는 대표 연락처를 주지 않는다.")
+  @Operation(summary = "사무소 기본정보 조회", description = "중개보조원에게는 대표 연락처와 개설등록번호·사업자등록번호를 주지 않는다.")
   @GetMapping("/offices/current")
   @RequiresAccess(AccessPermission.STAFF)
   public OfficeDetailResponse current(@AuthenticationPrincipal StaffPrincipal principal) {

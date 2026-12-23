@@ -663,6 +663,44 @@ class CustomerVisitPortalIntegrationTest extends VisitIntegrationTestBase {
   }
 
   @Test
+  void sendAndVerifyFailuresTellTheClientTheResendWindowRemainingAttemptsAndReason()
+      throws Exception {
+    Fixture fixture = fixture();
+    mockMvc
+        .perform(jsonPostAs(portal(fixture.token()) + "/otp", "{}", null))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.expiresInSeconds").value(300))
+        .andExpect(jsonPath("$.resendAvailableInSeconds").value(60))
+        .andExpect(jsonPath("$.remainingSendsThisHour").value(3));
+    String code = lastCode();
+    String wrong = code.equals("000000") ? "111111" : "000000";
+    for (int attempt = 1; attempt <= 4; attempt++) {
+      mockMvc
+          .perform(
+              jsonPostAs(portal(fixture.token()) + "/verify", "{\"code\":\"" + wrong + "\"}", null))
+          .andExpect(status().is(422))
+          .andExpect(jsonPath("$.code").value("TOKEN_INVALID"))
+          .andExpect(jsonPath("$.reason").value("MISMATCH"))
+          .andExpect(jsonPath("$.remainingAttempts").value(5 - attempt));
+    }
+    mockMvc
+        .perform(
+            jsonPostAs(portal(fixture.token()) + "/verify", "{\"code\":\"" + wrong + "\"}", null))
+        .andExpect(status().is(422))
+        .andExpect(jsonPath("$.reason").value("ATTEMPTS_EXCEEDED"))
+        .andExpect(jsonPath("$.remainingAttempts").value(0));
+    mockMvc
+        .perform(
+            jsonPostAs(portal(fixture.token()) + "/verify", "{\"code\":\"" + code + "\"}", null))
+        .andExpect(status().is(422))
+        .andExpect(jsonPath("$.reason").value("CODE_NOT_ACTIVE"));
+    mockMvc
+        .perform(jsonPostAs(portal(fixture.token()) + "/verify", "{\"code\":\"12\"}", null))
+        .andExpect(status().is(422))
+        .andExpect(jsonPath("$.reason").value("MALFORMED"));
+  }
+
+  @Test
   void codeSentToAnOldEmailCannotVerifyAfterTheAddressChanges() throws Exception {
     Fixture fixture = fixture();
     mockMvc

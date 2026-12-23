@@ -14,6 +14,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -55,8 +56,14 @@ public class ContractPaymentService {
   private final ContractPaymentRepository payments;
   private final ContractSupport support;
 
+  private final IdempotentRequests idempotentRequests;
+
   public ContractPaymentService(
-      ContractRepository contracts, ContractPaymentRepository payments, ContractSupport support) {
+      ContractRepository contracts,
+      ContractPaymentRepository payments,
+      ContractSupport support,
+      IdempotentRequests idempotentRequests) {
+    this.idempotentRequests = idempotentRequests;
     this.contracts = contracts;
     this.payments = payments;
     this.support = support;
@@ -64,6 +71,23 @@ public class ContractPaymentService {
 
   @Transactional
   public ContractPaymentScheduleResponse createSchedule(
+      StaffPrincipal principal, Long contractId, JsonNode body, String idempotencyKey) {
+    return idempotentRequests.execute(
+        principal,
+        "POST /api/contracts/" + contractId + "/payment-schedules",
+        idempotencyKey,
+        body,
+        ContractPaymentScheduleResponse.class,
+        () -> createScheduleOnce(principal, contractId, body));
+  }
+
+  @Transactional
+  public ContractPaymentScheduleResponse createSchedule(
+      StaffPrincipal principal, Long contractId, JsonNode body) {
+    return createScheduleOnce(principal, contractId, body);
+  }
+
+  private ContractPaymentScheduleResponse createScheduleOnce(
       StaffPrincipal principal, Long contractId, JsonNode body) {
     Instant now = support.now();
     ContractRow row = support.lock(principal.officeId(), contractId);
@@ -108,6 +132,23 @@ public class ContractPaymentService {
   /** 실지급 기록이다. 확인자와 확인 시각은 요청자와 현재 시각이다. 정정은 같은 예정의 대체되지 않은 거래를 대체한다. */
   @Transactional
   public ContractPaymentScheduleResponse.PaymentResult pay(
+      StaffPrincipal principal, Long scheduleId, JsonNode body, String idempotencyKey) {
+    return idempotentRequests.execute(
+        principal,
+        "POST /api/payment-schedules/" + scheduleId + "/transactions",
+        idempotencyKey,
+        body,
+        ContractPaymentScheduleResponse.PaymentResult.class,
+        () -> payOnce(principal, scheduleId, body));
+  }
+
+  @Transactional
+  public ContractPaymentScheduleResponse.PaymentResult pay(
+      StaffPrincipal principal, Long scheduleId, JsonNode body) {
+    return payOnce(principal, scheduleId, body);
+  }
+
+  private ContractPaymentScheduleResponse.PaymentResult payOnce(
       StaffPrincipal principal, Long scheduleId, JsonNode body) {
     Instant now = support.now();
     Long contractId =

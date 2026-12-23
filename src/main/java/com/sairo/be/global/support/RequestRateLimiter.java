@@ -53,13 +53,18 @@ public class RequestRateLimiter {
 
   /** 한도를 넘은 요청은 429로 막는다. 막힌 요청의 증가분은 되돌려 카운터가 한도에 머문다. */
   public void hit(RateLimitRule rule, String identifier) {
-    independent.run(
+    hitAndCount(rule, identifier);
+  }
+
+  public Result hitAndCount(RateLimitRule rule, String identifier) {
+    return independent.call(
         jdbcClient -> {
           Result result = increment(jdbcClient, rule, identifier);
           if (result.count() > rule.limit()) {
             SecurityEventLog.of(SecurityEventLog.Type.RATE_LIMIT_BLOCKED).rule(rule.name()).log();
             throw BusinessException.rateLimited(result.retryAfterSeconds());
           }
+          return result;
         });
   }
 

@@ -64,6 +64,15 @@ public class BusinessException extends RuntimeException {
     return withDetails(ErrorCode.VISIT_REQUEST_QUOTA_EXCEEDED, details);
   }
 
+  public static BusinessException tokenInvalid(String reason, Integer remainingAttempts) {
+    Map<String, Object> details = new LinkedHashMap<>();
+    details.put("reason", reason);
+    if (remainingAttempts != null) {
+      details.put("remainingAttempts", remainingAttempts);
+    }
+    return withDetails(ErrorCode.TOKEN_INVALID, details);
+  }
+
   public static BusinessException versionConflict(long currentVersion) {
     return withDetails(ErrorCode.VERSION_CONFLICT, Map.of("currentVersion", currentVersion));
   }

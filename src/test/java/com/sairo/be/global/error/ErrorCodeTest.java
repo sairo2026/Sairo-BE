@@ -85,7 +85,7 @@ class ErrorCodeTest {
     assertThat(countOf(HttpStatus.TOO_MANY_REQUESTS)).isEqualTo(5);
     assertThat(countOf(HttpStatus.CONTENT_TOO_LARGE)).isEqualTo(1);
     assertThat(countOf(HttpStatus.GONE)).isEqualTo(1);
-    assertThat(countOf(HttpStatus.SERVICE_UNAVAILABLE)).isEqualTo(4);
+    assertThat(countOf(HttpStatus.SERVICE_UNAVAILABLE)).isEqualTo(5);
   }
 
   private long countOf(HttpStatus status) {

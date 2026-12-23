@@ -72,7 +72,9 @@ public class ImportRunTransactions {
       String sourceSystem,
       NormalizedRow normalized,
       int rowNumber,
-      boolean resultRecorded) {
+      boolean resultRecorded,
+      Instant generation) {
+    requireOwnedExecution(batch.getId(), generation);
     consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
     ImportTargetType type = batch.getTargetType();
     String sourceId = normalized.sourceId();
@@ -104,20 +106,26 @@ public class ImportRunTransactions {
       int rowNumber,
       ImportSkipReason reason,
       Long matchedEntityId,
-      boolean resultRecorded) {
+      boolean resultRecorded,
+      Instant generation) {
+    requireOwnedExecution(batch.getId(), generation);
     saveResult(
         batch, rowNumber, ImportRowOutcome.SKIPPED, null, reason, matchedEntityId, resultRecorded);
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void recordFailure(
-      ImportBatch batch, int rowNumber, String reason, boolean resultRecorded) {
+      ImportBatch batch, int rowNumber, String reason, boolean resultRecorded, Instant generation) {
+    requireOwnedExecution(batch.getId(), generation);
     saveResult(batch, rowNumber, ImportRowOutcome.FAILED, reason, null, null, resultRecorded);
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void finish(long batchId) {
+  public void finish(long batchId, Instant generation) {
     ImportBatch batch = lock(batchId);
+    if (!ownsExecution(batch, generation)) {
+      return;
+    }
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     batch.finishExecution(
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
@@ -129,8 +137,11 @@ public class ImportRunTransactions {
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void markFailed(long batchId) {
+  public void markFailed(long batchId, Instant generation) {
     ImportBatch batch = lock(batchId);
+    if (!ownsExecution(batch, generation)) {
+      return;
+    }
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     batch.failExecution(
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
@@ -139,6 +150,44 @@ public class ImportRunTransactions {
         now,
         linkRepository.existsByBatchId(batchId));
     batchRepository.saveAndFlush(batch);
+  }
+
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public boolean markFailedIfStale(long batchId, java.time.Duration staleAfter) {
+    ImportBatch batch = lock(batchId);
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    Instant since = now.minus(staleAfter);
+    if (batch.getStatus() != com.sairo.be.domain.migration.entity.ImportBatchStatus.EXECUTING
+        || !batch.getUpdatedAt().isBefore(since)
+        || rowResultRepository.existsUpdatedSince(batchId, since)) {
+      return false;
+    }
+    batch.failExecution(
+        (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
+        (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED),
+        (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED),
+        now,
+        linkRepository.existsByBatchId(batchId));
+    batchRepository.saveAndFlush(batch);
+    return true;
+  }
+
+  public static class StaleExecutionException extends RuntimeException {
+    public StaleExecutionException() {
+      super("IMPORT_EXECUTION_NOT_OWNED");
+    }
+  }
+
+  private void requireOwnedExecution(long batchId, Instant generation) {
+    if (!ownsExecution(lock(batchId), generation)) {
+      throw new StaleExecutionException();
+    }
+  }
+
+  private boolean ownsExecution(ImportBatch batch, Instant generation) {
+    return batch.getStatus() == com.sairo.be.domain.migration.entity.ImportBatchStatus.EXECUTING
+        && generation != null
+        && generation.equals(batch.getUpdatedAt());
   }
 
   private ImportBatch lock(long batchId) {

@@ -60,7 +60,8 @@ public class OfficeInfoService {
   @Transactional(readOnly = true)
   public OfficeDetailResponse current(StaffPrincipal principal) {
     Office office = requireOffice(principal.officeId());
-    return OfficeMapper.toDetail(office, principal.role() != StaffRole.DEPUTY);
+    boolean full = principal.role() != StaffRole.DEPUTY;
+    return OfficeMapper.toDetail(office, full, full);
   }
 
   @Transactional
@@ -82,7 +83,7 @@ public class OfficeInfoService {
     } catch (OptimisticLockingFailureException e) {
       throw BusinessException.versionConflict(office.getVersion() + 1);
     }
-    return OfficeMapper.toDetail(office, true);
+    return OfficeMapper.toDetail(office, true, true);
   }
 
   @Transactional

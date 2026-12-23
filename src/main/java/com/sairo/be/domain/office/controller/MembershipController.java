@@ -64,7 +64,10 @@ public class MembershipController {
     this.adminService = adminService;
   }
 
-  @Operation(summary = "참여할 사무소 검색", description = "인증 완료된 사무소만 사업자등록번호 또는 사무소명과 지역으로 찾는다.")
+  @Operation(
+      summary = "참여할 사무소 검색",
+      description =
+          "인증 완료된 사무소만 사업자등록번호 또는 사무소명과 지역으로 찾는다. 응답의 개설등록번호는 법정 등록부에 공개되는 사무소 식별 정보라 모든 인증 사용자에게 보이고, 사업자등록번호는 응답에 없다. 직원에게 개설등록번호·사업자등록번호를 가리는 것은 사무소 정보 조회(GET /api/offices/current)에 한정한다.")
   @GetMapping("/offices/search")
   @RequiresAccess(AccessPermission.AUTHENTICATED)
   public PageResponse<OfficeSearchItemResponse> search(
