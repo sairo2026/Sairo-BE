@@ -77,7 +77,8 @@ public class ImportBatchJdbcRepository {
     if (markMapping
         && jdbcClient
                 .sql(
-                    "UPDATE import_batch b SET status = 'PREVIEW' WHERE b.status = 'MAPPING' AND "
+                    "UPDATE import_batch b SET status = 'PREVIEW', updated_at = now() WHERE b.status ="
+                        + " 'MAPPING' AND "
                         + CURRENT_MAPPING)
                 .params(params)
                 .update()
@@ -86,13 +87,12 @@ public class ImportBatchJdbcRepository {
     }
     // 같은 미리보기를 먼저 완료한 요청이 상태를 바꿨을 수 있다.
     return jdbcClient
-        .sql(
-            "SELECT EXISTS (SELECT 1 FROM import_batch b WHERE b.status = 'PREVIEW' AND "
-                + CURRENT_MAPPING
-                + ")")
-        .params(params)
-        .query(Boolean.class)
-        .single();
+            .sql(
+                "UPDATE import_batch b SET updated_at = now() WHERE b.status = 'PREVIEW' AND "
+                    + CURRENT_MAPPING)
+            .params(params)
+            .update()
+        == 1;
   }
 
   public void markCancelled(
