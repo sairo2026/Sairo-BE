@@ -57,7 +57,12 @@ import tools.jackson.databind.JsonNode;
 @Service
 public class CustomerVisitPortalService {
 
-  public record SendResult(boolean accepted, String maskedEmail, int expiresInSeconds) {}
+  public record SendResult(
+      boolean accepted,
+      String maskedEmail,
+      int expiresInSeconds,
+      int resendAvailableInSeconds,
+      int remainingSendsThisHour) {}
 
   public record PortalItem(
       Long coordinationId,
@@ -208,7 +213,7 @@ public class CustomerVisitPortalService {
     rateLimiter.hit(SEND_IP, clientIp);
     String recipientKey = scope.officeId() + ":" + scope.customerId();
     rateLimiter.hit(SEND_INTERVAL, recipientKey);
-    rateLimiter.hit(SEND_LINK, recipientKey);
+    var linkHit = rateLimiter.hitAndCount(SEND_LINK, recipientKey);
     lockEmailConsent(scope);
     subprocessingGate.requireCustomerEmail(scope.officeId());
     guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
@@ -272,7 +277,13 @@ public class CustomerVisitPortalService {
                     : GuestEmailFeedbackStore.Outcome.ACCEPTED));
     int at = scope.email().indexOf('@');
     String masked = scope.email().substring(0, 1) + "***" + scope.email().substring(at);
-    return new SendResult(true, masked, (int) CODE_TTL.toSeconds());
+    int remaining = linkHit == null ? 0 : Math.max(0, SEND_LINK.limit() - linkHit.count());
+    return new SendResult(
+        true,
+        masked,
+        (int) CODE_TTL.toSeconds(),
+        (int) SEND_INTERVAL.window().toSeconds(),
+        remaining);
   }
 
   public void discardPendingCode(String linkToken) {
@@ -314,14 +325,14 @@ public class CustomerVisitPortalService {
     Scope scope = scope(linkToken, clientIp, true);
     if (scope.email() == null) throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     if (code == null || !CODE.matcher(code).matches()) {
-      throw new BusinessException(ErrorCode.TOKEN_INVALID);
+      throw BusinessException.tokenInvalid("MALFORMED", null);
     }
     rateLimiter.hit(VERIFY_IP, clientIp);
     lockEmailConsent(scope);
     String key = otpKey(linkToken);
     Map<Object, Object> state = redis.opsForHash().entries(key);
     if (state.isEmpty()) {
-      throw new BusinessException(ErrorCode.TOKEN_INVALID);
+      throw BusinessException.tokenInvalid("CODE_NOT_ACTIVE", null);
     }
     try {
       subprocessingGate.requireCustomerEmail(scope.officeId());
@@ -333,7 +344,7 @@ public class CustomerVisitPortalService {
     if (!HmacSupport.constantTimeEquals(
         emailHash(scope.email()), (String) state.get("emailHash"))) {
       redis.delete(key);
-      throw new BusinessException(ErrorCode.TOKEN_INVALID);
+      throw BusinessException.tokenInvalid("CODE_NOT_ACTIVE", null);
     }
     Instant issued = Instant.ofEpochSecond(Long.parseLong((String) state.get("issuedAt")));
     if (!issued.plus(CODE_TTL).isAfter(clock.instant())) {
@@ -343,17 +354,20 @@ public class CustomerVisitPortalService {
     Long attempts = redis.opsForHash().increment(key, "attempts", 1);
     if (attempts == null || attempts > MAX_ATTEMPTS) {
       redis.delete(key);
-      throw new BusinessException(ErrorCode.TOKEN_INVALID);
+      throw BusinessException.tokenInvalid("ATTEMPTS_EXCEEDED", 0);
     }
     if (!HmacSupport.constantTimeEquals(
         codeHash(linkToken, code), (String) state.get("codeHash"))) {
-      if (attempts >= MAX_ATTEMPTS) redis.delete(key);
-      throw new BusinessException(ErrorCode.TOKEN_INVALID);
+      if (attempts >= MAX_ATTEMPTS) {
+        redis.delete(key);
+        throw BusinessException.tokenInvalid("ATTEMPTS_EXCEEDED", 0);
+      }
+      throw BusinessException.tokenInvalid("MISMATCH", (int) (MAX_ATTEMPTS - attempts));
     }
     String sessionValue =
         sessionValue(scope.officeId(), scope.customerId(), emailHash(scope.email()));
     if (!Boolean.TRUE.equals(redis.delete(key))) {
-      throw new BusinessException(ErrorCode.TOKEN_INVALID);
+      throw BusinessException.tokenInvalid("CODE_NOT_ACTIVE", null);
     }
     String sessionToken = tokens.randomToken();
     redis.opsForValue().set(sessionKey(sessionToken), sessionValue, SESSION_TTL);
