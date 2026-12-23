@@ -84,7 +84,7 @@ public class StoredFileRetentionService {
     for (Long id : ids) {
       Outcome outcome;
       try {
-        outcome = transaction.execute(status -> process(id, now));
+        outcome = process(id, now);
       } catch (RuntimeException e) {
         log.error(
             "{}_RECORD_FAILED retentionId={} reason={}",
