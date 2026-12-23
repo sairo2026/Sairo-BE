@@ -34,6 +34,9 @@ public class ImportRowNormalizer {
       "앞자리 0이 빠진 휴대전화 번호로 보입니다. 원본과 대조해 전화번호가 맞으면 앞에 0이 있는 올바른 번호로 고쳐 주세요."
           + " 원본 파일에서 앞의 0만 사라진 것이라면 전화번호 열을 텍스트 서식으로 바꿔 다시 올려도 됩니다."
           + " 전화번호가 아니면 열 선택을 확인해 주세요.";
+  private static final String SENSITIVE_MESSAGE =
+      "주민등록번호·카드번호 같은 민감 번호가 감지됐습니다. 이런 번호는 사이로에 올리지 마세요."
+          + " 해당 칸의 숫자를 지우고 다시 올려 주세요. 이 줄을 고치기 전에는 이전되지 않습니다.";
   private static final String LEADING_ZERO_OR_SENSITIVE_MESSAGE =
       "앞자리 0이 빠진 휴대전화 번호로 보이지만 주민등록번호·카드번호 같은 민감 번호일 수도 있습니다."
           + " 원본과 대조해 전화번호가 맞으면 앞에 0이 있는 올바른 번호로 고치고,"
@@ -189,7 +192,7 @@ public class ImportRowNormalizer {
       }
     }
     if (SENSITIVE_CHECKED.contains(field) && SensitiveDataDetector.detect(raw)) {
-      warnings.add(error("SENSITIVE_DATA_DETECTED", field, "민감 번호가 감지됐습니다."));
+      warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
       return raw;
     }
     if (ImportTargetFields.CUSTOMER_PHONE.equals(field)
