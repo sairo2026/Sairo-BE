@@ -116,8 +116,11 @@ public class ImportRunTransactions {
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void finish(long batchId) {
+  public void finish(long batchId, Instant generation) {
     ImportBatch batch = lock(batchId);
+    if (!ownsExecution(batch, generation)) {
+      return;
+    }
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     batch.finishExecution(
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
@@ -129,8 +132,11 @@ public class ImportRunTransactions {
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void markFailed(long batchId) {
+  public void markFailed(long batchId, Instant generation) {
     ImportBatch batch = lock(batchId);
+    if (!ownsExecution(batch, generation)) {
+      return;
+    }
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     batch.failExecution(
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
@@ -159,6 +165,12 @@ public class ImportRunTransactions {
         linkRepository.existsByBatchId(batchId));
     batchRepository.saveAndFlush(batch);
     return true;
+  }
+
+  private boolean ownsExecution(ImportBatch batch, Instant generation) {
+    return batch.getStatus() == com.sairo.be.domain.migration.entity.ImportBatchStatus.EXECUTING
+        && generation != null
+        && generation.equals(batch.getUpdatedAt());
   }
 
   private ImportBatch lock(long batchId) {

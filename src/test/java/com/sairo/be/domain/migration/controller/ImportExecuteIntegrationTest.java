@@ -76,6 +76,12 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
         progressing);
     jdbcTemplate.update("UPDATE import_batch SET status = 'EXECUTING' WHERE id = ?", fresh);
 
+    java.time.Instant oldGeneration =
+        jdbcTemplate
+            .queryForObject(
+                "SELECT updated_at FROM import_batch WHERE id = ?", java.sql.Timestamp.class, stuck)
+            .toInstant();
+
     int recovered =
         new com.sairo.be.domain.migration.service.ImportStuckBatchRecovery(
                 org.springframework.jdbc.core.simple.JdbcClient.create(jdbcTemplate),
@@ -86,6 +92,9 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
     assertThat(batchStatus(stuck)).isEqualTo("FAILED");
     assertThat(batchStatus(fresh)).isEqualTo("EXECUTING");
     assertThat(batchStatus(progressing)).isEqualTo("EXECUTING");
+
+    importRunTransactions.finish(stuck, oldGeneration);
+    assertThat(batchStatus(stuck)).isEqualTo("FAILED");
   }
 
   @Test

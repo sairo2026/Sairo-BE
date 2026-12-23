@@ -12,6 +12,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.LogMasking;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -63,8 +64,10 @@ public class ImportRunService {
 
   public void run(
       long batchId, StaffPrincipal principal, boolean retryOnly, Long mappingVersionId) {
+    Instant generation = null;
     try {
       ImportBatch batch = batchRepository.findById(batchId).orElseThrow();
+      generation = batch.getUpdatedAt();
       consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
       ImportLoadedData data =
           mappingVersionId == null
@@ -104,14 +107,14 @@ public class ImportRunService {
             session,
             recorded.contains(row.rowNumber()));
       }
-      transactions.finish(batchId);
+      transactions.finish(batchId, generation);
     } catch (RuntimeException e) {
       log.error(
           "데이터 이전 실행이 중단됐습니다. batchId={} failureType={} sqlState={}",
           batchId,
           e.getClass().getSimpleName(),
           LogMasking.sqlState(e));
-      transactions.markFailed(batchId);
+      transactions.markFailed(batchId, generation);
     }
   }
 
