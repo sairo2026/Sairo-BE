@@ -155,6 +155,9 @@ public class OpsDeletionQueueService {
     if ((!pending(row) && !legacy) || hasPendingHold(row, now)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    if (holds.fileDeletionInFlight(officeScope(row))) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
     if (legacy && holdExpiresAt.isBefore(row.holdExpiresAt())) {
       throw OpsQueryParams.invalid(
           "holdExpiresAt", FieldErrorCode.OUT_OF_RANGE, "기존 보류 만료 시각보다 앞설 수 없습니다.");

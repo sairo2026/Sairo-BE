@@ -432,7 +432,10 @@ public class StoredFileRetentionRepository {
                 "UPDATE stored_file_retention SET hold_until = :until, hold_reason = :reason,"
                     + " hold_operator_id = :operator, updated_at = :now WHERE id = :id AND status ="
                     + " 'PENDING' AND (claimed_at IS NULL OR claimed_at < clock_timestamp() -"
-                    + " interval '30 minutes')")
+                    + " interval '30 minutes') AND ((target_type = 'IMPORT_SOURCE_FILE' AND EXISTS"
+                    + " (SELECT 1 FROM import_batch b WHERE b.id = target_id)) OR (target_type ="
+                    + " 'REGISTRATION_EVIDENCE' AND EXISTS (SELECT 1 FROM office_registration r"
+                    + " WHERE r.id = target_id)))")
             .param("until", Timestamp.from(until))
             .param("reason", reason)
             .param("operator", operatorId)
