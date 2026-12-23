@@ -23,16 +23,38 @@ class RequestLatencyMetricsTest {
   }
 
   @Test
-  void 시작_워밍업_요청은_지연_집계에서_제외한다() {
+  void 서버가_발급한_표지가_있는_워밍업_요청만_지연_집계에서_제외한다() {
     RequestLatencyFilter filter = new RequestLatencyFilter(new SimpleMeterRegistry());
     org.springframework.mock.web.MockHttpServletRequest warmup =
         new org.springframework.mock.web.MockHttpServletRequest("GET", "/api/customers");
-    warmup.addHeader(ClientBuildMetricsFilter.HEADER, ClientBuildMetricsFilter.WARMUP_LABEL);
+    warmup.addHeader(WarmupRequestToken.HEADER, WarmupRequestToken.value());
+    org.springframework.mock.web.MockHttpServletRequest forged =
+        new org.springframework.mock.web.MockHttpServletRequest("GET", "/api/customers");
+    forged.addHeader(ClientBuildMetricsFilter.HEADER, ClientBuildMetricsFilter.WARMUP_LABEL);
+    forged.addHeader(WarmupRequestToken.HEADER, "warmup");
     org.springframework.mock.web.MockHttpServletRequest real =
         new org.springframework.mock.web.MockHttpServletRequest("GET", "/api/customers");
 
     assertThat(filter.shouldNotFilter(warmup)).isTrue();
+    assertThat(filter.shouldNotFilter(forged)).isFalse();
     assertThat(filter.shouldNotFilter(real)).isFalse();
+  }
+
+  @Test
+  void 위조한_표지가_있는_요청도_지연_표본으로_기록된다() throws Exception {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    RequestLatencyFilter filter = new RequestLatencyFilter(registry);
+    org.springframework.mock.web.MockHttpServletRequest forged =
+        new org.springframework.mock.web.MockHttpServletRequest("GET", "/api/customers");
+    forged.addHeader(ClientBuildMetricsFilter.HEADER, ClientBuildMetricsFilter.WARMUP_LABEL);
+    forged.addHeader(WarmupRequestToken.HEADER, "warmup");
+
+    filter.doFilter(
+        forged,
+        new org.springframework.mock.web.MockHttpServletResponse(),
+        new org.springframework.mock.web.MockFilterChain());
+
+    assertThat(registry.get("sairo_request_latency").timer().count()).isEqualTo(1);
   }
 
   @Test
