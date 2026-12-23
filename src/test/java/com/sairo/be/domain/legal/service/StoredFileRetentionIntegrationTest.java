@@ -297,7 +297,7 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
     service(false).sweep();
     long retentionId = retentionId("REGISTRATION_EVIDENCE", id);
     jdbcTemplate.update(
-        "UPDATE stored_file_retention SET last_attempt_at = now() WHERE id = ?", retentionId);
+        "UPDATE stored_file_retention SET claimed_at = now() WHERE id = ?", retentionId);
 
     assertThat(
             repository.hold(

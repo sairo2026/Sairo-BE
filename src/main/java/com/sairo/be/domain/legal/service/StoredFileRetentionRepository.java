@@ -130,7 +130,9 @@ public class StoredFileRetentionRepository {
   public List<Long> findDueIds(Instant now, int limit) {
     return jdbc.sql(
             "SELECT id FROM stored_file_retention WHERE status = 'PENDING' AND due_at <= :now AND"
-                + " (hold_until IS NULL OR hold_until <= :now) ORDER BY last_attempt_at NULLS FIRST,"
+                + " (hold_until IS NULL OR hold_until <= :now) AND (claimed_at IS NULL OR"
+                + " claimed_at < clock_timestamp() - interval '30 minutes') ORDER BY"
+                + " last_attempt_at NULLS FIRST,"
                 + " due_at, id LIMIT :limit")
         .param("now", Timestamp.from(now))
         .param("limit", limit)
@@ -139,10 +141,17 @@ public class StoredFileRetentionRepository {
   }
 
   public Optional<Item> lockDue(long id, Instant now) {
+    return lockDue(id, now, false);
+  }
+
+  public Optional<Item> lockDue(long id, Instant now, boolean includeClaimed) {
     return jdbc.sql(
             "SELECT id, target_type, target_id, office_id, attempt_count FROM"
                 + " stored_file_retention WHERE id = :id AND status = 'PENDING' AND due_at <= :now"
-                + " AND (hold_until IS NULL OR hold_until <= :now) FOR UPDATE SKIP LOCKED")
+                + " AND (hold_until IS NULL OR hold_until <= :now) AND (:includeClaimed OR"
+                + " claimed_at IS NULL OR claimed_at < clock_timestamp() - interval '30 minutes')"
+                + " FOR UPDATE SKIP LOCKED")
+        .param("includeClaimed", includeClaimed)
         .param("id", id)
         .param("now", Timestamp.from(now))
         .query(
@@ -206,7 +215,9 @@ public class StoredFileRetentionRepository {
   }
 
   public void claim(Item item, Instant now) {
-    jdbc.sql("UPDATE stored_file_retention SET last_attempt_at = now() WHERE id = :id")
+    jdbc.sql(
+            "UPDATE stored_file_retention SET last_attempt_at = clock_timestamp(), claimed_at ="
+                + " clock_timestamp() WHERE id = :id")
         .param("id", item.id())
         .update();
   }
@@ -226,7 +237,7 @@ public class StoredFileRetentionRepository {
     jdbc.sql(
             "UPDATE stored_file_retention SET status = 'DELETED', deleted_at = :now, object_count"
                 + " = :count, attempt_count = attempt_count + 1, last_attempt_at = :now,"
-                + " last_error_code = NULL, updated_at = :now WHERE id = :id")
+                + " claimed_at = NULL, last_error_code = NULL, updated_at = :now WHERE id = :id")
         .param("now", Timestamp.from(now))
         .param("count", objectCount)
         .param("id", item.id())
@@ -245,7 +256,8 @@ public class StoredFileRetentionRepository {
   public void markFailed(Item item, String errorCode, Instant now) {
     jdbc.sql(
             "UPDATE stored_file_retention SET attempt_count = attempt_count + 1, last_attempt_at ="
-                + " :now, last_error_code = :error, updated_at = :now WHERE id = :id")
+                + " :now, claimed_at = NULL, last_error_code = :error, updated_at = :now WHERE id"
+                + " = :id")
         .param("now", Timestamp.from(now))
         .param("error", errorCode)
         .param("id", item.id())
@@ -357,7 +369,7 @@ public class StoredFileRetentionRepository {
         jdbc.sql(
                 "UPDATE stored_file_retention SET hold_until = :until, hold_reason = :reason,"
                     + " hold_operator_id = :operator, updated_at = :now WHERE id = :id AND status ="
-                    + " 'PENDING' AND (last_attempt_at IS NULL OR last_attempt_at < now() -"
+                    + " 'PENDING' AND (claimed_at IS NULL OR claimed_at < clock_timestamp() -"
                     + " interval '30 minutes')")
             .param("until", Timestamp.from(until))
             .param("reason", reason)

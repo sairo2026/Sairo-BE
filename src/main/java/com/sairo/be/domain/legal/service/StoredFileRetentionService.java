@@ -119,7 +119,7 @@ public class StoredFileRetentionService {
     try {
       return transaction.execute(
           status -> {
-            Item item = repository.lockDue(id, now).orElse(null);
+            Item item = repository.lockDue(id, now, true).orElse(null);
             if (item == null) {
               return Outcome.SKIPPED;
             }
