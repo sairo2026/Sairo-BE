@@ -99,6 +99,12 @@ final class MembershipRules {
     return number;
   }
 
+  static void requireApprovableNumber(OfficeMembershipRole role, String qualificationNumber) {
+    if (role == OfficeMembershipRole.AGENT && hasQualificationNumber(qualificationNumber)) {
+      requireNumberFormat(qualificationNumber.strip());
+    }
+  }
+
   private static void requireNumberFormat(String number) {
     if (number.length() > 30) {
       throw invalid("qualificationNumber", FieldErrorCode.TOO_LONG, "30자 이하로 입력해야 합니다.");

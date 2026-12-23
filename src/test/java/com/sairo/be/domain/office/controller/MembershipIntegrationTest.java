@@ -1093,6 +1093,15 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
                 id));
   }
 
+  @Test
+  void 형식이_맞지_않는_번호로_접수된_공인중개사_합류_요청은_승인하지_못한다() throws Exception {
+    long id = pendingRequest(plainUser(), "AGENT");
+    jdbcTemplate.update(
+        "UPDATE office_membership SET qualification_number = '???' WHERE id = ?", id);
+    assertError(
+        post("/api/memberships/" + id + "/approve", "", ownerCookie), ErrorCode.INVALID_REQUEST);
+  }
+
   private ResultActions promoteRequest(long id, String body) throws Exception {
     return mockMvc.perform(
         jsonPatch("/api/memberships/" + id + "/role", body, ownerCookie)

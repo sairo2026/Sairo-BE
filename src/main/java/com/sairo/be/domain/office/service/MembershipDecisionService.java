@@ -89,6 +89,7 @@ public class MembershipDecisionService {
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
     requireDecidable(row, now);
+    MembershipRules.requireApprovableNumber(row.role(), row.qualificationNumber());
     if (row.role() == OfficeMembershipRole.DEPUTY
         && quotaService.wouldExceedWithAdditionalDeputy(owner.officeId())) {
       throw new BusinessException(ErrorCode.DEPUTY_QUOTA_EXCEEDED);
