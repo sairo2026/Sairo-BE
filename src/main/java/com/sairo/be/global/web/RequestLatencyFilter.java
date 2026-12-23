@@ -32,6 +32,10 @@ public class RequestLatencyFilter extends OncePerRequestFilter {
 
   @Override
   protected boolean shouldNotFilter(HttpServletRequest request) {
+    if (ClientBuildMetricsFilter.WARMUP_LABEL.equals(
+        request.getHeader(ClientBuildMetricsFilter.HEADER))) {
+      return true;
+    }
     String path = request.getRequestURI();
     return !(path.equals("/api") || path.startsWith("/api/"));
   }

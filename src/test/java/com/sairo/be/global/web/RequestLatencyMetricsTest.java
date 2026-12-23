@@ -23,6 +23,19 @@ class RequestLatencyMetricsTest {
   }
 
   @Test
+  void 시작_워밍업_요청은_지연_집계에서_제외한다() {
+    RequestLatencyFilter filter = new RequestLatencyFilter(new SimpleMeterRegistry());
+    org.springframework.mock.web.MockHttpServletRequest warmup =
+        new org.springframework.mock.web.MockHttpServletRequest("GET", "/api/customers");
+    warmup.addHeader(ClientBuildMetricsFilter.HEADER, ClientBuildMetricsFilter.WARMUP_LABEL);
+    org.springframework.mock.web.MockHttpServletRequest real =
+        new org.springframework.mock.web.MockHttpServletRequest("GET", "/api/customers");
+
+    assertThat(filter.shouldNotFilter(warmup)).isTrue();
+    assertThat(filter.shouldNotFilter(real)).isFalse();
+  }
+
+  @Test
   void 읽기와_쓰기를_구분한다() {
     assertThat(RequestLatencyGroups.kind("GET")).isEqualTo("read");
     assertThat(RequestLatencyGroups.kind("POST")).isEqualTo("write");
