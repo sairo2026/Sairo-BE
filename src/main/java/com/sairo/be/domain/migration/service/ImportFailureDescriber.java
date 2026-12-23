@@ -20,7 +20,9 @@ public final class ImportFailureDescriber {
           Map.entry("RESERVED_SOURCE_ID", "다른 번호로 바꾸거나 칸을 비워 주세요. 비우면 사이로가 번호를 붙입니다."),
           Map.entry("HTML_NOT_ALLOWED", "'<', '>' 같은 태그 문자를 지우고 일반 글자만 입력해 주세요."),
           Map.entry("VALUE_TOO_LONG", "글자 수를 줄여 주세요."),
-          Map.entry("SENSITIVE_DATA_DETECTED", "이 줄은 이전되지 않습니다. 원본 파일에서도 해당 숫자를 지운 뒤 다시 올려 주세요."),
+          Map.entry(
+              "SENSITIVE_DATA_DETECTED",
+              "이 줄은 이전되지 않습니다. 이 줄의 해당 숫자를 지워 고친 뒤 '실패한 줄 다시 처리'를 눌러 주세요. 파일 전체를 다시 올리면 이미 이전된 고객·매물이 중복될 수 있습니다."),
           Map.entry(
               "PHONE_LEADING_ZERO_MISSING",
               "원본과 대조해 전화번호가 맞으면 올바른 번호로 고치고, 전화번호가 아니면 그 숫자를 지운 뒤 다시 처리해 주세요."),
