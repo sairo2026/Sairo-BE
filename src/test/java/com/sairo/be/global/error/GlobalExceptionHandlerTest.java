@@ -91,6 +91,8 @@ class GlobalExceptionHandlerTest {
         .perform(get("/quota").param("scope", "MEMBERSHIP"))
         .andExpect(status().isTooManyRequests())
         .andExpect(jsonPath("$.code").value("VISIT_REQUEST_QUOTA_EXCEEDED"))
+        .andExpect(header().doesNotExist("Retry-After"))
+        .andExpect(jsonPath("$.retryable").value(false))
         .andExpect(jsonPath("$.retryAfterSeconds").value(60))
         .andExpect(jsonPath("$.quotaScope").value("MEMBERSHIP"))
         .andExpect(jsonPath("$.limit").value(40))
@@ -293,6 +295,89 @@ class GlobalExceptionHandlerTest {
   }
 
   @Test
+  void DB_연결을_얻지_못한_경우만_500이_아니라_재시도_안내가_있는_503이다(CapturedOutput output) throws Exception {
+    for (String kind : List.of("connect", "pool", "sqlstate-08001", "sqlstate-53300")) {
+      mockMvc
+          .perform(get("/db-outage").param("kind", kind))
+          .andExpect(status().isServiceUnavailable())
+          .andExpect(header().string("Retry-After", "5"))
+          .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
+          .andExpect(jsonPath("$.retryable").value(true))
+          .andExpect(jsonPath("$.retryAfterSeconds").value(5))
+          .andExpect(jsonPath("$.traceId").value(matchesPattern(UUID_PATTERN)))
+          .andExpect(
+              result ->
+                  org.assertj.core.api.Assertions.assertThat(
+                          result.getResponse().getContentAsString())
+                      .doesNotContain("secret_conn_detail")
+                      .doesNotContain("stackTrace"));
+    }
+    org.assertj.core.api.Assertions.assertThat(output.getAll())
+        .contains("DB 연결 또는 응답 장애")
+        .doesNotContain("secret_conn_detail");
+  }
+
+  @Test
+  void 저장_요청에서는_DB_연결_장애여도_재시도_가능으로_단정하지_않는다() throws Exception {
+    mockMvc
+        .perform(post("/db-outage-write"))
+        .andExpect(status().isServiceUnavailable())
+        .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
+        .andExpect(jsonPath("$.retryable").doesNotExist())
+        .andExpect(jsonPath("$.message").value(containsString("먼저 확인")))
+        .andExpect(header().doesNotExist("Retry-After"));
+    mockMvc
+        .perform(get("/business").param("code", "EMAIL_DELIVERY_UNAVAILABLE"))
+        .andExpect(status().isServiceUnavailable())
+        .andExpect(jsonPath("$.retryable").doesNotExist());
+    mockMvc
+        .perform(get("/business").param("code", "SMS_UNAVAILABLE"))
+        .andExpect(jsonPath("$.retryable").value(false));
+    mockMvc
+        .perform(get("/business").param("code", "IMPORT_QUOTA_EXCEEDED"))
+        .andExpect(jsonPath("$.retryable").value(false));
+    mockMvc
+        .perform(get("/business").param("code", "VISIT_REQUEST_QUOTA_EXCEEDED"))
+        .andExpect(jsonPath("$.retryable").value(false));
+    mockMvc
+        .perform(get("/business").param("code", "MFA_LOCKED"))
+        .andExpect(jsonPath("$.retryable").value(false));
+    for (String oneTime : List.of("/oauth/callback", "/ops/raw-access-grants/1/file")) {
+      mockMvc
+          .perform(get(oneTime))
+          .andExpect(status().isServiceUnavailable())
+          .andExpect(jsonPath("$.retryable").doesNotExist())
+          .andExpect(header().doesNotExist("Retry-After"))
+          .andExpect(jsonPath("$.message").value(containsString("처음부터 다시 시작")));
+    }
+    mockMvc
+        .perform(get("/business").param("code", "RATE_LIMITED"))
+        .andExpect(jsonPath("$.retryable").value(true));
+  }
+
+  @Test
+  void 처리_결과를_알_수_없는_DB_오류와_시간_초과는_503으로_단정하지_않고_500으로_둔다() throws Exception {
+    for (String kind : List.of("timeout", "sqlstate-08006", "sqlstate-57014", "sqlstate-08007")) {
+      mockMvc
+          .perform(get("/db-outage").param("kind", kind))
+          .andExpect(status().isInternalServerError())
+          .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
+          .andExpect(jsonPath("$.retryable").doesNotExist());
+    }
+  }
+
+  @Test
+  void 오류_응답의_재시도_가능_여부는_상태에_따라_정해지고_서버가_모르면_필드가_없다() throws Exception {
+    mockMvc
+        .perform(get("/business").param("code", "RESOURCE_NOT_FOUND"))
+        .andExpect(jsonPath("$.retryable").value(false));
+    mockMvc
+        .perform(get("/business").param("code", "RATE_LIMITED"))
+        .andExpect(jsonPath("$.retryable").value(true));
+    mockMvc.perform(get("/unexpected")).andExpect(jsonPath("$.retryable").doesNotExist());
+  }
+
+  @Test
   void 원인_체인이_순환해도_멈추지_않고_500으로_응답한다() {
     // 스프링의 예외 해석기도 원인 체인을 따라가 순환하면 MockMvc로는 재현되지 않는다. 핸들러를 직접 호출한다.
     RuntimeException first = new RuntimeException("first");
@@ -407,6 +492,50 @@ class GlobalExceptionHandlerTest {
     void dbState(@RequestParam String state) {
       throw new org.springframework.jdbc.UncategorizedSQLException(
           "task", "sql", new java.sql.SQLException("trigger_detail", state));
+    }
+
+    @PostMapping("/db-outage-write")
+    void dbOutageWrite() {
+      throw new org.springframework.transaction.CannotCreateTransactionException(
+          "secret_conn_detail", new java.sql.SQLTransientConnectionException("secret_conn_detail"));
+    }
+
+    @GetMapping({"/oauth/callback", "/ops/raw-access-grants/{id}/file"})
+    void oauthCallback() {
+      throw new org.springframework.transaction.CannotCreateTransactionException(
+          "secret_conn_detail", new java.sql.SQLTransientConnectionException("secret_conn_detail"));
+    }
+
+    @GetMapping("/db-outage")
+    void dbOutage(@RequestParam String kind) {
+      switch (kind) {
+        case "connect" ->
+            throw new org.springframework.transaction.CannotCreateTransactionException(
+                "secret_conn_detail",
+                new java.sql.SQLTransientConnectionException("secret_conn_detail"));
+        case "pool" ->
+            throw new org.springframework.jdbc.CannotGetJdbcConnectionException(
+                "secret_conn_detail",
+                new java.sql.SQLTransientConnectionException("secret_conn_detail"));
+        case "timeout" ->
+            throw new org.springframework.dao.QueryTimeoutException(
+                "secret_conn_detail", new java.sql.SQLTimeoutException("secret_conn_detail"));
+        case "sqlstate-08001" ->
+            throw new org.springframework.jdbc.UncategorizedSQLException(
+                "task", "sql", new java.sql.SQLException("secret_conn_detail", "08001"));
+        case "sqlstate-08006" ->
+            throw new org.springframework.jdbc.UncategorizedSQLException(
+                "task", "sql", new java.sql.SQLException("secret_conn_detail", "08006"));
+        case "sqlstate-08007" ->
+            throw new org.springframework.jdbc.UncategorizedSQLException(
+                "task", "sql", new java.sql.SQLException("secret_conn_detail", "08007"));
+        case "sqlstate-57014" ->
+            throw new org.springframework.jdbc.UncategorizedSQLException(
+                "task", "sql", new java.sql.SQLException("secret_conn_detail", "57014"));
+        default ->
+            throw new org.springframework.jdbc.UncategorizedSQLException(
+                "task", "sql", new java.sql.SQLException("secret_conn_detail", "53300"));
+      }
     }
 
     @GetMapping("/unexpected")

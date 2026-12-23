@@ -7,8 +7,10 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
@@ -17,8 +19,11 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
@@ -38,6 +43,9 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
   private static final String OBJECT_NOT_IN_PREREQUISITE_STATE = "55000";
   private static final int MAX_CAUSE_DEPTH = 32;
+  private static final long OUTAGE_RETRY_AFTER_SECONDS = 5;
+  private static final java.util.Set<String> NOT_PROCESSED_SQL_STATES =
+      java.util.Set.of("08001", "08004", "53300", "57P03");
 
   @ExceptionHandler(BusinessException.class)
   public ResponseEntity<ErrorResponse> handleBusinessException(
@@ -50,7 +58,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     ResponseEntity.BodyBuilder builder =
         ResponseEntity.status(exception.getErrorCode().getStatus());
     Object retryAfter = exception.getDetails().get("retryAfterSeconds");
-    if (retryAfter != null) {
+    if (retryAfter != null && !Boolean.FALSE.equals(exception.getErrorCode().retryable())) {
       builder.header(HttpHeaders.RETRY_AFTER, String.valueOf(retryAfter));
     }
     return builder.body(ErrorResponse.of(exception, TraceIds.currentOrNew()));
@@ -105,12 +113,89 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
       cause = cause.getCause();
     }
     String traceId = TraceIds.currentOrNew();
+    if (isDatabaseUnavailable(exception)) {
+      return databaseUnavailable(traceId, exception);
+    }
     log.error(
         "DB 처리 실패. traceId={} failureType={} sqlState={}",
         traceId,
         exception.getClass().getSimpleName(),
         LogMasking.sqlState(exception));
     return internalError(traceId);
+  }
+
+  @ExceptionHandler(TransactionException.class)
+  public ResponseEntity<ErrorResponse> handleTransaction(TransactionException exception) {
+    String traceId = TraceIds.currentOrNew();
+    if (isDatabaseUnavailable(exception)) {
+      return databaseUnavailable(traceId, exception);
+    }
+    log.error("트랜잭션 처리 실패. traceId={}", traceId, exception);
+    return internalError(traceId);
+  }
+
+  private ResponseEntity<ErrorResponse> databaseUnavailable(String traceId, Throwable exception) {
+    log.error(
+        "DB 연결 또는 응답 장애. traceId={} failureType={} sqlState={}",
+        traceId,
+        exception.getClass().getSimpleName(),
+        LogMasking.sqlState(exception));
+    if (!isSafeMethod()) {
+      return ResponseEntity.status(ErrorCode.SERVICE_UNAVAILABLE.getStatus())
+          .body(
+              new ErrorResponse(
+                  ErrorCode.SERVICE_UNAVAILABLE.name(),
+                  isOneTimePath()
+                      ? "일시적인 장애로 처리하지 못했습니다. 이 화면을 새로고침하지 말고 처음부터 다시 시작해 주세요."
+                      : "일시적인 장애로 처리 결과를 확인하지 못했습니다. 같은 요청을 반복하기 전에 처리 결과를 먼저 확인해 주세요.",
+                  traceId,
+                  null,
+                  List.of(),
+                  Map.of()));
+    }
+    return respond(
+        BusinessException.withDetails(
+            ErrorCode.SERVICE_UNAVAILABLE,
+            Map.of("retryAfterSeconds", OUTAGE_RETRY_AFTER_SECONDS)));
+  }
+
+  private static boolean isOneTimePath() {
+    if (org.springframework.web.context.request.RequestContextHolder.getRequestAttributes()
+        instanceof org.springframework.web.context.request.ServletRequestAttributes attributes) {
+      String path = attributes.getRequest().getRequestURI();
+      return path != null && (path.endsWith("/callback") || path.contains("/raw-access-grants/"));
+    }
+    return false;
+  }
+
+  private static boolean isSafeMethod() {
+    if (isOneTimePath()) {
+      return false;
+    }
+    if (org.springframework.web.context.request.RequestContextHolder.getRequestAttributes()
+        instanceof org.springframework.web.context.request.ServletRequestAttributes attributes) {
+      String method = attributes.getRequest().getMethod();
+      return "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
+    }
+    return false;
+  }
+
+  static boolean isDatabaseUnavailable(Throwable failure) {
+    Throwable cause = failure;
+    for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
+      if (cause instanceof CannotCreateTransactionException
+          || cause instanceof CannotGetJdbcConnectionException
+          || cause instanceof SQLTransientConnectionException) {
+        return true;
+      }
+      if (cause instanceof SQLException sql
+          && sql.getSQLState() != null
+          && NOT_PROCESSED_SQL_STATES.contains(sql.getSQLState())) {
+        return true;
+      }
+      cause = cause.getCause();
+    }
+    return false;
   }
 
   @ExceptionHandler(Exception.class)
@@ -253,8 +338,13 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
   }
 
   private ResponseEntity<ErrorResponse> respond(BusinessException exception) {
-    return ResponseEntity.status(exception.getErrorCode().getStatus())
-        .body(ErrorResponse.of(exception, TraceIds.currentOrNew()));
+    ResponseEntity.BodyBuilder builder =
+        ResponseEntity.status(exception.getErrorCode().getStatus());
+    Object retryAfter = exception.getDetails().get("retryAfterSeconds");
+    if (retryAfter != null && !Boolean.FALSE.equals(exception.getErrorCode().retryable())) {
+      builder.header(HttpHeaders.RETRY_AFTER, String.valueOf(retryAfter));
+    }
+    return builder.body(ErrorResponse.of(exception, TraceIds.currentOrNew()));
   }
 
   private ErrorCode errorCodeFor(HttpStatusCode statusCode) {

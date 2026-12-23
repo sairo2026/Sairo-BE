@@ -427,6 +427,21 @@ class ImportRowNormalizerTest {
   }
 
   @Test
+  void 민감_번호_경고는_올리지_말고_지운_뒤_다시_올리도록_안내하고_값은_담지_않는다() {
+    NormalizedRow row = customerWithPhone("900101-1234567");
+    RowWarning warning = warning(row, "SENSITIVE_DATA_DETECTED");
+    assertThat(warning.severity()).isEqualTo(Severity.ERROR);
+    assertThat(warning.message())
+        .contains("주민등록번호·카드번호 같은 민감 번호가 감지됐습니다")
+        .contains("올리지 마세요")
+        .contains("숫자를 지워 주세요")
+        .contains("이전 전이면 파일을 고쳐 다시 올리고")
+        .contains("'실패한 줄 다시 처리'")
+        .contains("이 줄을 고치기 전에는 이전되지 않습니다")
+        .doesNotContain("1234567");
+  }
+
+  @Test
   void 아홉자리_앞_0_없는_휴대전화_안내는_민감_번호_문구를_넣지_않고_원본_대조를_안내한다() {
     RowWarning warning = warning(customerWithPhone("101234567"), "PHONE_LEADING_ZERO_MISSING");
     assertThat(warning.message()).contains("원본과 대조해").doesNotContain("주민등록번호");

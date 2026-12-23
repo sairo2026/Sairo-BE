@@ -191,7 +191,8 @@ public enum ErrorCode {
   PAYMENT_SYSTEM_UNAVAILABLE(
       HttpStatus.SERVICE_UNAVAILABLE, "결제 시스템 점검 중이라 카드 등록을 처리할 수 없음. 잠시 뒤 다시 시도"),
   SESSION_STORE_UNAVAILABLE(
-      HttpStatus.SERVICE_UNAVAILABLE, "로그인 상태를 잠시 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.");
+      HttpStatus.SERVICE_UNAVAILABLE, "로그인 상태를 잠시 확인할 수 없습니다. 잠시 후 다시 시도해 주세요."),
+  SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "서비스 연결이 일시적으로 불안정합니다. 잠시 후 다시 시도해 주세요.");
 
   private final HttpStatus status;
   private final String message;
@@ -199,5 +200,27 @@ public enum ErrorCode {
   ErrorCode(HttpStatus status, String message) {
     this.status = status;
     this.message = message;
+  }
+
+  public Boolean retryable() {
+    if (this == SMS_UNAVAILABLE) {
+      return Boolean.FALSE;
+    }
+    if (this == SERVICE_UNAVAILABLE) {
+      return Boolean.TRUE;
+    }
+    if (this == IMPORT_QUOTA_EXCEEDED
+        || this == VISIT_REQUEST_QUOTA_EXCEEDED
+        || this == MFA_LOCKED) {
+      return Boolean.FALSE;
+    }
+    int value = status.value();
+    if (value == 429 || value == 408) {
+      return Boolean.TRUE;
+    }
+    if (value >= 500) {
+      return null;
+    }
+    return Boolean.FALSE;
   }
 }
