@@ -796,9 +796,13 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
         .andExpect(status().isOk());
     long officeId = jdbcTemplate.queryForObject("SELECT id FROM office", Long.class);
     jdbcTemplate.update(
+        "INSERT INTO legal_retention_rule (rule_code, data_group_label, retention_days,"
+            + " anchor_event, basis_note) VALUES ('OFFICE_REGISTRATION_EVIDENCE', '개설 증빙',"
+            + " 30, 'CLOSED_AT', '시험')");
+    jdbcTemplate.update(
         "INSERT INTO stored_file_retention (target_type, target_id, office_id, rule_code,"
-            + " anchor_at, due_at, claimed_at) SELECT 'REGISTRATION_EVIDENCE', ?, ?, rule_code,"
-            + " now(), now(), now() FROM legal_retention_rule LIMIT 1",
+            + " anchor_at, due_at, claimed_at) VALUES ('REGISTRATION_EVIDENCE', ?, ?,"
+            + " 'OFFICE_REGISTRATION_EVIDENCE', now(), now(), now())",
         id,
         officeId);
 
