@@ -7,11 +7,17 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import java.sql.SQLException;
+import java.sql.SQLRecoverableException;
+import java.sql.SQLTimeoutException;
+import java.sql.SQLTransientConnectionException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -19,6 +25,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
@@ -38,6 +46,9 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
   private static final String OBJECT_NOT_IN_PREREQUISITE_STATE = "55000";
   private static final int MAX_CAUSE_DEPTH = 32;
+  private static final long OUTAGE_RETRY_AFTER_SECONDS = 5;
+  private static final java.util.Set<String> OUTAGE_SQL_STATES =
+      java.util.Set.of("53300", "57014", "57P01", "57P02", "57P03");
 
   @ExceptionHandler(BusinessException.class)
   public ResponseEntity<ErrorResponse> handleBusinessException(
@@ -105,12 +116,59 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
       cause = cause.getCause();
     }
     String traceId = TraceIds.currentOrNew();
+    if (isDatabaseUnavailable(exception)) {
+      return databaseUnavailable(traceId, exception);
+    }
     log.error(
         "DB 처리 실패. traceId={} failureType={} sqlState={}",
         traceId,
         exception.getClass().getSimpleName(),
         LogMasking.sqlState(exception));
     return internalError(traceId);
+  }
+
+  @ExceptionHandler(TransactionException.class)
+  public ResponseEntity<ErrorResponse> handleTransaction(TransactionException exception) {
+    String traceId = TraceIds.currentOrNew();
+    if (isDatabaseUnavailable(exception)) {
+      return databaseUnavailable(traceId, exception);
+    }
+    log.error("트랜잭션 처리 실패. traceId={}", traceId, exception);
+    return internalError(traceId);
+  }
+
+  private ResponseEntity<ErrorResponse> databaseUnavailable(String traceId, Throwable exception) {
+    log.error(
+        "DB 연결 또는 응답 장애. traceId={} failureType={} sqlState={}",
+        traceId,
+        exception.getClass().getSimpleName(),
+        LogMasking.sqlState(exception));
+    return respond(
+        BusinessException.withDetails(
+            ErrorCode.SERVICE_UNAVAILABLE,
+            Map.of("retryAfterSeconds", OUTAGE_RETRY_AFTER_SECONDS)));
+  }
+
+  static boolean isDatabaseUnavailable(Throwable failure) {
+    Throwable cause = failure;
+    for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
+      if (cause instanceof CannotCreateTransactionException
+          || cause instanceof DataAccessResourceFailureException
+          || cause instanceof QueryTimeoutException
+          || cause instanceof SQLTransientConnectionException
+          || cause instanceof SQLTimeoutException
+          || cause instanceof SQLRecoverableException) {
+        return true;
+      }
+      if (cause instanceof SQLException sql && sql.getSQLState() != null) {
+        String state = sql.getSQLState();
+        if (state.startsWith("08") || OUTAGE_SQL_STATES.contains(state)) {
+          return true;
+        }
+      }
+      cause = cause.getCause();
+    }
+    return false;
   }
 
   @ExceptionHandler(Exception.class)
@@ -253,8 +311,13 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
   }
 
   private ResponseEntity<ErrorResponse> respond(BusinessException exception) {
-    return ResponseEntity.status(exception.getErrorCode().getStatus())
-        .body(ErrorResponse.of(exception, TraceIds.currentOrNew()));
+    ResponseEntity.BodyBuilder builder =
+        ResponseEntity.status(exception.getErrorCode().getStatus());
+    Object retryAfter = exception.getDetails().get("retryAfterSeconds");
+    if (retryAfter != null) {
+      builder.header(HttpHeaders.RETRY_AFTER, String.valueOf(retryAfter));
+    }
+    return builder.body(ErrorResponse.of(exception, TraceIds.currentOrNew()));
   }
 
   private ErrorCode errorCodeFor(HttpStatusCode statusCode) {
