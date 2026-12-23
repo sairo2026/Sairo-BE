@@ -348,6 +348,23 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 결제_전_사무소에서도_대표는_참여_요청을_승인하고_거절할_수_있다() throws Exception {
+    jdbcTemplate.update(
+        "INSERT INTO subscription (office_id, plan, status, pre_payment_since) VALUES (?, 'SOLO',"
+            + " 'PRE_PAYMENT', now())",
+        office.getId());
+    AppUser approved = plainUser();
+    long approvedId = pendingRequest(approved, "DEPUTY");
+    post("/api/memberships/" + approvedId + "/approve", "", ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPROVED"));
+    long rejectedId = pendingRequest(plainUser(), "DEPUTY");
+    post("/api/memberships/" + rejectedId + "/reject", "{\"reason\":\"시험 거절\"}", ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("REJECTED"));
+  }
+
+  @Test
   void 승인은_중개보조원_5배_한도를_넘으면_409이고_명부의_AGENT가_있으면_통과한다() throws Exception {
     for (int i = 0; i < 5; i++) {
       staffIn(OfficeMembershipRole.DEPUTY);
