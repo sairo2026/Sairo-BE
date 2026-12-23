@@ -19,6 +19,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -93,11 +94,15 @@ public class ContractFeeService {
   private final ContractFeeRepository fees;
   private final ContractSupport support;
 
+  private final IdempotentRequests idempotentRequests;
+
   public ContractFeeService(
       ContractRepository contracts,
       ContractPartyRepository parties,
       ContractFeeRepository fees,
-      ContractSupport support) {
+      ContractSupport support,
+      IdempotentRequests idempotentRequests) {
+    this.idempotentRequests = idempotentRequests;
     this.contracts = contracts;
     this.parties = parties;
     this.fees = fees;
@@ -105,7 +110,23 @@ public class ContractFeeService {
   }
 
   @Transactional
+  public ContractFeeResponse create(
+      StaffPrincipal principal, Long contractId, JsonNode body, String idempotencyKey) {
+    return idempotentRequests.execute(
+        principal,
+        "POST /api/contracts/" + contractId + "/fees",
+        idempotencyKey,
+        body,
+        ContractFeeResponse.class,
+        () -> createOnce(principal, contractId, body));
+  }
+
+  @Transactional
   public ContractFeeResponse create(StaffPrincipal principal, Long contractId, JsonNode body) {
+    return createOnce(principal, contractId, body);
+  }
+
+  private ContractFeeResponse createOnce(StaffPrincipal principal, Long contractId, JsonNode body) {
     Instant now = support.now();
     ContractRow row = support.lock(principal.officeId(), contractId);
     CustomerInput.requireObject(body, FEE_KEYS);
@@ -215,6 +236,23 @@ public class ContractFeeService {
   /** 수납·환급·조정 거래다. 오입력은 같은 청구의 대체되지 않은 거래를 대체한다. 환급은 대체되지 않은 순수납액을 넘을 수 없다. */
   @Transactional
   public ContractFeeResponse.FeeTransactionResult transact(
+      StaffPrincipal principal, Long feeId, JsonNode body, String idempotencyKey) {
+    return idempotentRequests.execute(
+        principal,
+        "POST /api/contract-fees/" + feeId + "/transactions",
+        idempotencyKey,
+        body,
+        ContractFeeResponse.FeeTransactionResult.class,
+        () -> transactOnce(principal, feeId, body));
+  }
+
+  @Transactional
+  public ContractFeeResponse.FeeTransactionResult transact(
+      StaffPrincipal principal, Long feeId, JsonNode body) {
+    return transactOnce(principal, feeId, body);
+  }
+
+  private ContractFeeResponse.FeeTransactionResult transactOnce(
       StaffPrincipal principal, Long feeId, JsonNode body) {
     Instant now = support.now();
     FeeRow fee = lockFee(principal, feeId);

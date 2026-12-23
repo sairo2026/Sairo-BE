@@ -259,6 +259,81 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
   }
 
   @Test
+  void 계약_등록과_중개보수_청구와_대금_예정은_같은_멱등_키로_다시_보내면_새로_만들지_않는다() throws Exception {
+    String contractBody = sale(ownerMembership, today().minusDays(3), "");
+    String contractsUrl = "/api/properties/" + property + "/contracts";
+    long id = keyedPost(contractsUrl, contractBody, "contract-key-1").get("contractId").longValue();
+    assertThat(
+            keyedPost(contractsUrl, contractBody, "contract-key-1").get("contractId").longValue())
+        .isEqualTo(id);
+    assertThat(longValue("SELECT count(*) FROM contract WHERE id = ?", id)).isEqualTo(1);
+
+    long seller = partyId(id, "sellerLandlordParties", 0);
+    String feesUrl = "/api/contracts/" + id + "/fees";
+    String feeBody = feeBody("SELLER_LANDLORD", seller, 1_000_000, 100_000);
+    long feeId = keyedPost(feesUrl, feeBody, "fee-key-1").get("feeId").longValue();
+    assertThat(keyedPost(feesUrl, feeBody, "fee-key-1").get("feeId").longValue()).isEqualTo(feeId);
+    assertThat(longValue("SELECT count(*) FROM contract_fee")).isEqualTo(1);
+    mockMvc
+        .perform(
+            jsonPostAs(feesUrl, feeBody("SELLER_LANDLORD", seller, 2_000_000, 200_000), ownerCookie)
+                .header("Idempotency-Key", "fee-key-1"))
+        .andExpect(status().isBadRequest());
+    assertThat(longValue("SELECT count(*) FROM contract_fee")).isEqualTo(1);
+
+    String scheduleUrl = "/api/contracts/" + id + "/payment-schedules";
+    String scheduleBody =
+        "{\"installmentType\":\"DEPOSIT\",\"sequenceNo\":1,\"scheduledDate\":\""
+            + today()
+            + "\",\"scheduledAmount\":30000000}";
+    long scheduleId =
+        keyedPost(scheduleUrl, scheduleBody, "schedule-key-1").get("scheduleId").longValue();
+    assertThat(keyedPost(scheduleUrl, scheduleBody, "schedule-key-1").get("scheduleId").longValue())
+        .isEqualTo(scheduleId);
+    assertThat(longValue("SELECT count(*) FROM contract_payment_schedule")).isEqualTo(1);
+  }
+
+  @Test
+  void 재생_기간이_지난_멱등_기록만_정리하고_기간_안의_기록은_남긴다() throws Exception {
+    String contractBody = sale(ownerMembership, today().minusDays(3), "");
+    String contractsUrl = "/api/properties/" + property + "/contracts";
+    keyedPost(contractsUrl, contractBody, "purge-old");
+    long before = longValue("SELECT count(*) FROM idempotency_record");
+    assertThat(before).isPositive();
+    jdbcTemplate.update(
+        "UPDATE idempotency_record SET created_at = now() - interval '25 hours'"
+            + " WHERE idempotency_key = 'purge-old'");
+    jdbcTemplate.update(
+        "INSERT INTO idempotency_record (office_id, membership_id, operation, idempotency_key,"
+            + " request_hash, response_status, response_body, created_at)"
+            + " SELECT office_id, membership_id, operation, 'purge-recent', request_hash,"
+            + " response_status, response_body, now() FROM idempotency_record"
+            + " WHERE idempotency_key = 'purge-old'");
+    int removed =
+        new com.sairo.be.global.support.IdempotencyRecordPurger(
+                org.springframework.jdbc.core.simple.JdbcClient.create(jdbcTemplate),
+                java.time.Clock.systemUTC())
+            .purge();
+    assertThat(removed).isEqualTo(1);
+    assertThat(
+            longValue(
+                "SELECT count(*) FROM idempotency_record WHERE idempotency_key = 'purge-old'"))
+        .isZero();
+    assertThat(
+            longValue(
+                "SELECT count(*) FROM idempotency_record WHERE idempotency_key = 'purge-recent'"))
+        .isEqualTo(1);
+  }
+
+  private JsonNode keyedPost(String url, String body, String key) throws Exception {
+    return AuthFlowSupport.json(
+        mockMvc
+            .perform(jsonPostAs(url, body, ownerCookie).header("Idempotency-Key", key))
+            .andExpect(status().isCreated())
+            .andReturn());
+  }
+
+  @Test
   void 서류는_체결_뒤_최신_버전에만_올리고_보존_종료일과_정정본_버전을_남긴다() throws Exception {
     long draftId = draft();
     String draftUrl = "/api/contracts/" + draftId + "/documents";

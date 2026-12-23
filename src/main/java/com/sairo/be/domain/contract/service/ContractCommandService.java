@@ -23,6 +23,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
 import java.util.List;
@@ -41,11 +42,15 @@ public class ContractCommandService {
   private final ContractSupport support;
   private final OfficeConsentRestriction consentRestriction;
 
+  private final IdempotentRequests idempotentRequests;
+
   public ContractCommandService(
       ContractRepository contracts,
       ContractPartyRepository parties,
       ContractSupport support,
-      OfficeConsentRestriction consentRestriction) {
+      OfficeConsentRestriction consentRestriction,
+      IdempotentRequests idempotentRequests) {
+    this.idempotentRequests = idempotentRequests;
     this.contracts = contracts;
     this.parties = parties;
     this.support = support;
@@ -54,6 +59,23 @@ public class ContractCommandService {
 
   @Transactional
   public ContractStateResponse createDraft(
+      StaffPrincipal principal, Long propertyId, JsonNode body, String idempotencyKey) {
+    return idempotentRequests.execute(
+        principal,
+        "POST /api/properties/" + propertyId + "/contracts/drafts",
+        idempotencyKey,
+        body,
+        ContractStateResponse.class,
+        () -> createDraftOnce(principal, propertyId, body));
+  }
+
+  @Transactional
+  public ContractStateResponse createDraft(
+      StaffPrincipal principal, Long propertyId, JsonNode body) {
+    return createDraftOnce(principal, propertyId, body);
+  }
+
+  private ContractStateResponse createDraftOnce(
       StaffPrincipal principal, Long propertyId, JsonNode body) {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     Instant now = support.now();
@@ -148,7 +170,24 @@ public class ContractCommandService {
   }
 
   @Transactional
+  public ContractCreateResponse create(
+      StaffPrincipal principal, Long propertyId, JsonNode body, String idempotencyKey) {
+    return idempotentRequests.execute(
+        principal,
+        "POST /api/properties/" + propertyId + "/contracts",
+        idempotencyKey,
+        body,
+        ContractCreateResponse.class,
+        () -> createOnce(principal, propertyId, body));
+  }
+
+  @Transactional
   public ContractCreateResponse create(StaffPrincipal principal, Long propertyId, JsonNode body) {
+    return createOnce(principal, propertyId, body);
+  }
+
+  private ContractCreateResponse createOnce(
+      StaffPrincipal principal, Long propertyId, JsonNode body) {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     Instant now = support.now();
     Parsed parsed = ContractInput.full(body);
