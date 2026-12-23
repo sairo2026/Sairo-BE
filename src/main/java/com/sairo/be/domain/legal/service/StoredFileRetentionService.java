@@ -204,6 +204,7 @@ public class StoredFileRetentionService {
     if (!deleteEnabled) {
       return new Prepared(item, keys, total, true);
     }
+    repository.claim(item, now);
     repository.hideSourceFile(item, now);
     return new Prepared(item, keys, total, false);
   }

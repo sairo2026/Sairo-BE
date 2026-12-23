@@ -292,6 +292,24 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 삭제가_막_시작된_대상은_보류하지_못한다() {
+    long id = registration(applicant(), 40, "reg/claimed.pdf");
+    service(false).sweep();
+    long retentionId = retentionId("REGISTRATION_EVIDENCE", id);
+    jdbcTemplate.update(
+        "UPDATE stored_file_retention SET last_attempt_at = now() WHERE id = ?", retentionId);
+
+    assertThat(
+            repository.hold(
+                retentionId,
+                clock.instant().plusSeconds(86_400),
+                "분쟁",
+                operatorId(),
+                clock.instant()))
+        .isZero();
+  }
+
+  @Test
   void 삭제가_실패하면_남기고_재시도하며_알림을_열었다가_복구로_닫는다() {
     long id = registration(applicant(), 40, "reg/fail.pdf");
     doThrow(new IllegalStateException("S3_DOWN")).when(storage).delete(anyString());

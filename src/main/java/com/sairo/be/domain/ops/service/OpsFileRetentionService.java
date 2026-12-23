@@ -86,7 +86,10 @@ public class OpsFileRetentionService {
             operatorId,
             now)
         == 0) {
-      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+      throw new BusinessException(
+          repository.find(id).isPresent()
+              ? ErrorCode.INVALID_TRANSITION
+              : ErrorCode.RESOURCE_NOT_FOUND);
     }
     auditLogRepository.insert(
         operatorId, "FILE_RETENTION_HELD", "FILE_RETENTION", id, "days=" + request.days(), now);

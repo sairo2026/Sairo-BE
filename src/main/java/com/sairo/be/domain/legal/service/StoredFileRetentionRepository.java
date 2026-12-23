@@ -205,6 +205,13 @@ public class StoredFileRetentionRepository {
         .list();
   }
 
+  public void claim(Item item, Instant now) {
+    jdbc.sql("UPDATE stored_file_retention SET last_attempt_at = :now WHERE id = :id")
+        .param("now", Timestamp.from(now))
+        .param("id", item.id())
+        .update();
+  }
+
   public void hideSourceFile(Item item, Instant now) {
     if (IMPORT_SOURCE_FILE.equals(item.targetType())) {
       jdbc.sql(
@@ -351,7 +358,8 @@ public class StoredFileRetentionRepository {
         jdbc.sql(
                 "UPDATE stored_file_retention SET hold_until = :until, hold_reason = :reason,"
                     + " hold_operator_id = :operator, updated_at = :now WHERE id = :id AND status ="
-                    + " 'PENDING'")
+                    + " 'PENDING' AND (last_attempt_at IS NULL OR last_attempt_at < :now -"
+                    + " interval '5 minutes')")
             .param("until", Timestamp.from(until))
             .param("reason", reason)
             .param("operator", operatorId)
