@@ -24,6 +24,22 @@ public class DeletionHoldService {
     advisoryLock.lockForTransaction("deletion-hold-scope");
   }
 
+  public boolean fileDeletionInFlight(Long officeId) {
+    if (officeId == null) {
+      return false;
+    }
+    Boolean inFlight =
+        jdbcClient
+            .sql(
+                "SELECT EXISTS (SELECT 1 FROM stored_file_retention WHERE office_id = :office AND"
+                    + " status = 'PENDING' AND claimed_at IS NOT NULL AND claimed_at >"
+                    + " clock_timestamp() - interval '30 minutes')")
+            .param("office", officeId)
+            .query(Boolean.class)
+            .single();
+    return Boolean.TRUE.equals(inFlight);
+  }
+
   public boolean hasActiveHold(
       String targetType, long targetId, Long officeId, long currentQueueId, Instant now) {
     return jdbcClient

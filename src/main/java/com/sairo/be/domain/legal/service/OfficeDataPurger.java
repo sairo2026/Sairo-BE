@@ -120,7 +120,7 @@ public class OfficeDataPurger {
           new Step("customer_consultation", "customer_id IN " + CUST, null),
           new Step("customer_demand_condition", "customer_id IN " + CUST, null),
           new Step("import_mapping_version", "office_id = :o", null),
-          new Step("import_batch", "office_id = :o", null),
+          new Step("import_batch", "office_id = :o", "file_object_key"),
           new Step("notification", "office_id = :o", null),
           new Step("property", "office_id = :o", null),
           new Step("customer", "office_id = :o", null));
@@ -178,6 +178,19 @@ public class OfficeDataPurger {
     if (!closed) {
       reasons.add("종료되지 않은 사무소");
     }
+    boolean fileHeld =
+        jdbcClient
+                .sql(
+                    "SELECT count(*) FROM stored_file_retention WHERE office_id = :o AND status ="
+                        + " 'PENDING' AND hold_until > :now")
+                .param("o", officeId)
+                .param("now", Timestamp.from(now))
+                .query(Long.class)
+                .single()
+            > 0;
+    if (fileHeld) {
+      reasons.add("업로드 파일 보관 보류 중");
+    }
     boolean returnActive =
         jdbcClient
                 .sql(
@@ -218,9 +231,23 @@ public class OfficeDataPurger {
       }
     }
     for (String key : files) {
+      if (referencedElsewhere(key)) {
+        continue;
+      }
       cleanup.enqueue(TARGET_TYPE, officeId, key);
     }
     return deleted;
+  }
+
+  private boolean referencedElsewhere(String key) {
+    return Boolean.TRUE.equals(
+        jdbcClient
+            .sql(
+                "SELECT EXISTS (SELECT 1 FROM import_batch WHERE file_object_key = :k) OR EXISTS"
+                    + " (SELECT 1 FROM office_registration_evidence WHERE object_key = :k)")
+            .param("k", key)
+            .query(Boolean.class)
+            .single());
   }
 
   public List<String> pendingFiles(long officeId) {

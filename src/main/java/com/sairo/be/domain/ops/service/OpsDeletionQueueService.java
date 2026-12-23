@@ -155,6 +155,9 @@ public class OpsDeletionQueueService {
     if ((!pending(row) && !legacy) || hasPendingHold(row, now)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    if (holds.fileDeletionInFlight(officeScope(row))) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
     if (legacy && holdExpiresAt.isBefore(row.holdExpiresAt())) {
       throw OpsQueryParams.invalid(
           "holdExpiresAt", FieldErrorCode.OUT_OF_RANGE, "기존 보류 만료 시각보다 앞설 수 없습니다.");
@@ -182,6 +185,13 @@ public class OpsDeletionQueueService {
     Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
     Instant now = now();
     if (!hasPendingHold(row, now) || !Objects.equals(row.holdRequestVersion(), version)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    Long holdOfficeId =
+        row.officeId() != null
+            ? row.officeId()
+            : ("OFFICE_DATA".equals(row.targetType()) ? row.targetId() : null);
+    if (holds.fileDeletionInFlight(holdOfficeId)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     if (Objects.equals(row.holdRequestedByOperatorId(), operatorId)) {

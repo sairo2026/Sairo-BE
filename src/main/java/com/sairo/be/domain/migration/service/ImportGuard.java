@@ -43,6 +43,13 @@ public class ImportGuard {
     if (!batch.getStatus().isEditable()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    requireFileAvailable(batch);
+  }
+
+  public void requireFileAvailable(ImportBatch batch) {
+    if (batch.getFileDeletedAt() != null) {
+      throw new BusinessException(ErrorCode.IMPORT_FILE_DELETED);
+    }
   }
 
   public void requireVersion(ImportBatch batch, long expectedVersion) {

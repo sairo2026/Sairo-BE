@@ -372,6 +372,19 @@ public class OperatorRegistrationReviewService {
         registrationRepository
             .findByResultingOfficeIdForUpdate(officeId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    Boolean deletionInFlight =
+        jdbcClient
+            .sql(
+                "SELECT EXISTS (SELECT 1 FROM stored_file_retention WHERE target_type ="
+                    + " 'REGISTRATION_EVIDENCE' AND target_id = :id AND status = 'PENDING' AND"
+                    + " claimed_at IS NOT NULL AND claimed_at > clock_timestamp() - interval '30"
+                    + " minutes')")
+            .param("id", registration.getId())
+            .query(Boolean.class)
+            .single();
+    if (Boolean.TRUE.equals(deletionInFlight)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
     Instant now = clock.instant();
     RegistrationStatus from = registration.getStatus();
     registration.revoke(request.reason().strip(), now);

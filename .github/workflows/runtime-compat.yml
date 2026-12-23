@@ -43,7 +43,7 @@ jobs:
       - name: Verify deployed runtime sources and candidate DB package
         run: |
           set -euo pipefail
-          deployed_sha=64fcbd7175ef0662288f933ddd3df672baff82b0
+          deployed_sha=6e99d870fdaac03296621d65db8f791256ef8b44
           git -C runtime-app fetch --no-tags --depth=1 origin "$deployed_sha"
           git -C runtime-app diff --exit-code "$deployed_sha" HEAD -- . \
             ':(exclude)Dockerfile' ':(exclude).dockerignore' ':(exclude)deploy/**' \

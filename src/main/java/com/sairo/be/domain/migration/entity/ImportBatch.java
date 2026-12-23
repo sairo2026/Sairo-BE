@@ -49,6 +49,9 @@ public class ImportBatch {
   @Column(name = "file_name", nullable = false, updatable = false, length = 255)
   private String fileName;
 
+  @Column(name = "file_deleted_at", insertable = false, updatable = false)
+  private Instant fileDeletedAt;
+
   @Column(name = "selected_sheet_name", length = 100)
   private String selectedSheetName;
 

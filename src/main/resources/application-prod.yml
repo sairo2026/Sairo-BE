@@ -65,6 +65,8 @@ sairo:
   support:
     enterprise-lead-intake-enabled: ${SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED:false}
     enterprise-quote-acceptance-enabled: ${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED:false}
+  file-retention:
+    delete-enabled: ${SAIRO_FILE_RETENTION_DELETE_ENABLED:false}
   batch:
     enabled: ${SAIRO_BATCH_ENABLED:true}
     lease-period-scan:

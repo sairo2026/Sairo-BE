@@ -23,6 +23,10 @@ public interface ObjectStorage {
 
   void delete(String key);
 
+  default boolean exists(String key) {
+    return find(key).isPresent();
+  }
+
   final class DownloadDeadlineExceededException extends IllegalArgumentException {
     public DownloadDeadlineExceededException() {
       super("다운로드 링크의 반환 기한을 지킬 수 없습니다.");
