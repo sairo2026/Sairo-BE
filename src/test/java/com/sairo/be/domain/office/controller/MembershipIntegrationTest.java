@@ -1039,9 +1039,50 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     var deputy = staffIn(OfficeMembershipRole.DEPUTY);
     long id = deputy.membership().getId();
     grantStepUp(ownerCookie);
-    roleRequest("/api/memberships/" + id + "/role", "AGENT", versionOf(id), ownerCookie)
+    promoteRequest(
+            id,
+            "{\"role\":\"AGENT\",\"qualificationNumber\":\"서울-2020-0007\",\"ownerConfirmed\":true}")
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.role").value("AGENT"));
+  }
+
+  @Test
+  void 보조원을_공인중개사로_올릴_때는_자격번호와_대표_확인이_없으면_거절하고_이력을_남긴다() throws Exception {
+    var deputy = staffIn(OfficeMembershipRole.DEPUTY);
+    long id = deputy.membership().getId();
+    grantStepUp(ownerCookie);
+    assertError(promoteRequest(id, "{\"role\":\"AGENT\"}"), ErrorCode.INVALID_REQUEST);
+    assertError(
+        promoteRequest(id, "{\"role\":\"AGENT\",\"qualificationNumber\":\"12-34\"}"),
+        ErrorCode.INVALID_REQUEST);
+    assertError(
+        promoteRequest(
+            id, "{\"role\":\"AGENT\",\"qualificationNumber\":\"???\",\"ownerConfirmed\":true}"),
+        ErrorCode.INVALID_REQUEST);
+    assertThat(versionOf(id)).isEqualTo(1);
+    promoteRequest(
+            id,
+            "{\"role\":\"AGENT\",\"qualificationNumber\":\" 서울-2020-0007 \",\"ownerConfirmed\":true}")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.role").value("AGENT"));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT qualification_number FROM office_membership WHERE id = ?",
+                String.class,
+                id))
+        .isEqualTo("서울-2020-0007");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM office_membership_status_history WHERE membership_id = ?"
+                    + " AND reason LIKE 'ROLE_PROMOTED_TO_AGENT%'",
+                Integer.class, id))
+        .isEqualTo(1);
+  }
+
+  private ResultActions promoteRequest(long id, String body) throws Exception {
+    return mockMvc.perform(
+        jsonPatch("/api/memberships/" + id + "/role", body, ownerCookie)
+            .header("If-Match", String.valueOf(versionOf(id))));
   }
 
   @Test

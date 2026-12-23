@@ -89,6 +89,26 @@ final class MembershipRules {
     }
   }
 
+  static String requirePromotionNumber(String qualificationNumber, Boolean ownerConfirmed) {
+    if (!Boolean.TRUE.equals(ownerConfirmed)) {
+      throw invalid("ownerConfirmed", FieldErrorCode.REQUIRED, "자격을 직접 확인했다는 대표 확인이 필요합니다.");
+    }
+    if (qualificationNumber == null || qualificationNumber.isBlank()) {
+      throw invalid("qualificationNumber", FieldErrorCode.REQUIRED, "자격증 번호가 필요합니다.");
+    }
+    String number = qualificationNumber.strip();
+    if (number.length() > 30) {
+      throw invalid("qualificationNumber", FieldErrorCode.TOO_LONG, "30자 이하로 입력해야 합니다.");
+    }
+    if (number.length() < 2 || !number.matches("[0-9A-Za-z가-힣][0-9A-Za-z가-힣\\-./ ]*")) {
+      throw invalid(
+          "qualificationNumber",
+          FieldErrorCode.INVALID_VALUE,
+          "자격증 번호는 글자·숫자·하이픈으로 2자 이상 입력해야 합니다.");
+    }
+    return number;
+  }
+
   static String normalizedNumber(OfficeMembershipRole role, String qualificationNumber) {
     return role == OfficeMembershipRole.AGENT ? qualificationNumber.strip() : null;
   }
