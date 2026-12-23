@@ -162,7 +162,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         instanceof org.springframework.web.context.request.ServletRequestAttributes attributes) {
       String method = attributes.getRequest().getMethod();
       String path = attributes.getRequest().getRequestURI();
-      if (path != null && path.endsWith("/callback")) {
+      if (path != null && (path.endsWith("/callback") || path.contains("/raw-access-grants/"))) {
         return false;
       }
       return "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
