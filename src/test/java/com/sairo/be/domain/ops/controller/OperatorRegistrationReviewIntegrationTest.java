@@ -788,6 +788,33 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
   }
 
   @Test
+  void 증빙_삭제가_진행_중인_신청은_회수하지_못한다() throws Exception {
+    AppUser owner = applicant();
+    long id = submittedRegistration(owner.getId(), "PENDING_REVIEW");
+    checkAll(id);
+    post("/api/ops/office-registrations/" + id + "/approve", "", reviewSession)
+        .andExpect(status().isOk());
+    long officeId = jdbcTemplate.queryForObject("SELECT id FROM office", Long.class);
+    jdbcTemplate.update(
+        "INSERT INTO stored_file_retention (target_type, target_id, office_id, rule_code,"
+            + " anchor_at, due_at, claimed_at) SELECT 'REGISTRATION_EVIDENCE', ?, ?, rule_code,"
+            + " now(), now(), now() FROM legal_retention_rule LIMIT 1",
+        id,
+        officeId);
+
+    assertError(
+        post(
+            "/api/ops/offices/" + officeId + "/revoke",
+            "{\"reason\":\"허위 서류가 확인되었습니다\"}",
+            reviewSession),
+        ErrorCode.INVALID_TRANSITION);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_registration WHERE id = ?", String.class, id))
+        .isEqualTo("APPROVED");
+  }
+
+  @Test
   void 회수는_사유가_비면_400이고_회수된_사무소는_409이고_없으면_404다() throws Exception {
     AppUser owner = applicant();
     long id = submittedRegistration(owner.getId(), "PENDING_REVIEW");
