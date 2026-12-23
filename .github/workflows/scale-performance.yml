@@ -264,6 +264,7 @@ jobs:
       PERF_CUSTOMER_SLICE: ${{ inputs.fe_paths }}
       PERF_CUSTOMER_POST_READ: ${{ inputs.fe_paths }}
       PERF_PROPERTY_FE_PATHS: ${{ inputs.fe_paths }}
+      PERF_CURSOR_PATHS: ${{ inputs.fe_paths }}
       PERF_COUNT_LIMIT: ${{ inputs.fe_paths && '10000' || '0' }}
       PERF_MIXED_PREVIEW_OFFICES: ${{ inputs.preview_offices || '0' }}
       CPU_CAP_PERCENT: ${{ inputs.cpu_cap_percent || '0' }}

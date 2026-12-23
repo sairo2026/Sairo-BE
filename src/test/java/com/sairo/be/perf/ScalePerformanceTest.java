@@ -609,10 +609,12 @@ class ScalePerformanceTest {
     List<Double> samples = new ArrayList<>();
     int errors = 0;
     long budgetEnd = System.nanoTime() + BUDGET_SECONDS * 1_000_000_000L;
+    int responseBytes = 0;
     for (int i = 0; i < ITERATIONS; i++) {
       long start = System.nanoTime();
       MvcResult result = mockMvc.perform(api.request().apply(i)).andReturn();
       samples.add((System.nanoTime() - start) / 1_000_000.0);
+      responseBytes = result.getResponse().getContentAsByteArray().length;
       if (result.getResponse().getStatus() != api.expectedStatus()) {
         errors++;
         if (errors == 1) {
@@ -631,6 +633,9 @@ class ScalePerformanceTest {
       }
     }
     SqlRecorder.end();
+    if (api.name().contains(".cursor.")) {
+      PerfReport.line("> `" + api.name() + "` 응답 " + responseBytes + "바이트");
+    }
     long tempPerRequest = (settledTempBytes() - tempBefore) / Math.max(1, samples.size());
     if (tempPerRequest > 0) {
       PerfReport.line("> `" + api.name() + "` 요청당 임시 파일 기록 " + tempPerRequest + "바이트");
@@ -1521,6 +1526,9 @@ class ScalePerformanceTest {
                   "LIST",
                   200,
                   i -> customerSliceRead(ownerLarge, "\"role\":\"OTHER\"", 0)));
+          if (Boolean.parseBoolean(env("PERF_CURSOR_PATHS", "false"))) {
+            measureCursorPaths(ownerLarge, ownerMid);
+          }
           for (String scope : List.of("large", "mid")) {
             Cookie sweepOwner = scope.equals("large") ? ownerLarge : ownerMid;
             for (String role : List.of("", "OTHER")) {
@@ -2231,6 +2239,86 @@ class ScalePerformanceTest {
         .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
         .contentType(MediaType.APPLICATION_JSON)
         .content("{\"criteria\":{" + criteria + "},\"page\":" + page + ",\"size\":25}");
+  }
+
+  private void measureCursorPaths(Cookie ownerLarge, Cookie ownerMid) throws Exception {
+    PerfReport.section("cursor 이동·끝 쪽·이름순 목록");
+    for (String scope : List.of("large", "mid")) {
+      Cookie owner = scope.equals("large") ? ownerLarge : ownerMid;
+      for (List<String> customerCase :
+          List.of(
+              List.of("no-keyword", ""),
+              List.of("keyword", "\"keyword\":\"가상고객 12\""),
+              List.of("keyword-other", "\"keyword\":\"가상고객 12\",\"role\":\"OTHER\""),
+              List.of("name", "\"sort\":\"name,asc\""),
+              List.of("created", "\"sort\":\"createdAt,desc\""))) {
+        measureCursorCase("customers", scope, customerCase.get(0), owner, customerCase.get(1));
+      }
+      for (List<String> propertyCase :
+          List.of(
+              List.of("no-keyword", ""),
+              List.of("keyword", "\"keyword\":\"가상매물 12\""),
+              List.of("name", "\"sort\":\"name,asc\""),
+              List.of("name-keyword", "\"keyword\":\"가상매물 1\",\"sort\":\"name,asc\""))) {
+        measureCursorCase("properties", scope, propertyCase.get(0), owner, propertyCase.get(1));
+      }
+    }
+  }
+
+  private void measureCursorCase(
+      String kind, String scope, String label, Cookie owner, String criteria) throws Exception {
+    String path = "/api/" + kind + "/slice";
+    String prefix = "mixed." + scope + "." + kind + ".cursor." + label;
+    MvcResult first =
+        mockMvc.perform(sliceBody(owner, path, criteria, "\"page\":0,\"size\":25")).andReturn();
+    String firstBody = first.getResponse().getContentAsString(StandardCharsets.UTF_8);
+    if (first.getResponse().getStatus() != 200) {
+      failures++;
+      PerfReport.line(
+          "> `" + prefix + "` 0쪽 응답 " + first.getResponse().getStatus() + "로 cursor 측정 불가");
+    } else {
+      java.util.regex.Matcher cursor =
+          java.util.regex.Pattern.compile("\"nextCursor\"\\s*:\\s*\"([^\"]+)\"").matcher(firstBody);
+      java.util.regex.Matcher hasNextField =
+          java.util.regex.Pattern.compile("\"hasNext\"\\s*:\\s*(true|false)").matcher(firstBody);
+      if (!hasNextField.find()) {
+        failures++;
+        PerfReport.line("> `" + prefix + "` 0쪽 응답에 hasNext가 없어 cursor 측정 불가");
+      } else {
+        boolean hasNext = "true".equals(hasNextField.group(1));
+        PerfReport.line(
+            "> `"
+                + prefix
+                + ".page0` 응답 "
+                + firstBody.getBytes(StandardCharsets.UTF_8).length
+                + "바이트");
+        if (cursor.find()) {
+          String token = cursor.group(1);
+          String body = "\"cursor\":\"" + token + "\",\"size\":25";
+          measureFirst(prefix + ".next.first", sliceBody(owner, path, criteria, body));
+          measure(
+              new Api(prefix + ".next", "LIST", 200, i -> sliceBody(owner, path, criteria, body)));
+        } else if (hasNext) {
+          failures++;
+          PerfReport.line("> `" + prefix + "` 다음 쪽이 있는데 nextCursor가 없어 cursor 측정 불가");
+        } else {
+          PerfReport.line("> `" + prefix + "` 0쪽 결과가 25건 이하라 cursor 이동 없음");
+        }
+      }
+    }
+    String edge = "\"edge\":\"LAST\",\"size\":25";
+    measureFirst(prefix + ".edge-last.first", sliceBody(owner, path, criteria, edge));
+    measure(
+        new Api(prefix + ".edge-last", "LIST", 200, i -> sliceBody(owner, path, criteria, edge)));
+  }
+
+  private static MockHttpServletRequestBuilder sliceBody(
+      Cookie cookie, String path, String criteria, String tail) {
+    return post(path)
+        .cookie(cookie, xsrf())
+        .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
+        .contentType(MediaType.APPLICATION_JSON)
+        .content("{\"criteria\":{" + criteria + "}," + tail + "}");
   }
 
   private static Cookie xsrf() {
