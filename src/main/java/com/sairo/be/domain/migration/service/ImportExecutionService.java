@@ -63,6 +63,7 @@ public class ImportExecutionService {
         && batch.getStatus() != ImportBatchStatus.PREVIEW) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    guard.requireFileAvailable(batch);
     guard.requireVersionIfPresent(batch, expectedVersion);
     quotaService.requireAvailable(principal.officeId());
     batch.startExecution();
@@ -81,6 +82,7 @@ public class ImportExecutionService {
         && batch.getStatus() != ImportBatchStatus.FAILED) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    guard.requireFileAvailable(batch);
     guard.requireVersionIfPresent(batch, expectedVersion);
     long finished =
         rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED)

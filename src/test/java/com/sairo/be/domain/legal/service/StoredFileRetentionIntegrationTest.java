@@ -210,20 +210,53 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 규칙_시행일_이전에_끝난_건은_대상에_올리지_않는다() {
+  void 보호_시각_이전에_만들어진_신청과_이전_원본은_기한이_지나도_대상에_올리지_않는다() {
+    long registrationId = registration(applicant(), 40, "reg/legacy.pdf");
     jdbcTemplate.update(
-        "UPDATE legal_retention_rule SET effective_from = CURRENT_DATE WHERE rule_code ="
-            + " 'OFFICE_REGISTRATION_EVIDENCE'");
-    long id = registration(applicant(), 40, "reg/legacy.pdf");
+        "UPDATE office_registration SET created_at = TIMESTAMPTZ '2000-01-01 00:00:00+00' WHERE id"
+            + " = ?",
+        registrationId);
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long batchId = importBatch(owner, "imp/legacy.csv", 40, "COMPLETED");
+    jdbcTemplate.update(
+        "UPDATE import_batch SET created_at = TIMESTAMPTZ '2000-01-01 00:00:00+00' WHERE id = ?",
+        batchId);
 
     var result = service(true).sweep();
 
     assertThat(result.deleted()).isZero();
     assertThat(
-            jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM stored_file_retention WHERE target_id = ?", Long.class, id))
+            jdbcTemplate.queryForObject("SELECT count(*) FROM stored_file_retention", Long.class))
         .isZero();
     assertThat(objectStorage.find("reg/legacy.pdf")).isPresent();
+    assertThat(objectStorage.find("imp/legacy.csv")).isPresent();
+  }
+
+  @Test
+  void 다른_신청이_함께_쓰는_키는_지우지_않는다() {
+    long applicant = applicant();
+    long first = registration(applicant, 40, "reg/own.pdf", "reg/shared.pdf");
+    long other = registration(applicant(), 5, "reg/shared.pdf");
+
+    var result = service(true).sweep();
+
+    assertThat(result.deleted()).isEqualTo(1);
+    assertThat(objectStorage.find("reg/own.pdf")).isEmpty();
+    assertThat(objectStorage.find("reg/shared.pdf")).isPresent();
+    assertThat(retentionStatus("REGISTRATION_EVIDENCE", first)).isEqualTo("DELETED");
+    assertThat(retentionStatus("REGISTRATION_EVIDENCE", other)).isEqualTo("PENDING");
+  }
+
+  @Test
+  void 삭제된_원본이_있는_이전은_실행과_재시도_요청을_업무_오류로_거절한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var cookie = cookieOf(owner);
+    long batchId = readyCustomerBatch(cookie, "C-1,홍길동,01012345678,a@b.co,메모");
+    jdbcTemplate.update("UPDATE import_batch SET file_deleted_at = now() WHERE id = ?", batchId);
+
+    com.sairo.be.support.ErrorResponseAssertions.assertError(
+        mockMvc.perform(jsonPostAs("/api/import-batches/" + batchId + "/execute", "", cookie)),
+        ErrorCode.IMPORT_FILE_DELETED);
   }
 
   @Test
@@ -331,7 +364,7 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     long executing = importBatch(owner, "imp/executing.csv", 40, "EXECUTING");
     long supported = importBatch(owner, "imp/supported.csv", 40, "COMPLETED");
-    insertSupportRequest(owner.office().getId(), supported, "PROCESSING");
+    insertSupportRequest(owner.office().getId(), supported, "REQUESTED");
     long recent = importBatch(owner, "imp/recent.csv", 3, "COMPLETED");
 
     var result = service(true).sweep();

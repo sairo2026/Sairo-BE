@@ -4,7 +4,7 @@
 -- ==========================================================================
 -- 1. 분리 배포가 V117~V119 적용 뒤 중간에 멈췄을 때 (deploy.sh 재개 경로)
 -- ==========================================================================
--- 코드 대조: deploy/deploy.sh db_split_can_resume_v115(목표 버전 115~119 허용), pending-split-schema 기록은 SPLIT_FLOW=split일 때만.
+-- 코드 대조: deploy/deploy.sh db_split_can_resume_v115(목표 버전 115~120 허용), pending-split-schema 기록은 SPLIT_FLOW=split일 때만.
 -- 자동 재개 조건: 배포 환경에 SAIRO_SSM_RUNTIME_SCHEMA_GUARD=1이 있어야 하고(기본 SSM 설치 경로가 설정), 런타임 스키마 하한 파일(115~120)이 목표 이하이며,
 --   flyway_schema_history에 실패 행이 없어야 한다. pending-split-schema 파일이 있으면 그 기록의 이미지 태그·목표와 같은 이미지로 배포해야 한다(없으면 태그는 강제되지 않는다).
 --   권한 적용 범위(flyway_schema_history 표 설명의 sairo-split-grants-through)는 pending-split-schema 파일이 있으면 그 시작 버전과 같아야 하고,

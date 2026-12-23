@@ -82,7 +82,17 @@ public class StoredFileRetentionService {
     int failed = 0;
     int dryRun = 0;
     for (Long id : ids) {
-      Outcome outcome = transaction.execute(status -> process(id, now));
+      Outcome outcome;
+      try {
+        outcome = transaction.execute(status -> process(id, now));
+      } catch (RuntimeException e) {
+        log.error(
+            "{}_RECORD_FAILED retentionId={} reason={}",
+            LOG_TOKEN,
+            id,
+            e.getClass().getSimpleName());
+        outcome = recordFailure(id, e, now);
+      }
       if (outcome == Outcome.DELETED) {
         deleted++;
       } else if (outcome == Outcome.FAILED) {
@@ -104,11 +114,29 @@ public class StoredFileRetentionService {
     return new SweepResult(inserted, ids.size(), deleted, failed, dryRun, deleteEnabled);
   }
 
+  private Outcome recordFailure(long id, RuntimeException e, Instant now) {
+    try {
+      return transaction.execute(
+          status -> {
+            Item item = repository.lockDue(id, now).orElse(null);
+            if (item == null) {
+              return Outcome.SKIPPED;
+            }
+            repository.markFailed(item, errorCode(e), now);
+            return Outcome.FAILED;
+          });
+    } catch (RuntimeException second) {
+      log.error("{}_FAILURE_NOT_RECORDED retentionId={}", LOG_TOKEN, id);
+      return Outcome.FAILED;
+    }
+  }
+
   Outcome process(long id, Instant now) {
     Item item = repository.lockDue(id, now).orElse(null);
     if (item == null) {
       return Outcome.SKIPPED;
     }
+    repository.lockSource(item);
     if (!repository.sourceStillDue(item, now)) {
       return Outcome.SKIPPED;
     }

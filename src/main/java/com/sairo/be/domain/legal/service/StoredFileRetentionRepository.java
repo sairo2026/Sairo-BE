@@ -24,6 +24,8 @@ public class StoredFileRetentionRepository {
                            WHEN 'REVOKED' THEN r.revoked_at WHEN 'CANCELLED' THEN r.cancelled_at END AS anchor
       FROM office_registration r
       WHERE r.status IN ('APPROVED','REJECTED','REVOKED','CANCELLED')
+        AND r.created_at >= (SELECT protect_before FROM stored_file_retention_scope
+                             WHERE target_type = 'REGISTRATION_EVIDENCE')
         AND EXISTS (
           SELECT 1 FROM office_registration_evidence e
           JOIN office_registration_revision v ON v.id = e.revision_id
@@ -37,6 +39,8 @@ public class StoredFileRetentionRepository {
                       COALESCE(b.cancelled_at, b.updated_at)) AS anchor
       FROM import_batch b
       WHERE b.status <> 'EXECUTING'
+        AND b.created_at >= (SELECT protect_before FROM stored_file_retention_scope
+                             WHERE target_type = 'IMPORT_SOURCE_FILE')
         AND b.file_deleted_at IS NULL
         AND NOT EXISTS (
           SELECT 1 FROM import_support_request s
@@ -82,8 +86,7 @@ public class StoredFileRetentionRepository {
                     + " src.anchor, src.anchor + make_interval(days => lr.retention_days) FROM ("
                     + source
                     + ") src JOIN legal_retention_rule lr ON lr.rule_code = :rule WHERE src.anchor"
-                    + " IS NOT NULL AND src.anchor >= (lr.effective_from::timestamp AT TIME ZONE"
-                    + " 'Asia/Seoul') ON CONFLICT (target_type, target_id) DO NOTHING")
+                    + " IS NOT NULL ON CONFLICT (target_type, target_id) DO NOTHING")
             .param("type", targetType)
             .param("rule", rule)
             .update();
@@ -128,7 +131,8 @@ public class StoredFileRetentionRepository {
   public List<Long> findDueIds(Instant now, int limit) {
     return jdbc.sql(
             "SELECT id FROM stored_file_retention WHERE status = 'PENDING' AND due_at <= :now AND"
-                + " (hold_until IS NULL OR hold_until <= :now) ORDER BY due_at, id LIMIT :limit")
+                + " (hold_until IS NULL OR hold_until <= :now) ORDER BY last_attempt_at NULLS FIRST,"
+                + " due_at, id LIMIT :limit")
         .param("now", Timestamp.from(now))
         .param("limit", limit)
         .query(Long.class)
@@ -153,17 +157,34 @@ public class StoredFileRetentionRepository {
         .optional();
   }
 
+  public void lockSource(Item item) {
+    String table =
+        REGISTRATION_EVIDENCE.equals(item.targetType()) ? "office_registration" : "import_batch";
+    jdbc.sql("SELECT id FROM " + table + " WHERE id = :id FOR UPDATE")
+        .param("id", item.targetId())
+        .query(Long.class)
+        .optional();
+  }
+
   public List<String> objectKeys(String targetType, long targetId) {
     if (REGISTRATION_EVIDENCE.equals(targetType)) {
       return jdbc.sql(
               "SELECT DISTINCT e.object_key FROM office_registration_evidence e JOIN"
                   + " office_registration_revision v ON v.id = e.revision_id WHERE"
-                  + " v.registration_id = :id ORDER BY e.object_key")
+                  + " v.registration_id = :id AND NOT EXISTS (SELECT 1 FROM"
+                  + " office_registration_evidence e2 JOIN office_registration_revision v2 ON"
+                  + " v2.id = e2.revision_id WHERE e2.object_key = e.object_key AND"
+                  + " v2.registration_id <> :id) AND NOT EXISTS (SELECT 1 FROM import_batch b"
+                  + " WHERE b.file_object_key = e.object_key) ORDER BY e.object_key")
           .param("id", targetId)
           .query(String.class)
           .list();
     }
-    return jdbc.sql("SELECT file_object_key FROM import_batch WHERE id = :id")
+    return jdbc.sql(
+            "SELECT b.file_object_key FROM import_batch b WHERE b.id = :id AND NOT EXISTS (SELECT"
+                + " 1 FROM import_batch b2 WHERE b2.file_object_key = b.file_object_key AND b2.id"
+                + " <> b.id) AND NOT EXISTS (SELECT 1 FROM office_registration_evidence e WHERE"
+                + " e.object_key = b.file_object_key)")
         .param("id", targetId)
         .query(String.class)
         .list();

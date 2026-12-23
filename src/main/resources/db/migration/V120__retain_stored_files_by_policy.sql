@@ -47,6 +47,16 @@ COMMENT ON TABLE stored_file_retention IS '업로드 파일의 보관 기한과 
 COMMENT ON COLUMN stored_file_retention.target_id IS 'REGISTRATION_EVIDENCE는 office_registration.id, IMPORT_SOURCE_FILE은 import_batch.id';
 COMMENT ON COLUMN import_batch.file_deleted_at IS '보관 기간이 지나 원본 파일을 저장소에서 지운 시각. 값이 있으면 원본이 필요한 처리를 막는다';
 
+CREATE TABLE stored_file_retention_scope (
+    target_type    VARCHAR(30)  PRIMARY KEY CHECK (target_type IN ('REGISTRATION_EVIDENCE','IMPORT_SOURCE_FILE')),
+    protect_before TIMESTAMPTZ  NOT NULL
+);
+
+INSERT INTO stored_file_retention_scope (target_type, protect_before)
+VALUES ('REGISTRATION_EVIDENCE', now()), ('IMPORT_SOURCE_FILE', now());
+
+COMMENT ON TABLE stored_file_retention_scope IS '자동 삭제 범위. protect_before 이전에 만들어진 신청·이전 건의 파일은 자동 삭제하지 않고 건별 확인 뒤에만 처리한다';
+
 INSERT INTO legal_retention_rule (rule_code, data_group_label, retention_days, anchor_event, basis_note, status, effective_from)
 VALUES
     ('OFFICE_REGISTRATION_EVIDENCE', '사무소 등록 신청 증빙 파일', 30, 'CLOSED_AT',
