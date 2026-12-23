@@ -218,9 +218,23 @@ public class OfficeDataPurger {
       }
     }
     for (String key : files) {
+      if (referencedElsewhere(key)) {
+        continue;
+      }
       cleanup.enqueue(TARGET_TYPE, officeId, key);
     }
     return deleted;
+  }
+
+  private boolean referencedElsewhere(String key) {
+    return Boolean.TRUE.equals(
+        jdbcClient
+            .sql(
+                "SELECT EXISTS (SELECT 1 FROM import_batch WHERE file_object_key = :k) OR EXISTS"
+                    + " (SELECT 1 FROM office_registration_evidence WHERE object_key = :k)")
+            .param("k", key)
+            .query(Boolean.class)
+            .single());
   }
 
   public List<String> pendingFiles(long officeId) {

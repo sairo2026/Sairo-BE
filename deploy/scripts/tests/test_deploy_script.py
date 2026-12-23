@@ -714,12 +714,14 @@ class DeployScriptTests(unittest.TestCase):
         self.assertNotIn(key, result.stdout + result.stderr)
 
     def test_file_retention_delete_switch_defaults_to_off(self):
+        self.set_healthy(NEW_TAG)
         result = self.run_deploy()
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("SAIRO_FILE_RETENTION_DELETE_ENABLED=false", self.read_env_lines())
 
     def test_file_retention_delete_switch_is_delivered_when_on(self):
+        self.set_healthy(NEW_TAG)
         self.write_secret(
             "sairo_be_app-secrets", {**APP_SECRETS, "fileRetentionDeleteEnabled": True}
         )
@@ -730,6 +732,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_FILE_RETENTION_DELETE_ENABLED=true", self.read_env_lines())
 
     def test_file_retention_delete_switch_rejects_other_values(self):
+        self.set_healthy(NEW_TAG)
         self.write_secret(
             "sairo_be_app-secrets", {**APP_SECRETS, "fileRetentionDeleteEnabled": "yes"}
         )
