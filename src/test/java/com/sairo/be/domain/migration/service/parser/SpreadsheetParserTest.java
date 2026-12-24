@@ -40,6 +40,11 @@ class SpreadsheetParserTest {
     assertThat(sheet.rows().get(0).cells().get(1)).isEqualTo("- 주차 1대");
     assertThat(sheet.rows().get(1).cells().get(1)).isEqualTo("=SUM(A1)");
     assertThat(sheet.rows().get(2).cells().get(1)).isEqualTo("'일반 메모");
+    ParsedSheet quoted =
+        SpreadsheetParser.parse(csv("이름,비고", "홍길동,''- 주차 1대 가능'"), "a.csv", "Sheet1")
+            .sheets()
+            .get(0);
+    assertThat(quoted.rows().get(0).cells().get(1)).isEqualTo("'- 주차 1대 가능'");
     ParsedSheet tab =
         SpreadsheetParser.parse(csv("이름,비고", "홍길동,'\t주차 1대 가능"), "a.csv", "Sheet1").sheets().get(0);
     assertThat(tab.rows().get(0).cells().get(1)).isEqualTo("주차 1대 가능");

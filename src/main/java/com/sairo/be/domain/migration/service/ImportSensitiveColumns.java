@@ -313,6 +313,9 @@ public final class ImportSensitiveColumns {
       } else if (label != null) {
         value = line.strip();
       } else {
+        if (looksSensitiveText(null, line.strip())) {
+          return true;
+        }
         continue;
       }
       if (NONE_VALUE.matcher(value.strip()).matches()) {

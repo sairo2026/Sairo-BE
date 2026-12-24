@@ -444,7 +444,10 @@ public class ImportRowResultService {
 
   static String csvCell(String value) {
     String text = value == null ? "" : value;
-    if (isFormulaLike(text)) {
+    if (isFormulaLike(text)
+        || (text.length() > 1
+            && text.charAt(0) == '\''
+            && ExportGenerationService.startsLikeFormula(text.substring(1)))) {
       text = "'" + text;
     }
     if (text.contains(",") || text.contains("\"") || text.contains("\n") || text.contains("\r")) {

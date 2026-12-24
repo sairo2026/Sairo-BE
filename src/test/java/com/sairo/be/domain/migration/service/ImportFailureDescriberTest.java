@@ -58,6 +58,8 @@ class ImportFailureDescriberTest {
   @Test
   void CSV_셀은_수식을_무력화하고_쉼표와_따옴표를_감싼다() {
     assertThat(ImportRowResultService.csvCell("=1+1")).isEqualTo("'=1+1");
+    assertThat(ImportRowResultService.csvCell("'- 주차 1대")).isEqualTo("''- 주차 1대");
+    assertThat(ImportRowResultService.csvCell("'일반 메모")).isEqualTo("'일반 메모");
     assertThat(ImportRowResultService.csvCell("+cmd")).isEqualTo("'+cmd");
     assertThat(ImportRowResultService.csvCell("+8210")).isEqualTo("+8210");
     assertThat(ImportRowResultService.csvCell("-5")).isEqualTo("-5");
