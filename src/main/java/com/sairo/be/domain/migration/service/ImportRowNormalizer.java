@@ -313,6 +313,7 @@ public class ImportRowNormalizer {
     }
     if (SENSITIVE_CHECKED.contains(field)
         && (ImportSensitiveColumns.looksSensitiveText(column != null ? column : field, raw)
+            || ImportSensitiveColumns.mergedTextHoldsSecret(raw)
             || ImportSensitiveColumns.accountColumnHoldsNumber(column, raw)
             || ImportSensitiveColumns.headerHoldsCode(column, raw)
             || ImportSensitiveColumns.statusHoldsValue(column, raw))) {

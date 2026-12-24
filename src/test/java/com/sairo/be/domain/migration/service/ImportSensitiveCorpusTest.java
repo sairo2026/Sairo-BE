@@ -73,6 +73,10 @@ class ImportSensitiveCorpusTest {
           new Case("입금 계좌 (은행명)", "국민은행", false),
           new Case("비고", "출입 PIN 2580", true),
           new Case("PIN", "2580", true),
+          new Case("비고", "공동현관 암호: A12B", true),
+          new Case("비고", "계좌 이체 100000원", false),
+          new Case("비고", "카드 100만원 결제", false),
+          new Case("암호", "A12B", true),
           new Case("핀 번호", "2580", true),
           new Case("Resident Address", "서울시 성북구 정릉로 77", false),
           new Case("Resident Registration No", "900101-1234567", true),
@@ -151,6 +155,9 @@ class ImportSensitiveCorpusTest {
         .isTrue();
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("customerSourceId", "4111111111111111"))
         .isTrue();
+    assertThat(ImportSensitiveColumns.mergedTextHoldsSecret("비고: 급매\n키박스 위치: 현관 옆 화분 A12B"))
+        .isTrue();
+    assertThat(ImportSensitiveColumns.mergedTextHoldsSecret("비고: 급매\n주차: 가능")).isFalse();
     assertThat(
             ImportSensitiveColumns.looksLikeSecretFor(
                 "customerSourceId", "CRM-4000000000000000006"))

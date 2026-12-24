@@ -200,6 +200,14 @@ public record ImportLoadedData(
         && ImportTargetFields.EXCLUDE_SENSITIVE.equals(ImportTargetFields.excludedReason(target))) {
       return HIDDEN_VALUE;
     }
+    if (target != null
+        && ImportTargetFields.isIdentityChecked(target)
+        && ImportSensitiveColumns.looksLikeSecretFor(target, header, value)) {
+      return HIDDEN_VALUE;
+    }
+    if (ImportSensitiveColumns.statusHoldsValue(header, value)) {
+      return HIDDEN_VALUE;
+    }
     if (ImportSensitiveColumns.headerHoldsCode(header, value)
         || ImportSensitiveColumns.accountColumnHoldsNumber(header, value)) {
       return HIDDEN_VALUE;
