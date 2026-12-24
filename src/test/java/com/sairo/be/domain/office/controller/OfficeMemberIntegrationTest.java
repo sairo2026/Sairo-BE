@@ -223,7 +223,7 @@ class OfficeMemberIntegrationTest extends OpsIntegrationTestBase {
             .andExpect(status().isCreated())
             .andReturn();
     var json = com.sairo.be.support.AuthFlowSupport.json(created);
-    long rosterId = json.get("id").asLong();
+    long rosterId = json.get("rosterId").asLong();
     long version = json.get("version").asLong();
     patch(
             "/api/offices/current/employment-roster/" + rosterId,
