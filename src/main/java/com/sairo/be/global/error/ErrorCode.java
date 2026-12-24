@@ -84,6 +84,8 @@ public enum ErrorCode {
   CUSTOMER_ARCHIVED(HttpStatus.CONFLICT, "보관된 고객의 일반 수정"),
   CUSTOMER_NOT_ARCHIVED(HttpStatus.CONFLICT, "보관 상태가 아닌 고객의 복원 시도"),
   DOCUMENT_VERSION_CONFLICT(HttpStatus.CONFLICT, "이미 등록된 버전입니다."),
+  LEGAL_NOTICE_STALE(
+      HttpStatus.CONFLICT, "법적 고지 문구가 바뀌었거나 확인한 내용이 현행 문구와 다릅니다. 최신 안내를 다시 확인해 주세요."),
   EMAIL_ALREADY_REGISTERED(HttpStatus.CONFLICT, "이미 가입된 이메일"),
   PHONE_ALREADY_REGISTERED(HttpStatus.CONFLICT, "이미 다른 계정에 본인확인된 휴대폰 번호로 가입 시도"),
   FIELD_INACTIVE(HttpStatus.CONFLICT, "비활성 상태의 커스텀 필드에 값 입력"),

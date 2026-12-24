@@ -1,5 +1,8 @@
 package com.sairo.be.domain.office.service;
 
+import com.sairo.be.domain.legal.entity.LegalNoticeRoute;
+import com.sairo.be.domain.legal.service.LegalNoticeCatalog.LegalNotice;
+import com.sairo.be.domain.legal.service.LegalNoticeService;
 import com.sairo.be.domain.office.dto.request.OfficeLookupRequest;
 import com.sairo.be.domain.office.dto.request.OfficeRegistrationCancelRequest;
 import com.sairo.be.domain.office.dto.request.OfficeRegistrationCreateRequest;
@@ -40,6 +43,7 @@ public class OfficeRegistrationService {
   private final OfficeRegistrationRecordRepository recordRepository;
   private final OfficeMembershipRepository membershipRepository;
   private final AdvisoryLock advisoryLock;
+  private final LegalNoticeService legalNoticeService;
   private final RequestRateLimiter rateLimiter;
   private final Clock clock;
 
@@ -49,6 +53,7 @@ public class OfficeRegistrationService {
       OfficeRegistrationRecordRepository recordRepository,
       OfficeMembershipRepository membershipRepository,
       AdvisoryLock advisoryLock,
+      LegalNoticeService legalNoticeService,
       RequestRateLimiter rateLimiter,
       Clock clock) {
     this.officeRepository = officeRepository;
@@ -56,6 +61,7 @@ public class OfficeRegistrationService {
     this.recordRepository = recordRepository;
     this.membershipRepository = membershipRepository;
     this.advisoryLock = advisoryLock;
+    this.legalNoticeService = legalNoticeService;
     this.rateLimiter = rateLimiter;
     this.clock = clock;
   }
@@ -85,6 +91,9 @@ public class OfficeRegistrationService {
     String license = request.realEstateLicenseNumber().strip();
 
     rateLimiter.hit(OfficeRateLimits.REGISTRATION_ATTEMPT_USER, String.valueOf(userId));
+    LegalNotice legalNotice =
+        legalNoticeService.requireMatch(
+            LegalNoticeRoute.OFFICE_REGISTER, request.legalNoticeConfirmation());
 
     advisoryLock.lockForTransaction("office-registration:user:" + userId);
     advisoryLock.lockForTransaction("office-registration:business:" + businessNumber);
@@ -124,6 +133,7 @@ public class OfficeRegistrationService {
         null,
         null,
         clock.instant());
+    legalNoticeService.record(userId, legalNotice, null, registration.getId());
     String warning =
         officeRepository.existsByBusinessRegistrationNumber(businessNumber)
             ? "DUPLICATE_BUSINESS_NUMBER"

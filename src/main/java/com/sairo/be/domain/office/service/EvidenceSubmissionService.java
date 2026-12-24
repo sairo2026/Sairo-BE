@@ -1,5 +1,7 @@
 package com.sairo.be.domain.office.service;
 
+import com.sairo.be.domain.legal.service.LegalNoticeCatalog.LegalNotice;
+import com.sairo.be.domain.legal.service.LegalNoticeService;
 import com.sairo.be.domain.office.dto.response.OfficeRegistrationEvidenceResponse;
 import com.sairo.be.domain.office.entity.EvidenceType;
 import com.sairo.be.domain.office.entity.OfficeRegistration;
@@ -32,6 +34,7 @@ public class EvidenceSubmissionService {
   private final EvidenceCommitService commitService;
   private final ObjectStorage objectStorage;
   private final TokenGenerator tokenGenerator;
+  private final LegalNoticeService legalNoticeService;
 
   public EvidenceSubmissionService(
       OfficeRegistrationRepository registrationRepository,
@@ -39,17 +42,25 @@ public class EvidenceSubmissionService {
       EvidenceFileValidator validator,
       EvidenceCommitService commitService,
       ObjectStorage objectStorage,
-      TokenGenerator tokenGenerator) {
+      TokenGenerator tokenGenerator,
+      LegalNoticeService legalNoticeService) {
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
     this.validator = validator;
     this.commitService = commitService;
     this.objectStorage = objectStorage;
     this.tokenGenerator = tokenGenerator;
+    this.legalNoticeService = legalNoticeService;
   }
 
   public OfficeRegistrationEvidenceResponse submit(
-      Long userId, Long registrationId, List<String> typeNames, List<MultipartFile> files) {
+      Long userId,
+      Long registrationId,
+      List<String> typeNames,
+      List<MultipartFile> files,
+      String noticeItemCode,
+      String noticeVersion,
+      String noticeContentHash) {
     OfficeRegistration registration =
         registrationRepository
             .findById(registrationId)
@@ -57,6 +68,13 @@ public class EvidenceSubmissionService {
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (!registration.acceptsEvidence()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    LegalNotice legalNotice = null;
+    if (registration.getStatus() == RegistrationStatus.DRAFT
+        || registration.getStatus() == RegistrationStatus.SUPPLEMENT_REQUESTED) {
+      legalNotice =
+          legalNoticeService.requireOfficeRegistrationSubmission(
+              userId, registrationId, noticeItemCode, noticeVersion, noticeContentHash);
     }
 
     List<EvidenceType> types = parseTypes(typeNames, files);
@@ -77,7 +95,7 @@ public class EvidenceSubmissionService {
             objectStorage.put(key, file.content(), file.contentType());
             uploaded.put(type, key);
           });
-      return commitService.commit(userId, registrationId, uploaded);
+      return commitService.commit(userId, registrationId, uploaded, legalNotice);
     } catch (RuntimeException e) {
       uploaded.values().forEach(objectStorage::delete);
       throw e;

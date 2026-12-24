@@ -1,8 +1,10 @@
 package com.sairo.be.domain.office.dto.request;
 
+import com.sairo.be.domain.legal.dto.request.LegalNoticeConfirmationInput;
 import com.sairo.be.domain.office.entity.OfficeEntityType;
 import com.sairo.be.global.support.PlainText;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 
@@ -23,4 +25,9 @@ public record OfficeRegistrationCreateRequest(
         String requestedRepresentativePhone,
     @Schema(description = "신청 주소") @NotBlank @PlainText(max = 300) String requestedAddress,
     @Schema(description = "신청자의 등록관계") @NotBlank @PlainText(max = 30)
-        String applicantRegistrationRelation) {}
+        String applicantRegistrationRelation,
+    @Schema(
+            description =
+                "법적 고지 확인(경로 OFFICE_REGISTER). 카탈로그의 값을 그대로 보낸다. 생략하면 강제 설정이 꺼진 동안에는 기존처럼 처리하고 켜진 뒤에는 거부한다",
+            nullable = true)
+        @Valid LegalNoticeConfirmationInput legalNoticeConfirmation) {}
