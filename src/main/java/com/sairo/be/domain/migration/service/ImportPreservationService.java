@@ -43,7 +43,10 @@ public class ImportPreservationService {
     ImportBatch batch = guard.find(principal.officeId(), batchId);
     boolean executed =
         batch.getStatus() == ImportBatchStatus.COMPLETED
-            || batch.getStatus() == ImportBatchStatus.FAILED;
+            || batch.getStatus() == ImportBatchStatus.FAILED
+            || batch.getStatus() == ImportBatchStatus.EXECUTING
+            || (batch.getStatus() == ImportBatchStatus.CANCELLED
+                && !rowResultRepository.findRecordedRowNumbers(batchId).isEmpty());
     ImportLoadedData data =
         executed
             ? fileReader.loadWithLatestMapping(batch)

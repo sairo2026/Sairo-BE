@@ -90,12 +90,6 @@ public class ImportRowNormalizer {
 
   private static final String ORIGINAL_SUFFIX = "(원본값)";
 
-  private static final Set<String> IDENTITY_CHECKED =
-      Set.of(
-          ImportTargetFields.CUSTOMER_SOURCE_ID,
-          ImportTargetFields.PROPERTY_SOURCE_ID,
-          ImportTargetFields.MAINTENANCE_FEE_AMOUNT);
-
   private static final Set<String> TRUE_VALUES =
       Set.of("true", "t", "y", "yes", "1", "예", "네", "맞음", "o", "법인", "가능");
   private static final Set<String> FALSE_VALUES =
@@ -139,7 +133,8 @@ public class ImportRowNormalizer {
         }
         continue;
       }
-      if (IDENTITY_CHECKED.contains(field) && ImportSensitiveColumns.looksLikeIdentityNumber(raw)) {
+      if (ImportTargetFields.isIdentityChecked(field)
+          && ImportSensitiveColumns.looksLikeIdentityNumber(raw)) {
         warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
         values.put(field, null);
         continue;
@@ -200,7 +195,7 @@ public class ImportRowNormalizer {
         continue;
       }
       boolean sensitive =
-          extra.column().endsWith(ORIGINAL_SUFFIX)
+          extra.origin() == ImportExtraValue.Origin.ORIGINAL_NUMBER
               ? ImportSensitiveColumns.looksLikeIdentityNumber(value)
               : ImportSensitiveColumns.looksSensitiveText(extra.column(), value);
       if (sensitive) {
@@ -353,7 +348,7 @@ public class ImportRowNormalizer {
                 "UNKNOWN_OCCUPANCY_VALUE",
                 ImportTargetFields.OCCUPANCY_STATUS,
                 "알 수 없는 점유상태 값이라 미상으로 처리하고 원본 값을 메모에 보존합니다."));
-        dropped.add(new ImportExtraValue(label(column, "점유상태"), raw));
+        dropped.add(ImportExtraValue.original(label(column, "점유상태"), raw));
         yield "UNKNOWN";
       }
     };
@@ -373,7 +368,7 @@ public class ImportRowNormalizer {
       return Boolean.FALSE;
     }
     warnings.add(warning("INVALID_BOOLEAN", field, "참·거짓으로 해석할 수 없어 비워 두고 원본 값을 메모에 보존합니다."));
-    dropped.add(new ImportExtraValue(label(column, field), raw));
+    dropped.add(ImportExtraValue.original(label(column, field), raw));
     return null;
   }
 
@@ -407,7 +402,7 @@ public class ImportRowNormalizer {
       try {
         LocalDate parsed = LocalDate.parse(value.substring(0, 10));
         if (value.length() > 10) {
-          dropped.add(new ImportExtraValue(label(column, field), value));
+          dropped.add(ImportExtraValue.original(label(column, field), value));
         }
         return parsed;
       } catch (DateTimeException e) {
@@ -441,7 +436,7 @@ public class ImportRowNormalizer {
       if (manWon) {
         BigDecimal exact = number.multiply(MAN_WON);
         if (exact.stripTrailingZeros().scale() > 0) {
-          dropped.add(new ImportExtraValue(label(column, field), raw));
+          dropped.add(ImportExtraValue.originalNumber(label(column, field), raw));
         }
         BigDecimal converted = exact.setScale(0, RoundingMode.HALF_UP);
         conversions.add(new UnitConversion(field, raw, converted.longValueExact(), MAN_WON_TO_WON));
@@ -452,7 +447,7 @@ public class ImportRowNormalizer {
         return null;
       }
       if (number.stripTrailingZeros().scale() > 0 && !manWon) {
-        dropped.add(new ImportExtraValue(label(column, field), raw));
+        dropped.add(ImportExtraValue.originalNumber(label(column, field), raw));
       }
       return number.setScale(0, RoundingMode.HALF_UP).longValue();
     }
@@ -465,12 +460,12 @@ public class ImportRowNormalizer {
       int digits = Math.max(number.stripTrailingZeros().scale(), 0);
       BigDecimal restored = area.divide(SQM_PER_PYEONG, digits, RoundingMode.HALF_UP);
       if (restored.compareTo(number.setScale(digits, RoundingMode.HALF_UP)) != 0) {
-        dropped.add(new ImportExtraValue(label(column, field), raw));
+        dropped.add(ImportExtraValue.originalNumber(label(column, field), raw));
       }
     } else if (number.stripTrailingZeros().scale() > 2) {
       area = number.setScale(2, RoundingMode.HALF_UP);
       warnings.add(warning("AREA_ROUNDED", field, "소수 둘째 자리까지만 저장하고 원본 값을 메모에 보존합니다."));
-      dropped.add(new ImportExtraValue(label(column, field), raw));
+      dropped.add(ImportExtraValue.originalNumber(label(column, field), raw));
     }
     if (area.signum() <= 0 || area.compareTo(AREA_LIMIT) > 0) {
       warnings.add(error("OUT_OF_RANGE", field, "허용 범위를 벗어난 면적입니다."));

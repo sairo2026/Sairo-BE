@@ -10,7 +10,7 @@ public final class ImportSensitiveColumns {
 
   private static final Pattern SENSITIVE_HEADER =
       Pattern.compile(
-          "주민등록|주민\\s*번호|외국인등록|외국인번호|여권|신용카드|체크카드|카드\\s*번호|cvc|cvv|비밀번호|패스워드|password|passwd|otp|계좌|resident|ssn",
+          "주민등록|주민\\s*번호|외국인등록|외국인번호|여권|신용카드|체크카드|카드\\s*번호|cvc|cvv|비밀번호|비번|도어락|패스워드|password|passwd|otp|계좌\\s*번호|입금\\s*계좌|환불\\s*계좌|출금\\s*계좌|가상\\s*계좌|account\\s*(?:no|number)|resident|ssn",
           Pattern.CASE_INSENSITIVE);
 
   private static final List<String> AMOUNT_TOKENS =
@@ -27,7 +27,7 @@ public final class ImportSensitiveColumns {
   private static final Pattern THOUSANDS_GROUPED = Pattern.compile("^\\d{1,3}(?:[.,\\s]\\d{3})+$");
   private static final Pattern SECRET_WORD =
       Pattern.compile(
-          "(?:비밀번호|패스워드|password|passwd|cvc|cvv)\\s*[:=：]\\s*\\S", Pattern.CASE_INSENSITIVE);
+          "(?:비밀번호|비번|도어락|패스워드|password|passwd|cvc|cvv)\\s*[:=：]\\s*\\S", Pattern.CASE_INSENSITIVE);
   private static final Pattern LONG_DIGIT_RUN = Pattern.compile("\\d{10,}");
   private static final Pattern PURE_GROUPS = Pattern.compile("^\\d[\\d.\\s-]*\\d$");
   private static final Pattern SEPARATOR = Pattern.compile("[.\\s]");

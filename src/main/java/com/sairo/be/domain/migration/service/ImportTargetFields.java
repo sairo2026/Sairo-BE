@@ -124,6 +124,12 @@ public final class ImportTargetFields {
     return isExcluded(targetField) && EXCLUDE_REASONS.contains(excludedReason(targetField));
   }
 
+  public static boolean isIdentityChecked(String field) {
+    return CUSTOMER_SOURCE_ID.equals(field)
+        || PROPERTY_SOURCE_ID.equals(field)
+        || MAINTENANCE_FEE_AMOUNT.equals(field);
+  }
+
   public static boolean isFreeTextField(String field) {
     return CUSTOMER_MEMO.equals(field)
         || PROPERTY_MEMO.equals(field)

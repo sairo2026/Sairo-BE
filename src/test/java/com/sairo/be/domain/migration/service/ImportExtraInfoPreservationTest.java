@@ -608,4 +608,35 @@ class ImportExtraInfoPreservationTest {
     assertThat((String) precise.values().get(ImportTargetFields.PROPERTY_MEMO))
         .contains("전용면적(원본값): 84.123456789012㎡");
   }
+
+  @Test
+  void 시스템이_남긴_원본_값_줄도_숫자가_아닌_출처에서는_전체_검사를_받는다() {
+    NormalizedRow row =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(
+                ImportTargetFields.PROPERTY_NAME,
+                "해든빌",
+                ImportTargetFields.MOVE_IN_DATE,
+                "2026-12-24 공동현관 비밀번호: abcd!"),
+            Map.of(ImportTargetFields.MOVE_IN_DATE, "입주가능일"));
+    NormalizedRow shorthand =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(ImportTargetFields.PROPERTY_NAME, "해든빌"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("공동현관 비번", "1234")));
+
+    assertThat(row.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
+    assertThat(shorthand.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
+  }
+
+  @Test
+  void 계좌이체_여부처럼_번호가_없는_열은_저장_제한으로_보지_않는다() {
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("계좌이체 여부")).isFalse();
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("계좌번호")).isTrue();
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("환불 계좌")).isTrue();
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("공동현관 비번")).isTrue();
+  }
 }
