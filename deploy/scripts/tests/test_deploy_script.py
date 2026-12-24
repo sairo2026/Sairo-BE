@@ -1131,6 +1131,19 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED=true", lines)
         self.assertIn("TOSS_LIVE_ROUTING_ENABLED=true", lines)
 
+    def test_open_promotion_without_public_billing_or_test_offices_is_refused(self):
+        secrets = {**self.OPEN_BILLING_SECRETS, "publicLiveBillingEnabled": False, "liveBillingTestOfficeIds": []}
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, **secrets})
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "launchPaidPromotionEnabled requires publicLiveBillingEnabled or liveBillingTestOfficeIds",
+            result.stderr,
+        )
+        self.assertNotIn("up -d api", self.docker_log())
+
     def test_open_promotion_for_live_billing_test_offices_only_deploys(self):
         self.set_healthy(NEW_TAG)
         secrets = {**self.OPEN_BILLING_SECRETS, "publicLiveBillingEnabled": False, "liveBillingTestOfficeIds": [4]}
