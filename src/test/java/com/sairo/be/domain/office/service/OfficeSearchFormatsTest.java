@@ -112,13 +112,27 @@ class OfficeSearchFormatsTest {
     assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 삼성빌딩 4층"))
         .isEqualTo("서울특별시 강남구 삼성빌딩");
     assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 역삼동 (역삼동)"))
-        .isEqualTo("서울특별시 강남구 역삼동");
+        .isEqualTo("서울특별시 강남구 역삼동 역삼동");
   }
 
   @Test
-  void 지역_비교용_문자열은_도로명과_번호와_괄호와_출입구_계열을_뺀다() {
+  void 지역_비교용_문자열은_주소_속_첫_괄호_안_첫_조각을_접두에_이어_붙인다() {
     assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 테헤란로 1 (역삼동)"))
-        .isEqualTo("서울특별시 강남구");
+        .isEqualTo("서울특별시 강남구 역삼동");
+    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 테헤란로 1 (역삼동, 현대빌딩)"))
+        .isEqualTo("서울특별시 강남구 역삼동");
+    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 테헤란로 1 (역삼동) (별관)"))
+        .isEqualTo("서울특별시 강남구 역삼동");
+    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 테헤란로 1 ( 역삼동 )"))
+        .isEqualTo("서울특별시 강남구 역삼동");
+    assertThat(OfficeSearchFormats.regionSearchText("(역삼동) 서울특별시")).isEqualTo("역삼동");
+    assertThat(OfficeSearchFormats.regionLabel("서울특별시 강남구 테헤란로 1 (역삼동)")).isEqualTo("서울특별시 강남구");
+    assertThat(OfficeSearchFormats.regionParenSqlPattern()).startsWith("\\(");
+  }
+
+  @Test
+  void 지역_비교용_문자열은_도로명과_번호와_출입구_계열을_뺀다() {
+    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 테헤란로 1")).isEqualTo("서울특별시 강남구");
     assertThat(OfficeSearchFormats.regionSearchText("경기도 성남시 분당구 테헤란로12길 5"))
         .isEqualTo("경기도 성남시 분당구");
     assertThat(OfficeSearchFormats.regionSearchText("경상남도 창원시 마산합포구 해안대로 1"))
@@ -128,7 +142,7 @@ class OfficeSearchFormatsTest {
     assertThat(OfficeSearchFormats.regionSearchText("경기도 성남시 지하출입구 1")).isEqualTo("경기도 성남시");
     assertThat(OfficeSearchFormats.regionSearchText("테헤란로 1")).isEmpty();
     assertThat(OfficeSearchFormats.regionSearchText("1 서울특별시")).isEmpty();
-    assertThat(OfficeSearchFormats.regionSearchText("(역삼동) 서울특별시")).isEmpty();
+    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 테헤란로 1 ()")).isEqualTo("서울특별시 강남구");
     assertThat(OfficeSearchFormats.regionSearchText(null)).isEmpty();
     assertThat(OfficeSearchFormats.regionSearchText("서울특별시  강남구   역삼동   1"))
         .isEqualTo("서울특별시 강남구 역삼동");

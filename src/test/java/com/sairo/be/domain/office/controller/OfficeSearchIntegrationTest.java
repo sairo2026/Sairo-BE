@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.everyItem;
+import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -186,7 +187,7 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
 
   @Test
   void 지역은_도로명과_건물번호와_상세_주소에는_맞추지_않는다() throws Exception {
-    verified("믿음출입구부동산", GANGNAM, GANGNAM + " 지하출입구 1");
+    Office entrance = verified("믿음출입구부동산", GANGNAM, GANGNAM + " 지하출입구 1");
     verified("믿음성남부동산", "경기도 성남시", "경기도 성남시 지하출입구");
     verified("믿음분당부동산", "경기도 성남시", "경기도 성남시 분당구 정자동 1");
     search("믿음", "지하출입구").andExpect(jsonPath("$.totalElements").value(0));
@@ -197,7 +198,7 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
     search("믿음", "분당구").andExpect(jsonPath("$.totalElements").value(1));
     search("믿음", "출입구").andExpect(jsonPath("$.totalElements").value(0));
 
-    verified("믿음공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 123 삼성빌딩 4층 402호");
+    Office detailed = verified("믿음공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 123 삼성빌딩 4층 402호");
 
     for (String detail : new String[] {"테헤란로", "123", "삼성빌딩", "4층", "402호"}) {
       search("믿음", detail).andExpect(jsonPath("$.totalElements").value(0));
@@ -205,13 +206,24 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
     }
     String body =
         search("믿음", "강남")
-            .andExpect(jsonPath("$.totalElements").value(1))
-            .andExpect(jsonPath("$.items[0].regionLabel").value(GANGNAM))
+            .andExpect(jsonPath("$.totalElements").value(2))
+            .andExpect(
+                jsonPath("$.items[*].officeId")
+                    .value(
+                        containsInAnyOrder(
+                            entrance.getId().intValue(), detailed.getId().intValue())))
+            .andExpect(jsonPath("$.items[*].regionLabel").value(everyItem(is(GANGNAM))))
             .andReturn()
             .getResponse()
             .getContentAsString();
-    suggest("믿음", "강남").andExpect(jsonPath("$.length()").value(1));
-    assertThat(body).doesNotContain("테헤란로").doesNotContain("삼성빌딩").doesNotContain("402호");
+    suggest("믿음", "강남")
+        .andExpect(jsonPath("$.length()").value(2))
+        .andExpect(jsonPath("$[*].regionLabel").value(everyItem(is(GANGNAM))));
+    assertThat(body)
+        .doesNotContain("테헤란로")
+        .doesNotContain("삼성빌딩")
+        .doesNotContain("402호")
+        .doesNotContain("지하출입구");
   }
 
   @Test
@@ -486,13 +498,15 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
         .andExpect(jsonPath("$.items[0].officeId").value(seongsu.getId()))
         .andExpect(jsonPath("$.items[0].regionLabel").value("서울특별시 성동구"));
     search("믿음", "성동구 성수동").andExpect(jsonPath("$.totalElements").value(1));
-    search("믿음", "역삼동").andExpect(jsonPath("$.totalElements").value(0));
-    search("믿음", "(역삼동)").andExpect(jsonPath("$.totalElements").value(0));
+    search("믿음", "역삼동")
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(yeoksam.getId()))
+        .andExpect(jsonPath("$.items[0].regionLabel").value(GANGNAM));
+    search("믿음", "강남구 역삼동").andExpect(jsonPath("$.totalElements").value(1));
     search("믿음", "신흥로").andExpect(jsonPath("$.totalElements").value(0));
     search("믿음", "656").andExpect(jsonPath("$.totalElements").value(0));
     search("믿음", "테헤란로").andExpect(jsonPath("$.totalElements").value(0));
     suggest("믿음", "조치원").andExpect(jsonPath("$.length()").value(1));
-    assertThat(yeoksam.getId()).isNotNull();
   }
 
   @Test

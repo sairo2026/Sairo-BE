@@ -32,6 +32,8 @@ public final class OfficeSearchFormats {
       "^((?:(?![0-9(])(?!\\S*(?:로|길|출입구|진입구|입구|출구)(?=\\s|$))\\S+(?:\\s+|$))+)";
   private static final Pattern REGION_PATTERN = Pattern.compile(REGION_REGEX);
   private static final Pattern REGION_SEARCH_PATTERN = Pattern.compile(REGION_SEARCH_REGEX);
+  private static final String REGION_PAREN_REGEX = "\\(([^),]*)";
+  private static final Pattern REGION_PAREN_PATTERN = Pattern.compile(REGION_PAREN_REGEX);
 
   private OfficeSearchFormats() {}
 
@@ -60,12 +62,20 @@ public final class OfficeSearchFormats {
   }
 
   public static String regionSearchText(String address) {
-    Matcher matcher = REGION_SEARCH_PATTERN.matcher(normalizeKeyword(address));
-    return matcher.find() ? matcher.group(1).strip() : "";
+    String normalized = normalizeKeyword(address);
+    Matcher prefix = REGION_SEARCH_PATTERN.matcher(normalized);
+    Matcher paren = REGION_PAREN_PATTERN.matcher(normalized);
+    String prefixText = prefix.find() ? prefix.group(1).strip() : "";
+    String parenText = paren.find() ? paren.group(1).strip() : "";
+    return (prefixText + " " + parenText).strip();
   }
 
   public static String regionSqlPattern() {
     return REGION_SEARCH_REGEX;
+  }
+
+  public static String regionParenSqlPattern() {
+    return REGION_PAREN_REGEX;
   }
 
   public static String maskLicenseNumber(String licenseNumber) {

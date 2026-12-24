@@ -35,10 +35,14 @@ public class OfficeSearchService {
       " FROM office o WHERE EXISTS (SELECT 1 FROM office_registration r WHERE"
           + " r.resulting_office_id = o.id AND r.status = 'APPROVED') AND o.closed_at IS NULL";
   private static final String NAME_MATCH = " AND lower(o.name) LIKE lower(?) ESCAPE '\\'";
+  private static final String ADDRESS_FOLDED = "regexp_replace(btrim(o.address), '\\s+', ' ', 'g')";
   private static final String REGION_MATCH =
       " AND (lower(o.registration_authority) LIKE lower(?) ESCAPE '\\'"
-          + " OR lower(btrim(substring(regexp_replace(btrim(o.address), '\\s+', ' ', 'g') from ?)))"
-          + " LIKE lower(?) ESCAPE '\\')";
+          + " OR lower(concat_ws(' ', nullif(btrim(substring("
+          + ADDRESS_FOLDED
+          + " from ?)), ''), nullif(btrim(substring("
+          + ADDRESS_FOLDED
+          + " from ?)), ''))) LIKE lower(?) ESCAPE '\\')";
   private static final String NAME_ORDER =
       " ORDER BY (lower(o.name) LIKE lower(?) ESCAPE '\\') DESC, o.name, o.id";
 
@@ -170,6 +174,7 @@ public class OfficeSearchService {
     where.append(REGION_MATCH);
     params.add(containsPattern(regionKeyword));
     params.add(OfficeSearchFormats.regionSqlPattern());
+    params.add(OfficeSearchFormats.regionParenSqlPattern());
     params.add(containsPattern(regionKeyword.replaceAll("\\s+", " ")));
   }
 
