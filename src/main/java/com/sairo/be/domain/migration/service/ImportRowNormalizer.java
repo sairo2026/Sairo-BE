@@ -293,7 +293,8 @@ public class ImportRowNormalizer {
         return raw;
       }
     }
-    if (SENSITIVE_CHECKED.contains(field) && ImportSensitiveColumns.looksSensitive(field, raw)) {
+    if (SENSITIVE_CHECKED.contains(field)
+        && ImportSensitiveColumns.looksSensitiveText(field, raw)) {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
       return raw;
     }
@@ -436,6 +437,10 @@ public class ImportRowNormalizer {
     if (pyeong) {
       area = number.multiply(SQM_PER_PYEONG).setScale(2, RoundingMode.HALF_UP);
       conversions.add(new UnitConversion(field, raw, area, PYEONG_TO_SQM));
+      BigDecimal restored = area.divide(SQM_PER_PYEONG, 3, RoundingMode.HALF_UP);
+      if (restored.compareTo(number.setScale(3, RoundingMode.HALF_UP)) != 0) {
+        dropped.add(new ImportExtraValue(label(column, field), raw));
+      }
     } else if (number.stripTrailingZeros().scale() > 2) {
       area = number.setScale(2, RoundingMode.HALF_UP);
       warnings.add(warning("AREA_ROUNDED", field, "소수 둘째 자리까지만 저장하고 원본 값을 메모에 보존합니다."));

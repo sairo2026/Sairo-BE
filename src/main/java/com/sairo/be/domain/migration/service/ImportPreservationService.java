@@ -79,8 +79,8 @@ public class ImportPreservationService {
       String excludedReason = null;
       String targetField = null;
       if (target == null) {
-        disposition = "EXCLUDED";
-        excludedReason = ImportTargetFields.EXCLUDE_NOT_NEEDED;
+        disposition = executed ? "NOT_PRESERVED" : "EXCLUDED";
+        excludedReason = executed ? null : ImportTargetFields.EXCLUDE_NOT_NEEDED;
       } else if (ImportTargetFields.isExtraInfo(target)) {
         disposition = "EXTRA_INFO";
       } else if (ImportTargetFields.isExcluded(target)) {
@@ -98,7 +98,9 @@ public class ImportPreservationService {
           continue;
         }
         nonEmpty++;
-        if ("EXCLUDED".equals(disposition) || !succeeded.get(row.rowNumber())) {
+        if ("EXCLUDED".equals(disposition)
+            || "NOT_PRESERVED".equals(disposition)
+            || !succeeded.get(row.rowNumber())) {
           continue;
         }
         Map<String, String> rowCorrections = corrections.getOrDefault(row.rowNumber(), Map.of());
@@ -114,7 +116,7 @@ public class ImportPreservationService {
           valuesLost = true;
         }
       }
-      if ("EXCLUDED".equals(disposition) && nonEmpty > 0) {
+      if (("EXCLUDED".equals(disposition) || "NOT_PRESERVED".equals(disposition)) && nonEmpty > 0) {
         excludedHasData = true;
       }
       columns.add(

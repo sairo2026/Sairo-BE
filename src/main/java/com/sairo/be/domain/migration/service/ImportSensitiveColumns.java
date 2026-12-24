@@ -45,6 +45,19 @@ public final class ImportSensitiveColumns {
     return !(compact.chars().allMatch(Character::isDigit) && compact.length() >= 10);
   }
 
+  public static boolean looksSensitiveText(String field, String text) {
+    if (looksSensitive(field, text)) {
+      return true;
+    }
+    for (String line : text.split("\\R")) {
+      int cut = line.indexOf(": ");
+      if (cut > 0 && looksSensitive(line.substring(0, cut), line.substring(cut + 2))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public static boolean looksSensitive(String column, String value) {
     if (value == null || value.isEmpty()) {
       return false;

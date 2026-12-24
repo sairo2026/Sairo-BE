@@ -142,7 +142,8 @@ public class ImportRowResultService {
               : data.columnByField().get(field);
       boolean textLike =
           field.startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)
-              || ImportTargetFields.isFreeTextField(field);
+              || (!ImportTargetFields.CUSTOMER_SOURCE_ID.equals(field)
+                  && !ImportTargetFields.PROPERTY_SOURCE_ID.equals(field));
       if (textLike
           && column != null
           && ImportSensitiveColumns.looksSensitive(column, entry.getValue())) {

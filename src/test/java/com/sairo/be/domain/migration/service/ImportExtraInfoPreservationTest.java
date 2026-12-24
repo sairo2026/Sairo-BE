@@ -473,4 +473,41 @@ class ImportExtraInfoPreservationTest {
     assertThat((String) row.values().get(ImportTargetFields.PROPERTY_MEMO))
         .contains("입주가능일(원본값): 2026-12-24 14:30");
   }
+
+  @Test
+  void 여러_열을_합친_메모도_칸마다_민감_번호를_검사한다() {
+    NormalizedRow row =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(
+                ImportTargetFields.PROPERTY_NAME,
+                "해든빌",
+                ImportTargetFields.PROPERTY_MEMO,
+                "비고1: 첫 메모\n입금 안내: 110 12 345678"),
+            Map.of());
+
+    assertThat(row.warnings()).anyMatch(w -> w.code().equals("SENSITIVE_DATA_DETECTED"));
+  }
+
+  @Test
+  void 평을_제곱미터로_바꾸며_자릿수가_사라지면_원본_값을_메모에_보존한다() {
+    NormalizedRow lossy =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(
+                ImportTargetFields.PROPERTY_NAME,
+                "해든빌",
+                ImportTargetFields.EXCLUSIVE_AREA,
+                "33.334평"),
+            Map.of(ImportTargetFields.EXCLUSIVE_AREA, "전용면적"));
+    NormalizedRow exact =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(ImportTargetFields.PROPERTY_NAME, "해든빌", ImportTargetFields.EXCLUSIVE_AREA, "33평"),
+            Map.of(ImportTargetFields.EXCLUSIVE_AREA, "전용면적"));
+
+    assertThat((String) lossy.values().get(ImportTargetFields.PROPERTY_MEMO))
+        .contains("전용면적(원본값): 33.334평");
+    assertThat(exact.values().get(ImportTargetFields.PROPERTY_MEMO)).isNull();
+  }
 }
