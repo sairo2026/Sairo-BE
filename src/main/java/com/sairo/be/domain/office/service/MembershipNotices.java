@@ -28,9 +28,7 @@ final class MembershipNotices {
   }
 
   static String roleChanged(String officeName, OfficeMembershipRole role) {
-    String handover =
-        role == OfficeMembershipRole.DEPUTY ? " 담당하던 고객, 매물, 업무, 계약은 대표에게 인계되었습니다." : "";
-    return officeLabel(officeName) + "에서 회원님의 역할을 " + roleWithEuro(role) + " 바꿨습니다." + handover;
+    return officeLabel(officeName) + "에서 회원님의 역할을 " + roleWithEuro(role) + " 바꿨습니다.";
   }
 
   private static String officeLabel(String officeName) {
@@ -48,8 +46,8 @@ final class MembershipNotices {
   private static String roleLabel(OfficeMembershipRole role) {
     return switch (role) {
       case OWNER -> "대표";
-      case AGENT -> "공인중개사";
-      case DEPUTY -> "중개보조원";
+      case AGENT -> "직원";
+      case DEPUTY -> "직원";
     };
   }
 }

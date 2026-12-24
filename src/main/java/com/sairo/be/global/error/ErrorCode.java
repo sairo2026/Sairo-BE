@@ -172,8 +172,7 @@ public enum ErrorCode {
   GUEST_CONTACT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "비회원 권리 요청의 연락처 형식 오류"),
   TAX_RECIPIENT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "세금계산서 수신 정보의 사업자등록번호·이메일 형식 오류"),
   APPLY_GRANT_TARGET_INVALID(
-      HttpStatus.UNPROCESSABLE_CONTENT,
-      "허용 대상이 자기 사무소이거나 없거나 인증 미완료이거나 대상 중개사가 승인된 대표·소속공인중개사가 아님"),
+      HttpStatus.UNPROCESSABLE_CONTENT, "허용 대상이 자기 사무소이거나 없거나 인증 미완료이거나 대상 중개사가 승인된 대표·직원가 아님"),
   APPROVER_CLAIM_NOT_ALLOWED(
       HttpStatus.UNPROCESSABLE_CONTENT, "입력한 번호가 출입승인의 승인자 연락처와 맞지 않거나 연락처가 없는 출입승인"),
   BULK_LIMIT_EXCEEDED(HttpStatus.UNPROCESSABLE_CONTENT, "일괄 적용 출입승인이 20개를 넘음"),

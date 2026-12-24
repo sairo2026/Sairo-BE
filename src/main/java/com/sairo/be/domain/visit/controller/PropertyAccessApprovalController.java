@@ -78,7 +78,7 @@ public class PropertyAccessApprovalController {
 
   @Operation(
       summary = "승인자 링크 발급·재발급",
-      description = "대표와 소속공인중개사만 발급한다. 기존 활성 링크는 폐기하고 토큰 원문은 이 응답에서만 돌려준다.")
+      description = "대표와 직원만 발급한다. 기존 활성 링크는 폐기하고 토큰 원문은 이 응답에서만 돌려준다.")
   @PostMapping("/{approvalId}/approver-property-link")
   @RequiresAccess(AccessPermission.STAFF)
   @ResponseStatus(HttpStatus.CREATED)

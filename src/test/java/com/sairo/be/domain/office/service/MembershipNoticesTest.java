@@ -13,8 +13,8 @@ class MembershipNoticesTest {
   private static final Map<OfficeMembershipRole, String> ROLE_WITH_PARTICLE =
       Map.of(
           OfficeMembershipRole.OWNER, "대표로",
-          OfficeMembershipRole.AGENT, "공인중개사로",
-          OfficeMembershipRole.DEPUTY, "중개보조원으로");
+          OfficeMembershipRole.AGENT, "직원으로",
+          OfficeMembershipRole.DEPUTY, "직원으로");
 
   @Test
   void 모든_역할의_조사_기대값이_정의되어_있다() {
@@ -47,6 +47,9 @@ class MembershipNoticesTest {
   void 역할_변경_알림은_역할_이름_받침에_맞는_조사를_쓴다(OfficeMembershipRole role) {
     assertThat(MembershipNotices.roleChanged("하늘공인중개사사무소", role))
         .startsWith("하늘공인중개사사무소에서 회원님의 역할을 " + ROLE_WITH_PARTICLE.get(role) + " 바꿨습니다.")
-        .doesNotContain("원로 ");
+        .doesNotContain("원로 ")
+        .doesNotContain("공인중개사로")
+        .doesNotContain("중개보조원")
+        .doesNotContain("인계");
   }
 }

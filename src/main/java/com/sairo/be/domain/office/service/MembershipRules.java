@@ -39,84 +39,19 @@ final class MembershipRules {
     return role == null || role.isBlank() || "STAFF".equals(role.strip());
   }
 
-  static boolean hasQualificationNumber(String qualificationNumber) {
-    return qualificationNumber != null && !qualificationNumber.isBlank();
-  }
-
-  static OfficeMembershipRole requestedRole(String role, String qualificationNumber) {
+  static OfficeMembershipRole requestedRole(String role) {
     if (isGenericStaff(role)) {
-      return hasQualificationNumber(qualificationNumber)
-          ? OfficeMembershipRole.AGENT
-          : OfficeMembershipRole.DEPUTY;
+      return OfficeMembershipRole.AGENT;
     }
     return switch (role.strip()) {
-      case "AGENT" -> OfficeMembershipRole.AGENT;
-      case "DEPUTY" -> OfficeMembershipRole.DEPUTY;
+      case "AGENT", "DEPUTY" -> OfficeMembershipRole.AGENT;
       case "OWNER" -> throw invalid("role", FieldErrorCode.NOT_ALLOWED, "대표 역할은 선택할 수 없습니다.");
-      default ->
-          throw invalid("role", FieldErrorCode.INVALID_VALUE, "STAFF, AGENT, DEPUTY 중 하나여야 합니다.");
+      default -> throw invalid("role", FieldErrorCode.INVALID_VALUE, "역할은 직원으로 요청해야 합니다.");
     };
   }
 
   static OfficeMembershipRole invitedRole(String role) {
-    if (isGenericStaff(role)) {
-      return OfficeMembershipRole.AGENT;
-    }
-    return requestedRole(role, null);
-  }
-
-  static void requireQualification(
-      OfficeMembershipRole role,
-      String qualificationNumber,
-      Boolean employmentReportConfirmed,
-      Boolean trainingConfirmed) {
-    if (!Boolean.TRUE.equals(employmentReportConfirmed)) {
-      throw invalid("employmentReportConfirmed", FieldErrorCode.REQUIRED, "고용신고 확인이 필요합니다.");
-    }
-    if (!Boolean.TRUE.equals(trainingConfirmed)) {
-      throw invalid("trainingConfirmed", FieldErrorCode.REQUIRED, "교육 이수 확인이 필요합니다.");
-    }
-    boolean hasNumber = qualificationNumber != null && !qualificationNumber.isBlank();
-    if (role == OfficeMembershipRole.AGENT) {
-      if (!hasNumber) {
-        throw invalid("qualificationNumber", FieldErrorCode.REQUIRED, "자격증 번호가 필요합니다.");
-      }
-      requireNumberFormat(qualificationNumber.strip());
-    } else if (hasNumber) {
-      throw invalid("qualificationNumber", FieldErrorCode.NOT_ALLOWED, "중개보조원은 자격증 번호를 받지 않습니다.");
-    }
-  }
-
-  static String requirePromotionNumber(String qualificationNumber, Boolean ownerConfirmed) {
-    if (!Boolean.TRUE.equals(ownerConfirmed)) {
-      throw invalid("ownerConfirmed", FieldErrorCode.REQUIRED, "자격을 직접 확인했다는 대표 확인이 필요합니다.");
-    }
-    if (qualificationNumber == null || qualificationNumber.isBlank()) {
-      throw invalid("qualificationNumber", FieldErrorCode.REQUIRED, "자격증 번호가 필요합니다.");
-    }
-    String number = qualificationNumber.strip();
-    requireNumberFormat(number);
-    return number;
-  }
-
-  static void requireApprovableNumber(OfficeMembershipRole role, String qualificationNumber) {
-    if (role == OfficeMembershipRole.AGENT && hasQualificationNumber(qualificationNumber)) {
-      requireNumberFormat(qualificationNumber.strip());
-    }
-  }
-
-  private static void requireNumberFormat(String number) {
-    if (number.length() > 30) {
-      throw invalid("qualificationNumber", FieldErrorCode.TOO_LONG, "30자 이하로 입력해야 합니다.");
-    }
-    if (!number.matches("[0-9A-Za-z가-힣][0-9A-Za-z가-힣\\-./ ]*")) {
-      throw invalid(
-          "qualificationNumber", FieldErrorCode.INVALID_VALUE, "자격증 번호는 글자·숫자·하이픈으로 입력해야 합니다.");
-    }
-  }
-
-  static String normalizedNumber(OfficeMembershipRole role, String qualificationNumber) {
-    return role == OfficeMembershipRole.AGENT ? qualificationNumber.strip() : null;
+    return requestedRole(role);
   }
 
   static BusinessException invalid(String field, FieldErrorCode code, String message) {

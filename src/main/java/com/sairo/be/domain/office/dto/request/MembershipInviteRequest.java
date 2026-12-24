@@ -9,7 +9,7 @@ import jakarta.validation.constraints.Size;
 public record MembershipInviteRequest(
     @Schema(description = "사이로에 가입된 계정의 이메일") @NotBlank @Email @Size(max = 254) String email,
     @Schema(
-            description = "생략하거나 STAFF이면 초대받은 사람이 수락할 때 자격증 번호 유무로 서버가 정한다. 기존 AGENT와 DEPUTY도 받는다.",
+            description = "하위 호환용. 생략하거나 STAFF, AGENT, DEPUTY 중 무엇을 보내도 직원으로 초대한다.",
             allowableValues = {"STAFF", "AGENT", "DEPUTY"},
             nullable = true)
         String role) {}

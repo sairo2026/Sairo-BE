@@ -96,7 +96,7 @@ public class ContractRecordController {
     return documentService.revise(principal, contractId, documentId, params, file);
   }
 
-  @Operation(summary = "서류 다운로드 링크", description = "대표·소속공인중개사만 받는다. 링크는 짧게 유효하다.")
+  @Operation(summary = "서류 다운로드 링크", description = "대표·직원만 받는다. 링크는 짧게 유효하다.")
   @GetMapping("/api/contracts/{contractId}/documents/{documentId}")
   public ContractDocumentResponse.DocumentDownload downloadDocument(
       @PathVariable Long contractId,

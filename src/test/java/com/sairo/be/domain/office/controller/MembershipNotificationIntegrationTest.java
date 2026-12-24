@@ -25,11 +25,7 @@ import org.springframework.test.web.servlet.ResultActions;
 @IntegrationTest
 class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
 
-  private static final String AGENT_BODY =
-      "{\"role\":\"AGENT\",\"qualificationNumber\":\"서울-2020-0001\","
-          + "\"employmentReportConfirmed\":true,\"trainingConfirmed\":true}";
-  private static final String DEPUTY_BODY =
-      "{\"role\":\"DEPUTY\",\"employmentReportConfirmed\":true,\"trainingConfirmed\":true}";
+  private static final String STAFF_BODY = "{\"role\":\"STAFF\"}";
 
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
@@ -113,7 +109,7 @@ class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
   @Test
   void 참여_요청은_해당_사무소_대표에게만_알림과_이메일_전달_대기를_만들고_신청자와_다른_사무소에는_만들지_않는다() throws Exception {
     AppUser applicant = plainUser();
-    post("/api/offices/" + office.getId() + "/memberships", AGENT_BODY, cookieOf(applicant))
+    post("/api/offices/" + office.getId() + "/memberships", STAFF_BODY, cookieOf(applicant))
         .andExpect(status().isCreated());
     long membershipId = pendingMembershipOf(applicant.getId());
 
@@ -126,7 +122,8 @@ class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
       assertThat((String) row.get("message"))
           .contains(applicant.getName())
           .contains("직원")
-          .doesNotContain("서울-2020-0001")
+          .doesNotContain("공인중개사")
+          .doesNotContain("중개보조원")
           .doesNotContain(applicant.getPhone())
           .doesNotContain(applicant.getEmail());
       assertThat(pendingEmailDeliveries(row)).isEqualTo(1L);
@@ -145,8 +142,8 @@ class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
     AppUser applicant = plainUser();
     Cookie cookie = cookieOf(applicant);
     String url = "/api/offices/" + office.getId() + "/memberships";
-    post(url, AGENT_BODY, cookie).andExpect(status().isCreated());
-    post(url, AGENT_BODY, cookie).andExpect(status().isConflict());
+    post(url, STAFF_BODY, cookie).andExpect(status().isCreated());
+    post(url, STAFF_BODY, cookie).andExpect(status().isConflict());
     assertThat(notificationsOf("MEMBERSHIP_APPROVAL_NEEDED")).hasSize(1);
   }
 
@@ -154,12 +151,12 @@ class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
   void 거절_뒤_재신청도_대표에게_새_알림을_만든다() throws Exception {
     AppUser applicant = plainUser();
     Cookie cookie = cookieOf(applicant);
-    post("/api/offices/" + office.getId() + "/memberships", AGENT_BODY, cookie)
+    post("/api/offices/" + office.getId() + "/memberships", STAFF_BODY, cookie)
         .andExpect(status().isCreated());
     long first = pendingMembershipOf(applicant.getId());
     post("/api/memberships/" + first + "/reject", "{\"reason\":\"사유\"}", ownerCookie)
         .andExpect(status().isOk());
-    post("/api/memberships/" + first + "/reapplication-start", DEPUTY_BODY, cookie)
+    post("/api/memberships/" + first + "/reapplication-start", STAFF_BODY, cookie)
         .andExpect(status().isOk());
     long second = pendingMembershipOf(applicant.getId());
 
@@ -193,7 +190,7 @@ class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
     assertThat(pendingEmailDeliveries(invitation)).isZero();
     assertThat(notificationsOf("MEMBERSHIP_APPROVAL_NEEDED")).isEmpty();
 
-    post("/api/memberships/" + membershipId + "/accept-invitation", AGENT_BODY, cookieOf(invitee))
+    post("/api/memberships/" + membershipId + "/accept-invitation", STAFF_BODY, cookieOf(invitee))
         .andExpect(status().isOk());
     assertThat(notificationsOf("MEMBERSHIP_APPROVAL_NEEDED"))
         .extracting(this::recipientOf)

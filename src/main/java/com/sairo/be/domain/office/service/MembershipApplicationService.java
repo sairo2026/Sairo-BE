@@ -57,13 +57,7 @@ public class MembershipApplicationService {
   @Transactional
   public MembershipResultResponse create(
       Long userId, Long officeId, MembershipCreateRequest request) {
-    OfficeMembershipRole role =
-        MembershipRules.requestedRole(request.role(), request.qualificationNumber());
-    MembershipRules.requireQualification(
-        role,
-        request.qualificationNumber(),
-        request.employmentReportConfirmed(),
-        request.trainingConfirmed());
+    OfficeMembershipRole role = MembershipRules.requestedRole(request.role());
     requireVerifiedOffice(officeId);
     return open(userId, officeId, role, request);
   }
@@ -128,13 +122,7 @@ public class MembershipApplicationService {
     if (row.status() != OfficeMembershipStatus.REJECTED || row.resolvedAt() != null) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    OfficeMembershipRole role =
-        MembershipRules.requestedRole(request.role(), request.qualificationNumber());
-    MembershipRules.requireQualification(
-        role,
-        request.qualificationNumber(),
-        request.employmentReportConfirmed(),
-        request.trainingConfirmed());
+    OfficeMembershipRole role = MembershipRules.requestedRole(request.role());
     requireVerifiedOffice(row.officeId());
     repository.resolve(membershipId, clock.instant());
     return open(userId, row.officeId(), role, request);
@@ -149,26 +137,9 @@ public class MembershipApplicationService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     MembershipRules.requireLivePending(row, now);
-    OfficeMembershipRole acceptedRole = row.role();
-    if (MembershipRules.isGenericStaff(request.role())) {
-      if (row.role() == OfficeMembershipRole.AGENT
-          && !MembershipRules.hasQualificationNumber(request.qualificationNumber())) {
-        acceptedRole = OfficeMembershipRole.DEPUTY;
-      }
-    } else {
-      MembershipRules.requestedRole(request.role(), request.qualificationNumber());
-    }
-    MembershipRules.requireQualification(
-        acceptedRole,
-        request.qualificationNumber(),
-        request.employmentReportConfirmed(),
-        request.trainingConfirmed());
-    repository.acceptInvitation(
-        membershipId,
-        MembershipRules.normalizedNumber(acceptedRole, request.qualificationNumber()),
-        true,
-        true,
-        now);
+    OfficeMembershipRole acceptedRole = OfficeMembershipRole.AGENT;
+    MembershipRules.requestedRole(request.role());
+    repository.acceptInvitation(membershipId, null, true, true, now);
     if (acceptedRole != row.role()) {
       repository.changeRole(membershipId, acceptedRole, now);
     }
@@ -202,15 +173,7 @@ public class MembershipApplicationService {
     try {
       id =
           repository.insertPending(
-              officeId,
-              userId,
-              role,
-              OfficeRequestSource.REQUEST,
-              null,
-              MembershipRules.normalizedNumber(role, request.qualificationNumber()),
-              true,
-              true,
-              now);
+              officeId, userId, role, OfficeRequestSource.REQUEST, null, null, true, true, now);
     } catch (DataIntegrityViolationException e) {
       throw new BusinessException(ErrorCode.PENDING_MEMBERSHIP_EXISTS);
     }
