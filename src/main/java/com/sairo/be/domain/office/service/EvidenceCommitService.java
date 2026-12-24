@@ -1,5 +1,6 @@
 package com.sairo.be.domain.office.service;
 
+import com.sairo.be.domain.legal.service.LegalNoticeService;
 import com.sairo.be.domain.office.dto.response.OfficeRegistrationEvidenceResponse;
 import com.sairo.be.domain.office.entity.EvidenceType;
 import com.sairo.be.domain.office.entity.OfficeRegistration;
@@ -24,14 +25,17 @@ public class EvidenceCommitService {
 
   private final OfficeRegistrationRepository registrationRepository;
   private final OfficeRegistrationRecordRepository recordRepository;
+  private final LegalNoticeService legalNoticeService;
   private final Clock clock;
 
   public EvidenceCommitService(
       OfficeRegistrationRepository registrationRepository,
       OfficeRegistrationRecordRepository recordRepository,
+      LegalNoticeService legalNoticeService,
       Clock clock) {
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
+    this.legalNoticeService = legalNoticeService;
     this.clock = clock;
   }
 
@@ -44,6 +48,9 @@ public class EvidenceCommitService {
             .filter(found -> found.getApplicantUserId().equals(userId))
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     RegistrationStatus from = registration.getStatus();
+    if (from == RegistrationStatus.DRAFT) {
+      legalNoticeService.requireOfficeRegistrationConfirmed(userId, registrationId);
+    }
     int previousRevisionNo = registration.getCurrentRevisionNo();
     int revisionNo = registration.submitEvidence();
     Instant now = clock.instant();

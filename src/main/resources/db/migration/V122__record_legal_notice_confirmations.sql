@@ -10,6 +10,7 @@ CREATE TABLE legal_notice_confirmation (
     content_sha256    CHAR(64)     NOT NULL CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
     user_id           BIGINT       NOT NULL REFERENCES app_user(id),
     office_id         BIGINT       REFERENCES office(id),
+    registration_id   BIGINT       REFERENCES office_registration(id),
     confirmation_kind VARCHAR(10)  NOT NULL CHECK (confirmation_kind IN ('INITIAL','RECONFIRM')),
     confirmed_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
     CHECK ((route_code, item_code) IN (
@@ -20,11 +21,20 @@ CREATE TABLE legal_notice_confirmation (
         ('STAFF_APPROVE', 'LN_APPROVE_RESPONSIBILITY'),
         ('EXISTING_USER_NOTICE', 'LN_ROLE_CHANGE_NOTICE'))),
     CHECK (route_code <> 'STAFF_APPROVE' OR office_id IS NOT NULL),
-    CHECK (route_code NOT IN ('SIGNUP', 'OFFICE_REGISTER', 'EXISTING_USER_NOTICE') OR office_id IS NULL)
+    CHECK (route_code NOT IN ('SIGNUP', 'OFFICE_REGISTER', 'EXISTING_USER_NOTICE') OR office_id IS NULL),
+    CHECK (route_code = 'OFFICE_REGISTER' OR registration_id IS NULL)
 );
 
 CREATE UNIQUE INDEX uq_legal_notice_confirmation_once
-    ON legal_notice_confirmation (user_id, route_code, notice_version, (COALESCE(office_id, 0)));
+    ON legal_notice_confirmation (user_id, route_code, notice_version, (COALESCE(office_id, 0)))
+    WHERE route_code IN ('SIGNUP', 'STAFF_APPROVE', 'EXISTING_USER_NOTICE');
+
+CREATE UNIQUE INDEX uq_legal_notice_confirmation_registration
+    ON legal_notice_confirmation (registration_id)
+    WHERE registration_id IS NOT NULL;
+
+CREATE INDEX ix_legal_notice_confirmation_user_route
+    ON legal_notice_confirmation (user_id, route_code);
 
 CREATE INDEX ix_legal_notice_confirmation_office_route
     ON legal_notice_confirmation (office_id, route_code)
@@ -40,9 +50,10 @@ CREATE TRIGGER trg_legal_notice_confirmation_guard
     BEFORE UPDATE OR DELETE ON legal_notice_confirmation
     FOR EACH ROW EXECUTE FUNCTION legal_notice_confirmation_guard();
 
-COMMENT ON TABLE legal_notice_confirmation IS '법적 고지·확인 기록. 추가만 가능하고 수정·삭제할 수 없다. 같은 계정·경로·문구 버전(·사무소)은 한 번만 쌓이며 문구 버전이 바뀐 뒤의 확인은 RECONFIRM으로 쌓는다';
+COMMENT ON TABLE legal_notice_confirmation IS '법적 고지·확인 기록. 추가만 가능하고 수정·삭제할 수 없다. 가입·직원 승인·기존 이용자 변경 고지는 같은 계정·문구 버전(·사무소)당 한 번만 쌓이고, 사무소 등록·참여 요청·초대 수락은 요청을 제출할 때마다 새 행이 쌓인다. 같은 범위의 이전 확인이 있으면 RECONFIRM이다';
 COMMENT ON COLUMN legal_notice_confirmation.route_code IS 'SIGNUP 가입, OFFICE_REGISTER 사무소 등록, STAFF_REQUEST 직원 참여 요청, INVITE_ACCEPT 초대 수락, STAFF_APPROVE 대표의 직원 승인, EXISTING_USER_NOTICE 기존 이용자 변경 고지';
 COMMENT ON COLUMN legal_notice_confirmation.notice_version IS '확인한 고지 문구의 버전 문자열';
 COMMENT ON COLUMN legal_notice_confirmation.content_sha256 IS '확인한 제목·본문·확인 항목 문구를 서버가 정한 구분자로 이어 붙인 UTF-8 바이트의 SHA-256. 문구 원문은 저장하지 않는다';
 COMMENT ON COLUMN legal_notice_confirmation.office_id IS '사무소와 묶이는 확인(참여 요청, 초대 수락, 직원 승인)에서만 채운다';
-COMMENT ON COLUMN legal_notice_confirmation.confirmation_kind IS 'INITIAL 해당 경로의 첫 확인, RECONFIRM 문구 버전이 바뀐 뒤의 다시 확인';
+COMMENT ON COLUMN legal_notice_confirmation.registration_id IS '사무소 등록 신청(OFFICE_REGISTER)에서만 채운다. 증빙 제출 때 이 신청이 현행 문구를 확인했는지 가리킨다';
+COMMENT ON COLUMN legal_notice_confirmation.confirmation_kind IS 'INITIAL 해당 범위의 첫 확인, RECONFIRM 같은 범위에 이전 확인이 있는 뒤의 다시 확인(문구 버전 변경, 반려·취소 뒤 재신청 등)';

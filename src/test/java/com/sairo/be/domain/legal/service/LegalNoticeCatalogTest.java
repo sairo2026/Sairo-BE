@@ -97,4 +97,21 @@ class LegalNoticeCatalogTest {
       assertThat(notice.confirmText()).isNotBlank();
     }
   }
+
+  @Test
+  void 같은_버전을_한_번만_쌓는_경로는_가입_직원_승인_변경_고지뿐이다() {
+    assertThat(
+            java.util.Arrays.stream(LegalNoticeRoute.values())
+                .filter(LegalNoticeRoute::idempotent)
+                .toList())
+        .containsExactlyInAnyOrder(
+            LegalNoticeRoute.SIGNUP,
+            LegalNoticeRoute.STAFF_APPROVE,
+            LegalNoticeRoute.EXISTING_USER_NOTICE);
+    assertThat(
+            java.util.Arrays.stream(LegalNoticeRoute.values())
+                .filter(LegalNoticeRoute::standalone)
+                .toList())
+        .containsExactly(LegalNoticeRoute.EXISTING_USER_NOTICE);
+  }
 }

@@ -283,16 +283,25 @@ class LegalNoticeIntegrationTest extends LegalNoticeIntegrationTestBase {
   }
 
   @Test
-  void 같은_계정_경로_버전_사무소는_표_제약으로도_한_번만_들어가고_경로와_항목이_어긋나면_막힌다() throws Exception {
+  void 직원_승인은_사무소와_버전당_한_번만_들어가고_참여_요청은_제출할_때마다_쌓이며_경로와_항목이_어긋나면_막힌다() throws Exception {
     AppUser user = plainUser();
-    String sql =
+    String approve =
+        "INSERT INTO legal_notice_confirmation (route_code, item_code, notice_version,"
+            + " content_sha256, user_id, office_id, confirmation_kind) VALUES"
+            + " ('STAFF_APPROVE', 'LN_APPROVE_RESPONSIBILITY', '2026-12-24.v1', ?, ?, ?,"
+            + " 'INITIAL')";
+    String request =
         "INSERT INTO legal_notice_confirmation (route_code, item_code, notice_version,"
             + " content_sha256, user_id, office_id, confirmation_kind) VALUES"
             + " ('STAFF_REQUEST', 'LN_STAFF_ACCOUNT_SCOPE', '2026-12-24.v1', ?, ?, ?, 'INITIAL')";
-    jdbcTemplate.update(sql, "c".repeat(64), user.getId(), office.getId());
+    jdbcTemplate.update(approve, "c".repeat(64), user.getId(), office.getId());
+    jdbcTemplate.update(request, "c".repeat(64), user.getId(), office.getId());
 
-    assertThatThrownBy(() -> jdbcTemplate.update(sql, "c".repeat(64), user.getId(), office.getId()))
+    assertThatThrownBy(
+            () -> jdbcTemplate.update(approve, "c".repeat(64), user.getId(), office.getId()))
         .isInstanceOf(DataAccessException.class);
+    jdbcTemplate.update(request, "c".repeat(64), user.getId(), office.getId());
+    assertThat(confirmationCount("STAFF_REQUEST")).isEqualTo(2);
     assertThatThrownBy(
             () ->
                 jdbcTemplate.update(
@@ -302,6 +311,65 @@ class LegalNoticeIntegrationTest extends LegalNoticeIntegrationTestBase {
                     "c".repeat(64),
                     user.getId()))
         .isInstanceOf(DataAccessException.class);
+  }
+
+  @Test
+  void 참여_요청은_취소_뒤_다시_제출해도_확인이_새_행으로_쌓이고_다시_확인으로_표시된다() throws Exception {
+    AppUser user = plainUser();
+    Cookie cookie = cookieOf(user);
+    String url = "/api/offices/" + office.getId() + "/memberships";
+    String body = withConfirmation(AGENT_BODY, confirmationJson(LegalNoticeRoute.STAFF_REQUEST));
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+      post(url, body, cookie).andExpect(status().isCreated());
+      long id =
+          jdbcTemplate.queryForObject(
+              "SELECT max(id) FROM office_membership WHERE user_id = ?", Long.class, user.getId());
+      post("/api/memberships/" + id + "/cancel", "", cookie).andExpect(status().isOk());
+    }
+
+    assertThat(confirmationCount("STAFF_REQUEST")).isEqualTo(2);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT confirmation_kind FROM legal_notice_confirmation ORDER BY id",
+                String.class))
+        .containsExactly("INITIAL", "RECONFIRM");
+  }
+
+  @Test
+  void 사무소_등록_신청은_취소_뒤_새로_신청해도_신청마다_확인_행이_쌓인다() throws Exception {
+    AppUser user = plainUser();
+    Cookie cookie = cookieOf(user);
+    String body =
+        withConfirmation(
+            "{\"entityType\":\"INDIVIDUAL\",\"registrationAuthority\":\"서울특별시 종로구\","
+                + "\"realEstateLicenseNumber\":\"L-1\",\"businessRegistrationNumber\":\"1111111111\","
+                + "\"requestedOfficeName\":\"사이로공인중개사\",\"requestedRepresentativeName\":\"홍대표\","
+                + "\"requestedRepresentativePhone\":\"02-123-4567\",\"requestedAddress\":\"서울 종로구 1\","
+                + "\"applicantRegistrationRelation\":\"REPRESENTATIVE\"}",
+            confirmationJson(LegalNoticeRoute.OFFICE_REGISTER));
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+      post("/api/office-registrations", body, cookie).andExpect(status().isCreated());
+      long id =
+          jdbcTemplate.queryForObject(
+              "SELECT max(id) FROM office_registration WHERE applicant_user_id = ?",
+              Long.class,
+              user.getId());
+      post("/api/office-registrations/" + id + "/cancel", "", cookie).andExpect(status().isOk());
+    }
+
+    assertThat(confirmationCount("OFFICE_REGISTER")).isEqualTo(2);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(DISTINCT registration_id) FROM legal_notice_confirmation",
+                Long.class))
+        .isEqualTo(2L);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT confirmation_kind FROM legal_notice_confirmation ORDER BY id",
+                String.class))
+        .containsExactly("INITIAL", "RECONFIRM");
   }
 
   @Test

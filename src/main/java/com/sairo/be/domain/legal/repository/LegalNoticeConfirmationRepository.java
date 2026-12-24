@@ -29,6 +29,7 @@ public class LegalNoticeConfirmationRepository {
       String contentSha256,
       long userId,
       Long officeId,
+      Long registrationId,
       String confirmationKind,
       Instant confirmedAt) {}
 
@@ -48,8 +49,9 @@ public class LegalNoticeConfirmationRepository {
     return jdbcClient
         .sql(
             "INSERT INTO legal_notice_confirmation (route_code, item_code, notice_version,"
-                + " content_sha256, user_id, office_id, confirmation_kind, confirmed_at) VALUES"
-                + " (:route, :item, :version, :hash, :user, :office, :kind, :at)"
+                + " content_sha256, user_id, office_id, registration_id, confirmation_kind,"
+                + " confirmed_at) VALUES (:route, :item, :version, :hash, :user, :office,"
+                + " :registration, :kind, :at)"
                 + " ON CONFLICT DO NOTHING RETURNING id")
         .param("route", row.routeCode())
         .param("item", row.itemCode())
@@ -57,10 +59,33 @@ public class LegalNoticeConfirmationRepository {
         .param("hash", row.contentSha256())
         .param("user", row.userId())
         .param("office", row.officeId(), java.sql.Types.BIGINT)
+        .param("registration", row.registrationId(), java.sql.Types.BIGINT)
         .param("kind", row.confirmationKind())
         .param("at", Timestamp.from(row.confirmedAt()))
         .query(Long.class)
         .optional();
+  }
+
+  public Optional<Confirmation> findById(long id) {
+    return jdbcClient
+        .sql("SELECT " + COLUMNS + " FROM legal_notice_confirmation WHERE id = :id")
+        .param("id", id)
+        .query(LegalNoticeConfirmationRepository::toConfirmation)
+        .optional();
+  }
+
+  public boolean hasOfficeRegistrationConfirmation(
+      long userId, long registrationId, String noticeVersion) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM legal_notice_confirmation WHERE user_id = :user AND"
+                + " route_code = 'OFFICE_REGISTER' AND registration_id = :registration AND"
+                + " notice_version = :version)")
+        .param("user", userId)
+        .param("registration", registrationId)
+        .param("version", noticeVersion)
+        .query(Boolean.class)
+        .single();
   }
 
   public Optional<Confirmation> find(
@@ -75,18 +100,21 @@ public class LegalNoticeConfirmationRepository {
         .param("route", routeCode)
         .param("version", noticeVersion)
         .param("office", officeId == null ? 0L : officeId)
-        .query(
-            (rs, i) ->
-                new Confirmation(
-                    rs.getLong("id"),
-                    rs.getString("route_code"),
-                    rs.getString("item_code"),
-                    rs.getString("notice_version"),
-                    rs.getString("content_sha256"),
-                    rs.getObject("office_id", Long.class),
-                    rs.getString("confirmation_kind"),
-                    rs.getTimestamp("confirmed_at").toInstant()))
+        .query(LegalNoticeConfirmationRepository::toConfirmation)
         .optional();
+  }
+
+  private static Confirmation toConfirmation(java.sql.ResultSet rs, int rowNum)
+      throws java.sql.SQLException {
+    return new Confirmation(
+        rs.getLong("id"),
+        rs.getString("route_code"),
+        rs.getString("item_code"),
+        rs.getString("notice_version"),
+        rs.getString("content_sha256"),
+        rs.getObject("office_id", Long.class),
+        rs.getString("confirmation_kind"),
+        rs.getTimestamp("confirmed_at").toInstant());
   }
 
   public boolean hasAnyInScope(long userId, String routeCode, Long officeId) {

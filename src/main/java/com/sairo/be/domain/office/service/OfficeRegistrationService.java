@@ -133,7 +133,7 @@ public class OfficeRegistrationService {
         null,
         null,
         clock.instant());
-    legalNoticeService.record(userId, legalNotice, null);
+    legalNoticeService.record(userId, legalNotice, null, registration.getId());
     String warning =
         officeRepository.existsByBusinessRegistrationNumber(businessNumber)
             ? "DUPLICATE_BUSINESS_NUMBER"

@@ -5,6 +5,7 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -15,9 +16,13 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthFlowSupport.KakaoStart;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockMultipartHttpServletRequestBuilder;
 
 @IntegrationTest
 @TestPropertySource(properties = "sairo.legal-notice.enforced=true")
@@ -330,6 +335,70 @@ class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase 
         post("/api/offices/" + office.getId() + "/memberships", AGENT_BODY, cookieOf(applicant)),
         FIELD,
         "REQUIRED");
+  }
+
+  private ResultActions submitEvidence(long registrationId, Cookie cookie) throws Exception {
+    MockMultipartHttpServletRequestBuilder builder =
+        multipart("/api/office-registrations/{id}/evidence", registrationId);
+    for (String type :
+        List.of("BROKERAGE_LICENSE", "BUSINESS_CERTIFICATE", "REPRESENTATIVE_QUALIFICATION")) {
+      builder.param("evidenceType", type);
+      builder.file(
+          new MockMultipartFile(
+              "file", type + ".pdf", "application/pdf", "%PDF-1.4 evidence".getBytes()));
+    }
+    builder.cookie(new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE));
+    builder.header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE);
+    builder.cookie(cookie);
+    return mockMvc.perform(builder);
+  }
+
+  @Test
+  void 확인_없이_만든_기존_초안은_증빙을_제출해도_심사로_넘어가지_않고_새로_신청해_확인하면_제출된다() throws Exception {
+    AppUser applicant = plainUser();
+    Cookie cookie = cookieOf(applicant);
+    long legacyDraft =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO office_registration (applicant_user_id, status, entity_type,"
+                + " registration_authority, real_estate_license_number,"
+                + " business_registration_number, requested_office_name,"
+                + " requested_representative_name, requested_representative_phone,"
+                + " requested_address, applicant_registration_relation) VALUES (?, 'DRAFT',"
+                + " 'INDIVIDUAL', '서울특별시 종로구', 'L-1', '1111111111', '사이로공인중개사',"
+                + " '홍대표', '02-123-4567', '서울 종로구 1', 'REPRESENTATIVE') RETURNING id",
+            Long.class,
+            applicant.getId());
+
+    assertFieldError(submitEvidence(legacyDraft, cookie), FIELD, "REQUIRED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_registration WHERE id = ?", String.class, legacyDraft))
+        .isEqualTo("DRAFT");
+
+    post("/api/office-registrations/" + legacyDraft + "/cancel", "", cookie)
+        .andExpect(status().isOk());
+    post(
+            "/api/office-registrations",
+            withConfirmation(
+                registrationBody(), confirmationJson(LegalNoticeRoute.OFFICE_REGISTER)),
+            cookie)
+        .andExpect(status().isCreated());
+    long fresh =
+        jdbcTemplate.queryForObject(
+            "SELECT max(id) FROM office_registration WHERE applicant_user_id = ?",
+            Long.class,
+            applicant.getId());
+
+    submitEvidence(fresh, cookie).andExpect(status().isOk());
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_registration WHERE id = ?", String.class, fresh))
+        .isEqualTo("PENDING_REVIEW");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT registration_id FROM legal_notice_confirmation", Long.class))
+        .isEqualTo(fresh);
   }
 
   @Test

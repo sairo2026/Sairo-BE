@@ -743,12 +743,14 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("fileRetentionDeleteEnabled must be true or false", result.stderr)
 
     def test_legal_notice_enforcement_defaults_to_off(self):
+        self.set_healthy(NEW_TAG)
         result = self.run_deploy()
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("SAIRO_LEGAL_NOTICE_ENFORCED=false", self.read_env_lines())
 
     def test_legal_notice_enforcement_is_delivered_when_on(self):
+        self.set_healthy(NEW_TAG)
         self.write_secret(
             "sairo_be_app-secrets", {**APP_SECRETS, "legalNoticeEnforced": True}
         )
@@ -759,6 +761,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_LEGAL_NOTICE_ENFORCED=true", self.read_env_lines())
 
     def test_legal_notice_enforcement_rejects_other_values(self):
+        self.set_healthy(NEW_TAG)
         self.write_secret(
             "sairo_be_app-secrets", {**APP_SECRETS, "legalNoticeEnforced": "yes"}
         )

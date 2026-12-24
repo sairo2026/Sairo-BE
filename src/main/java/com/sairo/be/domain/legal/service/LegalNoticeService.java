@@ -116,7 +116,7 @@ public class LegalNoticeService {
             route,
             new LegalNoticeConfirmationInput(
                 request.itemCode(), request.version(), request.contentHash()));
-    return store(userId, notice, null);
+    return store(userId, notice, null, null);
   }
 
   public LegalNotice requireMatch(LegalNoticeRoute route, LegalNoticeConfirmationInput input) {
@@ -143,34 +143,59 @@ public class LegalNoticeService {
 
   @Transactional(propagation = Propagation.MANDATORY)
   public void record(long userId, LegalNotice notice, Long officeId) {
+    record(userId, notice, officeId, null);
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void record(long userId, LegalNotice notice, Long officeId, Long registrationId) {
     if (notice != null) {
-      store(userId, notice, officeId);
+      store(userId, notice, officeId, registrationId);
     }
   }
 
-  private LegalNoticeConfirmationResponse store(long userId, LegalNotice notice, Long officeId) {
+  public void requireOfficeRegistrationConfirmed(long userId, long registrationId) {
+    if (enforced
+        && !repository.hasOfficeRegistrationConfirmation(
+            userId, registrationId, LegalNoticeCatalog.VERSION)) {
+      throw invalid(FIELD, FieldErrorCode.REQUIRED, "사무소 등록 신청을 새로 시작해 고지를 확인해 주세요.");
+    }
+  }
+
+  private LegalNoticeConfirmationResponse store(
+      long userId, LegalNotice notice, Long officeId, Long registrationId) {
     String routeCode = notice.route().name();
-    Optional<Confirmation> existing =
-        repository.find(userId, routeCode, notice.version(), officeId);
-    if (existing.isPresent()) {
-      return toResponse(existing.get(), true);
+    if (notice.route().idempotent()) {
+      Optional<Confirmation> existing =
+          repository.find(userId, routeCode, notice.version(), officeId);
+      if (existing.isPresent()) {
+        return toResponse(existing.get(), true);
+      }
     }
     String kind = repository.hasAnyInScope(userId, routeCode, officeId) ? "RECONFIRM" : "INITIAL";
-    repository.insert(
-        new NewConfirmation(
-            routeCode,
-            notice.itemCode(),
-            notice.version(),
-            notice.contentHash(),
-            userId,
-            officeId,
-            kind,
-            clock.instant()));
-    Confirmation stored =
+    Optional<Long> id =
+        repository.insert(
+            new NewConfirmation(
+                routeCode,
+                notice.itemCode(),
+                notice.version(),
+                notice.contentHash(),
+                userId,
+                officeId,
+                registrationId,
+                kind,
+                clock.instant()));
+    if (id.isEmpty()) {
+      return toResponse(
+          repository
+              .find(userId, routeCode, notice.version(), officeId)
+              .orElseThrow(() -> new IllegalStateException("확인 기록을 읽을 수 없습니다.")),
+          true);
+    }
+    return toResponse(
         repository
-            .find(userId, routeCode, notice.version(), officeId)
-            .orElseThrow(() -> new IllegalStateException("확인 기록을 읽을 수 없습니다."));
-    return toResponse(stored, false);
+            .findById(id.get())
+            .orElseThrow(() -> new IllegalStateException("확인 기록을 읽을 수 없습니다.")),
+        false);
   }
 
   private LegalNoticeConfirmationResponse toResponse(Confirmation row, boolean already) {

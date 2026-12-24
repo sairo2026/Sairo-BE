@@ -1,5 +1,6 @@
 package com.sairo.be.domain.office.service;
 
+import com.sairo.be.domain.legal.service.LegalNoticeService;
 import com.sairo.be.domain.office.dto.response.OfficeRegistrationEvidenceResponse;
 import com.sairo.be.domain.office.entity.EvidenceType;
 import com.sairo.be.domain.office.entity.OfficeRegistration;
@@ -32,6 +33,7 @@ public class EvidenceSubmissionService {
   private final EvidenceCommitService commitService;
   private final ObjectStorage objectStorage;
   private final TokenGenerator tokenGenerator;
+  private final LegalNoticeService legalNoticeService;
 
   public EvidenceSubmissionService(
       OfficeRegistrationRepository registrationRepository,
@@ -39,13 +41,15 @@ public class EvidenceSubmissionService {
       EvidenceFileValidator validator,
       EvidenceCommitService commitService,
       ObjectStorage objectStorage,
-      TokenGenerator tokenGenerator) {
+      TokenGenerator tokenGenerator,
+      LegalNoticeService legalNoticeService) {
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
     this.validator = validator;
     this.commitService = commitService;
     this.objectStorage = objectStorage;
     this.tokenGenerator = tokenGenerator;
+    this.legalNoticeService = legalNoticeService;
   }
 
   public OfficeRegistrationEvidenceResponse submit(
@@ -57,6 +61,9 @@ public class EvidenceSubmissionService {
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (!registration.acceptsEvidence()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (registration.getStatus() == RegistrationStatus.DRAFT) {
+      legalNoticeService.requireOfficeRegistrationConfirmed(userId, registrationId);
     }
 
     List<EvidenceType> types = parseTypes(typeNames, files);
