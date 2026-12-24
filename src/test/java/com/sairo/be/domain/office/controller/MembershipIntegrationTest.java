@@ -1485,7 +1485,28 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
                 .andReturn()
                 .getResponse()
                 .getStatus())
-        .isNotEqualTo(403);
+        .isEqualTo(200);
+  }
+
+  @Test
+  void 중개보조원_초대를_일반_수락할_때_입력한_자격번호는_버려지지_않는다() throws Exception {
+    AppUser target = plainUser();
+    var invited =
+        post(
+                "/api/offices/current/memberships/invite",
+                "{\"email\":\"" + target.getEmail() + "\",\"role\":\"DEPUTY\"}",
+                ownerCookie)
+            .andExpect(status().isCreated())
+            .andReturn();
+    long id = com.sairo.be.support.AuthFlowSupport.json(invited).get("membershipId").asLong();
+    post(
+            "/api/memberships/" + id + "/accept-invitation",
+            "{\"qualificationNumber\":\"서울-2020-0011\","
+                + "\"employmentReportConfirmed\":true,\"trainingConfirmed\":true}",
+            plainCookie(target))
+        .andExpect(status().isOk());
+    assertThat(roleOf(id)).isEqualTo("DEPUTY");
+    assertThat(qualificationOfUser(target.getId())).isEqualTo("서울-2020-0011");
   }
 
   @Test

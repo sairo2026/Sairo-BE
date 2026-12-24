@@ -10,7 +10,7 @@ public enum ErrorCode {
   UNSUPPORTED_FILE_TYPE(HttpStatus.BAD_REQUEST, "XLS·XLSX·CSV가 아닌 이전 파일"),
   IMPORT_LIMIT_EXCEEDED(HttpStatus.BAD_REQUEST, "이전 파일의 행·열·시트 수 또는 내용 크기 한도 초과"),
   FEE_AMOUNT_MISMATCH(HttpStatus.BAD_REQUEST, "공급가액+세액이 합계와 다릅니다."),
-  INCOMPLETE_FOR_ACTIVATION(HttpStatus.BAD_REQUEST, "활성등록 전환에 필요한 주소 또는 담당 공인중개사 누락"),
+  INCOMPLETE_FOR_ACTIVATION(HttpStatus.BAD_REQUEST, "활성등록 전환에 필요한 주소 또는 담당자 누락"),
   INCOMPLETE_FOR_SIGNING(HttpStatus.BAD_REQUEST, "체결에 필요한 값이 빠졌습니다."),
   INVALID_CONTRACT_PARTY(HttpStatus.BAD_REQUEST, "유효하지 않은 당사자입니다."),
   INVALID_RANGE(HttpStatus.BAD_REQUEST, "하한이 상한보다 크거나 종료일이 시작일보다 앞선 범위 값"),
@@ -172,7 +172,7 @@ public enum ErrorCode {
   GUEST_CONTACT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "비회원 권리 요청의 연락처 형식 오류"),
   TAX_RECIPIENT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "세금계산서 수신 정보의 사업자등록번호·이메일 형식 오류"),
   APPLY_GRANT_TARGET_INVALID(
-      HttpStatus.UNPROCESSABLE_CONTENT, "허용 대상이 자기 사무소이거나 없거나 인증 미완료이거나 대상 중개사가 승인된 대표·직원가 아님"),
+      HttpStatus.UNPROCESSABLE_CONTENT, "허용 대상이 자기 사무소이거나 없거나 인증 미완료이거나 대상 담당자가 승인된 대표·직원이 아님"),
   APPROVER_CLAIM_NOT_ALLOWED(
       HttpStatus.UNPROCESSABLE_CONTENT, "입력한 번호가 출입승인의 승인자 연락처와 맞지 않거나 연락처가 없는 출입승인"),
   BULK_LIMIT_EXCEEDED(HttpStatus.UNPROCESSABLE_CONTENT, "일괄 적용 출입승인이 20개를 넘음"),

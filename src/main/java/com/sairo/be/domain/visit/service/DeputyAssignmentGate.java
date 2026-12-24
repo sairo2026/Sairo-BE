@@ -9,7 +9,7 @@ import java.util.Collection;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
-/** 중개보조원은 대표·직원가 담당으로 지정한 고객·매물에만 방문 조율을 만들거나 후보를 더할 수 있다. 담당 자격은 본인이 만든 조율 건에서 생기지 않는다. */
+/** 중개보조원은 대표·직원이 담당으로 지정한 고객·매물에만 방문 조율을 만들거나 후보를 더할 수 있다. 담당 자격은 본인이 만든 조율 건에서 생기지 않는다. */
 @Profile("!migrate")
 @Component
 public class DeputyAssignmentGate {
