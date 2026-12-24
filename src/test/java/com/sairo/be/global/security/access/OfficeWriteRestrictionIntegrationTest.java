@@ -50,6 +50,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "GrantAuthController",
           "ImportSupportRequestController",
           "KakaoWebhookController",
+          "LegalNoticeController",
           "LoginMethodController",
           "MembershipController",
           "NotificationController",

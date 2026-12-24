@@ -74,6 +74,9 @@ public class EmploymentRosterService {
         throw MembershipRules.invalid(
             "membershipId", FieldErrorCode.INVALID_VALUE, "사무소의 구성원이 아닙니다.");
       }
+      if (request.legalQualification() == OfficeMembershipRole.DEPUTY) {
+        requireDeputyRole(request.membershipId());
+      }
     }
     long id =
         jdbcClient
@@ -166,6 +169,9 @@ public class EmploymentRosterService {
             "legalQualification", FieldErrorCode.NOT_ALLOWED, "AGENT 또는 DEPUTY만 쓸 수 있습니다.");
       }
       qualification = value;
+      if (value.equals("DEPUTY") && before.membershipId() != null) {
+        requireDeputyRole(before.membershipId());
+      }
     }
     jdbcClient
         .sql(
@@ -179,6 +185,19 @@ public class EmploymentRosterService {
     String warning =
         quotaService.current(owner.officeId()).exceeded() ? "DEPUTY_QUOTA_EXCEEDED" : null;
     return item(owner.officeId(), find(owner.officeId(), rosterId), warning);
+  }
+
+  private void requireDeputyRole(Long membershipId) {
+    String role =
+        jdbcClient
+            .sql("SELECT role FROM office_membership WHERE id = :id")
+            .param("id", membershipId)
+            .query(String.class)
+            .single();
+    if (!"DEPUTY".equals(role)) {
+      throw MembershipRules.invalid(
+          "membershipId", FieldErrorCode.NOT_ALLOWED, "중개보조원으로 기록하려면 먼저 구성원의 역할을 중개보조원으로 지정해 주세요.");
+    }
   }
 
   private void bumpOffice(long officeId) {

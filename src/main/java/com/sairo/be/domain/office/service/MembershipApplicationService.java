@@ -1,5 +1,8 @@
 package com.sairo.be.domain.office.service;
 
+import com.sairo.be.domain.legal.entity.LegalNoticeRoute;
+import com.sairo.be.domain.legal.service.LegalNoticeCatalog.LegalNotice;
+import com.sairo.be.domain.legal.service.LegalNoticeService;
 import com.sairo.be.domain.office.dto.request.MembershipCreateRequest;
 import com.sairo.be.domain.office.dto.response.MembershipInvitationAcceptResponse;
 import com.sairo.be.domain.office.dto.response.MembershipResultResponse;
@@ -18,6 +21,7 @@ import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.RoleGroup;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
@@ -36,7 +40,9 @@ public class MembershipApplicationService {
   private final OfficeMembershipHistoryRepository historyRepository;
   private final JdbcClient jdbcClient;
   private final AdvisoryLock advisoryLock;
+  private final LegalNoticeService legalNoticeService;
   private final NotificationPublisher notificationPublisher;
+  private final RequestRateLimiter rateLimiter;
   private final Clock clock;
 
   public MembershipApplicationService(
@@ -44,13 +50,17 @@ public class MembershipApplicationService {
       OfficeMembershipHistoryRepository historyRepository,
       JdbcClient jdbcClient,
       AdvisoryLock advisoryLock,
+      LegalNoticeService legalNoticeService,
       NotificationPublisher notificationPublisher,
+      RequestRateLimiter rateLimiter,
       Clock clock) {
     this.repository = repository;
     this.historyRepository = historyRepository;
     this.jdbcClient = jdbcClient;
     this.advisoryLock = advisoryLock;
+    this.legalNoticeService = legalNoticeService;
     this.notificationPublisher = notificationPublisher;
+    this.rateLimiter = rateLimiter;
     this.clock = clock;
   }
 
@@ -60,10 +70,12 @@ public class MembershipApplicationService {
     OfficeMembershipRole role =
         MembershipRules.requestedRole(request.role(), request.qualificationNumber());
     MembershipRules.requireQualification(
+        request.role(),
         role,
         request.qualificationNumber(),
         request.employmentReportConfirmed(),
         request.trainingConfirmed());
+    rateLimiter.hit(OfficeRateLimits.MEMBERSHIP_APPLY_USER, String.valueOf(userId));
     requireVerifiedOffice(officeId);
     return open(userId, officeId, role, request);
   }
@@ -131,6 +143,7 @@ public class MembershipApplicationService {
     OfficeMembershipRole role =
         MembershipRules.requestedRole(request.role(), request.qualificationNumber());
     MembershipRules.requireQualification(
+        request.role(),
         role,
         request.qualificationNumber(),
         request.employmentReportConfirmed(),
@@ -149,29 +162,30 @@ public class MembershipApplicationService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     MembershipRules.requireLivePending(row, now);
+    LegalNotice legalNotice =
+        legalNoticeService.requireMatch(
+            LegalNoticeRoute.INVITE_ACCEPT, request.legalNoticeConfirmation());
     OfficeMembershipRole acceptedRole = row.role();
-    if (MembershipRules.isGenericStaff(request.role())) {
-      if (row.role() == OfficeMembershipRole.AGENT
-          && !MembershipRules.hasQualificationNumber(request.qualificationNumber())) {
-        acceptedRole = OfficeMembershipRole.DEPUTY;
-      }
-    } else {
+    if (!MembershipRules.isGenericStaff(request.role())) {
       MembershipRules.requestedRole(request.role(), request.qualificationNumber());
     }
     MembershipRules.requireQualification(
+        request.role(),
         acceptedRole,
         request.qualificationNumber(),
         request.employmentReportConfirmed(),
         request.trainingConfirmed());
     repository.acceptInvitation(
         membershipId,
-        MembershipRules.normalizedNumber(acceptedRole, request.qualificationNumber()),
-        true,
-        true,
+        MembershipRules.storedNumber(
+            request.role(), acceptedRole, collectedQualificationNumber(request)),
+        request.employmentReportConfirmed(),
+        request.trainingConfirmed(),
         now);
     if (acceptedRole != row.role()) {
       repository.changeRole(membershipId, acceptedRole, now);
     }
+    legalNoticeService.record(userId, legalNotice, row.officeId());
     Row updated = repository.find(membershipId).orElseThrow();
     publishApprovalNeeded(membershipId, updated.officeId(), userId, updated.role());
     return new MembershipInvitationAcceptResponse(
@@ -183,8 +197,15 @@ public class MembershipApplicationService {
         updated.version());
   }
 
+  private String collectedQualificationNumber(MembershipCreateRequest request) {
+    return legalNoticeService.isEnforced() ? null : request.qualificationNumber();
+  }
+
   private MembershipResultResponse open(
       Long userId, Long officeId, OfficeMembershipRole role, MembershipCreateRequest request) {
+    LegalNotice legalNotice =
+        legalNoticeService.requireMatch(
+            LegalNoticeRoute.STAFF_REQUEST, request.legalNoticeConfirmation());
     advisoryLock.lockForTransaction("membership:user:" + userId);
     List<String> open =
         jdbcClient
@@ -207,15 +228,16 @@ public class MembershipApplicationService {
               role,
               OfficeRequestSource.REQUEST,
               null,
-              MembershipRules.normalizedNumber(role, request.qualificationNumber()),
-              true,
-              true,
+              MembershipRules.normalizedNumber(role, collectedQualificationNumber(request)),
+              request.employmentReportConfirmed(),
+              request.trainingConfirmed(),
               now);
     } catch (DataIntegrityViolationException e) {
       throw new BusinessException(ErrorCode.PENDING_MEMBERSHIP_EXISTS);
     }
     historyRepository.insert(
         id, null, OfficeMembershipStatus.PENDING, Actor.APPLICANT, null, null, now);
+    legalNoticeService.record(userId, legalNotice, officeId);
     publishApprovalNeeded(id, officeId, userId, role);
     return MembershipMapper.toResult(repository.find(id).orElseThrow());
   }

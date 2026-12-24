@@ -147,7 +147,10 @@ public class DemoIdentityRepository {
         .param("role", role)
         .param("source", requestSource)
         .param("qualification", qualificationNumber)
-        .param("staffConfirmed", staff ? Boolean.TRUE : null, java.sql.Types.BOOLEAN)
+        .param(
+            "staffConfirmed",
+            staff && qualificationNumber != null ? Boolean.TRUE : null,
+            java.sql.Types.BOOLEAN)
         .param("approvedAt", Timestamp.from(approvedAt))
         .param("createdAt", Timestamp.from(createdAt))
         .query(Long.class)

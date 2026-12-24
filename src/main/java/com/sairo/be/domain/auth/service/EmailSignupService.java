@@ -7,6 +7,9 @@ import com.sairo.be.domain.auth.entity.AuthMethod;
 import com.sairo.be.domain.auth.entity.ConsentPath;
 import com.sairo.be.domain.auth.entity.EmailVerificationPurpose;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
+import com.sairo.be.domain.legal.entity.LegalNoticeRoute;
+import com.sairo.be.domain.legal.service.LegalNoticeCatalog.LegalNotice;
+import com.sairo.be.domain.legal.service.LegalNoticeService;
 import com.sairo.be.domain.legal.service.TermsVersionView;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -37,6 +40,7 @@ public class EmailSignupService {
   private final PasswordPolicy passwordPolicy;
   private final PasswordHasher passwordHasher;
   private final TermsAgreementService termsAgreementService;
+  private final LegalNoticeService legalNoticeService;
   private final LoginHistoryService loginHistoryService;
   private final MemberPrincipalFactory principalFactory;
   private final RequestRateLimiter rateLimiter;
@@ -49,6 +53,7 @@ public class EmailSignupService {
       PasswordPolicy passwordPolicy,
       PasswordHasher passwordHasher,
       TermsAgreementService termsAgreementService,
+      LegalNoticeService legalNoticeService,
       LoginHistoryService loginHistoryService,
       MemberPrincipalFactory principalFactory,
       RequestRateLimiter rateLimiter,
@@ -59,6 +64,7 @@ public class EmailSignupService {
     this.passwordPolicy = passwordPolicy;
     this.passwordHasher = passwordHasher;
     this.termsAgreementService = termsAgreementService;
+    this.legalNoticeService = legalNoticeService;
     this.loginHistoryService = loginHistoryService;
     this.principalFactory = principalFactory;
     this.rateLimiter = rateLimiter;
@@ -91,6 +97,8 @@ public class EmailSignupService {
     }
     List<TermsVersionView> accepted =
         termsAgreementService.validateSignupAgreements(request.agreedTerms(), true);
+    LegalNotice legalNotice =
+        legalNoticeService.requireMatch(LegalNoticeRoute.SIGNUP, request.legalNoticeConfirmation());
 
     Instant now = clock.instant();
     AppUser user;
@@ -108,6 +116,7 @@ public class EmailSignupService {
     } catch (DataIntegrityViolationException e) {
       throw duplicateOf(e);
     }
+    legalNoticeService.record(user.getId(), legalNotice, null);
     ticketService.consume(emailTicket);
     phoneResolver.consume(phone);
     termsAgreementService.recordSignupAgreements(

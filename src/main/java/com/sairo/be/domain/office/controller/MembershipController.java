@@ -1,5 +1,6 @@
 package com.sairo.be.domain.office.controller;
 
+import com.sairo.be.domain.office.dto.request.MembershipApproveRequest;
 import com.sairo.be.domain.office.dto.request.MembershipCreateRequest;
 import com.sairo.be.domain.office.dto.request.MembershipInviteRequest;
 import com.sairo.be.domain.office.dto.request.MembershipReasonRequest;
@@ -21,12 +22,12 @@ import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.support.IfMatchVersion;
-import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
+import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -67,16 +68,38 @@ public class MembershipController {
   @Operation(
       summary = "참여할 사무소 검색",
       description =
-          "인증 완료된 사무소만 사업자등록번호 또는 사무소명과 지역으로 찾는다. 응답의 개설등록번호는 법정 등록부에 공개되는 사무소 식별 정보라 모든 인증 사용자에게 보이고, 사업자등록번호는 응답에 없다. 직원에게 개설등록번호·사업자등록번호를 가리는 것은 사무소 정보 조회(GET /api/offices/current)에 한정한다.")
+          "인증 완료된 미폐업 사무소만 찾는다. name(부분 일치, region 없이 쓰면 2자 이상)으로 찾거나, 번호 정확 검색인 licenseNumber(개설등록번호) 또는"
+              + " businessRegistrationNumber(사업자등록번호, 숫자 10자리)를 쓴다. region(선택, 이름 검색에만 적용)은 등록관청과 주소의 시·도·시·군·구 부분에만 맞추며 도로명·상세 주소에는"
+              + " 맞추지 않는다. 번호 검색은 일치하는 사무소를 모두(요청 크기 10·25·50·100, 기본 25로 페이지를 나눠) 돌려주므로 같은 번호의 지점은 regionLabel과 licenseNumberMasked로 구분한다."
+              + " 조건이 하나도 없거나 region 없는 name이 2자 미만이면 400이다."
+              + " 응답은 사무소 식별자, 사무소명, 지역(regionLabel), 등록관청, 가린 개설등록번호(licenseNumberMasked)까지만 담고 사업자등록번호·대표 이름·연락처·상세 주소는 담지"
+              + " 않는다. size는 10, 25, 50, 100 중 하나이고 기본은 25다. 호출 한도는 사용자당 분당 30회, 번호 검색은 10분당 10회이며 넘으면 429다.")
   @GetMapping("/offices/search")
   @RequiresAccess(AccessPermission.AUTHENTICATED)
   public PageResponse<OfficeSearchItemResponse> search(
       @RequestParam(required = false) String businessRegistrationNumber,
+      @RequestParam(required = false) String licenseNumber,
       @RequestParam(required = false) String name,
       @RequestParam(required = false) String region,
       @RequestParam(required = false) Integer page,
-      @RequestParam(required = false) Integer size) {
-    return searchService.search(businessRegistrationNumber, name, region, PageQuery.of(page, size));
+      @RequestParam(required = false) Integer size,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return searchService.search(
+        principal.userId(), businessRegistrationNumber, licenseNumber, name, region, page, size);
+  }
+
+  @Operation(
+      summary = "참여할 사무소 자동완성",
+      description =
+          "q(2자 이상)로 시작하거나 포함하는 사무소를 이름 앞부분 일치 우선으로 최대 10건 돌려준다. 총 건수는 계산하지 않는다. 숫자와 하이픈만 있는 q는 번호 열거를 막기 위해"
+              + " 400이다. 호출 한도는 사용자당 분당 60회이며 넘으면 429다.")
+  @GetMapping("/offices/suggest")
+  @RequiresAccess(AccessPermission.AUTHENTICATED)
+  public List<OfficeSearchItemResponse> suggest(
+      @RequestParam(required = false) String q,
+      @RequestParam(required = false) String region,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return searchService.suggest(principal.userId(), q, region);
   }
 
   @Operation(summary = "기존 사무소 참여 요청")
@@ -117,7 +140,9 @@ public class MembershipController {
     return applicationService.startReapplication(principal.userId(), membershipId, request);
   }
 
-  @Operation(summary = "초대 수락", description = "초대 대상 본인이 자격 확인 입력과 함께 수락한다. 승인은 대표가 이어서 한다.")
+  @Operation(
+      summary = "초대 수락",
+      description = "초대 대상 본인이 수락한다. 일반 초대는 본문 없이 수락하며 중개보조원 초대일 때만 확인 입력을 받는다. 승인은 대표가 이어서 한다.")
   @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/memberships/{membershipId}/accept-invitation")
   @RequiresAccess(AccessPermission.AUTHENTICATED)
@@ -128,13 +153,23 @@ public class MembershipController {
     return applicationService.acceptInvitation(principal.userId(), membershipId, request);
   }
 
-  @Operation(summary = "참여 요청 승인", description = "중개보조원 5배 한도를 넘으면 409다.")
+  @Operation(
+      summary = "참여 요청 승인",
+      description =
+          "중개보조원 5배 한도를 넘으면 409다. 이 대표 계정이 해당 사무소에서 처음 승인할 때는 본문의 legalNoticeConfirmation에"
+              + " 법적 고지 확인을 함께 보낸다(강제 설정이 켜진 뒤에는 없으면 400, 현행 문구와 다르면 409 LEGAL_NOTICE_STALE).")
   @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/memberships/{membershipId}/approve")
   @RequiresAccess(AccessPermission.OWNER)
   public MembershipResultResponse approve(
-      @PathVariable Long membershipId, @AuthenticationPrincipal StaffPrincipal principal) {
-    return decisionService.approve(principal, membershipId);
+      @PathVariable Long membershipId,
+      @RequestBody(required = false) MembershipApproveRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return decisionService.approve(
+        principal,
+        membershipId,
+        request == null ? null : request.legalStatus(),
+        request == null ? null : request.legalNoticeConfirmation());
   }
 
   @Operation(summary = "참여 요청 거절")
@@ -193,8 +228,8 @@ public class MembershipController {
   @Operation(
       summary = "역할 변경",
       description =
-          "재인증이 필요하고 If-Match에 소속 version을 보낸다. 중개보조원을 공인중개사로 올릴 때는 qualificationNumber와"
-              + " ownerConfirmed=true가 필요하다.")
+          "재인증이 필요하고 If-Match에 소속 version을 보낸다. 중개보조원으로 확인된 구성원을 직원(AGENT)으로 바꿀 때는 qualificationNumber와"
+              + " ownerConfirmed=true가 필요하다. 이 값은 대표가 입력한 확인이며 서비스가 법적 자격을 인증하지 않는다.")
   @PatchMapping("/memberships/{membershipId}/role")
   @RequiresAccess(AccessPermission.OWNER)
   public MembershipRoleUpdateResponse changeRole(

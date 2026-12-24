@@ -314,6 +314,63 @@ if [[ "$v119_installed" == 1 ]]; then
         'ix_property_office_created_active', 'ix_property_office_created_archived',
         'ix_customer_office_updated_cover')") == 0 ]]
 fi
+v121_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '121'")
+if [[ "$v121_installed" == 1 ]]; then
+    v121_sql="$workdir/../../src/main/resources/db/migration/V121__index_office_search.sql"
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    migrator -c 'DROP INDEX public.ix_office_search_name_trgm, public.ix_office_search_business_number, public.ix_office_search_license_number'
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    if { echo 'BEGIN;'; cat "$v121_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V121 오류가 포함된 마이그레이션이 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    [[ $(migrator -c "SELECT count(*) FROM pg_class WHERE relname IN (
+        'ix_office_search_name_trgm', 'ix_office_search_business_number',
+        'ix_office_search_license_number')") == 0 ]]
+fi
+v122_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '122'")
+if [[ "$v122_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v122.sql") == t ]]
+    migrator -c 'GRANT UPDATE ON TABLE public.legal_notice_confirmation TO sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v122.sql") == f ]]
+    migrator -c 'REVOKE UPDATE ON TABLE public.legal_notice_confirmation FROM sairo_member_runtime'
+    migrator -c 'GRANT DELETE ON TABLE public.legal_notice_confirmation TO sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v122.sql") == f ]]
+    migrator -c 'REVOKE DELETE ON TABLE public.legal_notice_confirmation FROM sairo_member_runtime'
+    migrator -c 'GRANT SELECT ON TABLE public.legal_notice_confirmation TO sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v122.sql") == f ]]
+    migrator -c 'REVOKE SELECT ON TABLE public.legal_notice_confirmation FROM sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v122.sql") == t ]]
+    [[ $(sql sairo_member_runtime isolated-member -c "
+        WITH row AS (
+            INSERT INTO public.legal_notice_confirmation
+                (route_code, item_code, notice_version, content_sha256, user_id, confirmation_kind)
+            SELECT 'SIGNUP', 'LN_SIGNUP_ROLE_SCOPE', 'smoke', repeat('a', 64), min(id), 'INITIAL'
+            FROM public.app_user
+            RETURNING id)
+        SELECT count(*) = 1 FROM row") == t ]]
+    if sql sairo_member_runtime isolated-member -c "UPDATE public.legal_notice_confirmation SET notice_version = 'x'"; then
+        echo "V122 확인 기록 수정이 회원 런타임에서 성공했습니다" >&2
+        exit 1
+    fi
+    if sql sairo_member_runtime isolated-member -c "DELETE FROM public.legal_notice_confirmation"; then
+        echo "V122 확인 기록 삭제가 회원 런타임에서 성공했습니다" >&2
+        exit 1
+    fi
+    if migrator -c "UPDATE public.legal_notice_confirmation SET notice_version = 'x'"; then
+        echo "V122 확인 기록 수정 방지 트리거가 소유자 수정을 막지 못했습니다" >&2
+        exit 1
+    fi
+    if migrator -c "DELETE FROM public.legal_notice_confirmation"; then
+        echo "V122 확인 기록 삭제 방지 트리거가 소유자 삭제를 막지 못했습니다" >&2
+        exit 1
+    fi
+    migrator -c "TRUNCATE TABLE public.legal_notice_confirmation"
+    echo "SQL_PASS V122 legal notice confirmation table, append-only guard and grants"
+fi
 v118_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '118'")
 if [[ "$v118_installed" == 1 ]]; then
@@ -862,6 +919,62 @@ if [[ "$v119_installed" == 1 ]]; then
     echo "ROLLBACK_PASS V119 되돌리기 SQL이 색인 5개를 지우고 V118 합산 함수를 복원한 뒤 다시 적용됩니다"
     echo "ROLLBACK_PASS V119 실패 원복, 무효 색인 정리, 정의가 다른 유효 색인 거부 및 동시 색인 재구성이 통과했습니다"
 fi
+if [[ "$v121_installed" == 1 ]]; then
+    { echo 'BEGIN;'; echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+      cat "$v121_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    migrator -c "INSERT INTO public.office (name, entity_type, registration_authority,
+        real_estate_license_number, business_registration_number, representative_name,
+        representative_phone, address)
+        SELECT 'v121 duplicate probe', entity_type, 'v121 probe authority', 'V121-PROBE',
+            business_registration_number, representative_name, representative_phone, address
+        FROM public.office ORDER BY id LIMIT 1"
+    if migrator -c 'CREATE UNIQUE INDEX CONCURRENTLY ix_office_search_business_number
+        ON public.office (business_registration_number)'; then
+        echo "V121 재개 시험에 무효 색인을 만들지 못했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator -c "SELECT NOT indisvalid FROM pg_index
+        WHERE indexrelid=to_regclass('public.ix_office_search_business_number')") == t ]]
+    migrator -c "DELETE FROM public.office WHERE real_estate_license_number = 'V121-PROBE'"
+    migrator < "$workdir/build-v121.sql"
+    migrator < "$workdir/build-v121.sql"
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    migrator -c "DROP INDEX public.ix_office_search_license_number"
+    migrator -c "CREATE INDEX ix_office_search_license_number
+        ON public.office (real_estate_license_number)"
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    migrator -c "DROP INDEX public.ix_office_search_license_number"
+    migrator < "$workdir/build-v121.sql"
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    migrator < "$workdir/rollback-v121.sql"
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    [[ $(migrator -c "SELECT count(*) = 0 FROM pg_catalog.pg_class WHERE relname IN (
+        'ix_office_search_name_trgm', 'ix_office_search_business_number',
+        'ix_office_search_license_number')") == t ]]
+    { echo 'BEGIN;'; echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+      cat "$v121_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/build-v121.sql"
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    echo "ROLLBACK_PASS V121 되돌리기 SQL이 사무소 검색 색인 3개를 지운 뒤 다시 적용됩니다"
+    echo "ROLLBACK_PASS V121 실패 원복, 무효 색인 정리, 정의가 다른 유효 색인 거부 및 동시 색인 재구성이 통과했습니다"
+fi
+if [[ "$v122_installed" == 1 ]]; then
+    v122_sql="$workdir/../../src/main/resources/db/migration/V122__record_legal_notice_confirmations.sql"
+    migrator < "$workdir/rollback-v122.sql"
+    [[ $(migrator < "$workdir/verify-v122.sql") == f ]]
+    [[ $(migrator -c "SELECT to_regclass('public.legal_notice_confirmation') IS NULL
+        AND to_regprocedure('public.legal_notice_confirmation_guard()') IS NULL") == t ]]
+    if { echo 'BEGIN;'; cat "$v122_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V122 오류가 포함된 마이그레이션이 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator -c "SELECT to_regclass('public.legal_notice_confirmation') IS NULL") == t ]]
+    { echo 'BEGIN;'; cat "$v122_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v122.sql"
+    [[ $(migrator < "$workdir/verify-v122.sql") == t ]]
+    echo "ROLLBACK_PASS V122 되돌리기 SQL이 확인 기록 표를 지운 뒤 다시 적용됩니다"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -917,5 +1030,11 @@ if [[ "$v118_installed" == 1 ]]; then
 fi
 if [[ "$v119_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v119.sql") == t ]]
+fi
+if [[ "$v121_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v121.sql") == t ]]
+fi
+if [[ "$v122_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v122.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

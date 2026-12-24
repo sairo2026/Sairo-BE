@@ -69,8 +69,7 @@ public class CustomerGuard {
             .filter(found -> found.officeId().equals(officeId))
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (!member.canManageProperty()) {
-      throw CustomerInput.invalid(
-          field, FieldErrorCode.NOT_ALLOWED, "승인된 대표 또는 소속공인중개사만 지정할 수 있습니다.");
+      throw CustomerInput.invalid(field, FieldErrorCode.NOT_ALLOWED, "승인된 대표 또는 직원만 지정할 수 있습니다.");
     }
   }
 }

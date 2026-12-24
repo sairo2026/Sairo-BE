@@ -9,8 +9,10 @@ import jakarta.validation.constraints.Size;
 public record MembershipRoleUpdateRequest(
     @Schema(description = "AGENT 또는 DEPUTY") @NotNull OfficeMembershipRole role,
     @Schema(
-            description = "중개보조원을 공인중개사(AGENT)로 올릴 때 필수. 서버는 형식만 확인하고 진위는 대표가 확인한다.",
+            description = "중개보조원으로 확인된 구성원을 직원(AGENT)으로 바꿀 때 필수. 서버는 형식만 확인하며 법적 자격을 인증하지 않는다.",
             nullable = true)
         @Size(max = 30) String qualificationNumber,
-    @Schema(description = "중개보조원을 공인중개사(AGENT)로 올릴 때 필수. 대표가 자격을 직접 확인했으면 true", nullable = true)
+    @Schema(
+            description = "중개보조원으로 확인된 구성원을 직원(AGENT)으로 바꿀 때 필수. 대표가 직접 확인했으면 true",
+            nullable = true)
         Boolean ownerConfirmed) {}

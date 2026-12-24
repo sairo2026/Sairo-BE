@@ -460,6 +460,11 @@ if [[ "${SAIRO_FILE_RETENTION_DELETE_ENABLED}" != "true" && "${SAIRO_FILE_RETENT
   echo "[deploy] fileRetentionDeleteEnabled must be true or false" >&2
   exit 1
 fi
+SAIRO_LEGAL_NOTICE_ENFORCED=$(jq -r 'if .legalNoticeEnforced == null then "false" else (.legalNoticeEnforced | tostring) end' <<<"${APP_SECRETS_JSON}")
+if [[ "${SAIRO_LEGAL_NOTICE_ENFORCED}" != "true" && "${SAIRO_LEGAL_NOTICE_ENFORCED}" != "false" ]]; then
+  echo "[deploy] legalNoticeEnforced must be true or false" >&2
+  exit 1
+fi
 SAIRO_BILLING_CHARGING_STARTED=$(jq -r 'if .billingChargingStarted == null then "false" else (.billingChargingStarted | tostring) end' <<<"${APP_SECRETS_JSON}")
 if [[ "${SAIRO_BILLING_CHARGING_STARTED}" != "true" && "${SAIRO_BILLING_CHARGING_STARTED}" != "false" ]]; then
   echo "[deploy] billingChargingStarted must be true or false" >&2
@@ -725,6 +730,7 @@ umask 077
   echo "SAIRO_BILLING_BLOCKED_CARD_ISSUERS=${BILLING_BLOCKED_CARD_ISSUERS}"
   echo "SAIRO_BILLING_CHARGING_STARTED=${SAIRO_BILLING_CHARGING_STARTED}"
   echo "SAIRO_FILE_RETENTION_DELETE_ENABLED=${SAIRO_FILE_RETENTION_DELETE_ENABLED}"
+  echo "SAIRO_LEGAL_NOTICE_ENFORCED=${SAIRO_LEGAL_NOTICE_ENFORCED}"
   printf '%s\n' "${LAUNCH_ENV_LINES}"
   echo "SAIRO_MAIL_FROM=${SAIRO_MAIL_FROM}"
   echo "SAIRO_STORAGE_BUCKET=${SAIRO_STORAGE_BUCKET}"
@@ -1052,10 +1058,10 @@ db_split_can_resume_v115() {
   local result target floor starting=-1 minimum=115 recorded_target recorded_tag extra
   [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" = "1" ] || return 1
   target="$(runtime_schema_through "${IMAGE_TAG}")" || return 1
-  [[ "${target}" =~ ^(11[5-9]|120)$ ]] || return 1
+  [[ "${target}" =~ ^(11[5-9]|12[0-2])$ ]] || return 1
   [ -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ] || return 1
   floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" || return 1
-  [[ "${floor}" =~ ^(11[5-9]|120)$ ]] || return 1
+  [[ "${floor}" =~ ^(11[5-9]|12[0-2])$ ]] || return 1
   [ "${floor}" -le "${target}" ] || return 1
   if [ -e "${PENDING_SPLIT_SCHEMA_FILE}" ]; then
     read -r starting recorded_target recorded_tag extra < "${PENDING_SPLIT_SCHEMA_FILE}" || return 1

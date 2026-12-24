@@ -20,6 +20,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
@@ -147,6 +148,13 @@ public class AssistantNoticeService {
             .find(noticeId)
             .filter(found -> found.officeId().equals(principal.officeId()))
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (principal.role() != StaffRole.OWNER
+        && !memberDirectory
+            .find(principal.membershipId())
+            .map(ManagingMemberDirectory.ManagingMember::rosterQualified)
+            .orElse(false)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
     if (notice.confirmedAt() != null
         || noticeRepository.confirm(
                 noticeId,

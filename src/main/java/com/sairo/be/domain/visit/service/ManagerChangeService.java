@@ -90,7 +90,7 @@ public class ManagerChangeService {
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (!member.canManageProperty()) {
       throw CustomerInput.invalid(
-          "managerMembershipId", FieldErrorCode.INVALID_VALUE, "승인된 대표 또는 소속공인중개사만 담당자가 될 수 있습니다.");
+          "managerMembershipId", FieldErrorCode.INVALID_VALUE, "승인된 대표 또는 직원만 담당자가 될 수 있습니다.");
     }
     Long finalCustomer = busyRepository.rootCustomer(preview.getCustomerId());
     List<String> keys = new ArrayList<>();

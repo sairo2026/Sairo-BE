@@ -10,7 +10,7 @@ public enum ErrorCode {
   UNSUPPORTED_FILE_TYPE(HttpStatus.BAD_REQUEST, "XLS·XLSX·CSV가 아닌 이전 파일"),
   IMPORT_LIMIT_EXCEEDED(HttpStatus.BAD_REQUEST, "이전 파일의 행·열·시트 수 또는 내용 크기 한도 초과"),
   FEE_AMOUNT_MISMATCH(HttpStatus.BAD_REQUEST, "공급가액+세액이 합계와 다릅니다."),
-  INCOMPLETE_FOR_ACTIVATION(HttpStatus.BAD_REQUEST, "활성등록 전환에 필요한 주소 또는 담당 공인중개사 누락"),
+  INCOMPLETE_FOR_ACTIVATION(HttpStatus.BAD_REQUEST, "활성등록 전환에 필요한 주소 또는 담당자 누락"),
   INCOMPLETE_FOR_SIGNING(HttpStatus.BAD_REQUEST, "체결에 필요한 값이 빠졌습니다."),
   INVALID_CONTRACT_PARTY(HttpStatus.BAD_REQUEST, "유효하지 않은 당사자입니다."),
   INVALID_RANGE(HttpStatus.BAD_REQUEST, "하한이 상한보다 크거나 종료일이 시작일보다 앞선 범위 값"),
@@ -84,6 +84,8 @@ public enum ErrorCode {
   CUSTOMER_ARCHIVED(HttpStatus.CONFLICT, "보관된 고객의 일반 수정"),
   CUSTOMER_NOT_ARCHIVED(HttpStatus.CONFLICT, "보관 상태가 아닌 고객의 복원 시도"),
   DOCUMENT_VERSION_CONFLICT(HttpStatus.CONFLICT, "이미 등록된 버전입니다."),
+  LEGAL_NOTICE_STALE(
+      HttpStatus.CONFLICT, "법적 고지 문구가 바뀌었거나 확인한 내용이 현행 문구와 다릅니다. 최신 안내를 다시 확인해 주세요."),
   EMAIL_ALREADY_REGISTERED(HttpStatus.CONFLICT, "이미 가입된 이메일"),
   PHONE_ALREADY_REGISTERED(HttpStatus.CONFLICT, "이미 다른 계정에 본인확인된 휴대폰 번호로 가입 시도"),
   FIELD_INACTIVE(HttpStatus.CONFLICT, "비활성 상태의 커스텀 필드에 값 입력"),
@@ -172,8 +174,7 @@ public enum ErrorCode {
   GUEST_CONTACT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "비회원 권리 요청의 연락처 형식 오류"),
   TAX_RECIPIENT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "세금계산서 수신 정보의 사업자등록번호·이메일 형식 오류"),
   APPLY_GRANT_TARGET_INVALID(
-      HttpStatus.UNPROCESSABLE_CONTENT,
-      "허용 대상이 자기 사무소이거나 없거나 인증 미완료이거나 대상 중개사가 승인된 대표·소속공인중개사가 아님"),
+      HttpStatus.UNPROCESSABLE_CONTENT, "허용 대상이 자기 사무소이거나 없거나 인증 미완료이거나 대상 담당자가 승인된 대표·직원이 아님"),
   APPROVER_CLAIM_NOT_ALLOWED(
       HttpStatus.UNPROCESSABLE_CONTENT, "입력한 번호가 출입승인의 승인자 연락처와 맞지 않거나 연락처가 없는 출입승인"),
   BULK_LIMIT_EXCEEDED(HttpStatus.UNPROCESSABLE_CONTENT, "일괄 적용 출입승인이 20개를 넘음"),

@@ -5,6 +5,9 @@ import com.sairo.be.domain.auth.entity.AccountStatus;
 import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.auth.entity.ConsentPath;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
+import com.sairo.be.domain.legal.entity.LegalNoticeRoute;
+import com.sairo.be.domain.legal.service.LegalNoticeCatalog.LegalNotice;
+import com.sairo.be.domain.legal.service.LegalNoticeService;
 import com.sairo.be.domain.legal.service.TermsVersionView;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -25,6 +28,7 @@ public class KakaoSignupService {
   private final AppUserRepository appUserRepository;
   private final SignupPhoneResolver phoneResolver;
   private final TermsAgreementService termsAgreementService;
+  private final LegalNoticeService legalNoticeService;
   private final MemberPrincipalFactory principalFactory;
   private final Clock clock;
 
@@ -32,11 +36,13 @@ public class KakaoSignupService {
       AppUserRepository appUserRepository,
       SignupPhoneResolver phoneResolver,
       TermsAgreementService termsAgreementService,
+      LegalNoticeService legalNoticeService,
       MemberPrincipalFactory principalFactory,
       Clock clock) {
     this.appUserRepository = appUserRepository;
     this.phoneResolver = phoneResolver;
     this.termsAgreementService = termsAgreementService;
+    this.legalNoticeService = legalNoticeService;
     this.principalFactory = principalFactory;
     this.clock = clock;
   }
@@ -68,6 +74,8 @@ public class KakaoSignupService {
     }
     List<TermsVersionView> accepted =
         termsAgreementService.validateSignupAgreements(request.agreedTerms(), false);
+    LegalNotice legalNotice =
+        legalNoticeService.requireMatch(LegalNoticeRoute.SIGNUP, request.legalNoticeConfirmation());
 
     Instant now = clock.instant();
     user.completeKakaoSignup(
@@ -77,6 +85,7 @@ public class KakaoSignupService {
     } catch (DataIntegrityViolationException e) {
       throw new BusinessException(ErrorCode.PHONE_ALREADY_REGISTERED);
     }
+    legalNoticeService.record(user.getId(), legalNotice, null);
     phoneResolver.consume(phone);
     termsAgreementService.recordSignupAgreements(
         user.getId(), accepted, ConsentPath.SIGNUP_KAKAO, now, false);

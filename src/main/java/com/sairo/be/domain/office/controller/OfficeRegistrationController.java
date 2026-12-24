@@ -17,6 +17,7 @@ import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -51,10 +52,14 @@ public class OfficeRegistrationController {
     this.evidenceSubmissionService = evidenceSubmissionService;
   }
 
-  @Operation(summary = "사무소 존재 여부 조회", description = "개설등록관청과 개설등록번호로 기존 사무소가 있는지 확인한다.")
+  @Operation(
+      summary = "사무소 존재 여부 조회",
+      description = "개설등록관청과 개설등록번호로 기존 사무소가 있는지 확인한다. 호출 한도는 사용자당 10분에 10회이며 넘으면 429다.")
   @GetMapping("/offices/lookup")
-  public OfficeLookupResponse lookup(@Valid @ModelAttribute OfficeLookupRequest request) {
-    return registrationService.lookup(request);
+  public OfficeLookupResponse lookup(
+      @Valid @ModelAttribute OfficeLookupRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return registrationService.lookup(principal.userId(), request);
   }
 
   @Operation(summary = "사무소 등록 신청 작성", description = "작성 중 상태의 신청을 만든다. 증빙 제출이 성공해야 심사가 시작된다.")
@@ -69,16 +74,36 @@ public class OfficeRegistrationController {
 
   @Operation(
       summary = "증빙서류 제출",
-      description = "evidenceType과 file을 같은 순서로 반복해 보낸다. 성공하면 심사 중으로 전이한다.")
+      description =
+          "evidenceType과 file을 같은 순서로 반복해 보낸다. 성공하면 심사 중으로 전이한다. 작성 중이거나 보완 요청을 받은 신청이"
+              + " 현행 문구의 사무소 등록 고지 확인(OFFICE_REGISTER)과 연결되어 있지 않으면, 법적 고지 강제 설정이 켜진 동안"
+              + " legalNoticeItemCode·legalNoticeVersion·legalNoticeContentHash 세 값을 함께 보내야 한다(없으면 400,"
+              + " 현행 문구와 다르면 409 LEGAL_NOTICE_STALE). 값이 맞으면 상태 전이와 같은 트랜잭션에서 이 신청에 연결해"
+              + " 기록한다. 이미 연결된 현행 확인이 있으면 이 값은 무시한다.")
   @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/office-registrations/{registrationId}/evidence")
   public OfficeRegistrationEvidenceResponse submitEvidence(
       @PathVariable Long registrationId,
       @RequestParam("evidenceType") List<String> evidenceTypes,
       @RequestParam("file") List<MultipartFile> files,
+      @Parameter(description = "법적 고지 확인 항목 코드(카탈로그의 OFFICE_REGISTER 값)")
+          @RequestParam(value = "legalNoticeItemCode", required = false)
+          String legalNoticeItemCode,
+      @Parameter(description = "확인한 문구 버전")
+          @RequestParam(value = "legalNoticeVersion", required = false)
+          String legalNoticeVersion,
+      @Parameter(description = "확인한 문구의 내용 해시")
+          @RequestParam(value = "legalNoticeContentHash", required = false)
+          String legalNoticeContentHash,
       @AuthenticationPrincipal StaffPrincipal principal) {
     return evidenceSubmissionService.submit(
-        principal.userId(), registrationId, evidenceTypes, files);
+        principal.userId(),
+        registrationId,
+        evidenceTypes,
+        files,
+        legalNoticeItemCode,
+        legalNoticeVersion,
+        legalNoticeContentHash);
   }
 
   @Operation(summary = "본인 최신 신청 상태 조회")
