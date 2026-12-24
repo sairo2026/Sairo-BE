@@ -222,6 +222,12 @@ class VisitAssistantNoticeIntegrationTest extends VisitOutcomeTestBase {
     var stranger = newStaff(OfficeMembershipRole.OWNER);
     var otherDeputy = staffIn(v.owner().office(), OfficeMembershipRole.DEPUTY);
     var agent = staffIn(v.owner().office(), OfficeMembershipRole.AGENT);
+    jdbcTemplate.update(
+        "INSERT INTO employment_roster (office_id, membership_id, person_name,"
+            + " legal_qualification, employment_start_date, confirmation_source) VALUES (?, ?,"
+            + " '소속 공인중개사', 'AGENT', current_date, 'MANUAL_ENTRY')",
+        v.owner().office().getId(),
+        agent.membership().getId());
     String body = notified("CUSTOMER", 2, "");
 
     assertError(record(null, v.itemId(), body), ErrorCode.UNAUTHENTICATED);
