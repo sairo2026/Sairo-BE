@@ -371,6 +371,34 @@ if [[ "$v122_installed" == 1 ]]; then
     migrator -c "TRUNCATE TABLE public.legal_notice_confirmation"
     echo "SQL_PASS V122 legal notice confirmation table, append-only guard and grants"
 fi
+v123_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '123'")
+if [[ "$v123_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v123.sql") == t ]]
+    migrator -c 'REVOKE ALL ON TABLE public.office_membership FROM sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v123.sql") == f ]]
+    migrator -c 'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.office_membership TO sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v123.sql") == t ]]
+    migrator < "$workdir/apply-v123.sql"
+    [[ $(sql sairo_member_runtime isolated-member -c "
+        WITH changed AS (
+            UPDATE public.office_membership
+            SET legal_identity = 'UNCONFIRMED', legal_identity_confirmed_by_membership_id = id,
+                legal_identity_confirmed_at = now()
+            WHERE id = (SELECT min(id) FROM public.office_membership)
+            RETURNING id)
+        SELECT count(*) = 1 FROM changed") == t ]]
+    if sql sairo_member_runtime isolated-member -c "UPDATE public.office_membership SET legal_identity = 'WRONG' WHERE id = (SELECT min(id) FROM public.office_membership)"; then
+        echo "V123 허용하지 않는 법적 신분 값이 저장되었습니다" >&2
+        exit 1
+    fi
+    if sql sairo_member_runtime isolated-member -c "UPDATE public.office_membership SET legal_identity_confirmed_at = NULL WHERE id = (SELECT min(id) FROM public.office_membership)"; then
+        echo "V123 확인 정보가 일부만 비는 상태가 저장되었습니다" >&2
+        exit 1
+    fi
+    migrator -c "UPDATE public.office_membership SET legal_identity = NULL, legal_identity_confirmed_by_membership_id = NULL, legal_identity_confirmed_at = NULL WHERE legal_identity IS NOT NULL"
+    echo "SQL_PASS V123 member legal identity columns, constraints and grants"
+fi
 v118_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '118'")
 if [[ "$v118_installed" == 1 ]]; then
@@ -975,6 +1003,26 @@ if [[ "$v122_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v122.sql") == t ]]
     echo "ROLLBACK_PASS V122 되돌리기 SQL이 확인 기록 표를 지운 뒤 다시 적용됩니다"
 fi
+if [[ "$v123_installed" == 1 ]]; then
+    v123_sql="$workdir/../../src/main/resources/db/migration/V123__record_member_legal_identity.sql"
+    migrator < "$workdir/rollback-v123.sql"
+    [[ $(migrator < "$workdir/verify-v123.sql") == f ]]
+    [[ $(migrator -c "SELECT count(*) FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'office_membership'
+          AND column_name IN ('legal_identity', 'legal_identity_confirmed_by_membership_id',
+                              'legal_identity_confirmed_at')") == 0 ]]
+    if { echo 'BEGIN;'; cat "$v123_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V123 오류가 포함된 마이그레이션이 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator -c "SELECT count(*) FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'office_membership'
+          AND column_name = 'legal_identity'") == 0 ]]
+    { echo 'BEGIN;'; cat "$v123_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v123.sql"
+    [[ $(migrator < "$workdir/verify-v123.sql") == t ]]
+    echo "ROLLBACK_PASS V123 되돌리기 SQL이 법적 신분 열을 지운 뒤 다시 적용됩니다"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -1036,5 +1084,8 @@ if [[ "$v121_installed" == 1 ]]; then
 fi
 if [[ "$v122_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v122.sql") == t ]]
+fi
+if [[ "$v123_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v123.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"
