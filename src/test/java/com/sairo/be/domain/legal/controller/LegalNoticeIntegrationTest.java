@@ -244,6 +244,47 @@ class LegalNoticeIntegrationTest extends LegalNoticeIntegrationTestBase {
   }
 
   @Test
+  void 이전_버전_변경_고지만_확인한_계정은_여전히_대상이고_현행_확인_뒤에_꺼지며_재전송은_멱등이다() throws Exception {
+    AppUser user = plainUser();
+    Cookie cookie = cookieOf(user);
+    jdbcTemplate.update(
+        "INSERT INTO legal_notice_confirmation (route_code, item_code, notice_version,"
+            + " content_sha256, user_id, confirmation_kind) VALUES ('EXISTING_USER_NOTICE',"
+            + " 'LN_ROLE_CHANGE_NOTICE', '2026-01-01.v0', ?, ?, 'INITIAL')",
+        "a".repeat(64),
+        user.getId());
+
+    mockMvc
+        .perform(get("/api/legal-notices/status").cookie(cookie))
+        .andExpect(jsonPath("$.legalNoticePending").value(true))
+        .andExpect(
+            jsonPath("$.routes[?(@.routeCode == 'EXISTING_USER_NOTICE')].reconfirmationRequired")
+                .value(true));
+    mockMvc
+        .perform(get("/api/auth/context").cookie(cookie))
+        .andExpect(jsonPath("$.legalNoticePending").value(true));
+
+    post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.EXISTING_USER_NOTICE), cookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.confirmationKind").value("RECONFIRM"))
+        .andExpect(jsonPath("$.alreadyConfirmed").value(false));
+
+    mockMvc
+        .perform(get("/api/legal-notices/status").cookie(cookie))
+        .andExpect(jsonPath("$.legalNoticePending").value(false))
+        .andExpect(
+            jsonPath("$.routes[?(@.routeCode == 'EXISTING_USER_NOTICE')].reconfirmationRequired")
+                .value(false));
+    mockMvc
+        .perform(get("/api/auth/context").cookie(cookie))
+        .andExpect(jsonPath("$.legalNoticePending").value(false));
+    post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.EXISTING_USER_NOTICE), cookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.alreadyConfirmed").value(true));
+    assertThat(confirmationCount("EXISTING_USER_NOTICE")).isEqualTo(2);
+  }
+
+  @Test
   void 가입_확인_기록이_있는_계정과_전화가_없는_계정은_변경_고지_대상이_아니고_단독_확인도_받지_않는다() throws Exception {
     AppUser signedUp = plainUser();
     jdbcTemplate.update(

@@ -171,14 +171,16 @@ public class LegalNoticeConfirmationRepository {
     return spec.query((rs, i) -> new Seen(rs.getString(1), rs.getString(2))).list();
   }
 
-  public boolean isRoleChangeNoticePending(long userId) {
+  public boolean isRoleChangeNoticePending(long userId, String noticeVersion) {
     return jdbcClient
         .sql(
             "SELECT EXISTS (SELECT 1 FROM app_user u WHERE u.id = :user AND u.account_status ="
                 + " 'ACTIVE' AND (u.phone IS NOT NULL OR u.phone_verified_at IS NOT NULL)) AND"
                 + " NOT EXISTS (SELECT 1 FROM legal_notice_confirmation c WHERE c.user_id = :user"
-                + " AND c.route_code IN ('EXISTING_USER_NOTICE', 'SIGNUP'))")
+                + " AND (c.route_code = 'SIGNUP' OR (c.route_code = 'EXISTING_USER_NOTICE' AND"
+                + " c.notice_version = :version)))")
         .param("user", userId)
+        .param("version", noticeVersion)
         .query(Boolean.class)
         .single();
   }

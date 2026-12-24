@@ -93,12 +93,16 @@ public class LegalNoticeService {
               versions.isEmpty() ? null : versions.get(versions.size() - 1),
               !current && !versions.isEmpty()));
     }
-    return new LegalNoticeStatusResponse(repository.isRoleChangeNoticePending(userId), routes);
+    return new LegalNoticeStatusResponse(pending(userId), routes);
   }
 
   @Transactional(readOnly = true)
   public boolean isRoleChangeNoticePending(long userId) {
-    return repository.isRoleChangeNoticePending(userId);
+    return pending(userId);
+  }
+
+  private boolean pending(long userId) {
+    return repository.isRoleChangeNoticePending(userId, LegalNoticeCatalog.VERSION);
   }
 
   @Transactional
@@ -116,8 +120,11 @@ public class LegalNoticeService {
             route,
             new LegalNoticeConfirmationInput(
                 request.itemCode(), request.version(), request.contentHash()));
-    if (!repository.isRoleChangeNoticePending(userId)
-        && !repository.hasAnyInScope(userId, route.name(), null)) {
+    Optional<Confirmation> current = repository.find(userId, route.name(), notice.version(), null);
+    if (current.isPresent()) {
+      return toResponse(current.get(), true);
+    }
+    if (!pending(userId)) {
       throw invalid("routeCode", FieldErrorCode.NOT_APPLICABLE, "이 계정은 이 고지의 확인 대상이 아닙니다.");
     }
     return store(userId, notice, null, null);
