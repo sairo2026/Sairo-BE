@@ -40,8 +40,19 @@ public final class ImportSensitiveColumns {
       Pattern.compile(
           "^(?:없음|없습니다|해당\\s*없음|미설정|미정|모름|공란|n/?a|none|null|-)(?:\\s*[(（][^)）]*[)）])?$",
           Pattern.CASE_INSENSITIVE);
+  private static final Pattern NON_PORTAL_HEADER = Pattern.compile("계좌|카드|주민|외국인|여권|비밀|비번|사업자");
+  private static final Pattern DOOR_SENTENCE =
+      Pattern.compile(
+          "(?:공동\\s*현관|현관|대문|게이트|gate|인터폰|도어락|출입(?:문|구)?|키\\s*박스|열쇠)[^\\n0-9]{0,20}?(?<![0-9A-Za-z])[0-9*#]{4,8}(?![0-9A-Za-z가-힣]|[-./:]\\d|\\s*(?:동|호|층|번지|호실|개|명|대|평|원|년|월|일)(?![가-힣]))",
+          Pattern.CASE_INSENSITIVE);
+  private static final Pattern PORTAL_ID_HEADER =
+      Pattern.compile(
+          "(?:매물|물건|광고|접수|관리|등록|계약|고객|문서|거래|주문)\\s*(?:번호|no|id)", Pattern.CASE_INSENSITIVE);
+  private static final Pattern INTL_PHONE =
+      Pattern.compile("^\\+\\d{1,3}[\\s-]?\\(?0?\\)?\\d{1,3}[\\s-]?\\d{3,4}[\\s-]?\\d{4}$");
   private static final Pattern BANK_ACCOUNT =
-      Pattern.compile("(?:은행|뱅크|농협|우체국|새마을금고|신협|수협|산림조합)\\s*[:：]?\\s*\\d[\\d\\s-]{7,}\\d");
+      Pattern.compile(
+          "(?:은행|뱅크|농협|우체국|새마을금고|신협|수협|산림조합|국민|신한|우리|하나|기업|제일|씨티|부산|대구|광주|전북|경남|제주|카카오|토스|케이)\\s*[:：]?\\s*\\d[\\d\\s-]{7,}\\d");
   private static final Pattern CARD_RUN =
       Pattern.compile("(?<!\\d)\\d(?:[\\s-]?\\d){12,18}(?!\\d)");
   private static final Pattern NON_ACCOUNT_NUMBER_HEADER =
@@ -57,7 +68,7 @@ public final class ImportSensitiveColumns {
       Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태|확인일|변경일|예정일|예정|일자|날짜|일시|[가-힣]일)\\s*$");
   private static final Pattern STATUS_VALUE =
       Pattern.compile(
-          "^(?:[가-힣\\s,./~-]{1,30}(?:\\s*[(（][가-힣\\s,./]{1,30}[)）])?|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일(?:\\s*(?:오전|오후)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}(?::\\d{2})?|시(?:\\s*\\d{1,2}\\s*분)?))?|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}\\.?(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)?)(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?$",
+          "^(?:[가-힣\\s,./~-]{1,30}(?:\\s*[(（][가-힣\\s,./\\d:-]{1,30}[)）])?|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일(?:\\s*(?:오전|오후)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}(?::\\d{2})?|시(?:\\s*\\d{1,2}\\s*분)?))?|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}\\.?(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)?)(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?$",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern NEUTRAL =
       Pattern.compile(
@@ -155,7 +166,8 @@ public final class ImportSensitiveColumns {
     if (SECRET_WORD.matcher(text).find()
         || DOOR_CODE.matcher(text).find()
         || LABELED_SECRET.matcher(text).find()
-        || holdsBankAccount(text)) {
+        || holdsBankAccount(text)
+        || DOOR_SENTENCE.matcher(text).find()) {
       return true;
     }
     String cleaned = SensitiveDataDetector.withoutLabeledBusinessNumbers(text);
@@ -425,6 +437,15 @@ public final class ImportSensitiveColumns {
       return true;
     }
     if (isAmountLike(column) && isPlainAmount(value)) {
+      return false;
+    }
+    if (INTL_PHONE.matcher(value.strip()).matches()) {
+      return false;
+    }
+    if (column != null
+        && PORTAL_ID_HEADER.matcher(column).find()
+        && !NON_PORTAL_HEADER.matcher(column).find()
+        && value.strip().matches("^\\d{10,12}$")) {
       return false;
     }
     if (column != null
