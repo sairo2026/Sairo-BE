@@ -14,6 +14,7 @@ import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository;
 import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository.Actor;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.ContractAssignments;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
@@ -85,10 +86,24 @@ public class MembershipDecisionService {
 
   @Transactional
   public MembershipResultResponse approve(StaffPrincipal owner, Long membershipId) {
+    return approve(owner, membershipId, false);
+  }
+
+  @Transactional
+  public MembershipResultResponse approve(
+      StaffPrincipal owner, Long membershipId, boolean declaredAssistant) {
     advisoryLock.lockForTransaction("membership-quota:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
     requireDecidable(row, now);
+    if (declaredAssistant && row.role() == OfficeMembershipRole.AGENT) {
+      if (row.qualificationNumber() != null) {
+        throw MembershipRules.invalid(
+            "legalStatus", FieldErrorCode.NOT_ALLOWED, "자격번호를 입력한 요청은 중개보조원으로 승인할 수 없습니다.");
+      }
+      repository.changeRole(membershipId, OfficeMembershipRole.DEPUTY, now);
+      row = lockInOffice(owner, membershipId);
+    }
     MembershipRules.requireApprovableNumber(row.role(), row.qualificationNumber());
     if (row.role() == OfficeMembershipRole.DEPUTY
         && quotaService.wouldExceedWithAdditionalDeputy(owner.officeId())) {

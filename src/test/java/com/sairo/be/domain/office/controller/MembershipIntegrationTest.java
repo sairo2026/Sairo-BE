@@ -1416,6 +1416,26 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 대표가_중개보조원으로_확인해_승인하면_5배_한도와_역할이_적용된다() throws Exception {
+    for (int i = 0; i < 5; i++) {
+      staffIn(OfficeMembershipRole.DEPUTY);
+    }
+    AppUser applicant = plainUser();
+    var result =
+        post("/api/offices/" + office.getId() + "/memberships", "{}", plainCookie(applicant))
+            .andExpect(status().isCreated())
+            .andReturn();
+    long id = com.sairo.be.support.AuthFlowSupport.json(result).get("membershipId").asLong();
+
+    assertError(
+        post("/api/memberships/" + id + "/approve", "{\"legalStatus\":\"ASSISTANT\"}", ownerCookie),
+        ErrorCode.DEPUTY_QUOTA_EXCEEDED);
+    post("/api/memberships/" + id + "/approve", "", ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.role").value("AGENT"));
+  }
+
+  @Test
   void 일반_경로로_합류한_직원은_중개보조원_5배_한도에_막히지_않고_승인_뒤_고객_목록을_쓴다() throws Exception {
     for (int i = 0; i < 5; i++) {
       staffIn(OfficeMembershipRole.DEPUTY);

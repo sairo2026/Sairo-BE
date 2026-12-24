@@ -1,5 +1,6 @@
 package com.sairo.be.domain.office.controller;
 
+import com.sairo.be.domain.office.dto.request.MembershipApproveRequest;
 import com.sairo.be.domain.office.dto.request.MembershipCreateRequest;
 import com.sairo.be.domain.office.dto.request.MembershipInviteRequest;
 import com.sairo.be.domain.office.dto.request.MembershipReasonRequest;
@@ -133,8 +134,11 @@ public class MembershipController {
   @PostMapping("/memberships/{membershipId}/approve")
   @RequiresAccess(AccessPermission.OWNER)
   public MembershipResultResponse approve(
-      @PathVariable Long membershipId, @AuthenticationPrincipal StaffPrincipal principal) {
-    return decisionService.approve(principal, membershipId);
+      @PathVariable Long membershipId,
+      @RequestBody(required = false) MembershipApproveRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return decisionService.approve(
+        principal, membershipId, request != null && "ASSISTANT".equals(request.legalStatus()));
   }
 
   @Operation(summary = "참여 요청 거절")
