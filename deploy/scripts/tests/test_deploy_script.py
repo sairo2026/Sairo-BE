@@ -1142,6 +1142,7 @@ class DeployScriptTests(unittest.TestCase):
         lines = self.read_env_lines()
         self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS=4", lines)
 
     def test_open_promotion_without_a_complete_live_billing_chain_is_refused(self):
         cases = (

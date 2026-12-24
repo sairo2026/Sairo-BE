@@ -215,6 +215,31 @@ class ApplyGrantIntegrationTest extends VisitOutcomeTestBase {
   }
 
   @Test
+  void 탈퇴_표기와_정확히_같은_이름의_활성_중개사도_이름을_가린다() throws Exception {
+    RequestFixture owner = requestFixture();
+    Grantee grantee = grantee();
+    jdbcTemplate.update(
+        "UPDATE app_user SET name = ? WHERE id = ?", "탈퇴한 구성원", grantee.staff().user().getId());
+
+    mockMvc
+        .perform(
+            jsonPostAs(
+                grantsUrl(owner),
+                "{\"granteeOfficeId\":"
+                    + grantee.officeId()
+                    + ",\"granteeMembershipId\":"
+                    + grantee.membershipId()
+                    + "}",
+                owner.cookie()))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.granteeMemberName").value("탈******"));
+    mockMvc
+        .perform(authedGet(grantsUrl(owner), owner.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].granteeMemberName").value("탈******"));
+  }
+
+  @Test
   void 허용_부여_호출이_사무소_분당_한도를_넘으면_429이고_다른_사무소는_영향받지_않는다() throws Exception {
     RequestFixture owner = requestFixture();
     Grantee grantee = grantee();
