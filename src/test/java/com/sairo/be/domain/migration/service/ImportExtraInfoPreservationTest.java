@@ -297,6 +297,10 @@ class ImportExtraInfoPreservationTest {
     assertThat(ImportSensitiveColumns.isSensitiveHeader("입금 계좌")).isTrue();
     assertThat(ImportSensitiveColumns.isSensitiveHeader("Password")).isTrue();
     assertThat(ImportSensitiveColumns.isSensitiveHeader("비고")).isFalse();
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("카드키 여부")).isFalse();
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("주민공동시설")).isFalse();
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("매물등록번호")).isFalse();
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("신용카드 번호")).isTrue();
     assertThat(ImportSensitiveColumns.isAmountLike("보증금")).isTrue();
     assertThat(ImportSensitiveColumns.isAmountLike("메모")).isFalse();
   }
@@ -443,9 +447,30 @@ class ImportExtraInfoPreservationTest {
     assertThat(ImportSensitiveColumns.looksSensitive("매매가", "125.000.000.000원")).isFalse();
     assertThat(ImportSensitiveColumns.looksSensitive("비고", "방문 가능 호실 101-1203 102-1204")).isFalse();
     assertThat(ImportSensitiveColumns.looksSensitive("비고", "900101.1234567")).isTrue();
+    assertThat(ImportSensitiveColumns.looksSensitive("비고", "110 12 345678")).isTrue();
+    assertThat(ImportSensitiveColumns.looksSensitive("비고", "2026.12.24")).isFalse();
     assertThat(ImportSensitiveColumns.looksSensitive("비고", "3782 822463 10005")).isTrue();
     assertThat(ImportSensitiveColumns.looksSensitive("비고", "2026.12.24 방문")).isFalse();
     assertThat(ImportSensitiveColumns.looksSensitive("비고", "010 1234 5678")).isFalse();
     assertThat(ImportSensitiveColumns.looksSensitive("보증금", "1,200,000,000원")).isFalse();
+  }
+
+  @Test
+  void 날짜_칸의_시간_부분은_원본_값으로_메모에_보존한다() {
+    NormalizedRow row =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(
+                ImportTargetFields.PROPERTY_NAME,
+                "해든빌",
+                ImportTargetFields.MOVE_IN_DATE,
+                "2026-12-24 14:30"),
+            Map.of(ImportTargetFields.MOVE_IN_DATE, "입주가능일"));
+
+    assertThat(row.hasError()).isFalse();
+    assertThat(row.values().get(ImportTargetFields.MOVE_IN_DATE))
+        .isEqualTo(java.time.LocalDate.of(2026, 12, 24));
+    assertThat((String) row.values().get(ImportTargetFields.PROPERTY_MEMO))
+        .contains("입주가능일(원본값): 2026-12-24 14:30");
   }
 }

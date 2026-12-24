@@ -10,7 +10,7 @@ public final class ImportSensitiveColumns {
 
   private static final Pattern SENSITIVE_HEADER =
       Pattern.compile(
-          "주민|외국인등록|외국인번호|여권|카드|cvc|cvv|비밀번호|패스워드|password|passwd|otp|계좌|resident|ssn",
+          "주민등록|주민\\s*번호|외국인등록|외국인번호|여권|신용카드|체크카드|카드\\s*번호|cvc|cvv|비밀번호|패스워드|password|passwd|otp|계좌|resident|ssn",
           Pattern.CASE_INSENSITIVE);
 
   private static final List<String> AMOUNT_TOKENS =
@@ -24,6 +24,8 @@ public final class ImportSensitiveColumns {
   private static final Pattern GROUPED_DIGITS =
       Pattern.compile(
           "(?<!\\d)(?:\\d{4}(?:[.\\s]\\d{4}){2,3}|\\d{4}[.\\s]\\d{6}[.\\s]\\d{5})(?!\\d)");
+  private static final Pattern THOUSANDS_GROUPED = Pattern.compile("^\\d{1,3}(?:[.,\\s]\\d{3})+$");
+  private static final Pattern PURE_GROUPS = Pattern.compile("^\\d[\\d.\\s-]*\\d$");
   private static final Pattern SEPARATOR = Pattern.compile("[.\\s]");
 
   private ImportSensitiveColumns() {}
@@ -35,6 +37,9 @@ public final class ImportSensitiveColumns {
     String text = value.strip();
     if (!PLAIN_AMOUNT.matcher(text).matches()) {
       return false;
+    }
+    if (THOUSANDS_GROUPED.matcher(text).matches()) {
+      return true;
     }
     String compact = text.replaceAll("[\\s.]", "");
     return !(compact.chars().allMatch(Character::isDigit) && compact.length() >= 10);
@@ -52,6 +57,11 @@ public final class ImportSensitiveColumns {
       return false;
     }
     if (SensitiveDataDetector.detect(value)) {
+      return true;
+    }
+    String stripped = value.strip();
+    if (PURE_GROUPS.matcher(stripped).matches()
+        && SensitiveDataDetector.detect(SEPARATOR.matcher(stripped).replaceAll("-"))) {
       return true;
     }
     Matcher matcher = GROUPED_DIGITS.matcher(value);

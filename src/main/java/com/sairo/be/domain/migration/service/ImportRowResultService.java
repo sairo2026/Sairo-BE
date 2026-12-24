@@ -91,7 +91,7 @@ public class ImportRowResultService {
         outcome == null
             ? rowResultRepository.findByBatchId(batchId, request)
             : rowResultRepository.findByBatchIdAndResult(batchId, outcome, request);
-    ImportLoadedData data = fileReader.loadWithLatestMapping(batch);
+    ImportLoadedData data = fileReader.loadWithLatestMapping(batch).withSensitiveColumnsExcluded();
     Map<Integer, ParsedRow> byNumber = rowsByNumber(data);
     Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batchId);
     List<Row> rows = new ArrayList<>();
@@ -131,7 +131,7 @@ public class ImportRowResultService {
     if (result.getResult() != ImportRowOutcome.FAILED) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    ImportLoadedData data = fileReader.loadWithLatestMapping(batch);
+    ImportLoadedData data = fileReader.loadWithLatestMapping(batch).withSensitiveColumnsExcluded();
     Set<String> mapped = data.columnByField().keySet();
     Set<String> correctable = new HashSet<>(data.correctableColumns());
     for (Map.Entry<String, String> entry : input.entrySet()) {
@@ -171,7 +171,7 @@ public class ImportRowResultService {
   public byte[] failedRowsCsv(StaffPrincipal principal, Long batchId) {
     ImportBatch batch = guard.find(principal.officeId(), batchId);
     requireReadable(batch);
-    ImportLoadedData data = fileReader.loadWithLatestMapping(batch);
+    ImportLoadedData data = fileReader.loadWithLatestMapping(batch).withSensitiveColumnsExcluded();
     Map<Integer, ParsedRow> byNumber = rowsByNumber(data);
     Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batchId);
     StringBuilder out = new StringBuilder(BOM);

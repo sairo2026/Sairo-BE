@@ -133,7 +133,7 @@ public class ImportRowNormalizer {
           switch (target.type()) {
             case "number" ->
                 number(field, raw, columnByField.get(field), conversions, warnings, dropped);
-            case "date" -> date(field, raw, warnings);
+            case "date" -> date(field, raw, warnings, dropped, columnByField.get(field));
             case "boolean" -> bool(field, raw, warnings, dropped, columnByField.get(field));
             default -> text(field, raw, warnings, dropped, columnByField.get(field));
           };
@@ -358,7 +358,12 @@ public class ImportRowNormalizer {
     return null;
   }
 
-  private Object date(String field, String raw, List<RowWarning> warnings) {
+  private Object date(
+      String field,
+      String raw,
+      List<RowWarning> warnings,
+      List<ImportExtraValue> dropped,
+      String column) {
     String value = raw.strip();
     Matcher parts = DATE_PARTS.matcher(value);
     Matcher compact = DATE_COMPACT.matcher(value);
@@ -381,7 +386,11 @@ public class ImportRowNormalizer {
     }
     if (value.length() >= 10 && value.charAt(4) == '-' && value.charAt(7) == '-') {
       try {
-        return LocalDate.parse(value.substring(0, 10));
+        LocalDate parsed = LocalDate.parse(value.substring(0, 10));
+        if (value.length() > 10) {
+          dropped.add(new ImportExtraValue(label(column, field), value));
+        }
+        return parsed;
       } catch (DateTimeException e) {
         warnings.add(error("INVALID_DATE", field, "존재하지 않는 날짜입니다."));
         return null;
