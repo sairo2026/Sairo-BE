@@ -439,6 +439,11 @@ class ImportExtraInfoPreservationTest {
     assertThat(ImportSensitiveColumns.looksSensitive("비고", "1101 2345 6789 1234")).isTrue();
     assertThat(ImportSensitiveColumns.looksSensitive("보증금", "1 200 000 000")).isFalse();
     assertThat(ImportSensitiveColumns.looksSensitive("비고", "12.24 방문 010 1234 5678")).isFalse();
+    assertThat(ImportSensitiveColumns.looksSensitive("비고", "연락처 +1 212 555 0123")).isFalse();
+    assertThat(ImportSensitiveColumns.looksSensitive("매매가", "125.000.000.000원")).isFalse();
+    assertThat(ImportSensitiveColumns.looksSensitive("비고", "방문 가능 호실 101-1203 102-1204")).isFalse();
+    assertThat(ImportSensitiveColumns.looksSensitive("비고", "900101.1234567")).isTrue();
+    assertThat(ImportSensitiveColumns.looksSensitive("비고", "3782 822463 10005")).isTrue();
     assertThat(ImportSensitiveColumns.looksSensitive("비고", "2026.12.24 방문")).isFalse();
     assertThat(ImportSensitiveColumns.looksSensitive("비고", "010 1234 5678")).isFalse();
     assertThat(ImportSensitiveColumns.looksSensitive("보증금", "1,200,000,000원")).isFalse();

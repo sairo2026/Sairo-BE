@@ -48,6 +48,7 @@ public class ImportPreservationService {
         executed
             ? fileReader.loadWithLatestMapping(batch)
             : fileReader.loadForPreview(batch, fileReader.latestMapping(batch));
+    data = data.withSensitiveColumnsExcluded();
     ParsedSheet sheet = data.sheet();
     BitSet succeeded = new BitSet();
     long succeededCount = 0;

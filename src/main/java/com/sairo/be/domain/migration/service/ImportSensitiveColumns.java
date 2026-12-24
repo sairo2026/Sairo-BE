@@ -22,7 +22,8 @@ public final class ImportSensitiveColumns {
       Pattern.compile("^(?:[0-9][0-9,.]*\\s*(?:억|천만|천|만|원)*\\s*)+$");
 
   private static final Pattern GROUPED_DIGITS =
-      Pattern.compile("(?<!\\d)\\d{3,6}(?:[.\\s-]\\d{3,6}){2,5}(?!\\d)");
+      Pattern.compile(
+          "(?<!\\d)(?:\\d{4}(?:[.\\s]\\d{4}){2,3}|\\d{4}[.\\s]\\d{6}[.\\s]\\d{5})(?!\\d)");
   private static final Pattern SEPARATOR = Pattern.compile("[.\\s]");
 
   private ImportSensitiveColumns() {}
@@ -43,7 +44,8 @@ public final class ImportSensitiveColumns {
     if (value == null || value.isEmpty()) {
       return false;
     }
-    if (SensitiveDataDetector.detectIdentityNumber(value)) {
+    if (SensitiveDataDetector.detectIdentityNumber(value)
+        || SensitiveDataDetector.detectIdentityNumber(value.replace('.', '-'))) {
       return true;
     }
     if (isAmountLike(column) && isPlainAmount(value)) {
