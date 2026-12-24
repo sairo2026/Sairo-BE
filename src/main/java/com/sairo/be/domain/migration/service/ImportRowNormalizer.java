@@ -187,6 +187,7 @@ public class ImportRowNormalizer {
       String original = extra.value().replace("\r\n", "\n").replace('\r', '\n');
       String value = ImportSensitiveColumns.groupAmount(extra.column(), original);
       if (ImportSensitiveColumns.isSensitiveHeader(extra.column())
+          || ImportSensitiveColumns.accountColumnHoldsNumber(extra.column(), original)
           || ImportSensitiveColumns.statusHoldsValue(extra.column(), original)
           || ImportSensitiveColumns.looksLikeIdentityNumber(original)) {
         warnings.add(

@@ -142,6 +142,12 @@ public class ImportRowResultService {
           field.startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)
               ? field.substring(ImportTargetFields.COLUMN_CORRECTION_PREFIX.length())
               : data.columnByField().get(field);
+      if (ImportLoadedData.HIDDEN_VALUE.equals(entry.getValue().strip())) {
+        throw ImportRequestParser.invalid(
+            "values." + field,
+            FieldErrorCode.INVALID_VALUE,
+            "화면에 가려 보여주는 안내 문구는 값으로 저장할 수 없습니다. 원래 값을 입력하거나 비워 주세요.");
+      }
       boolean identityOnly = ImportTargetFields.isIdentityChecked(field);
       if (identityOnly
           && ImportSensitiveColumns.looksLikeSecretFor(field, column, entry.getValue())) {

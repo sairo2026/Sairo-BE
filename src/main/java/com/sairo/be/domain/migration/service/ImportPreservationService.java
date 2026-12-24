@@ -136,7 +136,9 @@ public class ImportPreservationService {
             && rowCorrections.containsKey(targetField)) {
           effective = rowCorrections.get(targetField);
         }
-        if (effective != null && !effective.strip().isEmpty()) {
+        if (effective != null && ImportLoadedData.HIDDEN_VALUE.equals(effective.strip())) {
+          valuesLost = true;
+        } else if (effective != null && !effective.strip().isEmpty()) {
           preserved++;
         } else {
           valuesLost = true;
