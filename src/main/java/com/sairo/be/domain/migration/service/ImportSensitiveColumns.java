@@ -28,19 +28,24 @@ public final class ImportSensitiveColumns {
   private static final Pattern THOUSANDS_GROUPED = Pattern.compile("^\\d{1,3}(?:[.,\\s]\\d{3})+$");
   private static final Pattern SECRET_WORD =
       Pattern.compile(
-          "(?:비밀번호|비번|암호(?!화폐)|passport(?:\\s*(?:number|no\\.?|#|id))?|여권\\s*(?:번호|no|id)|(?<![A-Za-z])pw(?![A-Za-z])|(?:도어락|현관|출입|공동현관|대문|게이트|gate|인터폰|intercom|키패드|keypad|자동문|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
+          "(?:비밀번호|비번|암호(?!화폐)|passport(?:\\s*(?:number|no\\.?|#|id))?|여권\\s*(?:번호|no|id)|(?<![A-Za-z])pw(?![A-Za-z])|(?:도어락|현관|출입|공동현관|대문|게이트|gate|인터폰|intercom|키패드|keypad|lock\\s*box|자동문|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*(?!(?:없음|없습니다|해당\\s*없음|미설정|미정|모름|공란|n/?a|none|null|-)\\s*$)\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern LABELED_SECRET =
       Pattern.compile(
           "(?:비밀번호|비번|(?<![A-Za-z])pw(?![A-Za-z])|패스워드|password|passwd|otp|cvc|cvv|(?<![A-Za-z])pin(?![A-Za-z])|암호(?!화폐)|door\\s*code|access\\s*code|entry\\s*code|pass\\s*code|passcode|key\\s*box|여권|카드\\s*[은는이가]?\\s*(?:번호|코드|비번)|계좌|주민\\s*(?:등록)?|(?:공동\\s*)?현관|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*[은는이가]?\\s*(?:번호|코드|비번)?\\s*[:=：]?\\s*(?:[가-힣]{1,8}\\s+)?(?!\\d{4}[-./]\\d{1,2}[-./]\\d{1,2})(?![A-Za-z]{2,5}-[A-Za-z]*\\d)(?=[0-9A-Za-z*#!@-]*\\d)[0-9A-Za-z*#!@-]{3,}+(?![동호층개대평명천만억원]|\\s[동호층개대평명천만억원](?![가-힣])|번지|호실|개월|,\\d{3})",
           Pattern.CASE_INSENSITIVE);
+  private static final Pattern NONE_VALUE =
+      Pattern.compile(
+          "^(?:없음|없습니다|해당\\s*없음|미설정|미정|모름|공란|n/?a|none|null|-)$", Pattern.CASE_INSENSITIVE);
+  private static final Pattern BANK_ACCOUNT =
+      Pattern.compile("(?:은행|뱅크|농협|우체국|새마을금고|신협|수협|산림조합)\\s*[:：]?\\s*\\d[\\d\\s-]{7,}\\d");
   private static final Pattern CARD_RUN =
       Pattern.compile("(?<!\\d)\\d(?:[\\s-]?\\d){12,18}(?!\\d)");
   private static final Pattern NON_ACCOUNT_NUMBER_HEADER =
       Pattern.compile("금액|한도|잔액|수수료|여부|유무|일자|날짜|일시|[일월년]\\s*$");
   private static final Pattern DOOR_CODE =
       Pattern.compile(
-          "(?:공동\\s*현관|현관|대문|게이트|gate|인터폰|intercom|키패드|keypad|자동문|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*(?:번호|코드|비번|code|pin)?\\s*[은는이가]?\\s*[:=：]?\\s*[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d|\\s*(?:동|호|층|번지|호실|개|명|대|평|원|년|월|일)(?![가-힣]))",
+          "(?:공동\\s*현관|현관|대문|게이트|gate|인터폰|intercom|키패드|keypad|lock\\s*box|자동문|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*(?:번호|코드|비번|code|pin)?\\s*[은는이가]?\\s*[:=：]?\\s*[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d|\\s*(?:동|호|층|번지|호실|개|명|대|평|원|년|월|일)(?![가-힣]))",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern ACCOUNT_HEADER =
       Pattern.compile("계좌|account", Pattern.CASE_INSENSITIVE);
@@ -59,7 +64,7 @@ public final class ImportSensitiveColumns {
   private static final Pattern BIG_NUMBER = Pattern.compile("(?<![\\d,.])\\d{10,13}(?![\\d,.])");
   private static final Pattern SECRET_CONTEXT_HEADER =
       Pattern.compile(
-          "공동\\s*현관|현관|도어락|출입|키\\s*박스|열쇠|보안|잠금|비번|비밀|password|keybox|door\\s*(?:lock|code)|access\\s*code|entry\\s*code|lock\\s*code|pass\\s*code|passcode|security|자동문|대문|게이트|gate|인터폰|intercom|키패드|keypad",
+          "공동\\s*현관|현관|도어락|출입|키\\s*박스|열쇠|보안|잠금|비번|비밀|password|keybox|door\\s*(?:lock|code)|access\\s*code|entry\\s*code|lock\\s*code|pass\\s*code|passcode|security|자동문|대문|게이트|gate|인터폰|intercom|키패드|keypad|lock\\s*box",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern CODE_RUN =
       Pattern.compile("(?<![0-9A-Za-z])[0-9A-Za-z!@#$%^&*]{3,}(?![0-9A-Za-z가-힣])");
@@ -132,7 +137,8 @@ public final class ImportSensitiveColumns {
     }
     if (SECRET_WORD.matcher(text).find()
         || DOOR_CODE.matcher(text).find()
-        || LABELED_SECRET.matcher(text).find()) {
+        || LABELED_SECRET.matcher(text).find()
+        || BANK_ACCOUNT.matcher(text).find()) {
       return true;
     }
     String cleaned = SensitiveDataDetector.withoutLabeledBusinessNumbers(text);
@@ -150,7 +156,7 @@ public final class ImportSensitiveColumns {
   }
 
   private static boolean labeledLineSensitive(String label, String value) {
-    if (value.isBlank()) {
+    if (value.isBlank() || NONE_VALUE.matcher(value.strip()).matches()) {
       return false;
     }
     return isSensitiveHeader(label)
