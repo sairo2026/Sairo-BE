@@ -93,6 +93,9 @@ class ImportSensitiveCorpusTest {
           new Case("분양가", "1200000000", false),
           new Case("Door Code", "20251224", true),
           new Case("자동문 코드", "2580", true),
+          new Case("비고", "자동문 코드 4826#", true),
+          new Case("공동현관 비밀번호 변경일", "2026년 12월 24일 오후 2시", false),
+          new Case("공동현관 비밀번호 변경일", "2026년 12월 24일 오후 2시 30분", false),
           new Case("Gate Code", "2580", true),
           new Case("키박스 위치", "지하주차장 (B101) 기둥 옆", false),
           new Case("도어락 배터리 규격", "AAA 4개", false),
@@ -209,6 +212,12 @@ class ImportSensitiveCorpusTest {
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("customerSourceId", "900101-1234567"))
         .isTrue();
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "A-1024")).isFalse();
+    assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "CRM-2026122400001"))
+        .isFalse();
+    assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "CRM-9001011234567"))
+        .isTrue();
+    assertThat(ImportSensitiveColumns.groupAmount("보증금/월세", "1200000000 / 1000000"))
+        .isEqualTo("1,200,000,000 / 1000000");
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "2026-0012"))
         .isFalse();
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "12345")).isFalse();

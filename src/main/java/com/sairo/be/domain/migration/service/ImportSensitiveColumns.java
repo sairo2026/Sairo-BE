@@ -28,7 +28,7 @@ public final class ImportSensitiveColumns {
   private static final Pattern THOUSANDS_GROUPED = Pattern.compile("^\\d{1,3}(?:[.,\\s]\\d{3})+$");
   private static final Pattern SECRET_WORD =
       Pattern.compile(
-          "(?:비밀번호|비번|암호(?!화폐)|(?<![A-Za-z])pw(?![A-Za-z])|(?:도어락|현관|출입|공동현관|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
+          "(?:비밀번호|비번|암호(?!화폐)|(?<![A-Za-z])pw(?![A-Za-z])|(?:도어락|현관|출입|공동현관|자동문|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern LABELED_SECRET =
       Pattern.compile(
@@ -40,7 +40,7 @@ public final class ImportSensitiveColumns {
       Pattern.compile("금액|한도|잔액|수수료|여부|유무|일자|날짜|일시|[일월년]\\s*$");
   private static final Pattern DOOR_CODE =
       Pattern.compile(
-          "(?:공동\\s*현관|현관|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*[은는이가]?\\s*[:=：]?\\s*[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)");
+          "(?:공동\\s*현관|현관|자동문|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*(?:번호|코드|비번)?\\s*[은는이가]?\\s*[:=：]?\\s*[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)");
   private static final Pattern ACCOUNT_HEADER =
       Pattern.compile("계좌|account", Pattern.CASE_INSENSITIVE);
   private static final Pattern ACCOUNT_DIGITS = Pattern.compile("^\\d[\\d\\-\\s]{8,}\\d$");
@@ -48,7 +48,7 @@ public final class ImportSensitiveColumns {
       Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태|확인일|변경일|예정일|예정|일자|날짜|일시)\\s*$");
   private static final Pattern STATUS_VALUE =
       Pattern.compile(
-          "^(?:[가-힣\\s]{1,8}|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일(?:\\s*\\d{1,2}:\\d{2}(?::\\d{2})?)?|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}[-./]\\d{1,2}[-./]\\d{1,2}(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)?)$",
+          "^(?:[가-힣\\s]{1,8}|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일(?:\\s*(?:오전|오후)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}(?::\\d{2})?|시(?:\\s*\\d{1,2}\\s*분)?))?|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}[-./]\\d{1,2}[-./]\\d{1,2}(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)?)$",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern NEUTRAL =
       Pattern.compile(
@@ -75,6 +75,7 @@ public final class ImportSensitiveColumns {
       Pattern.compile(
           "(?:코드|번호|비번|암호)\\s*[:=：]?\\s*[0-9A-Za-z*#]{3,10}(?![0-9A-Za-z가-힣])|(?<![0-9A-Za-z\\-./:])[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)|\\((?=[^)]*\\d)(?![A-Za-z]\\d{1,3}\\))[0-9A-Za-z*#]{3,10}\\)"
               + "|(?<![0-9A-Za-z\\-./:])(?=[0-9A-Za-z]*[A-Za-z])(?=[0-9A-Za-z]*\\d)(?![A-Za-z]\\d{1,3}(?![0-9A-Za-z])|\\d{1,3}[A-Za-z](?![0-9A-Za-z]))[0-9A-Za-z]{3,10}(?![0-9A-Za-z가-힣])");
+  private static final Pattern PREFIXED_ID = Pattern.compile("^[A-Za-z]{2,10}[-_](\\d{8,16})$");
   private static final Pattern SEPARATED_DIGITS = Pattern.compile("^\\d[\\d\\s-]*\\d$");
   private static final Pattern CARD_DIGITS = Pattern.compile("^\\d{13,19}$");
   private static final Pattern LONG_DIGIT_RUN = Pattern.compile("\\d{10,}");
@@ -253,6 +254,9 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean looksLikeSecretFor(String field, String value) {
+    if (value != null && prefixedBusinessId(value.strip())) {
+      return false;
+    }
     if (looksLikeSecret(value) || (value != null && holdsCardNumber(value))) {
       return true;
     }
@@ -274,6 +278,21 @@ public final class ImportSensitiveColumns {
     return separated
         && !ImportTargetFields.MAINTENANCE_FEE_AMOUNT.equals(field)
         && looksSensitive(null, value);
+  }
+
+  private static boolean prefixedBusinessId(String value) {
+    Matcher matcher = PREFIXED_ID.matcher(value);
+    if (!matcher.matches()) {
+      return false;
+    }
+    String digits = matcher.group(1);
+    if (digits.length() != 13) {
+      return false;
+    }
+    int month = Integer.parseInt(digits.substring(2, 4));
+    int day = Integer.parseInt(digits.substring(4, 6));
+    int sex = digits.charAt(6) - '0';
+    return !(month >= 1 && month <= 12 && day >= 1 && day <= 31 && sex >= 1 && sex <= 8);
   }
 
   public static boolean accountColumnHoldsNumber(String column, String value) {
@@ -299,7 +318,21 @@ public final class ImportSensitiveColumns {
       return value;
     }
     if (!WHOLE_NUMBER_VALUE.matcher(value.strip()).matches()) {
-      return value;
+      String[] parts = value.split("\\s*[~～/]\\s*", -1);
+      if (parts.length < 2) {
+        return value;
+      }
+      StringBuilder joined = new StringBuilder();
+      for (String part : parts) {
+        if (!WHOLE_NUMBER_VALUE.matcher(part.strip()).matches()) {
+          return value;
+        }
+        if (joined.length() > 0) {
+          joined.append(value.contains("/") ? " / " : " ~ ");
+        }
+        joined.append(groupAmount(column, part.strip()));
+      }
+      return joined.toString();
     }
     Matcher matcher = BIG_NUMBER.matcher(value);
     StringBuilder out = new StringBuilder();
