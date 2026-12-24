@@ -153,7 +153,11 @@ public class MembershipController {
     return applicationService.acceptInvitation(principal.userId(), membershipId, request);
   }
 
-  @Operation(summary = "참여 요청 승인", description = "중개보조원 5배 한도를 넘으면 409다.")
+  @Operation(
+      summary = "참여 요청 승인",
+      description =
+          "중개보조원 5배 한도를 넘으면 409다. 이 대표 계정이 해당 사무소에서 처음 승인할 때는 본문의 legalNoticeConfirmation에"
+              + " 법적 고지 확인을 함께 보낸다(강제 설정이 켜진 뒤에는 없으면 400, 현행 문구와 다르면 409 LEGAL_NOTICE_STALE).")
   @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/memberships/{membershipId}/approve")
   @RequiresAccess(AccessPermission.OWNER)
@@ -162,7 +166,10 @@ public class MembershipController {
       @RequestBody(required = false) MembershipApproveRequest request,
       @AuthenticationPrincipal StaffPrincipal principal) {
     return decisionService.approve(
-        principal, membershipId, request == null ? null : request.legalStatus());
+        principal,
+        membershipId,
+        request == null ? null : request.legalStatus(),
+        request == null ? null : request.legalNoticeConfirmation());
   }
 
   @Operation(summary = "참여 요청 거절")

@@ -39,7 +39,10 @@ public final class AuthMapper {
   }
 
   public static AuthContextResponse toAuthContext(
-      AccessJudgement judgement, String officeName, boolean reconsentRequired) {
+      AccessJudgement judgement,
+      String officeName,
+      boolean reconsentRequired,
+      boolean legalNoticePending) {
     return new AuthContextResponse(
         judgement.accessCondition().name(),
         judgement.officeId(),
@@ -53,7 +56,8 @@ public final class AuthMapper {
         display(judgement.returnPeriodEndsAt()),
         judgement.restrictionReason(),
         judgement.removalReason(),
-        reconsentRequired);
+        reconsentRequired,
+        legalNoticePending);
   }
 
   public static TermsCatalogResponse toCatalog(

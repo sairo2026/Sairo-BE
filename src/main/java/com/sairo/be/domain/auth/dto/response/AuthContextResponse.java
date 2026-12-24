@@ -17,4 +17,6 @@ public record AuthContextResponse(
     @Schema(description = "반환 기간 종료 시각") OffsetDateTime returnPeriodEndsAt,
     @Schema(description = "인증 회수 또는 재인증 중단 구분") String restrictionReason,
     @Schema(description = "퇴사, 내보내짐, 접근 정지 구분") String removalReason,
-    @Schema(description = "약관 개정 재동의가 필요한지") boolean reconsentRequired) {}
+    @Schema(description = "약관 개정 재동의가 필요한지") boolean reconsentRequired,
+    @Schema(description = "다음 로그인 때 기존 이용자 변경 고지를 보여야 하는지. 계정당 한 번이며 확인을 기록하면 false가 된다")
+        boolean legalNoticePending) {}

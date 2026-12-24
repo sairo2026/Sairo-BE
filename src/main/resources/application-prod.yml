@@ -67,6 +67,8 @@ sairo:
     enterprise-quote-acceptance-enabled: ${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED:false}
   file-retention:
     delete-enabled: ${SAIRO_FILE_RETENTION_DELETE_ENABLED:false}
+  legal-notice:
+    enforced: ${SAIRO_LEGAL_NOTICE_ENFORCED:false}
   batch:
     enabled: ${SAIRO_BATCH_ENABLED:true}
     lease-period-scan:
