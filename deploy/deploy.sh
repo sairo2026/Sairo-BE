@@ -519,8 +519,10 @@ LAUNCH_ENV_LINES=$(jq -er --arg routing "${TOSS_LIVE_ROUTING_ENABLED}" --arg cha
   if allowed("launchPaidPromotionEnabled") and $routing != "true"
   then error("launchPaidPromotionEnabled requires tossLiveRoutingEnabled")
   else . end |
-  if allowed("launchPaidPromotionEnabled") and (allowed("publicLiveBillingEnabled") | not)
-  then error("launchPaidPromotionEnabled requires publicLiveBillingEnabled")
+  if (allowed("publicLiveBillingEnabled") | not)
+     and (((test_office_ids("launchPaidPromotionTestOfficeIds") | split(",") | map(select(. != "")))
+           - (test_office_ids("liveBillingTestOfficeIds") | split(",") | map(select(. != "")))) | length) > 0
+  then error("launchPaidPromotionTestOfficeIds must be included in liveBillingTestOfficeIds")
   else . end |
   if allowed("publicLiveBillingEnabled") and $routing != "true"
   then error("publicLiveBillingEnabled requires tossLiveRoutingEnabled")
