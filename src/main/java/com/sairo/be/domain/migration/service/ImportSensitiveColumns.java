@@ -54,18 +54,21 @@ public final class ImportSensitiveColumns {
   private static final Pattern BIG_NUMBER = Pattern.compile("(?<![\\d,.])\\d{10,13}(?![\\d,.])");
   private static final Pattern SECRET_CONTEXT_HEADER =
       Pattern.compile(
-          "공동\\s*현관|현관|도어락|출입|키\\s*박스|열쇠|보안|잠금|비번|비밀|password|keybox", Pattern.CASE_INSENSITIVE);
+          "공동\\s*현관|현관|도어락|출입|키\\s*박스|열쇠|보안|잠금|비번|비밀|password|keybox|door\\s*(?:lock|code)|access\\s*code|entry\\s*code|lock\\s*code|pass\\s*code|passcode|security",
+          Pattern.CASE_INSENSITIVE);
   private static final Pattern CODE_RUN =
       Pattern.compile("(?<![0-9A-Za-z])[0-9A-Za-z!@#$%^&*]{3,}(?![0-9A-Za-z가-힣])");
   private static final Pattern NON_AMOUNT_HEADER = Pattern.compile("계좌|카드|번호|비번|비밀|코드|id");
   private static final Pattern DATE_BASED_ID =
       Pattern.compile("^(?:\\d{4}-\\d{2}-\\d{2}|\\d{8})(?:-\\d{1,6})?$");
   private static final Pattern TRAILING_NOTE = Pattern.compile("\\s*[(（][^)）]*[)）]\\s*$");
-  private static final Pattern NOT_CODE_HEADER = Pattern.compile("(?:위치|장소|설치|설명|안내|방법)\\s*$");
+  private static final Pattern NOT_CODE_HEADER =
+      Pattern.compile(
+          "(?:위치|장소|설치|설명|안내|방법|location|place|position|instruction|instructions|how)\\s*$");
   private static final Pattern POSITION_CODE =
       Pattern.compile(
           "(?<![0-9A-Za-z\\-./:])[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)|\\((?=[^)]*\\d)[0-9A-Za-z*#]{3,10}\\)"
-              + "|(?<![0-9A-Za-z\\-./:])(?=[0-9A-Za-z]*[A-Za-z])(?=[0-9A-Za-z]*\\d)[0-9A-Za-z]{4,10}(?![0-9A-Za-z가-힣])");
+              + "|(?<![0-9A-Za-z\\-./:])(?=[0-9A-Za-z]*[A-Za-z])(?=[0-9A-Za-z]*\\d)(?![A-Za-z]\\d{1,3}(?![0-9A-Za-z])|\\d{1,3}[A-Za-z](?![0-9A-Za-z]))[0-9A-Za-z]{3,10}(?![0-9A-Za-z가-힣])");
   private static final Pattern SEPARATED_DIGITS = Pattern.compile("^\\d[\\d\\s-]*\\d$");
   private static final Pattern CARD_DIGITS = Pattern.compile("^\\d{13,19}$");
   private static final Pattern LONG_DIGIT_RUN = Pattern.compile("\\d{10,}");
@@ -194,6 +197,25 @@ public final class ImportSensitiveColumns {
     }
     return sum % 10 == 0;
   }
+
+  public static boolean looksMergedText(String text) {
+    if (text == null) {
+      return false;
+    }
+    int lines = 0;
+    for (String line : text.split("\n")) {
+      if (line.isBlank()) {
+        continue;
+      }
+      if (!MERGED_LINE.matcher(line).matches()) {
+        return false;
+      }
+      lines++;
+    }
+    return lines >= 2;
+  }
+
+  private static final Pattern MERGED_LINE = Pattern.compile("^[^:\\n]{1,40}: .+$");
 
   public static boolean mergedTextHoldsSecret(String text) {
     if (text == null || text.isBlank()) {

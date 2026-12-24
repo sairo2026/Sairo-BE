@@ -311,12 +311,13 @@ public class ImportRowNormalizer {
         return raw;
       }
     }
+    String ownColumn = ImportSensitiveColumns.looksMergedText(raw) ? null : column;
     if (SENSITIVE_CHECKED.contains(field)
-        && (ImportSensitiveColumns.looksSensitiveText(column != null ? column : field, raw)
+        && (ImportSensitiveColumns.looksSensitiveText(ownColumn != null ? ownColumn : field, raw)
             || ImportSensitiveColumns.mergedTextHoldsSecret(raw)
-            || ImportSensitiveColumns.accountColumnHoldsNumber(column, raw)
-            || ImportSensitiveColumns.headerHoldsCode(column, raw)
-            || ImportSensitiveColumns.statusHoldsValue(column, raw))) {
+            || ImportSensitiveColumns.accountColumnHoldsNumber(ownColumn, raw)
+            || ImportSensitiveColumns.headerHoldsCode(ownColumn, raw)
+            || ImportSensitiveColumns.statusHoldsValue(ownColumn, raw))) {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
       return raw;
     }
