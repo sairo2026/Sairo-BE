@@ -10,7 +10,7 @@ public final class ImportSensitiveColumns {
 
   private static final Pattern SENSITIVE_HEADER =
       Pattern.compile(
-          "주민등록(?!\\s*(?:상\\s*)?(?:성명|이름|명의|주소|현주소|거주지|소재지|주거지|지(?![가-힣])))|주민\\s*번호|외국인등록(?!\\s*증?\\s*(?:상\\s*)?(?:주소|현주소|거주지|소재지|주거지))|외국인번호|(?<![a-z0-9])pw(?![a-z0-9])|암호\\s*(?:번호)?\\s*$|(?<![a-z0-9])pin(?![a-z0-9])|핀\\s*번호|여권\\s*(?:번호|no|id|#)|여권\\s*$|passport\\s*(?:no|number|num|id|#)|passport\\s*$|카드\\s*번호|cvc|cvv|비밀\\s*번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|(?:입금|환불|출금|가상)\\s*계좌(?:\\s*(?:번호|no|number))?\\s*(?:[(（\\[]\\s*(?:필수|선택|번호|입력|원본)?\\s*[)）\\]])?\\s*$|account\\s*(?:no|number)|resident\\s*(?:registration|reg|id|number|no)|ssn",
+          "주민등록(?!\\s*(?:상\\s*)?(?:성명|이름|명의|주소|현주소|거주지|소재지|주거지|지(?![가-힣])))|주민\\s*번호|외국인등록(?!\\s*증?\\s*(?:상\\s*)?(?:성명|이름|명의|주소|현주소|거주지|소재지|주거지))|외국인번호|(?<![a-z0-9])pw(?![a-z0-9])|암호\\s*(?:번호)?\\s*$|(?<![a-z0-9])pin(?![a-z0-9])|핀\\s*번호|여권\\s*(?:번호|no|id|#)|여권\\s*$|passport\\s*(?:no|number|num|id|#)|passport\\s*$|카드\\s*번호|cvc|cvv|비밀\\s*번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|(?:입금|환불|출금|가상)\\s*계좌(?:\\s*(?:번호|no|number))?\\s*(?:[(（\\[]\\s*(?:필수|선택|번호|입력|원본)?\\s*[)）\\]])?\\s*$|account\\s*(?:no|number)|resident\\s*(?:registration|reg|id|number|no)|ssn",
           Pattern.CASE_INSENSITIVE);
 
   private static final List<String> AMOUNT_TOKENS =
@@ -43,7 +43,7 @@ public final class ImportSensitiveColumns {
   private static final Pattern NON_PORTAL_HEADER = Pattern.compile("계좌|카드|주민|외국인|여권|비밀|비번|사업자");
   private static final Pattern DOOR_LABELED =
       Pattern.compile(
-          "(?:gate|door|access|entry|lock\\s*box|keypad|intercom)\\s*(?:code|pin)\\s*(?:[:=：]|\\bis\\b)?\\s*(?=[0-9A-Za-z*#]*\\d)[0-9A-Za-z*#]{3,10}(?![0-9A-Za-z])",
+          "(?:gate|door|access|entry|lock\\s*box|keypad|intercom)\\s*(?:code|pin)\\s*(?:[:=：]|\\bis\\b)?\\s*(?=[0-9A-Za-z*#-]*\\d)[0-9A-Za-z*#-]{3,12}(?![0-9A-Za-z])",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern DOOR_SENTENCE =
       Pattern.compile(
@@ -56,7 +56,7 @@ public final class ImportSensitiveColumns {
       Pattern.compile("^\\+\\d{1,3}[\\s-]?\\(?0?\\)?\\d{1,3}[\\s-]?\\d{3,4}[\\s-]?\\d{4}$");
   private static final Pattern BANK_ACCOUNT =
       Pattern.compile(
-          "(?:은행|뱅크|통장|입금|농협|우체국|새마을금고|신협|수협|산림조합|국민|신한|우리|하나|기업|제일|씨티|부산|대구|광주|전북|경남|제주|카카오|토스|케이)\\s*(?:[(（][^)）]*[)）]|[가-힣]{2,4}(?=\\s))?\\s*[:：]?\\s*\\d[\\d\\s-]{7,}\\d");
+          "(?:은행|뱅크|통장|입금|농협|우체국|새마을금고|신협|수협|산림조합|국민|신한|우리|하나|기업|제일|씨티|부산|대구|광주|전북|경남|제주|카카오|토스|케이)\\s*(?:[(（][^)）]*[)）]|(?:[가-힣]{2,6}\\s+){1,2})?\\s*[:：]?\\s*\\d[\\d\\s-]{7,}\\d");
   private static final Pattern CARD_RUN =
       Pattern.compile("(?<!\\d)\\d(?:[\\s-]?\\d){12,18}(?!\\d)");
   private static final Pattern NON_ACCOUNT_NUMBER_HEADER =
@@ -72,7 +72,7 @@ public final class ImportSensitiveColumns {
       Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태|확인일|변경일|예정일|예정|일자|날짜|일시|[가-힣]일)\\s*$");
   private static final Pattern STATUS_VALUE =
       Pattern.compile(
-          "^(?:[가-힣\\s,./~-]{1,30}(?:\\s*[(（][가-힣\\s,./\\d:-]{1,30}[)）])?|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?(?:\\s*(?:오전|오후)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}(?::\\d{2})?|시(?:\\s*\\d{1,2}\\s*분)?))?|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}\\.?(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?(?:\\s*T?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?)?)(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?$",
+          "^(?:[가-힣\\s,./~-]{1,30}(?:\\s*[(（][가-힣\\s,./\\d:-]{1,30}[)）])?|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?(?:\\s*(?:오전|오후)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}(?::\\d{2})?|시(?:\\s*\\d{1,2}\\s*분)?))?|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}\\.?(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?(?:\\s*T?\\s*(?:오전|오후)?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?)?)(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?$",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern NEUTRAL =
       Pattern.compile(
@@ -91,6 +91,9 @@ public final class ImportSensitiveColumns {
   private static final Pattern DATE_BASED_ID =
       Pattern.compile("^(?:\\d{4}-\\d{2}-\\d{2}|\\d{8})(?:-\\d{1,6})?$");
   private static final Pattern TRAILING_NOTE = Pattern.compile("\\s*[(（][^)）]*[)）]\\s*$");
+  private static final Pattern MODEL_TOKEN =
+      Pattern.compile(
+          "(?<![0-9A-Za-z])[A-Za-z]{2,5}-[A-Za-z]{1,3}\\d{2,5}[A-Za-z]?(?![0-9A-Za-z])");
   private static final Pattern MODEL_HEADER =
       Pattern.compile("모델|model|브랜드|brand|제조사|종류|유형|방식|업체|규격|배터리|사양|제품|수량|개수|색상|전원");
   private static final Pattern NOT_CODE_HEADER =
@@ -242,7 +245,8 @@ public final class ImportSensitiveColumns {
     if (NOT_CODE_HEADER.matcher(core(column)).find()) {
       return POSITION_CODE.matcher(value).find();
     }
-    return CODE_RUN.matcher(value).find()
+    String withoutModels = MODEL_TOKEN.matcher(value).replaceAll(" ");
+    return CODE_RUN.matcher(withoutModels).find()
         && !(STATUS_HEADER.matcher(core(column)).find()
             && STATUS_VALUE.matcher(value.strip()).matches());
   }
