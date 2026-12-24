@@ -3,11 +3,13 @@ package com.sairo.be.domain.office.controller;
 import com.sairo.be.domain.office.dto.request.MembershipApproveRequest;
 import com.sairo.be.domain.office.dto.request.MembershipCreateRequest;
 import com.sairo.be.domain.office.dto.request.MembershipInviteRequest;
+import com.sairo.be.domain.office.dto.request.MembershipLegalIdentityRequest;
 import com.sairo.be.domain.office.dto.request.MembershipReasonRequest;
 import com.sairo.be.domain.office.dto.request.MembershipRoleUpdateRequest;
 import com.sairo.be.domain.office.dto.response.MembershipDetailResponse;
 import com.sairo.be.domain.office.dto.response.MembershipInvitationAcceptResponse;
 import com.sairo.be.domain.office.dto.response.MembershipInvitationResponse;
+import com.sairo.be.domain.office.dto.response.MembershipLegalIdentityResponse;
 import com.sairo.be.domain.office.dto.response.MembershipResultResponse;
 import com.sairo.be.domain.office.dto.response.MembershipRoleUpdateResponse;
 import com.sairo.be.domain.office.dto.response.MembershipStatusResponse;
@@ -36,6 +38,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -156,7 +159,8 @@ public class MembershipController {
   @Operation(
       summary = "참여 요청 승인",
       description =
-          "중개보조원 5배 한도를 넘으면 409다. 이 대표 계정이 해당 사무소에서 처음 승인할 때는 본문의 legalNoticeConfirmation에"
+          "본문 legalStatus에 대표가 확인한 법적 신분(ASSISTANT, NOT_ASSISTANT, UNCONFIRMED)을 보내면 기록한다. 이미 중개보조원으로 접수된 요청에 NOT_ASSISTANT를 보내면"
+              + " 409(LEGAL_IDENTITY_ROLE_MISMATCH)다. 중개보조원 5배 한도를 넘으면 409다. 이 대표 계정이 해당 사무소에서 처음 승인할 때는 본문의 legalNoticeConfirmation에"
               + " 법적 고지 확인을 함께 보낸다(강제 설정이 켜진 뒤에는 없으면 400, 현행 문구와 다르면 409 LEGAL_NOTICE_STALE).")
   @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/memberships/{membershipId}/approve")
@@ -245,6 +249,30 @@ public class MembershipController {
         IfMatchVersion.parse(ifMatch),
         request.role(),
         request.qualificationNumber(),
+        request.ownerConfirmed());
+  }
+
+  @Operation(
+      summary = "구성원의 법적 신분 기록",
+      description =
+          "대표 전용이다. If-Match에 소속 version을 보낸다. 대표가 확인한 법적 신분(ASSISTANT 중개보조원, NOT_ASSISTANT 중개보조원 아님, UNCONFIRMED 아직 확인하지 못함)을"
+              + " 기록하며 서비스가 법적 자격을 인증하지 않는다. ASSISTANT는 역할이 DEPUTY일 때만, NOT_ASSISTANT는 역할이 AGENT일 때만 기록할 수 있고 어긋나면"
+              + " 409(LEGAL_IDENTITY_ROLE_MISMATCH)이므로 역할 변경 API로 역할을 먼저 바꾼다. 대표 본인의 행은 400이고 다른 사무소 구성원은 404다."
+              + " 고객에게 나가는 담당자 표시는 이 값으로만 중개보조원을 정하며 NOT_ASSISTANT와 UNCONFIRMED 값은 고객 응답에 나가지 않는다.")
+  @PutMapping("/offices/{officeId}/memberships/{membershipId}/legal-identity")
+  @RequiresAccess(AccessPermission.OWNER)
+  public MembershipLegalIdentityResponse recordLegalIdentity(
+      @PathVariable Long officeId,
+      @PathVariable Long membershipId,
+      @RequestHeader(value = "If-Match", required = false) String ifMatch,
+      @Valid @RequestBody MembershipLegalIdentityRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return adminService.recordLegalIdentity(
+        principal,
+        officeId,
+        membershipId,
+        IfMatchVersion.parse(ifMatch),
+        request.legalIdentity(),
         request.ownerConfirmed());
   }
 

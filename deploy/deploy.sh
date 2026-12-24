@@ -1070,10 +1070,10 @@ db_split_can_resume_v115() {
   local result target floor starting=-1 minimum=115 recorded_target recorded_tag extra
   [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" = "1" ] || return 1
   target="$(runtime_schema_through "${IMAGE_TAG}")" || return 1
-  [[ "${target}" =~ ^(11[5-9]|12[0-2])$ ]] || return 1
+  [[ "${target}" =~ ^(11[5-9]|12[0-3])$ ]] || return 1
   [ -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ] || return 1
   floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" || return 1
-  [[ "${floor}" =~ ^(11[5-9]|12[0-2])$ ]] || return 1
+  [[ "${floor}" =~ ^(11[5-9]|12[0-3])$ ]] || return 1
   [ "${floor}" -le "${target}" ] || return 1
   if [ -e "${PENDING_SPLIT_SCHEMA_FILE}" ]; then
     read -r starting recorded_target recorded_tag extra < "${PENDING_SPLIT_SCHEMA_FILE}" || return 1

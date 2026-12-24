@@ -7,6 +7,7 @@ import com.sairo.be.domain.office.dto.request.MembershipInviteRequest;
 import com.sairo.be.domain.office.dto.response.MembershipDetailResponse;
 import com.sairo.be.domain.office.dto.response.MembershipInvitationResponse;
 import com.sairo.be.domain.office.dto.response.MembershipResultResponse;
+import com.sairo.be.domain.office.entity.MemberLegalIdentity;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.entity.OfficeMembershipStatus;
 import com.sairo.be.domain.office.entity.OfficeRequestSource;
@@ -17,7 +18,6 @@ import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository;
 import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository.Actor;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.ContractAssignments;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
@@ -107,15 +107,13 @@ public class MembershipDecisionService {
       Long membershipId,
       String legalStatus,
       LegalNoticeConfirmationInput legalNoticeConfirmation) {
-    if (legalStatus != null && !"ASSISTANT".equals(legalStatus)) {
-      throw MembershipRules.invalid(
-          "legalStatus", FieldErrorCode.NOT_ALLOWED, "legalStatus는 ASSISTANT만 쓸 수 있습니다.");
-    }
-    boolean declaredAssistant = legalStatus != null;
+    MemberLegalIdentity legalIdentity = LegalIdentityRules.parseApprovalStatus(legalStatus);
+    boolean declaredAssistant = legalIdentity == MemberLegalIdentity.ASSISTANT;
     advisoryLock.lockForTransaction("membership-quota:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
     requireDecidable(row, now);
+    LegalIdentityRules.requireApprovalRoleMatch(legalIdentity, row.role());
     LegalNotice legalNotice =
         legalNoticeService.requireFirstApprovalMatch(
             owner.userId(), owner.officeId(), legalNoticeConfirmation);
@@ -130,7 +128,11 @@ public class MembershipDecisionService {
     }
     jdbcClient.sql("SAVEPOINT membership_approve").update();
     try {
-      repository.approve(membershipId, now);
+      if (legalIdentity == null) {
+        repository.approve(membershipId, now);
+      } else {
+        repository.approve(membershipId, now, legalIdentity, owner.membershipId());
+      }
     } catch (DataIntegrityViolationException e) {
       jdbcClient.sql("ROLLBACK TO SAVEPOINT membership_approve").update();
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -307,7 +309,11 @@ public class MembershipDecisionService {
             customers, properties, tasks, contracts, visits),
         TimeRules.toDisplayOffset(row.createdAt()),
         TimeRules.toDisplayOffset(row.updatedAt()),
-        row.version());
+        row.version(),
+        row.legalIdentity(),
+        TimeRules.toDisplayOffset(row.legalIdentityConfirmedAt()),
+        LegalIdentityRules.needsConfirmation(
+            row.status().name(), row.role().name(), row.legalIdentity()));
   }
 
   private long count(String table, long membershipId) {

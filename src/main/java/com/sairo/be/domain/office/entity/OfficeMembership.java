@@ -93,6 +93,15 @@ public class OfficeMembership {
   @Column(name = "withdrawn_alias_no")
   private Integer withdrawnAliasNo;
 
+  @Column(name = "legal_identity", length = 15)
+  private String legalIdentity;
+
+  @Column(name = "legal_identity_confirmed_by_membership_id")
+  private Long legalIdentityConfirmedByMembershipId;
+
+  @Column(name = "legal_identity_confirmed_at")
+  private Instant legalIdentityConfirmedAt;
+
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
 

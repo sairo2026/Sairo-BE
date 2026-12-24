@@ -150,6 +150,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/visit-request-notices/read-all",
           "POST /api/visit-request-notices/{noticeId}/read",
           "PUT /api/billing/tax-recipient",
+          "PUT /api/offices/{officeId}/memberships/{membershipId}/legal-identity",
           "PUT /api/offices/current/export-policy");
 
   private static final Map<String, String> PREVIOUSLY_UNGUARDED =

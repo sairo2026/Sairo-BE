@@ -86,6 +86,8 @@ public enum ErrorCode {
   DOCUMENT_VERSION_CONFLICT(HttpStatus.CONFLICT, "이미 등록된 버전입니다."),
   LEGAL_NOTICE_STALE(
       HttpStatus.CONFLICT, "법적 고지 문구가 바뀌었거나 확인한 내용이 현행 문구와 다릅니다. 최신 안내를 다시 확인해 주세요."),
+  LEGAL_IDENTITY_ROLE_MISMATCH(
+      HttpStatus.CONFLICT, "법적 신분과 계정 역할이 맞지 않습니다. 중개보조원 여부에 맞게 먼저 역할을 바꾼 뒤 다시 시도해 주세요."),
   EMAIL_ALREADY_REGISTERED(HttpStatus.CONFLICT, "이미 가입된 이메일"),
   PHONE_ALREADY_REGISTERED(HttpStatus.CONFLICT, "이미 다른 계정에 본인확인된 휴대폰 번호로 가입 시도"),
   FIELD_INACTIVE(HttpStatus.CONFLICT, "비활성 상태의 커스텀 필드에 값 입력"),

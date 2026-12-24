@@ -126,6 +126,9 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/memberships/{membershipId}/invitation/resend", Set.of("200")),
           Map.entry("GET /api/memberships/{membershipId}", Set.of("200")),
           Map.entry("PATCH /api/memberships/{membershipId}/role", Set.of("200")),
+          Map.entry(
+              "PUT /api/offices/{officeId}/memberships/{membershipId}/legal-identity",
+              Set.of("200")),
           Map.entry("POST /api/memberships/{membershipId}/suspend", Set.of("200")),
           Map.entry("POST /api/memberships/{membershipId}/reinstate", Set.of("200")),
           Map.entry("DELETE /api/memberships/{membershipId}", Set.of("204")),

@@ -1,5 +1,6 @@
 package com.sairo.be.domain.office.repository;
 
+import com.sairo.be.domain.office.entity.MemberLegalIdentity;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.entity.OfficeMembershipStatus;
 import com.sairo.be.domain.office.entity.OfficeRequestSource;
@@ -9,6 +10,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -36,13 +38,17 @@ public class MembershipRecordRepository {
       Instant resolvedAt,
       Instant createdAt,
       Instant updatedAt,
-      long version) {}
+      long version,
+      String legalIdentity,
+      Instant legalIdentityConfirmedAt,
+      Long legalIdentityConfirmedByMembershipId) {}
 
   private static final String COLUMNS =
       "id, office_id, user_id, role, status, request_source, invitation_accepted_at,"
           + " invitation_expires_at, qualification_number, employment_report_confirmed,"
           + " training_confirmed, approved_at, rejection_reason, resolved_at, created_at,"
-          + " updated_at, version";
+          + " updated_at, version, legal_identity, legal_identity_confirmed_at,"
+          + " legal_identity_confirmed_by_membership_id";
   private static final String BUMP = " updated_at = :now, version = version + 1";
 
   private final JdbcClient jdbcClient;
@@ -140,6 +146,27 @@ public class MembershipRecordRepository {
         "status = 'APPROVED', approved_at = :now, suspended_at = NULL, suspension_reason = NULL,");
   }
 
+  public void approve(
+      long id, Instant now, MemberLegalIdentity legalIdentity, long confirmedByMembershipId) {
+    update(
+        id,
+        now,
+        "status = 'APPROVED', approved_at = :now, suspended_at = NULL, suspension_reason = NULL,"
+            + " legal_identity = :legalIdentity, legal_identity_confirmed_by_membership_id ="
+            + " :confirmedBy, legal_identity_confirmed_at = :now,",
+        Map.of("legalIdentity", legalIdentity.name(), "confirmedBy", confirmedByMembershipId));
+  }
+
+  public void recordLegalIdentity(
+      long id, MemberLegalIdentity legalIdentity, long confirmedByMembershipId, Instant now) {
+    update(
+        id,
+        now,
+        "legal_identity = :legalIdentity, legal_identity_confirmed_by_membership_id ="
+            + " :confirmedBy, legal_identity_confirmed_at = :now,",
+        Map.of("legalIdentity", legalIdentity.name(), "confirmedBy", confirmedByMembershipId));
+  }
+
   public void reinstate(long id, Instant now) {
     update(id, now, "status = 'APPROVED', suspended_at = NULL, suspension_reason = NULL,");
   }
@@ -225,7 +252,14 @@ public class MembershipRecordRepository {
 
   public void changeRole(long id, OfficeMembershipRole role, Instant now) {
     jdbcClient
-        .sql("UPDATE office_membership SET role = :role," + BUMP + " WHERE id = :id")
+        .sql(
+            "UPDATE office_membership SET legal_identity = CASE WHEN role = :role THEN"
+                + " legal_identity END, legal_identity_confirmed_by_membership_id = CASE WHEN"
+                + " role = :role THEN legal_identity_confirmed_by_membership_id END,"
+                + " legal_identity_confirmed_at = CASE WHEN role = :role THEN"
+                + " legal_identity_confirmed_at END, role = :role,"
+                + BUMP
+                + " WHERE id = :id")
         .param("role", role.name())
         .param("now", Timestamp.from(now))
         .param("id", id)
@@ -236,6 +270,8 @@ public class MembershipRecordRepository {
     jdbcClient
         .sql(
             "UPDATE office_membership SET role = 'AGENT', qualification_number = :qualification,"
+                + " legal_identity = NULL, legal_identity_confirmed_by_membership_id = NULL,"
+                + " legal_identity_confirmed_at = NULL,"
                 + BUMP
                 + " WHERE id = :id")
         .param("qualification", qualificationNumber)
@@ -268,11 +304,16 @@ public class MembershipRecordRepository {
   }
 
   private void update(long id, Instant now, String assignments) {
+    update(id, now, assignments, Map.of());
+  }
+
+  private void update(long id, Instant now, String assignments, Map<String, Object> params) {
     try {
       jdbcClient
           .sql("UPDATE office_membership SET " + assignments + BUMP + " WHERE id = :id")
           .param("now", Timestamp.from(now))
           .param("id", id)
+          .params(params)
           .update();
     } catch (DataIntegrityViolationException exception) {
       if (exception.getMostSpecificCause() instanceof SQLException cause
@@ -301,7 +342,10 @@ public class MembershipRecordRepository {
         instant(rs.getTimestamp("resolved_at")),
         instant(rs.getTimestamp("created_at")),
         instant(rs.getTimestamp("updated_at")),
-        rs.getLong("version"));
+        rs.getLong("version"),
+        rs.getString("legal_identity"),
+        instant(rs.getTimestamp("legal_identity_confirmed_at")),
+        (Long) rs.getObject("legal_identity_confirmed_by_membership_id"));
   }
 
   private static Instant instant(Timestamp timestamp) {

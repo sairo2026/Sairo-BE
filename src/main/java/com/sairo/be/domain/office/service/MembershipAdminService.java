@@ -1,7 +1,9 @@
 package com.sairo.be.domain.office.service;
 
+import com.sairo.be.domain.office.dto.response.MembershipLegalIdentityResponse;
 import com.sairo.be.domain.office.dto.response.MembershipResultResponse;
 import com.sairo.be.domain.office.dto.response.MembershipRoleUpdateResponse;
+import com.sairo.be.domain.office.entity.MemberLegalIdentity;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.entity.OfficeMembershipStatus;
 import com.sairo.be.domain.office.mapper.MembershipMapper;
@@ -121,6 +123,43 @@ public class MembershipAdminService {
     stepUpState.consume(session);
     sessionRefreshService.refreshAfterCommit(row.userId());
     return MembershipMapper.toRoleResult(repository.find(membershipId).orElseThrow());
+  }
+
+  @Transactional
+  public MembershipLegalIdentityResponse recordLegalIdentity(
+      StaffPrincipal owner,
+      Long officeId,
+      Long membershipId,
+      long expectedVersion,
+      MemberLegalIdentity legalIdentity,
+      Boolean ownerConfirmed) {
+    if (!officeId.equals(owner.officeId())) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    LegalIdentityRules.requireOwnerConfirmed(ownerConfirmed);
+    Row row = lockInOffice(owner, membershipId);
+    if (row.version() != expectedVersion) {
+      throw BusinessException.versionConflict(row.version());
+    }
+    if (row.status() != OfficeMembershipStatus.APPROVED) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    LegalIdentityRules.requireRecordable(legalIdentity, row.role());
+    Instant now = clock.instant();
+    repository.recordLegalIdentity(membershipId, legalIdentity, owner.membershipId(), now);
+    historyRepository.insert(
+        membershipId,
+        OfficeMembershipStatus.APPROVED,
+        OfficeMembershipStatus.APPROVED,
+        Actor.OWNER,
+        owner.membershipId(),
+        "LEGAL_IDENTITY_RECORDED: " + legalIdentity.name(),
+        now);
+    Row saved = repository.find(membershipId).orElseThrow();
+    return MembershipMapper.toLegalIdentityResult(
+        saved,
+        LegalIdentityRules.needsConfirmation(
+            saved.status().name(), saved.role().name(), saved.legalIdentity()));
   }
 
   @Transactional

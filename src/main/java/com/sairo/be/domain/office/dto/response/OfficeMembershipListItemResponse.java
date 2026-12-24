@@ -22,4 +22,10 @@ public record OfficeMembershipListItemResponse(
     Long officeId,
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
-    Long version) {}
+    Long version,
+    @Schema(nullable = true, description = "대표가 확인해 기록한 법적 신분. 대표에게만 값이 있고 미기록이면 null")
+        String legalIdentity,
+    @Schema(nullable = true, description = "법적 신분을 기록한 시각. 대표에게만 값이 있고 미기록이면 null")
+        OffsetDateTime legalIdentityConfirmedAt,
+    @Schema(nullable = true, description = "승인된 직원의 법적 신분이 미기록이거나 아직 확인하지 못함이면 true. 대표가 아니면 null")
+        Boolean legalIdentityNeedsConfirmation) {}

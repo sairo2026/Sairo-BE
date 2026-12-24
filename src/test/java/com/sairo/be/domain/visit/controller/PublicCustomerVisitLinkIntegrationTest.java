@@ -358,29 +358,96 @@ class PublicCustomerVisitLinkIntegrationTest extends VisitIntegrationTestBase {
     assertThat(json).doesNotContain("101동", "역삼동", "customerName", "이수요");
   }
 
-  @Test
-  void 담당자가_중개보조원이면_법적_역할이_보조원으로_나온다() throws Exception {
-    var owner = newStaff(OfficeMembershipRole.OWNER);
-    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
-    addAgentToRoster(owner.office().getId());
+  private String managerLegalRoleJson(TestData.Staff owner, long managerMembershipId)
+      throws Exception {
     Cookie cookie = cookieOf(owner);
     long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "이수요");
     long id =
         createCoordination(
                 cookie,
                 customer,
-                deputy.membership().getId(),
+                managerMembershipId,
                 today().plusDays(10),
                 today().plusDays(12),
                 newProperty(cookie))
             .get("coordinationId")
             .longValue();
     String token = issueToken(cookie, id);
-
-    mockMvc
+    return mockMvc
         .perform(authedGet(view(token), null))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.managerLegalRole").value("ASSISTANT"));
+        .andReturn()
+        .getResponse()
+        .getContentAsString();
+  }
+
+  private static String legalRoleOf(String json) {
+    return com.jayway.jsonpath.JsonPath.read(json, "$.managerLegalRole");
+  }
+
+  private void recordLegalIdentity(
+      TestData.Staff owner, TestData.Staff member, String legalIdentity) {
+    jdbcTemplate.update(
+        "UPDATE office_membership SET legal_identity = ?,"
+            + " legal_identity_confirmed_by_membership_id = ?,"
+            + " legal_identity_confirmed_at = now() WHERE id = ?",
+        legalIdentity,
+        owner.membership().getId(),
+        member.membership().getId());
+  }
+
+  @Test
+  void 법적_신분이_기록되지_않은_중개보조원_역할_담당자도_고객에게는_직원으로_나온다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    addAgentToRoster(owner.office().getId());
+
+    String json = managerLegalRoleJson(owner, deputy.membership().getId());
+
+    assertThat(legalRoleOf(json)).isEqualTo("STAFF");
+  }
+
+  @Test
+  void 대표가_중개보조원으로_기록한_담당자만_법적_역할이_보조원으로_나온다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    recordLegalIdentity(owner, deputy, "ASSISTANT");
+
+    String json = managerLegalRoleJson(owner, deputy.membership().getId());
+
+    assertThat(legalRoleOf(json)).isEqualTo("ASSISTANT");
+    assertThat(json).doesNotContain("legalIdentity", "NOT_ASSISTANT", "UNCONFIRMED");
+  }
+
+  @Test
+  void 중개보조원_아님과_미확인_기록은_고객에게_직원으로만_나가고_값_자체는_노출하지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var notAssistant = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var unconfirmed = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    recordLegalIdentity(owner, notAssistant, "NOT_ASSISTANT");
+    recordLegalIdentity(owner, unconfirmed, "UNCONFIRMED");
+
+    for (var member : List.of(notAssistant, unconfirmed)) {
+      String json = managerLegalRoleJson(owner, member.membership().getId());
+      assertThat(legalRoleOf(json)).isEqualTo("STAFF");
+      assertThat(json).doesNotContain("legalIdentity", "NOT_ASSISTANT", "UNCONFIRMED");
+    }
+  }
+
+  @Test
+  void 고용명부에_소속공인중개사로_연결된_직원은_소속공인중개사로_나온다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    jdbcTemplate.update(
+        "INSERT INTO employment_roster (office_id, membership_id, person_name,"
+            + " legal_qualification, employment_start_date, confirmation_source) VALUES (?, ?,"
+            + " '명부 연결 직원', 'AGENT', current_date - 30, 'MANUAL_ENTRY')",
+        owner.office().getId(),
+        agent.membership().getId());
+
+    String json = managerLegalRoleJson(owner, agent.membership().getId());
+
+    assertThat(legalRoleOf(json)).isEqualTo("AFFILIATED_AGENT");
   }
 
   @Test

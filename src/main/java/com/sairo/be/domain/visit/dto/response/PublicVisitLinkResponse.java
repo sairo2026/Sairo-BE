@@ -1,5 +1,6 @@
 package com.sairo.be.domain.visit.dto.response;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -8,7 +9,11 @@ public record PublicVisitLinkResponse(
     String role,
     String officeName,
     String managerDisplayName,
-    String managerLegalRole,
+    @Schema(
+            allowableValues = {"REPRESENTATIVE_AGENT", "AFFILIATED_AGENT", "ASSISTANT", "STAFF"},
+            description =
+                "담당자의 법적 신분 표시. 서버가 확인한 값만 쓴다. REPRESENTATIVE_AGENT는 사무소 대표 계정, AFFILIATED_AGENT는 고용명부에 소속공인중개사로 연결되고 고용 기간 안인 경우, ASSISTANT는 대표가 중개보조원으로 확인해 기록한 경우, 그 밖의 직원(미기록·미확인·중개보조원 아님 포함)은 모두 STAFF다.")
+        String managerLegalRole,
     OffsetDateTime linkExpiresAt,
     String officeContactPhone,
     PrivacyNotice privacyNotice,

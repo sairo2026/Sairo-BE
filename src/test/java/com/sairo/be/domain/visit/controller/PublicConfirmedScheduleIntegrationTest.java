@@ -12,6 +12,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.IntegrationTest;
@@ -126,6 +127,61 @@ class PublicConfirmedScheduleIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(jsonPath("$.state").value("CANCELLED"))
         .andExpect(jsonPath("$.items.length()").value(0));
     assertError(customerConfirmed("no-such-token"), ErrorCode.PUBLIC_LINK_NOT_FOUND);
+  }
+
+  private String confirmedBodyWithManager(String legalIdentity) throws Exception {
+    RequestFixture f = requestFixture();
+    String customerToken = reissueCustomerToken(f.cookie(), f.coordinationId());
+    long requestId = submit(f);
+    selectNow(issueApproverToken(f.cookie(), f.propertyId(), f.approvalId()), requestId)
+        .andExpect(status().isOk());
+    var deputy = staffIn(f.owner().office(), OfficeMembershipRole.DEPUTY);
+    if (legalIdentity != null) {
+      jdbcTemplate.update(
+          "UPDATE office_membership SET legal_identity = ?,"
+              + " legal_identity_confirmed_by_membership_id = ?,"
+              + " legal_identity_confirmed_at = now() WHERE id = ?",
+          legalIdentity,
+          f.owner().membership().getId(),
+          deputy.membership().getId());
+    }
+    jdbcTemplate.update(
+        "UPDATE visit_coordination SET manager_membership_id = ? WHERE id = ?",
+        deputy.membership().getId(),
+        f.coordinationId());
+    return customerConfirmed(customerToken)
+        .andExpect(status().isOk())
+        .andReturn()
+        .getResponse()
+        .getContentAsString();
+  }
+
+  @Test
+  void 신분이_기록되지_않은_중개보조원_역할_담당자의_확정_조회는_직원으로_나오고_내부_값이_없다() throws Exception {
+    String json = confirmedBodyWithManager(null);
+
+    assertThat((String) com.jayway.jsonpath.JsonPath.read(json, "$.managerLegalRole"))
+        .isEqualTo("STAFF");
+    assertThat(json).doesNotContain("legalIdentity", "NOT_ASSISTANT", "UNCONFIRMED");
+  }
+
+  @Test
+  void 대표가_중개보조원으로_기록한_담당자의_확정_조회만_보조원으로_나온다() throws Exception {
+    String json = confirmedBodyWithManager("ASSISTANT");
+
+    assertThat((String) com.jayway.jsonpath.JsonPath.read(json, "$.managerLegalRole"))
+        .isEqualTo("ASSISTANT");
+    assertThat(json).doesNotContain("legalIdentity", "NOT_ASSISTANT", "UNCONFIRMED");
+  }
+
+  @Test
+  void 중개보조원_아님과_미확인_기록_담당자의_확정_조회는_직원으로만_나온다() throws Exception {
+    for (String identity : List.of("NOT_ASSISTANT", "UNCONFIRMED")) {
+      String json = confirmedBodyWithManager(identity);
+      assertThat((String) com.jayway.jsonpath.JsonPath.read(json, "$.managerLegalRole"))
+          .isEqualTo("STAFF");
+      assertThat(json).doesNotContain("legalIdentity", "NOT_ASSISTANT", "UNCONFIRMED");
+    }
   }
 
   @Test
