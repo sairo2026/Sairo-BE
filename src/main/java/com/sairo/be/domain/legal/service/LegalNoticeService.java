@@ -191,12 +191,9 @@ public class LegalNoticeService {
   private LegalNoticeConfirmationResponse store(
       long userId, LegalNotice notice, Long officeId, Long registrationId) {
     String routeCode = notice.route().name();
-    if (notice.route().idempotent()) {
-      Optional<Confirmation> existing =
-          repository.find(userId, routeCode, notice.version(), officeId);
-      if (existing.isPresent()) {
-        return toResponse(existing.get(), true);
-      }
+    Optional<Confirmation> existing = findExisting(userId, notice, officeId, registrationId);
+    if (existing.isPresent()) {
+      return toResponse(existing.get(), true);
     }
     String kind = repository.hasAnyInScope(userId, routeCode, officeId) ? "RECONFIRM" : "INITIAL";
     Optional<Long> id =
@@ -213,8 +210,7 @@ public class LegalNoticeService {
                 clock.instant()));
     if (id.isEmpty()) {
       return toResponse(
-          repository
-              .find(userId, routeCode, notice.version(), officeId)
+          findExisting(userId, notice, officeId, registrationId)
               .orElseThrow(() -> new IllegalStateException("확인 기록을 읽을 수 없습니다.")),
           true);
     }
@@ -223,6 +219,17 @@ public class LegalNoticeService {
             .findById(id.get())
             .orElseThrow(() -> new IllegalStateException("확인 기록을 읽을 수 없습니다.")),
         false);
+  }
+
+  private Optional<Confirmation> findExisting(
+      long userId, LegalNotice notice, Long officeId, Long registrationId) {
+    if (registrationId != null) {
+      return repository.findByRegistration(registrationId, notice.version());
+    }
+    if (notice.route().idempotent()) {
+      return repository.find(userId, notice.route().name(), notice.version(), officeId);
+    }
+    return Optional.empty();
   }
 
   private LegalNoticeConfirmationResponse toResponse(Confirmation row, boolean already) {

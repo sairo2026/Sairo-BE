@@ -513,6 +513,70 @@ class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase 
     assertThat(confirmationCount("OFFICE_REGISTER")).isEqualTo(1);
   }
 
+  private void linkPreviousVersionConfirmation(AppUser applicant, long registrationId) {
+    jdbcTemplate.update(
+        "INSERT INTO legal_notice_confirmation (route_code, item_code, notice_version,"
+            + " content_sha256, user_id, registration_id, confirmation_kind) VALUES"
+            + " ('OFFICE_REGISTER', 'LN_OFFICE_OWNER_DUTY', '2026-01-01.v0', ?, ?, ?,"
+            + " 'INITIAL')",
+        "f".repeat(64),
+        applicant.getId(),
+        registrationId);
+  }
+
+  private long otherRegistrationWithCurrentConfirmation(AppUser applicant, Cookie cookie)
+      throws Exception {
+    post(
+            "/api/office-registrations",
+            withConfirmation(
+                registrationBody(), confirmationJson(LegalNoticeRoute.OFFICE_REGISTER)),
+            cookie)
+        .andExpect(status().isCreated());
+    long other =
+        jdbcTemplate.queryForObject(
+            "SELECT max(id) FROM office_registration WHERE applicant_user_id = ?",
+            Long.class,
+            applicant.getId());
+    post("/api/office-registrations/" + other + "/cancel", "", cookie).andExpect(status().isOk());
+    return other;
+  }
+
+  @Test
+  void 이전_버전_확인이_연결된_초안이나_보완_요청_신청도_현행_확인을_같은_신청에_다시_확인으로_쌓는다() throws Exception {
+    for (boolean supplement : new boolean[] {false, true}) {
+      AppUser applicant = plainUser();
+      Cookie cookie = cookieOf(applicant);
+      long other = otherRegistrationWithCurrentConfirmation(applicant, cookie);
+      long id = insertLegacyDraft(applicant);
+      linkPreviousVersionConfirmation(applicant, id);
+      if (supplement) {
+        forceSupplement(id);
+      }
+
+      assertFieldError(submitEvidence(id, cookie), FIELD, "REQUIRED");
+      assertThat(statusOfRegistration(id)).isEqualTo(supplement ? "SUPPLEMENT_REQUESTED" : "DRAFT");
+
+      submitWithNotice(id, cookie, currentOfficeRegisterHash())
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.status").value("PENDING_REVIEW"));
+
+      assertThat(statusOfRegistration(id)).isEqualTo("PENDING_REVIEW");
+      assertThat(
+              jdbcTemplate.queryForList(
+                  "SELECT notice_version || ':' || confirmation_kind FROM legal_notice_confirmation"
+                      + " WHERE registration_id = ? ORDER BY id",
+                  String.class,
+                  id))
+          .containsExactly("2026-01-01.v0:INITIAL", "2026-12-24.v1:RECONFIRM");
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT count(*) FROM legal_notice_confirmation WHERE registration_id = ?",
+                  Long.class,
+                  other))
+          .isEqualTo(1L);
+    }
+  }
+
   @Test
   void 확인_없이_만든_기존_초안은_증빙을_제출해도_심사로_넘어가지_않고_새로_신청해_확인하면_제출된다() throws Exception {
     AppUser applicant = plainUser();

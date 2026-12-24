@@ -88,6 +88,19 @@ public class LegalNoticeConfirmationRepository {
         .single();
   }
 
+  public Optional<Confirmation> findByRegistration(long registrationId, String noticeVersion) {
+    return jdbcClient
+        .sql(
+            "SELECT "
+                + COLUMNS
+                + " FROM legal_notice_confirmation WHERE registration_id = :registration AND"
+                + " notice_version = :version")
+        .param("registration", registrationId)
+        .param("version", noticeVersion)
+        .query(LegalNoticeConfirmationRepository::toConfirmation)
+        .optional();
+  }
+
   public Optional<Confirmation> find(
       long userId, String routeCode, String noticeVersion, Long officeId) {
     return jdbcClient
