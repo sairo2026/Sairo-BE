@@ -86,12 +86,17 @@ public class MembershipDecisionService {
 
   @Transactional
   public MembershipResultResponse approve(StaffPrincipal owner, Long membershipId) {
-    return approve(owner, membershipId, false);
+    return approve(owner, membershipId, null);
   }
 
   @Transactional
   public MembershipResultResponse approve(
-      StaffPrincipal owner, Long membershipId, boolean declaredAssistant) {
+      StaffPrincipal owner, Long membershipId, String legalStatus) {
+    if (legalStatus != null && !"ASSISTANT".equals(legalStatus)) {
+      throw MembershipRules.invalid(
+          "legalStatus", FieldErrorCode.NOT_ALLOWED, "legalStatus는 ASSISTANT만 쓸 수 있습니다.");
+    }
+    boolean declaredAssistant = legalStatus != null;
     advisoryLock.lockForTransaction("membership-quota:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();

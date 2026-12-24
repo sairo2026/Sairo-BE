@@ -138,7 +138,7 @@ public class MembershipController {
       @RequestBody(required = false) MembershipApproveRequest request,
       @AuthenticationPrincipal StaffPrincipal principal) {
     return decisionService.approve(
-        principal, membershipId, request != null && "ASSISTANT".equals(request.legalStatus()));
+        principal, membershipId, request == null ? null : request.legalStatus());
   }
 
   @Operation(summary = "참여 요청 거절")

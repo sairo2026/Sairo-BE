@@ -67,6 +67,21 @@ class VisitAssistantNoticeIntegrationTest extends VisitOutcomeTestBase {
   }
 
   @Test
+  void 신분을_확인하지_않은_직원은_보조원_고지를_감독_확인할_수_없다() throws Exception {
+    DeputyVisit v = deputyVisit();
+    var agent = staffIn(v.owner().office(), OfficeMembershipRole.AGENT);
+    long noticeId =
+        AuthFlowSupport.json(
+                record(cookieOf(v.deputy()), v.itemId(), notified("CUSTOMER", 2, ""))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("noticeId")
+            .longValue();
+
+    assertError(confirm(cookieOf(agent), noticeId, "{}"), ErrorCode.FORBIDDEN);
+  }
+
+  @Test
   void 담당_보조원이_고지를_기록하면_현황과_감독_이력에_나오고_대표가_한_번만_확인한다() throws Exception {
     DeputyVisit v = deputyVisit();
     Cookie deputyCookie = cookieOf(v.deputy());

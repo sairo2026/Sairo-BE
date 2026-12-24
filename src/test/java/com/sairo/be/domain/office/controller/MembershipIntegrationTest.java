@@ -1416,6 +1416,26 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 승인_본문의_신분_값이_허용값이_아니면_거절하고_요청은_대기로_남는다() throws Exception {
+    AppUser applicant = plainUser();
+    var result =
+        post("/api/offices/" + office.getId() + "/memberships", "{}", plainCookie(applicant))
+            .andExpect(status().isCreated())
+            .andReturn();
+    long id = com.sairo.be.support.AuthFlowSupport.json(result).get("membershipId").asLong();
+
+    post("/api/memberships/" + id + "/approve", "{\"legalStatus\":\"DEPUTY\"}", ownerCookie)
+        .andExpect(status().isBadRequest());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_membership WHERE id = ?", String.class, id))
+        .isEqualTo("PENDING");
+    post("/api/memberships/" + id + "/approve", "{\"legalStatus\":\"ASSISTANT\"}", ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.role").value("DEPUTY"));
+  }
+
+  @Test
   void 대표가_중개보조원으로_확인해_승인하면_5배_한도와_역할이_적용된다() throws Exception {
     for (int i = 0; i < 5; i++) {
       staffIn(OfficeMembershipRole.DEPUTY);
