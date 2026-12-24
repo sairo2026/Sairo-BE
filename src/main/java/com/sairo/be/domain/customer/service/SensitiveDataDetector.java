@@ -8,7 +8,8 @@ public final class SensitiveDataDetector {
   private static final Pattern RESIDENT_NUMBER =
       Pattern.compile("(?<!\\d)\\d{6}[- ]?[1-8]\\d{6}(?!\\d)");
   private static final Pattern DIGIT_RUN = Pattern.compile("(?<!\\d)\\d(?:[\\d-]{7,22})\\d(?!\\d)");
-  private static final Pattern PHONE_LIKE = Pattern.compile("^0\\d{1,2}-?\\d{3,4}-?\\d{4}$");
+  private static final Pattern PHONE_LIKE =
+      Pattern.compile("^(?:0\\d{1,2}|050\\d)-?\\d{3,4}-?\\d{4}$");
   private static final Pattern BUSINESS_NUMBER =
       Pattern.compile("사업자\\s*(?:등록\\s*)?번호[\\s:=：]*\\d{3}-\\d{2}-\\d{5}(?!\\d)");
   private static final int ACCOUNT_MIN_DIGITS = 10;

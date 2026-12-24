@@ -29,7 +29,8 @@ public final class ImportSensitiveColumns {
       Pattern.compile(
           "(?:비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
           Pattern.CASE_INSENSITIVE);
-  private static final Pattern STATUS_HEADER = Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태)\\s*$");
+  private static final Pattern STATUS_HEADER =
+      Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태)\\s*(?:\\(\\d{1,2}\\))?\\s*$");
   private static final Pattern STATUS_VALUE =
       Pattern.compile("^(?:[가-힣\\s]{1,8}|[yYnNoOxX01]|yes|no|ok|-)$", Pattern.CASE_INSENSITIVE);
   private static final Pattern BUSINESS_NUMBER = Pattern.compile("\\d{3}-\\d{2}-\\d{5}");
@@ -129,10 +130,7 @@ public final class ImportSensitiveColumns {
     StringBuilder out = new StringBuilder();
     while (matcher.find()) {
       String digits = matcher.group();
-      String grouped =
-          digits.endsWith("0000")
-              ? String.format(Locale.ROOT, "%,d", Long.parseLong(digits))
-              : digits;
+      String grouped = String.format(Locale.ROOT, "%,d", Long.parseLong(digits));
       matcher.appendReplacement(out, Matcher.quoteReplacement(grouped));
     }
     matcher.appendTail(out);
