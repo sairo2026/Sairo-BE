@@ -281,14 +281,29 @@ public class ImportRowResultService {
       sourceId = normalized.sourceId();
       displayId = normalized.displaySourceId();
       Object name = normalized.values().get(ImportTargetFields.nameField(type));
-      label = name == null ? null : name.toString();
+      label =
+          name == null
+              ? null
+              : ImportLoadedData.shown(
+                  data.columnByField().get(ImportTargetFields.nameField(type)),
+                  ImportTargetFields.nameField(type),
+                  name.toString());
     }
     ImportRowOutcome outcome = result.getResult();
-    if (outcome == ImportRowOutcome.SUCCEEDED && sourceId != null) {
+    String linkSourceId = sourceId;
+    String sourceIdField = ImportTargetFields.sourceIdField(type);
+    if (raw != null
+        && sourceIdField != null
+        && (sourceId == null || sourceId.startsWith(ImportTargetFields.AUTO_SOURCE_ID_PREFIX))
+        && raw.get(sourceIdField) != null
+        && !raw.get(sourceIdField).isBlank()) {
+      linkSourceId = raw.get(sourceIdField).strip();
+    }
+    if (outcome == ImportRowOutcome.SUCCEEDED && linkSourceId != null) {
       targetId =
           linkRepository
               .findByOfficeIdAndSourceSystemAndSourceTypeAndSourceId(
-                  batch.getOfficeId(), data.mapping().getSourceSystem(), type, sourceId)
+                  batch.getOfficeId(), data.mapping().getSourceSystem(), type, linkSourceId)
               .map(link -> link.getTargetEntityId())
               .orElse(null);
     }

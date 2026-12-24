@@ -200,6 +200,10 @@ public record ImportLoadedData(
         && ImportTargetFields.EXCLUDE_SENSITIVE.equals(ImportTargetFields.excludedReason(target))) {
       return HIDDEN_VALUE;
     }
+    if (ImportSensitiveColumns.looksLikeSecret(value)
+        || ImportSensitiveColumns.holdsCardNumber(value)) {
+      return HIDDEN_VALUE;
+    }
     if (target != null
         && ImportTargetFields.isIdentityChecked(target)
         && ImportSensitiveColumns.looksLikeSecretFor(target, header, value)) {
