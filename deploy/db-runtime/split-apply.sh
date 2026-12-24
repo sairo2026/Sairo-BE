@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=122
+COVERED_THROUGH=123
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -364,6 +364,13 @@ SQL
       migrator < "${workdir}/apply-v122.sql"
       if [ "$(migrator < "${workdir}/verify-v122.sql")" != "t" ]; then
         echo "[split] V122 법적 고지 확인 기록 표 또는 권한이 원본과 다릅니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 123 ]; then
+      migrator < "${workdir}/apply-v123.sql"
+      if [ "$(migrator < "${workdir}/verify-v123.sql")" != "t" ]; then
+        echo "[split] V123 구성원 법적 신분 열 또는 권한이 원본과 다릅니다" >&2
         exit 1
       fi
     fi

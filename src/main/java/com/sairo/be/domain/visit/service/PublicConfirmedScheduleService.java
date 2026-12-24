@@ -172,7 +172,8 @@ public class PublicConfirmedScheduleService {
         state,
         itemRepository.scheduleVersion(coordination.getId()),
         manager.displayName(),
-        PublicCustomerLinkQueryService.legalRole(manager.role(), manager.rosterQualified()),
+        ManagerLegalRole.resolve(
+            manager.role(), manager.rosterQualified(), manager.legalIdentity()),
         phone == null ? "" : phone,
         items);
   }

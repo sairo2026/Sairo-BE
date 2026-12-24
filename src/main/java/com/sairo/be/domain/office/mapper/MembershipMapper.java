@@ -1,6 +1,7 @@
 package com.sairo.be.domain.office.mapper;
 
 import com.sairo.be.domain.office.dto.response.MembershipInvitationResponse;
+import com.sairo.be.domain.office.dto.response.MembershipLegalIdentityResponse;
 import com.sairo.be.domain.office.dto.response.MembershipResultResponse;
 import com.sairo.be.domain.office.dto.response.MembershipRoleUpdateResponse;
 import com.sairo.be.domain.office.repository.MembershipRecordRepository.Row;
@@ -30,6 +31,20 @@ public final class MembershipMapper {
         RoleGroup.of(row.role().name()),
         row.officeId(),
         TimeRules.toDisplayOffset(row.createdAt()),
+        TimeRules.toDisplayOffset(row.updatedAt()),
+        row.version());
+  }
+
+  public static MembershipLegalIdentityResponse toLegalIdentityResult(
+      Row row, boolean needsConfirmation) {
+    return new MembershipLegalIdentityResponse(
+        row.id(),
+        row.officeId(),
+        row.role().name(),
+        RoleGroup.of(row.role().name()),
+        row.legalIdentity(),
+        TimeRules.toDisplayOffset(row.legalIdentityConfirmedAt()),
+        needsConfirmation,
         TimeRules.toDisplayOffset(row.updatedAt()),
         row.version());
   }

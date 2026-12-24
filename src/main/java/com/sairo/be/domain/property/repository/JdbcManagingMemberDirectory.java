@@ -21,7 +21,7 @@ public class JdbcManagingMemberDirectory implements ManagingMemberDirectory {
   public Optional<ManagingMember> find(Long membershipId) {
     return jdbcClient
         .sql(
-            "SELECT m.id, m.office_id, m.role, m.status, u.name,"
+            "SELECT m.id, m.office_id, m.role, m.status, u.name, m.legal_identity,"
                 + " EXISTS (SELECT 1 FROM employment_roster r WHERE r.membership_id = m.id"
                 + " AND r.legal_qualification = 'AGENT' AND r.employment_start_date <="
                 + " CURRENT_DATE AND (r.employment_end_date IS NULL"
@@ -41,7 +41,8 @@ public class JdbcManagingMemberDirectory implements ManagingMemberDirectory {
                         rs.getBoolean("withdrawn"),
                         rs.getString("name"),
                         (Integer) rs.getObject("withdrawn_alias_no")),
-                    rs.getBoolean("roster_qualified")))
+                    rs.getBoolean("roster_qualified"),
+                    rs.getString("legal_identity")))
         .optional();
   }
 }

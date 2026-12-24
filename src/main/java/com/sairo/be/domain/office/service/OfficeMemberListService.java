@@ -62,7 +62,8 @@ public class OfficeMemberListService {
                     + " m.invitation_accepted_at, m.invitation_expires_at, m.created_at,"
                     + " m.updated_at, m.version, m.qualification_number,"
                     + " m.employment_report_confirmed, m.training_confirmed,"
-                    + " m.withdrawn_alias_no, u.name, u.account_status FROM office_membership m"
+                    + " m.withdrawn_alias_no, m.legal_identity, m.legal_identity_confirmed_at,"
+                    + " u.name, u.account_status FROM office_membership m"
                     + " JOIN app_user u ON u.id = m.user_id WHERE m.office_id = :office AND"
                     + " m.status IN ("
                     + inList
@@ -97,6 +98,9 @@ public class OfficeMemberListService {
                         null,
                         null,
                         null,
+                        null,
+                        null,
+                        null,
                         null);
                   }
                   OfficeRequestSource source =
@@ -112,6 +116,7 @@ public class OfficeMemberListService {
                               : created.toInstant().plus(Duration.ofDays(30));
                   Timestamp approved = rs.getTimestamp("approved_at");
                   Timestamp accepted = rs.getTimestamp("invitation_accepted_at");
+                  Timestamp legalIdentityConfirmed = rs.getTimestamp("legal_identity_confirmed_at");
                   return new OfficeMembershipListItemResponse(
                       rs.getLong("id"),
                       rs.getLong("user_id"),
@@ -130,7 +135,13 @@ public class OfficeMemberListService {
                       principal.officeId(),
                       TimeRules.toDisplayOffset(created.toInstant()),
                       TimeRules.toDisplayOffset(rs.getTimestamp("updated_at").toInstant()),
-                      rs.getLong("version"));
+                      rs.getLong("version"),
+                      rs.getString("legal_identity"),
+                      legalIdentityConfirmed == null
+                          ? null
+                          : TimeRules.toDisplayOffset(legalIdentityConfirmed.toInstant()),
+                      LegalIdentityRules.needsConfirmation(
+                          status, rs.getString("role"), rs.getString("legal_identity")));
                 })
             .list();
     return PageResponse.of(items, pageQuery.page(), pageQuery.size(), total);

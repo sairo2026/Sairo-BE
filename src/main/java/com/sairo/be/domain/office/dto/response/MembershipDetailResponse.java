@@ -21,7 +21,16 @@ public record MembershipDetailResponse(
     AssignedCounts assignedCounts,
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
-    Long version) {
+    Long version,
+    @Schema(
+            nullable = true,
+            description =
+                "대표가 확인해 기록한 법적 신분. ASSISTANT, NOT_ASSISTANT, UNCONFIRMED 중 하나이고 미기록이면 null")
+        String legalIdentity,
+    @Schema(nullable = true, description = "법적 신분을 기록한 시각. 미기록이면 null")
+        OffsetDateTime legalIdentityConfirmedAt,
+    @Schema(description = "승인된 직원의 법적 신분이 미기록이거나 아직 확인하지 못함이면 true. 대표가 확인하도록 안내하는 값이다")
+        boolean legalIdentityNeedsConfirmation) {
 
   public record AssignedCounts(
       long customers, long properties, long tasks, long contracts, long confirmedVisits) {}
