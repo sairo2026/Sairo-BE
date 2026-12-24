@@ -146,7 +146,7 @@ public class ImportRowResultService {
                   && !ImportTargetFields.PROPERTY_SOURCE_ID.equals(field));
       if (textLike
           && column != null
-          && ImportSensitiveColumns.looksSensitive(column, entry.getValue())) {
+          && ImportSensitiveColumns.looksSensitiveText(column, entry.getValue())) {
         throw ImportRequestParser.invalid(
             "values." + field,
             FieldErrorCode.INVALID_VALUE,

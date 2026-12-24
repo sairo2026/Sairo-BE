@@ -510,4 +510,67 @@ class ImportExtraInfoPreservationTest {
         .contains("전용면적(원본값): 33.334평");
     assertThat(exact.values().get(ImportTargetFields.PROPERTY_MEMO)).isNull();
   }
+
+  @Test
+  void 관리비_환산에서_소수가_반올림되면_원본_값을_메모에_보존한다() {
+    NormalizedRow row =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(
+                ImportTargetFields.PROPERTY_NAME,
+                "해든빌",
+                ImportTargetFields.MAINTENANCE_FEE_AMOUNT,
+                "12.34567만원"),
+            Map.of(ImportTargetFields.MAINTENANCE_FEE_AMOUNT, "관리비"));
+
+    assertThat((String) row.values().get(ImportTargetFields.PROPERTY_MEMO))
+        .contains("관리비(원본값): 12.34567만원");
+  }
+
+  @Test
+  void 평_소수_넷째_자리도_복원되지_않으면_원본을_보존한다() {
+    NormalizedRow row =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(
+                ImportTargetFields.PROPERTY_NAME,
+                "해든빌",
+                ImportTargetFields.EXCLUSIVE_AREA,
+                "33.0001평"),
+            Map.of(ImportTargetFields.EXCLUSIVE_AREA, "전용면적"));
+
+    assertThat((String) row.values().get(ImportTargetFields.PROPERTY_MEMO))
+        .contains("전용면적(원본값): 33.0001평");
+  }
+
+  @Test
+  void 추가_정보_칸의_줄마다_민감_번호를_검사하고_주소와_매물명도_검사한다() {
+    NormalizedRow extra =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(ImportTargetFields.PROPERTY_NAME, "해든빌"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("비고", "첫 줄\n입금 안내: 110 12 345678")));
+    NormalizedRow address =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(
+                ImportTargetFields.PROPERTY_NAME,
+                "해든빌",
+                ImportTargetFields.PROPERTY_ADDRESS,
+                "서울 강남구 900101-1234567"),
+            Map.of());
+    NormalizedRow won =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            raw(ImportTargetFields.CUSTOMER_NAME, "홍길동"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("보증금", "1200000000원")));
+
+    assertThat(extra.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
+    assertThat(address.warnings()).anyMatch(w -> w.code().equals("SENSITIVE_DATA_DETECTED"));
+    assertThat(won.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
+  }
 }

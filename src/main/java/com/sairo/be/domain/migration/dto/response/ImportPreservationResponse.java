@@ -9,8 +9,8 @@ public record ImportPreservationResponse(
         boolean executed,
     @Schema(
             description =
-                "NOT_EXECUTED, INCOMPLETE_FAILED_ROWS, INCOMPLETE_UNPROCESSED, COMPLETE_WITH_EXCLUDED_COLUMNS,"
-                    + " COMPLETE_WITH_SKIPPED_DUPLICATES, COMPLETE 중 하나다. COMPLETE가 아니면 전체 이전 완료로 표시하지 않는다.")
+                "NOT_EXECUTED, INCOMPLETE_FAILED_ROWS, INCOMPLETE_UNPROCESSED, INCOMPLETE_VALUES_NOT_PRESERVED,"
+                    + " COMPLETE_WITH_EXCLUDED_COLUMNS, COMPLETE_WITH_SKIPPED_DUPLICATES, COMPLETE 중 하나다. COMPLETE가 아니면 전체 이전 완료로 표시하지 않는다.")
         String completeness,
     long totalRows,
     long succeededRows,
@@ -21,7 +21,10 @@ public record ImportPreservationResponse(
 
   public record Column(
       String sourceColumn,
-      @Schema(description = "MAPPED, EXTRA_INFO, EXCLUDED") String disposition,
+      @Schema(
+              description =
+                  "MAPPED, EXTRA_INFO, EXCLUDED, NOT_PRESERVED(이전 방식 매핑에 항목이 없어 실행 때 보존하지 못한 열)")
+          String disposition,
       @Schema(nullable = true, description = "MAPPED일 때 표준 대상 항목. EXTRA_INFO는 메모의 원본 열 블록에 보존된다.")
           String targetField,
       @Schema(nullable = true, description = "EXCLUDED일 때 사유 코드") String excludedReason,

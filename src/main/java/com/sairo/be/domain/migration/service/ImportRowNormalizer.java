@@ -76,6 +76,8 @@ public class ImportRowNormalizer {
 
   private static final Set<String> SENSITIVE_CHECKED =
       Set.of(
+          ImportTargetFields.PROPERTY_NAME,
+          ImportTargetFields.PROPERTY_ADDRESS,
           ImportTargetFields.CUSTOMER_NAME,
           ImportTargetFields.CUSTOMER_PHONE,
           ImportTargetFields.CUSTOMER_SECONDARY_PHONE,
@@ -184,7 +186,7 @@ public class ImportRowNormalizer {
         blocked = true;
         continue;
       }
-      boolean sensitive = ImportSensitiveColumns.looksSensitive(extra.column(), value);
+      boolean sensitive = ImportSensitiveColumns.looksSensitiveText(extra.column(), value);
       if (sensitive) {
         warnings.add(
             error(
@@ -421,13 +423,20 @@ public class ImportRowNormalizer {
     if (money) {
       boolean manWon = unit.startsWith("만") || (unit.isEmpty() && hint.contains("만원"));
       if (manWon) {
-        BigDecimal converted = number.multiply(MAN_WON).setScale(0, RoundingMode.HALF_UP);
+        BigDecimal exact = number.multiply(MAN_WON);
+        if (exact.stripTrailingZeros().scale() > 0) {
+          dropped.add(new ImportExtraValue(label(column, field), raw));
+        }
+        BigDecimal converted = exact.setScale(0, RoundingMode.HALF_UP);
         conversions.add(new UnitConversion(field, raw, converted.longValueExact(), MAN_WON_TO_WON));
         number = converted;
       }
       if (number.signum() < 0) {
         warnings.add(error("OUT_OF_RANGE", field, "0 이상이어야 합니다."));
         return null;
+      }
+      if (number.stripTrailingZeros().scale() > 0 && !manWon) {
+        dropped.add(new ImportExtraValue(label(column, field), raw));
       }
       return number.setScale(0, RoundingMode.HALF_UP).longValue();
     }
@@ -437,8 +446,9 @@ public class ImportRowNormalizer {
     if (pyeong) {
       area = number.multiply(SQM_PER_PYEONG).setScale(2, RoundingMode.HALF_UP);
       conversions.add(new UnitConversion(field, raw, area, PYEONG_TO_SQM));
-      BigDecimal restored = area.divide(SQM_PER_PYEONG, 3, RoundingMode.HALF_UP);
-      if (restored.compareTo(number.setScale(3, RoundingMode.HALF_UP)) != 0) {
+      int digits = Math.max(number.stripTrailingZeros().scale(), 0);
+      BigDecimal restored = area.divide(SQM_PER_PYEONG, digits, RoundingMode.HALF_UP);
+      if (restored.compareTo(number.setScale(digits, RoundingMode.HALF_UP)) != 0) {
         dropped.add(new ImportExtraValue(label(column, field), raw));
       }
     } else if (number.stripTrailingZeros().scale() > 2) {
