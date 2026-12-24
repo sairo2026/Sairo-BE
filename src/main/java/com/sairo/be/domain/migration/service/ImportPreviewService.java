@@ -264,7 +264,8 @@ public class ImportPreviewService {
       throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
     }
     try {
-      ImportLoadedData data = fileReader.load(batch, mapping);
+      ImportLoadedData data = fileReader.loadForPreview(batch, mapping);
+      data.requireNoSensitiveMapping();
       List<Computed> resolved = resolveAll(officeId, batch, data);
       return new Snapshot(data, resolved, summaryOf(resolved));
     } finally {
@@ -279,14 +280,16 @@ public class ImportPreviewService {
   }
 
   public Summary summarize(Long officeId, ImportBatch batch, Long mappingVersionId) {
-    ImportLoadedData data = fileReader.loadWithMapping(batch, mappingVersionId);
+    ImportMappingVersion mapping = fileReader.mappingOf(batch, mappingVersionId);
+    ImportLoadedData data = fileReader.loadForPreview(batch, mapping);
+    data.requireNoSensitiveMapping();
     return summaryOf(resolveAll(officeId, batch, data));
   }
 
   private List<Computed> resolveAll(Long officeId, ImportBatch batch, ImportLoadedData data) {
     ImportTargetType type = batch.getTargetType();
     String sourceSystem = data.mapping().getSourceSystem();
-    Map<String, String> columnByField = data.columnByField();
+    Map<String, String> columnByField = data.columnByFieldMarked();
     List<NormalizedRow> normalizedRows = new ArrayList<>();
     for (ParsedRow row : data.sheet().rows()) {
       normalizedRows.add(
@@ -294,7 +297,8 @@ public class ImportPreviewService {
               type,
               data.rawByField(row),
               columnByField,
-              ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber())));
+              ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber()),
+              data.extras(row)));
     }
     boolean scanOffice =
         type == ImportTargetType.CUSTOMER
@@ -377,7 +381,18 @@ public class ImportPreviewService {
     Map<String, Object> values = new LinkedHashMap<>();
     item.normalized()
         .values()
-        .forEach((field, value) -> values.put(field, value == null ? null : jsonValue(value)));
+        .forEach(
+            (field, value) ->
+                values.put(
+                    field,
+                    value == null
+                        ? null
+                        : value instanceof String text
+                                && ImportLoadedData.HIDDEN_VALUE.equals(
+                                    ImportLoadedData.shown(
+                                        data.columnByFieldMarked().get(field), field, text))
+                            ? ImportLoadedData.HIDDEN_VALUE
+                            : jsonValue(value)));
     return new PreviewRow(
         item.row().rowNumber(),
         data.sourceValues(item.row()),
@@ -387,7 +402,10 @@ public class ImportPreviewService {
                 conversion ->
                     new UnitConversion(
                         conversion.field(),
-                        conversion.sourceValue(),
+                        ImportLoadedData.shown(
+                            data.columnByFieldMarked().get(conversion.field()),
+                            conversion.field(),
+                            conversion.sourceValue()),
                         jsonValue(conversion.targetValue()),
                         conversion.ruleCode()))
             .toList(),

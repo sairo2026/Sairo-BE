@@ -33,12 +33,44 @@ final class CsvSheetReader {
       for (CSVRecord record : parser) {
         List<String> cells = new ArrayList<>(record.size());
         for (String value : record) {
-          cells.add(value);
+          cells.add(withoutFormulaGuard(value));
         }
         accumulator.addRow((int) record.getRecordNumber(), cells);
       }
     }
     collector.finish(accumulator);
+  }
+
+  private static final String FORMULA_CHARS = "=+-@\uFF1D\uFF0B\uFF0D\uFF20";
+
+  private static String withoutFormulaGuard(String value) {
+    if (value == null || value.length() < 2 || value.charAt(0) != '\'') {
+      return value;
+    }
+    String rest = value.substring(1);
+    if (startsLikeFormula(rest)
+        || (rest.charAt(0) == '\'' && startsLikeFormula(rest.substring(1)))) {
+      return rest;
+    }
+    return value;
+  }
+
+  private static boolean startsLikeFormula(String text) {
+    if (text.isEmpty()) {
+      return false;
+    }
+    char first = text.charAt(0);
+    if (first == '\t' || first == '\r') {
+      return true;
+    }
+    for (int index = 0; index < text.length(); index++) {
+      char ch = text.charAt(index);
+      if (Character.isWhitespace(ch) || Character.isSpaceChar(ch)) {
+        continue;
+      }
+      return FORMULA_CHARS.indexOf(ch) >= 0;
+    }
+    return false;
   }
 
   private static String decode(byte[] content) throws CharacterCodingException {

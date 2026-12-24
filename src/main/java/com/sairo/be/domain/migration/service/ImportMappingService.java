@@ -19,6 +19,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.InputRules;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
@@ -69,7 +70,9 @@ public class ImportMappingService {
   public ImportMappingSuggestionResponse suggestion(StaffPrincipal principal, Long batchId) {
     ImportBatch batch = guard.find(principal.officeId(), batchId);
     ParsedSheet sheet = fileReader.readSelectedSheet(batch);
-    List<Suggestion> suggestions = suggester.suggest(batch.getTargetType(), sheet.headers());
+    List<Suggestion> suggestions =
+        ImportSuggestionRefiner.refine(
+            suggester.suggest(batch.getTargetType(), sheet.headers()), sheet);
     Map<String, String> mapped = new HashMap<>();
     suggestions.forEach(item -> mapped.put(item.sourceColumn(), item.targetField()));
     if (batch.getStatus() == ImportBatchStatus.MAPPING
@@ -84,12 +87,43 @@ public class ImportMappingService {
                     .forEach(item -> mapped.put(item.getSourceColumn(), item.getTargetField()));
               });
     }
+    boolean preserves = ImportTargetFields.extraInfoField(batch.getTargetType()) != null;
     List<ImportMappingSuggestionResponse.SourceColumn> columns = new ArrayList<>();
     for (int index = 0; index < sheet.headers().size(); index++) {
       String header = sheet.headers().get(index);
+      String target = mapped.get(header);
+      String effectiveTarget = target;
+      String disposition;
+      String excludedReason = null;
+      if (target != null && ImportTargetFields.isExtraInfo(target)) {
+        disposition = "EXTRA_INFO";
+        target = null;
+      } else if (target != null && ImportTargetFields.isExcluded(target)) {
+        disposition = "EXCLUDED";
+        excludedReason = ImportTargetFields.excludedReason(target);
+        target = null;
+      } else if (target != null) {
+        disposition = "MAPPED";
+      } else if (!preserves) {
+        disposition = "EXCLUDED";
+        excludedReason = ImportTargetFields.EXCLUDE_NOT_NEEDED;
+      } else {
+        String implicit = implicitTarget(sheet, index);
+        effectiveTarget = implicit;
+        if (ImportTargetFields.isExcluded(implicit)) {
+          disposition = "EXCLUDED";
+          excludedReason = ImportTargetFields.excludedReason(implicit);
+        } else {
+          disposition = "EXTRA_INFO";
+        }
+      }
       columns.add(
           new ImportMappingSuggestionResponse.SourceColumn(
-              header, samples(sheet, index), mapped.get(header)));
+              header,
+              samples(sheet, index, header, effectiveTarget),
+              target,
+              disposition,
+              excludedReason));
     }
     return new ImportMappingSuggestionResponse(
         columns,
@@ -97,14 +131,43 @@ public class ImportMappingService {
             .map(
                 item ->
                     new ImportMappingSuggestionResponse.SuggestedMapping(
-                        item.sourceColumn(), item.targetField(), item.confidence()))
+                        item.sourceColumn(),
+                        item.targetField(),
+                        item.confidence(),
+                        item.reason(),
+                        item.needsConfirmation()))
             .toList(),
         ImportTargetFields.forType(batch.getTargetType()).stream()
             .map(
                 field ->
                     new ImportMappingSuggestionResponse.AvailableTargetField(
                         field.field(), field.label(), field.type(), field.required()))
-            .toList());
+            .toList(),
+        new ImportMappingSuggestionResponse.Capabilities(
+            preserves,
+            ImportTargetFields.excludeReasons(),
+            List.of(
+                ImportTargetFields.CUSTOMER_MEMO,
+                ImportTargetFields.PROPERTY_MEMO,
+                ImportTargetFields.PROPERTY_DESCRIPTION),
+            InputRules.BODY_MEMO_MAX));
+  }
+
+  static String implicitTarget(ParsedSheet sheet, int index) {
+    String header = sheet.headers().get(index);
+    if (ImportTargetFields.isExportOnlyHeader(index, sheet.headers())) {
+      return ImportTargetFields.EXCLUDED_PREFIX + ImportTargetFields.EXCLUDE_NOT_NEEDED;
+    }
+    if (ImportSensitiveColumns.isSensitiveHeader(header)) {
+      return ImportTargetFields.EXCLUDED_PREFIX + ImportTargetFields.EXCLUDE_SENSITIVE;
+    }
+    for (ParsedRow row : sheet.rows()) {
+      String value = row.cell(index);
+      if (value != null && !value.strip().isEmpty()) {
+        return ImportTargetFields.EXTRA_INFO;
+      }
+    }
+    return ImportTargetFields.EXCLUDED_PREFIX + ImportTargetFields.EXCLUDE_EMPTY;
   }
 
   public ImportMappingConfirmResponse confirm(
@@ -180,6 +243,19 @@ public class ImportMappingService {
                   ? null
                   : BigDecimal.valueOf(confidence).setScale(3, RoundingMode.HALF_UP)));
     }
+    if (ImportTargetFields.extraInfoField(batch.getTargetType()) != null) {
+      Set<String> covered =
+          request.mappings().stream()
+              .map(ImportMappingConfirmRequest.Mapping::sourceColumn)
+              .collect(Collectors.toSet());
+      for (int index = 0; index < sheet.headers().size(); index++) {
+        String header = sheet.headers().get(index);
+        if (!covered.contains(header)) {
+          items.add(
+              ImportMappingItem.of(version.getId(), header, implicitTarget(sheet, index), null));
+        }
+      }
+    }
     itemRepository.saveAll(items);
     batch.confirmMapping(request.sourceSystem(), sheet.rowCount());
     return ImportBatchMapper.toMappingConfirm(batchRepository.saveAndFlush(batch));
@@ -192,9 +268,11 @@ public class ImportMappingService {
         ImportTargetFields.forType(batch.getTargetType()).stream()
             .map(ImportTargetField::field)
             .collect(Collectors.toSet());
+    boolean preserves = ImportTargetFields.extraInfoField(batch.getTargetType()) != null;
     Set<String> columns = new HashSet<>();
     Set<String> fields = new HashSet<>();
     for (ImportMappingConfirmRequest.Mapping mapping : request.mappings()) {
+      String target = mapping.targetField();
       if (!headers.contains(mapping.sourceColumn())) {
         errors.add(
             new FieldErrorItem(
@@ -204,16 +282,44 @@ public class ImportMappingService {
             new FieldErrorItem(
                 "mappings[].sourceColumn", FieldErrorCode.INVALID_VALUE, "같은 열을 두 번 연결할 수 없습니다."));
       }
-      if (!allowed.contains(mapping.targetField())) {
+      if (ImportTargetFields.isExtraInfo(target)) {
+        if (!preserves) {
+          errors.add(
+              new FieldErrorItem(
+                  "mappings[].targetField",
+                  FieldErrorCode.NOT_ALLOWED,
+                  "추가 정보로 보존할 수 없는 이전 대상입니다."));
+        } else if (ImportSensitiveColumns.isSensitiveHeader(mapping.sourceColumn())) {
+          errors.add(
+              new FieldErrorItem(
+                  "mappings[].targetField",
+                  FieldErrorCode.NOT_ALLOWED,
+                  "주민등록번호·카드·계좌·비밀번호처럼 저장할 수 없는 정보로 보이는 열은 보존할 수 없습니다. 제외로 바꿔 주세요."));
+        }
+      } else if (ImportTargetFields.isExcluded(target)) {
+        if (!ImportTargetFields.isValidExcluded(target)) {
+          errors.add(
+              new FieldErrorItem(
+                  "mappings[].targetField",
+                  FieldErrorCode.INVALID_VALUE,
+                  "제외 사유는 EXCLUDED:EMPTY, EXCLUDED:DUPLICATE, EXCLUDED:NOT_NEEDED, EXCLUDED:SENSITIVE 중 하나여야 합니다."));
+        }
+      } else if (!allowed.contains(target)) {
         errors.add(
             new FieldErrorItem(
                 "mappings[].targetField", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 대상 항목입니다."));
-      } else if (!fields.add(mapping.targetField())) {
+      } else if (ImportSensitiveColumns.isSensitiveHeader(mapping.sourceColumn())) {
+        errors.add(
+            new FieldErrorItem(
+                "mappings[].targetField",
+                FieldErrorCode.NOT_ALLOWED,
+                "주민등록번호·카드·계좌·비밀번호처럼 저장할 수 없는 정보로 보이는 열은 연결할 수 없습니다. 제외로 바꿔 주세요."));
+      } else if (!fields.add(target) && !ImportTargetFields.allowsMultipleColumns(target)) {
         errors.add(
             new FieldErrorItem(
                 "mappings[].targetField",
                 FieldErrorCode.INVALID_VALUE,
-                "같은 대상 항목을 두 열에 연결할 수 없습니다."));
+                "같은 대상 항목을 두 열에 연결할 수 없습니다. 메모에 합치려면 메모 항목이나 추가 정보로 연결해 주세요."));
       }
     }
     for (ImportTargetField field : ImportTargetFields.forType(batch.getTargetType())) {
@@ -228,12 +334,12 @@ public class ImportMappingService {
     }
   }
 
-  private static List<String> samples(ParsedSheet sheet, int index) {
+  private static List<String> samples(ParsedSheet sheet, int index, String header, String target) {
     List<String> samples = new ArrayList<>();
     for (ParsedRow row : sheet.rows()) {
       String value = row.cell(index);
       if (value != null) {
-        samples.add(value);
+        samples.add(ImportLoadedData.shown(header, target, value));
         if (samples.size() == SAMPLE_LIMIT) {
           break;
         }

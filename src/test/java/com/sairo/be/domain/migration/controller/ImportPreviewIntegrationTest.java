@@ -400,6 +400,8 @@ class ImportPreviewIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.rows[0].normalizedValues.customerName").value("홍길동"))
         .andExpect(jsonPath("$.rows[0].normalizedValues.customerPhone").doesNotExist())
-        .andExpect(jsonPath("$.rows[0].normalizedValues.customerMemo").value("첫 메모"));
+        .andExpect(
+            jsonPath("$.rows[0].normalizedValues.customerMemo")
+                .value(org.hamcrest.Matchers.containsString("첫 메모")));
   }
 }
