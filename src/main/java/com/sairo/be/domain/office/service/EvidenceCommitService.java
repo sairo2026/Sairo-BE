@@ -48,7 +48,7 @@ public class EvidenceCommitService {
             .filter(found -> found.getApplicantUserId().equals(userId))
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     RegistrationStatus from = registration.getStatus();
-    if (from == RegistrationStatus.DRAFT) {
+    if (from == RegistrationStatus.DRAFT || from == RegistrationStatus.SUPPLEMENT_REQUESTED) {
       legalNoticeService.requireOfficeRegistrationConfirmed(userId, registrationId);
     }
     int previousRevisionNo = registration.getCurrentRevisionNo();

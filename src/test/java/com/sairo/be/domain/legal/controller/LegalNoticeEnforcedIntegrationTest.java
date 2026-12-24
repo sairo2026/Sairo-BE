@@ -353,21 +353,81 @@ class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase 
     return mockMvc.perform(builder);
   }
 
+  private long insertLegacyDraft(AppUser applicant) {
+    return jdbcTemplate.queryForObject(
+        "INSERT INTO office_registration (applicant_user_id, status, entity_type,"
+            + " registration_authority, real_estate_license_number,"
+            + " business_registration_number, requested_office_name,"
+            + " requested_representative_name, requested_representative_phone,"
+            + " requested_address, applicant_registration_relation) VALUES (?, 'DRAFT',"
+            + " 'INDIVIDUAL', '서울특별시 종로구', 'L-1', '1111111111', '사이로공인중개사',"
+            + " '홍대표', '02-123-4567', '서울 종로구 1', 'REPRESENTATIVE') RETURNING id",
+        Long.class,
+        applicant.getId());
+  }
+
+  private void forceSupplement(long registrationId) {
+    jdbcTemplate.update(
+        "UPDATE office_registration SET status = 'SUPPLEMENT_REQUESTED', reviewed_at = now(),"
+            + " supplement_reason = '서류 보완', supplement_due_at = now() + interval '3 days'"
+            + " WHERE id = ?",
+        registrationId);
+  }
+
+  private String statusOfRegistration(long registrationId) {
+    return jdbcTemplate.queryForObject(
+        "SELECT status FROM office_registration WHERE id = ?", String.class, registrationId);
+  }
+
+  @Test
+  void 확인_없이_접수된_신청은_보완_요청_뒤_재제출해도_심사로_돌아가지_않는다() throws Exception {
+    AppUser applicant = plainUser();
+    Cookie cookie = cookieOf(applicant);
+    long id = insertLegacyDraft(applicant);
+    forceSupplement(id);
+
+    assertFieldError(submitEvidence(id, cookie), FIELD, "REQUIRED");
+
+    assertThat(statusOfRegistration(id)).isEqualTo("SUPPLEMENT_REQUESTED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM office_registration_revision WHERE registration_id = ?",
+                Long.class,
+                id))
+        .isZero();
+    assertThat(confirmationCount()).isZero();
+  }
+
+  @Test
+  void 확인이_연결된_신청은_보완_요청_뒤_재제출이_성공한다() throws Exception {
+    AppUser applicant = plainUser();
+    Cookie cookie = cookieOf(applicant);
+    post(
+            "/api/office-registrations",
+            withConfirmation(
+                registrationBody(), confirmationJson(LegalNoticeRoute.OFFICE_REGISTER)),
+            cookie)
+        .andExpect(status().isCreated());
+    long id =
+        jdbcTemplate.queryForObject(
+            "SELECT max(id) FROM office_registration WHERE applicant_user_id = ?",
+            Long.class,
+            applicant.getId());
+    submitEvidence(id, cookie).andExpect(status().isOk());
+    forceSupplement(id);
+
+    submitEvidence(id, cookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("PENDING_REVIEW"));
+
+    assertThat(statusOfRegistration(id)).isEqualTo("PENDING_REVIEW");
+  }
+
   @Test
   void 확인_없이_만든_기존_초안은_증빙을_제출해도_심사로_넘어가지_않고_새로_신청해_확인하면_제출된다() throws Exception {
     AppUser applicant = plainUser();
     Cookie cookie = cookieOf(applicant);
-    long legacyDraft =
-        jdbcTemplate.queryForObject(
-            "INSERT INTO office_registration (applicant_user_id, status, entity_type,"
-                + " registration_authority, real_estate_license_number,"
-                + " business_registration_number, requested_office_name,"
-                + " requested_representative_name, requested_representative_phone,"
-                + " requested_address, applicant_registration_relation) VALUES (?, 'DRAFT',"
-                + " 'INDIVIDUAL', '서울특별시 종로구', 'L-1', '1111111111', '사이로공인중개사',"
-                + " '홍대표', '02-123-4567', '서울 종로구 1', 'REPRESENTATIVE') RETURNING id",
-            Long.class,
-            applicant.getId());
+    long legacyDraft = insertLegacyDraft(applicant);
 
     assertFieldError(submitEvidence(legacyDraft, cookie), FIELD, "REQUIRED");
     assertThat(

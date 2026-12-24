@@ -62,7 +62,8 @@ public class EvidenceSubmissionService {
     if (!registration.acceptsEvidence()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    if (registration.getStatus() == RegistrationStatus.DRAFT) {
+    if (registration.getStatus() == RegistrationStatus.DRAFT
+        || registration.getStatus() == RegistrationStatus.SUPPLEMENT_REQUESTED) {
       legalNoticeService.requireOfficeRegistrationConfirmed(userId, registrationId);
     }
 
