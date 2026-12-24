@@ -33,6 +33,14 @@ public interface ImportRowResultRepository extends JpaRepository<ImportRowResult
   List<Integer> findRowNumbersByResult(
       @Param("batchId") Long batchId, @Param("result") ImportRowOutcome result);
 
+  @Query(
+      "select r.sourceRowNumber from ImportRowResult r"
+          + " where r.batchId = :batchId and r.result = :result and r.updatedAt >= :since")
+  List<Integer> findRowNumbersByResultSince(
+      @Param("batchId") Long batchId,
+      @Param("result") ImportRowOutcome result,
+      @Param("since") java.time.Instant since);
+
   @Query("select r.sourceRowNumber from ImportRowResult r where r.batchId = :batchId")
   List<Integer> findRecordedRowNumbers(@Param("batchId") Long batchId);
 

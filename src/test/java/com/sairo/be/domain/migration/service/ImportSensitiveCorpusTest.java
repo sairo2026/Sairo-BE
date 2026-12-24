@@ -57,6 +57,11 @@ class ImportSensitiveCorpusTest {
           new Case("비고", "공동현관: 2580#", true),
           new Case("키박스", "2580#", true),
           new Case("키박스 위치", "현관 옆 화분", false),
+          new Case("키박스 위치", "현관 옆 화분 (2580#)", true),
+          new Case("키박스 위치", "101동 1502호 앞", false),
+          new Case("키박스 위치", "2026-12-24 설치", false),
+          new Case("현관 비밀번호 변경일(YYYY-MM-DD)", "2026-12-24 14:30", false),
+          new Case("현관 비밀번호 변경일", "2026-12-24T14:30:05", false),
           new Case("월세 계좌", "110123450000", true),
           new Case("공동현관", "2580#", true),
           new Case("공동현관", "1층 우편함 옆", false),
@@ -102,6 +107,10 @@ class ImportSensitiveCorpusTest {
         .isTrue();
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("customerSourceId", "110-123-456789"))
         .isTrue();
+    assertThat(ImportSensitiveColumns.looksLikeSecretFor("customerSourceId", "4111111111111111"))
+        .isTrue();
+    assertThat(ImportSensitiveColumns.looksLikeSecretFor("customerSourceId", "1234567890123456"))
+        .isFalse();
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("customerSourceId", "900101-1234567"))
         .isTrue();
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "A-1024")).isFalse();

@@ -59,6 +59,7 @@ public class ImportPreservationService {
     data = data.withSensitiveColumnsExcluded();
     ParsedSheet sheet = data.sheet();
     BitSet succeeded = new BitSet();
+    BitSet verified = new BitSet();
     long succeededCount = 0;
     long failedCount = 0;
     long skippedCount = 0;
@@ -66,6 +67,16 @@ public class ImportPreservationService {
       for (Integer number :
           rowResultRepository.findRowNumbersByResult(batchId, ImportRowOutcome.SUCCEEDED)) {
         succeeded.set(number);
+      }
+      boolean legacyBatch = batch.getCreatedAt().isBefore(preservationCutover);
+      if (legacyBatch) {
+        for (Integer number :
+            rowResultRepository.findRowNumbersByResultSince(
+                batchId, ImportRowOutcome.SUCCEEDED, preservationCutover)) {
+          verified.set(number);
+        }
+      } else {
+        verified.or(succeeded);
       }
       succeededCount = succeeded.cardinality();
       failedCount = rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED);
@@ -110,6 +121,9 @@ public class ImportPreservationService {
         if ("EXCLUDED".equals(disposition)
             || "NOT_PRESERVED".equals(disposition)
             || !succeeded.get(row.rowNumber())) {
+          continue;
+        }
+        if ("EXTRA_INFO".equals(disposition) && !verified.get(row.rowNumber())) {
           continue;
         }
         Map<String, String> rowCorrections = corrections.getOrDefault(row.rowNumber(), Map.of());

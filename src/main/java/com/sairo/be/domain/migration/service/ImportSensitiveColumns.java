@@ -33,7 +33,7 @@ public final class ImportSensitiveColumns {
       Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태|확인일|변경일|일자|날짜|일시)\\s*$");
   private static final Pattern STATUS_VALUE =
       Pattern.compile(
-          "^(?:[가-힣\\s]{1,8}|[yYnNoOxX01]|yes|no|ok|-|\\d{4}[-./]\\d{1,2}[-./]\\d{1,2})$",
+          "^(?:[가-힣\\s]{1,8}|[yYnNoOxX01]|yes|no|ok|-|\\d{4}[-./]\\d{1,2}[-./]\\d{1,2}(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)?)$",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern BUSINESS_NUMBER = Pattern.compile("\\d{3}-\\d{2}-\\d{5}");
   private static final Pattern WHOLE_NUMBER_VALUE = Pattern.compile("^[0-9,.\\s~～원]+$");
@@ -48,6 +48,9 @@ public final class ImportSensitiveColumns {
       Pattern.compile("^\\d{4}-\\d{2}-\\d{2}(?:-\\d{1,6})?$");
   private static final Pattern TRAILING_NOTE = Pattern.compile("\\s*[(（][^)）]*[)）]\\s*$");
   private static final Pattern NOT_CODE_HEADER = Pattern.compile("(?:위치|장소|설치|설명|안내|방법)\\s*$");
+  private static final Pattern POSITION_CODE =
+      Pattern.compile("(?<![0-9A-Za-z\\-./:])[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)");
+  private static final Pattern CARD_DIGITS = Pattern.compile("^\\d{13,19}$");
   private static final Pattern LONG_DIGIT_RUN = Pattern.compile("\\d{10,}");
   private static final Pattern PURE_GROUPS = Pattern.compile("^\\d[\\d.\\s-]*\\d$");
   private static final Pattern SEPARATOR = Pattern.compile("[.\\s]");
@@ -132,12 +135,30 @@ public final class ImportSensitiveColumns {
   }
 
   private static boolean secretContextHoldsCode(String column, String value) {
-    return column != null
-        && value != null
-        && SECRET_CONTEXT_HEADER.matcher(column).find()
-        && !NOT_CODE_HEADER.matcher(core(column)).find()
-        && CODE_RUN.matcher(value).find()
-        && !STATUS_VALUE.matcher(value.strip()).matches();
+    if (column == null || value == null || !SECRET_CONTEXT_HEADER.matcher(column).find()) {
+      return false;
+    }
+    if (NOT_CODE_HEADER.matcher(core(column)).find()) {
+      return POSITION_CODE.matcher(value).find();
+    }
+    return CODE_RUN.matcher(value).find() && !STATUS_VALUE.matcher(value.strip()).matches();
+  }
+
+  private static boolean passesLuhn(String digits) {
+    int sum = 0;
+    boolean doubled = false;
+    for (int index = digits.length() - 1; index >= 0; index--) {
+      int digit = digits.charAt(index) - '0';
+      if (doubled) {
+        digit *= 2;
+        if (digit > 9) {
+          digit -= 9;
+        }
+      }
+      sum += digit;
+      doubled = !doubled;
+    }
+    return sum % 10 == 0;
   }
 
   public static boolean blocksExtra(String column, String value) {
@@ -161,6 +182,12 @@ public final class ImportSensitiveColumns {
     }
     if (value != null && DATE_BASED_ID.matcher(value.strip()).matches()) {
       return false;
+    }
+    if (value != null
+        && !ImportTargetFields.MAINTENANCE_FEE_AMOUNT.equals(field)
+        && CARD_DIGITS.matcher(value.strip()).matches()
+        && passesLuhn(value.strip())) {
+      return true;
     }
     boolean separated = value != null && (value.indexOf('-') >= 0 || value.matches(".*\\s.*"));
     return separated

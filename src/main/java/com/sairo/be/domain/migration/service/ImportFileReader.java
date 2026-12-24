@@ -53,6 +53,10 @@ public class ImportFileReader {
     return load(batch, latestMapping(batch));
   }
 
+  public ImportLoadedData loadWithCompletedMapping(ImportBatch batch) {
+    return loadForPreview(batch, latestMapping(batch));
+  }
+
   public ImportMappingVersion latestMapping(ImportBatch batch) {
     return mappingVersionRepository
         .findFirstByImportBatchIdOrderByVersionNoDesc(batch.getId())
