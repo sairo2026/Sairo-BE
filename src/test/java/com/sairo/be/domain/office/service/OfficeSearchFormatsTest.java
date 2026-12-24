@@ -36,6 +36,31 @@ class OfficeSearchFormatsTest {
   }
 
   @Test
+  void 도로명과_건물번호와_상세_주소는_지역에_들어가지_않는다() {
+    assertThat(OfficeSearchFormats.regionLabel("서울특별시 강남구 테헤란로 123 삼성빌딩 4층"))
+        .isEqualTo("서울특별시 강남구");
+    assertThat(OfficeSearchFormats.regionLabel("서울특별시 중구청로 1")).isEqualTo("서울특별시");
+    assertThat(OfficeSearchFormats.regionLabel("경기도 성남시장로 5")).isEqualTo("경기도");
+    assertThat(OfficeSearchFormats.regionLabel("경기도 성남시 분당구 수내구 1")).isEqualTo("경기도 성남시 분당구");
+    assertThat(OfficeSearchFormats.regionLabel("서울특별시 강남구 역삼동 123-45")).isEqualTo("서울특별시 강남구");
+  }
+
+  @Test
+  void 알려진_시도로_시작하지_않거나_시도_토큰이_붙어_있으면_지역이_없다() {
+    assertThat(OfficeSearchFormats.regionLabel("대한민국 서울특별시 강남구")).isEmpty();
+    assertThat(OfficeSearchFormats.regionLabel("서울특별시강남구 테헤란로 1")).isEmpty();
+    assertThat(OfficeSearchFormats.regionLabel("테헤란로시 강남구 1")).isEmpty();
+  }
+
+  @Test
+  void 지역_SQL_정규식은_자바와_같은_규칙의_문자열이다() {
+    assertThat(OfficeSearchFormats.regionSqlPattern())
+        .startsWith("^((?:서울특별시|")
+        .contains("{0,2})")
+        .doesNotContain("테헤란로");
+  }
+
+  @Test
   void 주소의_공백과_제어문자는_정리한_뒤_지역을_뽑는다() {
     assertThat(OfficeSearchFormats.regionLabel("  서울특별시\t강남구\n테헤란로 1 ")).isEqualTo("서울특별시 강남구");
   }

@@ -14,5 +14,8 @@ public final class OfficeRateLimits {
   public static final RateLimitRule LOOKUP_USER =
       RateLimitRule.of("office-lookup-user", 10, Duration.ofMinutes(10));
 
+  public static final RateLimitRule REGISTRATION_DUPLICATE_USER =
+      RateLimitRule.of("office-registration-duplicate-user", 10, Duration.ofMinutes(10));
+
   private OfficeRateLimits() {}
 }

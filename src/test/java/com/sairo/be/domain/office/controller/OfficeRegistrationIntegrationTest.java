@@ -284,6 +284,49 @@ class OfficeRegistrationIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 신청_작성이_기존_번호_중복을_알리는_시도는_사용자당_10분에_10회까지이고_11번째는_429다() throws Exception {
+    var staff = testData().approvedStaff(OfficeMembershipRole.OWNER);
+    String body =
+        createBody(staff.office().getRealEstateLicenseNumber(), "5555555555", "INDIVIDUAL");
+    for (int i = 0; i < 10; i++) {
+      assertError(
+          mockMvc.perform(jsonPost("/api/office-registrations", body, session)),
+          ErrorCode.OFFICE_ALREADY_EXISTS);
+    }
+
+    assertError(
+            mockMvc.perform(jsonPost("/api/office-registrations", body, session)),
+            ErrorCode.RATE_LIMITED)
+        .andExpect(jsonPath("$.retryAfterSeconds").isNumber());
+  }
+
+  @Test
+  void 신청_작성이_심사_중인_사업자번호_중복을_알리는_시도도_같은_한도로_막는다() throws Exception {
+    createRegistration(session, "G-1", "7777777777");
+    AppUser other = saveEmailUser("other-limit@example.com", "010-3333-5555");
+    assertThat(other.getId()).isNotNull();
+    Cookie otherSession = login("other-limit@example.com", PASSWORD);
+    for (int i = 0; i < 10; i++) {
+      assertError(
+          mockMvc.perform(createRequest(otherSession, "G-2", "7777777777")),
+          ErrorCode.PENDING_REGISTRATION_EXISTS);
+    }
+
+    assertError(
+        mockMvc.perform(createRequest(otherSession, "G-2", "7777777777")), ErrorCode.RATE_LIMITED);
+  }
+
+  @Test
+  void 본인의_진행_중_신청_때문에_거절되는_시도는_호출_한도에_세지_않는다() throws Exception {
+    createRegistration(session, "H-1", "8888888888");
+    for (int i = 0; i < 12; i++) {
+      assertError(
+          mockMvc.perform(createRequest(session, "H-2", "9999999999")),
+          ErrorCode.PENDING_REGISTRATION_EXISTS);
+    }
+  }
+
+  @Test
   void 증빙_제출은_필수_세_종류가_있으면_심사_중으로_전이하고_제출_버전과_이력을_만든다() throws Exception {
     long id = createRegistration(session, "F-1", "6666666666");
     submit(id, session, REQUIRED)

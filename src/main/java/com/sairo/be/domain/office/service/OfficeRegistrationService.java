@@ -90,13 +90,17 @@ public class OfficeRegistrationService {
     if (officeRepository
         .findByRegistrationAuthorityAndRealEstateLicenseNumber(authority, license)
         .isPresent()) {
+      hitDuplicateDisclosure(userId);
       throw new BusinessException(ErrorCode.OFFICE_ALREADY_EXISTS);
     }
     if (registrationRepository.existsByApplicantUserIdAndStatusIn(
             userId, RegistrationStatus.IN_PROGRESS)
-        || registrationRepository.existsByBusinessRegistrationNumberAndStatusIn(
-            businessNumber, RegistrationStatus.IN_PROGRESS)
         || membershipRepository.existsByUserIdAndStatusIn(userId, OPEN_MEMBERSHIP)) {
+      throw new BusinessException(ErrorCode.PENDING_REGISTRATION_EXISTS);
+    }
+    if (registrationRepository.existsByBusinessRegistrationNumberAndStatusIn(
+        businessNumber, RegistrationStatus.IN_PROGRESS)) {
+      hitDuplicateDisclosure(userId);
       throw new BusinessException(ErrorCode.PENDING_REGISTRATION_EXISTS);
     }
 
@@ -122,11 +126,16 @@ public class OfficeRegistrationService {
         null,
         null,
         clock.instant());
-    String warning =
-        officeRepository.existsByBusinessRegistrationNumber(businessNumber)
-            ? "DUPLICATE_BUSINESS_NUMBER"
-            : null;
+    String warning = null;
+    if (officeRepository.existsByBusinessRegistrationNumber(businessNumber)) {
+      hitDuplicateDisclosure(userId);
+      warning = "DUPLICATE_BUSINESS_NUMBER";
+    }
     return OfficeRegistrationMapper.toCreateResponse(registration, warning);
+  }
+
+  private void hitDuplicateDisclosure(Long userId) {
+    rateLimiter.hit(OfficeRateLimits.REGISTRATION_DUPLICATE_USER, String.valueOf(userId));
   }
 
   @Transactional(readOnly = true)

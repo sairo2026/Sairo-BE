@@ -6,8 +6,6 @@ SELECT EXISTS (
     SELECT count(*)
     FROM (VALUES
         ('ix_office_search_name_trgm', 'gin', 'lower((name)::text)', NULL::text),
-        ('ix_office_search_address_trgm', 'gin', 'lower((address)::text)', NULL),
-        ('ix_office_search_authority_trgm', 'gin', 'lower((registration_authority)::text)', NULL),
         ('ix_office_search_business_number', 'btree', NULL, 'business_registration_number'),
         ('ix_office_search_license_number', 'btree', NULL, 'real_estate_license_number')
     ) AS expected(name, method, expression, key_column)
@@ -28,4 +26,4 @@ SELECT EXISTS (
               AND (SELECT op.opcnamespace::regnamespace::text || '.' || op.opcname
                    FROM pg_catalog.pg_opclass op WHERE op.oid = i.indclass[0]) = 'public.gin_trgm_ops')
       )
-) = 5;
+) = 3;

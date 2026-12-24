@@ -5,6 +5,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
+import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.RequestRateLimiter;
@@ -24,6 +25,8 @@ public class OfficeSearchService {
 
   public static final int MAX_RESULTS = 10;
 
+  private static final int LICENSE_MAX_LENGTH = 30;
+
   private static final String COLUMNS =
       "SELECT o.id, o.name, o.entity_type, o.registration_authority,"
           + " o.real_estate_license_number, o.address";
@@ -32,8 +35,9 @@ public class OfficeSearchService {
           + " r.resulting_office_id = o.id AND r.status = 'APPROVED') AND o.closed_at IS NULL";
   private static final String NAME_MATCH = " AND lower(o.name) LIKE ? ESCAPE '\\'";
   private static final String REGION_MATCH =
-      " AND (lower(o.registration_authority) LIKE ? ESCAPE '\\' OR lower(o.address) LIKE ? ESCAPE"
-          + " '\\')";
+      " AND (lower(o.registration_authority) LIKE ? ESCAPE '\\'"
+          + " OR lower(substring(regexp_replace(btrim(o.address), '\\s+', ' ', 'g') from ?))"
+          + " LIKE ? ESCAPE '\\')";
   private static final String NAME_ORDER =
       " ORDER BY (lower(o.name) LIKE ? ESCAPE '\\') DESC, o.name, o.id";
 
@@ -57,15 +61,14 @@ public class OfficeSearchService {
       Integer page,
       Integer size) {
     PageQuery pageQuery = pageOf(page, size);
-    String businessNumber =
-        limited("businessRegistrationNumber", businessRegistrationNumber).replace("-", "");
-    String license = limited("licenseNumber", licenseNumber);
+    String businessNumber = businessNumberOf(businessRegistrationNumber);
+    String license = licenseNumberOf(licenseNumber);
+    String regionKeyword = limited("region", region);
     if (!businessNumber.isEmpty() || !license.isEmpty()) {
       rateLimiter.hit(OfficeRateLimits.NUMBER_SEARCH_USER, String.valueOf(userId));
-      return searchByNumber(businessNumber, license, pageQuery);
+      return searchByNumber(businessNumber, license, regionKeyword, pageQuery);
     }
     String keyword = limited("name", name);
-    String regionKeyword = limited("region", region);
     requireKeyword("name", keyword);
     rateLimiter.hit(OfficeRateLimits.SEARCH_USER, String.valueOf(userId));
     return searchByName(keyword, regionKeyword, pageQuery);
@@ -92,8 +95,8 @@ public class OfficeSearchService {
   }
 
   private PageResponse<OfficeSearchItemResponse> searchByNumber(
-      String businessNumber, String license, PageQuery pageQuery) {
-    StringBuilder where = new StringBuilder(VERIFIED);
+      String businessNumber, String license, String regionKeyword, PageQuery pageQuery) {
+    StringBuilder where = new StringBuilder();
     List<Object> params = new ArrayList<>();
     if (!businessNumber.isEmpty()) {
       where.append(" AND o.business_registration_number = ?");
@@ -103,21 +106,25 @@ public class OfficeSearchService {
       where.append(" AND o.real_estate_license_number = ?");
       params.add(license);
     }
-    List<OfficeSearchItemResponse> items =
-        jdbcClient
-            .sql(COLUMNS + where + " ORDER BY o.id LIMIT 1")
-            .params(params)
-            .query((rs, i) -> toItem(rs))
-            .list();
-    return PageResponse.of(items, 0, pageQuery.size(), items.size());
+    appendRegion(where, params, regionKeyword);
+    return page(where.toString(), params, " ORDER BY o.name, o.id", List.of(), pageQuery);
   }
 
   private PageResponse<OfficeSearchItemResponse> searchByName(
       String keyword, String regionKeyword, PageQuery pageQuery) {
     List<Object> params = new ArrayList<>();
     String where = nameConditions(keyword, regionKeyword, params);
+    return page(where, params, NAME_ORDER, List.of(prefixPattern(keyword)), pageQuery);
+  }
+
+  private PageResponse<OfficeSearchItemResponse> page(
+      String where,
+      List<Object> params,
+      String order,
+      List<Object> orderParams,
+      PageQuery pageQuery) {
     List<Object> pageParams = new ArrayList<>(params);
-    pageParams.add(prefixPattern(keyword));
+    pageParams.addAll(orderParams);
     pageParams.add(pageQuery.size());
     pageParams.add((long) pageQuery.page() * pageQuery.size());
     List<Row> rows =
@@ -127,7 +134,7 @@ public class OfficeSearchService {
                     + ", count(*) OVER () AS total"
                     + VERIFIED
                     + where
-                    + NAME_ORDER
+                    + order
                     + " LIMIT ? OFFSET ?")
             .params(pageParams)
             .query((rs, i) -> new Row(toItem(rs), rs.getLong("total")))
@@ -152,13 +159,35 @@ public class OfficeSearchService {
   private static String nameConditions(String keyword, String regionKeyword, List<Object> params) {
     StringBuilder where = new StringBuilder(NAME_MATCH);
     params.add(containsPattern(keyword));
-    if (!regionKeyword.isEmpty()) {
-      where.append(REGION_MATCH);
-      String like = containsPattern(regionKeyword);
-      params.add(like);
-      params.add(like);
-    }
+    appendRegion(where, params, regionKeyword);
     return where.toString();
+  }
+
+  private static void appendRegion(StringBuilder where, List<Object> params, String regionKeyword) {
+    if (regionKeyword.isEmpty()) {
+      return;
+    }
+    where.append(REGION_MATCH);
+    String like = containsPattern(regionKeyword);
+    params.add(like);
+    params.add(OfficeSearchFormats.regionSqlPattern());
+    params.add(like);
+  }
+
+  private static String businessNumberOf(String raw) {
+    String normalized = limited("businessRegistrationNumber", raw);
+    if (normalized.isEmpty()) {
+      return "";
+    }
+    return OfficeInputRules.businessNumber("businessRegistrationNumber", normalized);
+  }
+
+  private static String licenseNumberOf(String raw) {
+    String normalized = limited("licenseNumber", raw);
+    if (normalized.isEmpty()) {
+      return "";
+    }
+    return InputRules.requireText("licenseNumber", normalized, 1, LICENSE_MAX_LENGTH);
   }
 
   private static OfficeSearchItemResponse toItem(ResultSet rs) throws SQLException {

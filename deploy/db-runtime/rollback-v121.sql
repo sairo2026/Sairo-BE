@@ -2,8 +2,6 @@
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 DROP INDEX IF EXISTS public.ix_office_search_name_trgm;
-DROP INDEX IF EXISTS public.ix_office_search_address_trgm;
-DROP INDEX IF EXISTS public.ix_office_search_authority_trgm;
 DROP INDEX IF EXISTS public.ix_office_search_business_number;
 DROP INDEX IF EXISTS public.ix_office_search_license_number;
 COMMIT;

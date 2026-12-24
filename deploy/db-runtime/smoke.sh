@@ -319,7 +319,7 @@ v121_installed=$(migrator -c "
 if [[ "$v121_installed" == 1 ]]; then
     v121_sql="$workdir/../../src/main/resources/db/migration/V121__index_office_search.sql"
     [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
-    migrator -c 'DROP INDEX public.ix_office_search_name_trgm, public.ix_office_search_address_trgm, public.ix_office_search_authority_trgm, public.ix_office_search_business_number, public.ix_office_search_license_number'
+    migrator -c 'DROP INDEX public.ix_office_search_name_trgm, public.ix_office_search_business_number, public.ix_office_search_license_number'
     [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
     if { echo 'BEGIN;'; cat "$v121_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
         echo "V121 오류가 포함된 마이그레이션이 성공했습니다" >&2
@@ -327,8 +327,7 @@ if [[ "$v121_installed" == 1 ]]; then
     fi
     [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
     [[ $(migrator -c "SELECT count(*) FROM pg_class WHERE relname IN (
-        'ix_office_search_name_trgm', 'ix_office_search_address_trgm',
-        'ix_office_search_authority_trgm', 'ix_office_search_business_number',
+        'ix_office_search_name_trgm', 'ix_office_search_business_number',
         'ix_office_search_license_number')") == 0 ]]
 fi
 v118_installed=$(migrator -c "
@@ -910,14 +909,13 @@ if [[ "$v121_installed" == 1 ]]; then
     migrator < "$workdir/rollback-v121.sql"
     [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
     [[ $(migrator -c "SELECT count(*) = 0 FROM pg_catalog.pg_class WHERE relname IN (
-        'ix_office_search_name_trgm', 'ix_office_search_address_trgm',
-        'ix_office_search_authority_trgm', 'ix_office_search_business_number',
+        'ix_office_search_name_trgm', 'ix_office_search_business_number',
         'ix_office_search_license_number')") == t ]]
     { echo 'BEGIN;'; echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
       cat "$v121_sql"; echo 'COMMIT;'; } | migrator
     migrator < "$workdir/build-v121.sql"
     [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
-    echo "ROLLBACK_PASS V121 되돌리기 SQL이 사무소 검색 색인 5개를 지운 뒤 다시 적용됩니다"
+    echo "ROLLBACK_PASS V121 되돌리기 SQL이 사무소 검색 색인 3개를 지운 뒤 다시 적용됩니다"
     echo "ROLLBACK_PASS V121 실패 원복, 무효 색인 정리, 정의가 다른 유효 색인 거부 및 동시 색인 재구성이 통과했습니다"
 fi
 

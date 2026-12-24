@@ -68,6 +68,21 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
     return office;
   }
 
+  private Office verifiedWith(
+      String name, String authority, String address, String license, String businessNumber) {
+    Office office =
+        officeRepository.saveAndFlush(
+            OfficeBuilder.anOffice()
+                .name(name)
+                .registrationAuthority(authority)
+                .address(address)
+                .licenseNumber(license)
+                .businessNumber(businessNumber)
+                .build());
+    approve(office);
+    return office;
+  }
+
   private Office verified(String name) {
     return verified(name, GANGNAM, GANGNAM + " 테헤란로 1");
   }
@@ -100,6 +115,12 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
 
   private ResultActions searchByParam(String param, String value) throws Exception {
     return mockMvc.perform(get("/api/offices/search").param(param, value).cookie(cookie));
+  }
+
+  private ResultActions searchByParamWithRegion(String param, String value, String region)
+      throws Exception {
+    return mockMvc.perform(
+        get("/api/offices/search").param(param, value).param("region", region).cookie(cookie));
   }
 
   private ResultActions suggest(String q, String region) throws Exception {
@@ -155,9 +176,129 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
 
     search("믿음", "강남").andExpect(jsonPath("$.totalElements").value(1));
     search("믿음", "분당").andExpect(jsonPath("$.totalElements").value(1));
+    search("믿음", "정자동").andExpect(jsonPath("$.totalElements").value(0));
     search("믿음", "성남").andExpect(jsonPath("$.totalElements").value(1));
     search("믿음", "서초").andExpect(jsonPath("$.totalElements").value(0));
     search("믿음", null).andExpect(jsonPath("$.totalElements").value(2));
+  }
+
+  @Test
+  void 지역은_도로명과_건물번호와_상세_주소에는_맞추지_않는다() throws Exception {
+    Office office = verified("믿음공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 123 삼성빌딩 4층 402호");
+
+    for (String detail : new String[] {"테헤란로", "123", "삼성빌딩", "4층", "402호"}) {
+      search("믿음", detail).andExpect(jsonPath("$.totalElements").value(0));
+      suggest("믿음", detail).andExpect(jsonPath("$.length()").value(0));
+      searchByParamWithRegion("licenseNumber", office.getRealEstateLicenseNumber(), detail)
+          .andExpect(jsonPath("$.totalElements").value(0));
+    }
+    String body =
+        search("믿음", "강남")
+            .andExpect(jsonPath("$.totalElements").value(1))
+            .andExpect(jsonPath("$.items[0].regionLabel").value(GANGNAM))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    suggest("믿음", "강남").andExpect(jsonPath("$.length()").value(1));
+    assertThat(body).doesNotContain("테헤란로").doesNotContain("삼성빌딩").doesNotContain("402호");
+  }
+
+  @Test
+  void 같은_사업자번호의_지점은_목록으로_모두_나오고_지역으로_좁힌다() throws Exception {
+    Office gangnam =
+        verifiedWith("믿음공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 1", "11680-2020-00111", "1234567890");
+    Office seocho =
+        verifiedWith(
+            "믿음공인중개사사무소 서초점", SEOCHO, SEOCHO + " 서초대로 2", "11650-2020-00222", "1234567890");
+
+    searchByParam("businessRegistrationNumber", "123-45-67890")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(2))
+        .andExpect(jsonPath("$.items.length()").value(2))
+        .andExpect(
+            jsonPath("$.items[*].officeId")
+                .value(containsInAnyOrder(gangnam.getId().intValue(), seocho.getId().intValue())))
+        .andExpect(jsonPath("$.items[*].regionLabel").value(containsInAnyOrder(GANGNAM, SEOCHO)))
+        .andExpect(
+            jsonPath("$.items[*].licenseNumberMasked")
+                .value(containsInAnyOrder("*****-****-*0111", "*****-****-*0222")));
+    searchByParamWithRegion("businessRegistrationNumber", "1234567890", "서초")
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(seocho.getId()));
+    searchByParamWithRegion("businessRegistrationNumber", "1234567890", "성남")
+        .andExpect(jsonPath("$.totalElements").value(0));
+  }
+
+  @Test
+  void 다른_등록관청의_같은_개설등록번호는_목록으로_모두_나오고_등록관청으로_좁힌다() throws Exception {
+    Office gangnam =
+        verifiedWith("믿음공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 1", "2020-00123", "2222222222");
+    Office seocho =
+        verifiedWith("한빛공인중개사사무소", SEOCHO, SEOCHO + " 서초대로 2", "2020-00123", "3333333333");
+
+    searchByParam("licenseNumber", "2020-00123")
+        .andExpect(jsonPath("$.totalElements").value(2))
+        .andExpect(
+            jsonPath("$.items[*].officeId")
+                .value(containsInAnyOrder(gangnam.getId().intValue(), seocho.getId().intValue())))
+        .andExpect(jsonPath("$.items[*].regionLabel").value(containsInAnyOrder(GANGNAM, SEOCHO)));
+    searchByParamWithRegion("licenseNumber", "2020-00123", "서초구")
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(seocho.getId()));
+  }
+
+  @Test
+  void 번호_정확_검색도_페이지_크기_10건으로_나눈다() throws Exception {
+    for (int i = 0; i < 12; i++) {
+      verifiedWith(
+          String.format("믿음지점%02d", i),
+          GANGNAM,
+          GANGNAM + " 테헤란로 " + i,
+          String.format("11680-2020-%05d", 500 + i),
+          "4444444444");
+    }
+
+    searchByParam("businessRegistrationNumber", "4444444444")
+        .andExpect(jsonPath("$.totalElements").value(12))
+        .andExpect(jsonPath("$.items.length()").value(10));
+    mockMvc
+        .perform(
+            get("/api/offices/search")
+                .param("businessRegistrationNumber", "4444444444")
+                .param("page", "1")
+                .cookie(cookie))
+        .andExpect(jsonPath("$.items.length()").value(2));
+  }
+
+  @Test
+  void 사업자등록번호는_숫자_열_자리가_아니면_조회_전에_400이다() throws Exception {
+    for (String bad :
+        new String[] {"12345", "abcdefghij", "123-45-6789", "12345678901", "1234 5678 90"}) {
+      assertFieldError(
+          searchByParam("businessRegistrationNumber", bad),
+          "businessRegistrationNumber",
+          "INVALID_FORMAT");
+    }
+    for (int i = 0; i < 12; i++) {
+      assertFieldError(
+          searchByParam("businessRegistrationNumber", "12345"),
+          "businessRegistrationNumber",
+          "INVALID_FORMAT");
+    }
+    searchByParam("businessRegistrationNumber", "1234567890").andExpect(status().isOk());
+  }
+
+  @Test
+  void 개설등록번호는_길이와_HTML을_검증하고_잘못된_입력은_호출_한도에_세지_않는다() throws Exception {
+    assertFieldError(searchByParam("licenseNumber", "1".repeat(31)), "licenseNumber", "TOO_LONG");
+    assertFieldError(searchByParam("licenseNumber", "1".repeat(51)), "licenseNumber", "TOO_LONG");
+    assertFieldError(
+        searchByParam("licenseNumber", "<b>1</b>"), "licenseNumber", "HTML_NOT_ALLOWED");
+    for (int i = 0; i < 12; i++) {
+      assertFieldError(
+          searchByParam("licenseNumber", "<b>1</b>"), "licenseNumber", "HTML_NOT_ALLOWED");
+    }
+    searchByParam("licenseNumber", "2020-1").andExpect(status().isOk());
   }
 
   @Test
@@ -236,7 +377,7 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 개설등록번호_정확_검색은_일치하는_한_건만_주고_없으면_빈_목록이다() throws Exception {
+  void 개설등록번호_정확_검색은_일치하는_사무소만_주고_없으면_빈_목록이다() throws Exception {
     Office office = verified("믿음공인중개사사무소");
     verified("다른공인중개사사무소");
 
@@ -264,7 +405,7 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 사업자등록번호_정확_검색도_한_건만_주고_번호와_연락처는_숨긴다() throws Exception {
+  void 사업자등록번호_정확_검색도_일치하는_사무소만_주고_번호와_연락처는_숨긴다() throws Exception {
     Office office = verified("믿음공인중개사사무소");
     String hyphenated =
         office.getBusinessRegistrationNumber().replaceFirst("(\\d{3})(\\d{2})(\\d{5})", "$1-$2-$3");
