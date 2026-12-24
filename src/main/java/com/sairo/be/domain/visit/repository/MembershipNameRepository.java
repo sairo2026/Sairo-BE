@@ -1,5 +1,6 @@
 package com.sairo.be.domain.visit.repository;
 
+import com.sairo.be.global.support.ContactMasking;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.util.Collection;
 import java.util.HashMap;
@@ -18,7 +19,15 @@ public class MembershipNameRepository {
     this.jdbcClient = jdbcClient;
   }
 
+  public Map<Long, String> maskedDisplayNames(Collection<Long> membershipIds) {
+    return loadNames(membershipIds, true);
+  }
+
   public Map<Long, String> displayNames(Collection<Long> membershipIds) {
+    return loadNames(membershipIds, false);
+  }
+
+  private Map<Long, String> loadNames(Collection<Long> membershipIds, boolean maskActive) {
     Map<Long, String> names = new HashMap<>();
     if (membershipIds.isEmpty()) {
       return names;
@@ -33,10 +42,12 @@ public class MembershipNameRepository {
             (rs, rowNum) -> {
               int alias = rs.getInt("withdrawn_alias_no");
               Integer aliasNo = rs.wasNull() ? null : alias;
+              boolean withdrawn = rs.getBoolean("withdrawn");
+              String display =
+                  WithdrawnMemberDisplay.name(withdrawn, rs.getString("name"), aliasNo);
               names.put(
                   rs.getLong("id"),
-                  WithdrawnMemberDisplay.name(
-                      rs.getBoolean("withdrawn"), rs.getString("name"), aliasNo));
+                  maskActive && !withdrawn ? ContactMasking.personName(display) : display);
               return null;
             })
         .list();
