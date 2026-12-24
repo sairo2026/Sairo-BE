@@ -465,7 +465,7 @@ if [[ "${SAIRO_BILLING_CHARGING_STARTED}" != "true" && "${SAIRO_BILLING_CHARGING
   echo "[deploy] billingChargingStarted must be true or false" >&2
   exit 1
 fi
-LAUNCH_ENV_LINES=$(jq -er '
+LAUNCH_ENV_LINES=$(jq -er --arg routing "${TOSS_LIVE_ROUTING_ENABLED}" --arg charging "${SAIRO_BILLING_CHARGING_STARTED}" '
   def allowed($key):
     if .[$key] == null then false
     elif (.[$key] | type) == "boolean" then .[$key]
@@ -512,6 +512,15 @@ LAUNCH_ENV_LINES=$(jq -er '
   else . end |
   if allowed("publicLiveBillingEnabled") and test_office_ids("liveBillingTestOfficeIds") != ""
   then error("publicLiveBillingEnabled conflicts with liveBillingTestOfficeIds")
+  else . end |
+  if allowed("launchPaidPromotionEnabled") and $charging != "true"
+  then error("launchPaidPromotionEnabled requires billingChargingStarted")
+  else . end |
+  if allowed("launchPaidPromotionEnabled") and $routing != "true"
+  then error("launchPaidPromotionEnabled requires tossLiveRoutingEnabled")
+  else . end |
+  if allowed("publicLiveBillingEnabled") and $routing != "true"
+  then error("publicLiveBillingEnabled requires tossLiveRoutingEnabled")
   else . end |
   if allowed("privacyGuestConsentEnabled")
      and (((.guestConsentSubjectHmacSecret // "") | tostring | gsub("\\s"; "")) == "")

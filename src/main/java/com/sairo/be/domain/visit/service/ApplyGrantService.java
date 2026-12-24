@@ -27,10 +27,15 @@ import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.OfficeDirectory;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.ContactMasking;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
+import com.sairo.be.global.support.RateLimitRule;
+import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
@@ -61,6 +66,10 @@ public class ApplyGrantService {
   private static final Set<String> REVOKE_KEYS = Set.of("reason");
   private static final int REASON_MAX = 500;
   private static final int KEYWORD_MAX = 100;
+  static final RateLimitRule CREATE_USER_LIMIT =
+      RateLimitRule.of("apply-grant-create-user", 20, Duration.ofMinutes(1));
+  static final RateLimitRule CREATE_OFFICE_LIMIT =
+      RateLimitRule.of("apply-grant-create-office", 60, Duration.ofMinutes(1));
 
   private final ApprovalAccess access;
   private final ApplyGrantRepository grantRepository;
@@ -71,6 +80,7 @@ public class ApplyGrantService {
   private final VisitRequestRepository requestRepository;
   private final VisitRequestStatusService requestStatus;
   private final VisitRequestNoticeRepository noticeRepository;
+  private final RequestRateLimiter rateLimiter;
   private final Clock clock;
 
   public ApplyGrantService(
@@ -83,6 +93,7 @@ public class ApplyGrantService {
       VisitRequestRepository requestRepository,
       VisitRequestStatusService requestStatus,
       VisitRequestNoticeRepository noticeRepository,
+      RequestRateLimiter rateLimiter,
       Clock clock) {
     this.access = access;
     this.grantRepository = grantRepository;
@@ -93,6 +104,7 @@ public class ApplyGrantService {
     this.requestRepository = requestRepository;
     this.requestStatus = requestStatus;
     this.noticeRepository = noticeRepository;
+    this.rateLimiter = rateLimiter;
     this.clock = clock;
   }
 
@@ -100,6 +112,8 @@ public class ApplyGrantService {
   public ApplyGrantResponse create(
       StaffPrincipal principal, Long propertyId, Long approvalId, JsonNode body) {
     access.requireAgentOrOwner(principal);
+    rateLimiter.hit(CREATE_USER_LIMIT, String.valueOf(principal.userId()));
+    rateLimiter.hit(CREATE_OFFICE_LIMIT, String.valueOf(principal.officeId()));
     CustomerInput.requireObject(body, CREATE_KEYS);
     Long granteeOfficeId = CustomerInput.requiredLong(body, "granteeOfficeId");
     Long granteeMembershipId = CustomerInput.optionalLong(body, "granteeMembershipId");
@@ -322,7 +336,7 @@ public class ApplyGrantService {
         row.granteeMembershipId(),
         row.granteeMembershipId() == null
             ? null
-            : memberNames.getOrDefault(row.granteeMembershipId(), ""),
+            : maskedMemberName(memberNames.getOrDefault(row.granteeMembershipId(), "")),
         row.granteeMembershipId() == null ? "OFFICE" : "MEMBER",
         row.grantedByMembershipId(),
         memberNames.getOrDefault(row.grantedByMembershipId(), ""),
@@ -333,6 +347,13 @@ public class ApplyGrantService {
         row.revokeReason(),
         row.state(),
         row.openRequestCount());
+  }
+
+  private static String maskedMemberName(String displayName) {
+    if (displayName.startsWith(WithdrawnMemberDisplay.PREFIX)) {
+      return displayName;
+    }
+    return ContactMasking.personName(displayName);
   }
 
   private static Set<String> parseStates(String raw) {

@@ -14,11 +14,17 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitOutcomeTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class ApplyGrantIntegrationTest extends VisitOutcomeTestBase {
+
+  @BeforeEach
+  void resetRateLimits() {
+    jdbcTemplate.update("DELETE FROM rate_limit_counter");
+  }
 
   private record Grantee(TestData.Staff staff, Cookie cookie) {
 
@@ -151,6 +157,66 @@ class ApplyGrantIntegrationTest extends VisitOutcomeTestBase {
                 "SELECT count(*) FROM visit_property_apply_grant_event WHERE event_type ="
                     + " 'GRANTED' AND source = 'OFFICE'"))
         .isEqualTo(1);
+  }
+
+  @Test
+  void 중개사_허용_응답과_목록은_허용받은_중개사_이름을_첫_글자만_남기고_가린다() throws Exception {
+    RequestFixture owner = requestFixture();
+    Grantee grantee = grantee();
+    String fullName = grantee.staff().user().getName();
+    String masked = fullName.substring(0, 1) + "*".repeat(fullName.length() - 1);
+    assertThat(masked).isNotEqualTo(fullName);
+
+    mockMvc
+        .perform(
+            jsonPostAs(
+                grantsUrl(owner),
+                "{\"granteeOfficeId\":"
+                    + grantee.officeId()
+                    + ",\"granteeMembershipId\":"
+                    + grantee.membershipId()
+                    + "}",
+                owner.cookie()))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.scope").value("MEMBER"))
+        .andExpect(jsonPath("$.granteeMembershipId").value(grantee.membershipId()))
+        .andExpect(jsonPath("$.granteeMemberName").value(masked));
+    mockMvc
+        .perform(authedGet(grantsUrl(owner), owner.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].granteeMemberName").value(masked));
+  }
+
+  @Test
+  void 허용_부여_호출이_사용자_분당_한도를_넘으면_429이고_다른_사용자는_영향받지_않는다() throws Exception {
+    RequestFixture owner = requestFixture();
+    Grantee grantee = grantee();
+    String selfTarget = "{\"granteeOfficeId\":" + owner.owner().office().getId() + "}";
+
+    for (int i = 0; i < 20; i++) {
+      assertError(
+          mockMvc.perform(jsonPostAs(grantsUrl(owner), selfTarget, owner.cookie())),
+          ErrorCode.APPLY_GRANT_TARGET_INVALID);
+    }
+    assertError(
+        mockMvc.perform(jsonPostAs(grantsUrl(owner), selfTarget, owner.cookie())),
+        ErrorCode.RATE_LIMITED);
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                grantsUrl(owner),
+                "{\"granteeOfficeId\":" + grantee.officeId() + "}",
+                owner.cookie())),
+        ErrorCode.RATE_LIMITED);
+
+    RequestFixture another = requestFixture();
+    mockMvc
+        .perform(
+            jsonPostAs(
+                grantsUrl(another),
+                "{\"granteeOfficeId\":" + grantee.officeId() + "}",
+                another.cookie()))
+        .andExpect(status().isCreated());
   }
 
   @Test
