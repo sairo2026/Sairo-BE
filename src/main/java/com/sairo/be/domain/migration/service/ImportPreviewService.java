@@ -402,7 +402,10 @@ public class ImportPreviewService {
                 conversion ->
                     new UnitConversion(
                         conversion.field(),
-                        conversion.sourceValue(),
+                        ImportLoadedData.shown(
+                            data.columnByFieldMarked().get(conversion.field()),
+                            conversion.field(),
+                            conversion.sourceValue()),
                         jsonValue(conversion.targetValue()),
                         conversion.ruleCode()))
             .toList(),

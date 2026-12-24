@@ -93,6 +93,9 @@ class ImportSensitiveCorpusTest {
           new Case("분양가", "1200000000", false),
           new Case("Door Code", "20251224", true),
           new Case("자동문 코드", "2580", true),
+          new Case("인터폰 코드", "2580", true),
+          new Case("외국인등록증상 주소", "서울특별시 강남구 테헤란로 1", false),
+          new Case("공동현관 비밀번호 변경일", "미정 (임대인 확인 중)", false),
           new Case("비고", "대문 코드 2580", true),
           new Case("도어락 비밀번호 전달 방법", "방문 직전 임대인에게 전화", false),
           new Case("공동현관 비밀번호 교체 예정일", "2026. 12. 29.", false),
@@ -215,6 +218,11 @@ class ImportSensitiveCorpusTest {
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("customerSourceId", "900101-1234567"))
         .isTrue();
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "A-1024")).isFalse();
+    assertThat(ImportSensitiveColumns.holdsStrayNumber("110-123-456789")).isTrue();
+    assertThat(ImportSensitiveColumns.holdsStrayNumber("010-1234-5678")).isFalse();
+    assertThat(ImportSensitiveColumns.holdsStrayNumber("123-45-67890")).isFalse();
+    assertThat(ImportSensitiveColumns.holdsStrayNumber("2026-12-24")).isFalse();
+    assertThat(ImportSensitiveColumns.isPrefixedBusinessId("CRM-20261224-10007")).isTrue();
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "CRM-20261224-001"))
         .isFalse();
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "CRM-2026122400001"))

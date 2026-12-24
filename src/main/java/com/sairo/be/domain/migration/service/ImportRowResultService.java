@@ -157,8 +157,10 @@ public class ImportRowResultService {
             "주민등록번호 같은 민감 번호가 감지되어 저장할 수 없습니다. 지우거나 다른 값으로 바꿔 주세요.");
       }
       if (!identityOnly
-          && column != null
-          && ImportSensitiveColumns.blocksExtra(column, entry.getValue())) {
+          && ((column != null && ImportSensitiveColumns.blocksExtra(column, entry.getValue()))
+              || (!ImportTargetFields.CUSTOMER_PHONE.equals(field)
+                  && !ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(field)
+                  && ImportSensitiveColumns.holdsStrayNumber(entry.getValue())))) {
         throw ImportRequestParser.invalid(
             "values." + field,
             FieldErrorCode.INVALID_VALUE,

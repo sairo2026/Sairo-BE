@@ -211,8 +211,16 @@ public record ImportLoadedData(
         && ImportTargetFields.EXCLUDE_SENSITIVE.equals(ImportTargetFields.excludedReason(target))) {
       return HIDDEN_VALUE;
     }
-    if (ImportSensitiveColumns.looksLikeSecret(value)
-        || ImportSensitiveColumns.holdsCardNumber(value)) {
+    if (!ImportSensitiveColumns.isPrefixedBusinessId(value)
+        && (ImportSensitiveColumns.looksLikeSecret(value)
+            || ImportSensitiveColumns.holdsCardNumber(value))) {
+      return HIDDEN_VALUE;
+    }
+    if (target != null
+        && !ImportTargetFields.isIdentityChecked(target)
+        && !ImportTargetFields.CUSTOMER_PHONE.equals(target)
+        && !ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(target)
+        && ImportSensitiveColumns.holdsStrayNumber(value)) {
       return HIDDEN_VALUE;
     }
     if ((ImportTargetFields.CUSTOMER_NAME.equals(target)
