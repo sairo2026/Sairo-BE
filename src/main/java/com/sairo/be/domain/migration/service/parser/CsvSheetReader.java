@@ -47,18 +47,30 @@ final class CsvSheetReader {
     if (value == null || value.length() < 2 || value.charAt(0) != '\'') {
       return value;
     }
-    char first = value.charAt(1);
-    if (first == '\t' || first == '\r') {
-      return value.substring(1);
+    String rest = value.substring(1);
+    if (startsLikeFormula(rest)
+        || (rest.charAt(0) == '\'' && startsLikeFormula(rest.substring(1)))) {
+      return rest;
     }
-    for (int index = 1; index < value.length(); index++) {
-      char ch = value.charAt(index);
+    return value;
+  }
+
+  private static boolean startsLikeFormula(String text) {
+    if (text.isEmpty()) {
+      return false;
+    }
+    char first = text.charAt(0);
+    if (first == '\t' || first == '\r') {
+      return true;
+    }
+    for (int index = 0; index < text.length(); index++) {
+      char ch = text.charAt(index);
       if (Character.isWhitespace(ch) || Character.isSpaceChar(ch)) {
         continue;
       }
-      return FORMULA_CHARS.indexOf(ch) >= 0 ? value.substring(1) : value;
+      return FORMULA_CHARS.indexOf(ch) >= 0;
     }
-    return value;
+    return false;
   }
 
   private static String decode(byte[] content) throws CharacterCodingException {
