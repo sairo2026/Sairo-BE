@@ -58,7 +58,7 @@ public final class ImportSensitiveColumns {
   private static final Pattern BIG_NUMBER = Pattern.compile("(?<![\\d,.])\\d{10,13}(?![\\d,.])");
   private static final Pattern SECRET_CONTEXT_HEADER =
       Pattern.compile(
-          "공동\\s*현관|현관|도어락|출입|키\\s*박스|열쇠|보안|잠금|비번|비밀|password|keybox|door\\s*(?:lock|code)|access\\s*code|entry\\s*code|lock\\s*code|pass\\s*code|passcode|security",
+          "공동\\s*현관|현관|도어락|출입|키\\s*박스|열쇠|보안|잠금|비번|비밀|password|keybox|door\\s*(?:lock|code)|access\\s*code|entry\\s*code|lock\\s*code|pass\\s*code|passcode|security|자동문|대문|게이트|gate",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern CODE_RUN =
       Pattern.compile("(?<![0-9A-Za-z])[0-9A-Za-z!@#$%^&*]{3,}(?![0-9A-Za-z가-힣])");
@@ -66,13 +66,14 @@ public final class ImportSensitiveColumns {
   private static final Pattern DATE_BASED_ID =
       Pattern.compile("^(?:\\d{4}-\\d{2}-\\d{2}|\\d{8})(?:-\\d{1,6})?$");
   private static final Pattern TRAILING_NOTE = Pattern.compile("\\s*[(（][^)）]*[)）]\\s*$");
-  private static final Pattern MODEL_HEADER = Pattern.compile("모델|model|브랜드|brand|제조사|종류|유형|방식|업체");
+  private static final Pattern MODEL_HEADER =
+      Pattern.compile("모델|model|브랜드|brand|제조사|종류|유형|방식|업체|규격|배터리|사양|제품|수량|개수|색상|전원");
   private static final Pattern NOT_CODE_HEADER =
       Pattern.compile(
           "(?:위치|장소|설치|설명|안내|방법|location|place|position|instruction|instructions|how)\\s*$");
   private static final Pattern POSITION_CODE =
       Pattern.compile(
-          "(?:코드|번호|비번|암호)\\s*[:=：]?\\s*[0-9A-Za-z*#]{3,10}(?![0-9A-Za-z가-힣])|(?<![0-9A-Za-z\\-./:])[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)|\\((?=[^)]*\\d)[0-9A-Za-z*#]{3,10}\\)"
+          "(?:코드|번호|비번|암호)\\s*[:=：]?\\s*[0-9A-Za-z*#]{3,10}(?![0-9A-Za-z가-힣])|(?<![0-9A-Za-z\\-./:])[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)|\\((?=[^)]*\\d)(?![A-Za-z]\\d{1,3}\\))[0-9A-Za-z*#]{3,10}\\)"
               + "|(?<![0-9A-Za-z\\-./:])(?=[0-9A-Za-z]*[A-Za-z])(?=[0-9A-Za-z]*\\d)(?![A-Za-z]\\d{1,3}(?![0-9A-Za-z])|\\d{1,3}[A-Za-z](?![0-9A-Za-z]))[0-9A-Za-z]{3,10}(?![0-9A-Za-z가-힣])");
   private static final Pattern SEPARATED_DIGITS = Pattern.compile("^\\d[\\d\\s-]*\\d$");
   private static final Pattern CARD_DIGITS = Pattern.compile("^\\d{13,19}$");
@@ -227,7 +228,8 @@ public final class ImportSensitiveColumns {
       String value = line.substring(split + 2);
       if (headerHoldsCode(label, value)
           || accountColumnHoldsNumber(label, value)
-          || statusHoldsValue(label, value)) {
+          || statusHoldsValue(label, value)
+          || looksSensitiveText(label, groupAmount(label, value))) {
         return true;
       }
     }
@@ -353,7 +355,7 @@ public final class ImportSensitiveColumns {
   }
 
   private static boolean isAmountRange(String value) {
-    String[] parts = value.split("[~～]");
+    String[] parts = value.split("[~～/]");
     if (parts.length < 2) {
       return false;
     }

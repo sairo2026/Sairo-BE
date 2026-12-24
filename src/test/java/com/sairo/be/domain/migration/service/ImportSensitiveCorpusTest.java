@@ -92,6 +92,11 @@ class ImportSensitiveCorpusTest {
           new Case("비고", "삼성 도어락 SHP-DP740", false),
           new Case("분양가", "1200000000", false),
           new Case("Door Code", "20251224", true),
+          new Case("자동문 코드", "2580", true),
+          new Case("Gate Code", "2580", true),
+          new Case("키박스 위치", "지하주차장 (B101) 기둥 옆", false),
+          new Case("도어락 배터리 규격", "AAA 4개", false),
+          new Case("보증금/월세", "1200000000 / 1000000", false),
           new Case("여권 ID", "M23456789", true),
           new Case("비고", "카드 결제 50000", false),
           new Case("실거래가", "1200000000", false),
@@ -187,6 +192,8 @@ class ImportSensitiveCorpusTest {
     assertThat(ImportSensitiveColumns.mergedTextHoldsSecret("비고: 급매\n키박스 위치: 현관 옆 화분 A12B"))
         .isTrue();
     assertThat(ImportSensitiveColumns.mergedTextHoldsSecret("비고: 급매\n주차: 가능")).isFalse();
+    assertThat(ImportSensitiveColumns.mergedTextHoldsSecret("비고: 110-123-456789\n특이사항: 임대인 확인"))
+        .isTrue();
     assertThat(ImportSensitiveColumns.isMergedColumn(ImportSensitiveColumns.MERGED_COLUMNS))
         .isTrue();
     assertThat(
