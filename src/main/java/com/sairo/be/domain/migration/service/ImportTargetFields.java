@@ -40,16 +40,22 @@ public final class ImportTargetFields {
   public static final String EXCLUDE_EMPTY = "EMPTY";
   public static final String EXCLUDE_DUPLICATE = "DUPLICATE";
 
-  public static boolean isExportOnlyHeader(String header, java.util.List<String> sheetHeaders) {
-    if (header == null || sheetHeaders == null || sheetHeaders.isEmpty()) {
+  public static boolean isExportOnlyHeader(int index, java.util.List<String> sheetHeaders) {
+    if (sheetHeaders == null
+        || sheetHeaders.size() < 3
+        || index < 0
+        || index >= sheetHeaders.size()) {
       return false;
     }
-    String name = header.strip();
-    boolean auxiliary = name.equals("원본 행 번호") || name.equals("실패 원인") || name.equals("고치는 방법");
-    return auxiliary
-        && "원본 행 번호".equals(sheetHeaders.get(0).strip())
-        && sheetHeaders.stream().anyMatch(item -> "실패 원인".equals(item.strip()))
-        && sheetHeaders.stream().anyMatch(item -> "고치는 방법".equals(item.strip()));
+    int size = sheetHeaders.size();
+    return "원본 행 번호".equals(sheetHeaders.get(0).strip())
+        && baseName(sheetHeaders.get(size - 2)).equals("실패 원인")
+        && baseName(sheetHeaders.get(size - 1)).equals("고치는 방법")
+        && (index == 0 || index >= size - 2);
+  }
+
+  private static String baseName(String header) {
+    return header.strip().replaceFirst("\\s*\\(\\d+\\)$", "");
   }
 
   public static final String EXCLUDE_NOT_NEEDED = "NOT_NEEDED";

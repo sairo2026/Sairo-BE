@@ -55,13 +55,15 @@ class ImportRowNormalizerTest {
 
   @Test
   void 실패_줄_파일의_보조_열은_이전_대상이_아니고_가림_표시_문구는_저장하지_않는다() {
-    java.util.List<String> exported = java.util.List.of("원본 행 번호", "성명", "실패 원인", "고치는 방법");
-    assertThat(ImportTargetFields.isExportOnlyHeader("원본 행 번호", exported)).isTrue();
-    assertThat(ImportTargetFields.isExportOnlyHeader("실패 원인", exported)).isTrue();
-    assertThat(ImportTargetFields.isExportOnlyHeader("고치는 방법", exported)).isTrue();
-    assertThat(ImportTargetFields.isExportOnlyHeader("비고", exported)).isFalse();
-    java.util.List<String> plain = java.util.List.of("매물번호", "고치는 방법");
-    assertThat(ImportTargetFields.isExportOnlyHeader("고치는 방법", plain)).isFalse();
+    java.util.List<String> exported =
+        java.util.List.of("원본 행 번호", "성명", "고치는 방법", "실패 원인", "고치는 방법 (2)");
+    assertThat(ImportTargetFields.isExportOnlyHeader(0, exported)).isTrue();
+    assertThat(ImportTargetFields.isExportOnlyHeader(3, exported)).isTrue();
+    assertThat(ImportTargetFields.isExportOnlyHeader(4, exported)).isTrue();
+    assertThat(ImportTargetFields.isExportOnlyHeader(1, exported)).isFalse();
+    assertThat(ImportTargetFields.isExportOnlyHeader(2, exported)).isFalse();
+    java.util.List<String> plain = java.util.List.of("매물번호", "실패 원인", "고치는 방법");
+    assertThat(ImportTargetFields.isExportOnlyHeader(2, plain)).isFalse();
   }
 
   @Test

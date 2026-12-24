@@ -201,7 +201,8 @@ public class ImportRowNormalizer {
       boolean sensitive =
           extra.origin() == ImportExtraValue.Origin.ORIGINAL_NUMBER
               ? ImportSensitiveColumns.looksLikeIdentityNumber(value)
-              : ImportSensitiveColumns.looksSensitiveText(extra.column(), value);
+              : ImportSensitiveColumns.holdsCardNumber(original)
+                  || ImportSensitiveColumns.looksSensitiveText(extra.column(), value);
       if (sensitive) {
         warnings.add(
             error(
@@ -312,6 +313,8 @@ public class ImportRowNormalizer {
     }
     if (SENSITIVE_CHECKED.contains(field)
         && (ImportSensitiveColumns.looksSensitiveText(field, raw)
+            || ImportSensitiveColumns.accountColumnHoldsNumber(column, raw)
+            || ImportSensitiveColumns.headerHoldsCode(column, raw)
             || ImportSensitiveColumns.statusHoldsValue(column, raw))) {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
       return raw;
