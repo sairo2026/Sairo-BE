@@ -22,7 +22,17 @@ public final class ImportSensitiveColumns {
   private ImportSensitiveColumns() {}
 
   public static boolean isPlainAmount(String value) {
-    return value != null && PLAIN_AMOUNT.matcher(value.strip()).matches();
+    if (value == null) {
+      return false;
+    }
+    String text = value.strip();
+    if (!PLAIN_AMOUNT.matcher(text).matches()) {
+      return false;
+    }
+    if (text.chars().allMatch(Character::isDigit) && text.length() >= 10) {
+      return text.endsWith("0000");
+    }
+    return true;
   }
 
   public static boolean isSensitiveHeader(String column) {

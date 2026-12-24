@@ -90,7 +90,20 @@ public class ImportFileReader {
     for (ImportMappingItem item : items) {
       covered.add(item.getSourceColumn());
     }
-    List<ImportMappingItem> result = new ArrayList<>(items);
+    List<ImportMappingItem> result = new ArrayList<>();
+    for (ImportMappingItem item : items) {
+      if (ImportTargetFields.isFreeTextField(item.getTargetField())
+          && ImportSensitiveColumns.isSensitiveHeader(item.getSourceColumn())) {
+        result.add(
+            ImportMappingItem.of(
+                mappingId,
+                item.getSourceColumn(),
+                ImportTargetFields.EXCLUDED_PREFIX + ImportTargetFields.EXCLUDE_SENSITIVE,
+                null));
+      } else {
+        result.add(item);
+      }
+    }
     for (int index = 0; index < sheet.headers().size(); index++) {
       String header = sheet.headers().get(index);
       if (covered.add(header)) {

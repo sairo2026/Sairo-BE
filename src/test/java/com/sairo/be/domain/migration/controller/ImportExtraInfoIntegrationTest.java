@@ -198,6 +198,11 @@ class ImportExtraInfoIntegrationTest extends ImportIntegrationTestBase {
     mockMvc
         .perform(
             jsonPutAs(
+                base + "/rows/2/correction", "{\"values\":{\"extra:없는열\":\"x\"}}", cookie, null))
+        .andExpect(status().isBadRequest());
+    mockMvc
+        .perform(
+            jsonPutAs(
                 base + "/rows/2/correction", "{\"values\":{\"extra:비고\":\"급히 처리\"}}", cookie, null))
         .andExpect(status().isOk());
     mockMvc.perform(jsonPostAs(base + "/retry-failed", "", cookie)).andExpect(status().isOk());
@@ -207,11 +212,9 @@ class ImportExtraInfoIntegrationTest extends ImportIntegrationTestBase {
                 "SELECT memo FROM customer WHERE name = '홍길동'", String.class))
         .contains("비고: 급히 처리")
         .contains("급매: 예");
-    mockMvc
-        .perform(
-            jsonPutAs(
-                base + "/rows/2/correction", "{\"values\":{\"extra:없는열\":\"x\"}}", cookie, null))
-        .andExpect(status().isBadRequest());
+    JsonNode report = get(cookie, base + "/preservation");
+    assertThat(report.get("completeness").asString()).isEqualTo("COMPLETE");
+    assertThat(column(report, "비고").get("preservedRows").asInt()).isEqualTo(1);
   }
 
   private static JsonNode column(JsonNode report, String name) {

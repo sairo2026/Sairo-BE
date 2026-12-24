@@ -118,7 +118,7 @@ public class ImportMappingService {
       columns.add(
           new ImportMappingSuggestionResponse.SourceColumn(
               header,
-              ImportSensitiveColumns.isSensitiveHeader(header) ? List.of() : samples(sheet, index),
+              hideSamples(header, disposition, excludedReason) ? List.of() : samples(sheet, index),
               target,
               disposition,
               excludedReason));
@@ -303,13 +303,12 @@ public class ImportMappingService {
         errors.add(
             new FieldErrorItem(
                 "mappings[].targetField", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 대상 항목입니다."));
-      } else if (ImportTargetFields.isFreeTextField(target)
-          && ImportSensitiveColumns.isSensitiveHeader(mapping.sourceColumn())) {
+      } else if (ImportSensitiveColumns.isSensitiveHeader(mapping.sourceColumn())) {
         errors.add(
             new FieldErrorItem(
                 "mappings[].targetField",
                 FieldErrorCode.NOT_ALLOWED,
-                "주민등록번호·카드·계좌·비밀번호처럼 저장할 수 없는 정보로 보이는 열은 메모나 설명에 연결할 수 없습니다. 제외로 바꿔 주세요."));
+                "주민등록번호·카드·계좌·비밀번호처럼 저장할 수 없는 정보로 보이는 열은 연결할 수 없습니다. 제외로 바꿔 주세요."));
       } else if (!fields.add(target) && !ImportTargetFields.allowsMultipleColumns(target)) {
         errors.add(
             new FieldErrorItem(
@@ -328,6 +327,12 @@ public class ImportMappingService {
     if (!errors.isEmpty()) {
       throw BusinessException.withFieldErrors(ErrorCode.INVALID_REQUEST, errors);
     }
+  }
+
+  private static boolean hideSamples(String header, String disposition, String excludedReason) {
+    return ImportSensitiveColumns.isSensitiveHeader(header)
+        || ("EXCLUDED".equals(disposition)
+            && ImportTargetFields.EXCLUDE_SENSITIVE.equals(excludedReason));
   }
 
   private static List<String> samples(ParsedSheet sheet, int index) {

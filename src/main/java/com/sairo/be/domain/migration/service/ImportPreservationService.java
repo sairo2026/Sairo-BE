@@ -5,6 +5,7 @@ import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportBatchStatus;
 import com.sairo.be.domain.migration.entity.ImportMappingItem;
 import com.sairo.be.domain.migration.entity.ImportRowOutcome;
+import com.sairo.be.domain.migration.repository.ImportRowCorrectionJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.service.parser.ParsedRow;
 import com.sairo.be.domain.migration.service.parser.ParsedSheet;
@@ -12,6 +13,7 @@ import com.sairo.be.global.security.StaffPrincipal;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
+import java.util.Map;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,14 +25,17 @@ public class ImportPreservationService {
   private final ImportGuard guard;
   private final ImportFileReader fileReader;
   private final ImportRowResultRepository rowResultRepository;
+  private final ImportRowCorrectionJdbcRepository correctionRepository;
 
   public ImportPreservationService(
       ImportGuard guard,
       ImportFileReader fileReader,
-      ImportRowResultRepository rowResultRepository) {
+      ImportRowResultRepository rowResultRepository,
+      ImportRowCorrectionJdbcRepository correctionRepository) {
     this.guard = guard;
     this.fileReader = fileReader;
     this.rowResultRepository = rowResultRepository;
+    this.correctionRepository = correctionRepository;
   }
 
   @Transactional(readOnly = true)
@@ -54,6 +59,8 @@ public class ImportPreservationService {
       failedCount = rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED);
       skippedCount = rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED);
     }
+    Map<Integer, Map<String, String>> corrections =
+        executed ? correctionRepository.findByBatch(batchId) : Map.of();
     long total = sheet.rows().size();
     long unprocessed =
         executed ? Math.max(0, total - succeededCount - failedCount - skippedCount) : 0;
@@ -62,15 +69,16 @@ public class ImportPreservationService {
     for (int index = 0; index < sheet.headers().size(); index++) {
       String header = sheet.headers().get(index);
       ImportMappingItem item = find(data, header);
+      boolean implicit = executed && item != null && item.getId() == null;
       String target = item == null ? null : item.getTargetField();
       String disposition;
       String excludedReason = null;
       String targetField = null;
-      if (target == null || ImportTargetFields.isExtraInfo(target)) {
-        disposition = target == null ? "EXCLUDED" : "EXTRA_INFO";
-        if (target == null) {
-          excludedReason = ImportTargetFields.EXCLUDE_NOT_NEEDED;
-        }
+      if (target == null || implicit && !ImportTargetFields.isExcluded(target)) {
+        disposition = "EXCLUDED";
+        excludedReason = ImportTargetFields.EXCLUDE_NOT_NEEDED;
+      } else if (ImportTargetFields.isExtraInfo(target)) {
+        disposition = "EXTRA_INFO";
       } else if (ImportTargetFields.isExcluded(target)) {
         disposition = "EXCLUDED";
         excludedReason = ImportTargetFields.excludedReason(target);
@@ -86,7 +94,17 @@ public class ImportPreservationService {
           continue;
         }
         nonEmpty++;
-        if (!"EXCLUDED".equals(disposition) && succeeded.get(row.rowNumber())) {
+        if ("EXCLUDED".equals(disposition) || !succeeded.get(row.rowNumber())) {
+          continue;
+        }
+        Map<String, String> rowCorrections = corrections.getOrDefault(row.rowNumber(), Map.of());
+        String effective = data.corrected(row, rowCorrections).cell(index);
+        if (targetField != null
+            && data.columnsOf(targetField).size() == 1
+            && rowCorrections.containsKey(targetField)) {
+          effective = rowCorrections.get(targetField);
+        }
+        if (effective != null && !effective.strip().isEmpty()) {
           preserved++;
         }
       }

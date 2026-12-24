@@ -16,6 +16,8 @@ public record ImportLoadedData(
     List<ImportMappingItem> items,
     ParsedSheet sheet) {
 
+  public static final String HIDDEN_VALUE = "[저장할 수 없는 정보라 표시하지 않음]";
+
   public record ExcludedColumn(String column, String reason) {}
 
   public Map<String, String> columnByField() {
@@ -160,9 +162,29 @@ public record ImportLoadedData(
   public Map<String, String> sourceValues(ParsedRow row) {
     Map<String, String> result = new LinkedHashMap<>();
     for (int index = 0; index < sheet.headers().size(); index++) {
-      result.put(sheet.headers().get(index), row.cell(index));
+      String header = sheet.headers().get(index);
+      result.put(header, hiddenColumn(header) ? hide(row.cell(index)) : row.cell(index));
     }
     return result;
+  }
+
+  public boolean hiddenColumn(String header) {
+    if (ImportSensitiveColumns.isSensitiveHeader(header)) {
+      return true;
+    }
+    for (ImportMappingItem item : items) {
+      if (item.getSourceColumn().equals(header)
+          && ImportTargetFields.isExcluded(item.getTargetField())
+          && ImportTargetFields.EXCLUDE_SENSITIVE.equals(
+              ImportTargetFields.excludedReason(item.getTargetField()))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public static String hide(String value) {
+    return value == null || value.isBlank() ? value : HIDDEN_VALUE;
   }
 
   private static boolean isStandard(ImportMappingItem item) {

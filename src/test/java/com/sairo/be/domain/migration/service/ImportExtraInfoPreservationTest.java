@@ -160,10 +160,18 @@ class ImportExtraInfoPreservationTest {
             Map.of(),
             null,
             List.of(new ImportExtraValue("매매가", "1200000000")));
+    NormalizedRow undashedAccount =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(ImportTargetFields.PROPERTY_NAME, "해든빌"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("매매가", "1101234567891")));
 
     assertThat(resident.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
     assertThat(account.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
     assertThat(amount.hasError()).isFalse();
+    assertThat(undashedAccount.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
     assertThat((String) amount.values().get(ImportTargetFields.PROPERTY_MEMO))
         .contains("매매가: 1200000000");
   }
@@ -370,5 +378,35 @@ class ImportExtraInfoPreservationTest {
     assertThat(data.extras(row, corrections)).containsExactly(new ImportExtraValue("급매", "아니오"));
     assertThat(data.correctableColumns()).containsExactlyInAnyOrder("급매", "비고1", "비고2");
     assertThat(data.columnsOf(ImportTargetFields.CUSTOMER_MEMO)).containsExactly("비고1", "비고2");
+  }
+
+  @Test
+  void 저장_제한_열은_기존_메모_연결이어도_제외하고_원본_값은_가려서_보여준다() {
+    ParsedSheet sheet =
+        new ParsedSheet(
+            "s",
+            1,
+            3,
+            List.of("이름", "고객 카드번호", "일반 열"),
+            List.of(new ParsedRow(2, List.of("홍길동", "1234-5678-9012-3456", "값"))));
+    List<ImportMappingItem> items =
+        List.of(
+            ImportMappingItem.of(1L, "이름", ImportTargetFields.CUSTOMER_NAME, null),
+            ImportMappingItem.of(1L, "고객 카드번호", ImportTargetFields.CUSTOMER_MEMO, null),
+            ImportMappingItem.of(1L, "일반 열", "EXCLUDED:SENSITIVE", null));
+
+    List<ImportMappingItem> completed =
+        ImportFileReader.withImplicitItems(ImportTargetType.CUSTOMER, 1L, items, sheet);
+    ImportLoadedData data = new ImportLoadedData(null, null, completed, sheet);
+
+    assertThat(completed)
+        .extracting(ImportMappingItem::getSourceColumn, ImportMappingItem::getTargetField)
+        .contains(org.assertj.core.groups.Tuple.tuple("고객 카드번호", "EXCLUDED:SENSITIVE"));
+    assertThat(data.rawByField(sheet.rows().get(0)))
+        .doesNotContainKey(ImportTargetFields.CUSTOMER_MEMO);
+    assertThat(data.sourceValues(sheet.rows().get(0)))
+        .containsEntry("고객 카드번호", ImportLoadedData.HIDDEN_VALUE)
+        .containsEntry("일반 열", ImportLoadedData.HIDDEN_VALUE)
+        .containsEntry("이름", "홍길동");
   }
 }

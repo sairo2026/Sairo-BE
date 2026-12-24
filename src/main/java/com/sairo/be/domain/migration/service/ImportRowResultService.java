@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service;
 
+import com.sairo.be.domain.customer.service.SensitiveDataDetector;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse.FieldValue;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse.Issue;
@@ -275,17 +276,30 @@ public class ImportRowResultService {
       String key = ImportTargetFields.COLUMN_CORRECTION_PREFIX + column;
       fields.add(
           new FieldValue(
-              key, column, shown == null ? null : shown.cell(index), corrections.containsKey(key)));
+              key,
+              column,
+              shown == null ? null : displayExtra(data, column, shown.cell(index)),
+              corrections.containsKey(key)));
     }
     return fields;
   }
 
+  private static String displayExtra(ImportLoadedData data, String column, String value) {
+    if (value == null) {
+      return null;
+    }
+    boolean sensitive =
+        data.hiddenColumn(column)
+            || SensitiveDataDetector.detectIdentityNumber(value)
+            || (!(ImportSensitiveColumns.isAmountLike(column)
+                    && ImportSensitiveColumns.isPlainAmount(value))
+                && SensitiveDataDetector.detect(value));
+    return sensitive ? ImportLoadedData.hide(value) : value;
+  }
+
   private static String exportCell(ImportLoadedData data, int index, String value) {
     String header = data.sheet().headers().get(index);
-    if (ImportSensitiveColumns.isSensitiveHeader(header)) {
-      return value == null || value.isBlank() ? value : "[저장할 수 없는 정보라 표시하지 않음]";
-    }
-    return value;
+    return data.hiddenColumn(header) ? ImportLoadedData.hide(value) : value;
   }
 
   private static Map<Integer, ParsedRow> rowsByNumber(ImportLoadedData data) {
