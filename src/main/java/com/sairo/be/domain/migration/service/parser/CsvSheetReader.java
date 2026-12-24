@@ -41,18 +41,22 @@ final class CsvSheetReader {
     collector.finish(accumulator);
   }
 
+  private static final String FORMULA_CHARS = "=+-@\uFF1D\uFF0B\uFF0D\uFF20";
+
   private static String withoutFormulaGuard(String value) {
-    if (value != null && value.length() > 1 && value.charAt(0) == '\'') {
-      int index = 1;
-      while (index < value.length() && Character.isWhitespace(value.charAt(index))) {
-        index++;
+    if (value == null || value.length() < 2 || value.charAt(0) != '\'') {
+      return value;
+    }
+    char first = value.charAt(1);
+    if (first == '\t' || first == '\r') {
+      return value.substring(1);
+    }
+    for (int index = 1; index < value.length(); index++) {
+      char ch = value.charAt(index);
+      if (Character.isWhitespace(ch) || Character.isSpaceChar(ch)) {
+        continue;
       }
-      if (index < value.length()) {
-        char formula = value.charAt(index);
-        if (formula == '=' || formula == '+' || formula == '-' || formula == '@') {
-          return value.substring(1);
-        }
-      }
+      return FORMULA_CHARS.indexOf(ch) >= 0 ? value.substring(1) : value;
     }
     return value;
   }
