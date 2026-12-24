@@ -197,13 +197,11 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
     search("믿음", "분당구").andExpect(jsonPath("$.totalElements").value(1));
     search("믿음", "출입구").andExpect(jsonPath("$.totalElements").value(0));
 
-    Office office = verified("믿음공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 123 삼성빌딩 4층 402호");
+    verified("믿음공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 123 삼성빌딩 4층 402호");
 
     for (String detail : new String[] {"테헤란로", "123", "삼성빌딩", "4층", "402호"}) {
       search("믿음", detail).andExpect(jsonPath("$.totalElements").value(0));
       suggest("믿음", detail).andExpect(jsonPath("$.length()").value(0));
-      searchByParamWithRegion("licenseNumber", office.getRealEstateLicenseNumber(), detail)
-          .andExpect(jsonPath("$.totalElements").value(0));
     }
     String body =
         search("믿음", "강남")
@@ -217,7 +215,7 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 같은_사업자번호의_지점은_목록으로_모두_나오고_지역으로_좁힌다() throws Exception {
+  void 같은_사업자번호의_지점은_목록으로_모두_나오고_지역은_번호_검색에_영향을_주지_않는다() throws Exception {
     Office gangnam =
         verifiedWith("믿음공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 1", "11680-2020-00111", "1234567890");
     Office seocho =
@@ -235,15 +233,19 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
         .andExpect(
             jsonPath("$.items[*].licenseNumberMasked")
                 .value(containsInAnyOrder("*****-****-*0111", "*****-****-*0222")));
-    searchByParamWithRegion("businessRegistrationNumber", "1234567890", "서초")
-        .andExpect(jsonPath("$.totalElements").value(1))
-        .andExpect(jsonPath("$.items[0].officeId").value(seocho.getId()));
-    searchByParamWithRegion("businessRegistrationNumber", "1234567890", "성남")
-        .andExpect(jsonPath("$.totalElements").value(0));
+    for (String region : new String[] {"서초", "성남", "가".repeat(80)}) {
+      searchByParamWithRegion("businessRegistrationNumber", "1234567890", region)
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.totalElements").value(2))
+          .andExpect(
+              jsonPath("$.items[*].officeId")
+                  .value(
+                      containsInAnyOrder(gangnam.getId().intValue(), seocho.getId().intValue())));
+    }
   }
 
   @Test
-  void 다른_등록관청의_같은_개설등록번호는_목록으로_모두_나오고_등록관청으로_좁힌다() throws Exception {
+  void 다른_등록관청의_같은_개설등록번호는_목록으로_모두_나오고_지역은_영향을_주지_않는다() throws Exception {
     Office gangnam =
         verifiedWith("믿음공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 1", "2020-00123", "2222222222");
     Office seocho =
@@ -256,8 +258,7 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
                 .value(containsInAnyOrder(gangnam.getId().intValue(), seocho.getId().intValue())))
         .andExpect(jsonPath("$.items[*].regionLabel").value(containsInAnyOrder(GANGNAM, SEOCHO)));
     searchByParamWithRegion("licenseNumber", "2020-00123", "서초구")
-        .andExpect(jsonPath("$.totalElements").value(1))
-        .andExpect(jsonPath("$.items[0].officeId").value(seocho.getId()));
+        .andExpect(jsonPath("$.totalElements").value(2));
   }
 
   @Test
@@ -373,6 +374,21 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
 
     search("믿음", null).andExpect(jsonPath("$.items[0].entityType").value("INDIVIDUAL"));
     suggest("믿음", null).andExpect(jsonPath("$[0].entityType").value("INDIVIDUAL"));
+  }
+
+  @Test
+  void 다섯_글자_정상_구도_지역으로_뽑고_출입구_계열은_뺀다() throws Exception {
+    verified("믿음마산합포부동산", "경상남도 창원시", "경상남도 창원시 마산합포구 해안대로 1");
+    verified("믿음마산회원부동산", "경상남도 창원시", "경상남도 창원시 마산회원구 3.15대로 2");
+    verified("믿음출구부동산", GANGNAM, GANGNAM + " 지하출입구 1");
+
+    search("믿음마산합포", null).andExpect(jsonPath("$.items[0].regionLabel").value("경상남도 창원시 마산합포구"));
+    search("믿음마산회원", null).andExpect(jsonPath("$.items[0].regionLabel").value("경상남도 창원시 마산회원구"));
+    search("믿음", "마산합포구").andExpect(jsonPath("$.totalElements").value(1));
+    search("믿음", "마산회원").andExpect(jsonPath("$.totalElements").value(1));
+    search("믿음", "해안대로").andExpect(jsonPath("$.totalElements").value(0));
+    search("믿음출구", null).andExpect(jsonPath("$.items[0].regionLabel").value(GANGNAM));
+    search("믿음", "출입구").andExpect(jsonPath("$.totalElements").value(0));
   }
 
   @Test

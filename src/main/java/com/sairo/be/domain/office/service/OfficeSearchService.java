@@ -65,11 +65,11 @@ public class OfficeSearchService {
     PageQuery pageQuery = pageOf(page, size);
     String businessNumber = businessNumberOf(businessRegistrationNumber);
     String license = licenseNumberOf(licenseNumber);
-    String regionKeyword = limited("region", region);
     if (!businessNumber.isEmpty() || !license.isEmpty()) {
       rateLimiter.hit(OfficeRateLimits.NUMBER_SEARCH_USER, String.valueOf(userId));
-      return searchByNumber(businessNumber, license, regionKeyword, pageQuery);
+      return searchByNumber(businessNumber, license, pageQuery);
     }
+    String regionKeyword = limited("region", region);
     String keyword = nameOf(name);
     requireKeyword("name", keyword, regionKeyword.isEmpty() ? MIN_NAME_LENGTH : 1);
     rateLimiter.hit(OfficeRateLimits.SEARCH_USER, String.valueOf(userId));
@@ -97,7 +97,7 @@ public class OfficeSearchService {
   }
 
   private PageResponse<OfficeSearchItemResponse> searchByNumber(
-      String businessNumber, String license, String regionKeyword, PageQuery pageQuery) {
+      String businessNumber, String license, PageQuery pageQuery) {
     StringBuilder where = new StringBuilder();
     List<Object> params = new ArrayList<>();
     if (!businessNumber.isEmpty()) {
@@ -108,7 +108,6 @@ public class OfficeSearchService {
       where.append(" AND o.real_estate_license_number = ?");
       params.add(license);
     }
-    appendRegion(where, params, regionKeyword);
     return page(where.toString(), params, " ORDER BY o.id", List.of(), pageQuery);
   }
 

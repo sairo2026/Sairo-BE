@@ -18,11 +18,16 @@ public final class OfficeSearchFormats {
           "강원특별자치도", "강원도", "충청북도", "충청남도", "전북특별자치도", "전라북도", "전라남도", "경상북도", "경상남도", "제주특별자치도",
           "제주도", "서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "경기", "강원", "충북", "충남", "전북", "전남",
           "경북", "경남", "제주");
+  private static final String NOT_ENTRANCE = "(?!\\S*(?:출입구|진입구|입구|출구)(?=\\s|$))";
   private static final String REGION_REGEX =
       "^((?:"
           + String.join("|", PROVINCES)
-          + ")(?=\\s|$)(?:\\s\\S{1,3}[군구](?=\\s|$)"
-          + "|\\s\\S{1,3}시(?=\\s|$)(?:\\s\\S{1,3}구(?=\\s|$))?)?)";
+          + ")(?=\\s|$)(?:\\s"
+          + NOT_ENTRANCE
+          + "\\S{1,5}[군구](?=\\s|$)"
+          + "|\\s\\S{1,5}시(?=\\s|$)(?:\\s"
+          + NOT_ENTRANCE
+          + "\\S{1,5}구(?=\\s|$))?)?)";
   private static final Pattern REGION_PATTERN = Pattern.compile(REGION_REGEX);
 
   private OfficeSearchFormats() {}
