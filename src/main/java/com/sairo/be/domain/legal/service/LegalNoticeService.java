@@ -116,9 +116,7 @@ public class LegalNoticeService {
             route,
             new LegalNoticeConfirmationInput(
                 request.itemCode(), request.version(), request.contentHash()));
-    Long officeId = request.officeId();
-    requireOfficeScope(userId, route, officeId);
-    return store(userId, notice, officeId);
+    return store(userId, notice, null);
   }
 
   public LegalNotice requireMatch(LegalNoticeRoute route, LegalNoticeConfirmationInput input) {
@@ -197,34 +195,6 @@ public class LegalNoticeService {
       throw new BusinessException(ErrorCode.LEGAL_NOTICE_STALE);
     }
     return notice;
-  }
-
-  private void requireOfficeScope(long userId, LegalNoticeRoute route, Long officeId) {
-    switch (route.officeRule()) {
-      case NONE -> {
-        if (officeId != null) {
-          throw invalid("officeId", FieldErrorCode.NOT_ALLOWED, "이 경로는 사무소와 묶이지 않습니다.");
-        }
-      }
-      case REQUIRED -> {
-        if (officeId == null) {
-          throw invalid("officeId", FieldErrorCode.REQUIRED, "사무소를 지정해야 합니다.");
-        }
-      }
-      case OPTIONAL -> {}
-    }
-    if (officeId == null) {
-      return;
-    }
-    boolean allowed =
-        switch (route) {
-          case STAFF_APPROVE -> repository.isApprovedOwner(userId, officeId);
-          case INVITE_ACCEPT -> repository.hasInvitation(userId, officeId);
-          default -> repository.hasMembershipRow(userId, officeId);
-        };
-    if (!allowed) {
-      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
-    }
   }
 
   private static boolean constantTimeEquals(String expected, String actual) {

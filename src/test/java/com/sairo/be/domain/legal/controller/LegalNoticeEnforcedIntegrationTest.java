@@ -296,10 +296,47 @@ class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase 
   }
 
   @Test
+  void 승인_확인을_단독으로_먼저_보내도_받지_않아_최초_승인의_확인_필수가_우회되지_않는다() throws Exception {
+    assertFieldError(
+        post(
+            "/api/legal-notices/confirmations",
+            standaloneJson(LegalNoticeRoute.STAFF_APPROVE),
+            ownerCookie),
+        "routeCode",
+        "NOT_ALLOWED");
+    assertThat(confirmationCount()).isZero();
+
+    long id = pendingRequest(plainUser(), "AGENT");
+    assertFieldError(
+        post("/api/memberships/" + id + "/approve", "", ownerCookie), FIELD, "REQUIRED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_membership WHERE id = ?", String.class, id))
+        .isEqualTo("PENDING");
+  }
+
+  @Test
+  void 가입_등록_참여_수락은_이전_기록이_있어도_매_요청마다_확인이_필요하다() throws Exception {
+    AppUser applicant = plainUser();
+    jdbcTemplate.update(
+        "INSERT INTO legal_notice_confirmation (route_code, item_code, notice_version,"
+            + " content_sha256, user_id, office_id, confirmation_kind) VALUES ('STAFF_REQUEST',"
+            + " 'LN_STAFF_ACCOUNT_SCOPE', '2026-12-24.v1', ?, ?, ?, 'INITIAL')",
+        "e".repeat(64),
+        applicant.getId(),
+        office.getId());
+
+    assertFieldError(
+        post("/api/offices/" + office.getId() + "/memberships", AGENT_BODY, cookieOf(applicant)),
+        FIELD,
+        "REQUIRED");
+  }
+
+  @Test
   void 단독_확인_기록은_강제_설정과_상관없이_그대로_동작한다() throws Exception {
     post(
             "/api/legal-notices/confirmations",
-            standaloneJson(LegalNoticeRoute.EXISTING_USER_NOTICE, null),
+            standaloneJson(LegalNoticeRoute.EXISTING_USER_NOTICE),
             cookieOf(plainUser()))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.confirmationKind").value("INITIAL"));

@@ -102,7 +102,7 @@ abstract class LegalNoticeIntegrationTestBase extends AuthIntegrationTestBase {
     return head + separator + "\"legalNoticeConfirmation\":" + confirmationJson + "}";
   }
 
-  protected static String standaloneJson(LegalNoticeRoute route, Long officeId) {
+  protected static String standaloneJson(LegalNoticeRoute route) {
     LegalNotice notice = LegalNoticeCatalog.of(route);
     return "{\"routeCode\":\""
         + route.name()
@@ -112,9 +112,7 @@ abstract class LegalNoticeIntegrationTestBase extends AuthIntegrationTestBase {
         + notice.version()
         + "\",\"contentHash\":\""
         + notice.contentHash()
-        + "\""
-        + (officeId == null ? "" : ",\"officeId\":" + officeId)
-        + "}";
+        + "\"}";
   }
 
   protected long confirmationCount() {

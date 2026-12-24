@@ -58,11 +58,11 @@ public class LegalNoticeController {
   @Operation(
       summary = "법적 고지 확인 기록",
       description =
-          "카탈로그의 항목 코드·버전·내용 해시와 정확히 같을 때만 기록하고 다르면 409(LEGAL_NOTICE_STALE)다."
-              + " 같은 계정·경로·버전(사무소와 묶이는 경로는 사무소까지)은 한 번만 쌓이며 다시 보내면 기존 기록을 돌려준다"
-              + "(alreadyConfirmed=true). 문구 버전이 바뀐 뒤의 확인은 RECONFIRM으로 쌓는다. officeId는 STAFF_APPROVE에서"
-              + " 필수이며 본인이 승인된 대표인 사무소여야 하고, 다른 사무소를 보내면 404다. 가입(SIGNUP)과 사무소 등록(OFFICE_REGISTER)은 각 요청 본문의"
-              + " legalNoticeConfirmation으로만 기록하며 이 API로 보내면 400이다. 참여 요청·초대 수락·직원 승인도 요청 본문의 같은 필드로 함께 보낼 수 있다. 호출 한도는 사용자당 분당 30회다.")
+          "이 API로는 기존 이용자 변경 고지(EXISTING_USER_NOTICE)만 기록한다. 카탈로그의 항목 코드·버전·내용 해시와 정확히"
+              + " 같을 때만 기록하고 다르면 409(LEGAL_NOTICE_STALE)다. 같은 계정·버전은 한 번만 쌓이며 다시 보내면 기존 기록을"
+              + " 돌려준다(alreadyConfirmed=true). 문구 버전이 바뀐 뒤의 확인은 RECONFIRM으로 쌓는다. 가입(SIGNUP)·사무소"
+              + " 등록(OFFICE_REGISTER)·참여 요청(STAFF_REQUEST)·초대 수락(INVITE_ACCEPT)·직원 승인(STAFF_APPROVE)은 각 요청 본문의"
+              + " legalNoticeConfirmation으로만 기록하며 이 API로 보내면 400(routeCode NOT_ALLOWED)이다. 호출 한도는 사용자당 분당 30회다.")
   @PostMapping("/confirmations")
   @RequiresAccess(AccessPermission.AUTHENTICATED)
   public LegalNoticeConfirmationResponse confirm(

@@ -142,28 +142,6 @@ public class LegalNoticeConfirmationRepository {
         .single();
   }
 
-  public boolean isApprovedOwner(long userId, long officeId) {
-    return jdbcClient
-        .sql(
-            "SELECT EXISTS (SELECT 1 FROM office_membership WHERE user_id = :user AND office_id ="
-                + " :office AND role = 'OWNER' AND status = 'APPROVED')")
-        .param("user", userId)
-        .param("office", officeId)
-        .query(Boolean.class)
-        .single();
-  }
-
-  public boolean hasInvitation(long userId, long officeId) {
-    return jdbcClient
-        .sql(
-            "SELECT EXISTS (SELECT 1 FROM office_membership WHERE user_id = :user AND office_id ="
-                + " :office AND request_source = 'INVITE')")
-        .param("user", userId)
-        .param("office", officeId)
-        .query(Boolean.class)
-        .single();
-  }
-
   public boolean hasMembershipRow(long userId, long officeId) {
     return jdbcClient
         .sql(

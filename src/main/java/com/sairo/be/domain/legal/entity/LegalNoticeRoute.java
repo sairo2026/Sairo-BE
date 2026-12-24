@@ -4,19 +4,12 @@ import java.util.Arrays;
 import java.util.Optional;
 
 public enum LegalNoticeRoute {
-  SIGNUP("LN_SIGNUP_ROLE_SCOPE", OfficeRule.NONE, ConfirmationMethod.CHECKBOX, false),
-  OFFICE_REGISTER("LN_OFFICE_OWNER_DUTY", OfficeRule.NONE, ConfirmationMethod.CHECKBOX, false),
-  STAFF_REQUEST("LN_STAFF_ACCOUNT_SCOPE", OfficeRule.OPTIONAL, ConfirmationMethod.CHECKBOX, true),
-  INVITE_ACCEPT("LN_STAFF_ACCOUNT_SCOPE", OfficeRule.OPTIONAL, ConfirmationMethod.CHECKBOX, true),
-  STAFF_APPROVE(
-      "LN_APPROVE_RESPONSIBILITY", OfficeRule.REQUIRED, ConfirmationMethod.CHECKBOX, true),
-  EXISTING_USER_NOTICE("LN_ROLE_CHANGE_NOTICE", OfficeRule.NONE, ConfirmationMethod.BUTTON, true);
-
-  public enum OfficeRule {
-    NONE,
-    OPTIONAL,
-    REQUIRED
-  }
+  SIGNUP("LN_SIGNUP_ROLE_SCOPE", ConfirmationMethod.CHECKBOX, false),
+  OFFICE_REGISTER("LN_OFFICE_OWNER_DUTY", ConfirmationMethod.CHECKBOX, false),
+  STAFF_REQUEST("LN_STAFF_ACCOUNT_SCOPE", ConfirmationMethod.CHECKBOX, false),
+  INVITE_ACCEPT("LN_STAFF_ACCOUNT_SCOPE", ConfirmationMethod.CHECKBOX, false),
+  STAFF_APPROVE("LN_APPROVE_RESPONSIBILITY", ConfirmationMethod.CHECKBOX, false),
+  EXISTING_USER_NOTICE("LN_ROLE_CHANGE_NOTICE", ConfirmationMethod.BUTTON, true);
 
   public enum ConfirmationMethod {
     CHECKBOX,
@@ -24,24 +17,17 @@ public enum LegalNoticeRoute {
   }
 
   private final String itemCode;
-  private final OfficeRule officeRule;
   private final ConfirmationMethod method;
   private final boolean standalone;
 
-  LegalNoticeRoute(
-      String itemCode, OfficeRule officeRule, ConfirmationMethod method, boolean standalone) {
+  LegalNoticeRoute(String itemCode, ConfirmationMethod method, boolean standalone) {
     this.itemCode = itemCode;
-    this.officeRule = officeRule;
     this.method = method;
     this.standalone = standalone;
   }
 
   public String itemCode() {
     return itemCode;
-  }
-
-  public OfficeRule officeRule() {
-    return officeRule;
   }
 
   public ConfirmationMethod method() {
