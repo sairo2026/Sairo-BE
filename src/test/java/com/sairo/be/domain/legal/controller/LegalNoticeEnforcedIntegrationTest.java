@@ -32,8 +32,16 @@ class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase 
   private static final String FIELD = "legalNoticeConfirmation";
 
   private static String registrationBody() {
+    return registrationBody("L-1", "1111111111");
+  }
+
+  private static String registrationBody(String license, String business) {
     return "{\"entityType\":\"INDIVIDUAL\",\"registrationAuthority\":\"서울특별시 종로구\","
-        + "\"realEstateLicenseNumber\":\"L-1\",\"businessRegistrationNumber\":\"1111111111\","
+        + "\"realEstateLicenseNumber\":\""
+        + license
+        + "\",\"businessRegistrationNumber\":\""
+        + business
+        + "\","
         + "\"requestedOfficeName\":\"사이로공인중개사\",\"requestedRepresentativeName\":\"홍대표\","
         + "\"requestedRepresentativePhone\":\"02-123-4567\",\"requestedAddress\":\"서울 종로구 1\","
         + "\"applicantRegistrationRelation\":\"REPRESENTATIVE\"}";
@@ -382,16 +390,22 @@ class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase 
   }
 
   private long insertLegacyDraft(AppUser applicant) {
+    return insertLegacyDraft(applicant, "L-1", "1111111111");
+  }
+
+  private long insertLegacyDraft(AppUser applicant, String license, String business) {
     return jdbcTemplate.queryForObject(
         "INSERT INTO office_registration (applicant_user_id, status, entity_type,"
             + " registration_authority, real_estate_license_number,"
             + " business_registration_number, requested_office_name,"
             + " requested_representative_name, requested_representative_phone,"
             + " requested_address, applicant_registration_relation) VALUES (?, 'DRAFT',"
-            + " 'INDIVIDUAL', '서울특별시 종로구', 'L-1', '1111111111', '사이로공인중개사',"
+            + " 'INDIVIDUAL', '서울특별시 종로구', ?, ?, '사이로공인중개사',"
             + " '홍대표', '02-123-4567', '서울 종로구 1', 'REPRESENTATIVE') RETURNING id",
         Long.class,
-        applicant.getId());
+        applicant.getId(),
+        license,
+        business);
   }
 
   private void forceSupplement(long registrationId) {
@@ -536,14 +550,19 @@ class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase 
         registrationId);
   }
 
-  private long otherRegistrationWithCurrentConfirmation(AppUser applicant, Cookie cookie)
-      throws Exception {
-    post(
-            "/api/office-registrations",
-            withConfirmation(
-                registrationBody(), confirmationJson(LegalNoticeRoute.OFFICE_REGISTER)),
-            cookie)
-        .andExpect(status().isCreated());
+  private long otherRegistrationWithCurrentConfirmation(
+      AppUser applicant, Cookie cookie, String license, String business) throws Exception {
+    MvcResult created =
+        post(
+                "/api/office-registrations",
+                withConfirmation(
+                    registrationBody(license, business),
+                    confirmationJson(LegalNoticeRoute.OFFICE_REGISTER)),
+                cookie)
+            .andReturn();
+    assertThat(created.getResponse().getStatus())
+        .as(created.getResponse().getContentAsString())
+        .isEqualTo(201);
     long other =
         jdbcTemplate.queryForObject(
             "SELECT max(id) FROM office_registration WHERE applicant_user_id = ?",
@@ -558,8 +577,10 @@ class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase 
     for (boolean supplement : new boolean[] {false, true}) {
       AppUser applicant = plainUser();
       Cookie cookie = cookieOf(applicant);
-      long other = otherRegistrationWithCurrentConfirmation(applicant, cookie);
-      long id = insertLegacyDraft(applicant);
+      String license = supplement ? "L-2" : "L-1";
+      String business = supplement ? "2222222222" : "1111111111";
+      long other = otherRegistrationWithCurrentConfirmation(applicant, cookie, license, business);
+      long id = insertLegacyDraft(applicant, license, business);
       linkPreviousVersionConfirmation(applicant, id);
       if (supplement) {
         forceSupplement(id);
