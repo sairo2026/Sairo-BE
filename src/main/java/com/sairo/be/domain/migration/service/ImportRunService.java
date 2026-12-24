@@ -58,6 +58,12 @@ public class ImportRunService {
     this.consentRestriction = consentRestriction;
   }
 
+  private ImportLoadedData loadData(ImportBatch batch, Long mappingVersionId) {
+    return mappingVersionId == null
+        ? fileReader.loadWithLatestMapping(batch)
+        : fileReader.loadWithMapping(batch, mappingVersionId);
+  }
+
   public void run(long batchId, StaffPrincipal principal, boolean retryOnly) {
     run(batchId, principal, retryOnly, null);
   }
@@ -80,13 +86,14 @@ public class ImportRunService {
         generation = batch.getUpdatedAt();
       }
       consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
-      ImportLoadedData data =
-          mappingVersionId == null
-              ? fileReader.loadWithLatestMapping(batch)
-              : fileReader.loadWithMapping(batch, mappingVersionId);
+      Set<Integer> recorded = new HashSet<>(rowResultRepository.findRecordedRowNumbers(batchId));
+      ImportLoadedData data = loadData(batch, mappingVersionId);
+      if (recorded.isEmpty() && fileReader.completeMappingItems(data)) {
+        data = loadData(batch, mappingVersionId);
+      }
+      data.requireNoSensitiveMapping();
       Set<Integer> skip =
           retryOnly ? new HashSet<>(rowResultRepository.findFinishedRowNumbers(batchId)) : Set.of();
-      Set<Integer> recorded = new HashSet<>(rowResultRepository.findRecordedRowNumbers(batchId));
       String sourceSystem = data.mapping().getSourceSystem();
       List<ParsedRow> rows = data.sheet().rows();
       List<NormalizedRow> normalizedRows = new ArrayList<>(rows.size());

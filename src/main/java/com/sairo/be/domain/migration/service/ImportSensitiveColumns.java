@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service;
 
+import com.sairo.be.domain.customer.service.SensitiveDataDetector;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -29,10 +30,15 @@ public final class ImportSensitiveColumns {
     if (!PLAIN_AMOUNT.matcher(text).matches()) {
       return false;
     }
-    if (text.chars().allMatch(Character::isDigit) && text.length() >= 10) {
-      return text.endsWith("0000");
+    return !(text.chars().allMatch(Character::isDigit) && text.length() >= 10);
+  }
+
+  public static boolean looksSensitive(String column, String value) {
+    if (value == null || value.isEmpty()) {
+      return false;
     }
-    return true;
+    return SensitiveDataDetector.detectIdentityNumber(value)
+        || (!(isAmountLike(column) && isPlainAmount(value)) && SensitiveDataDetector.detect(value));
   }
 
   public static boolean isSensitiveHeader(String column) {

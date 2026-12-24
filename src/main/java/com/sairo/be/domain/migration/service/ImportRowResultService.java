@@ -1,6 +1,5 @@
 package com.sairo.be.domain.migration.service;
 
-import com.sairo.be.domain.customer.service.SensitiveDataDetector;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse.FieldValue;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse.Issue;
@@ -266,7 +265,10 @@ public class ImportRowResultService {
             new FieldValue(
                 target.field(),
                 target.label(),
-                raw.get(target.field()),
+                ImportLoadedData.shown(
+                    data.columnByField().get(target.field()),
+                    target.field(),
+                    raw.get(target.field())),
                 corrections.containsKey(target.field())));
       }
     }
@@ -278,28 +280,18 @@ public class ImportRowResultService {
           new FieldValue(
               key,
               column,
-              shown == null ? null : displayExtra(data, column, shown.cell(index)),
+              shown == null
+                  ? null
+                  : ImportLoadedData.shown(
+                      column, ImportTargetFields.EXTRA_INFO, shown.cell(index)),
               corrections.containsKey(key)));
     }
     return fields;
   }
 
-  private static String displayExtra(ImportLoadedData data, String column, String value) {
-    if (value == null) {
-      return null;
-    }
-    boolean sensitive =
-        data.hiddenColumn(column)
-            || SensitiveDataDetector.detectIdentityNumber(value)
-            || (!(ImportSensitiveColumns.isAmountLike(column)
-                    && ImportSensitiveColumns.isPlainAmount(value))
-                && SensitiveDataDetector.detect(value));
-    return sensitive ? ImportLoadedData.hide(value) : value;
-  }
-
   private static String exportCell(ImportLoadedData data, int index, String value) {
     String header = data.sheet().headers().get(index);
-    return data.hiddenColumn(header) ? ImportLoadedData.hide(value) : value;
+    return ImportLoadedData.shown(header, data.targetOf(header), value);
   }
 
   private static Map<Integer, ParsedRow> rowsByNumber(ImportLoadedData data) {

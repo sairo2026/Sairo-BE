@@ -264,7 +264,8 @@ public class ImportPreviewService {
       throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
     }
     try {
-      ImportLoadedData data = fileReader.load(batch, mapping);
+      ImportLoadedData data = fileReader.loadForPreview(batch, mapping);
+      data.requireNoSensitiveMapping();
       List<Computed> resolved = resolveAll(officeId, batch, data);
       return new Snapshot(data, resolved, summaryOf(resolved));
     } finally {
@@ -279,7 +280,8 @@ public class ImportPreviewService {
   }
 
   public Summary summarize(Long officeId, ImportBatch batch, Long mappingVersionId) {
-    ImportLoadedData data = fileReader.loadWithMapping(batch, mappingVersionId);
+    ImportMappingVersion mapping = fileReader.mappingOf(batch, mappingVersionId);
+    ImportLoadedData data = fileReader.loadForPreview(batch, mapping);
     return summaryOf(resolveAll(officeId, batch, data));
   }
 
@@ -378,7 +380,17 @@ public class ImportPreviewService {
     Map<String, Object> values = new LinkedHashMap<>();
     item.normalized()
         .values()
-        .forEach((field, value) -> values.put(field, value == null ? null : jsonValue(value)));
+        .forEach(
+            (field, value) ->
+                values.put(
+                    field,
+                    value == null
+                        ? null
+                        : value instanceof String text
+                                && ImportTargetFields.isFreeTextField(field)
+                                && ImportSensitiveColumns.looksSensitive(field, text)
+                            ? ImportLoadedData.HIDDEN_VALUE
+                            : jsonValue(value)));
     return new PreviewRow(
         item.row().rowNumber(),
         data.sourceValues(item.row()),

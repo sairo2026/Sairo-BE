@@ -92,6 +92,7 @@ public class ImportMappingService {
     for (int index = 0; index < sheet.headers().size(); index++) {
       String header = sheet.headers().get(index);
       String target = mapped.get(header);
+      String effectiveTarget = target;
       String disposition;
       String excludedReason = null;
       if (target != null && ImportTargetFields.isExtraInfo(target)) {
@@ -108,6 +109,7 @@ public class ImportMappingService {
         excludedReason = ImportTargetFields.EXCLUDE_NOT_NEEDED;
       } else {
         String implicit = implicitTarget(sheet, index);
+        effectiveTarget = implicit;
         if (ImportTargetFields.isExcluded(implicit)) {
           disposition = "EXCLUDED";
           excludedReason = ImportTargetFields.excludedReason(implicit);
@@ -118,7 +120,7 @@ public class ImportMappingService {
       columns.add(
           new ImportMappingSuggestionResponse.SourceColumn(
               header,
-              hideSamples(header, disposition, excludedReason) ? List.of() : samples(sheet, index),
+              samples(sheet, index, header, effectiveTarget),
               target,
               disposition,
               excludedReason));
@@ -329,18 +331,12 @@ public class ImportMappingService {
     }
   }
 
-  private static boolean hideSamples(String header, String disposition, String excludedReason) {
-    return ImportSensitiveColumns.isSensitiveHeader(header)
-        || ("EXCLUDED".equals(disposition)
-            && ImportTargetFields.EXCLUDE_SENSITIVE.equals(excludedReason));
-  }
-
-  private static List<String> samples(ParsedSheet sheet, int index) {
+  private static List<String> samples(ParsedSheet sheet, int index, String header, String target) {
     List<String> samples = new ArrayList<>();
     for (ParsedRow row : sheet.rows()) {
       String value = row.cell(index);
       if (value != null) {
-        samples.add(value);
+        samples.add(ImportLoadedData.shown(header, target, value));
         if (samples.size() == SAMPLE_LIMIT) {
           break;
         }

@@ -59,23 +59,40 @@ public class ImportFileReader {
   }
 
   public ImportLoadedData loadWithMapping(ImportBatch batch, Long mappingVersionId) {
-    ImportMappingVersion mapping =
-        mappingVersionRepository
-            .findById(mappingVersionId)
-            .filter(version -> version.getImportBatchId().equals(batch.getId()))
-            .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
-    return load(batch, mapping);
+    return load(batch, mappingOf(batch, mappingVersionId));
+  }
+
+  public ImportMappingVersion mappingOf(ImportBatch batch, Long mappingVersionId) {
+    return mappingVersionRepository
+        .findById(mappingVersionId)
+        .filter(version -> version.getImportBatchId().equals(batch.getId()))
+        .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
   }
 
   public ImportLoadedData load(ImportBatch batch, ImportMappingVersion mapping) {
     List<ImportMappingItem> items =
         mappingItemRepository.findByMappingVersionIdOrderById(mapping.getId());
-    ParsedSheet sheet = readSelectedSheet(batch);
+    return new ImportLoadedData(batch, mapping, items, readSelectedSheet(batch));
+  }
+
+  public ImportLoadedData loadForPreview(ImportBatch batch, ImportMappingVersion mapping) {
+    ImportLoadedData data = load(batch, mapping);
     return new ImportLoadedData(
         batch,
         mapping,
-        withImplicitItems(batch.getTargetType(), mapping.getId(), items, sheet),
-        sheet);
+        withImplicitItems(batch.getTargetType(), mapping.getId(), data.items(), data.sheet()),
+        data.sheet());
+  }
+
+  public boolean completeMappingItems(ImportLoadedData data) {
+    List<ImportMappingItem> completed =
+        withImplicitItems(
+            data.batch().getTargetType(), data.mapping().getId(), data.items(), data.sheet());
+    if (completed.size() == data.items().size()) {
+      return false;
+    }
+    mappingItemRepository.saveAll(completed.subList(data.items().size(), completed.size()));
+    return true;
   }
 
   static List<ImportMappingItem> withImplicitItems(
@@ -90,20 +107,7 @@ public class ImportFileReader {
     for (ImportMappingItem item : items) {
       covered.add(item.getSourceColumn());
     }
-    List<ImportMappingItem> result = new ArrayList<>();
-    for (ImportMappingItem item : items) {
-      if (ImportTargetFields.isFreeTextField(item.getTargetField())
-          && ImportSensitiveColumns.isSensitiveHeader(item.getSourceColumn())) {
-        result.add(
-            ImportMappingItem.of(
-                mappingId,
-                item.getSourceColumn(),
-                ImportTargetFields.EXCLUDED_PREFIX + ImportTargetFields.EXCLUDE_SENSITIVE,
-                null));
-      } else {
-        result.add(item);
-      }
-    }
+    List<ImportMappingItem> result = new ArrayList<>(items);
     for (int index = 0; index < sheet.headers().size(); index++) {
       String header = sheet.headers().get(index);
       if (covered.add(header)) {

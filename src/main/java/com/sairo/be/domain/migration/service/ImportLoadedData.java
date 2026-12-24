@@ -5,6 +5,10 @@ import com.sairo.be.domain.migration.entity.ImportMappingItem;
 import com.sairo.be.domain.migration.entity.ImportMappingVersion;
 import com.sairo.be.domain.migration.service.parser.ParsedRow;
 import com.sairo.be.domain.migration.service.parser.ParsedSheet;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.error.FieldErrorItem;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -114,8 +118,10 @@ public record ImportLoadedData(
 
   public Map<String, String> rawByField(ParsedRow row, Map<String, String> corrections) {
     Map<String, String> raw = rawByField(corrected(row, corrections));
+    Map<String, String> mapped = columnByField();
     for (Map.Entry<String, String> entry : corrections.entrySet()) {
-      if (!entry.getKey().startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)) {
+      if (!entry.getKey().startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)
+          && mapped.containsKey(entry.getKey())) {
         raw.put(entry.getKey(), entry.getValue());
       }
     }
@@ -163,24 +169,55 @@ public record ImportLoadedData(
     Map<String, String> result = new LinkedHashMap<>();
     for (int index = 0; index < sheet.headers().size(); index++) {
       String header = sheet.headers().get(index);
-      result.put(header, hiddenColumn(header) ? hide(row.cell(index)) : row.cell(index));
+      result.put(header, shown(header, targetOf(header), row.cell(index)));
     }
     return result;
   }
 
-  public boolean hiddenColumn(String header) {
-    if (ImportSensitiveColumns.isSensitiveHeader(header)) {
-      return true;
-    }
+  public String targetOf(String header) {
     for (ImportMappingItem item : items) {
-      if (item.getSourceColumn().equals(header)
-          && ImportTargetFields.isExcluded(item.getTargetField())
-          && ImportTargetFields.EXCLUDE_SENSITIVE.equals(
-              ImportTargetFields.excludedReason(item.getTargetField()))) {
-        return true;
+      if (item.getSourceColumn().equals(header)) {
+        return item.getTargetField();
       }
     }
-    return false;
+    return null;
+  }
+
+  public static String shown(String header, String target, String value) {
+    if (value == null || value.isBlank()) {
+      return value;
+    }
+    if (ImportSensitiveColumns.isSensitiveHeader(header)) {
+      return HIDDEN_VALUE;
+    }
+    if (target != null && ImportTargetFields.isExcluded(target)) {
+      return ImportTargetFields.EXCLUDE_SENSITIVE.equals(ImportTargetFields.excludedReason(target))
+          ? HIDDEN_VALUE
+          : value;
+    }
+    boolean textLike =
+        target == null
+            || ImportTargetFields.isExtraInfo(target)
+            || ImportTargetFields.isFreeTextField(target);
+    return textLike && ImportSensitiveColumns.looksSensitive(header, value) ? HIDDEN_VALUE : value;
+  }
+
+  public void requireNoSensitiveMapping() {
+    List<FieldErrorItem> errors = new ArrayList<>();
+    for (ImportMappingItem item : items) {
+      if (isStandard(item) && ImportSensitiveColumns.isSensitiveHeader(item.getSourceColumn())) {
+        errors.add(
+            new FieldErrorItem(
+                "mappings[].sourceColumn",
+                FieldErrorCode.NOT_ALLOWED,
+                "'"
+                    + item.getSourceColumn()
+                    + "' 열은 저장할 수 없는 정보로 보여 이전 설정을 다시 확정해야 합니다. 제외로 바꿔 주세요."));
+      }
+    }
+    if (!errors.isEmpty()) {
+      throw BusinessException.withFieldErrors(ErrorCode.INVALID_REQUEST, errors);
+    }
   }
 
   public static String hide(String value) {

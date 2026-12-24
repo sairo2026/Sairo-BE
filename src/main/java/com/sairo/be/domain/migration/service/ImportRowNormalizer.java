@@ -184,11 +184,7 @@ public class ImportRowNormalizer {
         blocked = true;
         continue;
       }
-      boolean sensitive =
-          SensitiveDataDetector.detectIdentityNumber(value)
-              || (!(ImportSensitiveColumns.isAmountLike(extra.column())
-                      && ImportSensitiveColumns.isPlainAmount(value))
-                  && SensitiveDataDetector.detect(value));
+      boolean sensitive = ImportSensitiveColumns.looksSensitive(extra.column(), value);
       if (sensitive) {
         warnings.add(
             error(

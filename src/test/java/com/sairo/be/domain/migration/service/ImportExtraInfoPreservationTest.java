@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sairo.be.domain.migration.entity.ImportMappingItem;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
@@ -159,7 +160,7 @@ class ImportExtraInfoPreservationTest {
             raw(ImportTargetFields.PROPERTY_NAME, "해든빌"),
             Map.of(),
             null,
-            List.of(new ImportExtraValue("매매가", "1200000000")));
+            List.of(new ImportExtraValue("매매가", "1,200,000,000")));
     NormalizedRow undashedAccount =
         normalizer.normalize(
             ImportTargetType.PROPERTY,
@@ -173,7 +174,7 @@ class ImportExtraInfoPreservationTest {
     assertThat(amount.hasError()).isFalse();
     assertThat(undashedAccount.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
     assertThat((String) amount.values().get(ImportTargetFields.PROPERTY_MEMO))
-        .contains("매매가: 1200000000");
+        .contains("매매가: 1,200,000,000");
   }
 
   @Test
@@ -347,6 +348,7 @@ class ImportExtraInfoPreservationTest {
     assertThat(plain.hasError()).isFalse();
     assertThat(ImportSensitiveColumns.isPlainAmount("5억 3천만")).isTrue();
     assertThat(ImportSensitiveColumns.isPlainAmount("1234567890-1")).isFalse();
+    assertThat(ImportSensitiveColumns.isPlainAmount("1200000000")).isFalse();
   }
 
   @Test
@@ -381,32 +383,53 @@ class ImportExtraInfoPreservationTest {
   }
 
   @Test
-  void 저장_제한_열은_기존_메모_연결이어도_제외하고_원본_값은_가려서_보여준다() {
+  void 저장_제한_열은_기존_메모_연결이면_검사에서_막고_값은_가려서_보여준다() {
     ParsedSheet sheet =
         new ParsedSheet(
             "s",
             1,
-            3,
-            List.of("이름", "고객 카드번호", "일반 열"),
-            List.of(new ParsedRow(2, List.of("홍길동", "1234-5678-9012-3456", "값"))));
+            4,
+            List.of("이름", "고객 카드번호", "일반 열", "비고"),
+            List.of(
+                new ParsedRow(2, List.of("홍길동", "1234-5678-9012-3456", "값", "110-1234-567890"))));
     List<ImportMappingItem> items =
         List.of(
             ImportMappingItem.of(1L, "이름", ImportTargetFields.CUSTOMER_NAME, null),
             ImportMappingItem.of(1L, "고객 카드번호", ImportTargetFields.CUSTOMER_MEMO, null),
-            ImportMappingItem.of(1L, "일반 열", "EXCLUDED:SENSITIVE", null));
+            ImportMappingItem.of(1L, "일반 열", "EXCLUDED:SENSITIVE", null),
+            ImportMappingItem.of(1L, "비고", ImportTargetFields.EXTRA_INFO, null));
+    ImportLoadedData data = new ImportLoadedData(null, null, items, sheet);
 
-    List<ImportMappingItem> completed =
-        ImportFileReader.withImplicitItems(ImportTargetType.CUSTOMER, 1L, items, sheet);
-    ImportLoadedData data = new ImportLoadedData(null, null, completed, sheet);
-
-    assertThat(completed)
-        .extracting(ImportMappingItem::getSourceColumn, ImportMappingItem::getTargetField)
-        .contains(org.assertj.core.groups.Tuple.tuple("고객 카드번호", "EXCLUDED:SENSITIVE"));
-    assertThat(data.rawByField(sheet.rows().get(0)))
-        .doesNotContainKey(ImportTargetFields.CUSTOMER_MEMO);
+    assertThatThrownBy(data::requireNoSensitiveMapping)
+        .isInstanceOf(com.sairo.be.global.error.BusinessException.class);
     assertThat(data.sourceValues(sheet.rows().get(0)))
         .containsEntry("고객 카드번호", ImportLoadedData.HIDDEN_VALUE)
         .containsEntry("일반 열", ImportLoadedData.HIDDEN_VALUE)
+        .containsEntry("비고", ImportLoadedData.HIDDEN_VALUE)
         .containsEntry("이름", "홍길동");
+  }
+
+  @Test
+  void 과거_수정값은_지금_연결된_항목에만_적용한다() {
+    ImportLoadedData data =
+        loaded(
+            List.of("이름", "메모"),
+            List.of(
+                new String[] {"이름", ImportTargetFields.CUSTOMER_NAME},
+                new String[] {"메모", "EXCLUDED:NOT_NEEDED"}),
+            List.of(List.of("홍길동", "원본 메모")));
+
+    Map<String, String> raw =
+        data.rawByField(
+            data.sheet().rows().get(0),
+            Map.of(
+                ImportTargetFields.CUSTOMER_MEMO,
+                "과거에 고친 메모",
+                ImportTargetFields.CUSTOMER_NAME,
+                "김철수"));
+
+    assertThat(raw)
+        .containsEntry(ImportTargetFields.CUSTOMER_NAME, "김철수")
+        .doesNotContainKey(ImportTargetFields.CUSTOMER_MEMO);
   }
 }

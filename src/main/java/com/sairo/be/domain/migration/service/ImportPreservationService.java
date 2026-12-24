@@ -66,15 +66,15 @@ public class ImportPreservationService {
         executed ? Math.max(0, total - succeededCount - failedCount - skippedCount) : 0;
     List<ImportPreservationResponse.Column> columns = new ArrayList<>();
     boolean excludedHasData = false;
+    boolean valuesLost = false;
     for (int index = 0; index < sheet.headers().size(); index++) {
       String header = sheet.headers().get(index);
       ImportMappingItem item = find(data, header);
-      boolean implicit = executed && item != null && item.getId() == null;
       String target = item == null ? null : item.getTargetField();
       String disposition;
       String excludedReason = null;
       String targetField = null;
-      if (target == null || implicit && !ImportTargetFields.isExcluded(target)) {
+      if (target == null) {
         disposition = "EXCLUDED";
         excludedReason = ImportTargetFields.EXCLUDE_NOT_NEEDED;
       } else if (ImportTargetFields.isExtraInfo(target)) {
@@ -106,6 +106,8 @@ public class ImportPreservationService {
         }
         if (effective != null && !effective.strip().isEmpty()) {
           preserved++;
+        } else {
+          valuesLost = true;
         }
       }
       if ("EXCLUDED".equals(disposition) && nonEmpty > 0) {
@@ -123,7 +125,7 @@ public class ImportPreservationService {
     }
     return new ImportPreservationResponse(
         executed,
-        completeness(executed, failedCount, unprocessed, excludedHasData, skippedCount),
+        completeness(executed, failedCount, unprocessed, excludedHasData, skippedCount, valuesLost),
         total,
         succeededCount,
         failedCount,
@@ -133,7 +135,12 @@ public class ImportPreservationService {
   }
 
   private static String completeness(
-      boolean executed, long failed, long unprocessed, boolean excludedHasData, long skipped) {
+      boolean executed,
+      long failed,
+      long unprocessed,
+      boolean excludedHasData,
+      long skipped,
+      boolean valuesLost) {
     if (!executed) {
       return "NOT_EXECUTED";
     }
@@ -142,6 +149,9 @@ public class ImportPreservationService {
     }
     if (unprocessed > 0) {
       return "INCOMPLETE_UNPROCESSED";
+    }
+    if (valuesLost) {
+      return "INCOMPLETE_VALUES_NOT_PRESERVED";
     }
     if (excludedHasData) {
       return "COMPLETE_WITH_EXCLUDED_COLUMNS";
