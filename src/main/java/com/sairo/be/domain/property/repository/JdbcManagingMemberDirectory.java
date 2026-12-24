@@ -22,6 +22,7 @@ public class JdbcManagingMemberDirectory implements ManagingMemberDirectory {
     return jdbcClient
         .sql(
             "SELECT m.id, m.office_id, m.role, m.status, u.name,"
+                + " (m.qualification_number IS NOT NULL) AS qualification_declared,"
                 + " (u.account_status = 'WITHDRAWN') AS withdrawn, m.withdrawn_alias_no"
                 + " FROM office_membership m JOIN app_user u ON u.id = m.user_id"
                 + " WHERE m.id = :id")
@@ -36,7 +37,8 @@ public class JdbcManagingMemberDirectory implements ManagingMemberDirectory {
                     WithdrawnMemberDisplay.name(
                         rs.getBoolean("withdrawn"),
                         rs.getString("name"),
-                        (Integer) rs.getObject("withdrawn_alias_no"))))
+                        (Integer) rs.getObject("withdrawn_alias_no")),
+                    rs.getBoolean("qualification_declared")))
         .optional();
   }
 }

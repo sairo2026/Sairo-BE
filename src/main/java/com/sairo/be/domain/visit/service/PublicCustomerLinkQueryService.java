@@ -106,7 +106,7 @@ public class PublicCustomerLinkQueryService {
         "CUSTOMER",
         office.name(),
         manager.displayName(),
-        legalRole(manager.role()),
+        legalRole(manager.role(), manager.qualificationDeclared()),
         TimeRules.toDisplayOffset(link.getExpiresAt()),
         office.contactPhone(),
         new PublicVisitLinkResponse.PrivacyNotice(
@@ -144,10 +144,10 @@ public class PublicCustomerLinkQueryService {
         coordination.getStatus().name());
   }
 
-  static String legalRole(String membershipRole) {
+  static String legalRole(String membershipRole, boolean qualificationDeclared) {
     return switch (membershipRole) {
       case "OWNER" -> "REPRESENTATIVE_AGENT";
-      case "AGENT" -> "AFFILIATED_AGENT";
+      case "AGENT" -> qualificationDeclared ? "AFFILIATED_AGENT" : "STAFF";
       default -> "ASSISTANT";
     };
   }
