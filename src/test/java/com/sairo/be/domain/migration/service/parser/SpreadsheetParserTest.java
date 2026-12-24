@@ -28,6 +28,21 @@ class SpreadsheetParserTest {
   }
 
   @Test
+  void 실패_줄_CSV의_수식_방지_따옴표는_선행_공백_뒤_수식_문자에도_재업로드에서_벗겨진다() {
+    ParsedSheet sheet =
+        SpreadsheetParser.parse(
+                csv("이름,비고", "홍길동,\"'  - 주차 1대\"", "김철수,'=SUM(A1)", "박영희,'일반 메모"),
+                "a.csv",
+                "Sheet1")
+            .sheets()
+            .get(0);
+
+    assertThat(sheet.rows().get(0).cells().get(1)).isEqualTo("- 주차 1대");
+    assertThat(sheet.rows().get(1).cells().get(1)).isEqualTo("=SUM(A1)");
+    assertThat(sheet.rows().get(2).cells().get(1)).isEqualTo("'일반 메모");
+  }
+
+  @Test
   void CSV는_첫_줄을_머리글로_읽고_행_번호는_파일의_줄_번호를_따른다() {
     ParsedFile file =
         SpreadsheetParser.parse(

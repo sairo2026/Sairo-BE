@@ -43,9 +43,15 @@ final class CsvSheetReader {
 
   private static String withoutFormulaGuard(String value) {
     if (value != null && value.length() > 1 && value.charAt(0) == '\'') {
-      char second = value.charAt(1);
-      if (second == '=' || second == '+' || second == '-' || second == '@') {
-        return value.substring(1);
+      int index = 1;
+      while (index < value.length() && Character.isWhitespace(value.charAt(index))) {
+        index++;
+      }
+      if (index < value.length()) {
+        char formula = value.charAt(index);
+        if (formula == '=' || formula == '+' || formula == '-' || formula == '@') {
+          return value.substring(1);
+        }
       }
     }
     return value;
