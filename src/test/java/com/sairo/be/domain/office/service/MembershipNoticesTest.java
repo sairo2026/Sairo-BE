@@ -13,7 +13,7 @@ class MembershipNoticesTest {
   private static final Map<OfficeMembershipRole, String> ROLE_WITH_PARTICLE =
       Map.of(
           OfficeMembershipRole.OWNER, "대표로",
-          OfficeMembershipRole.AGENT, "공인중개사로",
+          OfficeMembershipRole.AGENT, "직원으로",
           OfficeMembershipRole.DEPUTY, "중개보조원으로");
 
   @Test
@@ -48,5 +48,8 @@ class MembershipNoticesTest {
     assertThat(MembershipNotices.roleChanged("하늘공인중개사사무소", role))
         .startsWith("하늘공인중개사사무소에서 회원님의 역할을 " + ROLE_WITH_PARTICLE.get(role) + " 바꿨습니다.")
         .doesNotContain("원로 ");
+    assertThat(MembershipNotices.roleChanged("하늘", OfficeMembershipRole.AGENT))
+        .contains("직원으로")
+        .doesNotContain("공인중개사로");
   }
 }

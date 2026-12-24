@@ -31,6 +31,11 @@ public final class MembershipBuilder {
   }
 
   public OfficeMembership build() {
-    return OfficeMembership.approve(userId, officeId, role, requestSource);
+    OfficeMembership membership = OfficeMembership.approve(userId, officeId, role, requestSource);
+    if (role == OfficeMembershipRole.AGENT) {
+      org.springframework.test.util.ReflectionTestUtils.setField(
+          membership, "qualificationNumber", "T-" + userId);
+    }
+    return membership;
   }
 }

@@ -207,7 +207,7 @@ public class MembershipRecordRepository {
   }
 
   public void acceptInvitation(
-      long id, String qualificationNumber, boolean employment, boolean training, Instant now) {
+      long id, String qualificationNumber, Boolean employment, Boolean training, Instant now) {
     jdbcClient
         .sql(
             "UPDATE office_membership SET invitation_accepted_at = :now,"

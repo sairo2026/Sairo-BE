@@ -54,7 +54,9 @@ public class VisitAssistantNoticeController {
         PageQuery.of(page, size));
   }
 
-  @Operation(summary = "보조원 고지 감독 확인", description = "대표와 소속공인중개사가 확인한다. 이미 확인한 기록은 다시 확인할 수 없다.")
+  @Operation(
+      summary = "보조원 고지 감독 확인",
+      description = "대표와 고용명부에 소속공인중개사로 연결된 직원이 확인한다. 이미 확인한 기록은 다시 확인할 수 없다.")
   @PostMapping("/{noticeId}/confirm")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public AssistantNoticeResponse confirm(

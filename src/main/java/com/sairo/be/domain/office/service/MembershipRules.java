@@ -45,9 +45,7 @@ final class MembershipRules {
 
   static OfficeMembershipRole requestedRole(String role, String qualificationNumber) {
     if (isGenericStaff(role)) {
-      return hasQualificationNumber(qualificationNumber)
-          ? OfficeMembershipRole.AGENT
-          : OfficeMembershipRole.DEPUTY;
+      return OfficeMembershipRole.AGENT;
     }
     return switch (role.strip()) {
       case "AGENT" -> OfficeMembershipRole.AGENT;
@@ -63,6 +61,25 @@ final class MembershipRules {
       return OfficeMembershipRole.AGENT;
     }
     return requestedRole(role, null);
+  }
+
+  static void requireOptionalNumber(String qualificationNumber) {
+    if (hasQualificationNumber(qualificationNumber)) {
+      requireNumberFormat(qualificationNumber.strip());
+    }
+  }
+
+  static void requireQualification(
+      String requestedRole,
+      OfficeMembershipRole role,
+      String qualificationNumber,
+      Boolean employmentReportConfirmed,
+      Boolean trainingConfirmed) {
+    if (isGenericStaff(requestedRole)) {
+      requireOptionalNumber(qualificationNumber);
+      return;
+    }
+    requireQualification(role, qualificationNumber, employmentReportConfirmed, trainingConfirmed);
   }
 
   static void requireQualification(
@@ -115,8 +132,18 @@ final class MembershipRules {
     }
   }
 
+  static String storedNumber(
+      String requestedRole, OfficeMembershipRole role, String qualificationNumber) {
+    if (isGenericStaff(requestedRole)) {
+      return hasQualificationNumber(qualificationNumber) ? qualificationNumber.strip() : null;
+    }
+    return normalizedNumber(role, qualificationNumber);
+  }
+
   static String normalizedNumber(OfficeMembershipRole role, String qualificationNumber) {
-    return role == OfficeMembershipRole.AGENT ? qualificationNumber.strip() : null;
+    return role == OfficeMembershipRole.AGENT && hasQualificationNumber(qualificationNumber)
+        ? qualificationNumber.strip()
+        : null;
   }
 
   static BusinessException invalid(String field, FieldErrorCode code, String message) {

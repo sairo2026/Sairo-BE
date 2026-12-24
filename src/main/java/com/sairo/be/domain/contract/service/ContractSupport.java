@@ -142,7 +142,7 @@ class ContractSupport {
   void requireManager(Long officeId, Long membershipId) {
     if (!contracts.isContractManager(officeId, membershipId)) {
       throw CustomerInput.invalid(
-          "managingMembershipId", FieldErrorCode.INVALID_VALUE, "같은 사무소의 승인된 대표 또는 소속공인중개사여야 합니다.");
+          "managingMembershipId", FieldErrorCode.INVALID_VALUE, "같은 사무소의 승인된 대표 또는 직원여야 합니다.");
     }
   }
 

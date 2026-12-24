@@ -5,7 +5,12 @@ import java.util.Optional;
 public interface ManagingMemberDirectory {
 
   record ManagingMember(
-      Long membershipId, Long officeId, String role, String status, String displayName) {
+      Long membershipId,
+      Long officeId,
+      String role,
+      String status,
+      String displayName,
+      boolean rosterQualified) {
 
     public boolean canManageProperty() {
       return "APPROVED".equals(status) && ("OWNER".equals(role) || "AGENT".equals(role));

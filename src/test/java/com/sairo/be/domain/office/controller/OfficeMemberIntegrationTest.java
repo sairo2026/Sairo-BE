@@ -207,6 +207,33 @@ class OfficeMemberIntegrationTest extends OpsIntegrationTestBase {
   }
 
   @Test
+  void 직원_구성원을_고용명부에_중개보조원으로_연결하려면_역할을_먼저_지정해야_한다() throws Exception {
+    var agent = staffIn(OfficeMembershipRole.AGENT);
+    String body =
+        "{\"personName\":\"김직원\",\"legalQualification\":\"DEPUTY\",\"membershipId\":"
+            + agent.membership().getId()
+            + ",\"employmentStartDate\":\"2026-01-01\",\"confirmationSource\":\"MANUAL_ENTRY\"}";
+
+    post("/api/offices/current/employment-roster", body, ownerCookie)
+        .andExpect(status().isBadRequest());
+
+    String agentBody = body.replace("DEPUTY", "AGENT");
+    var created =
+        post("/api/offices/current/employment-roster", agentBody, ownerCookie)
+            .andExpect(status().isCreated())
+            .andReturn();
+    var json = com.sairo.be.support.AuthFlowSupport.json(created);
+    long rosterId = json.get("rosterId").asLong();
+    long version = json.get("version").asLong();
+    patch(
+            "/api/offices/current/employment-roster/" + rosterId,
+            "{\"legalQualification\":\"DEPUTY\"}",
+            version,
+            ownerCookie)
+        .andExpect(status().isBadRequest());
+  }
+
+  @Test
   void 고용명부_등록은_사무소_버전을_올리고_한도를_막지_않는다() throws Exception {
     long before = officeVersion();
     post("/api/offices/current/employment-roster", rosterBody("김중개", "AGENT"), ownerCookie)

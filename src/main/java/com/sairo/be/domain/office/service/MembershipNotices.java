@@ -48,7 +48,7 @@ final class MembershipNotices {
   private static String roleLabel(OfficeMembershipRole role) {
     return switch (role) {
       case OWNER -> "대표";
-      case AGENT -> "공인중개사";
+      case AGENT -> "직원";
       case DEPUTY -> "중개보조원";
     };
   }
