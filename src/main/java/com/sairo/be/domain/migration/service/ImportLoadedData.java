@@ -256,6 +256,9 @@ public record ImportLoadedData(
             || ImportTargetFields.isExcluded(target)
             || ImportTargetFields.isExtraInfo(target)
             || ImportTargetFields.isFreeTextField(target);
+    if (!textLike && ImportSensitiveColumns.holdsLabeledSecret(value)) {
+      return HIDDEN_VALUE;
+    }
     return textLike
             && ImportSensitiveColumns.looksSensitiveText(
                 header, ImportSensitiveColumns.groupAmount(header, value))

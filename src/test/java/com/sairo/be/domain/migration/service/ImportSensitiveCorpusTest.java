@@ -93,6 +93,7 @@ class ImportSensitiveCorpusTest {
           new Case("분양가", "1200000000", false),
           new Case("Door Code", "20251224", true),
           new Case("자동문 코드", "2580", true),
+          new Case("기본주소", "서울시 강남구 테헤란로 1 Gate Code: 2580", true),
           new Case("도어락 비밀번호 전달 방식", "A12B", true),
           new Case("고객 비고", "계좌번호(임대인) 110 123 456789", true),
           new Case("고객 비고", "임대인 여권 사본: M12345678", true),

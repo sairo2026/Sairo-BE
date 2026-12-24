@@ -187,6 +187,17 @@ public final class ImportSensitiveColumns {
     return false;
   }
 
+  public static boolean holdsLabeledSecret(String text) {
+    return text != null
+        && (SECRET_WORD.matcher(text).find()
+            || DOOR_CODE.matcher(text).find()
+            || LABELED_SECRET.matcher(text).find()
+            || DOOR_SENTENCE.matcher(text).find()
+            || DOOR_LABELED.matcher(text).find()
+            || PASSPORT_LABELED.matcher(text).find()
+            || holdsBankAccount(text));
+  }
+
   public static boolean looksSensitiveText(String field, String text) {
     if (holdsCardNumber(text)) {
       return true;
