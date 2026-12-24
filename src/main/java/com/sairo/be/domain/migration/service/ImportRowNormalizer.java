@@ -312,8 +312,10 @@ public class ImportRowNormalizer {
       }
     }
     String ownColumn = ImportSensitiveColumns.isMergedColumn(column) ? null : column;
+    String grouped = ownColumn == null ? raw : ImportSensitiveColumns.groupAmount(ownColumn, raw);
     if (SENSITIVE_CHECKED.contains(field)
-        && (ImportSensitiveColumns.looksSensitiveText(ownColumn != null ? ownColumn : field, raw)
+        && (ImportSensitiveColumns.looksSensitiveText(
+                ownColumn != null ? ownColumn : field, grouped)
             || ImportSensitiveColumns.mergedTextHoldsSecret(raw)
             || ImportSensitiveColumns.accountColumnHoldsNumber(ownColumn, raw)
             || ImportSensitiveColumns.headerHoldsCode(ownColumn, raw)
@@ -341,7 +343,7 @@ public class ImportRowNormalizer {
     if (ImportTargetFields.CUSTOMER_EMAIL.equals(field) && !EMAIL.matcher(raw).matches()) {
       warnings.add(error("INVALID_EMAIL_FORMAT", field, "이메일 형식이 올바르지 않습니다."));
     }
-    return raw;
+    return SENSITIVE_CHECKED.contains(field) ? grouped : raw;
   }
 
   private Object occupancy(

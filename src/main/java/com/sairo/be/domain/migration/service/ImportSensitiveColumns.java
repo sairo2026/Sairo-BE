@@ -28,7 +28,7 @@ public final class ImportSensitiveColumns {
   private static final Pattern THOUSANDS_GROUPED = Pattern.compile("^\\d{1,3}(?:[.,\\s]\\d{3})+$");
   private static final Pattern SECRET_WORD =
       Pattern.compile(
-          "(?:비밀번호|비번|암호(?!화폐)|passport|여권\\s*(?:번호|no|id)|(?<![A-Za-z])pw(?![A-Za-z])|(?:도어락|현관|출입|공동현관|대문|게이트|gate|인터폰|intercom|키패드|keypad|자동문|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
+          "(?:비밀번호|비번|암호(?!화폐)|passport(?:\\s*(?:number|no\\.?|#|id))?|여권\\s*(?:번호|no|id)|(?<![A-Za-z])pw(?![A-Za-z])|(?:도어락|현관|출입|공동현관|대문|게이트|gate|인터폰|intercom|키패드|keypad|자동문|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern LABELED_SECRET =
       Pattern.compile(
@@ -49,7 +49,7 @@ public final class ImportSensitiveColumns {
       Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태|확인일|변경일|예정일|예정|일자|날짜|일시|[가-힣]일)\\s*$");
   private static final Pattern STATUS_VALUE =
       Pattern.compile(
-          "^(?:[가-힣\\s]{1,8}(?:\\s*[(（][가-힣\\s]{1,20}[)）])?|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일(?:\\s*(?:오전|오후)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}(?::\\d{2})?|시(?:\\s*\\d{1,2}\\s*분)?))?|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}\\.?(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)?)(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?$",
+          "^(?:[가-힣\\s,./~-]{1,30}(?:\\s*[(（][가-힣\\s]{1,20}[)）])?|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일(?:\\s*(?:오전|오후)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}(?::\\d{2})?|시(?:\\s*\\d{1,2}\\s*분)?))?|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}\\.?(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)?)(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?$",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern NEUTRAL =
       Pattern.compile(
