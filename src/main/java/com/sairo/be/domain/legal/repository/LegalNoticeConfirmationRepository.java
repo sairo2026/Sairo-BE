@@ -101,13 +101,15 @@ public class LegalNoticeConfirmationRepository {
         .single();
   }
 
-  public boolean hasApprovalInOffice(long userId, long officeId) {
+  public boolean hasApprovalInOffice(long userId, long officeId, String noticeVersion) {
     return jdbcClient
         .sql(
             "SELECT EXISTS (SELECT 1 FROM legal_notice_confirmation WHERE user_id = :user AND"
-                + " route_code = 'STAFF_APPROVE' AND office_id = :office)")
+                + " route_code = 'STAFF_APPROVE' AND office_id = :office AND notice_version ="
+                + " :version)")
         .param("user", userId)
         .param("office", officeId)
+        .param("version", noticeVersion)
         .query(Boolean.class)
         .single();
   }

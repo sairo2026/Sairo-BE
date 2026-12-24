@@ -256,6 +256,46 @@ class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase 
   }
 
   @Test
+  void 이전_버전의_승인_확인만_있으면_현행_버전_확인이_다시_필요하고_확인하면_다시_확인으로_쌓인다() throws Exception {
+    jdbcTemplate.update(
+        "INSERT INTO legal_notice_confirmation (route_code, item_code, notice_version,"
+            + " content_sha256, user_id, office_id, confirmation_kind) VALUES ('STAFF_APPROVE',"
+            + " 'LN_APPROVE_RESPONSIBILITY', '2026-01-01.v0', ?, ?, ?, 'INITIAL')",
+        "d".repeat(64),
+        owner.user().getId(),
+        office.getId());
+    long id = pendingRequest(plainUser(), "AGENT");
+    String url = "/api/memberships/" + id + "/approve";
+
+    assertFieldError(post(url, "", ownerCookie), FIELD, "REQUIRED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_membership WHERE id = ?", String.class, id))
+        .isEqualTo("PENDING");
+    assertThat(confirmationCount()).isEqualTo(1);
+
+    post(
+            url,
+            "{\"legalNoticeConfirmation\":"
+                + confirmationJson(LegalNoticeRoute.STAFF_APPROVE)
+                + "}",
+            ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPROVED"));
+
+    assertThat(confirmationCount("STAFF_APPROVE")).isEqualTo(2);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT confirmation_kind FROM legal_notice_confirmation WHERE notice_version ="
+                    + " '2026-12-24.v1'",
+                String.class))
+        .isEqualTo("RECONFIRM");
+
+    long next = pendingRequest(plainUser(), "AGENT");
+    post("/api/memberships/" + next + "/approve", "", ownerCookie).andExpect(status().isOk());
+  }
+
+  @Test
   void 단독_확인_기록은_강제_설정과_상관없이_그대로_동작한다() throws Exception {
     post(
             "/api/legal-notices/confirmations",

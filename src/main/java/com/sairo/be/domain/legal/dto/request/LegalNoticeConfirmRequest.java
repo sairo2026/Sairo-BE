@@ -7,10 +7,8 @@ import jakarta.validation.constraints.Size;
 @Schema(description = "법적 고지 확인 기록 요청")
 public record LegalNoticeConfirmRequest(
     @Schema(
-            description = "경로 코드",
+            description = "경로 코드. SIGNUP과 OFFICE_REGISTER는 각 요청 본문으로만 기록하므로 여기서는 받지 않는다",
             allowableValues = {
-              "SIGNUP",
-              "OFFICE_REGISTER",
               "STAFF_REQUEST",
               "INVITE_ACCEPT",
               "STAFF_APPROVE",

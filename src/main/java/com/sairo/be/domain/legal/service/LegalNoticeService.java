@@ -108,6 +108,9 @@ public class LegalNoticeService {
         LegalNoticeRoute.fromCode(request.routeCode())
             .orElseThrow(
                 () -> invalid("routeCode", FieldErrorCode.INVALID_VALUE, "알 수 없는 고지 경로입니다."));
+    if (!route.standalone()) {
+      throw invalid("routeCode", FieldErrorCode.NOT_ALLOWED, "이 경로는 해당 요청 본문으로만 확인을 기록할 수 있습니다.");
+    }
     LegalNotice notice =
         matchCatalog(
             route,
@@ -131,7 +134,8 @@ public class LegalNoticeService {
   public LegalNotice requireFirstApprovalMatch(
       long ownerUserId, long officeId, LegalNoticeConfirmationInput input) {
     if (input == null) {
-      if (enforced && !repository.hasApprovalInOffice(ownerUserId, officeId)) {
+      if (enforced
+          && !repository.hasApprovalInOffice(ownerUserId, officeId, LegalNoticeCatalog.VERSION)) {
         throw required();
       }
       return null;
