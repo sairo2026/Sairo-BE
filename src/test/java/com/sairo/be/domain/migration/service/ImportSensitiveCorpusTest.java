@@ -86,6 +86,11 @@ class ImportSensitiveCorpusTest {
           new Case("현관 비밀번호 변경일", "2026년 12월 24일", false),
           new Case("사업자등록번호", "123-45-67890", false),
           new Case("관리자 PW", "roomKey!", true),
+          new Case("월세 이체 계좌", "국민 123 456 789012 홍길동", true),
+          new Case("비고", "사이트 로그인 암호는 roomKey!", true),
+          new Case("공동현관 비밀번호 교체 예정일", "2026-12-29", false),
+          new Case("비고", "삼성 도어락 SHP-DP740", false),
+          new Case("분양가", "1200000000", false),
           new Case("키박스 위치", "현관 옆 화분 (코드 258)", true),
           new Case("도어락 모델명", "SHS1321", false),
           new Case("현관 비밀번호 변경일", "20261224", false),
@@ -177,9 +182,8 @@ class ImportSensitiveCorpusTest {
     assertThat(ImportSensitiveColumns.mergedTextHoldsSecret("비고: 급매\n키박스 위치: 현관 옆 화분 A12B"))
         .isTrue();
     assertThat(ImportSensitiveColumns.mergedTextHoldsSecret("비고: 급매\n주차: 가능")).isFalse();
-    assertThat(ImportSensitiveColumns.looksMergedText("키박스 위치: 현관 옆 화분\n수리 이력: 보일러 2024 교체"))
+    assertThat(ImportSensitiveColumns.isMergedColumn(ImportSensitiveColumns.MERGED_COLUMNS))
         .isTrue();
-    assertThat(ImportSensitiveColumns.looksMergedText("급매\n주차 가능")).isFalse();
     assertThat(
             ImportSensitiveColumns.looksLikeSecretFor(
                 "customerSourceId", "CRM-4000000000000000006"))

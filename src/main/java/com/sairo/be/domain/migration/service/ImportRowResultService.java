@@ -278,7 +278,7 @@ public class ImportRowResultService {
           normalizer.normalize(
               type,
               raw,
-              data.columnByField(),
+              data.columnByFieldMarked(),
               ImportTargetFields.autoSourceId(batch.getId(), result.getSourceRowNumber()),
               data.extras(parsed, corrections));
       sourceId = normalized.sourceId();
@@ -288,7 +288,7 @@ public class ImportRowResultService {
           name == null
               ? null
               : ImportLoadedData.shown(
-                  data.columnByField().get(ImportTargetFields.nameField(type)),
+                  data.columnByFieldMarked().get(ImportTargetFields.nameField(type)),
                   ImportTargetFields.nameField(type),
                   name.toString());
     }
@@ -350,7 +350,7 @@ public class ImportRowResultService {
                 target.field(),
                 target.label(),
                 ImportLoadedData.shown(
-                    data.columnByField().get(target.field()),
+                    data.columnByFieldMarked().get(target.field()),
                     target.field(),
                     raw.get(target.field())),
                 corrections.containsKey(target.field())));

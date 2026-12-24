@@ -311,7 +311,7 @@ public class ImportRowNormalizer {
         return raw;
       }
     }
-    String ownColumn = ImportSensitiveColumns.looksMergedText(raw) ? null : column;
+    String ownColumn = ImportSensitiveColumns.isMergedColumn(column) ? null : column;
     if (SENSITIVE_CHECKED.contains(field)
         && (ImportSensitiveColumns.looksSensitiveText(ownColumn != null ? ownColumn : field, raw)
             || ImportSensitiveColumns.mergedTextHoldsSecret(raw)

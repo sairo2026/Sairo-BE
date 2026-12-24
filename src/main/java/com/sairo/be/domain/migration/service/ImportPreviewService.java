@@ -289,7 +289,7 @@ public class ImportPreviewService {
   private List<Computed> resolveAll(Long officeId, ImportBatch batch, ImportLoadedData data) {
     ImportTargetType type = batch.getTargetType();
     String sourceSystem = data.mapping().getSourceSystem();
-    Map<String, String> columnByField = data.columnByField();
+    Map<String, String> columnByField = data.columnByFieldMarked();
     List<NormalizedRow> normalizedRows = new ArrayList<>();
     for (ParsedRow row : data.sheet().rows()) {
       normalizedRows.add(
@@ -390,7 +390,7 @@ public class ImportPreviewService {
                         : value instanceof String text
                                 && ImportLoadedData.HIDDEN_VALUE.equals(
                                     ImportLoadedData.shown(
-                                        data.columnByField().get(field), field, text))
+                                        data.columnByFieldMarked().get(field), field, text))
                             ? ImportLoadedData.HIDDEN_VALUE
                             : jsonValue(value)));
     return new PreviewRow(

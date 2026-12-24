@@ -9,6 +9,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
+import com.sairo.be.global.support.PhoneNumbers;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,6 +30,16 @@ public record ImportLoadedData(
     for (ImportMappingItem item : items) {
       if (isStandard(item)) {
         result.putIfAbsent(item.getTargetField(), item.getSourceColumn());
+      }
+    }
+    return result;
+  }
+
+  public Map<String, String> columnByFieldMarked() {
+    Map<String, String> result = columnByField();
+    for (String field : new ArrayList<>(result.keySet())) {
+      if (columnsOf(field).size() > 1) {
+        result.put(field, ImportSensitiveColumns.MERGED_COLUMNS);
       }
     }
     return result;
@@ -202,6 +213,16 @@ public record ImportLoadedData(
     }
     if (ImportSensitiveColumns.looksLikeSecret(value)
         || ImportSensitiveColumns.holdsCardNumber(value)) {
+      return HIDDEN_VALUE;
+    }
+    if (ImportSensitiveColumns.isMergedColumn(header)) {
+      return ImportSensitiveColumns.mergedTextHoldsSecret(value) ? HIDDEN_VALUE : value;
+    }
+    if (target != null
+        && (ImportTargetFields.CUSTOMER_PHONE.equals(target)
+            || ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(target))
+        && value.replaceAll("\\D", "").length() >= 9
+        && !PhoneNumbers.isContactNumber(value)) {
       return HIDDEN_VALUE;
     }
     if (target != null

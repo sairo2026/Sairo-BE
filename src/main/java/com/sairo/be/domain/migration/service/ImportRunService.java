@@ -98,7 +98,7 @@ public class ImportRunService {
       List<ParsedRow> rows = data.sheet().rows();
       List<NormalizedRow> normalizedRows = new ArrayList<>(rows.size());
       Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batchId);
-      Map<String, String> columnByField = data.columnByField();
+      Map<String, String> columnByField = data.columnByFieldMarked();
       for (ParsedRow row : rows) {
         Map<String, String> rowCorrections = corrections.getOrDefault(row.rowNumber(), Map.of());
         Map<String, String> raw = data.rawByField(row, rowCorrections);

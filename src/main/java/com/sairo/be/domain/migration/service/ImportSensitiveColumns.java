@@ -15,8 +15,8 @@ public final class ImportSensitiveColumns {
 
   private static final List<String> AMOUNT_TOKENS =
       List.of(
-          "가격", "희망", "호가", "금액", "보증", "월세", "전세", "매매", "권리", "관리비", "융자", "대출", "시세", "수수료",
-          "잔금", "계약금", "중도금", "임대료", "만원", "price", "amount", "deposit", "rent");
+          "가격", "분양", "프리미엄", "희망", "호가", "금액", "보증", "월세", "전세", "매매", "권리", "관리비", "융자", "대출",
+          "시세", "수수료", "잔금", "계약금", "중도금", "임대료", "만원", "price", "amount", "deposit", "rent");
 
   private static final Pattern AMOUNT_TOKEN = Pattern.compile("^(?:[0-9][0-9,.]*[억천만원]*|[억천만원]+)$");
   private static final Pattern WHITESPACE = Pattern.compile("\\s+");
@@ -27,11 +27,11 @@ public final class ImportSensitiveColumns {
   private static final Pattern THOUSANDS_GROUPED = Pattern.compile("^\\d{1,3}(?:[.,\\s]\\d{3})+$");
   private static final Pattern SECRET_WORD =
       Pattern.compile(
-          "(?:비밀번호|비번|(?<![A-Za-z])pw(?![A-Za-z])|(?:도어락|현관|출입|공동현관|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
+          "(?:비밀번호|비번|암호(?!화폐)|(?<![A-Za-z])pw(?![A-Za-z])|(?:도어락|현관|출입|공동현관|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern LABELED_SECRET =
       Pattern.compile(
-          "(?:비밀번호|비번|(?<![A-Za-z])pw(?![A-Za-z])|패스워드|password|passwd|otp|cvc|cvv|(?<![A-Za-z])pin(?![A-Za-z])|암호(?!화폐)|door\\s*code|access\\s*code|entry\\s*code|pass\\s*code|passcode|key\\s*box|여권|카드|계좌|주민\\s*(?:등록)?|(?:공동\\s*)?현관|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*[은는이가]?\\s*(?:번호|코드|비번)?\\s*[:=：]?\\s*(?:[가-힣]{1,8}\\s+)?(?!\\d{4}[-./]\\d{1,2}[-./]\\d{1,2})(?=[0-9A-Za-z*#!@-]*\\d)[0-9A-Za-z*#!@-]{3,}+(?![동호층개대평명천만억원]|번지|호실|개월|,\\d{3})",
+          "(?:비밀번호|비번|(?<![A-Za-z])pw(?![A-Za-z])|패스워드|password|passwd|otp|cvc|cvv|(?<![A-Za-z])pin(?![A-Za-z])|암호(?!화폐)|door\\s*code|access\\s*code|entry\\s*code|pass\\s*code|passcode|key\\s*box|여권|카드|계좌|주민\\s*(?:등록)?|(?:공동\\s*)?현관|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*[은는이가]?\\s*(?:번호|코드|비번)?\\s*[:=：]?\\s*(?:[가-힣]{1,8}\\s+)?(?!\\d{4}[-./]\\d{1,2}[-./]\\d{1,2})(?![A-Za-z]{2,5}-[A-Za-z]*\\d)(?=[0-9A-Za-z*#!@-]*\\d)[0-9A-Za-z*#!@-]{3,}+(?![동호층개대평명천만억원]|번지|호실|개월|,\\d{3})",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern CARD_RUN =
       Pattern.compile("(?<!\\d)\\d(?:[\\s-]?\\d){12,18}(?!\\d)");
@@ -44,7 +44,7 @@ public final class ImportSensitiveColumns {
       Pattern.compile("계좌|account", Pattern.CASE_INSENSITIVE);
   private static final Pattern ACCOUNT_DIGITS = Pattern.compile("^\\d[\\d\\-\\s]{8,}\\d$");
   private static final Pattern STATUS_HEADER =
-      Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태|확인일|변경일|일자|날짜|일시)\\s*$");
+      Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태|확인일|변경일|예정일|예정|일자|날짜|일시)\\s*$");
   private static final Pattern STATUS_VALUE =
       Pattern.compile(
           "^(?:[가-힣\\s]{1,8}|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}[-./]\\d{1,2}[-./]\\d{1,2}(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)?)$",
@@ -205,24 +205,11 @@ public final class ImportSensitiveColumns {
     return sum % 10 == 0;
   }
 
-  public static boolean looksMergedText(String text) {
-    if (text == null) {
-      return false;
-    }
-    int lines = 0;
-    for (String line : text.split("\n")) {
-      if (line.isBlank()) {
-        continue;
-      }
-      if (!MERGED_LINE.matcher(line).matches()) {
-        return false;
-      }
-      lines++;
-    }
-    return lines >= 2;
-  }
+  public static final String MERGED_COLUMNS = "(여러 열)";
 
-  private static final Pattern MERGED_LINE = Pattern.compile("^[^:\\n]{1,40}: .+$");
+  public static boolean isMergedColumn(String column) {
+    return MERGED_COLUMNS.equals(column);
+  }
 
   public static boolean mergedTextHoldsSecret(String text) {
     if (text == null || text.isBlank()) {
@@ -291,8 +278,7 @@ public final class ImportSensitiveColumns {
         && !NON_ACCOUNT_NUMBER_HEADER.matcher(core(column)).find()
         && !DATE_BASED_ID.matcher(value.strip()).matches()
         && (ACCOUNT_DIGITS.matcher(value.strip()).matches()
-            || (value.replaceAll("\\D", "").length() >= 9
-                && value.replaceAll("[\\d\\s\\-]", "").length() <= 6));
+            || (value.replaceAll("\\D", "").length() >= 9 && !value.contains("원")));
   }
 
   public static boolean looksLikeSecret(String value) {
