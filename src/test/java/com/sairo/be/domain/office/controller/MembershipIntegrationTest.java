@@ -172,15 +172,35 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.totalElements").value(1))
             .andExpect(jsonPath("$.items[0].officeId").value(office.getId()))
+            .andExpect(jsonPath("$.items[0].name").value(office.getName()))
+            .andExpect(jsonPath("$.items[0].regionLabel").value("서울특별시 종로구"))
+            .andExpect(
+                jsonPath("$.items[0].registrationAuthority")
+                    .value(office.getRegistrationAuthority()))
+            .andExpect(
+                jsonPath("$.items[0].licenseNumberMasked")
+                    .value(org.hamcrest.Matchers.matchesPattern("\\*{5}-\\*{4}-\\*\\d{4}")))
             .andReturn()
             .getResponse()
             .getContentAsString();
     assertThat(body)
         .doesNotContain(office.getBusinessRegistrationNumber())
-        .doesNotContain("representativePhone");
+        .doesNotContain(office.getRealEstateLicenseNumber())
+        .doesNotContain(office.getRepresentativeName())
+        .doesNotContain(office.getAddress())
+        .doesNotContain("realEstateLicenseNumber")
+        .doesNotContain("\"address\"")
+        .doesNotContain("representativePhone")
+        .doesNotContain("businessRegistrationNumber");
     mockMvc
         .perform(get("/api/offices/search?name=공인중개사&region=종로").cookie(cookie))
         .andExpect(jsonPath("$.totalElements").value(1));
+    mockMvc
+        .perform(
+            get("/api/offices/search?licenseNumber=" + office.getRealEstateLicenseNumber())
+                .cookie(cookie))
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(office.getId()));
     mockMvc
         .perform(
             get("/api/offices/search?businessRegistrationNumber="

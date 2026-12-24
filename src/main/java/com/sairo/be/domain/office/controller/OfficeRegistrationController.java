@@ -51,10 +51,14 @@ public class OfficeRegistrationController {
     this.evidenceSubmissionService = evidenceSubmissionService;
   }
 
-  @Operation(summary = "사무소 존재 여부 조회", description = "개설등록관청과 개설등록번호로 기존 사무소가 있는지 확인한다.")
+  @Operation(
+      summary = "사무소 존재 여부 조회",
+      description = "개설등록관청과 개설등록번호로 기존 사무소가 있는지 확인한다. 호출 한도는 사용자당 10분에 10회이며 넘으면 429다.")
   @GetMapping("/offices/lookup")
-  public OfficeLookupResponse lookup(@Valid @ModelAttribute OfficeLookupRequest request) {
-    return registrationService.lookup(request);
+  public OfficeLookupResponse lookup(
+      @Valid @ModelAttribute OfficeLookupRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return registrationService.lookup(principal.userId(), request);
   }
 
   @Operation(summary = "사무소 등록 신청 작성", description = "작성 중 상태의 신청을 만든다. 증빙 제출이 성공해야 심사가 시작된다.")

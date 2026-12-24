@@ -2,21 +2,21 @@
 -- 근거는 각 항목에 "코드 대조"로 적은 파일·줄이며, 운영에서 실행해 확인한 사실이 아니다.
 --
 -- ==========================================================================
--- 1. 분리 배포가 V117~V119 적용 뒤 중간에 멈췄을 때 (deploy.sh 재개 경로)
+-- 1. 분리 배포가 V117~V121 적용 뒤 중간에 멈췄을 때 (deploy.sh 재개 경로)
 -- ==========================================================================
--- 코드 대조: deploy/deploy.sh db_split_can_resume_v115(목표 버전 115~120 허용), pending-split-schema 기록은 SPLIT_FLOW=split일 때만.
--- 자동 재개 조건: 배포 환경에 SAIRO_SSM_RUNTIME_SCHEMA_GUARD=1이 있어야 하고(기본 SSM 설치 경로가 설정), 런타임 스키마 하한 파일(115~120)이 목표 이하이며,
+-- 코드 대조: deploy/deploy.sh db_split_can_resume_v115(목표 버전 115~121 허용), pending-split-schema 기록은 SPLIT_FLOW=split일 때만.
+-- 자동 재개 조건: 배포 환경에 SAIRO_SSM_RUNTIME_SCHEMA_GUARD=1이 있어야 하고(기본 SSM 설치 경로가 설정), 런타임 스키마 하한 파일(115~121)이 목표 이하이며,
 --   flyway_schema_history에 실패 행이 없어야 한다. pending-split-schema 파일이 있으면 그 기록의 이미지 태그·목표와 같은 이미지로 배포해야 한다(없으면 태그는 강제되지 않는다).
 --   권한 적용 범위(flyway_schema_history 표 설명의 sairo-split-grants-through)는 pending-split-schema 파일이 있으면 그 시작 버전과 같아야 하고,
 --   파일이 없으면 52 이상 적용된 최대 버전 미만이어야 한다. 하나라도 어긋나면 자동 재개는 거부되고 배포는 "no resumable V115 transition"으로 멈춘다.
--- 재개 범위는 목표 버전 115~120으로 닫혀 있다(deploy.sh db_split_can_resume_v115, 하한 파일 검사도 같은 범위). V121 이상을 배포할 때는 새 버전의 재개 가능 여부를
---   검토한 뒤 이 범위를 넓혀야 한다. 넓히지 않으면 V121 이상 배포가 중간에 멈췄을 때 자동 재개가 항상 거부된다(시험 test_v121_target_is_not_resumable...로 고정).
+-- 재개 범위는 목표 버전 115~121로 닫혀 있다(deploy.sh db_split_can_resume_v115, 하한 파일 검사도 같은 범위). V122 이상을 배포할 때는 새 버전의 재개 가능 여부를
+--   검토한 뒤 이 범위를 넓혀야 한다. 넓히지 않으면 V122 이상 배포가 중간에 멈췄을 때 자동 재개가 항상 거부된다(시험 test_v122_target_is_not_resumable...로 고정).
 -- 비분리 흐름에서는 pending-split-schema를 만들지 않는다. 비분리 흐름의 115 이상 배포는 prepare_runtime_schema_transition에서
 --   "requires separated database roles"로 먼저 거부되므로 이 파일 자체가 분리 흐름 전용이다.
 -- 수동 복구 순서(코드 근거 기반 절차이며 운영에서 시험된 적은 없다):
 --   1) flyway_schema_history에 success = false 행이 없는지, 실제 적용 최대 버전과 권한 적용 범위를 읽기 전용으로 확인한다.
 --   2) 마이그레이션 계정으로 split-apply.sh apply를 실행해 권한 적용 범위를 적용된 최대 버전까지 맞춘다.
---   3) 해당 버전의 verify-vNNN.sql(예: verify-v118.sql, verify-v119.sql)이 모두 t인지 확인한다.
+--   3) 해당 버전의 verify-vNNN.sql(예: verify-v118.sql, verify-v119.sql, verify-v121.sql)이 모두 t인지 확인한다.
 --   4) deploy.sh를 다시 실행한다. pending-split-schema 파일이 남아 있으면 같은 이미지 태그로 실행해야 한다.
 --
 -- ==========================================================================

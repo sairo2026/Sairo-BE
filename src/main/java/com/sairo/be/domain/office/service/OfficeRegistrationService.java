@@ -20,6 +20,7 @@ import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.RequestRateLimiter;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Set;
@@ -39,6 +40,7 @@ public class OfficeRegistrationService {
   private final OfficeRegistrationRecordRepository recordRepository;
   private final OfficeMembershipRepository membershipRepository;
   private final AdvisoryLock advisoryLock;
+  private final RequestRateLimiter rateLimiter;
   private final Clock clock;
 
   public OfficeRegistrationService(
@@ -47,17 +49,20 @@ public class OfficeRegistrationService {
       OfficeRegistrationRecordRepository recordRepository,
       OfficeMembershipRepository membershipRepository,
       AdvisoryLock advisoryLock,
+      RequestRateLimiter rateLimiter,
       Clock clock) {
     this.officeRepository = officeRepository;
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
     this.membershipRepository = membershipRepository;
     this.advisoryLock = advisoryLock;
+    this.rateLimiter = rateLimiter;
     this.clock = clock;
   }
 
   @Transactional(readOnly = true)
-  public OfficeLookupResponse lookup(OfficeLookupRequest request) {
+  public OfficeLookupResponse lookup(Long userId, OfficeLookupRequest request) {
+    rateLimiter.hit(OfficeRateLimits.LOOKUP_USER, String.valueOf(userId));
     Long existing =
         officeRepository
             .findByRegistrationAuthorityAndRealEstateLicenseNumber(

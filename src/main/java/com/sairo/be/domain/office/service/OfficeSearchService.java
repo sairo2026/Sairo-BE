@@ -7,8 +7,12 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
+import com.sairo.be.global.support.RequestRateLimiter;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -18,72 +22,193 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class OfficeSearchService {
 
+  public static final int MAX_RESULTS = 10;
+
+  private static final String COLUMNS =
+      "SELECT o.id, o.name, o.entity_type, o.registration_authority,"
+          + " o.real_estate_license_number, o.address";
   private static final String VERIFIED =
       " FROM office o WHERE EXISTS (SELECT 1 FROM office_registration r WHERE"
           + " r.resulting_office_id = o.id AND r.status = 'APPROVED') AND o.closed_at IS NULL";
+  private static final String NAME_MATCH = " AND lower(o.name) LIKE ? ESCAPE '\\'";
+  private static final String REGION_MATCH =
+      " AND (lower(o.registration_authority) LIKE ? ESCAPE '\\' OR lower(o.address) LIKE ? ESCAPE"
+          + " '\\')";
+  private static final String NAME_ORDER =
+      " ORDER BY (lower(o.name) LIKE ? ESCAPE '\\') DESC, o.name, o.id";
+
+  private record Row(OfficeSearchItemResponse item, long total) {}
 
   private final JdbcClient jdbcClient;
+  private final RequestRateLimiter rateLimiter;
 
-  public OfficeSearchService(JdbcClient jdbcClient) {
+  public OfficeSearchService(JdbcClient jdbcClient, RequestRateLimiter rateLimiter) {
     this.jdbcClient = jdbcClient;
+    this.rateLimiter = rateLimiter;
   }
 
   @Transactional(readOnly = true)
   public PageResponse<OfficeSearchItemResponse> search(
-      String businessRegistrationNumber, String name, String region, PageQuery pageQuery) {
-    boolean hasNumber = businessRegistrationNumber != null && !businessRegistrationNumber.isBlank();
-    boolean hasNameAndRegion =
-        name != null && !name.isBlank() && region != null && !region.isBlank();
-    if (!hasNumber && !hasNameAndRegion) {
-      throw BusinessException.withFieldErrors(
-          ErrorCode.INVALID_REQUEST,
-          List.of(
-              new FieldErrorItem(
-                  "businessRegistrationNumber",
-                  FieldErrorCode.REQUIRED,
-                  "사업자등록번호 또는 사무소명과 지역을 함께 입력해야 합니다.")));
+      Long userId,
+      String businessRegistrationNumber,
+      String licenseNumber,
+      String name,
+      String region,
+      Integer page,
+      Integer size) {
+    PageQuery pageQuery = pageOf(page, size);
+    String businessNumber =
+        limited("businessRegistrationNumber", businessRegistrationNumber).replace("-", "");
+    String license = limited("licenseNumber", licenseNumber);
+    if (!businessNumber.isEmpty() || !license.isEmpty()) {
+      rateLimiter.hit(OfficeRateLimits.NUMBER_SEARCH_USER, String.valueOf(userId));
+      return searchByNumber(businessNumber, license, pageQuery);
     }
-    StringBuilder where = new StringBuilder(VERIFIED);
-    List<Object> params = new ArrayList<>();
-    if (hasNumber) {
-      where.append(" AND o.business_registration_number = ?");
-      params.add(businessRegistrationNumber.strip().replace("-", ""));
-    } else {
-      where.append(" AND o.name ILIKE ? ESCAPE '\\'");
-      params.add("%" + escape(name.strip()) + "%");
-      where.append(
-          " AND (o.registration_authority ILIKE ? ESCAPE '\\' OR o.address ILIKE ? ESCAPE '\\')");
-      String like = "%" + escape(region.strip()) + "%";
-      params.add(like);
-      params.add(like);
-    }
-    Long total =
-        jdbcClient.sql("SELECT count(*)" + where).params(params).query(Long.class).single();
-    List<Object> pageParams = new ArrayList<>(params);
-    pageParams.add(pageQuery.size());
-    pageParams.add((long) pageQuery.page() * pageQuery.size());
-    List<OfficeSearchItemResponse> items =
-        jdbcClient
-            .sql(
-                "SELECT o.id, o.name, o.entity_type, o.registration_authority,"
-                    + " o.real_estate_license_number, o.address"
-                    + where
-                    + " ORDER BY o.id LIMIT ? OFFSET ?")
-            .params(pageParams)
-            .query(
-                (rs, i) ->
-                    new OfficeSearchItemResponse(
-                        rs.getLong("id"),
-                        rs.getString("name"),
-                        rs.getString("entity_type"),
-                        rs.getString("registration_authority"),
-                        rs.getString("real_estate_license_number"),
-                        rs.getString("address")))
-            .list();
-    return PageResponse.of(items, pageQuery.page(), pageQuery.size(), total);
+    String keyword = limited("name", name);
+    String regionKeyword = limited("region", region);
+    requireKeyword("name", keyword);
+    rateLimiter.hit(OfficeRateLimits.SEARCH_USER, String.valueOf(userId));
+    return searchByName(keyword, regionKeyword, pageQuery);
   }
 
-  private static String escape(String value) {
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+  @Transactional(readOnly = true)
+  public List<OfficeSearchItemResponse> suggest(Long userId, String q, String region) {
+    String keyword = limited("q", q);
+    String regionKeyword = limited("region", region);
+    requireKeyword("q", keyword);
+    if (OfficeSearchFormats.looksLikeNumber(keyword)) {
+      throw invalid("q", FieldErrorCode.INVALID_FORMAT, "자동완성은 사무소명으로만 검색할 수 있습니다.");
+    }
+    rateLimiter.hit(OfficeRateLimits.SUGGEST_USER, String.valueOf(userId));
+    List<Object> params = new ArrayList<>();
+    String where = nameConditions(keyword, regionKeyword, params);
+    params.add(prefixPattern(keyword));
+    params.add(MAX_RESULTS);
+    return jdbcClient
+        .sql(COLUMNS + VERIFIED + where + NAME_ORDER + " LIMIT ?")
+        .params(params)
+        .query((rs, i) -> toItem(rs))
+        .list();
+  }
+
+  private PageResponse<OfficeSearchItemResponse> searchByNumber(
+      String businessNumber, String license, PageQuery pageQuery) {
+    StringBuilder where = new StringBuilder(VERIFIED);
+    List<Object> params = new ArrayList<>();
+    if (!businessNumber.isEmpty()) {
+      where.append(" AND o.business_registration_number = ?");
+      params.add(businessNumber);
+    }
+    if (!license.isEmpty()) {
+      where.append(" AND o.real_estate_license_number = ?");
+      params.add(license);
+    }
+    List<OfficeSearchItemResponse> items =
+        jdbcClient
+            .sql(COLUMNS + where + " ORDER BY o.id LIMIT 1")
+            .params(params)
+            .query((rs, i) -> toItem(rs))
+            .list();
+    return PageResponse.of(items, 0, pageQuery.size(), items.size());
+  }
+
+  private PageResponse<OfficeSearchItemResponse> searchByName(
+      String keyword, String regionKeyword, PageQuery pageQuery) {
+    List<Object> params = new ArrayList<>();
+    String where = nameConditions(keyword, regionKeyword, params);
+    List<Object> pageParams = new ArrayList<>(params);
+    pageParams.add(prefixPattern(keyword));
+    pageParams.add(pageQuery.size());
+    pageParams.add((long) pageQuery.page() * pageQuery.size());
+    List<Row> rows =
+        jdbcClient
+            .sql(
+                COLUMNS
+                    + ", count(*) OVER () AS total"
+                    + VERIFIED
+                    + where
+                    + NAME_ORDER
+                    + " LIMIT ? OFFSET ?")
+            .params(pageParams)
+            .query((rs, i) -> new Row(toItem(rs), rs.getLong("total")))
+            .list();
+    long total =
+        rows.isEmpty() ? countWhenPageIsEmpty(pageQuery, where, params) : rows.get(0).total();
+    return PageResponse.of(
+        rows.stream().map(Row::item).toList(), pageQuery.page(), pageQuery.size(), total);
+  }
+
+  private long countWhenPageIsEmpty(PageQuery pageQuery, String where, List<Object> params) {
+    if (pageQuery.page() == 0) {
+      return 0L;
+    }
+    return jdbcClient
+        .sql("SELECT count(*)" + VERIFIED + where)
+        .params(params)
+        .query(Long.class)
+        .single();
+  }
+
+  private static String nameConditions(String keyword, String regionKeyword, List<Object> params) {
+    StringBuilder where = new StringBuilder(NAME_MATCH);
+    params.add(containsPattern(keyword));
+    if (!regionKeyword.isEmpty()) {
+      where.append(REGION_MATCH);
+      String like = containsPattern(regionKeyword);
+      params.add(like);
+      params.add(like);
+    }
+    return where.toString();
+  }
+
+  private static OfficeSearchItemResponse toItem(ResultSet rs) throws SQLException {
+    return new OfficeSearchItemResponse(
+        rs.getLong("id"),
+        rs.getString("name"),
+        rs.getString("entity_type"),
+        OfficeSearchFormats.regionLabel(rs.getString("address")),
+        rs.getString("registration_authority"),
+        OfficeSearchFormats.maskLicenseNumber(rs.getString("real_estate_license_number")));
+  }
+
+  private static PageQuery pageOf(Integer page, Integer size) {
+    PageQuery parsed = PageQuery.of(page, size == null || size == MAX_RESULTS ? null : size);
+    return new PageQuery(parsed.page(), MAX_RESULTS);
+  }
+
+  private static String limited(String field, String raw) {
+    String normalized = OfficeSearchFormats.normalizeKeyword(raw);
+    if (OfficeSearchFormats.keywordLength(normalized) > OfficeSearchFormats.MAX_INPUT_LENGTH) {
+      throw invalid(
+          field,
+          FieldErrorCode.TOO_LONG,
+          field + "은(는) " + OfficeSearchFormats.MAX_INPUT_LENGTH + "자 이하여야 합니다.");
+    }
+    return normalized;
+  }
+
+  private static void requireKeyword(String field, String keyword) {
+    if (keyword.isEmpty()) {
+      throw invalid(field, FieldErrorCode.REQUIRED, "사무소명, 개설등록번호 또는 사업자등록번호 중 하나를 입력해야 합니다.");
+    }
+    if (OfficeSearchFormats.keywordLength(keyword) < OfficeSearchFormats.MIN_KEYWORD_LENGTH) {
+      throw invalid(
+          field,
+          FieldErrorCode.TOO_SHORT,
+          field + "은(는) " + OfficeSearchFormats.MIN_KEYWORD_LENGTH + "자 이상이어야 합니다.");
+    }
+  }
+
+  private static BusinessException invalid(String field, FieldErrorCode code, String message) {
+    return BusinessException.withFieldErrors(
+        ErrorCode.INVALID_REQUEST, List.of(new FieldErrorItem(field, code, message)));
+  }
+
+  private static String containsPattern(String keyword) {
+    return "%" + OfficeSearchFormats.escapeLike(keyword.toLowerCase(Locale.ROOT)) + "%";
+  }
+
+  private static String prefixPattern(String keyword) {
+    return OfficeSearchFormats.escapeLike(keyword.toLowerCase(Locale.ROOT)) + "%";
   }
 }
