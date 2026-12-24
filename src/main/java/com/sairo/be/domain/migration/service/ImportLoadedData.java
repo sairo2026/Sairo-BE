@@ -200,6 +200,10 @@ public record ImportLoadedData(
         && ImportTargetFields.EXCLUDE_SENSITIVE.equals(ImportTargetFields.excludedReason(target))) {
       return HIDDEN_VALUE;
     }
+    if (ImportSensitiveColumns.headerHoldsCode(header, value)
+        || ImportSensitiveColumns.accountColumnHoldsNumber(header, value)) {
+      return HIDDEN_VALUE;
+    }
     boolean textLike =
         target == null
             || ImportTargetFields.isExcluded(target)

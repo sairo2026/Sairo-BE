@@ -10,7 +10,7 @@ public final class ImportSensitiveColumns {
 
   private static final Pattern SENSITIVE_HEADER =
       Pattern.compile(
-          "주민등록(?!\\s*(?:상\\s*)?(?:주소|거주지|소재지|주거지))|주민\\s*번호|외국인등록|외국인번호|여권\\s*(?:번호|no)|여권\\s*$|passport\\s*(?:no|number|num|#)|passport\\s*$|카드\\s*번호|cvc|cvv|비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|(?:입금|환불|출금|가상)\\s*계좌(?:\\s*(?:번호|no|number))?\\s*(?:[(（\\[]\\s*(?:필수|선택|번호|입력|원본)?\\s*[)）\\]])?\\s*$|account\\s*(?:no|number)|resident|ssn",
+          "주민등록(?!\\s*(?:상\\s*)?(?:주소|거주지|소재지|주거지))|주민\\s*번호|외국인등록|외국인번호|(?<![a-z0-9])pin(?![a-z0-9])|핀\\s*번호|여권\\s*(?:번호|no)|여권\\s*$|passport\\s*(?:no|number|num|#)|passport\\s*$|카드\\s*번호|cvc|cvv|비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|(?:입금|환불|출금|가상)\\s*계좌(?:\\s*(?:번호|no|number))?\\s*(?:[(（\\[]\\s*(?:필수|선택|번호|입력|원본)?\\s*[)）\\]])?\\s*$|account\\s*(?:no|number)|resident\\s*(?:registration|reg|id|number|no)|ssn",
           Pattern.CASE_INSENSITIVE);
 
   private static final List<String> AMOUNT_TOKENS =

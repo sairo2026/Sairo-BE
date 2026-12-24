@@ -175,6 +175,24 @@ public class ImportRowResultService {
       }
     }
     Map<String, String> merged = new LinkedHashMap<>(correctionRepository.find(batchId, rowNumber));
+    merged
+        .entrySet()
+        .removeIf(
+            existing -> {
+              String key = existing.getKey();
+              String existingColumn =
+                  key.startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)
+                      ? key.substring(ImportTargetFields.COLUMN_CORRECTION_PREFIX.length())
+                      : data.columnByField().get(key);
+              String value = existing.getValue();
+              if (value == null) {
+                return false;
+              }
+              return ImportTargetFields.isIdentityChecked(key)
+                  ? ImportSensitiveColumns.looksLikeSecretFor(key, existingColumn, value)
+                  : existingColumn != null
+                      && ImportSensitiveColumns.blocksExtra(existingColumn, value);
+            });
     merged.putAll(input);
     correctionRepository.save(batchId, rowNumber, merged);
     return toRow(batch, data, result, rowsByNumber(data).get(rowNumber), merged);
