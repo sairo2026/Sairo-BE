@@ -7,6 +7,10 @@ import jakarta.validation.constraints.Size;
 
 @Schema(description = "구성원 역할 변경 요청")
 public record MembershipRoleUpdateRequest(
-    @Schema(description = "하위 호환용. 직원은 모두 같은 역할이라 값과 관계없이 직원으로 처리한다.") @NotNull OfficeMembershipRole role,
-    @Schema(description = "하위 호환용. 받아도 사용하지 않는다.", nullable = true) @Size(max = 30) String qualificationNumber,
-    @Schema(description = "하위 호환용. 받아도 사용하지 않는다.", nullable = true) Boolean ownerConfirmed) {}
+    @Schema(description = "AGENT 또는 DEPUTY") @NotNull OfficeMembershipRole role,
+    @Schema(
+            description = "중개보조원을 공인중개사(AGENT)로 올릴 때 필수. 서버는 형식만 확인하고 진위는 대표가 확인한다.",
+            nullable = true)
+        @Size(max = 30) String qualificationNumber,
+    @Schema(description = "중개보조원을 공인중개사(AGENT)로 올릴 때 필수. 대표가 자격을 직접 확인했으면 true", nullable = true)
+        Boolean ownerConfirmed) {}
