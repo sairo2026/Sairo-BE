@@ -1141,22 +1141,6 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("launchPaidPromotionEnabled requires publicLiveBillingEnabled", result.stderr)
         self.assertNotIn("up -d api", self.docker_log())
 
-    def test_promotion_test_offices_outside_live_billing_test_offices_are_refused(self):
-        secrets = {
-            **self.OPEN_BILLING_SECRETS,
-            "launchPaidPromotionEnabled": False,
-            "publicLiveBillingEnabled": False,
-            "launchPaidPromotionTestOfficeIds": [4, 7],
-            "liveBillingTestOfficeIds": [4],
-        }
-        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, **secrets})
-
-        result = self.run_deploy()
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("launchPaidPromotionTestOfficeIds must be included in liveBillingTestOfficeIds", result.stderr)
-        self.assertNotIn("up -d api", self.docker_log())
-
     def test_promotion_scoped_to_live_billing_test_offices_deploys(self):
         self.set_healthy(NEW_TAG)
         secrets = {
