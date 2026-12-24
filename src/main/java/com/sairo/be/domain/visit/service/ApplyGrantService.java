@@ -27,13 +27,11 @@ import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.OfficeDirectory;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
-import com.sairo.be.global.support.ContactMasking;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.RateLimitRule;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TimeRules;
-import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -323,6 +321,7 @@ public class ApplyGrantService {
       memberIds.add(row.granteeMembershipId());
     }
     Map<Long, String> memberNames = names.displayNames(memberIds);
+    Map<Long, String> maskedNames = names.maskedDisplayNames(memberIds);
     return new ApplyGrantResponse(
         row.id(),
         row.approvalId(),
@@ -336,7 +335,7 @@ public class ApplyGrantService {
         row.granteeMembershipId(),
         row.granteeMembershipId() == null
             ? null
-            : maskedMemberName(memberNames.getOrDefault(row.granteeMembershipId(), "")),
+            : maskedNames.getOrDefault(row.granteeMembershipId(), ""),
         row.granteeMembershipId() == null ? "OFFICE" : "MEMBER",
         row.grantedByMembershipId(),
         memberNames.getOrDefault(row.grantedByMembershipId(), ""),
@@ -347,25 +346,6 @@ public class ApplyGrantService {
         row.revokeReason(),
         row.state(),
         row.openRequestCount());
-  }
-
-  static String maskedMemberName(String displayName) {
-    if (isWithdrawnPlaceholder(displayName)) {
-      return displayName;
-    }
-    return ContactMasking.personName(displayName);
-  }
-
-  private static boolean isWithdrawnPlaceholder(String displayName) {
-    String prefix = WithdrawnMemberDisplay.PREFIX;
-    if (displayName.equals(prefix)) {
-      return true;
-    }
-    if (!displayName.startsWith(prefix + " ")) {
-      return false;
-    }
-    String alias = displayName.substring(prefix.length() + 1);
-    return !alias.isEmpty() && alias.chars().allMatch(c -> c >= '0' && c <= '9');
   }
 
   private static Set<String> parseStates(String raw) {
