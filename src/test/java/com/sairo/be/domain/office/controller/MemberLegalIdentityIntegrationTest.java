@@ -395,12 +395,27 @@ class MemberLegalIdentityIntegrationTest extends AuthIntegrationTestBase {
     assertThat(byId.get(deputy.membership().getId())).containsExactly(null, true);
     assertThat(byId.get(assistant.membership().getId())).containsExactly("ASSISTANT", false);
 
-    mockMvc
-        .perform(get("/api/offices/current/memberships").cookie(cookieOf(unrecorded)))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.items[1].legalIdentity").doesNotExist())
-        .andExpect(jsonPath("$.items[1].legalIdentityConfirmedAt").doesNotExist())
-        .andExpect(jsonPath("$.items[1].legalIdentityNeedsConfirmation").doesNotExist());
+    var staffView =
+        mockMvc
+            .perform(get("/api/offices/current/memberships").cookie(cookieOf(unrecorded)))
+            .andExpect(status().isOk())
+            .andReturn();
+    boolean assistantRowFound = false;
+    for (var item : AuthFlowSupport.json(staffView).get("items")) {
+      assertThat(item.get("legalIdentity") == null || item.get("legalIdentity").isNull()).isTrue();
+      assertThat(
+              item.get("legalIdentityConfirmedAt") == null
+                  || item.get("legalIdentityConfirmedAt").isNull())
+          .isTrue();
+      assertThat(
+              item.get("legalIdentityNeedsConfirmation") == null
+                  || item.get("legalIdentityNeedsConfirmation").isNull())
+          .isTrue();
+      assistantRowFound |= item.get("membershipId").asLong() == assistant.membership().getId();
+    }
+    assertThat(assistantRowFound).isTrue();
+    assertThat(staffView.getResponse().getContentAsString())
+        .doesNotContain("\"ASSISTANT\"", "NOT_ASSISTANT", "UNCONFIRMED");
     mockMvc
         .perform(get("/api/memberships/" + deputy.membership().getId()).cookie(ownerCookie))
         .andExpect(status().isOk())
