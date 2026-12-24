@@ -70,7 +70,7 @@ public class OfficeSearchService {
       rateLimiter.hit(OfficeRateLimits.NUMBER_SEARCH_USER, String.valueOf(userId));
       return searchByNumber(businessNumber, license, regionKeyword, pageQuery);
     }
-    String keyword = limited("name", name);
+    String keyword = nameOf(name);
     requireKeyword("name", keyword, regionKeyword.isEmpty() ? MIN_NAME_LENGTH : 1);
     rateLimiter.hit(OfficeRateLimits.SEARCH_USER, String.valueOf(userId));
     return searchByName(keyword, regionKeyword, pageQuery);
@@ -185,11 +185,22 @@ public class OfficeSearchService {
   }
 
   private static String licenseNumberOf(String raw) {
-    String normalized = limited("licenseNumber", raw);
-    if (normalized.isEmpty()) {
+    if (raw == null || raw.isBlank()) {
       return "";
     }
-    return InputRules.requireText("licenseNumber", normalized, 1, LICENSE_MAX_LENGTH);
+    return InputRules.requireText("licenseNumber", raw, 1, LICENSE_MAX_LENGTH);
+  }
+
+  private static String nameOf(String raw) {
+    if (raw == null) {
+      return "";
+    }
+    String stripped = raw.strip();
+    if (OfficeSearchFormats.keywordLength(stripped) > InputRules.NAME_MAX) {
+      throw invalid(
+          "name", FieldErrorCode.TOO_LONG, "name은(는) " + InputRules.NAME_MAX + "자 이하여야 합니다.");
+    }
+    return stripped;
   }
 
   private static OfficeSearchItemResponse toItem(ResultSet rs) throws SQLException {

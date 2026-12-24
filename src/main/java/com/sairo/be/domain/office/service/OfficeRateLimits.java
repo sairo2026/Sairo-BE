@@ -17,5 +17,8 @@ public final class OfficeRateLimits {
   public static final RateLimitRule REGISTRATION_ATTEMPT_USER =
       RateLimitRule.of("office-registration-attempt-user", 10, Duration.ofMinutes(10));
 
+  public static final RateLimitRule MEMBERSHIP_APPLY_USER =
+      RateLimitRule.of("membership-apply-user", 30, Duration.ofMinutes(10));
+
   private OfficeRateLimits() {}
 }

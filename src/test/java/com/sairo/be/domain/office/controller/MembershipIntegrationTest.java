@@ -242,6 +242,22 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 참여_요청은_사용자당_10분에_30회까지이고_사무소_존재와_무관하게_31번째는_429다() throws Exception {
+    Cookie cookie = plainCookie(plainUser());
+    for (int i = 0; i < 30; i++) {
+      assertError(
+          post("/api/offices/999999/memberships", AGENT_BODY, cookie),
+          ErrorCode.RESOURCE_NOT_FOUND);
+    }
+
+    assertError(
+        post("/api/offices/999999/memberships", AGENT_BODY, cookie), ErrorCode.RATE_LIMITED);
+    assertError(
+        post("/api/offices/" + office.getId() + "/memberships", AGENT_BODY, cookie),
+        ErrorCode.RATE_LIMITED);
+  }
+
+  @Test
   void 참여_요청은_대기_소속을_만들고_본인_상태에_보인다() throws Exception {
     AppUser user = plainUser();
     Cookie cookie = plainCookie(user);

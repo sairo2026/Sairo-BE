@@ -337,6 +337,45 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 저장된_긴_상호와_연속_공백_상호도_기존처럼_앞뒤_공백만_자르고_찾는다() throws Exception {
+    String longName = "가".repeat(100);
+    Office longOffice = verified(longName);
+    Office spaced = verified("믿음  공인중개사   사무소");
+
+    search("가".repeat(60), null)
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(longOffice.getId()));
+    search(longName, GANGNAM).andExpect(jsonPath("$.totalElements").value(1));
+    assertFieldError(search("가".repeat(101), null), "name", "TOO_LONG");
+    search("  믿음  공인  ", null)
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(spaced.getId()));
+    search("믿음 공인", null).andExpect(jsonPath("$.totalElements").value(0));
+  }
+
+  @Test
+  void 개설등록번호는_저장된_내부_공백을_그대로_두고_앞뒤만_잘라_비교한다() throws Exception {
+    Office office =
+        verifiedWith("믿음공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 1", "11680 2020-00123", "5555555555");
+
+    searchByParam("licenseNumber", "11680 2020-00123")
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(office.getId()));
+    searchByParam("licenseNumber", "  11680 2020-00123 ")
+        .andExpect(jsonPath("$.totalElements").value(1));
+    searchByParam("licenseNumber", "11680  2020-00123")
+        .andExpect(jsonPath("$.totalElements").value(0));
+  }
+
+  @Test
+  void 응답의_entityType은_기존_필드라_그대로_유지한다() throws Exception {
+    verified("믿음공인중개사사무소");
+
+    search("믿음", null).andExpect(jsonPath("$.items[0].entityType").value("INDIVIDUAL"));
+    suggest("믿음", null).andExpect(jsonPath("$[0].entityType").value("INDIVIDUAL"));
+  }
+
+  @Test
   void 같은_상호는_지역과_가린_번호로_구분한다() throws Exception {
     Office gangnam = verified("한빛공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 1");
     Office seocho = verified("한빛공인중개사사무소", SEOCHO, SEOCHO + " 서초대로 2");
@@ -377,7 +416,7 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
     assertFieldError(search(null, null), "name", "REQUIRED");
     assertFieldError(search("   ", null), "name", "REQUIRED");
     assertFieldError(search(null, "강남"), "name", "REQUIRED");
-    assertFieldError(search("가".repeat(51), null), "name", "TOO_LONG");
+    assertFieldError(search("가".repeat(101), null), "name", "TOO_LONG");
     assertFieldError(search("믿음", "가".repeat(51)), "region", "TOO_LONG");
   }
 

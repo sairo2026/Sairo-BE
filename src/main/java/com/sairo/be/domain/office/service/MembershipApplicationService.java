@@ -18,6 +18,7 @@ import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.RoleGroup;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
@@ -37,6 +38,7 @@ public class MembershipApplicationService {
   private final JdbcClient jdbcClient;
   private final AdvisoryLock advisoryLock;
   private final NotificationPublisher notificationPublisher;
+  private final RequestRateLimiter rateLimiter;
   private final Clock clock;
 
   public MembershipApplicationService(
@@ -45,12 +47,14 @@ public class MembershipApplicationService {
       JdbcClient jdbcClient,
       AdvisoryLock advisoryLock,
       NotificationPublisher notificationPublisher,
+      RequestRateLimiter rateLimiter,
       Clock clock) {
     this.repository = repository;
     this.historyRepository = historyRepository;
     this.jdbcClient = jdbcClient;
     this.advisoryLock = advisoryLock;
     this.notificationPublisher = notificationPublisher;
+    this.rateLimiter = rateLimiter;
     this.clock = clock;
   }
 
@@ -64,6 +68,7 @@ public class MembershipApplicationService {
         request.qualificationNumber(),
         request.employmentReportConfirmed(),
         request.trainingConfirmed());
+    rateLimiter.hit(OfficeRateLimits.MEMBERSHIP_APPLY_USER, String.valueOf(userId));
     requireVerifiedOffice(officeId);
     return open(userId, officeId, role, request);
   }
