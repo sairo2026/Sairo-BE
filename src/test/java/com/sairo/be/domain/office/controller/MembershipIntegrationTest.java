@@ -1450,9 +1450,15 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     assertError(
         post("/api/memberships/" + id + "/approve", "{\"legalStatus\":\"ASSISTANT\"}", ownerCookie),
         ErrorCode.DEPUTY_QUOTA_EXCEEDED);
-    post("/api/memberships/" + id + "/approve", "", ownerCookie)
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.role").value("AGENT"));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT role || ':' || status FROM office_membership WHERE id = ?",
+                String.class,
+                id))
+        .isEqualTo("DEPUTY:PENDING");
+    assertError(
+        post("/api/memberships/" + id + "/approve", "", ownerCookie),
+        ErrorCode.DEPUTY_QUOTA_EXCEEDED);
   }
 
   @Test

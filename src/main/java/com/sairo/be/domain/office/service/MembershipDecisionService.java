@@ -89,7 +89,7 @@ public class MembershipDecisionService {
     return approve(owner, membershipId, null);
   }
 
-  @Transactional
+  @Transactional(noRollbackFor = BusinessException.class)
   public MembershipResultResponse approve(
       StaffPrincipal owner, Long membershipId, String legalStatus) {
     if (legalStatus != null && !"ASSISTANT".equals(legalStatus)) {
