@@ -28,7 +28,7 @@ public final class ImportSensitiveColumns {
   private static final Pattern THOUSANDS_GROUPED = Pattern.compile("^\\d{1,3}(?:[.,\\s]\\d{3})+$");
   private static final Pattern SECRET_WORD =
       Pattern.compile(
-          "(?:비밀번호|비번|암호(?!화폐)|(?<![A-Za-z])pw(?![A-Za-z])|(?:도어락|현관|출입|공동현관|대문|게이트|gate|인터폰|intercom|자동문|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
+          "(?:비밀번호|비번|암호(?!화폐)|passport|여권\\s*(?:번호|no|id)|(?<![A-Za-z])pw(?![A-Za-z])|(?:도어락|현관|출입|공동현관|대문|게이트|gate|인터폰|intercom|자동문|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern LABELED_SECRET =
       Pattern.compile(
@@ -40,7 +40,8 @@ public final class ImportSensitiveColumns {
       Pattern.compile("금액|한도|잔액|수수료|여부|유무|일자|날짜|일시|[일월년]\\s*$");
   private static final Pattern DOOR_CODE =
       Pattern.compile(
-          "(?:공동\\s*현관|현관|대문|게이트|gate|인터폰|intercom|자동문|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*(?:번호|코드|비번)?\\s*[은는이가]?\\s*[:=：]?\\s*[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)");
+          "(?:공동\\s*현관|현관|대문|게이트|gate|인터폰|intercom|자동문|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*(?:번호|코드|비번|code|pin)?\\s*[은는이가]?\\s*[:=：]?\\s*[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)",
+          Pattern.CASE_INSENSITIVE);
   private static final Pattern ACCOUNT_HEADER =
       Pattern.compile("계좌|account", Pattern.CASE_INSENSITIVE);
   private static final Pattern ACCOUNT_DIGITS = Pattern.compile("^\\d[\\d\\-\\s]{8,}\\d$");
@@ -73,10 +74,11 @@ public final class ImportSensitiveColumns {
           "(?:위치|장소|설치|설명|안내|방법|location|place|position|instruction|instructions|how)\\s*$");
   private static final Pattern POSITION_CODE =
       Pattern.compile(
-          "(?:코드|번호|비번|암호)\\s*[:=：]?\\s*[0-9A-Za-z*#]{3,10}(?![0-9A-Za-z가-힣])|(?<![0-9A-Za-z\\-./:])[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)|\\((?=[^)]*\\d)(?![A-Za-z]\\d{1,3}\\))[0-9A-Za-z*#]{3,10}\\)"
+          "(?:코드|번호|비번|암호)\\s*[:=：]?\\s*[0-9A-Za-z*#]{3,10}(?![0-9A-Za-z가-힣])|(?<![0-9A-Za-z\\-./:])[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d|\\s*(?:동|호|층|번지|호실|개|명|대|평|원|년|월|일)(?![가-힣]))|\\((?=[^)]*\\d)(?![A-Za-z]\\d{1,3}\\))[0-9A-Za-z*#]{3,10}\\)"
               + "|(?<![0-9A-Za-z\\-./:])(?=[0-9A-Za-z]*[A-Za-z])(?=[0-9A-Za-z]*\\d)(?![A-Za-z]\\d{1,3}(?![0-9A-Za-z])|\\d{1,3}[A-Za-z](?![0-9A-Za-z]))[0-9A-Za-z]{3,10}(?![0-9A-Za-z가-힣])");
   private static final Pattern GUIDE_HEADER =
-      Pattern.compile("(?:전달|안내|공유|확인)\\s*(?:방법|방식|절차|규칙)\\s*$|(?:방법|방식|절차|규칙|설명)\\s*$");
+      Pattern.compile(
+          "(?:전달|안내|공유|확인)\\s*(?:방법|방식|절차|규칙)\\s*$|(?:방법|방식|절차|규칙|설명|안내|전달|공유|문구)\\s*$");
   private static final Pattern PHONE_FORM =
       Pattern.compile("^(?:0\\d{1,3}|\\+82[-\\s]?\\d{1,2})[-\\s]?\\d{3,4}[-\\s]?\\d{4}$");
   private static final Pattern STRAY_NUMBER = Pattern.compile("^\\d[\\d\\-\\s]{8,}\\d$");
@@ -295,6 +297,9 @@ public final class ImportSensitiveColumns {
       return false;
     }
     String stripped = value.strip();
+    if (stripped.indexOf('-') < 0 && stripped.indexOf(' ') < 0) {
+      return false;
+    }
     if (!STRAY_NUMBER.matcher(stripped).matches()
         || stripped.replaceAll("\\D", "").length() < 10
         || stripped.matches("^\\d{3}-\\d{2}-\\d{5}$")
