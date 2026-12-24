@@ -134,7 +134,7 @@ public class ImportRowNormalizer {
         continue;
       }
       if (ImportTargetFields.isIdentityChecked(field)
-          && ImportSensitiveColumns.looksLikeSecret(raw)) {
+          && ImportSensitiveColumns.looksLikeSecretFor(field, raw)) {
         warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
         values.put(field, null);
         continue;
@@ -187,6 +187,7 @@ public class ImportRowNormalizer {
       String original = extra.value().replace("\r\n", "\n").replace('\r', '\n');
       String value = ImportSensitiveColumns.groupAmount(extra.column(), original);
       if (ImportSensitiveColumns.isSensitiveHeader(extra.column())
+          || ImportSensitiveColumns.statusHoldsValue(extra.column(), original)
           || ImportSensitiveColumns.looksLikeIdentityNumber(original)) {
         warnings.add(
             error(
@@ -309,7 +310,8 @@ public class ImportRowNormalizer {
       }
     }
     if (SENSITIVE_CHECKED.contains(field)
-        && ImportSensitiveColumns.looksSensitiveText(field, raw)) {
+        && (ImportSensitiveColumns.looksSensitiveText(field, raw)
+            || ImportSensitiveColumns.statusHoldsValue(column, raw))) {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
       return raw;
     }

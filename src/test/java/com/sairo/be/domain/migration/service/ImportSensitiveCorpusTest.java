@@ -1,0 +1,80 @@
+package com.sairo.be.domain.migration.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class ImportSensitiveCorpusTest {
+
+  private record Case(String header, String value, boolean blocked) {}
+
+  private static final List<Case> CASES =
+      List.of(
+          new Case("비고", "급매, 주차 가능", false),
+          new Case("비고", "공동현관 비번 1234", true),
+          new Case("비고", "공동현관 비밀번호: abcd!", true),
+          new Case("비고", "도어락 설치 완료", false),
+          new Case("비고", "첫 줄\n입금 안내: 110 12 345678", true),
+          new Case("비고", "수리 필요, 비밀번호 변경 필요", false),
+          new Case("도어락 설치 여부", "설치", false),
+          new Case("도어락 번호", "1234", true),
+          new Case("공동현관 비번", "1234", true),
+          new Case("계좌이체 여부", "예", false),
+          new Case("계좌번호 확인 여부", "예", false),
+          new Case("계좌번호 확인 여부", "아니오", false),
+          new Case("계좌번호 확인 여부", "110-123-456789", true),
+          new Case("현관 비밀번호 변경 여부", "아니오", false),
+          new Case("현관 비밀번호 변경", "qwer1234", true),
+          new Case("비밀번호 변경", "qwer1234", true),
+          new Case("계좌번호", "110-123-456789", true),
+          new Case("환불 계좌", "국민 110-123-456789", true),
+          new Case("계좌번호", "", false),
+          new Case("주민등록번호", "900101-1234567", true),
+          new Case("매매가", "1200000000", false),
+          new Case("매매가", "1,200,000,000", false),
+          new Case("매매가", "12억", false),
+          new Case("매매가", "5억 3천만", false),
+          new Case("매매가", "1200000000~1300000000", false),
+          new Case("매매가", "9001011230000", true),
+          new Case("매매가", "900101-1230000", true),
+          new Case("보증금", "1200000000원", false),
+          new Case("사업자등록번호", "123-45-67890", false),
+          new Case("비고", "사업자등록번호: 123-45-67890", false),
+          new Case("사업자등록번호", "900101-1234567", true),
+          new Case("연락처", "010-1234-5678", false),
+          new Case("메모", "카드키 여부: 예", false),
+          new Case("메모", "카드번호: 4111-1111-1111-1111", true),
+          new Case("비고", "4111 1111 1111 1111", true),
+          new Case("비고", "신용카드 번호 4111111111111111", true),
+          new Case("비고", "2026.12.24 계약 예정", false),
+          new Case("층수", "3", false),
+          new Case("호수", "0000", false));
+
+  @Test
+  void 현실적인_입력_표에서_막을_값만_막는다() {
+    List<String> wrong = new ArrayList<>();
+    for (Case c : CASES) {
+      boolean actual = ImportSensitiveColumns.blocksExtra(c.header(), c.value());
+      if (actual != c.blocked()) {
+        wrong.add(c.header() + " | " + c.value() + " | 기대=" + c.blocked() + " 실제=" + actual);
+      }
+    }
+    assertThat(wrong).isEmpty();
+  }
+
+  @Test
+  void 원본_ID에는_카드와_계좌_형식도_막고_업무_번호는_통과시킨다() {
+    assertThat(ImportSensitiveColumns.looksLikeSecretFor("customerSourceId", "4111-1111-1111-1111"))
+        .isTrue();
+    assertThat(ImportSensitiveColumns.looksLikeSecretFor("customerSourceId", "110-123-456789"))
+        .isTrue();
+    assertThat(ImportSensitiveColumns.looksLikeSecretFor("customerSourceId", "900101-1234567"))
+        .isTrue();
+    assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "A-1024")).isFalse();
+    assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "2026-0012"))
+        .isFalse();
+    assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "12345")).isFalse();
+  }
+}

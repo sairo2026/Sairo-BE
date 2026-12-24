@@ -571,7 +571,9 @@ class ImportExtraInfoPreservationTest {
 
     assertThat(extra.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
     assertThat(address.warnings()).anyMatch(w -> w.code().equals("SENSITIVE_DATA_DETECTED"));
-    assertThat(won.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
+    assertThat(won.hasError()).isFalse();
+    assertThat((String) won.values().get(ImportTargetFields.CUSTOMER_MEMO))
+        .contains("보증금: 1,200,000,000원");
   }
 
   @Test

@@ -30,6 +30,12 @@ public final class ImportSensitiveColumns {
           "(?:비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|cvc|cvv)\\s*(?:[:=：]\\s*\\S|\\d{3,}|\\s[A-Za-z0-9!@#$%^&*]{4,})",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern STATUS_HEADER = Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태)\\s*$");
+  private static final Pattern STATUS_VALUE =
+      Pattern.compile("^(?:[가-힣\\s]{1,8}|[yYnNoOxX]|yes|no|ok|-)$", Pattern.CASE_INSENSITIVE);
+  private static final Pattern BUSINESS_NUMBER = Pattern.compile("\\d{3}-\\d{2}-\\d{5}");
+  private static final Pattern BUSINESS_LABELED =
+      Pattern.compile("사업자\\s*(?:등록\\s*)?번호\\s*[:=：]?\\s*\\d{3}-\\d{2}-\\d{5}");
+  private static final Pattern BIG_NUMBER = Pattern.compile("(?<![\\d,.])\\d{10,13}(?![\\d,.])");
   private static final Pattern LONG_DIGIT_RUN = Pattern.compile("\\d{10,}");
   private static final Pattern PURE_GROUPS = Pattern.compile("^\\d[\\d.\\s-]*\\d$");
   private static final Pattern SEPARATOR = Pattern.compile("[.\\s]");
@@ -55,7 +61,8 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean looksSensitiveText(String field, String text) {
-    if (looksSensitive(field, text) || SECRET_WORD.matcher(text).find()) {
+    String cleaned = BUSINESS_LABELED.matcher(text).replaceAll("사업자번호");
+    if (looksSensitive(field, cleaned) || SECRET_WORD.matcher(text).find()) {
       return true;
     }
     for (String line : text.split("\\R")) {
@@ -63,12 +70,41 @@ public final class ImportSensitiveColumns {
       if (cut > 0) {
         String label = line.substring(0, cut);
         String value = line.substring(cut + 2);
-        if ((isSensitiveHeader(label) && !value.isBlank()) || looksSensitive(label, value)) {
+        if ((isSensitiveHeader(label) && !value.isBlank())
+            || statusHoldsValue(label, value)
+            || looksSensitive(label, value)) {
           return true;
         }
       }
     }
     return false;
+  }
+
+  public static boolean statusHoldsValue(String column, String value) {
+    return column != null
+        && value != null
+        && !value.isBlank()
+        && SENSITIVE_HEADER.matcher(column).find()
+        && STATUS_HEADER.matcher(column.strip()).find()
+        && !STATUS_VALUE.matcher(value.strip()).matches();
+  }
+
+  public static boolean blocksExtra(String column, String value) {
+    if (value == null || value.isBlank()) {
+      return false;
+    }
+    String text = value.replace("\r\n", "\n").replace('\r', '\n');
+    return isSensitiveHeader(column)
+        || statusHoldsValue(column, text)
+        || looksLikeIdentityNumber(text)
+        || looksSensitiveText(column, groupAmount(column, text));
+  }
+
+  public static boolean looksLikeSecretFor(String field, String value) {
+    if (looksLikeSecret(value)) {
+      return true;
+    }
+    return !ImportTargetFields.MAINTENANCE_FEE_AMOUNT.equals(field) && looksSensitive(null, value);
   }
 
   public static boolean looksLikeSecret(String value) {
@@ -79,14 +115,18 @@ public final class ImportSensitiveColumns {
     if (value == null || !isAmountLike(column)) {
       return value;
     }
-    String text = value.strip();
-    if (text.length() >= 10
-        && text.length() <= 13
-        && text.chars().allMatch(Character::isDigit)
-        && text.endsWith("0000")) {
-      return String.format(java.util.Locale.ROOT, "%,d", Long.parseLong(text));
+    Matcher matcher = BIG_NUMBER.matcher(value);
+    StringBuilder out = new StringBuilder();
+    while (matcher.find()) {
+      String digits = matcher.group();
+      String grouped =
+          digits.endsWith("0000")
+              ? String.format(Locale.ROOT, "%,d", Long.parseLong(digits))
+              : digits;
+      matcher.appendReplacement(out, Matcher.quoteReplacement(grouped));
     }
-    return value;
+    matcher.appendTail(out);
+    return out.toString();
   }
 
   public static boolean looksLikeIdentityNumber(String value) {
@@ -106,6 +146,14 @@ public final class ImportSensitiveColumns {
     if (isAmountLike(column) && isPlainAmount(value)) {
       return false;
     }
+    if (column != null
+        && column.contains("사업자")
+        && BUSINESS_NUMBER.matcher(value.strip()).matches()) {
+      return false;
+    }
+    if (isAmountLike(column) && isAmountRange(value)) {
+      return false;
+    }
     if (SensitiveDataDetector.detect(value)) {
       return true;
     }
@@ -121,6 +169,20 @@ public final class ImportSensitiveColumns {
       }
     }
     return false;
+  }
+
+  private static boolean isAmountRange(String value) {
+    String[] parts = value.split("[~～]");
+    if (parts.length < 2) {
+      return false;
+    }
+    for (String part : parts) {
+      String trimmed = part.strip();
+      if (!isPlainAmount(trimmed) && !trimmed.matches("^\\d{10,13}$")) {
+        return false;
+      }
+    }
+    return true;
   }
 
   public static boolean isSensitiveHeader(String column) {
