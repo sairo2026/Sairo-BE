@@ -74,6 +74,20 @@ public class EmploymentRosterService {
         throw MembershipRules.invalid(
             "membershipId", FieldErrorCode.INVALID_VALUE, "사무소의 구성원이 아닙니다.");
       }
+      if (request.legalQualification() == OfficeMembershipRole.DEPUTY) {
+        String role =
+            jdbcClient
+                .sql("SELECT role FROM office_membership WHERE id = :id")
+                .param("id", request.membershipId())
+                .query(String.class)
+                .single();
+        if (!"DEPUTY".equals(role)) {
+          throw MembershipRules.invalid(
+              "membershipId",
+              FieldErrorCode.NOT_ALLOWED,
+              "중개보조원으로 기록하려면 먼저 구성원의 역할을 중개보조원으로 지정해 주세요.");
+        }
+      }
     }
     long id =
         jdbcClient

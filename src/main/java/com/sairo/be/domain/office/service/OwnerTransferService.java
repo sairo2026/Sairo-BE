@@ -78,7 +78,7 @@ public class OwnerTransferService {
             .optional()
             .flatMap(membershipRepository::find)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    if (target.role() != OfficeMembershipRole.AGENT) {
+    if (target.role() != OfficeMembershipRole.AGENT || target.qualificationNumber() == null) {
       throw MembershipRules.invalid("toUserId", FieldErrorCode.NOT_ALLOWED, "직원만 신규 대표가 될 수 있습니다.");
     }
     if (transferRepository.inProgress(owner.officeId()).isPresent()) {
@@ -196,7 +196,8 @@ public class OwnerTransferService {
         || from.status() != OfficeMembershipStatus.APPROVED
         || from.role() != OfficeMembershipRole.OWNER
         || to.status() != OfficeMembershipStatus.APPROVED
-        || to.role() != OfficeMembershipRole.AGENT) {
+        || to.role() != OfficeMembershipRole.AGENT
+        || to.qualificationNumber() == null) {
       throw new BusinessException(ErrorCode.TRANSFER_PRECONDITION_FAILED);
     }
     Instant now = clock.instant();

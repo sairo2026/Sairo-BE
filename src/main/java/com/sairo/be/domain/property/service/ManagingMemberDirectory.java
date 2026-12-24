@@ -10,7 +10,7 @@ public interface ManagingMemberDirectory {
       String role,
       String status,
       String displayName,
-      boolean qualificationDeclared) {
+      boolean rosterQualified) {
 
     public boolean canManageProperty() {
       return "APPROVED".equals(status) && ("OWNER".equals(role) || "AGENT".equals(role));
