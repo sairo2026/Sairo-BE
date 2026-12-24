@@ -94,6 +94,8 @@ class ImportSensitiveCorpusTest {
           new Case("Door Code", "20251224", true),
           new Case("자동문 코드", "2580", true),
           new Case("매물 메모", "도어락 교체 20261225", false),
+          new Case("매물 메모", "키박스 열 때 20261225 누르세요", true),
+          new Case("매물 메모", "도어락 20261225 입력", true),
           new Case("매물 메모", "도어락 비번 20261225", true),
           new Case("비고", "도어락 배터리 CR 2032 교체", false),
           new Case("기본주소", "서울시 강남구 테헤란로 1 Gate Code: 2580", true),
