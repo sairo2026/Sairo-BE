@@ -30,7 +30,7 @@ CREATE UNIQUE INDEX uq_legal_notice_confirmation_once
     WHERE route_code IN ('SIGNUP', 'STAFF_APPROVE', 'EXISTING_USER_NOTICE');
 
 CREATE UNIQUE INDEX uq_legal_notice_confirmation_registration
-    ON legal_notice_confirmation (registration_id)
+    ON legal_notice_confirmation (registration_id, notice_version)
     WHERE registration_id IS NOT NULL;
 
 CREATE INDEX ix_legal_notice_confirmation_user_route
@@ -55,5 +55,5 @@ COMMENT ON COLUMN legal_notice_confirmation.route_code IS 'SIGNUP 가입, OFFICE
 COMMENT ON COLUMN legal_notice_confirmation.notice_version IS '확인한 고지 문구의 버전 문자열';
 COMMENT ON COLUMN legal_notice_confirmation.content_sha256 IS '확인한 제목·본문·확인 항목 문구를 서버가 정한 구분자로 이어 붙인 UTF-8 바이트의 SHA-256. 문구 원문은 저장하지 않는다';
 COMMENT ON COLUMN legal_notice_confirmation.office_id IS '사무소와 묶이는 확인(참여 요청, 초대 수락, 직원 승인)에서만 채운다';
-COMMENT ON COLUMN legal_notice_confirmation.registration_id IS '사무소 등록 신청(OFFICE_REGISTER)에서만 채운다. 증빙 제출 때 이 신청이 현행 문구를 확인했는지 가리킨다';
+COMMENT ON COLUMN legal_notice_confirmation.registration_id IS '사무소 등록 신청(OFFICE_REGISTER)에서만 채운다. 신청 한 건에 문구 버전마다 한 행씩 쌓이며, 증빙 제출 때 이 신청이 현행 문구를 확인했는지 가리킨다';
 COMMENT ON COLUMN legal_notice_confirmation.confirmation_kind IS 'INITIAL 해당 범위의 첫 확인, RECONFIRM 같은 범위에 이전 확인이 있는 뒤의 다시 확인(문구 버전 변경, 반려·취소 뒤 재신청 등)';

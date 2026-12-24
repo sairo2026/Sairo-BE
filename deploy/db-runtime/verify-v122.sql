@@ -26,6 +26,8 @@ SELECT EXISTS (
 ) AND EXISTS (
     SELECT FROM pg_catalog.pg_index i
     WHERE i.indexrelid = to_regclass('public.uq_legal_notice_confirmation_registration') AND i.indisunique
+      AND pg_get_indexdef(i.indexrelid) LIKE '%USING btree (registration_id, notice_version)%'
+      AND pg_get_expr(i.indpred, i.indrelid, false) LIKE '%registration_id IS NOT NULL%'
 ) AND EXISTS (
     SELECT FROM pg_catalog.pg_trigger t
     WHERE t.tgrelid = to_regclass('public.legal_notice_confirmation')
