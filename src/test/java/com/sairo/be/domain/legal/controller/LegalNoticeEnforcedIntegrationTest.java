@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.legal.entity.LegalNoticeRoute;
+import com.sairo.be.domain.legal.service.LegalNoticeCatalog;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthFlowSupport.KakaoStart;
@@ -338,6 +339,12 @@ class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase 
   }
 
   private ResultActions submitEvidence(long registrationId, Cookie cookie) throws Exception {
+    return submitEvidence(registrationId, cookie, null, null, null);
+  }
+
+  private ResultActions submitEvidence(
+      long registrationId, Cookie cookie, String itemCode, String version, String hash)
+      throws Exception {
     MockMultipartHttpServletRequestBuilder builder =
         multipart("/api/office-registrations/{id}/evidence", registrationId);
     for (String type :
@@ -346,6 +353,15 @@ class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase 
       builder.file(
           new MockMultipartFile(
               "file", type + ".pdf", "application/pdf", "%PDF-1.4 evidence".getBytes()));
+    }
+    if (itemCode != null) {
+      builder.param("legalNoticeItemCode", itemCode);
+    }
+    if (version != null) {
+      builder.param("legalNoticeVersion", version);
+    }
+    if (hash != null) {
+      builder.param("legalNoticeContentHash", hash);
     }
     builder.cookie(new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE));
     builder.header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE);
@@ -421,6 +437,80 @@ class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase 
         .andExpect(jsonPath("$.status").value("PENDING_REVIEW"));
 
     assertThat(statusOfRegistration(id)).isEqualTo("PENDING_REVIEW");
+  }
+
+  private ResultActions submitWithNotice(long registrationId, Cookie cookie, String hash)
+      throws Exception {
+    var notice = LegalNoticeCatalog.of(LegalNoticeRoute.OFFICE_REGISTER);
+    return submitEvidence(registrationId, cookie, notice.itemCode(), notice.version(), hash);
+  }
+
+  private static String currentOfficeRegisterHash() {
+    return LegalNoticeCatalog.of(LegalNoticeRoute.OFFICE_REGISTER).contentHash();
+  }
+
+  @Test
+  void 확인이_연결되지_않은_보완_요청_신청은_증빙과_함께_보낸_확인으로_재제출하고_연결_행이_남는다() throws Exception {
+    AppUser applicant = plainUser();
+    Cookie cookie = cookieOf(applicant);
+    long id = insertLegacyDraft(applicant);
+    forceSupplement(id);
+
+    assertFieldError(submitEvidence(id, cookie), FIELD, "REQUIRED");
+    assertFieldError(
+        submitEvidence(id, cookie, "LN_OFFICE_OWNER_DUTY", "2026-12-24.v1", null),
+        "legalNoticeContentHash",
+        "REQUIRED");
+    assertError(submitWithNotice(id, cookie, "0".repeat(64)), ErrorCode.LEGAL_NOTICE_STALE);
+    assertThat(statusOfRegistration(id)).isEqualTo("SUPPLEMENT_REQUESTED");
+    assertThat(confirmationCount()).isZero();
+
+    submitWithNotice(id, cookie, currentOfficeRegisterHash())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("PENDING_REVIEW"));
+
+    assertThat(statusOfRegistration(id)).isEqualTo("PENDING_REVIEW");
+    assertThat(confirmationCount("OFFICE_REGISTER")).isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT registration_id FROM legal_notice_confirmation", Long.class))
+        .isEqualTo(id);
+  }
+
+  @Test
+  void 확인_없이_만든_기존_초안도_취소하지_않고_증빙과_함께_보낸_확인으로_제출된다() throws Exception {
+    AppUser applicant = plainUser();
+    Cookie cookie = cookieOf(applicant);
+    long id = insertLegacyDraft(applicant);
+
+    assertError(submitWithNotice(id, cookie, "0".repeat(64)), ErrorCode.LEGAL_NOTICE_STALE);
+    assertThat(statusOfRegistration(id)).isEqualTo("DRAFT");
+
+    submitWithNotice(id, cookie, currentOfficeRegisterHash()).andExpect(status().isOk());
+
+    assertThat(statusOfRegistration(id)).isEqualTo("PENDING_REVIEW");
+    assertThat(confirmationCount("OFFICE_REGISTER")).isEqualTo(1);
+  }
+
+  @Test
+  void 이미_연결된_현행_확인이_있으면_증빙과_함께_보낸_확인은_무시하고_새_행을_만들지_않는다() throws Exception {
+    AppUser applicant = plainUser();
+    Cookie cookie = cookieOf(applicant);
+    post(
+            "/api/office-registrations",
+            withConfirmation(
+                registrationBody(), confirmationJson(LegalNoticeRoute.OFFICE_REGISTER)),
+            cookie)
+        .andExpect(status().isCreated());
+    long id =
+        jdbcTemplate.queryForObject(
+            "SELECT max(id) FROM office_registration WHERE applicant_user_id = ?",
+            Long.class,
+            applicant.getId());
+
+    submitWithNotice(id, cookie, "0".repeat(64)).andExpect(status().isOk());
+
+    assertThat(confirmationCount("OFFICE_REGISTER")).isEqualTo(1);
   }
 
   @Test

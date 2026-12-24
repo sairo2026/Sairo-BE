@@ -153,6 +153,33 @@ public class LegalNoticeService {
     }
   }
 
+  public LegalNotice requireOfficeRegistrationSubmission(
+      long userId, long registrationId, String itemCode, String version, String contentHash) {
+    if (repository.hasOfficeRegistrationConfirmation(
+        userId, registrationId, LegalNoticeCatalog.VERSION)) {
+      return null;
+    }
+    boolean anyGiven = itemCode != null || version != null || contentHash != null;
+    if (!anyGiven) {
+      if (enforced) {
+        throw invalid(FIELD, FieldErrorCode.REQUIRED, "사무소 등록 신청을 새로 시작해 고지를 확인해 주세요.");
+      }
+      return null;
+    }
+    if (itemCode == null || itemCode.isBlank()) {
+      throw invalid("legalNoticeItemCode", FieldErrorCode.REQUIRED, "법적 고지 항목 코드가 필요합니다.");
+    }
+    if (version == null || version.isBlank()) {
+      throw invalid("legalNoticeVersion", FieldErrorCode.REQUIRED, "법적 고지 문구 버전이 필요합니다.");
+    }
+    if (contentHash == null || contentHash.isBlank()) {
+      throw invalid("legalNoticeContentHash", FieldErrorCode.REQUIRED, "법적 고지 내용 해시가 필요합니다.");
+    }
+    return matchCatalog(
+        LegalNoticeRoute.OFFICE_REGISTER,
+        new LegalNoticeConfirmationInput(itemCode.strip(), version.strip(), contentHash.strip()));
+  }
+
   public void requireOfficeRegistrationConfirmed(long userId, long registrationId) {
     if (enforced
         && !repository.hasOfficeRegistrationConfirmation(

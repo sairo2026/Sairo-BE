@@ -1,5 +1,6 @@
 package com.sairo.be.domain.office.service;
 
+import com.sairo.be.domain.legal.service.LegalNoticeCatalog.LegalNotice;
 import com.sairo.be.domain.legal.service.LegalNoticeService;
 import com.sairo.be.domain.office.dto.response.OfficeRegistrationEvidenceResponse;
 import com.sairo.be.domain.office.entity.EvidenceType;
@@ -53,7 +54,13 @@ public class EvidenceSubmissionService {
   }
 
   public OfficeRegistrationEvidenceResponse submit(
-      Long userId, Long registrationId, List<String> typeNames, List<MultipartFile> files) {
+      Long userId,
+      Long registrationId,
+      List<String> typeNames,
+      List<MultipartFile> files,
+      String noticeItemCode,
+      String noticeVersion,
+      String noticeContentHash) {
     OfficeRegistration registration =
         registrationRepository
             .findById(registrationId)
@@ -62,9 +69,12 @@ public class EvidenceSubmissionService {
     if (!registration.acceptsEvidence()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    LegalNotice legalNotice = null;
     if (registration.getStatus() == RegistrationStatus.DRAFT
         || registration.getStatus() == RegistrationStatus.SUPPLEMENT_REQUESTED) {
-      legalNoticeService.requireOfficeRegistrationConfirmed(userId, registrationId);
+      legalNotice =
+          legalNoticeService.requireOfficeRegistrationSubmission(
+              userId, registrationId, noticeItemCode, noticeVersion, noticeContentHash);
     }
 
     List<EvidenceType> types = parseTypes(typeNames, files);
@@ -85,7 +95,7 @@ public class EvidenceSubmissionService {
             objectStorage.put(key, file.content(), file.contentType());
             uploaded.put(type, key);
           });
-      return commitService.commit(userId, registrationId, uploaded);
+      return commitService.commit(userId, registrationId, uploaded, legalNotice);
     } catch (RuntimeException e) {
       uploaded.values().forEach(objectStorage::delete);
       throw e;

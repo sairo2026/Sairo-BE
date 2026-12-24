@@ -1,5 +1,6 @@
 package com.sairo.be.domain.office.service;
 
+import com.sairo.be.domain.legal.service.LegalNoticeCatalog.LegalNotice;
 import com.sairo.be.domain.legal.service.LegalNoticeService;
 import com.sairo.be.domain.office.dto.response.OfficeRegistrationEvidenceResponse;
 import com.sairo.be.domain.office.entity.EvidenceType;
@@ -41,18 +42,26 @@ public class EvidenceCommitService {
 
   @Transactional
   public OfficeRegistrationEvidenceResponse commit(
-      Long userId, Long registrationId, Map<EvidenceType, String> uploaded) {
+      Long userId,
+      Long registrationId,
+      Map<EvidenceType, String> uploaded,
+      LegalNotice legalNotice) {
     OfficeRegistration registration =
         registrationRepository
             .findByIdForUpdate(registrationId)
             .filter(found -> found.getApplicantUserId().equals(userId))
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     RegistrationStatus from = registration.getStatus();
-    if (from == RegistrationStatus.DRAFT || from == RegistrationStatus.SUPPLEMENT_REQUESTED) {
+    boolean noticeApplies =
+        from == RegistrationStatus.DRAFT || from == RegistrationStatus.SUPPLEMENT_REQUESTED;
+    if (noticeApplies && legalNotice == null) {
       legalNoticeService.requireOfficeRegistrationConfirmed(userId, registrationId);
     }
     int previousRevisionNo = registration.getCurrentRevisionNo();
     int revisionNo = registration.submitEvidence();
+    if (noticeApplies && legalNotice != null) {
+      legalNoticeService.record(userId, legalNotice, null, registrationId);
+    }
     Instant now = clock.instant();
 
     Map<EvidenceType, String> keys = new EnumMap<>(EvidenceType.class);
