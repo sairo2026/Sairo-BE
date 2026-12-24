@@ -1416,6 +1416,24 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 신청자가_번호를_입력했어도_대표가_중개보조원으로_확인하면_그_신분으로_승인한다() throws Exception {
+    AppUser applicant = plainUser();
+    var result =
+        post(
+                "/api/offices/" + office.getId() + "/memberships",
+                "{\"qualificationNumber\":\"서울-2020-0011\","
+                    + "\"employmentReportConfirmed\":true,\"trainingConfirmed\":true}",
+                plainCookie(applicant))
+            .andExpect(status().isCreated())
+            .andReturn();
+    long id = com.sairo.be.support.AuthFlowSupport.json(result).get("membershipId").asLong();
+    post("/api/memberships/" + id + "/approve", "{\"legalStatus\":\"ASSISTANT\"}", ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.role").value("DEPUTY"));
+    assertThat(roleOf(id)).isEqualTo("DEPUTY");
+  }
+
+  @Test
   void 승인_본문의_신분_값이_허용값이_아니면_거절하고_요청은_대기로_남는다() throws Exception {
     AppUser applicant = plainUser();
     var result =

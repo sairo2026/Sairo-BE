@@ -102,10 +102,6 @@ public class MembershipDecisionService {
     Instant now = clock.instant();
     requireDecidable(row, now);
     if (declaredAssistant && row.role() == OfficeMembershipRole.AGENT) {
-      if (row.qualificationNumber() != null) {
-        throw MembershipRules.invalid(
-            "legalStatus", FieldErrorCode.NOT_ALLOWED, "자격번호를 입력한 요청은 중개보조원으로 승인할 수 없습니다.");
-      }
       repository.changeRole(membershipId, OfficeMembershipRole.DEPUTY, now);
       row = lockInOffice(owner, membershipId);
     }

@@ -57,7 +57,7 @@ public class DemoIdentitySeeder {
     new Member(DemoPersona.OWNER, "시연 대표 김가온", "010-0000-0101", StaffRole.OWNER, null),
     new Member(DemoPersona.AGENT, "시연 중개사 이하늘", "010-0000-0102", StaffRole.AGENT, "DEMO-Q-0102"),
     new Member(DemoPersona.AGENT2, "시연 중개사 박노을", "010-0000-0103", StaffRole.AGENT, "DEMO-Q-0103"),
-    new Member(DemoPersona.ASSISTANT, "시연 직원 최새봄", "010-0000-0104", StaffRole.AGENT, null)
+    new Member(DemoPersona.ASSISTANT, "시연 직원 최새봄", "010-0000-0104", StaffRole.DEPUTY, null)
   };
 
   private static final Member[] NARAE_MEMBERS = {
@@ -211,7 +211,7 @@ public class DemoIdentitySeeder {
             member.qualification(),
             joinedAt.minus(Duration.ofHours(4)),
             joinedAt);
-    if (!owner && member.qualification() != null) {
+    if (!owner && (member.qualification() != null || member.role() == StaffRole.DEPUTY)) {
       repository.insertRoster(
           officeId,
           membershipId,
