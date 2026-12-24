@@ -113,6 +113,7 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/ops/office-change-requests/{requestId}/approve", Set.of("200")),
           Map.entry("POST /api/ops/office-change-requests/{requestId}/reject", Set.of("200")),
           Map.entry("GET /api/offices/search", Set.of("200")),
+          Map.entry("GET /api/offices/suggest", Set.of("200")),
           Map.entry("POST /api/offices/{officeId}/memberships", Set.of("201")),
           Map.entry("GET /api/memberships/me", Set.of("200")),
           Map.entry("POST /api/memberships/{membershipId}/cancel", Set.of("200")),

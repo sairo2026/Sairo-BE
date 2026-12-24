@@ -22,12 +22,12 @@ import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.support.IfMatchVersion;
-import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
+import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -68,16 +68,38 @@ public class MembershipController {
   @Operation(
       summary = "참여할 사무소 검색",
       description =
-          "인증 완료된 사무소만 사업자등록번호 또는 사무소명과 지역으로 찾는다. 응답의 개설등록번호는 법정 등록부에 공개되는 사무소 식별 정보라 모든 인증 사용자에게 보이고, 사업자등록번호는 응답에 없다. 직원에게 개설등록번호·사업자등록번호를 가리는 것은 사무소 정보 조회(GET /api/offices/current)에 한정한다.")
+          "인증 완료된 미폐업 사무소만 찾는다. name(부분 일치, region 없이 쓰면 2자 이상)으로 찾거나, 번호 정확 검색인 licenseNumber(개설등록번호) 또는"
+              + " businessRegistrationNumber(사업자등록번호, 숫자 10자리)를 쓴다. region(선택, 이름 검색에만 적용)은 등록관청과 주소의 시·도·시·군·구 부분에만 맞추며 도로명·상세 주소에는"
+              + " 맞추지 않는다. 번호 검색은 일치하는 사무소를 모두(요청 크기 10·25·50·100, 기본 25로 페이지를 나눠) 돌려주므로 같은 번호의 지점은 regionLabel과 licenseNumberMasked로 구분한다."
+              + " 조건이 하나도 없거나 region 없는 name이 2자 미만이면 400이다."
+              + " 응답은 사무소 식별자, 사무소명, 지역(regionLabel), 등록관청, 가린 개설등록번호(licenseNumberMasked)까지만 담고 사업자등록번호·대표 이름·연락처·상세 주소는 담지"
+              + " 않는다. size는 10, 25, 50, 100 중 하나이고 기본은 25다. 호출 한도는 사용자당 분당 30회, 번호 검색은 10분당 10회이며 넘으면 429다.")
   @GetMapping("/offices/search")
   @RequiresAccess(AccessPermission.AUTHENTICATED)
   public PageResponse<OfficeSearchItemResponse> search(
       @RequestParam(required = false) String businessRegistrationNumber,
+      @RequestParam(required = false) String licenseNumber,
       @RequestParam(required = false) String name,
       @RequestParam(required = false) String region,
       @RequestParam(required = false) Integer page,
-      @RequestParam(required = false) Integer size) {
-    return searchService.search(businessRegistrationNumber, name, region, PageQuery.of(page, size));
+      @RequestParam(required = false) Integer size,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return searchService.search(
+        principal.userId(), businessRegistrationNumber, licenseNumber, name, region, page, size);
+  }
+
+  @Operation(
+      summary = "참여할 사무소 자동완성",
+      description =
+          "q(2자 이상)로 시작하거나 포함하는 사무소를 이름 앞부분 일치 우선으로 최대 10건 돌려준다. 총 건수는 계산하지 않는다. 숫자와 하이픈만 있는 q는 번호 열거를 막기 위해"
+              + " 400이다. 호출 한도는 사용자당 분당 60회이며 넘으면 429다.")
+  @GetMapping("/offices/suggest")
+  @RequiresAccess(AccessPermission.AUTHENTICATED)
+  public List<OfficeSearchItemResponse> suggest(
+      @RequestParam(required = false) String q,
+      @RequestParam(required = false) String region,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return searchService.suggest(principal.userId(), q, region);
   }
 
   @Operation(summary = "기존 사무소 참여 요청")

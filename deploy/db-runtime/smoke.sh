@@ -314,6 +314,22 @@ if [[ "$v119_installed" == 1 ]]; then
         'ix_property_office_created_active', 'ix_property_office_created_archived',
         'ix_customer_office_updated_cover')") == 0 ]]
 fi
+v121_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '121'")
+if [[ "$v121_installed" == 1 ]]; then
+    v121_sql="$workdir/../../src/main/resources/db/migration/V121__index_office_search.sql"
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    migrator -c 'DROP INDEX public.ix_office_search_name_trgm, public.ix_office_search_business_number, public.ix_office_search_license_number'
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    if { echo 'BEGIN;'; cat "$v121_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V121 오류가 포함된 마이그레이션이 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    [[ $(migrator -c "SELECT count(*) FROM pg_class WHERE relname IN (
+        'ix_office_search_name_trgm', 'ix_office_search_business_number',
+        'ix_office_search_license_number')") == 0 ]]
+fi
 v118_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '118'")
 if [[ "$v118_installed" == 1 ]]; then
@@ -862,6 +878,46 @@ if [[ "$v119_installed" == 1 ]]; then
     echo "ROLLBACK_PASS V119 되돌리기 SQL이 색인 5개를 지우고 V118 합산 함수를 복원한 뒤 다시 적용됩니다"
     echo "ROLLBACK_PASS V119 실패 원복, 무효 색인 정리, 정의가 다른 유효 색인 거부 및 동시 색인 재구성이 통과했습니다"
 fi
+if [[ "$v121_installed" == 1 ]]; then
+    { echo 'BEGIN;'; echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+      cat "$v121_sql"; echo 'COMMIT;'; } | migrator
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    migrator -c "INSERT INTO public.office (name, entity_type, registration_authority,
+        real_estate_license_number, business_registration_number, representative_name,
+        representative_phone, address)
+        SELECT 'v121 duplicate probe', entity_type, 'v121 probe authority', 'V121-PROBE',
+            business_registration_number, representative_name, representative_phone, address
+        FROM public.office ORDER BY id LIMIT 1"
+    if migrator -c 'CREATE UNIQUE INDEX CONCURRENTLY ix_office_search_business_number
+        ON public.office (business_registration_number)'; then
+        echo "V121 재개 시험에 무효 색인을 만들지 못했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator -c "SELECT NOT indisvalid FROM pg_index
+        WHERE indexrelid=to_regclass('public.ix_office_search_business_number')") == t ]]
+    migrator -c "DELETE FROM public.office WHERE real_estate_license_number = 'V121-PROBE'"
+    migrator < "$workdir/build-v121.sql"
+    migrator < "$workdir/build-v121.sql"
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    migrator -c "DROP INDEX public.ix_office_search_license_number"
+    migrator -c "CREATE INDEX ix_office_search_license_number
+        ON public.office (real_estate_license_number)"
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    migrator -c "DROP INDEX public.ix_office_search_license_number"
+    migrator < "$workdir/build-v121.sql"
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    migrator < "$workdir/rollback-v121.sql"
+    [[ $(migrator < "$workdir/verify-v121.sql") == f ]]
+    [[ $(migrator -c "SELECT count(*) = 0 FROM pg_catalog.pg_class WHERE relname IN (
+        'ix_office_search_name_trgm', 'ix_office_search_business_number',
+        'ix_office_search_license_number')") == t ]]
+    { echo 'BEGIN;'; echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+      cat "$v121_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/build-v121.sql"
+    [[ $(migrator < "$workdir/verify-v121.sql") == t ]]
+    echo "ROLLBACK_PASS V121 되돌리기 SQL이 사무소 검색 색인 3개를 지운 뒤 다시 적용됩니다"
+    echo "ROLLBACK_PASS V121 실패 원복, 무효 색인 정리, 정의가 다른 유효 색인 거부 및 동시 색인 재구성이 통과했습니다"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -917,5 +973,8 @@ if [[ "$v118_installed" == 1 ]]; then
 fi
 if [[ "$v119_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v119.sql") == t ]]
+fi
+if [[ "$v121_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v121.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

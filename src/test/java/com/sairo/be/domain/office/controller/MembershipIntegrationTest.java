@@ -172,15 +172,35 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.totalElements").value(1))
             .andExpect(jsonPath("$.items[0].officeId").value(office.getId()))
+            .andExpect(jsonPath("$.items[0].name").value(office.getName()))
+            .andExpect(jsonPath("$.items[0].regionLabel").value("서울특별시 종로구"))
+            .andExpect(
+                jsonPath("$.items[0].registrationAuthority")
+                    .value(office.getRegistrationAuthority()))
+            .andExpect(
+                jsonPath("$.items[0].licenseNumberMasked")
+                    .value(org.hamcrest.Matchers.matchesPattern("\\*{5}-\\*{4}-\\*\\d{4}")))
             .andReturn()
             .getResponse()
             .getContentAsString();
     assertThat(body)
         .doesNotContain(office.getBusinessRegistrationNumber())
-        .doesNotContain("representativePhone");
+        .doesNotContain(office.getRealEstateLicenseNumber())
+        .doesNotContain(office.getRepresentativeName())
+        .doesNotContain(office.getAddress())
+        .doesNotContain("realEstateLicenseNumber")
+        .doesNotContain("\"address\"")
+        .doesNotContain("representativePhone")
+        .doesNotContain("businessRegistrationNumber");
     mockMvc
         .perform(get("/api/offices/search?name=공인중개사&region=종로").cookie(cookie))
         .andExpect(jsonPath("$.totalElements").value(1));
+    mockMvc
+        .perform(
+            get("/api/offices/search?licenseNumber=" + office.getRealEstateLicenseNumber())
+                .cookie(cookie))
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(office.getId()));
     mockMvc
         .perform(
             get("/api/offices/search?businessRegistrationNumber="
@@ -219,6 +239,22 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
         ErrorCode.INVALID_REQUEST);
     assertError(
         mockMvc.perform(get("/api/offices/search?name=가&region=나")), ErrorCode.UNAUTHENTICATED);
+  }
+
+  @Test
+  void 참여_요청은_사용자당_10분에_30회까지이고_사무소_존재와_무관하게_31번째는_429다() throws Exception {
+    Cookie cookie = plainCookie(plainUser());
+    for (int i = 0; i < 30; i++) {
+      assertError(
+          post("/api/offices/999999/memberships", AGENT_BODY, cookie),
+          ErrorCode.RESOURCE_NOT_FOUND);
+    }
+
+    assertError(
+        post("/api/offices/999999/memberships", AGENT_BODY, cookie), ErrorCode.RATE_LIMITED);
+    assertError(
+        post("/api/offices/" + office.getId() + "/memberships", AGENT_BODY, cookie),
+        ErrorCode.RATE_LIMITED);
   }
 
   @Test

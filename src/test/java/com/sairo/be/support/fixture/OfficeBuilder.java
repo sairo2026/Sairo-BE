@@ -29,6 +29,26 @@ public final class OfficeBuilder {
     return this;
   }
 
+  public OfficeBuilder registrationAuthority(String registrationAuthority) {
+    this.registrationAuthority = registrationAuthority;
+    return this;
+  }
+
+  public OfficeBuilder address(String address) {
+    this.address = address;
+    return this;
+  }
+
+  public OfficeBuilder licenseNumber(String licenseNumber) {
+    this.licenseNumber = licenseNumber;
+    return this;
+  }
+
+  public OfficeBuilder businessNumber(String businessNumber) {
+    this.businessNumber = businessNumber;
+    return this;
+  }
+
   public OfficeBuilder entityType(OfficeEntityType entityType) {
     this.entityType = entityType;
     return this;
