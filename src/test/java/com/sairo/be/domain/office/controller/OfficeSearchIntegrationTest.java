@@ -392,6 +392,25 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 지역은_앞뒤_공백만_자르고_등록관청의_연속_공백은_그대로_비교한다() throws Exception {
+    Office office = verified("믿음공인중개사사무소", "서울특별시  강남구", "서울특별시  강남구 테헤란로 1");
+
+    search("믿음", "서울특별시  강남구")
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(office.getId()));
+    search("믿음", "  서울특별시  강남구 ").andExpect(jsonPath("$.totalElements").value(1));
+    search("믿음", "서울특별시 강남구").andExpect(jsonPath("$.totalElements").value(0));
+  }
+
+  @Test
+  void 이름과_지역_검색은_대소문자를_가리지_않는다() throws Exception {
+    verified("ABC Realty", "Seoul Gangnam", "서울특별시 강남구 테헤란로 1");
+
+    search("abc realty", "SEOUL").andExpect(jsonPath("$.totalElements").value(1));
+    search("ABC", null).andExpect(jsonPath("$.totalElements").value(1));
+  }
+
+  @Test
   void 같은_상호는_지역과_가린_번호로_구분한다() throws Exception {
     Office gangnam = verified("한빛공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 1");
     Office seocho = verified("한빛공인중개사사무소", SEOCHO, SEOCHO + " 서초대로 2");
@@ -433,7 +452,7 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
     assertFieldError(search("   ", null), "name", "REQUIRED");
     assertFieldError(search(null, "강남"), "name", "REQUIRED");
     assertFieldError(search("가".repeat(101), null), "name", "TOO_LONG");
-    assertFieldError(search("믿음", "가".repeat(51)), "region", "TOO_LONG");
+    assertFieldError(search("믿음", "가".repeat(101)), "region", "TOO_LONG");
   }
 
   @Test

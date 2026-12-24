@@ -13,7 +13,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -35,13 +34,13 @@ public class OfficeSearchService {
   private static final String VERIFIED =
       " FROM office o WHERE EXISTS (SELECT 1 FROM office_registration r WHERE"
           + " r.resulting_office_id = o.id AND r.status = 'APPROVED') AND o.closed_at IS NULL";
-  private static final String NAME_MATCH = " AND lower(o.name) LIKE ? ESCAPE '\\'";
+  private static final String NAME_MATCH = " AND lower(o.name) LIKE lower(?) ESCAPE '\\'";
   private static final String REGION_MATCH =
-      " AND (lower(o.registration_authority) LIKE ? ESCAPE '\\'"
+      " AND (lower(o.registration_authority) LIKE lower(?) ESCAPE '\\'"
           + " OR lower(substring(regexp_replace(btrim(o.address), '\\s+', ' ', 'g') from ?))"
-          + " LIKE ? ESCAPE '\\')";
+          + " LIKE lower(?) ESCAPE '\\')";
   private static final String NAME_ORDER =
-      " ORDER BY (lower(o.name) LIKE ? ESCAPE '\\') DESC, o.name, o.id";
+      " ORDER BY (lower(o.name) LIKE lower(?) ESCAPE '\\') DESC, o.name, o.id";
 
   private record Row(OfficeSearchItemResponse item, long total) {}
 
@@ -69,7 +68,7 @@ public class OfficeSearchService {
       rateLimiter.hit(OfficeRateLimits.NUMBER_SEARCH_USER, String.valueOf(userId));
       return searchByNumber(businessNumber, license, pageQuery);
     }
-    String regionKeyword = limited("region", region);
+    String regionKeyword = regionOf(region);
     String keyword = nameOf(name);
     requireKeyword("name", keyword, regionKeyword.isEmpty() ? MIN_NAME_LENGTH : 1);
     rateLimiter.hit(OfficeRateLimits.SEARCH_USER, String.valueOf(userId));
@@ -190,6 +189,18 @@ public class OfficeSearchService {
     return InputRules.requireText("licenseNumber", raw, 1, LICENSE_MAX_LENGTH);
   }
 
+  private static String regionOf(String raw) {
+    if (raw == null) {
+      return "";
+    }
+    String stripped = raw.strip();
+    if (OfficeSearchFormats.keywordLength(stripped) > InputRules.NAME_MAX) {
+      throw invalid(
+          "region", FieldErrorCode.TOO_LONG, "region은(는) " + InputRules.NAME_MAX + "자 이하여야 합니다.");
+    }
+    return stripped;
+  }
+
   private static String nameOf(String raw) {
     if (raw == null) {
       return "";
@@ -244,10 +255,10 @@ public class OfficeSearchService {
   }
 
   private static String containsPattern(String keyword) {
-    return "%" + OfficeSearchFormats.escapeLike(keyword.toLowerCase(Locale.ROOT)) + "%";
+    return "%" + OfficeSearchFormats.escapeLike(keyword) + "%";
   }
 
   private static String prefixPattern(String keyword) {
-    return OfficeSearchFormats.escapeLike(keyword.toLowerCase(Locale.ROOT)) + "%";
+    return OfficeSearchFormats.escapeLike(keyword) + "%";
   }
 }
