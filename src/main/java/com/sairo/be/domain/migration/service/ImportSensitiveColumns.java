@@ -406,6 +406,7 @@ public final class ImportSensitiveColumns {
     if (!STRAY_NUMBER.matcher(stripped).matches()
         || stripped.replaceAll("\\D", "").length() < 10
         || stripped.matches("^\\d{3}-\\d{2}-\\d{5}$")
+        || DATE_BASED_ID.matcher(stripped).matches()
         || PHONE_FORM.matcher(stripped).matches()) {
       return false;
     }

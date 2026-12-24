@@ -317,6 +317,7 @@ class ImportSensitiveCorpusTest {
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "2026-0012"))
         .isFalse();
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "12345")).isFalse();
+    assertThat(ImportSensitiveColumns.holdsStrayNumber("2026-12-24-001")).isFalse();
     assertThat(
             ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "Lockbox code is 2580"))
         .isTrue();
