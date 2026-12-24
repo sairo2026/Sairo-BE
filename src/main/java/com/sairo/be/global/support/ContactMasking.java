@@ -24,4 +24,17 @@ public final class ContactMasking {
     String visible = local.substring(0, Math.min(2, Math.max(1, local.length() - 1)));
     return visible + "***" + contact.substring(at);
   }
+
+  /** 이름의 첫 글자만 남기고 나머지를 가린다. 한 글자 이름은 모두 가린다. */
+  public static String personName(String name) {
+    if (name == null || name.isEmpty()) {
+      return name;
+    }
+    int length = name.codePointCount(0, name.length());
+    if (length == 1) {
+      return "*";
+    }
+    int firstEnd = name.offsetByCodePoints(0, 1);
+    return name.substring(0, firstEnd) + "*".repeat(length - 1);
+  }
 }

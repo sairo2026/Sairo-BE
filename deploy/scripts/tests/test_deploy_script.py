@@ -1137,6 +1137,116 @@ class DeployScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("publicLiveBillingEnabled conflicts with liveBillingTestOfficeIds", result.stderr)
 
+    OPEN_BILLING_SECRETS = {
+        "tossLiveSecretKey": "live_sk_fakeKey123",
+        "tossLiveMerchantId": "mid_fake1",
+        "tossLiveClientKey": "live_ck_fakePub2",
+        "tossLiveRoutingEnabled": True,
+        "billingChargingStarted": True,
+        "publicLiveBillingEnabled": True,
+        "launchPaidPromotionEnabled": True,
+    }
+
+    def test_open_promotion_with_complete_live_billing_chain_deploys(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, **self.OPEN_BILLING_SECRETS})
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=true", lines)
+        self.assertIn("SAIRO_BILLING_CHARGING_STARTED=true", lines)
+        self.assertIn("SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED=true", lines)
+        self.assertIn("TOSS_LIVE_ROUTING_ENABLED=true", lines)
+
+    def test_global_open_promotion_with_only_test_office_billing_is_refused(self):
+        secrets = {**self.OPEN_BILLING_SECRETS, "publicLiveBillingEnabled": False, "liveBillingTestOfficeIds": [4]}
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, **secrets})
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("launchPaidPromotionEnabled requires publicLiveBillingEnabled", result.stderr)
+        self.assertNotIn("up -d api", self.docker_log())
+
+    def test_promotion_scoped_to_live_billing_test_offices_deploys(self):
+        self.set_healthy(NEW_TAG)
+        secrets = {
+            **self.OPEN_BILLING_SECRETS,
+            "launchPaidPromotionEnabled": False,
+            "publicLiveBillingEnabled": False,
+            "launchPaidPromotionTestOfficeIds": [4],
+            "liveBillingTestOfficeIds": [4],
+        }
+        self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, **secrets})
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_TEST_OFFICE_IDS=4", lines)
+        self.assertIn("SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS=4", lines)
+
+    def test_open_promotion_without_a_complete_live_billing_chain_is_refused(self):
+        cases = (
+            ("billingChargingStarted", False, "launchPaidPromotionEnabled requires billingChargingStarted"),
+            ("tossLiveRoutingEnabled", False, "launchPaidPromotionEnabled requires tossLiveRoutingEnabled"),
+            ("publicLiveBillingEnabled", False, "launchPaidPromotionEnabled requires publicLiveBillingEnabled"),
+        )
+        for field, value, message in cases:
+            with self.subTest(field=field):
+                self.write_secret(
+                    "sairo_be_app-secrets",
+                    {**APP_SECRETS, **self.OPEN_BILLING_SECRETS, field: value},
+                )
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
+
+    def test_public_live_billing_without_live_routing_is_refused(self):
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {
+                **APP_SECRETS,
+                "tossLiveSecretKey": "live_sk_fakeKey123",
+                "tossLiveMerchantId": "mid_fake1",
+                "billingChargingStarted": True,
+                "publicLiveBillingEnabled": True,
+            },
+        )
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("publicLiveBillingEnabled requires tossLiveRoutingEnabled", result.stderr)
+        self.assertNotIn("up -d api", self.docker_log())
+
+    def test_closed_promotion_and_unstarted_billing_still_deploy(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {
+                **APP_SECRETS,
+                "launchPaidPromotionEnabled": False,
+                "publicLiveBillingEnabled": False,
+                "billingChargingStarted": False,
+                "tossLiveRoutingEnabled": False,
+            },
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_CHARGING_STARTED=false", lines)
+
     def test_internal_test_office_classifiable_ids_reject_invalid_values(self):
         for value in ("12", [0], [-1], [1.5], ["7"], [True], list(range(1, 22))):
             with self.subTest(value=value):
@@ -1178,7 +1288,6 @@ class DeployScriptTests(unittest.TestCase):
                 "launchTrialEntitlementEnabled": True,
                 "flatRatePaidConversionEnabled": True,
                 "flatRateGeneralFirstPaidEnabled": True,
-                "launchPaidPromotionEnabled": True,
                 "refundSubscriptionEndEnabled": True,
                 "launchConversionNoticeEnabled": True,
                 "legacyPurchaseEnabled": False,
@@ -1197,7 +1306,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_LAUNCH_TRIAL_ENTITLEMENT_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_FLAT_RATE_PAID_CONVERSION_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_FLAT_RATE_GENERAL_FIRST_PAID_ENABLED=true", lines)
-        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=true", lines)
+        self.assertIn("SAIRO_BILLING_LAUNCH_PAID_PROMOTION_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_REFUND_SUBSCRIPTION_END_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_CONVERSION_NOTICE_ENABLED=true", lines)
         self.assertIn("SAIRO_BILLING_LEGACY_PURCHASE_ENABLED=false", lines)
