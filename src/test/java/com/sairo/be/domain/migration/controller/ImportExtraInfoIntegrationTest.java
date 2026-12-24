@@ -12,10 +12,12 @@ import jakarta.servlet.http.Cookie;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
+@TestPropertySource(properties = "app.import.preservation-cutover=1970-01-01T00:00:00Z")
 class ImportExtraInfoIntegrationTest extends ImportIntegrationTestBase {
 
   private static final String HEADER = "고객번호,성명,연락처,급매,비고,주민등록번호,빈열";

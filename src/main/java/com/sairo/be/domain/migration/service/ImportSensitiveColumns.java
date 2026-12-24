@@ -27,10 +27,10 @@ public final class ImportSensitiveColumns {
   private static final Pattern THOUSANDS_GROUPED = Pattern.compile("^\\d{1,3}(?:[.,\\s]\\d{3})+$");
   private static final Pattern SECRET_WORD =
       Pattern.compile(
-          "(?:비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
+          "(?:비밀번호|비번|(?:도어락|현관|출입|공동현관|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern STATUS_HEADER =
-      Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태|확인일|변경일|일자|날짜|일시)\\s*(?:\\(\\d{1,2}\\))?\\s*$");
+      Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태|확인일|변경일|일자|날짜|일시)\\s*$");
   private static final Pattern STATUS_VALUE =
       Pattern.compile(
           "^(?:[가-힣\\s]{1,8}|[yYnNoOxX01]|yes|no|ok|-|\\d{4}[-./]\\d{1,2}[-./]\\d{1,2})$",
@@ -41,10 +41,13 @@ public final class ImportSensitiveColumns {
   private static final Pattern SECRET_CONTEXT_HEADER =
       Pattern.compile(
           "공동\\s*현관|현관|도어락|출입|키\\s*박스|열쇠|보안|잠금|비번|비밀|password|keybox", Pattern.CASE_INSENSITIVE);
-  private static final Pattern CODE_RUN = Pattern.compile("[0-9A-Za-z!@#$%^&*]{3,}");
+  private static final Pattern CODE_RUN =
+      Pattern.compile("(?<![0-9A-Za-z])[0-9A-Za-z!@#$%^&*]{3,}(?![0-9A-Za-z가-힣])");
   private static final Pattern NON_AMOUNT_HEADER = Pattern.compile("계좌|카드|번호|비번|비밀|코드|id");
   private static final Pattern DATE_BASED_ID =
       Pattern.compile("^\\d{4}-\\d{2}-\\d{2}(?:-\\d{1,6})?$");
+  private static final Pattern TRAILING_NOTE = Pattern.compile("\\s*[(（][^)）]*[)）]\\s*$");
+  private static final Pattern NOT_CODE_HEADER = Pattern.compile("(?:위치|장소|설치|설명|안내|방법)\\s*$");
   private static final Pattern LONG_DIGIT_RUN = Pattern.compile("\\d{10,}");
   private static final Pattern PURE_GROUPS = Pattern.compile("^\\d[\\d.\\s-]*\\d$");
   private static final Pattern SEPARATOR = Pattern.compile("[.\\s]");
@@ -108,15 +111,31 @@ public final class ImportSensitiveColumns {
             && value != null
             && !value.isBlank()
             && SENSITIVE_HEADER.matcher(column).find()
-            && STATUS_HEADER.matcher(column.strip()).find()
+            && STATUS_HEADER.matcher(core(column)).find()
             && !STATUS_VALUE.matcher(value.strip()).matches()
         || secretContextHoldsCode(column, value);
+  }
+
+  private static String core(String column) {
+    String text = column.strip();
+    String previous;
+    do {
+      previous = text;
+      text = TRAILING_NOTE.matcher(text).replaceFirst("");
+    } while (!text.equals(previous));
+    return text;
+  }
+
+  public static boolean headerHoldsCode(String column, String value) {
+    return secretContextHoldsCode(column, value)
+        || (column != null && value != null && isSensitiveHeader(column) && !value.isBlank());
   }
 
   private static boolean secretContextHoldsCode(String column, String value) {
     return column != null
         && value != null
         && SECRET_CONTEXT_HEADER.matcher(column).find()
+        && !NOT_CODE_HEADER.matcher(core(column)).find()
         && CODE_RUN.matcher(value).find()
         && !STATUS_VALUE.matcher(value.strip()).matches();
   }
@@ -130,6 +149,10 @@ public final class ImportSensitiveColumns {
         || statusHoldsValue(column, text)
         || looksLikeIdentityNumber(text)
         || looksSensitiveText(column, groupAmount(column, text));
+  }
+
+  public static boolean looksLikeSecretFor(String field, String header, String value) {
+    return looksLikeSecretFor(field, value) || headerHoldsCode(header, value);
   }
 
   public static boolean looksLikeSecretFor(String field, String value) {
@@ -226,7 +249,7 @@ public final class ImportSensitiveColumns {
   public static boolean isSensitiveHeader(String column) {
     return column != null
         && SENSITIVE_HEADER.matcher(column).find()
-        && !STATUS_HEADER.matcher(column.strip()).find();
+        && !STATUS_HEADER.matcher(core(column)).find();
   }
 
   public static boolean isAmountLike(String column) {

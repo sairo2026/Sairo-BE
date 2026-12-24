@@ -88,7 +88,7 @@ public class ImportRunService {
       consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
       Set<Integer> recorded = new HashSet<>(rowResultRepository.findRecordedRowNumbers(batchId));
       ImportLoadedData data = loadData(batch, mappingVersionId);
-      if (recorded.isEmpty() && fileReader.completeMappingItems(data)) {
+      if (fileReader.completeMappingItems(data)) {
         data = loadData(batch, mappingVersionId);
       }
       data = data.withSensitiveColumnsExcluded();

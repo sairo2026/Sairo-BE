@@ -141,7 +141,8 @@ public class ImportRowResultService {
               ? field.substring(ImportTargetFields.COLUMN_CORRECTION_PREFIX.length())
               : data.columnByField().get(field);
       boolean identityOnly = ImportTargetFields.isIdentityChecked(field);
-      if (identityOnly && ImportSensitiveColumns.looksLikeSecretFor(field, entry.getValue())) {
+      if (identityOnly
+          && ImportSensitiveColumns.looksLikeSecretFor(field, column, entry.getValue())) {
         throw ImportRequestParser.invalid(
             "values." + field,
             FieldErrorCode.INVALID_VALUE,

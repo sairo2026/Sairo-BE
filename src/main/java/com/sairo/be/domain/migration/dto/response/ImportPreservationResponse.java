@@ -9,7 +9,7 @@ public record ImportPreservationResponse(
         boolean executed,
     @Schema(
             description =
-                "NOT_EXECUTED, INCOMPLETE_FAILED_ROWS, INCOMPLETE_UNPROCESSED, INCOMPLETE_VALUES_NOT_PRESERVED,"
+                "NOT_EXECUTED, INCOMPLETE_FAILED_ROWS, INCOMPLETE_UNPROCESSED, INCOMPLETE_VALUES_NOT_PRESERVED, INCOMPLETE_LEGACY_UNVERIFIED(이 기능 적용 전에 만든 배치라 원본 열 보존을 확인할 수 없음), IN_PROGRESS,"
                     + " COMPLETE_WITH_EXCLUDED_COLUMNS, COMPLETE_WITH_SKIPPED_DUPLICATES, CANCELLED(취소로 만든 레코드가 지워진 건), COMPLETE 중 하나다. COMPLETE가 아니면 전체 이전 완료로 표시하지 않는다.")
         String completeness,
     long totalRows,

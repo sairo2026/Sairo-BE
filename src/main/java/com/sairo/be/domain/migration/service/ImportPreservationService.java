@@ -10,10 +10,12 @@ import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.service.parser.ParsedRow;
 import com.sairo.be.domain.migration.service.parser.ParsedSheet;
 import com.sairo.be.global.security.StaffPrincipal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,12 +28,15 @@ public class ImportPreservationService {
   private final ImportFileReader fileReader;
   private final ImportRowResultRepository rowResultRepository;
   private final ImportRowCorrectionJdbcRepository correctionRepository;
+  private final Instant preservationCutover;
 
   public ImportPreservationService(
       ImportGuard guard,
       ImportFileReader fileReader,
       ImportRowResultRepository rowResultRepository,
-      ImportRowCorrectionJdbcRepository correctionRepository) {
+      ImportRowCorrectionJdbcRepository correctionRepository,
+      @Value("${app.import.preservation-cutover:2026-12-24T12:00:00Z}") String cutover) {
+    this.preservationCutover = Instant.parse(cutover);
     this.guard = guard;
     this.fileReader = fileReader;
     this.rowResultRepository = rowResultRepository;
@@ -74,6 +79,7 @@ public class ImportPreservationService {
     List<ImportPreservationResponse.Column> columns = new ArrayList<>();
     boolean excludedHasData = false;
     boolean valuesLost = false;
+    boolean legacy = executed && batch.getCreatedAt().isBefore(preservationCutover);
     for (int index = 0; index < sheet.headers().size(); index++) {
       String header = sheet.headers().get(index);
       ImportMappingItem item = find(data, header);
@@ -119,7 +125,10 @@ public class ImportPreservationService {
           valuesLost = true;
         }
       }
-      if (("EXCLUDED".equals(disposition) || "NOT_PRESERVED".equals(disposition)) && nonEmpty > 0) {
+      if ("NOT_PRESERVED".equals(disposition) && nonEmpty > 0) {
+        valuesLost = true;
+      }
+      if ("EXCLUDED".equals(disposition) && nonEmpty > 0) {
         excludedHasData = true;
       }
       columns.add(
@@ -141,7 +150,9 @@ public class ImportPreservationService {
             excludedHasData,
             skippedCount,
             valuesLost,
-            batch.getStatus() == ImportBatchStatus.CANCELLED),
+            batch.getStatus() == ImportBatchStatus.CANCELLED,
+            batch.getStatus() == ImportBatchStatus.EXECUTING,
+            legacy),
         total,
         succeededCount,
         failedCount,
@@ -157,9 +168,14 @@ public class ImportPreservationService {
       boolean excludedHasData,
       long skipped,
       boolean valuesLost,
-      boolean cancelled) {
+      boolean cancelled,
+      boolean running,
+      boolean legacy) {
     if (!executed) {
       return "NOT_EXECUTED";
+    }
+    if (running) {
+      return "IN_PROGRESS";
     }
     if (cancelled) {
       return "CANCELLED";
@@ -172,6 +188,9 @@ public class ImportPreservationService {
     }
     if (valuesLost) {
       return "INCOMPLETE_VALUES_NOT_PRESERVED";
+    }
+    if (legacy) {
+      return "INCOMPLETE_LEGACY_UNVERIFIED";
     }
     if (excludedHasData) {
       return "COMPLETE_WITH_EXCLUDED_COLUMNS";

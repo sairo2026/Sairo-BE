@@ -134,7 +134,7 @@ public class ImportRowNormalizer {
         continue;
       }
       if (ImportTargetFields.isIdentityChecked(field)
-          && ImportSensitiveColumns.looksLikeSecretFor(field, raw)) {
+          && ImportSensitiveColumns.looksLikeSecretFor(field, columnByField.get(field), raw)) {
         warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
         values.put(field, null);
         continue;
