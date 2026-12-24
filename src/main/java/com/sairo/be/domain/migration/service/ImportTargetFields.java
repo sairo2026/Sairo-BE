@@ -34,6 +34,7 @@ public final class ImportTargetFields {
   public static final String AUTO_SOURCE_ID_PREFIX = "SAIRO-AUTO-";
 
   public static final String EXTRA_INFO = "EXTRA_INFO";
+  public static final String COLUMN_CORRECTION_PREFIX = "extra:";
   public static final String EXCLUDED_PREFIX = "EXCLUDED:";
   public static final String EXTRA_INFO_HEADING = "[이전 자료 원본 열]";
   public static final String EXCLUDE_EMPTY = "EMPTY";
@@ -121,6 +122,14 @@ public final class ImportTargetFields {
 
   public static boolean isValidExcluded(String targetField) {
     return isExcluded(targetField) && EXCLUDE_REASONS.contains(excludedReason(targetField));
+  }
+
+  public static boolean isFreeTextField(String field) {
+    return CUSTOMER_MEMO.equals(field)
+        || PROPERTY_MEMO.equals(field)
+        || PROPERTY_DESCRIPTION.equals(field)
+        || MAINTENANCE_FEE_ITEMS.equals(field)
+        || PROPERTY_ADDRESS_DETAIL.equals(field);
   }
 
   public static boolean allowsMultipleColumns(String field) {

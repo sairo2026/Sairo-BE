@@ -4,12 +4,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
-/** 열 제목만으로 저장 제한 정보나 금액 열임을 가려내는 규칙이다. 값 검사는 SensitiveDataDetector가 맡는다. */
 public final class ImportSensitiveColumns {
 
   private static final Pattern SENSITIVE_HEADER =
       Pattern.compile(
-          "주민|등록번호|외국인번호|여권|카드|cvc|cvv|비밀번호|패스워드|password|passwd|otp|계좌|resident|ssn",
+          "주민|외국인등록|외국인번호|여권|카드|cvc|cvv|비밀번호|패스워드|password|passwd|otp|계좌|resident|ssn",
           Pattern.CASE_INSENSITIVE);
 
   private static final List<String> AMOUNT_TOKENS =
@@ -17,7 +16,14 @@ public final class ImportSensitiveColumns {
           "가격", "금액", "보증", "월세", "전세", "매매", "권리", "관리비", "융자", "대출", "시세", "수수료", "잔금", "계약금",
           "중도금", "임대료", "만원", "price", "amount", "deposit", "rent");
 
+  private static final Pattern PLAIN_AMOUNT =
+      Pattern.compile("^(?:[0-9][0-9,.]*\\s*(?:억|천만|천|만|원)*\\s*)+$");
+
   private ImportSensitiveColumns() {}
+
+  public static boolean isPlainAmount(String value) {
+    return value != null && PLAIN_AMOUNT.matcher(value.strip()).matches();
+  }
 
   public static boolean isSensitiveHeader(String column) {
     return column != null && SENSITIVE_HEADER.matcher(column).find();

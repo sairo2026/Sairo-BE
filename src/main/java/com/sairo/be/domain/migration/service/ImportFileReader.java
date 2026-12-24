@@ -3,6 +3,7 @@ package com.sairo.be.domain.migration.service;
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportMappingItem;
 import com.sairo.be.domain.migration.entity.ImportMappingVersion;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportMappingItemRepository;
 import com.sairo.be.domain.migration.repository.ImportMappingVersionRepository;
 import com.sairo.be.domain.migration.service.parser.ParsedSheet;
@@ -10,7 +11,10 @@ import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -66,6 +70,35 @@ public class ImportFileReader {
   public ImportLoadedData load(ImportBatch batch, ImportMappingVersion mapping) {
     List<ImportMappingItem> items =
         mappingItemRepository.findByMappingVersionIdOrderById(mapping.getId());
-    return new ImportLoadedData(batch, mapping, items, readSelectedSheet(batch));
+    ParsedSheet sheet = readSelectedSheet(batch);
+    return new ImportLoadedData(
+        batch,
+        mapping,
+        withImplicitItems(batch.getTargetType(), mapping.getId(), items, sheet),
+        sheet);
+  }
+
+  static List<ImportMappingItem> withImplicitItems(
+      ImportTargetType targetType,
+      Long mappingId,
+      List<ImportMappingItem> items,
+      ParsedSheet sheet) {
+    if (ImportTargetFields.extraInfoField(targetType) == null) {
+      return items;
+    }
+    Set<String> covered = new HashSet<>();
+    for (ImportMappingItem item : items) {
+      covered.add(item.getSourceColumn());
+    }
+    List<ImportMappingItem> result = new ArrayList<>(items);
+    for (int index = 0; index < sheet.headers().size(); index++) {
+      String header = sheet.headers().get(index);
+      if (covered.add(header)) {
+        result.add(
+            ImportMappingItem.of(
+                mappingId, header, ImportMappingService.implicitTarget(sheet, index), null));
+      }
+    }
+    return result;
   }
 }

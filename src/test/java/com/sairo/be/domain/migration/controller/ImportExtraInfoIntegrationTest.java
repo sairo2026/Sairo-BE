@@ -176,6 +176,44 @@ class ImportExtraInfoIntegrationTest extends ImportIntegrationTestBase {
         .contains("연락처: 01012345678");
   }
 
+  @Test
+  void 추가_정보_열에서_실패한_줄은_열_단위로_고쳐_다시_이전하면_고친_값이_메모에_남는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batchId = upload(cookie, "C-1,홍길동,01012345678,예,<b>급히</b>,,");
+    confirmMapping(cookie, batchId, PARTIAL_MAPPING);
+    executeBatch(cookie, batchId);
+    String base = "/api/import-batches/" + batchId;
+
+    assertThat(count("customer")).isZero();
+    JsonNode rows = get(cookie, base + "/rows?outcome=FAILED");
+    boolean listed = false;
+    for (JsonNode field : rows.get("rows").get(0).get("fields")) {
+      if (field.get("field").asString().equals("extra:비고")) {
+        listed = true;
+      }
+    }
+    assertThat(listed).isTrue();
+
+    mockMvc
+        .perform(
+            jsonPutAs(
+                base + "/rows/2/correction", "{\"values\":{\"extra:비고\":\"급히 처리\"}}", cookie, null))
+        .andExpect(status().isOk());
+    mockMvc.perform(jsonPostAs(base + "/retry-failed", "", cookie)).andExpect(status().isOk());
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT memo FROM customer WHERE name = '홍길동'", String.class))
+        .contains("비고: 급히 처리")
+        .contains("급매: 예");
+    mockMvc
+        .perform(
+            jsonPutAs(
+                base + "/rows/2/correction", "{\"values\":{\"extra:없는열\":\"x\"}}", cookie, null))
+        .andExpect(status().isBadRequest());
+  }
+
   private static JsonNode column(JsonNode report, String name) {
     for (JsonNode column : report.get("columns")) {
       if (column.get("sourceColumn").asString().equals(name)) {

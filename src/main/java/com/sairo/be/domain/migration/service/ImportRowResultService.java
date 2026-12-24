@@ -20,6 +20,7 @@ import com.sairo.be.global.security.StaffPrincipal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -132,8 +133,15 @@ public class ImportRowResultService {
     }
     ImportLoadedData data = fileReader.loadWithLatestMapping(batch);
     Set<String> mapped = data.columnByField().keySet();
+    Set<String> correctable = new HashSet<>(data.correctableColumns());
     for (String field : input.keySet()) {
-      if (!mapped.contains(field)) {
+      if (field.startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)) {
+        String column = field.substring(ImportTargetFields.COLUMN_CORRECTION_PREFIX.length());
+        if (!correctable.contains(column)) {
+          throw ImportRequestParser.invalid(
+              "values." + field, FieldErrorCode.NOT_ALLOWED, "고칠 수 있는 열이 아닙니다.");
+        }
+      } else if (!mapped.contains(field) || data.columnsOf(field).size() > 1) {
         throw ImportRequestParser.invalid(
             "values." + field, FieldErrorCode.NOT_ALLOWED, "이 이전에서 연결하지 않은 항목입니다.");
       }
@@ -170,7 +178,7 @@ public class ImportRowResultService {
       List<String> cells = new ArrayList<>();
       cells.add(String.valueOf(result.getSourceRowNumber()));
       for (int index = 0; index < data.sheet().headers().size(); index++) {
-        cells.add(row == null ? "" : row.cell(index));
+        cells.add(row == null ? "" : exportCell(data, index, row.cell(index)));
       }
       cells.add(view.issues().stream().map(Issue::message).collect(Collectors.joining(" / ")));
       cells.add(view.issues().stream().map(Issue::fix).collect(Collectors.joining(" / ")));
@@ -196,15 +204,14 @@ public class ImportRowResultService {
     NormalizedRow normalized = null;
     Map<String, String> raw = null;
     if (parsed != null) {
-      raw = new LinkedHashMap<>(data.rawByField(parsed));
-      raw.putAll(corrections);
+      raw = new LinkedHashMap<>(data.rawByField(parsed, corrections));
       normalized =
           normalizer.normalize(
               type,
               raw,
               data.columnByField(),
               ImportTargetFields.autoSourceId(batch.getId(), result.getSourceRowNumber()),
-              data.extras(parsed));
+              data.extras(parsed, corrections));
       sourceId = normalized.sourceId();
       displayId = normalized.displaySourceId();
       Object name = normalized.values().get(ImportTargetFields.nameField(type));
@@ -227,7 +234,7 @@ public class ImportRowResultService {
       } else {
         issues = ImportFailureDescriber.describe(type, result.getFailureReason());
       }
-      fields = fieldValues(type, data, raw, corrections);
+      fields = fieldValues(type, data, raw, corrections, parsed);
     }
     return new Row(
         result.getSourceRowNumber(),
@@ -245,13 +252,15 @@ public class ImportRowResultService {
       ImportTargetType type,
       ImportLoadedData data,
       Map<String, String> raw,
-      Map<String, String> corrections) {
+      Map<String, String> corrections,
+      ParsedRow parsed) {
     List<FieldValue> fields = new ArrayList<>();
     if (raw == null) {
       return fields;
     }
     for (ImportTargetField target : ImportTargetFields.forType(type)) {
-      if (data.columnByField().containsKey(target.field())) {
+      if (data.columnByField().containsKey(target.field())
+          && data.columnsOf(target.field()).size() == 1) {
         fields.add(
             new FieldValue(
                 target.field(),
@@ -260,7 +269,23 @@ public class ImportRowResultService {
                 corrections.containsKey(target.field())));
       }
     }
+    ParsedRow shown = parsed == null ? null : data.corrected(parsed, corrections);
+    for (String column : data.correctableColumns()) {
+      int index = data.sheet().headers().indexOf(column);
+      String key = ImportTargetFields.COLUMN_CORRECTION_PREFIX + column;
+      fields.add(
+          new FieldValue(
+              key, column, shown == null ? null : shown.cell(index), corrections.containsKey(key)));
+    }
     return fields;
+  }
+
+  private static String exportCell(ImportLoadedData data, int index, String value) {
+    String header = data.sheet().headers().get(index);
+    if (ImportSensitiveColumns.isSensitiveHeader(header)) {
+      return value == null || value.isBlank() ? value : "[저장할 수 없는 정보라 표시하지 않음]";
+    }
+    return value;
   }
 
   private static Map<Integer, ParsedRow> rowsByNumber(ImportLoadedData data) {

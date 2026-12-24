@@ -64,6 +64,66 @@ public record ImportLoadedData(
     return result;
   }
 
+  public List<String> columnsOf(String field) {
+    List<String> result = new ArrayList<>();
+    for (ImportMappingItem item : items) {
+      if (isStandard(item) && item.getTargetField().equals(field)) {
+        result.add(item.getSourceColumn());
+      }
+    }
+    return result;
+  }
+
+  public List<String> correctableColumns() {
+    List<String> result = new ArrayList<>(extraColumns());
+    for (ImportMappingItem item : items) {
+      if (isStandard(item)
+          && ImportTargetFields.allowsMultipleColumns(item.getTargetField())
+          && columnsOf(item.getTargetField()).size() > 1) {
+        result.add(item.getSourceColumn());
+      }
+    }
+    return result;
+  }
+
+  public ParsedRow corrected(ParsedRow row, Map<String, String> corrections) {
+    List<String> cells = new ArrayList<>(row.cells());
+    boolean changed = false;
+    for (Map.Entry<String, String> entry : corrections.entrySet()) {
+      if (!entry.getKey().startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)) {
+        continue;
+      }
+      int index =
+          sheet
+              .headers()
+              .indexOf(
+                  entry.getKey().substring(ImportTargetFields.COLUMN_CORRECTION_PREFIX.length()));
+      if (index < 0) {
+        continue;
+      }
+      while (cells.size() <= index) {
+        cells.add(null);
+      }
+      cells.set(index, entry.getValue());
+      changed = true;
+    }
+    return changed ? new ParsedRow(row.rowNumber(), cells) : row;
+  }
+
+  public Map<String, String> rawByField(ParsedRow row, Map<String, String> corrections) {
+    Map<String, String> raw = rawByField(corrected(row, corrections));
+    for (Map.Entry<String, String> entry : corrections.entrySet()) {
+      if (!entry.getKey().startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)) {
+        raw.put(entry.getKey(), entry.getValue());
+      }
+    }
+    return raw;
+  }
+
+  public List<ImportExtraValue> extras(ParsedRow row, Map<String, String> corrections) {
+    return extras(corrected(row, corrections));
+  }
+
   public List<ImportExtraValue> extras(ParsedRow row) {
     List<ImportExtraValue> result = new ArrayList<>();
     for (ImportMappingItem item : items) {

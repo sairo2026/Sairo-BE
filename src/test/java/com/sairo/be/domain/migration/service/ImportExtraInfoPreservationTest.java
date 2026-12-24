@@ -291,4 +291,84 @@ class ImportExtraInfoPreservationTest {
     assertThat(ImportSensitiveColumns.isAmountLike("보증금")).isTrue();
     assertThat(ImportSensitiveColumns.isAmountLike("메모")).isFalse();
   }
+
+  @Test
+  void 매핑에_없는_열은_기존_매핑이어도_보존_또는_제외_항목으로_보완한다() {
+    ParsedSheet sheet =
+        new ParsedSheet(
+            "s",
+            1,
+            4,
+            List.of("이름", "급매", "주민등록번호", "빈열"),
+            List.of(new ParsedRow(2, List.of("홍길동", "예", "900101-1234567", ""))));
+    List<ImportMappingItem> items =
+        List.of(ImportMappingItem.of(1L, "이름", ImportTargetFields.CUSTOMER_NAME, null));
+
+    List<ImportMappingItem> completed =
+        ImportFileReader.withImplicitItems(ImportTargetType.CUSTOMER, 1L, items, sheet);
+
+    assertThat(completed)
+        .extracting(ImportMappingItem::getSourceColumn, ImportMappingItem::getTargetField)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("이름", ImportTargetFields.CUSTOMER_NAME),
+            org.assertj.core.groups.Tuple.tuple("급매", ImportTargetFields.EXTRA_INFO),
+            org.assertj.core.groups.Tuple.tuple("주민등록번호", "EXCLUDED:SENSITIVE"),
+            org.assertj.core.groups.Tuple.tuple("빈열", "EXCLUDED:EMPTY"));
+    assertThat(ImportFileReader.withImplicitItems(ImportTargetType.CONTRACT, 1L, items, sheet))
+        .hasSize(1);
+  }
+
+  @Test
+  void 금액_열이어도_숫자와_단위가_아닌_값은_민감_번호_검사를_받는다() {
+    NormalizedRow account =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(ImportTargetFields.PROPERTY_NAME, "해든빌"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("보증금", "110-1234-567890")));
+    NormalizedRow plain =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(ImportTargetFields.PROPERTY_NAME, "해든빌"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("보증금", "1,200,000,000원")));
+
+    assertThat(account.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
+    assertThat(plain.hasError()).isFalse();
+    assertThat(ImportSensitiveColumns.isPlainAmount("5억 3천만")).isTrue();
+    assertThat(ImportSensitiveColumns.isPlainAmount("1234567890-1")).isFalse();
+  }
+
+  @Test
+  void 열_단위_수정값은_해당_열만_바꾸고_표준_항목_수정은_그대로_합친다() {
+    ImportLoadedData data =
+        loaded(
+            List.of("이름", "비고1", "비고2", "급매"),
+            List.of(
+                new String[] {"이름", ImportTargetFields.CUSTOMER_NAME},
+                new String[] {"비고1", ImportTargetFields.CUSTOMER_MEMO},
+                new String[] {"비고2", ImportTargetFields.CUSTOMER_MEMO},
+                new String[] {"급매", ImportTargetFields.EXTRA_INFO}),
+            List.of(List.of("홍길동", "첫 메모", "둘째 메모", "예")));
+    ParsedRow row = data.sheet().rows().get(0);
+    Map<String, String> corrections =
+        Map.of(
+            ImportTargetFields.COLUMN_CORRECTION_PREFIX + "비고2",
+            "고친 메모",
+            ImportTargetFields.COLUMN_CORRECTION_PREFIX + "급매",
+            "아니오",
+            ImportTargetFields.CUSTOMER_NAME,
+            "김철수");
+
+    Map<String, String> raw = data.rawByField(row, corrections);
+
+    assertThat(raw)
+        .containsEntry(ImportTargetFields.CUSTOMER_NAME, "김철수")
+        .containsEntry(ImportTargetFields.CUSTOMER_MEMO, "비고1: 첫 메모\n비고2: 고친 메모");
+    assertThat(data.extras(row, corrections)).containsExactly(new ImportExtraValue("급매", "아니오"));
+    assertThat(data.correctableColumns()).containsExactlyInAnyOrder("급매", "비고1", "비고2");
+    assertThat(data.columnsOf(ImportTargetFields.CUSTOMER_MEMO)).containsExactly("비고1", "비고2");
+  }
 }

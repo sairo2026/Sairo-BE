@@ -8,7 +8,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** 열 제목만으로 제안한 원본 ID 후보를 실제 값으로 다시 확인한다. 단순 행 번호를 고유 ID로 확정하지 않는다. */
 final class ImportSuggestionRefiner {
 
   private ImportSuggestionRefiner() {}

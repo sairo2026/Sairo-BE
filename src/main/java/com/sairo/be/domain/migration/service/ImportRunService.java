@@ -93,15 +93,15 @@ public class ImportRunService {
       Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batchId);
       Map<String, String> columnByField = data.columnByField();
       for (ParsedRow row : rows) {
-        Map<String, String> raw = data.rawByField(row);
-        raw.putAll(corrections.getOrDefault(row.rowNumber(), Map.of()));
+        Map<String, String> rowCorrections = corrections.getOrDefault(row.rowNumber(), Map.of());
+        Map<String, String> raw = data.rawByField(row, rowCorrections);
         normalizedRows.add(
             normalizer.normalize(
                 batch.getTargetType(),
                 raw,
                 columnByField,
                 ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber()),
-                data.extras(row)));
+                data.extras(row, rowCorrections)));
       }
       ImportDuplicateClassifier.Session session =
           classifier.open(batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);
