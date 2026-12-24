@@ -200,8 +200,19 @@ public class ImportRowResultService {
               corrections.getOrDefault(result.getSourceRowNumber(), Map.of()));
       List<String> cells = new ArrayList<>();
       cells.add(String.valueOf(result.getSourceRowNumber()));
+      Map<String, String> rowCorrections =
+          corrections.getOrDefault(result.getSourceRowNumber(), Map.of());
+      ParsedRow effective = row == null ? null : data.corrected(row, rowCorrections);
       for (int index = 0; index < data.sheet().headers().size(); index++) {
-        cells.add(row == null ? "" : exportCell(data, index, row.cell(index)));
+        String cell = effective == null ? "" : effective.cell(index);
+        String target = data.targetOf(data.sheet().headers().get(index));
+        if (effective != null
+            && target != null
+            && data.columnsOf(target).size() == 1
+            && rowCorrections.containsKey(target)) {
+          cell = rowCorrections.get(target);
+        }
+        cells.add(effective == null ? "" : exportCell(data, index, cell));
       }
       cells.add(view.issues().stream().map(Issue::message).collect(Collectors.joining(" / ")));
       cells.add(view.issues().stream().map(Issue::fix).collect(Collectors.joining(" / ")));

@@ -59,7 +59,7 @@ public record ImportLoadedData(
       StringBuilder joined = new StringBuilder();
       for (String[] part : parts) {
         String value = part[1] == null ? "" : part[1].strip();
-        if (value.isEmpty()) {
+        if (value.isEmpty() || HIDDEN_VALUE.equals(value)) {
           continue;
         }
         if (joined.length() > 0) {

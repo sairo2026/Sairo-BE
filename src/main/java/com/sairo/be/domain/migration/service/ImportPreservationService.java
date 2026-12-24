@@ -118,6 +118,12 @@ public class ImportPreservationService {
           continue;
         }
         nonEmpty++;
+        if (ImportLoadedData.HIDDEN_VALUE.equals(value.strip())) {
+          if (!"EXCLUDED".equals(disposition)) {
+            valuesLost = true;
+          }
+          continue;
+        }
         if ("EXCLUDED".equals(disposition)
             || "NOT_PRESERVED".equals(disposition)
             || !verified.get(row.rowNumber())) {

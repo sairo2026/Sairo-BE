@@ -10,7 +10,7 @@ public final class ImportSensitiveColumns {
 
   private static final Pattern SENSITIVE_HEADER =
       Pattern.compile(
-          "주민등록|주민\\s*번호|외국인등록|외국인번호|여권\\s*(?:번호|no)|여권\\s*$|passport\\s*(?:no|number|num)|passport\\s*$|카드\\s*번호|cvc|cvv|비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|(?:입금|환불|출금|가상)\\s*계좌(?!\\s*(?:은행|명|여부|유무|종류|유형|구분|확인))|account\\s*(?:no|number)|resident|ssn",
+          "주민등록|주민\\s*번호|외국인등록|외국인번호|여권\\s*(?:번호|no)|여권\\s*$|passport\\s*(?:no|number|num)|passport\\s*$|카드\\s*번호|cvc|cvv|비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|(?:입금|환불|출금|가상)\\s*계좌(?:\\s*(?:번호|no|number))?\\s*(?:[(（\\[].*)?$|account\\s*(?:no|number)|resident|ssn",
           Pattern.CASE_INSENSITIVE);
 
   private static final List<String> AMOUNT_TOKENS =
@@ -31,8 +31,12 @@ public final class ImportSensitiveColumns {
           Pattern.CASE_INSENSITIVE);
   private static final Pattern LABELED_SECRET =
       Pattern.compile(
-          "(?:비밀번호|비번|패스워드|password|passwd|otp|cvc|cvv|여권|카드|계좌|주민\\s*(?:등록)?|(?:공동\\s*)?현관|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*[은는이가]?\\s*(?:번호|코드|비번)?\\s*[:=：]?\\s*(?!\\d{4}[-./]\\d{1,2}[-./]\\d{1,2})(?=[0-9A-Za-z*#!@-]*\\d)[0-9A-Za-z*#!@-]{3,}",
+          "(?:비밀번호|비번|패스워드|password|passwd|otp|cvc|cvv|여권|카드|계좌|주민\\s*(?:등록)?|(?:공동\\s*)?현관|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*[은는이가]?\\s*(?:번호|코드|비번)?\\s*[:=：]?\\s*(?!\\d{4}[-./]\\d{1,2}[-./]\\d{1,2})(?=[0-9A-Za-z*#!@-]*\\d)[0-9A-Za-z*#!@-]{3,}(?![동호층개대평명]|번지|호실|개월)",
           Pattern.CASE_INSENSITIVE);
+  private static final Pattern CARD_RUN =
+      Pattern.compile("(?<!\\d)\\d(?:[\\s-]?\\d){12,18}(?!\\d)");
+  private static final Pattern NON_ACCOUNT_NUMBER_HEADER =
+      Pattern.compile("금액|한도|잔액|수수료|여부|유무|일자|날짜|일시|[일월년]\\s*$");
   private static final Pattern DOOR_CODE =
       Pattern.compile(
           "(?:공동\\s*현관|현관|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*[은는이가]?\\s*[:=：]?\\s*[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)");
@@ -55,7 +59,7 @@ public final class ImportSensitiveColumns {
       Pattern.compile("(?<![0-9A-Za-z])[0-9A-Za-z!@#$%^&*]{3,}(?![0-9A-Za-z가-힣])");
   private static final Pattern NON_AMOUNT_HEADER = Pattern.compile("계좌|카드|번호|비번|비밀|코드|id");
   private static final Pattern DATE_BASED_ID =
-      Pattern.compile("^\\d{4}-\\d{2}-\\d{2}(?:-\\d{1,6})?$");
+      Pattern.compile("^(?:\\d{4}-\\d{2}-\\d{2}|\\d{8})(?:-\\d{1,6})?$");
   private static final Pattern TRAILING_NOTE = Pattern.compile("\\s*[(（][^)）]*[)）]\\s*$");
   private static final Pattern NOT_CODE_HEADER = Pattern.compile("(?:위치|장소|설치|설명|안내|방법)\\s*$");
   private static final Pattern POSITION_CODE =
@@ -92,7 +96,21 @@ public final class ImportSensitiveColumns {
     return !(compact.chars().allMatch(Character::isDigit) && compact.length() >= 10);
   }
 
+  private static boolean holdsCardNumber(String text) {
+    Matcher matcher = CARD_RUN.matcher(text);
+    while (matcher.find()) {
+      String digits = matcher.group().replaceAll("[\\s-]", "");
+      if (digits.length() >= 13 && passesLuhn(digits)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public static boolean looksSensitiveText(String field, String text) {
+    if (holdsCardNumber(text)) {
+      return true;
+    }
     if (SECRET_WORD.matcher(text).find()
         || DOOR_CODE.matcher(text).find()
         || LABELED_SECRET.matcher(text).find()) {
@@ -220,8 +238,11 @@ public final class ImportSensitiveColumns {
     return column != null
         && value != null
         && ACCOUNT_HEADER.matcher(column).find()
-        && ACCOUNT_DIGITS.matcher(value.strip()).matches()
-        && !DATE_BASED_ID.matcher(value.strip()).matches();
+        && !NON_ACCOUNT_NUMBER_HEADER.matcher(core(column)).find()
+        && !DATE_BASED_ID.matcher(value.strip()).matches()
+        && (ACCOUNT_DIGITS.matcher(value.strip()).matches()
+            || (value.replaceAll("\\D", "").length() >= 9
+                && value.replaceAll("[\\d\\s\\-]", "").length() <= 6));
   }
 
   public static boolean looksLikeSecret(String value) {
@@ -317,7 +338,8 @@ public final class ImportSensitiveColumns {
       return false;
     }
     String lower = column.toLowerCase(Locale.ROOT);
-    if (NON_AMOUNT_HEADER.matcher(lower).find()) {
+    if (NON_AMOUNT_HEADER.matcher(lower).find()
+        && !(lower.matches(".*(?:금액|잔액|한도)\\s*$") && !lower.matches(".*(?:번호|비번|비밀|코드|id).*"))) {
       return false;
     }
     return AMOUNT_TOKENS.stream().anyMatch(lower::contains);

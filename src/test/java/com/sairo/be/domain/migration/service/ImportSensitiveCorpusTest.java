@@ -68,6 +68,12 @@ class ImportSensitiveCorpusTest {
           new Case("여권상 영문명", "MINJI KIM", false),
           new Case("여권번호", "M12345678", true),
           new Case("입금 계좌 은행명", "국민은행", false),
+          new Case("입금 계좌 별칭", "보증금 수납용", false),
+          new Case("입금 계좌", "국민 1234 56 789012", true),
+          new Case("월세 계좌", "국민 1234 56 789012", true),
+          new Case("비고", "4000000000000000006", true),
+          new Case("비고", "공동현관 101동 경비실 옆", false),
+          new Case("계좌 이체 금액", "1200000000", false),
           new Case("비고", "여권번호 M12345678", true),
           new Case("비고", "공동현관 A12B", true),
           new Case("비고", "카드번호 4000000000000000006", true),
@@ -141,6 +147,8 @@ class ImportSensitiveCorpusTest {
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "2026-12-24-001"))
         .isFalse();
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "202612240001"))
+        .isFalse();
+    assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "20261224-001"))
         .isFalse();
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("customerSourceId", "비밀번호: abcd"))
         .isTrue();
