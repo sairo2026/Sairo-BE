@@ -573,4 +573,39 @@ class ImportExtraInfoPreservationTest {
     assertThat(address.warnings()).anyMatch(w -> w.code().equals("SENSITIVE_DATA_DETECTED"));
     assertThat(won.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
   }
+
+  @Test
+  void 줄_제목이_저장_제한_정보이면_값에_숫자가_없어도_막고_표준_번호_항목의_주민번호도_막는다() {
+    NormalizedRow secret =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(ImportTargetFields.PROPERTY_NAME, "해든빌"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("비고", "공동현관 비밀번호: abcd!")));
+    NormalizedRow sourceId =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            raw(
+                ImportTargetFields.CUSTOMER_NAME,
+                "홍길동",
+                ImportTargetFields.CUSTOMER_SOURCE_ID,
+                "900101-1234567"),
+            Map.of());
+    NormalizedRow precise =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(
+                ImportTargetFields.PROPERTY_NAME,
+                "해든빌",
+                ImportTargetFields.EXCLUSIVE_AREA,
+                "84.123456789012㎡"),
+            Map.of(ImportTargetFields.EXCLUSIVE_AREA, "전용면적"));
+
+    assertThat(secret.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
+    assertThat(sourceId.warnings()).anyMatch(w -> w.code().equals("SENSITIVE_DATA_DETECTED"));
+    assertThat(precise.hasError()).isFalse();
+    assertThat((String) precise.values().get(ImportTargetFields.PROPERTY_MEMO))
+        .contains("전용면적(원본값): 84.123456789012㎡");
+  }
 }

@@ -25,6 +25,9 @@ public final class ImportSensitiveColumns {
       Pattern.compile(
           "(?<!\\d)(?:\\d{4}(?:[.\\s]\\d{4}){2,3}|\\d{4}[.\\s]\\d{6}[.\\s]\\d{5})(?!\\d)");
   private static final Pattern THOUSANDS_GROUPED = Pattern.compile("^\\d{1,3}(?:[.,\\s]\\d{3})+$");
+  private static final Pattern SECRET_WORD =
+      Pattern.compile(
+          "(?:비밀번호|패스워드|password|passwd|cvc|cvv)\\s*[:=：]\\s*\\S", Pattern.CASE_INSENSITIVE);
   private static final Pattern LONG_DIGIT_RUN = Pattern.compile("\\d{10,}");
   private static final Pattern PURE_GROUPS = Pattern.compile("^\\d[\\d.\\s-]*\\d$");
   private static final Pattern SEPARATOR = Pattern.compile("[.\\s]");
@@ -50,16 +53,26 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean looksSensitiveText(String field, String text) {
-    if (looksSensitive(field, text)) {
+    if (looksSensitive(field, text) || SECRET_WORD.matcher(text).find()) {
       return true;
     }
     for (String line : text.split("\\R")) {
       int cut = line.indexOf(": ");
-      if (cut > 0 && looksSensitive(line.substring(0, cut), line.substring(cut + 2))) {
-        return true;
+      if (cut > 0) {
+        String label = line.substring(0, cut);
+        String value = line.substring(cut + 2);
+        if ((isSensitiveHeader(label) && !value.isBlank()) || looksSensitive(label, value)) {
+          return true;
+        }
       }
     }
     return false;
+  }
+
+  public static boolean looksLikeIdentityNumber(String value) {
+    return value != null
+        && (SensitiveDataDetector.detectIdentityNumber(value)
+            || SensitiveDataDetector.detectIdentityNumber(value.replace('.', '-')));
   }
 
   public static boolean looksSensitive(String column, String value) {

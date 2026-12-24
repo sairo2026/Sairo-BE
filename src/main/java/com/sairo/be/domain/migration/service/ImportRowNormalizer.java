@@ -88,6 +88,14 @@ public class ImportRowNormalizer {
           ImportTargetFields.PROPERTY_ADDRESS_DETAIL,
           ImportTargetFields.MAINTENANCE_FEE_ITEMS);
 
+  private static final String ORIGINAL_SUFFIX = "(원본값)";
+
+  private static final Set<String> IDENTITY_CHECKED =
+      Set.of(
+          ImportTargetFields.CUSTOMER_SOURCE_ID,
+          ImportTargetFields.PROPERTY_SOURCE_ID,
+          ImportTargetFields.MAINTENANCE_FEE_AMOUNT);
+
   private static final Set<String> TRUE_VALUES =
       Set.of("true", "t", "y", "yes", "1", "예", "네", "맞음", "o", "법인", "가능");
   private static final Set<String> FALSE_VALUES =
@@ -129,6 +137,11 @@ public class ImportRowNormalizer {
         if (field.equals(nameField)) {
           warnings.add(error("REQUIRED_VALUE_MISSING", field, "필수 값이 비어 있습니다."));
         }
+        continue;
+      }
+      if (IDENTITY_CHECKED.contains(field) && ImportSensitiveColumns.looksLikeIdentityNumber(raw)) {
+        warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
+        values.put(field, null);
         continue;
       }
       Object value =
@@ -186,7 +199,10 @@ public class ImportRowNormalizer {
         blocked = true;
         continue;
       }
-      boolean sensitive = ImportSensitiveColumns.looksSensitiveText(extra.column(), value);
+      boolean sensitive =
+          extra.column().endsWith(ORIGINAL_SUFFIX)
+              ? ImportSensitiveColumns.looksLikeIdentityNumber(value)
+              : ImportSensitiveColumns.looksSensitiveText(extra.column(), value);
       if (sensitive) {
         warnings.add(
             error(
@@ -475,7 +491,7 @@ public class ImportRowNormalizer {
   }
 
   private static String label(String column, String fallback) {
-    return (column == null ? fallback : column) + "(원본값)";
+    return (column == null ? fallback : column) + ORIGINAL_SUFFIX;
   }
 
   private static String clean(String value) {
