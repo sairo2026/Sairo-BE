@@ -20,6 +20,7 @@ import com.sairo.be.global.security.StaffPrincipal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -90,7 +91,8 @@ public class ImportRowResultService {
         outcome == null
             ? rowResultRepository.findByBatchId(batchId, request)
             : rowResultRepository.findByBatchIdAndResult(batchId, outcome, request);
-    ImportLoadedData data = fileReader.loadWithLatestMapping(batch);
+    ImportLoadedData data =
+        fileReader.loadWithCompletedMapping(batch).withSensitiveColumnsExcluded();
     Map<Integer, ParsedRow> byNumber = rowsByNumber(data);
     Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batchId);
     List<Row> rows = new ArrayList<>();
@@ -130,15 +132,75 @@ public class ImportRowResultService {
     if (result.getResult() != ImportRowOutcome.FAILED) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    ImportLoadedData data = fileReader.loadWithLatestMapping(batch);
+    ImportLoadedData data =
+        fileReader.loadWithCompletedMapping(batch).withSensitiveColumnsExcluded();
     Set<String> mapped = data.columnByField().keySet();
-    for (String field : input.keySet()) {
-      if (!mapped.contains(field)) {
+    Set<String> correctable = new HashSet<>(data.correctableColumns());
+    for (Map.Entry<String, String> entry : input.entrySet()) {
+      String field = entry.getKey();
+      String column =
+          field.startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)
+              ? field.substring(ImportTargetFields.COLUMN_CORRECTION_PREFIX.length())
+              : data.columnByField().get(field);
+      if (ImportLoadedData.HIDDEN_VALUE.equals(entry.getValue().strip())) {
+        throw ImportRequestParser.invalid(
+            "values." + field,
+            FieldErrorCode.INVALID_VALUE,
+            "화면에 가려 보여주는 안내 문구는 값으로 저장할 수 없습니다. 원래 값을 입력하거나 비워 주세요.");
+      }
+      boolean identityOnly = ImportTargetFields.isIdentityChecked(field);
+      if (identityOnly
+          && ImportSensitiveColumns.looksLikeSecretFor(field, column, entry.getValue())) {
+        throw ImportRequestParser.invalid(
+            "values." + field,
+            FieldErrorCode.INVALID_VALUE,
+            "주민등록번호 같은 민감 번호가 감지되어 저장할 수 없습니다. 지우거나 다른 값으로 바꿔 주세요.");
+      }
+      if (!identityOnly
+          && ((column != null && ImportSensitiveColumns.blocksExtra(column, entry.getValue()))
+              || (!ImportTargetFields.CUSTOMER_PHONE.equals(field)
+                  && !ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(field)
+                  && ImportSensitiveColumns.holdsStrayNumber(entry.getValue())))) {
+        throw ImportRequestParser.invalid(
+            "values." + field,
+            FieldErrorCode.INVALID_VALUE,
+            "주민등록번호·카드번호·계좌번호 같은 민감 번호가 감지되어 저장할 수 없습니다. 지우거나 다른 값으로 바꿔 주세요.");
+      }
+      if (field.startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)) {
+        if (!correctable.contains(column)) {
+          throw ImportRequestParser.invalid(
+              "values." + field, FieldErrorCode.NOT_ALLOWED, "고칠 수 있는 열이 아닙니다.");
+        }
+      } else if (!mapped.contains(field) || data.columnsOf(field).size() > 1) {
         throw ImportRequestParser.invalid(
             "values." + field, FieldErrorCode.NOT_ALLOWED, "이 이전에서 연결하지 않은 항목입니다.");
       }
     }
     Map<String, String> merged = new LinkedHashMap<>(correctionRepository.find(batchId, rowNumber));
+    merged
+        .entrySet()
+        .removeIf(
+            existing -> {
+              String key = existing.getKey();
+              String existingColumn =
+                  key.startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)
+                      ? key.substring(ImportTargetFields.COLUMN_CORRECTION_PREFIX.length())
+                      : data.columnByField().get(key);
+              String value = existing.getValue();
+              if (value == null) {
+                return false;
+              }
+              if (existingColumn == null) {
+                return true;
+              }
+              if (ImportTargetFields.isIdentityChecked(key)) {
+                return ImportSensitiveColumns.looksLikeSecretFor(key, existingColumn, value);
+              }
+              return ImportSensitiveColumns.blocksExtra(existingColumn, value)
+                  || (!ImportTargetFields.CUSTOMER_PHONE.equals(key)
+                      && !ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(key)
+                      && ImportSensitiveColumns.holdsStrayNumber(value));
+            });
     merged.putAll(input);
     correctionRepository.save(batchId, rowNumber, merged);
     return toRow(batch, data, result, rowsByNumber(data).get(rowNumber), merged);
@@ -148,13 +210,19 @@ public class ImportRowResultService {
   public byte[] failedRowsCsv(StaffPrincipal principal, Long batchId) {
     ImportBatch batch = guard.find(principal.officeId(), batchId);
     requireReadable(batch);
-    ImportLoadedData data = fileReader.loadWithLatestMapping(batch);
+    ImportLoadedData data =
+        fileReader.loadWithCompletedMapping(batch).withSensitiveColumnsExcluded();
     Map<Integer, ParsedRow> byNumber = rowsByNumber(data);
     Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batchId);
     StringBuilder out = new StringBuilder(BOM);
     List<String> header = new ArrayList<>();
+    List<String> sourceHeaders = data.sheet().headers();
     header.add("원본 행 번호");
-    header.addAll(data.sheet().headers());
+    for (int index = 0; index < sourceHeaders.size(); index++) {
+      if (!ImportTargetFields.isExportOnlyHeader(index, sourceHeaders)) {
+        header.add(sourceHeaders.get(index));
+      }
+    }
     header.add("실패 원인");
     header.add("고치는 방법");
     appendLine(out, header);
@@ -169,8 +237,22 @@ public class ImportRowResultService {
               corrections.getOrDefault(result.getSourceRowNumber(), Map.of()));
       List<String> cells = new ArrayList<>();
       cells.add(String.valueOf(result.getSourceRowNumber()));
+      Map<String, String> rowCorrections =
+          corrections.getOrDefault(result.getSourceRowNumber(), Map.of());
+      ParsedRow effective = row == null ? null : data.corrected(row, rowCorrections);
       for (int index = 0; index < data.sheet().headers().size(); index++) {
-        cells.add(row == null ? "" : row.cell(index));
+        if (ImportTargetFields.isExportOnlyHeader(index, sourceHeaders)) {
+          continue;
+        }
+        String cell = effective == null ? "" : effective.cell(index);
+        String target = data.targetOf(data.sheet().headers().get(index));
+        if (effective != null
+            && target != null
+            && data.columnsOf(target).size() == 1
+            && rowCorrections.containsKey(target)) {
+          cell = rowCorrections.get(target);
+        }
+        cells.add(effective == null ? "" : exportCell(data, index, cell));
       }
       cells.add(view.issues().stream().map(Issue::message).collect(Collectors.joining(" / ")));
       cells.add(view.issues().stream().map(Issue::fix).collect(Collectors.joining(" / ")));
@@ -196,25 +278,40 @@ public class ImportRowResultService {
     NormalizedRow normalized = null;
     Map<String, String> raw = null;
     if (parsed != null) {
-      raw = new LinkedHashMap<>(data.rawByField(parsed));
-      raw.putAll(corrections);
+      raw = new LinkedHashMap<>(data.rawByField(parsed, corrections));
       normalized =
           normalizer.normalize(
               type,
               raw,
-              data.columnByField(),
-              ImportTargetFields.autoSourceId(batch.getId(), result.getSourceRowNumber()));
+              data.columnByFieldMarked(),
+              ImportTargetFields.autoSourceId(batch.getId(), result.getSourceRowNumber()),
+              data.extras(parsed, corrections));
       sourceId = normalized.sourceId();
       displayId = normalized.displaySourceId();
       Object name = normalized.values().get(ImportTargetFields.nameField(type));
-      label = name == null ? null : name.toString();
+      label =
+          name == null
+              ? null
+              : ImportLoadedData.shown(
+                  data.columnByFieldMarked().get(ImportTargetFields.nameField(type)),
+                  ImportTargetFields.nameField(type),
+                  name.toString());
     }
     ImportRowOutcome outcome = result.getResult();
-    if (outcome == ImportRowOutcome.SUCCEEDED && sourceId != null) {
+    String linkSourceId = sourceId;
+    String sourceIdField = ImportTargetFields.sourceIdField(type);
+    if (raw != null
+        && sourceIdField != null
+        && (sourceId == null || sourceId.startsWith(ImportTargetFields.AUTO_SOURCE_ID_PREFIX))
+        && raw.get(sourceIdField) != null
+        && !raw.get(sourceIdField).isBlank()) {
+      linkSourceId = raw.get(sourceIdField).strip();
+    }
+    if (outcome == ImportRowOutcome.SUCCEEDED && linkSourceId != null) {
       targetId =
           linkRepository
               .findByOfficeIdAndSourceSystemAndSourceTypeAndSourceId(
-                  batch.getOfficeId(), data.mapping().getSourceSystem(), type, sourceId)
+                  batch.getOfficeId(), data.mapping().getSourceSystem(), type, linkSourceId)
               .map(link -> link.getTargetEntityId())
               .orElse(null);
     }
@@ -226,7 +323,7 @@ public class ImportRowResultService {
       } else {
         issues = ImportFailureDescriber.describe(type, result.getFailureReason());
       }
-      fields = fieldValues(type, data, raw, corrections);
+      fields = fieldValues(type, data, raw, corrections, parsed);
     }
     return new Row(
         result.getSourceRowNumber(),
@@ -244,22 +341,46 @@ public class ImportRowResultService {
       ImportTargetType type,
       ImportLoadedData data,
       Map<String, String> raw,
-      Map<String, String> corrections) {
+      Map<String, String> corrections,
+      ParsedRow parsed) {
     List<FieldValue> fields = new ArrayList<>();
     if (raw == null) {
       return fields;
     }
     for (ImportTargetField target : ImportTargetFields.forType(type)) {
-      if (data.columnByField().containsKey(target.field())) {
+      if (data.columnByField().containsKey(target.field())
+          && data.columnsOf(target.field()).size() == 1) {
         fields.add(
             new FieldValue(
                 target.field(),
                 target.label(),
-                raw.get(target.field()),
+                ImportLoadedData.shown(
+                    data.columnByFieldMarked().get(target.field()),
+                    target.field(),
+                    raw.get(target.field())),
                 corrections.containsKey(target.field())));
       }
     }
+    ParsedRow shown = parsed == null ? null : data.corrected(parsed, corrections);
+    for (String column : data.correctableColumns()) {
+      int index = data.sheet().headers().indexOf(column);
+      String key = ImportTargetFields.COLUMN_CORRECTION_PREFIX + column;
+      fields.add(
+          new FieldValue(
+              key,
+              column,
+              shown == null
+                  ? null
+                  : ImportLoadedData.shown(
+                      column, ImportTargetFields.EXTRA_INFO, shown.cell(index)),
+              corrections.containsKey(key)));
+    }
     return fields;
+  }
+
+  private static String exportCell(ImportLoadedData data, int index, String value) {
+    String header = data.sheet().headers().get(index);
+    return ImportLoadedData.shown(header, data.targetOf(header), value);
   }
 
   private static Map<Integer, ParsedRow> rowsByNumber(ImportLoadedData data) {
@@ -323,7 +444,10 @@ public class ImportRowResultService {
 
   static String csvCell(String value) {
     String text = value == null ? "" : value;
-    if (isFormulaLike(text)) {
+    if (isFormulaLike(text)
+        || (text.length() > 1
+            && text.charAt(0) == '\''
+            && ExportGenerationService.startsLikeFormula(text.substring(1)))) {
       text = "'" + text;
     }
     if (text.contains(",") || text.contains("\"") || text.contains("\n") || text.contains("\r")) {

@@ -76,11 +76,19 @@ public class ImportRowNormalizer {
 
   private static final Set<String> SENSITIVE_CHECKED =
       Set.of(
+          ImportTargetFields.PROPERTY_NAME,
+          ImportTargetFields.PROPERTY_ADDRESS,
           ImportTargetFields.CUSTOMER_NAME,
           ImportTargetFields.CUSTOMER_PHONE,
           ImportTargetFields.CUSTOMER_SECONDARY_PHONE,
           ImportTargetFields.CUSTOMER_EMAIL,
-          ImportTargetFields.CUSTOMER_MEMO);
+          ImportTargetFields.CUSTOMER_MEMO,
+          ImportTargetFields.PROPERTY_MEMO,
+          ImportTargetFields.PROPERTY_DESCRIPTION,
+          ImportTargetFields.PROPERTY_ADDRESS_DETAIL,
+          ImportTargetFields.MAINTENANCE_FEE_ITEMS);
+
+  private static final String ORIGINAL_SUFFIX = "(원본값)";
 
   private static final Set<String> TRUE_VALUES =
       Set.of("true", "t", "y", "yes", "1", "예", "네", "맞음", "o", "법인", "가능");
@@ -97,9 +105,19 @@ public class ImportRowNormalizer {
       Map<String, String> rawByField,
       Map<String, String> columnByField,
       String autoSourceId) {
+    return normalize(type, rawByField, columnByField, autoSourceId, List.of());
+  }
+
+  public NormalizedRow normalize(
+      ImportTargetType type,
+      Map<String, String> rawByField,
+      Map<String, String> columnByField,
+      String autoSourceId,
+      List<ImportExtraValue> extras) {
     Map<String, Object> values = new LinkedHashMap<>();
     List<UnitConversion> conversions = new ArrayList<>();
     List<RowWarning> warnings = new ArrayList<>();
+    List<ImportExtraValue> dropped = new ArrayList<>();
     String sourceIdField = ImportTargetFields.sourceIdField(type);
     String nameField = ImportTargetFields.nameField(type);
     for (ImportTargetField target : ImportTargetFields.forType(type)) {
@@ -115,18 +133,28 @@ public class ImportRowNormalizer {
         }
         continue;
       }
+      if (ImportTargetFields.isIdentityChecked(field)
+          && ImportSensitiveColumns.looksLikeSecretFor(field, columnByField.get(field), raw)) {
+        warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
+        values.put(field, null);
+        continue;
+      }
       Object value =
           switch (target.type()) {
-            case "number" -> number(field, raw, columnByField.get(field), conversions, warnings);
-            case "date" -> date(field, raw, warnings);
-            case "boolean" -> bool(field, raw, warnings);
-            default -> text(field, raw, warnings);
+            case "number" ->
+                number(field, raw, columnByField.get(field), conversions, warnings, dropped);
+            case "date" -> date(field, raw, warnings, dropped, columnByField.get(field));
+            case "boolean" -> bool(field, raw, warnings, dropped, columnByField.get(field));
+            default -> text(field, raw, warnings, dropped, columnByField.get(field));
           };
       values.put(field, value);
     }
     if (type == ImportTargetType.PROPERTY) {
       splitExplicitPropertyUnit(values, warnings);
     }
+    List<ImportExtraValue> preserved = new ArrayList<>(extras == null ? List.of() : extras);
+    preserved.addAll(dropped);
+    applyExtras(type, values, preserved, warnings);
     crossCheck(values, warnings);
     Object sourceId = sourceIdField == null ? null : values.get(sourceIdField);
     if (sourceId != null
@@ -142,6 +170,91 @@ public class ImportRowNormalizer {
     }
     return new NormalizedRow(
         values, conversions, warnings, sourceId == null ? null : sourceId.toString());
+  }
+
+  private void applyExtras(
+      ImportTargetType type,
+      Map<String, Object> values,
+      List<ImportExtraValue> extras,
+      List<RowWarning> warnings) {
+    String memoField = ImportTargetFields.extraInfoField(type);
+    if (extras == null || extras.isEmpty() || memoField == null) {
+      return;
+    }
+    boolean blocked = false;
+    StringBuilder block = new StringBuilder(ImportTargetFields.EXTRA_INFO_HEADING);
+    for (ImportExtraValue extra : extras) {
+      String original = extra.value().replace("\r\n", "\n").replace('\r', '\n');
+      String value = ImportSensitiveColumns.groupAmount(extra.column(), original);
+      if (ImportSensitiveColumns.isSensitiveHeader(extra.column())
+          || ImportSensitiveColumns.accountColumnHoldsNumber(extra.column(), original)
+          || ImportSensitiveColumns.statusHoldsValue(extra.column(), original)
+          || ImportSensitiveColumns.looksLikeIdentityNumber(original)) {
+        warnings.add(
+            error(
+                "EXTRA_INFO_SENSITIVE",
+                memoField,
+                "'" + extra.column() + "' 열은 주민등록번호·카드·계좌·비밀번호처럼 저장할 수 없는 정보로 보여 보존하지 않습니다."));
+        blocked = true;
+        continue;
+      }
+      boolean sensitive =
+          extra.origin() == ImportExtraValue.Origin.ORIGINAL_NUMBER
+              ? ImportSensitiveColumns.looksLikeIdentityNumber(value)
+              : ImportSensitiveColumns.holdsCardNumber(original)
+                  || ImportSensitiveColumns.looksSensitiveText(extra.column(), value);
+      if (sensitive) {
+        warnings.add(
+            error(
+                "EXTRA_INFO_SENSITIVE",
+                memoField,
+                "'"
+                    + extra.column()
+                    + "' 열에서 주민등록번호·카드번호·계좌번호 같은 민감 번호가 감지됐습니다."
+                    + " 원본 파일의 해당 칸을 지워 다시 올리거나, 이 열을 '제외'로 바꿔 주세요."));
+        blocked = true;
+        continue;
+      }
+      if (InputRules.containsHtml(value)) {
+        warnings.add(
+            error(
+                "EXTRA_INFO_HTML",
+                memoField,
+                "'" + extra.column() + "' 열에 HTML 태그 문자가 있어 보존할 수 없습니다."));
+        blocked = true;
+        continue;
+      }
+      block.append('\n').append(extra.column()).append(": ").append(value.replace("\n", "\n  "));
+    }
+    if (blocked) {
+      return;
+    }
+    Object base = values.get(memoField);
+    if (base != null && !(base instanceof String)) {
+      return;
+    }
+    boolean baseFailed =
+        warnings.stream()
+            .anyMatch(w -> memoField.equals(w.field()) && w.severity() == Severity.ERROR);
+    if (baseFailed) {
+      return;
+    }
+    String combined =
+        base == null || ((String) base).isBlank() ? block.toString() : base + "\n\n" + block;
+    int max = MAX_LENGTH.getOrDefault(memoField, 10_000);
+    if (InputRules.length(combined) > max) {
+      warnings.add(
+          error(
+              "EXTRA_INFO_TOO_LONG",
+              memoField,
+              "표준 항목에 연결되지 않은 열을 메모에 합치면 "
+                  + max
+                  + "자를 넘습니다(현재 "
+                  + InputRules.length(combined)
+                  + "자). 값이 긴 열을 줄이거나 필요 없는 열을 제외해 주세요. 글자를 자르지 않습니다."));
+      return;
+    }
+    values.put(memoField, combined);
   }
 
   private static void splitExplicitPropertyUnit(
@@ -167,9 +280,14 @@ public class ImportRowNormalizer {
     }
   }
 
-  private Object text(String field, String raw, List<RowWarning> warnings) {
+  private Object text(
+      String field,
+      String raw,
+      List<RowWarning> warnings,
+      List<ImportExtraValue> dropped,
+      String column) {
     if (ImportTargetFields.OCCUPANCY_STATUS.equals(field)) {
-      return occupancy(raw, warnings);
+      return occupancy(raw, warnings, dropped, column);
     }
     int max = MAX_LENGTH.getOrDefault(field, 500);
     if (InputRules.containsHtml(raw)) {
@@ -193,7 +311,15 @@ public class ImportRowNormalizer {
         return raw;
       }
     }
-    if (SENSITIVE_CHECKED.contains(field) && SensitiveDataDetector.detect(raw)) {
+    String ownColumn = ImportSensitiveColumns.isMergedColumn(column) ? null : column;
+    String grouped = ownColumn == null ? raw : ImportSensitiveColumns.groupAmount(ownColumn, raw);
+    if (SENSITIVE_CHECKED.contains(field)
+        && (ImportSensitiveColumns.looksSensitiveText(
+                ownColumn != null ? ownColumn : field, grouped)
+            || ImportSensitiveColumns.mergedTextHoldsSecret(raw)
+            || ImportSensitiveColumns.accountColumnHoldsNumber(ownColumn, raw)
+            || ImportSensitiveColumns.headerHoldsCode(ownColumn, raw)
+            || ImportSensitiveColumns.statusHoldsValue(ownColumn, raw))) {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
       return raw;
     }
@@ -217,10 +343,11 @@ public class ImportRowNormalizer {
     if (ImportTargetFields.CUSTOMER_EMAIL.equals(field) && !EMAIL.matcher(raw).matches()) {
       warnings.add(error("INVALID_EMAIL_FORMAT", field, "이메일 형식이 올바르지 않습니다."));
     }
-    return raw;
+    return SENSITIVE_CHECKED.contains(field) ? grouped : raw;
   }
 
-  private Object occupancy(String raw, List<RowWarning> warnings) {
+  private Object occupancy(
+      String raw, List<RowWarning> warnings, List<ImportExtraValue> dropped, String column) {
     String key = raw.replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
     return switch (key) {
       case "vacant", "공실", "비어있음" -> "VACANT";
@@ -232,13 +359,19 @@ public class ImportRowNormalizer {
             warning(
                 "UNKNOWN_OCCUPANCY_VALUE",
                 ImportTargetFields.OCCUPANCY_STATUS,
-                "알 수 없는 점유상태 값이라 미상으로 처리합니다."));
+                "알 수 없는 점유상태 값이라 미상으로 처리하고 원본 값을 메모에 보존합니다."));
+        dropped.add(ImportExtraValue.original(label(column, "점유상태"), raw));
         yield "UNKNOWN";
       }
     };
   }
 
-  private Object bool(String field, String raw, List<RowWarning> warnings) {
+  private Object bool(
+      String field,
+      String raw,
+      List<RowWarning> warnings,
+      List<ImportExtraValue> dropped,
+      String column) {
     String key = raw.strip().toLowerCase(Locale.ROOT);
     if (TRUE_VALUES.contains(key)) {
       return Boolean.TRUE;
@@ -246,11 +379,17 @@ public class ImportRowNormalizer {
     if (FALSE_VALUES.contains(key)) {
       return Boolean.FALSE;
     }
-    warnings.add(warning("INVALID_BOOLEAN", field, "참·거짓으로 해석할 수 없어 비워 둡니다."));
+    warnings.add(warning("INVALID_BOOLEAN", field, "참·거짓으로 해석할 수 없어 비워 두고 원본 값을 메모에 보존합니다."));
+    dropped.add(ImportExtraValue.original(label(column, field), raw));
     return null;
   }
 
-  private Object date(String field, String raw, List<RowWarning> warnings) {
+  private Object date(
+      String field,
+      String raw,
+      List<RowWarning> warnings,
+      List<ImportExtraValue> dropped,
+      String column) {
     String value = raw.strip();
     Matcher parts = DATE_PARTS.matcher(value);
     Matcher compact = DATE_COMPACT.matcher(value);
@@ -273,7 +412,11 @@ public class ImportRowNormalizer {
     }
     if (value.length() >= 10 && value.charAt(4) == '-' && value.charAt(7) == '-') {
       try {
-        return LocalDate.parse(value.substring(0, 10));
+        LocalDate parsed = LocalDate.parse(value.substring(0, 10));
+        if (value.length() > 10) {
+          dropped.add(ImportExtraValue.original(label(column, field), value));
+        }
+        return parsed;
       } catch (DateTimeException e) {
         warnings.add(error("INVALID_DATE", field, "존재하지 않는 날짜입니다."));
         return null;
@@ -283,12 +426,15 @@ public class ImportRowNormalizer {
     return null;
   }
 
+  private static final BigDecimal MAX_MONEY = new BigDecimal("10000000000000");
+
   private Object number(
       String field,
       String raw,
       String column,
       List<UnitConversion> conversions,
-      List<RowWarning> warnings) {
+      List<RowWarning> warnings,
+      List<ImportExtraValue> dropped) {
     boolean money = ImportTargetFields.MAINTENANCE_FEE_AMOUNT.equals(field);
     String compact = raw.replace(",", "").replaceAll("\\s+", "");
     Matcher matcher = (money ? MONEY : AREA).matcher(compact);
@@ -302,13 +448,28 @@ public class ImportRowNormalizer {
     if (money) {
       boolean manWon = unit.startsWith("만") || (unit.isEmpty() && hint.contains("만원"));
       if (manWon) {
-        BigDecimal converted = number.multiply(MAN_WON).setScale(0, RoundingMode.HALF_UP);
+        BigDecimal exact = number.multiply(MAN_WON);
+        if (exact.stripTrailingZeros().scale() > 0) {
+          dropped.add(ImportExtraValue.originalNumber(label(column, field), raw));
+        }
+        BigDecimal converted = exact.setScale(0, RoundingMode.HALF_UP);
+        if (converted.abs().compareTo(MAX_MONEY) > 0) {
+          warnings.add(error("OUT_OF_RANGE", field, "금액이 너무 큽니다."));
+          return null;
+        }
         conversions.add(new UnitConversion(field, raw, converted.longValueExact(), MAN_WON_TO_WON));
         number = converted;
       }
       if (number.signum() < 0) {
         warnings.add(error("OUT_OF_RANGE", field, "0 이상이어야 합니다."));
         return null;
+      }
+      if (number.compareTo(MAX_MONEY) > 0) {
+        warnings.add(error("OUT_OF_RANGE", field, "금액이 너무 큽니다."));
+        return null;
+      }
+      if (number.stripTrailingZeros().scale() > 0 && !manWon) {
+        dropped.add(ImportExtraValue.originalNumber(label(column, field), raw));
       }
       return number.setScale(0, RoundingMode.HALF_UP).longValue();
     }
@@ -318,9 +479,15 @@ public class ImportRowNormalizer {
     if (pyeong) {
       area = number.multiply(SQM_PER_PYEONG).setScale(2, RoundingMode.HALF_UP);
       conversions.add(new UnitConversion(field, raw, area, PYEONG_TO_SQM));
+      int digits = Math.max(number.stripTrailingZeros().scale(), 0);
+      BigDecimal restored = area.divide(SQM_PER_PYEONG, digits, RoundingMode.HALF_UP);
+      if (restored.compareTo(number.setScale(digits, RoundingMode.HALF_UP)) != 0) {
+        dropped.add(ImportExtraValue.originalNumber(label(column, field), raw));
+      }
     } else if (number.stripTrailingZeros().scale() > 2) {
       area = number.setScale(2, RoundingMode.HALF_UP);
-      warnings.add(warning("AREA_ROUNDED", field, "소수 둘째 자리까지만 저장합니다."));
+      warnings.add(warning("AREA_ROUNDED", field, "소수 둘째 자리까지만 저장하고 원본 값을 메모에 보존합니다."));
+      dropped.add(ImportExtraValue.originalNumber(label(column, field), raw));
     }
     if (area.signum() <= 0 || area.compareTo(AREA_LIMIT) > 0) {
       warnings.add(error("OUT_OF_RANGE", field, "허용 범위를 벗어난 면적입니다."));
@@ -338,6 +505,10 @@ public class ImportRowNormalizer {
               ImportTargetFields.MOVE_IN_DATE,
               "입주일 협의이면 입주 가능일을 함께 쓸 수 없습니다."));
     }
+  }
+
+  private static String label(String column, String fallback) {
+    return (column == null ? fallback : column) + ORIGINAL_SUFFIX;
   }
 
   private static String clean(String value) {

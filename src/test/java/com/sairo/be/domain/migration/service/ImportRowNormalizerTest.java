@@ -46,6 +46,27 @@ class ImportRowNormalizerTest {
   }
 
   @Test
+  void 너무_큰_금액은_넘침으로_음수가_되지_않고_범위_오류로_막는다() {
+    for (String amount : new String[] {"99999999999999999999", "9999999999999999999만원"}) {
+      NormalizedRow row = property(ImportTargetFields.MAINTENANCE_FEE_AMOUNT, amount);
+      assertThat(warning(row, "OUT_OF_RANGE").severity()).isEqualTo(Severity.ERROR);
+    }
+  }
+
+  @Test
+  void 실패_줄_파일의_보조_열은_이전_대상이_아니고_가림_표시_문구는_저장하지_않는다() {
+    java.util.List<String> exported =
+        java.util.List.of("원본 행 번호", "성명", "고치는 방법", "실패 원인", "고치는 방법 (2)");
+    assertThat(ImportTargetFields.isExportOnlyHeader(0, exported)).isTrue();
+    assertThat(ImportTargetFields.isExportOnlyHeader(3, exported)).isTrue();
+    assertThat(ImportTargetFields.isExportOnlyHeader(4, exported)).isTrue();
+    assertThat(ImportTargetFields.isExportOnlyHeader(1, exported)).isFalse();
+    assertThat(ImportTargetFields.isExportOnlyHeader(2, exported)).isFalse();
+    java.util.List<String> plain = java.util.List.of("매물번호", "실패 원인", "고치는 방법");
+    assertThat(ImportTargetFields.isExportOnlyHeader(2, plain)).isFalse();
+  }
+
+  @Test
   void 입력된_상세_주소와_유닛이_불분명한_주소를_보존한다() {
     String address = "서울 강남구 테스트로 25 101동 101호";
     NormalizedRow existing =

@@ -7,11 +7,13 @@ import com.sairo.be.domain.migration.dto.response.ImportCancelResponse;
 import com.sairo.be.domain.migration.dto.response.ImportExecuteResponse;
 import com.sairo.be.domain.migration.dto.response.ImportMappingConfirmResponse;
 import com.sairo.be.domain.migration.dto.response.ImportMappingSuggestionResponse;
+import com.sairo.be.domain.migration.dto.response.ImportPreservationResponse;
 import com.sairo.be.domain.migration.dto.response.ImportPreviewResponse;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse;
 import com.sairo.be.domain.migration.service.ImportCancelService;
 import com.sairo.be.domain.migration.service.ImportExecutionService;
 import com.sairo.be.domain.migration.service.ImportMappingService;
+import com.sairo.be.domain.migration.service.ImportPreservationService;
 import com.sairo.be.domain.migration.service.ImportPreviewService;
 import com.sairo.be.domain.migration.service.ImportQueryService;
 import com.sairo.be.domain.migration.service.ImportRowResultService;
@@ -53,6 +55,7 @@ public class ImportBatchController {
 
   private final ImportUploadService uploadService;
   private final ImportMappingService mappingService;
+  private final ImportPreservationService preservationService;
   private final ImportPreviewService previewService;
   private final ImportExecutionService executionService;
   private final ImportCancelService cancelService;
@@ -62,6 +65,7 @@ public class ImportBatchController {
   public ImportBatchController(
       ImportUploadService uploadService,
       ImportMappingService mappingService,
+      ImportPreservationService preservationService,
       ImportPreviewService previewService,
       ImportExecutionService executionService,
       ImportCancelService cancelService,
@@ -69,6 +73,7 @@ public class ImportBatchController {
       ImportRowResultService rowResultService) {
     this.uploadService = uploadService;
     this.mappingService = mappingService;
+    this.preservationService = preservationService;
     this.previewService = previewService;
     this.executionService = executionService;
     this.cancelService = cancelService;
@@ -127,6 +132,16 @@ public class ImportBatchController {
   public ImportMappingSuggestionResponse mappingSuggestion(
       @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
     return mappingService.suggestion(principal, batchId);
+  }
+
+  @Operation(
+      summary = "원본 열별 처리 결과 대사",
+      description = "열마다 표준 항목·추가 정보 보존·제외 중 어디로 갔는지와 값이 있는 줄 수·보존된 줄 수를 돌려준다.")
+  @GetMapping("/{batchId}/preservation")
+  @RequiresAccess(AccessPermission.OWNER)
+  public ImportPreservationResponse preservation(
+      @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
+    return preservationService.report(principal, batchId);
   }
 
   @Operation(summary = "매핑 확정", description = "확정할 때마다 새 매핑 버전이 쌓인다. If-Match에 현재 version을 보낸다.")

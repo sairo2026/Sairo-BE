@@ -58,6 +58,12 @@ public class ImportRunService {
     this.consentRestriction = consentRestriction;
   }
 
+  private ImportLoadedData loadData(ImportBatch batch, Long mappingVersionId) {
+    return mappingVersionId == null
+        ? fileReader.loadWithLatestMapping(batch)
+        : fileReader.loadWithMapping(batch, mappingVersionId);
+  }
+
   public void run(long batchId, StaffPrincipal principal, boolean retryOnly) {
     run(batchId, principal, retryOnly, null);
   }
@@ -80,27 +86,29 @@ public class ImportRunService {
         generation = batch.getUpdatedAt();
       }
       consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
-      ImportLoadedData data =
-          mappingVersionId == null
-              ? fileReader.loadWithLatestMapping(batch)
-              : fileReader.loadWithMapping(batch, mappingVersionId);
+      Set<Integer> recorded = new HashSet<>(rowResultRepository.findRecordedRowNumbers(batchId));
+      ImportLoadedData data = loadData(batch, mappingVersionId);
+      if (fileReader.completeMappingItems(data)) {
+        data = loadData(batch, mappingVersionId);
+      }
+      data = data.withSensitiveColumnsExcluded();
       Set<Integer> skip =
           retryOnly ? new HashSet<>(rowResultRepository.findFinishedRowNumbers(batchId)) : Set.of();
-      Set<Integer> recorded = new HashSet<>(rowResultRepository.findRecordedRowNumbers(batchId));
       String sourceSystem = data.mapping().getSourceSystem();
       List<ParsedRow> rows = data.sheet().rows();
       List<NormalizedRow> normalizedRows = new ArrayList<>(rows.size());
       Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batchId);
-      Map<String, String> columnByField = data.columnByField();
+      Map<String, String> columnByField = data.columnByFieldMarked();
       for (ParsedRow row : rows) {
-        Map<String, String> raw = data.rawByField(row);
-        raw.putAll(corrections.getOrDefault(row.rowNumber(), Map.of()));
+        Map<String, String> rowCorrections = corrections.getOrDefault(row.rowNumber(), Map.of());
+        Map<String, String> raw = data.rawByField(row, rowCorrections);
         normalizedRows.add(
             normalizer.normalize(
                 batch.getTargetType(),
                 raw,
                 columnByField,
-                ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber())));
+                ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber()),
+                data.extras(row, rowCorrections)));
       }
       ImportDuplicateClassifier.Session session =
           classifier.open(batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);

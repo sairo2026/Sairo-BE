@@ -3,6 +3,7 @@ package com.sairo.be.domain.migration.service;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 public final class ImportTargetFields {
 
@@ -31,6 +32,40 @@ public final class ImportTargetFields {
   public static final String PROPERTY_MEMO = "propertyMemo";
 
   public static final String AUTO_SOURCE_ID_PREFIX = "SAIRO-AUTO-";
+
+  public static final String EXTRA_INFO = "EXTRA_INFO";
+  public static final String COLUMN_CORRECTION_PREFIX = "extra:";
+  public static final String EXCLUDED_PREFIX = "EXCLUDED:";
+  public static final String EXTRA_INFO_HEADING = "[이전 자료 원본 열]";
+  public static final String EXCLUDE_EMPTY = "EMPTY";
+  public static final String EXCLUDE_DUPLICATE = "DUPLICATE";
+
+  public static boolean isExportOnlyHeader(int index, java.util.List<String> sheetHeaders) {
+    if (sheetHeaders == null
+        || sheetHeaders.size() < 3
+        || index < 0
+        || index >= sheetHeaders.size()) {
+      return false;
+    }
+    int size = sheetHeaders.size();
+    return "원본 행 번호".equals(sheetHeaders.get(0).strip())
+        && baseName(sheetHeaders.get(size - 2)).equals("실패 원인")
+        && baseName(sheetHeaders.get(size - 1)).equals("고치는 방법")
+        && (index == 0 || index >= size - 2);
+  }
+
+  private static String baseName(String header) {
+    return header.strip().replaceFirst("\\s*\\(\\d+\\)$", "");
+  }
+
+  public static final String EXCLUDE_NOT_NEEDED = "NOT_NEEDED";
+  public static final String EXCLUDE_SENSITIVE = "SENSITIVE";
+
+  private static final List<String> EXCLUDE_REASONS =
+      List.of(EXCLUDE_EMPTY, EXCLUDE_DUPLICATE, EXCLUDE_NOT_NEEDED, EXCLUDE_SENSITIVE);
+
+  private static final Set<String> MULTI_COLUMN_FIELDS =
+      Set.of(CUSTOMER_MEMO, PROPERTY_MEMO, PROPERTY_DESCRIPTION);
 
   private static final List<ImportTargetField> CUSTOMER =
       List.of(
@@ -86,6 +121,52 @@ public final class ImportTargetFields {
   /** 원본 번호가 비어 있는 줄에 붙이는 번호다. 같은 이전 건의 같은 줄은 다시 처리해도 같은 번호가 나온다. */
   public static String autoSourceId(long batchId, int rowNumber) {
     return AUTO_SOURCE_ID_PREFIX + batchId + "-" + rowNumber;
+  }
+
+  public static List<String> excludeReasons() {
+    return EXCLUDE_REASONS;
+  }
+
+  public static boolean isExtraInfo(String targetField) {
+    return EXTRA_INFO.equals(targetField);
+  }
+
+  public static boolean isExcluded(String targetField) {
+    return targetField != null && targetField.startsWith(EXCLUDED_PREFIX);
+  }
+
+  public static String excludedReason(String targetField) {
+    return isExcluded(targetField) ? targetField.substring(EXCLUDED_PREFIX.length()) : null;
+  }
+
+  public static boolean isValidExcluded(String targetField) {
+    return isExcluded(targetField) && EXCLUDE_REASONS.contains(excludedReason(targetField));
+  }
+
+  public static boolean isIdentityChecked(String field) {
+    return CUSTOMER_SOURCE_ID.equals(field)
+        || PROPERTY_SOURCE_ID.equals(field)
+        || MAINTENANCE_FEE_AMOUNT.equals(field);
+  }
+
+  public static boolean isFreeTextField(String field) {
+    return CUSTOMER_MEMO.equals(field)
+        || PROPERTY_MEMO.equals(field)
+        || PROPERTY_DESCRIPTION.equals(field)
+        || MAINTENANCE_FEE_ITEMS.equals(field)
+        || PROPERTY_ADDRESS_DETAIL.equals(field);
+  }
+
+  public static boolean allowsMultipleColumns(String field) {
+    return MULTI_COLUMN_FIELDS.contains(field);
+  }
+
+  public static String extraInfoField(ImportTargetType type) {
+    return switch (type) {
+      case CUSTOMER -> CUSTOMER_MEMO;
+      case PROPERTY -> PROPERTY_MEMO;
+      case CONTRACT -> null;
+    };
   }
 
   public static String nameField(ImportTargetType type) {

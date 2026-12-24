@@ -39,6 +39,7 @@ public class ImportSupportOperatorService {
   private final ImportMappingService mappingService;
   private final ImportRunService runService;
   private final ImportJobExecutor jobExecutor;
+  private final ImportFileReader fileReader;
   private final Clock clock;
 
   public ImportSupportOperatorService(
@@ -49,7 +50,9 @@ public class ImportSupportOperatorService {
       ImportMappingService mappingService,
       ImportRunService runService,
       ImportJobExecutor jobExecutor,
+      ImportFileReader fileReader,
       Clock clock) {
+    this.fileReader = fileReader;
     this.requestRepository = requestRepository;
     this.jdbcRepository = jdbcRepository;
     this.batchRepository = batchRepository;
@@ -168,6 +171,7 @@ public class ImportSupportOperatorService {
         jdbcRepository
             .findOwnerPrincipal(request.getApprovedByMembershipId(), request.getOfficeId())
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
+    fileReader.requireNoSensitiveMapping(fileReader.mappingOf(batch, latestVersionId));
     batch.startExecution();
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     long batchId = saved.getId();
