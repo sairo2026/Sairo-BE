@@ -472,6 +472,30 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 지역은_주소_앞에서_도로명_번호_괄호_앞까지의_읍면동_표기를_모두_찾는다() throws Exception {
+    Office sejong = verified("믿음세종부동산", "세종특별자치시", "세종특별자치시 조치원읍 신흥로 1");
+    Office seongsu = verified("믿음성수부동산", "서울특별시 성동구", "서울특별시 성동구 성수동1가 656");
+    Office yeoksam = verified("믿음역삼부동산", GANGNAM, GANGNAM + " 테헤란로 1 (역삼동)");
+
+    search("믿음", "조치원읍")
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(sejong.getId()))
+        .andExpect(jsonPath("$.items[0].regionLabel").value("세종특별자치시"));
+    search("믿음", "성수동1가")
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(seongsu.getId()))
+        .andExpect(jsonPath("$.items[0].regionLabel").value("서울특별시 성동구"));
+    search("믿음", "성동구 성수동").andExpect(jsonPath("$.totalElements").value(1));
+    search("믿음", "역삼동").andExpect(jsonPath("$.totalElements").value(0));
+    search("믿음", "(역삼동)").andExpect(jsonPath("$.totalElements").value(0));
+    search("믿음", "신흥로").andExpect(jsonPath("$.totalElements").value(0));
+    search("믿음", "656").andExpect(jsonPath("$.totalElements").value(0));
+    search("믿음", "테헤란로").andExpect(jsonPath("$.totalElements").value(0));
+    suggest("믿음", "조치원").andExpect(jsonPath("$.length()").value(1));
+    assertThat(yeoksam.getId()).isNotNull();
+  }
+
+  @Test
   void 같은_상호는_지역과_가린_번호로_구분한다() throws Exception {
     Office gangnam = verified("한빛공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 1");
     Office seocho = verified("한빛공인중개사사무소", SEOCHO, SEOCHO + " 서초대로 2");

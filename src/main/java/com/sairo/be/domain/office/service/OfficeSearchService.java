@@ -37,7 +37,7 @@ public class OfficeSearchService {
   private static final String NAME_MATCH = " AND lower(o.name) LIKE lower(?) ESCAPE '\\'";
   private static final String REGION_MATCH =
       " AND (lower(o.registration_authority) LIKE lower(?) ESCAPE '\\'"
-          + " OR lower(substring(regexp_replace(btrim(o.address), '\\s+', ' ', 'g') from ?))"
+          + " OR lower(btrim(substring(regexp_replace(btrim(o.address), '\\s+', ' ', 'g') from ?)))"
           + " LIKE lower(?) ESCAPE '\\')";
   private static final String NAME_ORDER =
       " ORDER BY (lower(o.name) LIKE lower(?) ESCAPE '\\') DESC, o.name, o.id";

@@ -53,8 +53,8 @@ class OfficeSearchFormatsTest {
   @Test
   void 지역_SQL_정규식은_자바와_같은_규칙의_문자열이다() {
     assertThat(OfficeSearchFormats.regionSqlPattern())
-        .startsWith("^((?:서울특별시|")
-        .contains("{1,5}")
+        .startsWith("^((?:(?![0-9(])")
+        .contains("로|길")
         .doesNotContain("테헤란로");
   }
 
@@ -100,16 +100,38 @@ class OfficeSearchFormatsTest {
   }
 
   @Test
-  void 지역_비교용_문자열은_시군구_바로_뒤의_읍면동리_한_토큰까지만_더한다() {
+  void 지역_비교용_문자열은_첫_도로명_숫자_괄호_토큰_앞까지의_접두다() {
     assertThat(OfficeSearchFormats.regionSearchText("경기도 성남시 분당구 정자동 1"))
         .isEqualTo("경기도 성남시 분당구 정자동");
     assertThat(OfficeSearchFormats.regionSearchText("성남시 분당구 정자동 1")).isEqualTo("성남시 분당구 정자동");
+    assertThat(OfficeSearchFormats.regionSearchText("세종특별자치시 조치원읍 신흥로 1"))
+        .isEqualTo("세종특별자치시 조치원읍");
+    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 성동구 성수동1가 656"))
+        .isEqualTo("서울특별시 성동구 성수동1가");
     assertThat(OfficeSearchFormats.regionSearchText("경기도 양평군 양평읍 1")).isEqualTo("경기도 양평군 양평읍");
-    assertThat(OfficeSearchFormats.regionSearchText("경기도 성남시 분당구 테헤란로 1")).isEqualTo("경기도 성남시 분당구");
-    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 역삼로 길 1")).isEqualTo("서울특별시 강남구");
-    assertThat(OfficeSearchFormats.regionSearchText("경기도 성남시 정자1동 1")).isEqualTo("경기도 성남시");
-    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 정자동 1")).isEqualTo("서울특별시");
-    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 정자동길 1")).isEqualTo("서울특별시 강남구");
+    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 삼성빌딩 4층"))
+        .isEqualTo("서울특별시 강남구 삼성빌딩");
+    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 역삼동 (역삼동)"))
+        .isEqualTo("서울특별시 강남구 역삼동");
+  }
+
+  @Test
+  void 지역_비교용_문자열은_도로명과_번호와_괄호와_출입구_계열을_뺀다() {
+    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 테헤란로 1 (역삼동)"))
+        .isEqualTo("서울특별시 강남구");
+    assertThat(OfficeSearchFormats.regionSearchText("경기도 성남시 분당구 테헤란로12길 5"))
+        .isEqualTo("경기도 성남시 분당구");
+    assertThat(OfficeSearchFormats.regionSearchText("경상남도 창원시 마산합포구 해안대로 1"))
+        .isEqualTo("경상남도 창원시 마산합포구");
+    assertThat(OfficeSearchFormats.regionSearchText("경상남도 창원시 마산회원구 3.15대로 2"))
+        .isEqualTo("경상남도 창원시 마산회원구");
+    assertThat(OfficeSearchFormats.regionSearchText("경기도 성남시 지하출입구 1")).isEqualTo("경기도 성남시");
+    assertThat(OfficeSearchFormats.regionSearchText("테헤란로 1")).isEmpty();
+    assertThat(OfficeSearchFormats.regionSearchText("1 서울특별시")).isEmpty();
+    assertThat(OfficeSearchFormats.regionSearchText("(역삼동) 서울특별시")).isEmpty();
+    assertThat(OfficeSearchFormats.regionSearchText(null)).isEmpty();
+    assertThat(OfficeSearchFormats.regionSearchText("서울특별시  강남구   역삼동   1"))
+        .isEqualTo("서울특별시 강남구 역삼동");
   }
 
   @Test

@@ -26,9 +26,10 @@ public final class OfficeSearchFormats {
           + "|\\S{1,5}시(?=\\s|$)(?:\\s"
           + NOT_ENTRANCE
           + "\\S{1,5}구(?=\\s|$))?)";
-  private static final String NEIGHBORHOOD = "(?:\\s(?!\\S*\\d)\\S{1,5}[읍면동리](?=\\s|$))?";
-  private static final String REGION_REGEX = regionRegex("");
-  private static final String REGION_SEARCH_REGEX = regionRegex(NEIGHBORHOOD);
+  private static final String REGION_REGEX =
+      "^((?:" + String.join("|", PROVINCES) + ")(?=\\s|$)(?:\\s" + CITY + ")?|" + CITY + ")";
+  private static final String REGION_SEARCH_REGEX =
+      "^((?:(?![0-9(])(?!\\S*(?:로|길|출입구|진입구|입구|출구)(?=\\s|$))\\S+(?:\\s+|$))+)";
   private static final Pattern REGION_PATTERN = Pattern.compile(REGION_REGEX);
   private static final Pattern REGION_SEARCH_PATTERN = Pattern.compile(REGION_SEARCH_REGEX);
 
@@ -60,23 +61,11 @@ public final class OfficeSearchFormats {
 
   public static String regionSearchText(String address) {
     Matcher matcher = REGION_SEARCH_PATTERN.matcher(normalizeKeyword(address));
-    return matcher.find() ? matcher.group(1) : "";
+    return matcher.find() ? matcher.group(1).strip() : "";
   }
 
   public static String regionSqlPattern() {
     return REGION_SEARCH_REGEX;
-  }
-
-  private static String regionRegex(String neighborhood) {
-    return "^((?:"
-        + String.join("|", PROVINCES)
-        + ")(?=\\s|$)(?:\\s"
-        + CITY
-        + neighborhood
-        + ")?|"
-        + CITY
-        + neighborhood
-        + ")";
   }
 
   public static String maskLicenseNumber(String licenseNumber) {
