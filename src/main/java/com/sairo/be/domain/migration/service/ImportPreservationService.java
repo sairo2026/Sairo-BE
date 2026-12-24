@@ -41,11 +41,14 @@ public class ImportPreservationService {
   @Transactional(readOnly = true)
   public ImportPreservationResponse report(StaffPrincipal principal, Long batchId) {
     ImportBatch batch = guard.find(principal.officeId(), batchId);
-    ImportLoadedData data = fileReader.loadWithLatestMapping(batch);
-    ParsedSheet sheet = data.sheet();
     boolean executed =
         batch.getStatus() == ImportBatchStatus.COMPLETED
             || batch.getStatus() == ImportBatchStatus.FAILED;
+    ImportLoadedData data =
+        executed
+            ? fileReader.loadWithLatestMapping(batch)
+            : fileReader.loadForPreview(batch, fileReader.latestMapping(batch));
+    ParsedSheet sheet = data.sheet();
     BitSet succeeded = new BitSet();
     long succeededCount = 0;
     long failedCount = 0;

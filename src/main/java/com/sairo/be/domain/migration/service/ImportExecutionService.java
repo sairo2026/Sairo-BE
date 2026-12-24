@@ -33,6 +33,7 @@ public class ImportExecutionService {
   private final AdvisoryLock advisoryLock;
 
   private final OfficeConsentRestriction consentRestriction;
+  private final ImportFileReader fileReader;
 
   public ImportExecutionService(
       ImportGuard guard,
@@ -42,7 +43,9 @@ public class ImportExecutionService {
       ImportJobExecutor jobExecutor,
       ImportRunService runService,
       AdvisoryLock advisoryLock,
-      OfficeConsentRestriction consentRestriction) {
+      OfficeConsentRestriction consentRestriction,
+      ImportFileReader fileReader) {
+    this.fileReader = fileReader;
     this.consentRestriction = consentRestriction;
     this.guard = guard;
     this.batchRepository = batchRepository;
@@ -67,6 +70,9 @@ public class ImportExecutionService {
     guard.requireFileAvailable(batch);
     guard.requireVersionIfPresent(batch, expectedVersion);
     quotaService.requireAvailable(principal.officeId());
+    ImportLoadedData data = fileReader.loadWithLatestMapping(batch);
+    data.requireNoSensitiveMapping();
+    fileReader.completeMappingItems(data);
     batch.startExecution();
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     Instant generation = batchRepository.findUpdatedAtById(batchId);

@@ -30,7 +30,8 @@ public final class ImportSensitiveColumns {
     if (!PLAIN_AMOUNT.matcher(text).matches()) {
       return false;
     }
-    return !(text.chars().allMatch(Character::isDigit) && text.length() >= 10);
+    String compact = text.replaceAll("[\\s.]", "");
+    return !(compact.chars().allMatch(Character::isDigit) && compact.length() >= 10);
   }
 
   public static boolean looksSensitive(String column, String value) {

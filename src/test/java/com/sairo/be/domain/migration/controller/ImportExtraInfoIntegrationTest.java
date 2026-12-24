@@ -123,7 +123,7 @@ class ImportExtraInfoIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 저장_제한_열을_보존으로_지정하거나_메모_밖_항목에_두_열을_연결하면_400이다() throws Exception {
+  void 저장_제한_열을_보존으로_지정하거나_알_수_없는_제외_사유를_보내면_400이다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long batchId = upload(cookie, "C-1,홍길동,01012345678,예,메모,,");

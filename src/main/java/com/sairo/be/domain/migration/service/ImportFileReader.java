@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
 @Component
@@ -84,6 +85,7 @@ public class ImportFileReader {
         data.sheet());
   }
 
+  @Transactional
   public boolean completeMappingItems(ImportLoadedData data) {
     List<ImportMappingItem> completed =
         withImplicitItems(
@@ -91,7 +93,10 @@ public class ImportFileReader {
     if (completed.size() == data.items().size()) {
       return false;
     }
-    mappingItemRepository.saveAll(completed.subList(data.items().size(), completed.size()));
+    for (ImportMappingItem item : completed.subList(data.items().size(), completed.size())) {
+      mappingItemRepository.insertIfAbsent(
+          data.mapping().getId(), item.getSourceColumn(), item.getTargetField());
+    }
     return true;
   }
 

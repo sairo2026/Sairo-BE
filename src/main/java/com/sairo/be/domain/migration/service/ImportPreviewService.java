@@ -282,6 +282,7 @@ public class ImportPreviewService {
   public Summary summarize(Long officeId, ImportBatch batch, Long mappingVersionId) {
     ImportMappingVersion mapping = fileReader.mappingOf(batch, mappingVersionId);
     ImportLoadedData data = fileReader.loadForPreview(batch, mapping);
+    data.requireNoSensitiveMapping();
     return summaryOf(resolveAll(officeId, batch, data));
   }
 
@@ -387,8 +388,8 @@ public class ImportPreviewService {
                     value == null
                         ? null
                         : value instanceof String text
-                                && ImportTargetFields.isFreeTextField(field)
-                                && ImportSensitiveColumns.looksSensitive(field, text)
+                                && ImportLoadedData.HIDDEN_VALUE.equals(
+                                    ImportLoadedData.shown(field, field, text))
                             ? ImportLoadedData.HIDDEN_VALUE
                             : jsonValue(value)));
     return new PreviewRow(

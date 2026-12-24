@@ -190,13 +190,14 @@ public record ImportLoadedData(
     if (ImportSensitiveColumns.isSensitiveHeader(header)) {
       return HIDDEN_VALUE;
     }
-    if (target != null && ImportTargetFields.isExcluded(target)) {
-      return ImportTargetFields.EXCLUDE_SENSITIVE.equals(ImportTargetFields.excludedReason(target))
-          ? HIDDEN_VALUE
-          : value;
+    if (target != null
+        && ImportTargetFields.isExcluded(target)
+        && ImportTargetFields.EXCLUDE_SENSITIVE.equals(ImportTargetFields.excludedReason(target))) {
+      return HIDDEN_VALUE;
     }
     boolean textLike =
         target == null
+            || ImportTargetFields.isExcluded(target)
             || ImportTargetFields.isExtraInfo(target)
             || ImportTargetFields.isFreeTextField(target);
     return textLike && ImportSensitiveColumns.looksSensitive(header, value) ? HIDDEN_VALUE : value;
