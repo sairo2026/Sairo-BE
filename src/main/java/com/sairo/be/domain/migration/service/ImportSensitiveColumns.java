@@ -72,7 +72,7 @@ public final class ImportSensitiveColumns {
       Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태|확인일|변경일|예정일|예정|일자|날짜|일시|[가-힣]일)\\s*$");
   private static final Pattern STATUS_VALUE =
       Pattern.compile(
-          "^(?:[가-힣\\s,./~-]{1,30}(?:\\s*[(（][가-힣\\s,./\\d:-]{1,30}[)）])?|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?(?:\\s*(?:오전|오후)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}(?::\\d{2})?|시(?:\\s*\\d{1,2}\\s*분)?))?|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}\\.?(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?(?:\\s*T?\\s*(?:오전|오후)?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?)?)(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?$",
+          "^(?:[가-힣\\s,./~-]{1,30}(?:\\s*[(（](?:[가-힣\\s,./]|\\d{4}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}|\\d{1,2}\\s*:\\s*\\d{2}|\\d{1,2}\\s*[월일시분년]){1,30}[)）])?|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?(?:\\s*(?:오전|오후)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}(?::\\d{2})?|시(?:\\s*\\d{1,2}\\s*분)?))?|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}\\.?(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?(?:\\s*T?\\s*(?:오전|오후)?\\s*(?:\\d{1,2}:\\d{2}(?::\\d{2})?|\\d{1,2}\\s*시(?:\\s*\\d{1,2}\\s*분)?))?)(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?$",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern NEUTRAL =
       Pattern.compile(
@@ -91,6 +91,10 @@ public final class ImportSensitiveColumns {
   private static final Pattern DATE_BASED_ID =
       Pattern.compile("^(?:\\d{4}-\\d{2}-\\d{2}|\\d{8})(?:-\\d{1,6})?$");
   private static final Pattern TRAILING_NOTE = Pattern.compile("\\s*[(（][^)）]*[)）]\\s*$");
+  private static final Pattern EXTENSION_TOKEN =
+      Pattern.compile(
+          "(?:내선|extension|ext\\.?|tel\\.?|전화|연락처)\\s*(?:번호)?\\s*[:：]?\\s*\\d{2,6}(?!\\d)",
+          Pattern.CASE_INSENSITIVE);
   private static final Pattern MODEL_TOKEN =
       Pattern.compile(
           "(?<![0-9A-Za-z])[A-Za-z]{2,5}-[A-Za-z]{1,3}\\d{2,5}[A-Za-z]?(?![0-9A-Za-z])");
@@ -164,7 +168,7 @@ public final class ImportSensitiveColumns {
         continue;
       }
       if (!PHONE_FORM.matcher(digits).matches()
-          && !digits.matches("^(?:19|20)\\d{2}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}$")
+          && !digits.matches("^(?:19|20)\\d{2}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}(?!\\d).*")
           && digits.replaceAll("\\D", "").length() >= 9) {
         return true;
       }
@@ -243,7 +247,7 @@ public final class ImportSensitiveColumns {
       return false;
     }
     if (NOT_CODE_HEADER.matcher(core(column)).find()) {
-      return POSITION_CODE.matcher(value).find();
+      return POSITION_CODE.matcher(EXTENSION_TOKEN.matcher(value).replaceAll(" ")).find();
     }
     String withoutModels = MODEL_TOKEN.matcher(value).replaceAll(" ");
     return CODE_RUN.matcher(withoutModels).find()

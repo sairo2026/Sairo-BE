@@ -13,6 +13,9 @@ public final class SensitiveDataDetector {
   private static final Pattern BUSINESS_NUMBER =
       Pattern.compile(
           "사업자\\s*(?:등록\\s*)?번호\\s*(?:[(（][^)）]*[)）])?[\\s:=：]*\\d{3}-\\d{2}-\\d{5}(?!\\d)");
+  private static final Pattern INTERNATIONAL_PHONE =
+      Pattern.compile(
+          "\\+\\d{1,3}[\\s-]?(?:\\(0\\))?[\\s-]?\\d{1,2}[\\s-]?\\d{3,4}[\\s-]?\\d{4}(?!\\d)");
   private static final int ACCOUNT_MIN_DIGITS = 10;
   private static final int ACCOUNT_MAX_DIGITS = 16;
 
@@ -42,7 +45,9 @@ public final class SensitiveDataDetector {
     if (RESIDENT_NUMBER.matcher(text).find()) {
       return true;
     }
-    Matcher matcher = DIGIT_RUN.matcher(withoutLabeledBusinessNumbers(text));
+    Matcher matcher =
+        DIGIT_RUN.matcher(
+            INTERNATIONAL_PHONE.matcher(withoutLabeledBusinessNumbers(text)).replaceAll("국제전화"));
     while (matcher.find()) {
       String token = matcher.group();
       if (PHONE_LIKE.matcher(token).matches()) {
