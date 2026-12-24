@@ -193,10 +193,13 @@ public class ImportRowResultService {
               if (existingColumn == null) {
                 return true;
               }
-              return ImportTargetFields.isIdentityChecked(key)
-                  ? ImportSensitiveColumns.looksLikeSecretFor(key, existingColumn, value)
-                  : existingColumn != null
-                      && ImportSensitiveColumns.blocksExtra(existingColumn, value);
+              if (ImportTargetFields.isIdentityChecked(key)) {
+                return ImportSensitiveColumns.looksLikeSecretFor(key, existingColumn, value);
+              }
+              return ImportSensitiveColumns.blocksExtra(existingColumn, value)
+                  || (!ImportTargetFields.CUSTOMER_PHONE.equals(key)
+                      && !ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(key)
+                      && ImportSensitiveColumns.holdsStrayNumber(value));
             });
     merged.putAll(input);
     correctionRepository.save(batchId, rowNumber, merged);

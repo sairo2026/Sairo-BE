@@ -48,13 +48,13 @@ public final class ImportSensitiveColumns {
           "(?:공동\\s*현관|현관|대문|게이트|gate|인터폰|intercom|키패드|keypad|lock\\s*box|자동문|도어락|출입(?:문|구)?|키\\s*박스|열쇠)\\s*(?:번호|코드|비번|code|pin)?\\s*[은는이가]?\\s*[:=：]?\\s*[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d|\\s*(?:동|호|층|번지|호실|개|명|대|평|원|년|월|일)(?![가-힣]))",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern ACCOUNT_HEADER =
-      Pattern.compile("계좌|account", Pattern.CASE_INSENSITIVE);
+      Pattern.compile("계좌|통장|account", Pattern.CASE_INSENSITIVE);
   private static final Pattern ACCOUNT_DIGITS = Pattern.compile("^\\d[\\d\\-\\s]{8,}\\d$");
   private static final Pattern STATUS_HEADER =
       Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태|확인일|변경일|예정일|예정|일자|날짜|일시|[가-힣]일)\\s*$");
   private static final Pattern STATUS_VALUE =
       Pattern.compile(
-          "^(?:[가-힣\\s,./~-]{1,30}(?:\\s*[(（][가-힣\\s]{1,20}[)）])?|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일(?:\\s*(?:오전|오후)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}(?::\\d{2})?|시(?:\\s*\\d{1,2}\\s*분)?))?|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}\\.?(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)?)(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?$",
+          "^(?:[가-힣\\s,./~-]{1,30}(?:\\s*[(（][가-힣\\s,./]{1,30}[)）])?|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일(?:\\s*(?:오전|오후)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}(?::\\d{2})?|시(?:\\s*\\d{1,2}\\s*분)?))?|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}\\.?(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)?)(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?$",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern NEUTRAL =
       Pattern.compile(
@@ -257,6 +257,10 @@ public final class ImportSensitiveColumns {
       } else if (label != null) {
         value = line;
       } else {
+        continue;
+      }
+      if (NONE_VALUE.matcher(value.strip()).matches()) {
+        label = null;
         continue;
       }
       if (headerHoldsCode(label, value)
