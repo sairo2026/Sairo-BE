@@ -3,6 +3,7 @@ package com.sairo.be.domain.migration.service;
 import com.sairo.be.domain.customer.service.SensitiveDataDetector;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class ImportSensitiveColumns {
@@ -20,7 +21,9 @@ public final class ImportSensitiveColumns {
   private static final Pattern PLAIN_AMOUNT =
       Pattern.compile("^(?:[0-9][0-9,.]*\\s*(?:억|천만|천|만|원)*\\s*)+$");
 
-  private static final Pattern DIGIT_SEPARATOR = Pattern.compile("(?<=\\d)[.\\s](?=\\d)");
+  private static final Pattern GROUPED_DIGITS =
+      Pattern.compile("(?<!\\d)\\d{3,6}(?:[.\\s-]\\d{3,6}){2,5}(?!\\d)");
+  private static final Pattern SEPARATOR = Pattern.compile("[.\\s]");
 
   private ImportSensitiveColumns() {}
 
@@ -46,8 +49,16 @@ public final class ImportSensitiveColumns {
     if (isAmountLike(column) && isPlainAmount(value)) {
       return false;
     }
-    String separated = DIGIT_SEPARATOR.matcher(value).replaceAll("-");
-    return SensitiveDataDetector.detect(value) || SensitiveDataDetector.detect(separated);
+    if (SensitiveDataDetector.detect(value)) {
+      return true;
+    }
+    Matcher matcher = GROUPED_DIGITS.matcher(value);
+    while (matcher.find()) {
+      if (SensitiveDataDetector.detect(SEPARATOR.matcher(matcher.group()).replaceAll("-"))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   public static boolean isSensitiveHeader(String column) {

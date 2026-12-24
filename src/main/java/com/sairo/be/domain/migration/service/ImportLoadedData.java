@@ -207,6 +207,25 @@ public record ImportLoadedData(
     requireNoSensitiveMapping(items);
   }
 
+  public ImportLoadedData withSensitiveColumnsExcluded() {
+    List<ImportMappingItem> converted = new ArrayList<>();
+    boolean changed = false;
+    for (ImportMappingItem item : items) {
+      if (isStandard(item) && ImportSensitiveColumns.isSensitiveHeader(item.getSourceColumn())) {
+        converted.add(
+            ImportMappingItem.of(
+                item.getMappingVersionId(),
+                item.getSourceColumn(),
+                ImportTargetFields.EXCLUDED_PREFIX + ImportTargetFields.EXCLUDE_SENSITIVE,
+                null));
+        changed = true;
+      } else {
+        converted.add(item);
+      }
+    }
+    return changed ? new ImportLoadedData(batch, mapping, converted, sheet) : this;
+  }
+
   public static void requireNoSensitiveMapping(List<ImportMappingItem> mappingItems) {
     List<FieldErrorItem> errors = new ArrayList<>();
     for (ImportMappingItem item : mappingItems) {

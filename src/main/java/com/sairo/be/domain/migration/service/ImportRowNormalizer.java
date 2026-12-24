@@ -293,7 +293,7 @@ public class ImportRowNormalizer {
         return raw;
       }
     }
-    if (SENSITIVE_CHECKED.contains(field) && SensitiveDataDetector.detect(raw)) {
+    if (SENSITIVE_CHECKED.contains(field) && ImportSensitiveColumns.looksSensitive(field, raw)) {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
       return raw;
     }

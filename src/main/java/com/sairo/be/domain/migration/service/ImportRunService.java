@@ -91,6 +91,7 @@ public class ImportRunService {
       if (recorded.isEmpty() && fileReader.completeMappingItems(data)) {
         data = loadData(batch, mappingVersionId);
       }
+      data = data.withSensitiveColumnsExcluded();
       Set<Integer> skip =
           retryOnly ? new HashSet<>(rowResultRepository.findFinishedRowNumbers(batchId)) : Set.of();
       String sourceSystem = data.mapping().getSourceSystem();
