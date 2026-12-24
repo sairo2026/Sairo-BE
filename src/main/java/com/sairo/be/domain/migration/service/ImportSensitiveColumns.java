@@ -28,7 +28,7 @@ public final class ImportSensitiveColumns {
   private static final Pattern THOUSANDS_GROUPED = Pattern.compile("^\\d{1,3}(?:[.,\\s]\\d{3})+$");
   private static final Pattern SECRET_WORD =
       Pattern.compile(
-          "(?:비밀번호|비번|암호(?!화폐)|passport(?:\\s*(?:number|no\\.?|#|id))?|여권\\s*(?:번호|no|id)|(?<![A-Za-z])pw(?![A-Za-z])|(?:도어락|현관|출입구?|공동현관|대문|게이트|gate|인터폰|intercom|키패드|keypad|lock\\s*box|자동문|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*(?!(?:없음|없습니다|해당\\s*없음|미설정|미정|모름|공란|n/?a|none|null|-)\\s*(?:\\R|$))\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
+          "(?:비밀번호|비번|암호(?!화폐)|passport(?:\\s*(?:number|no\\.?|#|id))?|여권\\s*(?:번호|no|id)|(?<![A-Za-z])pw(?![A-Za-z])|(?:도어락|현관|출입구?|공동현관|대문|게이트|gate|인터폰|intercom|키패드|keypad|lock\\s*box|자동문|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*(?!(?:없음|없습니다|해당\\s*없음|미설정|미정|모름|공란|n/?a|none|null|-)(?:\\s*[(（][^)）]*[)）])?\\s*(?:\\R|$))\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern LABELED_SECRET =
       Pattern.compile(
@@ -36,7 +36,8 @@ public final class ImportSensitiveColumns {
           Pattern.CASE_INSENSITIVE);
   private static final Pattern NONE_VALUE =
       Pattern.compile(
-          "^(?:없음|없습니다|해당\\s*없음|미설정|미정|모름|공란|n/?a|none|null|-)$", Pattern.CASE_INSENSITIVE);
+          "^(?:없음|없습니다|해당\\s*없음|미설정|미정|모름|공란|n/?a|none|null|-)(?:\\s*[(（][^)）]*[)）])?$",
+          Pattern.CASE_INSENSITIVE);
   private static final Pattern BANK_ACCOUNT =
       Pattern.compile("(?:은행|뱅크|농협|우체국|새마을금고|신협|수협|산림조합)\\s*[:：]?\\s*\\d[\\d\\s-]{7,}\\d");
   private static final Pattern CARD_RUN =
@@ -251,11 +252,11 @@ public final class ImportSensitiveColumns {
     for (String line : text.split("\n")) {
       int split = line.indexOf(": ");
       String value;
-      if (split > 0) {
+      if (split > 0 && !line.startsWith(" ") && !line.startsWith("\t")) {
         label = line.substring(0, split);
         value = line.substring(split + 2);
       } else if (label != null) {
-        value = line;
+        value = line.strip();
       } else {
         continue;
       }
@@ -382,17 +383,11 @@ public final class ImportSensitiveColumns {
       if (parts.length < 2) {
         return value;
       }
-      StringBuilder joined = new StringBuilder();
       for (String part : parts) {
         if (!WHOLE_NUMBER_VALUE.matcher(part.strip()).matches()) {
           return value;
         }
-        if (joined.length() > 0) {
-          joined.append(value.contains("/") ? " / " : " ~ ");
-        }
-        joined.append(groupAmount(column, part.strip()));
       }
-      return joined.toString();
     }
     Matcher matcher = BIG_NUMBER.matcher(value);
     StringBuilder out = new StringBuilder();

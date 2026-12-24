@@ -79,7 +79,7 @@ public record ImportLoadedData(
         joined
             .append(part[0])
             .append(": ")
-            .append(ImportSensitiveColumns.groupAmount(part[0], value));
+            .append(ImportSensitiveColumns.groupAmount(part[0], value).replace("\n", "\n  "));
       }
       result.put(entry.getKey(), joined.length() == 0 ? null : joined.toString());
     }
