@@ -188,6 +188,9 @@ public class ImportRowResultService {
               if (value == null) {
                 return false;
               }
+              if (existingColumn == null) {
+                return true;
+              }
               return ImportTargetFields.isIdentityChecked(key)
                   ? ImportSensitiveColumns.looksLikeSecretFor(key, existingColumn, value)
                   : existingColumn != null

@@ -389,7 +389,8 @@ public class ImportPreviewService {
                         ? null
                         : value instanceof String text
                                 && ImportLoadedData.HIDDEN_VALUE.equals(
-                                    ImportLoadedData.shown(field, field, text))
+                                    ImportLoadedData.shown(
+                                        data.columnByField().get(field), field, text))
                             ? ImportLoadedData.HIDDEN_VALUE
                             : jsonValue(value)));
     return new PreviewRow(
