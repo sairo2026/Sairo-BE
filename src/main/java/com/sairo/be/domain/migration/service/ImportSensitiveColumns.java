@@ -39,9 +39,12 @@ public final class ImportSensitiveColumns {
   private static final Pattern WHOLE_NUMBER_VALUE = Pattern.compile("^[0-9,.\\s~～원]+$");
   private static final Pattern BIG_NUMBER = Pattern.compile("(?<![\\d,.])\\d{10,13}(?![\\d,.])");
   private static final Pattern SECRET_CONTEXT_HEADER =
-      Pattern.compile("공동\\s*현관|현관|도어락|출입|비번|비밀|password", Pattern.CASE_INSENSITIVE);
+      Pattern.compile(
+          "공동\\s*현관|현관|도어락|출입|키\\s*박스|열쇠|보안|잠금|비번|비밀|password|keybox", Pattern.CASE_INSENSITIVE);
   private static final Pattern CODE_RUN = Pattern.compile("[0-9A-Za-z!@#$%^&*]{3,}");
   private static final Pattern NON_AMOUNT_HEADER = Pattern.compile("계좌|카드|번호|비번|비밀|코드|id");
+  private static final Pattern DATE_BASED_ID =
+      Pattern.compile("^\\d{4}-\\d{2}-\\d{2}(?:-\\d{1,6})?$");
   private static final Pattern LONG_DIGIT_RUN = Pattern.compile("\\d{10,}");
   private static final Pattern PURE_GROUPS = Pattern.compile("^\\d[\\d.\\s-]*\\d$");
   private static final Pattern SEPARATOR = Pattern.compile("[.\\s]");
@@ -94,6 +97,7 @@ public final class ImportSensitiveColumns {
       return false;
     }
     return isSensitiveHeader(label)
+        || (value.contains(": ") && looksSensitiveText(label, value))
         || statusHoldsValue(label, value)
         || looksLikeIdentityNumber(value)
         || looksSensitive(label, groupAmount(label, value));
@@ -131,6 +135,9 @@ public final class ImportSensitiveColumns {
   public static boolean looksLikeSecretFor(String field, String value) {
     if (looksLikeSecret(value)) {
       return true;
+    }
+    if (value != null && DATE_BASED_ID.matcher(value.strip()).matches()) {
+      return false;
     }
     boolean separated = value != null && (value.indexOf('-') >= 0 || value.matches(".*\\s.*"));
     return separated

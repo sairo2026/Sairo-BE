@@ -63,7 +63,10 @@ public record ImportLoadedData(
         if (joined.length() > 0) {
           joined.append('\n');
         }
-        joined.append(part[0]).append(": ").append(value);
+        joined
+            .append(part[0])
+            .append(": ")
+            .append(ImportSensitiveColumns.groupAmount(part[0], value));
       }
       result.put(entry.getKey(), joined.length() == 0 ? null : joined.toString());
     }
