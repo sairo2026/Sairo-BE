@@ -10,7 +10,7 @@ public final class ImportSensitiveColumns {
 
   private static final Pattern SENSITIVE_HEADER =
       Pattern.compile(
-          "주민등록(?!\\s*(?:상\\s*)?(?:주소|현주소|거주지|소재지|주거지|지(?![가-힣])))|주민\\s*번호|외국인등록(?!\\s*증?\\s*(?:상\\s*)?(?:주소|현주소|거주지|소재지|주거지))|외국인번호|(?<![a-z0-9])pw(?![a-z0-9])|암호\\s*(?:번호)?\\s*$|(?<![a-z0-9])pin(?![a-z0-9])|핀\\s*번호|여권\\s*(?:번호|no|id|#)|여권\\s*$|passport\\s*(?:no|number|num|id|#)|passport\\s*$|카드\\s*번호|cvc|cvv|비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|(?:입금|환불|출금|가상)\\s*계좌(?:\\s*(?:번호|no|number))?\\s*(?:[(（\\[]\\s*(?:필수|선택|번호|입력|원본)?\\s*[)）\\]])?\\s*$|account\\s*(?:no|number)|resident\\s*(?:registration|reg|id|number|no)|ssn",
+          "주민등록(?!\\s*(?:상\\s*)?(?:주소|현주소|거주지|소재지|주거지|지(?![가-힣])))|주민\\s*번호|외국인등록(?!\\s*증?\\s*(?:상\\s*)?(?:주소|현주소|거주지|소재지|주거지))|외국인번호|(?<![a-z0-9])pw(?![a-z0-9])|암호\\s*(?:번호)?\\s*$|(?<![a-z0-9])pin(?![a-z0-9])|핀\\s*번호|여권\\s*(?:번호|no|id|#)|여권\\s*$|passport\\s*(?:no|number|num|id|#)|passport\\s*$|카드\\s*번호|cvc|cvv|비밀\\s*번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|(?:입금|환불|출금|가상)\\s*계좌(?:\\s*(?:번호|no|number))?\\s*(?:[(（\\[]\\s*(?:필수|선택|번호|입력|원본)?\\s*[)）\\]])?\\s*$|account\\s*(?:no|number)|resident\\s*(?:registration|reg|id|number|no)|ssn",
           Pattern.CASE_INSENSITIVE);
 
   private static final List<String> AMOUNT_TOKENS =
@@ -28,12 +28,14 @@ public final class ImportSensitiveColumns {
   private static final Pattern THOUSANDS_GROUPED = Pattern.compile("^\\d{1,3}(?:[.,\\s]\\d{3})+$");
   private static final Pattern SECRET_WORD =
       Pattern.compile(
-          "(?:비밀번호|비번|암호(?!화폐)|passport(?:\\s*(?:number|no\\.?|#|id))?|여권\\s*(?:번호|no|id)|(?<![A-Za-z])pw(?![A-Za-z])|(?:도어락|현관|출입구?|공동현관|대문|게이트|gate|인터폰|intercom|키패드|keypad|lock\\s*box|자동문|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*(?!(?:없음|없습니다|해당\\s*없음|미설정|미정|모름|공란|n/?a|none|null|-)(?:\\s*[(（][^)）]*[)）])?\\s*(?:\\R|$))\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
+          "(?:비밀\\s*번호|비번|암호(?!화폐)|passport(?:\\s*(?:number|no\\.?|#|id))?|여권\\s*(?:번호|no|id)|(?<![A-Za-z])pw(?![A-Za-z])|(?:도어락|현관|출입구?|공동현관|대문|게이트|gate|인터폰|intercom|키패드|keypad|lock\\s*box|자동문|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*(?!(?:없음|없습니다|해당\\s*없음|미설정|미정|모름|공란|n/?a|none|null|-)(?:\\s*[(（][^)）]*[)）])?\\s*(?:\\R|$))\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern LABELED_SECRET =
       Pattern.compile(
-          "(?:비밀번호|비번|(?<![A-Za-z])pw(?![A-Za-z])|패스워드|password|passwd|otp|cvc|cvv|(?<![A-Za-z])pin(?![A-Za-z])|암호(?!화폐)|door\\s*code|access\\s*code|entry\\s*code|pass\\s*code|passcode|key\\s*box|여권|카드\\s*[은는이가]?\\s*(?:번호|코드|비번)|계좌|주민\\s*(?:등록)?|(?:공동\\s*)?현관|도어락|출입(?:문|구)?|키\\s*박스|열쇠)\\s*[은는이가]?\\s*(?:번호|코드|비번)?\\s*[:=：]?\\s*(?:[가-힣]{1,8}\\s+)?(?!\\d{4}[-./]\\d{1,2}[-./]\\d{1,2})(?![A-Za-z]{2,5}-[A-Za-z]*\\d)(?=[0-9A-Za-z*#!@-]*\\d)[0-9A-Za-z*#!@-]{3,}+(?![동호층개대평명천만억원]|\\s[동호층개대평명천만억원](?![가-힣])|번지|호실|개월|,\\d{3})",
+          "(?:비밀\\s*번호|비번|(?<![A-Za-z])pw(?![A-Za-z])|패스워드|password|passwd|otp|cvc|cvv|(?<![A-Za-z])pin(?![A-Za-z])|암호(?!화폐)|door\\s*code|access\\s*code|entry\\s*code|pass\\s*code|passcode|key\\s*box|여권|카드\\s*[은는이가]?\\s*(?:번호|코드|비번)|계좌|주민\\s*(?:등록)?|(?:공동\\s*)?현관|도어락|출입(?:문|구)?|키\\s*박스|열쇠)\\s*[은는이가]?\\s*(?:번호|코드|비번)?\\s*[:=：]?\\s*(?:[가-힣]{1,8}\\s+)?(?!\\d{4}[-./]\\d{1,2}[-./]\\d{1,2})(?![A-Za-z]{2,5}-[A-Za-z]*\\d)(?=[0-9A-Za-z*#!@-]*\\d)[0-9A-Za-z*#!@-]{3,}+(?![동호층개대평명천만억원]|\\s[동호층개대평명천만억원](?![가-힣])|번지|호실|개월|,\\d{3})",
           Pattern.CASE_INSENSITIVE);
+  private static final Pattern TRAILING_PAREN =
+      Pattern.compile("^(.*?)(\\s*[(（][^)）]*[)）])$", Pattern.DOTALL);
   private static final Pattern NONE_VALUE =
       Pattern.compile(
           "^(?:없음|없습니다|해당\\s*없음|미설정|미정|모름|공란|n/?a|none|null|-)(?:\\s*[(（][^)）]*[)）])?$",
@@ -68,7 +70,8 @@ public final class ImportSensitiveColumns {
           "공동\\s*현관|현관|도어락|출입|키\\s*박스|열쇠|보안|잠금|비번|비밀|password|keybox|door\\s*(?:lock|code)|access\\s*code|entry\\s*code|lock\\s*code|pass\\s*code|passcode|security|자동문|대문|게이트|gate|인터폰|intercom|키패드|keypad|lock\\s*box",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern CODE_RUN =
-      Pattern.compile("(?<![0-9A-Za-z])[0-9A-Za-z!@#$%^&*]{3,}(?![0-9A-Za-z가-힣])");
+      Pattern.compile(
+          "(?<![0-9A-Za-z])[0-9A-Za-z!@#$%^&*]{3,}(?![0-9A-Za-z가-힣])(?!\\s*(?:동|호|층|번지|호실|개|명|대|평|원|년|월|일)(?![가-힣]))");
   private static final Pattern NON_AMOUNT_HEADER = Pattern.compile("계좌|카드|번호|비번|비밀|코드|id");
   private static final Pattern DATE_BASED_ID =
       Pattern.compile("^(?:\\d{4}-\\d{2}-\\d{2}|\\d{8})(?:-\\d{1,6})?$");
@@ -261,7 +264,9 @@ public final class ImportSensitiveColumns {
         continue;
       }
       if (NONE_VALUE.matcher(value.strip()).matches()) {
-        label = null;
+        if (isSensitiveHeader(label)) {
+          label = null;
+        }
         continue;
       }
       if (headerHoldsCode(label, value)
@@ -377,6 +382,11 @@ public final class ImportSensitiveColumns {
   public static String groupAmount(String column, String value) {
     if (value == null || !isAmountLike(column)) {
       return value;
+    }
+    Matcher noted = TRAILING_PAREN.matcher(value);
+    if (noted.matches() && !noted.group(1).isBlank()) {
+      String head = groupAmount(column, noted.group(1));
+      return head.equals(noted.group(1)) ? value : head + noted.group(2);
     }
     if (!WHOLE_NUMBER_VALUE.matcher(value.strip()).matches()) {
       String[] parts = value.split("\\s*[~～/]\\s*", -1);

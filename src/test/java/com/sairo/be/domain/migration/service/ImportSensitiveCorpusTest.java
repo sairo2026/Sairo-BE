@@ -93,6 +93,8 @@ class ImportSensitiveCorpusTest {
           new Case("분양가", "1200000000", false),
           new Case("Door Code", "20251224", true),
           new Case("자동문 코드", "2580", true),
+          new Case("비고", "공동현관 비밀 번호 2580", true),
+          new Case("공동현관", "101 동 1층 출입구", false),
           new Case("비고", "비밀번호: 없음 (경비실 호출)", false),
           new Case("보증금/월세", "50000000~60000000 / 1500000", false),
           new Case("월세 입금 통장", "110 123 456789", true),
@@ -226,6 +228,10 @@ class ImportSensitiveCorpusTest {
     assertThat(ImportSensitiveColumns.mergedTextHoldsSecret("비고: 급매\n키박스 위치: 현관 옆 화분 A12B"))
         .isTrue();
     assertThat(ImportSensitiveColumns.mergedTextHoldsSecret("비고: 급매\n주차: 가능")).isFalse();
+    assertThat(ImportSensitiveColumns.mergedTextHoldsSecret("키박스 위치: 미정 (위치 확인 중)\n  2580#"))
+        .isTrue();
+    assertThat(ImportSensitiveColumns.groupAmount("매매가", "1200000000 (협의)"))
+        .isEqualTo("1,200,000,000 (협의)");
     assertThat(ImportSensitiveColumns.mergedTextHoldsSecret("키박스 위치: 1층 화분 옆\n  번호: 258")).isTrue();
     assertThat(ImportSensitiveColumns.groupAmount("보증금/월세", "5000000000~6000000000 / 1500000"))
         .isEqualTo("5,000,000,000~6,000,000,000 / 1500000");
