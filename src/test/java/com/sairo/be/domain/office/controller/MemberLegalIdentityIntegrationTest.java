@@ -436,6 +436,7 @@ class MemberLegalIdentityIntegrationTest extends AuthIntegrationTestBase {
                 .header("If-Match", String.valueOf(versionOf(id))))
         .andExpect(status().isOk());
     assertThat(rowOf(id).get("legal_identity")).isEqualTo("ASSISTANT");
+    grantStepUp(ownerCookie);
 
     mockMvc
         .perform(
