@@ -325,6 +325,31 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 사업자등록번호는_하이픈을_뺀_뒤에만_길이를_보고_비ASCII_공백은_공백으로_보지_않는다() throws Exception {
+    Office office =
+        verifiedWith("믿음공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 1", "11680-2020-00777", "1234567890");
+
+    searchByParam("businessRegistrationNumber", "-".repeat(60) + "1234567890" + "-".repeat(10))
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(office.getId()));
+    searchByParam("businessRegistrationNumber", "  123-45-67890  ")
+        .andExpect(jsonPath("$.totalElements").value(1));
+    assertFieldError(
+        searchByParam("businessRegistrationNumber", "\u00a01234567890"),
+        "businessRegistrationNumber",
+        "INVALID_FORMAT");
+    search("믿음", null).andExpect(jsonPath("$.totalElements").value(1));
+    mockMvc
+        .perform(
+            get("/api/offices/search")
+                .param("businessRegistrationNumber", "   ")
+                .param("name", "믿음")
+                .cookie(cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1));
+  }
+
+  @Test
   void 개설등록번호는_길이와_HTML을_검증하고_잘못된_입력은_호출_한도에_세지_않는다() throws Exception {
     assertFieldError(searchByParam("licenseNumber", "1".repeat(31)), "licenseNumber", "TOO_LONG");
     assertFieldError(searchByParam("licenseNumber", "1".repeat(51)), "licenseNumber", "TOO_LONG");
@@ -392,14 +417,19 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 지역은_앞뒤_공백만_자르고_등록관청의_연속_공백은_그대로_비교한다() throws Exception {
-    Office office = verified("믿음공인중개사사무소", "서울특별시  강남구", "서울특별시  강남구 테헤란로 1");
+  void 지역은_앞뒤_공백만_자르고_등록관청은_원문으로_주소는_공백을_접어_비교한다() throws Exception {
+    Office authorityOnly = verified("믿음공인중개사사무소", "서울특별시  강남구", "경기도 성남시 분당구 정자동 1");
+    Office addressOnly = verified("믿음부동산", "서울특별시 서초구", "서울특별시  서초구 서초대로 1");
 
     search("믿음", "서울특별시  강남구")
         .andExpect(jsonPath("$.totalElements").value(1))
-        .andExpect(jsonPath("$.items[0].officeId").value(office.getId()));
+        .andExpect(jsonPath("$.items[0].officeId").value(authorityOnly.getId()));
     search("믿음", "  서울특별시  강남구 ").andExpect(jsonPath("$.totalElements").value(1));
     search("믿음", "서울특별시 강남구").andExpect(jsonPath("$.totalElements").value(0));
+    search("믿음", "서울특별시  서초구")
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(addressOnly.getId()));
+    search("믿음", "서울특별시 서초구").andExpect(jsonPath("$.totalElements").value(1));
   }
 
   @Test

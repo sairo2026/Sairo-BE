@@ -168,18 +168,16 @@ public class OfficeSearchService {
       return;
     }
     where.append(REGION_MATCH);
-    String like = containsPattern(regionKeyword);
-    params.add(like);
+    params.add(containsPattern(regionKeyword));
     params.add(OfficeSearchFormats.regionSqlPattern());
-    params.add(like);
+    params.add(containsPattern(regionKeyword.replaceAll("\\s+", " ")));
   }
 
   private static String businessNumberOf(String raw) {
-    String normalized = limited("businessRegistrationNumber", raw);
-    if (normalized.isEmpty()) {
+    if (raw == null || raw.isBlank()) {
       return "";
     }
-    return OfficeInputRules.businessNumber("businessRegistrationNumber", normalized);
+    return OfficeInputRules.businessNumber("businessRegistrationNumber", raw);
   }
 
   private static String licenseNumberOf(String raw) {
