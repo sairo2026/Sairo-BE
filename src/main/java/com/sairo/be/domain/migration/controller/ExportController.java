@@ -41,7 +41,7 @@ public class ExportController {
   @Operation(
       summary = "데이터 내보내기 생성",
       description =
-          "scope FULL은 대표만, 최근 10분 이내 재인증이 필요하다. 소속공인중개사는 허용된 표의 TABLES만 요청할 수 있다."
+          "scope FULL은 대표만, 최근 10분 이내 재인증이 필요하다. 직원은 대표가 허용한 표의 TABLES만 요청할 수 있다. 직원 역할은 법적 자격을 확인하지 않는다."
               + " 생성물은 24시간 뒤 만료된다.")
   @PostMapping("/exports")
   @ResponseStatus(HttpStatus.CREATED)
@@ -82,7 +82,7 @@ public class ExportController {
     return exportService.get(principal, exportId);
   }
 
-  @Operation(summary = "소속공인중개사 허용 표 설정", description = "보낸 목록이 허용 목록 전체를 대체한다. 빈 배열이면 허용 없음이다.")
+  @Operation(summary = "직원 허용 표 설정", description = "보낸 목록이 허용 목록 전체를 대체한다. 빈 배열이면 허용 없음이다.")
   @PutMapping("/offices/current/export-policy")
   @RequiresAccess(AccessPermission.OWNER)
   public ExportAllowedTablesResponse updatePolicy(

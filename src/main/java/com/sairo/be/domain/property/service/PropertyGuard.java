@@ -82,7 +82,7 @@ public class PropertyGuard {
               new FieldErrorItem(
                   "managingMembershipId",
                   FieldErrorCode.NOT_ALLOWED,
-                  "승인된 대표 또는 소속공인중개사만 담당자로 지정할 수 있습니다.")));
+                  "승인된 대표 또는 직원만 담당자로 지정할 수 있습니다.")));
     }
   }
 }

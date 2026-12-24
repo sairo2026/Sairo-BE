@@ -287,7 +287,7 @@ public class ContractRepository {
         .update();
   }
 
-  /** 계약 담당자는 같은 사무소의 승인된 대표 또는 소속공인중개사여야 한다. */
+  /** 계약 담당자는 같은 사무소의 승인된 대표 또는 직원여야 한다. */
   public boolean isContractManager(Long officeId, Long membershipId) {
     return Boolean.TRUE.equals(
         jdbcClient

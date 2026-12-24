@@ -54,7 +54,7 @@ public class PropertyAccessApprovalController {
       summary = "출입승인 등록",
       description =
           "승인 역할을 생략하면 대표 승인자다. 같은 기간 유효한 대표 승인자가 있으면 409다. 연락처는 정규화해 해시를 함께 저장하고 해시는 응답에 없다. 대표와"
-              + " 소속공인중개사만 등록한다.")
+              + " 직원이 등록한다. 직원 역할은 법적 자격을 확인하지 않으며, 중개보조원으로 확인된 구성원은 등록할 수 없다.")
   @PostMapping
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   @ResponseStatus(HttpStatus.CREATED)
@@ -78,7 +78,7 @@ public class PropertyAccessApprovalController {
 
   @Operation(
       summary = "승인자 링크 발급·재발급",
-      description = "대표와 소속공인중개사만 발급한다. 기존 활성 링크는 폐기하고 토큰 원문은 이 응답에서만 돌려준다.")
+      description = "대표와 직원만 발급한다. 기존 활성 링크는 폐기하고 토큰 원문은 이 응답에서만 돌려준다.")
   @PostMapping("/{approvalId}/approver-property-link")
   @RequiresAccess(AccessPermission.STAFF)
   @ResponseStatus(HttpStatus.CREATED)

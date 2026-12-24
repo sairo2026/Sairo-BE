@@ -60,6 +60,7 @@ public class MembershipApplicationService {
     OfficeMembershipRole role =
         MembershipRules.requestedRole(request.role(), request.qualificationNumber());
     MembershipRules.requireQualification(
+        request.role(),
         role,
         request.qualificationNumber(),
         request.employmentReportConfirmed(),
@@ -131,6 +132,7 @@ public class MembershipApplicationService {
     OfficeMembershipRole role =
         MembershipRules.requestedRole(request.role(), request.qualificationNumber());
     MembershipRules.requireQualification(
+        request.role(),
         role,
         request.qualificationNumber(),
         request.employmentReportConfirmed(),
@@ -150,24 +152,20 @@ public class MembershipApplicationService {
     }
     MembershipRules.requireLivePending(row, now);
     OfficeMembershipRole acceptedRole = row.role();
-    if (MembershipRules.isGenericStaff(request.role())) {
-      if (row.role() == OfficeMembershipRole.AGENT
-          && !MembershipRules.hasQualificationNumber(request.qualificationNumber())) {
-        acceptedRole = OfficeMembershipRole.DEPUTY;
-      }
-    } else {
+    if (!MembershipRules.isGenericStaff(request.role())) {
       MembershipRules.requestedRole(request.role(), request.qualificationNumber());
     }
     MembershipRules.requireQualification(
+        request.role(),
         acceptedRole,
         request.qualificationNumber(),
         request.employmentReportConfirmed(),
         request.trainingConfirmed());
     repository.acceptInvitation(
         membershipId,
-        MembershipRules.normalizedNumber(acceptedRole, request.qualificationNumber()),
-        true,
-        true,
+        MembershipRules.storedNumber(request.role(), acceptedRole, request.qualificationNumber()),
+        request.employmentReportConfirmed(),
+        request.trainingConfirmed(),
         now);
     if (acceptedRole != row.role()) {
       repository.changeRole(membershipId, acceptedRole, now);
@@ -208,8 +206,8 @@ public class MembershipApplicationService {
               OfficeRequestSource.REQUEST,
               null,
               MembershipRules.normalizedNumber(role, request.qualificationNumber()),
-              true,
-              true,
+              request.employmentReportConfirmed(),
+              request.trainingConfirmed(),
               now);
     } catch (DataIntegrityViolationException e) {
       throw new BusinessException(ErrorCode.PENDING_MEMBERSHIP_EXISTS);

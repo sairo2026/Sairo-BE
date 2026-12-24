@@ -285,7 +285,7 @@ class DemoEnvironmentIntegrationTest {
   }
 
   @Test
-  void 보조원과_유료_사무소_대표도_자기_범위의_데이터를_본다() throws Exception {
+  void 시연_직원과_유료_사무소_대표도_자기_범위의_데이터를_본다() throws Exception {
     Cookie assistant = memberLogin("assistant", ASSISTANT_TOKEN);
     mockMvc
         .perform(get("/api/visit-coordinations").cookie(assistant))

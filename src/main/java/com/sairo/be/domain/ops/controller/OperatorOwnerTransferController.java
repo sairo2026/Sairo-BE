@@ -53,7 +53,8 @@ public class OperatorOwnerTransferController {
 
   @Operation(
       summary = "대표 이전 최종 승인",
-      description = "5분 재인증이 필요하다. 전제 조건을 다시 확인하고 기존 대표를 소속공인중개사로, 후보를 대표로 바꾼다.")
+      description =
+          "5분 재인증이 필요하다. 전제 조건을 다시 확인하고 기존 대표의 계정 역할을 직원(AGENT)으로, 후보를 대표로 바꾼다. 법적 자격이나 중개 권한을 이전·인증하지 않는다.")
   @PostMapping("/{transferId}/approve")
   @RequiresOperatorRole(OperatorRole.REVIEW)
   public OwnerTransferResponse approve(

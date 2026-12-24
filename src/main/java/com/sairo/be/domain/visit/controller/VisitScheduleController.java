@@ -72,7 +72,7 @@ public class VisitScheduleController {
     return conflictService.conflicts(principal, coordinationId);
   }
 
-  @Operation(summary = "조율 담당자 변경", description = "대표와 소속공인중개사만 호출한다. 기존 고객 링크는 폐기한다.")
+  @Operation(summary = "조율 담당자 변경", description = "대표와 직원만 호출한다. 기존 고객 링크는 폐기한다.")
   @PatchMapping("/manager")
   @RequiresAccess(AccessPermission.STAFF)
   public VisitManagerUpdateResponse changeManager(

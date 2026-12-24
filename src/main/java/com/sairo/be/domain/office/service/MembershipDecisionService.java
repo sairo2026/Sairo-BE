@@ -14,6 +14,7 @@ import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository;
 import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository.Actor;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.ContractAssignments;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
@@ -85,18 +86,35 @@ public class MembershipDecisionService {
 
   @Transactional
   public MembershipResultResponse approve(StaffPrincipal owner, Long membershipId) {
+    return approve(owner, membershipId, null);
+  }
+
+  @Transactional(noRollbackFor = BusinessException.class)
+  public MembershipResultResponse approve(
+      StaffPrincipal owner, Long membershipId, String legalStatus) {
+    if (legalStatus != null && !"ASSISTANT".equals(legalStatus)) {
+      throw MembershipRules.invalid(
+          "legalStatus", FieldErrorCode.NOT_ALLOWED, "legalStatus는 ASSISTANT만 쓸 수 있습니다.");
+    }
+    boolean declaredAssistant = legalStatus != null;
     advisoryLock.lockForTransaction("membership-quota:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
     requireDecidable(row, now);
+    if (declaredAssistant && row.role() == OfficeMembershipRole.AGENT) {
+      repository.changeRole(membershipId, OfficeMembershipRole.DEPUTY, now);
+      row = lockInOffice(owner, membershipId);
+    }
     MembershipRules.requireApprovableNumber(row.role(), row.qualificationNumber());
     if (row.role() == OfficeMembershipRole.DEPUTY
         && quotaService.wouldExceedWithAdditionalDeputy(owner.officeId())) {
       throw new BusinessException(ErrorCode.DEPUTY_QUOTA_EXCEEDED);
     }
+    jdbcClient.sql("SAVEPOINT membership_approve").update();
     try {
       repository.approve(membershipId, now);
     } catch (DataIntegrityViolationException e) {
+      jdbcClient.sql("ROLLBACK TO SAVEPOINT membership_approve").update();
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     historyRepository.insert(
