@@ -184,10 +184,10 @@ public class ImportRowNormalizer {
     boolean blocked = false;
     StringBuilder block = new StringBuilder(ImportTargetFields.EXTRA_INFO_HEADING);
     for (ImportExtraValue extra : extras) {
-      String value =
-          ImportSensitiveColumns.groupAmount(
-              extra.column(), extra.value().replace("\r\n", "\n").replace('\r', '\n'));
-      if (ImportSensitiveColumns.isSensitiveHeader(extra.column())) {
+      String original = extra.value().replace("\r\n", "\n").replace('\r', '\n');
+      String value = ImportSensitiveColumns.groupAmount(extra.column(), original);
+      if (ImportSensitiveColumns.isSensitiveHeader(extra.column())
+          || ImportSensitiveColumns.looksLikeIdentityNumber(original)) {
         warnings.add(
             error(
                 "EXTRA_INFO_SENSITIVE",

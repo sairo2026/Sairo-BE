@@ -27,8 +27,9 @@ public final class ImportSensitiveColumns {
   private static final Pattern THOUSANDS_GROUPED = Pattern.compile("^\\d{1,3}(?:[.,\\s]\\d{3})+$");
   private static final Pattern SECRET_WORD =
       Pattern.compile(
-          "(?:비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|cvc|cvv)\\s*[:=：]\\s*\\S",
+          "(?:비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|cvc|cvv)\\s*(?:[:=：]\\s*\\S|\\d{3,}|\\s[A-Za-z0-9!@#$%^&*]{4,})",
           Pattern.CASE_INSENSITIVE);
+  private static final Pattern STATUS_HEADER = Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태)\\s*$");
   private static final Pattern LONG_DIGIT_RUN = Pattern.compile("\\d{10,}");
   private static final Pattern PURE_GROUPS = Pattern.compile("^\\d[\\d.\\s-]*\\d$");
   private static final Pattern SEPARATOR = Pattern.compile("[.\\s]");
@@ -123,7 +124,9 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean isSensitiveHeader(String column) {
-    return column != null && SENSITIVE_HEADER.matcher(column).find();
+    return column != null
+        && SENSITIVE_HEADER.matcher(column).find()
+        && !STATUS_HEADER.matcher(column.strip()).find();
   }
 
   public static boolean isAmountLike(String column) {

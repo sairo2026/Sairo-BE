@@ -666,4 +666,31 @@ class ImportExtraInfoPreservationTest {
     assertThat(ImportSensitiveColumns.isSensitiveHeader("도어락 설치 여부")).isFalse();
     assertThat(ImportSensitiveColumns.isSensitiveHeader("도어락 번호")).isTrue();
   }
+
+  @Test
+  void 금액_서식을_넣기_전에_주민번호를_먼저_검사하고_공백만_있는_비번_표기도_막는다() {
+    NormalizedRow resident =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            raw(ImportTargetFields.CUSTOMER_NAME, "홍길동"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("매매가", "9001011230000")));
+    NormalizedRow spaced =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(
+                ImportTargetFields.PROPERTY_NAME,
+                "해든빌",
+                ImportTargetFields.PROPERTY_MEMO,
+                "공동현관 비번 1234"),
+            Map.of());
+
+    assertThat(resident.warnings()).anyMatch(w -> w.code().equals("EXTRA_INFO_SENSITIVE"));
+    assertThat(spaced.warnings()).anyMatch(w -> w.code().equals("SENSITIVE_DATA_DETECTED"));
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("계좌번호 확인 여부")).isFalse();
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("현관 비밀번호 변경 여부")).isFalse();
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("계좌번호")).isTrue();
+    assertThat(ImportSensitiveColumns.looksSensitiveText("비고", "비밀번호 변경 필요")).isFalse();
+  }
 }
