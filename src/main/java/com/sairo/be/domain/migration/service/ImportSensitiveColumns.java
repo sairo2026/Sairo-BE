@@ -10,13 +10,13 @@ public final class ImportSensitiveColumns {
 
   private static final Pattern SENSITIVE_HEADER =
       Pattern.compile(
-          "주민등록(?!\\s*(?:상\\s*)?주소)|주민\\s*번호|외국인등록|외국인번호|여권\\s*(?:번호|no)|여권\\s*$|passport\\s*(?:no|number|num)|passport\\s*$|카드\\s*번호|cvc|cvv|비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|(?:입금|환불|출금|가상)\\s*계좌(?:\\s*(?:번호|no|number))?\\s*(?:[(（\\[]\\s*(?:필수|선택|번호|입력|원본)?\\s*[)）\\]])?\\s*$|account\\s*(?:no|number)|resident|ssn",
+          "주민등록(?!\\s*(?:상\\s*)?(?:주소|거주지|소재지|주거지))|주민\\s*번호|외국인등록|외국인번호|여권\\s*(?:번호|no)|여권\\s*$|passport\\s*(?:no|number|num|#)|passport\\s*$|카드\\s*번호|cvc|cvv|비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|(?:입금|환불|출금|가상)\\s*계좌(?:\\s*(?:번호|no|number))?\\s*(?:[(（\\[]\\s*(?:필수|선택|번호|입력|원본)?\\s*[)）\\]])?\\s*$|account\\s*(?:no|number)|resident|ssn",
           Pattern.CASE_INSENSITIVE);
 
   private static final List<String> AMOUNT_TOKENS =
       List.of(
-          "가격", "금액", "보증", "월세", "전세", "매매", "권리", "관리비", "융자", "대출", "시세", "수수료", "잔금", "계약금",
-          "중도금", "임대료", "만원", "price", "amount", "deposit", "rent");
+          "가격", "희망", "호가", "금액", "보증", "월세", "전세", "매매", "권리", "관리비", "융자", "대출", "시세", "수수료",
+          "잔금", "계약금", "중도금", "임대료", "만원", "price", "amount", "deposit", "rent");
 
   private static final Pattern AMOUNT_TOKEN = Pattern.compile("^(?:[0-9][0-9,.]*[억천만원]*|[억천만원]+)$");
   private static final Pattern WHITESPACE = Pattern.compile("\\s+");
@@ -31,7 +31,7 @@ public final class ImportSensitiveColumns {
           Pattern.CASE_INSENSITIVE);
   private static final Pattern LABELED_SECRET =
       Pattern.compile(
-          "(?:비밀번호|비번|패스워드|password|passwd|otp|cvc|cvv|여권|카드|계좌|주민\\s*(?:등록)?|(?:공동\\s*)?현관|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*[은는이가]?\\s*(?:번호|코드|비번)?\\s*[:=：]?\\s*(?:[가-힣]{1,8}\\s+)?(?!\\d{4}[-./]\\d{1,2}[-./]\\d{1,2})(?=[0-9A-Za-z*#!@-]*\\d)[0-9A-Za-z*#!@-]{3,}+(?![동호층개대평명]|번지|호실|개월)",
+          "(?:비밀번호|비번|패스워드|password|passwd|otp|cvc|cvv|(?<![A-Za-z])pin(?![A-Za-z])|여권|카드|계좌|주민\\s*(?:등록)?|(?:공동\\s*)?현관|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*[은는이가]?\\s*(?:번호|코드|비번)?\\s*[:=：]?\\s*(?:[가-힣]{1,8}\\s+)?(?!\\d{4}[-./]\\d{1,2}[-./]\\d{1,2})(?=[0-9A-Za-z*#!@-]*\\d)[0-9A-Za-z*#!@-]{3,}+(?![동호층개대평명]|번지|호실|개월)",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern CARD_RUN =
       Pattern.compile("(?<!\\d)\\d(?:[\\s-]?\\d){12,18}(?!\\d)");
@@ -329,9 +329,11 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean isSensitiveHeader(String column) {
-    return column != null
-        && SENSITIVE_HEADER.matcher(column).find()
-        && !STATUS_HEADER.matcher(core(column)).find();
+    if (column == null) {
+      return false;
+    }
+    String name = column.replaceFirst("\\s*\\(\\d+\\)\\s*$", "");
+    return SENSITIVE_HEADER.matcher(name).find() && !STATUS_HEADER.matcher(core(name)).find();
   }
 
   public static boolean isAmountLike(String column) {

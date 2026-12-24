@@ -190,8 +190,13 @@ public class ImportRowResultService {
     Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batchId);
     StringBuilder out = new StringBuilder(BOM);
     List<String> header = new ArrayList<>();
+    List<String> sourceHeaders = data.sheet().headers();
     header.add("원본 행 번호");
-    header.addAll(data.sheet().headers());
+    for (int index = 0; index < sourceHeaders.size(); index++) {
+      if (!ImportTargetFields.isExportOnlyHeader(index, sourceHeaders)) {
+        header.add(sourceHeaders.get(index));
+      }
+    }
     header.add("실패 원인");
     header.add("고치는 방법");
     appendLine(out, header);
@@ -210,6 +215,9 @@ public class ImportRowResultService {
           corrections.getOrDefault(result.getSourceRowNumber(), Map.of());
       ParsedRow effective = row == null ? null : data.corrected(row, rowCorrections);
       for (int index = 0; index < data.sheet().headers().size(); index++) {
+        if (ImportTargetFields.isExportOnlyHeader(index, sourceHeaders)) {
+          continue;
+        }
         String cell = effective == null ? "" : effective.cell(index);
         String target = data.targetOf(data.sheet().headers().get(index));
         if (effective != null
