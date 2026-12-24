@@ -140,9 +140,6 @@ public class ImportRowResultService {
           field.startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)
               ? field.substring(ImportTargetFields.COLUMN_CORRECTION_PREFIX.length())
               : data.columnByField().get(field);
-      boolean textLike =
-          field.startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)
-              || !ImportTargetFields.isIdentityChecked(field);
       boolean identityOnly = ImportTargetFields.isIdentityChecked(field);
       if (identityOnly && ImportSensitiveColumns.looksLikeSecretFor(field, entry.getValue())) {
         throw ImportRequestParser.invalid(
@@ -150,12 +147,9 @@ public class ImportRowResultService {
             FieldErrorCode.INVALID_VALUE,
             "주민등록번호 같은 민감 번호가 감지되어 저장할 수 없습니다. 지우거나 다른 값으로 바꿔 주세요.");
       }
-      if (textLike
-              && !identityOnly
-              && column != null
-              && ImportSensitiveColumns.looksSensitiveText(
-                  column, ImportSensitiveColumns.groupAmount(column, entry.getValue()))
-          || ImportSensitiveColumns.looksLikeIdentityNumber(entry.getValue())) {
+      if (!identityOnly
+          && column != null
+          && ImportSensitiveColumns.blocksExtra(column, entry.getValue())) {
         throw ImportRequestParser.invalid(
             "values." + field,
             FieldErrorCode.INVALID_VALUE,

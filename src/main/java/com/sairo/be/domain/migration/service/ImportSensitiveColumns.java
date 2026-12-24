@@ -10,7 +10,7 @@ public final class ImportSensitiveColumns {
 
   private static final Pattern SENSITIVE_HEADER =
       Pattern.compile(
-          "주민등록|주민\\s*번호|외국인등록|외국인번호|여권|신용카드|체크카드|카드\\s*번호|cvc|cvv|비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|입금\\s*계좌|환불\\s*계좌|출금\\s*계좌|가상\\s*계좌|account\\s*(?:no|number)|resident|ssn",
+          "주민등록|주민\\s*번호|외국인등록|외국인번호|여권|카드\\s*번호|cvc|cvv|비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|입금\\s*계좌|환불\\s*계좌|출금\\s*계좌|가상\\s*계좌|account\\s*(?:no|number)|resident|ssn",
           Pattern.CASE_INSENSITIVE);
 
   private static final List<String> AMOUNT_TOKENS =
@@ -18,8 +18,8 @@ public final class ImportSensitiveColumns {
           "가격", "금액", "보증", "월세", "전세", "매매", "권리", "관리비", "융자", "대출", "시세", "수수료", "잔금", "계약금",
           "중도금", "임대료", "만원", "price", "amount", "deposit", "rent");
 
-  private static final Pattern PLAIN_AMOUNT =
-      Pattern.compile("^(?:[0-9][0-9,.]*\\s*(?:억|천만|천|만|원)*\\s*)+$");
+  private static final Pattern AMOUNT_TOKEN = Pattern.compile("^(?:[0-9][0-9,.]*[억천만원]*|[억천만원]+)$");
+  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
   private static final Pattern GROUPED_DIGITS =
       Pattern.compile(
@@ -27,14 +27,13 @@ public final class ImportSensitiveColumns {
   private static final Pattern THOUSANDS_GROUPED = Pattern.compile("^\\d{1,3}(?:[.,\\s]\\d{3})+$");
   private static final Pattern SECRET_WORD =
       Pattern.compile(
-          "(?:비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|cvc|cvv)\\s*(?:[:=：]\\s*\\S|\\d{3,}|\\s[A-Za-z0-9!@#$%^&*]{4,})",
+          "(?:비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern STATUS_HEADER = Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태)\\s*$");
   private static final Pattern STATUS_VALUE =
-      Pattern.compile("^(?:[가-힣\\s]{1,8}|[yYnNoOxX]|yes|no|ok|-)$", Pattern.CASE_INSENSITIVE);
+      Pattern.compile("^(?:[가-힣\\s]{1,8}|[yYnNoOxX01]|yes|no|ok|-)$", Pattern.CASE_INSENSITIVE);
   private static final Pattern BUSINESS_NUMBER = Pattern.compile("\\d{3}-\\d{2}-\\d{5}");
-  private static final Pattern BUSINESS_LABELED =
-      Pattern.compile("사업자\\s*(?:등록\\s*)?번호\\s*[:=：]?\\s*\\d{3}-\\d{2}-\\d{5}");
+  private static final Pattern WHOLE_NUMBER_VALUE = Pattern.compile("^[0-9,.\\s~～원]+$");
   private static final Pattern BIG_NUMBER = Pattern.compile("(?<![\\d,.])\\d{10,13}(?![\\d,.])");
   private static final Pattern LONG_DIGIT_RUN = Pattern.compile("\\d{10,}");
   private static final Pattern PURE_GROUPS = Pattern.compile("^\\d[\\d.\\s-]*\\d$");
@@ -47,8 +46,13 @@ public final class ImportSensitiveColumns {
       return false;
     }
     String text = value.strip();
-    if (!PLAIN_AMOUNT.matcher(text).matches()) {
+    if (text.isEmpty()) {
       return false;
+    }
+    for (String token : WHITESPACE.split(text)) {
+      if (!AMOUNT_TOKEN.matcher(token).matches()) {
+        return false;
+      }
     }
     if (THOUSANDS_GROUPED.matcher(text).matches()) {
       return true;
@@ -61,7 +65,7 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean looksSensitiveText(String field, String text) {
-    String cleaned = BUSINESS_LABELED.matcher(text).replaceAll("사업자번호");
+    String cleaned = SensitiveDataDetector.withoutLabeledBusinessNumbers(text);
     if (looksSensitive(field, cleaned) || SECRET_WORD.matcher(text).find()) {
       return true;
     }
@@ -104,7 +108,10 @@ public final class ImportSensitiveColumns {
     if (looksLikeSecret(value)) {
       return true;
     }
-    return !ImportTargetFields.MAINTENANCE_FEE_AMOUNT.equals(field) && looksSensitive(null, value);
+    boolean separated = value != null && (value.indexOf('-') >= 0 || value.matches(".*\\s.*"));
+    return separated
+        && !ImportTargetFields.MAINTENANCE_FEE_AMOUNT.equals(field)
+        && looksSensitive(null, value);
   }
 
   public static boolean looksLikeSecret(String value) {
@@ -113,6 +120,9 @@ public final class ImportSensitiveColumns {
 
   public static String groupAmount(String column, String value) {
     if (value == null || !isAmountLike(column)) {
+      return value;
+    }
+    if (!WHOLE_NUMBER_VALUE.matcher(value.strip()).matches()) {
       return value;
     }
     Matcher matcher = BIG_NUMBER.matcher(value);

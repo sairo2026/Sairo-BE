@@ -50,7 +50,20 @@ class ImportSensitiveCorpusTest {
           new Case("비고", "신용카드 번호 4111111111111111", true),
           new Case("비고", "2026.12.24 계약 예정", false),
           new Case("층수", "3", false),
-          new Case("호수", "0000", false));
+          new Case("호수", "0000", false),
+          new Case("잔금", "입금계좌 110123450000", true),
+          new Case("비고", "공동현관 비번은 1234", true),
+          new Case("비고", "도어락 비밀번호는 abcd12", true),
+          new Case("현관 비밀번호 변경 여부", "1234", true),
+          new Case("계좌번호 확인 여부", "1", false),
+          new Case("계좌번호 확인 여부", "0", false),
+          new Case("신용카드 결제 수수료", "3,000원", false),
+          new Case("신용카드", "4111-1111-1111-1111", true),
+          new Case("체크카드 사용 여부", "예", false),
+          new Case("사업자등록번호", "110-12-34567", false),
+          new Case("사업자등록번호", "110-123-456789", true),
+          new Case("매매가", "12억 3천만", false),
+          new Case("매매가", "12억~13억", false));
 
   @Test
   void 현실적인_입력_표에서_막을_값만_막는다() {
@@ -76,5 +89,23 @@ class ImportSensitiveCorpusTest {
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "2026-0012"))
         .isFalse();
     assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "12345")).isFalse();
+    assertThat(ImportSensitiveColumns.looksLikeSecretFor("propertySourceId", "202612240001"))
+        .isFalse();
+    assertThat(ImportSensitiveColumns.looksLikeSecretFor("customerSourceId", "비밀번호: abcd"))
+        .isTrue();
+  }
+
+  @Test
+  void 고객_저장_검사도_이름표가_붙은_사업자번호만_계좌로_보지_않는다() {
+    assertThat(
+            com.sairo.be.domain.customer.service.SensitiveDataDetector.detect(
+                "사업자등록번호: 123-45-67890"))
+        .isFalse();
+    assertThat(com.sairo.be.domain.customer.service.SensitiveDataDetector.detect("계좌 123-45-67890"))
+        .isTrue();
+    assertThat(
+            com.sairo.be.domain.customer.service.SensitiveDataDetector.detect(
+                "사업자등록번호: 123-45-67890\n계좌 110-123-456789"))
+        .isTrue();
   }
 }
