@@ -110,9 +110,11 @@ public class MembershipDecisionService {
         && quotaService.wouldExceedWithAdditionalDeputy(owner.officeId())) {
       throw new BusinessException(ErrorCode.DEPUTY_QUOTA_EXCEEDED);
     }
+    jdbcClient.sql("SAVEPOINT membership_approve").update();
     try {
       repository.approve(membershipId, now);
     } catch (DataIntegrityViolationException e) {
+      jdbcClient.sql("ROLLBACK TO SAVEPOINT membership_approve").update();
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     historyRepository.insert(
