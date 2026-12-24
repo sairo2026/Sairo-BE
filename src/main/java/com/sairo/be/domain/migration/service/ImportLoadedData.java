@@ -204,8 +204,12 @@ public record ImportLoadedData(
   }
 
   public void requireNoSensitiveMapping() {
+    requireNoSensitiveMapping(items);
+  }
+
+  public static void requireNoSensitiveMapping(List<ImportMappingItem> mappingItems) {
     List<FieldErrorItem> errors = new ArrayList<>();
-    for (ImportMappingItem item : items) {
+    for (ImportMappingItem item : mappingItems) {
       if (isStandard(item) && ImportSensitiveColumns.isSensitiveHeader(item.getSourceColumn())) {
         errors.add(
             new FieldErrorItem(

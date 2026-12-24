@@ -20,6 +20,8 @@ public final class ImportSensitiveColumns {
   private static final Pattern PLAIN_AMOUNT =
       Pattern.compile("^(?:[0-9][0-9,.]*\\s*(?:억|천만|천|만|원)*\\s*)+$");
 
+  private static final Pattern DIGIT_SEPARATOR = Pattern.compile("(?<=\\d)[.\\s](?=\\d)");
+
   private ImportSensitiveColumns() {}
 
   public static boolean isPlainAmount(String value) {
@@ -38,8 +40,14 @@ public final class ImportSensitiveColumns {
     if (value == null || value.isEmpty()) {
       return false;
     }
-    return SensitiveDataDetector.detectIdentityNumber(value)
-        || (!(isAmountLike(column) && isPlainAmount(value)) && SensitiveDataDetector.detect(value));
+    if (SensitiveDataDetector.detectIdentityNumber(value)) {
+      return true;
+    }
+    if (isAmountLike(column) && isPlainAmount(value)) {
+      return false;
+    }
+    String separated = DIGIT_SEPARATOR.matcher(value).replaceAll("-");
+    return SensitiveDataDetector.detect(value) || SensitiveDataDetector.detect(separated);
   }
 
   public static boolean isSensitiveHeader(String column) {

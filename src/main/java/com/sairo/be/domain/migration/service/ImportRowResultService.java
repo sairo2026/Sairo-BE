@@ -134,9 +134,24 @@ public class ImportRowResultService {
     ImportLoadedData data = fileReader.loadWithLatestMapping(batch);
     Set<String> mapped = data.columnByField().keySet();
     Set<String> correctable = new HashSet<>(data.correctableColumns());
-    for (String field : input.keySet()) {
+    for (Map.Entry<String, String> entry : input.entrySet()) {
+      String field = entry.getKey();
+      String column =
+          field.startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)
+              ? field.substring(ImportTargetFields.COLUMN_CORRECTION_PREFIX.length())
+              : data.columnByField().get(field);
+      boolean textLike =
+          field.startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)
+              || ImportTargetFields.isFreeTextField(field);
+      if (textLike
+          && column != null
+          && ImportSensitiveColumns.looksSensitive(column, entry.getValue())) {
+        throw ImportRequestParser.invalid(
+            "values." + field,
+            FieldErrorCode.INVALID_VALUE,
+            "주민등록번호·카드번호·계좌번호 같은 민감 번호가 감지되어 저장할 수 없습니다. 지우거나 다른 값으로 바꿔 주세요.");
+      }
       if (field.startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)) {
-        String column = field.substring(ImportTargetFields.COLUMN_CORRECTION_PREFIX.length());
         if (!correctable.contains(column)) {
           throw ImportRequestParser.invalid(
               "values." + field, FieldErrorCode.NOT_ALLOWED, "고칠 수 있는 열이 아닙니다.");

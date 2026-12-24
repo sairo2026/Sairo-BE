@@ -76,6 +76,11 @@ public class ImportFileReader {
     return new ImportLoadedData(batch, mapping, items, readSelectedSheet(batch));
   }
 
+  public void requireNoSensitiveMapping(ImportMappingVersion mapping) {
+    ImportLoadedData.requireNoSensitiveMapping(
+        mappingItemRepository.findByMappingVersionIdOrderById(mapping.getId()));
+  }
+
   public ImportLoadedData loadForPreview(ImportBatch batch, ImportMappingVersion mapping) {
     ImportLoadedData data = load(batch, mapping);
     return new ImportLoadedData(

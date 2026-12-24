@@ -72,6 +72,7 @@ class ImportExtraInfoIntegrationTest extends ImportIntegrationTestBase {
     confirmMapping(cookie, batchId, PARTIAL_MAPPING);
 
     JsonNode beforeRun = get(cookie, "/api/import-batches/" + batchId + "/preservation");
+    assertThat(column(beforeRun, "급매").get("disposition").asString()).isEqualTo("EXTRA_INFO");
     assertThat(beforeRun.get("executed").asBoolean()).isFalse();
     assertThat(beforeRun.get("completeness").asString()).isEqualTo("NOT_EXECUTED");
 
@@ -200,6 +201,20 @@ class ImportExtraInfoIntegrationTest extends ImportIntegrationTestBase {
             jsonPutAs(
                 base + "/rows/2/correction", "{\"values\":{\"extra:없는열\":\"x\"}}", cookie, null))
         .andExpect(status().isBadRequest());
+    mockMvc
+        .perform(
+            jsonPutAs(
+                base + "/rows/2/correction",
+                "{\"values\":{\"extra:비고\":\"900101-1234567\"}}",
+                cookie,
+                null))
+        .andExpect(status().isBadRequest());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM import_row_result WHERE batch_id = ? AND corrected_values IS NOT NULL",
+                Long.class,
+                batchId))
+        .isZero();
     mockMvc
         .perform(
             jsonPutAs(

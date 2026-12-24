@@ -432,4 +432,14 @@ class ImportExtraInfoPreservationTest {
         .containsEntry(ImportTargetFields.CUSTOMER_NAME, "김철수")
         .doesNotContainKey(ImportTargetFields.CUSTOMER_MEMO);
   }
+
+  @Test
+  void 점이나_공백으로_끊은_긴_숫자도_민감_번호로_본다() {
+    assertThat(ImportSensitiveColumns.looksSensitive("비고", "0000.0000.0000")).isTrue();
+    assertThat(ImportSensitiveColumns.looksSensitive("비고", "1101 2345 6789 1234")).isTrue();
+    assertThat(ImportSensitiveColumns.looksSensitive("보증금", "1 200 000 000")).isTrue();
+    assertThat(ImportSensitiveColumns.looksSensitive("비고", "2026.12.24 방문")).isFalse();
+    assertThat(ImportSensitiveColumns.looksSensitive("비고", "010 1234 5678")).isFalse();
+    assertThat(ImportSensitiveColumns.looksSensitive("보증금", "1,200,000,000원")).isFalse();
+  }
 }

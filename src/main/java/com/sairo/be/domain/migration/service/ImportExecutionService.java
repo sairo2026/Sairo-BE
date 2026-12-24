@@ -70,9 +70,7 @@ public class ImportExecutionService {
     guard.requireFileAvailable(batch);
     guard.requireVersionIfPresent(batch, expectedVersion);
     quotaService.requireAvailable(principal.officeId());
-    ImportLoadedData data = fileReader.loadWithLatestMapping(batch);
-    data.requireNoSensitiveMapping();
-    fileReader.completeMappingItems(data);
+    fileReader.requireNoSensitiveMapping(fileReader.latestMapping(batch));
     batch.startExecution();
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     Instant generation = batchRepository.findUpdatedAtById(batchId);
