@@ -41,6 +41,10 @@ public final class ImportSensitiveColumns {
           "^(?:없음|없습니다|해당\\s*없음|미설정|미정|모름|공란|n/?a|none|null|-)(?:\\s*[(（][^)）]*[)）])?$",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern NON_PORTAL_HEADER = Pattern.compile("계좌|카드|주민|외국인|여권|비밀|비번|사업자");
+  private static final Pattern DOOR_LABELED =
+      Pattern.compile(
+          "(?:gate|door|access|entry|lock\\s*box|keypad|intercom)\\s*(?:code|pin)\\s*[:=：]\\s*[0-9A-Za-z*#]{3,10}(?![0-9A-Za-z])",
+          Pattern.CASE_INSENSITIVE);
   private static final Pattern DOOR_SENTENCE =
       Pattern.compile(
           "(?:공동\\s*현관|현관|대문|게이트|gate|인터폰|도어락|출입(?:문|구)?|키\\s*박스|열쇠)[^\\n0-9]{0,20}?(?<![0-9A-Za-z])[0-9*#]{4,8}(?![0-9A-Za-z가-힣]|[-./:]\\d|\\s*(?:동|호|층|번지|호실|개|명|대|평|원|년|월|일)(?![가-힣]))",
@@ -52,7 +56,7 @@ public final class ImportSensitiveColumns {
       Pattern.compile("^\\+\\d{1,3}[\\s-]?\\(?0?\\)?\\d{1,3}[\\s-]?\\d{3,4}[\\s-]?\\d{4}$");
   private static final Pattern BANK_ACCOUNT =
       Pattern.compile(
-          "(?:은행|뱅크|통장|입금|농협|우체국|새마을금고|신협|수협|산림조합|국민|신한|우리|하나|기업|제일|씨티|부산|대구|광주|전북|경남|제주|카카오|토스|케이)\\s*[:：]?\\s*\\d[\\d\\s-]{7,}\\d");
+          "(?:은행|뱅크|통장|입금|농협|우체국|새마을금고|신협|수협|산림조합|국민|신한|우리|하나|기업|제일|씨티|부산|대구|광주|전북|경남|제주|카카오|토스|케이)\\s*(?:[(（][^)）]*[)）])?\\s*[:：]?\\s*\\d[\\d\\s-]{7,}\\d");
   private static final Pattern CARD_RUN =
       Pattern.compile("(?<!\\d)\\d(?:[\\s-]?\\d){12,18}(?!\\d)");
   private static final Pattern NON_ACCOUNT_NUMBER_HEADER =
@@ -68,7 +72,7 @@ public final class ImportSensitiveColumns {
       Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태|확인일|변경일|예정일|예정|일자|날짜|일시|[가-힣]일)\\s*$");
   private static final Pattern STATUS_VALUE =
       Pattern.compile(
-          "^(?:[가-힣\\s,./~-]{1,30}(?:\\s*[(（][가-힣\\s,./\\d:-]{1,30}[)）])?|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일(?:\\s*(?:오전|오후)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}(?::\\d{2})?|시(?:\\s*\\d{1,2}\\s*분)?))?|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}\\.?(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?(?:\\s*T?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?)?)(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?$",
+          "^(?:[가-힣\\s,./~-]{1,30}(?:\\s*[(（][가-힣\\s,./\\d:-]{1,30}[)）])?|[yYnNoOxX01]|yes|no|ok|-|\\d{4}\\s*년\\s*\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?(?:\\s*(?:오전|오후)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}(?::\\d{2})?|시(?:\\s*\\d{1,2}\\s*분)?))?|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}\\.?(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?(?:\\s*T?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?)?)(?:\\s*[(（][월화수목금토일](?:요일)?[)）])?$",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern NEUTRAL =
       Pattern.compile(
@@ -94,7 +98,7 @@ public final class ImportSensitiveColumns {
           "(?:위치|장소|설치|설명|안내|방법|절차|방식|규칙|전달|공유|문구|location|place|position|instruction|instructions|how)\\s*$");
   private static final Pattern POSITION_CODE =
       Pattern.compile(
-          "(?:코드|번호|비번|암호)\\s*[:=：]?\\s*[0-9A-Za-z*#]{3,10}(?![0-9A-Za-z가-힣])|(?<![0-9A-Za-z\\-./:])[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d|\\s*(?:동|호|층|번지|호실|개|명|대|평|원|년|월|일)(?![가-힣]))|\\((?=[^)]*\\d)(?![A-Za-z]\\d{1,3}\\))[0-9A-Za-z*#]{3,10}\\)"
+          "(?:코드|번호|비번|암호)\\s*[:=：]?\\s*[0-9A-Za-z*#]{3,10}(?![0-9A-Za-z가-힣])|(?<![0-9A-Za-z\\-./:])[0-9*#]{4,}(?=\\s*번(?![지길호째]))|(?<![0-9A-Za-z\\-./:])[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d|\\s*(?:동|호|층|번지|호실|개|명|대|평|원|년|월|일)(?![가-힣]))|\\((?=[^)]*\\d)(?![A-Za-z]\\d{1,3}\\))[0-9A-Za-z*#]{3,10}\\)"
               + "|(?<![0-9A-Za-z\\-./:])(?=[0-9A-Za-z]*[A-Za-z])(?=[0-9A-Za-z]*\\d)(?![A-Za-z]\\d{1,3}(?![0-9A-Za-z])|\\d{1,3}[A-Za-z](?![0-9A-Za-z]))[0-9A-Za-z]{3,10}(?![0-9A-Za-z가-힣])");
   private static final Pattern GUIDE_HEADER =
       Pattern.compile(
@@ -150,6 +154,12 @@ public final class ImportSensitiveColumns {
     Matcher matcher = BANK_ACCOUNT.matcher(text);
     while (matcher.find()) {
       String digits = matcher.group().replaceAll("^[^0-9]+", "").strip();
+      String rest = text.substring(matcher.end());
+      boolean generic = matcher.group().matches("^(?:통장|입금).*");
+      if (rest.matches("(?s)^\\s*(?:원|만원|억|천).*")
+          || (generic && digits.indexOf(' ') < 0 && digits.indexOf('-') < 0)) {
+        continue;
+      }
       if (!PHONE_FORM.matcher(digits).matches()
           && !digits.matches("^(?:19|20)\\d{2}\\s*[-./]\\s*\\d{1,2}\\s*[-./]\\s*\\d{1,2}$")
           && digits.replaceAll("\\D", "").length() >= 9) {
@@ -167,7 +177,8 @@ public final class ImportSensitiveColumns {
         || DOOR_CODE.matcher(text).find()
         || LABELED_SECRET.matcher(text).find()
         || holdsBankAccount(text)
-        || DOOR_SENTENCE.matcher(text).find()) {
+        || DOOR_SENTENCE.matcher(text).find()
+        || DOOR_LABELED.matcher(text).find()) {
       return true;
     }
     String cleaned = SensitiveDataDetector.withoutLabeledBusinessNumbers(text);
