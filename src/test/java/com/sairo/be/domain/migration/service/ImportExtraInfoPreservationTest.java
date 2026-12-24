@@ -639,4 +639,31 @@ class ImportExtraInfoPreservationTest {
     assertThat(ImportSensitiveColumns.isSensitiveHeader("환불 계좌")).isTrue();
     assertThat(ImportSensitiveColumns.isSensitiveHeader("공동현관 비번")).isTrue();
   }
+
+  @Test
+  void 쉼표_없는_만원_단위_금액은_쉼표를_넣어_보존하고_원본_ID의_비밀번호_표기는_막는다() {
+    NormalizedRow amount =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            raw(ImportTargetFields.CUSTOMER_NAME, "홍길동"),
+            Map.of(),
+            null,
+            List.of(new ImportExtraValue("매매가", "1200000000")));
+    NormalizedRow idSecret =
+        normalizer.normalize(
+            ImportTargetType.CUSTOMER,
+            raw(
+                ImportTargetFields.CUSTOMER_NAME,
+                "홍길동",
+                ImportTargetFields.CUSTOMER_SOURCE_ID,
+                "비밀번호: abcd"),
+            Map.of());
+
+    assertThat(amount.hasError()).isFalse();
+    assertThat((String) amount.values().get(ImportTargetFields.CUSTOMER_MEMO))
+        .contains("매매가: 1,200,000,000");
+    assertThat(idSecret.warnings()).anyMatch(w -> w.code().equals("SENSITIVE_DATA_DETECTED"));
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("도어락 설치 여부")).isFalse();
+    assertThat(ImportSensitiveColumns.isSensitiveHeader("도어락 번호")).isTrue();
+  }
 }

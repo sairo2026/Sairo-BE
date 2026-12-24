@@ -134,7 +134,14 @@ public class ImportPreservationService {
     }
     return new ImportPreservationResponse(
         executed,
-        completeness(executed, failedCount, unprocessed, excludedHasData, skippedCount, valuesLost),
+        completeness(
+            executed,
+            failedCount,
+            unprocessed,
+            excludedHasData,
+            skippedCount,
+            valuesLost,
+            batch.getStatus() == ImportBatchStatus.CANCELLED),
         total,
         succeededCount,
         failedCount,
@@ -149,9 +156,13 @@ public class ImportPreservationService {
       long unprocessed,
       boolean excludedHasData,
       long skipped,
-      boolean valuesLost) {
+      boolean valuesLost,
+      boolean cancelled) {
     if (!executed) {
       return "NOT_EXECUTED";
+    }
+    if (cancelled) {
+      return "CANCELLED";
     }
     if (failed > 0) {
       return "INCOMPLETE_FAILED_ROWS";
