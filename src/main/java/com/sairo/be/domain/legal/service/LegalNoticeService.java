@@ -116,6 +116,10 @@ public class LegalNoticeService {
             route,
             new LegalNoticeConfirmationInput(
                 request.itemCode(), request.version(), request.contentHash()));
+    if (!repository.isRoleChangeNoticePending(userId)
+        && !repository.hasAnyInScope(userId, route.name(), null)) {
+      throw invalid("routeCode", FieldErrorCode.NOT_APPLICABLE, "이 계정은 이 고지의 확인 대상이 아닙니다.");
+    }
     return store(userId, notice, null, null);
   }
 

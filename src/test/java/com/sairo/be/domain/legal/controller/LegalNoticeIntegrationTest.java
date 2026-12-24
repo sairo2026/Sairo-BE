@@ -244,7 +244,7 @@ class LegalNoticeIntegrationTest extends LegalNoticeIntegrationTestBase {
   }
 
   @Test
-  void 가입_확인_기록이_있는_계정과_전화가_없는_계정은_변경_고지_대상이_아니다() throws Exception {
+  void 가입_확인_기록이_있는_계정과_전화가_없는_계정은_변경_고지_대상이_아니고_단독_확인도_받지_않는다() throws Exception {
     AppUser signedUp = plainUser();
     jdbcTemplate.update(
         "INSERT INTO legal_notice_confirmation (route_code, item_code, notice_version,"
@@ -252,14 +252,40 @@ class LegalNoticeIntegrationTest extends LegalNoticeIntegrationTestBase {
             + " 'LN_SIGNUP_ROLE_SCOPE', '2026-12-24.v1', ?, ?, 'INITIAL')",
         "b".repeat(64),
         signedUp.getId());
+    Cookie signedUpCookie = cookieOf(signedUp);
     mockMvc
-        .perform(get("/api/legal-notices/status").cookie(cookieOf(signedUp)))
+        .perform(get("/api/legal-notices/status").cookie(signedUpCookie))
         .andExpect(jsonPath("$.legalNoticePending").value(false));
+    assertFieldError(
+        post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.EXISTING_USER_NOTICE), signedUpCookie),
+        "routeCode",
+        "NOT_APPLICABLE");
 
     AppUser kakaoOnly = appUserRepository.saveAndFlush(AppUserBuilder.anAppUser().build());
+    Cookie kakaoCookie = cookieOf(kakaoOnly);
     mockMvc
-        .perform(get("/api/legal-notices/status").cookie(cookieOf(kakaoOnly)))
+        .perform(get("/api/legal-notices/status").cookie(kakaoCookie))
         .andExpect(jsonPath("$.legalNoticePending").value(false));
+    assertFieldError(
+        post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.EXISTING_USER_NOTICE), kakaoCookie),
+        "routeCode",
+        "NOT_APPLICABLE");
+
+    assertThat(confirmationCount("EXISTING_USER_NOTICE")).isZero();
+  }
+
+  @Test
+  void 변경_고지_대상_계정은_확인되고_이미_확인한_계정의_재전송은_멱등으로_200이다() throws Exception {
+    Cookie cookie = cookieOf(plainUser());
+
+    post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.EXISTING_USER_NOTICE), cookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.alreadyConfirmed").value(false));
+    post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.EXISTING_USER_NOTICE), cookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.alreadyConfirmed").value(true));
+
+    assertThat(confirmationCount("EXISTING_USER_NOTICE")).isEqualTo(1);
   }
 
   @Test
