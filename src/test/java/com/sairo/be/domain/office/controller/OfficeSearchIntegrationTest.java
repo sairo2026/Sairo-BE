@@ -441,6 +441,18 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 시도가_생략된_주소도_시군구로_지역을_표시하고_지역으로_찾는다() throws Exception {
+    Office office = verified("믿음공인중개사사무소", "경기도 성남시", "성남시 분당구 정자동 1");
+
+    search("믿음", "분당구")
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(office.getId()))
+        .andExpect(jsonPath("$.items[0].regionLabel").value("성남시 분당구"));
+    suggest("믿음", "분당구").andExpect(jsonPath("$.length()").value(1));
+    search("믿음", "정자동").andExpect(jsonPath("$.totalElements").value(0));
+  }
+
+  @Test
   void 같은_상호는_지역과_가린_번호로_구분한다() throws Exception {
     Office gangnam = verified("한빛공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 1");
     Office seocho = verified("한빛공인중개사사무소", SEOCHO, SEOCHO + " 서초대로 2");

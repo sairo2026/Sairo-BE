@@ -32,7 +32,6 @@ class OfficeSearchFormatsTest {
     assertThat(OfficeSearchFormats.regionLabel(null)).isEmpty();
     assertThat(OfficeSearchFormats.regionLabel("   ")).isEmpty();
     assertThat(OfficeSearchFormats.regionLabel("테헤란로 1")).isEmpty();
-    assertThat(OfficeSearchFormats.regionLabel("강남구 테헤란로 1")).isEmpty();
   }
 
   @Test
@@ -49,7 +48,6 @@ class OfficeSearchFormatsTest {
   void 알려진_시도로_시작하지_않거나_시도_토큰이_붙어_있으면_지역이_없다() {
     assertThat(OfficeSearchFormats.regionLabel("대한민국 서울특별시 강남구")).isEmpty();
     assertThat(OfficeSearchFormats.regionLabel("서울특별시강남구 테헤란로 1")).isEmpty();
-    assertThat(OfficeSearchFormats.regionLabel("테헤란로시 강남구 1")).isEmpty();
   }
 
   @Test
@@ -81,6 +79,24 @@ class OfficeSearchFormatsTest {
     assertThat(OfficeSearchFormats.regionLabel("서울특별시 지하출구")).isEqualTo("서울특별시");
     assertThat(OfficeSearchFormats.regionLabel("서울특별시 입구 1")).isEqualTo("서울특별시");
     assertThat(OfficeSearchFormats.regionLabel("서울특별시 강남구 출입구 1")).isEqualTo("서울특별시 강남구");
+  }
+
+  @Test
+  void 시도가_생략된_주소는_시군구_토큰부터_지역으로_뽑는다() {
+    assertThat(OfficeSearchFormats.regionLabel("성남시 분당구 정자동 1")).isEqualTo("성남시 분당구");
+    assertThat(OfficeSearchFormats.regionLabel("강남구 테헤란로 1")).isEqualTo("강남구");
+    assertThat(OfficeSearchFormats.regionLabel("양평군 양평읍 1")).isEqualTo("양평군");
+    assertThat(OfficeSearchFormats.regionLabel("창원시 마산합포구 해안대로 1")).isEqualTo("창원시 마산합포구");
+    assertThat(OfficeSearchFormats.regionLabel("성남시 판교로 1")).isEqualTo("성남시");
+  }
+
+  @Test
+  void 시도가_생략되고_첫_토큰이_시군구가_아니거나_출입구_계열이면_지역이_없다() {
+    assertThat(OfficeSearchFormats.regionLabel("테헤란로 1")).isEmpty();
+    assertThat(OfficeSearchFormats.regionLabel("지하출입구 1")).isEmpty();
+    assertThat(OfficeSearchFormats.regionLabel("출입구 성남시")).isEmpty();
+    assertThat(OfficeSearchFormats.regionLabel("성남시장로 5")).isEmpty();
+    assertThat(OfficeSearchFormats.regionLabel("테헤란로테헤란구 1")).isEmpty();
   }
 
   @Test
