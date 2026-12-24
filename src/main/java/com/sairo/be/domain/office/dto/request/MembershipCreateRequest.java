@@ -12,7 +12,10 @@ public record MembershipCreateRequest(
             allowableValues = {"STAFF", "AGENT", "DEPUTY"},
             nullable = true)
         String role,
-    @Schema(description = "자격증 번호(선택, 확인된 값으로 취급하지 않는다)") String qualificationNumber,
+    @Schema(
+            description =
+                "자격증 번호(선택, 확인된 값으로 취급하지 않는다). 법적 고지 강제 설정이 켜진 동안에는 자격번호를 수집하지 않아 값이 와도 저장하지 않고 응답에도 싣지 않는다(거부하지는 않는다)")
+        String qualificationNumber,
     @Schema(description = "고용신고 확인(선택)") Boolean employmentReportConfirmed,
     @Schema(description = "교육 이수 확인(선택)") Boolean trainingConfirmed,
     @Schema(

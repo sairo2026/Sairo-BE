@@ -510,6 +510,12 @@ class LegalNoticeIntegrationTest extends LegalNoticeIntegrationTestBase {
             withConfirmation(AGENT_BODY, confirmationJson(LegalNoticeRoute.STAFF_REQUEST)),
             applicantCookie)
         .andExpect(status().isCreated());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT qualification_number FROM office_membership WHERE user_id = ?",
+                String.class,
+                applicant.getId()))
+        .isEqualTo("서울-2020-0001");
     assertThat(confirmationCount("STAFF_REQUEST")).isEqualTo(1);
     assertThat(
             jdbcTemplate.queryForObject(

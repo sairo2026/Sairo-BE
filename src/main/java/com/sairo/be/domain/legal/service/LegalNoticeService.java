@@ -51,6 +51,10 @@ public class LegalNoticeService {
     this.enforced = enforced;
   }
 
+  public boolean isEnforced() {
+    return enforced;
+  }
+
   public LegalNoticeCatalogResponse catalog(String clientIp) {
     rateLimiter.hit(LegalRateLimits.LEGAL_NOTICE_CATALOG_IP, clientIp);
     return new LegalNoticeCatalogResponse(

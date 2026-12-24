@@ -175,6 +175,12 @@ class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase 
             cookie)
         .andExpect(status().isCreated())
         .andExpect(jsonPath("$.status").value("PENDING"));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT qualification_number FROM office_membership WHERE user_id = ?",
+                String.class,
+                applicant.getId()))
+        .isNull();
     assertThat(confirmationCount("STAFF_REQUEST")).isEqualTo(1);
     assertThat(officeIdOfConfirmation()).isEqualTo(office.getId());
   }
@@ -207,6 +213,12 @@ class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase 
             cookie)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.invitationAcceptedAt").exists());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT qualification_number FROM office_membership WHERE id = ?",
+                String.class,
+                id))
+        .isNull();
     assertThat(confirmationCount("INVITE_ACCEPT")).isEqualTo(1);
     assertThat(officeIdOfConfirmation()).isEqualTo(office.getId());
   }

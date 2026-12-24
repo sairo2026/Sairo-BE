@@ -177,7 +177,8 @@ public class MembershipApplicationService {
         request.trainingConfirmed());
     repository.acceptInvitation(
         membershipId,
-        MembershipRules.storedNumber(request.role(), acceptedRole, request.qualificationNumber()),
+        MembershipRules.storedNumber(
+            request.role(), acceptedRole, collectedQualificationNumber(request)),
         request.employmentReportConfirmed(),
         request.trainingConfirmed(),
         now);
@@ -194,6 +195,10 @@ public class MembershipApplicationService {
         TimeRules.toDisplayOffset(updated.createdAt()),
         TimeRules.toDisplayOffset(updated.updatedAt()),
         updated.version());
+  }
+
+  private String collectedQualificationNumber(MembershipCreateRequest request) {
+    return legalNoticeService.isEnforced() ? null : request.qualificationNumber();
   }
 
   private MembershipResultResponse open(
@@ -223,7 +228,7 @@ public class MembershipApplicationService {
               role,
               OfficeRequestSource.REQUEST,
               null,
-              MembershipRules.normalizedNumber(role, request.qualificationNumber()),
+              MembershipRules.normalizedNumber(role, collectedQualificationNumber(request)),
               request.employmentReportConfirmed(),
               request.trainingConfirmed(),
               now);
