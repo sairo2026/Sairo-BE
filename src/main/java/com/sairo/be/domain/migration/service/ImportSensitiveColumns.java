@@ -30,12 +30,18 @@ public final class ImportSensitiveColumns {
           "(?:비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern STATUS_HEADER =
-      Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태)\\s*(?:\\(\\d{1,2}\\))?\\s*$");
+      Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태|확인일|변경일|일자|날짜|일시)\\s*(?:\\(\\d{1,2}\\))?\\s*$");
   private static final Pattern STATUS_VALUE =
-      Pattern.compile("^(?:[가-힣\\s]{1,8}|[yYnNoOxX01]|yes|no|ok|-)$", Pattern.CASE_INSENSITIVE);
+      Pattern.compile(
+          "^(?:[가-힣\\s]{1,8}|[yYnNoOxX01]|yes|no|ok|-|\\d{4}[-./]\\d{1,2}[-./]\\d{1,2})$",
+          Pattern.CASE_INSENSITIVE);
   private static final Pattern BUSINESS_NUMBER = Pattern.compile("\\d{3}-\\d{2}-\\d{5}");
   private static final Pattern WHOLE_NUMBER_VALUE = Pattern.compile("^[0-9,.\\s~～원]+$");
   private static final Pattern BIG_NUMBER = Pattern.compile("(?<![\\d,.])\\d{10,13}(?![\\d,.])");
+  private static final Pattern SECRET_CONTEXT_HEADER =
+      Pattern.compile("공동\\s*현관|현관|도어락|출입|비번|비밀|password", Pattern.CASE_INSENSITIVE);
+  private static final Pattern CODE_RUN = Pattern.compile("[0-9A-Za-z!@#$%^&*]{3,}");
+  private static final Pattern NON_AMOUNT_HEADER = Pattern.compile("계좌|카드|번호|비번|비밀|코드|id");
   private static final Pattern LONG_DIGIT_RUN = Pattern.compile("\\d{10,}");
   private static final Pattern PURE_GROUPS = Pattern.compile("^\\d[\\d.\\s-]*\\d$");
   private static final Pattern SEPARATOR = Pattern.compile("[.\\s]");
@@ -66,31 +72,48 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean looksSensitiveText(String field, String text) {
-    String cleaned = SensitiveDataDetector.withoutLabeledBusinessNumbers(text);
-    if (looksSensitive(field, cleaned) || SECRET_WORD.matcher(text).find()) {
+    if (SECRET_WORD.matcher(text).find()) {
       return true;
     }
-    for (String line : text.split("\\R")) {
+    String cleaned = SensitiveDataDetector.withoutLabeledBusinessNumbers(text);
+    for (String line : cleaned.split("\\R")) {
       int cut = line.indexOf(": ");
-      if (cut > 0) {
-        String label = line.substring(0, cut);
-        String value = line.substring(cut + 2);
-        if ((isSensitiveHeader(label) && !value.isBlank())
-            || statusHoldsValue(label, value)
-            || looksSensitive(label, value)) {
-          return true;
-        }
+      boolean sensitive =
+          cut > 0
+              ? labeledLineSensitive(line.substring(0, cut), line.substring(cut + 2))
+              : looksSensitive(field, line);
+      if (sensitive) {
+        return true;
       }
     }
     return false;
   }
 
+  private static boolean labeledLineSensitive(String label, String value) {
+    if (value.isBlank()) {
+      return false;
+    }
+    return isSensitiveHeader(label)
+        || statusHoldsValue(label, value)
+        || looksLikeIdentityNumber(value)
+        || looksSensitive(label, groupAmount(label, value));
+  }
+
   public static boolean statusHoldsValue(String column, String value) {
     return column != null
+            && value != null
+            && !value.isBlank()
+            && SENSITIVE_HEADER.matcher(column).find()
+            && STATUS_HEADER.matcher(column.strip()).find()
+            && !STATUS_VALUE.matcher(value.strip()).matches()
+        || secretContextHoldsCode(column, value);
+  }
+
+  private static boolean secretContextHoldsCode(String column, String value) {
+    return column != null
         && value != null
-        && !value.isBlank()
-        && SENSITIVE_HEADER.matcher(column).find()
-        && STATUS_HEADER.matcher(column.strip()).find()
+        && SECRET_CONTEXT_HEADER.matcher(column).find()
+        && CODE_RUN.matcher(value).find()
         && !STATUS_VALUE.matcher(value.strip()).matches();
   }
 
@@ -204,6 +227,9 @@ public final class ImportSensitiveColumns {
       return false;
     }
     String lower = column.toLowerCase(Locale.ROOT);
+    if (NON_AMOUNT_HEADER.matcher(lower).find()) {
+      return false;
+    }
     return AMOUNT_TOKENS.stream().anyMatch(lower::contains);
   }
 }
