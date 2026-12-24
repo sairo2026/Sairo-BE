@@ -24,6 +24,7 @@ import com.sairo.be.domain.auth.service.KakaoSignupService;
 import com.sairo.be.domain.auth.service.PhoneVerificationService;
 import com.sairo.be.domain.auth.service.ReconsentService;
 import com.sairo.be.domain.auth.service.RecoveryOptionsService;
+import com.sairo.be.domain.legal.service.LegalNoticeService;
 import com.sairo.be.global.port.OfficeDirectory;
 import com.sairo.be.global.security.MemberSessionManager;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -64,6 +65,7 @@ public class AuthSessionController {
   private final MemberSessionManager sessionManager;
   private final KakaoSignupService kakaoSignupService;
   private final OfficeDirectory officeDirectory;
+  private final LegalNoticeService legalNoticeService;
 
   public AuthSessionController(
       EmailLoginService emailLoginService,
@@ -75,7 +77,8 @@ public class AuthSessionController {
       ReconsentService reconsentService,
       MemberSessionManager sessionManager,
       KakaoSignupService kakaoSignupService,
-      OfficeDirectory officeDirectory) {
+      OfficeDirectory officeDirectory,
+      LegalNoticeService legalNoticeService) {
     this.emailLoginService = emailLoginService;
     this.emailSignupService = emailSignupService;
     this.emailVerificationService = emailVerificationService;
@@ -86,9 +89,12 @@ public class AuthSessionController {
     this.sessionManager = sessionManager;
     this.kakaoSignupService = kakaoSignupService;
     this.officeDirectory = officeDirectory;
+    this.legalNoticeService = legalNoticeService;
   }
 
-  @Operation(summary = "접근 상태 판정 조회", description = "접근 상태 8조건 판정 결과와 약관 재동의 필요 여부를 돌려준다.")
+  @Operation(
+      summary = "접근 상태 판정 조회",
+      description = "접근 상태 8조건 판정 결과와 약관 재동의 필요 여부, 기존 이용자 변경 고지 대상 여부(legalNoticePending)를 돌려준다.")
   @RequiresAccess(AccessPermission.AUTHENTICATED)
   @GetMapping("/context")
   public AuthContextResponse context(@AuthenticationPrincipal StaffPrincipal principal) {
@@ -101,7 +107,10 @@ public class AuthSessionController {
                 .map(OfficeDirectory.OfficeSummary::name)
                 .orElse(null);
     return AuthMapper.toAuthContext(
-        judgement, officeName, reconsentService.isReconsentRequired(principal.userId()));
+        judgement,
+        officeName,
+        reconsentService.isReconsentRequired(principal.userId()),
+        legalNoticeService.isRoleChangeNoticePending(principal.userId()));
   }
 
   @Operation(

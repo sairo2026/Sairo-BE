@@ -1,0 +1,267 @@
+package com.sairo.be.domain.legal.controller;
+
+import static com.sairo.be.support.AuthFlowSupport.jsonPost;
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.auth.entity.AppUser;
+import com.sairo.be.domain.legal.entity.LegalNoticeRoute;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.AuthFlowSupport.KakaoStart;
+import com.sairo.be.support.IntegrationTest;
+import jakarta.servlet.http.Cookie;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.web.servlet.MvcResult;
+
+@IntegrationTest
+@TestPropertySource(properties = "sairo.legal-notice.enforced=true")
+class LegalNoticeEnforcedIntegrationTest extends LegalNoticeIntegrationTestBase {
+
+  private static final String FIELD = "legalNoticeConfirmation";
+
+  private static String registrationBody() {
+    return "{\"entityType\":\"INDIVIDUAL\",\"registrationAuthority\":\"서울특별시 종로구\","
+        + "\"realEstateLicenseNumber\":\"L-1\",\"businessRegistrationNumber\":\"1111111111\","
+        + "\"requestedOfficeName\":\"사이로공인중개사\",\"requestedRepresentativeName\":\"홍대표\","
+        + "\"requestedRepresentativePhone\":\"02-123-4567\",\"requestedAddress\":\"서울 종로구 1\","
+        + "\"applicantRegistrationRelation\":\"REPRESENTATIVE\"}";
+  }
+
+  private long officeIdOfConfirmation() {
+    return jdbcTemplate.queryForObject(
+        "SELECT office_id FROM legal_notice_confirmation", Long.class);
+  }
+
+  @Test
+  void 이메일_가입은_확인이_없으면_거절하고_계정을_만들지_않으며_있으면_같은_트랜잭션에_기록한다() throws Exception {
+    long baseline = appUserRepository.count();
+    String emailTicket = flow.sendAndVerifyEmail("agent@example.com");
+    String phoneTicket = flow.sendAndVerifyPhone("010-1234-5678");
+    String plain = signupBody(emailTicket, phoneTicket, PASSWORD, "홍길동", requiredTerms());
+
+    assertFieldError(mockMvc.perform(jsonPost("/api/auth/signup/email", plain)), FIELD, "REQUIRED");
+    assertError(
+        mockMvc.perform(
+            jsonPost(
+                "/api/auth/signup/email",
+                withConfirmation(plain, staleConfirmationJson(LegalNoticeRoute.SIGNUP)))),
+        ErrorCode.LEGAL_NOTICE_STALE);
+    assertThat(appUserRepository.count()).isEqualTo(baseline);
+    assertThat(confirmationCount()).isZero();
+
+    mockMvc
+        .perform(
+            jsonPost(
+                "/api/auth/signup/email",
+                withConfirmation(plain, confirmationJson(LegalNoticeRoute.SIGNUP))))
+        .andExpect(status().isCreated());
+
+    assertThat(appUserRepository.count()).isEqualTo(baseline + 1);
+    assertThat(confirmationCount("SIGNUP")).isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT office_id IS NULL AND user_id = (SELECT id FROM app_user WHERE email ="
+                    + " 'agent@example.com') FROM legal_notice_confirmation",
+                Boolean.class))
+        .isTrue();
+  }
+
+  @Test
+  void 카카오_가입도_확인이_없으면_거절하고_있으면_기록한다() throws Exception {
+    KakaoStart start = flow.startKakao("/api/auth/kakao/start", null);
+    MvcResult login =
+        mockMvc
+            .perform(
+                get("/api/auth/kakao/callback")
+                    .cookie(start.cookie())
+                    .param("code", "6001001")
+                    .param("state", start.state()))
+            .andReturn();
+    Cookie session = AuthFlowSupport.sessionCookie(login);
+    String ticket = flow.sendAndVerifyPhone("010-1234-5678");
+    String plain =
+        "{\"displayName\":\"홍길동\",\"verifiedPhoneTicket\":\""
+            + ticket
+            + "\",\"agreedTerms\":"
+            + requiredTerms()
+            + "}";
+
+    assertFieldError(
+        mockMvc.perform(jsonPost("/api/auth/signup/kakao", plain, session)), FIELD, "REQUIRED");
+    assertThat(confirmationCount()).isZero();
+
+    mockMvc
+        .perform(
+            jsonPost(
+                "/api/auth/signup/kakao",
+                withConfirmation(plain, confirmationJson(LegalNoticeRoute.SIGNUP)),
+                session))
+        .andExpect(status().isCreated());
+    assertThat(confirmationCount("SIGNUP")).isEqualTo(1);
+  }
+
+  @Test
+  void 사무소_등록_신청은_확인이_없으면_거절하고_있으면_접수와_함께_기록한다() throws Exception {
+    AppUser applicant = plainUser();
+    Cookie cookie = cookieOf(applicant);
+
+    assertFieldError(
+        post("/api/office-registrations", registrationBody(), cookie), FIELD, "REQUIRED");
+    assertError(
+        post(
+            "/api/office-registrations",
+            withConfirmation(
+                registrationBody(), staleConfirmationJson(LegalNoticeRoute.OFFICE_REGISTER)),
+            cookie),
+        ErrorCode.LEGAL_NOTICE_STALE);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM office_registration WHERE applicant_user_id = ?",
+                Long.class,
+                applicant.getId()))
+        .isZero();
+    assertThat(confirmationCount()).isZero();
+
+    post(
+            "/api/office-registrations",
+            withConfirmation(
+                registrationBody(), confirmationJson(LegalNoticeRoute.OFFICE_REGISTER)),
+            cookie)
+        .andExpect(status().isCreated());
+    assertThat(confirmationCount("OFFICE_REGISTER")).isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT office_id IS NULL AND user_id = ? FROM legal_notice_confirmation",
+                Boolean.class,
+                applicant.getId()))
+        .isTrue();
+  }
+
+  @Test
+  void 참여_요청은_확인이_없으면_거절하고_있으면_사무소와_묶어_기록한다() throws Exception {
+    AppUser applicant = plainUser();
+    Cookie cookie = cookieOf(applicant);
+    String url = "/api/offices/" + office.getId() + "/memberships";
+
+    assertFieldError(post(url, AGENT_BODY, cookie), FIELD, "REQUIRED");
+    assertError(
+        post(
+            url,
+            withConfirmation(AGENT_BODY, staleConfirmationJson(LegalNoticeRoute.STAFF_REQUEST)),
+            cookie),
+        ErrorCode.LEGAL_NOTICE_STALE);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM office_membership WHERE user_id = ?",
+                Long.class,
+                applicant.getId()))
+        .isZero();
+
+    post(
+            url,
+            withConfirmation(AGENT_BODY, confirmationJson(LegalNoticeRoute.STAFF_REQUEST)),
+            cookie)
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.status").value("PENDING"));
+    assertThat(confirmationCount("STAFF_REQUEST")).isEqualTo(1);
+    assertThat(officeIdOfConfirmation()).isEqualTo(office.getId());
+  }
+
+  @Test
+  void 초대_수락은_확인이_없으면_거절하고_있으면_수락과_함께_기록한다() throws Exception {
+    AppUser invitee = plainUser();
+    Cookie cookie = cookieOf(invitee);
+    long id = invitation(invitee);
+    String url = "/api/memberships/" + id + "/accept-invitation";
+
+    assertFieldError(post(url, AGENT_BODY, cookie), FIELD, "REQUIRED");
+    assertError(
+        post(
+            url,
+            withConfirmation(AGENT_BODY, staleConfirmationJson(LegalNoticeRoute.INVITE_ACCEPT)),
+            cookie),
+        ErrorCode.LEGAL_NOTICE_STALE);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT invitation_accepted_at IS NULL FROM office_membership WHERE id = ?",
+                Boolean.class,
+                id))
+        .isTrue();
+    assertThat(confirmationCount()).isZero();
+
+    post(
+            url,
+            withConfirmation(AGENT_BODY, confirmationJson(LegalNoticeRoute.INVITE_ACCEPT)),
+            cookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.invitationAcceptedAt").exists());
+    assertThat(confirmationCount("INVITE_ACCEPT")).isEqualTo(1);
+    assertThat(officeIdOfConfirmation()).isEqualTo(office.getId());
+  }
+
+  @Test
+  void 직원_승인은_대표가_그_사무소에서_처음_승인할_때만_확인을_요구하고_거절하면_아무것도_바꾸지_않는다() throws Exception {
+    long first = pendingRequest(plainUser(), "AGENT");
+    String firstUrl = "/api/memberships/" + first + "/approve";
+    long approvedBefore =
+        jdbcTemplate.queryForObject(
+            "SELECT count(*) FROM office_membership_status_history WHERE to_status = 'APPROVED'",
+            Long.class);
+
+    assertFieldError(post(firstUrl, "", ownerCookie), FIELD, "REQUIRED");
+    assertFieldError(
+        post(firstUrl, "{\"legalStatus\":\"ASSISTANT\"}", ownerCookie), FIELD, "REQUIRED");
+    assertError(
+        post(
+            firstUrl,
+            "{\"legalNoticeConfirmation\":"
+                + staleConfirmationJson(LegalNoticeRoute.STAFF_APPROVE)
+                + "}",
+            ownerCookie),
+        ErrorCode.LEGAL_NOTICE_STALE);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_membership WHERE id = ?", String.class, first))
+        .isEqualTo("PENDING");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM office_membership_status_history WHERE to_status ="
+                    + " 'APPROVED'",
+                Long.class))
+        .isEqualTo(approvedBefore);
+    assertThat(confirmationCount()).isZero();
+
+    post(
+            firstUrl,
+            "{\"legalNoticeConfirmation\":"
+                + confirmationJson(LegalNoticeRoute.STAFF_APPROVE)
+                + "}",
+            ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPROVED"));
+    assertThat(confirmationCount("STAFF_APPROVE")).isEqualTo(1);
+    assertThat(officeIdOfConfirmation()).isEqualTo(office.getId());
+
+    long second = pendingRequest(plainUser(), "AGENT");
+    post("/api/memberships/" + second + "/approve", "", ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPROVED"));
+    assertThat(confirmationCount("STAFF_APPROVE")).isEqualTo(1);
+  }
+
+  @Test
+  void 단독_확인_기록은_강제_설정과_상관없이_그대로_동작한다() throws Exception {
+    post(
+            "/api/legal-notices/confirmations",
+            standaloneJson(LegalNoticeRoute.EXISTING_USER_NOTICE, null),
+            cookieOf(plainUser()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.confirmationKind").value("INITIAL"));
+  }
+}

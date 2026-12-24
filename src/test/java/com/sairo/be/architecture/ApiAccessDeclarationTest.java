@@ -41,6 +41,7 @@ class ApiAccessDeclarationTest {
           "/api/enterprise-leads",
           "/api/grant-auth/",
           "/api/policy-documents",
+          "/api/legal-notices/catalog",
           "/api/terms");
 
   private record Handler(String method, String path, AccessPermission permission, boolean role) {

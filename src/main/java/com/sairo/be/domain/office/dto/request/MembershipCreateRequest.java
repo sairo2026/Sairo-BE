@@ -1,6 +1,8 @@
 package com.sairo.be.domain.office.dto.request;
 
+import com.sairo.be.domain.legal.dto.request.LegalNoticeConfirmationInput;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
 
 @Schema(description = "참여 요청과 초대 수락, 재신청 입력. 일반 직원은 본문이 비어 있어도 된다")
 public record MembershipCreateRequest(
@@ -12,4 +14,9 @@ public record MembershipCreateRequest(
         String role,
     @Schema(description = "자격증 번호(선택, 확인된 값으로 취급하지 않는다)") String qualificationNumber,
     @Schema(description = "고용신고 확인(선택)") Boolean employmentReportConfirmed,
-    @Schema(description = "교육 이수 확인(선택)") Boolean trainingConfirmed) {}
+    @Schema(description = "교육 이수 확인(선택)") Boolean trainingConfirmed,
+    @Schema(
+            description =
+                "법적 고지 확인. 참여 요청과 재신청은 경로 STAFF_REQUEST, 초대 수락은 경로 INVITE_ACCEPT의 값을 카탈로그 그대로 보낸다. 생략하면 강제 설정이 꺼진 동안에는 기존처럼 처리하고 켜진 뒤에는 거부한다",
+            nullable = true)
+        @Valid LegalNoticeConfirmationInput legalNoticeConfirmation) {}

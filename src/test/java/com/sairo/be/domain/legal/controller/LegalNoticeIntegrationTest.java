@@ -1,0 +1,389 @@
+package com.sairo.be.domain.legal.controller;
+
+import static com.sairo.be.support.AuthFlowSupport.jsonPost;
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.containsString;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.auth.entity.AppUser;
+import com.sairo.be.domain.legal.entity.LegalNoticeRoute;
+import com.sairo.be.domain.legal.service.LegalNoticeCatalog;
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.AppUserBuilder;
+import jakarta.servlet.http.Cookie;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataAccessException;
+
+@IntegrationTest
+class LegalNoticeIntegrationTest extends LegalNoticeIntegrationTestBase {
+
+  private static final String CONFIRM_URL = "/api/legal-notices/confirmations";
+
+  @Test
+  void 카탈로그는_로그인_없이_조회되고_현행_문구와_해시를_돌려준다() throws Exception {
+    mockMvc
+        .perform(get("/api/legal-notices/catalog"))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", containsString("max-age=300")))
+        .andExpect(jsonPath("$.items.length()").value(6))
+        .andExpect(jsonPath("$.items[?(@.routeCode == 'CUSTOMER_NOTICE')]").isEmpty())
+        .andExpect(
+            jsonPath("$.items[?(@.routeCode == 'STAFF_APPROVE')].itemCode")
+                .value("LN_APPROVE_RESPONSIBILITY"))
+        .andExpect(jsonPath("$.items[?(@.routeCode == 'SIGNUP')].version").value("2026-12-24.v1"))
+        .andExpect(
+            jsonPath("$.items[?(@.routeCode == 'SIGNUP')].contentHash")
+                .value(LegalNoticeCatalog.of(LegalNoticeRoute.SIGNUP).contentHash()))
+        .andExpect(
+            jsonPath("$.items[?(@.routeCode == 'EXISTING_USER_NOTICE')].confirmationMethod")
+                .value("BUTTON"))
+        .andExpect(
+            jsonPath("$.items[?(@.routeCode == 'STAFF_REQUEST')].confirmationMethod")
+                .value("CHECKBOX"));
+  }
+
+  @Test
+  void 확인을_기록하면_계정_경로_버전과_해시만_남기고_다시_보내면_기존_기록을_돌려준다() throws Exception {
+    AppUser user = plainUser();
+    Cookie cookie = cookieOf(user);
+
+    post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.SIGNUP, null), cookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.routeCode").value("SIGNUP"))
+        .andExpect(jsonPath("$.itemCode").value("LN_SIGNUP_ROLE_SCOPE"))
+        .andExpect(jsonPath("$.version").value("2026-12-24.v1"))
+        .andExpect(jsonPath("$.confirmationKind").value("INITIAL"))
+        .andExpect(jsonPath("$.alreadyConfirmed").value(false))
+        .andExpect(jsonPath("$.officeId").doesNotExist());
+    post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.SIGNUP, null), cookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.confirmationKind").value("INITIAL"))
+        .andExpect(jsonPath("$.alreadyConfirmed").value(true));
+
+    assertThat(confirmationCount()).isEqualTo(1);
+    Map<String, Object> row = jdbcTemplate.queryForMap("SELECT * FROM legal_notice_confirmation");
+    assertThat(row.get("user_id")).isEqualTo(user.getId());
+    assertThat(row.get("office_id")).isNull();
+    assertThat(row.get("content_sha256"))
+        .isEqualTo(LegalNoticeCatalog.of(LegalNoticeRoute.SIGNUP).contentHash());
+    assertThat(row.get("confirmed_at")).isNotNull();
+  }
+
+  @Test
+  void 문구_버전이_바뀐_뒤의_확인은_다시_확인으로_쌓인다() throws Exception {
+    AppUser user = plainUser();
+    Cookie cookie = cookieOf(user);
+    jdbcTemplate.update(
+        "INSERT INTO legal_notice_confirmation (route_code, item_code, notice_version,"
+            + " content_sha256, user_id, confirmation_kind) VALUES ('SIGNUP',"
+            + " 'LN_SIGNUP_ROLE_SCOPE', '2026-01-01.v0', ?, ?, 'INITIAL')",
+        "a".repeat(64),
+        user.getId());
+
+    mockMvc
+        .perform(get("/api/legal-notices/status").cookie(cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.routes[?(@.routeCode == 'SIGNUP')].confirmedCurrent").value(false))
+        .andExpect(
+            jsonPath("$.routes[?(@.routeCode == 'SIGNUP')].reconfirmationRequired").value(true))
+        .andExpect(
+            jsonPath("$.routes[?(@.routeCode == 'SIGNUP')].confirmedVersion")
+                .value("2026-01-01.v0"));
+
+    post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.SIGNUP, null), cookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.confirmationKind").value("RECONFIRM"))
+        .andExpect(jsonPath("$.alreadyConfirmed").value(false));
+
+    assertThat(confirmationCount("SIGNUP")).isEqualTo(2);
+    mockMvc
+        .perform(get("/api/legal-notices/status").cookie(cookie))
+        .andExpect(jsonPath("$.routes[?(@.routeCode == 'SIGNUP')].confirmedCurrent").value(true))
+        .andExpect(
+            jsonPath("$.routes[?(@.routeCode == 'SIGNUP')].reconfirmationRequired").value(false));
+  }
+
+  @Test
+  void 해시나_버전이_현행과_다르면_409이고_항목_코드가_경로와_다르면_400이며_기록하지_않는다() throws Exception {
+    Cookie cookie = cookieOf(plainUser());
+    String good = standaloneJson(LegalNoticeRoute.SIGNUP, null);
+    String hash = LegalNoticeCatalog.of(LegalNoticeRoute.SIGNUP).contentHash();
+
+    assertError(
+        post(CONFIRM_URL, good.replace(hash, "0".repeat(64)), cookie),
+        ErrorCode.LEGAL_NOTICE_STALE);
+    assertError(
+        post(CONFIRM_URL, good.replace(hash, hash.toUpperCase()), cookie),
+        ErrorCode.LEGAL_NOTICE_STALE);
+    assertError(
+        post(CONFIRM_URL, good.replace("2026-12-24.v1", "2026-01-01.v0"), cookie),
+        ErrorCode.LEGAL_NOTICE_STALE);
+    assertFieldError(
+        post(CONFIRM_URL, good.replace("LN_SIGNUP_ROLE_SCOPE", "LN_OFFICE_OWNER_DUTY"), cookie),
+        "itemCode",
+        "INVALID_VALUE");
+    assertFieldError(
+        post(CONFIRM_URL, good.replace("\"SIGNUP\"", "\"CUSTOMER_NOTICE\""), cookie),
+        "routeCode",
+        "INVALID_VALUE");
+    assertError(post(CONFIRM_URL, good, null), ErrorCode.UNAUTHENTICATED);
+
+    assertThat(confirmationCount()).isZero();
+  }
+
+  @Test
+  void 사무소를_받지_않는_경로에_사무소를_보내면_400이고_승인_확인은_사무소가_필수다() throws Exception {
+    Cookie cookie = cookieOf(plainUser());
+
+    assertFieldError(
+        post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.SIGNUP, office.getId()), cookie),
+        "officeId",
+        "NOT_ALLOWED");
+    assertFieldError(
+        post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.STAFF_APPROVE, null), ownerCookie),
+        "officeId",
+        "REQUIRED");
+    assertThat(confirmationCount()).isZero();
+  }
+
+  @Test
+  void 남의_사무소_번호로는_기록할_수_없고_404다() throws Exception {
+    AppUser stranger = plainUser();
+    Cookie strangerCookie = cookieOf(stranger);
+    var otherOwner = testData().approvedStaff(OfficeMembershipRole.OWNER);
+
+    assertError(
+        post(
+            CONFIRM_URL,
+            standaloneJson(LegalNoticeRoute.STAFF_APPROVE, office.getId()),
+            strangerCookie),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        post(
+            CONFIRM_URL,
+            standaloneJson(LegalNoticeRoute.STAFF_APPROVE, otherOwner.office().getId()),
+            ownerCookie),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        post(
+            CONFIRM_URL,
+            standaloneJson(LegalNoticeRoute.STAFF_REQUEST, office.getId()),
+            strangerCookie),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        post(
+            CONFIRM_URL,
+            standaloneJson(LegalNoticeRoute.INVITE_ACCEPT, office.getId()),
+            strangerCookie),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    mockMvc
+        .perform(get("/api/legal-notices/status?officeId=" + office.getId()).cookie(strangerCookie))
+        .andExpect(status().isNotFound());
+    assertThat(confirmationCount()).isZero();
+
+    pendingRequest(stranger, "AGENT");
+    post(
+            CONFIRM_URL,
+            standaloneJson(LegalNoticeRoute.STAFF_REQUEST, office.getId()),
+            strangerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.officeId").value(office.getId()));
+    assertError(
+        post(
+            CONFIRM_URL,
+            standaloneJson(LegalNoticeRoute.INVITE_ACCEPT, office.getId()),
+            strangerCookie),
+        ErrorCode.RESOURCE_NOT_FOUND);
+  }
+
+  @Test
+  void 직원_승인_확인은_승인된_대표만_기록하고_사무소마다_따로_쌓인다() throws Exception {
+    post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.STAFF_APPROVE, office.getId()), ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.officeId").value(office.getId()))
+        .andExpect(jsonPath("$.alreadyConfirmed").value(false));
+    post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.STAFF_APPROVE, office.getId()), ownerCookie)
+        .andExpect(jsonPath("$.alreadyConfirmed").value(true));
+    assertThat(confirmationCount("STAFF_APPROVE")).isEqualTo(1);
+
+    mockMvc
+        .perform(get("/api/legal-notices/status?officeId=" + office.getId()).cookie(ownerCookie))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.routes[?(@.routeCode == 'STAFF_APPROVE')].confirmedCurrent").value(true));
+  }
+
+  @Test
+  void 기존_이용자_고지는_계정당_한_번만_대상이고_확인하면_상태와_접근_판정에서_꺼진다() throws Exception {
+    AppUser user = plainUser();
+    Cookie cookie = cookieOf(user);
+
+    mockMvc
+        .perform(get("/api/legal-notices/status").cookie(cookie))
+        .andExpect(jsonPath("$.legalNoticePending").value(true));
+    mockMvc
+        .perform(get("/api/auth/context").cookie(cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.legalNoticePending").value(true));
+
+    post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.EXISTING_USER_NOTICE, null), cookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.alreadyConfirmed").value(false));
+
+    mockMvc
+        .perform(get("/api/legal-notices/status").cookie(cookie))
+        .andExpect(jsonPath("$.legalNoticePending").value(false));
+    mockMvc
+        .perform(get("/api/auth/context").cookie(cookie))
+        .andExpect(jsonPath("$.legalNoticePending").value(false));
+    post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.EXISTING_USER_NOTICE, null), cookie)
+        .andExpect(jsonPath("$.alreadyConfirmed").value(true));
+    assertThat(confirmationCount("EXISTING_USER_NOTICE")).isEqualTo(1);
+  }
+
+  @Test
+  void 가입_확인_기록이_있는_계정과_전화가_없는_계정은_변경_고지_대상이_아니다() throws Exception {
+    AppUser signedUp = plainUser();
+    jdbcTemplate.update(
+        "INSERT INTO legal_notice_confirmation (route_code, item_code, notice_version,"
+            + " content_sha256, user_id, confirmation_kind) VALUES ('SIGNUP',"
+            + " 'LN_SIGNUP_ROLE_SCOPE', '2026-12-24.v1', ?, ?, 'INITIAL')",
+        "b".repeat(64),
+        signedUp.getId());
+    mockMvc
+        .perform(get("/api/legal-notices/status").cookie(cookieOf(signedUp)))
+        .andExpect(jsonPath("$.legalNoticePending").value(false));
+
+    AppUser kakaoOnly = appUserRepository.saveAndFlush(AppUserBuilder.anAppUser().build());
+    mockMvc
+        .perform(get("/api/legal-notices/status").cookie(cookieOf(kakaoOnly)))
+        .andExpect(jsonPath("$.legalNoticePending").value(false));
+  }
+
+  @Test
+  void 확인_기록은_수정도_삭제도_되지_않는다() throws Exception {
+    post(CONFIRM_URL, standaloneJson(LegalNoticeRoute.SIGNUP, null), cookieOf(plainUser()))
+        .andExpect(status().isOk());
+
+    assertThatThrownBy(
+            () ->
+                jdbcTemplate.update(
+                    "UPDATE legal_notice_confirmation SET notice_version = '2026-01-01.v0'"))
+        .isInstanceOf(DataAccessException.class)
+        .hasMessageContaining("append-only");
+    assertThatThrownBy(() -> jdbcTemplate.update("DELETE FROM legal_notice_confirmation"))
+        .isInstanceOf(DataAccessException.class)
+        .hasMessageContaining("append-only");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT notice_version FROM legal_notice_confirmation", String.class))
+        .isEqualTo("2026-12-24.v1");
+  }
+
+  @Test
+  void 같은_계정_경로_버전_사무소는_표_제약으로도_한_번만_들어가고_경로와_항목이_어긋나면_막힌다() throws Exception {
+    AppUser user = plainUser();
+    String sql =
+        "INSERT INTO legal_notice_confirmation (route_code, item_code, notice_version,"
+            + " content_sha256, user_id, office_id, confirmation_kind) VALUES"
+            + " ('STAFF_REQUEST', 'LN_STAFF_ACCOUNT_SCOPE', '2026-12-24.v1', ?, ?, ?, 'INITIAL')";
+    jdbcTemplate.update(sql, "c".repeat(64), user.getId(), office.getId());
+
+    assertThatThrownBy(() -> jdbcTemplate.update(sql, "c".repeat(64), user.getId(), office.getId()))
+        .isInstanceOf(DataAccessException.class);
+    assertThatThrownBy(
+            () ->
+                jdbcTemplate.update(
+                    "INSERT INTO legal_notice_confirmation (route_code, item_code, notice_version,"
+                        + " content_sha256, user_id, confirmation_kind) VALUES ('SIGNUP',"
+                        + " 'LN_STAFF_ACCOUNT_SCOPE', '2026-12-24.v1', ?, ?, 'INITIAL')",
+                    "c".repeat(64),
+                    user.getId()))
+        .isInstanceOf(DataAccessException.class);
+  }
+
+  @Test
+  void 강제_설정이_꺼져_있으면_확인_필드가_없는_요청은_기존처럼_처리하고_기록하지_않는다() throws Exception {
+    long id = pendingRequest(plainUser(), "AGENT");
+
+    post("/api/memberships/" + id + "/approve", "", ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPROVED"));
+    post("/api/offices/" + office.getId() + "/memberships", AGENT_BODY, cookieOf(plainUser()))
+        .andExpect(status().isCreated());
+
+    assertThat(confirmationCount()).isZero();
+  }
+
+  @Test
+  void 강제_설정이_꺼져_있어도_필드를_보내면_검증하고_맞으면_같은_트랜잭션에서_기록한다() throws Exception {
+    AppUser applicant = plainUser();
+    Cookie applicantCookie = cookieOf(applicant);
+    String url = "/api/offices/" + office.getId() + "/memberships";
+    String stale =
+        withConfirmation(AGENT_BODY, staleConfirmationJson(LegalNoticeRoute.STAFF_REQUEST));
+
+    assertError(post(url, stale, applicantCookie), ErrorCode.LEGAL_NOTICE_STALE);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM office_membership WHERE user_id = ?",
+                Long.class,
+                applicant.getId()))
+        .isZero();
+    assertThat(confirmationCount()).isZero();
+
+    post(
+            url,
+            withConfirmation(AGENT_BODY, confirmationJson(LegalNoticeRoute.STAFF_REQUEST)),
+            applicantCookie)
+        .andExpect(status().isCreated());
+    assertThat(confirmationCount("STAFF_REQUEST")).isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT office_id FROM legal_notice_confirmation", Long.class))
+        .isEqualTo(office.getId());
+  }
+
+  @Test
+  void 직원_승인_본문의_확인은_기존_법적_신분_입력과_함께_쓸_수_있다() throws Exception {
+    long id = pendingRequest(plainUser(), "AGENT");
+    String body =
+        "{\"legalStatus\":\"ASSISTANT\",\"legalNoticeConfirmation\":"
+            + confirmationJson(LegalNoticeRoute.STAFF_APPROVE)
+            + "}";
+
+    post("/api/memberships/" + id + "/approve", body, ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("APPROVED"));
+    assertThat(confirmationCount("STAFF_APPROVE")).isEqualTo(1);
+  }
+
+  @Test
+  void 가입_요청_본문에_확인_필드를_보내면_가입과_함께_기록한다() throws Exception {
+    String emailTicket = flow.sendAndVerifyEmail("signup@example.com");
+    String phoneTicket = flow.sendAndVerifyPhone("010-1234-5678");
+    String body =
+        withConfirmation(
+            signupBody(emailTicket, phoneTicket, PASSWORD, "홍길동", requiredTerms()),
+            confirmationJson(LegalNoticeRoute.SIGNUP));
+
+    mockMvc.perform(jsonPost("/api/auth/signup/email", body)).andExpect(status().isCreated());
+
+    assertThat(confirmationCount("SIGNUP")).isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT user_id = (SELECT id FROM app_user WHERE email = 'signup@example.com')"
+                    + " FROM legal_notice_confirmation",
+                Boolean.class))
+        .isTrue();
+  }
+}

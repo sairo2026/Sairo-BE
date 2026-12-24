@@ -1,5 +1,8 @@
 package com.sairo.be.domain.office.service;
 
+import com.sairo.be.domain.legal.dto.request.LegalNoticeConfirmationInput;
+import com.sairo.be.domain.legal.service.LegalNoticeCatalog.LegalNotice;
+import com.sairo.be.domain.legal.service.LegalNoticeService;
 import com.sairo.be.domain.office.dto.request.MembershipInviteRequest;
 import com.sairo.be.domain.office.dto.response.MembershipDetailResponse;
 import com.sairo.be.domain.office.dto.response.MembershipInvitationResponse;
@@ -47,6 +50,7 @@ public class MembershipDecisionService {
   private final MemberSessionRefreshService sessionRefreshService;
   private final JdbcClient jdbcClient;
   private final AdvisoryLock advisoryLock;
+  private final LegalNoticeService legalNoticeService;
   private final MailSender mailSender;
   private final NotificationPublisher notificationPublisher;
   private final ContractAssignments contractAssignments;
@@ -62,6 +66,7 @@ public class MembershipDecisionService {
       MemberSessionRefreshService sessionRefreshService,
       JdbcClient jdbcClient,
       AdvisoryLock advisoryLock,
+      LegalNoticeService legalNoticeService,
       MailSender mailSender,
       NotificationPublisher notificationPublisher,
       Clock clock,
@@ -75,6 +80,7 @@ public class MembershipDecisionService {
     this.sessionRefreshService = sessionRefreshService;
     this.jdbcClient = jdbcClient;
     this.advisoryLock = advisoryLock;
+    this.legalNoticeService = legalNoticeService;
     this.mailSender = mailSender;
     this.notificationPublisher = notificationPublisher;
     this.clock = clock;
@@ -92,6 +98,15 @@ public class MembershipDecisionService {
   @Transactional(noRollbackFor = BusinessException.class)
   public MembershipResultResponse approve(
       StaffPrincipal owner, Long membershipId, String legalStatus) {
+    return approve(owner, membershipId, legalStatus, null);
+  }
+
+  @Transactional(noRollbackFor = BusinessException.class)
+  public MembershipResultResponse approve(
+      StaffPrincipal owner,
+      Long membershipId,
+      String legalStatus,
+      LegalNoticeConfirmationInput legalNoticeConfirmation) {
     if (legalStatus != null && !"ASSISTANT".equals(legalStatus)) {
       throw MembershipRules.invalid(
           "legalStatus", FieldErrorCode.NOT_ALLOWED, "legalStatus는 ASSISTANT만 쓸 수 있습니다.");
@@ -101,6 +116,9 @@ public class MembershipDecisionService {
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
     requireDecidable(row, now);
+    LegalNotice legalNotice =
+        legalNoticeService.requireFirstApprovalMatch(
+            owner.userId(), owner.officeId(), legalNoticeConfirmation);
     if (declaredAssistant && row.role() == OfficeMembershipRole.AGENT) {
       repository.changeRole(membershipId, OfficeMembershipRole.DEPUTY, now);
       row = lockInOffice(owner, membershipId);
@@ -125,6 +143,7 @@ public class MembershipDecisionService {
         owner.membershipId(),
         null,
         now);
+    legalNoticeService.record(owner.userId(), legalNotice, owner.officeId());
     sessionRefreshService.refreshAfterCommit(row.userId());
     return MembershipMapper.toResult(repository.find(membershipId).orElseThrow());
   }
