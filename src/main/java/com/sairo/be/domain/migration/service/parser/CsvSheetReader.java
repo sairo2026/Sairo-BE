@@ -33,12 +33,22 @@ final class CsvSheetReader {
       for (CSVRecord record : parser) {
         List<String> cells = new ArrayList<>(record.size());
         for (String value : record) {
-          cells.add(value);
+          cells.add(withoutFormulaGuard(value));
         }
         accumulator.addRow((int) record.getRecordNumber(), cells);
       }
     }
     collector.finish(accumulator);
+  }
+
+  private static String withoutFormulaGuard(String value) {
+    if (value != null && value.length() > 1 && value.charAt(0) == '\'') {
+      char second = value.charAt(1);
+      if (second == '=' || second == '+' || second == '-' || second == '@') {
+        return value.substring(1);
+      }
+    }
+    return value;
   }
 
   private static String decode(byte[] content) throws CharacterCodingException {
