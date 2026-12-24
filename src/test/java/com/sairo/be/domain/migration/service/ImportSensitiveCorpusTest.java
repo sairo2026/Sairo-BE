@@ -93,6 +93,8 @@ class ImportSensitiveCorpusTest {
           new Case("분양가", "1200000000", false),
           new Case("Door Code", "20251224", true),
           new Case("자동문 코드", "2580", true),
+          new Case("매물 메모", "도어락 교체 20261225", false),
+          new Case("매물 메모", "도어락 비번 20261225", true),
           new Case("비고", "도어락 배터리 CR 2032 교체", false),
           new Case("기본주소", "서울시 강남구 테헤란로 1 Gate Code: 2580", true),
           new Case("도어락 비밀번호 전달 방식", "A12B", true),
