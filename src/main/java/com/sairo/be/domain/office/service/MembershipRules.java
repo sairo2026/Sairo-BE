@@ -132,6 +132,14 @@ final class MembershipRules {
     }
   }
 
+  static String storedNumber(
+      String requestedRole, OfficeMembershipRole role, String qualificationNumber) {
+    if (isGenericStaff(requestedRole)) {
+      return hasQualificationNumber(qualificationNumber) ? qualificationNumber.strip() : null;
+    }
+    return normalizedNumber(role, qualificationNumber);
+  }
+
   static String normalizedNumber(OfficeMembershipRole role, String qualificationNumber) {
     return role == OfficeMembershipRole.AGENT && hasQualificationNumber(qualificationNumber)
         ? qualificationNumber.strip()

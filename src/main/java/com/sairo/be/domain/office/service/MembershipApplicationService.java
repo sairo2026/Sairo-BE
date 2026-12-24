@@ -163,7 +163,7 @@ public class MembershipApplicationService {
         request.trainingConfirmed());
     repository.acceptInvitation(
         membershipId,
-        MembershipRules.normalizedNumber(acceptedRole, request.qualificationNumber()),
+        MembershipRules.storedNumber(request.role(), acceptedRole, request.qualificationNumber()),
         request.employmentReportConfirmed(),
         request.trainingConfirmed(),
         now);

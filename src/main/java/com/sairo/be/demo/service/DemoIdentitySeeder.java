@@ -211,7 +211,7 @@ public class DemoIdentitySeeder {
             member.qualification(),
             joinedAt.minus(Duration.ofHours(4)),
             joinedAt);
-    if (!owner) {
+    if (!owner && member.qualification() != null) {
       repository.insertRoster(
           officeId,
           membershipId,
