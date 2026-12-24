@@ -120,10 +120,7 @@ public class ImportPreservationService {
         nonEmpty++;
         if ("EXCLUDED".equals(disposition)
             || "NOT_PRESERVED".equals(disposition)
-            || !succeeded.get(row.rowNumber())) {
-          continue;
-        }
-        if ("EXTRA_INFO".equals(disposition) && !verified.get(row.rowNumber())) {
+            || !verified.get(row.rowNumber())) {
           continue;
         }
         Map<String, String> rowCorrections = corrections.getOrDefault(row.rowNumber(), Map.of());

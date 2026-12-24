@@ -10,7 +10,7 @@ public final class ImportSensitiveColumns {
 
   private static final Pattern SENSITIVE_HEADER =
       Pattern.compile(
-          "주민등록|주민\\s*번호|외국인등록|외국인번호|여권|카드\\s*번호|cvc|cvv|비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|입금\\s*계좌|환불\\s*계좌|출금\\s*계좌|가상\\s*계좌|account\\s*(?:no|number)|resident|ssn",
+          "주민등록|주민\\s*번호|외국인등록|외국인번호|여권\\s*(?:번호|no)|여권\\s*$|passport\\s*(?:no|number|num)|passport\\s*$|카드\\s*번호|cvc|cvv|비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|입금\\s*계좌|환불\\s*계좌|출금\\s*계좌|가상\\s*계좌|account\\s*(?:no|number)|resident|ssn",
           Pattern.CASE_INSENSITIVE);
 
   private static final List<String> AMOUNT_TOKENS =
@@ -29,6 +29,12 @@ public final class ImportSensitiveColumns {
       Pattern.compile(
           "(?:비밀번호|비번|(?:도어락|현관|출입|공동현관|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
           Pattern.CASE_INSENSITIVE);
+  private static final Pattern DOOR_CODE =
+      Pattern.compile(
+          "(?:공동\\s*현관|현관|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*[은는이가]?\\s*[:=：]?\\s*[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)");
+  private static final Pattern ACCOUNT_HEADER =
+      Pattern.compile("계좌|account", Pattern.CASE_INSENSITIVE);
+  private static final Pattern ACCOUNT_DIGITS = Pattern.compile("^\\d[\\d\\-\\s]{8,}\\d$");
   private static final Pattern STATUS_HEADER =
       Pattern.compile("(?:여부|유무|확인|변경|가능|필요|완료|상태|확인일|변경일|일자|날짜|일시)\\s*$");
   private static final Pattern STATUS_VALUE =
@@ -49,7 +55,8 @@ public final class ImportSensitiveColumns {
   private static final Pattern TRAILING_NOTE = Pattern.compile("\\s*[(（][^)）]*[)）]\\s*$");
   private static final Pattern NOT_CODE_HEADER = Pattern.compile("(?:위치|장소|설치|설명|안내|방법)\\s*$");
   private static final Pattern POSITION_CODE =
-      Pattern.compile("(?<![0-9A-Za-z\\-./:])[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)");
+      Pattern.compile(
+          "(?<![0-9A-Za-z\\-./:])[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)|\\((?=[^)]*\\d)[0-9A-Za-z*#]{3,10}\\)");
   private static final Pattern CARD_DIGITS = Pattern.compile("^\\d{13,19}$");
   private static final Pattern LONG_DIGIT_RUN = Pattern.compile("\\d{10,}");
   private static final Pattern PURE_GROUPS = Pattern.compile("^\\d[\\d.\\s-]*\\d$");
@@ -81,7 +88,7 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean looksSensitiveText(String field, String text) {
-    if (SECRET_WORD.matcher(text).find()) {
+    if (SECRET_WORD.matcher(text).find() || DOOR_CODE.matcher(text).find()) {
       return true;
     }
     String cleaned = SensitiveDataDetector.withoutLabeledBusinessNumbers(text);
@@ -131,6 +138,7 @@ public final class ImportSensitiveColumns {
 
   public static boolean headerHoldsCode(String column, String value) {
     return secretContextHoldsCode(column, value)
+        || accountColumnHoldsNumber(column, value)
         || (column != null && value != null && isSensitiveHeader(column) && !value.isBlank());
   }
 
@@ -167,6 +175,7 @@ public final class ImportSensitiveColumns {
     }
     String text = value.replace("\r\n", "\n").replace('\r', '\n');
     return isSensitiveHeader(column)
+        || accountColumnHoldsNumber(column, text)
         || statusHoldsValue(column, text)
         || looksLikeIdentityNumber(text)
         || looksSensitiveText(column, groupAmount(column, text));
@@ -184,7 +193,6 @@ public final class ImportSensitiveColumns {
       return false;
     }
     if (value != null
-        && !ImportTargetFields.MAINTENANCE_FEE_AMOUNT.equals(field)
         && CARD_DIGITS.matcher(value.strip()).matches()
         && passesLuhn(value.strip())) {
       return true;
@@ -195,8 +203,18 @@ public final class ImportSensitiveColumns {
         && looksSensitive(null, value);
   }
 
+  public static boolean accountColumnHoldsNumber(String column, String value) {
+    return column != null
+        && value != null
+        && ACCOUNT_HEADER.matcher(column).find()
+        && ACCOUNT_DIGITS.matcher(value.strip()).matches()
+        && !DATE_BASED_ID.matcher(value.strip()).matches();
+  }
+
   public static boolean looksLikeSecret(String value) {
-    return looksLikeIdentityNumber(value) || (value != null && SECRET_WORD.matcher(value).find());
+    return looksLikeIdentityNumber(value)
+        || (value != null
+            && (SECRET_WORD.matcher(value).find() || DOOR_CODE.matcher(value).find()));
   }
 
   public static String groupAmount(String column, String value) {
