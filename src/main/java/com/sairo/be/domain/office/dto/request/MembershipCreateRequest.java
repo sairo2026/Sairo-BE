@@ -2,7 +2,7 @@ package com.sairo.be.domain.office.dto.request;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 
-@Schema(description = "참여 요청과 초대 수락, 재신청의 자격 확인 입력")
+@Schema(description = "참여 요청과 초대 수락, 재신청 입력. 일반 직원은 본문이 비어 있어도 된다")
 public record MembershipCreateRequest(
     @Schema(
             description =

@@ -118,7 +118,9 @@ public class MembershipController {
     return applicationService.startReapplication(principal.userId(), membershipId, request);
   }
 
-  @Operation(summary = "초대 수락", description = "초대 대상 본인이 자격 확인 입력과 함께 수락한다. 승인은 대표가 이어서 한다.")
+  @Operation(
+      summary = "초대 수락",
+      description = "초대 대상 본인이 수락한다. 일반 초대는 본문 없이 수락하며 중개보조원 초대일 때만 확인 입력을 받는다. 승인은 대표가 이어서 한다.")
   @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/memberships/{membershipId}/accept-invitation")
   @RequiresAccess(AccessPermission.AUTHENTICATED)
@@ -197,8 +199,8 @@ public class MembershipController {
   @Operation(
       summary = "역할 변경",
       description =
-          "재인증이 필요하고 If-Match에 소속 version을 보낸다. 중개보조원을 공인중개사로 올릴 때는 qualificationNumber와"
-              + " ownerConfirmed=true가 필요하다.")
+          "재인증이 필요하고 If-Match에 소속 version을 보낸다. 중개보조원으로 확인된 구성원을 직원(AGENT)으로 바꿀 때는 qualificationNumber와"
+              + " ownerConfirmed=true가 필요하다. 이 값은 대표가 입력한 확인이며 서비스가 법적 자격을 인증하지 않는다.")
   @PatchMapping("/memberships/{membershipId}/role")
   @RequiresAccess(AccessPermission.OWNER)
   public MembershipRoleUpdateResponse changeRole(
