@@ -14,6 +14,8 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitOutcomeTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -185,6 +187,66 @@ class ApplyGrantIntegrationTest extends VisitOutcomeTestBase {
         .perform(authedGet(grantsUrl(owner), owner.cookie()))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.items[0].granteeMemberName").value(masked));
+  }
+
+  @Test
+  void 탈퇴한_구성원_접두사로_시작하는_실명을_가진_활성_중개사도_이름을_가린다() throws Exception {
+    RequestFixture owner = requestFixture();
+    Grantee grantee = grantee();
+    jdbcTemplate.update(
+        "UPDATE app_user SET name = ? WHERE id = ?", "탈퇴한 구성원 김민수", grantee.staff().user().getId());
+
+    mockMvc
+        .perform(
+            jsonPostAs(
+                grantsUrl(owner),
+                "{\"granteeOfficeId\":"
+                    + grantee.officeId()
+                    + ",\"granteeMembershipId\":"
+                    + grantee.membershipId()
+                    + "}",
+                owner.cookie()))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.granteeMemberName").value("탈**********"));
+    mockMvc
+        .perform(authedGet(grantsUrl(owner), owner.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].granteeMemberName").value("탈**********"));
+  }
+
+  @Test
+  void 허용_부여_호출이_사무소_분당_한도를_넘으면_429이고_다른_사무소는_영향받지_않는다() throws Exception {
+    RequestFixture owner = requestFixture();
+    Grantee grantee = grantee();
+    String selfTarget = "{\"granteeOfficeId\":" + owner.owner().office().getId() + "}";
+    List<Cookie> callers = new ArrayList<>();
+    callers.add(owner.cookie());
+    for (int i = 0; i < 3; i++) {
+      callers.add(cookieOf(staffIn(owner.owner().office(), OfficeMembershipRole.AGENT)));
+    }
+
+    for (Cookie caller : callers) {
+      for (int i = 0; i < 15; i++) {
+        mockMvc
+            .perform(jsonPostAs(grantsUrl(owner), selfTarget, caller))
+            .andExpect(status().is(org.hamcrest.Matchers.not(429)));
+      }
+    }
+    assertError(
+        mockMvc.perform(jsonPostAs(grantsUrl(owner), selfTarget, owner.cookie())),
+        ErrorCode.RATE_LIMITED);
+    assertError(
+        mockMvc.perform(jsonPostAs(grantsUrl(owner), selfTarget, callers.get(1))),
+        ErrorCode.RATE_LIMITED);
+
+    RequestFixture another = requestFixture();
+    mockMvc
+        .perform(
+            jsonPostAs(
+                grantsUrl(another),
+                "{\"granteeOfficeId\":" + grantee.officeId() + "}",
+                another.cookie()))
+        .andExpect(status().isCreated());
   }
 
   @Test

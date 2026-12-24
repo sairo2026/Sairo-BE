@@ -349,11 +349,23 @@ public class ApplyGrantService {
         row.openRequestCount());
   }
 
-  private static String maskedMemberName(String displayName) {
-    if (displayName.startsWith(WithdrawnMemberDisplay.PREFIX)) {
+  static String maskedMemberName(String displayName) {
+    if (isWithdrawnPlaceholder(displayName)) {
       return displayName;
     }
     return ContactMasking.personName(displayName);
+  }
+
+  private static boolean isWithdrawnPlaceholder(String displayName) {
+    String prefix = WithdrawnMemberDisplay.PREFIX;
+    if (displayName.equals(prefix)) {
+      return true;
+    }
+    if (!displayName.startsWith(prefix + " ")) {
+      return false;
+    }
+    String alias = displayName.substring(prefix.length() + 1);
+    return !alias.isEmpty() && alias.chars().allMatch(c -> c >= '0' && c <= '9');
   }
 
   private static Set<String> parseStates(String raw) {
