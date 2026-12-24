@@ -56,8 +56,23 @@ class OfficeSearchFormatsTest {
   void 지역_SQL_정규식은_자바와_같은_규칙의_문자열이다() {
     assertThat(OfficeSearchFormats.regionSqlPattern())
         .startsWith("^((?:서울특별시|")
-        .contains("{0,2})")
+        .contains("{1,3}")
         .doesNotContain("테헤란로");
+  }
+
+  @Test
+  void 시군구가_아닌_상세_위치와_다섯_글자_이상_토큰은_지역에서_뺀다() {
+    assertThat(OfficeSearchFormats.regionLabel("서울특별시 강남구 지하출입구 1")).isEqualTo("서울특별시 강남구");
+    assertThat(OfficeSearchFormats.regionLabel("경기도 성남시 지하출입구")).isEqualTo("경기도 성남시");
+    assertThat(OfficeSearchFormats.regionLabel("경기도 성남시 분당구")).isEqualTo("경기도 성남시 분당구");
+    assertThat(OfficeSearchFormats.regionLabel("서울특별시 지하출입구 1")).isEqualTo("서울특별시");
+    assertThat(OfficeSearchFormats.regionLabel("경기도 성남시 지하출입구 분당구")).isEqualTo("경기도 성남시");
+  }
+
+  @Test
+  void 구_다음에는_세_번째_행정구역을_받지_않는다() {
+    assertThat(OfficeSearchFormats.regionLabel("서울특별시 강남구 출입구 1")).isEqualTo("서울특별시 강남구");
+    assertThat(OfficeSearchFormats.regionLabel("경기도 양평군 양평구 1")).isEqualTo("경기도 양평군");
   }
 
   @Test

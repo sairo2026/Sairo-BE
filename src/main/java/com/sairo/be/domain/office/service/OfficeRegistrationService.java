@@ -84,23 +84,21 @@ public class OfficeRegistrationService {
     String authority = request.registrationAuthority().strip();
     String license = request.realEstateLicenseNumber().strip();
 
+    rateLimiter.hit(OfficeRateLimits.REGISTRATION_ATTEMPT_USER, String.valueOf(userId));
+
     advisoryLock.lockForTransaction("office-registration:user:" + userId);
     advisoryLock.lockForTransaction("office-registration:business:" + businessNumber);
 
     if (officeRepository
         .findByRegistrationAuthorityAndRealEstateLicenseNumber(authority, license)
         .isPresent()) {
-      hitDuplicateDisclosure(userId);
       throw new BusinessException(ErrorCode.OFFICE_ALREADY_EXISTS);
     }
     if (registrationRepository.existsByApplicantUserIdAndStatusIn(
             userId, RegistrationStatus.IN_PROGRESS)
+        || registrationRepository.existsByBusinessRegistrationNumberAndStatusIn(
+            businessNumber, RegistrationStatus.IN_PROGRESS)
         || membershipRepository.existsByUserIdAndStatusIn(userId, OPEN_MEMBERSHIP)) {
-      throw new BusinessException(ErrorCode.PENDING_REGISTRATION_EXISTS);
-    }
-    if (registrationRepository.existsByBusinessRegistrationNumberAndStatusIn(
-        businessNumber, RegistrationStatus.IN_PROGRESS)) {
-      hitDuplicateDisclosure(userId);
       throw new BusinessException(ErrorCode.PENDING_REGISTRATION_EXISTS);
     }
 
@@ -126,16 +124,11 @@ public class OfficeRegistrationService {
         null,
         null,
         clock.instant());
-    String warning = null;
-    if (officeRepository.existsByBusinessRegistrationNumber(businessNumber)) {
-      hitDuplicateDisclosure(userId);
-      warning = "DUPLICATE_BUSINESS_NUMBER";
-    }
+    String warning =
+        officeRepository.existsByBusinessRegistrationNumber(businessNumber)
+            ? "DUPLICATE_BUSINESS_NUMBER"
+            : null;
     return OfficeRegistrationMapper.toCreateResponse(registration, warning);
-  }
-
-  private void hitDuplicateDisclosure(Long userId) {
-    rateLimiter.hit(OfficeRateLimits.REGISTRATION_DUPLICATE_USER, String.valueOf(userId));
   }
 
   @Transactional(readOnly = true)

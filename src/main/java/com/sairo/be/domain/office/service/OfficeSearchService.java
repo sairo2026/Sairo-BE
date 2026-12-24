@@ -25,6 +25,8 @@ public class OfficeSearchService {
 
   public static final int MAX_RESULTS = 10;
 
+  private static final int MIN_NAME_LENGTH = 2;
+
   private static final int LICENSE_MAX_LENGTH = 30;
 
   private static final String COLUMNS =
@@ -69,7 +71,7 @@ public class OfficeSearchService {
       return searchByNumber(businessNumber, license, regionKeyword, pageQuery);
     }
     String keyword = limited("name", name);
-    requireKeyword("name", keyword);
+    requireKeyword("name", keyword, regionKeyword.isEmpty() ? MIN_NAME_LENGTH : 1);
     rateLimiter.hit(OfficeRateLimits.SEARCH_USER, String.valueOf(userId));
     return searchByName(keyword, regionKeyword, pageQuery);
   }
@@ -78,7 +80,7 @@ public class OfficeSearchService {
   public List<OfficeSearchItemResponse> suggest(Long userId, String q, String region) {
     String keyword = limited("q", q);
     String regionKeyword = limited("region", region);
-    requireKeyword("q", keyword);
+    requireKeyword("q", keyword, MIN_NAME_LENGTH);
     if (OfficeSearchFormats.looksLikeNumber(keyword)) {
       throw invalid("q", FieldErrorCode.INVALID_FORMAT, "자동완성은 사무소명으로만 검색할 수 있습니다.");
     }
@@ -107,7 +109,7 @@ public class OfficeSearchService {
       params.add(license);
     }
     appendRegion(where, params, regionKeyword);
-    return page(where.toString(), params, " ORDER BY o.name, o.id", List.of(), pageQuery);
+    return page(where.toString(), params, " ORDER BY o.id", List.of(), pageQuery);
   }
 
   private PageResponse<OfficeSearchItemResponse> searchByName(
@@ -201,8 +203,9 @@ public class OfficeSearchService {
   }
 
   private static PageQuery pageOf(Integer page, Integer size) {
-    PageQuery parsed = PageQuery.of(page, size == null || size == MAX_RESULTS ? null : size);
-    return new PageQuery(parsed.page(), MAX_RESULTS);
+    boolean small = size != null && size == MAX_RESULTS;
+    PageQuery parsed = PageQuery.of(page, small ? null : size);
+    return small ? new PageQuery(parsed.page(), MAX_RESULTS) : parsed;
   }
 
   private static String limited(String field, String raw) {
@@ -216,15 +219,12 @@ public class OfficeSearchService {
     return normalized;
   }
 
-  private static void requireKeyword(String field, String keyword) {
+  private static void requireKeyword(String field, String keyword, int minLength) {
     if (keyword.isEmpty()) {
       throw invalid(field, FieldErrorCode.REQUIRED, "사무소명, 개설등록번호 또는 사업자등록번호 중 하나를 입력해야 합니다.");
     }
-    if (OfficeSearchFormats.keywordLength(keyword) < OfficeSearchFormats.MIN_KEYWORD_LENGTH) {
-      throw invalid(
-          field,
-          FieldErrorCode.TOO_SHORT,
-          field + "은(는) " + OfficeSearchFormats.MIN_KEYWORD_LENGTH + "자 이상이어야 합니다.");
+    if (OfficeSearchFormats.keywordLength(keyword) < minLength) {
+      throw invalid(field, FieldErrorCode.TOO_SHORT, field + "은(는) " + minLength + "자 이상이어야 합니다.");
     }
   }
 

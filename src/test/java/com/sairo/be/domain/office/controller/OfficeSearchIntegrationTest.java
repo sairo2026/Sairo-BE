@@ -21,6 +21,8 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.OfficeBuilder;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -184,6 +186,17 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
 
   @Test
   void 지역은_도로명과_건물번호와_상세_주소에는_맞추지_않는다() throws Exception {
+    verified("믿음출입구부동산", GANGNAM, GANGNAM + " 지하출입구 1");
+    verified("믿음성남부동산", "경기도 성남시", "경기도 성남시 지하출입구");
+    verified("믿음분당부동산", "경기도 성남시", "경기도 성남시 분당구 정자동 1");
+    search("믿음", "지하출입구").andExpect(jsonPath("$.totalElements").value(0));
+    suggest("믿음", "지하출입구").andExpect(jsonPath("$.length()").value(0));
+    search("믿음출입구", null).andExpect(jsonPath("$.items[0].regionLabel").value(GANGNAM));
+    search("믿음성남", null).andExpect(jsonPath("$.items[0].regionLabel").value("경기도 성남시"));
+    search("믿음분당", null).andExpect(jsonPath("$.items[0].regionLabel").value("경기도 성남시 분당구"));
+    search("믿음", "분당구").andExpect(jsonPath("$.totalElements").value(1));
+    search("믿음", "출입구").andExpect(jsonPath("$.totalElements").value(0));
+
     Office office = verified("믿음공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 123 삼성빌딩 4층 402호");
 
     for (String detail : new String[] {"테헤란로", "123", "삼성빌딩", "4층", "402호"}) {
@@ -248,26 +261,48 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 번호_정확_검색도_페이지_크기_10건으로_나눈다() throws Exception {
+  void 번호_정확_검색은_요청한_크기와_오프셋대로_id_순으로_나눈다() throws Exception {
+    List<Long> ids = new ArrayList<>();
     for (int i = 0; i < 12; i++) {
-      verifiedWith(
-          String.format("믿음지점%02d", i),
-          GANGNAM,
-          GANGNAM + " 테헤란로 " + i,
-          String.format("11680-2020-%05d", 500 + i),
-          "4444444444");
+      ids.add(
+          verifiedWith(
+                  String.format("믿음지점%02d", 11 - i),
+                  GANGNAM,
+                  GANGNAM + " 테헤란로 " + i,
+                  String.format("11680-2020-%05d", 500 + i),
+                  "4444444444")
+              .getId());
     }
 
     searchByParam("businessRegistrationNumber", "4444444444")
+        .andExpect(jsonPath("$.size").value(25))
         .andExpect(jsonPath("$.totalElements").value(12))
+        .andExpect(jsonPath("$.items.length()").value(12))
+        .andExpect(jsonPath("$.items[0].officeId").value(ids.get(0)))
+        .andExpect(jsonPath("$.items[11].officeId").value(ids.get(11)));
+    numberPage("4444444444", 0, 10)
+        .andExpect(jsonPath("$.size").value(10))
         .andExpect(jsonPath("$.items.length()").value(10));
-    mockMvc
-        .perform(
-            get("/api/offices/search")
-                .param("businessRegistrationNumber", "4444444444")
-                .param("page", "1")
-                .cookie(cookie))
-        .andExpect(jsonPath("$.items.length()").value(2));
+    numberPage("4444444444", 1, 10)
+        .andExpect(jsonPath("$.page").value(1))
+        .andExpect(jsonPath("$.items.length()").value(2))
+        .andExpect(jsonPath("$.items[0].officeId").value(ids.get(10)))
+        .andExpect(jsonPath("$.items[1].officeId").value(ids.get(11)));
+    numberPage("4444444444", 0, 50)
+        .andExpect(jsonPath("$.size").value(50))
+        .andExpect(jsonPath("$.items.length()").value(12));
+    numberPage("4444444444", 0, 100).andExpect(jsonPath("$.size").value(100));
+    numberPage("4444444444", 1, 25).andExpect(jsonPath("$.items.length()").value(0));
+    assertError(numberPage("4444444444", 0, 3), ErrorCode.INVALID_REQUEST);
+  }
+
+  private ResultActions numberPage(String businessNumber, int page, int size) throws Exception {
+    return mockMvc.perform(
+        get("/api/offices/search")
+            .param("businessRegistrationNumber", businessNumber)
+            .param("page", String.valueOf(page))
+            .param("size", String.valueOf(size))
+            .cookie(cookie));
   }
 
   @Test
@@ -338,7 +373,7 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
     verified("믿음공인중개사사무소");
 
     assertFieldError(search("믿", null), "name", "TOO_SHORT");
-    assertFieldError(search("  믿  ", GANGNAM), "name", "TOO_SHORT");
+    assertFieldError(search("  믿  ", null), "name", "TOO_SHORT");
     assertFieldError(search(null, null), "name", "REQUIRED");
     assertFieldError(search("   ", null), "name", "REQUIRED");
     assertFieldError(search(null, "강남"), "name", "REQUIRED");
@@ -439,32 +474,52 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 페이지_크기는_최대_10건이다() throws Exception {
+  void 이름_검색의_크기는_기존처럼_10_25_50_100을_그대로_쓰고_기본은_25다() throws Exception {
     for (int i = 0; i < 12; i++) {
       verified(String.format("믿음공인중개사사무소%02d", i));
     }
 
     search("믿음", null)
-        .andExpect(jsonPath("$.size").value(10))
+        .andExpect(jsonPath("$.size").value(25))
         .andExpect(jsonPath("$.totalElements").value(12))
-        .andExpect(jsonPath("$.items.length()").value(10));
-    mockMvc
-        .perform(get("/api/offices/search").param("name", "믿음").param("size", "100").cookie(cookie))
+        .andExpect(jsonPath("$.items.length()").value(12));
+    namePage("믿음", 0, 10)
         .andExpect(jsonPath("$.size").value(10))
         .andExpect(jsonPath("$.items.length()").value(10));
-    mockMvc
-        .perform(get("/api/offices/search").param("name", "믿음").param("page", "1").cookie(cookie))
+    namePage("믿음", 1, 10)
         .andExpect(jsonPath("$.page").value(1))
         .andExpect(jsonPath("$.totalElements").value(12))
-        .andExpect(jsonPath("$.items.length()").value(2));
-    mockMvc
-        .perform(get("/api/offices/search").param("name", "믿음").param("page", "5").cookie(cookie))
+        .andExpect(jsonPath("$.items.length()").value(2))
+        .andExpect(jsonPath("$.items[0].name").value("믿음공인중개사사무소10"));
+    namePage("믿음", 0, 100)
+        .andExpect(jsonPath("$.size").value(100))
+        .andExpect(jsonPath("$.items.length()").value(12));
+    namePage("믿음", 5, 10)
         .andExpect(jsonPath("$.totalElements").value(12))
         .andExpect(jsonPath("$.items.length()").value(0));
-    assertError(
-        mockMvc.perform(
-            get("/api/offices/search").param("name", "믿음").param("size", "3").cookie(cookie)),
-        ErrorCode.INVALID_REQUEST);
+    assertError(namePage("믿음", 0, 3), ErrorCode.INVALID_REQUEST);
+  }
+
+  private ResultActions namePage(String name, int page, int size) throws Exception {
+    return mockMvc.perform(
+        get("/api/offices/search")
+            .param("name", name)
+            .param("page", String.valueOf(page))
+            .param("size", String.valueOf(size))
+            .cookie(cookie));
+  }
+
+  @Test
+  void 이름이_한_글자여도_지역이_함께_있으면_기존처럼_검색한다() throws Exception {
+    Office office = verified("한빛공인중개사사무소", "서울특별시 종로구", "서울특별시 종로구 종로 1");
+    verified("믿음공인중개사사무소", GANGNAM, GANGNAM + " 테헤란로 1");
+
+    search("한", "종로")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].officeId").value(office.getId()));
+    assertFieldError(search("한", null), "name", "TOO_SHORT");
+    assertFieldError(search(null, "종로"), "name", "REQUIRED");
   }
 
   @Test

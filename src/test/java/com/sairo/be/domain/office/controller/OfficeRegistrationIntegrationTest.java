@@ -284,46 +284,47 @@ class OfficeRegistrationIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 신청_작성이_기존_번호_중복을_알리는_시도는_사용자당_10분에_10회까지이고_11번째는_429다() throws Exception {
+  void 신청_작성은_모든_시도에_사용자당_10분_10회_한도를_걸고_11번째는_429다() throws Exception {
     var staff = testData().approvedStaff(OfficeMembershipRole.OWNER);
-    String body =
+    String duplicate =
         createBody(staff.office().getRealEstateLicenseNumber(), "5555555555", "INDIVIDUAL");
     for (int i = 0; i < 10; i++) {
       assertError(
-          mockMvc.perform(jsonPost("/api/office-registrations", body, session)),
+          mockMvc.perform(jsonPost("/api/office-registrations", duplicate, session)),
           ErrorCode.OFFICE_ALREADY_EXISTS);
     }
 
     assertError(
-            mockMvc.perform(jsonPost("/api/office-registrations", body, session)),
+            mockMvc.perform(jsonPost("/api/office-registrations", duplicate, session)),
             ErrorCode.RATE_LIMITED)
         .andExpect(jsonPath("$.retryAfterSeconds").isNumber());
+    assertError(
+        mockMvc.perform(createRequest(session, "NEW-1", "6666666666")), ErrorCode.RATE_LIMITED);
   }
 
   @Test
-  void 신청_작성이_심사_중인_사업자번호_중복을_알리는_시도도_같은_한도로_막는다() throws Exception {
+  void 한도를_다_쓴_사용자는_번호가_중복이든_아니든_같은_429를_받는다() throws Exception {
     createRegistration(session, "G-1", "7777777777");
-    AppUser other = saveEmailUser("other-limit@example.com", "010-3333-5555");
-    assertThat(other.getId()).isNotNull();
-    Cookie otherSession = login("other-limit@example.com", PASSWORD);
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < 9; i++) {
       assertError(
-          mockMvc.perform(createRequest(otherSession, "G-2", "7777777777")),
+          mockMvc.perform(createRequest(session, "G-2", "7777777777")),
           ErrorCode.PENDING_REGISTRATION_EXISTS);
     }
 
     assertError(
-        mockMvc.perform(createRequest(otherSession, "G-2", "7777777777")), ErrorCode.RATE_LIMITED);
+        mockMvc.perform(createRequest(session, "G-2", "7777777777")), ErrorCode.RATE_LIMITED);
+    assertError(
+        mockMvc.perform(createRequest(session, "G-3", "8888888888")), ErrorCode.RATE_LIMITED);
   }
 
   @Test
-  void 본인의_진행_중_신청_때문에_거절되는_시도는_호출_한도에_세지_않는다() throws Exception {
-    createRegistration(session, "H-1", "8888888888");
+  void 형식이_틀려_거절되는_신청은_호출_한도에_세지_않는다() throws Exception {
     for (int i = 0; i < 12; i++) {
       assertError(
-          mockMvc.perform(createRequest(session, "H-2", "9999999999")),
-          ErrorCode.PENDING_REGISTRATION_EXISTS);
+          mockMvc.perform(createRequest(session, "H-1", "12345")), ErrorCode.INVALID_REQUEST);
     }
+
+    createRegistration(session, "H-2", "8888888888");
   }
 
   @Test

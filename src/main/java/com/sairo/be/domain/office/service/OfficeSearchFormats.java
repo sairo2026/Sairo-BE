@@ -19,7 +19,10 @@ public final class OfficeSearchFormats {
           "제주도", "서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "경기", "강원", "충북", "충남", "전북", "전남",
           "경북", "경남", "제주");
   private static final String REGION_REGEX =
-      "^((?:" + String.join("|", PROVINCES) + ")(?=\\s|$)(?:\\s\\S+[시군구](?=\\s|$)){0,2})";
+      "^((?:"
+          + String.join("|", PROVINCES)
+          + ")(?=\\s|$)(?:\\s\\S{1,3}[군구](?=\\s|$)"
+          + "|\\s\\S{1,3}시(?=\\s|$)(?:\\s\\S{1,3}구(?=\\s|$))?)?)";
   private static final Pattern REGION_PATTERN = Pattern.compile(REGION_REGEX);
 
   private OfficeSearchFormats() {}
