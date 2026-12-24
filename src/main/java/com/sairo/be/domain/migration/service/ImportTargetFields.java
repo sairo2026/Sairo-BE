@@ -39,6 +39,15 @@ public final class ImportTargetFields {
   public static final String EXTRA_INFO_HEADING = "[이전 자료 원본 열]";
   public static final String EXCLUDE_EMPTY = "EMPTY";
   public static final String EXCLUDE_DUPLICATE = "DUPLICATE";
+
+  public static boolean isExportOnlyHeader(String header) {
+    if (header == null) {
+      return false;
+    }
+    String name = header.strip();
+    return name.equals("원본 행 번호") || name.equals("실패 원인") || name.equals("고치는 방법");
+  }
+
   public static final String EXCLUDE_NOT_NEEDED = "NOT_NEEDED";
   public static final String EXCLUDE_SENSITIVE = "SENSITIVE";
 

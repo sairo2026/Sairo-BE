@@ -10,7 +10,7 @@ public final class ImportSensitiveColumns {
 
   private static final Pattern SENSITIVE_HEADER =
       Pattern.compile(
-          "주민등록|주민\\s*번호|외국인등록|외국인번호|여권\\s*(?:번호|no)|여권\\s*$|passport\\s*(?:no|number|num)|passport\\s*$|카드\\s*번호|cvc|cvv|비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|입금\\s*계좌|환불\\s*계좌|출금\\s*계좌|가상\\s*계좌|account\\s*(?:no|number)|resident|ssn",
+          "주민등록|주민\\s*번호|외국인등록|외국인번호|여권\\s*(?:번호|no)|여권\\s*$|passport\\s*(?:no|number|num)|passport\\s*$|카드\\s*번호|cvc|cvv|비밀번호|비번|(?:도어락|현관|출입)\\s*번호|패스워드|password|passwd|otp|계좌\\s*번호|(?:입금|환불|출금|가상)\\s*계좌(?!\\s*(?:은행|명|여부|유무|종류|유형|구분|확인))|account\\s*(?:no|number)|resident|ssn",
           Pattern.CASE_INSENSITIVE);
 
   private static final List<String> AMOUNT_TOKENS =
@@ -28,6 +28,10 @@ public final class ImportSensitiveColumns {
   private static final Pattern SECRET_WORD =
       Pattern.compile(
           "(?:비밀번호|비번|(?:도어락|현관|출입|공동현관|키박스|열쇠)\\s*(?:번호|코드|비번)|패스워드|password|passwd|cvc|cvv)[은는이가]?(?:\\s*[:=：]\\s*\\S|\\s*\\d{3,}|\\s+[A-Za-z0-9!@#$%^&*]{4,})",
+          Pattern.CASE_INSENSITIVE);
+  private static final Pattern LABELED_SECRET =
+      Pattern.compile(
+          "(?:비밀번호|비번|패스워드|password|passwd|otp|cvc|cvv|여권|카드|계좌|주민\\s*(?:등록)?|(?:공동\\s*)?현관|도어락|출입(?:문)?|키\\s*박스|열쇠)\\s*[은는이가]?\\s*(?:번호|코드|비번)?\\s*[:=：]?\\s*(?!\\d{4}[-./]\\d{1,2}[-./]\\d{1,2})(?=[0-9A-Za-z*#!@-]*\\d)[0-9A-Za-z*#!@-]{3,}",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern DOOR_CODE =
       Pattern.compile(
@@ -57,6 +61,7 @@ public final class ImportSensitiveColumns {
   private static final Pattern POSITION_CODE =
       Pattern.compile(
           "(?<![0-9A-Za-z\\-./:])[0-9*#]{4,}(?![0-9A-Za-z가-힣]|[-./:]\\d)|\\((?=[^)]*\\d)[0-9A-Za-z*#]{3,10}\\)");
+  private static final Pattern SEPARATED_DIGITS = Pattern.compile("^\\d[\\d\\s-]*\\d$");
   private static final Pattern CARD_DIGITS = Pattern.compile("^\\d{13,19}$");
   private static final Pattern LONG_DIGIT_RUN = Pattern.compile("\\d{10,}");
   private static final Pattern PURE_GROUPS = Pattern.compile("^\\d[\\d.\\s-]*\\d$");
@@ -88,7 +93,9 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean looksSensitiveText(String field, String text) {
-    if (SECRET_WORD.matcher(text).find() || DOOR_CODE.matcher(text).find()) {
+    if (SECRET_WORD.matcher(text).find()
+        || DOOR_CODE.matcher(text).find()
+        || LABELED_SECRET.matcher(text).find()) {
       return true;
     }
     String cleaned = SensitiveDataDetector.withoutLabeledBusinessNumbers(text);
@@ -197,6 +204,12 @@ public final class ImportSensitiveColumns {
         && passesLuhn(value.strip())) {
       return true;
     }
+    if (value != null && SEPARATED_DIGITS.matcher(value.strip()).matches()) {
+      String digits = value.replaceAll("[\\s-]", "");
+      if (CARD_DIGITS.matcher(digits).matches() && passesLuhn(digits)) {
+        return true;
+      }
+    }
     boolean separated = value != null && (value.indexOf('-') >= 0 || value.matches(".*\\s.*"));
     return separated
         && !ImportTargetFields.MAINTENANCE_FEE_AMOUNT.equals(field)
@@ -214,7 +227,9 @@ public final class ImportSensitiveColumns {
   public static boolean looksLikeSecret(String value) {
     return looksLikeIdentityNumber(value)
         || (value != null
-            && (SECRET_WORD.matcher(value).find() || DOOR_CODE.matcher(value).find()));
+            && (SECRET_WORD.matcher(value).find()
+                || DOOR_CODE.matcher(value).find()
+                || LABELED_SECRET.matcher(value).find()));
   }
 
   public static String groupAmount(String column, String value) {

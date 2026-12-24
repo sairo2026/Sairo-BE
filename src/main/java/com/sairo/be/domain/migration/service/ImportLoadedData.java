@@ -51,7 +51,9 @@ public record ImportLoadedData(
     for (Map.Entry<String, List<String[]>> entry : columns.entrySet()) {
       List<String[]> parts = entry.getValue();
       if (parts.size() == 1) {
-        result.put(entry.getKey(), parts.get(0)[1]);
+        String single = parts.get(0)[1];
+        result.put(
+            entry.getKey(), single != null && HIDDEN_VALUE.equals(single.strip()) ? "" : single);
         continue;
       }
       StringBuilder joined = new StringBuilder();
@@ -143,7 +145,7 @@ public record ImportLoadedData(
       }
       int index = sheet.headers().indexOf(item.getSourceColumn());
       String value = index >= 0 ? row.cell(index) : null;
-      if (value != null && !value.strip().isEmpty()) {
+      if (value != null && !value.strip().isEmpty() && !HIDDEN_VALUE.equals(value.strip())) {
         result.add(new ImportExtraValue(item.getSourceColumn(), value.strip()));
       }
     }

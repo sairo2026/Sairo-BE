@@ -418,6 +418,8 @@ public class ImportRowNormalizer {
     return null;
   }
 
+  private static final BigDecimal MAX_MONEY = new BigDecimal("10000000000000");
+
   private Object number(
       String field,
       String raw,
@@ -443,11 +445,19 @@ public class ImportRowNormalizer {
           dropped.add(ImportExtraValue.originalNumber(label(column, field), raw));
         }
         BigDecimal converted = exact.setScale(0, RoundingMode.HALF_UP);
+        if (converted.abs().compareTo(MAX_MONEY) > 0) {
+          warnings.add(error("OUT_OF_RANGE", field, "금액이 너무 큽니다."));
+          return null;
+        }
         conversions.add(new UnitConversion(field, raw, converted.longValueExact(), MAN_WON_TO_WON));
         number = converted;
       }
       if (number.signum() < 0) {
         warnings.add(error("OUT_OF_RANGE", field, "0 이상이어야 합니다."));
+        return null;
+      }
+      if (number.compareTo(MAX_MONEY) > 0) {
+        warnings.add(error("OUT_OF_RANGE", field, "금액이 너무 큽니다."));
         return null;
       }
       if (number.stripTrailingZeros().scale() > 0 && !manWon) {
