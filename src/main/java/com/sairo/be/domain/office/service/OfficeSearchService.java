@@ -116,7 +116,7 @@ public class OfficeSearchService {
       String keyword, String regionKeyword, PageQuery pageQuery) {
     List<Object> params = new ArrayList<>();
     String where = nameConditions(keyword, regionKeyword, params);
-    return page(where, params, NAME_ORDER, List.of(prefixPattern(keyword)), pageQuery);
+    return page(where, params, " ORDER BY o.id", List.of(), pageQuery);
   }
 
   private PageResponse<OfficeSearchItemResponse> page(

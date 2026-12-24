@@ -464,13 +464,13 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 검색_결과는_이름_앞부분_일치를_먼저_이름순으로_준다() throws Exception {
+  void 검색_결과는_기존처럼_사무소_번호_순서로_준다() throws Exception {
     verified("가나믿음부동산");
     verified("믿음부동산");
     verified("다라믿음부동산");
 
     search("믿음", null)
-        .andExpect(jsonPath("$.items[*].name").value(contains("믿음부동산", "가나믿음부동산", "다라믿음부동산")));
+        .andExpect(jsonPath("$.items[*].name").value(contains("가나믿음부동산", "믿음부동산", "다라믿음부동산")));
   }
 
   @Test

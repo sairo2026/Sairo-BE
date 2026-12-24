@@ -69,7 +69,7 @@ public class MembershipController {
       description =
           "인증 완료된 미폐업 사무소만 찾는다. name(부분 일치, region 없이 쓰면 2자 이상)으로 찾거나, 번호 정확 검색인 licenseNumber(개설등록번호) 또는"
               + " businessRegistrationNumber(사업자등록번호, 숫자 10자리)를 쓴다. region(선택)은 등록관청과 주소의 시·도·시·군·구 부분에만 맞추며 도로명·상세 주소에는"
-              + " 맞추지 않는다. 번호 검색은 일치하는 사무소를 모두(최대 10건씩 페이지로) 돌려주므로 같은 번호의 지점은 regionLabel과 licenseNumberMasked로 구분하고,"
+              + " 맞추지 않는다. 번호 검색은 일치하는 사무소를 모두(요청 크기 10·25·50·100, 기본 25로 페이지를 나눠) 돌려주므로 같은 번호의 지점은 regionLabel과 licenseNumberMasked로 구분하고,"
               + " region으로 좁힐 수 있다. 조건이 하나도 없거나 region 없는 name이 2자 미만이면 400이다."
               + " 응답은 사무소 식별자, 사무소명, 지역(regionLabel), 등록관청, 가린 개설등록번호(licenseNumberMasked)까지만 담고 사업자등록번호·대표 이름·연락처·상세 주소는 담지"
               + " 않는다. size는 10, 25, 50, 100 중 하나이고 기본은 25다. 호출 한도는 사용자당 분당 30회, 번호 검색은 10분당 10회이며 넘으면 429다.")
