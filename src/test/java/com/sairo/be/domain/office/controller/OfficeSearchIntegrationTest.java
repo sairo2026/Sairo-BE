@@ -178,7 +178,7 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
 
     search("믿음", "강남").andExpect(jsonPath("$.totalElements").value(1));
     search("믿음", "분당").andExpect(jsonPath("$.totalElements").value(1));
-    search("믿음", "정자동").andExpect(jsonPath("$.totalElements").value(0));
+    search("믿음", "정자동").andExpect(jsonPath("$.totalElements").value(1));
     search("믿음", "성남").andExpect(jsonPath("$.totalElements").value(1));
     search("믿음", "서초").andExpect(jsonPath("$.totalElements").value(0));
     search("믿음", null).andExpect(jsonPath("$.totalElements").value(2));
@@ -449,7 +449,26 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
         .andExpect(jsonPath("$.items[0].officeId").value(office.getId()))
         .andExpect(jsonPath("$.items[0].regionLabel").value("성남시 분당구"));
     suggest("믿음", "분당구").andExpect(jsonPath("$.length()").value(1));
-    search("믿음", "정자동").andExpect(jsonPath("$.totalElements").value(0));
+    search("믿음", "정자동").andExpect(jsonPath("$.totalElements").value(1));
+  }
+
+  @Test
+  void 지역은_시군구_바로_뒤의_읍면동까지_찾고_표시에는_넣지_않으며_도로명은_찾지_않는다() throws Exception {
+    Office office = verified("믿음공인중개사사무소", "경기도 성남시", "경기도 성남시 분당구 정자동 12 테헤란로 5");
+
+    String body =
+        search("믿음", "정자동")
+            .andExpect(jsonPath("$.totalElements").value(1))
+            .andExpect(jsonPath("$.items[0].officeId").value(office.getId()))
+            .andExpect(jsonPath("$.items[0].regionLabel").value("경기도 성남시 분당구"))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    assertThat(body).doesNotContain("정자동");
+    suggest("믿음", "정자").andExpect(jsonPath("$.length()").value(1));
+    search("믿음", "분당구 정자동").andExpect(jsonPath("$.totalElements").value(1));
+    search("믿음", "테헤란로").andExpect(jsonPath("$.totalElements").value(0));
+    search("믿음", "12").andExpect(jsonPath("$.totalElements").value(0));
   }
 
   @Test

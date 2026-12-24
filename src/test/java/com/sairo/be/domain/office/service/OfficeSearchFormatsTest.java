@@ -100,6 +100,26 @@ class OfficeSearchFormatsTest {
   }
 
   @Test
+  void 지역_비교용_문자열은_시군구_바로_뒤의_읍면동리_한_토큰까지만_더한다() {
+    assertThat(OfficeSearchFormats.regionSearchText("경기도 성남시 분당구 정자동 1"))
+        .isEqualTo("경기도 성남시 분당구 정자동");
+    assertThat(OfficeSearchFormats.regionSearchText("성남시 분당구 정자동 1")).isEqualTo("성남시 분당구 정자동");
+    assertThat(OfficeSearchFormats.regionSearchText("경기도 양평군 양평읍 1")).isEqualTo("경기도 양평군 양평읍");
+    assertThat(OfficeSearchFormats.regionSearchText("경기도 성남시 분당구 테헤란로 1")).isEqualTo("경기도 성남시 분당구");
+    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 역삼로 길 1")).isEqualTo("서울특별시 강남구");
+    assertThat(OfficeSearchFormats.regionSearchText("경기도 성남시 정자1동 1")).isEqualTo("경기도 성남시");
+    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 정자동 1")).isEqualTo("서울특별시");
+    assertThat(OfficeSearchFormats.regionSearchText("서울특별시 강남구 정자동길 1")).isEqualTo("서울특별시 강남구");
+  }
+
+  @Test
+  void 표시용_지역에는_읍면동리를_넣지_않는다() {
+    assertThat(OfficeSearchFormats.regionLabel("경기도 성남시 분당구 정자동 1")).isEqualTo("경기도 성남시 분당구");
+    assertThat(OfficeSearchFormats.regionLabel("성남시 분당구 정자동 1")).isEqualTo("성남시 분당구");
+    assertThat(OfficeSearchFormats.regionLabel("경기도 양평군 양평읍 1")).isEqualTo("경기도 양평군");
+  }
+
+  @Test
   void 구_다음에는_세_번째_행정구역을_받지_않는다() {
     assertThat(OfficeSearchFormats.regionLabel("서울특별시 강남구 출입구 1")).isEqualTo("서울특별시 강남구");
     assertThat(OfficeSearchFormats.regionLabel("경기도 양평군 양평구 1")).isEqualTo("경기도 양평군");
