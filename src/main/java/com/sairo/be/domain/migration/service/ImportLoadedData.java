@@ -215,6 +215,11 @@ public record ImportLoadedData(
         || ImportSensitiveColumns.holdsCardNumber(value)) {
       return HIDDEN_VALUE;
     }
+    if ((ImportTargetFields.CUSTOMER_NAME.equals(target)
+            || ImportTargetFields.PROPERTY_NAME.equals(target))
+        && ImportSensitiveColumns.looksSensitive(null, value)) {
+      return HIDDEN_VALUE;
+    }
     if (ImportSensitiveColumns.isMergedColumn(header)
         || value.contains(ImportTargetFields.EXTRA_INFO_HEADING)) {
       return ImportSensitiveColumns.mergedTextHoldsSecret(value) ? HIDDEN_VALUE : value;
