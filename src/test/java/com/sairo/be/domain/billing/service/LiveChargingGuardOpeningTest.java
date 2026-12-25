@@ -115,6 +115,18 @@ class LiveChargingGuardOpeningTest {
   }
 
   @Test
+  void 자동_청구_배치용_판정은_DB_개방을_보지_않고_환경만_따른다() {
+    when(openings.isOpen(7L)).thenReturn(true);
+    LiveChargingGuard guard = guard(true, LIVE_KEY, true, List.of(5L));
+
+    assertThat(guard.officeAllowedForScheduledRun(5L)).isTrue();
+    assertThat(guard.officeAllowedForScheduledRun(7L)).isFalse();
+    assertThat(guard.officeAllowed(7L)).isTrue();
+    assertThatThrownBy(() -> guard.requireScheduledOfficeAllowed(7L))
+        .isInstanceOf(BusinessException.class);
+  }
+
+  @Test
   void 개방_정보가_없는_기존_생성자는_환경만_본다() {
     LiveChargingGuard legacy =
         new LiveChargingGuard(properties(true), "", LIVE_KEY, CLOCK, false, List.of(4L));

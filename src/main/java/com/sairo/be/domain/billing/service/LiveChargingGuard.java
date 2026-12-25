@@ -125,6 +125,16 @@ public class LiveChargingGuard {
         : officeId != null && testOfficeIds.contains(officeId);
   }
 
+  public boolean officeAllowedForScheduledRun(Long officeId) {
+    return allowedByEnvironment(officeId);
+  }
+
+  public void requireScheduledOfficeAllowed(Long officeId) {
+    if (!officeAllowedForScheduledRun(officeId)) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
   public void requireOfficeAllowed(Long officeId) {
     if (!officeAllowed(officeId)) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
