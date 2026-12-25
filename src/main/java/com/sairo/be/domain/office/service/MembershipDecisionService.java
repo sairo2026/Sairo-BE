@@ -123,14 +123,22 @@ public class MembershipDecisionService {
         && quotaService.wouldExceedWithAdditionalDeputy(owner.officeId())) {
       throw new BusinessException(ErrorCode.DEPUTY_QUOTA_EXCEEDED);
     }
-    if (declaredAssistant && row.role() == OfficeMembershipRole.AGENT) {
+    boolean roleChanged = declaredAssistant && row.role() == OfficeMembershipRole.AGENT;
+    if (roleChanged) {
       repository.changeRole(membershipId, OfficeMembershipRole.DEPUTY, now);
       row = lockInOffice(owner, membershipId);
     }
-    MembershipRules.requireApprovableNumber(row.role(), row.qualificationNumber());
-    if (row.role() == OfficeMembershipRole.DEPUTY
-        && quotaService.wouldExceedWithAdditionalDeputy(owner.officeId())) {
-      throw new BusinessException(ErrorCode.DEPUTY_QUOTA_EXCEEDED);
+    try {
+      MembershipRules.requireApprovableNumber(row.role(), row.qualificationNumber());
+      if (row.role() == OfficeMembershipRole.DEPUTY
+          && quotaService.wouldExceedWithAdditionalDeputy(owner.officeId())) {
+        throw new BusinessException(ErrorCode.DEPUTY_QUOTA_EXCEEDED);
+      }
+    } catch (BusinessException e) {
+      if (roleChanged) {
+        jdbcClient.sql("ROLLBACK TO SAVEPOINT membership_approve").update();
+      }
+      throw e;
     }
     try {
       if (legalIdentity == null) {
