@@ -117,6 +117,7 @@ public class MembershipDecisionService {
     LegalNotice legalNotice =
         legalNoticeService.requireFirstApprovalMatch(
             owner.userId(), owner.officeId(), legalNoticeConfirmation);
+    jdbcClient.sql("SAVEPOINT membership_approve").update();
     if (declaredAssistant
         && row.role() == OfficeMembershipRole.AGENT
         && quotaService.wouldExceedWithAdditionalDeputy(owner.officeId())) {
@@ -131,7 +132,6 @@ public class MembershipDecisionService {
         && quotaService.wouldExceedWithAdditionalDeputy(owner.officeId())) {
       throw new BusinessException(ErrorCode.DEPUTY_QUOTA_EXCEEDED);
     }
-    jdbcClient.sql("SAVEPOINT membership_approve").update();
     try {
       if (legalIdentity == null) {
         repository.approve(membershipId, now);
