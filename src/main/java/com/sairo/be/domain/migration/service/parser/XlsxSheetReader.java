@@ -28,7 +28,8 @@ import org.xml.sax.XMLReader;
 
 final class XlsxSheetReader {
 
-  private static final DataFormatter RAW_FORMATTER = new RawValueFormatter();
+  private static final java.util.regex.Pattern WORKBOOK_1904 =
+      java.util.regex.Pattern.compile("<(?:\\w+:)?workbookPr[^>]*date1904=\"(?:1|true)\"");
 
   static {
     ZipSecureFile.setMinInflateRatio(SpreadsheetParser.MIN_INFLATE_RATIO);
@@ -44,6 +45,7 @@ final class XlsxSheetReader {
       ReadOnlySharedStringsTable strings = new BoundedSharedStrings(pkg);
       XSSFReader reader = new XSSFReader(pkg);
       StylesTable styles = reader.getStylesTable();
+      DataFormatter rawFormatter = new RawValueFormatter(uses1904Dates(reader));
       XSSFReader.SheetIterator sheets = (XSSFReader.SheetIterator) reader.getSheetsData();
       while (sheets.hasNext()) {
         try (InputStream stream = sheets.next()) {
@@ -51,11 +53,20 @@ final class XlsxSheetReader {
           XMLReader parser = XMLHelper.newXMLReader();
           parser.setContentHandler(
               new XSSFSheetXMLHandler(
-                  styles, strings, new RowCollector(accumulator), RAW_FORMATTER, false));
+                  styles, strings, new RowCollector(accumulator), rawFormatter, false));
           parser.parse(new InputSource(stream));
           collector.finish(accumulator);
         }
       }
+    }
+  }
+
+  private static boolean uses1904Dates(XSSFReader reader) throws Exception {
+    try (InputStream stream = reader.getWorkbookData()) {
+      byte[] head = stream.readNBytes(65536);
+      return WORKBOOK_1904
+          .matcher(new String(head, java.nio.charset.StandardCharsets.UTF_8))
+          .find();
     }
   }
 
@@ -111,12 +122,19 @@ final class XlsxSheetReader {
 
   private static final class RawValueFormatter extends DataFormatter {
 
+    private final boolean use1904;
+    private final DataFormatter padding = new DataFormatter();
+
+    private RawValueFormatter(boolean use1904) {
+      this.use1904 = use1904;
+    }
+
     @Override
     public String formatRawCellContents(double value, int formatIndex, String formatString) {
       if (DateUtil.isADateFormat(formatIndex, formatString)) {
-        return CellValues.date(value);
+        return CellValues.date(value, use1904);
       }
-      return CellValues.plain(value);
+      return CellValues.number(value, formatIndex, formatString, padding);
     }
   }
 
