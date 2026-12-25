@@ -52,13 +52,19 @@ public class MemberWorkHandoverService {
   /** 대표가 고른 업무 종류만 한 구성원에게서 다른 승인된 구성원에게 넘긴다. 계약은 대표에게만 넘길 수 있어 여기서 다루지 않는다. */
   @Transactional(propagation = Propagation.MANDATORY)
   public Map<WorkKind, Integer> handOver(
-      Long officeId, Long fromMembershipId, Long toMembershipId, Set<WorkKind> kinds, Instant now) {
+      Long officeId,
+      Long fromMembershipId,
+      Long toMembershipId,
+      Set<WorkKind> kinds,
+      boolean contractsMoving,
+      Instant now) {
     Map<WorkKind, Integer> changed = new EnumMap<>(WorkKind.class);
     for (MemberWorkHandover handover : handovers) {
       if (kinds.contains(handover.kind())) {
         changed.merge(
             handover.kind(),
-            handover.handOver(officeId, fromMembershipId, toMembershipId, now),
+            handover.handOverSelected(
+                officeId, fromMembershipId, toMembershipId, kinds, contractsMoving, now),
             Integer::sum);
       }
     }

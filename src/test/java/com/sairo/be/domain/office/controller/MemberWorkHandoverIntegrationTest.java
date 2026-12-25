@@ -45,6 +45,14 @@ class MemberWorkHandoverIntegrationTest extends VisitOutcomeTestBase {
     long customer = insertCustomer(officeId, fromId, "인계고객");
     long task = createTask(ownerCookie, fromId);
     long ownersTask = createTask(ownerCookie, owner.membership().getId());
+    long contractTask =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO task (office_id, title, assignee_membership_id, due_date, source_type,"
+                + " source_id) VALUES (?, '잔금 업무', ?, CURRENT_DATE, 'CONTRACT_BALANCE', 987654321)"
+                + " RETURNING id",
+            Long.class,
+            officeId,
+            fromId);
 
     mockMvc
         .perform(
@@ -65,6 +73,10 @@ class MemberWorkHandoverIntegrationTest extends VisitOutcomeTestBase {
             jdbcTemplate.queryForObject(
                 "SELECT assignee_membership_id FROM task WHERE id = ?", Long.class, task))
         .isEqualTo(toId);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT assignee_membership_id FROM task WHERE id = ?", Long.class, contractTask))
+        .isEqualTo(fromId);
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT assignee_membership_id FROM task WHERE id = ?", Long.class, ownersTask))

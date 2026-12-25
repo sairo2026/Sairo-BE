@@ -186,8 +186,8 @@ public class MembershipAdminService {
           "toMembershipId", FieldErrorCode.NOT_ALLOWED, "같은 구성원에게는 넘길 수 없습니다.");
     }
     Set<WorkKind> kinds = parseKinds(kindNames);
-    Row first = lockInOffice(owner, Math.min(fromMembershipId, toMembershipId));
-    Row second = lockInOffice(owner, Math.max(fromMembershipId, toMembershipId));
+    Row first = lockSharedInOffice(owner, Math.min(fromMembershipId, toMembershipId));
+    Row second = lockSharedInOffice(owner, Math.max(fromMembershipId, toMembershipId));
     Row from = first.id() == fromMembershipId ? first : second;
     Row to = first.id() == toMembershipId ? first : second;
     if (from.status() != OfficeMembershipStatus.APPROVED) {
@@ -200,7 +200,13 @@ public class MembershipAdminService {
     }
     Instant now = clock.instant();
     Map<WorkKind, Integer> changed =
-        workHandoverService.handOver(owner.officeId(), from.id(), to.id(), kinds, now);
+        workHandoverService.handOver(
+            owner.officeId(),
+            from.id(),
+            to.id(),
+            kinds,
+            to.role() == OfficeMembershipRole.OWNER,
+            now);
     boolean toOwner = to.role() == OfficeMembershipRole.OWNER;
     boolean contractsHandedOver = false;
     long contractsLeft = workHandoverService.countOpenContracts(owner.officeId(), from.id());
@@ -366,6 +372,13 @@ public class MembershipAdminService {
     if (row.role() == OfficeMembershipRole.OWNER) {
       throw new BusinessException(ErrorCode.LAST_OWNER);
     }
+  }
+
+  private Row lockSharedInOffice(StaffPrincipal owner, Long membershipId) {
+    return repository
+        .lockShared(membershipId)
+        .filter(found -> found.officeId() == owner.officeId())
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
   private Row lockInOffice(StaffPrincipal owner, Long membershipId) {
