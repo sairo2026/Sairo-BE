@@ -340,6 +340,7 @@ class GuestLinkConsentIntegrationTest extends ApproverAccountTestBase {
   @Test
   void 방문_평가_입력은_동의가_없거나_거부하거나_구버전이면_거절하고_저장하지_않는다() throws Exception {
     CompletedVisit v = completedVisit();
+    long before = consentRows(APPROVER_CODE);
     String plain = reviewBody("YES", "NO", "SKIP");
     String stripped = plain.replace("," + CONSENT_FIELD, "");
 
@@ -359,16 +360,17 @@ class GuestLinkConsentIntegrationTest extends ApproverAccountTestBase {
         ErrorCode.CONSENT_VERSION_CHANGED);
 
     assertThat(count("SELECT count(*) FROM visit_review")).isZero();
-    assertThat(consentRows(APPROVER_CODE)).isZero();
+    assertThat(consentRows(APPROVER_CODE)).isEqualTo(before);
   }
 
   @Test
   void 방문_평가_입력은_정상_동의면_동의_행을_남기고_철회에는_동의가_필요하지_않다() throws Exception {
     CompletedVisit v = completedVisit();
+    long before = consentRows(APPROVER_CODE);
 
     putReview(v.token(), v.itemId(), reviewBody("YES", "NO", "SKIP"), null)
         .andExpect(status().isCreated());
-    assertThat(consentRows(APPROVER_CODE)).isEqualTo(1);
+    assertThat(consentRows(APPROVER_CODE)).isEqualTo(before + 1);
     assertThat(
             count(
                 "SELECT count(*) FROM consent_guest_notice_ack WHERE terms_code = ? AND"
@@ -377,7 +379,7 @@ class GuestLinkConsentIntegrationTest extends ApproverAccountTestBase {
         .isEqualTo(1);
 
     withdrawReview(v.token(), v.itemId(), 1).andExpect(status().isOk());
-    assertThat(consentRows(APPROVER_CODE)).isEqualTo(1);
+    assertThat(consentRows(APPROVER_CODE)).isEqualTo(before + 1);
   }
 
   @Test
