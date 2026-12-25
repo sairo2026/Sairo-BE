@@ -58,7 +58,7 @@ public final class GuestLinkConsentCatalog {
           List.of(
               new Item("COLLECTED_ITEMS", "받는 항목", "방문 가능한 시간과 입력하신 방문 관련 조건"),
               new Item("PURPOSE", "이용 목적", "방문 일정 조율과 확정 안내"),
-              new Item("RETENTION", "보관", "조율이 끝난 뒤 {보관 일수}일이 지나면 삭제합니다."),
+              new Item("RETENTION", "보관", "이 링크의 사용 기한이 끝나거나 링크가 폐기된 날부터 {보관 일수}일이 지나면 삭제합니다."),
               new Item("CONTROLLER", "관리 주체", CONTROLLER_TEXT),
               new Item(
                   "REFUSAL",
@@ -74,13 +74,13 @@ public final class GuestLinkConsentCatalog {
           List.of(
               new Item("COLLECTED_ITEMS", "받는 항목", "방문 가능한 시간과 방문 조건"),
               new Item("PURPOSE", "이용 목적", "방문 신청을 받을지 판단하고 방문 일정을 확정하는 일"),
-              new Item("RETENTION", "보관", "출입승인 기간이 끝난 뒤 {보관 일수}일 동안 보관하고 삭제합니다."),
+              new Item("RETENTION", "보관", "출입승인 기간이 끝난 뒤 {보관 일수}일이 지나면 삭제하거나 개인을 알아볼 수 없게 처리합니다."),
               new Item("CONTROLLER", "관리 주체", CONTROLLER_TEXT),
               new Item(
                   "REFUSAL",
                   "거부 안내",
                   "동의하지 않으실 수 있으나, 동의하지 않으면 이 링크로 승인 응답을 할 수 없습니다."
-                      + " 이 경우 {사무소 업무 연락처}로 문의해 주세요.")));
+                      + " 이 경우 링크를 보내 준 사무소에 문의해 주세요.")));
 
   private GuestLinkConsentCatalog() {}
 

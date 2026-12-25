@@ -55,6 +55,22 @@ class GuestLinkConsentCatalogTest {
   }
 
   @Test
+  void 마이그레이션이_넣는_고지_1_1_해시가_게시_원문_사본의_해시와_같다() throws IOException {
+    String sql = read(MIGRATION);
+    for (String code :
+        java.util.List.of("GUEST_LINK_NOTICE_APPROVER", "GUEST_LINK_NOTICE_CUSTOMER")) {
+      Matcher row =
+          Pattern.compile("\\('" + code + "', '1\\.1', [^;]*?'([0-9a-f]{64})'").matcher(sql);
+      assertThat(row.find()).as(code).isTrue();
+      assertThat(row.group(1))
+          .as(code)
+          .isEqualTo(
+              TermsContentHash.of(
+                  com.sairo.be.support.fixture.LegalCatalogSources.of(code, "1.1")));
+    }
+  }
+
+  @Test
   void 마이그레이션은_표나_열을_바꾸지_않고_데이터만_넣는다() throws IOException {
     String sql = read(MIGRATION).toUpperCase();
     assertThat(sql).contains("INSERT INTO TERMS_CATALOG");
@@ -73,7 +89,7 @@ class GuestLinkConsentCatalogTest {
         .containsExactly(
             "방문 가능한 시간과 입력하신 방문 관련 조건",
             "방문 일정 조율과 확정 안내",
-            "조율이 끝난 뒤 {보관 일수}일이 지나면 삭제합니다.",
+            "이 링크의 사용 기한이 끝나거나 링크가 폐기된 날부터 {보관 일수}일이 지나면 삭제합니다.",
             "{사무소명}이 관리하며 {운영사 상호}가 사무소의 위탁을 받아 보관합니다.",
             "동의하지 않으실 수 있으나, 동의하지 않으면 이 링크로 시간을 입력할 수 없습니다." + " 이 경우 {사무소 업무 연락처}로 문의해 주세요.");
   }
@@ -87,9 +103,9 @@ class GuestLinkConsentCatalogTest {
         .containsExactly(
             "방문 가능한 시간과 방문 조건",
             "방문 신청을 받을지 판단하고 방문 일정을 확정하는 일",
-            "출입승인 기간이 끝난 뒤 {보관 일수}일 동안 보관하고 삭제합니다.",
+            "출입승인 기간이 끝난 뒤 {보관 일수}일이 지나면 삭제하거나 개인을 알아볼 수 없게 처리합니다.",
             "{사무소명}이 관리하며 {운영사 상호}가 사무소의 위탁을 받아 보관합니다.",
-            "동의하지 않으실 수 있으나, 동의하지 않으면 이 링크로 승인 응답을 할 수 없습니다." + " 이 경우 {사무소 업무 연락처}로 문의해 주세요.");
+            "동의하지 않으실 수 있으나, 동의하지 않으면 이 링크로 승인 응답을 할 수 없습니다." + " 이 경우 링크를 보내 준 사무소에 문의해 주세요.");
   }
 
   @Test

@@ -168,7 +168,8 @@ class GuestLinkConsentIntegrationTest extends ApproverAccountTestBase {
         .andExpect(jsonPath("$.privacyNotice.consent.retentionDays").value(90))
         .andExpect(jsonPath("$.privacyNotice.consent.items[2].code").value("RETENTION"))
         .andExpect(
-            jsonPath("$.privacyNotice.consent.items[2].text").value("조율이 끝난 뒤 90일이 지나면 삭제합니다."))
+            jsonPath("$.privacyNotice.consent.items[2].text")
+                .value("이 링크의 사용 기한이 끝나거나 링크가 폐기된 날부터 90일이 지나면 삭제합니다."))
         .andExpect(jsonPath("$.privacyNotice.consent.items[3].text").isString());
   }
 
