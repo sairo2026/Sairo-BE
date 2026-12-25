@@ -86,11 +86,30 @@ public class TaskService {
     this.clock = clock;
   }
 
-  @Transactional(readOnly = true)
   public PageResponse<TaskListItem> list(
       StaffPrincipal principal, String status, Long assigneeMembershipId, PageQuery page) {
+    return list(principal, status, assigneeMembershipId, null, null, null, page);
+  }
+
+  @Transactional(readOnly = true)
+  public PageResponse<TaskListItem> list(
+      StaffPrincipal principal,
+      String status,
+      Long assigneeMembershipId,
+      String sourceType,
+      Long relatedCustomerId,
+      Long relatedPropertyId,
+      PageQuery page) {
     Set<TaskStatus> statuses =
         StatusFilter.parse(status, TaskStatus.class, EnumSet.allOf(TaskStatus.class));
+    Set<String> sourceTypes =
+        sourceType == null || sourceType.isBlank()
+            ? null
+            : StatusFilter.parse(
+                    sourceType, TaskSourceType.class, EnumSet.noneOf(TaskSourceType.class))
+                .stream()
+                .map(Enum::name)
+                .collect(Collectors.toSet());
     boolean deputy = principal.role() == StaffRole.DEPUTY;
     Long assignee = assigneeMembershipId;
     if (deputy) {
@@ -105,7 +124,10 @@ public class TaskService {
             assignee,
             statuses.stream().map(Enum::name).collect(Collectors.toSet()),
             deputy,
-            deputy ? principal.membershipId() : null);
+            deputy ? principal.membershipId() : null,
+            sourceTypes,
+            relatedCustomerId,
+            relatedPropertyId);
     long total = repository.count(filter);
     List<TaskListItem> items =
         repository.list(filter, page.size(), (long) page.page() * page.size()).stream()

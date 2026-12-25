@@ -217,11 +217,15 @@ public class CustomerQueryService {
   }
 
   public DuplicateCustomerCheckResponse duplicateCandidates(
-      StaffPrincipal principal, String name, String phone) {
+      StaffPrincipal principal, String name, String phone, Long excludeCustomerId) {
     String normalizedName = InputRules.requireText("name", name, 1, InputRules.NAME_MAX);
     String normalizedPhone = InputRules.requireText("phone", phone, 1, 30);
     List<CustomerReadRepository.DuplicateRow> rows =
-        readRepository.findDuplicates(principal.officeId(), normalizedName, normalizedPhone);
+        readRepository
+            .findDuplicates(principal.officeId(), normalizedName, normalizedPhone)
+            .stream()
+            .filter(row -> excludeCustomerId == null || row.customerId() != excludeCustomerId)
+            .toList();
     Map<Long, CustomerReadRepository.RoleFlags> roles =
         readRepository.findRoles(
             principal.officeId(),

@@ -258,8 +258,18 @@ class PropertyRegistrationIntegrationTest extends PropertyIntegrationTestBase {
     String address = ",\"address\":\"서울 강남구 역삼로 1\",\"addressDetail\":\"101호\"";
     String archivedId = extractId(cookie, draftBody(categoryId, address.replace("101호", "102호")));
     archive(Long.parseLong(archivedId));
-    extractId(cookie, draftBody(categoryId, address));
+    String selfId = extractId(cookie, draftBody(categoryId, address));
     extractId(cookieOf(other), draftBody(categoryId, address));
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/properties/duplicate-check",
+                "{\"address\":\"서울 강남구 역삼로 1\",\"addressDetail\":\"101호\",\"excludePropertyId\":"
+                    + selfId
+                    + "}",
+                cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.matches.length()").value(0));
     mockMvc
         .perform(
             authedGet("/api/properties/duplicate-check", cookie)

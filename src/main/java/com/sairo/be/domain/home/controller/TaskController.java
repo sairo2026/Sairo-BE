@@ -42,15 +42,28 @@ public class TaskController {
 
   @Operation(
       summary = "업무 목록",
-      description = "status(쉼표로 여러 값)와 assigneeMembershipId로 거른다. 중개보조원은 본인 담당 업무만 본다.")
+      description =
+          "status(쉼표로 여러 값)와 assigneeMembershipId로 거른다. sourceType(쉼표로 여러 값: MANUAL,"
+              + " VISIT, CONTRACT_BALANCE, CONTRACT_MATURITY), relatedCustomerId,"
+              + " relatedPropertyId로도 거를 수 있다. 중개보조원은 본인 담당 업무만 본다.")
   @GetMapping
   public PageResponse<TaskListItem> list(
       @RequestParam(required = false) String status,
       @RequestParam(required = false) Long assigneeMembershipId,
+      @RequestParam(required = false) String sourceType,
+      @RequestParam(required = false) Long relatedCustomerId,
+      @RequestParam(required = false) Long relatedPropertyId,
       @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return taskService.list(principal, status, assigneeMembershipId, PageQuery.of(page, size));
+    return taskService.list(
+        principal,
+        status,
+        assigneeMembershipId,
+        sourceType,
+        relatedCustomerId,
+        relatedPropertyId,
+        PageQuery.of(page, size));
   }
 
   @Operation(summary = "업무 생성", description = "수동 업무를 만든다. 중개보조원은 본인을 담당자로만 만든다.")
