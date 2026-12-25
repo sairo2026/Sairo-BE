@@ -231,24 +231,28 @@ public class PropertyController {
       @RequestParam String address,
       @RequestParam(required = false) String addressDetail,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return duplicateMatches(principal, address, addressDetail);
+    return duplicateMatches(principal, address, addressDetail, null);
   }
 
-  public record DuplicateCheckRequest(String address, String addressDetail) {}
+  public record DuplicateCheckRequest(
+      String address, String addressDetail, Long excludePropertyId) {}
 
-  @Operation(summary = "등록 전 유사 주소 매물 조회", description = "주소를 본문으로 받아 같은 사무소의 매물만 조회한다.")
+  @Operation(
+      summary = "등록 전 유사 주소 매물 조회",
+      description = "주소를 본문으로 받아 같은 사무소의 매물만 조회한다. excludePropertyId를 보내면 그 매물은 결과에서 뺀다.")
   @PostMapping("/duplicate-check")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public ResponseEntity<PropertyDuplicateCheckResponse> duplicateCheck(
       @RequestBody DuplicateCheckRequest body, @AuthenticationPrincipal StaffPrincipal principal) {
-    return duplicateMatches(principal, body.address(), body.addressDetail());
+    return duplicateMatches(
+        principal, body.address(), body.addressDetail(), body.excludePropertyId());
   }
 
   private ResponseEntity<PropertyDuplicateCheckResponse> duplicateMatches(
-      StaffPrincipal principal, String address, String addressDetail) {
+      StaffPrincipal principal, String address, String addressDetail, Long excludePropertyId) {
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
-        .body(queryService.duplicateCheck(principal, address, addressDetail));
+        .body(queryService.duplicateCheck(principal, address, addressDetail, excludePropertyId));
   }
 
   @Operation(summary = "매물 상세")

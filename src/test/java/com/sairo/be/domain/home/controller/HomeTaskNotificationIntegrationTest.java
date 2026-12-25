@@ -331,6 +331,52 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(jsonPath("$.totalElements").value(1));
   }
 
+  @Test
+  void 업무_목록을_출처와_연결_고객_연결_매물로_거른다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long membership = owner.membership().getId();
+    long customerA = insertCustomer(owner.office().getId(), membership, "가고객");
+    long customerB = insertCustomer(owner.office().getId(), membership, "나고객");
+    long taskA = createTask(cookie, membership, "A", today(), customerA).get("taskId").longValue();
+    createTask(cookie, membership, "B", today(), customerB);
+    createTask(cookie, membership, "C", today(), null);
+
+    mockMvc
+        .perform(authedGet("/api/tasks?relatedCustomerId=" + customerA, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].taskId").value(taskA));
+    mockMvc
+        .perform(authedGet("/api/tasks?sourceType=MANUAL", cookie))
+        .andExpect(jsonPath("$.totalElements").value(3));
+    mockMvc
+        .perform(authedGet("/api/tasks?sourceType=VISIT,CONTRACT_BALANCE", cookie))
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(authedGet("/api/tasks?sourceType=NOPE", cookie))
+        .andExpect(status().isBadRequest());
+  }
+
+  private JsonNode createTask(
+      Cookie cookie, long assignee, String title, LocalDate due, Long customer) throws Exception {
+    String body =
+        "{\"title\":\""
+            + title
+            + "\",\"assigneeMembershipId\":"
+            + assignee
+            + ",\"dueDate\":\""
+            + due
+            + "\""
+            + (customer == null ? "" : ",\"relatedCustomerId\":" + customer)
+            + "}";
+    return AuthFlowSupport.json(
+        mockMvc
+            .perform(jsonPostAs("/api/tasks", body, cookie))
+            .andExpect(status().isCreated())
+            .andReturn());
+  }
+
   private static String linkedTaskBody(long assignee, LocalDate due, Long customer, Long property) {
     return "{\"title\":\"연결 업무\",\"assigneeMembershipId\":"
         + assignee

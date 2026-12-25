@@ -177,12 +177,13 @@ public class PropertyQueryService {
   }
 
   public PropertyDuplicateCheckResponse duplicateCheck(
-      StaffPrincipal principal, String address, String addressDetail) {
+      StaffPrincipal principal, String address, String addressDetail, Long excludePropertyId) {
     String normalizedAddress = InputRules.requireText("address", address, 1, 300);
     String normalizedDetail = InputRules.optionalText("addressDetail", addressDetail, 100);
     return new PropertyDuplicateCheckResponse(
         readRepository
-            .findDuplicates(principal.officeId(), normalizedAddress, normalizedDetail, null, false)
+            .findDuplicates(
+                principal.officeId(), normalizedAddress, normalizedDetail, excludePropertyId, false)
             .stream()
             .map(
                 row ->

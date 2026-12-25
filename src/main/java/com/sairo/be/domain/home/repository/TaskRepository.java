@@ -59,7 +59,28 @@ public class TaskRepository {
       Long assigneeMembershipId,
       Set<String> statuses,
       boolean excludeContract,
-      Long assistantMembershipId) {}
+      Long assistantMembershipId,
+      Set<String> sourceTypes,
+      Long relatedCustomerId,
+      Long relatedPropertyId) {
+
+    public ListFilter(
+        Long officeId,
+        Long assigneeMembershipId,
+        Set<String> statuses,
+        boolean excludeContract,
+        Long assistantMembershipId) {
+      this(
+          officeId,
+          assigneeMembershipId,
+          statuses,
+          excludeContract,
+          assistantMembershipId,
+          null,
+          null,
+          null);
+    }
+  }
 
   private static final String COLUMNS =
       "t.id, t.office_id, t.title, t.assignee_membership_id, t.due_date, t.due_time,"
@@ -265,6 +286,15 @@ public class TaskRepository {
     if (filter.excludeContract()) {
       where.append(" AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY')");
     }
+    if (filter.sourceTypes() != null && !filter.sourceTypes().isEmpty()) {
+      where.append(" AND t.source_type IN (:sourceTypes)");
+    }
+    if (filter.relatedCustomerId() != null) {
+      where.append(" AND t.related_customer_id = :relatedCustomer");
+    }
+    if (filter.relatedPropertyId() != null) {
+      where.append(" AND t.related_property_id = :relatedProperty");
+    }
     return where.toString();
   }
 
@@ -276,6 +306,15 @@ public class TaskRepository {
     }
     if (filter.statuses() != null && !filter.statuses().isEmpty()) {
       params.put("statuses", filter.statuses());
+    }
+    if (filter.sourceTypes() != null && !filter.sourceTypes().isEmpty()) {
+      params.put("sourceTypes", filter.sourceTypes());
+    }
+    if (filter.relatedCustomerId() != null) {
+      params.put("relatedCustomer", filter.relatedCustomerId());
+    }
+    if (filter.relatedPropertyId() != null) {
+      params.put("relatedProperty", filter.relatedPropertyId());
     }
     return params;
   }

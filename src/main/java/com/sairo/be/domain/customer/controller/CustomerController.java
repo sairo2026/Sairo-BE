@@ -208,17 +208,19 @@ public class CustomerController {
       @RequestParam(required = false) String name,
       @RequestParam(required = false) String phone,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return queryService.duplicateCandidates(principal, name, phone);
+    return queryService.duplicateCandidates(principal, name, phone, null);
   }
 
-  public record DuplicateCandidatesRequest(String name, String phone) {
+  public record DuplicateCandidatesRequest(String name, String phone, Long excludeCustomerId) {
     @Override
     public String toString() {
       return "DuplicateCandidatesRequest[redacted]";
     }
   }
 
-  @Operation(summary = "고객 중복 후보 조회", description = "이름과 전화번호를 본문으로 받아 같은 사무소에서 조회한다.")
+  @Operation(
+      summary = "고객 중복 후보 조회",
+      description = "이름과 전화번호를 본문으로 받아 같은 사무소에서 조회한다. excludeCustomerId를 보내면 그 고객은 결과에서 뺀다.")
   @PostMapping("/duplicate-candidates")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public ResponseEntity<DuplicateCustomerCheckResponse> duplicateCandidates(
@@ -226,7 +228,9 @@ public class CustomerController {
       @AuthenticationPrincipal StaffPrincipal principal) {
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
-        .body(queryService.duplicateCandidates(principal, request.name(), request.phone()));
+        .body(
+            queryService.duplicateCandidates(
+                principal, request.name(), request.phone(), request.excludeCustomerId()));
   }
 
   @Operation(

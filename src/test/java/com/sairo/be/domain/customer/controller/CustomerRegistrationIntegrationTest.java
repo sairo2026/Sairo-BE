@@ -450,6 +450,32 @@ class CustomerRegistrationIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 중복_후보_조회는_자기_자신을_제외할_수_있다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long m = owner.membership().getId();
+    long self = createCustomer(cookie, "최자신", "010-5555-6666", m);
+    long twin = createCustomer(cookie, "최자신", "01055556666", m);
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/customers/duplicate-candidates",
+                "{\"name\":\"최자신\",\"phone\":\"010-5555-6666\"}",
+                cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(2));
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/customers/duplicate-candidates",
+                "{\"name\":\"최자신\",\"phone\":\"010-5555-6666\",\"excludeCustomerId\":" + self + "}",
+                cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].customerId").value(twin));
+  }
+
+  @Test
   void 기타_고객_검색은_병합된_고객으로부터_수요_역할을_물려받은_고객을_제외한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
