@@ -117,6 +117,11 @@ public class MembershipDecisionService {
     LegalNotice legalNotice =
         legalNoticeService.requireFirstApprovalMatch(
             owner.userId(), owner.officeId(), legalNoticeConfirmation);
+    if (declaredAssistant
+        && row.role() == OfficeMembershipRole.AGENT
+        && quotaService.wouldExceedWithAdditionalDeputy(owner.officeId())) {
+      throw new BusinessException(ErrorCode.DEPUTY_QUOTA_EXCEEDED);
+    }
     if (declaredAssistant && row.role() == OfficeMembershipRole.AGENT) {
       repository.changeRole(membershipId, OfficeMembershipRole.DEPUTY, now);
       row = lockInOffice(owner, membershipId);
