@@ -188,6 +188,13 @@ public class MembershipAdminService {
     Set<WorkKind> kinds = parseKinds(kindNames);
     advisoryLock.lockForTransaction("owner-transfer:" + owner.officeId());
     advisoryLock.lockForTransaction("work-handover:" + owner.officeId());
+    Row caller = repository.find(owner.membershipId()).orElse(null);
+    if (caller == null
+        || caller.officeId() != owner.officeId()
+        || caller.status() != OfficeMembershipStatus.APPROVED
+        || caller.role() != OfficeMembershipRole.OWNER) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
     Row first = lockSharedInOffice(owner, Math.min(fromMembershipId, toMembershipId));
     Row second = lockSharedInOffice(owner, Math.max(fromMembershipId, toMembershipId));
     Row from = first.id() == fromMembershipId ? first : second;
