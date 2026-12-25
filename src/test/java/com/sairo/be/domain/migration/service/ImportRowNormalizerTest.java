@@ -123,6 +123,9 @@ class ImportRowNormalizerTest {
       NormalizedRow row = property(ImportTargetFields.EXCLUSIVE_AREA, value);
       assertThat(warning(row, "INVALID_NUMBER").severity()).isEqualTo(Severity.ERROR);
     }
+    NormalizedRow upper = property(ImportTargetFields.EXCLUSIVE_AREA, "1,000 M2");
+    assertThat(upper.values().get(ImportTargetFields.EXCLUSIVE_AREA))
+        .isEqualTo(new BigDecimal("1000"));
     NormalizedRow grouped = property(ImportTargetFields.MAINTENANCE_FEE_AMOUNT, "1,500,000원");
     assertThat(grouped.values().get(ImportTargetFields.MAINTENANCE_FEE_AMOUNT))
         .isEqualTo(1_500_000L);

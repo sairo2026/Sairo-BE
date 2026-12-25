@@ -435,7 +435,7 @@ public class ImportRowNormalizer {
     if (raw.indexOf(',') < 0) {
       return true;
     }
-    String digits = raw.replaceAll("\\s*(평|㎡|m2|m²|sqm|py|만원|만|원)$", "");
+    String digits = raw.replaceAll("(?i)\\s*(평|㎡|m2|m²|sqm|py|만원|만|원)$", "");
     return GROUPED_NUMBER.matcher(digits.strip()).matches();
   }
 

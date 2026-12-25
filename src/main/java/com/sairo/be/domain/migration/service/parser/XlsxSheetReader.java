@@ -29,7 +29,8 @@ import org.xml.sax.XMLReader;
 final class XlsxSheetReader {
 
   private static final java.util.regex.Pattern WORKBOOK_1904 =
-      java.util.regex.Pattern.compile("<(?:\\w+:)?workbookPr[^>]*date1904=\"(?:1|true)\"");
+      java.util.regex.Pattern.compile(
+          "<(?:[\\w.-]+:)?workbookPr\\b[^>]*?\\bdate1904\\s*=\\s*[\"'](?:1|true)[\"']");
 
   static {
     ZipSecureFile.setMinInflateRatio(SpreadsheetParser.MIN_INFLATE_RATIO);
@@ -63,7 +64,7 @@ final class XlsxSheetReader {
 
   private static boolean uses1904Dates(XSSFReader reader) throws Exception {
     try (InputStream stream = reader.getWorkbookData()) {
-      byte[] head = stream.readNBytes(65536);
+      byte[] head = stream.readNBytes(1 << 20);
       return WORKBOOK_1904
           .matcher(new String(head, java.nio.charset.StandardCharsets.UTF_8))
           .find();
