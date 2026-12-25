@@ -172,8 +172,8 @@ public class MembershipAdminService {
       Long fromMembershipId,
       Long toMembershipId,
       Map<String, Integer> handedOver,
-      boolean contractsHandedOver,
-      long contractsNotHandedOver) {}
+      long contractsNotHandedOver,
+      long visitsNotHandedOver) {}
 
   @Transactional
   public WorkHandoverResult handOverWork(
@@ -200,21 +200,7 @@ public class MembershipAdminService {
     }
     Instant now = clock.instant();
     Map<WorkKind, Integer> changed =
-        workHandoverService.handOver(
-            owner.officeId(),
-            from.id(),
-            to.id(),
-            kinds,
-            to.role() == OfficeMembershipRole.OWNER,
-            now);
-    boolean toOwner = to.role() == OfficeMembershipRole.OWNER;
-    boolean contractsHandedOver = false;
-    long contractsLeft = workHandoverService.countOpenContracts(owner.officeId(), from.id());
-    if (toOwner && contractsLeft > 0) {
-      workHandoverService.handOverContractsToOwner(owner.officeId(), from.id(), now);
-      contractsHandedOver = true;
-      contractsLeft = 0;
-    }
+        workHandoverService.handOver(owner.officeId(), from.id(), to.id(), kinds, now);
     Map<String, Integer> summary = new LinkedHashMap<>();
     changed.forEach((kind, count) -> summary.put(kind.name(), count));
     int total = changed.values().stream().mapToInt(Integer::intValue).sum();
@@ -232,28 +218,40 @@ public class MembershipAdminService {
             + ", 종류 "
             + kinds.stream().map(Enum::name).sorted().toList()
             + ", 건수 "
-            + summary
-            + (contractsHandedOver ? ", 계약 포함" : ""),
+            + summary,
         now);
-    if (total > 0 || contractsHandedOver) {
+    if (total > 0) {
       publishToMember(
           owner.officeId(), to.id(), "대표가 진행 중인 업무를 인계했습니다. 담당 목록에서 새로 받은 고객, 매물, 업무를 확인해 주세요.");
     }
-    return new WorkHandoverResult(from.id(), to.id(), summary, contractsHandedOver, contractsLeft);
+    return new WorkHandoverResult(
+        from.id(),
+        to.id(),
+        summary,
+        workHandoverService.countOpenContracts(owner.officeId(), from.id()),
+        workHandoverService.countOpen(WorkKind.VISIT, owner.officeId(), from.id()));
   }
+
+  private static final Set<WorkKind> HANDOVER_KINDS =
+      EnumSet.of(WorkKind.CUSTOMER, WorkKind.PROPERTY, WorkKind.TASK);
 
   private static Set<WorkKind> parseKinds(List<String> names) {
     if (names == null || names.isEmpty()) {
-      return EnumSet.allOf(WorkKind.class);
+      return EnumSet.copyOf(HANDOVER_KINDS);
     }
     Set<WorkKind> kinds = EnumSet.noneOf(WorkKind.class);
     for (String name : names) {
+      WorkKind kind;
       try {
-        kinds.add(WorkKind.valueOf(name == null ? "" : name.strip().toUpperCase(Locale.ROOT)));
+        kind = WorkKind.valueOf(name == null ? "" : name.strip().toUpperCase(Locale.ROOT));
       } catch (IllegalArgumentException e) {
-        throw MembershipRules.invalid(
-            "kinds", FieldErrorCode.NOT_ALLOWED, "CUSTOMER, PROPERTY, TASK, VISIT 중에서 골라 주세요.");
+        kind = null;
       }
+      if (kind == null || !HANDOVER_KINDS.contains(kind)) {
+        throw MembershipRules.invalid(
+            "kinds", FieldErrorCode.NOT_ALLOWED, "CUSTOMER, PROPERTY, TASK 중에서 골라 주세요.");
+      }
+      kinds.add(kind);
     }
     return kinds;
   }

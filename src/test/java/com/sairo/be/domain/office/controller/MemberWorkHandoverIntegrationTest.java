@@ -63,7 +63,7 @@ class MemberWorkHandoverIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.handedOver.CUSTOMER").value(1))
         .andExpect(jsonPath("$.handedOver.TASK").value(1))
-        .andExpect(jsonPath("$.contractsHandedOver").value(false));
+        .andExpect(jsonPath("$.contractsNotHandedOver").value(0));
 
     assertThat(
             jdbcTemplate.queryForObject(

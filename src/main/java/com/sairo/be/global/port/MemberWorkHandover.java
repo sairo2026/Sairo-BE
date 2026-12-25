@@ -24,15 +24,12 @@ public interface MemberWorkHandover {
   /** 진행 중 업무의 담당자를 바꾸고 바꾼 건수를 돌려준다. 호출한 쪽의 트랜잭션 안에서 부른다. */
   int handOver(Long officeId, Long fromMembershipId, Long toMembershipId, Instant now);
 
-  /**
-   * 대표가 받는 사람과 종류를 골라 넘길 때 쓴다. 다른 업무에서 파생된 자동 업무는 원본이 함께 넘어갈 때만 따라간다. 기본 구현은 {@link #handOver}와 같다.
-   */
+  /** 대표가 받는 사람과 종류를 골라 넘길 때 쓴다. 다른 업무에서 파생된 자동 업무는 넘기지 않는다. 기본 구현은 {@link #handOver}와 같다. */
   default int handOverSelected(
       Long officeId,
       Long fromMembershipId,
       Long toMembershipId,
       Set<WorkKind> selectedKinds,
-      boolean contractsMoving,
       Instant now) {
     return handOver(officeId, fromMembershipId, toMembershipId, now);
   }

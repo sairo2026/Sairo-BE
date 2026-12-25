@@ -179,11 +179,12 @@ public class MembershipController {
   public record WorkHandoverRequest(Long toMembershipId, List<String> kinds) {}
 
   @Operation(
-      summary = "구성원의 진행 중 업무를 다른 구성원에게 일괄 인계",
+      summary = "구성원의 진행 중 고객·매물·수동 업무를 다른 구성원에게 일괄 인계",
       description =
           "대표만 호출한다. 받는 구성원은 같은 사무소의 승인된 대표 또는 중개사여야 한다(중개보조원 불가)."
-              + " kinds(CUSTOMER, PROPERTY, TASK, VISIT)를 생략하면 모두 넘긴다. 진행 중 계약은 받는 사람이"
-              + " 대표일 때만 함께 넘어가고, 아니면 contractsNotHandedOver에 남은 건수를 알려 준다."
+              + " kinds(CUSTOMER, PROPERTY, TASK)를 생략하면 모두 넘긴다. TASK는 사람이 만든 진행 중 업무만"
+              + " 넘기고 방문·계약에서 파생된 자동 업무와 진행 중 방문 조율·계약은 원본 담당자에게 남는다."
+              + " 남은 계약·방문 건수는 contractsNotHandedOver, visitsNotHandedOver로 알려 준다."
               + " 완료·취소·과거 기록은 바꾸지 않는다. 인계는 구성원 이력에 WORK_HANDOVER로 남는다.")
   @PostMapping("/offices/current/memberships/{membershipId}/work-handover")
   @RequiresAccess(AccessPermission.OWNER)

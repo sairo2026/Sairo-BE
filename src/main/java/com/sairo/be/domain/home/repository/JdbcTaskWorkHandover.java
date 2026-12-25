@@ -56,21 +56,16 @@ public class JdbcTaskWorkHandover implements MemberWorkHandover {
       Long fromMembershipId,
       Long toMembershipId,
       Set<WorkKind> selectedKinds,
-      boolean contractsMoving,
       Instant now) {
     return jdbcClient
         .sql(
             "UPDATE task SET assignee_membership_id = :to, updated_at = :now, version = version + 1"
                 + " WHERE office_id = :office AND assignee_membership_id = :from"
-                + " AND status = 'TODO' AND (source_type = 'MANUAL'"
-                + " OR (source_type = 'VISIT' AND :visit)"
-                + " OR (source_type IN ('CONTRACT_BALANCE','CONTRACT_MATURITY') AND :contract))")
+                + " AND status = 'TODO' AND source_type = 'MANUAL'")
         .param("to", toMembershipId)
         .param("now", Timestamp.from(now))
         .param("office", officeId)
         .param("from", fromMembershipId)
-        .param("visit", selectedKinds.contains(WorkKind.VISIT))
-        .param("contract", contractsMoving)
         .update();
   }
 }
