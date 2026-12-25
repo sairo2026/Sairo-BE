@@ -124,7 +124,6 @@ final class XlsxSheetReader {
   private static final class RawValueFormatter extends DataFormatter {
 
     private final boolean use1904;
-    private final DataFormatter padding = new DataFormatter();
 
     private RawValueFormatter(boolean use1904) {
       this.use1904 = use1904;
@@ -135,7 +134,7 @@ final class XlsxSheetReader {
       if (DateUtil.isADateFormat(formatIndex, formatString)) {
         return CellValues.date(value, use1904);
       }
-      return CellValues.number(value, formatIndex, formatString, padding);
+      return CellValues.plain(value);
     }
   }
 

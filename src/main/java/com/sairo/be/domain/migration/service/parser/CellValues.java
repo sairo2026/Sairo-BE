@@ -3,27 +3,11 @@ package com.sairo.be.domain.migration.service.parser;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
-import java.util.regex.Pattern;
-import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.DateUtil;
 
 final class CellValues {
 
-  private static final Pattern DIGIT_PLACEHOLDER = Pattern.compile("^0{9,}$");
-
   private CellValues() {}
-
-  static String number(
-      double value, int formatIndex, String formatString, DataFormatter formatter) {
-    if (formatString != null
-        && value >= 0
-        && value == Math.rint(value)
-        && value < 1e15
-        && DIGIT_PLACEHOLDER.matcher(formatString).matches()) {
-      return formatter.formatRawCellContents(value, formatIndex, formatString);
-    }
-    return plain(value);
-  }
 
   static String plain(double value) {
     if (value == Math.rint(value) && Math.abs(value) < 1e15) {

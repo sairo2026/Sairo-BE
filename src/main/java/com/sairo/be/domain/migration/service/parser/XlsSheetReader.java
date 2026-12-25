@@ -8,7 +8,6 @@ import org.apache.poi.hssf.usermodel.HSSFWorkbook;
 import org.apache.poi.poifs.filesystem.POIFSFileSystem;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
-import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.DateUtil;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
@@ -37,8 +36,6 @@ final class XlsSheetReader {
     }
   }
 
-  private static final DataFormatter FORMATTER = new DataFormatter();
-
   private static String value(Cell cell, boolean use1904) {
     if (cell == null) {
       return null;
@@ -52,11 +49,7 @@ final class XlsSheetReader {
       case NUMERIC ->
           DateUtil.isCellDateFormatted(cell)
               ? CellValues.date(cell.getNumericCellValue(), use1904)
-              : CellValues.number(
-                  cell.getNumericCellValue(),
-                  cell.getCellStyle().getDataFormat(),
-                  cell.getCellStyle().getDataFormatString(),
-                  FORMATTER);
+              : CellValues.plain(cell.getNumericCellValue());
       case BOOLEAN -> String.valueOf(cell.getBooleanCellValue());
       default -> null;
     };
