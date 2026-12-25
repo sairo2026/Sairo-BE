@@ -15,6 +15,8 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
+import com.sairo.be.global.port.NotificationPublisher;
+import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.IdempotentRequests;
 import java.util.List;
@@ -30,12 +32,14 @@ import tools.jackson.databind.JsonNode;
 public class PropertyCommandService {
 
   public static final String IMPORT_DUPLICATE_REASON = "데이터 이전으로 등록한 매물";
+  static final String MANAGER_MESSAGE = "매물 담당자로 지정됐습니다.";
 
   private final PropertyRepository propertyRepository;
   private final EntityLifecycleEventRepository lifecycleEventRepository;
   private final PropertyReadRepository readRepository;
   private final PropertyGuard guard;
   private final PropertyViewAssembler assembler;
+  private final NotificationPublisher notificationPublisher;
   private final IdempotentRequests idempotentRequests;
 
   public PropertyCommandService(
@@ -44,12 +48,14 @@ public class PropertyCommandService {
       PropertyReadRepository readRepository,
       PropertyGuard guard,
       PropertyViewAssembler assembler,
+      NotificationPublisher notificationPublisher,
       IdempotentRequests idempotentRequests) {
     this.propertyRepository = propertyRepository;
     this.lifecycleEventRepository = lifecycleEventRepository;
     this.readRepository = readRepository;
     this.guard = guard;
     this.assembler = assembler;
+    this.notificationPublisher = notificationPublisher;
     this.idempotentRequests = idempotentRequests;
   }
 
@@ -126,8 +132,10 @@ public class PropertyCommandService {
     if (becomesActive && (merged.address() == null || merged.managingMembershipId() == null)) {
       throw new BusinessException(ErrorCode.INCOMPLETE_FOR_ACTIVATION);
     }
-    if (parsed.has("managingMembershipId")
-        && !Objects.equals(current.managingMembershipId(), merged.managingMembershipId())) {
+    boolean managerChanged =
+        parsed.has("managingMembershipId")
+            && !Objects.equals(current.managingMembershipId(), merged.managingMembershipId());
+    if (managerChanged) {
       guard.validateManagingMember(principal.officeId(), merged.managingMembershipId());
     }
     if (parsed.has("address") || parsed.has("addressDetail")) {
@@ -138,7 +146,25 @@ public class PropertyCommandService {
       property.activate();
     }
     Property saved = propertyRepository.saveAndFlush(property);
+    if (managerChanged) {
+      notifyManager(principal, saved, merged.managingMembershipId());
+    }
     return PropertyMapper.toUpdate(assembler.assemble(saved, false));
+  }
+
+  private void notifyManager(StaffPrincipal principal, Property property, Long managerId) {
+    if (managerId == null || managerId.equals(principal.membershipId())) {
+      return;
+    }
+    notificationPublisher.publishToMembership(
+        managerId,
+        new Notice(
+            principal.officeId(),
+            null,
+            "ASSIGNEE_CHANGED",
+            MANAGER_MESSAGE,
+            "PROPERTY",
+            property.getId()));
   }
 
   private void requireDuplicateReason(
