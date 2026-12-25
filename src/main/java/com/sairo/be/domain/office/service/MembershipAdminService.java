@@ -14,6 +14,7 @@ import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository.A
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.MemberWorkHandover.WorkKind;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -22,7 +23,12 @@ import com.sairo.be.global.support.AdvisoryLock;
 import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -160,6 +166,90 @@ public class MembershipAdminService {
         saved,
         LegalIdentityRules.needsConfirmation(
             saved.status().name(), saved.role().name(), saved.legalIdentity()));
+  }
+
+  public record WorkHandoverResult(
+      Long fromMembershipId,
+      Long toMembershipId,
+      Map<String, Integer> handedOver,
+      boolean contractsHandedOver,
+      long contractsNotHandedOver) {}
+
+  @Transactional
+  public WorkHandoverResult handOverWork(
+      StaffPrincipal owner, Long fromMembershipId, Long toMembershipId, List<String> kindNames) {
+    if (toMembershipId == null) {
+      throw MembershipRules.invalid("toMembershipId", FieldErrorCode.REQUIRED, "받을 구성원이 필요합니다.");
+    }
+    if (fromMembershipId.equals(toMembershipId)) {
+      throw MembershipRules.invalid(
+          "toMembershipId", FieldErrorCode.NOT_ALLOWED, "같은 구성원에게는 넘길 수 없습니다.");
+    }
+    Set<WorkKind> kinds = parseKinds(kindNames);
+    Row first = lockInOffice(owner, Math.min(fromMembershipId, toMembershipId));
+    Row second = lockInOffice(owner, Math.max(fromMembershipId, toMembershipId));
+    Row from = first.id() == fromMembershipId ? first : second;
+    Row to = first.id() == toMembershipId ? first : second;
+    if (from.status() != OfficeMembershipStatus.APPROVED) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (to.status() != OfficeMembershipStatus.APPROVED
+        || to.role() == OfficeMembershipRole.DEPUTY) {
+      throw MembershipRules.invalid(
+          "toMembershipId", FieldErrorCode.NOT_ALLOWED, "승인된 대표 또는 중개사에게만 넘길 수 있습니다.");
+    }
+    Instant now = clock.instant();
+    Map<WorkKind, Integer> changed =
+        workHandoverService.handOver(owner.officeId(), from.id(), to.id(), kinds, now);
+    boolean toOwner = to.role() == OfficeMembershipRole.OWNER;
+    boolean contractsHandedOver = false;
+    long contractsLeft = workHandoverService.countOpenContracts(owner.officeId(), from.id());
+    if (toOwner && contractsLeft > 0) {
+      workHandoverService.handOverContractsToOwner(owner.officeId(), from.id(), now);
+      contractsHandedOver = true;
+      contractsLeft = 0;
+    }
+    Map<String, Integer> summary = new LinkedHashMap<>();
+    changed.forEach((kind, count) -> summary.put(kind.name(), count));
+    int total = changed.values().stream().mapToInt(Integer::intValue).sum();
+    long historyMembershipId = from.id() == owner.membershipId() ? to.id() : from.id();
+    historyRepository.insert(
+        historyMembershipId,
+        OfficeMembershipStatus.APPROVED,
+        OfficeMembershipStatus.APPROVED,
+        Actor.OWNER,
+        owner.membershipId(),
+        "WORK_HANDOVER: 보내는 구성원 "
+            + from.id()
+            + ", 받는 구성원 "
+            + to.id()
+            + ", 종류 "
+            + kinds.stream().map(Enum::name).sorted().toList()
+            + ", 건수 "
+            + summary
+            + (contractsHandedOver ? ", 계약 포함" : ""),
+        now);
+    if (total > 0 || contractsHandedOver) {
+      publishToMember(
+          owner.officeId(), to.id(), "대표가 진행 중인 업무를 인계했습니다. 담당 목록에서 새로 받은 고객, 매물, 업무를 확인해 주세요.");
+    }
+    return new WorkHandoverResult(from.id(), to.id(), summary, contractsHandedOver, contractsLeft);
+  }
+
+  private static Set<WorkKind> parseKinds(List<String> names) {
+    if (names == null || names.isEmpty()) {
+      return EnumSet.allOf(WorkKind.class);
+    }
+    Set<WorkKind> kinds = EnumSet.noneOf(WorkKind.class);
+    for (String name : names) {
+      try {
+        kinds.add(WorkKind.valueOf(name == null ? "" : name.strip().toUpperCase(Locale.ROOT)));
+      } catch (IllegalArgumentException e) {
+        throw MembershipRules.invalid(
+            "kinds", FieldErrorCode.NOT_ALLOWED, "CUSTOMER, PROPERTY, TASK, VISIT 중에서 골라 주세요.");
+      }
+    }
+    return kinds;
   }
 
   @Transactional
