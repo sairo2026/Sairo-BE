@@ -202,7 +202,7 @@ public class PlanNoticeJobService {
         subscriptionRepository
             .findByStatusAndCurrentPeriodEndGreaterThanAndCurrentPeriodEndLessThanEqual(
                 SubscriptionStatus.ACTIVE, now, now.plus(PAYMENT_NOTICE_BEFORE))) {
-      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())
+      if (!liveChargingGuard.officeAllowedForScheduledRun(subscription.getOfficeId())
           || testOffices.contains(subscription.getOfficeId())) {
         continue;
       }
@@ -238,7 +238,7 @@ public class PlanNoticeJobService {
           advisoryLock.lockForTransaction("billing:subscription:" + subscriptionId);
           Subscription subscription = subscriptionRepository.findById(subscriptionId).orElseThrow();
           if (!liveChargingGuard.canRunScheduledCharges()
-              || !liveChargingGuard.officeAllowed(subscription.getOfficeId())) {
+              || !liveChargingGuard.officeAllowedForScheduledRun(subscription.getOfficeId())) {
             return;
           }
           UpcomingPlan plan = plan(subscription, chargeAt);

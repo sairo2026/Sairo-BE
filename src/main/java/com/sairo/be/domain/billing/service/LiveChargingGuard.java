@@ -27,6 +27,7 @@ public class LiveChargingGuard {
   private final Set<Long> testOfficeIds;
   private final boolean publicLiveBillingEnabled;
   private final BillingProperties billingProperties;
+  private final LiveBillingOpenings openings;
   private final Clock clock;
   private final AtomicLong lastSkipWarnMillis = new AtomicLong(Long.MIN_VALUE);
 
@@ -42,6 +43,23 @@ public class LiveChargingGuard {
     this(billingProperties, tossSecretKey, tossLiveSecretKey, clock, false, List.of());
   }
 
+  public LiveChargingGuard(
+      BillingProperties billingProperties,
+      String tossSecretKey,
+      String tossLiveSecretKey,
+      Clock clock,
+      boolean publicLiveBillingEnabled,
+      List<Long> testOfficeIds) {
+    this(
+        billingProperties,
+        tossSecretKey,
+        tossLiveSecretKey,
+        clock,
+        publicLiveBillingEnabled,
+        testOfficeIds,
+        null);
+  }
+
   @Autowired
   public LiveChargingGuard(
       BillingProperties billingProperties,
@@ -49,8 +67,10 @@ public class LiveChargingGuard {
       @Value("${sairo.toss.live-secret-key:}") String tossLiveSecretKey,
       Clock clock,
       @Value("${sairo.billing.public-live-billing-enabled:false}") boolean publicLiveBillingEnabled,
-      @Value("${sairo.billing.live-billing-test-office-ids:}") List<Long> testOfficeIds) {
+      @Value("${sairo.billing.live-billing-test-office-ids:}") List<Long> testOfficeIds,
+      LiveBillingOpenings openings) {
     this.billingProperties = billingProperties;
+    this.openings = openings;
     this.clock = clock;
     this.publicLiveBillingEnabled = publicLiveBillingEnabled;
     this.testOfficeIds = testOfficeIds == null ? Set.of() : Set.copyOf(testOfficeIds);
@@ -92,12 +112,27 @@ public class LiveChargingGuard {
   }
 
   public boolean officeAllowed(Long officeId) {
+    return allowedByEnvironment(officeId)
+        || (officeId != null && openings != null && openings.isOpen(officeId));
+  }
+
+  public boolean allowedByEnvironment(Long officeId) {
     if (!liveKey) {
       return true;
     }
     return testOfficeIds.isEmpty()
         ? publicLiveBillingEnabled && officeId != null
         : officeId != null && testOfficeIds.contains(officeId);
+  }
+
+  public boolean officeAllowedForScheduledRun(Long officeId) {
+    return allowedByEnvironment(officeId);
+  }
+
+  public void requireScheduledOfficeAllowed(Long officeId) {
+    if (!officeAllowedForScheduledRun(officeId)) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
   }
 
   public void requireOfficeAllowed(Long officeId) {

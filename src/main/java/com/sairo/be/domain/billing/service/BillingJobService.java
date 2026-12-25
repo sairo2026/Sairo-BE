@@ -234,7 +234,7 @@ public class BillingJobService {
       boolean launchTrial = promotions.preventsAutomaticCharge(subscription.getId());
       if (!launchTrial
           && !(liveChargingGuard.canRunScheduledCharges()
-              && liveChargingGuard.officeAllowed(subscription.getOfficeId()))) {
+              && liveChargingGuard.officeAllowedForScheduledRun(subscription.getOfficeId()))) {
         continue;
       }
       Instant endsAt = subscription.getTrialEndsAt();
@@ -290,7 +290,8 @@ public class BillingJobService {
     Duration consentWindow = Duration.ofDays(LaunchPaidPromotionService.RENEWAL_CONSENT_DAYS);
     Set<Long> testOffices = internalTestOffices.ids();
     for (var target : invoiceIssuer.launchRenewalNotices(now, now.plus(consentWindow))) {
-      if ((!launchConversionNoticeEnabled && !liveChargingGuard.officeAllowed(target.officeId()))
+      if ((!launchConversionNoticeEnabled
+              && !liveChargingGuard.officeAllowedForScheduledRun(target.officeId()))
           || testOffices.contains(target.officeId())) {
         continue;
       }
@@ -349,7 +350,7 @@ public class BillingJobService {
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndFirstBillingScheduledAtLessThanEqual(
             SubscriptionStatus.TRIAL, now)) {
-      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())
+      if (!liveChargingGuard.officeAllowedForScheduledRun(subscription.getOfficeId())
           || testOffices.contains(subscription.getOfficeId())) {
         continue;
       }
@@ -377,7 +378,7 @@ public class BillingJobService {
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndCurrentPeriodEndLessThanEqual(
             SubscriptionStatus.ACTIVE, now)) {
-      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())
+      if (!liveChargingGuard.officeAllowedForScheduledRun(subscription.getOfficeId())
           || testOffices.contains(subscription.getOfficeId())) {
         continue;
       }
@@ -416,7 +417,7 @@ public class BillingJobService {
     Set<Long> testOffices = internalTestOffices.ids();
     for (BillingInvoice invoice :
         invoiceRepository.findByStatusAndNextRetryAtLessThanEqual(InvoiceStatus.FAILED, now)) {
-      if (!liveChargingGuard.officeAllowed(invoice.getOfficeId())
+      if (!liveChargingGuard.officeAllowedForScheduledRun(invoice.getOfficeId())
           || testOffices.contains(invoice.getOfficeId())) {
         continue;
       }
@@ -443,7 +444,7 @@ public class BillingJobService {
         subscriptionRepository.findByStatusIn(
             List.of(SubscriptionStatus.PAST_DUE_GRACE, SubscriptionStatus.PAST_DUE_RESTRICTED))) {
       Instant since = subscription.getPastDueSince();
-      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())
+      if (!liveChargingGuard.officeAllowedForScheduledRun(subscription.getOfficeId())
           || testOffices.contains(subscription.getOfficeId())
           || since == null) {
         continue;
@@ -480,7 +481,7 @@ public class BillingJobService {
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndPrePaymentSinceLessThanEqual(
             SubscriptionStatus.PRE_PAYMENT, now.minus(BillingPeriods.PRE_PAYMENT_LIMIT))) {
-      if (!liveChargingGuard.officeAllowed(subscription.getOfficeId())
+      if (!liveChargingGuard.officeAllowedForScheduledRun(subscription.getOfficeId())
           || testOffices.contains(subscription.getOfficeId())
           || invoiceIssuer.awaitsLaunchPaidPromotionFirstPayment(subscription.getOfficeId())
           || invoiceIssuer.launchPaidPromotionApplicable(subscription.getOfficeId(), now)) {
@@ -544,7 +545,7 @@ public class BillingJobService {
                   .findById(targetId)
                   .filter(
                       invoice ->
-                          liveChargingGuard.officeAllowed(invoice.getOfficeId())
+                          liveChargingGuard.officeAllowedForScheduledRun(invoice.getOfficeId())
                               && !internalTestOffices.isInternalTest(invoice.getOfficeId()))
                   .map(invoice -> () -> retry(invoice.getId(), invoice.getSubscriptionId()))
               : Optional.empty();
@@ -556,7 +557,7 @@ public class BillingJobService {
     return subscriptionRepository
         .findById(subscriptionId)
         .map(Subscription::getOfficeId)
-        .filter(liveChargingGuard::officeAllowed)
+        .filter(liveChargingGuard::officeAllowedForScheduledRun)
         .filter(officeId -> !internalTestOffices.isInternalTest(officeId))
         .isPresent();
   }
@@ -605,7 +606,7 @@ public class BillingJobService {
         transactionTemplate.execute(
             status -> {
               Subscription subscription = lockedSubscription(subscriptionId);
-              liveChargingGuard.requireOfficeAllowed(subscription.getOfficeId());
+              liveChargingGuard.requireScheduledOfficeAllowed(subscription.getOfficeId());
               if (promotions.preventsAutomaticCharge(subscriptionId)) {
                 return ChargeStart.NOT_CHARGED;
               }
@@ -718,7 +719,7 @@ public class BillingJobService {
         transactionTemplate.execute(
             status -> {
               Subscription subscription = lockedSubscription(subscriptionId);
-              liveChargingGuard.requireOfficeAllowed(subscription.getOfficeId());
+              liveChargingGuard.requireScheduledOfficeAllowed(subscription.getOfficeId());
               if (subscription.getStatus() != SubscriptionStatus.ACTIVE
                   || subscription.getCurrentPeriodEnd().isAfter(now)) {
                 return ChargeStart.NOT_CHARGED;
@@ -849,7 +850,7 @@ public class BillingJobService {
                 status -> {
                   Subscription subscription = lockedSubscription(subscriptionId);
                   BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
-                  liveChargingGuard.requireOfficeAllowed(invoice.getOfficeId());
+                  liveChargingGuard.requireScheduledOfficeAllowed(invoice.getOfficeId());
                   if (invoice.getStatus() != InvoiceStatus.FAILED
                       || (subscription.getStatus() != SubscriptionStatus.PAST_DUE_GRACE
                           && subscription.getStatus() != SubscriptionStatus.PAST_DUE_RESTRICTED)) {

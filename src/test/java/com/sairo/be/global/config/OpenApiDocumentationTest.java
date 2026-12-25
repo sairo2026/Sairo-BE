@@ -205,6 +205,10 @@ class OpenApiDocumentationTest {
           Map.entry(
               "POST /api/ops/billing/internal-test-offices/{officeId}/release", Set.of("200")),
           Map.entry("POST /api/ops/billing/internal-test-annotations", Set.of("201")),
+          Map.entry("GET /api/ops/billing/live-billing-offices", Set.of("200")),
+          Map.entry("GET /api/ops/billing/live-billing-offices/{officeId}", Set.of("200")),
+          Map.entry("POST /api/ops/billing/live-billing-offices/{officeId}/open", Set.of("200")),
+          Map.entry("POST /api/ops/billing/live-billing-offices/{officeId}/close", Set.of("200")),
           Map.entry("GET /api/ops/billing/invoices/{invoiceId}", Set.of("200")),
           Map.entry("GET /api/ops/refund-requests", Set.of("200")),
           Map.entry("GET /api/ops/refund-requests/{refundId}", Set.of("200")),

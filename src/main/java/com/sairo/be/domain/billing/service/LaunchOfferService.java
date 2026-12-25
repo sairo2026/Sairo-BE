@@ -36,6 +36,7 @@ public class LaunchOfferService {
   private final boolean promotionEnabled;
   private final boolean launchPaidPromotionEnabled;
   private final boolean limitedIntroduction;
+  private final LiveBillingOpenings openings;
 
   public LaunchOfferService(
       JdbcClient jdbc,
@@ -52,7 +53,9 @@ public class LaunchOfferService {
       @Value("${sairo.billing.launch-paid-promotion-enabled:false}")
           boolean launchPaidPromotionEnabled,
       @Value("${sairo.billing.launch-paid-promotion-test-office-ids:}")
-          java.util.List<Long> launchPaidPromotionTestOfficeIds) {
+          java.util.List<Long> launchPaidPromotionTestOfficeIds,
+      LiveBillingOpenings openings) {
+    this.openings = openings;
     this.jdbc = jdbc;
     this.terms = terms;
     this.clock = clock;
@@ -179,7 +182,7 @@ public class LaunchOfferService {
   }
 
   private LimitedIntroduction limitedIntroduction() {
-    return limitedIntroduction
+    return limitedIntroduction || (!launchPaidPromotionEnabled && openings.anyOpen())
         ? new LimitedIntroduction(true, "APPROVED_OFFICES_ONLY")
         : new LimitedIntroduction(false, null);
   }

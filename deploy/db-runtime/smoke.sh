@@ -413,6 +413,74 @@ if [[ "$v124_installed" == 1 ]]; then
           AND terms_version = '1.0'") == 2 ]]
     echo "SQL_PASS V124 guest link consent terms rows and grants"
 fi
+v125_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '125'")
+if [[ "$v125_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v125.sql") == t ]]
+    migrator -c 'GRANT SELECT (reason) ON TABLE public.billing_live_office_opening_event TO sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v125.sql") == f ]]
+    migrator -c 'REVOKE SELECT (reason) ON TABLE public.billing_live_office_opening_event FROM sairo_member_runtime'
+    migrator -c 'GRANT INSERT ON TABLE public.billing_live_office_opening_event TO sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v125.sql") == f ]]
+    migrator -c 'REVOKE INSERT ON TABLE public.billing_live_office_opening_event FROM sairo_member_runtime'
+    migrator -c 'GRANT UPDATE ON TABLE public.billing_live_office_opening_event TO sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v125.sql") == f ]]
+    migrator -c 'REVOKE UPDATE ON TABLE public.billing_live_office_opening_event FROM sairo_operator_runtime'
+    migrator -c 'GRANT DELETE ON TABLE public.billing_live_office_opening_event TO sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v125.sql") == f ]]
+    migrator -c 'REVOKE DELETE ON TABLE public.billing_live_office_opening_event FROM sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v125.sql") == t ]]
+    [[ $(sql sairo_member_runtime isolated-member -c "SELECT public.billing_live_office_open(min(id)) FROM public.office") == f ]]
+    [[ $(sql sairo_operator_runtime isolated-operator -c "
+        WITH row AS (
+            INSERT INTO public.billing_live_office_opening_event (office_id, action, operator_id, reason)
+            SELECT (SELECT min(id) FROM public.office), 'OPEN',
+                   (SELECT min(id) FROM public.operator_account), 'smoke'
+            RETURNING id)
+        SELECT count(*) = 1 FROM row") == t ]]
+    [[ $(sql sairo_member_runtime isolated-member -c "SELECT public.billing_live_office_open(min(id)) FROM public.office") == t ]]
+    if sql sairo_member_runtime isolated-member -c "SELECT reason FROM public.billing_live_office_opening_event"; then
+        echo "V125 개방 사유가 회원 런타임에서 조회됐습니다" >&2
+        exit 1
+    fi
+    if sql sairo_member_runtime isolated-member -c "INSERT INTO public.billing_live_office_opening_event (office_id, action, operator_id, reason) VALUES (1, 'CLOSE', 1, 'x')"; then
+        echo "V125 개방 이력 추가가 회원 런타임에서 성공했습니다" >&2
+        exit 1
+    fi
+    if sql sairo_operator_runtime isolated-operator -c "UPDATE public.billing_live_office_opening_event SET reason = 'x'"; then
+        echo "V125 개방 이력 수정이 운영자 런타임에서 성공했습니다" >&2
+        exit 1
+    fi
+    if sql sairo_operator_runtime isolated-operator -c "DELETE FROM public.billing_live_office_opening_event"; then
+        echo "V125 개방 이력 삭제가 운영자 런타임에서 성공했습니다" >&2
+        exit 1
+    fi
+    if migrator -c "UPDATE public.billing_live_office_opening_event SET reason = 'x'"; then
+        echo "V125 개방 이력 수정 방지 트리거가 소유자 수정을 막지 못했습니다" >&2
+        exit 1
+    fi
+    if migrator -c "DELETE FROM public.billing_live_office_opening_event"; then
+        echo "V125 개방 이력 삭제 방지 트리거가 소유자 삭제를 막지 못했습니다" >&2
+        exit 1
+    fi
+    if sql sairo_operator_runtime isolated-operator -c "
+        INSERT INTO public.billing_live_office_opening_event (office_id, action, operator_id, reason)
+        SELECT (SELECT min(id) FROM public.office), 'OPEN',
+               (SELECT min(id) FROM public.operator_account), 'smoke'"; then
+        echo "V125 이미 열린 사무소의 중복 개방이 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(sql sairo_operator_runtime isolated-operator -c "
+        WITH row AS (
+            INSERT INTO public.billing_live_office_opening_event (office_id, action, operator_id, reason)
+            SELECT (SELECT min(id) FROM public.office), 'CLOSE',
+                   (SELECT min(id) FROM public.operator_account), 'smoke'
+            RETURNING id)
+        SELECT count(*) = 1 FROM row") == t ]]
+    [[ $(sql sairo_member_runtime isolated-member -c "SELECT public.billing_live_office_open(min(id)) FROM public.office") == f ]]
+    migrator -c "TRUNCATE TABLE public.billing_live_office_opening_event"
+    echo "SQL_PASS V125 live billing office opening history, append-only guard and grants"
+fi
 v118_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '118'")
 if [[ "$v118_installed" == 1 ]]; then
@@ -1058,6 +1126,23 @@ if [[ "$v124_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v124.sql") == t ]]
     echo "ROLLBACK_PASS V124 되돌리기 SQL이 동의 문구 항목을 지운 뒤 다시 적용됩니다"
 fi
+if [[ "$v125_installed" == 1 ]]; then
+    v125_sql="$workdir/../../src/main/resources/db/migration/V125__add_billing_live_office_opening_event.sql"
+    migrator < "$workdir/rollback-v125.sql"
+    [[ $(migrator < "$workdir/verify-v125.sql") == f ]]
+    [[ $(migrator -c "SELECT to_regclass('public.billing_live_office_opening_event') IS NULL
+        AND to_regprocedure('public.billing_live_office_open(bigint)') IS NULL
+        AND to_regprocedure('public.billing_guard_live_office_opening_event()') IS NULL") == t ]]
+    if { echo 'BEGIN;'; cat "$v125_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V125 오류가 포함된 마이그레이션이 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator -c "SELECT to_regclass('public.billing_live_office_opening_event') IS NULL") == t ]]
+    { echo 'BEGIN;'; cat "$v125_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v125.sql"
+    [[ $(migrator < "$workdir/verify-v125.sql") == t ]]
+    echo "ROLLBACK_PASS V125 되돌리기 SQL이 개방 이력 표를 지운 뒤 다시 적용됩니다"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -1125,5 +1210,8 @@ if [[ "$v123_installed" == 1 ]]; then
 fi
 if [[ "$v124_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v124.sql") == t ]]
+fi
+if [[ "$v125_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v125.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

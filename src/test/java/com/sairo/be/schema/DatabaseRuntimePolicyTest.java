@@ -283,6 +283,35 @@ class DatabaseRuntimePolicyTest {
         denied(member, "DELETE FROM public.guest_privacy_consent_event WHERE false");
         execute(operator, "DELETE FROM public.guest_privacy_consent_event WHERE false");
 
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v125.sql")));
+        execute(
+            member, "SELECT id, office_id, action FROM public.billing_live_office_opening_event");
+        assertThat(read(member, "SELECT public.billing_live_office_open(-1)::text"))
+            .isEqualTo("false");
+        denied(member, "SELECT reason FROM public.billing_live_office_opening_event");
+        denied(member, "SELECT operator_id FROM public.billing_live_office_opening_event");
+        denied(
+            member,
+            "INSERT INTO public.billing_live_office_opening_event (office_id, action,"
+                + " operator_id, reason) VALUES (1, 'OPEN', 1, 'x')");
+        execute(operator, "SELECT * FROM public.billing_live_office_opening_event");
+        assertThat(read(operator, "SELECT public.billing_live_office_open(-1)::text"))
+            .isEqualTo("false");
+        denied(operator, "UPDATE public.billing_live_office_opening_event SET reason = 'x'");
+        denied(operator, "DELETE FROM public.billing_live_office_opening_event");
+        assertThat(
+                read(
+                    operator,
+                    "SELECT has_sequence_privilege(pg_get_serial_sequence("
+                        + "'public.billing_live_office_opening_event', 'id'), 'USAGE')"))
+            .isEqualTo("t");
+        assertThat(
+                read(
+                    member,
+                    "SELECT has_sequence_privilege(pg_get_serial_sequence("
+                        + "'public.billing_live_office_opening_event', 'id'), 'USAGE')"))
+            .isEqualTo("f");
+
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/rollback-v52.sql")));
         denied(member, "SELECT * FROM public.billing_flat_rate_contract");
         denied(

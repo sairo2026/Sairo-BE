@@ -73,6 +73,9 @@ public enum ErrorCode {
   CONTRACT_ACTION_NOT_ALLOWED(HttpStatus.CONFLICT, "매매 계약에 허용되지 않는 전이·명령"),
   VERSION_CONFLICT(HttpStatus.CONFLICT, "다른 곳에서 먼저 수정되었습니다. 새로 고친 뒤 다시 시도해 주세요."),
   PAYMENT_VERIFYING(HttpStatus.CONFLICT, "직전 결제 결과가 확인 중이라 새 결제를 요청할 수 없음"),
+  LIVE_BILLING_CLOSE_CONFIRMATION_REQUIRED(
+      HttpStatus.CONFLICT,
+      "첫 결제를 마친 사무소를 닫으면 연체 시 수동 재시도 결제와 카드 재등록이 막힐 수 있습니다. 확인 후 confirmOpenPaidSubscription을 true로 보내 주세요."),
   BILLING_AMOUNT_UNSUPPORTED(HttpStatus.CONFLICT, "PG 자동결제 최소 금액 미만은 승인 요청할 수 없음"),
   REFUND_VERIFICATION_PENDING(
       HttpStatus.CONFLICT, "같은 청구서에 PG 취소 결과를 확인하지 못한 환불이 있어 새 PG 취소를 실행할 수 없음"),

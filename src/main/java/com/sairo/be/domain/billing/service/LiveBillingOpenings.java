@@ -1,0 +1,45 @@
+package com.sairo.be.domain.billing.service;
+
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+
+/** 운영자가 사무소 단위로 연 실결제 개방 상태다. 환경 허용 목록에 더해서만 쓰이며 캐시 없이 매번 최신 이력 행을 읽는다. */
+@Profile("!migrate")
+@Component
+public class LiveBillingOpenings {
+
+  private final JdbcClient jdbcClient;
+
+  public LiveBillingOpenings(JdbcClient jdbcClient) {
+    this.jdbcClient = jdbcClient;
+  }
+
+  public boolean isOpen(Long officeId) {
+    if (officeId == null) {
+      return false;
+    }
+    return Boolean.TRUE.equals(
+        jdbcClient
+            .sql("SELECT billing_live_office_open(:office)")
+            .param("office", officeId)
+            .query(Boolean.class)
+            .single());
+  }
+
+  public boolean anyOpen() {
+    return Boolean.TRUE.equals(
+        jdbcClient
+            .sql(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM (
+                        SELECT DISTINCT ON (office_id) action
+                          FROM billing_live_office_opening_event
+                         ORDER BY office_id, id DESC) latest
+                     WHERE action = 'OPEN')
+                """)
+            .query(Boolean.class)
+            .single());
+  }
+}

@@ -82,7 +82,7 @@ class PaymentUpcomingNoticeGateIntegrationTest extends PaymentTestBase {
   void 개방_대상이_아닌_사무소에는_보내지_않는다() {
     Ready ready = dueInThreeDays(true, true);
     long userId = ready.owner().user().getId();
-    doReturn(false).when(guard).officeAllowed(anyLong());
+    doReturn(false).when(guard).officeAllowedForScheduledRun(anyLong());
     planNoticeJobs.runPaymentUpcomingNotices(Instant.now());
 
     assertThat(totalNotices(userId)).isZero();
