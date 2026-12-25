@@ -117,16 +117,29 @@ public class MembershipDecisionService {
     LegalNotice legalNotice =
         legalNoticeService.requireFirstApprovalMatch(
             owner.userId(), owner.officeId(), legalNoticeConfirmation);
-    if (declaredAssistant && row.role() == OfficeMembershipRole.AGENT) {
-      repository.changeRole(membershipId, OfficeMembershipRole.DEPUTY, now);
-      row = lockInOffice(owner, membershipId);
-    }
-    MembershipRules.requireApprovableNumber(row.role(), row.qualificationNumber());
-    if (row.role() == OfficeMembershipRole.DEPUTY
+    jdbcClient.sql("SAVEPOINT membership_approve").update();
+    if (declaredAssistant
+        && row.role() == OfficeMembershipRole.AGENT
         && quotaService.wouldExceedWithAdditionalDeputy(owner.officeId())) {
       throw new BusinessException(ErrorCode.DEPUTY_QUOTA_EXCEEDED);
     }
-    jdbcClient.sql("SAVEPOINT membership_approve").update();
+    boolean roleChanged = declaredAssistant && row.role() == OfficeMembershipRole.AGENT;
+    if (roleChanged) {
+      repository.changeRole(membershipId, OfficeMembershipRole.DEPUTY, now);
+      row = lockInOffice(owner, membershipId);
+    }
+    try {
+      MembershipRules.requireApprovableNumber(row.role(), row.qualificationNumber());
+      if (row.role() == OfficeMembershipRole.DEPUTY
+          && quotaService.wouldExceedWithAdditionalDeputy(owner.officeId())) {
+        throw new BusinessException(ErrorCode.DEPUTY_QUOTA_EXCEEDED);
+      }
+    } catch (BusinessException e) {
+      if (roleChanged) {
+        jdbcClient.sql("ROLLBACK TO SAVEPOINT membership_approve").update();
+      }
+      throw e;
+    }
     try {
       if (legalIdentity == null) {
         repository.approve(membershipId, now);

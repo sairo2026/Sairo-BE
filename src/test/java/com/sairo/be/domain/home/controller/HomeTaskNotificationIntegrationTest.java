@@ -80,6 +80,10 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
         "SELECT " + column + "::text FROM task WHERE id = ?", String.class, taskId);
   }
 
+  private long taskVersion(long taskId) {
+    return Long.parseLong(taskColumn("version", taskId));
+  }
+
   private Map<String, Function<Cookie, MockHttpServletRequestBuilder>> endpoints(
       long taskId, long notificationId) {
     Map<String, Function<Cookie, MockHttpServletRequestBuilder>> map = new LinkedHashMap<>();
@@ -519,6 +523,98 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(jsonPath("$.items[0].targetId").value(customer));
     mockMvc
         .perform(authedGet("/api/notifications", cookie))
+        .andExpect(jsonPath("$.totalElements").value(0));
+  }
+
+  @Test
+  void 업무를_다른_구성원에게_배정하거나_담당자를_바꾸면_새_담당자에게만_알림이_간다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff other = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie ownerCookie = cookieOf(owner);
+
+    createTask(ownerCookie, owner.membership().getId(), "내 업무", today());
+    mockMvc
+        .perform(authedGet("/api/notifications", ownerCookie))
+        .andExpect(jsonPath("$.totalElements").value(0));
+
+    long taskId =
+        createTask(ownerCookie, agent.membership().getId(), "배정 업무", today())
+            .get("taskId")
+            .longValue();
+    mockMvc
+        .perform(authedGet("/api/notifications?unreadOnly=true", cookieOf(agent)))
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].type").value("ASSIGNEE_CHANGED"))
+        .andExpect(jsonPath("$.items[0].targetType").value("NONE"))
+        .andExpect(jsonPath("$.items[0].targetId").isEmpty());
+
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/tasks/" + taskId, "{\"memo\":\"메모\"}", ownerCookie, taskVersion(taskId)))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/tasks/" + taskId,
+                "{\"assigneeMembershipId\":" + agent.membership().getId() + "}",
+                ownerCookie,
+                taskVersion(taskId)))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(authedGet("/api/notifications", cookieOf(agent)))
+        .andExpect(jsonPath("$.totalElements").value(1));
+
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/tasks/" + taskId,
+                "{\"assigneeMembershipId\":" + other.membership().getId() + "}",
+                ownerCookie,
+                taskVersion(taskId)))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(authedGet("/api/notifications", cookieOf(other)))
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].type").value("ASSIGNEE_CHANGED"));
+    mockMvc
+        .perform(authedGet("/api/notifications", cookieOf(agent)))
+        .andExpect(jsonPath("$.totalElements").value(1));
+  }
+
+  @Test
+  void 매물_담당자를_바꾸면_새_담당자에게_알림이_가고_본인_지정은_알리지_않는다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie ownerCookie = cookieOf(owner);
+    long property = createProperty(ownerCookie, "알림 매물", categoryIdOf("APARTMENT"));
+
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/properties/" + property,
+                "{\"managingMembershipId\":" + owner.membership().getId() + "}",
+                ownerCookie,
+                propertyVersion(property)))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/properties/" + property,
+                "{\"managingMembershipId\":" + agent.membership().getId() + "}",
+                ownerCookie,
+                propertyVersion(property)))
+        .andExpect(status().isOk());
+
+    mockMvc
+        .perform(authedGet("/api/notifications?unreadOnly=true", cookieOf(agent)))
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].type").value("ASSIGNEE_CHANGED"))
+        .andExpect(jsonPath("$.items[0].targetType").value("PROPERTY"))
+        .andExpect(jsonPath("$.items[0].targetId").value(property));
+    mockMvc
+        .perform(authedGet("/api/notifications", ownerCookie))
         .andExpect(jsonPath("$.totalElements").value(0));
   }
 
