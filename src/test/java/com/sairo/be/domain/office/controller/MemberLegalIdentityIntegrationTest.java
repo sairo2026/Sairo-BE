@@ -172,6 +172,21 @@ class MemberLegalIdentityIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 중개보조원_한도를_넘는_ASSISTANT_승인은_409이고_역할과_신분을_바꾸지_않는다() throws Exception {
+    for (int i = 0; i < 5; i++) {
+      staffIn(OfficeMembershipRole.DEPUTY);
+    }
+    long id = pending("AGENT");
+
+    assertError(approve(id, "{\"legalStatus\":\"ASSISTANT\"}"), ErrorCode.DEPUTY_QUOTA_EXCEEDED);
+
+    Map<String, Object> row = rowOf(id);
+    assertThat(row.get("role")).isEqualTo("AGENT");
+    assertThat(row.get("status")).isEqualTo("PENDING");
+    assertThat(row.get("legal_identity")).isNull();
+  }
+
+  @Test
   void 승인_본문을_생략하면_일반_직원으로_승인하고_법적_신분은_미기록이다() throws Exception {
     long withoutBody = pending("AGENT");
     long emptyBody = pending("AGENT");

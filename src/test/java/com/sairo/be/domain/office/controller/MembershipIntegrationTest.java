@@ -1509,10 +1509,10 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
                 "SELECT role || ':' || status FROM office_membership WHERE id = ?",
                 String.class,
                 id))
-        .isEqualTo("DEPUTY:PENDING");
-    assertError(
-        post("/api/memberships/" + id + "/approve", "", ownerCookie),
-        ErrorCode.DEPUTY_QUOTA_EXCEEDED);
+        .isEqualTo("AGENT:PENDING");
+    post("/api/memberships/" + id + "/approve", "", ownerCookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.role").value("AGENT"));
   }
 
   @Test

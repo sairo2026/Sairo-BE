@@ -3,6 +3,8 @@ package com.sairo.be.domain.home.service;
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.home.dto.response.TaskListItem;
 import com.sairo.be.domain.home.dto.response.TaskResponse;
+import com.sairo.be.domain.home.entity.NotificationTargetType;
+import com.sairo.be.domain.home.entity.NotificationType;
 import com.sairo.be.domain.home.entity.TaskSourceType;
 import com.sairo.be.domain.home.entity.TaskStatus;
 import com.sairo.be.domain.home.repository.TaskRepository;
@@ -14,6 +16,8 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.AssistantAssignments;
+import com.sairo.be.global.port.NotificationPublisher;
+import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.InputRules;
@@ -63,15 +67,22 @@ public class TaskService {
           "memo",
           "status");
   private static final Set<String> AUTO_EDITABLE_KEYS = Set.of("status", "memo");
+  static final String ASSIGNED_MESSAGE = "새 업무가 배정됐습니다.";
+  static final String REASSIGNED_MESSAGE = "업무 담당자로 지정됐습니다.";
 
   private final TaskRepository repository;
   private final AssistantAssignments assistantAssignments;
+  private final NotificationPublisher notificationPublisher;
   private final Clock clock;
 
   public TaskService(
-      TaskRepository repository, AssistantAssignments assistantAssignments, Clock clock) {
+      TaskRepository repository,
+      AssistantAssignments assistantAssignments,
+      NotificationPublisher notificationPublisher,
+      Clock clock) {
     this.repository = repository;
     this.assistantAssignments = assistantAssignments;
+    this.notificationPublisher = notificationPublisher;
     this.clock = clock;
   }
 
@@ -134,6 +145,7 @@ public class TaskService {
             TaskSourceType.MANUAL.name(),
             null,
             now);
+    notifyAssignee(principal, assignee, ASSIGNED_MESSAGE);
     return response(repository.find(principal.officeId(), id).orElseThrow());
   }
 
@@ -196,6 +208,9 @@ public class TaskService {
         new TaskValues(
             title, assignee, dueDate, dueTime, customer, property, memo, next.name(), completedAt),
         now);
+    if (!assignee.equals(task.assigneeMembershipId())) {
+      notifyAssignee(principal, assignee, REASSIGNED_MESSAGE);
+    }
     return response(repository.find(principal.officeId(), taskId).orElseThrow());
   }
 
@@ -210,6 +225,21 @@ public class TaskService {
       throw new BusinessException(ErrorCode.AUTO_TASK_IMMUTABLE);
     }
     repository.delete(task.id());
+  }
+
+  private void notifyAssignee(StaffPrincipal principal, Long assignee, String message) {
+    if (assignee.equals(principal.membershipId())) {
+      return;
+    }
+    notificationPublisher.publishToMembership(
+        assignee,
+        new Notice(
+            principal.officeId(),
+            null,
+            NotificationType.ASSIGNEE_CHANGED.name(),
+            message,
+            NotificationTargetType.NONE.name(),
+            null));
   }
 
   private static boolean autoTransitionAllowed(TaskStatus current, TaskStatus next) {
