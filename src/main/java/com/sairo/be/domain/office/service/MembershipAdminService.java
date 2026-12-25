@@ -186,9 +186,12 @@ public class MembershipAdminService {
           "toMembershipId", FieldErrorCode.NOT_ALLOWED, "같은 구성원에게는 넘길 수 없습니다.");
     }
     Set<WorkKind> kinds = parseKinds(kindNames);
+    advisoryLock.lockForTransaction("owner-transfer:" + owner.officeId());
     advisoryLock.lockForTransaction("work-handover:" + owner.officeId());
-    Row from = findInOffice(owner, fromMembershipId);
-    Row to = findInOffice(owner, toMembershipId);
+    Row first = lockSharedInOffice(owner, Math.min(fromMembershipId, toMembershipId));
+    Row second = lockSharedInOffice(owner, Math.max(fromMembershipId, toMembershipId));
+    Row from = first.id() == fromMembershipId ? first : second;
+    Row to = first.id() == toMembershipId ? first : second;
     if (from.status() != OfficeMembershipStatus.APPROVED) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
@@ -371,9 +374,9 @@ public class MembershipAdminService {
     }
   }
 
-  private Row findInOffice(StaffPrincipal owner, Long membershipId) {
+  private Row lockSharedInOffice(StaffPrincipal owner, Long membershipId) {
     return repository
-        .find(membershipId)
+        .lockShared(membershipId)
         .filter(found -> found.officeId() == owner.officeId())
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
