@@ -439,18 +439,19 @@ public class ImportRowNormalizer {
     if (raw.indexOf(',') < 0) {
       return true;
     }
-    String digits = raw;
     if (raw.length() > MAX_NUMBER_TEXT) {
       return false;
     }
-    String lower = raw.toLowerCase(Locale.ROOT);
+    String squeezed = raw.replaceAll("\\s+", "");
+    String digits = squeezed;
+    String lower = squeezed.toLowerCase(Locale.ROOT);
     for (String unit : NUMBER_UNITS) {
       if (lower.endsWith(unit)) {
-        digits = raw.substring(0, raw.length() - unit.length());
+        digits = squeezed.substring(0, squeezed.length() - unit.length());
         break;
       }
     }
-    return GROUPED_NUMBER.matcher(digits.strip()).matches();
+    return GROUPED_NUMBER.matcher(digits).matches();
   }
 
   private static final BigDecimal MAX_MONEY = new BigDecimal("10000000000000");
