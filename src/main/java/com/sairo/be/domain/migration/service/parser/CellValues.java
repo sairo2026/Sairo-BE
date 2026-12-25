@@ -16,11 +16,11 @@ final class CellValues {
     return BigDecimal.valueOf(value).stripTrailingZeros().toPlainString();
   }
 
-  static String date(double value) {
+  static String date(double value, boolean use1904) {
     if (!DateUtil.isValidExcelDate(value)) {
       return plain(value);
     }
-    LocalDateTime dateTime = DateUtil.getLocalDateTime(value);
+    LocalDateTime dateTime = DateUtil.getLocalDateTime(value, use1904);
     if (dateTime.toLocalTime().equals(LocalTime.MIDNIGHT)) {
       return dateTime.toLocalDate().toString();
     }

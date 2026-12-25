@@ -103,6 +103,38 @@ class ImportRowNormalizerTest {
   }
 
   @Test
+  void 열_이름이_py이면_단위_없는_숫자도_평으로_본다() {
+    NormalizedRow row =
+        normalizer.normalize(
+            ImportTargetType.PROPERTY,
+            raw(
+                ImportTargetFields.PROPERTY_SOURCE_ID, "P1",
+                ImportTargetFields.PROPERTY_NAME, "a",
+                ImportTargetFields.EXCLUSIVE_AREA, "30"),
+            Map.of(ImportTargetFields.EXCLUSIVE_AREA, "전용면적(py)"));
+
+    assertThat(row.values().get(ImportTargetFields.EXCLUSIVE_AREA))
+        .isEqualTo(new BigDecimal("99.17"));
+  }
+
+  @Test
+  void 위치가_맞지_않는_쉼표와_숫자_사이_공백은_조용히_합치지_않고_오류로_막는다() {
+    for (String value : new String[] {"1,23", "1 2", "12,34,5"}) {
+      NormalizedRow row = property(ImportTargetFields.EXCLUSIVE_AREA, value);
+      assertThat(warning(row, "INVALID_NUMBER").severity()).isEqualTo(Severity.ERROR);
+    }
+    NormalizedRow upper = property(ImportTargetFields.EXCLUSIVE_AREA, "1,000 M2");
+    assertThat(upper.values().get(ImportTargetFields.EXCLUSIVE_AREA))
+        .isEqualTo(new BigDecimal("1000"));
+    NormalizedRow spaced = property(ImportTargetFields.MAINTENANCE_FEE_AMOUNT, "1,500만 원");
+    assertThat(spaced.values().get(ImportTargetFields.MAINTENANCE_FEE_AMOUNT))
+        .isEqualTo(15_000_000L);
+    NormalizedRow grouped = property(ImportTargetFields.MAINTENANCE_FEE_AMOUNT, "1,500,000원");
+    assertThat(grouped.values().get(ImportTargetFields.MAINTENANCE_FEE_AMOUNT))
+        .isEqualTo(1_500_000L);
+  }
+
+  @Test
   void 열_이름이_평이면_단위_없는_숫자도_평으로_본다() {
     NormalizedRow row =
         normalizer.normalize(

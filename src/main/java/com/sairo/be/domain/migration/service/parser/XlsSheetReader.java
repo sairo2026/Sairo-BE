@@ -21,12 +21,13 @@ final class XlsSheetReader {
         HSSFWorkbook workbook = new HSSFWorkbook(fileSystem)) {
       for (int index = 0; index < workbook.getNumberOfSheets(); index++) {
         Sheet sheet = workbook.getSheetAt(index);
+        boolean use1904 = workbook.getInternalWorkbook().isUsing1904DateWindowing();
         SheetAccumulator accumulator = collector.start(sheet.getSheetName());
         for (Row row : sheet) {
           List<String> cells = new ArrayList<>();
           int last = Math.max(row.getLastCellNum(), 0);
           for (int column = 0; column < last; column++) {
-            cells.add(value(row.getCell(column)));
+            cells.add(value(row.getCell(column), use1904));
           }
           accumulator.addRow(row.getRowNum() + 1, cells);
         }
@@ -35,7 +36,7 @@ final class XlsSheetReader {
     }
   }
 
-  private static String value(Cell cell) {
+  private static String value(Cell cell, boolean use1904) {
     if (cell == null) {
       return null;
     }
@@ -47,7 +48,7 @@ final class XlsSheetReader {
       case STRING -> cell.getStringCellValue();
       case NUMERIC ->
           DateUtil.isCellDateFormatted(cell)
-              ? CellValues.date(cell.getNumericCellValue())
+              ? CellValues.date(cell.getNumericCellValue(), use1904)
               : CellValues.plain(cell.getNumericCellValue());
       case BOOLEAN -> String.valueOf(cell.getBooleanCellValue());
       default -> null;

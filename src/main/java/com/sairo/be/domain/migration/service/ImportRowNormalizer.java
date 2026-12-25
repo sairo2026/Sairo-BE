@@ -426,6 +426,34 @@ public class ImportRowNormalizer {
     return null;
   }
 
+  private static final Pattern DIGIT_GAP = Pattern.compile("\\d\\s+\\d");
+  private static final Pattern GROUPED_NUMBER = Pattern.compile("-?\\d{1,3}(,\\d{3})+(\\.\\d+)?");
+  private static final Pattern PYEONG_HEADER =
+      Pattern.compile("(^|[^a-z])py([^a-z]|$)", Pattern.CASE_INSENSITIVE);
+
+  private static final int MAX_NUMBER_TEXT = 64;
+  private static final List<String> NUMBER_UNITS =
+      List.of("만원", "평", "㎡", "m2", "m²", "sqm", "py", "만", "원");
+
+  private static boolean validCommas(String raw) {
+    if (raw.indexOf(',') < 0) {
+      return true;
+    }
+    if (raw.length() > MAX_NUMBER_TEXT) {
+      return false;
+    }
+    String squeezed = raw.replaceAll("\\s+", "");
+    String digits = squeezed;
+    String lower = squeezed.toLowerCase(Locale.ROOT);
+    for (String unit : NUMBER_UNITS) {
+      if (lower.endsWith(unit)) {
+        digits = squeezed.substring(0, squeezed.length() - unit.length());
+        break;
+      }
+    }
+    return GROUPED_NUMBER.matcher(digits).matches();
+  }
+
   private static final BigDecimal MAX_MONEY = new BigDecimal("10000000000000");
 
   private Object number(
@@ -436,9 +464,11 @@ public class ImportRowNormalizer {
       List<RowWarning> warnings,
       List<ImportExtraValue> dropped) {
     boolean money = ImportTargetFields.MAINTENANCE_FEE_AMOUNT.equals(field);
-    String compact = raw.replace(",", "").replaceAll("\\s+", "");
+    String trimmed = raw.strip();
+    boolean malformed = DIGIT_GAP.matcher(trimmed).find() || !validCommas(trimmed);
+    String compact = trimmed.replace(",", "").replaceAll("\\s+", "");
     Matcher matcher = (money ? MONEY : AREA).matcher(compact);
-    if (!matcher.matches()) {
+    if (malformed || !matcher.matches()) {
       warnings.add(error("INVALID_NUMBER", field, "숫자로 해석할 수 없습니다."));
       return null;
     }
@@ -474,7 +504,9 @@ public class ImportRowNormalizer {
       return number.setScale(0, RoundingMode.HALF_UP).longValue();
     }
     boolean pyeong =
-        unit.equals("평") || unit.equals("py") || (unit.isEmpty() && hint.contains("평"));
+        unit.equals("평")
+            || unit.equals("py")
+            || (unit.isEmpty() && (hint.contains("평") || PYEONG_HEADER.matcher(hint).find()));
     BigDecimal area = number;
     if (pyeong) {
       area = number.multiply(SQM_PER_PYEONG).setScale(2, RoundingMode.HALF_UP);
