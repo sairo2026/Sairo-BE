@@ -107,7 +107,9 @@ class VisitRescheduleOrderIntegrationTest extends ApproverAccountTestBase {
                     + String.join(",", slots)
                     + "],\"acknowledgedNoticeVersion\":\""
                     + NOTICE_VERSION
-                    + "\"}",
+                    + "\","
+                    + CONSENT_FIELD
+                    + "}",
                 null))
         .andExpect(status().isOk());
   }

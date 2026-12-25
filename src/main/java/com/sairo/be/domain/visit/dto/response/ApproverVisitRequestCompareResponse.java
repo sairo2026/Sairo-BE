@@ -1,5 +1,6 @@
 package com.sairo.be.domain.visit.dto.response;
 
+import com.sairo.be.domain.legal.dto.response.GuestLinkConsentResponse;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -50,5 +51,9 @@ public record ApproverVisitRequestCompareResponse(
       @Schema(nullable = true) Integer yesCount,
       @Schema(nullable = true) String band) {}
 
-  public record PrivacyNotice(String noticeCode, String noticeVersion, int retentionDays) {}
+  public record PrivacyNotice(
+      String noticeCode,
+      String noticeVersion,
+      int retentionDays,
+      GuestLinkConsentResponse consent) {}
 }

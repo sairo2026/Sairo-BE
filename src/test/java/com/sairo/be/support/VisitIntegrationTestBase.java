@@ -2,6 +2,7 @@ package com.sairo.be.support;
 
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.legal.service.GuestLinkConsentCatalog;
 import jakarta.servlet.http.Cookie;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -13,6 +14,10 @@ import tools.jackson.databind.JsonNode;
 public abstract class VisitIntegrationTestBase extends CustomerIntegrationTestBase {
 
   protected static final String NOTICE_VERSION = "1.0";
+  protected static final String CONSENT_VERSION = GuestLinkConsentCatalog.VERSION;
+  protected static final String CONSENT_OBJECT =
+      "{\"copyVersion\":\"" + CONSENT_VERSION + "\",\"accepted\":true}";
+  protected static final String CONSENT_FIELD = "\"privacyConsent\":" + CONSENT_OBJECT;
   protected static final ZoneId KST = ZoneId.of("Asia/Seoul");
 
   private int propertySequence;
@@ -35,6 +40,18 @@ public abstract class VisitIntegrationTestBase extends CustomerIntegrationTestBa
             + " false)",
         NOTICE_VERSION,
         "c".repeat(64));
+    for (GuestLinkConsentCatalog.Copy copy : GuestLinkConsentCatalog.all()) {
+      jdbcTemplate.update(
+          "INSERT INTO terms_catalog (terms_code, terms_version, title, category, required,"
+              + " document_url, content_hash, effective_at, display_context, reconsent_required)"
+              + " VALUES (?, ?, ?, 'NOTICE', false, ?, ?, now() - interval '1 day',"
+              + " 'LINK_NOTICE', false)",
+          copy.purposeCode(),
+          copy.version(),
+          copy.title(),
+          "/legal/link-consent/" + copy.purpose().name().toLowerCase(),
+          copy.contentHash());
+    }
     jdbcTemplate.update(
         "INSERT INTO legal_retention_rule (rule_code, data_group_label, retention_days,"
             + " anchor_event, basis_note, status) VALUES ('GUEST_INPUT_AFTER_APPROVAL_END',"

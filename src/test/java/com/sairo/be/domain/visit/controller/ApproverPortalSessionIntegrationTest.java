@@ -48,7 +48,15 @@ class ApproverPortalSessionIntegrationTest extends ApproverAccountTestBase {
     assertThat(
             count(
                 "SELECT count(*) FROM consent_guest_notice_ack WHERE link_kind = 'APPROVER_PORTAL'"
-                    + " AND action_type = 'CONDITION_SAVE' AND approver_profile_id = ?",
+                    + " AND action_type = 'CONDITION_SAVE' AND approver_profile_id = ? AND"
+                    + " terms_code = 'GUEST_LINK_NOTICE_APPROVER'",
+                profileId()))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM consent_guest_notice_ack WHERE link_kind = 'APPROVER_PORTAL'"
+                    + " AND action_type = 'CONDITION_SAVE' AND approver_profile_id = ? AND"
+                    + " terms_code = 'GUEST_LINK_CONSENT_APPROVER'",
                 profileId()))
         .isEqualTo(1);
   }

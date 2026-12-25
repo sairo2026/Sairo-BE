@@ -2,6 +2,7 @@ package com.sairo.be.demo.service;
 
 import com.sairo.be.demo.repository.DemoVisitRepository;
 import com.sairo.be.demo.repository.DemoVisitRepository.ItemRow;
+import com.sairo.be.domain.legal.service.GuestLinkConsentCatalog;
 import com.sairo.be.domain.visit.dto.response.VisitCoordinationCreateResponse;
 import com.sairo.be.domain.visit.dto.response.VisitScheduleUpdateResponse;
 import com.sairo.be.domain.visit.service.ApproverConditionService;
@@ -149,6 +150,12 @@ public class DemoVisitSeeder {
     return coordinationIds;
   }
 
+  private static void acceptConsent(ObjectNode body) {
+    ObjectNode consent = body.putObject("privacyConsent");
+    consent.put("copyVersion", GuestLinkConsentCatalog.VERSION);
+    consent.put("accepted", true);
+  }
+
   private static boolean needsApproval(Kind kind) {
     return kind != Kind.TIME_COLLECTING && kind != Kind.COORDINATABLE && kind != Kind.CANCELLED;
   }
@@ -232,6 +239,7 @@ public class DemoVisitSeeder {
     slot.put("startsAt", DemoJson.dateTime(at(time, staging, plan.slotStart())));
     slot.put("endsAt", DemoJson.dateTime(at(time, staging, plan.slotEnd())));
     slots.put("acknowledgedNoticeVersion", customerNotice.current().noticeVersion());
+    acceptConsent(slots);
     customerSubmissions.submitForVerifiedCustomer(
         linkId, workspace.officeId(), customerId, slots, null);
     int shift = (int) ChronoUnit.DAYS.between(staging, plan.target());
@@ -289,6 +297,7 @@ public class DemoVisitSeeder {
       select.putArray("comparedRequestIds").add(requestId);
       select.put("selectionNote", "말씀하신 시간에 방문 가능합니다");
       select.put("acknowledgedNoticeVersion", approverNotice.current().noticeVersion());
+      acceptConsent(select);
       entityManager.flush();
       selections.select(
           approval.token(),

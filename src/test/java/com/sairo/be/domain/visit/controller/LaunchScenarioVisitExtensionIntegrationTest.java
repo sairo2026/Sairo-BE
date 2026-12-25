@@ -132,7 +132,9 @@ class LaunchScenarioVisitExtensionIntegrationTest extends ApproverAccountTestBas
                     + String.join(",", slots)
                     + "],\"acknowledgedNoticeVersion\":\""
                     + NOTICE_VERSION
-                    + "\"}",
+                    + "\","
+                    + CONSENT_FIELD
+                    + "}",
                 null))
         .andExpect(status().isOk())
         .andExpect(header().string("Cache-Control", containsString("no-store")));
@@ -450,6 +452,7 @@ class LaunchScenarioVisitExtensionIntegrationTest extends ApproverAccountTestBas
     Map<String, String> strict = new HashMap<>();
     strict.put("impactAcknowledged", null);
     strict.put("acknowledgedNoticeVersion", null);
+    strict.put("privacyConsent", null);
     strict.put("windows", windows("05:00", "06:00"));
     mockMvc
         .perform(
@@ -463,7 +466,9 @@ class LaunchScenarioVisitExtensionIntegrationTest extends ApproverAccountTestBas
                     + conditionJson(false, strict)
                     + ",\"acknowledgedNoticeVersion\":\""
                     + NOTICE_VERSION
-                    + "\"}",
+                    + "\","
+                    + CONSENT_FIELD
+                    + "}",
                 cookie))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.requestedCount").value(2))

@@ -1,5 +1,6 @@
 package com.sairo.be.domain.visit.dto.response;
 
+import com.sairo.be.domain.legal.dto.response.GuestLinkConsentResponse;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -29,7 +30,8 @@ public record PublicVisitLinkResponse(
       String retentionPeriod,
       String noticeCode,
       String noticeVersion,
-      int retentionDays) {}
+      int retentionDays,
+      GuestLinkConsentResponse consent) {}
 
   public record CandidateWindow(LocalDate startDate, LocalDate endDate) {}
 

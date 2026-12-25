@@ -133,12 +133,22 @@ class ApproverConditionIntegrationTest extends ApproverIntegrationTestBase {
     Integer acks =
         jdbcTemplate.queryForObject(
             "SELECT count(*) FROM consent_guest_notice_ack WHERE link_kind = 'APPROVER_PROPERTY'"
-                + " AND action_type = 'CONDITION_SAVE' AND terms_version = ? AND resource_version"
-                + " = 1 AND office_id = ?",
+                + " AND action_type = 'CONDITION_SAVE' AND terms_code = 'GUEST_LINK_NOTICE_APPROVER'"
+                + " AND terms_version = ? AND resource_version = 1 AND office_id = ?",
             Integer.class,
             NOTICE_VERSION,
             f.owner().office().getId());
     assertThat(acks).isEqualTo(1);
+    Integer consents =
+        jdbcTemplate.queryForObject(
+            "SELECT count(*) FROM consent_guest_notice_ack WHERE link_kind = 'APPROVER_PROPERTY'"
+                + " AND action_type = 'CONDITION_SAVE' AND terms_code ="
+                + " 'GUEST_LINK_CONSENT_APPROVER' AND terms_version = ? AND resource_version = 1"
+                + " AND office_id = ?",
+            Integer.class,
+            CONSENT_VERSION,
+            f.owner().office().getId());
+    assertThat(consents).isEqualTo(1);
     Integer ruleRows =
         jdbcTemplate.queryForObject(
             "SELECT count(*) FROM visit_approver_condition_date_rule WHERE condition_id = ?",
@@ -209,6 +219,7 @@ class ApproverConditionIntegrationTest extends ApproverIntegrationTestBase {
     cases.put("windows", new String[] {null, "REQUIRED"});
     cases.put("impactAcknowledged", new String[] {null, "REQUIRED"});
     cases.put("acknowledgedNoticeVersion", new String[] {null, "REQUIRED"});
+    cases.put("privacyConsent", new String[] {null, "REQUIRED"});
     for (Map.Entry<String, String[]> entry : cases.entrySet()) {
       Map<String, String> override = new LinkedHashMap<>();
       override.put(entry.getKey(), entry.getValue()[0]);
@@ -472,9 +483,18 @@ class ApproverConditionIntegrationTest extends ApproverIntegrationTestBase {
     Integer versions =
         jdbcTemplate.queryForObject("SELECT count(*) FROM visit_approver_condition", Integer.class);
     Integer acks =
-        jdbcTemplate.queryForObject("SELECT count(*) FROM consent_guest_notice_ack", Integer.class);
+        jdbcTemplate.queryForObject(
+            "SELECT count(*) FROM consent_guest_notice_ack WHERE terms_code ="
+                + " 'GUEST_LINK_NOTICE_APPROVER'",
+            Integer.class);
+    Integer consents =
+        jdbcTemplate.queryForObject(
+            "SELECT count(*) FROM consent_guest_notice_ack WHERE terms_code ="
+                + " 'GUEST_LINK_CONSENT_APPROVER'",
+            Integer.class);
     assertThat(versions).isEqualTo(1);
     assertThat(acks).isEqualTo(1);
+    assertThat(consents).isEqualTo(1);
   }
 
   @Test
@@ -802,7 +822,8 @@ class ApproverConditionIntegrationTest extends ApproverIntegrationTestBase {
   @Test
   void 대리_입력은_본문의_출처_승인_번호_안내_버전을_받지_않는다() throws Exception {
     Fixture f = fixture(null);
-    for (String key : new String[] {"source", "approvalId", "acknowledgedNoticeVersion"}) {
+    for (String key :
+        new String[] {"source", "approvalId", "acknowledgedNoticeVersion", "privacyConsent"}) {
       assertFieldError(
           mockMvc.perform(
               jsonPutAs(proxyUrl(f), conditionJson(true, Map.of(key, "\"1\"")), f.cookie(), null)),

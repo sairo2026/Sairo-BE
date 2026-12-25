@@ -265,7 +265,9 @@ class ApproverAccountIntegrationTest extends ApproverAccountTestBase {
                     + bulkCondition()
                     + ",\"acknowledgedNoticeVersion\":\""
                     + NOTICE_VERSION
-                    + "\"}",
+                    + "\","
+                    + CONSENT_FIELD
+                    + "}",
                 cookie))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.requestedCount").value(4))
@@ -307,7 +309,9 @@ class ApproverAccountIntegrationTest extends ApproverAccountTestBase {
                     + ids
                     + ",\"condition\":"
                     + bulkCondition()
-                    + ",\"acknowledgedNoticeVersion\":\"0.9\"}",
+                    + ",\"acknowledgedNoticeVersion\":\"0.9\","
+                    + CONSENT_FIELD
+                    + "}",
                 cookie)),
         ErrorCode.NOTICE_VERSION_CHANGED);
   }
@@ -329,7 +333,9 @@ class ApproverAccountIntegrationTest extends ApproverAccountTestBase {
                     + strict
                     + ",\"acknowledgedNoticeVersion\":\""
                     + NOTICE_VERSION
-                    + "\"}",
+                    + "\","
+                    + CONSENT_FIELD
+                    + "}",
                 cookie))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.needsImpactAckCount").value(1))
@@ -347,7 +353,9 @@ class ApproverAccountIntegrationTest extends ApproverAccountTestBase {
                     + strict
                     + ",\"acknowledgedNoticeVersion\":\""
                     + NOTICE_VERSION
-                    + "\"}",
+                    + "\","
+                    + CONSENT_FIELD
+                    + "}",
                 cookie))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.appliedCount").value(1));
@@ -362,6 +370,7 @@ class ApproverAccountIntegrationTest extends ApproverAccountTestBase {
     java.util.Map<String, String> overrides = new java.util.HashMap<>();
     overrides.put("impactAcknowledged", null);
     overrides.put("acknowledgedNoticeVersion", null);
+    overrides.put("privacyConsent", null);
     if (windows != null) {
       overrides.put("windows", windows);
     }

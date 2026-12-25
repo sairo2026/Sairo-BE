@@ -322,7 +322,11 @@ public class ApproverAccountService {
 
   public PrivacyNotice notice() {
     ApproverLinkNoticeProvider.Notice notice = noticeProvider.current();
-    return new PrivacyNotice(notice.noticeCode(), notice.noticeVersion(), notice.retentionDays());
+    return new PrivacyNotice(
+        notice.noticeCode(),
+        notice.noticeVersion(),
+        notice.retentionDays(),
+        noticeProvider.consent(notice));
   }
 
   public String ipHmac(String clientIp) {

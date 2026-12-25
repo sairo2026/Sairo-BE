@@ -116,7 +116,8 @@ public class PublicCustomerLinkQueryService {
             RETENTION_PERIOD,
             notice.noticeCode(),
             notice.noticeVersion(),
-            notice.retentionDays()),
+            notice.retentionDays(),
+            noticeProvider.consent(notice, office.name(), office.contactPhone())),
         new PublicVisitLinkResponse.CandidateWindow(
             coordination.getPeriodStartDate(), coordination.getPeriodEndDate()),
         candidates.stream()
