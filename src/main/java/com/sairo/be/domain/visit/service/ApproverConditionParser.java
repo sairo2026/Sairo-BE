@@ -75,6 +75,7 @@ public final class ApproverConditionParser {
       allowed.remove("impactAcknowledged");
     } else if (mode != Mode.PROXY) {
       allowed.add("acknowledgedNoticeVersion");
+      allowed.add(GuestLinkConsentInput.FIELD);
     }
     CustomerInput.requireObject(body, allowed);
 

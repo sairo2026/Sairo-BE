@@ -98,6 +98,13 @@ public class ApproverReviewContext {
         .orElse("");
   }
 
+  public Long propertyOfficeId(PropertyAccessApproval approval) {
+    return propertyReferences
+        .find(approval.getPropertyId())
+        .map(PropertyReferenceService.PropertySummary::officeId)
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
   public String officeName(Long officeId) {
     return officeDirectory.find(officeId).map(OfficeDirectory.OfficeSummary::name).orElse("");
   }

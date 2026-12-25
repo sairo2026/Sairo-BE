@@ -63,7 +63,9 @@ public abstract class VisitReviewTestBase extends VisitOutcomeTestBase {
         + asRequested
         + "\",\"acknowledgedNoticeVersion\":\""
         + noticeVersion
-        + "\"}";
+        + "\","
+        + CONSENT_FIELD
+        + "}";
   }
 
   protected ResultActions putReview(String token, long itemId, String body, Object version)

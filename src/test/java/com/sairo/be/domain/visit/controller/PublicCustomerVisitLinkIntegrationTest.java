@@ -323,7 +323,9 @@ class PublicCustomerVisitLinkIntegrationTest extends VisitIntegrationTestBase {
         + String.join(",", slots)
         + "],\"acknowledgedNoticeVersion\":\""
         + version
-        + "\"}";
+        + "\","
+        + CONSENT_FIELD
+        + "}";
   }
 
   @Test
@@ -788,7 +790,10 @@ class PublicCustomerVisitLinkIntegrationTest extends VisitIntegrationTestBase {
         "REQUIRED");
     assertFieldError(
         mockMvc.perform(
-            jsonPostAs(submitUrl(f.token()), "{\"acknowledgedNoticeVersion\":\"1.0\"}", null)),
+            jsonPostAs(
+                submitUrl(f.token()),
+                "{\"acknowledgedNoticeVersion\":\"1.0\"," + CONSENT_FIELD + "}",
+                null)),
         "timeSlots",
         "REQUIRED");
     assertFieldError(
@@ -801,7 +806,9 @@ class PublicCustomerVisitLinkIntegrationTest extends VisitIntegrationTestBase {
             jsonPostAs(
                 submitUrl(f.token()),
                 "{\"timeSlots\":[{\"startsAt\":\"bad\",\"endsAt\":\"bad\"}],"
-                    + "\"acknowledgedNoticeVersion\":\"1.0\"}",
+                    + "\"acknowledgedNoticeVersion\":\"1.0\","
+                    + CONSENT_FIELD
+                    + "}",
                 null)),
         "timeSlots",
         "INVALID_FORMAT");

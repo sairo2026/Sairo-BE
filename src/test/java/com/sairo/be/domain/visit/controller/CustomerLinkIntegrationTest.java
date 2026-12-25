@@ -191,7 +191,9 @@ class CustomerLinkIntegrationTest extends VisitIntegrationTestBase {
                     + end
                     + "\"}],\"acknowledgedNoticeVersion\":\""
                     + NOTICE_VERSION
-                    + "\"}",
+                    + "\","
+                    + CONSENT_FIELD
+                    + "}",
                 null))
         .andExpect(status().isOk());
 
@@ -247,9 +249,9 @@ class CustomerLinkIntegrationTest extends VisitIntegrationTestBase {
     String submission =
         """
         {"timeSlots":[{"startsAt":"%sT10:00:00+09:00","endsAt":"%sT12:00:00+09:00"}],
-         "acknowledgedNoticeVersion":"%s"}
+         "acknowledgedNoticeVersion":"%s",%s}
         """
-            .formatted(date, date, NOTICE_VERSION);
+            .formatted(date, date, NOTICE_VERSION, CONSENT_FIELD);
     assertError(
         mockMvc.perform(
             jsonPostAs(

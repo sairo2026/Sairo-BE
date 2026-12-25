@@ -179,7 +179,9 @@ class LaunchScenarioVisitIntegrationTest extends ApproverAccountTestBase {
                     + String.join(",", slots)
                     + "],\"acknowledgedNoticeVersion\":\""
                     + NOTICE_VERSION
-                    + "\"}",
+                    + "\","
+                    + CONSENT_FIELD
+                    + "}",
                 null))
         .andExpect(status().isOk())
         .andExpect(header().string("Cache-Control", containsString("no-store")));

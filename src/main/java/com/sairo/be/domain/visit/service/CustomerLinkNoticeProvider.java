@@ -1,5 +1,8 @@
 package com.sairo.be.domain.visit.service;
 
+import com.sairo.be.domain.legal.dto.response.GuestLinkConsentResponse;
+import com.sairo.be.domain.legal.service.GuestLinkConsentCatalog;
+import com.sairo.be.domain.legal.service.GuestLinkConsentViewFactory;
 import com.sairo.be.domain.legal.service.RetentionRuleLookup;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.legal.service.TermsVersionView;
@@ -16,11 +19,24 @@ public class CustomerLinkNoticeProvider {
 
   private final TermsCatalogService termsCatalogService;
   private final RetentionRuleLookup retentionRules;
+  private final GuestLinkConsentViewFactory consentViews;
 
   public CustomerLinkNoticeProvider(
-      TermsCatalogService termsCatalogService, RetentionRuleLookup retentionRules) {
+      TermsCatalogService termsCatalogService,
+      RetentionRuleLookup retentionRules,
+      GuestLinkConsentViewFactory consentViews) {
     this.termsCatalogService = termsCatalogService;
     this.retentionRules = retentionRules;
+    this.consentViews = consentViews;
+  }
+
+  public GuestLinkConsentResponse consent(
+      Notice notice, String officeName, String officeContactPhone) {
+    return consentViews.view(
+        GuestLinkConsentCatalog.Purpose.CUSTOMER,
+        notice.retentionDays(),
+        officeName,
+        officeContactPhone);
   }
 
   public Notice current() {

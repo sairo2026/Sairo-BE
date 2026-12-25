@@ -23,6 +23,9 @@ public class ConsentGuestNoticeAck {
   public static final String ACTION_PORTAL_CLAIM = "PORTAL_CLAIM";
   public static final String ACTION_CONDITION_SAVE = "CONDITION_SAVE";
   public static final String ACTION_PREFERENCE_SAVE = "PREFERENCE_SAVE";
+  public static final String ACTION_TIME_SUBMIT = "TIME_SUBMIT";
+  public static final String ACTION_REQUEST_SELECT = "REQUEST_SELECT";
+  public static final String ACTION_REVIEW_SUBMIT = "REVIEW_SUBMIT";
 
   @Id
   @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -79,6 +82,46 @@ public class ConsentGuestNoticeAck {
     ack.termsVersion = termsVersion;
     ack.actionType = ACTION_CONDITION_SAVE;
     ack.resourceVersion = conditionVersion;
+    ack.acknowledgedAt = at;
+    return ack;
+  }
+
+  public static ConsentGuestNoticeAck approverLink(
+      Long officeId,
+      Long linkId,
+      String termsCode,
+      String termsVersion,
+      String actionType,
+      Integer resourceVersion,
+      Instant at) {
+    ConsentGuestNoticeAck ack = new ConsentGuestNoticeAck();
+    ack.officeId = officeId;
+    ack.linkKind = LINK_KIND_APPROVER_PROPERTY;
+    ack.approverPropertyLinkId = linkId;
+    ack.termsCode = termsCode;
+    ack.termsVersion = termsVersion;
+    ack.actionType = actionType;
+    ack.resourceVersion = resourceVersion;
+    ack.acknowledgedAt = at;
+    return ack;
+  }
+
+  public static ConsentGuestNoticeAck customerLink(
+      Long officeId,
+      Long linkId,
+      String termsCode,
+      String termsVersion,
+      String actionType,
+      Integer resourceVersion,
+      Instant at) {
+    ConsentGuestNoticeAck ack = new ConsentGuestNoticeAck();
+    ack.officeId = officeId;
+    ack.linkKind = LINK_KIND_CUSTOMER;
+    ack.customerLinkId = linkId;
+    ack.termsCode = termsCode;
+    ack.termsVersion = termsVersion;
+    ack.actionType = actionType;
+    ack.resourceVersion = resourceVersion;
     ack.acknowledgedAt = at;
     return ack;
   }
