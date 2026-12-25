@@ -2,21 +2,21 @@
 -- 근거는 각 항목에 "코드 대조"로 적은 파일·줄이며, 운영에서 실행해 확인한 사실이 아니다.
 --
 -- ==========================================================================
--- 1. 분리 배포가 V117~V124 적용 뒤 중간에 멈췄을 때 (deploy.sh 재개 경로)
+-- 1. 분리 배포가 V117~V125 적용 뒤 중간에 멈췄을 때 (deploy.sh 재개 경로)
 -- ==========================================================================
--- 코드 대조: deploy/deploy.sh db_split_can_resume_v115(목표 버전 115~124 허용, 125 이상은 이 묶음에 없어 허용하지 않음), pending-split-schema 기록은 SPLIT_FLOW=split일 때만.
--- 자동 재개 조건: 배포 환경에 SAIRO_SSM_RUNTIME_SCHEMA_GUARD=1이 있어야 하고(기본 SSM 설치 경로가 설정), 런타임 스키마 하한 파일(115~124)이 목표 이하이며,
+-- 코드 대조: deploy/deploy.sh db_split_can_resume_v115(목표 버전 115~125 허용, 126 이상은 이 묶음에 없어 허용하지 않음), pending-split-schema 기록은 SPLIT_FLOW=split일 때만.
+-- 자동 재개 조건: 배포 환경에 SAIRO_SSM_RUNTIME_SCHEMA_GUARD=1이 있어야 하고(기본 SSM 설치 경로가 설정), 런타임 스키마 하한 파일(115~125)이 목표 이하이며,
 --   flyway_schema_history에 실패 행이 없어야 한다. pending-split-schema 파일이 있으면 그 기록의 이미지 태그·목표와 같은 이미지로 배포해야 한다(없으면 태그는 강제되지 않는다).
 --   권한 적용 범위(flyway_schema_history 표 설명의 sairo-split-grants-through)는 pending-split-schema 파일이 있으면 그 시작 버전과 같아야 하고,
 --   파일이 없으면 52 이상 적용된 최대 버전 미만이어야 한다. 하나라도 어긋나면 자동 재개는 거부되고 배포는 "no resumable V115 transition"으로 멈춘다.
--- 재개 범위는 목표 버전 115~124로 닫혀 있다(deploy.sh db_split_can_resume_v115, 하한 파일 검사도 같은 범위. 125 이상은 이 묶음에 없는 번호라 넣지 않았다). V125 이상을 배포할 때는 새 버전의 재개 가능 여부를
---   검토한 뒤 이 범위를 넓혀야 한다. 넓히지 않으면 그 번호 배포가 중간에 멈췄을 때 자동 재개가 항상 거부된다(시험 test_v125_target_is_not_resumable...로 고정).
+-- 재개 범위는 목표 버전 115~125로 닫혀 있다(deploy.sh db_split_can_resume_v115, 하한 파일 검사도 같은 범위. 126 이상은 이 묶음에 없는 번호라 넣지 않았다). V126 이상을 배포할 때는 새 버전의 재개 가능 여부를
+--   검토한 뒤 이 범위를 넓혀야 한다. 넓히지 않으면 그 번호 배포가 중간에 멈췄을 때 자동 재개가 항상 거부된다(시험 test_v126_target_is_not_resumable...로 고정).
 -- 비분리 흐름에서는 pending-split-schema를 만들지 않는다. 비분리 흐름의 115 이상 배포는 prepare_runtime_schema_transition에서
 --   "requires separated database roles"로 먼저 거부되므로 이 파일 자체가 분리 흐름 전용이다.
 -- 수동 복구 순서(코드 근거 기반 절차이며 운영에서 시험된 적은 없다):
 --   1) flyway_schema_history에 success = false 행이 없는지, 실제 적용 최대 버전과 권한 적용 범위를 읽기 전용으로 확인한다.
 --   2) 마이그레이션 계정으로 split-apply.sh apply를 실행해 권한 적용 범위를 적용된 최대 버전까지 맞춘다.
---   3) 해당 버전의 verify-vNNN.sql(예: verify-v118.sql, verify-v119.sql, verify-v121.sql, verify-v122.sql, verify-v123.sql, verify-v124.sql)이 모두 t인지 확인한다.
+--   3) 해당 버전의 verify-vNNN.sql(예: verify-v118.sql, verify-v119.sql, verify-v121.sql, verify-v122.sql, verify-v123.sql, verify-v124.sql, verify-v125.sql)이 모두 t인지 확인한다.
 --   4) deploy.sh를 다시 실행한다. pending-split-schema 파일이 남아 있으면 같은 이미지 태그로 실행해야 한다.
 --
 -- ==========================================================================
@@ -57,3 +57,21 @@
 -- ==========================================================================
 -- compat-runtime-sha가 가리키는 구 운영 앱 호환 런타임 커밋은 원격 브랜치 rollback/v119-staged-64fc-20261220에 있다.
 -- runtime-compat 검사가 그 커밋을 내려받으므로 후보가 이 파일을 쓰는 동안 그 브랜치를 삭제하거나 되돌리지 않는다.
+--
+-- ==========================================================================
+-- 6. 사무소 단위 실결제 개방(V125) 점검과 일괄 닫기
+-- ==========================================================================
+-- 코드 대조: LiveChargingGuard.officeAllowed는 환경 허용 목록이 거절할 때만 billing_live_office_open(office_id)를 읽는다. 최신 행이 OPEN인 사무소만 열려 있고 행이 없으면 닫힘이다.
+-- DB로 연 사무소는 수동 결제(카드 등록·첫 결제·수동 재시도)만 가능하고 자동 청구 배치는 전체 개방 스위치(publicLiveBillingEnabled)만 따른다.
+-- 열린 사무소 점검(읽기 전용, 마이그레이션 계정):
+--   SELECT office_id, recorded_at, operator_id FROM (
+--       SELECT DISTINCT ON (office_id) office_id, action, recorded_at, operator_id
+--         FROM public.billing_live_office_opening_event ORDER BY office_id, id DESC) latest
+--    WHERE action = 'OPEN';
+-- 정상 경로는 OPS 닫기 API(POST /api/ops/billing/live-billing-offices/{officeId}/close)다. 앱을 쓸 수 없을 때만 운영자 런타임 계정으로 CLOSE 행을 추가한다(트리거가 수정·삭제를 막는다):
+--   INSERT INTO public.billing_live_office_opening_event (office_id, action, operator_id, reason)
+--   SELECT office_id, 'CLOSE', <운영자 계정 id>, '<사유>' FROM (
+--       SELECT DISTINCT ON (office_id) office_id, action
+--         FROM public.billing_live_office_opening_event ORDER BY office_id, id DESC) latest
+--    WHERE action = 'OPEN';
+-- 이 직접 추가는 ops_audit_log를 남기지 않으므로 같은 사유를 별도로 기록한다. 환경 허용 목록으로 열린 사무소는 이 표로 닫을 수 없다.
