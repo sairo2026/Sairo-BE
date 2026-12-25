@@ -62,25 +62,25 @@ class SpreadsheetNumberFidelityTest {
   }
 
   @Test
-  void XLSX의_자리수_표시_서식은_앞자리_0을_살리고_천단위_서식은_숫자만_남긴다() throws Exception {
+  void XLSX의_열한_자리_0_채움_서식은_앞자리_0을_살리고_짧은_서식과_천단위_서식은_숫자만_남긴다() throws Exception {
     XSSFWorkbook workbook = new XSSFWorkbook();
     fill(workbook, false);
 
     var cells = firstRow(bytes(workbook), "a.xlsx");
 
-    assertThat(cells.get(0)).isEqualTo("007");
+    assertThat(cells.get(0)).isEqualTo("7");
     assertThat(cells.get(1)).isEqualTo("01012345678");
     assertThat(cells.get(2)).isEqualTo("1500000");
   }
 
   @Test
-  void XLS의_자리수_표시_서식도_앞자리_0을_살린다() throws Exception {
+  void XLS의_열한_자리_0_채움_서식도_앞자리_0을_살리고_짧은_서식은_그대로_둔다() throws Exception {
     HSSFWorkbook workbook = new HSSFWorkbook();
     fill(workbook, false);
 
     var cells = firstRow(bytes(workbook), "a.xls");
 
-    assertThat(cells.get(0)).isEqualTo("007");
+    assertThat(cells.get(0)).isEqualTo("7");
     assertThat(cells.get(1)).isEqualTo("01012345678");
     assertThat(cells.get(2)).isEqualTo("1500000");
   }

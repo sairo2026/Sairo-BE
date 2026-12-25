@@ -9,7 +9,7 @@ import org.apache.poi.ss.usermodel.DateUtil;
 
 final class CellValues {
 
-  private static final Pattern DIGIT_PLACEHOLDER = Pattern.compile("^0{2,}$");
+  private static final Pattern DIGIT_PLACEHOLDER = Pattern.compile("^0{9,}$");
 
   private CellValues() {}
 
