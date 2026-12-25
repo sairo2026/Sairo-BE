@@ -43,7 +43,8 @@ class SpreadsheetNumberFidelityTest {
   @Test
   void XLSX의_1904_날짜_체계는_같은_날짜로_읽는다() throws Exception {
     XSSFWorkbook workbook = new XSSFWorkbook();
-    workbook.getCTWorkbook().addNewWorkbookPr().setDate1904(true);
+    var ct = workbook.getCTWorkbook();
+    (ct.isSetWorkbookPr() ? ct.getWorkbookPr() : ct.addNewWorkbookPr()).setDate1904(true);
     fill(workbook);
 
     var cells = firstRow(bytes(workbook), "a.xlsx");

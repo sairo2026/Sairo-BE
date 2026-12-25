@@ -28,10 +28,6 @@ import org.xml.sax.XMLReader;
 
 final class XlsxSheetReader {
 
-  private static final java.util.regex.Pattern WORKBOOK_1904 =
-      java.util.regex.Pattern.compile(
-          "<(?:[\\w.-]+:)?workbookPr\\b[^>]*?\\bdate1904\\s*=\\s*[\"'](?:1|true)[\"']");
-
   static {
     ZipSecureFile.setMinInflateRatio(SpreadsheetParser.MIN_INFLATE_RATIO);
     ZipSecureFile.setMaxEntrySize(SpreadsheetParser.MAX_ZIP_ENTRY_BYTES);
@@ -63,12 +59,31 @@ final class XlsxSheetReader {
   }
 
   private static boolean uses1904Dates(XSSFReader reader) throws Exception {
+    boolean[] found = new boolean[1];
+    XMLReader parser = XMLHelper.newXMLReader();
+    parser.setContentHandler(
+        new org.xml.sax.helpers.DefaultHandler() {
+          @Override
+          public void startElement(String uri, String localName, String qName, Attributes attrs)
+              throws SAXException {
+            String name = localName == null || localName.isEmpty() ? qName : localName;
+            if (name != null && name.substring(name.indexOf(':') + 1).equals("workbookPr")) {
+              String value = attrs.getValue("date1904");
+              found[0] = "1".equals(value) || "true".equalsIgnoreCase(value);
+              throw new StopParsing();
+            }
+          }
+        });
     try (InputStream stream = reader.getWorkbookData()) {
-      byte[] head = stream.readNBytes(1 << 20);
-      return WORKBOOK_1904
-          .matcher(new String(head, java.nio.charset.StandardCharsets.UTF_8))
-          .find();
+      parser.parse(new InputSource(stream));
+    } catch (StopParsing stop) {
+      return found[0];
     }
+    return found[0];
+  }
+
+  private static final class StopParsing extends SAXException {
+    private static final long serialVersionUID = 1L;
   }
 
   private static void requireWithinBudget(byte[] content) throws IOException {
