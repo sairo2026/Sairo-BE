@@ -106,6 +106,7 @@ public class LaunchPaidPromotionService {
   private final boolean enabled;
   private final boolean requireLiveCard;
   private final Set<Long> testOfficeIds;
+  private final LiveBillingOpenings openings;
   private final boolean statementV2;
   private BillingNoticeDispatcher noticeDispatcher;
 
@@ -186,6 +187,49 @@ public class LaunchPaidPromotionService {
         false);
   }
 
+  public LaunchPaidPromotionService(
+      JdbcClient jdbc,
+      Clock clock,
+      AdvisoryLock locks,
+      OfficeClosureMembershipService memberships,
+      TermsCatalogService terms,
+      TermsAgreementRepository termsAgreements,
+      SubscriptionPurchaseConsentRepository consents,
+      BillingCustomerRepository customers,
+      BillingContextService context,
+      PaymentGatewayRouter router,
+      IdempotentRequests idempotency,
+      ObjectMapper mapper,
+      LaunchPaidPromotionPolicyService policies,
+      ConsentWithdrawals consentWithdrawals,
+      boolean enabled,
+      boolean requireLiveCard,
+      List<Long> testOfficeIds,
+      String statementVersion,
+      boolean refundEndEnabled) {
+    this(
+        jdbc,
+        clock,
+        locks,
+        memberships,
+        terms,
+        termsAgreements,
+        consents,
+        customers,
+        context,
+        router,
+        idempotency,
+        mapper,
+        policies,
+        consentWithdrawals,
+        enabled,
+        requireLiveCard,
+        testOfficeIds,
+        statementVersion,
+        refundEndEnabled,
+        null);
+  }
+
   @Autowired
   public LaunchPaidPromotionService(
       JdbcClient jdbc,
@@ -207,7 +251,9 @@ public class LaunchPaidPromotionService {
           boolean requireLiveCard,
       @Value("${sairo.billing.launch-paid-promotion-test-office-ids:}") List<Long> testOfficeIds,
       @Value("${sairo.billing.launch-paid-promotion-statement-version:V1}") String statementVersion,
-      @Value("${sairo.billing.refund-subscription-end-enabled:false}") boolean refundEndEnabled) {
+      @Value("${sairo.billing.refund-subscription-end-enabled:false}") boolean refundEndEnabled,
+      LiveBillingOpenings openings) {
+    this.openings = openings;
     this.statementV2 = parseStatementVersion(statementVersion);
     if (statementV2 && !refundEndEnabled) {
       throw new IllegalStateException("V2 문구를 적용하려면 첫 결제 전액 환불 후 구독 종료 기능을 켜야 합니다.");
@@ -249,7 +295,9 @@ public class LaunchPaidPromotionService {
 
   /** 전체 스위치가 꺼져 있어도 시험 사무소 목록에 있는 사무소는 대표 시험을 위해 연다. 공개 응답과 다른 사무소에는 영향이 없다. 서버가 사무소 id로만 판정한다. */
   private boolean openFor(long officeId) {
-    return enabled || testOfficeIds.contains(officeId);
+    return enabled
+        || testOfficeIds.contains(officeId)
+        || (openings != null && openings.isOpen(officeId));
   }
 
   @Transactional(readOnly = true)
@@ -312,10 +360,7 @@ public class LaunchPaidPromotionService {
   @Transactional
   public PromotionStatus contract(
       StaffPrincipal owner, ContractRequest request, String idempotencyKey) {
-    if (!enabled
-        && (owner == null
-            || owner.officeId() == null
-            || !testOfficeIds.contains(owner.officeId()))) {
+    if (!enabled && (owner == null || owner.officeId() == null || !openFor(owner.officeId()))) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
     requireOwner(owner);

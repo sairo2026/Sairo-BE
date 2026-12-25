@@ -27,6 +27,7 @@ public class BillingContextService {
   private final boolean launchPaidPromotionEnabled;
   private final Set<Long> launchPaidPromotionTestOfficeIds;
   private final boolean legacyPurchaseEnabled;
+  private final LiveBillingOpenings openings;
 
   public BillingContextService(
       SubscriptionRepository subscriptionRepository,
@@ -60,6 +61,25 @@ public class BillingContextService {
         true);
   }
 
+  public BillingContextService(
+      SubscriptionRepository subscriptionRepository,
+      BillingQueryRepository queryRepository,
+      Clock clock,
+      boolean generalFirstPaidEnabled,
+      boolean launchPaidPromotionEnabled,
+      List<Long> launchPaidPromotionTestOfficeIds,
+      boolean legacyPurchaseEnabled) {
+    this(
+        subscriptionRepository,
+        queryRepository,
+        clock,
+        generalFirstPaidEnabled,
+        launchPaidPromotionEnabled,
+        launchPaidPromotionTestOfficeIds,
+        legacyPurchaseEnabled,
+        null);
+  }
+
   @Autowired
   public BillingContextService(
       SubscriptionRepository subscriptionRepository,
@@ -71,7 +91,9 @@ public class BillingContextService {
           boolean launchPaidPromotionEnabled,
       @Value("${sairo.billing.launch-paid-promotion-test-office-ids:}")
           List<Long> launchPaidPromotionTestOfficeIds,
-      @Value("${sairo.billing.legacy-purchase-enabled:true}") boolean legacyPurchaseEnabled) {
+      @Value("${sairo.billing.legacy-purchase-enabled:true}") boolean legacyPurchaseEnabled,
+      LiveBillingOpenings openings) {
+    this.openings = openings;
     this.subscriptionRepository = subscriptionRepository;
     this.queryRepository = queryRepository;
     this.clock = clock;
@@ -146,7 +168,8 @@ public class BillingContextService {
 
   private boolean launchPaidPromotionOpenFor(Long officeId) {
     return launchPaidPromotionEnabled
-        || (officeId != null && launchPaidPromotionTestOfficeIds.contains(officeId));
+        || (officeId != null && launchPaidPromotionTestOfficeIds.contains(officeId))
+        || (officeId != null && openings != null && openings.isOpen(officeId));
   }
 
   public int billableMembers(Long officeId) {
