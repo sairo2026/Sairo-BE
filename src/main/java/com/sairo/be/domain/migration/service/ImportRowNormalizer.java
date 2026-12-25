@@ -431,11 +431,25 @@ public class ImportRowNormalizer {
   private static final Pattern PYEONG_HEADER =
       Pattern.compile("(^|[^a-z])py([^a-z]|$)", Pattern.CASE_INSENSITIVE);
 
+  private static final int MAX_NUMBER_TEXT = 64;
+  private static final List<String> NUMBER_UNITS =
+      List.of("만원", "평", "㎡", "m2", "m²", "sqm", "py", "만", "원");
+
   private static boolean validCommas(String raw) {
     if (raw.indexOf(',') < 0) {
       return true;
     }
-    String digits = raw.replaceAll("(?i)\\s*(평|㎡|m2|m²|sqm|py|만원|만|원)$", "");
+    String digits = raw;
+    if (raw.length() > MAX_NUMBER_TEXT) {
+      return false;
+    }
+    String lower = raw.toLowerCase(Locale.ROOT);
+    for (String unit : NUMBER_UNITS) {
+      if (lower.endsWith(unit)) {
+        digits = raw.substring(0, raw.length() - unit.length());
+        break;
+      }
+    }
     return GROUPED_NUMBER.matcher(digits.strip()).matches();
   }
 
