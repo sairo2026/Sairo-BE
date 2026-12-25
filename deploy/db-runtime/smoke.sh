@@ -1110,13 +1110,17 @@ if [[ "$v124_installed" == 1 ]]; then
     migrator < "$workdir/rollback-v124.sql"
     [[ $(migrator < "$workdir/verify-v124.sql") == f ]]
     [[ $(migrator -c "SELECT count(*) FROM public.terms_catalog
-        WHERE terms_code IN ('GUEST_LINK_CONSENT_CUSTOMER', 'GUEST_LINK_CONSENT_APPROVER')") == 0 ]]
+        WHERE terms_code IN ('GUEST_LINK_CONSENT_CUSTOMER', 'GUEST_LINK_CONSENT_APPROVER')
+           OR (terms_code IN ('GUEST_LINK_NOTICE_CUSTOMER', 'GUEST_LINK_NOTICE_APPROVER')
+               AND terms_version = '1.1')") == 0 ]]
     if { echo 'BEGIN;'; cat "$v124_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
         echo "V124 오류가 포함된 마이그레이션이 성공했습니다" >&2
         exit 1
     fi
     [[ $(migrator -c "SELECT count(*) FROM public.terms_catalog
-        WHERE terms_code IN ('GUEST_LINK_CONSENT_CUSTOMER', 'GUEST_LINK_CONSENT_APPROVER')") == 0 ]]
+        WHERE terms_code IN ('GUEST_LINK_CONSENT_CUSTOMER', 'GUEST_LINK_CONSENT_APPROVER')
+           OR (terms_code IN ('GUEST_LINK_NOTICE_CUSTOMER', 'GUEST_LINK_NOTICE_APPROVER')
+               AND terms_version = '1.1')") == 0 ]]
     { echo 'BEGIN;'; cat "$v124_sql"; echo 'COMMIT;'; } | migrator
     migrator < "$workdir/apply-v124.sql"
     [[ $(migrator < "$workdir/verify-v124.sql") == t ]]
