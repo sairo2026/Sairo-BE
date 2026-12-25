@@ -21,6 +21,8 @@ import com.sairo.be.domain.home.repository.TaskRepository.TaskRow;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.AssistantAssignments;
+import com.sairo.be.global.port.NotificationPublisher;
+import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.PageQuery;
@@ -48,8 +50,9 @@ class TaskServiceTest {
 
   private final TaskRepository repository = mock(TaskRepository.class);
   private final AssistantAssignments assignments = mock(AssistantAssignments.class);
+  private final NotificationPublisher publisher = mock(NotificationPublisher.class);
   private final TaskService service =
-      new TaskService(repository, assignments, Clock.fixed(NOW, ZoneOffset.UTC));
+      new TaskService(repository, assignments, publisher, Clock.fixed(NOW, ZoneOffset.UTC));
   private final StaffPrincipal deputy =
       new StaffPrincipal(1L, DEPUTY_MEMBER, OFFICE, "보조원", StaffRole.DEPUTY);
   private final StaffPrincipal agent =
@@ -206,5 +209,64 @@ class TaskServiceTest {
     verify(repository, times(2)).list(filters.capture(), anyInt(), anyLong());
     assertThat(filters.getAllValues().get(0).assistantMembershipId()).isEqualTo(DEPUTY_MEMBER);
     assertThat(filters.getAllValues().get(1).assistantMembershipId()).isNull();
+  }
+
+  private static JsonNode patch(String json) {
+    return JsonMapper.builder().build().readTree(json);
+  }
+
+  @Test
+  void 다른_구성원에게_업무를_배정하면_그_구성원에게_담당_변경_알림을_남긴다() {
+    service.create(agent, body(DEPUTY_MEMBER, ""));
+
+    ArgumentCaptor<Notice> notice = ArgumentCaptor.forClass(Notice.class);
+    verify(publisher).publishToMembership(eq(DEPUTY_MEMBER), notice.capture());
+    assertThat(notice.getValue().officeId()).isEqualTo(OFFICE);
+    assertThat(notice.getValue().type()).isEqualTo("ASSIGNEE_CHANGED");
+    assertThat(notice.getValue().targetType()).isEqualTo("NONE");
+    assertThat(notice.getValue().targetId()).isNull();
+    assertThat(notice.getValue().message()).isEqualTo(TaskService.ASSIGNED_MESSAGE);
+  }
+
+  @Test
+  void 본인에게_업무를_배정하면_알림을_남기지_않는다() {
+    when(repository.find(eq(OFFICE), eq(TASK))).thenReturn(Optional.of(task(AGENT_MEMBER)));
+
+    service.create(agent, body(AGENT_MEMBER, ""));
+
+    verifyNoInteractions(publisher);
+  }
+
+  @Test
+  void 업무_담당자를_다른_구성원으로_바꾸면_새_담당자에게만_알린다() {
+    when(repository.lock(OFFICE, TASK)).thenReturn(Optional.of(task(AGENT_MEMBER)));
+
+    service.update(agent, TASK, 1L, patch("{\"assigneeMembershipId\":" + DEPUTY_MEMBER + "}"));
+
+    ArgumentCaptor<Notice> notice = ArgumentCaptor.forClass(Notice.class);
+    verify(publisher).publishToMembership(eq(DEPUTY_MEMBER), notice.capture());
+    assertThat(notice.getValue().message()).isEqualTo(TaskService.REASSIGNED_MESSAGE);
+    verify(publisher, times(1)).publishToMembership(anyLong(), any());
+  }
+
+  @Test
+  void 담당자를_그대로_두거나_본인으로_바꾸면_알림을_남기지_않는다() {
+    when(repository.lock(OFFICE, TASK)).thenReturn(Optional.of(task(DEPUTY_MEMBER)));
+
+    service.update(deputy, TASK, 1L, patch("{\"memo\":\"메모\"}"));
+    service.update(deputy, TASK, 1L, patch("{\"assigneeMembershipId\":" + DEPUTY_MEMBER + "}"));
+    service.update(agent, TASK, 1L, patch("{\"assigneeMembershipId\":" + AGENT_MEMBER + "}"));
+
+    verifyNoInteractions(publisher);
+  }
+
+  @Test
+  void 업무_수정이_거절되면_알림을_남기지_않는다() {
+    when(repository.lock(OFFICE, TASK)).thenReturn(Optional.of(task(AGENT_MEMBER)));
+    when(repository.isApprovedMember(OFFICE, 999L)).thenReturn(false);
+
+    rejectedField(() -> service.update(agent, TASK, 1L, patch("{\"assigneeMembershipId\":999}")));
+
+    verifyNoInteractions(publisher);
   }
 }
