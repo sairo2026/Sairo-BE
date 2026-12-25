@@ -159,11 +159,11 @@ class LaunchAccessIntegrationTest extends VisitIntegrationTestBase {
     assertThat(mailSender.sent()).isEmpty();
     String availableTimes =
         """
-        {"acknowledgedNoticeVersion":"%s","timeSlots":[
+        {"acknowledgedNoticeVersion":"%s",%s,"timeSlots":[
           {"startsAt":"%sT10:00:00+09:00","endsAt":"%sT12:00:00+09:00"}
         ]}
         """
-            .formatted(NOTICE_VERSION, start, start);
+            .formatted(NOTICE_VERSION, CONSENT_FIELD, start, start);
     mockMvc
         .perform(jsonPostAs(link + "/available-times", availableTimes, null))
         .andExpect(status().isOk());

@@ -141,6 +141,7 @@ public enum ErrorCode {
   PRICE_CHANGE_NOTICE_CLOSED(HttpStatus.CONFLICT, "응답 기한이 지났거나 이미 결정된 가격 변경 안내"),
   TRIAL_EVENT_WINDOW_OVERLAP(HttpStatus.CONFLICT, "활성 또는 예약 상태 일반 체험 이벤트의 가입 창이 겹침"),
   NOTICE_VERSION_CHANGED(HttpStatus.CONFLICT, "비회원 링크 또는 승인자 계정 제출이 보여 준 개인정보 안내 버전이 시행 버전과 다름"),
+  CONSENT_VERSION_CHANGED(HttpStatus.CONFLICT, "비회원 링크 제출이 동의한 개인정보 수집·이용 문구 버전이 시행 버전과 다름"),
   GUEST_INTAKE_ALREADY_CONVERTED(HttpStatus.CONFLICT, "이미 권리 요청으로 전환된 비회원 접수"),
   TAX_DOCUMENT_ALREADY_ISSUED(HttpStatus.CONFLICT, "같은 청구서와 종류에 발급됨 기록이 이미 있음"),
   TAX_INVOICE_NOT_ELIGIBLE(HttpStatus.CONFLICT, "증빙을 기록하거나 수정 발급할 수 없는 청구서·기록 상태"),

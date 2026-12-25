@@ -85,7 +85,9 @@ public abstract class VisitRequestIntegrationTestBase extends ApproverIntegratio
                     + slot
                     + "],\"acknowledgedNoticeVersion\":\""
                     + NOTICE_VERSION
-                    + "\"}",
+                    + "\","
+                    + CONSENT_FIELD
+                    + "}",
                 null))
         .andExpect(status().isOk());
   }

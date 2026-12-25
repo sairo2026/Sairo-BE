@@ -87,7 +87,9 @@ public abstract class VisitSelectionTestBase extends VisitRequestIntegrationTest
         + LongStream.of(ids).mapToObj(String::valueOf).collect(Collectors.joining(","))
         + "],\"selectionNote\":\"오전이 좋습니다\",\"acknowledgedNoticeVersion\":\""
         + noticeVersion
-        + "\"}";
+        + "\","
+        + CONSENT_FIELD
+        + "}";
   }
 
   protected ResultActions select(String token, long requestId, Object version, String body)

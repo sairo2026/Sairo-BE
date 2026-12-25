@@ -1,11 +1,13 @@
 package com.sairo.be.domain.visit.service;
 
 import com.sairo.be.domain.customer.service.CustomerInput;
+import com.sairo.be.domain.legal.service.GuestLinkConsentCatalog;
 import com.sairo.be.domain.visit.dto.response.ApproverVisitRequestCompareResponse.PrivacyNotice;
 import com.sairo.be.domain.visit.dto.response.VisitReviewResponses.ApproverReviewItem;
 import com.sairo.be.domain.visit.dto.response.VisitReviewResponses.ApproverVisitReviewListResponse;
 import com.sairo.be.domain.visit.dto.response.VisitReviewResponses.ApproverVisitReviewResponse;
 import com.sairo.be.domain.visit.dto.response.VisitReviewResponses.ReviewAnswers;
+import com.sairo.be.domain.visit.entity.ConsentGuestNoticeAck;
 import com.sairo.be.domain.visit.repository.MembershipNameRepository;
 import com.sairo.be.domain.visit.repository.PreferredBrokerRepository;
 import com.sairo.be.domain.visit.repository.VisitReviewRepository;
@@ -39,7 +41,12 @@ import tools.jackson.databind.JsonNode;
 public class ApproverReviewService {
 
   private static final Set<String> KEYS =
-      Set.of("punctuality", "advanceContact", "asRequested", "acknowledgedNoticeVersion");
+      Set.of(
+          "punctuality",
+          "advanceContact",
+          "asRequested",
+          "acknowledgedNoticeVersion",
+          GuestLinkConsentInput.FIELD);
   private static final Set<String> ANSWERS = Set.of("YES", "NO", "SKIP");
 
   public record Upserted(boolean created, ApproverVisitReviewResponse body) {}
@@ -49,6 +56,7 @@ public class ApproverReviewService {
   private final PreferredBrokerRepository preferredRepository;
   private final MembershipNameRepository nameRepository;
   private final ApproverLinkNoticeProvider noticeProvider;
+  private final GuestLinkConsentService guestConsent;
   private final VisitReviewProperties reviewPolicy;
   private final Clock clock;
 
@@ -58,6 +66,7 @@ public class ApproverReviewService {
       PreferredBrokerRepository preferredRepository,
       MembershipNameRepository nameRepository,
       ApproverLinkNoticeProvider noticeProvider,
+      GuestLinkConsentService guestConsent,
       VisitReviewProperties reviewPolicy,
       Clock clock) {
     this.context = context;
@@ -65,6 +74,7 @@ public class ApproverReviewService {
     this.preferredRepository = preferredRepository;
     this.nameRepository = nameRepository;
     this.noticeProvider = noticeProvider;
+    this.guestConsent = guestConsent;
     this.reviewPolicy = reviewPolicy;
     this.clock = clock;
   }
@@ -182,7 +192,10 @@ public class ApproverReviewService {
   private Upserted upsert(
       Opened opened, Long scheduleItemId, String ifMatch, String idempotencyKey, JsonNode body) {
     Answers answers = parse(body);
+    GuestLinkConsentInput.Claim claim = GuestLinkConsentInput.parse(body);
     requireNotice(body);
+    GuestLinkConsentService.Verified consent =
+        guestConsent.verify(GuestLinkConsentCatalog.Purpose.APPROVER, claim);
     Long approvalId = opened.approval().getId();
     Target target =
         reviewRepository
@@ -201,6 +214,7 @@ public class ApproverReviewService {
       reviewRepository
           .insert(target, answers, opened.linkId(), opened.profileId(), deadline, now)
           .orElseThrow(() -> BusinessException.versionConflict(1));
+      recordConsent(opened, consent, now);
       return new Upserted(
           true, response(reviewRepository.findByItem(scheduleItemId).orElseThrow()));
     }
@@ -219,7 +233,29 @@ public class ApproverReviewService {
       throw BusinessException.versionConflict(existing.version());
     }
     reviewRepository.revise(existing.id(), answers, opened.linkId(), opened.profileId(), now);
+    recordConsent(opened, consent, now);
     return new Upserted(false, response(reviewRepository.findByItem(scheduleItemId).orElseThrow()));
+  }
+
+  private void recordConsent(Opened opened, GuestLinkConsentService.Verified consent, Instant now) {
+    Long officeId = context.propertyOfficeId(opened.approval());
+    if (opened.linkId() != null) {
+      guestConsent.recordApproverLink(
+          consent,
+          officeId,
+          opened.linkId(),
+          ConsentGuestNoticeAck.ACTION_REVIEW_SUBMIT,
+          null,
+          now);
+    } else {
+      guestConsent.recordApproverProfile(
+          consent,
+          officeId,
+          opened.profileId(),
+          ConsentGuestNoticeAck.ACTION_REVIEW_SUBMIT,
+          null,
+          now);
+    }
   }
 
   @Transactional
@@ -353,7 +389,11 @@ public class ApproverReviewService {
 
   PrivacyNotice notice() {
     ApproverLinkNoticeProvider.Notice notice = noticeProvider.current();
-    return new PrivacyNotice(notice.noticeCode(), notice.noticeVersion(), notice.retentionDays());
+    return new PrivacyNotice(
+        notice.noticeCode(),
+        notice.noticeVersion(),
+        notice.retentionDays(),
+        noticeProvider.consent(notice));
   }
 
   private Instant now() {

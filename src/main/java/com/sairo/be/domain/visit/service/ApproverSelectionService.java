@@ -1,6 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
 import com.sairo.be.domain.customer.service.CustomerInput;
+import com.sairo.be.domain.legal.service.GuestLinkConsentCatalog;
 import com.sairo.be.domain.visit.dto.response.ApproverSelectionResponse;
 import com.sairo.be.domain.visit.entity.PropertyAccessApproval;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
@@ -23,7 +24,11 @@ import tools.jackson.databind.JsonNode;
 public class ApproverSelectionService {
 
   private static final Set<String> KEYS =
-      Set.of("comparedRequestIds", "selectionNote", "acknowledgedNoticeVersion");
+      Set.of(
+          "comparedRequestIds",
+          "selectionNote",
+          "acknowledgedNoticeVersion",
+          GuestLinkConsentInput.FIELD);
   private static final int NOTE_MAX = 500;
   private static final int MAX_ATTEMPTS = 3;
   private static final int COMPARED_MAX = 200;
@@ -35,6 +40,7 @@ public class ApproverSelectionService {
   private final ApproverSelectionExecutor executor;
   private final RequestRateLimiter rateLimiter;
   private final ApproverPortalAccess portalAccess;
+  private final GuestLinkConsentService guestConsent;
 
   public ApproverSelectionService(
       PublicApproverLinkResolver linkResolver,
@@ -43,7 +49,8 @@ public class ApproverSelectionService {
       ApproverLinkNoticeProvider noticeProvider,
       ApproverSelectionExecutor executor,
       RequestRateLimiter rateLimiter,
-      ApproverPortalAccess portalAccess) {
+      ApproverPortalAccess portalAccess,
+      GuestLinkConsentService guestConsent) {
     this.linkResolver = linkResolver;
     this.accessRecorder = accessRecorder;
     this.approvalRepository = approvalRepository;
@@ -51,6 +58,7 @@ public class ApproverSelectionService {
     this.executor = executor;
     this.rateLimiter = rateLimiter;
     this.portalAccess = portalAccess;
+    this.guestConsent = guestConsent;
   }
 
   public ApproverSelectionResponse select(
@@ -99,6 +107,8 @@ public class ApproverSelectionService {
     if (!current.equals(parsed.noticeVersion())) {
       throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
     }
+    GuestLinkConsentService.Verified consent =
+        guestConsent.verify(GuestLinkConsentCatalog.Purpose.APPROVER, parsed.consent());
     Input input =
         new Input(
             approval.getId(),
@@ -108,7 +118,8 @@ public class ApproverSelectionService {
             expectedVersion,
             idempotencyKey != null && !idempotencyKey.isBlank(),
             parsed.comparedCount(),
-            parsed.note());
+            parsed.note(),
+            consent);
     for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       Result result = executor.execute(input);
       if (result.retry()) {
@@ -122,7 +133,8 @@ public class ApproverSelectionService {
     throw new BusinessException(ErrorCode.VERSION_CONFLICT);
   }
 
-  private record Parsed(int comparedCount, String note, String noticeVersion) {}
+  private record Parsed(
+      int comparedCount, String note, String noticeVersion, GuestLinkConsentInput.Claim consent) {}
 
   private static Parsed parse(JsonNode body, Long requestId) {
     CustomerInput.requireObject(body, KEYS);
@@ -144,6 +156,6 @@ public class ApproverSelectionService {
     }
     String note = CustomerInput.optionalText(body, "selectionNote", NOTE_MAX, false);
     String version = CustomerInput.requiredText(body, "acknowledgedNoticeVersion", 50, false);
-    return new Parsed(seen.size(), note, version);
+    return new Parsed(seen.size(), note, version, GuestLinkConsentInput.parse(body));
   }
 }

@@ -1,6 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
 import com.sairo.be.domain.customer.service.CustomerInput;
+import com.sairo.be.domain.legal.service.GuestLinkConsentCatalog.Purpose;
 import com.sairo.be.domain.property.service.PropertyReferenceService;
 import com.sairo.be.domain.visit.dto.response.ApproverAccountResponses.ApproverConditionBulkApplyResponse;
 import com.sairo.be.domain.visit.dto.response.ApproverAccountResponses.ApproverConditionBulkPreviewResponse;
@@ -37,7 +38,11 @@ public class ApproverConditionBulkService {
   private static final Set<String> PREVIEW_KEYS = Set.of("approvalIds", "condition");
   private static final Set<String> APPLY_KEYS =
       Set.of(
-          "approvalIds", "condition", "impactAcknowledgedApprovalIds", "acknowledgedNoticeVersion");
+          "approvalIds",
+          "condition",
+          "impactAcknowledgedApprovalIds",
+          "acknowledgedNoticeVersion",
+          GuestLinkConsentInput.FIELD);
 
   private final ApproverConditionService conditionService;
   private final ApproverAccountService accountService;
@@ -45,6 +50,7 @@ public class ApproverConditionBulkService {
   private final PropertyAccessApprovalRepository approvalRepository;
   private final PropertyReferenceService propertyReferences;
   private final ApproverLinkNoticeProvider noticeProvider;
+  private final GuestLinkConsentService guestConsent;
   private final Clock clock;
 
   public ApproverConditionBulkService(
@@ -54,6 +60,7 @@ public class ApproverConditionBulkService {
       PropertyAccessApprovalRepository approvalRepository,
       PropertyReferenceService propertyReferences,
       ApproverLinkNoticeProvider noticeProvider,
+      GuestLinkConsentService guestConsent,
       Clock clock) {
     this.conditionService = conditionService;
     this.accountService = accountService;
@@ -61,6 +68,7 @@ public class ApproverConditionBulkService {
     this.approvalRepository = approvalRepository;
     this.propertyReferences = propertyReferences;
     this.noticeProvider = noticeProvider;
+    this.guestConsent = guestConsent;
     this.clock = clock;
   }
 
@@ -117,10 +125,12 @@ public class ApproverConditionBulkService {
           "일괄 적용 대상 출입승인에 있는 번호만 보낼 수 있습니다.");
     }
     String noticeVersion = CustomerInput.requiredText(body, "acknowledgedNoticeVersion", 50, false);
+    GuestLinkConsentInput.Claim claim = GuestLinkConsentInput.parse(body);
     ApproverLinkNoticeProvider.Notice notice = noticeProvider.current();
     if (!notice.noticeVersion().equals(noticeVersion)) {
       throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
     }
+    GuestLinkConsentService.Verified consent = guestConsent.verify(Purpose.APPROVER, claim);
     accountService.activeProfile(profileId);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     Long batchId = profileRepository.insertBatch(profileId, approvalIds.size(), now);
@@ -133,7 +143,7 @@ public class ApproverConditionBulkService {
       try {
         outcome =
             conditionService.applyBulkItem(
-                profileId, approvalId, parsed, acknowledged.contains(approvalId), notice);
+                profileId, approvalId, parsed, acknowledged.contains(approvalId), notice, consent);
       } catch (BusinessException e) {
         outcome = new BulkItemOutcome("FAILED", null, null, "INVALID_CONDITION", 0);
       }

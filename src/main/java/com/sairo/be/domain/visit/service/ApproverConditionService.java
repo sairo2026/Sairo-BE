@@ -2,6 +2,7 @@ package com.sairo.be.domain.visit.service;
 
 import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
 
+import com.sairo.be.domain.legal.service.GuestLinkConsentCatalog.Purpose;
 import com.sairo.be.domain.property.service.PropertyReferenceService;
 import com.sairo.be.domain.visit.dto.response.ApproverConditionHistoryResponse;
 import com.sairo.be.domain.visit.dto.response.ApproverConditionImpactPreviewResponse;
@@ -81,6 +82,7 @@ public class ApproverConditionService {
   private final Clock clock;
 
   private final OfficeConsentRestriction consentRestriction;
+  private final GuestLinkConsentService guestConsent;
 
   public ApproverConditionService(
       ApprovalAccess access,
@@ -101,8 +103,10 @@ public class ApproverConditionService {
       ApproverProfileRepository profileRepository,
       OfficeWriteRestriction writeRestriction,
       Clock clock,
-      OfficeConsentRestriction consentRestriction) {
+      OfficeConsentRestriction consentRestriction,
+      GuestLinkConsentService guestConsent) {
     this.consentRestriction = consentRestriction;
+    this.guestConsent = guestConsent;
     this.access = access;
     this.approvalRepository = approvalRepository;
     this.conditionRepository = conditionRepository;
@@ -188,6 +192,7 @@ public class ApproverConditionService {
         null,
         null,
         noticeProvider.current(),
+        null,
         now,
         principal.membershipId());
   }
@@ -230,11 +235,13 @@ public class ApproverConditionService {
       String token, JsonNode body, String idempotencyKey, String clientIp) {
     LinkHead head = linkResolver.resolve(token, clientIp);
     Parsed parsed = ApproverConditionParser.parse(body, Mode.LINK_SAVE);
+    GuestLinkConsentInput.Claim claim = GuestLinkConsentInput.parse(body);
     PropertyAccessApproval approval = lockForLinkWrite(head);
     ApproverLinkNoticeProvider.Notice notice = noticeProvider.current();
     if (!notice.noticeVersion().equals(parsed.acknowledgedNoticeVersion())) {
       throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
     }
+    GuestLinkConsentService.Verified consent = guestConsent.verify(Purpose.APPROVER, claim);
     Instant now = now();
     if (!approval.isUsableAt(now)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -247,7 +254,8 @@ public class ApproverConditionService {
       return response(
           active.get(), parsed.normalizedRanges(), parsed.dateRuleReplacedCount(), notice);
     }
-    return save(approval, parsed, InputSource.DIRECT, null, head.getId(), null, notice, now, null);
+    return save(
+        approval, parsed, InputSource.DIRECT, null, head.getId(), null, notice, consent, now, null);
   }
 
   /** 승인자 세션으로 조건 새 버전을 등록한다. 입력한 프로필을 조건 버전과 안내 확인 기록에 남긴다. */
@@ -255,11 +263,13 @@ public class ApproverConditionService {
   public ApproverConditionResponse putForProfile(
       Long profileId, Long approvalId, JsonNode body, String idempotencyKey) {
     Parsed parsed = ApproverConditionParser.parse(body, Mode.LINK_SAVE);
+    GuestLinkConsentInput.Claim claim = GuestLinkConsentInput.parse(body);
     PropertyAccessApproval approval = portalAccess.lockForWrite(profileId, approvalId);
     ApproverLinkNoticeProvider.Notice notice = noticeProvider.current();
     if (!notice.noticeVersion().equals(parsed.acknowledgedNoticeVersion())) {
       throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
     }
+    GuestLinkConsentService.Verified consent = guestConsent.verify(Purpose.APPROVER, claim);
     Instant now = now();
     if (!approval.isUsableAt(now)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -271,7 +281,8 @@ public class ApproverConditionService {
       return response(
           active.get(), parsed.normalizedRanges(), parsed.dateRuleReplacedCount(), notice);
     }
-    return save(approval, parsed, InputSource.DIRECT, null, null, profileId, notice, now, null);
+    return save(
+        approval, parsed, InputSource.DIRECT, null, null, profileId, notice, consent, now, null);
   }
 
   @Transactional
@@ -305,7 +316,8 @@ public class ApproverConditionService {
       Long approvalId,
       Parsed parsed,
       boolean impactAcknowledged,
-      ApproverLinkNoticeProvider.Notice notice) {
+      ApproverLinkNoticeProvider.Notice notice,
+      GuestLinkConsentService.Verified consent) {
     if (!profileRepository.isLinked(profileId, approvalId)) {
       return new BulkItemOutcome("FAILED", null, null, "NOT_LINKED", 0);
     }
@@ -337,7 +349,17 @@ public class ApproverConditionService {
             true,
             notice.noticeVersion());
     ApproverConditionResponse saved =
-        save(approval, acknowledged, InputSource.DIRECT, null, null, profileId, notice, now, null);
+        save(
+            approval,
+            acknowledged,
+            InputSource.DIRECT,
+            null,
+            null,
+            profileId,
+            notice,
+            consent,
+            now,
+            null);
     return new BulkItemOutcome("APPLIED", saved.conditionId(), saved.versionNo(), null, affected);
   }
 
@@ -386,6 +408,7 @@ public class ApproverConditionService {
       Long linkId,
       Long profileId,
       ApproverLinkNoticeProvider.Notice notice,
+      GuestLinkConsentService.Verified consent,
       Instant now,
       Long actorMembershipId) {
     ConditionSpec spec = parsed.spec();
@@ -442,6 +465,21 @@ public class ApproverConditionService {
                   ConsentGuestNoticeAck.ACTION_CONDITION_SAVE,
                   versionNo,
                   now));
+      if (consent == null) {
+        throw new IllegalStateException("비회원 조건 저장에는 개인정보 수집·이용 동의가 필요합니다.");
+      }
+      if (linkId != null) {
+        guestConsent.recordApproverLink(
+            consent, officeId, linkId, ConsentGuestNoticeAck.ACTION_CONDITION_SAVE, versionNo, now);
+      } else {
+        guestConsent.recordApproverProfile(
+            consent,
+            officeId,
+            profileId,
+            ConsentGuestNoticeAck.ACTION_CONDITION_SAVE,
+            versionNo,
+            now);
+      }
     }
     markImpact(violations, source, actorMembershipId);
     return response(saved, parsed.normalizedRanges(), parsed.dateRuleReplacedCount(), notice);
@@ -558,7 +596,10 @@ public class ApproverConditionService {
         notice == null
             ? null
             : new PrivacyNotice(
-                notice.noticeCode(), notice.noticeVersion(), notice.retentionDays()));
+                notice.noticeCode(),
+                notice.noticeVersion(),
+                notice.retentionDays(),
+                noticeProvider.consent(notice)));
   }
 
   private static String name(Enum<?> value) {

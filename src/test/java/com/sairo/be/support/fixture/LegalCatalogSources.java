@@ -55,6 +55,40 @@ public final class LegalCatalogSources {
       - 문의: {사무소 업무 연락처}
       """;
 
+  public static final String GUEST_LINK_NOTICE_APPROVER_1_1 =
+      """
+      ### 1. 승인자 링크 개인정보 안내(GUEST_LINK_NOTICE_APPROVER)
+
+      {사무소명}이 방문 일정을 조율하기 위해 아래 조건을 받습니다.
+
+      - 받는 항목: 방문 가능한 시간과 방문 조건
+      - 이용 목적: 방문 신청을 받을지 판단하고 방문 일정을 확정하는 일
+      - 보관: 출입승인 기간이 끝난 뒤 {보관 일수}일이 지나면 삭제하거나 개인을 알아볼 수 없게 처리합니다.
+      - 관리 주체: 이 정보는 {사무소명}이 관리하며 {운영사 상호}가 사무소의 위탁을 받아 보관합니다.
+      - 입력하지 않으면 방문 조율에 참여할 수 없습니다.
+      - 문의: 링크를 보내 준 사무소에 문의해 주세요.
+
+      사무소가 미리 등록한 정보 안내
+      {사무소명}은 이 매물의 출입 승인을 위해 승인자 이름과 연락처를 미리 등록했을 수 있습니다. 등록한 정보는 사무소가 관리하며 방문 조율 외 목적으로 사용하지 않습니다. 같은 정보는 출입승인이 끝난 뒤 {보관 일수}일이 지나면 삭제하거나 개인을 알아볼 수 없게 처리합니다.
+
+      승인자에게 보이는 정보 안내
+      승인자는 자신의 매물만 볼 수 있습니다. 신청한 중개사의 소속과 이름, 희망 시간, 예상 소요 시간, 인원, 요청사항, 이력이 보이며 고객의 이름과 연락처는 보이지 않습니다.
+      """;
+
+  public static final String GUEST_LINK_NOTICE_CUSTOMER_1_1 =
+      """
+      ### 2. 고객 링크 개인정보 안내(GUEST_LINK_NOTICE_CUSTOMER)
+
+      {사무소명}이 방문 일정을 조율하기 위해 아래 정보를 받습니다.
+
+      - 받는 항목: 방문 가능한 시간
+      - 이용 목적: 방문 일정 조율과 확정 안내
+      - 보관: 이 링크의 사용 기한이 끝나거나 링크가 폐기된 날부터 {보관 일수}일이 지나면 삭제합니다.
+      - 관리 주체: 이 정보는 {사무소명}이 관리하며 {운영사 상호}가 사무소의 위탁을 받아 보관합니다.
+      - 시간을 입력하지 않으면 방문 조율에 참여할 수 없습니다.
+      - 문의: {사무소 업무 연락처}
+      """;
+
   public static final String MARKETING_1_0 =
       """
       ### 이메일 공지·혜택 안내 수신 및 개인정보 수집·이용 동의(선택)
@@ -1541,6 +1575,8 @@ public final class LegalCatalogSources {
           Map.entry("CARD_REGISTRATION:1.0", CARD_REGISTRATION_1_0),
           Map.entry("GUEST_LINK_NOTICE_APPROVER:1.0", GUEST_LINK_NOTICE_APPROVER_1_0),
           Map.entry("GUEST_LINK_NOTICE_CUSTOMER:1.0", GUEST_LINK_NOTICE_CUSTOMER_1_0),
+          Map.entry("GUEST_LINK_NOTICE_APPROVER:1.1", GUEST_LINK_NOTICE_APPROVER_1_1),
+          Map.entry("GUEST_LINK_NOTICE_CUSTOMER:1.1", GUEST_LINK_NOTICE_CUSTOMER_1_1),
           Map.entry("MARKETING:1.0", MARKETING_1_0),
           Map.entry("PRIVACY:1.0", PRIVACY_1_0),
           Map.entry("PRIVACY:1.1", PRIVACY_1_1),

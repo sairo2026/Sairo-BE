@@ -1,7 +1,9 @@
 package com.sairo.be.domain.visit.service;
 
 import com.sairo.be.domain.customer.service.CustomerInput;
+import com.sairo.be.domain.legal.service.GuestLinkConsentCatalog;
 import com.sairo.be.domain.visit.dto.response.CustomerAvailableTimesResponse;
+import com.sairo.be.domain.visit.entity.ConsentGuestNoticeAck;
 import com.sairo.be.domain.visit.entity.CoordinationStatus;
 import com.sairo.be.domain.visit.entity.StatusChangeSource;
 import com.sairo.be.domain.visit.entity.VisitCoordination;
@@ -33,12 +35,14 @@ public class PublicCustomerLinkSubmitService {
 
   static final int MAX_SLOTS = 50;
 
-  private static final Set<String> BODY_KEYS = Set.of("timeSlots", "acknowledgedNoticeVersion");
+  private static final Set<String> BODY_KEYS =
+      Set.of("timeSlots", "acknowledgedNoticeVersion", GuestLinkConsentInput.FIELD);
   private static final Set<String> SLOT_KEYS = Set.of("startsAt", "endsAt");
 
   private record Slot(Instant startsAt, Instant endsAt) {}
 
-  private record Submission(Set<Slot> slots, String acknowledgedNoticeVersion) {}
+  private record Submission(
+      Set<Slot> slots, String acknowledgedNoticeVersion, GuestLinkConsentInput.Claim consent) {}
 
   private final PublicLinkResolver resolver;
   private final VisitCoordinationRepository coordinationRepository;
@@ -46,6 +50,7 @@ public class PublicCustomerLinkSubmitService {
   private final VisitCustomerTimeSlotRepository slotRepository;
   private final CoordinationStatusService statusService;
   private final CustomerLinkNoticeProvider noticeProvider;
+  private final GuestLinkConsentService consentService;
   private final Clock clock;
   private final EntityManager entityManager;
 
@@ -56,6 +61,7 @@ public class PublicCustomerLinkSubmitService {
       VisitCustomerTimeSlotRepository slotRepository,
       CoordinationStatusService statusService,
       CustomerLinkNoticeProvider noticeProvider,
+      GuestLinkConsentService consentService,
       Clock clock,
       EntityManager entityManager) {
     this.resolver = resolver;
@@ -64,6 +70,7 @@ public class PublicCustomerLinkSubmitService {
     this.slotRepository = slotRepository;
     this.statusService = statusService;
     this.noticeProvider = noticeProvider;
+    this.consentService = consentService;
     this.clock = clock;
     this.entityManager = entityManager;
   }
@@ -118,6 +125,8 @@ public class PublicCustomerLinkSubmitService {
     if (!noticeProvider.current().noticeVersion().equals(submission.acknowledgedNoticeVersion())) {
       throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
     }
+    GuestLinkConsentService.Verified consent =
+        consentService.verify(GuestLinkConsentCatalog.Purpose.CUSTOMER, submission.consent());
     requireWithinWindow(coordination, submission.slots());
 
     if (isRetry(idempotencyKey, link, submission.slots())) {
@@ -127,6 +136,13 @@ public class PublicCustomerLinkSubmitService {
       throw CustomerInput.invalid("timeSlots", FieldErrorCode.REQUIRED, "가능한 시간을 한 개 이상 보내야 합니다.");
     }
     int version = link.recordResponse(now);
+    consentService.recordCustomerLink(
+        consent,
+        coordination.getOfficeId(),
+        link.getId(),
+        ConsentGuestNoticeAck.ACTION_TIME_SUBMIT,
+        version,
+        now);
     for (Slot slot : submission.slots()) {
       slotRepository.save(
           VisitCustomerTimeSlot.of(link.getId(), version, slot.startsAt(), slot.endsAt()));
@@ -198,6 +214,7 @@ public class PublicCustomerLinkSubmitService {
   private static Submission parse(JsonNode body) {
     CustomerInput.requireObject(body, BODY_KEYS);
     String acknowledged = CustomerInput.requiredText(body, "acknowledgedNoticeVersion", 50, false);
+    GuestLinkConsentInput.Claim consent = GuestLinkConsentInput.parse(body);
     if (CustomerInput.isNull(body, "timeSlots")) {
       throw CustomerInput.invalid("timeSlots", FieldErrorCode.REQUIRED, "필수 입력입니다.");
     }
@@ -222,7 +239,7 @@ public class PublicCustomerLinkSubmitService {
       requireFiveMinuteGrid(endsAt);
       slots.add(new Slot(startsAt, endsAt));
     }
-    return new Submission(slots, acknowledged);
+    return new Submission(slots, acknowledged, consent);
   }
 
   private static void requireFiveMinuteGrid(Instant value) {

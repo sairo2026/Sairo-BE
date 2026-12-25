@@ -399,6 +399,20 @@ if [[ "$v123_installed" == 1 ]]; then
     migrator -c "UPDATE public.office_membership SET legal_identity = NULL, legal_identity_confirmed_by_membership_id = NULL, legal_identity_confirmed_at = NULL WHERE legal_identity IS NOT NULL"
     echo "SQL_PASS V123 member legal identity columns, constraints and grants"
 fi
+v124_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '124'")
+if [[ "$v124_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v124.sql") == t ]]
+    migrator -c 'REVOKE SELECT ON TABLE public.terms_catalog FROM sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v124.sql") == f ]]
+    migrator -c 'GRANT SELECT ON TABLE public.terms_catalog TO sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v124.sql") == t ]]
+    migrator < "$workdir/apply-v124.sql"
+    [[ $(migrator -c "SELECT count(*) FROM public.terms_catalog
+        WHERE terms_code IN ('GUEST_LINK_CONSENT_CUSTOMER', 'GUEST_LINK_CONSENT_APPROVER')
+          AND terms_version = '1.0'") == 2 ]]
+    echo "SQL_PASS V124 guest link consent terms rows and grants"
+fi
 v118_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '118'")
 if [[ "$v118_installed" == 1 ]]; then
@@ -1023,6 +1037,27 @@ if [[ "$v123_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v123.sql") == t ]]
     echo "ROLLBACK_PASS V123 되돌리기 SQL이 법적 신분 열을 지운 뒤 다시 적용됩니다"
 fi
+if [[ "$v124_installed" == 1 ]]; then
+    v124_sql="$workdir/../../src/main/resources/db/migration/V124__add_guest_link_consent_terms.sql"
+    migrator < "$workdir/rollback-v124.sql"
+    [[ $(migrator < "$workdir/verify-v124.sql") == f ]]
+    [[ $(migrator -c "SELECT count(*) FROM public.terms_catalog
+        WHERE terms_code IN ('GUEST_LINK_CONSENT_CUSTOMER', 'GUEST_LINK_CONSENT_APPROVER')
+           OR (terms_code IN ('GUEST_LINK_NOTICE_CUSTOMER', 'GUEST_LINK_NOTICE_APPROVER')
+               AND terms_version = '1.1')") == 0 ]]
+    if { echo 'BEGIN;'; cat "$v124_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V124 오류가 포함된 마이그레이션이 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator -c "SELECT count(*) FROM public.terms_catalog
+        WHERE terms_code IN ('GUEST_LINK_CONSENT_CUSTOMER', 'GUEST_LINK_CONSENT_APPROVER')
+           OR (terms_code IN ('GUEST_LINK_NOTICE_CUSTOMER', 'GUEST_LINK_NOTICE_APPROVER')
+               AND terms_version = '1.1')") == 0 ]]
+    { echo 'BEGIN;'; cat "$v124_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v124.sql"
+    [[ $(migrator < "$workdir/verify-v124.sql") == t ]]
+    echo "ROLLBACK_PASS V124 되돌리기 SQL이 동의 문구 항목을 지운 뒤 다시 적용됩니다"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -1087,5 +1122,8 @@ if [[ "$v122_installed" == 1 ]]; then
 fi
 if [[ "$v123_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v123.sql") == t ]]
+fi
+if [[ "$v124_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v124.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

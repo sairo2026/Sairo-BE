@@ -4,6 +4,7 @@ import com.sairo.be.domain.office.service.DeputyQuotaService;
 import com.sairo.be.domain.property.service.ManagingMemberDirectory;
 import com.sairo.be.domain.visit.dto.response.ApproverSelectionResponse;
 import com.sairo.be.domain.visit.entity.ConditionStatus;
+import com.sairo.be.domain.visit.entity.ConsentGuestNoticeAck;
 import com.sairo.be.domain.visit.entity.CoordinationStatus;
 import com.sairo.be.domain.visit.entity.PropertyAccessApproval;
 import com.sairo.be.domain.visit.entity.RequestKind;
@@ -70,7 +71,8 @@ public class ApproverSelectionExecutor {
       Long expectedVersion,
       boolean idempotent,
       int comparedCount,
-      String note) {}
+      String note,
+      GuestLinkConsentService.Verified consent) {}
 
   public record Result(ApproverSelectionResponse response, ErrorCode rejection, boolean retry) {
 
@@ -121,6 +123,7 @@ public class ApproverSelectionExecutor {
   private final DeputyQuotaService deputyQuotaService;
   private final OfficeWriteRestriction writeRestriction;
   private final EntityManager entityManager;
+  private final GuestLinkConsentService guestConsent;
   private final Clock clock;
 
   public ApproverSelectionExecutor(
@@ -148,6 +151,7 @@ public class ApproverSelectionExecutor {
       DeputyQuotaService deputyQuotaService,
       OfficeWriteRestriction writeRestriction,
       EntityManager entityManager,
+      GuestLinkConsentService guestConsent,
       Clock clock) {
     this.approvalRepository = approvalRepository;
     this.conditionRepository = conditionRepository;
@@ -173,6 +177,7 @@ public class ApproverSelectionExecutor {
     this.deputyQuotaService = deputyQuotaService;
     this.writeRestriction = writeRestriction;
     this.entityManager = entityManager;
+    this.guestConsent = guestConsent;
     this.clock = clock;
   }
 
@@ -253,6 +258,23 @@ public class ApproverSelectionExecutor {
     Long selectionId =
         selectionRepository.insertSelection(
             request.getId(), in.linkId(), in.profileId(), in.comparedCount(), in.note(), now);
+    if (in.linkId() != null) {
+      guestConsent.recordApproverLink(
+          in.consent(),
+          previewCandidate.getPropertyOfficeId(),
+          in.linkId(),
+          ConsentGuestNoticeAck.ACTION_REQUEST_SELECT,
+          null,
+          now);
+    } else {
+      guestConsent.recordApproverProfile(
+          in.consent(),
+          previewCandidate.getPropertyOfficeId(),
+          in.profileId(),
+          ConsentGuestNoticeAck.ACTION_REQUEST_SELECT,
+          null,
+          now);
+    }
     if (reviewPolicy.enabled()) {
       Set<Long> preferred = selectionRepository.preferredMembers(approval.getId());
       for (PendingRow row : selectionRepository.pendingOfApproval(approval.getId())) {

@@ -175,7 +175,11 @@ public class ApproverRequestCompareService {
         TimeRules.toDisplayOffset(now),
         UNCONFIRMED_INDICATORS,
         items,
-        new PrivacyNotice(notice.noticeCode(), notice.noticeVersion(), notice.retentionDays()));
+        new PrivacyNotice(
+            notice.noticeCode(),
+            notice.noticeVersion(),
+            notice.retentionDays(),
+            noticeProvider.consent(notice)));
   }
 
   private ApplicantTrust trustView(Long membershipId, Instant now) {

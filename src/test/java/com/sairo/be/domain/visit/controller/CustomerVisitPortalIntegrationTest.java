@@ -72,7 +72,9 @@ class CustomerVisitPortalIntegrationTest extends VisitIntegrationTestBase {
         + "T12:00:00+09:00\"}],"
         + "\"acknowledgedNoticeVersion\":\""
         + NOTICE_VERSION
-        + "\"}";
+        + "\","
+        + CONSENT_FIELD
+        + "}";
   }
 
   private String lastCode() {

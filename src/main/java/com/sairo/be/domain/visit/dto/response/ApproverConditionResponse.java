@@ -1,5 +1,6 @@
 package com.sairo.be.domain.visit.dto.response;
 
+import com.sairo.be.domain.legal.dto.response.GuestLinkConsentResponse;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -44,5 +45,9 @@ public record ApproverConditionResponse(
       LimitView minLeadMinutes,
       LimitView singleVisitMaxMinutes) {}
 
-  public record PrivacyNotice(String noticeCode, String noticeVersion, int retentionDays) {}
+  public record PrivacyNotice(
+      String noticeCode,
+      String noticeVersion,
+      int retentionDays,
+      GuestLinkConsentResponse consent) {}
 }

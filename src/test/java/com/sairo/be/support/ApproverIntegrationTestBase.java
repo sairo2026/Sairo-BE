@@ -82,6 +82,7 @@ public abstract class ApproverIntegrationTestBase extends VisitIntegrationTestBa
     fields.put("impactAcknowledged", "false");
     if (!proxy) {
       fields.put("acknowledgedNoticeVersion", "\"" + NOTICE_VERSION + "\"");
+      fields.put("privacyConsent", CONSENT_OBJECT);
     }
     overrides.forEach(
         (key, value) -> {

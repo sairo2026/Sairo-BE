@@ -100,6 +100,7 @@ public class ApproverOtpService {
   }
 
   public ApproverOtpSendResponse send(JsonNode body, Long sessionProfileId, String clientIp) {
+    // 문자 발송을 켜기 전에 같은 개인정보 수집·이용 동의를 필수로 묶는다.
     requirement.requireSmsAvailable();
     CustomerInput.requireObject(body, SEND_KEYS);
     Purpose purpose = purpose(body);
