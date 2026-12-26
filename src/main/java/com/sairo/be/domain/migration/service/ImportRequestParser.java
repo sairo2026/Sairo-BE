@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.dto.request.ImportMappingConfirmRequest;
 import com.sairo.be.domain.migration.dto.request.ImportSheetSelectRequest;
+import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
@@ -13,7 +14,8 @@ import tools.jackson.databind.JsonNode;
 
 public final class ImportRequestParser {
 
-  public static final int MAX_MAPPINGS = 100;
+  public static final int MAX_MAPPINGS =
+      SpreadsheetParser.MAX_COLUMNS + SpreadsheetParser.EXPORT_HELPER_COLUMNS;
   private static final int SOURCE_SYSTEM_MAX = 100;
   private static final int SHEET_NAME_MAX = 100;
   private static final int COLUMN_MAX = 200;

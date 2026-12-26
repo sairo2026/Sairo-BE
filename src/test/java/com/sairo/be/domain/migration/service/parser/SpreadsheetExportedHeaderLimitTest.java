@@ -5,10 +5,12 @@ import static com.sairo.be.support.SpreadsheetFixtures.sheets;
 import static com.sairo.be.support.SpreadsheetFixtures.xlsx;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -84,6 +86,30 @@ class SpreadsheetExportedHeaderLimitTest {
     header.set(0, "원본 행 번호");
 
     assertLimitExceeded(csv(header));
+  }
+
+  @Test
+  void 내보내기_헤더보다_긴_데이터_행은_100열을_넘으면_거절한다() {
+    List<String> header = exportedHeader(98);
+    List<String> longer = new ArrayList<>();
+    for (int i = 0; i < header.size() + 1; i++) {
+      longer.add("v" + i);
+    }
+    byte[] bytes =
+        (String.join(",", header) + "\n" + String.join(",", longer))
+            .getBytes(StandardCharsets.UTF_8);
+
+    assertLimitExceeded(bytes);
+  }
+
+  @Test
+  void 매우_긴_헤더_셀도_보조_열_판정이_오래_걸리지_않는다() {
+    String longReason = "실패 원인" + " ".repeat(20_000) + "x";
+    byte[] bytes =
+        ("원본 행 번호,성명," + longReason + ",고치는 방법\n1,홍길동,a,b").getBytes(StandardCharsets.UTF_8);
+
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(2), () -> SpreadsheetParser.parse(bytes, "a.csv", "Sheet1"));
   }
 
   @Test

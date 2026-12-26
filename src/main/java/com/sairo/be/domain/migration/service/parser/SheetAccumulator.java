@@ -10,7 +10,7 @@ import java.util.Set;
 final class SheetAccumulator {
 
   private static final int HEADER_MAX_LENGTH = 200;
-  private static final int EXPORT_HELPER_COLUMNS = 3;
+  private static final int EXPORT_HEADER_MAX_LENGTH = 30;
   private static final String EXPORT_FIRST_HEADER = "원본 행 번호";
   private static final String EXPORT_REASON_HEADER = "실패 원인";
   private static final String EXPORT_FIX_HEADER = "고치는 방법";
@@ -46,7 +46,7 @@ final class SheetAccumulator {
       return;
     }
     if (headerCells == null && isExportedFailureHeader(cells, lastIndex + 1)) {
-      columnLimit = SpreadsheetParser.MAX_COLUMNS + EXPORT_HELPER_COLUMNS;
+      columnLimit = Math.max(columnLimit, lastIndex + 1);
     }
     if (lastIndex >= columnLimit) {
       throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
@@ -110,7 +110,8 @@ final class SheetAccumulator {
   }
 
   private static boolean isExportedFailureHeader(List<String> cells, int size) {
-    if (size < EXPORT_HELPER_COLUMNS) {
+    if (size < SpreadsheetParser.EXPORT_HELPER_COLUMNS
+        || size > SpreadsheetParser.MAX_COLUMNS + SpreadsheetParser.EXPORT_HELPER_COLUMNS) {
       return false;
     }
     return EXPORT_FIRST_HEADER.equals(cells.get(0))
@@ -119,7 +120,25 @@ final class SheetAccumulator {
   }
 
   private static String withoutDuplicateSuffix(String header) {
-    return header == null ? "" : header.replaceFirst("\\s*\\(\\d+\\)$", "");
+    if (header == null || header.length() > EXPORT_HEADER_MAX_LENGTH) {
+      return "";
+    }
+    int end = header.length();
+    if (end == 0 || header.charAt(end - 1) != ')') {
+      return header;
+    }
+    int digits = end - 2;
+    while (digits >= 0 && Character.isDigit(header.charAt(digits))) {
+      digits--;
+    }
+    if (digits == end - 2 || digits < 0 || header.charAt(digits) != '(') {
+      return header;
+    }
+    int cut = digits;
+    while (cut > 0 && Character.isWhitespace(header.charAt(cut - 1))) {
+      cut--;
+    }
+    return header.substring(0, cut);
   }
 
   private static String clean(String value) {
