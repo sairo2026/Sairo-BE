@@ -1,0 +1,326 @@
+package com.sairo.be.domain.property.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withException;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.sairo.be.domain.property.service.BuildingRegisterClient.AreaRow;
+import com.sairo.be.domain.property.service.BuildingRegisterClient.Page;
+import com.sairo.be.domain.property.service.BuildingRegisterClient.TitleRow;
+import java.net.SocketTimeoutException;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.client.ExpectedCount;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClient;
+
+class BuildingRegisterClientTest {
+
+  private static final String BASE = "https://hub.example.test/service";
+  private static final String HUB_KEY = "hubKeyFixture0123456789";
+  private static final BuildingParcel PARCEL =
+      new BuildingParcel("11680", "10300", "0", "0012", "0000");
+
+  private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
+  private Logger logger;
+  private MockRestServiceServer server;
+
+  @BeforeEach
+  void captureLogs() {
+    logger = (Logger) LoggerFactory.getLogger(BuildingRegisterClient.class);
+    logger.setLevel(Level.DEBUG);
+    logs.start();
+    logger.addAppender(logs);
+  }
+
+  @AfterEach
+  void releaseLogs() {
+    logger.detachAppender(logs);
+  }
+
+  private BuildingRegisterClient client(String key) {
+    RestClient.Builder builder = RestClient.builder();
+    server = MockRestServiceServer.bindTo(builder).build();
+    var settings =
+        new BuildingLookupSettings(
+            true,
+            key,
+            "searchKeyFixture0123456",
+            BASE,
+            "https://juso.example.test",
+            2000,
+            3000,
+            8000,
+            8000);
+    return new BuildingRegisterClient(settings, builder.build());
+  }
+
+  private static String item(int index) {
+    return """
+        {"rnum":%d,"bldNm":"가상아파트","dongNm":"%d동","hoNm":"%d호","flrNoNm":"1층",\
+        "exposPubuseGbCd":"1","exposPubuseGbCdNm":"전유","mainAtchGbCd":"0","mainAtchGbCdNm":"주건축물",\
+        "mainPurpsCdNm":"공동주택","etcPurps":"아파트","area":84.97}"""
+        .formatted(index, 100 + index, 1000 + index);
+  }
+
+  private static String page(int total, int pageNo, String items) {
+    return """
+        {"response":{"header":{"resultCode":"00","resultMsg":"NORMAL SERVICE."},\
+        "body":{"items":%s,"numOfRows":100,"pageNo":%d,"totalCount":%d}}}"""
+        .formatted(items, pageNo, total);
+  }
+
+  private static String items(int from, int count) {
+    return "{\"item\":["
+        + IntStream.range(from, from + count)
+            .mapToObj(BuildingRegisterClientTest::item)
+            .collect(Collectors.joining(","))
+        + "]}";
+  }
+
+  private static final String TITLE_BODY =
+      """
+      {"response":{"header":{"resultCode":"00","resultMsg":"NORMAL SERVICE."},"body":{"items":{"item":[
+      {"rnum":1,"platPlc":"서울특별시 강남구 가상동 12번지","newPlatPlc":"서울특별시 강남구 가상로 34",
+       "bldNm":"가상아파트","dongNm":"101동","regstrKindCdNm":"집합","mainAtchGbCd":"0","mainAtchGbCdNm":"주건축물",
+       "mainPurpsCdNm":"공동주택","etcPurps":"아파트","platArea":0,"totArea":12345.670,"archArea":3000.1,
+       "useAprDay":"20090320","mgmBldrgstPk":"fixture-title-0001","ownrNm":"가상소유자","ownrAddr":"가상주소"}
+      ]},"numOfRows":100,"pageNo":1,"totalCount":1}}}
+      """;
+
+  @Test
+  void 표제부는_허용_필드만_읽고_소유자_정보는_버린다() {
+    var client = client(HUB_KEY);
+    server
+        .expect(requestTo(containsString("/getBrTitleInfo?")))
+        .andExpect(method(HttpMethod.GET))
+        .andExpect(
+            requestTo(containsString("sigunguCd=11680&bjdongCd=10300&platGbCd=0&bun=0012&ji=0000")))
+        .andExpect(requestTo(containsString("_type=json")))
+        .andRespond(withSuccess(TITLE_BODY, MediaType.APPLICATION_JSON));
+
+    var result = client.titles(PARCEL, () -> true);
+
+    assertThat(result.outcome()).isEqualTo(BuildingUpstream.Outcome.OK);
+    Page<TitleRow> page = result.value();
+    assertThat(page.complete()).isTrue();
+    TitleRow row = page.rows().get(0);
+    assertThat(row.ledgerKey()).isEqualTo("fixture-title-0001");
+    assertThat(row.landArea()).isEqualByComparingTo("0");
+    assertThat(row.grossFloorArea()).isEqualByComparingTo("12345.67");
+    assertThat(row.grossFloorArea().toPlainString()).isEqualTo("12345.67");
+    assertThat(row.roadAddress()).isEqualTo("서울특별시 강남구 가상로 34");
+    assertThat(row.jibunAddress()).isEqualTo("서울특별시 강남구 가상동 12번지");
+    assertThat(page.toString()).doesNotContain("가상소유자").doesNotContain("가상주소");
+    server.verify();
+  }
+
+  @Test
+  void 항목이_하나면_객체로_오고_없으면_빈_문자열로_와도_읽는다() {
+    var client = client(HUB_KEY);
+    server
+        .expect(requestTo(containsString("/getBrTitleInfo?")))
+        .andRespond(
+            withSuccess(page(1, 1, "{\"item\":" + item(1) + "}"), MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("/getBrTitleInfo?")))
+        .andRespond(withSuccess(page(0, 1, "\"\""), MediaType.APPLICATION_JSON));
+
+    assertThat(client.titles(PARCEL, () -> true).value().rows()).hasSize(1);
+    assertThat(client.titles(PARCEL, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.EMPTY);
+  }
+
+  @Test
+  void 전유공용면적은_동과_호를_필터로_보내고_면적을_숫자로_읽는다() {
+    var client = client(HUB_KEY);
+    server
+        .expect(requestTo(containsString("/getBrExposPubuseAreaInfo?")))
+        .andExpect(requestTo(containsString("dongNm=101%EB%8F%99")))
+        .andExpect(requestTo(containsString("hoNm=1001%ED%98%B8")))
+        .andRespond(
+            withSuccess(page(1, 1, "{\"item\":[" + item(1) + "]}"), MediaType.APPLICATION_JSON));
+
+    var result = client.areas(PARCEL, "101동", "1001호", () -> true);
+
+    AreaRow row = result.value().rows().get(0);
+    assertThat(row.area()).isEqualByComparingTo("84.97");
+    assertThat(row.exposPubuseName()).isEqualTo("전유");
+    server.verify();
+  }
+
+  @Test
+  void 동과_호가_비어_있으면_필터를_보내지_않는다() {
+    var client = client(HUB_KEY);
+    server
+        .expect(requestTo(not(containsString("dongNm"))))
+        .andRespond(withSuccess(page(0, 1, "\"\""), MediaType.APPLICATION_JSON));
+
+    assertThat(client.areas(PARCEL, null, " ", () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.EMPTY);
+  }
+
+  @Test
+  void 총건수가_한_쪽을_넘으면_다음_쪽을_읽고_다_읽으면_완전하다() {
+    var client = client(HUB_KEY);
+    server
+        .expect(requestTo(containsString("pageNo=1")))
+        .andRespond(withSuccess(page(130, 1, items(0, 100)), MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("pageNo=2")))
+        .andRespond(withSuccess(page(130, 2, items(100, 30)), MediaType.APPLICATION_JSON));
+
+    var result = client.areas(PARCEL, null, null, () -> true);
+
+    assertThat(result.value().rows()).hasSize(130);
+    assertThat(result.value().complete()).isTrue();
+    server.verify();
+  }
+
+  @Test
+  void 쪽_수_상한에_닿으면_불완전으로_표시한다() {
+    var client = client(HUB_KEY);
+    for (int pageNo = 1; pageNo <= 5; pageNo++) {
+      server
+          .expect(requestTo(containsString("pageNo=" + pageNo)))
+          .andRespond(
+              withSuccess(
+                  page(1000, pageNo, items(pageNo * 100, 100)), MediaType.APPLICATION_JSON));
+    }
+
+    var result = client.areas(PARCEL, null, null, () -> true);
+
+    assertThat(result.value().rows()).hasSize(500);
+    assertThat(result.value().complete()).isFalse();
+    server.verify();
+  }
+
+  @Test
+  void 호출마다_허가를_받고_거절되면_호출하지_않는다() {
+    var client = client(HUB_KEY);
+
+    assertThat(client.titles(PARCEL, () -> false).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.LIMITED);
+    server.verify();
+  }
+
+  @Test
+  void 디코딩_키의_특수문자는_한_번만_인코딩하고_이미_인코딩된_키는_다시_인코딩하지_않는다() {
+    var plain = client("ab+cd/ef=gh0123456789");
+    server
+        .expect(requestTo(containsString("serviceKey=ab%2Bcd%2Fef%3Dgh0123456789&")))
+        .andRespond(withSuccess(page(0, 1, "\"\""), MediaType.APPLICATION_JSON));
+    plain.titles(PARCEL, () -> true);
+    server.verify();
+
+    var encoded = client("ab%2Bcd%2Fef%3Dgh0123456789");
+    server
+        .expect(requestTo(containsString("serviceKey=ab%2Bcd%2Fef%3Dgh0123456789&")))
+        .andRespond(withSuccess(page(0, 1, "\"\""), MediaType.APPLICATION_JSON));
+    encoded.titles(PARCEL, () -> true);
+    server.verify();
+  }
+
+  @Test
+  void 게이트웨이_인증_오류는_조회불가로_한도_초과는_한도로_구분한다() {
+    var client = client(HUB_KEY);
+    server
+        .expect(ExpectedCount.once(), requestTo(containsString("/getBrTitleInfo")))
+        .andRespond(
+            withStatus(HttpStatus.FORBIDDEN)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(gateway("30")));
+    server
+        .expect(ExpectedCount.once(), requestTo(containsString("/getBrTitleInfo")))
+        .andRespond(
+            withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body(gateway("22")));
+    server
+        .expect(ExpectedCount.once(), requestTo(containsString("/getBrTitleInfo")))
+        .andRespond(withStatus(HttpStatus.TOO_MANY_REQUESTS).body("slow down"));
+
+    assertThat(client.titles(PARCEL, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    assertThat(client.titles(PARCEL, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.LIMITED);
+    assertThat(client.titles(PARCEL, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.LIMITED);
+  }
+
+  private static String gateway(String code) {
+    return """
+        {"OpenAPI_ServiceResponse":{"cmmMsgHeader":{"errMsg":"SERVICE ERROR","returnAuthMsg":"fixture","returnReasonCode":"%s"}}}"""
+        .formatted(code);
+  }
+
+  @Test
+  void 결과_코드가_정상이_아니거나_본문이_JSON이_아니면_조회불가이며_없음으로_바꾸지_않는다() {
+    var client = client(HUB_KEY);
+    server
+        .expect(requestTo(containsString("/getBrTitleInfo")))
+        .andRespond(
+            withSuccess(
+                "{\"response\":{\"header\":{\"resultCode\":\"99\",\"resultMsg\":\"ERROR\"}}}",
+                MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("/getBrTitleInfo")))
+        .andRespond(withSuccess("<OpenAPI_ServiceResponse/>", MediaType.APPLICATION_XML));
+    server
+        .expect(requestTo(containsString("/getBrTitleInfo")))
+        .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR).body("fail"));
+
+    for (int i = 0; i < 3; i++) {
+      assertThat(client.titles(PARCEL, () -> true).outcome())
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
+
+  @Test
+  void 읽기_시간_초과나_연결_오류는_조회불가이고_로그와_예외에_키가_남지_않는다() {
+    var client = client(HUB_KEY);
+    server
+        .expect(requestTo(containsString("/getBrTitleInfo")))
+        .andRespond(withException(new SocketTimeoutException("read timed out " + HUB_KEY)));
+    server
+        .expect(requestTo(containsString("/getBrTitleInfo")))
+        .andRespond(withStatus(HttpStatus.FORBIDDEN).body("<html>" + HUB_KEY + "</html>"));
+
+    assertThat(client.titles(PARCEL, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    assertThat(client.titles(PARCEL, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+
+    assertThat(logs.list).isNotEmpty();
+    assertThat(logs.list)
+        .allSatisfy(
+            event -> {
+              assertThat(event.getFormattedMessage()).doesNotContain(HUB_KEY);
+              assertThat(event.getThrowableProxy()).isNull();
+            });
+  }
+
+  @Test
+  void 응답이_숫자가_아닌_면적이나_음수_면적은_값_없음으로_읽는다() {
+    assertThat(BuildingRegisterClient.decimal("abc")).isNull();
+    assertThat(BuildingRegisterClient.decimal("-1")).isNull();
+    assertThat(BuildingRegisterClient.decimal(null)).isNull();
+    assertThat(BuildingRegisterClient.decimal("84.9700").toPlainString()).isEqualTo("84.97");
+    assertThat(BuildingRegisterClient.decimal("1.0E3").toPlainString()).isEqualTo("1000");
+    assertThat(BuildingRegisterClient.decimal("0.00").toPlainString()).isEqualTo("0");
+  }
+}

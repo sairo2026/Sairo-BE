@@ -1,0 +1,136 @@
+package com.sairo.be.domain.property.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withException;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+
+import java.net.SocketTimeoutException;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClient;
+
+class BuildingAddressSearchClientTest {
+
+  private static final String BASE = "https://juso.example.test/link";
+  private static final String SEARCH_KEY = "searchKeyFixture0123456";
+  private static final String KEY_A = "4183031021" + "1" + "0066" + "0000" + "007779";
+  private static final String KEY_B = "4183031021" + "1" + "0071" + "0001" + "001001";
+  private static final String KEY_MOUNTAIN = "4183031021" + "2" + "0071" + "0001" + "001001";
+
+  private MockRestServiceServer server;
+
+  private BuildingAddressSearchClient client() {
+    RestClient.Builder builder = RestClient.builder();
+    server = MockRestServiceServer.bindTo(builder).build();
+    var settings =
+        new BuildingLookupSettings(
+            true,
+            "hubKeyFixture0123456789",
+            SEARCH_KEY,
+            "https://hub.example.test",
+            BASE,
+            2000,
+            3000,
+            8000,
+            8000);
+    return new BuildingAddressSearchClient(settings, builder.build());
+  }
+
+  private static String juso(String key, String admCd, String jibun, String buildingName) {
+    return """
+        {"roadAddr":"경기도 가상군 가상로 912 (가상면)","roadAddrPart1":"경기도 가상군 가상로 912",\
+        "roadAddrPart2":"(가상면)","jibunAddr":"%s","engAddr":"","zipNo":"12345","admCd":"%s",\
+        "rnMgtSn":"fixture-road","bdMgtSn":"%s","bdNm":"%s"}"""
+        .formatted(jibun, admCd, key, buildingName);
+  }
+
+  private static String response(String code, String total, String jusoArray) {
+    return """
+        {"results":{"common":{"totalCount":"%s","currentPage":"1","countPerPage":"10",\
+        "errorCode":"%s","errorMessage":"fixture"},"juso":%s}}"""
+        .formatted(total, code, jusoArray);
+  }
+
+  @Test
+  void 후보는_건물관리번호와_주소만_담고_중복과_해석할_수_없는_항목은_버린다() {
+    var client = client();
+    String body =
+        response(
+            "0",
+            "4",
+            "["
+                + juso(KEY_A, "4183031021", "경기도 가상군 가상면 66", "가상빌딩")
+                + ","
+                + juso(KEY_A, "4183031021", "경기도 가상군 가상면 66-1", "가상빌딩")
+                + ","
+                + juso(KEY_B, "4183031021", "경기도 가상군 가상면 71-1", "")
+                + ","
+                + juso(KEY_MOUNTAIN, "4183031021", "경기도 가상군 가상면 산71-1", "산건물")
+                + ","
+                + juso(KEY_A, "9999999999", "경기도 가상군 가상면 66", "불일치")
+                + "]");
+    server
+        .expect(requestTo(containsString("/addrLinkApi.do?confmKey=" + SEARCH_KEY + "&")))
+        .andExpect(requestTo(containsString("keyword=%EA%B0%80%EC%83%81%EB%A1%9C%20912")))
+        .andExpect(requestTo(containsString("resultType=json")))
+        .andExpect(requestTo(containsString("countPerPage=10")))
+        .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+
+    var result = client.search("가상로 912", () -> true);
+
+    assertThat(result.outcome()).isEqualTo(BuildingUpstream.Outcome.OK);
+    assertThat(result.value()).hasSize(2);
+    assertThat(result.value().get(0).buildingKey()).isEqualTo(KEY_A);
+    assertThat(result.value().get(0).roadAddress()).isEqualTo("경기도 가상군 가상로 912");
+    assertThat(result.value().get(0).jibunAddress()).isEqualTo("경기도 가상군 가상면 66");
+    assertThat(result.value().get(0).buildingName()).isEqualTo("가상빌딩");
+    assertThat(result.value().get(1).buildingKey()).isEqualTo(KEY_B);
+    assertThat(result.value().get(1).buildingName()).isNull();
+    server.verify();
+  }
+
+  @Test
+  void 결과가_없으면_없음이고_오류_코드나_JSON이_아닌_본문은_조회불가다() {
+    var client = client();
+    server
+        .expect(requestTo(containsString("/addrLinkApi.do")))
+        .andRespond(withSuccess(response("0", "0", "null"), MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("/addrLinkApi.do")))
+        .andRespond(withSuccess(response("E0001", "0", "null"), MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("/addrLinkApi.do")))
+        .andRespond(withSuccess("<html></html>", MediaType.TEXT_HTML));
+    server
+        .expect(requestTo(containsString("/addrLinkApi.do")))
+        .andRespond(withStatus(HttpStatus.TOO_MANY_REQUESTS).body("slow"));
+    server
+        .expect(requestTo(containsString("/addrLinkApi.do")))
+        .andRespond(withException(new SocketTimeoutException("timed out " + SEARCH_KEY)));
+
+    assertThat(client.search("가상로", () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.EMPTY);
+    assertThat(client.search("가상로", () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    assertThat(client.search("가상로", () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    assertThat(client.search("가상로", () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.LIMITED);
+    assertThat(client.search("가상로", () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+  }
+
+  @Test
+  void 허가를_받지_못하면_호출하지_않는다() {
+    var client = client();
+
+    assertThat(client.search("가상로", () -> false).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.LIMITED);
+    server.verify();
+  }
+}
