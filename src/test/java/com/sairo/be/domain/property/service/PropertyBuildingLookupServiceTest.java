@@ -299,7 +299,7 @@ class PropertyBuildingLookupServiceTest {
   }
 
   @Test
-  void 호_목록이_비어_있으면_없음이다() {
+  void 호_목록을_다_읽었는데_동이나_호가_없으면_없음이_아니라_건물은_찾았다는_빈_목록을_짧게만_캐시한다() {
     var service = service(true);
     var rows =
         List.of(
@@ -318,7 +318,28 @@ class PropertyBuildingLookupServiceTest {
     when(registerClient.areas(any(), any(), any(), any()))
         .thenReturn(BuildingUpstream.ok(new Page<>(rows, true)));
 
-    assertThat(service.units(PRINCIPAL, KEY, null).status()).isEqualTo(Status.NOT_FOUND);
+    var result = service.units(PRINCIPAL, KEY, null);
+
+    assertThat(result.status()).isEqualTo(Status.OK);
+    assertThat(result.complete()).isTrue();
+    assertThat(result.items()).isEmpty();
+    assertThat(result.reason()).isEqualTo(PropertyBuildingLookupService.NO_MATCH_REASON);
+    verify(values).set(anyString(), anyString(), eq(Duration.ofMinutes(5)));
+  }
+
+  @Test
+  void 호_면적을_다_읽었는데_그_동과_호가_없으면_없음이_아니라_건물은_찾았다는_빈_목록을_짧게만_캐시한다() {
+    var service = service(true);
+    when(registerClient.areas(any(), any(), any(), any()))
+        .thenReturn(BuildingUpstream.ok(new Page<>(List.of(unitRow("102동", "1001호", "40")), true)));
+
+    var result = service.unitArea(PRINCIPAL, KEY, "101동", "1001호", null);
+
+    assertThat(result.status()).isEqualTo(Status.OK);
+    assertThat(result.complete()).isTrue();
+    assertThat(result.items()).isEmpty();
+    assertThat(result.reason()).isEqualTo(PropertyBuildingLookupService.NO_MATCH_REASON);
+    verify(values).set(anyString(), anyString(), eq(Duration.ofMinutes(5)));
   }
 
   @Test

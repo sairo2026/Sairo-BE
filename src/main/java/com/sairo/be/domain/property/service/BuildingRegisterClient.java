@@ -91,7 +91,12 @@ public class BuildingRegisterClient {
     if (unitName != null && !unitName.isBlank()) {
       params.put("hoNm", unitName);
     }
-    return fetchAll(AREA_PATH, params, BuildingRegisterClient::areaRow, row -> row, permit);
+    return fetchAll(
+        AREA_PATH,
+        params,
+        BuildingRegisterClient::areaRow,
+        BuildingRegisterClient::areaIdentity,
+        permit);
   }
 
   private static Map<String, String> parcelParams(BuildingParcel parcel) {
@@ -261,10 +266,44 @@ public class BuildingRegisterClient {
     }
   }
 
+  private record AreaIdentity(
+      String buildingName,
+      String dongName,
+      String unitName,
+      String floorName,
+      String kind,
+      String attach,
+      String mainPurpose,
+      String otherPurpose,
+      BigDecimal area) {}
+
+  private static Object areaIdentity(AreaRow row) {
+    return new AreaIdentity(
+        row.buildingName(),
+        row.dongName(),
+        row.unitName(),
+        row.floorName(),
+        BuildingAreaRules.exposPubuse(row.exposPubuseCode(), row.exposPubuseName()),
+        BuildingAreaRules.mainAttach(row.mainAttachCode(), row.mainAttachName()),
+        row.mainPurpose(),
+        row.otherPurpose(),
+        row.area());
+  }
+
+  private static boolean unreadableNumber(JsonNode node, String name) {
+    String text = BuildingUpstreamHttp.text(node, name);
+    return text != null && decimal(text) == null;
+  }
+
   private static TitleRow titleRow(JsonNode node) {
     if (BuildingUpstreamHttp.text(node, "mgmBldrgstPk") == null
         || (BuildingUpstreamHttp.text(node, "newPlatPlc") == null
-            && BuildingUpstreamHttp.text(node, "platPlc") == null)) {
+            && BuildingUpstreamHttp.text(node, "platPlc") == null)
+        || unreadableNumber(node, "platArea")
+        || unreadableNumber(node, "totArea")
+        || BuildingAreaRules.attachConflict(
+            BuildingUpstreamHttp.text(node, "mainAtchGbCd"),
+            BuildingUpstreamHttp.text(node, "mainAtchGbCdNm"))) {
       return null;
     }
     return new TitleRow(
@@ -290,6 +329,12 @@ public class BuildingRegisterClient {
             BuildingUpstreamHttp.text(node, "exposPubuseGbCdNm"));
     BigDecimal area = decimal(BuildingUpstreamHttp.text(node, "area"));
     if (kind == null
+        || BuildingAreaRules.exposPubuseConflict(
+            BuildingUpstreamHttp.text(node, "exposPubuseGbCd"),
+            BuildingUpstreamHttp.text(node, "exposPubuseGbCdNm"))
+        || BuildingAreaRules.attachConflict(
+            BuildingUpstreamHttp.text(node, "mainAtchGbCd"),
+            BuildingUpstreamHttp.text(node, "mainAtchGbCdNm"))
         || area == null
         || (BuildingAreaRules.EXCLUSIVE.equals(kind)
             && BuildingUpstreamHttp.text(node, "hoNm") == null)) {

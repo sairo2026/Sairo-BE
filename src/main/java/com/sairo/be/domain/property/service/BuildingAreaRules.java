@@ -63,6 +63,24 @@ final class BuildingAreaRules {
     return UNKNOWN;
   }
 
+  static boolean attachConflict(String code, String name) {
+    if (code == null || name == null) {
+      return false;
+    }
+    String byCode = "0".equals(code) ? MAIN : "1".equals(code) ? ATTACHED : "?";
+    String byName = "주건축물".equals(name) ? MAIN : "부속건축물".equals(name) ? ATTACHED : "?";
+    return !byCode.equals(byName);
+  }
+
+  static boolean exposPubuseConflict(String code, String name) {
+    if (code == null || name == null) {
+      return false;
+    }
+    String byCode = "1".equals(code) ? EXCLUSIVE : "2".equals(code) ? COMMON : "?";
+    String byName = "전유".equals(name) ? EXCLUSIVE : "공용".equals(name) ? COMMON : "?";
+    return !byCode.equals(byName);
+  }
+
   static String exposPubuse(String code, String name) {
     if ("1".equals(code) || "전유".equals(name)) {
       return EXCLUSIVE;

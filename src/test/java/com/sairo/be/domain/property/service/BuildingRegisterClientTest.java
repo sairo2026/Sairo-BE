@@ -550,4 +550,93 @@ class BuildingRegisterClientTest {
     assertThat(client.titles(PARCEL, () -> true).outcome())
         .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
   }
+
+  @Test
+  void 구분_코드와_이름이_서로_다르면_그_응답_전체가_조회불가다() {
+    var client = client(HUB_KEY);
+    String commonCodeExclusiveName =
+        item(2).replace("\"exposPubuseGbCd\":\"1\"", "\"exposPubuseGbCd\":\"2\"");
+    String attachedCodeMainName =
+        item(2).replace("\"mainAtchGbCd\":\"0\"", "\"mainAtchGbCd\":\"1\"");
+    String unknownCodeExclusiveName =
+        item(2).replace("\"exposPubuseGbCd\":\"1\"", "\"exposPubuseGbCd\":\"9\"");
+    for (String bad :
+        java.util.List.of(
+            commonCodeExclusiveName, attachedCodeMainName, unknownCodeExclusiveName)) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("pageNo=1")))
+          .andRespond(
+              withSuccess(
+                  page(2, 1, "{\"item\":[" + item(1) + "," + bad + "]}"),
+                  MediaType.APPLICATION_JSON));
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(bad)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+    server.reset();
+    String title = TITLE_BODY.replace("\"mainAtchGbCd\":\"0\"", "\"mainAtchGbCd\":\"1\"");
+    server
+        .expect(requestTo(containsString("pageNo=1")))
+        .andRespond(withSuccess(title, MediaType.APPLICATION_JSON));
+    assertThat(client.titles(PARCEL, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+  }
+
+  @Test
+  void 분류에_영향이_없는_보조_필드만_빠진_같은_행도_중복으로_보고_조회불가다() {
+    var client = client(HUB_KEY);
+    String withoutKindName = item(1).replace(",\"exposPubuseGbCdNm\":\"전유\"", "");
+    String withoutAttachName = item(1).replace(",\"mainAtchGbCdNm\":\"주건축물\"", "");
+    for (String twin : java.util.List.of(withoutKindName, withoutAttachName)) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("pageNo=1")))
+          .andRespond(
+              withSuccess(
+                  page(2, 1, "{\"item\":[" + item(1) + "," + twin + "]}"),
+                  MediaType.APPLICATION_JSON));
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(twin)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
+
+  @Test
+  void 표제부_면적_값이_있는데_읽을_수_없으면_조회불가이고_비어_있거나_0이면_정상_행이다() {
+    var client = client(HUB_KEY);
+    for (String bad : java.util.List.of("\"abc\"", "-5")) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("pageNo=1")))
+          .andRespond(
+              withSuccess(
+                  TITLE_BODY.replace("\"totArea\":12345.670", "\"totArea\":" + bad),
+                  MediaType.APPLICATION_JSON));
+      assertThat(client.titles(PARCEL, () -> true).outcome())
+          .as(bad)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+      server.reset();
+      server
+          .expect(requestTo(containsString("pageNo=1")))
+          .andRespond(
+              withSuccess(
+                  TITLE_BODY.replace("\"platArea\":0", "\"platArea\":" + bad),
+                  MediaType.APPLICATION_JSON));
+      assertThat(client.titles(PARCEL, () -> true).outcome())
+          .as(bad)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+    for (String good : java.util.List.of("\"\"", "0")) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("pageNo=1")))
+          .andRespond(
+              withSuccess(
+                  TITLE_BODY.replace("\"totArea\":12345.670", "\"totArea\":" + good),
+                  MediaType.APPLICATION_JSON));
+      var result = client.titles(PARCEL, () -> true);
+      assertThat(result.outcome()).as(good).isEqualTo(BuildingUpstream.Outcome.OK);
+    }
+  }
 }

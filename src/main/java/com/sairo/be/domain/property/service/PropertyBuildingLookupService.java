@@ -44,6 +44,7 @@ public class PropertyBuildingLookupService {
   private static final Duration SEARCH_TTL = Duration.ofHours(6);
   private static final Duration REGISTER_TTL = Duration.ofHours(12);
   private static final Duration ABSENT_TTL = Duration.ofMinutes(30);
+  private static final Duration NO_MATCH_TTL = Duration.ofMinutes(5);
   private static final long DAILY_COUNTER_SECONDS = Duration.ofDays(2).toSeconds();
   private static final int MAX_CONCURRENT_CALLS = 6;
   private static final RateLimitRule MEMBER_RATE =
@@ -65,6 +66,7 @@ public class PropertyBuildingLookupService {
 
   static final String DISABLED_REASON = "건물 정보 자동 조회를 사용할 수 없습니다. 직접 입력해 주세요.";
   static final String NOT_FOUND_REASON = "공식 자료에서 조회되지 않았습니다. 직접 입력해 주세요.";
+  static final String NO_MATCH_REASON = "건물은 찾았으나 해당 동·호가 대장에 없습니다. 동·호를 확인하거나 직접 입력해 주세요.";
   static final String UNAVAILABLE_REASON = "건물 정보를 지금 조회할 수 없습니다. 직접 입력해 주세요.";
   static final String LIMITED_REASON = "공식 자료 조회 한도에 도달했습니다. 잠시 후 다시 시도하거나 직접 입력해 주세요.";
 
@@ -160,7 +162,7 @@ public class PropertyBuildingLookupService {
                       Units units = BuildingAreaRules.units(page.rows(), dong, page.complete());
                       if (units.items().isEmpty()) {
                         return page.complete()
-                            ? BuildingUpstream.<Units>empty()
+                            ? BuildingUpstream.ok(Units.noMatch(units.dongNames(), NO_MATCH_REASON))
                             : BuildingUpstream.<Units>unavailable();
                       }
                       return BuildingUpstream.ok(units);
@@ -199,7 +201,7 @@ public class PropertyBuildingLookupService {
                       }
                       var areas = BuildingAreaRules.unitAreas(page.rows(), dong, unit, building);
                       return areas.isEmpty()
-                          ? BuildingUpstream.<UnitAreas>empty()
+                          ? BuildingUpstream.ok(UnitAreas.noMatch(NO_MATCH_REASON))
                           : BuildingUpstream.ok(UnitAreas.ok(areas, page.complete()));
                     }),
         UnitAreas::empty);
@@ -241,7 +243,8 @@ public class PropertyBuildingLookupService {
       return switch (upstream.outcome()) {
         case OK -> {
           if (cacheable(upstream.value())) {
-            writeCache(cacheKey, upstream.value(), foundTtl);
+            writeCache(
+                cacheKey, upstream.value(), noMatch(upstream.value()) ? NO_MATCH_TTL : foundTtl);
           }
           yield upstream.value();
         }
@@ -255,6 +258,16 @@ public class PropertyBuildingLookupService {
     } finally {
       slots.release();
     }
+  }
+
+  private static boolean noMatch(Object value) {
+    if (value instanceof Units units) {
+      return units.items().isEmpty();
+    }
+    if (value instanceof UnitAreas areas) {
+      return areas.items().isEmpty();
+    }
+    return false;
   }
 
   private static boolean cacheable(Object value) {

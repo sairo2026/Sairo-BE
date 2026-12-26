@@ -144,6 +144,11 @@ public final class BuildingLookup {
           items);
     }
 
+    public static Units noMatch(List<String> dongNames, String reason) {
+      return new Units(
+          true, Status.OK, reason, SOURCE_OFFICIAL, null, true, null, dongNames, List.of());
+    }
+
     public static Units empty(Status status, String reason, Long retryAfterSeconds) {
       return new Units(
           status == Status.NOT_FOUND,
@@ -189,6 +194,10 @@ public final class BuildingLookup {
 
     public static UnitAreas ok(List<UnitArea> items, boolean complete) {
       return new UnitAreas(true, Status.OK, null, SOURCE_OFFICIAL, null, complete, items);
+    }
+
+    public static UnitAreas noMatch(String reason) {
+      return new UnitAreas(true, Status.OK, reason, SOURCE_OFFICIAL, null, true, List.of());
     }
 
     public static UnitAreas empty(Status status, String reason, Long retryAfterSeconds) {
