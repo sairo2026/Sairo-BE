@@ -42,7 +42,8 @@ class V126IndexSqlConsistencyTest {
   }
 
   private static String withoutCasts(String text) {
-    return text.replaceAll("::(character varying|text)", "");
+    return text.replaceAll("::(character varying|text)", "")
+        .replace("(COALESCE(address_detail, ''))", "COALESCE(address_detail, '')");
   }
 
   private static List<String> candidates() throws IOException {
@@ -62,17 +63,21 @@ class V126IndexSqlConsistencyTest {
     assertThat(read(MIGRATION)).contains(expression);
     assertThat(read(RUNTIME.resolve("build-v126.sql"))).contains(expression);
     String upper = expression.replace("coalesce(", "COALESCE(");
-    assertThat(read(RUNTIME.resolve("verify-v126-index.sql"))).contains(upper);
-    assertThat(read(RUNTIME.resolve("verify-v126.sql"))).contains(upper);
+    for (String candidate : candidates()) {
+      assertThat(withoutCasts(candidate)).isEqualTo(upper);
+    }
   }
 
   @Test
   void 검증은_리터럴_안의_공백을_보존해_치환값이_공백인_색인을_통과시키지_않는다() throws IOException {
     List<String> accepted = candidates();
     assertThat(accepted).hasSize(2);
-    assertThat(accepted).contains(withoutCasts(deparsed("")));
-    assertThat(accepted).doesNotContain(withoutCasts(deparsed(" ")));
-    assertThat(accepted).doesNotContain(withoutCasts(deparsed("x")));
+    assertThat(accepted).contains(deparsed(""));
+    assertThat(accepted).doesNotContain(deparsed(" "), deparsed("x"), deparsed("::text"));
+    assertThat(read(RUNTIME.resolve("verify-v126-index.sql")))
+        .contains("AND pg_get_expr(i.indexprs, i.indrelid, false) IN (")
+        .doesNotContain("regexp_replace(pg_get_expr")
+        .doesNotContain("::(character varying|text)");
     assertThat(read(RUNTIME.resolve("verify-v126-index.sql"))).doesNotContain("'[()\\s]'");
     assertThat(read(RUNTIME.resolve("verify-v126.sql"))).doesNotContain("'[()\\s]'");
   }
@@ -101,8 +106,14 @@ class V126IndexSqlConsistencyTest {
         .isLessThan(rollback.indexOf("DROP INDEX"));
     assertThat(rollback.indexOf("pg_advisory_xact_lock"))
         .isLessThan(rollback.indexOf("max(version::int)"));
+    assertThat(rollback)
+        .contains("AND indrelid = 'public.property'::regclass")
+        .contains("is not an index on public.property");
+    assertThat(rollback.indexOf("is not an index on public.property"))
+        .isLessThan(rollback.indexOf("DROP INDEX"));
     String mark = read(RUNTIME.resolve("mark-split.sql"));
-    assertThat(mark).startsWith("SELECT pg_advisory_lock(" + LOCK_KEY + ");");
+    assertThat(mark)
+        .startsWith("SET lock_timeout = '10s';\nSELECT pg_advisory_lock(" + LOCK_KEY + ");");
     assertThat(mark.indexOf("pg_advisory_lock")).isLessThan(mark.indexOf("max(version::int)"));
   }
 

@@ -13,9 +13,9 @@ SELECT EXISTS (
       AND i.indnatts = 1 AND i.indnkeyatts = 1
       AND i.indpred IS NULL
       AND am.amname = 'gin'
-      AND regexp_replace(pg_get_expr(i.indexprs, i.indrelid, false), '::(character varying|text)', '', 'g') IN (
-            $e1$lower(regexp_replace((COALESCE(address_detail, '')), '\s+', '', 'g'))$e1$,
-            $e2$lower(regexp_replace(COALESCE(address_detail, ''), '\s+', '', 'g'))$e2$)
+      AND pg_get_expr(i.indexprs, i.indrelid, false) IN (
+            $e1$lower(regexp_replace((COALESCE(address_detail, ''::character varying))::text, '\s+'::text, ''::text, 'g'::text))$e1$,
+            $e2$lower(regexp_replace(COALESCE(address_detail, ''::character varying), '\s+'::text, ''::text, 'g'::text))$e2$)
       AND (SELECT op.opcnamespace::regnamespace::text || '.' || op.opcname
            FROM pg_catalog.pg_opclass op WHERE op.oid = i.indclass[0]) = 'public.gin_trgm_ops'
 );
