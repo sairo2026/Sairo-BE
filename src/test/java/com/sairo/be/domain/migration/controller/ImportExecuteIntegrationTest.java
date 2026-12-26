@@ -369,6 +369,21 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 다른_사무소의_진행_중_실행은_이_사무소의_슬롯을_차지하지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    forceStatus(insertExecutedBatch(other, "other-busy-1"), "EXECUTING");
+    forceStatus(insertExecutedBatch(other, "other-busy-2"), "EXECUTING");
+    forceStatus(insertExecutedBatch(other, "other-busy-3"), "EXECUTING");
+    long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
+
+    executeBatch(cookie, batchId);
+
+    assertThat(count("customer")).isEqualTo(1);
+  }
+
+  @Test
   void 유료_지원_묶음의_실행은_사무소_진행_중_실행_수에_세지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
