@@ -362,4 +362,45 @@ class OpsConsoleIntegrationTest extends OpsConsoleTestBase {
             adminSession),
         ErrorCode.RESOURCE_NOT_FOUND);
   }
+
+  @Test
+  void 긴급_중단은_전체_세션을_끝낼_때만_그_회원의_모바일_기기_등록을_지운다() throws Exception {
+    TestData.Staff target = staff(OfficeMembershipRole.OWNER);
+    TestData.Staff bystander = staff(OfficeMembershipRole.OWNER);
+    String insert =
+        "INSERT INTO mobile_device (user_id, office_id, platform, token_hash, token_cipher,"
+            + " app_build) VALUES (?, ?, 'ANDROID', ?, 'cipher', 1)";
+    jdbcTemplate.update(insert, target.user().getId(), target.office().getId(), "a".repeat(64));
+    jdbcTemplate.update(insert, target.user().getId(), target.office().getId(), "b".repeat(64));
+    jdbcTemplate.update(
+        insert, bystander.user().getId(), bystander.office().getId(), "c".repeat(64));
+    String sessionId =
+        sessions.createMemberSession(target.principal(), Instant.now(), Instant.now());
+    Operator admin = operator("김보안", OperatorRole.SECURITY_ADMIN);
+    Cookie adminSession = sessionOf(admin);
+    stepUp(adminSession);
+    String path = "/api/ops/members/" + target.user().getId() + "/emergency-suspend";
+    String review = "\"reviewAt\":\"" + Instant.now().plusSeconds(86_400) + "\"";
+
+    post(
+            path,
+            "{\"reason\":\"탈취 의심\",\"scope\":\"SPECIFIC_SESSION\",\"sessionId\":\""
+                + PrincipalSessions.opaqueId(sessionId)
+                + "\","
+                + review
+                + "}",
+            adminSession)
+        .andExpect(status().isOk());
+    assertThat(count("SELECT count(*) FROM mobile_device WHERE user_id = ?", target.user().getId()))
+        .isEqualTo(2);
+
+    post(path, "{\"reason\":\"계정 탈취 확인\",\"scope\":\"ALL_SESSIONS\"," + review + "}", adminSession)
+        .andExpect(status().isOk());
+
+    assertThat(count("SELECT count(*) FROM mobile_device WHERE user_id = ?", target.user().getId()))
+        .isZero();
+    assertThat(
+            count("SELECT count(*) FROM mobile_device WHERE user_id = ?", bystander.user().getId()))
+        .isEqualTo(1);
+  }
 }

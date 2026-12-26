@@ -16,6 +16,7 @@ import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.RequestRateLimiter;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -30,7 +31,15 @@ class AppSessionServiceTest {
   private final MemberPrincipalFactory principalFactory = mock(MemberPrincipalFactory.class);
   private final RequestRateLimiter limiter = mock(RequestRateLimiter.class);
   private final AppSessionService service =
-      new AppSessionService(codes, users, principalFactory, limiter);
+      new AppSessionService(
+          codes,
+          users,
+          principalFactory,
+          limiter,
+          new KakaoAppLoginProperties(List.of("sairo-test://auth/kakao")));
+  private final AppSessionService disabledService =
+      new AppSessionService(
+          codes, users, principalFactory, limiter, KakaoAppLoginProperties.disabled());
 
   @Test
   void RFC7636_부록_B의_값으로_챌린지를_계산한다() {
@@ -47,6 +56,19 @@ class AppSessionServiceTest {
 
     verify(principalFactory).create(user);
     verify(limiter).hit(MobileRateLimits.APP_LOGIN_EXCHANGE_IP, "203.0.113.9");
+  }
+
+  @Test
+  void 허용_목록이_비면_이미_발급된_코드도_교환하지_않고_코드를_소비하지도_않는다() {
+    when(codes.consume(CODE)).thenReturn(Optional.of(new Grant(5L, CHALLENGE)));
+
+    assertThatThrownBy(() -> disabledService.exchange(CODE, VERIFIER, "203.0.113.9"))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.APP_LOGIN_CODE_INVALID));
+
+    verify(limiter).hit(MobileRateLimits.APP_LOGIN_EXCHANGE_IP, "203.0.113.9");
+    verifyNoInteractions(codes, users, principalFactory);
   }
 
   @Test

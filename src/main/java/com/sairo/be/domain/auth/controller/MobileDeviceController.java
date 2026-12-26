@@ -10,6 +10,8 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.context.annotation.Profile;
@@ -43,6 +45,10 @@ public class MobileDeviceController {
       description =
           "푸시 토큰을 본인 계정에 등록한다. 같은 토큰을 다시 보내면 정보를 갱신하고 같은 ID를 돌려준다(새로 만들면 201, 갱신이면 200). "
               + "다른 계정에 등록돼 있던 같은 토큰은 이 계정으로 옮겨진다. 계정당 기기 수 상한을 넘으면 422 DEVICE_LIMIT_EXCEEDED다.")
+  @ApiResponses({
+    @ApiResponse(responseCode = "201", description = "새 기기를 등록했다."),
+    @ApiResponse(responseCode = "200", description = "이미 등록된 토큰의 정보를 갱신했다.")
+  })
   @PostMapping
   public ResponseEntity<DeviceResponse> register(
       @Valid @RequestBody DeviceRegisterRequest request,

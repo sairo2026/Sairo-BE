@@ -33,6 +33,21 @@ public class KakaoAuthorizationService {
     return kakaoOAuthPort.buildAuthorizeUrl(state, flow.portFlow());
   }
 
+  public String startApp(HttpSession session, OAuthStateService.AppBinding binding) {
+    String state = oauthStateService.issueApp(session.getId(), binding);
+    return kakaoOAuthPort.buildAuthorizeUrl(state, KakaoAuthFlow.LOGIN.portFlow());
+  }
+
+  public Optional<String> resolveAppProviderKey(String code, String error) {
+    if (error != null || code == null || code.isBlank()) {
+      log.warn(
+          "카카오 앱 로그인 콜백이 인가 단계에서 실패했습니다. error={}",
+          LogMasking.sanitizeForLog(error, LOGGED_ERROR_MAX_LENGTH));
+      return Optional.empty();
+    }
+    return exchangeProviderKey(code, KakaoAuthFlow.LOGIN);
+  }
+
   public Optional<String> resolveProviderKey(
       HttpSession session, KakaoAuthFlow expected, String code, String state, String error) {
     if (session == null) {
@@ -51,6 +66,10 @@ public class KakaoAuthorizationService {
           validFlow);
       return Optional.empty();
     }
+    return exchangeProviderKey(code, expected);
+  }
+
+  private Optional<String> exchangeProviderKey(String code, KakaoAuthFlow expected) {
     try {
       String accessToken = kakaoOAuthPort.exchangeToken(code, expected.portFlow());
       return Optional.of(String.valueOf(kakaoOAuthPort.fetchUserId(accessToken)));

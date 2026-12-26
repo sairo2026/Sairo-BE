@@ -23,6 +23,7 @@ import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.PrincipalSessions;
 import com.sairo.be.global.security.PrincipalSessions.SessionInfo;
+import com.sairo.be.global.security.SessionTerminator;
 import com.sairo.be.global.support.AfterCommit;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -53,6 +54,7 @@ public class OpsMemberService {
   private final OpsApprovalRequestRepository approvals;
   private final OpsAuditLogRepository auditLog;
   private final PrincipalSessions sessions;
+  private final SessionTerminator sessionTerminator;
   private final NotificationPublisher notifications;
   private final Clock clock;
 
@@ -61,12 +63,14 @@ public class OpsMemberService {
       OpsApprovalRequestRepository approvals,
       OpsAuditLogRepository auditLog,
       PrincipalSessions sessions,
+      SessionTerminator sessionTerminator,
       NotificationPublisher notifications,
       Clock clock) {
     this.queries = queries;
     this.approvals = approvals;
     this.auditLog = auditLog;
     this.sessions = sessions;
+    this.sessionTerminator = sessionTerminator;
     this.notifications = notifications;
     this.clock = clock;
   }
@@ -230,7 +234,7 @@ public class OpsMemberService {
           if (specific) {
             sessions.terminateByOpaqueId(principalName, target);
           } else {
-            sessions.terminateAll(principalName);
+            sessionTerminator.terminateAll(userId);
           }
         });
     queries

@@ -80,10 +80,19 @@ public class AuthController {
       throws IOException {
     KakaoAuthFlow flow = resolveFlow(purpose);
     Optional<AppLoginContext> appContext =
-        appLoginService.parseStart(client, codeChallenge, appRedirect, flow);
+        appLoginService.parseStart(
+            client, codeChallenge, appRedirect, flow, ClientRequestInfo.from(request).ipAddress());
+    if (appContext.isPresent()) {
+      HttpSession appSession = request.getSession(true);
+      if (appSession.isNew()) {
+        appSession.setMaxInactiveInterval(OAUTH_START_SESSION_SECONDS);
+      }
+      response.sendRedirect(
+          authorizationService.startApp(appSession, appLoginService.bindingOf(appContext.get())));
+      return;
+    }
     HttpSession session = request.getSession(true);
     session.setMaxInactiveInterval(OAUTH_START_SESSION_SECONDS);
-    appLoginService.bind(session, appContext);
     response.sendRedirect(authorizationService.start(session, flow));
   }
 
@@ -100,19 +109,16 @@ public class AuthController {
       HttpServletResponse response)
       throws IOException {
     HttpSession session = request.getSession(false);
+    if (appLoginService.isAppState(state)) {
+      completeAppLogin(session, code, state, error, request, response);
+      return;
+    }
     String storedFlow =
         session == null
             ? null
             : (String) session.getAttribute(KakaoAuthorizationService.FLOW_ATTRIBUTE);
     KakaoAuthFlow flow =
         KakaoAuthFlow.GRANT.name().equals(storedFlow) ? KakaoAuthFlow.GRANT : KakaoAuthFlow.LOGIN;
-
-    Optional<AppLoginContext> appContext =
-        flow == KakaoAuthFlow.LOGIN ? appLoginService.take(session) : Optional.empty();
-    if (appContext.isPresent()) {
-      completeAppLogin(appContext.get(), session, code, state, error, request, response);
-      return;
-    }
 
     Optional<String> providerKey =
         authorizationService.resolveProviderKey(session, flow, code, state, error);
@@ -148,16 +154,22 @@ public class AuthController {
   }
 
   private void completeAppLogin(
-      AppLoginContext context,
       HttpSession session,
       String code,
       String state,
       String error,
       HttpServletRequest request,
-      HttpServletResponse response) {
+      HttpServletResponse response)
+      throws IOException {
+    Optional<AppLoginContext> bound =
+        appLoginService.consumeState(session, state, ClientRequestInfo.from(request).ipAddress());
+    if (bound.isEmpty()) {
+      response.sendRedirect(frontendBaseUrl + "/login?error=" + AUTH_FAILED);
+      return;
+    }
+    AppLoginContext context = bound.get();
     String location = appLoginService.failureLocation(context, AUTH_FAILED);
-    Optional<String> providerKey =
-        authorizationService.resolveProviderKey(session, KakaoAuthFlow.LOGIN, code, state, error);
+    Optional<String> providerKey = authorizationService.resolveAppProviderKey(code, error);
     if (providerKey.isPresent()) {
       try {
         Optional<KakaoLoginOutcome> outcome =
@@ -173,7 +185,6 @@ public class AuthController {
         }
       }
     }
-    session.invalidate();
     response.setStatus(HttpServletResponse.SC_FOUND);
     response.setHeader("Location", location);
     response.setHeader("Cache-Control", "no-store");

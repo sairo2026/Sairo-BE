@@ -481,6 +481,47 @@ if [[ "$v125_installed" == 1 ]]; then
     migrator -c "TRUNCATE TABLE public.billing_live_office_opening_event"
     echo "SQL_PASS V125 live billing office opening history, append-only guard and grants"
 fi
+v128_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '128'")
+if [[ "$v128_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v128.sql") == t ]]
+    migrator -c 'GRANT TRUNCATE ON TABLE public.mobile_device TO sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v128.sql") == f ]]
+    migrator -c 'REVOKE TRUNCATE ON TABLE public.mobile_device FROM sairo_member_runtime'
+    migrator -c 'GRANT SELECT (token_cipher) ON TABLE public.mobile_device TO sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v128.sql") == f ]]
+    migrator -c 'REVOKE SELECT (token_cipher) ON TABLE public.mobile_device FROM sairo_operator_runtime'
+    migrator -c 'GRANT INSERT ON TABLE public.mobile_device TO sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v128.sql") == f ]]
+    migrator -c 'REVOKE INSERT ON TABLE public.mobile_device FROM sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v128.sql") == t ]]
+    [[ $(sql sairo_member_runtime isolated-member -c "
+        WITH row AS (
+            INSERT INTO public.mobile_device (user_id, platform, token_hash, token_cipher, app_build)
+            SELECT min(id), 'ANDROID', repeat('a', 64), 'smoke', 1
+            FROM public.app_user
+            RETURNING id)
+        SELECT count(*) = 1 FROM row") == t ]]
+    [[ $(sql sairo_member_runtime isolated-member -c "
+        WITH row AS (
+            UPDATE public.mobile_device SET app_build = 2 WHERE token_hash = repeat('a', 64)
+            RETURNING id)
+        SELECT count(*) = 1 FROM row") == t ]]
+    if sql sairo_operator_runtime isolated-operator -c "SELECT token_cipher FROM public.mobile_device"; then
+        echo "V128 기기 토큰 암호문이 운영자 런타임에서 조회됐습니다" >&2
+        exit 1
+    fi
+    if sql sairo_operator_runtime isolated-operator -c "UPDATE public.mobile_device SET app_build = 3"; then
+        echo "V128 기기 수정이 운영자 런타임에서 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(sql sairo_operator_runtime isolated-operator -c "
+        WITH row AS (
+            DELETE FROM public.mobile_device WHERE user_id = (SELECT min(id) FROM public.app_user)
+            RETURNING id)
+        SELECT count(*) = 1 FROM row") == t ]]
+    echo "SQL_PASS V128 mobile device table and runtime grants"
+fi
 v118_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '118'")
 if [[ "$v118_installed" == 1 ]]; then
@@ -1143,6 +1184,21 @@ if [[ "$v125_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v125.sql") == t ]]
     echo "ROLLBACK_PASS V125 되돌리기 SQL이 개방 이력 표를 지운 뒤 다시 적용됩니다"
 fi
+if [[ "$v128_installed" == 1 ]]; then
+    v128_sql="$workdir/../../src/main/resources/db/migration/V128__create_mobile_device.sql"
+    migrator < "$workdir/rollback-v128.sql"
+    [[ $(migrator < "$workdir/verify-v128.sql") == f ]]
+    [[ $(migrator -c "SELECT to_regclass('public.mobile_device') IS NULL") == t ]]
+    if { echo 'BEGIN;'; cat "$v128_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V128 오류가 포함된 마이그레이션이 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator -c "SELECT to_regclass('public.mobile_device') IS NULL") == t ]]
+    { echo 'BEGIN;'; cat "$v128_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v128.sql"
+    [[ $(migrator < "$workdir/verify-v128.sql") == t ]]
+    echo "ROLLBACK_PASS V128 되돌리기 SQL이 기기 표를 지운 뒤 다시 적용됩니다"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -1213,5 +1269,8 @@ if [[ "$v124_installed" == 1 ]]; then
 fi
 if [[ "$v125_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v125.sql") == t ]]
+fi
+if [[ "$v128_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v128.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

@@ -4,4 +4,6 @@ package com.sairo.be.global.port;
 public interface MemberDevicePurge {
 
   int purgeAll(Long userId);
+
+  int purgeForOffice(Long userId, Long officeId);
 }

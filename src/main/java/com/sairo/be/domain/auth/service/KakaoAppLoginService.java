@@ -5,6 +5,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
+import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TokenGenerator;
 import jakarta.servlet.http.HttpSession;
 import java.time.Duration;
@@ -20,9 +21,6 @@ public class KakaoAppLoginService {
 
   public static final String CLIENT_APP = "app";
   public static final Duration CODE_TIME_TO_LIVE = Duration.ofSeconds(60);
-  public static final String REDIRECT_ATTRIBUTE = "KAKAO_APP_REDIRECT";
-  public static final String CHALLENGE_ATTRIBUTE = "KAKAO_APP_CHALLENGE";
-
   private static final Pattern CHALLENGE = Pattern.compile("^[A-Za-z0-9_-]{43}$");
 
   public record AppLoginContext(String redirectUri, String codeChallenge) {}
@@ -30,18 +28,28 @@ public class KakaoAppLoginService {
   private final KakaoAppLoginProperties properties;
   private final AppLoginCodeRepository codeRepository;
   private final TokenGenerator tokenGenerator;
+  private final OAuthStateService stateService;
+  private final RequestRateLimiter rateLimiter;
 
   public KakaoAppLoginService(
       KakaoAppLoginProperties properties,
       AppLoginCodeRepository codeRepository,
-      TokenGenerator tokenGenerator) {
+      TokenGenerator tokenGenerator,
+      OAuthStateService stateService,
+      RequestRateLimiter rateLimiter) {
     this.properties = properties;
     this.codeRepository = codeRepository;
     this.tokenGenerator = tokenGenerator;
+    this.stateService = stateService;
+    this.rateLimiter = rateLimiter;
   }
 
   public Optional<AppLoginContext> parseStart(
-      String client, String codeChallenge, String appRedirect, KakaoAuthFlow flow) {
+      String client,
+      String codeChallenge,
+      String appRedirect,
+      KakaoAuthFlow flow,
+      String clientIp) {
     if (client == null) {
       if (codeChallenge != null || appRedirect != null) {
         throw invalid("client", FieldErrorCode.REQUIRED, "앱 로그인 값은 client=app과 함께 보내야 합니다.");
@@ -57,6 +65,7 @@ public class KakaoAppLoginService {
     if (!properties.enabled()) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
+    rateLimiter.hit(MobileRateLimits.APP_LOGIN_START_IP, clientIp);
     if (codeChallenge == null || !CHALLENGE.matcher(codeChallenge).matches()) {
       throw invalid("codeChallenge", FieldErrorCode.INVALID_FORMAT, "codeChallenge 형식이 올바르지 않습니다.");
     }
@@ -66,31 +75,27 @@ public class KakaoAppLoginService {
     return Optional.of(new AppLoginContext(appRedirect, codeChallenge));
   }
 
-  public void bind(HttpSession session, Optional<AppLoginContext> context) {
-    session.removeAttribute(REDIRECT_ATTRIBUTE);
-    session.removeAttribute(CHALLENGE_ATTRIBUTE);
-    context.ifPresent(
-        value -> {
-          session.setAttribute(REDIRECT_ATTRIBUTE, value.redirectUri());
-          session.setAttribute(CHALLENGE_ATTRIBUTE, value.codeChallenge());
-        });
+  public OAuthStateService.AppBinding bindingOf(AppLoginContext context) {
+    return new OAuthStateService.AppBinding(context.redirectUri(), context.codeChallenge());
   }
 
-  public Optional<AppLoginContext> take(HttpSession session) {
+  public boolean isAppState(String state) {
+    return stateService.isAppState(state);
+  }
+
+  public Optional<AppLoginContext> consumeState(
+      HttpSession session, String state, String clientIp) {
+    rateLimiter.hit(MobileRateLimits.APP_LOGIN_CALLBACK_IP, clientIp);
     if (session == null) {
       return Optional.empty();
     }
-    Object redirect = session.getAttribute(REDIRECT_ATTRIBUTE);
-    Object challenge = session.getAttribute(CHALLENGE_ATTRIBUTE);
-    session.removeAttribute(REDIRECT_ATTRIBUTE);
-    session.removeAttribute(CHALLENGE_ATTRIBUTE);
-    if (redirect instanceof String uri
-        && challenge instanceof String value
-        && properties.allows(uri)
-        && CHALLENGE.matcher(value).matches()) {
-      return Optional.of(new AppLoginContext(uri, value));
-    }
-    return Optional.empty();
+    return stateService
+        .consumeApp(session.getId(), state)
+        .filter(
+            binding ->
+                properties.allows(binding.redirectUri())
+                    && CHALLENGE.matcher(binding.codeChallenge()).matches())
+        .map(binding -> new AppLoginContext(binding.redirectUri(), binding.codeChallenge()));
   }
 
   public String issueCode(Long userId, AppLoginContext context) {

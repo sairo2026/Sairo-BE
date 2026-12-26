@@ -33,21 +33,27 @@ public class AppSessionService {
   private final AppUserRepository appUserRepository;
   private final MemberPrincipalFactory principalFactory;
   private final RequestRateLimiter rateLimiter;
+  private final KakaoAppLoginProperties properties;
 
   public AppSessionService(
       AppLoginCodeRepository codeRepository,
       AppUserRepository appUserRepository,
       MemberPrincipalFactory principalFactory,
-      RequestRateLimiter rateLimiter) {
+      RequestRateLimiter rateLimiter,
+      KakaoAppLoginProperties properties) {
     this.codeRepository = codeRepository;
     this.appUserRepository = appUserRepository;
     this.principalFactory = principalFactory;
     this.rateLimiter = rateLimiter;
+    this.properties = properties;
   }
 
   @Transactional(readOnly = true)
   public Exchange exchange(String code, String codeVerifier, String clientIp) {
     rateLimiter.hit(MobileRateLimits.APP_LOGIN_EXCHANGE_IP, clientIp);
+    if (!properties.enabled()) {
+      throw fail("DISABLED");
+    }
     if (code == null || !CODE.matcher(code).matches()) {
       throw fail("FORMAT");
     }

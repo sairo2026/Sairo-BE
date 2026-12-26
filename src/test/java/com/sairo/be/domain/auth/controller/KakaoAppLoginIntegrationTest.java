@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
@@ -349,7 +350,7 @@ class KakaoAppLoginIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
-  void 카카오가_거절하거나_state가_틀리면_앱_복귀_주소로_실패를_알리고_코드를_만들지_않는다() throws Exception {
+  void 카카오가_거절하면_앱_복귀_주소로_실패를_알리고_모르는_state는_웹_실패_화면으로_보내며_코드를_만들지_않는다() throws Exception {
     Started started = startApp();
 
     MvcResult denied =
@@ -375,8 +376,143 @@ class KakaoAppLoginIntegrationTest extends PropertyIntegrationTestBase {
                     .param("state", "wrong-state"))
             .andReturn();
     assertThat(mismatch.getResponse().getHeader("Location"))
-        .isEqualTo(APP_URI + "?error=auth_failed");
+        .isEqualTo(FRONT + "/login?error=auth_failed");
     assertThat(codeKeys()).isEmpty();
+  }
+
+  @Test
+  void 같은_브라우저에서_앱_시작을_거듭해도_콜백은_각_상태에_묶인_복귀_주소와_챌린지만_쓴다() throws Exception {
+    TestData.Staff staff = kakaoStaff();
+    String otherUri = "https://app.example.com/auth";
+    String otherVerifier = "other-verifier-".repeat(4);
+    Started first = startApp();
+    Started second =
+        start(
+            startRequest("app", challengeOf(otherVerifier), otherUri, null).cookie(first.cookie()),
+            first.cookie());
+    assertThat(second.cookie().getValue()).isEqualTo(first.cookie().getValue());
+    assertThat(second.state()).isNotEqualTo(first.state());
+
+    MvcResult firstCallback = callback(first, staff.user().getKakaoProviderKey());
+    MvcResult secondCallback = callback(second, staff.user().getKakaoProviderKey());
+
+    String firstCode = issuedCode(firstCallback);
+    String secondLocation = secondCallback.getResponse().getHeader("Location");
+    assertThat(secondLocation).startsWith(otherUri + "?code=");
+    String secondCode = secondLocation.substring((otherUri + "?code=").length());
+    assertThat(exchange(firstCode, otherVerifier).getResponse().getStatus()).isEqualTo(401);
+    assertThat(exchange(secondCode, VERIFIER).getResponse().getStatus()).isEqualTo(401);
+  }
+
+  @Test
+  void 앱_시작_뒤_웹_시작을_해도_앱_콜백은_앱_맥락으로_웹_콜백은_웹_맥락으로_처리된다() throws Exception {
+    TestData.Staff staff = kakaoStaff();
+    Started appStart = startApp();
+    Started webStart =
+        start(get("/api/auth/kakao/start").cookie(appStart.cookie()), appStart.cookie());
+
+    MvcResult appCallback = callback(appStart, staff.user().getKakaoProviderKey());
+    MvcResult webCallback = callback(webStart, staff.user().getKakaoProviderKey());
+
+    issuedCode(appCallback);
+    assertThat(webCallback.getResponse().getHeader("Location")).startsWith(FRONT);
+    assertThat(AuthFlowSupport.sessionCookie(webCallback)).isNotNull();
+    assertThat(codeKeys()).hasSize(1);
+  }
+
+  @Test
+  void 앱_상태는_앱_맥락을_담고_웹_상태는_담지_않는다() throws Exception {
+    Started app = startApp();
+    Started web = start(get("/api/auth/kakao/start"));
+
+    String appValue =
+        redisTemplate.opsForValue().get("sairo:oauth-state:" + HmacSupport.sha256Hex(app.state()));
+    String webValue =
+        redisTemplate.opsForValue().get("sairo:oauth-state:" + HmacSupport.sha256Hex(web.state()));
+
+    assertThat(appValue).startsWith("app\n").contains(APP_URI).contains(challengeOf(VERIFIER));
+    assertThat(webValue).doesNotStartWith("app").doesNotContain(APP_URI);
+  }
+
+  @Test
+  void 앱_콜백이_실패해도_같은_브라우저의_기존_웹_세션은_그대로_유지된다() throws Exception {
+    TestData.Staff staff = kakaoStaff();
+    Cookie web = cookieOf(staff);
+    mockMvc.perform(authedGet("/api/auth/context", web)).andExpect(status().isOk());
+    Started started =
+        start(startRequest("app", challengeOf(VERIFIER), APP_URI, null).cookie(web), web);
+    assertThat(started.status()).isEqualTo(302);
+
+    MvcResult denied =
+        mockMvc
+            .perform(
+                get("/api/auth/kakao/callback")
+                    .cookie(web)
+                    .param("error", "access_denied")
+                    .param("state", started.state()))
+            .andReturn();
+    assertThat(denied.getResponse().getHeader("Location"))
+        .isEqualTo(APP_URI + "?error=auth_failed");
+    mockMvc.perform(authedGet("/api/auth/context", web)).andExpect(status().isOk());
+
+    MvcResult unknownState =
+        mockMvc
+            .perform(
+                get("/api/auth/kakao/callback")
+                    .cookie(web)
+                    .param("code", "6009009")
+                    .param("state", "unknown-state"))
+            .andReturn();
+    assertThat(unknownState.getResponse().getHeader("Location"))
+        .isEqualTo(FRONT + "/login?error=auth_failed");
+    mockMvc.perform(authedGet("/api/auth/context", web)).andExpect(status().isOk());
+  }
+
+  @Test
+  void 다른_브라우저가_앱_상태를_쓰면_웹_실패_화면으로_보내고_기존_웹_세션은_그대로다() throws Exception {
+    TestData.Staff staff = kakaoStaff();
+    TestData.Staff bystander = kakaoStaff();
+    Cookie web = cookieOf(bystander);
+    Started started = startApp();
+
+    MvcResult hijacked =
+        mockMvc
+            .perform(
+                get("/api/auth/kakao/callback")
+                    .cookie(web)
+                    .param("code", staff.user().getKakaoProviderKey())
+                    .param("state", started.state()))
+            .andReturn();
+
+    assertThat(hijacked.getResponse().getHeader("Location"))
+        .isEqualTo(FRONT + "/login?error=auth_failed");
+    assertThat(codeKeys()).isEmpty();
+    mockMvc.perform(authedGet("/api/auth/context", web)).andExpect(status().isOk());
+  }
+
+  @Test
+  void 앱_콜백이_성공해도_같은_브라우저의_기존_웹_세션은_무효화되지_않는다() throws Exception {
+    TestData.Staff staff = kakaoStaff();
+    Cookie web = cookieOf(staff);
+    Started started =
+        start(startRequest("app", challengeOf(VERIFIER), APP_URI, null).cookie(web), web);
+
+    MvcResult callback = callback(started, staff.user().getKakaoProviderKey());
+
+    issuedCode(callback);
+    mockMvc.perform(authedGet("/api/auth/context", web)).andExpect(status().isOk());
+  }
+
+  @Test
+  void 앱_시작이_IP_한도를_넘으면_429이고_웹_시작은_영향받지_않는다() throws Exception {
+    String challenge = challengeOf(VERIFIER);
+    for (int i = 0; i < 30; i++) {
+      assertThat(start(startRequest("app", challenge, APP_URI, null)).status()).isEqualTo(302);
+    }
+
+    assertError(
+        mockMvc.perform(startRequest("app", challenge, APP_URI, null)), ErrorCode.RATE_LIMITED);
+    assertThat(start(get("/api/auth/kakao/start")).status()).isEqualTo(302);
   }
 
   @Test

@@ -375,6 +375,47 @@ class MobileDeviceIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 스스로_사무소를_나가면_그_사무소로_등록한_본인_기기만_지워진다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff leaving = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff colleague = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff elsewhere = newStaff(OfficeMembershipRole.OWNER);
+    registerOk(cookieOf(leaving), tokenOf("leave1"));
+    registerOk(cookieOf(leaving), tokenOf("leave2"));
+    registerOk(cookieOf(colleague), tokenOf("stay"));
+    jdbcTemplate.update(
+        "INSERT INTO mobile_device (user_id, office_id, platform, token_hash, token_cipher,"
+            + " app_build) VALUES (?, ?, 'IOS', ?, 'cipher', 1)",
+        leaving.user().getId(),
+        elsewhere.office().getId(),
+        HmacSupport.sha256Hex(tokenOf("other-office")));
+
+    mockMvc
+        .perform(jsonPostAs("/api/memberships/me/leave", "{}", cookieOf(leaving)))
+        .andExpect(status().isNoContent());
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM mobile_device WHERE user_id = ? AND office_id = ?",
+                Long.class,
+                leaving.user().getId(),
+                owner.office().getId()))
+        .isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM mobile_device WHERE user_id = ?",
+                Long.class,
+                leaving.user().getId()))
+        .isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM mobile_device WHERE user_id = ?",
+                Long.class,
+                colleague.user().getId()))
+        .isEqualTo(1);
+  }
+
+  @Test
   void 토큰_해시_열은_소문자_16진수_64자이고_목록에_토큰_필드가_없다() throws Exception {
     Cookie cookie = newStaffCookie();
     registerOk(cookie, tokenOf("hex"));

@@ -133,4 +133,15 @@ public class MobileDeviceRepository implements MemberDevicePurge {
                 .param("user", userId)
                 .update());
   }
+
+  @Override
+  public int purgeForOffice(Long userId, Long officeId) {
+    return independent.call(
+        client ->
+            client
+                .sql("DELETE FROM mobile_device WHERE user_id = :user AND office_id = :office")
+                .param("user", userId)
+                .param("office", officeId)
+                .update());
+  }
 }
