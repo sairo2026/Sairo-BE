@@ -113,17 +113,32 @@ public class BillingChargeService {
   }
 
   public ChargeOutcome charge(Long invoiceId) {
-    return charge(invoiceId, false, null);
+    return charge(invoiceId, false, null, ScheduledMode.NONE);
+  }
+
+  public ChargeOutcome chargeScheduledRenewal(Long invoiceId) {
+    return charge(invoiceId, false, null, ScheduledMode.RENEWAL);
+  }
+
+  public ChargeOutcome chargeScheduledFirst(Long invoiceId) {
+    return charge(invoiceId, false, null, ScheduledMode.FIRST);
   }
 
   public ChargeOutcome chargeFirstPayment(Long invoiceId, FirstPaymentRequest request) {
-    return charge(invoiceId, true, request);
+    return charge(invoiceId, true, request, ScheduledMode.NONE);
   }
 
-  private ChargeOutcome charge(Long invoiceId, boolean firstPayment, FirstPaymentRequest request) {
+  private enum ScheduledMode {
+    NONE,
+    RENEWAL,
+    FIRST
+  }
+
+  private ChargeOutcome charge(
+      Long invoiceId, boolean firstPayment, FirstPaymentRequest request, ScheduledMode mode) {
     liveChargingGuard.requireChargeAllowed();
     Prepared prepared =
-        transactionTemplate.execute(status -> prepare(invoiceId, firstPayment, request));
+        transactionTemplate.execute(status -> prepare(invoiceId, firstPayment, request, mode));
     PaymentResult result;
     try {
       result = prepared.route().gateway().charge(prepared.command());
@@ -322,7 +337,8 @@ public class BillingChargeService {
             invoice.getPurchaseConsentId(), terms.contractId());
   }
 
-  private Prepared prepare(Long invoiceId, boolean firstPayment, FirstPaymentRequest request) {
+  private Prepared prepare(
+      Long invoiceId, boolean firstPayment, FirstPaymentRequest request, ScheduledMode mode) {
     Long subscriptionId =
         queryRepository
             .findInvoiceSubscriptionId(invoiceId)
@@ -332,7 +348,12 @@ public class BillingChargeService {
         invoiceRepository
             .findById(invoiceId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    liveChargingGuard.requireOfficeAllowed(invoice.getOfficeId());
+    if (mode == ScheduledMode.NONE) {
+      liveChargingGuard.requireOfficeAllowed(invoice.getOfficeId());
+    } else {
+      liveChargingGuard.requireScheduledChargeAllowed(
+          invoice.getOfficeId(), mode == ScheduledMode.FIRST);
+    }
     if (firstPayment) {
       if (queryRepository.hasFlatRateContract(invoice.getOfficeId())
           && !queryRepository.flatRateChargeOpen(invoice.getOfficeId())) {

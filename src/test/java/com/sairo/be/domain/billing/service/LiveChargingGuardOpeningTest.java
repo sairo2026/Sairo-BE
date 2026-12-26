@@ -139,13 +139,14 @@ class LiveChargingGuardOpeningTest {
   }
 
   @Test
-  void 전체_개방이면_환경_허용과_개방_이력_모두_자동_청구_배치_대상이다() {
+  void 전체_개방이면_자동_청구_배치_대상은_기존처럼_환경_허용만_따른다() {
     when(openings.isOpen(7L)).thenReturn(true);
     LiveChargingGuard guard = guard(true, LIVE_KEY, true, List.of(5L));
 
     assertThat(guard.officeAllowedForScheduledRun(5L)).isTrue();
-    assertThat(guard.officeAllowedForScheduledRun(7L)).isTrue();
+    assertThat(guard.officeAllowedForScheduledRun(7L)).isFalse();
     assertThat(guard.officeAllowedForScheduledRun(8L)).isFalse();
+    assertThat(guard(true, LIVE_KEY, true, List.of()).officeAllowedForScheduledRun(8L)).isTrue();
   }
 
   @Test
@@ -163,6 +164,18 @@ class LiveChargingGuardOpeningTest {
     assertThatThrownBy(() -> restricted.requireScheduledFirstChargeOfficeAllowed(7L))
         .isInstanceOf(BusinessException.class);
     assertThat(guard(true, "", false, List.of()).officeAllowedForScheduledFirstCharge(1L)).isTrue();
+  }
+
+  @Test
+  void 청구_직전_재확인은_개방_이력_또는_전체_개방_환경만으로_갱신을_막는다() {
+    when(openings.isOpen(7L)).thenReturn(true);
+    LiveChargingGuard restricted = guard(true, LIVE_KEY, false, List.of(5L));
+
+    restricted.requireScheduledChargeAllowed(7L, false);
+    assertThatThrownBy(() -> restricted.requireScheduledChargeAllowed(5L, false))
+        .isInstanceOf(BusinessException.class);
+    assertThatThrownBy(() -> restricted.requireScheduledChargeAllowed(7L, true))
+        .isInstanceOf(BusinessException.class);
   }
 
   @Test

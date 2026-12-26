@@ -138,10 +138,7 @@ public class LiveChargingGuard {
     if (!liveKey) {
       return true;
     }
-    if (publicLiveBillingEnabled) {
-      return allowedByEnvironment(officeId) || officeOpened(officeId);
-    }
-    return officeOpened(officeId);
+    return publicLiveBillingEnabled ? allowedByEnvironment(officeId) : officeOpened(officeId);
   }
 
   public boolean officeAllowedForScheduledFirstCharge(Long officeId) {
@@ -163,6 +160,14 @@ public class LiveChargingGuard {
   public void requireOfficeAllowed(Long officeId) {
     if (!officeAllowed(officeId)) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
+  public void requireScheduledChargeAllowed(Long officeId, boolean firstCharge) {
+    if (firstCharge) {
+      requireScheduledFirstChargeOfficeAllowed(officeId);
+    } else {
+      requireScheduledOfficeAllowed(officeId);
     }
   }
 

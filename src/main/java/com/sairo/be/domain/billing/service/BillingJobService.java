@@ -659,7 +659,7 @@ public class BillingJobService {
       return start.outcome();
     }
     try {
-      var outcome = chargeService.charge(start.invoiceId());
+      var outcome = chargeService.chargeScheduledFirst(start.invoiceId());
       if (outcome.isVerifying()) {
         transactionTemplate.executeWithoutResult(
             status -> {
@@ -709,7 +709,8 @@ public class BillingJobService {
    */
   private static boolean stopsChargeJob(BusinessException e) {
     return e.getErrorCode() == ErrorCode.BILLING_AMOUNT_UNSUPPORTED
-        || e.getErrorCode() == ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE;
+        || e.getErrorCode() == ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE
+        || e.getErrorCode() == ErrorCode.FEATURE_NOT_OPEN;
   }
 
   /**
@@ -794,7 +795,7 @@ public class BillingJobService {
       return start.outcome();
     }
     try {
-      chargeService.charge(start.invoiceId());
+      chargeService.chargeScheduledRenewal(start.invoiceId());
       return ChargeRun.CHARGE_SENT;
     } catch (BusinessException e) {
       if (stopsChargeJob(e)) {
@@ -871,7 +872,7 @@ public class BillingJobService {
                 }));
     if (eligible) {
       try {
-        chargeService.charge(invoiceId);
+        chargeService.chargeScheduledRenewal(invoiceId);
       } catch (BusinessException e) {
         if (stopsChargeJob(e)) {
           throw e;
