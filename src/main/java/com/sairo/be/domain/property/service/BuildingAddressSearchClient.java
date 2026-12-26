@@ -91,9 +91,11 @@ public class BuildingAddressSearchClient {
         candidates.putIfAbsent(candidate.buildingKey(), candidate);
       }
     }
-    return candidates.isEmpty()
-        ? BuildingUpstream.empty()
-        : BuildingUpstream.ok(new ArrayList<>(candidates.values()));
+    if (candidates.isEmpty()) {
+      log.warn("도로명주소 검색 응답의 항목이 모두 사용할 수 없는 형식");
+      return BuildingUpstream.unavailable();
+    }
+    return BuildingUpstream.ok(new ArrayList<>(candidates.values()));
   }
 
   private static Candidate candidate(JsonNode item) {

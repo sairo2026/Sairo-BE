@@ -376,4 +376,49 @@ class BuildingRegisterClientTest {
     assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
         .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
   }
+
+  @Test
+  void 쪽마다_총건수가_다르거나_응답_쪽_번호가_요청과_다르거나_같은_쪽이_반복되면_조회불가다() {
+    var client = client(HUB_KEY);
+    String noPageNo =
+        "{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"items\":"
+            + items(100, 50)
+            + ",\"totalCount\":150}}}";
+    java.util.List<String> secondPages =
+        java.util.List.of(
+            page(120, 2, items(100, 20)),
+            page(150, 1, items(100, 50)),
+            page(150, 3, items(100, 50)),
+            noPageNo,
+            page(150, 2, items(0, 100)));
+    for (String second : secondPages) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("pageNo=1")))
+          .andRespond(withSuccess(page(150, 1, items(0, 100)), MediaType.APPLICATION_JSON));
+      server
+          .expect(requestTo(containsString("pageNo=2")))
+          .andRespond(withSuccess(second, MediaType.APPLICATION_JSON));
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(second)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
+
+  @Test
+  void 배열에_null이나_객체가_아닌_항목이_섞이면_일부만_믿지_않고_조회불가다() {
+    var client = client(HUB_KEY);
+    for (String element : java.util.List.of("null", "\"x\"", "7", "[]")) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("pageNo=1")))
+          .andRespond(
+              withSuccess(
+                  page(2, 1, "{\"item\":[" + item(1) + "," + element + "]}"),
+                  MediaType.APPLICATION_JSON));
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(element)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
 }

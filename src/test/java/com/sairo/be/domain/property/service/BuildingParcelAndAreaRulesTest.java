@@ -206,4 +206,21 @@ class BuildingParcelAndAreaRulesTest {
     assertThat(BuildingAreaRules.approvalDate("abcdefgh")).isNull();
     assertThat(BuildingAreaRules.approvalDate(null)).isNull();
   }
+
+  @Test
+  void 주건축물_전유_행의_면적이_없으면_읽을_수_없음으로_알리고_부속이나_공용_행은_따지지_않는다() {
+    var missingMain =
+        List.of(
+            row("가상아파트", "101동", "1001호", "10층", "1", "0", "40", null),
+            row("가상아파트", "101동", "1001호", "10층", "1", "0", null, null));
+    var missingAttached =
+        List.of(
+            row("가상아파트", "101동", "1001호", "10층", "1", "0", "40", null),
+            row("가상아파트", "101동", "1001호", "지하1층", "1", "1", null, null),
+            row("가상아파트", "101동", "1001호", "10층", "2", "0", null, null));
+    assertThat(BuildingAreaRules.hasUnreadableExclusiveArea(missingMain, "101동", "1001호", null))
+        .isTrue();
+    assertThat(BuildingAreaRules.hasUnreadableExclusiveArea(missingAttached, "101동", "1001호", null))
+        .isFalse();
+  }
 }

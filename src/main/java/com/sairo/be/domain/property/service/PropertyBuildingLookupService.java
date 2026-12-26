@@ -158,9 +158,12 @@ public class PropertyBuildingLookupService {
                 .flatMap(
                     page -> {
                       Units units = BuildingAreaRules.units(page.rows(), dong, page.complete());
-                      return units.items().isEmpty()
-                          ? BuildingUpstream.<Units>empty()
-                          : BuildingUpstream.ok(units);
+                      if (units.items().isEmpty()) {
+                        return page.complete()
+                            ? BuildingUpstream.<Units>empty()
+                            : BuildingUpstream.<Units>unavailable();
+                      }
+                      return BuildingUpstream.ok(units);
                     }),
         Units::empty);
   }
@@ -189,7 +192,9 @@ public class PropertyBuildingLookupService {
                 .areas(parcel, dong, unit, permit)
                 .flatMap(
                     page -> {
-                      if (!page.complete()) {
+                      if (!page.complete()
+                          || BuildingAreaRules.hasUnreadableExclusiveArea(
+                              page.rows(), dong, unit, building)) {
                         return BuildingUpstream.<UnitAreas>unavailable();
                       }
                       var areas = BuildingAreaRules.unitAreas(page.rows(), dong, unit, building);
@@ -235,7 +240,9 @@ public class PropertyBuildingLookupService {
       }
       return switch (upstream.outcome()) {
         case OK -> {
-          writeCache(cacheKey, upstream.value(), foundTtl);
+          if (cacheable(upstream.value())) {
+            writeCache(cacheKey, upstream.value(), foundTtl);
+          }
           yield upstream.value();
         }
         case EMPTY -> {
@@ -248,6 +255,16 @@ public class PropertyBuildingLookupService {
     } finally {
       slots.release();
     }
+  }
+
+  private static boolean cacheable(Object value) {
+    if (value instanceof Units units) {
+      return units.complete();
+    }
+    if (value instanceof Register register) {
+      return register.complete();
+    }
+    return true;
   }
 
   private boolean withinRequestLimits(StaffPrincipal principal) {

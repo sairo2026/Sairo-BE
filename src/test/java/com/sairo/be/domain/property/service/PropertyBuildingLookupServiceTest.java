@@ -470,4 +470,61 @@ class PropertyBuildingLookupServiceTest {
     assertThat(PropertyBuildingLookupService.digest("a|b", "c", null))
         .isEqualTo(PropertyBuildingLookupService.digest("a|b", "c", null));
   }
+
+  private static AreaRow unitRow(String dong, String unit, String area) {
+    return new AreaRow(
+        "가상아파트",
+        dong,
+        unit,
+        "10층",
+        "1",
+        "전유",
+        "0",
+        "주건축물",
+        "공동주택",
+        null,
+        area == null ? null : new BigDecimal(area));
+  }
+
+  @Test
+  void 호_목록은_일부만_읽었는데_맞는_호가_없으면_없음이_아니라_조회불가이고_캐시하지_않는다() {
+    var service = service(true);
+    when(registerClient.areas(any(), any(), any(), any()))
+        .thenReturn(
+            BuildingUpstream.ok(new Page<>(List.of(unitRow("102동", "1001호", "40")), false)));
+
+    var result = service.units(PRINCIPAL, KEY, "101동");
+
+    assertThat(result.status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
+    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+  }
+
+  @Test
+  void 호_목록은_일부만_읽었어도_찾은_호는_불완전_표시로_돌려주되_캐시하지_않는다() {
+    var service = service(true);
+    when(registerClient.areas(any(), any(), any(), any()))
+        .thenReturn(
+            BuildingUpstream.ok(new Page<>(List.of(unitRow("101동", "1001호", "40")), false)));
+
+    var result = service.units(PRINCIPAL, KEY, "101동");
+
+    assertThat(result.status()).isEqualTo(Status.OK);
+    assertThat(result.complete()).isFalse();
+    assertThat(result.items()).hasSize(1);
+    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+  }
+
+  @Test
+  void 호_면적은_주건축물_전유_행의_면적이_없으면_부분합을_내지_않고_조회불가이며_캐시하지_않는다() {
+    var service = service(true);
+    var rows = List.of(unitRow("101동", "1001호", "40"), unitRow("101동", "1001호", null));
+    when(registerClient.areas(any(), any(), any(), any()))
+        .thenReturn(BuildingUpstream.ok(new Page<>(rows, true)));
+
+    var result = service.unitArea(PRINCIPAL, KEY, "101동", "1001호", null);
+
+    assertThat(result.status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
+    assertThat(result.items()).isEmpty();
+    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+  }
 }

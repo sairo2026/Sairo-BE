@@ -159,6 +159,33 @@ final class BuildingAreaRules {
         incomplete);
   }
 
+  private static boolean selected(
+      BuildingRegisterClient.AreaRow row, String dongName, String unitName, String buildingName) {
+    return row.unitName() != null
+        && row.unitName().equals(unitName)
+        && matches(dongName, row.dongName())
+        && (buildingName == null || buildingName.equals(row.buildingName()))
+        && exposPubuse(row.exposPubuseCode(), row.exposPubuseName()) != null;
+  }
+
+  static boolean hasUnreadableExclusiveArea(
+      List<BuildingRegisterClient.AreaRow> rows,
+      String dongName,
+      String unitName,
+      String buildingName) {
+    for (var row : rows) {
+      if (!selected(row, dongName, unitName, buildingName)
+          || !EXCLUSIVE.equals(exposPubuse(row.exposPubuseCode(), row.exposPubuseName()))) {
+        continue;
+      }
+      String attach = mainAttach(row.mainAttachCode(), row.mainAttachName());
+      if (!ATTACHED.equals(attach) && row.area() == null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static List<UnitArea> unitAreas(
       List<BuildingRegisterClient.AreaRow> rows,
       String dongName,
@@ -166,11 +193,7 @@ final class BuildingAreaRules {
       String buildingName) {
     Map<UnitKey, List<BuildingRegisterClient.AreaRow>> groups = new LinkedHashMap<>();
     for (var row : rows) {
-      if (row.unitName() == null
-          || !row.unitName().equals(unitName)
-          || !matches(dongName, row.dongName())
-          || (buildingName != null && !buildingName.equals(row.buildingName()))
-          || exposPubuse(row.exposPubuseCode(), row.exposPubuseName()) == null) {
+      if (!selected(row, dongName, unitName, buildingName)) {
         continue;
       }
       groups

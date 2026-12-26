@@ -158,4 +158,29 @@ class BuildingAddressSearchClientTest {
           .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
     }
   }
+
+  @Test
+  void 결과_배열에_항목이_있어도_모두_쓸_수_없으면_없음이_아니라_조회불가다() {
+    var client = client();
+    String body =
+        response(
+            "0",
+            "2",
+            "["
+                + juso(KEY_MOUNTAIN, "4183031021", "경기도 가상군 가상면 산71-1", "산건물")
+                + ","
+                + juso(KEY_A, "9999999999", "경기도 가상군 가상면 66", "불일치")
+                + "]");
+    server
+        .expect(requestTo(containsString("/addrLinkApi.do")))
+        .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("/addrLinkApi.do")))
+        .andRespond(withSuccess(response("0", "1", "[null]"), MediaType.APPLICATION_JSON));
+
+    assertThat(client.search("가상로", () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    assertThat(client.search("가상로", () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+  }
 }

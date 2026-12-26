@@ -104,8 +104,8 @@ public class BuildingRegisterClient {
       BooleanSupplier permit) {
     long deadline = System.nanoTime() + settings.deadlineNanos();
     List<R> rows = new ArrayList<>();
-    long total = 0;
-    boolean listed = false;
+    long total = -1;
+    JsonNode previousItems = null;
     for (int page = 1; page <= MAX_PAGES; page++) {
       if (System.nanoTime() > deadline) {
         log.warn("건축물대장 조회 시간 초과 (전체 제한)");
@@ -141,37 +141,47 @@ public class BuildingRegisterClient {
         return failure;
       }
       JsonNode body = root.path("response").path("body");
-      total = number(body.path("totalCount"));
-      if (total < 0) {
-        log.warn("건축물대장 응답의 총건수 형식 이상");
+      long reported = number(body.path("totalCount"));
+      if (reported < 0 || (page > 1 && reported != total)) {
+        log.warn("건축물대장 응답의 총건수 형식 이상 또는 쪽마다 다름");
+        return BuildingUpstream.unavailable();
+      }
+      total = reported;
+      if (number(body.path("pageNo")) != page) {
+        log.warn("건축물대장 응답의 쪽 번호가 요청과 다름");
         return BuildingUpstream.unavailable();
       }
       if (total == 0) {
         return rows.isEmpty() ? BuildingUpstream.empty() : BuildingUpstream.unavailable();
       }
       JsonNode items = body.path("items");
-      int before = rows.size();
       JsonNode item = items.isObject() ? items.get("item") : null;
-      if (item != null && item.isArray()) {
-        for (JsonNode node : item) {
-          rows.add(mapper.apply(node));
-        }
-      } else if (item != null && item.isObject()) {
-        rows.add(mapper.apply(item));
-      }
-      if (rows.size() == before) {
-        log.warn("건축물대장 응답에 총건수만큼의 항목이 없음");
+      if (item == null || item.equals(previousItems)) {
+        log.warn("건축물대장 응답에 총건수만큼의 항목이 없거나 같은 쪽이 반복됨");
         return BuildingUpstream.unavailable();
       }
-      listed = true;
-      if (rows.size() >= total) {
-        break;
+      previousItems = item;
+      int before = rows.size();
+      if (item.isArray()) {
+        for (JsonNode node : item) {
+          if (!node.isObject()) {
+            log.warn("건축물대장 응답 항목 형식 이상");
+            return BuildingUpstream.unavailable();
+          }
+          rows.add(mapper.apply(node));
+        }
+      } else if (item.isObject()) {
+        rows.add(mapper.apply(item));
+      }
+      if (rows.size() == before || rows.size() > total) {
+        log.warn("건축물대장 응답의 항목 수가 총건수와 맞지 않음");
+        return BuildingUpstream.unavailable();
+      }
+      if (rows.size() == total) {
+        return BuildingUpstream.ok(new Page<>(List.copyOf(rows), true));
       }
     }
-    if (!listed) {
-      return BuildingUpstream.unavailable();
-    }
-    return BuildingUpstream.ok(new Page<>(List.copyOf(rows), rows.size() >= total));
+    return BuildingUpstream.ok(new Page<>(List.copyOf(rows), false));
   }
 
   private static <R> BuildingUpstream<Page<R>> failure(int status, JsonNode root) {
