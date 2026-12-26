@@ -138,6 +138,18 @@ public class ImportBatchJdbcRepository {
     return items;
   }
 
+  public int countExecuting(long officeId) {
+    Integer running =
+        jdbcClient
+            .sql(
+                "SELECT count(*) FROM import_batch b WHERE b.office_id = :officeId"
+                    + " AND b.status = 'EXECUTING'")
+            .param("officeId", officeId)
+            .query(Integer.class)
+            .single();
+    return running == null ? 0 : running;
+  }
+
   public int countQuotaUsed(long officeId, Instant monthStart, Instant monthEnd) {
     Integer used =
         jdbcClient

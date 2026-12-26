@@ -308,7 +308,7 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
-    useUpMonthlyQuota(owner, ImportQuotaService.MONTHLY_LIMIT - 1);
+    useUpMonthlyQuota(owner, 19);
 
     executeBatch(cookie, batchId);
     long another = readyCustomerBatch(cookie, "C-9,김철수,,,");
@@ -318,6 +318,27 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
         ErrorCode.IMPORT_QUOTA_EXCEEDED);
     assertThat(batchStatus(another)).isEqualTo("MAPPING");
     assertThat(count("customer")).isEqualTo(1);
+  }
+
+  @Test
+  void 월_한도는_20회로_고정되어_있다() {
+    assertThat(ImportQuotaService.MONTHLY_LIMIT).isEqualTo(20);
+    assertThat(ImportQuotaService.MAX_EXECUTING_PER_OFFICE).isEqualTo(2);
+  }
+
+  @Test
+  void 한_사무소에서_진행_중인_실행이_2개이면_세_번째_실행은_429_RATE_LIMITED이다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    forceStatus(insertExecutedBatch(owner, "busy-1"), "EXECUTING");
+    forceStatus(insertExecutedBatch(owner, "busy-2"), "EXECUTING");
+    long waiting = readyCustomerBatch(cookie, "C-1,홍길동,,,");
+
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/import-batches/" + waiting + "/execute", "", cookie)),
+        ErrorCode.RATE_LIMITED);
+    assertThat(batchStatus(waiting)).isEqualTo("MAPPING");
+    assertThat(count("customer")).isEqualTo(0);
   }
 
   @Test

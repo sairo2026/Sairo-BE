@@ -92,16 +92,16 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
     var other = newStaff(OfficeMembershipRole.OWNER);
     useUpMonthlyQuota(other, 2);
     uploadCustomers(cookieOf(other), "C-1,홍길동,,,");
-    useUpMonthlyQuota(owner, ImportQuotaService.MONTHLY_LIMIT + 2);
+    useUpMonthlyQuota(owner, 22);
 
     mockMvc
         .perform(authedGet("/api/import-batches", cookieOf(owner)))
-        .andExpect(jsonPath("$.items.length()").value(ImportQuotaService.MONTHLY_LIMIT + 2))
+        .andExpect(jsonPath("$.items.length()").value(22))
         .andExpect(jsonPath("$.remainingThisMonth").value(0));
     mockMvc
         .perform(authedGet("/api/import-batches", cookieOf(other)))
         .andExpect(jsonPath("$.items.length()").value(3))
-        .andExpect(jsonPath("$.remainingThisMonth").value(ImportQuotaService.MONTHLY_LIMIT - 2));
+        .andExpect(jsonPath("$.remainingThisMonth").value(18));
   }
 
   @Test

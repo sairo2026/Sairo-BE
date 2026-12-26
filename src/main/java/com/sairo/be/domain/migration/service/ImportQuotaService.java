@@ -15,6 +15,7 @@ import org.springframework.stereotype.Component;
 public class ImportQuotaService {
 
   public static final int MONTHLY_LIMIT = 20;
+  public static final int MAX_EXECUTING_PER_OFFICE = 2;
 
   private final ImportBatchJdbcRepository jdbcRepository;
   private final Clock clock;
@@ -31,6 +32,12 @@ public class ImportQuotaService {
   public void requireAvailable(long officeId) {
     if (used(officeId) >= MONTHLY_LIMIT) {
       throw new BusinessException(ErrorCode.IMPORT_QUOTA_EXCEEDED);
+    }
+  }
+
+  public void requireExecutionSlot(long officeId) {
+    if (jdbcRepository.countExecuting(officeId) >= MAX_EXECUTING_PER_OFFICE) {
+      throw new BusinessException(ErrorCode.RATE_LIMITED);
     }
   }
 
