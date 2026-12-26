@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.dto.response;
 
+import com.sairo.be.domain.billing.service.AmountBreakdown;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -22,7 +23,12 @@ public record BillingInvoiceDetailResponse(
     OffsetDateTime nextRetryAt,
     List<Attempt> attempts,
     Supplier supplier,
-    List<TaxDocument> taxDocuments) {
+    List<TaxDocument> taxDocuments,
+    @Schema(
+            description =
+                "청구서에 저장된 공급가액·부가세와 합계(amount). supplyAmount·vatAmount가 저장돼 있을 때만 채워지고, 없으면 null",
+            nullable = true)
+        AmountBreakdown amountBreakdown) {
 
   public record Attempt(
       String pgOrderId,

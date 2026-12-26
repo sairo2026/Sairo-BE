@@ -164,6 +164,9 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("PRE_PAYMENT"))
         .andExpect(jsonPath("$.nextChargeAmount").value(39_900))
+        .andExpect(jsonPath("$.nextChargeBreakdown.totalAmount").value(39_900))
+        .andExpect(jsonPath("$.nextChargeBreakdown.vatAmount").value(3_627))
+        .andExpect(jsonPath("$.nextChargeBreakdown.supplyAmount").value(36_273))
         .andExpect(jsonPath("$.priceVersion").value("2026-12-STD"))
         .andExpect(jsonPath("$.readiness.hasValidConsent").value(true))
         .andExpect(jsonPath("$.readiness.legacyPurchaseConsentAvailable").value(true));

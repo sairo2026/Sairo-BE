@@ -1,10 +1,12 @@
 package com.sairo.be.domain.billing.service;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.IdempotentRequests;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
@@ -260,7 +262,15 @@ public class FlatRateQuoteService {
       OffsetDateTime expiresAt,
       OffsetDateTime acceptedAt,
       boolean acceptanceEnabled,
-      boolean chargeEnabled) {}
+      boolean chargeEnabled) {
+    @Schema(
+        description =
+            "견적 합계의 공급가액·부가세·합계 분해. totalAmount는 totalAmountWon, vatAmount는 vatAmountWon과 같다")
+    @JsonProperty(value = "amountBreakdown", access = JsonProperty.Access.READ_ONLY)
+    public AmountBreakdown amountBreakdown() {
+      return AmountBreakdown.ofStoredVat(totalAmountWon, vatAmountWon);
+    }
+  }
 
   private record Price(int revision, int memberLimit, long displayedMonthlyAmount, int vatRateBp) {}
 

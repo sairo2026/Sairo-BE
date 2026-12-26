@@ -15,6 +15,7 @@ import com.sairo.be.domain.billing.repository.BillingQueryRepository.RefundSums;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.SupplierRow;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.TaxDocumentRow;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.TrialEventRow;
+import com.sairo.be.domain.billing.service.AmountBreakdown;
 import com.sairo.be.domain.billing.service.PriceCalculator;
 import com.sairo.be.domain.billing.service.PriceCalculator.PriceTable;
 import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
@@ -37,13 +38,22 @@ public final class BillingMapper {
       String refundUrl,
       String privacyUrl,
       String imageUrl,
-      boolean provisionalPrice) {
+      boolean provisionalPrice,
+      int vatRateBp) {
     PriceTable table =
         new PriceTable(price.soloAmount(), price.teamFirstExtra(), price.teamAfterFourExtra());
     String image = imageUrl == null || imageUrl.isBlank() ? null : imageUrl;
     List<PublicPricingResponse.PlanTier> plans =
         List.of(
-            new PublicPricingResponse.PlanTier("SOLO", 1, 1, table.soloAmount(), 1, null, image),
+            new PublicPricingResponse.PlanTier(
+                "SOLO",
+                1,
+                1,
+                table.soloAmount(),
+                1,
+                null,
+                image,
+                AmountBreakdown.legacy(table.soloAmount(), vatRateBp)),
             new PublicPricingResponse.PlanTier(
                 "TEAM",
                 2,
@@ -51,7 +61,8 @@ public final class BillingMapper {
                 table.soloAmount(),
                 1,
                 table.teamFirstExtra(),
-                image),
+                image,
+                AmountBreakdown.legacy(table.soloAmount(), vatRateBp)),
             new PublicPricingResponse.PlanTier(
                 "TEAM",
                 PriceCalculator.TEAM_FIRST_TIER_MAX + 1,
@@ -59,12 +70,14 @@ public final class BillingMapper {
                 PriceCalculator.teamUpperTierBase(table),
                 PriceCalculator.TEAM_FIRST_TIER_MAX,
                 table.teamAfterFourExtra(),
-                image));
+                image,
+                AmountBreakdown.legacy(PriceCalculator.teamUpperTierBase(table), vatRateBp)));
     List<PublicPricingResponse.Example> examples = new ArrayList<>();
     for (int members = 1; members <= EXAMPLE_MAX_MEMBERS; members++) {
+      long monthly = PriceCalculator.monthlyAmount(table, members);
       examples.add(
           new PublicPricingResponse.Example(
-              members, PriceCalculator.monthlyAmount(table, members)));
+              members, monthly, AmountBreakdown.legacy(monthly, vatRateBp)));
     }
     return new PublicPricingResponse(
         price.version(),
@@ -94,7 +107,8 @@ public final class BillingMapper {
         TimeRules.toDisplayOffset(trial.endsAt()));
   }
 
-  public static BillingPlanListResponse toPlanList(PriceSelection selection, int memberCount) {
+  public static BillingPlanListResponse toPlanList(
+      PriceSelection selection, int memberCount, int vatRateBp) {
     PriceTable table = selection.table();
     BillingPlanListResponse.Plan solo =
         new BillingPlanListResponse.Plan(
@@ -102,7 +116,8 @@ public final class BillingMapper {
             table.soloAmount(),
             null,
             List.of(new BillingPlanListResponse.Tier(1, 1, table.soloAmount(), 1, null)),
-            table.soloAmount());
+            table.soloAmount(),
+            AmountBreakdown.legacy(table.soloAmount(), vatRateBp));
     BillingPlanListResponse.Plan team =
         new BillingPlanListResponse.Plan(
             "TEAM",
@@ -121,9 +136,10 @@ public final class BillingMapper {
                     PriceCalculator.teamUpperTierBase(table),
                     PriceCalculator.TEAM_FIRST_TIER_MAX,
                     table.teamAfterFourExtra())),
-            PriceCalculator.monthlyAmount(table, memberCount));
+            PriceCalculator.monthlyAmount(table, memberCount),
+            AmountBreakdown.legacy(PriceCalculator.monthlyAmount(table, memberCount), vatRateBp));
     BillingPlanListResponse.Plan enterprise =
-        new BillingPlanListResponse.Plan("ENTERPRISE", null, null, List.of(), null);
+        new BillingPlanListResponse.Plan("ENTERPRISE", null, null, List.of(), null, null);
     return new BillingPlanListResponse(
         selection.version(), selection.kind(), true, memberCount, List.of(solo, team, enterprise));
   }
@@ -140,7 +156,16 @@ public final class BillingMapper {
         invoice.getConsentAmountLimit(),
         invoice.getStatus().name(),
         refunded,
-        refundableAmount(invoice, refunded, reserved));
+        refundableAmount(invoice, refunded, reserved),
+        storedBreakdown(invoice));
+  }
+
+  private static AmountBreakdown storedBreakdown(BillingInvoice invoice) {
+    if (invoice.getSupplyAmount() == null || invoice.getVatAmount() == null) {
+      return null;
+    }
+    return new AmountBreakdown(
+        invoice.getSupplyAmount(), invoice.getVatAmount(), invoice.getAmount());
   }
 
   public static long refundableAmount(BillingInvoice invoice, long refunded, long reserved) {
@@ -205,7 +230,8 @@ public final class BillingMapper {
                         maskEmail(document.receiverEmail()),
                         document.supplyAmount(),
                         document.vatAmount()))
-            .toList());
+            .toList(),
+        storedBreakdown(invoice));
   }
 
   public static String maskEmail(String email) {

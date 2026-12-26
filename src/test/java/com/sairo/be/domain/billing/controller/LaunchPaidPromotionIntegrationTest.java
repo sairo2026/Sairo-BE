@@ -25,6 +25,7 @@ import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Decision
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determination;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
+import com.sairo.be.domain.billing.service.AmountBreakdown;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingContextService;
 import com.sairo.be.domain.billing.service.BillingJobService;
@@ -270,6 +271,15 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(offer.discountAmountWon()).isEqualTo(monthly - first);
     assertThat(offer.freeMonths()).isEqualTo(3);
     assertThat(offer.freeBenefitAmountWon()).isEqualTo(monthly * 3);
+    long monthlyVat = plan == PlanCode.PERSONAL ? 3545L : plan == PlanCode.PRO ? 5364L : 7182L;
+    long firstVat = plan == PlanCode.PERSONAL ? 1773L : plan == PlanCode.PRO ? 2682L : 3591L;
+    AmountBreakdown monthlyBreakdown =
+        new AmountBreakdown(monthly - monthlyVat, monthlyVat, monthly);
+    AmountBreakdown firstBreakdown = new AmountBreakdown(first - firstVat, firstVat, first);
+    assertThat(offer.vatAmountWon()).isEqualTo(monthlyVat);
+    assertThat(offer.firstPaymentVatAmountWon()).isEqualTo(firstVat);
+    assertThat(offer.amountBreakdown()).isEqualTo(monthlyBreakdown);
+    assertThat(offer.firstPaymentBreakdown()).isEqualTo(firstBreakdown);
     assertThat(offer.statement())
         .contains("50% 할인", String.format("%,d원", first), "3개월은 이용료를 청구하지 않고", "결제가 실행되지 않습니다");
     assertThat(eligible.schedule().confirmed()).isFalse();
@@ -289,6 +299,17 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                   .andExpect(status().isOk())
                   .andExpect(jsonPath("$.state").value("READY_FOR_CONSENT"))
                   .andExpect(jsonPath("$.contract.firstPaymentAmountWon").value(first))
+                  .andExpect(jsonPath("$.contract.vatAmountWon").value(monthlyVat))
+                  .andExpect(
+                      jsonPath("$.contract.amountBreakdown.supplyAmount")
+                          .value(monthly - monthlyVat))
+                  .andExpect(jsonPath("$.contract.amountBreakdown.vatAmount").value(monthlyVat))
+                  .andExpect(jsonPath("$.contract.amountBreakdown.totalAmount").value(monthly))
+                  .andExpect(
+                      jsonPath("$.contract.firstPaymentBreakdown.supplyAmount")
+                          .value(first - firstVat))
+                  .andExpect(jsonPath("$.contract.firstPaymentBreakdown.vatAmount").value(firstVat))
+                  .andExpect(jsonPath("$.contract.firstPaymentBreakdown.totalAmount").value(first))
                   .andReturn());
       contractId = contracted.get("contract").get("contractId").asString();
     } else {
@@ -328,6 +349,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
     var current = subscriptionCurrent.current(principal);
     assertThat(current.nextChargeAmount()).isEqualTo(first);
+    assertThat(current.nextChargeBreakdown()).isEqualTo(firstBreakdown);
     assertThat(current.priceVersion()).isEqualTo("FLAT-" + plan + "-1-LPP50");
     assertBusiness(() -> directPayment.firstPayment(principal, null), ErrorCode.QUOTE_SUPERSEDED);
     UUID expectedContract = UUID.fromString(contractId);
@@ -352,6 +374,23 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     firstPayment(principal);
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(paymentGateway.charges().getFirst().amount()).isEqualTo(first);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE status = 'PAID' AND amount = ?"
+                    + " AND supply_amount = ? AND vat_amount = ?",
+                first,
+                firstBreakdown.supplyAmount(),
+                firstBreakdown.vatAmount()))
+        .isEqualTo(1);
+    if (firstPaymentAt == null) {
+      mockMvc
+          .perform(get("/api/billing/invoices").cookie(office.session()))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.items[0].amount").value(first))
+          .andExpect(jsonPath("$.items[0].amountBreakdown.totalAmount").value(first))
+          .andExpect(jsonPath("$.items[0].amountBreakdown.vatAmount").value(firstVat))
+          .andExpect(jsonPath("$.items[0].amountBreakdown.supplyAmount").value(first - firstVat));
+    }
     Instant paidStart =
         jdbcTemplate
             .queryForObject(
@@ -1308,7 +1347,30 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         .andExpect(jsonPath("$.launchPaidPromotion.plans[0].planCode").value("PERSONAL"))
         .andExpect(jsonPath("$.launchPaidPromotion.plans[0].firstPaymentAmountWon").value(19500))
         .andExpect(jsonPath("$.launchPaidPromotion.plans[1].firstPaymentAmountWon").value(29500))
-        .andExpect(jsonPath("$.launchPaidPromotion.plans[2].firstPaymentAmountWon").value(39500));
+        .andExpect(jsonPath("$.launchPaidPromotion.plans[2].firstPaymentAmountWon").value(39500))
+        .andExpect(jsonPath("$.plans[0].amountBreakdown.vatAmount").value(3545))
+        .andExpect(jsonPath("$.plans[1].amountBreakdown.vatAmount").value(5364))
+        .andExpect(jsonPath("$.plans[2].amountBreakdown.vatAmount").value(7182))
+        .andExpect(jsonPath("$.launchPaidPromotion.plans[0].monthlyAmountWon").value(39000))
+        .andExpect(
+            jsonPath("$.launchPaidPromotion.plans[0].amountBreakdown.supplyAmount").value(35455))
+        .andExpect(
+            jsonPath("$.launchPaidPromotion.plans[0].firstPaymentBreakdown.vatAmount").value(1773))
+        .andExpect(
+            jsonPath("$.launchPaidPromotion.plans[0].firstPaymentBreakdown.supplyAmount")
+                .value(17727))
+        .andExpect(jsonPath("$.launchPaidPromotion.plans[1].amountBreakdown.vatAmount").value(5364))
+        .andExpect(
+            jsonPath("$.launchPaidPromotion.plans[1].firstPaymentBreakdown.vatAmount").value(2682))
+        .andExpect(
+            jsonPath("$.launchPaidPromotion.plans[1].firstPaymentBreakdown.supplyAmount")
+                .value(26818))
+        .andExpect(jsonPath("$.launchPaidPromotion.plans[2].amountBreakdown.vatAmount").value(7182))
+        .andExpect(
+            jsonPath("$.launchPaidPromotion.plans[2].firstPaymentBreakdown.vatAmount").value(3591))
+        .andExpect(
+            jsonPath("$.launchPaidPromotion.plans[2].firstPaymentBreakdown.totalAmount")
+                .value(39500));
     mockMvc
         .perform(get("/api/public/launch-promotion-policy"))
         .andExpect(status().isOk())

@@ -223,6 +223,86 @@ class FlatRateQuoteIntegrationTest extends PaymentTestBase {
         .isTrue();
   }
 
+  @Test
+  void publicPricesExposeSupplyVatAndTotalForEveryPlanWithoutChangingExistingFields()
+      throws Exception {
+    publish("PERSONAL", 1, 39000, 1, true, false);
+    publish("PRO", 3, 59000, 1, true, false);
+    publish("BUSINESS", 5, 79000, 1, true, false);
+    mockMvc
+        .perform(get("/api/public/launch-offer"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.plans[0].monthlyAmountWon").value(39000))
+        .andExpect(jsonPath("$.plans[0].vatIncluded").value(true))
+        .andExpect(jsonPath("$.plans[0].amountBreakdown.totalAmount").value(39000))
+        .andExpect(jsonPath("$.plans[0].amountBreakdown.vatAmount").value(3545))
+        .andExpect(jsonPath("$.plans[0].amountBreakdown.supplyAmount").value(35455))
+        .andExpect(jsonPath("$.plans[1].monthlyAmountWon").value(59000))
+        .andExpect(jsonPath("$.plans[1].amountBreakdown.totalAmount").value(59000))
+        .andExpect(jsonPath("$.plans[1].amountBreakdown.vatAmount").value(5364))
+        .andExpect(jsonPath("$.plans[1].amountBreakdown.supplyAmount").value(53636))
+        .andExpect(jsonPath("$.plans[2].monthlyAmountWon").value(79000))
+        .andExpect(jsonPath("$.plans[2].amountBreakdown.totalAmount").value(79000))
+        .andExpect(jsonPath("$.plans[2].amountBreakdown.vatAmount").value(7182))
+        .andExpect(jsonPath("$.plans[2].amountBreakdown.supplyAmount").value(71818))
+        .andExpect(jsonPath("$.plans[0].vatRateBp").doesNotExist())
+        .andExpect(jsonPath("$.plans[0].effectiveAt").doesNotExist());
+    mockMvc
+        .perform(get("/api/public/pricing"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.vatIncluded").value(true))
+        .andExpect(jsonPath("$.plans[0].baseAmount").value(39000))
+        .andExpect(jsonPath("$.plans[0].baseAmountBreakdown.vatAmount").value(3545))
+        .andExpect(jsonPath("$.plans[0].baseAmountBreakdown.supplyAmount").value(35455))
+        .andExpect(jsonPath("$.plans[1].baseAmount").value(59000))
+        .andExpect(jsonPath("$.plans[1].baseAmountBreakdown.vatAmount").value(5364))
+        .andExpect(jsonPath("$.plans[1].baseAmountBreakdown.supplyAmount").value(53636))
+        .andExpect(jsonPath("$.plans[2].baseAmount").value(79000))
+        .andExpect(jsonPath("$.plans[2].baseAmountBreakdown.vatAmount").value(7182))
+        .andExpect(jsonPath("$.plans[2].baseAmountBreakdown.supplyAmount").value(71818))
+        .andExpect(jsonPath("$.examples[0].monthlyAmount").value(39000))
+        .andExpect(jsonPath("$.examples[0].monthlyAmountBreakdown.totalAmount").value(39000))
+        .andExpect(jsonPath("$.examples[0].monthlyAmountBreakdown.vatAmount").value(3545))
+        .andExpect(jsonPath("$.examples[1].monthlyAmount").value(59000))
+        .andExpect(jsonPath("$.examples[1].monthlyAmountBreakdown.vatAmount").value(5364))
+        .andExpect(jsonPath("$.examples[3].monthlyAmount").value(79000))
+        .andExpect(jsonPath("$.examples[3].monthlyAmountBreakdown.vatAmount").value(7182));
+  }
+
+  @Test
+  void quoteBreakdownMatchesTheStoredQuoteVatForEveryPlan() throws Exception {
+    publish("PERSONAL", 1, 39000, 1, true, false);
+    publish("PRO", 3, 59000, 1, true, false);
+    publish("BUSINESS", 5, 79000, 1, true, false);
+    long[][] expected = {{39000, 3545, 35455}, {59000, 5364, 53636}, {79000, 7182, 71818}};
+    String[] plans = {"PERSONAL", "PRO", "BUSINESS"};
+    for (int index = 0; index < plans.length; index++) {
+      var cookie = cookieOf(owner());
+      var quote =
+          json(
+              mockMvc
+                  .perform(
+                      postRequest(PATH, "{\"planCode\":\"" + plans[index] + "\"}").apply(cookie))
+                  .andExpect(status().isCreated())
+                  .andExpect(jsonPath("$.totalAmountWon").value(expected[index][0]))
+                  .andExpect(jsonPath("$.vatAmountWon").value(expected[index][1]))
+                  .andExpect(jsonPath("$.amountBreakdown.totalAmount").value(expected[index][0]))
+                  .andExpect(jsonPath("$.amountBreakdown.vatAmount").value(expected[index][1]))
+                  .andExpect(jsonPath("$.amountBreakdown.supplyAmount").value(expected[index][2]))
+                  .andReturn());
+      Long storedVat =
+          jdbcTemplate.queryForObject(
+              "SELECT vat_amount_won FROM billing_flat_rate_quote WHERE id = ?",
+              Long.class,
+              UUID.fromString(quote.get("quoteId").asString()));
+      assertThat(storedVat).isEqualTo(expected[index][1]);
+      assertThat(
+              quote.get("amountBreakdown").get("supplyAmount").asLong()
+                  + quote.get("amountBreakdown").get("vatAmount").asLong())
+          .isEqualTo(quote.get("totalAmountWon").asLong());
+    }
+  }
+
   private tools.jackson.databind.JsonNode createPersonal(Cookie cookie) throws Exception {
     return json(
         mockMvc

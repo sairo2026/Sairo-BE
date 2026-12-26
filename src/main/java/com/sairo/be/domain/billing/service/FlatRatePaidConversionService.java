@@ -3,6 +3,7 @@ package com.sairo.be.domain.billing.service;
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.sairo.be.domain.auth.entity.ConsentPath;
 import com.sairo.be.domain.auth.entity.TermsAgreement;
 import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
@@ -30,6 +31,7 @@ import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.IdempotentRequests;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -663,6 +665,13 @@ public class FlatRatePaidConversionService {
       @JsonInclude(JsonInclude.Include.NON_NULL) String termsContentHash,
       @JsonInclude(JsonInclude.Include.NON_EMPTY) List<CheckItem> checkItems,
       @JsonInclude(JsonInclude.Include.NON_NULL) OffsetDateTime cardRegisteredAt) {
+    @Schema(
+        description =
+            "월 이용료의 공급가액·부가세·합계 분해. totalAmount는 monthlyAmountWon, vatAmount는 vatAmountWon과 같다")
+    @JsonProperty(value = "amountBreakdown", access = JsonProperty.Access.READ_ONLY)
+    public AmountBreakdown amountBreakdown() {
+      return AmountBreakdown.ofStoredVat(monthlyAmountWon, vatAmountWon);
+    }
 
     static Conversion unavailable(boolean enabled) {
       return new Conversion(
