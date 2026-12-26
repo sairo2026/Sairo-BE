@@ -2,6 +2,8 @@ package com.sairo.be.domain.auth.controller;
 
 import com.sairo.be.domain.auth.dto.response.AccessConditionResponse;
 import com.sairo.be.domain.auth.service.AccessContextService;
+import com.sairo.be.domain.auth.service.KakaoAppLoginService;
+import com.sairo.be.domain.auth.service.KakaoAppLoginService.AppLoginContext;
 import com.sairo.be.domain.auth.service.KakaoAuthFlow;
 import com.sairo.be.domain.auth.service.KakaoAuthorizationService;
 import com.sairo.be.domain.auth.service.KakaoLoginService;
@@ -39,11 +41,13 @@ public class AuthController {
 
   private static final int OAUTH_START_SESSION_SECONDS = 600;
   private static final String PURPOSE_GRANT = "GRANT";
+  private static final String AUTH_FAILED = "auth_failed";
 
   private final KakaoAuthorizationService authorizationService;
   private final KakaoLoginService kakaoLoginService;
   private final AccessContextService accessContextService;
   private final MemberSessionManager sessionManager;
+  private final KakaoAppLoginService appLoginService;
   private final String frontendBaseUrl;
 
   public AuthController(
@@ -51,11 +55,13 @@ public class AuthController {
       KakaoLoginService kakaoLoginService,
       AccessContextService accessContextService,
       MemberSessionManager sessionManager,
+      KakaoAppLoginService appLoginService,
       @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
     this.authorizationService = authorizationService;
     this.kakaoLoginService = kakaoLoginService;
     this.accessContextService = accessContextService;
     this.sessionManager = sessionManager;
+    this.appLoginService = appLoginService;
     this.frontendBaseUrl = frontendBaseUrl;
   }
 
@@ -66,10 +72,25 @@ public class AuthController {
   @GetMapping("/start")
   public void start(
       @RequestParam(required = false) String purpose,
+      @RequestParam(required = false) String client,
+      @RequestParam(required = false) String codeChallenge,
+      @RequestParam(required = false) String appRedirect,
       HttpServletRequest request,
       HttpServletResponse response)
       throws IOException {
     KakaoAuthFlow flow = resolveFlow(purpose);
+    Optional<AppLoginContext> appContext =
+        appLoginService.parseStart(
+            client, codeChallenge, appRedirect, flow, ClientRequestInfo.from(request).ipAddress());
+    if (appContext.isPresent()) {
+      HttpSession appSession = request.getSession(true);
+      if (appSession.isNew()) {
+        appSession.setMaxInactiveInterval(OAUTH_START_SESSION_SECONDS);
+      }
+      response.sendRedirect(
+          authorizationService.startApp(appSession, appLoginService.bindingOf(appContext.get())));
+      return;
+    }
     HttpSession session = request.getSession(true);
     session.setMaxInactiveInterval(OAUTH_START_SESSION_SECONDS);
     response.sendRedirect(authorizationService.start(session, flow));
@@ -88,6 +109,10 @@ public class AuthController {
       HttpServletResponse response)
       throws IOException {
     HttpSession session = request.getSession(false);
+    if (appLoginService.isAppState(state)) {
+      completeAppLogin(session, code, state, error, request, response);
+      return;
+    }
     String storedFlow =
         session == null
             ? null
@@ -126,6 +151,44 @@ public class AuthController {
     }
     sessionManager.begin(request, response, outcome.get().principal());
     response.sendRedirect(frontendBaseUrl + landingPath(outcome.get()));
+  }
+
+  private void completeAppLogin(
+      HttpSession session,
+      String code,
+      String state,
+      String error,
+      HttpServletRequest request,
+      HttpServletResponse response)
+      throws IOException {
+    Optional<AppLoginContext> bound =
+        appLoginService.consumeState(session, state, ClientRequestInfo.from(request).ipAddress());
+    if (bound.isEmpty()) {
+      response.sendRedirect(frontendBaseUrl + "/login?error=" + AUTH_FAILED);
+      return;
+    }
+    AppLoginContext context = bound.get();
+    String location = appLoginService.failureLocation(context, AUTH_FAILED);
+    Optional<String> providerKey = authorizationService.resolveAppProviderKey(code, error);
+    if (providerKey.isPresent()) {
+      try {
+        Optional<KakaoLoginOutcome> outcome =
+            kakaoLoginService.loginOrRegister(providerKey.get(), ClientRequestInfo.from(request));
+        if (outcome.isPresent()) {
+          location =
+              appLoginService.successLocation(
+                  context, appLoginService.issueCode(outcome.get().principal().userId(), context));
+        }
+      } catch (BusinessException e) {
+        if (e.getErrorCode() == ErrorCode.FEATURE_NOT_OPEN) {
+          location = appLoginService.failureLocation(context, ErrorCode.FEATURE_NOT_OPEN.name());
+        }
+      }
+    }
+    response.setStatus(HttpServletResponse.SC_FOUND);
+    response.setHeader("Location", location);
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Referrer-Policy", "no-referrer");
   }
 
   private String landingPath(KakaoLoginOutcome outcome) {

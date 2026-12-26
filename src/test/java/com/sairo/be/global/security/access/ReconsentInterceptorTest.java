@@ -34,8 +34,8 @@ class ReconsentInterceptorTest {
   }
 
   @Test
-  void 면제_엔드포인트는_표의_17개다() {
-    assertThat(ReconsentInterceptor.exemptionCount()).isEqualTo(17);
+  void 면제_엔드포인트는_표의_19개다() {
+    assertThat(ReconsentInterceptor.exemptionCount()).isEqualTo(19);
   }
 
   @ParameterizedTest
@@ -46,6 +46,8 @@ class ReconsentInterceptorTest {
     "POST,/api/me/terms-agreements",
     "GET,/api/me/terms-agreements",
     "POST,/api/auth/logout",
+    "DELETE,/api/devices/12",
+    "POST,/api/devices/unregister",
     "GET,/api/me/withdrawal-preview",
     "DELETE,/api/me",
     "POST,/api/privacy-requests",
@@ -71,6 +73,8 @@ class ReconsentInterceptorTest {
     "PUT,/api/me/terms-agreements",
     "GET,/api/properties",
     "POST,/api/auth/logout/all",
+    "POST,/api/devices",
+    "GET,/api/devices",
     "GET,/api/support-inquiries/5/replies",
     "DELETE,/api/support-inquiries/5"
   })

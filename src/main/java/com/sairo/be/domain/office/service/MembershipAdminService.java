@@ -14,22 +14,26 @@ import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository.A
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.MemberDevicePurge;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.AfterCommit;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+@Slf4j
 @Profile("!migrate")
 @Service
 public class MembershipAdminService {
@@ -43,6 +47,7 @@ public class MembershipAdminService {
   private final MemberWorkHandoverService workHandoverService;
   private final DeputyQuotaService quotaService;
   private final NotificationPublisher notificationPublisher;
+  private final MemberDevicePurge devicePurge;
   private final JdbcClient jdbcClient;
   private final Clock clock;
 
@@ -56,6 +61,7 @@ public class MembershipAdminService {
       MemberWorkHandoverService workHandoverService,
       DeputyQuotaService quotaService,
       NotificationPublisher notificationPublisher,
+      MemberDevicePurge devicePurge,
       JdbcClient jdbcClient,
       Clock clock) {
     this.repository = repository;
@@ -67,6 +73,7 @@ public class MembershipAdminService {
     this.workHandoverService = workHandoverService;
     this.quotaService = quotaService;
     this.notificationPublisher = notificationPublisher;
+    this.devicePurge = devicePurge;
     this.jdbcClient = jdbcClient;
     this.clock = clock;
   }
@@ -266,6 +273,16 @@ public class MembershipAdminService {
         null,
         now);
     sessionRefreshService.refreshAfterCommit(row.userId());
+    Long leftOfficeId = principal.officeId();
+    AfterCommit.run(
+        () -> {
+          try {
+            devicePurge.purgeForOffice(row.userId(), leftOfficeId);
+          } catch (RuntimeException e) {
+            log.error(
+                "모바일 기기 등록 삭제에 실패했습니다. userId={}, officeId={}", row.userId(), leftOfficeId, e);
+          }
+        });
   }
 
   private void publishToMember(Long officeId, Long membershipId, String message) {

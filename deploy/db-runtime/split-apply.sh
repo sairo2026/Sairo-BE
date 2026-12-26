@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=126
+COVERED_THROUGH=128
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -392,6 +392,20 @@ SQL
       migrator < "${workdir}/build-v126.sql"
       if [ "$(migrator < "${workdir}/verify-v126.sql")" != "t" ]; then
         echo "[split] V126 매물 상세 주소 검색 색인이 유효하지 않습니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 127 ]; then
+      migrator < "${workdir}/apply-v127.sql"
+      if [ "$(migrator < "${workdir}/verify-v127.sql")" != "t" ]; then
+        echo "[split] V127 업무 배정 이력·공동 담당 표 또는 권한이 원본과 다릅니다" >&2
+        exit 1
+      fi
+    fi
+    if [ "${max_version}" -ge 128 ]; then
+      migrator < "${workdir}/apply-v128.sql"
+      if [ "$(migrator < "${workdir}/verify-v128.sql")" != "t" ]; then
+        echo "[split] V128 모바일 기기 표 또는 권한이 원본과 다릅니다" >&2
         exit 1
       fi
     fi

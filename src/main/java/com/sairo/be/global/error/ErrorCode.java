@@ -20,6 +20,8 @@ public enum ErrorCode {
   STEP_UP_REQUIRED(HttpStatus.UNAUTHORIZED, "재인증이 필요합니다."),
   MFA_CODE_INVALID(HttpStatus.UNAUTHORIZED, "2차 인증 코드 불일치·만료"),
   WEBHOOK_AUTH_FAILED(HttpStatus.UNAUTHORIZED, "외부 서비스 수신 엔드포인트의 인증값 불일치"),
+  APP_LOGIN_CODE_INVALID(
+      HttpStatus.UNAUTHORIZED, "앱 로그인 코드가 올바르지 않거나 만료됐습니다. 로그인을 처음부터 다시 시작해 주세요."),
   PAYMENT_METHOD_REQUIRED(HttpStatus.PAYMENT_REQUIRED, "유효한 구독 구매 동의 또는 등록된 결제수단이 없는 상태의 결제 요청"),
   PAYMENT_FAILED(HttpStatus.PAYMENT_REQUIRED, "대표가 직접 요청한 결제가 PG에서 확정 실패"),
   BILLING_KEY_ISSUE_FAILED(HttpStatus.PAYMENT_REQUIRED, "토스 빌링키 발급 요청이 확정 실패"),
@@ -184,6 +186,8 @@ public enum ErrorCode {
   APPROVER_CLAIM_NOT_ALLOWED(
       HttpStatus.UNPROCESSABLE_CONTENT, "입력한 번호가 출입승인의 승인자 연락처와 맞지 않거나 연락처가 없는 출입승인"),
   BULK_LIMIT_EXCEEDED(HttpStatus.UNPROCESSABLE_CONTENT, "일괄 적용 출입승인이 20개를 넘음"),
+  DEVICE_LIMIT_EXCEEDED(
+      HttpStatus.UNPROCESSABLE_CONTENT, "등록할 수 있는 기기 수를 넘었습니다. 사용하지 않는 기기를 해제한 뒤 다시 시도해 주세요."),
   FEATURE_NOT_OPEN(HttpStatus.FORBIDDEN, "현재 이용할 수 없는 기능입니다."),
   GUEST_CONSENT_REQUIRED(HttpStatus.FORBIDDEN, "이메일 인증을 사용하려면 먼저 선택 동의가 필요합니다."),
   SUBPROCESSING_CONSENT_REQUIRED(HttpStatus.FORBIDDEN, "재위탁 필수 동의가 없어 고객 개인정보 신규 저장·수정이 제한됨"),

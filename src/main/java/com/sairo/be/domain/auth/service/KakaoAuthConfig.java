@@ -8,7 +8,7 @@ import org.springframework.web.client.RestClient;
 
 @Profile("!migrate")
 @Configuration
-@EnableConfigurationProperties(KakaoProperties.class)
+@EnableConfigurationProperties({KakaoProperties.class, KakaoAppLoginProperties.class})
 public class KakaoAuthConfig {
 
   @Bean
