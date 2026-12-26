@@ -223,4 +223,27 @@ class BuildingParcelAndAreaRulesTest {
     assertThat(BuildingAreaRules.hasUnreadableExclusiveArea(missingAttached, "101동", "1001호", null))
         .isFalse();
   }
+
+  @Test
+  void 주건축물_전유_행의_면적이_일부만_0이면_읽을_수_없음이고_모두_0이면_아니다() {
+    var someZero =
+        List.of(
+            row("가상아파트", "101동", "1001호", "10층", "1", "0", "40", null),
+            row("가상아파트", "101동", "1001호", "11층", "1", "0", "0", null));
+    var allZero =
+        List.of(
+            row("가상아파트", "101동", "1001호", "10층", "1", "0", "0", null),
+            row("가상아파트", "101동", "1001호", "11층", "1", "0", "0", null));
+    var unknownAttachZero =
+        List.of(
+            row("가상아파트", "101동", "1001호", "10층", "1", "0", "40", null),
+            row("가상아파트", "101동", "1001호", "11층", "1", null, "0", null));
+    assertThat(BuildingAreaRules.hasUnreadableExclusiveArea(someZero, "101동", "1001호", null))
+        .isTrue();
+    assertThat(BuildingAreaRules.hasUnreadableExclusiveArea(allZero, "101동", "1001호", null))
+        .isFalse();
+    assertThat(
+            BuildingAreaRules.hasUnreadableExclusiveArea(unknownAttachZero, "101동", "1001호", null))
+        .isTrue();
+  }
 }

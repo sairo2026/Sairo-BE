@@ -173,17 +173,22 @@ final class BuildingAreaRules {
       String dongName,
       String unitName,
       String buildingName) {
+    Map<UnitKey, int[]> counts = new LinkedHashMap<>();
     for (var row : rows) {
       if (!selected(row, dongName, unitName, buildingName)
-          || !EXCLUSIVE.equals(exposPubuse(row.exposPubuseCode(), row.exposPubuseName()))) {
+          || !EXCLUSIVE.equals(exposPubuse(row.exposPubuseCode(), row.exposPubuseName()))
+          || ATTACHED.equals(mainAttach(row.mainAttachCode(), row.mainAttachName()))) {
         continue;
       }
-      String attach = mainAttach(row.mainAttachCode(), row.mainAttachName());
-      if (!ATTACHED.equals(attach) && row.area() == null) {
+      if (row.area() == null) {
         return true;
       }
+      int[] count =
+          counts.computeIfAbsent(
+              new UnitKey(row.buildingName(), row.dongName(), row.unitName()), key -> new int[2]);
+      count[row.area().signum() > 0 ? 0 : 1]++;
     }
-    return false;
+    return counts.values().stream().anyMatch(count -> count[0] > 0 && count[1] > 0);
   }
 
   static List<UnitArea> unitAreas(

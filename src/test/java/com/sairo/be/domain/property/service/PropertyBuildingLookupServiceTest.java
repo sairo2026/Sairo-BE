@@ -527,4 +527,18 @@ class PropertyBuildingLookupServiceTest {
     assertThat(result.items()).isEmpty();
     verify(values, never()).set(anyString(), anyString(), any(Duration.class));
   }
+
+  @Test
+  void 호_면적은_주건축물_전유_행_일부가_0이면_부분합을_내지_않고_조회불가이며_캐시하지_않는다() {
+    var service = service(true);
+    var rows = List.of(unitRow("101동", "1001호", "40"), unitRow("101동", "1001호", "0"));
+    when(registerClient.areas(any(), any(), any(), any()))
+        .thenReturn(BuildingUpstream.ok(new Page<>(rows, true)));
+
+    var result = service.unitArea(PRINCIPAL, KEY, "101동", "1001호", null);
+
+    assertThat(result.status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
+    assertThat(result.items()).isEmpty();
+    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+  }
 }

@@ -3,8 +3,10 @@ package com.sairo.be.domain.property.service;
 import com.sairo.be.domain.property.service.BuildingUpstreamHttp.Raw;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -105,7 +107,7 @@ public class BuildingRegisterClient {
     long deadline = System.nanoTime() + settings.deadlineNanos();
     List<R> rows = new ArrayList<>();
     long total = -1;
-    JsonNode previousItems = null;
+    Set<JsonNode> seen = new HashSet<>();
     for (int page = 1; page <= MAX_PAGES; page++) {
       if (System.nanoTime() > deadline) {
         log.warn("건축물대장 조회 시간 초과 (전체 제한)");
@@ -151,16 +153,19 @@ public class BuildingRegisterClient {
         log.warn("건축물대장 응답의 쪽 번호가 요청과 다름");
         return BuildingUpstream.unavailable();
       }
-      if (total == 0) {
-        return rows.isEmpty() ? BuildingUpstream.empty() : BuildingUpstream.unavailable();
-      }
       JsonNode items = body.path("items");
-      JsonNode item = items.isObject() ? items.get("item") : null;
-      if (item == null || item.equals(previousItems)) {
-        log.warn("건축물대장 응답에 총건수만큼의 항목이 없거나 같은 쪽이 반복됨");
+      if (total == 0) {
+        if (rows.isEmpty() && noItems(items)) {
+          return BuildingUpstream.empty();
+        }
+        log.warn("건축물대장 응답의 총건수가 0인데 항목이 함께 옴");
         return BuildingUpstream.unavailable();
       }
-      previousItems = item;
+      JsonNode item = items.isObject() ? items.get("item") : null;
+      if (item == null) {
+        log.warn("건축물대장 응답에 총건수만큼의 항목이 없음");
+        return BuildingUpstream.unavailable();
+      }
       int before = rows.size();
       if (item.isArray()) {
         for (JsonNode node : item) {
@@ -168,9 +173,17 @@ public class BuildingRegisterClient {
             log.warn("건축물대장 응답 항목 형식 이상");
             return BuildingUpstream.unavailable();
           }
+          if (!seen.add(node)) {
+            log.warn("건축물대장 응답에 같은 항목이 반복됨");
+            return BuildingUpstream.unavailable();
+          }
           rows.add(mapper.apply(node));
         }
       } else if (item.isObject()) {
+        if (!seen.add(item)) {
+          log.warn("건축물대장 응답에 같은 항목이 반복됨");
+          return BuildingUpstream.unavailable();
+        }
         rows.add(mapper.apply(item));
       }
       if (rows.size() == before || rows.size() > total) {
@@ -182,6 +195,26 @@ public class BuildingRegisterClient {
       }
     }
     return BuildingUpstream.ok(new Page<>(List.copyOf(rows), false));
+  }
+
+  private static boolean noItems(JsonNode items) {
+    if (items == null || items.isMissingNode() || items.isNull()) {
+      return true;
+    }
+    if (items.isString()) {
+      return items.asString().isBlank();
+    }
+    if (items.isArray()) {
+      return items.isEmpty();
+    }
+    if (!items.isObject()) {
+      return false;
+    }
+    if (items.isEmpty()) {
+      return true;
+    }
+    JsonNode item = items.get("item");
+    return items.size() == 1 && item != null && noItems(item);
   }
 
   private static <R> BuildingUpstream<Page<R>> failure(int status, JsonNode root) {

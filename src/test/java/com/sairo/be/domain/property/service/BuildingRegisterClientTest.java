@@ -421,4 +421,54 @@ class BuildingRegisterClientTest {
           .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
     }
   }
+
+  @Test
+  void 앞선_쪽의_내용이_몇_쪽_뒤에_반복되거나_한_쪽_안에서_같은_항목이_반복되면_조회불가다() {
+    var client = client(HUB_KEY);
+    server
+        .expect(requestTo(containsString("pageNo=1")))
+        .andRespond(withSuccess(page(300, 1, items(0, 100)), MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("pageNo=2")))
+        .andRespond(withSuccess(page(300, 2, items(100, 100)), MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("pageNo=3")))
+        .andRespond(withSuccess(page(300, 3, items(0, 100)), MediaType.APPLICATION_JSON));
+    assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+
+    server.reset();
+    server
+        .expect(requestTo(containsString("pageNo=1")))
+        .andRespond(
+            withSuccess(
+                page(2, 1, "{\"item\":[" + item(1) + "," + item(1) + "]}"),
+                MediaType.APPLICATION_JSON));
+    assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+  }
+
+  @Test
+  void 총건수가_0인데_항목이_함께_오면_없음이_아니라_조회불가이고_항목이_정확히_비었을_때만_없음이다() {
+    var client = client(HUB_KEY);
+    for (String items :
+        java.util.List.of("{\"item\":[" + item(1) + "]}", "{\"item\":" + item(1) + "}", "\"x\"")) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("pageNo=1")))
+          .andRespond(withSuccess(page(0, 1, items), MediaType.APPLICATION_JSON));
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(items)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+    for (String items : java.util.List.of("\"\"", "{}", "{\"item\":[]}", "{\"item\":\"\"}", "[]")) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("pageNo=1")))
+          .andRespond(withSuccess(page(0, 1, items), MediaType.APPLICATION_JSON));
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(items)
+          .isEqualTo(BuildingUpstream.Outcome.EMPTY);
+    }
+  }
 }
