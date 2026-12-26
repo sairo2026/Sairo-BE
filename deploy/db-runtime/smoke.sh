@@ -351,6 +351,11 @@ if [[ "$v126_installed" == 1 ]]; then
     migrator < "$workdir/build-v126.sql"
     [[ $(migrator < "$workdir/verify-v126-index.sql") == f ]]
     migrator -c 'DROP INDEX public.ix_property_address_detail_key_trgm'
+    migrator -c "CREATE INDEX ix_property_address_detail_key_trgm ON public.property
+        USING gin (lower(regexp_replace(coalesce(address_detail, ''), '\\s+', ' ', 'g')) public.gin_trgm_ops)"
+    [[ $(migrator < "$workdir/verify-v126-index.sql") == f ]]
+    [[ $(migrator < "$workdir/verify-v126.sql") == f ]]
+    migrator -c 'DROP INDEX public.ix_property_address_detail_key_trgm'
     migrator < "$workdir/build-v126.sql"
     [[ $(migrator < "$workdir/verify-v126-index.sql") == t ]]
     [[ $(migrator < "$workdir/verify-v126.sql") == t ]]

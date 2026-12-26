@@ -5,6 +5,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 class V126IndexSqlConsistencyTest {
@@ -17,9 +21,8 @@ class V126IndexSqlConsistencyTest {
     return Files.readString(path).replace("\r\n", "\n");
   }
 
-  private static String squeezed(String text) {
-    return text.replaceAll("\\s+", "");
-  }
+  private static final String LOCK_KEY =
+      "hashtextextended('sairo.property_address_detail_search.v126', 0)";
 
   private static String searchExpression() {
     String sql =
@@ -28,26 +31,79 @@ class V126IndexSqlConsistencyTest {
     int start = sql.indexOf("lower(regexp_replace(coalesce(p.address_detail");
     int end = sql.indexOf(" LIKE :unitKeyword");
     assertThat(start).isGreaterThanOrEqualTo(0).isLessThan(end);
-    return squeezed(sql.substring(start, end).replace("p.address_detail", "address_detail"));
+    return sql.substring(start, end).replace("p.address_detail", "address_detail");
+  }
+
+  private static String deparsed(String replacement) {
+    return "lower(regexp_replace((COALESCE(address_detail, ''::character varying))::text,"
+        + " '\\s+'::text, '"
+        + replacement
+        + "'::text, 'g'::text))";
+  }
+
+  private static String withoutCasts(String text) {
+    return text.replaceAll("::(character varying|text)", "");
+  }
+
+  private static List<String> candidates() throws IOException {
+    Matcher matcher =
+        Pattern.compile("\\$e[12]\\$(.*?)\\$e[12]\\$", Pattern.DOTALL)
+            .matcher(read(RUNTIME.resolve("verify-v126-index.sql")));
+    List<String> found = new ArrayList<>();
+    while (matcher.find()) {
+      found.add(matcher.group(1));
+    }
+    return found;
   }
 
   @Test
-  void 색인_식은_검색_코드의_식과_모든_SQL_파일에서_같다() throws IOException {
+  void 색인_식은_검색_코드의_식과_모든_SQL_파일에서_글자까지_같다() throws IOException {
     String expression = searchExpression();
-    assertThat(squeezed(read(MIGRATION))).contains(expression);
-    assertThat(squeezed(read(RUNTIME.resolve("build-v126.sql")))).contains(expression);
-    assertThat(squeezed(read(RUNTIME.resolve("verify-v126-index.sql")))).contains(expression);
-    assertThat(squeezed(read(RUNTIME.resolve("verify-v126.sql")))).contains(expression);
+    assertThat(read(MIGRATION)).contains(expression);
+    assertThat(read(RUNTIME.resolve("build-v126.sql"))).contains(expression);
+    String upper = expression.replace("coalesce(", "COALESCE(");
+    assertThat(read(RUNTIME.resolve("verify-v126-index.sql"))).contains(upper);
+    assertThat(read(RUNTIME.resolve("verify-v126.sql"))).contains(upper);
   }
 
   @Test
-  void 마이그레이션은_이미_있는_유효한_색인은_건너뛰고_무효_색인은_실패한다() throws IOException {
+  void 검증은_리터럴_안의_공백을_보존해_치환값이_공백인_색인을_통과시키지_않는다() throws IOException {
+    List<String> accepted = candidates();
+    assertThat(accepted).hasSize(2);
+    assertThat(accepted).contains(withoutCasts(deparsed("")));
+    assertThat(accepted).doesNotContain(withoutCasts(deparsed(" ")));
+    assertThat(accepted).doesNotContain(withoutCasts(deparsed("x")));
+    assertThat(read(RUNTIME.resolve("verify-v126-index.sql"))).doesNotContain("'[()\\s]'");
+    assertThat(read(RUNTIME.resolve("verify-v126.sql"))).doesNotContain("'[()\\s]'");
+  }
+
+  @Test
+  void 마이그레이션은_이미_있는_유효한_색인은_잠금_없이_건너뛰고_무효_색인은_실패한다() throws IOException {
     String sql = read(MIGRATION);
     assertThat(sql)
-        .contains("CREATE INDEX IF NOT EXISTS ix_property_address_detail_key_trgm")
-        .contains("NOT indisvalid")
+        .doesNotContain("IF NOT EXISTS ix_")
+        .contains("to_regclass('public.ix_property_address_detail_key_trgm') IS NOT NULL")
+        .contains("indrelid = 'public.property'::regclass")
+        .contains("AND indisvalid")
         .contains("RAISE EXCEPTION");
     assertThat(sql.indexOf("RAISE EXCEPTION")).isLessThan(sql.indexOf("CREATE INDEX"));
+    assertThat(sql).doesNotContain("CONCURRENTLY");
+  }
+
+  @Test
+  void 사전_빌드_롤백_표지_쓰기는_같은_어드바이저리_락_키를_잡는다() throws IOException {
+    String build = read(RUNTIME.resolve("build-v126.sql"));
+    assertThat(build).contains("pg_advisory_lock(" + LOCK_KEY + ")");
+    String rollback = read(RUNTIME.resolve("rollback-v126.sql"));
+    assertThat(rollback).contains("pg_advisory_xact_lock(" + LOCK_KEY + ")");
+    assertThat(rollback.indexOf("BEGIN;")).isLessThan(rollback.indexOf("pg_advisory_xact_lock"));
+    assertThat(rollback.indexOf("pg_advisory_xact_lock"))
+        .isLessThan(rollback.indexOf("DROP INDEX"));
+    assertThat(rollback.indexOf("pg_advisory_xact_lock"))
+        .isLessThan(rollback.indexOf("max(version::int)"));
+    String mark = read(RUNTIME.resolve("mark-split.sql"));
+    assertThat(mark).startsWith("SELECT pg_advisory_lock(" + LOCK_KEY + ");");
+    assertThat(mark.indexOf("pg_advisory_lock")).isLessThan(mark.indexOf("max(version::int)"));
   }
 
   @Test
@@ -77,7 +133,8 @@ class V126IndexSqlConsistencyTest {
         .contains("i.indisvalid AND i.indisready")
         .contains("am.amname = 'gin'")
         .contains("'public.gin_trgm_ops'")
-        .contains("$expr$")
+        .contains("$e1$")
+        .contains("$e2$")
         .doesNotContain("position(");
   }
 
