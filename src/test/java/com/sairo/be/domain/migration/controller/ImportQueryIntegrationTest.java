@@ -303,4 +303,24 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
         mockMvc.perform(authedGet("/api/import-batches", null).param("page", "0")),
         ErrorCode.UNAUTHENTICATED);
   }
+
+  @Test
+  void 정수_상한을_넘는_오프셋의_쪽은_500이_아니라_빈_쪽과_전체_건수를_준다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    useUpMonthlyQuota(owner, 3);
+    Cookie cookie = cookieOf(owner);
+    for (String[] pair :
+        new String[][] {{"21474837", "100"}, {"2147483647", "100"}, {"21474836", "100"}}) {
+      mockMvc
+          .perform(
+              authedGet("/api/import-batches", cookie)
+                  .param("page", pair[0])
+                  .param("size", pair[1]))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.items.length()").value(0))
+          .andExpect(jsonPath("$.totalElements").value(3))
+          .andExpect(jsonPath("$.hasNext").value(false))
+          .andExpect(jsonPath("$.page").value(Integer.parseInt(pair[0])));
+    }
+  }
 }

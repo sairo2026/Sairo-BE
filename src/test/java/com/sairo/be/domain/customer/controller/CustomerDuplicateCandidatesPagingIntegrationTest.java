@@ -173,4 +173,19 @@ class CustomerDuplicateCandidatesPagingIntegrationTest extends CustomerIntegrati
     assertError(mockMvc.perform(getWith(cookieOf(deputy), "page", "0")), ErrorCode.FORBIDDEN);
     assertError(mockMvc.perform(getWith(null, "page", "0")), ErrorCode.UNAUTHENTICATED);
   }
+
+  @Test
+  void 정수_상한을_넘는_오프셋의_쪽은_빈_쪽과_전체_건수를_준다() throws Exception {
+    mockMvc
+        .perform(getWith(cookie, "page", "21474837", "size", "100"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(0))
+        .andExpect(jsonPath("$.totalElements").value(27))
+        .andExpect(jsonPath("$.hasNext").value(false));
+    mockMvc
+        .perform(postWith(cookie, BODY, "page", "2147483647", "size", "100"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(0))
+        .andExpect(jsonPath("$.totalElements").value(27));
+  }
 }

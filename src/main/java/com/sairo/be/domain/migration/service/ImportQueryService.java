@@ -57,10 +57,25 @@ public class ImportQueryService {
 
   @Transactional(readOnly = true)
   public ImportBatchListResponse list(StaffPrincipal principal, PageQuery pageQuery) {
-    PageRequest request =
-        pageQuery == null
-            ? PageRequest.of(0, LIST_LIMIT)
-            : PageRequest.of(pageQuery.page(), pageQuery.size());
+    if (pageQuery == null) {
+      return recent(principal, PageRequest.of(0, LIST_LIMIT), null, 0);
+    }
+    long total = batchRepository.countByOfficeId(principal.officeId());
+    long offset = (long) pageQuery.page() * pageQuery.size();
+    if (offset >= total) {
+      return new ImportBatchListResponse(
+          List.of(),
+          quotaService.remaining(principal.officeId()),
+          pageQuery.page(),
+          pageQuery.size(),
+          total,
+          false);
+    }
+    return recent(principal, PageRequest.of(pageQuery.page(), pageQuery.size()), pageQuery, total);
+  }
+
+  private ImportBatchListResponse recent(
+      StaffPrincipal principal, PageRequest request, PageQuery pageQuery, long total) {
     List<ImportBatch> batches = batchRepository.findRecent(principal.officeId(), request);
     Map<Long, ActiveRequest> support =
         supportLinkRepository.findActiveByBatchIds(
@@ -73,7 +88,6 @@ public class ImportQueryService {
     if (pageQuery == null) {
       return new ImportBatchListResponse(items, remaining);
     }
-    long total = batchRepository.countByOfficeId(principal.officeId());
     boolean hasNext = (long) pageQuery.page() * pageQuery.size() + items.size() < total;
     return new ImportBatchListResponse(
         items, remaining, pageQuery.page(), pageQuery.size(), total, hasNext);

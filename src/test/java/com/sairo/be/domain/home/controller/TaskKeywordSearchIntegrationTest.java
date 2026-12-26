@@ -172,4 +172,20 @@ class TaskKeywordSearchIntegrationTest extends CustomerIntegrationTestBase {
         mockMvc.perform(list(ownerCookie, "q", "계약서", "size", "10")), "size", "NOT_ALLOWED");
     assertError(mockMvc.perform(list(null, "q", "계약서")), ErrorCode.UNAUTHENTICATED);
   }
+
+  @Test
+  void 정수_상한을_넘는_오프셋의_쪽은_빈_쪽과_전체_건수를_준다() throws Exception {
+    for (String page : new String[] {"21474837", "2147483647"}) {
+      mockMvc
+          .perform(list(ownerCookie, "q", "계약서", "page", page, "size", "100"))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.items.length()").value(0))
+          .andExpect(jsonPath("$.totalElements").value(2));
+      mockMvc
+          .perform(list(ownerCookie, "page", page, "size", "100"))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.items.length()").value(0))
+          .andExpect(jsonPath("$.totalElements").value(4));
+    }
+  }
 }
