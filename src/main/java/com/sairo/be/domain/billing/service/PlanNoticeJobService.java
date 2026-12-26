@@ -239,7 +239,7 @@ public class PlanNoticeJobService {
           Subscription subscription = subscriptionRepository.findById(subscriptionId).orElseThrow();
           if (!liveChargingGuard.canRunScheduledCharges()
               || !liveChargingGuard.officeAllowedForScheduledRun(subscription.getOfficeId())) {
-            return;
+            throw new SystemJobFailure("OFFICE_NOT_OPEN");
           }
           UpcomingPlan plan = plan(subscription, chargeAt);
           if (plan.kind() != expected) {
