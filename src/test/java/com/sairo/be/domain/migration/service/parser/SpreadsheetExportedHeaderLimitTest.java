@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import com.sairo.be.domain.migration.service.ImportTargetFields;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import java.nio.charset.StandardCharsets;
@@ -50,6 +51,28 @@ class SpreadsheetExportedHeaderLimitTest {
         .isInstanceOfSatisfying(
             BusinessException.class,
             e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.IMPORT_LIMIT_EXCEEDED));
+  }
+
+  @Test
+  void 전각_숫자_접미사는_보조_열로_보지_않아_업로드와_내보내기_판정이_같다() {
+    List<String> header = exportedHeader(98);
+    header.set(header.size() - 2, "실패 원인 (\uFF11)");
+
+    assertThat(ExportedFailureHeader.matches(header, header.size())).isFalse();
+    assertThat(ImportTargetFields.isExportOnlyHeader(0, header)).isFalse();
+    assertLimitExceeded(csv(header));
+  }
+
+  @Test
+  void 업로드의_보조_열_판정과_내보내기의_보조_열_판정은_모든_열에서_같다() {
+    List<String> header = exportedHeader(98);
+    header.set(header.size() - 1, "고치는 방법 (2)");
+
+    assertThat(ExportedFailureHeader.matches(header, header.size())).isTrue();
+    for (int index = 0; index < header.size(); index++) {
+      boolean helper = index == 0 || index >= header.size() - 2;
+      assertThat(ImportTargetFields.isExportOnlyHeader(index, header)).isEqualTo(helper);
+    }
   }
 
   @Test
