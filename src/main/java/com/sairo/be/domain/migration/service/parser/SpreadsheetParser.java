@@ -15,6 +15,7 @@ public final class SpreadsheetParser {
 
   public static final int MAX_ROWS = 10_000;
   public static final int MAX_COLUMNS = 100;
+  public static final int EXPORT_HELPER_COLUMNS = 3;
   public static final long MAX_BYTES = 20L * 1024 * 1024;
   public static final int MAX_SHEETS = 50;
   public static final int MAX_CELL_CHARACTERS = 32_767;
