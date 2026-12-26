@@ -158,6 +158,9 @@ public class WorkAssignmentService {
           events
               .current(ref.type(), ref.id(), target.assignee())
               .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
+      if ("RECALL".equals(attribution.action())) {
+        throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+      }
       boolean owner = "OWNER".equals(caller.role());
       if (!owner && !principal.membershipId().equals(attribution.actorMembershipId())) {
         throw new BusinessException(ErrorCode.FORBIDDEN);

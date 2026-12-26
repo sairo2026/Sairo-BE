@@ -25,12 +25,14 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
   private long insertTask(long officeId, long assignee, String status, String source) {
     return jdbcTemplate.queryForObject(
         "INSERT INTO task (office_id, title, assignee_membership_id, due_date, status,"
-            + " source_type, completed_at) VALUES (?, '전화', ?, current_date, ?, ?, CASE WHEN ? ="
-            + " 'DONE' THEN now() ELSE NULL END) RETURNING id",
+            + " source_type, source_id, completed_at) VALUES (?, '전화', ?, current_date + 2, ?,"
+            + " ?, CASE WHEN ? = 'MANUAL' THEN NULL ELSE 987654 END, CASE WHEN ? = 'DONE' THEN"
+            + " now() ELSE NULL END) RETURNING id",
         Long.class,
         officeId,
         assignee,
         status,
+        source,
         source,
         status);
   }
@@ -85,6 +87,10 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
     long officeId = owner.office().getId();
     long customer = insertCustomer(officeId, from.membership().getId(), "김고객");
     long property = createProperty(cookieOf(from), "역삼동 매물", categoryIdOf("APARTMENT"));
+    jdbcTemplate.update(
+        "UPDATE property SET managing_membership_id = ? WHERE id = ?",
+        from.membership().getId(),
+        property);
     long task = insertTask(officeId, from.membership().getId(), "TODO", "MANUAL");
     long doneTask = insertTask(officeId, from.membership().getId(), "DONE", "MANUAL");
     long autoTask = insertTask(officeId, from.membership().getId(), "TODO", "VISIT");
