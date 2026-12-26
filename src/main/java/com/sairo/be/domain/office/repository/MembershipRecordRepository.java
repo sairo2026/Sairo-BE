@@ -73,6 +73,15 @@ public class MembershipRecordRepository {
         .optional();
   }
 
+  /** 행 변경만 막고 외래 키 참조 잠금과는 부딪치지 않는 공유 잠금이다. */
+  public Optional<Row> lockShared(long id) {
+    return jdbcClient
+        .sql("SELECT " + COLUMNS + " FROM office_membership WHERE id = :id FOR SHARE")
+        .param("id", id)
+        .query(this::map)
+        .optional();
+  }
+
   public Optional<Row> latestOfUser(long userId) {
     return jdbcClient
         .sql(

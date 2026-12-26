@@ -3,6 +3,7 @@ package com.sairo.be.domain.home.repository;
 import com.sairo.be.global.port.MemberWorkHandover;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -42,6 +43,25 @@ public class JdbcTaskWorkHandover implements MemberWorkHandover {
             "UPDATE task SET assignee_membership_id = :to, updated_at = :now, version = version + 1"
                 + " WHERE office_id = :office AND assignee_membership_id = :from"
                 + " AND status = 'TODO'")
+        .param("to", toMembershipId)
+        .param("now", Timestamp.from(now))
+        .param("office", officeId)
+        .param("from", fromMembershipId)
+        .update();
+  }
+
+  @Override
+  public int handOverSelected(
+      Long officeId,
+      Long fromMembershipId,
+      Long toMembershipId,
+      Set<WorkKind> selectedKinds,
+      Instant now) {
+    return jdbcClient
+        .sql(
+            "UPDATE task SET assignee_membership_id = :to, updated_at = :now, version = version + 1"
+                + " WHERE office_id = :office AND assignee_membership_id = :from"
+                + " AND status = 'TODO' AND source_type = 'MANUAL'")
         .param("to", toMembershipId)
         .param("now", Timestamp.from(now))
         .param("office", officeId)
