@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.sairo.be.domain.auth.repository.OAuthStateRepository;
@@ -28,7 +29,7 @@ class OAuthStateServiceBindingTest {
     service.issueApp("session-1", BINDING);
     ArgumentCaptor<String> value = ArgumentCaptor.forClass(String.class);
     verify(repository)
-        .save(eq("state-1"), value.capture(), eq(OAuthStateService.STATE_TIME_TO_LIVE));
+        .save(eq("app.state-1"), value.capture(), eq(OAuthStateService.STATE_TIME_TO_LIVE));
     return value.getValue();
   }
 
@@ -49,17 +50,17 @@ class OAuthStateServiceBindingTest {
   @Test
   void 앱_상태는_같은_세션에서만_맥락과_함께_소비된다() {
     String value = storedAppValue();
-    when(repository.consume("state-1")).thenReturn(Optional.of(value));
+    when(repository.consume("app.state-1")).thenReturn(Optional.of(value));
 
-    assertThat(service.consumeApp("session-1", "state-1")).contains(BINDING);
+    assertThat(service.consumeApp("session-1", "app.state-1")).contains(BINDING);
   }
 
   @Test
   void 다른_세션이_앱_상태를_쓰면_거절한다() {
     String value = storedAppValue();
-    when(repository.consume("state-1")).thenReturn(Optional.of(value));
+    when(repository.consume("app.state-1")).thenReturn(Optional.of(value));
 
-    assertThat(service.consumeApp("session-other", "state-1")).isEmpty();
+    assertThat(service.consumeApp("session-other", "app.state-1")).isEmpty();
   }
 
   @Test
@@ -73,18 +74,22 @@ class OAuthStateServiceBindingTest {
   }
 
   @Test
-  void 앱_상태_여부는_소비하지_않고_읽기만_한다() {
-    String value = storedAppValue();
-    when(repository.peek("app")).thenReturn(Optional.of(value));
-    when(repository.peek("web")).thenReturn(Optional.of("session-1"));
-    when(repository.peek("none")).thenReturn(Optional.empty());
-
-    assertThat(service.isAppState("app")).isTrue();
-    assertThat(service.isAppState("web")).isFalse();
-    assertThat(service.isAppState("none")).isFalse();
+  void 앱_상태_여부는_저장소를_읽지_않고_형식만_본다() {
+    assertThat(service.isAppState("app.abc")).isTrue();
+    assertThat(service.isAppState("abc")).isFalse();
+    assertThat(service.isAppState("app")).isFalse();
+    assertThat(service.isAppState("Xapp.abc")).isFalse();
     assertThat(service.isAppState(null)).isFalse();
     assertThat(service.isAppState(" ")).isFalse();
-    verify(repository, org.mockito.Mockito.never()).consume(anyString());
+    verifyNoInteractions(repository);
+  }
+
+  @Test
+  void 발급한_앱_상태는_앱_형식이고_웹_상태는_앱_형식이_아니다() {
+    when(tokens.randomToken()).thenReturn("tok");
+
+    assertThat(service.issueApp("session-1", BINDING)).isEqualTo("app.tok");
+    assertThat(service.isAppState(service.issue("session-2"))).isFalse();
   }
 
   @Test

@@ -34,6 +34,19 @@ public class MobileDeviceRepository implements MemberDevicePurge {
     this.independent = independent;
   }
 
+  public boolean lockApprovedMembership(Long membershipId, Long userId, Long officeId) {
+    return jdbcClient
+        .sql(
+            "SELECT 1 FROM office_membership WHERE id = :id AND user_id = :user AND office_id ="
+                + " :office AND status = 'APPROVED' FOR SHARE")
+        .param("id", membershipId)
+        .param("user", userId)
+        .param("office", officeId)
+        .query(Integer.class)
+        .optional()
+        .isPresent();
+  }
+
   public long countOthers(Long userId, String tokenHash) {
     return jdbcClient
         .sql("SELECT count(*) FROM mobile_device WHERE user_id = :user AND token_hash <> :hash")
@@ -124,24 +137,40 @@ public class MobileDeviceRepository implements MemberDevicePurge {
         > 0;
   }
 
+  public static String lockKey(Long userId) {
+    return "mobile-device:" + userId;
+  }
+
+  private static void lockUser(JdbcClient client, Long userId) {
+    client
+        .sql("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+        .param("key", lockKey(userId))
+        .query()
+        .listOfRows();
+  }
+
   @Override
   public int purgeAll(Long userId) {
     return independent.call(
-        client ->
-            client
-                .sql("DELETE FROM mobile_device WHERE user_id = :user")
-                .param("user", userId)
-                .update());
+        client -> {
+          lockUser(client, userId);
+          return client
+              .sql("DELETE FROM mobile_device WHERE user_id = :user")
+              .param("user", userId)
+              .update();
+        });
   }
 
   @Override
   public int purgeForOffice(Long userId, Long officeId) {
     return independent.call(
-        client ->
-            client
-                .sql("DELETE FROM mobile_device WHERE user_id = :user AND office_id = :office")
-                .param("user", userId)
-                .param("office", officeId)
-                .update());
+        client -> {
+          lockUser(client, userId);
+          return client
+              .sql("DELETE FROM mobile_device WHERE user_id = :user AND office_id = :office")
+              .param("user", userId)
+              .param("office", officeId)
+              .update();
+        });
   }
 }

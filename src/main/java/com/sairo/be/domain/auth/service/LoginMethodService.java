@@ -4,6 +4,7 @@ import com.sairo.be.domain.auth.dto.request.LinkEmailRequest;
 import com.sairo.be.domain.auth.dto.response.LoginMethodLinkResponse;
 import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.auth.entity.EmailVerificationPurpose;
+import com.sairo.be.domain.auth.repository.AppLoginCodeRepository;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.domain.auth.repository.PasswordResetTokenRepository;
 import com.sairo.be.domain.legal.service.KakaoUnlinkEventService;
@@ -33,6 +34,7 @@ public class LoginMethodService {
   private final PasswordHasher passwordHasher;
   private final StepUpState stepUpState;
   private final KakaoUnlinkEventService kakaoUnlinkEventService;
+  private final AppLoginCodeRepository appLoginCodeRepository;
   private final Clock clock;
 
   public LoginMethodService(
@@ -44,6 +46,7 @@ public class LoginMethodService {
       PasswordHasher passwordHasher,
       StepUpState stepUpState,
       KakaoUnlinkEventService kakaoUnlinkEventService,
+      AppLoginCodeRepository appLoginCodeRepository,
       Clock clock) {
     this.appUserRepository = appUserRepository;
     this.passwordResetTokens = passwordResetTokens;
@@ -53,6 +56,7 @@ public class LoginMethodService {
     this.passwordHasher = passwordHasher;
     this.stepUpState = stepUpState;
     this.kakaoUnlinkEventService = kakaoUnlinkEventService;
+    this.appLoginCodeRepository = appLoginCodeRepository;
     this.clock = clock;
   }
 
@@ -124,7 +128,11 @@ public class LoginMethodService {
   public void unlink(Long userId, String method, HttpSession session) {
     stepUpState.require(session);
     advisoryLock.lockForTransaction("password-reset:" + userId);
-    AppUser user = activeUser(userId);
+    AppUser user =
+        appUserRepository
+            .findForUpdate(userId)
+            .filter(AppUser::isActive)
+            .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHENTICATED));
     switch (method) {
       case "email" -> {
         if (!user.hasEmailLogin()) {
@@ -146,6 +154,7 @@ public class LoginMethodService {
         }
         kakaoUnlinkEventService.enqueueOutbound(userId, user.getKakaoProviderKey());
         user.unlinkKakao();
+        appLoginCodeRepository.purgeAll(userId);
       }
       default -> throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }

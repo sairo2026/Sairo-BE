@@ -48,7 +48,7 @@ public class AppSessionService {
     this.properties = properties;
   }
 
-  @Transactional(readOnly = true)
+  @Transactional
   public Exchange exchange(String code, String codeVerifier, String clientIp) {
     rateLimiter.hit(MobileRateLimits.APP_LOGIN_EXCHANGE_IP, clientIp);
     if (!properties.enabled()) {
@@ -63,12 +63,24 @@ public class AppSessionService {
         || !HmacSupport.constantTimeEquals(challengeOf(codeVerifier), grant.challenge())) {
       throw fail("PKCE_MISMATCH");
     }
-    AppUser user =
-        appUserRepository.findById(grant.userId()).filter(AppUser::isActive).orElse(null);
+    AppUser user = lockedLinkedUser(grant.userId());
+    return new Exchange(principalFactory.create(user), user.isSignupCompleted());
+  }
+
+  @Transactional
+  public void confirmStillLinked(Long userId) {
+    lockedLinkedUser(userId);
+  }
+
+  private AppUser lockedLinkedUser(Long userId) {
+    AppUser user = appUserRepository.findForShare(userId).filter(AppUser::isActive).orElse(null);
     if (user == null) {
       throw fail("ACCOUNT_INACTIVE");
     }
-    return new Exchange(principalFactory.create(user), user.isSignupCompleted());
+    if (!user.hasKakaoLogin()) {
+      throw fail("KAKAO_UNLINKED");
+    }
+    return user;
   }
 
   static String challengeOf(String codeVerifier) {

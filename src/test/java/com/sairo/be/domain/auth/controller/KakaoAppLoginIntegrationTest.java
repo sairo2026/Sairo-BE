@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.SessionTerminator;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
@@ -23,6 +24,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MvcResult;
@@ -34,10 +36,12 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 class KakaoAppLoginIntegrationTest extends PropertyIntegrationTestBase {
 
   private static final String APP_URI = "sairo-test://auth/kakao";
+
+  @Autowired private SessionTerminator sessionTerminator;
   private static final String FRONT = "http://localhost:3000";
   private static final String VERIFIER = "test-verifier-".repeat(4);
   private static final String CODE_KEY_PATTERN = "sairo:app-login-code:*";
-  private static final Pattern STATE = Pattern.compile("state=([A-Za-z0-9_-]+)");
+  private static final Pattern STATE = Pattern.compile("state=([A-Za-z0-9_.-]+)");
 
   private record Started(Cookie cookie, String state, int status, String location) {}
 
@@ -575,6 +579,55 @@ class KakaoAppLoginIntegrationTest extends PropertyIntegrationTestBase {
     Cookie session = AuthFlowSupport.sessionCookie(callback);
     assertThat(session).isNotNull();
     mockMvc.perform(authedGet("/api/auth/context", session)).andExpect(status().isOk());
+  }
+
+  @Test
+  void 사라진_앱_state의_콜백이_같은_브라우저에서_진행_중인_웹_로그인을_깨지_않는다() throws Exception {
+    TestData.Staff staff = kakaoStaff();
+    Started web = start(get("/api/auth/kakao/start"));
+    MvcResult expiredApp =
+        mockMvc
+            .perform(
+                get("/api/auth/kakao/callback")
+                    .cookie(web.cookie())
+                    .param("code", "6009009")
+                    .param("state", "app.expired-or-consumed"))
+            .andReturn();
+    assertThat(expiredApp.getResponse().getHeader("Location"))
+        .isEqualTo(FRONT + "/login?error=auth_failed");
+
+    MvcResult webCallback = callback(web, staff.user().getKakaoProviderKey());
+
+    assertThat(webCallback.getResponse().getHeader("Location")).startsWith(FRONT);
+    assertThat(webCallback.getResponse().getHeader("Location")).doesNotContain("error=");
+    assertThat(AuthFlowSupport.sessionCookie(webCallback)).isNotNull();
+  }
+
+  @Test
+  void 코드를_받은_뒤_카카오_연결이_해제되면_교환되지_않는다() throws Exception {
+    TestData.Staff staff = kakaoStaff();
+    String code = issuedCode(callback(startApp(), staff.user().getKakaoProviderKey()));
+    jdbcTemplate.update(
+        "UPDATE app_user SET kakao_unlinked_at = now() WHERE id = ?", staff.user().getId());
+
+    MvcResult result = exchange(code, VERIFIER);
+
+    assertThat(result.getResponse().getStatus()).isEqualTo(401);
+    assertThat(AuthFlowSupport.sessionCookie(result)).isNull();
+  }
+
+  @Test
+  void 세션이_한꺼번에_끝나면_미사용_앱_로그인_코드도_교환되지_않는다() throws Exception {
+    TestData.Staff staff = kakaoStaff();
+    String code = issuedCode(callback(startApp(), staff.user().getKakaoProviderKey()));
+    assertThat(codeKeys()).hasSize(1);
+
+    sessionTerminator.terminateAll(staff.user().getId());
+
+    assertThat(codeKeys()).isEmpty();
+    MvcResult result = exchange(code, VERIFIER);
+    assertThat(result.getResponse().getStatus()).isEqualTo(401);
+    assertThat(AuthFlowSupport.sessionCookie(result)).isNull();
   }
 
   @Test

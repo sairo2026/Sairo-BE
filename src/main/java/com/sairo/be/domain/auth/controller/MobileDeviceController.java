@@ -13,6 +13,8 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
@@ -52,8 +54,11 @@ public class MobileDeviceController {
   @PostMapping
   public ResponseEntity<DeviceResponse> register(
       @Valid @RequestBody DeviceRegisterRequest request,
-      @AuthenticationPrincipal StaffPrincipal principal) {
-    Registration registration = deviceService.register(principal, request);
+      @AuthenticationPrincipal StaffPrincipal principal,
+      HttpServletRequest httpRequest) {
+    HttpSession session = httpRequest.getSession(false);
+    Registration registration =
+        deviceService.register(principal, session == null ? null : session.getId(), request);
     return ResponseEntity.status(registration.created() ? HttpStatus.CREATED : HttpStatus.OK)
         .body(registration.device());
   }

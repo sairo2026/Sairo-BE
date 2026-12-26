@@ -24,10 +24,6 @@ public class OAuthStateRepository {
     redisTemplate.opsForValue().set(key(state), sessionId, timeToLive);
   }
 
-  public Optional<String> peek(String state) {
-    return Optional.ofNullable(redisTemplate.opsForValue().get(key(state)));
-  }
-
   public Optional<String> consume(String state) {
     return Optional.ofNullable(redisTemplate.opsForValue().getAndDelete(key(state)));
   }

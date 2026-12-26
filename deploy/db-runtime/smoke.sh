@@ -607,9 +607,11 @@ if [[ "$v128_installed" == 1 ]]; then
     fi
     [[ $(sql sairo_operator_runtime isolated-operator -c "
         WITH row AS (
-            DELETE FROM public.mobile_device WHERE user_id = (SELECT min(id) FROM public.app_user)
-            RETURNING id)
+            DELETE FROM public.mobile_device
+             WHERE user_id = (SELECT user_id FROM public.mobile_device ORDER BY user_id LIMIT 1)
+            RETURNING user_id)
         SELECT count(*) = 1 FROM row") == t ]]
+    [[ $(migrator -c "SELECT count(*) FROM public.mobile_device") == 0 ]]
     echo "SQL_PASS V128 mobile device table and runtime grants"
 fi
 v118_installed=$(migrator -c "

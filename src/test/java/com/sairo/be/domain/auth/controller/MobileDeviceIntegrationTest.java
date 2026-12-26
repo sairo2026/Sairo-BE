@@ -355,6 +355,18 @@ class MobileDeviceIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 이미_끝난_세션의_쿠키로는_기기를_등록하지_않는다() throws Exception {
+    TestData.Staff staff = newStaff(OfficeMembershipRole.AGENT);
+    Cookie stale = cookieOf(staff);
+
+    sessionTerminator.terminateAll(staff.user().getId());
+    MvcResult result = register(stale, body("ANDROID", tokenOf("stale"), 7));
+
+    assertThat(result.getResponse().getStatus()).isEqualTo(401);
+    assertThat(deviceCount()).isZero();
+  }
+
+  @Test
   void 대표가_직원을_접근정지하면_직원의_기기_등록이_지워진다() throws Exception {
     TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
     TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
