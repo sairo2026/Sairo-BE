@@ -32,6 +32,10 @@ public class PrincipalSessions {
     this.sessionRepository = sessionRepository;
   }
 
+  public boolean isActive(String sessionId) {
+    return sessionId != null && sessionRepository.findById(sessionId) != null;
+  }
+
   public static String memberPrincipalName(long userId) {
     return String.valueOf(userId);
   }

@@ -8,6 +8,7 @@ import com.sairo.be.domain.auth.repository.MobileDeviceRepository;
 import com.sairo.be.domain.auth.repository.MobileDeviceRepository.DeviceRow;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.PrincipalSessions;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.HmacSupport;
@@ -30,6 +31,7 @@ public class MobileDeviceService {
   private final TextCipher textCipher;
   private final AdvisoryLock advisoryLock;
   private final RequestRateLimiter rateLimiter;
+  private final PrincipalSessions principalSessions;
   private final MobileProperties properties;
   private final Clock clock;
 
@@ -38,25 +40,31 @@ public class MobileDeviceService {
       TextCipher textCipher,
       AdvisoryLock advisoryLock,
       RequestRateLimiter rateLimiter,
+      PrincipalSessions principalSessions,
       MobileProperties properties,
       Clock clock) {
     this.repository = repository;
     this.textCipher = textCipher;
     this.advisoryLock = advisoryLock;
     this.rateLimiter = rateLimiter;
+    this.principalSessions = principalSessions;
     this.properties = properties;
     this.clock = clock;
   }
 
   @Transactional
-  public Registration register(StaffPrincipal principal, DeviceRegisterRequest request) {
+  public Registration register(
+      StaffPrincipal principal, String sessionId, DeviceRegisterRequest request) {
     rateLimiter.hit(MobileRateLimits.DEVICE_WRITE_USER, "user:" + principal.userId());
     String appVersion =
         blankToNull(InputRules.optionalText("appVersion", request.appVersion(), 30));
     String deviceLabel =
         blankToNull(InputRules.optionalText("deviceLabel", request.deviceLabel(), 60));
     String tokenHash = HmacSupport.sha256Hex(request.token());
-    advisoryLock.lockForTransaction("mobile-device:" + principal.userId());
+    advisoryLock.lockForTransaction(MobileDeviceRepository.lockKey(principal.userId()));
+    if (!principalSessions.isActive(sessionId)) {
+      throw new BusinessException(ErrorCode.UNAUTHENTICATED);
+    }
     if (principal.membershipId() == null
         || principal.officeId() == null
         || !repository.lockApprovedMembership(

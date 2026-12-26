@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.SessionTerminator;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
@@ -23,6 +24,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MvcResult;
@@ -34,6 +36,8 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 class KakaoAppLoginIntegrationTest extends PropertyIntegrationTestBase {
 
   private static final String APP_URI = "sairo-test://auth/kakao";
+
+  @Autowired private SessionTerminator sessionTerminator;
   private static final String FRONT = "http://localhost:3000";
   private static final String VERIFIER = "test-verifier-".repeat(4);
   private static final String CODE_KEY_PATTERN = "sairo:app-login-code:*";
@@ -608,6 +612,20 @@ class KakaoAppLoginIntegrationTest extends PropertyIntegrationTestBase {
 
     MvcResult result = exchange(code, VERIFIER);
 
+    assertThat(result.getResponse().getStatus()).isEqualTo(401);
+    assertThat(AuthFlowSupport.sessionCookie(result)).isNull();
+  }
+
+  @Test
+  void 세션이_한꺼번에_끝나면_미사용_앱_로그인_코드도_교환되지_않는다() throws Exception {
+    TestData.Staff staff = kakaoStaff();
+    String code = issuedCode(callback(startApp(), staff.user().getKakaoProviderKey()));
+    assertThat(codeKeys()).hasSize(1);
+
+    sessionTerminator.terminateAll(staff.user().getId());
+
+    assertThat(codeKeys()).isEmpty();
+    MvcResult result = exchange(code, VERIFIER);
     assertThat(result.getResponse().getStatus()).isEqualTo(401);
     assertThat(AuthFlowSupport.sessionCookie(result)).isNull();
   }

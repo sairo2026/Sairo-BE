@@ -39,11 +39,11 @@ class KakaoUnlinkApplierAppCodeTest {
     AppUser user = AppUser.registerWithKakao("6001001", "홍길동");
     ReflectionTestUtils.setField(user, "id", 5L);
     when(properties.appId()).thenReturn("app-1");
-    when(users.findByKakaoProviderKey("6001001")).thenReturn(Optional.of(user));
+    when(users.findByKakaoProviderKeyForUpdate("6001001")).thenReturn(Optional.of(user));
 
     applier.apply("app-1", "6001001", "UNLINK_FROM_KAKAO_ACCOUNT");
 
-    verify(codes).purgeForUser(5L);
+    verify(codes).purgeAll(5L);
     verify(terminator).terminateAll(5L);
     assertThat(user.hasKakaoLogin()).isFalse();
   }

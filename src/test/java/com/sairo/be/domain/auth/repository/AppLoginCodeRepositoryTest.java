@@ -50,7 +50,7 @@ class AppLoginCodeRepositoryTest {
     when(sets.members(userKey)).thenReturn(keys);
     when(redis.delete(keys)).thenReturn(2L);
 
-    assertThat(repository.purgeForUser(5L)).isEqualTo(2);
+    assertThat(repository.purgeAll(5L)).isEqualTo(2);
 
     verify(redis).delete(keys);
     verify(redis).delete(userKey);
@@ -61,7 +61,7 @@ class AppLoginCodeRepositoryTest {
     String userKey = AppLoginCodeRepository.USER_KEY_PREFIX + "6";
     when(sets.members(userKey)).thenReturn(Set.of());
 
-    assertThat(repository.purgeForUser(6L)).isZero();
+    assertThat(repository.purgeAll(6L)).isZero();
 
     verify(redis, never()).delete(anyCollection());
     verify(redis).delete(userKey);

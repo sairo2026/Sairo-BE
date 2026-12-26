@@ -50,7 +50,7 @@ class AppSessionServiceTest {
   void 검증기가_맞으면_정상_계정으로_교환된다() {
     AppUser user = AppUser.registerWithKakao("6001001", "홍길동");
     when(codes.consume(CODE)).thenReturn(Optional.of(new Grant(5L, CHALLENGE)));
-    when(users.findById(5L)).thenReturn(Optional.of(user));
+    when(users.findForShare(5L)).thenReturn(Optional.of(user));
 
     service.exchange(CODE, VERIFIER, "203.0.113.9");
 
@@ -76,7 +76,7 @@ class AppSessionServiceTest {
     AppUser unlinked = AppUser.registerWithKakao("6001003", "해제");
     unlinked.applyKakaoUnlinkedByProvider(java.time.Instant.now());
     when(codes.consume(CODE)).thenReturn(Optional.of(new Grant(7L, CHALLENGE)));
-    when(users.findById(7L)).thenReturn(Optional.of(unlinked));
+    when(users.findForShare(7L)).thenReturn(Optional.of(unlinked));
 
     assertThatThrownBy(() -> service.exchange(CODE, VERIFIER, "203.0.113.9"))
         .isInstanceOfSatisfying(
@@ -84,6 +84,25 @@ class AppSessionServiceTest {
             e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.APP_LOGIN_CODE_INVALID));
 
     verifyNoInteractions(principalFactory);
+  }
+
+  @Test
+  void 세션_발급_뒤_재확인은_연결이_남은_활성_계정만_통과한다() {
+    AppUser linked = AppUser.registerWithKakao("6001004", "연결");
+    AppUser unlinked = AppUser.registerWithKakao("6001005", "해제");
+    unlinked.applyKakaoUnlinkedByProvider(java.time.Instant.now());
+    when(users.findForShare(8L)).thenReturn(Optional.of(linked));
+    when(users.findForShare(9L)).thenReturn(Optional.of(unlinked));
+    when(users.findForShare(10L)).thenReturn(Optional.empty());
+
+    service.confirmStillLinked(8L);
+
+    for (long id : new long[] {9L, 10L}) {
+      assertThatThrownBy(() -> service.confirmStillLinked(id))
+          .isInstanceOfSatisfying(
+              BusinessException.class,
+              e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.APP_LOGIN_CODE_INVALID));
+    }
   }
 
   @Test
@@ -96,7 +115,7 @@ class AppSessionServiceTest {
             e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.APP_LOGIN_CODE_INVALID));
 
     verify(codes).consume(CODE);
-    verify(users, never()).findById(any());
+    verify(users, never()).findForShare(any());
     verifyNoInteractions(principalFactory);
   }
 
@@ -121,7 +140,7 @@ class AppSessionServiceTest {
     AppUser withdrawn = AppUser.registerWithKakao("6001002", "탈퇴");
     withdrawn.withdraw(java.time.Instant.now());
     when(codes.consume("d".repeat(43))).thenReturn(Optional.of(new Grant(6L, CHALLENGE)));
-    when(users.findById(6L)).thenReturn(Optional.of(withdrawn));
+    when(users.findForShare(6L)).thenReturn(Optional.of(withdrawn));
     assertThatThrownBy(() -> service.exchange("d".repeat(43), VERIFIER, "203.0.113.9"))
         .isInstanceOfSatisfying(
             BusinessException.class,

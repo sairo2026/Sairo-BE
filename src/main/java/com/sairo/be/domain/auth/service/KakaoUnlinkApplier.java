@@ -51,7 +51,7 @@ public class KakaoUnlinkApplier {
       return Optional.empty();
     }
     Optional<AppUser> found =
-        appUserRepository.findByKakaoProviderKey(kakaoUserId).filter(AppUser::isActive);
+        appUserRepository.findByKakaoProviderKeyForUpdate(kakaoUserId).filter(AppUser::isActive);
     if (found.isEmpty()) {
       eventService.recordInbound(null, kakaoUserId, referrerType, KakaoUnlinkStatus.NO_MATCH);
       return Optional.empty();
@@ -59,7 +59,7 @@ public class KakaoUnlinkApplier {
     AppUser user = found.get();
     boolean hasEmailLogin = user.hasEmailLogin();
     user.applyKakaoUnlinkedByProvider(clock.instant());
-    appLoginCodeRepository.purgeForUser(user.getId());
+    appLoginCodeRepository.purgeAll(user.getId());
     if (!hasEmailLogin) {
       sessionTerminator.terminateAll(user.getId());
     }

@@ -1,5 +1,6 @@
 package com.sairo.be.domain.auth.repository;
 
+import com.sairo.be.global.port.AppLoginCodePurge;
 import com.sairo.be.global.support.HmacSupport;
 import java.time.Duration;
 import java.util.Optional;
@@ -12,7 +13,7 @@ import org.springframework.stereotype.Repository;
 @Profile("!migrate")
 @Repository
 @RequiredArgsConstructor
-public class AppLoginCodeRepository {
+public class AppLoginCodeRepository implements AppLoginCodePurge {
 
   public static final String KEY_PREFIX = "sairo:app-login-code:";
   public static final String USER_KEY_PREFIX = "sairo:app-login-user:";
@@ -29,7 +30,8 @@ public class AppLoginCodeRepository {
     redisTemplate.expire(userKey, timeToLive);
   }
 
-  public int purgeForUser(Long userId) {
+  @Override
+  public int purgeAll(Long userId) {
     String userKey = USER_KEY_PREFIX + userId;
     Set<String> codeKeys = redisTemplate.opsForSet().members(userKey);
     int removed = 0;
