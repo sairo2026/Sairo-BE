@@ -369,6 +369,24 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 취소되거나_거절된_지원_요청의_묶음은_사무소_진행_중_실행_수에_세어진다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long cancelled = insertExecutedBatch(owner, "support-cancelled");
+    long rejected = insertExecutedBatch(owner, "support-rejected");
+    forceStatus(cancelled, "EXECUTING");
+    forceStatus(rejected, "EXECUTING");
+    insertSupportRequest(owner.office().getId(), cancelled, "CANCELLED");
+    insertSupportRequest(owner.office().getId(), rejected, "REJECTED");
+    long waiting = readyCustomerBatch(cookie, "C-1,홍길동,,,");
+
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/import-batches/" + waiting + "/execute", "", cookie)),
+        ErrorCode.RATE_LIMITED);
+    assertThat(batchStatus(waiting)).isEqualTo("MAPPING");
+  }
+
+  @Test
   void 다른_사무소의_진행_중_실행은_이_사무소의_슬롯을_차지하지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
