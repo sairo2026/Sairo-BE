@@ -348,6 +348,7 @@ public class BillingChargeService {
         invoiceRepository
             .findById(invoiceId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    advisoryLock.lockSharedForTransaction(LiveBillingOpenings.LOCK_PREFIX + invoice.getOfficeId());
     if (mode == ScheduledMode.NONE) {
       liveChargingGuard.requireOfficeAllowed(invoice.getOfficeId());
     } else {

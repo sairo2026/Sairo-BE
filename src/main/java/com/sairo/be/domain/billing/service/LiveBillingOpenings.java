@@ -9,6 +9,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class LiveBillingOpenings {
 
+  public static final String LOCK_PREFIX = "billing:live-office-opening:";
+
   private final JdbcClient jdbcClient;
 
   public LiveBillingOpenings(JdbcClient jdbcClient) {

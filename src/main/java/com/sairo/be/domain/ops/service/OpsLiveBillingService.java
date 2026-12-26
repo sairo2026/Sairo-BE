@@ -2,6 +2,7 @@ package com.sairo.be.domain.ops.service;
 
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
+import com.sairo.be.domain.billing.service.LiveBillingOpenings;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.ops.dto.request.OpsLiveBillingRequests.LiveBillingCloseRequest;
 import com.sairo.be.domain.ops.dto.request.OpsLiveBillingRequests.LiveBillingOpenRequest;
@@ -34,7 +35,7 @@ public class OpsLiveBillingService {
 
   private static final String OPEN = "OPEN";
   private static final String CLOSE = "CLOSE";
-  private static final String LOCK_PREFIX = "billing:live-office-opening:";
+  private static final String LOCK_PREFIX = LiveBillingOpenings.LOCK_PREFIX;
 
   private final JdbcClient jdbcClient;
   private final LiveChargingGuard guard;
