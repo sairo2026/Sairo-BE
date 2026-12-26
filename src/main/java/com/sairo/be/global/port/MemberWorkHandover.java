@@ -22,4 +22,14 @@ public interface MemberWorkHandover {
 
   /** 진행 중 업무의 담당자를 바꾸고 바꾼 건수를 돌려준다. 호출한 쪽의 트랜잭션 안에서 부른다. */
   int handOver(Long officeId, Long fromMembershipId, Long toMembershipId, Instant now);
+
+  /** 대표가 받을 구성원을 지정해 넘긴다. 구현하지 않은 종류는 아무것도 넘기지 않는다. */
+  default int handOverDesignated(
+      Long officeId,
+      Long fromMembershipId,
+      Long toMembershipId,
+      Long actorMembershipId,
+      Instant now) {
+    return 0;
+  }
 }

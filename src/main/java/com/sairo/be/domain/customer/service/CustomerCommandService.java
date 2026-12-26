@@ -24,6 +24,7 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PhoneNumbers;
 import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -78,6 +79,7 @@ public class CustomerCommandService {
   private final IdempotentRequests idempotentRequests;
   private final OfficeConsentRestriction consentRestriction;
   private final OfficeMembershipLock officeLock;
+  private final WorkAssignmentEvents assignmentEvents;
   private final Clock clock;
 
   public CustomerCommandService(
@@ -90,6 +92,7 @@ public class CustomerCommandService {
       IdempotentRequests idempotentRequests,
       OfficeConsentRestriction consentRestriction,
       OfficeMembershipLock officeLock,
+      WorkAssignmentEvents assignmentEvents,
       Clock clock) {
     this.customerRepository = customerRepository;
     this.readRepository = readRepository;
@@ -100,6 +103,7 @@ public class CustomerCommandService {
     this.idempotentRequests = idempotentRequests;
     this.consentRestriction = consentRestriction;
     this.officeLock = officeLock;
+    this.assignmentEvents = assignmentEvents;
     this.clock = clock;
   }
 
@@ -216,6 +220,15 @@ public class CustomerCommandService {
     }
     if (managerId != null && !managerId.equals(customer.getManagingMembershipId())) {
       guard.validateManager(principal.officeId(), managerId, "managingMembershipId");
+      assignmentEvents.recordAssignment(
+          principal.officeId(),
+          "CUSTOMER",
+          customerId,
+          "ASSIGN",
+          customer.getManagingMembershipId(),
+          managerId,
+          principal.membershipId(),
+          clock.instant());
       customer.changeManager(managerId);
       if (!managerId.equals(principal.membershipId())) {
         notificationPublisher.publishToMembership(

@@ -1,0 +1,108 @@
+package com.sairo.be.global.support;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.Optional;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+
+@Profile("!migrate")
+@Component
+public class WorkAssignmentEvents {
+
+  public static final String ASSIGNMENT_ACTIONS = "('ASSIGN','HANDOVER','RECALL','CLAIM')";
+
+  public record Attribution(
+      String action,
+      Long fromMembershipId,
+      Long toMembershipId,
+      Long originMembershipId,
+      Long actorMembershipId,
+      Instant createdAt) {}
+
+  private final JdbcClient jdbcClient;
+
+  public WorkAssignmentEvents(JdbcClient jdbcClient) {
+    this.jdbcClient = jdbcClient;
+  }
+
+  public Optional<Attribution> current(String targetType, long targetId, Long assignee) {
+    if (assignee == null) {
+      return Optional.empty();
+    }
+    return jdbcClient
+        .sql(
+            "SELECT action, from_membership_id, to_membership_id, origin_membership_id,"
+                + " actor_membership_id, created_at FROM work_assignment_event WHERE target_type ="
+                + " :type AND target_id = :id AND action IN "
+                + ASSIGNMENT_ACTIONS
+                + " ORDER BY id DESC LIMIT 1")
+        .param("type", targetType)
+        .param("id", targetId)
+        .query(
+            (rs, rowNum) ->
+                new Attribution(
+                    rs.getString("action"),
+                    rs.getObject("from_membership_id", Long.class),
+                    rs.getObject("to_membership_id", Long.class),
+                    rs.getObject("origin_membership_id", Long.class),
+                    rs.getObject("actor_membership_id", Long.class),
+                    rs.getTimestamp("created_at").toInstant()))
+        .optional()
+        .filter(found -> assignee.equals(found.toMembershipId()));
+  }
+
+  public void recordAssignment(
+      Long officeId,
+      String targetType,
+      long targetId,
+      String action,
+      Long from,
+      Long to,
+      Long actor,
+      Instant now) {
+    Long origin =
+        current(targetType, targetId, from).map(Attribution::originMembershipId).orElse(from);
+    insert(officeId, targetType, targetId, action, from, to, origin, actor, now);
+  }
+
+  public void recordShare(
+      Long officeId,
+      String targetType,
+      long targetId,
+      String action,
+      Long member,
+      Long actor,
+      Instant now) {
+    insert(officeId, targetType, targetId, action, null, member, null, actor, now);
+  }
+
+  private void insert(
+      Long officeId,
+      String targetType,
+      long targetId,
+      String action,
+      Long from,
+      Long to,
+      Long origin,
+      Long actor,
+      Instant now) {
+    jdbcClient
+        .sql(
+            "INSERT INTO work_assignment_event (office_id, target_type, target_id, action,"
+                + " from_membership_id, to_membership_id, origin_membership_id,"
+                + " actor_membership_id, created_at) VALUES (:office, :type, :id, :action, :from,"
+                + " :to, :origin, :actor, :now)")
+        .param("office", officeId)
+        .param("type", targetType)
+        .param("id", targetId)
+        .param("action", action)
+        .param("from", from)
+        .param("to", to)
+        .param("origin", origin)
+        .param("actor", actor)
+        .param("now", Timestamp.from(now))
+        .update();
+  }
+}

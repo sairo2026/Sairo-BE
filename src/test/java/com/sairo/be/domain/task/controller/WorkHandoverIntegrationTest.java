@@ -1,0 +1,520 @@
+package com.sairo.be.domain.task.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.ErrorResponseAssertions;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.PropertyIntegrationTestBase;
+import com.sairo.be.support.fixture.TestData;
+import jakarta.servlet.http.Cookie;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.web.servlet.ResultActions;
+import tools.jackson.databind.JsonNode;
+
+@IntegrationTest
+class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
+
+  private static final String HANDOVER = "/api/offices/current/memberships/%d/work-handover";
+
+  private long insertTask(long officeId, long assignee, String status, String source) {
+    return jdbcTemplate.queryForObject(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, status,"
+            + " source_type, completed_at) VALUES (?, '전화', ?, current_date, ?, ?, CASE WHEN ? ="
+            + " 'DONE' THEN now() ELSE NULL END) RETURNING id",
+        Long.class,
+        officeId,
+        assignee,
+        status,
+        source,
+        status);
+  }
+
+  private long managerOf(String table, String column, long id) {
+    return jdbcTemplate.queryForObject(
+        "SELECT " + column + " FROM " + table + " WHERE id = ?", Long.class, id);
+  }
+
+  private long version(String table, long id) {
+    return jdbcTemplate.queryForObject(
+        "SELECT version FROM " + table + " WHERE id = ?", Long.class, id);
+  }
+
+  private ResultActions post(String url, String body, Cookie cookie, String key) throws Exception {
+    var builder = jsonPostAs(url, body, cookie);
+    if (key != null) {
+      builder.header("Idempotency-Key", key);
+    }
+    return mockMvc.perform(builder);
+  }
+
+  private String reassignBody(long to, String type, long id, long version) {
+    return "{\"toMembershipId\":"
+        + to
+        + ",\"items\":[{\"targetType\":\""
+        + type
+        + "\",\"targetId\":"
+        + id
+        + ",\"version\":"
+        + version
+        + "}]}";
+  }
+
+  private JsonNode lookup(Cookie cookie, String type, long... ids) throws Exception {
+    StringBuilder joined = new StringBuilder();
+    for (long id : ids) {
+      joined.append(joined.length() == 0 ? "" : ",").append(id);
+    }
+    return AuthFlowSupport.json(
+        mockMvc
+            .perform(authedGet("/api/work/lookup?targetType=" + type + "&ids=" + joined, cookie))
+            .andExpect(status().isOk())
+            .andReturn());
+  }
+
+  @Test
+  void 대표가_지정한_구성원에게_진행중_고객_매물_업무를_넘기고_원래_소유자가_보인다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff from = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff to = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long officeId = owner.office().getId();
+    long customer = insertCustomer(officeId, from.membership().getId(), "김고객");
+    long property = createProperty(cookieOf(from), "역삼동 매물", categoryIdOf("APARTMENT"));
+    long task = insertTask(officeId, from.membership().getId(), "TODO", "MANUAL");
+    long doneTask = insertTask(officeId, from.membership().getId(), "DONE", "MANUAL");
+    long autoTask = insertTask(officeId, from.membership().getId(), "TODO", "VISIT");
+
+    ResultActions result =
+        post(
+            HANDOVER.formatted(from.membership().getId()),
+            "{\"toMembershipId\":" + to.membership().getId() + "}",
+            cookieOf(owner),
+            "handover-1");
+
+    result
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.handedOver.CUSTOMER").value(1))
+        .andExpect(jsonPath("$.handedOver.PROPERTY").value(1))
+        .andExpect(jsonPath("$.handedOver.TASK").value(1));
+    assertThat(managerOf("customer", "managing_membership_id", customer))
+        .isEqualTo(to.membership().getId());
+    assertThat(managerOf("property", "managing_membership_id", property))
+        .isEqualTo(to.membership().getId());
+    assertThat(managerOf("task", "assignee_membership_id", task))
+        .isEqualTo(to.membership().getId());
+    assertThat(managerOf("task", "assignee_membership_id", doneTask))
+        .isEqualTo(from.membership().getId());
+    assertThat(managerOf("task", "assignee_membership_id", autoTask))
+        .isEqualTo(from.membership().getId());
+
+    JsonNode item = lookup(cookieOf(owner), "CUSTOMER", customer).get("items").get(0);
+    assertThat(item.get("assigneeMembershipId").longValue()).isEqualTo(to.membership().getId());
+    assertThat(item.get("originMembershipId").longValue()).isEqualTo(from.membership().getId());
+    assertThat(item.get("assignedByMembershipId").longValue())
+        .isEqualTo(owner.membership().getId());
+    assertThat(item.get("action").asString()).isEqualTo("HANDOVER");
+  }
+
+  @Test
+  void 같은_Idempotency_Key로_다시_보내면_다시_넘기지_않고_첫_응답을_돌려준다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff from = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff to = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long officeId = owner.office().getId();
+    insertCustomer(officeId, from.membership().getId(), "김고객");
+    String url = HANDOVER.formatted(from.membership().getId());
+    String body = "{\"toMembershipId\":" + to.membership().getId() + "}";
+
+    post(url, body, cookieOf(owner), "handover-replay").andExpect(status().isOk());
+    long eventsAfterFirst =
+        jdbcTemplate.queryForObject("SELECT count(*) FROM work_assignment_event", Long.class);
+    long late = insertCustomer(officeId, from.membership().getId(), "나중고객");
+    post(url, body, cookieOf(owner), "handover-replay")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.handedOver.CUSTOMER").value(1));
+
+    assertThat(managerOf("customer", "managing_membership_id", late))
+        .isEqualTo(from.membership().getId());
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT count(*) FROM work_assignment_event", Long.class))
+        .isEqualTo(eventsAfterFirst);
+  }
+
+  @Test
+  void 대표가_아니거나_중개보조원에게나_다른_사무소_구성원에게는_넘길_수_없다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff from = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff to = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    TestData.Staff stranger = newStaff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    long customer = insertCustomer(officeId, from.membership().getId(), "김고객");
+    String url = HANDOVER.formatted(from.membership().getId());
+    String toBody = "{\"toMembershipId\":" + to.membership().getId() + "}";
+
+    ErrorResponseAssertions.assertError(
+        post(url, toBody, cookieOf(from), "agent-try"), ErrorCode.FORBIDDEN);
+    ErrorResponseAssertions.assertFieldError(
+        post(
+            url,
+            "{\"toMembershipId\":" + deputy.membership().getId() + "}",
+            cookieOf(owner),
+            "to-deputy"),
+        "toMembershipId",
+        "NOT_ALLOWED");
+    ErrorResponseAssertions.assertError(
+        post(
+            url,
+            "{\"toMembershipId\":" + stranger.membership().getId() + "}",
+            cookieOf(owner),
+            "to-stranger"),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    ErrorResponseAssertions.assertError(
+        post(HANDOVER.formatted(from.membership().getId()), toBody, cookieOf(stranger), "idor"),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertThat(managerOf("customer", "managing_membership_id", customer))
+        .isEqualTo(from.membership().getId());
+  }
+
+  @Test
+  void 정지된_구성원에게는_넘길_수_없다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff from = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff to = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    jdbcTemplate.update(
+        "UPDATE office_membership SET status = 'SUSPENDED' WHERE id = ?", to.membership().getId());
+
+    ErrorResponseAssertions.assertFieldError(
+        post(
+            HANDOVER.formatted(from.membership().getId()),
+            "{\"toMembershipId\":" + to.membership().getId() + "}",
+            cookieOf(owner),
+            "to-suspended"),
+        "toMembershipId",
+        "NOT_ALLOWED");
+  }
+
+  @Test
+  void 대표는_구성원별_진행중_업무_현황을_본다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long officeId = owner.office().getId();
+    long agentId = agent.membership().getId();
+    insertCustomer(officeId, agentId, "고객1");
+    insertCustomer(officeId, agentId, "고객2");
+    long archived = insertCustomer(officeId, agentId, "보관고객");
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archived);
+    insertTask(officeId, agentId, "TODO", "MANUAL");
+    insertTask(officeId, agentId, "DONE", "MANUAL");
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, status) VALUES (?,"
+            + " '지난일', ?, current_date - 3, 'TODO')",
+        officeId,
+        agentId);
+
+    JsonNode body =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/offices/current/work-status", cookieOf(owner)))
+                .andExpect(status().isOk())
+                .andReturn());
+
+    JsonNode row = null;
+    for (JsonNode member : body.get("members")) {
+      if (member.get("membershipId").longValue() == agentId) {
+        row = member;
+      }
+    }
+    assertThat(row).isNotNull();
+    assertThat(row.get("customers").intValue()).isEqualTo(2);
+    assertThat(row.get("tasksTodo").intValue()).isEqualTo(2);
+    assertThat(row.get("tasksOverdue").intValue()).isEqualTo(1);
+    ErrorResponseAssertions.assertError(
+        mockMvc.perform(authedGet("/api/offices/current/work-status", cookieOf(agent))),
+        ErrorCode.FORBIDDEN);
+  }
+
+  @Test
+  void 일괄_재배정은_버전이_맞아야_하고_회수하면_이전_담당자에게_돌아간다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff a = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff b = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long officeId = owner.office().getId();
+    long customer = insertCustomer(officeId, a.membership().getId(), "김고객");
+    long task = insertTask(officeId, a.membership().getId(), "TODO", "MANUAL");
+    long customerVersion = version("customer", customer);
+
+    ErrorResponseAssertions.assertError(
+        post(
+            "/api/work/reassign",
+            reassignBody(b.membership().getId(), "CUSTOMER", customer, customerVersion + 5),
+            cookieOf(owner),
+            "stale"),
+        ErrorCode.VERSION_CONFLICT);
+    assertThat(managerOf("customer", "managing_membership_id", customer))
+        .isEqualTo(a.membership().getId());
+
+    String both =
+        "{\"toMembershipId\":"
+            + b.membership().getId()
+            + ",\"items\":[{\"targetType\":\"CUSTOMER\",\"targetId\":"
+            + customer
+            + ",\"version\":"
+            + customerVersion
+            + "},{\"targetType\":\"TASK\",\"targetId\":"
+            + task
+            + ",\"version\":"
+            + version("task", task)
+            + "}]}";
+    post("/api/work/reassign", both, cookieOf(owner), "reassign-1")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.changed").value(2));
+    assertThat(managerOf("customer", "managing_membership_id", customer))
+        .isEqualTo(b.membership().getId());
+    post("/api/work/reassign", both, cookieOf(owner), "reassign-1")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.changed").value(2));
+    assertThat(version("customer", customer)).isEqualTo(customerVersion + 1);
+
+    JsonNode item = lookup(cookieOf(owner), "CUSTOMER", customer).get("items").get(0);
+    assertThat(item.get("assignedByMembershipId").longValue())
+        .isEqualTo(owner.membership().getId());
+    String recall =
+        "{\"items\":[{\"targetType\":\"CUSTOMER\",\"targetId\":"
+            + customer
+            + ",\"version\":"
+            + version("customer", customer)
+            + "}]}";
+    post("/api/work/recall", recall, cookieOf(b), "recall-by-recipient")
+        .andExpect(status().isForbidden());
+    post("/api/work/recall", recall, cookieOf(owner), "recall-1")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].assigneeMembershipId").value(a.membership().getId()));
+    assertThat(managerOf("customer", "managing_membership_id", customer))
+        .isEqualTo(a.membership().getId());
+  }
+
+  @Test
+  void 중개보조원에게는_고객을_배정할_수_없고_다른_사무소_대상은_찾을_수_없다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    TestData.Staff stranger = newStaff(OfficeMembershipRole.OWNER);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "김고객");
+
+    ErrorResponseAssertions.assertFieldError(
+        post(
+            "/api/work/reassign",
+            reassignBody(
+                deputy.membership().getId(), "CUSTOMER", customer, version("customer", customer)),
+            cookieOf(owner),
+            "to-deputy"),
+        "toMembershipId",
+        "NOT_ALLOWED");
+    ErrorResponseAssertions.assertError(
+        post(
+            "/api/work/reassign",
+            reassignBody(
+                stranger.membership().getId(), "CUSTOMER", customer, version("customer", customer)),
+            cookieOf(stranger),
+            "idor"),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    ErrorResponseAssertions.assertError(
+        post(
+            "/api/work/reassign",
+            reassignBody(owner.membership().getId(), "CUSTOMER", customer, 0),
+            cookieOf(deputy),
+            "deputy-caller"),
+        ErrorCode.FORBIDDEN);
+  }
+
+  @Test
+  void 자동_생성_업무와_보관_고객은_재배정할_수_없다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff b = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long officeId = owner.office().getId();
+    long auto = insertTask(officeId, owner.membership().getId(), "TODO", "VISIT");
+    long archived = insertCustomer(officeId, owner.membership().getId(), "보관");
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archived);
+
+    ErrorResponseAssertions.assertError(
+        post(
+            "/api/work/reassign",
+            reassignBody(b.membership().getId(), "TASK", auto, version("task", auto)),
+            cookieOf(owner),
+            "auto"),
+        ErrorCode.AUTO_TASK_IMMUTABLE);
+    ErrorResponseAssertions.assertError(
+        post(
+            "/api/work/reassign",
+            reassignBody(
+                b.membership().getId(), "CUSTOMER", archived, version("customer", archived)),
+            cookieOf(owner),
+            "archived"),
+        ErrorCode.CUSTOMER_ARCHIVED);
+  }
+
+  @Test
+  void 공유_업무는_참여자가_맡고_이미_맡았으면_다시_맡을_수_없다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff a = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff outsider = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    String body =
+        "{\"title\":\"계약서 준비\",\"participantMembershipIds\":[" + a.membership().getId() + "]}";
+
+    JsonNode created =
+        AuthFlowSupport.json(
+            post("/api/tasks/shared", body, cookieOf(owner), "shared-1")
+                .andExpect(status().isCreated())
+                .andReturn());
+    long taskId = created.get("task").get("taskId").longValue();
+    assertThat(created.get("participantMembershipIds")).hasSize(2);
+    long createdTasks = jdbcTemplate.queryForObject("SELECT count(*) FROM task", Long.class);
+    post("/api/tasks/shared", body, cookieOf(owner), "shared-1").andExpect(status().isCreated());
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM task", Long.class))
+        .isEqualTo(createdTasks);
+
+    long version = version("task", taskId);
+    ErrorResponseAssertions.assertError(
+        mockMvc.perform(claim(taskId, version, cookieOf(outsider), "claim-out")),
+        ErrorCode.FORBIDDEN);
+    mockMvc
+        .perform(claim(taskId, version, cookieOf(a), "claim-a"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].assigneeMembershipId").value(a.membership().getId()));
+    ErrorResponseAssertions.assertError(
+        mockMvc.perform(claim(taskId, version + 1, cookieOf(owner), "claim-again")),
+        ErrorCode.INVALID_TRANSITION);
+    ErrorResponseAssertions.assertError(
+        mockMvc.perform(claim(taskId, version, cookieOf(owner), "claim-stale")),
+        ErrorCode.VERSION_CONFLICT);
+
+    JsonNode list =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/tasks?view=SHARED", cookieOf(owner)))
+                .andExpect(status().isOk())
+                .andReturn());
+    assertThat(list.get("items")).hasSize(1);
+    assertThat(list.get("items").get(0).get("scope").asString()).isEqualTo("SHARED");
+    assertThat(list.get("items").get(0).get("claimed").booleanValue()).isTrue();
+  }
+
+  private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder claim(
+      long taskId, long version, Cookie cookie, String key) {
+    return withSession(
+        org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                "/api/tasks/" + taskId + "/claim")
+            .header("If-Match", String.valueOf(version))
+            .header("Idempotency-Key", key),
+        cookie);
+  }
+
+  @Test
+  void 공동_담당은_승인된_대표와_중개사만_지정하고_고객_목록을_거른다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff a = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    long officeId = owner.office().getId();
+    long customer = insertCustomer(officeId, owner.membership().getId(), "공동고객");
+    insertCustomer(officeId, owner.membership().getId(), "혼자고객");
+    String url = "/api/work/shares/CUSTOMER/" + customer;
+
+    ErrorResponseAssertions.assertFieldError(
+        mockMvc.perform(
+            jsonPutAs(
+                url,
+                "{\"membershipIds\":[" + deputy.membership().getId() + "]}",
+                cookieOf(owner),
+                null)),
+        "membershipIds",
+        "NOT_ALLOWED");
+    mockMvc
+        .perform(
+            jsonPutAs(
+                url, "{\"membershipIds\":[" + a.membership().getId() + "]}", cookieOf(owner), null))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.addedMembershipIds[0]").value(a.membership().getId()));
+
+    JsonNode shared =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    authedGet(
+                        "/api/work/customers?sharedWithMembershipId=" + a.membership().getId(),
+                        cookieOf(owner)))
+                .andExpect(status().isOk())
+                .andReturn());
+    assertThat(shared.get("items")).hasSize(1);
+    assertThat(shared.get("items").get(0).get("name").asString()).isEqualTo("공동고객");
+    JsonNode managed =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    authedGet(
+                        "/api/work/customers?managingMembershipId=" + owner.membership().getId(),
+                        cookieOf(a)))
+                .andReturn());
+    assertThat(managed.get("items")).hasSize(2);
+    assertThat(
+            lookup(cookieOf(owner), "CUSTOMER", customer)
+                .get("items")
+                .get(0)
+                .get("shared")
+                .booleanValue())
+        .isTrue();
+
+    mockMvc
+        .perform(jsonPutAs(url, "{\"membershipIds\":[]}", cookieOf(owner), null))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.removedMembershipIds[0]").value(a.membership().getId()));
+    TestData.Staff stranger = newStaff(OfficeMembershipRole.OWNER);
+    ErrorResponseAssertions.assertError(
+        mockMvc.perform(jsonPutAs(url, "{\"membershipIds\":[]}", cookieOf(stranger), null)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+  }
+
+  @Test
+  void 업무_목록은_개인_배정_공유로_구분되고_기존_응답_필드는_그대로다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff a = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long officeId = owner.office().getId();
+    long mine = insertTask(officeId, a.membership().getId(), "TODO", "MANUAL");
+    long given = insertTask(officeId, owner.membership().getId(), "TODO", "MANUAL");
+    post(
+            "/api/work/reassign",
+            reassignBody(a.membership().getId(), "TASK", given, version("task", given)),
+            cookieOf(owner),
+            "assign-task")
+        .andExpect(status().isOk());
+
+    List<Long> assigned = idsOf("/api/tasks?view=ASSIGNED", cookieOf(a));
+    List<Long> personal = idsOf("/api/tasks?view=PERSONAL", cookieOf(a));
+
+    assertThat(assigned).containsExactly(given);
+    assertThat(personal).containsExactly(mine);
+    mockMvc
+        .perform(authedGet("/api/tasks?view=BAD", cookieOf(a)))
+        .andExpect(status().isBadRequest());
+    JsonNode all =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/tasks", cookieOf(a)))
+                .andExpect(status().isOk())
+                .andReturn());
+    assertThat(all.get("items").get(0).has("taskId")).isTrue();
+  }
+
+  private List<Long> idsOf(String url, Cookie cookie) throws Exception {
+    JsonNode body =
+        AuthFlowSupport.json(
+            mockMvc.perform(authedGet(url, cookie)).andExpect(status().isOk()).andReturn());
+    List<Long> ids = new java.util.ArrayList<>();
+    body.get("items").forEach(item -> ids.add(item.get("taskId").longValue()));
+    return ids;
+  }
+}

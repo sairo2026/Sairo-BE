@@ -1,6 +1,7 @@
 package com.sairo.be.domain.home.repository;
 
 import com.sairo.be.global.port.MemberWorkHandover;
+import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.sql.Timestamp;
 import java.time.Instant;
 import org.springframework.context.annotation.Profile;
@@ -46,6 +47,34 @@ public class JdbcTaskWorkHandover implements MemberWorkHandover {
         .param("now", Timestamp.from(now))
         .param("office", officeId)
         .param("from", fromMembershipId)
+        .update();
+  }
+
+  @Override
+  public int handOverDesignated(
+      Long officeId,
+      Long fromMembershipId,
+      Long toMembershipId,
+      Long actorMembershipId,
+      Instant now) {
+    return jdbcClient
+        .sql(
+            "WITH moved AS (UPDATE task SET assignee_membership_id = :to, updated_at = :now, version = version + 1"
+                + " WHERE office_id = :office AND assignee_membership_id = :from AND status = 'TODO' AND source_type = 'MANUAL'"
+                + " RETURNING id) INSERT INTO work_assignment_event (office_id, target_type,"
+                + " target_id, action, from_membership_id, to_membership_id, origin_membership_id,"
+                + " actor_membership_id, created_at) SELECT :office, 'TASK', moved.id, 'HANDOVER',"
+                + " :from, :to, COALESCE((SELECT prev.origin_membership_id FROM (SELECT"
+                + " e.origin_membership_id, e.to_membership_id FROM work_assignment_event e WHERE"
+                + " e.target_type = 'TASK' AND e.target_id = moved.id AND e.action IN "
+                + WorkAssignmentEvents.ASSIGNMENT_ACTIONS
+                + " ORDER BY e.id DESC LIMIT 1) prev WHERE prev.to_membership_id = :from), :from),"
+                + " :actor, :now FROM moved")
+        .param("to", toMembershipId)
+        .param("from", fromMembershipId)
+        .param("actor", actorMembershipId)
+        .param("now", Timestamp.from(now))
+        .param("office", officeId)
         .update();
   }
 }

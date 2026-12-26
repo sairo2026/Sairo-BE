@@ -9,6 +9,7 @@ import com.sairo.be.domain.home.entity.TaskSourceType;
 import com.sairo.be.domain.home.entity.TaskStatus;
 import com.sairo.be.domain.home.repository.TaskRepository;
 import com.sairo.be.domain.home.repository.TaskRepository.ListFilter;
+import com.sairo.be.domain.home.repository.TaskRepository.TaskAttribution;
 import com.sairo.be.domain.home.repository.TaskRepository.TaskListRow;
 import com.sairo.be.domain.home.repository.TaskRepository.TaskRow;
 import com.sairo.be.domain.home.repository.TaskRepository.TaskValues;
@@ -21,11 +22,13 @@ import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.InputRules;
+import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.StatusFilter;
 import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -33,7 +36,9 @@ import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
@@ -75,6 +80,8 @@ public class TaskService {
   private final AssistantAssignments assistantAssignments;
   private final NotificationPublisher notificationPublisher;
   private final OfficeMembershipLock officeLock;
+  private final WorkAssignmentEvents assignmentEvents;
+  private final MemberDisplayNames displayNames;
   private final Clock clock;
 
   public TaskService(
@@ -82,11 +89,15 @@ public class TaskService {
       AssistantAssignments assistantAssignments,
       NotificationPublisher notificationPublisher,
       OfficeMembershipLock officeLock,
+      WorkAssignmentEvents assignmentEvents,
+      MemberDisplayNames displayNames,
       Clock clock) {
     this.repository = repository;
     this.assistantAssignments = assistantAssignments;
     this.notificationPublisher = notificationPublisher;
     this.officeLock = officeLock;
+    this.assignmentEvents = assignmentEvents;
+    this.displayNames = displayNames;
     this.clock = clock;
   }
 
@@ -104,6 +115,30 @@ public class TaskService {
       Long relatedCustomerId,
       Long relatedPropertyId,
       PageQuery page) {
+    return list(
+        principal,
+        status,
+        assigneeMembershipId,
+        sourceType,
+        relatedCustomerId,
+        relatedPropertyId,
+        null,
+        null,
+        page);
+  }
+
+  @Transactional(readOnly = true)
+  public PageResponse<TaskListItem> list(
+      StaffPrincipal principal,
+      String status,
+      Long assigneeMembershipId,
+      String sourceType,
+      Long relatedCustomerId,
+      Long relatedPropertyId,
+      String view,
+      Long participantMembershipId,
+      PageQuery page) {
+    String viewName = parseView(view);
     Set<TaskStatus> statuses =
         StatusFilter.parse(status, TaskStatus.class, EnumSet.allOf(TaskStatus.class));
     Set<String> sourceTypes =
@@ -131,12 +166,25 @@ public class TaskService {
             deputy ? principal.membershipId() : null,
             sourceTypes,
             relatedCustomerId,
-            relatedPropertyId);
+            relatedPropertyId,
+            viewName,
+            participantMembershipId);
     long total = repository.count(filter);
+    List<TaskListRow> rows = repository.list(filter, page.size(), (long) page.page() * page.size());
+    Map<Long, TaskAttribution> attributions =
+        repository.attributions(
+            principal.officeId(), rows.stream().map(row -> row.task().id()).toList());
+    Set<Long> memberIds = new HashSet<>();
+    attributions
+        .values()
+        .forEach(
+            found -> {
+              memberIds.add(found.actorMembershipId());
+              memberIds.add(found.originMembershipId());
+            });
+    Map<Long, String> names = displayNames.names(principal.officeId(), memberIds);
     List<TaskListItem> items =
-        repository.list(filter, page.size(), (long) page.page() * page.size()).stream()
-            .map(TaskService::listItem)
-            .toList();
+        rows.stream().map(row -> listItem(row, attributions.get(row.task().id()), names)).toList();
     return PageResponse.of(items, page.page(), page.size(), total);
   }
 
@@ -172,6 +220,17 @@ public class TaskService {
             TaskSourceType.MANUAL.name(),
             null,
             now);
+    if (!assignee.equals(principal.membershipId())) {
+      assignmentEvents.recordAssignment(
+          principal.officeId(),
+          "TASK",
+          id,
+          "ASSIGN",
+          principal.membershipId(),
+          assignee,
+          principal.membershipId(),
+          now);
+    }
     notifyAssignee(principal, assignee, ASSIGNED_MESSAGE);
     return response(repository.find(principal.officeId(), id).orElseThrow());
   }
@@ -239,6 +298,15 @@ public class TaskService {
             title, assignee, dueDate, dueTime, customer, property, memo, next.name(), completedAt),
         now);
     if (!assignee.equals(task.assigneeMembershipId())) {
+      assignmentEvents.recordAssignment(
+          principal.officeId(),
+          "TASK",
+          taskId,
+          "ASSIGN",
+          task.assigneeMembershipId(),
+          assignee,
+          principal.membershipId(),
+          now);
       notifyAssignee(principal, assignee, REASSIGNED_MESSAGE);
     }
     return response(repository.find(principal.officeId(), taskId).orElseThrow());
@@ -368,8 +436,32 @@ public class TaskService {
         row.version());
   }
 
-  private static TaskListItem listItem(TaskListRow listRow) {
+  private static String parseView(String view) {
+    if (view == null || view.isBlank()) {
+      return null;
+    }
+    String value = view.strip().toUpperCase(java.util.Locale.ROOT);
+    if (!Set.of("PERSONAL", "ASSIGNED", "SHARED").contains(value)) {
+      throw CustomerInput.invalid(
+          "view", FieldErrorCode.NOT_ALLOWED, "PERSONAL, ASSIGNED, SHARED 중 하나여야 합니다.");
+    }
+    return value;
+  }
+
+  private static TaskListItem listItem(
+      TaskListRow listRow, TaskAttribution attribution, Map<Long, String> names) {
     TaskRow row = listRow.task();
+    boolean shared = attribution != null && attribution.shared();
+    boolean assignedByOther =
+        attribution != null
+            && attribution.actorMembershipId() != null
+            && !attribution.actorMembershipId().equals(row.assigneeMembershipId());
+    Long origin =
+        attribution == null
+                || attribution.originMembershipId() == null
+                || attribution.originMembershipId().equals(row.assigneeMembershipId())
+            ? null
+            : attribution.originMembershipId();
     return new TaskListItem(
         row.id(),
         row.title(),
@@ -389,6 +481,18 @@ public class TaskService {
         row.officeId(),
         TimeRules.toDisplayOffset(row.createdAt()),
         TimeRules.toDisplayOffset(row.updatedAt()),
-        row.version());
+        row.version(),
+        shared ? "SHARED" : assignedByOther ? "ASSIGNED" : "PERSONAL",
+        shared,
+        shared && attribution.action() != null && "CLAIM".equals(attribution.action()),
+        attribution == null ? null : attribution.actorMembershipId(),
+        attribution == null || attribution.actorMembershipId() == null
+            ? null
+            : names.get(attribution.actorMembershipId()),
+        attribution == null || attribution.createdAt() == null
+            ? null
+            : TimeRules.toDisplayOffset(attribution.createdAt()),
+        origin,
+        origin == null ? null : names.get(origin));
   }
 }

@@ -45,7 +45,8 @@ public class TaskController {
       description =
           "status(쉼표로 여러 값)와 assigneeMembershipId로 거른다. sourceType(쉼표로 여러 값: MANUAL,"
               + " VISIT, CONTRACT_BALANCE, CONTRACT_MATURITY), relatedCustomerId,"
-              + " relatedPropertyId로도 거를 수 있다. 중개보조원은 본인 담당 업무만 본다.")
+              + " relatedPropertyId로도 거를 수 있다. view(PERSONAL 본인이 만든 개인 업무, ASSIGNED 다른 사람이 배정한 업무, SHARED 공유 업무)로"
+              + " 구분하고 view=SHARED에는 participantMembershipId로 참여자를 거를 수 있다. 중개보조원은 본인 담당 업무만 본다.")
   @GetMapping
   public PageResponse<TaskListItem> list(
       @RequestParam(required = false) String status,
@@ -53,6 +54,8 @@ public class TaskController {
       @RequestParam(required = false) String sourceType,
       @RequestParam(required = false) Long relatedCustomerId,
       @RequestParam(required = false) Long relatedPropertyId,
+      @RequestParam(required = false) String view,
+      @RequestParam(required = false) Long participantMembershipId,
       @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size,
       @AuthenticationPrincipal StaffPrincipal principal) {
@@ -63,6 +66,8 @@ public class TaskController {
         sourceType,
         relatedCustomerId,
         relatedPropertyId,
+        view,
+        participantMembershipId,
         PageQuery.of(page, size));
   }
 

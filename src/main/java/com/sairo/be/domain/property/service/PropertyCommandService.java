@@ -20,6 +20,8 @@ import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
+import com.sairo.be.global.support.WorkAssignmentEvents;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -43,6 +45,8 @@ public class PropertyCommandService {
   private final NotificationPublisher notificationPublisher;
   private final IdempotentRequests idempotentRequests;
   private final OfficeMembershipLock officeLock;
+  private final WorkAssignmentEvents assignmentEvents;
+  private final Clock clock;
 
   public PropertyCommandService(
       PropertyRepository propertyRepository,
@@ -52,7 +56,9 @@ public class PropertyCommandService {
       PropertyViewAssembler assembler,
       NotificationPublisher notificationPublisher,
       IdempotentRequests idempotentRequests,
-      OfficeMembershipLock officeLock) {
+      OfficeMembershipLock officeLock,
+      WorkAssignmentEvents assignmentEvents,
+      Clock clock) {
     this.propertyRepository = propertyRepository;
     this.lifecycleEventRepository = lifecycleEventRepository;
     this.readRepository = readRepository;
@@ -61,6 +67,8 @@ public class PropertyCommandService {
     this.notificationPublisher = notificationPublisher;
     this.idempotentRequests = idempotentRequests;
     this.officeLock = officeLock;
+    this.assignmentEvents = assignmentEvents;
+    this.clock = clock;
   }
 
   @Transactional
@@ -157,6 +165,17 @@ public class PropertyCommandService {
     }
     Property saved = propertyRepository.saveAndFlush(property);
     if (managerChanged) {
+      if (merged.managingMembershipId() != null) {
+        assignmentEvents.recordAssignment(
+            principal.officeId(),
+            "PROPERTY",
+            saved.getId(),
+            "ASSIGN",
+            current.managingMembershipId(),
+            merged.managingMembershipId(),
+            principal.membershipId(),
+            clock.instant());
+      }
       notifyManager(principal, saved, merged.managingMembershipId());
     }
     return PropertyMapper.toUpdate(assembler.assemble(saved, false));

@@ -213,6 +213,13 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
       assertError(
           mockMvc.perform(jsonPostAs("/api/customers", "{}", cookie)),
           ErrorCode.OFFICE_WRITE_RESTRICTED);
+      assertError(
+          mockMvc.perform(jsonPostAs("/api/work/reassign", "{}", cookie)),
+          ErrorCode.OFFICE_WRITE_RESTRICTED);
+      assertError(
+          mockMvc.perform(
+              jsonPostAs("/api/offices/current/memberships/1/work-handover", "{}", cookie)),
+          ErrorCode.OFFICE_WRITE_RESTRICTED);
       mockMvc.perform(authedGet("/api/tasks", cookie)).andExpect(status().isOk());
       mockMvc
           .perform(jsonPostAs("/api/notifications/read-all", "", cookie))
