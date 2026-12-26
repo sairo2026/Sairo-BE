@@ -2,23 +2,33 @@
 -- 근거는 각 항목에 "코드 대조"로 적은 파일·줄이며, 운영에서 실행해 확인한 사실이 아니다.
 --
 -- ==========================================================================
--- 1. 분리 배포가 V117~V125 적용 뒤 중간에 멈췄을 때 (deploy.sh 재개 경로)
+-- 1. 분리 배포가 V117~V128 적용 뒤 중간에 멈췄을 때 (deploy.sh 재개 경로)
 -- ==========================================================================
--- 코드 대조: deploy/deploy.sh db_split_can_resume_v115(목표 버전 115~125 허용, 126 이상은 이 묶음에 없어 허용하지 않음), pending-split-schema 기록은 SPLIT_FLOW=split일 때만.
--- 자동 재개 조건: 배포 환경에 SAIRO_SSM_RUNTIME_SCHEMA_GUARD=1이 있어야 하고(기본 SSM 설치 경로가 설정), 런타임 스키마 하한 파일(115~125)이 목표 이하이며,
+-- 코드 대조: deploy/deploy.sh db_split_can_resume_v115(목표 버전 115~128 허용, 129 이상은 이 묶음에 없어 허용하지 않음), pending-split-schema 기록은 SPLIT_FLOW=split일 때만.
+-- 자동 재개 조건: 배포 환경에 SAIRO_SSM_RUNTIME_SCHEMA_GUARD=1이 있어야 하고(기본 SSM 설치 경로가 설정), 런타임 스키마 하한 파일(115~128)이 목표 이하이며,
 --   flyway_schema_history에 실패 행이 없어야 한다. pending-split-schema 파일이 있으면 그 기록의 이미지 태그·목표와 같은 이미지로 배포해야 한다(없으면 태그는 강제되지 않는다).
 --   권한 적용 범위(flyway_schema_history 표 설명의 sairo-split-grants-through)는 pending-split-schema 파일이 있으면 그 시작 버전과 같아야 하고,
 --   파일이 없으면 52 이상 적용된 최대 버전 미만이어야 한다. 하나라도 어긋나면 자동 재개는 거부되고 배포는 "no resumable V115 transition"으로 멈춘다.
--- 재개 범위는 목표 버전 115~125로 닫혀 있다(deploy.sh db_split_can_resume_v115, 하한 파일 검사도 같은 범위. 126 이상은 이 묶음에 없는 번호라 넣지 않았다). V126 이상을 배포할 때는 새 버전의 재개 가능 여부를
---   검토한 뒤 이 범위를 넓혀야 한다. 넓히지 않으면 그 번호 배포가 중간에 멈췄을 때 자동 재개가 항상 거부된다(시험 test_v126_target_is_not_resumable...로 고정).
+-- 재개 범위는 목표 버전 115~128로 닫혀 있다(deploy.sh db_split_can_resume_v115, 하한 파일 검사도 같은 범위. 129 이상은 이 묶음에 없는 번호라 넣지 않았다). V129 이상을 배포할 때는 새 버전의 재개 가능 여부를
+--   검토한 뒤 이 범위를 넓혀야 한다. 넓히지 않으면 그 번호 배포가 중간에 멈췄을 때 자동 재개가 항상 거부된다(시험 test_v129_target_is_not_resumable...로 고정).
 -- 비분리 흐름에서는 pending-split-schema를 만들지 않는다. 비분리 흐름의 115 이상 배포는 prepare_runtime_schema_transition에서
 --   "requires separated database roles"로 먼저 거부되므로 이 파일 자체가 분리 흐름 전용이다.
 -- 수동 복구 순서(코드 근거 기반 절차이며 운영에서 시험된 적은 없다):
 --   1) flyway_schema_history에 success = false 행이 없는지, 실제 적용 최대 버전과 권한 적용 범위를 읽기 전용으로 확인한다.
 --   2) 마이그레이션 계정으로 split-apply.sh apply를 실행해 권한 적용 범위를 적용된 최대 버전까지 맞춘다.
---   3) 해당 버전의 verify-vNNN.sql(예: verify-v118.sql, verify-v119.sql, verify-v121.sql, verify-v122.sql, verify-v123.sql, verify-v124.sql, verify-v125.sql)이 모두 t인지 확인한다.
+--   3) 해당 버전의 verify-vNNN.sql(예: verify-v118.sql, verify-v119.sql, verify-v121.sql, verify-v122.sql, verify-v123.sql, verify-v124.sql, verify-v125.sql, verify-v126.sql, verify-v127.sql, verify-v128.sql)이 모두 t인지 확인한다.
 --   4) deploy.sh를 다시 실행한다. pending-split-schema 파일이 남아 있으면 같은 이미지 태그로 실행해야 한다.
 --
+-- ==========================================================================
+-- 1-1. V126 매물 상세 주소 검색 색인 사전 빌드 순서
+-- ==========================================================================
+-- 코드 대조: deploy/db-runtime/build-v126.sql, verify-v126-index.sql, verify-v126.sql, rollback-v126.sql. 운영에서 실행해 확인한 사실이 아니다.
+-- 순서: 1) psql -X -v ON_ERROR_STOP=1 -f build-v126.sql 을 마이그레이션 계정으로 실행하고 종료 코드가 0인지 확인한다.
+--   2) psql -X -qAt -v ON_ERROR_STOP=1 -f verify-v126-index.sql 출력이 t인지 확인한다(Flyway 이력과 무관, 색인 식·연산자 클래스·유효성만 본다).
+--   3) 배포한다. V126 마이그레이션은 유효한 색인이 이미 있으면 건너뛰고 무효 색인이면 실패한다(그때는 1)을 다시 실행한다).
+--   4) 배포 뒤 verify-v126.sql 출력이 t인지 확인한다(Flyway 126 이력 포함).
+-- 두 SQL 모두 첫 줄에서 ON_ERROR_STOP을 켜므로 잠금 시간 초과나 문장 실패 때 색인 DDL로 넘어가지 않는다. split-apply.sh의 migrator 함수는 psql -v ON_ERROR_STOP=1과 set -e로 종료 코드를 전파한다.
+
 -- ==========================================================================
 -- 2. 고객 요약 델타 운영 특성 (compact-customer-summary.sql 보완)
 -- ==========================================================================
