@@ -1,12 +1,15 @@
 package com.sairo.be.domain.office.service;
 
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
@@ -17,15 +20,41 @@ public class OfficeWithdrawalService {
 
   private final JdbcClient jdbcClient;
   private final AdvisoryLock advisoryLock;
+  private final OfficeMembershipLock officeLock;
   private final MemberWorkHandoverService workHandoverService;
 
   public OfficeWithdrawalService(
       JdbcClient jdbcClient,
       AdvisoryLock advisoryLock,
+      OfficeMembershipLock officeLock,
       MemberWorkHandoverService workHandoverService) {
     this.jdbcClient = jdbcClient;
     this.advisoryLock = advisoryLock;
+    this.officeLock = officeLock;
     this.workHandoverService = workHandoverService;
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void lockMembershipOffices(Long userId) {
+    List<Long> locked = new ArrayList<>();
+    while (true) {
+      List<Long> fresh =
+          jdbcClient
+              .sql(
+                  "SELECT DISTINCT office_id FROM office_membership WHERE user_id = :userId"
+                      + " AND status IN ('PENDING','APPROVED','SUSPENDED') ORDER BY office_id")
+              .param("userId", userId)
+              .query(Long.class)
+              .list()
+              .stream()
+              .filter(officeId -> !locked.contains(officeId))
+              .toList();
+      if (fresh.isEmpty()) {
+        return;
+      }
+      officeLock.lockExclusiveAll(fresh);
+      locked.addAll(fresh);
+    }
   }
 
   @Transactional(readOnly = true)

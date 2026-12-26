@@ -19,6 +19,9 @@ import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.IdempotentRequests;
+import com.sairo.be.global.support.OfficeMembershipLock;
+import com.sairo.be.global.support.WorkAssignmentEvents;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -41,6 +44,9 @@ public class PropertyCommandService {
   private final PropertyViewAssembler assembler;
   private final NotificationPublisher notificationPublisher;
   private final IdempotentRequests idempotentRequests;
+  private final OfficeMembershipLock officeLock;
+  private final WorkAssignmentEvents assignmentEvents;
+  private final Clock clock;
 
   public PropertyCommandService(
       PropertyRepository propertyRepository,
@@ -49,7 +55,10 @@ public class PropertyCommandService {
       PropertyGuard guard,
       PropertyViewAssembler assembler,
       NotificationPublisher notificationPublisher,
-      IdempotentRequests idempotentRequests) {
+      IdempotentRequests idempotentRequests,
+      OfficeMembershipLock officeLock,
+      WorkAssignmentEvents assignmentEvents,
+      Clock clock) {
     this.propertyRepository = propertyRepository;
     this.lifecycleEventRepository = lifecycleEventRepository;
     this.readRepository = readRepository;
@@ -57,6 +66,9 @@ public class PropertyCommandService {
     this.assembler = assembler;
     this.notificationPublisher = notificationPublisher;
     this.idempotentRequests = idempotentRequests;
+    this.officeLock = officeLock;
+    this.assignmentEvents = assignmentEvents;
+    this.clock = clock;
   }
 
   @Transactional
@@ -83,6 +95,9 @@ public class PropertyCommandService {
     PropertyInputParser.validateCombination(attributes);
     PropertyCategory category =
         guard.requireUsableCategory(principal.officeId(), parsed.categoryId());
+    if (attributes.managingMembershipId() != null) {
+      officeLock.lockShared(principal.officeId());
+    }
     guard.validateManagingMember(principal.officeId(), attributes.managingMembershipId());
     if (creationSource == LifecycleCreationSource.IMPORT) {
       attributes = withImportDuplicateReason(principal.officeId(), attributes);
@@ -122,6 +137,9 @@ public class PropertyCommandService {
   public PropertyUpdateResponse update(
       StaffPrincipal principal, Long propertyId, long expectedVersion, JsonNode body) {
     PropertyInputParser.Parsed parsed = PropertyInputParser.parsePatch(body);
+    if (parsed.has("managingMembershipId")) {
+      officeLock.lockShared(principal.officeId());
+    }
     Property property = guard.lockProperty(principal.officeId(), propertyId);
     guard.requireNotArchived(property);
     guard.requireVersion(property, expectedVersion);
@@ -147,6 +165,17 @@ public class PropertyCommandService {
     }
     Property saved = propertyRepository.saveAndFlush(property);
     if (managerChanged) {
+      if (merged.managingMembershipId() != null) {
+        assignmentEvents.recordAssignment(
+            principal.officeId(),
+            "PROPERTY",
+            saved.getId(),
+            "ASSIGN",
+            current.managingMembershipId(),
+            merged.managingMembershipId(),
+            principal.membershipId(),
+            clock.instant());
+      }
       notifyManager(principal, saved, merged.managingMembershipId());
     }
     return PropertyMapper.toUpdate(assembler.assemble(saved, false));

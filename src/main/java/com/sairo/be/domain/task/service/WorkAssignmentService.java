@@ -1,0 +1,290 @@
+package com.sairo.be.domain.task.service;
+
+import com.sairo.be.domain.customer.service.CustomerInput;
+import com.sairo.be.domain.task.dto.response.WorkResponses.ChangeItem;
+import com.sairo.be.domain.task.dto.response.WorkResponses.ChangeResult;
+import com.sairo.be.domain.task.repository.WorkRepository;
+import com.sairo.be.domain.task.repository.WorkRepository.Member;
+import com.sairo.be.domain.task.repository.WorkRepository.Target;
+import com.sairo.be.domain.task.service.WorkInput.Ref;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.NotificationPublisher;
+import com.sairo.be.global.port.NotificationPublisher.Notice;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.IdempotentRequests;
+import com.sairo.be.global.support.OfficeMembershipLock;
+import com.sairo.be.global.support.WorkAssignmentEvents;
+import com.sairo.be.global.support.WorkAssignmentEvents.Attribution;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
+
+@Profile("!migrate")
+@Service
+public class WorkAssignmentService {
+
+  static final String ASSIGNED_MESSAGE = "담당 업무가 새로 배정됐습니다.";
+  static final String RECALLED_FROM_MESSAGE = "배정됐던 업무가 회수됐습니다.";
+  static final String RECALLED_TO_MESSAGE = "회수된 업무가 담당으로 돌아왔습니다.";
+  static final String CLAIMED_MESSAGE = "공유 업무를 다른 구성원이 맡았습니다.";
+  private static final Set<String> REASSIGN_KEYS = Set.of("toMembershipId", "items");
+  private static final Set<String> RECALL_KEYS = Set.of("items");
+
+  private final WorkRepository repository;
+  private final WorkAssignmentEvents events;
+  private final OfficeMembershipLock officeLock;
+  private final IdempotentRequests idempotentRequests;
+  private final NotificationPublisher notificationPublisher;
+  private final Clock clock;
+
+  public WorkAssignmentService(
+      WorkRepository repository,
+      WorkAssignmentEvents events,
+      OfficeMembershipLock officeLock,
+      IdempotentRequests idempotentRequests,
+      NotificationPublisher notificationPublisher,
+      Clock clock) {
+    this.repository = repository;
+    this.events = events;
+    this.officeLock = officeLock;
+    this.idempotentRequests = idempotentRequests;
+    this.notificationPublisher = notificationPublisher;
+    this.clock = clock;
+  }
+
+  @Transactional
+  public ChangeResult reassign(StaffPrincipal principal, String idempotencyKey, JsonNode body) {
+    CustomerInput.requireObject(body, REASSIGN_KEYS);
+    Long to = CustomerInput.requiredLong(body, "toMembershipId");
+    List<Ref> items = WorkInput.items(body, true);
+    officeLock.lockShared(principal.officeId());
+    requireCaller(principal);
+    return idempotentRequests.execute(
+        principal,
+        "POST /api/work/reassign",
+        idempotencyKey,
+        body,
+        ChangeResult.class,
+        200,
+        () -> doReassign(principal, to, items));
+  }
+
+  @Transactional
+  public ChangeResult recall(StaffPrincipal principal, String idempotencyKey, JsonNode body) {
+    CustomerInput.requireObject(body, RECALL_KEYS);
+    List<Ref> items = WorkInput.items(body, true);
+    officeLock.lockShared(principal.officeId());
+    Member caller = requireCaller(principal);
+    return idempotentRequests.execute(
+        principal,
+        "POST /api/work/recall",
+        idempotencyKey,
+        body,
+        ChangeResult.class,
+        200,
+        () -> doRecall(principal, caller, items));
+  }
+
+  @Transactional
+  public ChangeResult claim(
+      StaffPrincipal principal, Long taskId, long expectedVersion, String idempotencyKey) {
+    officeLock.lockShared(principal.officeId());
+    requireCaller(principal);
+    return idempotentRequests.execute(
+        principal,
+        "POST /api/tasks/" + taskId + "/claim#" + expectedVersion,
+        idempotencyKey,
+        null,
+        ChangeResult.class,
+        200,
+        () -> doClaim(principal, taskId, expectedVersion));
+  }
+
+  private ChangeResult doReassign(StaffPrincipal principal, Long to, List<Ref> items) {
+    Member recipient =
+        repository
+            .member(principal.officeId(), to)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    boolean needsAgent = items.stream().anyMatch(ref -> !"TASK".equals(ref.type()));
+    if (!recipient.approved() || (needsAgent && !recipient.agentOrOwner())) {
+      throw CustomerInput.invalid(
+          "toMembershipId", FieldErrorCode.NOT_ALLOWED, "같은 사무소의 승인된 구성원에게만 배정할 수 있습니다.");
+    }
+    Instant now = clock.instant();
+    List<ChangeItem> result = new ArrayList<>();
+    int changed = 0;
+    for (Ref ref : items) {
+      Target target = lockUsable(principal, ref);
+      if (to.equals(target.assignee())) {
+        result.add(item(ref, target.assignee(), to, target.version(), false));
+        continue;
+      }
+      repository.setAssignee(principal.officeId(), ref.type(), ref.id(), to, now);
+      events.recordAssignment(
+          principal.officeId(),
+          ref.type(),
+          ref.id(),
+          "ASSIGN",
+          target.assignee(),
+          to,
+          principal.membershipId(),
+          now);
+      result.add(item(ref, target.assignee(), to, target.version() + 1, true));
+      changed++;
+    }
+    if (changed > 0) {
+      notify(principal, to, ASSIGNED_MESSAGE);
+    }
+    return new ChangeResult(changed, items.size() - changed, result);
+  }
+
+  private ChangeResult doRecall(StaffPrincipal principal, Member caller, List<Ref> items) {
+    Instant now = clock.instant();
+    List<ChangeItem> result = new ArrayList<>();
+    Set<Long> released = new LinkedHashSet<>();
+    Set<Long> returned = new LinkedHashSet<>();
+    for (Ref ref : items) {
+      Target target = lockUsable(principal, ref);
+      Attribution attribution =
+          events
+              .current(principal.officeId(), ref.type(), ref.id(), target.assignee())
+              .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
+      if ("RECALL".equals(attribution.action())) {
+        throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+      }
+      boolean owner = "OWNER".equals(caller.role());
+      if (!owner && !principal.membershipId().equals(attribution.actorMembershipId())) {
+        throw new BusinessException(ErrorCode.FORBIDDEN);
+      }
+      Long destination = recallDestination(principal, ref, attribution, target);
+      repository.setAssignee(principal.officeId(), ref.type(), ref.id(), destination, now);
+      events.recordAssignment(
+          principal.officeId(),
+          ref.type(),
+          ref.id(),
+          "RECALL",
+          target.assignee(),
+          destination,
+          principal.membershipId(),
+          now);
+      released.add(target.assignee());
+      returned.add(destination);
+      result.add(item(ref, target.assignee(), destination, target.version() + 1, true));
+    }
+    released.forEach(member -> notify(principal, member, RECALLED_FROM_MESSAGE));
+    returned.forEach(member -> notify(principal, member, RECALLED_TO_MESSAGE));
+    return new ChangeResult(result.size(), 0, result);
+  }
+
+  private Long recallDestination(
+      StaffPrincipal principal, Ref ref, Attribution attribution, Target target) {
+    Long previous = attribution.fromMembershipId();
+    if (previous != null
+        && !previous.equals(target.assignee())
+        && eligible(principal.officeId(), previous, ref.type())) {
+      return previous;
+    }
+    if (!principal.membershipId().equals(target.assignee())) {
+      return principal.membershipId();
+    }
+    throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+  }
+
+  private ChangeResult doClaim(StaffPrincipal principal, Long taskId, long expectedVersion) {
+    Ref ref = new Ref("TASK", taskId, expectedVersion);
+    Target target = lockUsable(principal, ref);
+    if (!repository.isShared(principal.officeId(), "TASK", taskId)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (!repository.isParticipant(principal.officeId(), "TASK", taskId, principal.membershipId())) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+    boolean claimed =
+        events
+            .current(principal.officeId(), "TASK", taskId, target.assignee())
+            .map(found -> "CLAIM".equals(found.action()))
+            .orElse(false);
+    if (claimed) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    Instant now = clock.instant();
+    repository.setAssignee(principal.officeId(), "TASK", taskId, principal.membershipId(), now);
+    events.recordAssignment(
+        principal.officeId(),
+        "TASK",
+        taskId,
+        "CLAIM",
+        target.assignee(),
+        principal.membershipId(),
+        principal.membershipId(),
+        now);
+    if (!principal.membershipId().equals(target.assignee())) {
+      notify(principal, target.assignee(), CLAIMED_MESSAGE);
+    }
+    return new ChangeResult(
+        1,
+        0,
+        List.of(
+            item(ref, target.assignee(), principal.membershipId(), target.version() + 1, true)));
+  }
+
+  private Target lockUsable(StaffPrincipal principal, Ref ref) {
+    Target target =
+        repository
+            .lock(principal.officeId(), ref.type(), ref.id())
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (target.blocked()) {
+      throw new BusinessException(
+          "TASK".equals(ref.type()) ? ErrorCode.AUTO_TASK_IMMUTABLE : ErrorCode.INVALID_TRANSITION);
+    }
+    if (!target.open()) {
+      throw new BusinessException(
+          switch (ref.type()) {
+            case "CUSTOMER" -> ErrorCode.CUSTOMER_ARCHIVED;
+            case "PROPERTY" -> ErrorCode.PROPERTY_ARCHIVED;
+            default -> ErrorCode.INVALID_TRANSITION;
+          });
+    }
+    if (target.version() != ref.version()) {
+      throw BusinessException.versionConflict(target.version());
+    }
+    return target;
+  }
+
+  private Member requireCaller(StaffPrincipal principal) {
+    return repository
+        .member(principal.officeId(), principal.membershipId())
+        .filter(Member::agentOrOwner)
+        .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));
+  }
+
+  private boolean eligible(Long officeId, Long membershipId, String type) {
+    return repository
+        .member(officeId, membershipId)
+        .filter(member -> "TASK".equals(type) ? member.approved() : member.agentOrOwner())
+        .isPresent();
+  }
+
+  private void notify(StaffPrincipal principal, Long membershipId, String message) {
+    if (membershipId == null || membershipId.equals(principal.membershipId())) {
+      return;
+    }
+    notificationPublisher.publishToMembership(
+        membershipId,
+        new Notice(principal.officeId(), null, "ASSIGNEE_CHANGED", message, "NONE", null));
+  }
+
+  private static ChangeItem item(
+      Ref ref, Long previous, Long assignee, long version, boolean changed) {
+    return new ChangeItem(ref.type(), ref.id(), previous, assignee, version, changed);
+  }
+}

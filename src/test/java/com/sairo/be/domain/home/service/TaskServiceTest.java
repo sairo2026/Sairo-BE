@@ -25,7 +25,10 @@ import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.support.MemberDisplayNames;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PageQuery;
+import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -51,8 +54,16 @@ class TaskServiceTest {
   private final TaskRepository repository = mock(TaskRepository.class);
   private final AssistantAssignments assignments = mock(AssistantAssignments.class);
   private final NotificationPublisher publisher = mock(NotificationPublisher.class);
+  private final OfficeMembershipLock officeLock = mock(OfficeMembershipLock.class);
   private final TaskService service =
-      new TaskService(repository, assignments, publisher, Clock.fixed(NOW, ZoneOffset.UTC));
+      new TaskService(
+          repository,
+          assignments,
+          publisher,
+          officeLock,
+          mock(WorkAssignmentEvents.class),
+          mock(MemberDisplayNames.class),
+          Clock.fixed(NOW, ZoneOffset.UTC));
   private final StaffPrincipal deputy =
       new StaffPrincipal(1L, DEPUTY_MEMBER, OFFICE, "보조원", StaffRole.DEPUTY);
   private final StaffPrincipal agent =
@@ -209,6 +220,26 @@ class TaskServiceTest {
     verify(repository, times(2)).list(filters.capture(), anyInt(), anyLong());
     assertThat(filters.getAllValues().get(0).assistantMembershipId()).isEqualTo(DEPUTY_MEMBER);
     assertThat(filters.getAllValues().get(1).assistantMembershipId()).isNull();
+  }
+
+  @Test
+  void 보조원이_다른_구성원의_참여_여부로_공유_업무를_거르면_거부한다() {
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                service.list(
+                    deputy,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    "SHARED",
+                    DEPUTY_MEMBER + 1,
+                    PageQuery.of(0, 25)))
+        .isInstanceOf(BusinessException.class)
+        .extracting(error -> ((BusinessException) error).getErrorCode())
+        .isEqualTo(ErrorCode.FORBIDDEN);
+    verify(repository, never()).count(any());
   }
 
   private static JsonNode patch(String json) {
