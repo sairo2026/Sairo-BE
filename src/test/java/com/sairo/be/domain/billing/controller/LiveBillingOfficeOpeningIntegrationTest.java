@@ -168,11 +168,22 @@ class LiveBillingOfficeOpeningIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void DB로_열어도_자동_청구_배치_판정은_바뀌지_않는다() throws Exception {
-    open(opened.office().getId());
-
+  void DB로_열면_그_사무소만_자동_청구_배치_대상이_되고_첫_자동_청구는_열리지_않는다() throws Exception {
     assertThat(guard.canRunScheduledCharges()).isFalse();
     assertThat(guard.isBlockedForScheduledRun("billing-renewal")).isTrue();
+
+    open(opened.office().getId());
+
+    assertThat(guard.canRunScheduledCharges()).isTrue();
+    assertThat(guard.isBlockedForScheduledRun("billing-renewal")).isFalse();
+    assertThat(guard.officeAllowedForScheduledRun(opened.office().getId())).isTrue();
+    assertThat(guard.officeAllowedForScheduledRun(other.office().getId())).isFalse();
+    assertThat(guard.officeAllowedForScheduledFirstCharge(opened.office().getId())).isFalse();
+
+    closeIt(opened.office().getId());
+
+    assertThat(guard.canRunScheduledCharges()).isFalse();
+    assertThat(guard.officeAllowedForScheduledRun(opened.office().getId())).isFalse();
   }
 
   @Test

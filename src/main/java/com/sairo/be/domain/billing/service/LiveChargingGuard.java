@@ -95,7 +95,16 @@ public class LiveChargingGuard {
   }
 
   public boolean canRunScheduledCharges() {
-    return !liveKey || (billingProperties.chargingStarted() && publicLiveBillingEnabled);
+    return !liveKey
+        || (billingProperties.chargingStarted() && (publicLiveBillingEnabled || anyOfficeOpened()));
+  }
+
+  private boolean anyOfficeOpened() {
+    return openings != null && openings.anyOpen();
+  }
+
+  private boolean officeOpened(Long officeId) {
+    return officeId != null && openings != null && openings.isOpen(officeId);
   }
 
   public boolean isBlockedForScheduledRun(String jobName) {
@@ -126,11 +135,27 @@ public class LiveChargingGuard {
   }
 
   public boolean officeAllowedForScheduledRun(Long officeId) {
-    return allowedByEnvironment(officeId);
+    if (!liveKey) {
+      return true;
+    }
+    if (publicLiveBillingEnabled) {
+      return allowedByEnvironment(officeId) || officeOpened(officeId);
+    }
+    return officeOpened(officeId);
+  }
+
+  public boolean officeAllowedForScheduledFirstCharge(Long officeId) {
+    return !liveKey || (publicLiveBillingEnabled && allowedByEnvironment(officeId));
   }
 
   public void requireScheduledOfficeAllowed(Long officeId) {
     if (!officeAllowedForScheduledRun(officeId)) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
+  public void requireScheduledFirstChargeOfficeAllowed(Long officeId) {
+    if (!officeAllowedForScheduledFirstCharge(officeId)) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
   }

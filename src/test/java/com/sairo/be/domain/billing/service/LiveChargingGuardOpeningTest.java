@@ -103,27 +103,75 @@ class LiveChargingGuardOpeningTest {
   }
 
   @Test
-  void DB로_열어도_자동_청구_배치는_전체_개방_스위치만_따른다() {
-    when(openings.isOpen(7L)).thenReturn(true);
-    LiveChargingGuard guard = guard(true, LIVE_KEY, false, List.of());
+  void 열린_사무소가_없고_전체_개방도_아니면_자동_청구_배치는_닫혀_있다() {
+    when(openings.anyOpen()).thenReturn(false);
+    LiveChargingGuard guard = guard(true, LIVE_KEY, false, List.of(5L));
 
     assertThat(guard.canRunScheduledCharges()).isFalse();
     assertThat(guard.isBlockedForScheduledRun("billing-renewal")).isTrue();
     assertThat(guard.isBlockedForScheduledRun("billing-retry")).isTrue();
-    verifyNoInteractions(openings);
+    assertThat(guard.officeAllowedForScheduledRun(5L)).isFalse();
     assertThat(guard(true, LIVE_KEY, true, List.of()).canRunScheduledCharges()).isTrue();
   }
 
   @Test
-  void 자동_청구_배치용_판정은_DB_개방을_보지_않고_환경만_따른다() {
+  void 열린_사무소가_있으면_전체_개방_전에도_그_사무소만_자동_청구_배치_대상이다() {
+    when(openings.anyOpen()).thenReturn(true);
+    when(openings.isOpen(7L)).thenReturn(true);
+    LiveChargingGuard guard = guard(true, LIVE_KEY, false, List.of(5L));
+
+    assertThat(guard.canRunScheduledCharges()).isTrue();
+    assertThat(guard.isBlockedForScheduledRun("billing-renewal")).isFalse();
+    assertThat(guard.officeAllowedForScheduledRun(7L)).isTrue();
+    assertThat(guard.officeAllowedForScheduledRun(8L)).isFalse();
+    assertThat(guard.officeAllowedForScheduledRun(5L)).isFalse();
+    assertThat(guard.officeAllowedForScheduledRun(null)).isFalse();
+    guard.requireScheduledOfficeAllowed(7L);
+    assertThatThrownBy(() -> guard.requireScheduledOfficeAllowed(8L))
+        .isInstanceOf(BusinessException.class);
+  }
+
+  @Test
+  void 청구_시작_스위치가_꺼져_있으면_열린_사무소가_있어도_자동_청구_배치는_닫혀_있다() {
+    when(openings.anyOpen()).thenReturn(true);
+
+    assertThat(guard(false, LIVE_KEY, false, List.of()).canRunScheduledCharges()).isFalse();
+  }
+
+  @Test
+  void 전체_개방이면_환경_허용과_개방_이력_모두_자동_청구_배치_대상이다() {
     when(openings.isOpen(7L)).thenReturn(true);
     LiveChargingGuard guard = guard(true, LIVE_KEY, true, List.of(5L));
 
     assertThat(guard.officeAllowedForScheduledRun(5L)).isTrue();
-    assertThat(guard.officeAllowedForScheduledRun(7L)).isFalse();
-    assertThat(guard.officeAllowed(7L)).isTrue();
-    assertThatThrownBy(() -> guard.requireScheduledOfficeAllowed(7L))
+    assertThat(guard.officeAllowedForScheduledRun(7L)).isTrue();
+    assertThat(guard.officeAllowedForScheduledRun(8L)).isFalse();
+  }
+
+  @Test
+  void 첫_자동_청구와_선결제_대기_종료는_개방_이력이_아니라_전체_개방과_환경만_따른다() {
+    when(openings.isOpen(7L)).thenReturn(true);
+    LiveChargingGuard restricted = guard(true, LIVE_KEY, false, List.of(5L));
+    LiveChargingGuard everyone = guard(true, LIVE_KEY, true, List.of());
+    LiveChargingGuard listedPublic = guard(true, LIVE_KEY, true, List.of(5L));
+
+    assertThat(restricted.officeAllowedForScheduledFirstCharge(7L)).isFalse();
+    assertThat(restricted.officeAllowedForScheduledFirstCharge(5L)).isFalse();
+    assertThat(everyone.officeAllowedForScheduledFirstCharge(9L)).isTrue();
+    assertThat(listedPublic.officeAllowedForScheduledFirstCharge(5L)).isTrue();
+    assertThat(listedPublic.officeAllowedForScheduledFirstCharge(7L)).isFalse();
+    assertThatThrownBy(() -> restricted.requireScheduledFirstChargeOfficeAllowed(7L))
         .isInstanceOf(BusinessException.class);
+    assertThat(guard(true, "", false, List.of()).officeAllowedForScheduledFirstCharge(1L)).isTrue();
+  }
+
+  @Test
+  void 라이브_키가_없으면_자동_청구_배치_판정은_기존처럼_모두_허용한다() {
+    LiveChargingGuard test = guard(true, "", false, List.of());
+
+    assertThat(test.canRunScheduledCharges()).isTrue();
+    assertThat(test.officeAllowedForScheduledRun(3L)).isTrue();
+    verifyNoInteractions(openings);
   }
 
   @Test
