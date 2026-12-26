@@ -135,15 +135,15 @@ class BuildingRegisterClientTest {
   void 항목이_하나면_객체로_오고_없으면_빈_문자열로_와도_읽는다() {
     var client = client(HUB_KEY);
     server
-        .expect(requestTo(containsString("/getBrTitleInfo?")))
+        .expect(requestTo(containsString("/getBrExposPubuseAreaInfo?")))
         .andRespond(
             withSuccess(page(1, 1, "{\"item\":" + item(1) + "}"), MediaType.APPLICATION_JSON));
     server
-        .expect(requestTo(containsString("/getBrTitleInfo?")))
+        .expect(requestTo(containsString("/getBrExposPubuseAreaInfo?")))
         .andRespond(withSuccess(page(0, 1, "\"\""), MediaType.APPLICATION_JSON));
 
-    assertThat(client.titles(PARCEL, () -> true).value().rows()).hasSize(1);
-    assertThat(client.titles(PARCEL, () -> true).outcome())
+    assertThat(client.areas(PARCEL, null, null, () -> true).value().rows()).hasSize(1);
+    assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
         .isEqualTo(BuildingUpstream.Outcome.EMPTY);
   }
 
@@ -470,5 +470,84 @@ class BuildingRegisterClientTest {
           .as(items)
           .isEqualTo(BuildingUpstream.Outcome.EMPTY);
     }
+  }
+
+  @Test
+  void 유효하지_않은_행이_하나라도_있으면_다른_행이_정상이어도_응답_전체가_조회불가다() {
+    var client = client(HUB_KEY);
+    String unreadableKind =
+        item(2)
+            .replace("\"exposPubuseGbCd\":\"1\"", "\"exposPubuseGbCd\":\"9\"")
+            .replace("\"exposPubuseGbCdNm\":\"전유\"", "\"exposPubuseGbCdNm\":\"기타\"");
+    String noArea = item(2).replace(",\"area\":84.97", "");
+    String badArea = item(2).replace("\"area\":84.97", "\"area\":\"abc\"");
+    String negativeArea = item(2).replace("\"area\":84.97", "\"area\":-3");
+    String noUnit = item(2).replace("\"hoNm\":\"1002호\",", "");
+    for (String bad :
+        java.util.List.of("{}", unreadableKind, noArea, badArea, negativeArea, noUnit)) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("pageNo=1")))
+          .andRespond(
+              withSuccess(
+                  page(2, 1, "{\"item\":[" + item(1) + "," + bad + "]}"),
+                  MediaType.APPLICATION_JSON));
+      assertThat(client.areas(PARCEL, "101동", "1001호", () -> true).outcome())
+          .as(bad)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
+
+  @Test
+  void 양수_총건수에_빈_객체_항목만_오면_없음이_아니라_조회불가다() {
+    var client = client(HUB_KEY);
+    for (String items : java.util.List.of("{\"item\":{}}", "{\"item\":[{}]}")) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("pageNo=1")))
+          .andRespond(withSuccess(page(1, 1, items), MediaType.APPLICATION_JSON));
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(items)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+      server.reset();
+      server
+          .expect(requestTo(containsString("pageNo=1")))
+          .andRespond(withSuccess(page(1, 1, items), MediaType.APPLICATION_JSON));
+      assertThat(client.titles(PARCEL, () -> true).outcome())
+          .as(items)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
+
+  @Test
+  void 응답_순번만_다른_같은_행은_중복으로_보고_조회불가다() {
+    var client = client(HUB_KEY);
+    server
+        .expect(requestTo(containsString("pageNo=1")))
+        .andRespond(
+            withSuccess(
+                page(
+                    2,
+                    1,
+                    "{\"item\":["
+                        + item(1)
+                        + ","
+                        + item(1).replace("\"rnum\":1", "\"rnum\":2")
+                        + "]}"),
+                MediaType.APPLICATION_JSON));
+    assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+
+    server.reset();
+    String title = TITLE_BODY.replace("\"totalCount\":1", "\"totalCount\":2");
+    String row = title.substring(title.indexOf("{\"rnum\""), title.indexOf("\n]}"));
+    server
+        .expect(requestTo(containsString("pageNo=1")))
+        .andRespond(
+            withSuccess(
+                title.replace(row, row + "," + row.replace("\"rnum\":1", "\"rnum\":2")),
+                MediaType.APPLICATION_JSON));
+    assertThat(client.titles(PARCEL, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
   }
 }

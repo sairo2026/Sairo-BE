@@ -74,7 +74,12 @@ public class BuildingRegisterClient {
   }
 
   public BuildingUpstream<Page<TitleRow>> titles(BuildingParcel parcel, BooleanSupplier permit) {
-    return fetchAll(TITLE_PATH, parcelParams(parcel), BuildingRegisterClient::titleRow, permit);
+    return fetchAll(
+        TITLE_PATH,
+        parcelParams(parcel),
+        BuildingRegisterClient::titleRow,
+        row -> row.ledgerKey(),
+        permit);
   }
 
   public BuildingUpstream<Page<AreaRow>> areas(
@@ -86,7 +91,7 @@ public class BuildingRegisterClient {
     if (unitName != null && !unitName.isBlank()) {
       params.put("hoNm", unitName);
     }
-    return fetchAll(AREA_PATH, params, BuildingRegisterClient::areaRow, permit);
+    return fetchAll(AREA_PATH, params, BuildingRegisterClient::areaRow, row -> row, permit);
   }
 
   private static Map<String, String> parcelParams(BuildingParcel parcel) {
@@ -103,11 +108,12 @@ public class BuildingRegisterClient {
       String path,
       Map<String, String> filters,
       Function<JsonNode, R> mapper,
+      Function<R, Object> identity,
       BooleanSupplier permit) {
     long deadline = System.nanoTime() + settings.deadlineNanos();
     List<R> rows = new ArrayList<>();
     long total = -1;
-    Set<JsonNode> seen = new HashSet<>();
+    Set<Object> seen = new HashSet<>();
     for (int page = 1; page <= MAX_PAGES; page++) {
       if (System.nanoTime() > deadline) {
         log.warn("건축물대장 조회 시간 초과 (전체 제한)");
@@ -167,24 +173,23 @@ public class BuildingRegisterClient {
         return BuildingUpstream.unavailable();
       }
       int before = rows.size();
+      List<JsonNode> nodes = new ArrayList<>();
       if (item.isArray()) {
-        for (JsonNode node : item) {
-          if (!node.isObject()) {
-            log.warn("건축물대장 응답 항목 형식 이상");
-            return BuildingUpstream.unavailable();
-          }
-          if (!seen.add(node)) {
-            log.warn("건축물대장 응답에 같은 항목이 반복됨");
-            return BuildingUpstream.unavailable();
-          }
-          rows.add(mapper.apply(node));
+        item.forEach(nodes::add);
+      } else {
+        nodes.add(item);
+      }
+      for (JsonNode node : nodes) {
+        R row = node.isObject() ? mapper.apply(node) : null;
+        if (row == null) {
+          log.warn("건축물대장 응답에 유효하지 않은 항목이 있음");
+          return BuildingUpstream.unavailable();
         }
-      } else if (item.isObject()) {
-        if (!seen.add(item)) {
+        if (!seen.add(identity.apply(row))) {
           log.warn("건축물대장 응답에 같은 항목이 반복됨");
           return BuildingUpstream.unavailable();
         }
-        rows.add(mapper.apply(item));
+        rows.add(row);
       }
       if (rows.size() == before || rows.size() > total) {
         log.warn("건축물대장 응답의 항목 수가 총건수와 맞지 않음");
@@ -257,6 +262,11 @@ public class BuildingRegisterClient {
   }
 
   private static TitleRow titleRow(JsonNode node) {
+    if (BuildingUpstreamHttp.text(node, "mgmBldrgstPk") == null
+        || (BuildingUpstreamHttp.text(node, "newPlatPlc") == null
+            && BuildingUpstreamHttp.text(node, "platPlc") == null)) {
+      return null;
+    }
     return new TitleRow(
         BuildingUpstreamHttp.text(node, "mgmBldrgstPk"),
         BuildingUpstreamHttp.text(node, "bldNm"),
@@ -274,6 +284,17 @@ public class BuildingRegisterClient {
   }
 
   private static AreaRow areaRow(JsonNode node) {
+    String kind =
+        BuildingAreaRules.exposPubuse(
+            BuildingUpstreamHttp.text(node, "exposPubuseGbCd"),
+            BuildingUpstreamHttp.text(node, "exposPubuseGbCdNm"));
+    BigDecimal area = decimal(BuildingUpstreamHttp.text(node, "area"));
+    if (kind == null
+        || area == null
+        || (BuildingAreaRules.EXCLUSIVE.equals(kind)
+            && BuildingUpstreamHttp.text(node, "hoNm") == null)) {
+      return null;
+    }
     return new AreaRow(
         BuildingUpstreamHttp.text(node, "bldNm"),
         BuildingUpstreamHttp.text(node, "dongNm"),
@@ -285,7 +306,7 @@ public class BuildingRegisterClient {
         BuildingUpstreamHttp.text(node, "mainAtchGbCdNm"),
         BuildingUpstreamHttp.text(node, "mainPurpsCdNm"),
         BuildingUpstreamHttp.text(node, "etcPurps"),
-        decimal(BuildingUpstreamHttp.text(node, "area")));
+        area);
   }
 
   static BigDecimal decimal(String text) {
