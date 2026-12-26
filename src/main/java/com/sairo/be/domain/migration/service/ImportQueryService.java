@@ -13,6 +13,7 @@ import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository.ActiveRequest;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.PageQuery;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -51,16 +52,31 @@ public class ImportQueryService {
 
   @Transactional(readOnly = true)
   public ImportBatchListResponse list(StaffPrincipal principal) {
-    List<ImportBatch> batches =
-        batchRepository.findRecent(principal.officeId(), PageRequest.of(0, LIST_LIMIT));
+    return list(principal, null);
+  }
+
+  @Transactional(readOnly = true)
+  public ImportBatchListResponse list(StaffPrincipal principal, PageQuery pageQuery) {
+    PageRequest request =
+        pageQuery == null
+            ? PageRequest.of(0, LIST_LIMIT)
+            : PageRequest.of(pageQuery.page(), pageQuery.size());
+    List<ImportBatch> batches = batchRepository.findRecent(principal.officeId(), request);
     Map<Long, ActiveRequest> support =
         supportLinkRepository.findActiveByBatchIds(
             batches.stream().map(ImportBatch::getId).toList());
-    return new ImportBatchListResponse(
+    List<ImportBatchListResponse.Item> items =
         batches.stream()
             .map(batch -> ImportBatchMapper.toListItem(batch, support.get(batch.getId())))
-            .toList(),
-        quotaService.remaining(principal.officeId()));
+            .toList();
+    int remaining = quotaService.remaining(principal.officeId());
+    if (pageQuery == null) {
+      return new ImportBatchListResponse(items, remaining);
+    }
+    long total = batchRepository.countByOfficeId(principal.officeId());
+    boolean hasNext = (long) pageQuery.page() * pageQuery.size() + items.size() < total;
+    return new ImportBatchListResponse(
+        items, remaining, pageQuery.page(), pageQuery.size(), total, hasNext);
   }
 
   @Transactional(readOnly = true)

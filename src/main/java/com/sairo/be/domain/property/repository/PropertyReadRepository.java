@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -40,6 +41,11 @@ public class PropertyReadRepository {
       " FROM property p JOIN property_category c ON c.id = p.category_id"
           + " LEFT JOIN office_membership m ON m.id = p.managing_membership_id"
           + " LEFT JOIN app_user u ON u.id = m.user_id";
+
+  private static final Pattern UNIT_TERM = Pattern.compile("\\d+\\s*(동|호|층)");
+  private static final int UNIT_KEY_MIN_LENGTH = 3;
+  private static final String ADDRESS_DETAIL_KEY =
+      "lower(regexp_replace(coalesce(p.address_detail, ''), '\\s+', '', 'g'))";
 
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
   private static final long KEYWORD_SLICE_PREFIX_LIMIT = 256;
@@ -308,15 +314,22 @@ public class PropertyReadRepository {
 
   private List<ListRow> findLeadingKeywordRows(
       long officeId, String keyword, int limit, long offset) {
+    String unitKey = unitKey(keyword);
     String directMatch =
-        propertyFieldKeywordMatches("lower(p.name)", "lower(coalesce(p.address, ''))");
+        propertyFieldKeywordMatches(
+            "lower(p.name)", "lower(coalesce(p.address, ''))", unitKey != null);
+    String recentColumns =
+        unitKey == null
+            ? "p.id, p.updated_at, p.name, p.address"
+            : "p.id, p.updated_at, p.name, p.address, p.address_detail";
     // 앞부분만으로 쪽을 채우지 못하면 직접·관계 일치에서 각자 필요한 순위까지 합친다.
     // 직접 일치는 조건에 맞는 행부터 읽어, 희소 검색이 사무소 정렬 색인 전체를 읽지 않게 한다.
-    return jdbcClient
-        .sql(
-            """
+    var statement =
+        jdbcClient
+            .sql(
+                """
             WITH recent AS MATERIALIZED (
-                SELECT p.id, p.updated_at, p.name, p.address
+                SELECT %s
                 FROM property p
                 WHERE p.office_id = :officeId AND p.deleted_at IS NULL
                 ORDER BY p.updated_at DESC, p.id DESC LIMIT :prefix
@@ -361,19 +374,25 @@ public class PropertyReadRepository {
             )
             SELECT
             """
-                    .formatted(directMatch, directMatch, propertiesLinkedToMatchingCustomers())
-                + LIST_COLUMNS
-                + LIST_JOINS
-                + " JOIN page ON page.id = p.id WHERE p.office_id = :officeId"
-                + " ORDER BY p.updated_at DESC, p.id DESC")
-        .param("officeId", officeId)
-        .param("keyword", "%" + escapeLike(keyword.toLowerCase()) + "%")
-        .param("prefix", KEYWORD_SLICE_PREFIX_LIMIT)
-        .param("limit", limit)
-        .param("offset", offset)
-        .param("matchRows", offset + limit)
-        .query(this::mapListRow)
-        .list();
+                        .formatted(
+                            recentColumns,
+                            directMatch,
+                            directMatch,
+                            propertiesLinkedToMatchingCustomers())
+                    + LIST_COLUMNS
+                    + LIST_JOINS
+                    + " JOIN page ON page.id = p.id WHERE p.office_id = :officeId"
+                    + " ORDER BY p.updated_at DESC, p.id DESC")
+            .param("officeId", officeId)
+            .param("keyword", "%" + escapeLike(keyword.toLowerCase()) + "%")
+            .param("prefix", KEYWORD_SLICE_PREFIX_LIMIT)
+            .param("limit", limit)
+            .param("offset", offset)
+            .param("matchRows", offset + limit);
+    if (unitKey != null) {
+      statement = statement.param("unitKeyword", unitKeyword(unitKey));
+    }
+    return statement.query(this::mapListRow).list();
   }
 
   private PropertyPage keywordPage(
@@ -481,8 +500,31 @@ public class PropertyReadRepository {
       return countMatches(where, params);
     }
 
+    if (params.containsKey("unitKeyword")) {
+      return jdbcClient
+          .sql(
+              """
+              SELECT count(*) FROM (
+                  SELECT p.id FROM property p
+                  WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                    AND %s
+                  UNION
+                  SELECT p.id FROM property p
+                  WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                    AND p.id IN (%s)
+              ) matched
+              """
+                  .formatted(
+                      propertyFieldKeywordMatches(
+                          "lower(p.name)", "lower(coalesce(p.address, ''))", true),
+                      propertiesLinkedToMatchingCustomers()))
+          .params(params)
+          .query(Long.class)
+          .single();
+    }
+
     // 사무소 양쪽에 고루 일치할 때만 사본을 스캔한다. 직접 일치하지 않은 매물만 고객 관계로 보정한다.
-    String directMatch = propertyFieldKeywordMatches("p.name_folded", "p.address_folded");
+    String directMatch = propertyFieldKeywordMatches("p.name_folded", "p.address_folded", false);
     return jdbcClient
         .sql(
             """
@@ -528,7 +570,8 @@ public class PropertyReadRepository {
                     propertiesLinkedToMatchingCustomers(),
                     directMatch,
                     directMatch,
-                    propertyFieldKeywordMatches("lower(p.name)", "lower(coalesce(p.address, ''))"),
+                    propertyFieldKeywordMatches(
+                        "lower(p.name)", "lower(coalesce(p.address, ''))", false),
                     propertiesLinkedToMatchingCustomers()))
         .params(params)
         .query(Long.class)
@@ -557,9 +600,14 @@ public class PropertyReadRepository {
     where.append(filter.archived() ? " AND p.deleted_at IS NOT NULL" : " AND p.deleted_at IS NULL");
     if (filter.keyword() != null) {
       params.put("keyword", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
+      String unitKey = unitKey(filter.keyword());
+      if (unitKey != null) {
+        params.put("unitKeyword", unitKeyword(unitKey));
+      }
       where
           .append(" AND ")
-          .append(keywordMatches("lower(p.name)", "lower(coalesce(p.address, ''))"));
+          .append(
+              keywordMatches("lower(p.name)", "lower(coalesce(p.address, ''))", unitKey != null));
     }
     if (filter.categoryId() != null) {
       params.put("categoryId", filter.categoryId());
@@ -596,17 +644,34 @@ public class PropertyReadRepository {
     return where.toString();
   }
 
-  private static String keywordMatches(String nameKey, String addressKey) {
+  private static String keywordMatches(String nameKey, String addressKey, boolean unit) {
     return "("
-        + propertyFieldKeywordMatches(nameKey, addressKey)
+        + propertyFieldKeywordMatches(nameKey, addressKey, unit)
         + " OR p.id = ANY(ARRAY("
         + propertiesLinkedToMatchingCustomers()
         + ")))";
   }
 
-  private static String propertyFieldKeywordMatches(String nameKey, String addressKey) {
+  static String propertyFieldKeywordMatches(String nameKey, String addressKey, boolean unit) {
+    if (unit) {
+      return ("(%s LIKE :keyword ESCAPE '\\' OR %s LIKE :keyword ESCAPE '\\'"
+              + " OR %s LIKE :unitKeyword ESCAPE '\\')")
+          .formatted(nameKey, addressKey, ADDRESS_DETAIL_KEY);
+    }
     return "(%s LIKE :keyword ESCAPE '\\' OR %s LIKE :keyword ESCAPE '\\')"
         .formatted(nameKey, addressKey);
+  }
+
+  static String unitKey(String keyword) {
+    if (keyword == null || !UNIT_TERM.matcher(keyword).find()) {
+      return null;
+    }
+    String key = keyword.replaceAll("\\s+", "").toLowerCase();
+    return key.codePointCount(0, key.length()) < UNIT_KEY_MIN_LENGTH ? null : key;
+  }
+
+  private static String unitKeyword(String unitKey) {
+    return "%" + escapeLike(unitKey) + "%";
   }
 
   private static String propertiesLinkedToMatchingCustomers() {

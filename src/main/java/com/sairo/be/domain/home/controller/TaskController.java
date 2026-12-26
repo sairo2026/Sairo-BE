@@ -45,7 +45,8 @@ public class TaskController {
       description =
           "status(쉼표로 여러 값)와 assigneeMembershipId로 거른다. sourceType(쉼표로 여러 값: MANUAL,"
               + " VISIT, CONTRACT_BALANCE, CONTRACT_MATURITY), relatedCustomerId,"
-              + " relatedPropertyId로도 거를 수 있다. 중개보조원은 본인 담당 업무만 본다.")
+              + " relatedPropertyId로도 거를 수 있다. q(선택)는 제목과 메모에 부분 일치하며 대소문자를 가리지 않고 100자를 넘으면 400이다."
+              + " 앞뒤 공백만 있는 q는 무시한다. 중개보조원은 q와 상관없이 본인 담당 업무만 본다.")
   @GetMapping
   public PageResponse<TaskListItem> list(
       @RequestParam(required = false) String status,
@@ -53,6 +54,7 @@ public class TaskController {
       @RequestParam(required = false) String sourceType,
       @RequestParam(required = false) Long relatedCustomerId,
       @RequestParam(required = false) Long relatedPropertyId,
+      @RequestParam(required = false) String q,
       @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size,
       @AuthenticationPrincipal StaffPrincipal principal) {
@@ -63,6 +65,7 @@ public class TaskController {
         sourceType,
         relatedCustomerId,
         relatedPropertyId,
+        q,
         PageQuery.of(page, size));
   }
 

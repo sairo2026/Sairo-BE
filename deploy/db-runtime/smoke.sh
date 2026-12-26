@@ -330,6 +330,22 @@ if [[ "$v121_installed" == 1 ]]; then
         'ix_office_search_name_trgm', 'ix_office_search_business_number',
         'ix_office_search_license_number')") == 0 ]]
 fi
+v126_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '126'")
+if [[ "$v126_installed" == 1 ]]; then
+    v126_sql="$workdir/../../src/main/resources/db/migration/V126__index_property_address_detail_search.sql"
+    [[ $(migrator < "$workdir/verify-v126.sql") == t ]]
+    migrator -c 'DROP INDEX public.ix_property_address_detail_key_trgm'
+    [[ $(migrator < "$workdir/verify-v126.sql") == f ]]
+    if { echo 'BEGIN;'; cat "$v126_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V126 오류가 포함된 마이그레이션이 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator < "$workdir/verify-v126.sql") == f ]]
+    [[ $(migrator -c "SELECT count(*) FROM pg_class WHERE relname = 'ix_property_address_detail_key_trgm'") == 0 ]]
+    migrator < "$workdir/build-v126.sql"
+    [[ $(migrator < "$workdir/verify-v126.sql") == t ]]
+fi
 v122_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '122'")
 if [[ "$v122_installed" == 1 ]]; then

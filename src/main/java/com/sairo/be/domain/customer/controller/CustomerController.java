@@ -201,14 +201,25 @@ public class CustomerController {
     return commandService.create(principal, body, idempotencyKey);
   }
 
-  @Operation(summary = "같은 이름·전화번호 고객 후보 조회", deprecated = true)
+  @Operation(
+      summary = "같은 이름·전화번호 고객 후보 조회",
+      description =
+          "page와 size를 모두 생략하면 후보를 전부 돌려준다. page 또는 size(25, 50, 100)를 보내면 고객 번호순으로 쪽을 나눠 돌려주고"
+              + " page, size, totalElements, hasNext 필드가 더해진다. 하나만 보내면 나머지는 page 0, size 25다.",
+      deprecated = true)
   @GetMapping("/duplicate-candidates")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public DuplicateCustomerCheckResponse duplicateCandidates(
       @RequestParam(required = false) String name,
       @RequestParam(required = false) String phone,
+      @RequestParam(required = false) Integer page,
+      @RequestParam(required = false) Integer size,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return queryService.duplicateCandidates(principal, name, phone, null);
+    return queryService.duplicateCandidates(principal, name, phone, null, pageOrNull(page, size));
+  }
+
+  private static PageQuery pageOrNull(Integer page, Integer size) {
+    return page == null && size == null ? null : PageQuery.of(page, size);
   }
 
   public record DuplicateCandidatesRequest(String name, String phone, Long excludeCustomerId) {
@@ -220,17 +231,26 @@ public class CustomerController {
 
   @Operation(
       summary = "고객 중복 후보 조회",
-      description = "이름과 전화번호를 본문으로 받아 같은 사무소에서 조회한다. excludeCustomerId를 보내면 그 고객은 결과에서 뺀다.")
+      description =
+          "이름과 전화번호를 본문으로 받아 같은 사무소에서 조회한다. excludeCustomerId를 보내면 그 고객은 결과에서 뺀다. 쿼리 page 또는"
+              + " size(25, 50, 100)를 보내면 고객 번호순으로 쪽을 나눠 돌려주고 page, size, totalElements, hasNext 필드가 더해진다."
+              + " 둘 다 생략하면 후보를 전부 돌려준다.")
   @PostMapping("/duplicate-candidates")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public ResponseEntity<DuplicateCustomerCheckResponse> duplicateCandidates(
       @RequestBody DuplicateCandidatesRequest request,
+      @RequestParam(required = false) Integer page,
+      @RequestParam(required = false) Integer size,
       @AuthenticationPrincipal StaffPrincipal principal) {
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
         .body(
             queryService.duplicateCandidates(
-                principal, request.name(), request.phone(), request.excludeCustomerId()));
+                principal,
+                request.name(),
+                request.phone(),
+                request.excludeCustomerId(),
+                pageOrNull(page, size)));
   }
 
   @Operation(

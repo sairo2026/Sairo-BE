@@ -2,10 +2,10 @@
 -- 근거는 각 항목에 "코드 대조"로 적은 파일·줄이며, 운영에서 실행해 확인한 사실이 아니다.
 --
 -- ==========================================================================
--- 1. 분리 배포가 V117~V125 적용 뒤 중간에 멈췄을 때 (deploy.sh 재개 경로)
+-- 1. 분리 배포가 V117~V126 적용 뒤 중간에 멈췄을 때 (deploy.sh 재개 경로)
 -- ==========================================================================
--- 코드 대조: deploy/deploy.sh db_split_can_resume_v115(목표 버전 115~125 허용, 126 이상은 이 묶음에 없어 허용하지 않음), pending-split-schema 기록은 SPLIT_FLOW=split일 때만.
--- 자동 재개 조건: 배포 환경에 SAIRO_SSM_RUNTIME_SCHEMA_GUARD=1이 있어야 하고(기본 SSM 설치 경로가 설정), 런타임 스키마 하한 파일(115~125)이 목표 이하이며,
+-- 코드 대조: deploy/deploy.sh db_split_can_resume_v115(목표 버전 115~126 허용, 127 이상은 이 묶음에 없어 허용하지 않음), pending-split-schema 기록은 SPLIT_FLOW=split일 때만.
+-- 자동 재개 조건: 배포 환경에 SAIRO_SSM_RUNTIME_SCHEMA_GUARD=1이 있어야 하고(기본 SSM 설치 경로가 설정), 런타임 스키마 하한 파일(115~126)이 목표 이하이며,
 --   flyway_schema_history에 실패 행이 없어야 한다. pending-split-schema 파일이 있으면 그 기록의 이미지 태그·목표와 같은 이미지로 배포해야 한다(없으면 태그는 강제되지 않는다).
 --   권한 적용 범위(flyway_schema_history 표 설명의 sairo-split-grants-through)는 pending-split-schema 파일이 있으면 그 시작 버전과 같아야 하고,
 --   파일이 없으면 52 이상 적용된 최대 버전 미만이어야 한다. 하나라도 어긋나면 자동 재개는 거부되고 배포는 "no resumable V115 transition"으로 멈춘다.
@@ -16,7 +16,7 @@
 -- 수동 복구 순서(코드 근거 기반 절차이며 운영에서 시험된 적은 없다):
 --   1) flyway_schema_history에 success = false 행이 없는지, 실제 적용 최대 버전과 권한 적용 범위를 읽기 전용으로 확인한다.
 --   2) 마이그레이션 계정으로 split-apply.sh apply를 실행해 권한 적용 범위를 적용된 최대 버전까지 맞춘다.
---   3) 해당 버전의 verify-vNNN.sql(예: verify-v118.sql, verify-v119.sql, verify-v121.sql, verify-v122.sql, verify-v123.sql, verify-v124.sql, verify-v125.sql)이 모두 t인지 확인한다.
+--   3) 해당 버전의 verify-vNNN.sql(예: verify-v118.sql, verify-v119.sql, verify-v121.sql, verify-v122.sql, verify-v123.sql, verify-v124.sql, verify-v125.sql, verify-v126.sql)이 모두 t인지 확인한다.
 --   4) deploy.sh를 다시 실행한다. pending-split-schema 파일이 남아 있으면 같은 이미지 태그로 실행해야 한다.
 --
 -- ==========================================================================

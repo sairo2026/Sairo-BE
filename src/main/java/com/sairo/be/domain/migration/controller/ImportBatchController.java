@@ -25,6 +25,7 @@ import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.IfMatchVersion;
+import com.sairo.be.global.support.PageQuery;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.nio.charset.StandardCharsets;
@@ -97,11 +98,20 @@ public class ImportBatchController {
     return uploadService.upload(principal, file, targetType, idempotencyKey);
   }
 
-  @Operation(summary = "이전 실행 이력과 이번 달 잔여 횟수", description = "최근 100건을 최신순으로 돌려준다.")
+  @Operation(
+      summary = "이전 실행 이력과 이번 달 잔여 횟수",
+      description =
+          "page와 size를 모두 생략하면 최근 100건을 최신순으로 돌려준다. page 또는 size(25, 50, 100)를 보내면 최신순으로 쪽을 나눠 돌려주고"
+              + " page, size, totalElements, hasNext 필드가 더해진다. 하나만 보내면 나머지는 page 0, size 25다.")
   @GetMapping
   @RequiresAccess(AccessPermission.OWNER)
-  public ImportBatchListResponse list(@AuthenticationPrincipal StaffPrincipal principal) {
-    return queryService.list(principal);
+  public ImportBatchListResponse list(
+      @RequestParam(required = false) Integer page,
+      @RequestParam(required = false) Integer size,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return page == null && size == null
+        ? queryService.list(principal)
+        : queryService.list(principal, PageQuery.of(page, size));
   }
 
   @Operation(summary = "이전 실행 단위 상세", description = "진행 상태, 건수, 실패 사유, 취소 결과, 시트 목록을 돌려준다.")

@@ -27,4 +27,6 @@ public interface ImportBatchRepository extends JpaRepository<ImportBatch, Long> 
 
   @Query("select b from ImportBatch b where b.officeId = :officeId order by b.id desc")
   List<ImportBatch> findRecent(@Param("officeId") Long officeId, Pageable pageable);
+
+  long countByOfficeId(Long officeId);
 }
