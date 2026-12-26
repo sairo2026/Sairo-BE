@@ -57,7 +57,7 @@ public class OpsLiveBillingController {
   @Operation(
       summary = "사무소 실결제 개방",
       description =
-          "5분 안의 재인증이 필요하다. 열면 그 사무소만 카드 등록과 수동 결제가 가능해지고 자동 청구 배치는 전체 개방 스위치만 따른다. 이미 열린 사무소와 폐업 사무소는"
+          "5분 안의 재인증이 필요하다. 열면 그 사무소만 카드 등록과 수동 결제가 가능해지고, 전체 개방 전에는 그 사무소의 갱신·재시도·연체 전이·결제 예정 안내 배치도 돈다. 체험 종료 뒤 첫 자동 청구는 열어도 전체 개방 전에는 나가지 않는다. 이미 열린 사무소와 폐업 사무소는"
               + " 409다.")
   @PostMapping("/{officeId}/open")
   public LiveBillingOffice open(
