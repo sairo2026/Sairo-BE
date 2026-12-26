@@ -25,6 +25,7 @@ import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PageQuery;
 import java.time.Clock;
 import java.time.Instant;
@@ -51,8 +52,10 @@ class TaskServiceTest {
   private final TaskRepository repository = mock(TaskRepository.class);
   private final AssistantAssignments assignments = mock(AssistantAssignments.class);
   private final NotificationPublisher publisher = mock(NotificationPublisher.class);
+  private final OfficeMembershipLock officeLock = mock(OfficeMembershipLock.class);
   private final TaskService service =
-      new TaskService(repository, assignments, publisher, Clock.fixed(NOW, ZoneOffset.UTC));
+      new TaskService(
+          repository, assignments, publisher, officeLock, Clock.fixed(NOW, ZoneOffset.UTC));
   private final StaffPrincipal deputy =
       new StaffPrincipal(1L, DEPUTY_MEMBER, OFFICE, "보조원", StaffRole.DEPUTY);
   private final StaffPrincipal agent =

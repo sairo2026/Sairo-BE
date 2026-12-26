@@ -21,6 +21,7 @@ import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.InputRules;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.StatusFilter;
@@ -73,16 +74,19 @@ public class TaskService {
   private final TaskRepository repository;
   private final AssistantAssignments assistantAssignments;
   private final NotificationPublisher notificationPublisher;
+  private final OfficeMembershipLock officeLock;
   private final Clock clock;
 
   public TaskService(
       TaskRepository repository,
       AssistantAssignments assistantAssignments,
       NotificationPublisher notificationPublisher,
+      OfficeMembershipLock officeLock,
       Clock clock) {
     this.repository = repository;
     this.assistantAssignments = assistantAssignments;
     this.notificationPublisher = notificationPublisher;
+    this.officeLock = officeLock;
     this.clock = clock;
   }
 
@@ -149,6 +153,7 @@ public class TaskService {
     if (principal.role() == StaffRole.DEPUTY && !assignee.equals(principal.membershipId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
+    officeLock.lockShared(principal.officeId());
     validateReferences(principal, assignee, customer, property);
     Instant now = clock.instant();
     Long id =
@@ -175,6 +180,9 @@ public class TaskService {
   public TaskResponse update(
       StaffPrincipal principal, Long taskId, long expectedVersion, JsonNode body) {
     CustomerInput.requireObject(body, UPDATE_KEYS);
+    if (body.has("assigneeMembershipId")) {
+      officeLock.lockShared(principal.officeId());
+    }
     TaskRow task =
         repository
             .lock(principal.officeId(), taskId)

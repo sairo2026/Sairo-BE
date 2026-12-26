@@ -21,6 +21,7 @@ import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.IdempotentRequests;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PhoneNumbers;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
@@ -76,6 +77,7 @@ public class CustomerCommandService {
   private final NotificationPublisher notificationPublisher;
   private final IdempotentRequests idempotentRequests;
   private final OfficeConsentRestriction consentRestriction;
+  private final OfficeMembershipLock officeLock;
   private final Clock clock;
 
   public CustomerCommandService(
@@ -87,6 +89,7 @@ public class CustomerCommandService {
       NotificationPublisher notificationPublisher,
       IdempotentRequests idempotentRequests,
       OfficeConsentRestriction consentRestriction,
+      OfficeMembershipLock officeLock,
       Clock clock) {
     this.customerRepository = customerRepository;
     this.readRepository = readRepository;
@@ -96,6 +99,7 @@ public class CustomerCommandService {
     this.notificationPublisher = notificationPublisher;
     this.idempotentRequests = idempotentRequests;
     this.consentRestriction = consentRestriction;
+    this.officeLock = officeLock;
     this.clock = clock;
   }
 
@@ -131,6 +135,7 @@ public class CustomerCommandService {
     String secondary = phone(body, "secondaryPhone");
     String email = email(body);
     String memo = CustomerInput.optionalText(body, "memo", 10_000, true);
+    officeLock.lockShared(principal.officeId());
     guard.validateManager(principal.officeId(), managerId, "managingMembershipId");
     Customer customer =
         Customer.register(
@@ -187,6 +192,9 @@ public class CustomerCommandService {
     String secondary = has(body, "secondaryPhone") ? phoneText(body, "secondaryPhone") : null;
     String email = has(body, "email") ? email(body) : null;
     String memo = has(body, "memo") ? CustomerInput.optionalText(body, "memo", 10_000, true) : null;
+    if (managerId != null) {
+      officeLock.lockShared(principal.officeId());
+    }
     Customer customer = guard.lock(principal.officeId(), customerId);
     guard.requireNotMerged(customerId);
     guard.requireNotArchived(customer);

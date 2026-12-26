@@ -84,6 +84,7 @@ public class WithdrawalService {
   public void withdraw(Long userId, HttpSession session) {
     stepUpState.require(session);
     advisoryLock.lockForTransaction("password-reset:" + userId);
+    officeWithdrawalService.lockMembershipOffices(userId);
     AppUser user = activeUser(userId);
     if (officeWithdrawalService.isOwner(userId)) {
       throw new BusinessException(ErrorCode.LAST_OWNER);

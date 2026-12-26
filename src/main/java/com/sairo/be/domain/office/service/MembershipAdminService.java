@@ -19,6 +19,7 @@ import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Instant;
@@ -38,6 +39,7 @@ public class MembershipAdminService {
   private final MemberSessionRefreshService sessionRefreshService;
   private final StepUpState stepUpState;
   private final AdvisoryLock advisoryLock;
+  private final OfficeMembershipLock officeLock;
   private final MemberWorkHandoverService workHandoverService;
   private final DeputyQuotaService quotaService;
   private final NotificationPublisher notificationPublisher;
@@ -50,6 +52,7 @@ public class MembershipAdminService {
       MemberSessionRefreshService sessionRefreshService,
       StepUpState stepUpState,
       AdvisoryLock advisoryLock,
+      OfficeMembershipLock officeLock,
       MemberWorkHandoverService workHandoverService,
       DeputyQuotaService quotaService,
       NotificationPublisher notificationPublisher,
@@ -60,6 +63,7 @@ public class MembershipAdminService {
     this.sessionRefreshService = sessionRefreshService;
     this.stepUpState = stepUpState;
     this.advisoryLock = advisoryLock;
+    this.officeLock = officeLock;
     this.workHandoverService = workHandoverService;
     this.quotaService = quotaService;
     this.notificationPublisher = notificationPublisher;
@@ -80,6 +84,7 @@ public class MembershipAdminService {
       throw MembershipRules.invalid("role", FieldErrorCode.NOT_ALLOWED, "대표 변경은 대표 이전 절차를 써야 합니다.");
     }
     stepUpState.require(session);
+    officeLock.lockExclusive(owner.officeId());
     if (role == OfficeMembershipRole.DEPUTY) {
       advisoryLock.lockForTransaction("membership-quota:" + owner.officeId());
     }
@@ -164,6 +169,7 @@ public class MembershipAdminService {
 
   @Transactional
   public MembershipResultResponse suspend(StaffPrincipal owner, Long membershipId, String reason) {
+    officeLock.lockExclusive(owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     requireNotLastOwner(row);
     if (row.status() != OfficeMembershipStatus.APPROVED) {
@@ -187,6 +193,7 @@ public class MembershipAdminService {
 
   @Transactional
   public MembershipResultResponse reinstate(StaffPrincipal owner, Long membershipId) {
+    officeLock.lockExclusive(owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     if (row.status() != OfficeMembershipStatus.SUSPENDED) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -213,6 +220,7 @@ public class MembershipAdminService {
   @Transactional
   public void revoke(StaffPrincipal owner, HttpSession session, Long membershipId, String reason) {
     stepUpState.require(session);
+    officeLock.lockExclusive(owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     requireNotLastOwner(row);
     if (row.status() != OfficeMembershipStatus.APPROVED
@@ -236,6 +244,7 @@ public class MembershipAdminService {
 
   @Transactional
   public void leave(StaffPrincipal principal) {
+    officeLock.lockExclusive(principal.officeId());
     advisoryLock.lockForTransaction("office-owner:" + principal.officeId());
     Row row =
         repository

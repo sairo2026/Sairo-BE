@@ -29,6 +29,7 @@ import com.sairo.be.global.security.RoleGroup;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.AfterCommit;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.time.Clock;
@@ -50,6 +51,7 @@ public class MembershipDecisionService {
   private final MemberSessionRefreshService sessionRefreshService;
   private final JdbcClient jdbcClient;
   private final AdvisoryLock advisoryLock;
+  private final OfficeMembershipLock officeLock;
   private final LegalNoticeService legalNoticeService;
   private final MailSender mailSender;
   private final NotificationPublisher notificationPublisher;
@@ -66,6 +68,7 @@ public class MembershipDecisionService {
       MemberSessionRefreshService sessionRefreshService,
       JdbcClient jdbcClient,
       AdvisoryLock advisoryLock,
+      OfficeMembershipLock officeLock,
       LegalNoticeService legalNoticeService,
       MailSender mailSender,
       NotificationPublisher notificationPublisher,
@@ -80,6 +83,7 @@ public class MembershipDecisionService {
     this.sessionRefreshService = sessionRefreshService;
     this.jdbcClient = jdbcClient;
     this.advisoryLock = advisoryLock;
+    this.officeLock = officeLock;
     this.legalNoticeService = legalNoticeService;
     this.mailSender = mailSender;
     this.notificationPublisher = notificationPublisher;
@@ -109,6 +113,7 @@ public class MembershipDecisionService {
       LegalNoticeConfirmationInput legalNoticeConfirmation) {
     MemberLegalIdentity legalIdentity = LegalIdentityRules.parseApprovalStatus(legalStatus);
     boolean declaredAssistant = legalIdentity == MemberLegalIdentity.ASSISTANT;
+    officeLock.lockExclusive(owner.officeId());
     advisoryLock.lockForTransaction("membership-quota:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
