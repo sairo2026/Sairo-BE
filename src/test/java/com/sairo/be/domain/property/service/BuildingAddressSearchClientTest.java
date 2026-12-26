@@ -99,7 +99,7 @@ class BuildingAddressSearchClientTest {
     var client = client();
     server
         .expect(requestTo(containsString("/addrLinkApi.do")))
-        .andRespond(withSuccess(response("0", "0", "null"), MediaType.APPLICATION_JSON));
+        .andRespond(withSuccess(response("0", "0", "[]"), MediaType.APPLICATION_JSON));
     server
         .expect(requestTo(containsString("/addrLinkApi.do")))
         .andRespond(withSuccess(response("E0001", "0", "null"), MediaType.APPLICATION_JSON));
@@ -132,5 +132,30 @@ class BuildingAddressSearchClientTest {
     assertThat(client.search("가상로", () -> false).outcome())
         .isEqualTo(BuildingUpstream.Outcome.LIMITED);
     server.verify();
+  }
+
+  @Test
+  void 성공_코드여도_결과_배열이_없거나_총건수와_맞지_않으면_없음이_아니라_조회불가다() {
+    var client = client();
+    server
+        .expect(requestTo(containsString("/addrLinkApi.do")))
+        .andRespond(withSuccess(response("0", "0", "null"), MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("/addrLinkApi.do")))
+        .andRespond(
+            withSuccess(
+                "{\"results\":{\"common\":{\"totalCount\":\"0\",\"errorCode\":\"0\"}}}",
+                MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("/addrLinkApi.do")))
+        .andRespond(withSuccess(response("0", "3", "[]"), MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("/addrLinkApi.do")))
+        .andRespond(withSuccess(response("0", "0", "\"\""), MediaType.APPLICATION_JSON));
+
+    for (int i = 0; i < 4; i++) {
+      assertThat(client.search("가상로", () -> true).outcome())
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
   }
 }

@@ -429,4 +429,45 @@ class PropertyBuildingLookupServiceTest {
     assertThat(restored.items().get(0).exclusiveArea().pyeong().toPlainString()).isEqualTo("25.70");
     assertThat(restored.items().get(0).rows().get(0).pyeong().scale()).isEqualTo(2);
   }
+
+  @Test
+  void 호_면적은_일부만_읽은_페이지로_합산하지_않고_조회불가로_답하며_캐시하지_않는다() {
+    var service = service(true);
+    var rows =
+        List.of(
+            new AreaRow(
+                "가상아파트",
+                "101동",
+                "1001호",
+                "10층",
+                "1",
+                "전유",
+                "0",
+                "주건축물",
+                "공동주택",
+                null,
+                new BigDecimal("40")));
+    when(registerClient.areas(any(), any(), any(), any()))
+        .thenReturn(BuildingUpstream.ok(new Page<>(rows, false)));
+
+    var result = service.unitArea(PRINCIPAL, KEY, "101동", "1001호", null);
+
+    assertThat(result.status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
+    assertThat(result.items()).isEmpty();
+    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+  }
+
+  @Test
+  void 캐시_키는_입력_조합이_달라지면_같아질_수_없다() {
+    assertThat(PropertyBuildingLookupService.digest("a|b", "c", null))
+        .isNotEqualTo(PropertyBuildingLookupService.digest("a", "b|c", null));
+    assertThat(PropertyBuildingLookupService.digest("ab", "c", null))
+        .isNotEqualTo(PropertyBuildingLookupService.digest("a", "bc", null));
+    assertThat(PropertyBuildingLookupService.digest("a", null, "b"))
+        .isNotEqualTo(PropertyBuildingLookupService.digest("a", "b", null));
+    assertThat(PropertyBuildingLookupService.digest(null, "null"))
+        .isNotEqualTo(PropertyBuildingLookupService.digest("null", null));
+    assertThat(PropertyBuildingLookupService.digest("a|b", "c", null))
+        .isEqualTo(PropertyBuildingLookupService.digest("a|b", "c", null));
+  }
 }

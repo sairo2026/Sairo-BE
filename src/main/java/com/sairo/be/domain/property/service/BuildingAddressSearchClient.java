@@ -75,8 +75,14 @@ public class BuildingAddressSearchClient {
       return BuildingUpstream.unavailable();
     }
     JsonNode juso = results.path("juso");
-    if (!juso.isArray() || juso.isEmpty()) {
-      return BuildingUpstream.empty();
+    if (!juso.isArray()) {
+      log.warn("도로명주소 검색 응답에 결과 배열이 없음");
+      return BuildingUpstream.unavailable();
+    }
+    if (juso.isEmpty()) {
+      return "0".equals(BuildingUpstreamHttp.text(results.path("common"), "totalCount"))
+          ? BuildingUpstream.empty()
+          : BuildingUpstream.unavailable();
     }
     Map<String, Candidate> candidates = new LinkedHashMap<>();
     for (JsonNode item : juso) {

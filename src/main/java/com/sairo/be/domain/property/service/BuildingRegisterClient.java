@@ -105,6 +105,7 @@ public class BuildingRegisterClient {
     long deadline = System.nanoTime() + settings.deadlineNanos();
     List<R> rows = new ArrayList<>();
     long total = 0;
+    boolean listed = false;
     for (int page = 1; page <= MAX_PAGES; page++) {
       if (System.nanoTime() > deadline) {
         log.warn("건축물대장 조회 시간 초과 (전체 제한)");
@@ -141,24 +142,34 @@ public class BuildingRegisterClient {
       }
       JsonNode body = root.path("response").path("body");
       total = number(body.path("totalCount"));
+      if (total < 0) {
+        log.warn("건축물대장 응답의 총건수 형식 이상");
+        return BuildingUpstream.unavailable();
+      }
+      if (total == 0) {
+        return rows.isEmpty() ? BuildingUpstream.empty() : BuildingUpstream.unavailable();
+      }
       JsonNode items = body.path("items");
       int before = rows.size();
-      if (items.isObject()) {
-        JsonNode item = items.get("item");
-        if (item != null && item.isArray()) {
-          for (JsonNode node : item) {
-            rows.add(mapper.apply(node));
-          }
-        } else if (item != null && item.isObject()) {
-          rows.add(mapper.apply(item));
+      JsonNode item = items.isObject() ? items.get("item") : null;
+      if (item != null && item.isArray()) {
+        for (JsonNode node : item) {
+          rows.add(mapper.apply(node));
         }
+      } else if (item != null && item.isObject()) {
+        rows.add(mapper.apply(item));
       }
-      if (total <= 0 || rows.size() == before || (long) page * PAGE_SIZE >= total) {
+      if (rows.size() == before) {
+        log.warn("건축물대장 응답에 총건수만큼의 항목이 없음");
+        return BuildingUpstream.unavailable();
+      }
+      listed = true;
+      if (rows.size() >= total) {
         break;
       }
     }
-    if (rows.isEmpty()) {
-      return total == 0 ? BuildingUpstream.empty() : BuildingUpstream.unavailable();
+    if (!listed) {
+      return BuildingUpstream.unavailable();
     }
     return BuildingUpstream.ok(new Page<>(List.copyOf(rows), rows.size() >= total));
   }
@@ -187,13 +198,18 @@ public class BuildingRegisterClient {
   }
 
   private static long number(JsonNode node) {
-    if (node == null || node.isMissingNode() || node.isNull()) {
-      return 0;
+    if (node == null
+        || node.isMissingNode()
+        || node.isNull()
+        || node.isObject()
+        || node.isArray()) {
+      return -1;
     }
     try {
-      return Long.parseLong(node.asString().strip());
+      long value = Long.parseLong(node.asString().strip());
+      return value < 0 ? -1 : value;
     } catch (NumberFormatException ex) {
-      return 0;
+      return -1;
     }
   }
 

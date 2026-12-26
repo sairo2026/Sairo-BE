@@ -18,6 +18,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Semaphore;
 import java.util.function.BooleanSupplier;
@@ -180,7 +181,7 @@ public class PropertyBuildingLookupService {
     return execute(
         principal,
         Provider.REGISTER,
-        KEY_PREFIX + "unit-area:" + buildingKey + ":" + digest(dong + "|" + unit + "|" + building),
+        KEY_PREFIX + "unit-area:" + buildingKey + ":" + digest(dong, unit, building),
         REGISTER_TTL,
         UnitAreas.class,
         permit ->
@@ -188,6 +189,9 @@ public class PropertyBuildingLookupService {
                 .areas(parcel, dong, unit, permit)
                 .flatMap(
                     page -> {
+                      if (!page.complete()) {
+                        return BuildingUpstream.<UnitAreas>unavailable();
+                      }
                       var areas = BuildingAreaRules.unitAreas(page.rows(), dong, unit, building);
                       return areas.isEmpty()
                           ? BuildingUpstream.<UnitAreas>empty()
@@ -351,7 +355,8 @@ public class PropertyBuildingLookupService {
     return value == null || value.isBlank() ? null : value.strip();
   }
 
-  private static String digest(String value) {
-    return HmacSupport.sha256Hex(value == null ? "" : value);
+  static String digest(String... parts) {
+    return HmacSupport.sha256Hex(
+        BuildingUpstreamHttp.MAPPER.writeValueAsString(Arrays.asList(parts)));
   }
 }

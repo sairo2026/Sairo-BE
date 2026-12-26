@@ -323,4 +323,57 @@ class BuildingRegisterClientTest {
     assertThat(BuildingRegisterClient.decimal("1.0E3").toPlainString()).isEqualTo("1000");
     assertThat(BuildingRegisterClient.decimal("0.00").toPlainString()).isEqualTo("0");
   }
+
+  @Test
+  void 총건수가_없거나_숫자가_아니거나_음수면_없음이_아니라_조회불가이고_캐시할_결과가_아니다() {
+    var client = client(HUB_KEY);
+    for (String body :
+        java.util.List.of(
+            "{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"items\":\"\"}}}",
+            "{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"items\":\"\",\"totalCount\":\"abc\"}}}",
+            "{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"items\":\"\",\"totalCount\":-1}}}",
+            "{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"items\":\"\",\"totalCount\":{}}}}",
+            "{\"response\":{\"header\":{\"resultCode\":\"00\"}}}")) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("/getBrTitleInfo")))
+          .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+      assertThat(client.titles(PARCEL, () -> true).outcome())
+          .as(body)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
+
+  @Test
+  void 총건수가_있는데_항목이_없거나_뒤_쪽이_비면_일부만으로_완전하다고_하지_않고_조회불가다() {
+    var client = client(HUB_KEY);
+    server
+        .expect(requestTo(containsString("/getBrTitleInfo")))
+        .andRespond(withSuccess(page(5, 1, "\"\""), MediaType.APPLICATION_JSON));
+    assertThat(client.titles(PARCEL, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+
+    server.reset();
+    server
+        .expect(requestTo(containsString("pageNo=1")))
+        .andRespond(withSuccess(page(150, 1, items(0, 100)), MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("pageNo=2")))
+        .andRespond(withSuccess(page(150, 2, "\"\""), MediaType.APPLICATION_JSON));
+    assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+
+    server.reset();
+    server
+        .expect(requestTo(containsString("pageNo=1")))
+        .andRespond(withSuccess(page(150, 1, items(0, 100)), MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("pageNo=2")))
+        .andRespond(
+            withSuccess(
+                "{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"items\":\"\"}}}",
+                MediaType.APPLICATION_JSON));
+    assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+  }
 }
