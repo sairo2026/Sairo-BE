@@ -175,4 +175,40 @@ class WorkLockOrderTest {
     assertThat(((BusinessException) thrown).getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN);
     verify(work, never()).lock(anyLong(), any(), anyLong());
   }
+
+  @Test
+  void 일괄_재배정은_업무_행을_고객_행보다_먼저_잠가_기존_업무_수정과_순서가_같다() {
+    when(work.member(anyLong(), eq(CALLER)))
+        .thenReturn(Optional.of(new Member(CALLER, "OWNER", "APPROVED")));
+    when(work.member(anyLong(), eq(22L)))
+        .thenReturn(Optional.of(new Member(22L, "AGENT", "APPROVED")));
+    when(work.lock(anyLong(), any(), anyLong()))
+        .thenReturn(Optional.of(new WorkRepository.Target(CALLER, 1L, true, false)));
+    when(idempotent.execute(
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            org.mockito.ArgumentMatchers.anyInt(),
+            any(Supplier.class)))
+        .thenAnswer(call -> ((Supplier<?>) call.getArgument(6)).get());
+    WorkAssignmentService service =
+        new WorkAssignmentService(
+            work, mock(WorkAssignmentEvents.class), officeLock, idempotent, publisher, CLOCK);
+
+    service.reassign(
+        owner,
+        "k",
+        json(
+            "{\"toMembershipId\":22,\"items\":["
+                + "{\"targetType\":\"PROPERTY\",\"targetId\":9,\"version\":1},"
+                + "{\"targetType\":\"CUSTOMER\",\"targetId\":4,\"version\":1},"
+                + "{\"targetType\":\"TASK\",\"targetId\":3,\"version\":1}]}"));
+
+    InOrder order = inOrder(work);
+    order.verify(work).lock(OFFICE, "TASK", 3L);
+    order.verify(work).lock(OFFICE, "CUSTOMER", 4L);
+    order.verify(work).lock(OFFICE, "PROPERTY", 9L);
+  }
 }

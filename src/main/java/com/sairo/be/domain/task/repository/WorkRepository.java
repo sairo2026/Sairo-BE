@@ -59,15 +59,15 @@ public class WorkRepository {
               "SELECT c.managing_membership_id AS assignee, c.version, (c.deleted_at IS NULL) AS"
                   + " open, EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id"
                   + " = c.id) AS blocked FROM customer c WHERE c.id = :id AND c.office_id ="
-                  + " :office FOR UPDATE OF c";
+                  + " :office FOR NO KEY UPDATE OF c";
           case "PROPERTY" ->
               "SELECT p.managing_membership_id AS assignee, p.version, (p.deleted_at IS NULL) AS"
                   + " open, false AS blocked FROM property p WHERE p.id = :id AND p.office_id ="
-                  + " :office FOR UPDATE OF p";
+                  + " :office FOR NO KEY UPDATE OF p";
           default ->
               "SELECT t.assignee_membership_id AS assignee, t.version, (t.status = 'TODO') AS"
                   + " open, (t.source_type <> 'MANUAL') AS blocked FROM task t WHERE t.id = :id"
-                  + " AND t.office_id = :office FOR UPDATE OF t";
+                  + " AND t.office_id = :office FOR NO KEY UPDATE OF t";
         };
     return jdbcClient
         .sql(sql)
@@ -115,26 +115,28 @@ public class WorkRepository {
         .update();
   }
 
-  public List<Long> shareMembers(String type, long id) {
+  public List<Long> shareMembers(long officeId, String type, long id) {
     return jdbcClient
         .sql(
-            "SELECT membership_id FROM work_share WHERE target_type = :type AND target_id = :id"
-                + " ORDER BY membership_id")
+            "SELECT membership_id FROM work_share WHERE office_id = :office AND target_type ="
+                + " :type AND target_id = :id ORDER BY membership_id")
+        .param("office", officeId)
         .param("type", type)
         .param("id", id)
         .query(Long.class)
         .list();
   }
 
-  public boolean isShared(String type, long id) {
-    return !shareMembers(type, id).isEmpty();
+  public boolean isShared(long officeId, String type, long id) {
+    return !shareMembers(officeId, type, id).isEmpty();
   }
 
-  public boolean isParticipant(String type, long id, long membershipId) {
+  public boolean isParticipant(long officeId, String type, long id, long membershipId) {
     return jdbcClient
         .sql(
-            "SELECT EXISTS (SELECT 1 FROM work_share WHERE target_type = :type AND target_id = :id"
-                + " AND membership_id = :member)")
+            "SELECT EXISTS (SELECT 1 FROM work_share WHERE office_id = :office AND target_type ="
+                + " :type AND target_id = :id AND membership_id = :member)")
+        .param("office", officeId)
         .param("type", type)
         .param("id", id)
         .param("member", membershipId)
@@ -144,25 +146,33 @@ public class WorkRepository {
 
   public void insertShare(
       long officeId, String type, long id, long membershipId, long sharedBy, Instant now) {
-    jdbcClient
-        .sql(
-            "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
-                + " shared_by_membership_id, created_at) VALUES (:office, :type, :id, :member,"
-                + " :by, :now) ON CONFLICT (target_type, target_id, membership_id) DO NOTHING")
-        .param("office", officeId)
-        .param("type", type)
-        .param("id", id)
-        .param("member", membershipId)
-        .param("by", sharedBy)
-        .param("now", Timestamp.from(now))
-        .update();
+    int inserted =
+        jdbcClient
+            .sql(
+                "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+                    + " shared_by_membership_id, created_at) SELECT :office, :type, :id, :member,"
+                    + " :by, :now WHERE EXISTS (SELECT 1 FROM "
+                    + WorkAssignmentEvents.targetTable(type)
+                    + " WHERE id = :id AND office_id = :office) ON CONFLICT (target_type, target_id,"
+                    + " membership_id) DO NOTHING")
+            .param("office", officeId)
+            .param("type", type)
+            .param("id", id)
+            .param("member", membershipId)
+            .param("by", sharedBy)
+            .param("now", Timestamp.from(now))
+            .update();
+    if (inserted == 0 && !isParticipant(officeId, type, id, membershipId)) {
+      throw new IllegalStateException("공동 담당의 대상이 현재 사무소에 없습니다.");
+    }
   }
 
-  public void deleteShare(String type, long id, long membershipId) {
+  public void deleteShare(long officeId, String type, long id, long membershipId) {
     jdbcClient
         .sql(
-            "DELETE FROM work_share WHERE target_type = :type AND target_id = :id AND"
-                + " membership_id = :member")
+            "DELETE FROM work_share WHERE office_id = :office AND target_type = :type AND"
+                + " target_id = :id AND membership_id = :member")
+        .param("office", officeId)
         .param("type", type)
         .param("id", id)
         .param("member", membershipId)
@@ -305,8 +315,9 @@ public class WorkRepository {
     }
     if (sharedWith != null) {
       where.append(
-          " AND EXISTS (SELECT 1 FROM work_share s WHERE s.target_type = 'CUSTOMER' AND"
-              + " s.target_id = c.id AND s.membership_id = :sharedWith)");
+          " AND EXISTS (SELECT 1 FROM work_share s WHERE s.office_id = c.office_id AND"
+              + " s.target_type = 'CUSTOMER' AND s.target_id = c.id AND s.membership_id ="
+              + " :sharedWith)");
     }
     if (q != null) {
       where.append(" AND c.name ILIKE :q ESCAPE '\\'");

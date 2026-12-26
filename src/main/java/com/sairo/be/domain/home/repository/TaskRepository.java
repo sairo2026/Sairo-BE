@@ -262,12 +262,12 @@ public class TaskRepository {
     }
     jdbcClient
         .sql(
-            "SELECT t.id, EXISTS (SELECT 1 FROM work_share s WHERE s.target_type = 'TASK' AND"
-                + " s.target_id = t.id) AS shared, e.action, e.actor_membership_id,"
+            "SELECT t.id, EXISTS (SELECT 1 FROM work_share s WHERE s.office_id = t.office_id"
+                + " AND s.target_type = 'TASK' AND s.target_id = t.id) AS shared, e.action, e.actor_membership_id,"
                 + " e.origin_membership_id, e.created_at FROM task t LEFT JOIN LATERAL (SELECT"
                 + " x.action, x.actor_membership_id, x.origin_membership_id, x.created_at,"
-                + " x.to_membership_id FROM work_assignment_event x WHERE x.target_type = 'TASK'"
-                + " AND x.target_id = t.id AND x.action IN "
+                + " x.to_membership_id FROM work_assignment_event x WHERE x.office_id = t.office_id"
+                + " AND x.target_type = 'TASK' AND x.target_id = t.id AND x.action IN "
                 + WorkAssignmentEvents.ASSIGNMENT_ACTIONS
                 + " ORDER BY x.id DESC LIMIT 1) e ON e.to_membership_id = t.assignee_membership_id"
                 + " WHERE t.office_id = :office AND t.id IN (:ids)")
@@ -367,11 +367,12 @@ public class TaskRepository {
   }
 
   private static final String ANY_SHARE =
-      "EXISTS (SELECT 1 FROM work_share s WHERE s.target_type = 'TASK' AND s.target_id = t.id)";
+      "EXISTS (SELECT 1 FROM work_share s WHERE s.office_id = t.office_id AND s.target_type ="
+          + " 'TASK' AND s.target_id = t.id)";
   private static final String ASSIGNED_BY_OTHER =
       "(SELECT (x.to_membership_id = t.assignee_membership_id AND x.actor_membership_id <>"
-          + " t.assignee_membership_id) FROM work_assignment_event x WHERE x.target_type = 'TASK'"
-          + " AND x.target_id = t.id AND x.action IN "
+          + " t.assignee_membership_id) FROM work_assignment_event x WHERE x.office_id = t.office_id"
+          + " AND x.target_type = 'TASK' AND x.target_id = t.id AND x.action IN "
           + WorkAssignmentEvents.ASSIGNMENT_ACTIONS
           + " ORDER BY x.id DESC LIMIT 1) IS TRUE";
 
@@ -383,8 +384,9 @@ public class TaskRepository {
       case "SHARED" ->
           filter.participantMembershipId() == null
               ? " AND " + ANY_SHARE
-              : " AND EXISTS (SELECT 1 FROM work_share s WHERE s.target_type = 'TASK' AND"
-                  + " s.target_id = t.id AND s.membership_id = :participant)";
+              : " AND EXISTS (SELECT 1 FROM work_share s WHERE s.office_id = t.office_id AND"
+                  + " s.target_type = 'TASK' AND s.target_id = t.id AND s.membership_id ="
+                  + " :participant)";
       case "ASSIGNED" -> " AND NOT " + ANY_SHARE + " AND " + ASSIGNED_BY_OTHER;
       case "PERSONAL" -> " AND NOT " + ANY_SHARE + " AND NOT (" + ASSIGNED_BY_OTHER + ")";
       default -> "";

@@ -204,4 +204,60 @@ class OfficeMembershipLockOrderTest {
     order.verify(officeLock).lockExclusive(OFFICE);
     order.verify(advisoryLock).lockAllForTransaction(org.mockito.ArgumentMatchers.anyCollection());
   }
+
+  @Test
+  void 초대는_사무소_락을_가장_먼저_잡고_호출자를_다시_확인한_뒤_사용자_락을_잡는다() {
+    MembershipDecisionService service =
+        new MembershipDecisionService(
+            repository,
+            history,
+            quota,
+            sessions,
+            jdbcClient,
+            advisoryLock,
+            officeLock,
+            mock(LegalNoticeService.class),
+            mock(MailSender.class),
+            publisher,
+            CLOCK,
+            mock(ContractAssignments.class),
+            handover,
+            mock(OfficeWriteRestriction.class),
+            "http://localhost");
+    catchThrowable(
+        () ->
+            service.invite(
+                owner,
+                new com.sairo.be.domain.office.dto.request.MembershipInviteRequest(
+                    "a@example.com", null)));
+    InOrder order = inOrder(officeLock, repository);
+    order.verify(officeLock).lockExclusive(OFFICE);
+    order.verify(repository).find(20L);
+    org.mockito.Mockito.verify(advisoryLock, org.mockito.Mockito.never())
+        .lockForTransaction(org.mockito.ArgumentMatchers.startsWith("membership:user:"));
+  }
+
+  @Test
+  void 재신청은_사무소_락을_거절된_소속_행보다_먼저_잡는다() {
+    MembershipApplicationService service =
+        new MembershipApplicationService(
+            repository,
+            history,
+            jdbcClient,
+            advisoryLock,
+            officeLock,
+            mock(LegalNoticeService.class),
+            publisher,
+            mock(com.sairo.be.global.support.RequestRateLimiter.class),
+            CLOCK);
+    MembershipRecordRepository.Row row = mock(MembershipRecordRepository.Row.class);
+    when(row.officeId()).thenReturn(OFFICE);
+    when(row.userId()).thenReturn(7L);
+    when(repository.find(TARGET)).thenReturn(Optional.of(row));
+    when(repository.lock(TARGET)).thenReturn(Optional.empty());
+    catchThrowable(() -> service.startReapplication(7L, TARGET, null));
+    InOrder order = inOrder(officeLock, repository);
+    order.verify(officeLock).lockExclusive(OFFICE);
+    order.verify(repository).lock(TARGET);
+  }
 }

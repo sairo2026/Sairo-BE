@@ -102,7 +102,7 @@ public class WorkShareService {
     }
     requireShareable(principal, desired);
     Instant now = clock.instant();
-    List<Long> current = repository.shareMembers(type, targetId);
+    List<Long> current = repository.shareMembers(principal.officeId(), type, targetId);
     List<Long> added = new ArrayList<>();
     List<Long> removed = new ArrayList<>();
     for (Long member : desired) {
@@ -116,7 +116,7 @@ public class WorkShareService {
     }
     for (Long member : current) {
       if (!desired.contains(member)) {
-        repository.deleteShare(type, targetId, member);
+        repository.deleteShare(principal.officeId(), type, targetId, member);
         events.recordShare(
             principal.officeId(), type, targetId, "UNSHARE", member, principal.membershipId(), now);
         removed.add(member);

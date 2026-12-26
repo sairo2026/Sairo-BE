@@ -222,6 +222,26 @@ class TaskServiceTest {
     assertThat(filters.getAllValues().get(1).assistantMembershipId()).isNull();
   }
 
+  @Test
+  void 보조원이_다른_구성원의_참여_여부로_공유_업무를_거르면_거부한다() {
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                service.list(
+                    deputy,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    "SHARED",
+                    DEPUTY_MEMBER + 1,
+                    PageQuery.of(0, 25)))
+        .isInstanceOf(BusinessException.class)
+        .extracting(error -> ((BusinessException) error).getErrorCode())
+        .isEqualTo(ErrorCode.FORBIDDEN);
+    verify(repository, never()).count(any());
+  }
+
   private static JsonNode patch(String json) {
     return JsonMapper.builder().build().readTree(json);
   }

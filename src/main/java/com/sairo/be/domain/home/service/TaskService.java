@@ -156,6 +156,10 @@ public class TaskService {
         throw new BusinessException(ErrorCode.FORBIDDEN);
       }
       assignee = principal.membershipId();
+      if (participantMembershipId != null
+          && !participantMembershipId.equals(principal.membershipId())) {
+        throw new BusinessException(ErrorCode.FORBIDDEN);
+      }
     }
     ListFilter filter =
         new ListFilter(

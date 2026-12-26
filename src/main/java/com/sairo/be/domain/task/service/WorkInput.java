@@ -14,6 +14,7 @@ final class WorkInput {
   static final int ITEM_LIMIT = 100;
   static final int MEMBER_LIMIT = 20;
   static final List<String> TYPES = List.of("CUSTOMER", "PROPERTY", "TASK");
+  static final List<String> LOCK_ORDER = List.of("TASK", "CUSTOMER", "PROPERTY");
   private static final Set<String> ITEM_KEYS = Set.of("targetType", "targetId", "version");
 
   record Ref(String type, long id, Long version) {}
@@ -56,7 +57,8 @@ final class WorkInput {
       refs.add(new Ref(type, id, version));
     }
     refs.sort(
-        Comparator.comparingInt((Ref ref) -> TYPES.indexOf(ref.type())).thenComparingLong(Ref::id));
+        Comparator.comparingInt((Ref ref) -> LOCK_ORDER.indexOf(ref.type()))
+            .thenComparingLong(Ref::id));
     return refs;
   }
 

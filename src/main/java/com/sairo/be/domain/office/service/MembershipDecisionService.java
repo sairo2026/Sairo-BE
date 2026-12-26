@@ -188,6 +188,8 @@ public class MembershipDecisionService {
   @Transactional
   public MembershipInvitationResponse invite(
       StaffPrincipal owner, MembershipInviteRequest request) {
+    officeLock.lockExclusive(owner.officeId());
+    requireApprovedOwner(owner);
     requireWritable(owner);
     OfficeMembershipRole role = MembershipRules.invitedRole(request.role());
     Long targetUserId =
@@ -236,6 +238,16 @@ public class MembershipDecisionService {
     sendInvitationMail(request.email().strip(), owner.officeId());
     publishInvitation(id, owner.officeId(), targetUserId, role);
     return MembershipMapper.toInvitation(repository.find(id).orElseThrow());
+  }
+
+  private void requireApprovedOwner(StaffPrincipal owner) {
+    Row caller = repository.find(owner.membershipId()).orElse(null);
+    if (caller == null
+        || caller.officeId() != owner.officeId()
+        || caller.status() != OfficeMembershipStatus.APPROVED
+        || caller.role() != OfficeMembershipRole.OWNER) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
   }
 
   private void requireWritable(StaffPrincipal owner) {

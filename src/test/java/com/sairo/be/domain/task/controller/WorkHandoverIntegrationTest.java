@@ -370,7 +370,11 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
     TestData.Staff a = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     TestData.Staff outsider = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     String body =
-        "{\"title\":\"계약서 준비\",\"participantMembershipIds\":[" + a.membership().getId() + "]}";
+        "{\"title\":\"계약서 준비\",\"dueDate\":\""
+            + java.time.LocalDate.now().plusDays(3)
+            + "\",\"participantMembershipIds\":["
+            + a.membership().getId()
+            + "]}";
 
     JsonNode created =
         AuthFlowSupport.json(
@@ -600,5 +604,75 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
     assertThat(item.get("assignedByName").isNull()).isTrue();
     assertThat(item.get("originMembershipId").isNull()).isTrue();
     assertThat(item.get("scope").asString()).isEqualTo("ASSIGNED");
+  }
+
+  @Test
+  void 일괄_재배정과_업무_수정_지정_인계가_동시에_와도_교착없이_끝난다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff a = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long officeId = owner.office().getId();
+    Cookie cookie = cookieOf(owner);
+    java.util.concurrent.ExecutorService pool =
+        java.util.concurrent.Executors.newFixedThreadPool(3);
+    try {
+      for (int round = 0; round < 8; round++) {
+        long customer = insertCustomer(officeId, owner.membership().getId(), "동시고객" + round);
+        long task = insertTask(officeId, owner.membership().getId(), "TODO", "MANUAL");
+        long customerVersion = version("customer", customer);
+        long taskVersion = version("task", task);
+        String bulk =
+            "{\"toMembershipId\":"
+                + a.membership().getId()
+                + ",\"items\":[{\"targetType\":\"CUSTOMER\",\"targetId\":"
+                + customer
+                + ",\"version\":"
+                + customerVersion
+                + "},{\"targetType\":\"TASK\",\"targetId\":"
+                + task
+                + ",\"version\":"
+                + taskVersion
+                + "}]}";
+        String patch = "{\"relatedCustomerId\":" + customer + "}";
+        int r = round;
+        var f1 =
+            pool.submit(
+                () ->
+                    mockMvc
+                        .perform(
+                            jsonPostAs("/api/work/reassign", bulk, cookie)
+                                .header("Idempotency-Key", "cc-bulk-" + r))
+                        .andReturn()
+                        .getResponse()
+                        .getStatus());
+        var f2 =
+            pool.submit(
+                () ->
+                    mockMvc
+                        .perform(jsonPatchAs("/api/tasks/" + task, patch, cookie, taskVersion))
+                        .andReturn()
+                        .getResponse()
+                        .getStatus());
+        var f3 =
+            pool.submit(
+                () ->
+                    mockMvc
+                        .perform(
+                            jsonPostAs(
+                                    HANDOVER.formatted(owner.membership().getId()),
+                                    "{\"toMembershipId\":" + a.membership().getId() + "}",
+                                    cookie)
+                                .header("Idempotency-Key", "cc-hand-" + r))
+                        .andReturn()
+                        .getResponse()
+                        .getStatus());
+        for (var future : List.of(f1, f2, f3)) {
+          int code = future.get(30, java.util.concurrent.TimeUnit.SECONDS);
+          assertThat(code).isLessThan(500);
+        }
+        assertThat(managerOf("task", "assignee_membership_id", task)).isNotNull();
+      }
+    } finally {
+      pool.shutdownNow();
+    }
   }
 }

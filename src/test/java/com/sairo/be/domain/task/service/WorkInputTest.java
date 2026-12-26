@@ -13,7 +13,7 @@ class WorkInputTest {
   private static final JsonMapper MAPPER = new JsonMapper();
 
   @Test
-  void 항목은_종류와_번호_순으로_정렬되어_락_순서가_고정된다() {
+  void 항목은_업무_고객_매물_순으로_정렬되어_기존_업무_수정과_행_락_순서가_같다() {
     List<Ref> refs =
         WorkInput.items(
             MAPPER.readTree(
@@ -22,8 +22,8 @@ class WorkInputTest {
                     + "{\"targetType\":\"CUSTOMER\",\"targetId\":3,\"version\":1}]}"),
             true);
 
-    assertThat(refs).extracting(Ref::type).containsExactly("CUSTOMER", "CUSTOMER", "TASK");
-    assertThat(refs).extracting(Ref::id).containsExactly(3L, 9L, 2L);
+    assertThat(refs).extracting(Ref::type).containsExactly("TASK", "CUSTOMER", "CUSTOMER");
+    assertThat(refs).extracting(Ref::id).containsExactly(2L, 3L, 9L);
   }
 
   @Test

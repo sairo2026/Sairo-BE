@@ -66,7 +66,7 @@ public class JdbcPropertyWorkHandover implements MemberWorkHandover {
                 + " actor_membership_id, created_at) SELECT :office, 'PROPERTY', moved.id, 'HANDOVER',"
                 + " :from, :to, COALESCE((SELECT prev.origin_membership_id FROM (SELECT"
                 + " e.origin_membership_id, e.to_membership_id FROM work_assignment_event e WHERE"
-                + " e.target_type = 'PROPERTY' AND e.target_id = moved.id AND e.action IN "
+                + " e.office_id = :office AND e.target_type = 'PROPERTY' AND e.target_id = moved.id AND e.action IN "
                 + WorkAssignmentEvents.ASSIGNMENT_ACTIONS
                 + " ORDER BY e.id DESC LIMIT 1) prev WHERE prev.to_membership_id = :from), :from),"
                 + " :actor, :now FROM moved")

@@ -156,7 +156,7 @@ public class WorkAssignmentService {
       Target target = lockUsable(principal, ref);
       Attribution attribution =
           events
-              .current(ref.type(), ref.id(), target.assignee())
+              .current(principal.officeId(), ref.type(), ref.id(), target.assignee())
               .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
       if ("RECALL".equals(attribution.action())) {
         throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -202,15 +202,15 @@ public class WorkAssignmentService {
   private ChangeResult doClaim(StaffPrincipal principal, Long taskId, long expectedVersion) {
     Ref ref = new Ref("TASK", taskId, expectedVersion);
     Target target = lockUsable(principal, ref);
-    if (!repository.isShared("TASK", taskId)) {
+    if (!repository.isShared(principal.officeId(), "TASK", taskId)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    if (!repository.isParticipant("TASK", taskId, principal.membershipId())) {
+    if (!repository.isParticipant(principal.officeId(), "TASK", taskId, principal.membershipId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     boolean claimed =
         events
-            .current("TASK", taskId, target.assignee())
+            .current(principal.officeId(), "TASK", taskId, target.assignee())
             .map(found -> "CLAIM".equals(found.action()))
             .orElse(false);
     if (claimed) {
