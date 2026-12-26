@@ -42,7 +42,12 @@ class BillingPlanIntegrationTest extends BillingIntegrationTestBase {
         .andExpect(jsonPath("$.plans[1].planCode").value("TEAM"))
         .andExpect(jsonPath("$.plans[1].basePrice").value(39_900))
         .andExpect(jsonPath("$.plans[1].perSeatPrice").value(10_000))
+        .andExpect(jsonPath("$.plans[0].estimatedAmountBreakdown.vatAmount").value(3_627))
+        .andExpect(jsonPath("$.plans[0].estimatedAmountBreakdown.supplyAmount").value(36_273))
         .andExpect(jsonPath("$.plans[1].estimatedAmount").value(69_900))
+        .andExpect(jsonPath("$.plans[1].estimatedAmountBreakdown.totalAmount").value(69_900))
+        .andExpect(jsonPath("$.plans[1].estimatedAmountBreakdown.vatAmount").value(6_354))
+        .andExpect(jsonPath("$.plans[1].estimatedAmountBreakdown.supplyAmount").value(63_546))
         .andExpect(jsonPath("$.plans[1].tiers.length()").value(2))
         .andExpect(jsonPath("$.plans[1].tiers[0].minMembers").value(2))
         .andExpect(jsonPath("$.plans[1].tiers[0].maxMembers").value(4))
@@ -53,7 +58,8 @@ class BillingPlanIntegrationTest extends BillingIntegrationTestBase {
         .andExpect(jsonPath("$.plans[2].planCode").value("ENTERPRISE"))
         .andExpect(jsonPath("$.plans[2].basePrice").value(nullValue()))
         .andExpect(jsonPath("$.plans[2].tiers.length()").value(0))
-        .andExpect(jsonPath("$.plans[2].estimatedAmount").value(nullValue()));
+        .andExpect(jsonPath("$.plans[2].estimatedAmount").value(nullValue()))
+        .andExpect(jsonPath("$.plans[2].estimatedAmountBreakdown").value(nullValue()));
   }
 
   @Test

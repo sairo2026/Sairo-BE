@@ -85,7 +85,8 @@ public class PublicPricingService {
         refund.map(TermsVersionView::documentUrl).orElse("/legal/refund-policy"),
         urlOf(PRIVACY_CODE, "/legal/privacy"),
         properties.pricingImageUrl(),
-        !properties.chargingStarted());
+        !properties.chargingStarted(),
+        properties.vatRateBp());
   }
 
   private PublicPricingResponse currentFlatRatePricing(List<Plan> plans) {
@@ -109,9 +110,12 @@ public class PublicPricingService {
               plan.monthlyAmountWon(),
               plan.memberLimit(),
               null,
-              image));
+              image,
+              plan.amountBreakdown()));
       for (int members = minMembers; members <= Math.min(plan.memberLimit(), 10); members++) {
-        examples.add(new PublicPricingResponse.Example(members, plan.monthlyAmountWon()));
+        examples.add(
+            new PublicPricingResponse.Example(
+                members, plan.monthlyAmountWon(), plan.amountBreakdown()));
       }
       minMembers = plan.memberLimit() + 1;
       Instant priceEffectiveAt = plan.effectiveAt().toInstant();

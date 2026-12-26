@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.dto.response;
 
+import com.sairo.be.domain.billing.service.AmountBreakdown;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -27,9 +28,15 @@ public record PublicPricingResponse(
       long baseAmount,
       int includedMembers,
       Long perSeatAmount,
-      String imageUrl) {}
+      String imageUrl,
+      @Schema(description = "기본 금액(baseAmount)의 공급가액·부가세·합계 분해. totalAmount는 baseAmount와 같다")
+          AmountBreakdown baseAmountBreakdown) {}
 
-  public record Example(int members, long monthlyAmount) {}
+  public record Example(
+      int members,
+      long monthlyAmount,
+      @Schema(description = "월 금액(monthlyAmount)의 공급가액·부가세·합계 분해. totalAmount는 monthlyAmount와 같다")
+          AmountBreakdown monthlyAmountBreakdown) {}
 
   public record Enterprise(boolean quotedByInquiry, boolean autoChargeBeforeApproval) {}
 

@@ -4,11 +4,13 @@ import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService.Revision;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService.Snapshot;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService.Status;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy.GeneralWindow;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -104,7 +106,7 @@ public class LaunchOfferService {
         jdbc.sql(
                 """
                 SELECT p.plan_code, s.display_name, p.revision, p.member_limit,
-                       p.displayed_monthly_amount_won, p.vat_included, p.effective_at
+                       p.displayed_monthly_amount_won, p.vat_included, p.vat_rate_bp, p.effective_at
                 FROM billing_seat_plan s
                 JOIN LATERAL (
                     SELECT * FROM billing_flat_rate_price_version v
@@ -127,7 +129,8 @@ public class LaunchOfferService {
                         rs.getInt("member_limit"),
                         rs.getLong("displayed_monthly_amount_won"),
                         rs.getBoolean("vat_included"),
-                        rs.getObject("effective_at", OffsetDateTime.class)))
+                        rs.getObject("effective_at", OffsetDateTime.class),
+                        rs.getInt("vat_rate_bp")))
             .list();
     return Optional.of(plans);
   }
@@ -162,7 +165,9 @@ public class LaunchOfferService {
                       first,
                       plan.monthlyAmountWon() - first,
                       revision.freeMonths(),
-                      plan.monthlyAmountWon() * revision.freeMonths());
+                      plan.monthlyAmountWon() * revision.freeMonths(),
+                      plan.amountBreakdown(),
+                      AmountBreakdown.flatRate(first, plan.vatRateBp()));
                 })
             .toList();
     return new PaidPromotion(
@@ -249,7 +254,11 @@ public class LaunchOfferService {
       long firstPaymentAmountWon,
       long discountAmountWon,
       int freeMonths,
-      long freeBenefitAmountWon) {}
+      long freeBenefitAmountWon,
+      @Schema(description = "월 이용료(정상가)의 공급가액·부가세·합계 분해. totalAmount는 monthlyAmountWon과 같다")
+          AmountBreakdown amountBreakdown,
+      @Schema(description = "첫 결제 금액의 공급가액·부가세·합계 분해. totalAmount는 firstPaymentAmountWon과 같다")
+          AmountBreakdown firstPaymentBreakdown) {}
 
   public record Plan(
       String planCode,
@@ -258,5 +267,13 @@ public class LaunchOfferService {
       int memberLimit,
       long monthlyAmountWon,
       boolean vatIncluded,
-      @JsonIgnore OffsetDateTime effectiveAt) {}
+      @JsonIgnore OffsetDateTime effectiveAt,
+      @JsonIgnore int vatRateBp) {
+
+    @Schema(description = "월 이용료의 공급가액·부가세·합계 분해. totalAmount는 monthlyAmountWon과 같다")
+    @JsonProperty(value = "amountBreakdown", access = JsonProperty.Access.READ_ONLY)
+    public AmountBreakdown amountBreakdown() {
+      return AmountBreakdown.flatRate(monthlyAmountWon, vatRateBp);
+    }
+  }
 }
