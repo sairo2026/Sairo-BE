@@ -343,8 +343,20 @@ if [[ "$v126_installed" == 1 ]]; then
     fi
     [[ $(migrator < "$workdir/verify-v126.sql") == f ]]
     [[ $(migrator -c "SELECT count(*) FROM pg_class WHERE relname = 'ix_property_address_detail_key_trgm'") == 0 ]]
+    [[ $(migrator < "$workdir/verify-v126-index.sql") == f ]]
+    migrator -c "CREATE INDEX ix_property_address_detail_key_trgm ON public.property
+        USING gin (regexp_replace(coalesce(address_detail, ''), '\\s+', '', 'g') public.gin_trgm_ops)"
+    [[ $(migrator < "$workdir/verify-v126-index.sql") == f ]]
+    [[ $(migrator < "$workdir/verify-v126.sql") == f ]]
     migrator < "$workdir/build-v126.sql"
+    [[ $(migrator < "$workdir/verify-v126-index.sql") == f ]]
+    migrator -c 'DROP INDEX public.ix_property_address_detail_key_trgm'
+    migrator < "$workdir/build-v126.sql"
+    [[ $(migrator < "$workdir/verify-v126-index.sql") == t ]]
     [[ $(migrator < "$workdir/verify-v126.sql") == t ]]
+    migrator < "$v126_sql"
+    [[ $(migrator < "$workdir/verify-v126.sql") == t ]]
+    [[ $(migrator -c "SELECT count(*) FROM pg_class WHERE relname = 'ix_property_address_detail_key_trgm'") == 1 ]]
 fi
 v122_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '122'")
