@@ -57,6 +57,12 @@ public class MobileDeviceService {
         blankToNull(InputRules.optionalText("deviceLabel", request.deviceLabel(), 60));
     String tokenHash = HmacSupport.sha256Hex(request.token());
     advisoryLock.lockForTransaction("mobile-device:" + principal.userId());
+    if (principal.membershipId() == null
+        || principal.officeId() == null
+        || !repository.lockApprovedMembership(
+            principal.membershipId(), principal.userId(), principal.officeId())) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
     if (repository.countOthers(principal.userId(), tokenHash) >= properties.maxDevicesPerUser()) {
       throw new BusinessException(ErrorCode.DEVICE_LIMIT_EXCEEDED);
     }

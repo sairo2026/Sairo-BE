@@ -15,6 +15,8 @@ public class OAuthStateService {
 
   public static final Duration STATE_TIME_TO_LIVE = Duration.ofMinutes(10);
 
+  public static final String APP_STATE_PREFIX = "app.";
+
   private static final String APP_PREFIX = "app\n";
   private static final String SEPARATOR = "\n";
 
@@ -30,7 +32,7 @@ public class OAuthStateService {
   }
 
   public String issueApp(String sessionId, AppBinding binding) {
-    String state = tokenGenerator.randomToken();
+    String state = APP_STATE_PREFIX + tokenGenerator.randomToken();
     repository.save(
         state,
         APP_PREFIX
@@ -51,10 +53,7 @@ public class OAuthStateService {
   }
 
   public boolean isAppState(String state) {
-    if (state == null || state.isBlank()) {
-      return false;
-    }
-    return repository.peek(state).filter(value -> value.startsWith(APP_PREFIX)).isPresent();
+    return state != null && state.startsWith(APP_STATE_PREFIX);
   }
 
   public Optional<AppBinding> consumeApp(String sessionId, String actualState) {

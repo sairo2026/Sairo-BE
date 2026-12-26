@@ -72,6 +72,21 @@ class AppSessionServiceTest {
   }
 
   @Test
+  void 카카오_연결이_해제된_계정은_교환되지_않는다() {
+    AppUser unlinked = AppUser.registerWithKakao("6001003", "해제");
+    unlinked.applyKakaoUnlinkedByProvider(java.time.Instant.now());
+    when(codes.consume(CODE)).thenReturn(Optional.of(new Grant(7L, CHALLENGE)));
+    when(users.findById(7L)).thenReturn(Optional.of(unlinked));
+
+    assertThatThrownBy(() -> service.exchange(CODE, VERIFIER, "203.0.113.9"))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.APP_LOGIN_CODE_INVALID));
+
+    verifyNoInteractions(principalFactory);
+  }
+
+  @Test
   void 검증기가_다르면_거절하고_계정은_조회하지_않는다() {
     when(codes.consume(CODE)).thenReturn(Optional.of(new Grant(5L, CHALLENGE)));
 

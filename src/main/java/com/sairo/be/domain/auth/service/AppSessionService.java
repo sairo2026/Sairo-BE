@@ -68,6 +68,9 @@ public class AppSessionService {
     if (user == null) {
       throw fail("ACCOUNT_INACTIVE");
     }
+    if (!user.hasKakaoLogin()) {
+      throw fail("KAKAO_UNLINKED");
+    }
     return new Exchange(principalFactory.create(user), user.isSignupCompleted());
   }
 

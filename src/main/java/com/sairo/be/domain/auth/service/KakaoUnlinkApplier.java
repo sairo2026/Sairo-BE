@@ -1,6 +1,7 @@
 package com.sairo.be.domain.auth.service;
 
 import com.sairo.be.domain.auth.entity.AppUser;
+import com.sairo.be.domain.auth.repository.AppLoginCodeRepository;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.domain.legal.entity.KakaoUnlinkStatus;
 import com.sairo.be.domain.legal.service.KakaoUnlinkEventService;
@@ -18,6 +19,7 @@ public class KakaoUnlinkApplier {
   private final AppUserRepository appUserRepository;
   private final KakaoUnlinkEventService eventService;
   private final SessionTerminator sessionTerminator;
+  private final AppLoginCodeRepository appLoginCodeRepository;
   private final KakaoProperties kakaoProperties;
   private final Clock clock;
 
@@ -25,11 +27,13 @@ public class KakaoUnlinkApplier {
       AppUserRepository appUserRepository,
       KakaoUnlinkEventService eventService,
       SessionTerminator sessionTerminator,
+      AppLoginCodeRepository appLoginCodeRepository,
       KakaoProperties kakaoProperties,
       Clock clock) {
     this.appUserRepository = appUserRepository;
     this.eventService = eventService;
     this.sessionTerminator = sessionTerminator;
+    this.appLoginCodeRepository = appLoginCodeRepository;
     this.kakaoProperties = kakaoProperties;
     this.clock = clock;
   }
@@ -55,6 +59,7 @@ public class KakaoUnlinkApplier {
     AppUser user = found.get();
     boolean hasEmailLogin = user.hasEmailLogin();
     user.applyKakaoUnlinkedByProvider(clock.instant());
+    appLoginCodeRepository.purgeForUser(user.getId());
     if (!hasEmailLogin) {
       sessionTerminator.terminateAll(user.getId());
     }

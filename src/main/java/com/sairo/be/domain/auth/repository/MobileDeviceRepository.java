@@ -34,6 +34,19 @@ public class MobileDeviceRepository implements MemberDevicePurge {
     this.independent = independent;
   }
 
+  public boolean lockApprovedMembership(Long membershipId, Long userId, Long officeId) {
+    return jdbcClient
+        .sql(
+            "SELECT 1 FROM office_membership WHERE id = :id AND user_id = :user AND office_id ="
+                + " :office AND status = 'APPROVED' FOR SHARE")
+        .param("id", membershipId)
+        .param("user", userId)
+        .param("office", officeId)
+        .query(Integer.class)
+        .optional()
+        .isPresent();
+  }
+
   public long countOthers(Long userId, String tokenHash) {
     return jdbcClient
         .sql("SELECT count(*) FROM mobile_device WHERE user_id = :user AND token_hash <> :hash")
