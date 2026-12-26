@@ -29,19 +29,20 @@ public class PropertyImportRepository {
     return jdbcClient
         .sql(
             """
-            SELECT matched.id, wanted.address_key,
-                   lower(regexp_replace(coalesce(matched.address_detail, ''), '\\s+', '', 'g'))
-            FROM (SELECT DISTINCT unnest(CAST(:addresses AS text[])) AS address_key) wanted
-            CROSS JOIN LATERAL (
-                SELECT p.id, p.address_detail
-                FROM property p
-                WHERE p.office_id = :officeId AND p.deleted_at IS NULL
-                  AND lower(regexp_replace(coalesce(p.address, ''), '\\s+', '', 'g'))
-                      = wanted.address_key
-                ORDER BY p.id
-                LIMIT :perAddressLimit
-            ) matched
-            ORDER BY matched.id
+            SELECT ranked.id, ranked.address_key, ranked.address_detail_key
+            FROM (
+                SELECT p.id, wanted.address_key,
+                       lower(regexp_replace(coalesce(p.address_detail, ''), '\\s+', '', 'g'))
+                           AS address_detail_key,
+                       row_number() OVER (PARTITION BY wanted.address_key ORDER BY p.id) AS rn
+                FROM (SELECT DISTINCT unnest(CAST(:addresses AS text[])) AS address_key) wanted
+                JOIN property p
+                  ON p.office_id = :officeId AND p.deleted_at IS NULL
+                 AND lower(regexp_replace(coalesce(p.address, ''), '\\s+', '', 'g'))
+                     = wanted.address_key
+            ) ranked
+            WHERE ranked.rn <= :perAddressLimit
+            ORDER BY ranked.id
             """)
         .param("officeId", officeId)
         .param("addresses", normalizedAddresses.toArray(String[]::new))
