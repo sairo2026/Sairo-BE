@@ -108,17 +108,18 @@ public class WorkController {
   @Operation(
       summary = "담당자별 고객 목록",
       description =
-          "managingMembershipId로 담당자를, sharedWithMembershipId로 공동 담당자를 거른다. 병합·보관된 고객은 제외한다."
+          "managingMembershipId로 담당자를, sharedWithMembershipId로 공동 담당자를, q로 이름 부분 일치(대소문자 무시, 최대 100자)를 거른다. 병합·보관된 고객은 제외한다."
               + " 이름 순이며 개인정보는 이름만 돌려준다.")
   @GetMapping("/work/customers")
   public PageResponse<CustomerBrief> customers(
       @RequestParam(required = false) Long managingMembershipId,
       @RequestParam(required = false) Long sharedWithMembershipId,
+      @RequestParam(required = false) String q,
       @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size,
       @AuthenticationPrincipal StaffPrincipal principal) {
     return queryService.customers(
-        principal, managingMembershipId, sharedWithMembershipId, PageQuery.of(page, size));
+        principal, managingMembershipId, sharedWithMembershipId, q, PageQuery.of(page, size));
   }
 
   @Operation(

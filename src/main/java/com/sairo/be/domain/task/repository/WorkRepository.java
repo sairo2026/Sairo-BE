@@ -265,23 +265,23 @@ public class WorkRepository {
     return found;
   }
 
-  public long countCustomers(long officeId, Long manager, Long sharedWith) {
+  public long countCustomers(long officeId, Long manager, Long sharedWith, String q) {
     return jdbcClient
-        .sql("SELECT count(*) FROM customer c" + customerWhere(manager, sharedWith))
-        .params(customerParams(officeId, manager, sharedWith))
+        .sql("SELECT count(*) FROM customer c" + customerWhere(manager, sharedWith, q))
+        .params(customerParams(officeId, manager, sharedWith, q))
         .query(Long.class)
         .single();
   }
 
   public List<CustomerRow> customers(
-      long officeId, Long manager, Long sharedWith, int limit, long offset) {
-    Map<String, Object> params = customerParams(officeId, manager, sharedWith);
+      long officeId, Long manager, Long sharedWith, String q, int limit, long offset) {
+    Map<String, Object> params = customerParams(officeId, manager, sharedWith, q);
     params.put("limit", limit);
     params.put("offset", offset);
     return jdbcClient
         .sql(
             "SELECT c.id, c.name, c.managing_membership_id, c.version, c.updated_at FROM customer c"
-                + customerWhere(manager, sharedWith)
+                + customerWhere(manager, sharedWith, q)
                 + " ORDER BY c.name, c.id LIMIT :limit OFFSET :offset")
         .params(params)
         .query(
@@ -295,7 +295,7 @@ public class WorkRepository {
         .list();
   }
 
-  private static String customerWhere(Long manager, Long sharedWith) {
+  private static String customerWhere(Long manager, Long sharedWith, String q) {
     StringBuilder where =
         new StringBuilder(
             " WHERE c.office_id = :office AND c.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM"
@@ -308,10 +308,18 @@ public class WorkRepository {
           " AND EXISTS (SELECT 1 FROM work_share s WHERE s.target_type = 'CUSTOMER' AND"
               + " s.target_id = c.id AND s.membership_id = :sharedWith)");
     }
+    if (q != null) {
+      where.append(" AND c.name ILIKE :q ESCAPE '\\'");
+    }
     return where.toString();
   }
 
-  private static Map<String, Object> customerParams(long officeId, Long manager, Long sharedWith) {
+  public static String likePattern(String q) {
+    return "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+  }
+
+  private static Map<String, Object> customerParams(
+      long officeId, Long manager, Long sharedWith, String q) {
     Map<String, Object> params = new HashMap<>();
     params.put("office", officeId);
     if (manager != null) {
@@ -319,6 +327,9 @@ public class WorkRepository {
     }
     if (sharedWith != null) {
       params.put("sharedWith", sharedWith);
+    }
+    if (q != null) {
+      params.put("q", likePattern(q));
     }
     return params;
   }

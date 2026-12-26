@@ -184,7 +184,9 @@ public class TaskService {
             });
     Map<Long, String> names = displayNames.names(principal.officeId(), memberIds);
     List<TaskListItem> items =
-        rows.stream().map(row -> listItem(row, attributions.get(row.task().id()), names)).toList();
+        rows.stream()
+            .map(row -> listItem(row, attributions.get(row.task().id()), names, !deputy))
+            .toList();
     return PageResponse.of(items, page.page(), page.size(), total);
   }
 
@@ -449,7 +451,10 @@ public class TaskService {
   }
 
   private static TaskListItem listItem(
-      TaskListRow listRow, TaskAttribution attribution, Map<Long, String> names) {
+      TaskListRow listRow,
+      TaskAttribution attribution,
+      Map<Long, String> names,
+      boolean revealWho) {
     TaskRow row = listRow.task();
     boolean shared = attribution != null && attribution.shared();
     boolean assignedByOther =
@@ -457,7 +462,8 @@ public class TaskService {
             && attribution.actorMembershipId() != null
             && !attribution.actorMembershipId().equals(row.assigneeMembershipId());
     Long origin =
-        attribution == null
+        !revealWho
+                || attribution == null
                 || attribution.originMembershipId() == null
                 || attribution.originMembershipId().equals(row.assigneeMembershipId())
             ? null
@@ -485,11 +491,11 @@ public class TaskService {
         shared ? "SHARED" : assignedByOther ? "ASSIGNED" : "PERSONAL",
         shared,
         shared && attribution.action() != null && "CLAIM".equals(attribution.action()),
-        attribution == null ? null : attribution.actorMembershipId(),
-        attribution == null || attribution.actorMembershipId() == null
+        !revealWho || attribution == null ? null : attribution.actorMembershipId(),
+        !revealWho || attribution == null || attribution.actorMembershipId() == null
             ? null
             : names.get(attribution.actorMembershipId()),
-        attribution == null || attribution.createdAt() == null
+        !revealWho || attribution == null || attribution.createdAt() == null
             ? null
             : TimeRules.toDisplayOffset(attribution.createdAt()),
         origin,

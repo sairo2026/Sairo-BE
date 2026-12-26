@@ -1,5 +1,6 @@
 package com.sairo.be.domain.task.service;
 
+import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.task.dto.response.WorkResponses.CustomerBrief;
 import com.sairo.be.domain.task.dto.response.WorkResponses.LookupItem;
 import com.sairo.be.domain.task.dto.response.WorkResponses.LookupResult;
@@ -29,6 +30,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Profile("!migrate")
 @Service
 public class WorkQueryService {
+
+  private static final int NAME_QUERY_LIMIT = 100;
 
   private final WorkRepository repository;
   private final MemberDisplayNames displayNames;
@@ -91,12 +94,16 @@ public class WorkQueryService {
 
   @Transactional(readOnly = true)
   public PageResponse<CustomerBrief> customers(
-      StaffPrincipal principal, Long manager, Long sharedWith, PageQuery page) {
+      StaffPrincipal principal, Long manager, Long sharedWith, String rawQuery, PageQuery page) {
     long officeId = principal.officeId();
-    long total = repository.countCustomers(officeId, manager, sharedWith);
+    String q = rawQuery == null || rawQuery.isBlank() ? null : rawQuery.strip();
+    if (q != null && q.length() > NAME_QUERY_LIMIT) {
+      throw CustomerInput.invalid("q", FieldErrorCode.OUT_OF_RANGE, "검색어는 100자 이하여야 합니다.");
+    }
+    long total = repository.countCustomers(officeId, manager, sharedWith, q);
     List<CustomerRow> rows =
         repository.customers(
-            officeId, manager, sharedWith, page.size(), (long) page.page() * page.size());
+            officeId, manager, sharedWith, q, page.size(), (long) page.page() * page.size());
     Map<Long, String> names =
         displayNames.names(
             officeId,

@@ -523,4 +523,82 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
     body.get("items").forEach(item -> ids.add(item.get("taskId").longValue()));
     return ids;
   }
+
+  @Test
+  void 고객_목록_이름_검색은_부분_일치이고_와일드카드는_글자이며_다른_조건과_함께_걸린다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff other = newStaff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    long ownerId = owner.membership().getId();
+    insertCustomer(officeId, ownerId, "Kim Minsu");
+    insertCustomer(officeId, ownerId, "100%할인");
+    insertCustomer(officeId, ownerId, "a_b");
+    insertCustomer(officeId, ownerId, "axb");
+    long phoneOnly = insertCustomer(officeId, ownerId, "박영희");
+    jdbcTemplate.update("UPDATE customer SET phone = '010-9999-8888' WHERE id = ?", phoneOnly);
+    insertCustomer(other.office().getId(), other.membership().getId(), "Kim Other");
+    Cookie cookie = cookieOf(owner);
+
+    assertThat(customerNames("q=kIM", cookie)).containsExactly("Kim Minsu");
+    assertThat(customerNames("q=%25", cookie)).containsExactly("100%할인");
+    assertThat(customerNames("q=a_b", cookie)).containsExactly("a_b");
+    assertThat(customerNames("q=9999", cookie)).isEmpty();
+    assertThat(customerNames("q=%20%20", cookie)).hasSize(5);
+    assertThat(customerNames("q=kim&managingMembershipId=" + ownerId, cookie))
+        .containsExactly("Kim Minsu");
+    assertThat(customerNames("q=kim&managingMembershipId=999999999", cookie)).isEmpty();
+    JsonNode page =
+        AuthFlowSupport.json(
+            mockMvc.perform(authedGet("/api/work/customers?q=kim", cookie)).andReturn());
+    assertThat(page.get("totalElements").longValue()).isEqualTo(1);
+    mockMvc
+        .perform(authedGet("/api/work/customers?q=" + "가".repeat(101), cookie))
+        .andExpect(status().isBadRequest());
+    assertThat(customerNames("q=" + "가".repeat(100), cookie)).isEmpty();
+  }
+
+  private List<String> customerNames(String query, Cookie cookie) throws Exception {
+    JsonNode body =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/work/customers?" + query, cookie))
+                .andExpect(status().isOk())
+                .andReturn());
+    List<String> names = new java.util.ArrayList<>();
+    body.get("items").forEach(item -> names.add(item.get("name").asString()));
+    return names;
+  }
+
+  @Test
+  void 중개보조원은_조회_API를_쓸_수_없고_자기_업무_목록에서도_배정자와_원소유자를_볼_수_없다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    long officeId = owner.office().getId();
+    long task = insertTask(officeId, owner.membership().getId(), "TODO", "MANUAL");
+    post(
+            "/api/work/reassign",
+            reassignBody(deputy.membership().getId(), "TASK", task, version("task", task)),
+            cookieOf(owner),
+            "to-deputy-task")
+        .andExpect(status().isOk());
+
+    ErrorResponseAssertions.assertError(
+        mockMvc.perform(
+            authedGet("/api/work/lookup?targetType=TASK&ids=" + task, cookieOf(deputy))),
+        ErrorCode.FORBIDDEN);
+    ErrorResponseAssertions.assertError(
+        mockMvc.perform(authedGet("/api/work/customers", cookieOf(deputy))), ErrorCode.FORBIDDEN);
+    JsonNode item =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(authedGet("/api/tasks", cookieOf(deputy)))
+                    .andExpect(status().isOk())
+                    .andReturn())
+            .get("items")
+            .get(0);
+    assertThat(item.get("assignedByMembershipId").isNull()).isTrue();
+    assertThat(item.get("assignedByName").isNull()).isTrue();
+    assertThat(item.get("originMembershipId").isNull()).isTrue();
+    assertThat(item.get("scope").asString()).isEqualTo("ASSIGNED");
+  }
 }
