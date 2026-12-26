@@ -497,6 +497,56 @@ if [[ "$v125_installed" == 1 ]]; then
     migrator -c "TRUNCATE TABLE public.billing_live_office_opening_event"
     echo "SQL_PASS V125 live billing office opening history, append-only guard and grants"
 fi
+v127_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '127'")
+if [[ "$v127_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v127.sql") == t ]]
+    migrator -c 'GRANT UPDATE ON TABLE public.work_assignment_event TO sairo_member_runtime'
+    [[ $(migrator < "$workdir/verify-v127.sql") == f ]]
+    migrator -c 'REVOKE UPDATE ON TABLE public.work_assignment_event FROM sairo_member_runtime'
+    migrator -c 'GRANT TRUNCATE ON TABLE public.work_share TO sairo_operator_runtime'
+    [[ $(migrator < "$workdir/verify-v127.sql") == f ]]
+    migrator -c 'REVOKE TRUNCATE ON TABLE public.work_share FROM sairo_operator_runtime'
+    migrator -c 'GRANT SELECT ON TABLE public.work_share TO PUBLIC'
+    [[ $(migrator < "$workdir/verify-v127.sql") == f ]]
+    migrator -c 'REVOKE SELECT ON TABLE public.work_share FROM PUBLIC'
+    [[ $(migrator < "$workdir/verify-v127.sql") == t ]]
+    [[ $(sql sairo_member_runtime isolated-member -c "
+        WITH row AS (
+            INSERT INTO public.work_assignment_event (office_id, target_type, target_id, action,
+                to_membership_id, actor_membership_id, created_at)
+            SELECT office_id, 'TASK', 1, 'ASSIGN', id, id, now()
+            FROM public.office_membership ORDER BY id LIMIT 1
+            RETURNING id)
+        SELECT count(*) = 1 FROM row") == t ]]
+    [[ $(sql sairo_operator_runtime isolated-operator -c "
+        WITH row AS (
+            INSERT INTO public.work_share (office_id, target_type, target_id, membership_id,
+                shared_by_membership_id, created_at)
+            SELECT office_id, 'TASK', 1, id, id, now()
+            FROM public.office_membership ORDER BY id LIMIT 1
+            RETURNING target_id)
+        SELECT count(*) = 1 FROM row") == t ]]
+    if sql sairo_member_runtime isolated-member -c "UPDATE public.work_assignment_event SET action = 'RECALL'"; then
+        echo "V127 배정 이력 수정이 회원 런타임에서 성공했습니다" >&2
+        exit 1
+    fi
+    if sql sairo_operator_runtime isolated-operator -c "TRUNCATE TABLE public.work_share"; then
+        echo "V127 공동 담당 비우기가 운영자 런타임에서 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(sql sairo_member_runtime isolated-member -c "
+        WITH row AS (
+            DELETE FROM public.work_share WHERE target_type = 'TASK' AND target_id = 1
+            RETURNING target_id)
+        SELECT count(*) = 1 FROM row") == t ]]
+    [[ $(sql sairo_operator_runtime isolated-operator -c "
+        WITH row AS (
+            DELETE FROM public.work_assignment_event WHERE target_type = 'TASK' AND target_id = 1
+            RETURNING id)
+        SELECT count(*) = 1 FROM row") == t ]]
+    echo "SQL_PASS V127 work assignment event and share tables and runtime grants"
+fi
 v128_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '128'")
 if [[ "$v128_installed" == 1 ]]; then
@@ -1200,6 +1250,21 @@ if [[ "$v125_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v125.sql") == t ]]
     echo "ROLLBACK_PASS V125 되돌리기 SQL이 개방 이력 표를 지운 뒤 다시 적용됩니다"
 fi
+if [[ "$v127_installed" == 1 ]]; then
+    v127_sql="$workdir/../../src/main/resources/db/migration/V127__add_work_assignment_and_share.sql"
+    migrator < "$workdir/rollback-v127.sql"
+    [[ $(migrator < "$workdir/verify-v127.sql") == f ]]
+    [[ $(migrator -c "SELECT to_regclass('public.work_assignment_event') IS NULL AND to_regclass('public.work_share') IS NULL") == t ]]
+    if { echo 'BEGIN;'; cat "$v127_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V127 오류가 포함된 마이그레이션이 성공했습니다" >&2
+        exit 1
+    fi
+    [[ $(migrator -c "SELECT to_regclass('public.work_assignment_event') IS NULL AND to_regclass('public.work_share') IS NULL") == t ]]
+    { echo 'BEGIN;'; cat "$v127_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v127.sql"
+    [[ $(migrator < "$workdir/verify-v127.sql") == t ]]
+    echo "ROLLBACK_PASS V127 되돌리기 SQL이 배정 이력·공동 담당 표를 지운 뒤 다시 적용됩니다"
+fi
 if [[ "$v128_installed" == 1 ]]; then
     v128_sql="$workdir/../../src/main/resources/db/migration/V128__create_mobile_device.sql"
     migrator < "$workdir/rollback-v128.sql"
@@ -1285,6 +1350,9 @@ if [[ "$v124_installed" == 1 ]]; then
 fi
 if [[ "$v125_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v125.sql") == t ]]
+fi
+if [[ "$v127_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v127.sql") == t ]]
 fi
 if [[ "$v128_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v128.sql") == t ]]

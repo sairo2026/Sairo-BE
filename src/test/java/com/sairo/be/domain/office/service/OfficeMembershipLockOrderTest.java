@@ -13,6 +13,7 @@ import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository;
 import com.sairo.be.domain.office.repository.OwnerTransferRepository;
 import com.sairo.be.global.port.ContractAssignments;
 import com.sairo.be.global.port.MailSender;
+import com.sairo.be.global.port.MemberDevicePurge;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.port.OwnerTransferHooks;
@@ -63,6 +64,7 @@ class OfficeMembershipLockOrderTest {
         handover,
         quota,
         publisher,
+        mock(MemberDevicePurge.class),
         jdbcClient,
         CLOCK);
   }

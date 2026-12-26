@@ -312,6 +312,24 @@ class DatabaseRuntimePolicyTest {
                         + "'public.billing_live_office_opening_event', 'id'), 'USAGE')"))
             .isEqualTo("f");
 
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v127.sql")));
+        for (Connection runtime : new Connection[] {member, operator}) {
+          execute(runtime, "SELECT * FROM public.work_assignment_event");
+          execute(runtime, "SELECT * FROM public.work_share");
+          execute(runtime, "DELETE FROM public.work_assignment_event WHERE false");
+          execute(runtime, "DELETE FROM public.work_share WHERE false");
+          denied(runtime, "UPDATE public.work_assignment_event SET action = 'RECALL' WHERE false");
+          denied(runtime, "UPDATE public.work_share SET created_at = now() WHERE false");
+          denied(runtime, "TRUNCATE TABLE public.work_assignment_event");
+          denied(runtime, "TRUNCATE TABLE public.work_share");
+          assertThat(
+                  read(
+                      runtime,
+                      "SELECT has_sequence_privilege(pg_get_serial_sequence("
+                          + "'public.work_assignment_event', 'id'), 'USAGE')"))
+              .isEqualTo("t");
+        }
+
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v128.sql")));
         execute(member, "SELECT id, user_id, token_hash, token_cipher FROM public.mobile_device");
         execute(member, "UPDATE public.mobile_device SET app_build = 1 WHERE false");

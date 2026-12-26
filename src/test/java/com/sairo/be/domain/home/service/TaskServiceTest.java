@@ -233,6 +233,7 @@ class TaskServiceTest {
                     null,
                     null,
                     null,
+                    null,
                     "SHARED",
                     DEPUTY_MEMBER + 1,
                     PageQuery.of(0, 25)))
