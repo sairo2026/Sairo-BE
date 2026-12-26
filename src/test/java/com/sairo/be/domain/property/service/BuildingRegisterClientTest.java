@@ -639,4 +639,29 @@ class BuildingRegisterClientTest {
       assertThat(result.outcome()).as(good).isEqualTo(BuildingUpstream.Outcome.OK);
     }
   }
+
+  @Test
+  void 총건수만_0이고_항목_컨테이너가_없거나_null이면_없음이_아니라_조회불가다() {
+    var client = client(HUB_KEY);
+    for (String body :
+        java.util.List.of(
+            "{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"pageNo\":1,\"totalCount\":0}}}",
+            "{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"items\":null,\"pageNo\":1,\"totalCount\":0}}}",
+            page(0, 1, "{\"item\":null}"))) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("pageNo=1")))
+          .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(body)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+      server.reset();
+      server
+          .expect(requestTo(containsString("pageNo=1")))
+          .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+      assertThat(client.titles(PARCEL, () -> true).outcome())
+          .as(body)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
 }

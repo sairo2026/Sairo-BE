@@ -246,4 +246,21 @@ class BuildingParcelAndAreaRulesTest {
             BuildingAreaRules.hasUnreadableExclusiveArea(unknownAttachZero, "101동", "1001호", null))
         .isTrue();
   }
+
+  @Test
+  void 요청한_동이나_건물명을_견줄_수_없는_전유_행이_있으면_견줄_수_없음으로_알린다() {
+    var noDong = List.of(row("가상아파트", null, "1001호", "10층", "1", "0", "40", null));
+    var noBuilding = List.of(row(null, "101동", "1001호", "10층", "1", "0", "40", null));
+    var commonOnly = List.of(row("가상아파트", null, "1001호", "10층", "2", "0", "40", null));
+    assertThat(BuildingAreaRules.hasUncomparableUnitRow(noDong, "101동", "1001호", null)).isTrue();
+    assertThat(BuildingAreaRules.hasUncomparableUnitRow(noDong, null, "1001호", null)).isFalse();
+    assertThat(BuildingAreaRules.hasUncomparableUnitRow(noBuilding, null, "1001호", "가상아파트"))
+        .isTrue();
+    assertThat(BuildingAreaRules.hasUncomparableUnitRow(noBuilding, "101동", "1001호", null))
+        .isFalse();
+    assertThat(BuildingAreaRules.hasUncomparableUnitRow(commonOnly, "101동", "1001호", null))
+        .isFalse();
+    assertThat(BuildingAreaRules.hasUncomparableDongRow(noDong, "101동")).isTrue();
+    assertThat(BuildingAreaRules.hasUncomparableDongRow(noDong, null)).isFalse();
+  }
 }

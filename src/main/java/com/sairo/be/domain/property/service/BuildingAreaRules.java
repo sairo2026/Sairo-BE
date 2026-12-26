@@ -186,6 +186,34 @@ final class BuildingAreaRules {
         && exposPubuse(row.exposPubuseCode(), row.exposPubuseName()) != null;
   }
 
+  static boolean hasUncomparableUnitRow(
+      List<BuildingRegisterClient.AreaRow> rows,
+      String dongName,
+      String unitName,
+      String buildingName) {
+    boolean dongRequested = dongName != null && !dongName.isBlank();
+    for (var row : rows) {
+      if (row.unitName() == null
+          || !row.unitName().equals(unitName)
+          || !EXCLUSIVE.equals(exposPubuse(row.exposPubuseCode(), row.exposPubuseName()))) {
+        continue;
+      }
+      if ((dongRequested && row.dongName() == null)
+          || (buildingName != null && row.buildingName() == null)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static boolean hasUncomparableDongRow(
+      List<BuildingRegisterClient.AreaRow> rows, String dongName) {
+    if (dongName == null || dongName.isBlank()) {
+      return false;
+    }
+    return rows.stream().anyMatch(row -> row.unitName() != null && row.dongName() == null);
+  }
+
   static boolean hasUnreadableExclusiveArea(
       List<BuildingRegisterClient.AreaRow> rows,
       String dongName,

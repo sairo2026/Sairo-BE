@@ -209,7 +209,7 @@ public class BuildingRegisterClient {
 
   private static boolean noItems(JsonNode items) {
     if (items == null || items.isMissingNode() || items.isNull()) {
-      return true;
+      return false;
     }
     if (items.isString()) {
       return items.asString().isBlank();
