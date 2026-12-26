@@ -18,10 +18,15 @@ public class BillingPlanService {
 
   private final BillingContextService context;
   private final PriceScheduleSelector priceSelector;
+  private final VatCalculator vatCalculator;
 
-  public BillingPlanService(BillingContextService context, PriceScheduleSelector priceSelector) {
+  public BillingPlanService(
+      BillingContextService context,
+      PriceScheduleSelector priceSelector,
+      VatCalculator vatCalculator) {
     this.context = context;
     this.priceSelector = priceSelector;
+    this.vatCalculator = vatCalculator;
   }
 
   public BillingPlanListResponse plans(StaffPrincipal principal) {
@@ -32,6 +37,6 @@ public class BillingPlanService {
     int memberCount = context.billableMembers(officeId);
     Instant reference = context.referenceTimeFor(officeId);
     PriceSelection selection = priceSelector.select(officeId, reference);
-    return BillingMapper.toPlanList(selection, memberCount);
+    return BillingMapper.toPlanList(selection, memberCount, vatCalculator.rateBp());
   }
 }

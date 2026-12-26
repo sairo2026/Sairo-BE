@@ -4,6 +4,7 @@ import static com.sairo.be.global.support.TimeRules.toDisplay;
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.sairo.be.domain.auth.entity.ConsentPath;
 import com.sairo.be.domain.auth.entity.TermsAgreement;
 import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
@@ -29,6 +30,7 @@ import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.IdempotentRequests;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -1795,7 +1797,23 @@ public class LaunchPaidPromotionService {
       String statementVersion,
       String statement,
       String statementHash,
-      @JsonInclude(JsonInclude.Include.NON_NULL) List<CheckItem> checkItems) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) List<CheckItem> checkItems) {
+    @Schema(
+        description =
+            "월 이용료(정상가)의 공급가액·부가세·합계 분해. totalAmount는 monthlyAmountWon, vatAmount는 vatAmountWon과 같다")
+    @JsonProperty(value = "amountBreakdown", access = JsonProperty.Access.READ_ONLY)
+    public AmountBreakdown amountBreakdown() {
+      return AmountBreakdown.ofStoredVat(monthlyAmountWon, vatAmountWon);
+    }
+
+    @Schema(
+        description =
+            "첫 결제 금액의 공급가액·부가세·합계 분해. totalAmount가 실제 첫 결제액이며 firstPaymentAmountWon, vatAmount는 firstPaymentVatAmountWon과 같다")
+    @JsonProperty(value = "firstPaymentBreakdown", access = JsonProperty.Access.READ_ONLY)
+    public AmountBreakdown firstPaymentBreakdown() {
+      return AmountBreakdown.ofStoredVat(firstPaymentAmountWon, firstPaymentVatAmountWon);
+    }
+  }
 
   public record ContractView(
       UUID contractId,
@@ -1819,7 +1837,23 @@ public class LaunchPaidPromotionService {
       String statementHash,
       OffsetDateTime confirmedAt,
       OffsetDateTime firstPaymentDeadlineAt,
-      OffsetDateTime withdrawnAt) {}
+      OffsetDateTime withdrawnAt) {
+    @Schema(
+        description =
+            "월 이용료(정상가)의 공급가액·부가세·합계 분해. totalAmount는 monthlyAmountWon, vatAmount는 vatAmountWon과 같다")
+    @JsonProperty(value = "amountBreakdown", access = JsonProperty.Access.READ_ONLY)
+    public AmountBreakdown amountBreakdown() {
+      return AmountBreakdown.ofStoredVat(monthlyAmountWon, vatAmountWon);
+    }
+
+    @Schema(
+        description =
+            "첫 결제 금액의 공급가액·부가세·합계 분해. totalAmount가 실제 첫 결제액이며 firstPaymentAmountWon, vatAmount는 firstPaymentVatAmountWon과 같다")
+    @JsonProperty(value = "firstPaymentBreakdown", access = JsonProperty.Access.READ_ONLY)
+    public AmountBreakdown firstPaymentBreakdown() {
+      return AmountBreakdown.ofStoredVat(firstPaymentAmountWon, firstPaymentVatAmountWon);
+    }
+  }
 
   public record CheckItem(String code, String text) {}
 

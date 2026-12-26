@@ -44,6 +44,7 @@ public class SubscriptionCurrentService {
   private final TermsAgreementRepository termsAgreementRepository;
   private final TermsCatalogService termsCatalogService;
   private final PromotionRepository promotionRepository;
+  private final VatCalculator vatCalculator;
 
   public SubscriptionCurrentService(
       BillingContextService context,
@@ -54,7 +55,8 @@ public class SubscriptionCurrentService {
       SubscriptionPurchaseConsentRepository consentRepository,
       TermsAgreementRepository termsAgreementRepository,
       TermsCatalogService termsCatalogService,
-      PromotionRepository promotionRepository) {
+      PromotionRepository promotionRepository,
+      VatCalculator vatCalculator) {
     this.context = context;
     this.priceSelector = priceSelector;
     this.purchaseQuote = purchaseQuote;
@@ -64,6 +66,7 @@ public class SubscriptionCurrentService {
     this.termsAgreementRepository = termsAgreementRepository;
     this.termsCatalogService = termsCatalogService;
     this.promotionRepository = promotionRepository;
+    this.vatCalculator = vatCalculator;
   }
 
   public SubscriptionCurrentResponse current(StaffPrincipal principal) {
@@ -146,6 +149,21 @@ public class SubscriptionCurrentService {
                             .map(found -> PriceCalculator.monthlyAmount(found.table(), memberCount))
                             .orElse(null));
 
+    AmountBreakdown nextChargeBreakdown =
+        nextChargeAmount == null
+            ? null
+            : status == SubscriptionStatus.PRE_PAYMENT && firstPaymentPromotion.isPresent()
+                ? AmountBreakdown.ofStoredVat(
+                    firstPaymentPromotion.get().firstPaymentAmountWon(),
+                    firstPaymentPromotion.get().firstPaymentVatAmountWon())
+                : contract
+                    .map(
+                        terms ->
+                            AmountBreakdown.ofStoredVat(
+                                terms.monthlyAmountWon(), terms.vatAmountWon()))
+                    .orElseGet(
+                        () -> AmountBreakdown.legacy(nextChargeAmount, vatCalculator.rateBp()));
+
     boolean pastDue =
         status == SubscriptionStatus.PAST_DUE_GRACE
             || status == SubscriptionStatus.PAST_DUE_RESTRICTED;
@@ -216,7 +234,8 @@ public class SubscriptionCurrentService {
         toDisplayOffset(subscription.getCreatedAt()),
         toDisplayOffset(subscription.getUpdatedAt()),
         subscription.getVersion(),
-        subscription.getId());
+        subscription.getId(),
+        nextChargeBreakdown);
   }
 
   private Long prePaymentAmount(Long officeId, Subscription subscription) {
