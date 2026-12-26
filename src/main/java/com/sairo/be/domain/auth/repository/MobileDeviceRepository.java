@@ -1,6 +1,7 @@
 package com.sairo.be.domain.auth.repository;
 
 import com.sairo.be.global.port.MemberDevicePurge;
+import com.sairo.be.global.support.IndependentTransactions;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -26,9 +27,11 @@ public class MobileDeviceRepository implements MemberDevicePurge {
       "id, platform, app_build, app_version, device_label, created_at, last_registered_at";
 
   private final JdbcClient jdbcClient;
+  private final IndependentTransactions independent;
 
-  public MobileDeviceRepository(JdbcClient jdbcClient) {
+  public MobileDeviceRepository(JdbcClient jdbcClient, IndependentTransactions independent) {
     this.jdbcClient = jdbcClient;
+    this.independent = independent;
   }
 
   public long countOthers(Long userId, String tokenHash) {
@@ -123,9 +126,11 @@ public class MobileDeviceRepository implements MemberDevicePurge {
 
   @Override
   public int purgeAll(Long userId) {
-    return jdbcClient
-        .sql("DELETE FROM mobile_device WHERE user_id = :user")
-        .param("user", userId)
-        .update();
+    return independent.call(
+        client ->
+            client
+                .sql("DELETE FROM mobile_device WHERE user_id = :user")
+                .param("user", userId)
+                .update());
   }
 }
