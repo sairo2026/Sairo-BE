@@ -342,6 +342,50 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 진행_중인_실행이_1개이면_두_번째_실행은_허용된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    forceStatus(insertExecutedBatch(owner, "busy-1"), "EXECUTING");
+    long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
+
+    executeBatch(cookie, batchId);
+
+    assertThat(count("customer")).isEqualTo(1);
+  }
+
+  @Test
+  void 진행_중인_실행이_2개이면_실패분_재처리도_429_RATE_LIMITED이다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    forceStatus(insertExecutedBatch(owner, "busy-1"), "EXECUTING");
+    forceStatus(insertExecutedBatch(owner, "busy-2"), "EXECUTING");
+    long finished = insertExecutedBatch(owner, "done-1");
+
+    assertError(
+        mockMvc.perform(
+            jsonPostAs("/api/import-batches/" + finished + "/retry-failed", "", cookie)),
+        ErrorCode.RATE_LIMITED);
+    assertThat(batchStatus(finished)).isEqualTo("COMPLETED");
+  }
+
+  @Test
+  void 유료_지원_묶음의_실행은_사무소_진행_중_실행_수에_세지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long supportOne = insertExecutedBatch(owner, "support-1");
+    long supportTwo = insertExecutedBatch(owner, "support-2");
+    forceStatus(supportOne, "EXECUTING");
+    forceStatus(supportTwo, "EXECUTING");
+    insertSupportRequest(owner.office().getId(), supportOne, "REQUESTED");
+    insertSupportRequest(owner.office().getId(), supportTwo, "REQUESTED");
+    long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
+
+    executeBatch(cookie, batchId);
+
+    assertThat(count("customer")).isEqualTo(1);
+  }
+
+  @Test
   void 실제로_반영되지_않은_묶음과_유료_지원_묶음은_한도에_세지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

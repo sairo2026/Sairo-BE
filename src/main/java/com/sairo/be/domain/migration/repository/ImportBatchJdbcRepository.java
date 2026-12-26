@@ -143,7 +143,8 @@ public class ImportBatchJdbcRepository {
         jdbcClient
             .sql(
                 "SELECT count(*) FROM import_batch b WHERE b.office_id = :officeId"
-                    + " AND b.status = 'EXECUTING'")
+                    + " AND b.status = 'EXECUTING' AND NOT EXISTS (SELECT 1 FROM import_support_request r"
+                    + " WHERE r.import_batch_id = b.id AND r.status NOT IN ('CANCELLED','REJECTED'))")
             .param("officeId", officeId)
             .query(Integer.class)
             .single();
