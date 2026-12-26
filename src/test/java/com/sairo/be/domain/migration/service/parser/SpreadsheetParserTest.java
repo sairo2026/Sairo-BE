@@ -192,16 +192,16 @@ class SpreadsheetParserTest {
   }
 
   @Test
-  void 열이_100개이면_읽고_101개이면_거절한다() {
+  void 열이_103개이면_읽고_104개이면_거절한다() {
     assertThat(
-            SpreadsheetParser.parse(csvWithRows(2, 100), "a.csv", null)
+            SpreadsheetParser.parse(csvWithRows(2, 103), "a.csv", null)
                 .sheets()
                 .get(0)
                 .columnCount())
-        .isEqualTo(100);
+        .isEqualTo(103);
 
     assertRejected(
-        () -> SpreadsheetParser.parse(csvWithRows(2, 101), "a.csv", null),
+        () -> SpreadsheetParser.parse(csvWithRows(2, 104), "a.csv", null),
         ErrorCode.IMPORT_LIMIT_EXCEEDED);
   }
 
@@ -216,7 +216,7 @@ class SpreadsheetParserTest {
         () -> SpreadsheetParser.parse(xlsx(sheets("S", tooMany)), "a.xlsx", null),
         ErrorCode.IMPORT_LIMIT_EXCEEDED);
 
-    Object[] wide = new Object[101];
+    Object[] wide = new Object[104];
     java.util.Arrays.fill(wide, "x");
     assertRejected(
         () -> SpreadsheetParser.parse(xlsx(sheets("S", List.of(row(wide)))), "a.xlsx", null),

@@ -8,15 +8,13 @@ public final class ExportedFailureHeader {
   public static final String REASON = "실패 원인";
   public static final String FIX = "고치는 방법";
 
+  private static final int HELPER_COLUMNS = 3;
   private static final int NAME_MAX_LENGTH = 30;
 
   private ExportedFailureHeader() {}
 
   public static boolean matches(List<String> headers, int size) {
-    if (headers == null
-        || size < SpreadsheetParser.EXPORT_HELPER_COLUMNS
-        || size > SpreadsheetParser.MAX_COLUMNS + SpreadsheetParser.EXPORT_HELPER_COLUMNS
-        || size > headers.size()) {
+    if (headers == null || size < HELPER_COLUMNS || size > headers.size()) {
       return false;
     }
     String first = headers.get(0);
@@ -46,10 +44,14 @@ public final class ExportedFailureHeader {
       return stripped;
     }
     int cut = digits;
-    while (cut > 0 && Character.isWhitespace(stripped.charAt(cut - 1))) {
+    while (cut > 0 && isAsciiWhitespace(stripped.charAt(cut - 1))) {
       cut--;
     }
     return stripped.substring(0, cut);
+  }
+
+  private static boolean isAsciiWhitespace(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\u000B';
   }
 
   private static boolean isAsciiDigit(char c) {

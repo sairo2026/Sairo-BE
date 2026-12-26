@@ -17,7 +17,6 @@ final class SheetAccumulator {
   private List<String> headerCells;
   private int dataRowCount;
   private int columnCount;
-  private int columnLimit = SpreadsheetParser.MAX_COLUMNS;
   private long retainedCharacters;
 
   SheetAccumulator(String name, boolean keepRows) {
@@ -41,10 +40,7 @@ final class SheetAccumulator {
     if (lastIndex < 0) {
       return;
     }
-    if (headerCells == null && ExportedFailureHeader.matches(cells, lastIndex + 1)) {
-      columnLimit = Math.max(columnLimit, lastIndex + 1);
-    }
-    if (lastIndex >= columnLimit) {
+    if (lastIndex >= SpreadsheetParser.MAX_COLUMNS) {
       throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
     }
     columnCount = Math.max(columnCount, lastIndex + 1);

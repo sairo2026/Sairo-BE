@@ -226,7 +226,7 @@ class ImportUploadIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 시트당_1만_행이나_100열을_넘으면_400_IMPORT_LIMIT_EXCEEDED다() throws Exception {
+  void 시트당_1만_행이나_103열을_넘으면_400_IMPORT_LIMIT_EXCEEDED다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
 
@@ -234,13 +234,13 @@ class ImportUploadIntegrationTest extends ImportIntegrationTestBase {
         mockMvc.perform(uploadRequest(cookie, "a.csv", csvWithRows(10_001, 2), "CUSTOMER")),
         ErrorCode.IMPORT_LIMIT_EXCEEDED);
     assertError(
-        mockMvc.perform(uploadRequest(cookie, "a.csv", csvWithRows(2, 101), "CUSTOMER")),
+        mockMvc.perform(uploadRequest(cookie, "a.csv", csvWithRows(2, 104), "CUSTOMER")),
         ErrorCode.IMPORT_LIMIT_EXCEEDED);
     mockMvc
-        .perform(uploadRequest(cookie, "a.csv", csvWithRows(10_000, 100), "CUSTOMER"))
+        .perform(uploadRequest(cookie, "a.csv", csvWithRows(10_000, 103), "CUSTOMER"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.sheets[0].rowCount").value(10_000))
-        .andExpect(jsonPath("$.sheets[0].columnCount").value(100));
+        .andExpect(jsonPath("$.sheets[0].columnCount").value(103));
   }
 
   @Test
