@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.service.ImportQuotaService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
@@ -32,7 +33,7 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
     mockMvc
         .perform(authedGet("/api/import-batches", cookie))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.remainingThisMonth").value(4))
+        .andExpect(jsonPath("$.remainingThisMonth").value(ImportQuotaService.MONTHLY_LIMIT - 1))
         .andExpect(jsonPath("$.items.length()").value(2))
         .andExpect(jsonPath("$.items[0].batchId").value(second))
         .andExpect(jsonPath("$.items[0].status").value("UPLOADED"))
@@ -91,16 +92,16 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
     var other = newStaff(OfficeMembershipRole.OWNER);
     useUpMonthlyQuota(other, 2);
     uploadCustomers(cookieOf(other), "C-1,홍길동,,,");
-    useUpMonthlyQuota(owner, 7);
+    useUpMonthlyQuota(owner, ImportQuotaService.MONTHLY_LIMIT + 2);
 
     mockMvc
         .perform(authedGet("/api/import-batches", cookieOf(owner)))
-        .andExpect(jsonPath("$.items.length()").value(7))
+        .andExpect(jsonPath("$.items.length()").value(ImportQuotaService.MONTHLY_LIMIT + 2))
         .andExpect(jsonPath("$.remainingThisMonth").value(0));
     mockMvc
         .perform(authedGet("/api/import-batches", cookieOf(other)))
         .andExpect(jsonPath("$.items.length()").value(3))
-        .andExpect(jsonPath("$.remainingThisMonth").value(3));
+        .andExpect(jsonPath("$.remainingThisMonth").value(ImportQuotaService.MONTHLY_LIMIT - 2));
   }
 
   @Test

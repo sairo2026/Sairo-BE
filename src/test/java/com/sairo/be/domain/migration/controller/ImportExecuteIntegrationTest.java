@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.service.ImportQuotaService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
@@ -303,11 +304,11 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 월_5회를_다_쓰면_429_IMPORT_QUOTA_EXCEEDED이고_반영된_묶음만_센다() throws Exception {
+  void 월_한도를_다_쓰면_429_IMPORT_QUOTA_EXCEEDED이고_반영된_묶음만_센다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
-    useUpMonthlyQuota(owner, 4);
+    useUpMonthlyQuota(owner, ImportQuotaService.MONTHLY_LIMIT - 1);
 
     executeBatch(cookie, batchId);
     long another = readyCustomerBatch(cookie, "C-9,김철수,,,");
@@ -323,7 +324,7 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   void 실제로_반영되지_않은_묶음과_유료_지원_묶음은_한도에_세지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < ImportQuotaService.MONTHLY_LIMIT - 1; i++) {
       long id = insertExecutedBatch(owner, "q" + i);
       jdbcTemplate.update("DELETE FROM import_record_link WHERE batch_id = ?", id);
     }
@@ -340,7 +341,7 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   void 다른_사무소의_실행_횟수는_세지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
-    useUpMonthlyQuota(other, 5);
+    useUpMonthlyQuota(other, ImportQuotaService.MONTHLY_LIMIT);
     Cookie cookie = cookieOf(owner);
     long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
 

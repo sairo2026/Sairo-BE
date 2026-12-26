@@ -189,7 +189,7 @@ public enum ErrorCode {
   SUBPROCESSING_CONSENT_REQUIRED(HttpStatus.FORBIDDEN, "재위탁 필수 동의가 없어 고객 개인정보 신규 저장·수정이 제한됨"),
   RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS, "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요."),
   LOGIN_LOCKED(HttpStatus.TOO_MANY_REQUESTS, "로그인이 일시적으로 제한되었습니다. 잠시 후 다시 시도해 주세요."),
-  IMPORT_QUOTA_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "데이터 이전 월 5회 한도 초과"),
+  IMPORT_QUOTA_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "데이터 이전 월 20회 한도 초과"),
   MFA_LOCKED(HttpStatus.TOO_MANY_REQUESTS, "2차 인증 5회 연속 실패로 15분 잠금"),
   VISIT_REQUEST_QUOTA_EXCEEDED(
       HttpStatus.TOO_MANY_REQUESTS, "구성원 또는 출입승인의 동시 신청(신청 대기와 선택됨) 한도 초과"),
