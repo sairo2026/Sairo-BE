@@ -1,0 +1,205 @@
+package com.sairo.be.domain.property.repository;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.PropertyIntegrationTestBase;
+import com.sairo.be.support.fixture.TestData;
+import jakarta.servlet.http.Cookie;
+import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import tools.jackson.databind.json.JsonMapper;
+
+@IntegrationTest
+class PropertyAddressDetailKeywordIntegrationTest extends PropertyIntegrationTestBase {
+
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+
+  @Autowired private JdbcClient jdbcClient;
+
+  private TestData.Staff owner;
+  private TestData.Staff other;
+  private long office;
+  private long category;
+  private long spaced;
+  private long unspaced;
+  private long otherBuilding;
+  private long lowFloor;
+  private long archived;
+  private long otherOfficeUnit;
+
+  @BeforeEach
+  void setUp() {
+    owner = newStaff(OfficeMembershipRole.OWNER);
+    other = newStaff(OfficeMembershipRole.OWNER);
+    office = owner.office().getId();
+    category = categoryIdOf("APARTMENT");
+    spaced = insert(owner, "래미안 퍼스티지", "서울 서초구 반포대로 1", "101동 1203호");
+    unspaced = insert(owner, "래미안 원베일리", "서울 서초구 반포대로 2", "101동1204호");
+    otherBuilding = insert(owner, "아크로리버", "서울 서초구 신반포로 3", "102동 1203호");
+    lowFloor = insert(owner, "푸르지오", "서울 강남구 테헤란로 4", "3층 301호");
+    insert(owner, "상세 없는 매물", "서울 강남구 테헤란로 5", null);
+    archived = insert(owner, "보관 매물", "서울 강남구 테헤란로 6", "101동 1203호");
+    jdbcTemplate.update("UPDATE property SET deleted_at = now() WHERE id = ?", archived);
+    otherOfficeUnit = insert(other, "타 사무소 매물", "서울 서초구 반포대로 7", "101동 1203호");
+  }
+
+  private long insert(TestData.Staff staff, String name, String address, String detail) {
+    Long id =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO property (office_id, category_id, name, address, address_detail,"
+                + " occupancy_status, managing_membership_id, registration_stage) VALUES (?, ?, ?,"
+                + " ?, ?, 'VACANT', ?, 'ACTIVE') RETURNING id",
+            Long.class,
+            staff.office().getId(),
+            category,
+            name,
+            address,
+            detail,
+            staff.membership().getId());
+    return id == null ? -1 : id;
+  }
+
+  private static String criteria(String keyword) {
+    var request = JSON.createObjectNode();
+    request.putObject("criteria").put("keyword", keyword);
+    return request.toString();
+  }
+
+  private PropertyReadRepository.ListFilter filter(String keyword, boolean archivedOnly) {
+    return new PropertyReadRepository.ListFilter(
+        keyword, null, null, null, null, null, null, null, null, null, archivedOnly, null, null);
+  }
+
+  private void assertEveryPath(String keyword, long... expected) {
+    List<Long> ids = java.util.Arrays.stream(expected).boxed().toList();
+    for (var repository :
+        List.of(
+            new PropertyReadRepository(jdbcClient), new PropertyReadRepository(jdbcClient, 0))) {
+      var filter = filter(keyword, false);
+      var page = repository.findKeywordPage(office, filter, 25, 0);
+      assertThat(page.rows().stream().map(PropertyReadRepository.ListRow::propertyId))
+          .as("page %s", keyword)
+          .containsExactlyInAnyOrderElementsOf(ids);
+      assertThat(page.total()).as("page total %s", keyword).isEqualTo(ids.size());
+      assertThat(
+              repository.findKeywordPageBounded(office, filter, 25, 0).rows().stream()
+                  .map(PropertyReadRepository.ListRow::propertyId))
+          .as("bounded %s", keyword)
+          .containsExactlyInAnyOrderElementsOf(ids);
+      assertThat(
+              repository.findKeywordSlice(office, filter, 25, 0).stream()
+                  .map(PropertyReadRepository.ListRow::propertyId))
+          .as("slice %s", keyword)
+          .containsExactlyInAnyOrderElementsOf(ids);
+      assertThat(repository.countList(office, filter))
+          .as("count %s", keyword)
+          .isEqualTo(ids.size());
+      assertThat(repository.countListBounded(office, filter, 10_000))
+          .as("bounded count %s", keyword)
+          .isEqualTo(ids.size());
+    }
+  }
+
+  @Test
+  void 동_호_키워드는_상세_주소에서_공백_차이와_상관없이_찾는다() {
+    assertEveryPath("101동 1203호", spaced);
+    assertEveryPath("101동1203호", spaced);
+    assertEveryPath("101 동 1203 호", spaced);
+    assertEveryPath("101동 1204호", unspaced);
+    assertEveryPath("101동", spaced, unspaced);
+    assertEveryPath("1203호", spaced, otherBuilding);
+    assertEveryPath("301호", lowFloor);
+  }
+
+  @Test
+  void 키워드에_동_호_조각이_없거나_세_글자_미만이면_상세_주소를_보지_않는다() {
+    assertEveryPath("래미안", spaced, unspaced);
+    assertEveryPath("반포대로", spaced, unspaced);
+    assertEveryPath("3층");
+    assertEveryPath("1203");
+  }
+
+  @Test
+  void 와일드카드_문자는_글자로_비교하고_보관_매물과_다른_사무소는_제외한다() {
+    assertEveryPath("1_1동");
+    assertEveryPath("100%동");
+    var repository = new PropertyReadRepository(jdbcClient);
+    var archivedFilter = filter("101동 1203호", true);
+    assertThat(
+            repository.findKeywordPage(office, archivedFilter, 25, 0).rows().stream()
+                .map(PropertyReadRepository.ListRow::propertyId))
+        .containsExactly(archived);
+    assertThat(repository.countList(office, archivedFilter)).isEqualTo(1);
+    assertThat(
+            repository
+                .findKeywordPage(other.office().getId(), filter("101동 1203호", false), 25, 0)
+                .rows()
+                .stream()
+                .map(PropertyReadRepository.ListRow::propertyId))
+        .containsExactly(otherOfficeUnit);
+  }
+
+  @Test
+  void 앞부분_예산을_벗어난_오래된_매물도_동_호로_찾고_건수가_같다() {
+    jdbcTemplate.update(
+        "INSERT INTO property (office_id, category_id, name, address, address_detail,"
+            + " occupancy_status, managing_membership_id, registration_stage) SELECT ?, ?, '채움 '"
+            + " || n, '서울시', '99동 ' || n || '호', 'VACANT', ?, 'ACTIVE' FROM generate_series(1,"
+            + " 300) n",
+        office,
+        category,
+        owner.membership().getId());
+    assertEveryPath("101동 1203호", spaced);
+    assertEveryPath("101동", spaced, unspaced);
+    var repository = new PropertyReadRepository(jdbcClient);
+    assertThat(repository.countList(office, filter("99동", false))).isEqualTo(300);
+    assertThat(repository.findKeywordSlice(office, filter("99동", false), 25, 0)).hasSize(25);
+    assertThat(repository.findKeywordPage(office, filter("99동", false), 25, 275).rows())
+        .hasSize(25);
+  }
+
+  @Test
+  void 목록_API는_상세_주소로_찾고_다른_사무소_매물은_보이지_않는다() throws Exception {
+    Cookie cookie = cookieOf(owner);
+    mockMvc
+        .perform(authedGet("/api/properties", cookie).param("keyword", "101동 1203호"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].propertyId").value(spaced))
+        .andExpect(jsonPath("$.items[0].addressDetail").value("101동 1203호"));
+    mockMvc
+        .perform(authedGet("/api/properties", cookie).param("keyword", "101동"))
+        .andExpect(jsonPath("$.totalElements").value(2));
+    var slice =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs("/api/properties/slice", criteria("101동 1203호"), cookie))
+                .andExpect(status().isOk())
+                .andReturn());
+    assertThat(slice.get("items").size()).isEqualTo(1);
+    assertThat(slice.get("items").get(0).get("propertyId").longValue()).isEqualTo(spaced);
+    mockMvc
+        .perform(jsonPostAs("/api/properties/count", criteria("101동"), cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(2))
+        .andExpect(jsonPath("$.capped").value(false));
+    mockMvc
+        .perform(authedGet("/api/properties", cookieOf(other)).param("keyword", "101동 1203호"))
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].propertyId").value(otherOfficeUnit));
+  }
+
+  @Test
+  void 상세_주소_안의_키워드가_매물명이나_주소_일치와_겹쳐도_한_번만_센다() {
+    jdbcTemplate.update("UPDATE property SET name = '101동 래미안' WHERE id = ?", spaced);
+    assertEveryPath("101동", spaced, unspaced);
+  }
+}

@@ -15,6 +15,7 @@ import com.sairo.be.domain.home.repository.TaskRepository.TaskValues;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.AssistantAssignments;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
@@ -100,6 +101,28 @@ public class TaskService {
       Long relatedCustomerId,
       Long relatedPropertyId,
       PageQuery page) {
+    return list(
+        principal,
+        status,
+        assigneeMembershipId,
+        sourceType,
+        relatedCustomerId,
+        relatedPropertyId,
+        null,
+        page);
+  }
+
+  @Transactional(readOnly = true)
+  public PageResponse<TaskListItem> list(
+      StaffPrincipal principal,
+      String status,
+      Long assigneeMembershipId,
+      String sourceType,
+      Long relatedCustomerId,
+      Long relatedPropertyId,
+      String keywordParam,
+      PageQuery page) {
+    String keyword = keyword(keywordParam);
     Set<TaskStatus> statuses =
         StatusFilter.parse(status, TaskStatus.class, EnumSet.allOf(TaskStatus.class));
     Set<String> sourceTypes =
@@ -127,7 +150,8 @@ public class TaskService {
             deputy ? principal.membershipId() : null,
             sourceTypes,
             relatedCustomerId,
-            relatedPropertyId);
+            relatedPropertyId,
+            keyword);
     long total = repository.count(filter);
     List<TaskListItem> items =
         repository.list(filter, page.size(), (long) page.page() * page.size()).stream()
@@ -382,5 +406,21 @@ public class TaskService {
         TimeRules.toDisplayOffset(row.createdAt()),
         TimeRules.toDisplayOffset(row.updatedAt()),
         row.version());
+  }
+
+  private static String keyword(String raw) {
+    if (raw == null) {
+      return null;
+    }
+    String stripped = raw.strip();
+    if (stripped.isEmpty()) {
+      return null;
+    }
+    if (InputRules.length(stripped) > InputRules.NAME_MAX) {
+      throw BusinessException.withFieldErrors(
+          ErrorCode.INVALID_REQUEST,
+          List.of(new FieldErrorItem("q", FieldErrorCode.TOO_LONG, "검색어가 너무 깁니다.")));
+    }
+    return stripped;
   }
 }

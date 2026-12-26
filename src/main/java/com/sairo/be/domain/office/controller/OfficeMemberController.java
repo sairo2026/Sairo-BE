@@ -56,15 +56,18 @@ public class OfficeMemberController {
 
   @Operation(
       summary = "구성원 목록",
-      description = "status를 생략하면 승인된 구성원만 준다. 승인 대기와 접근정지 목록은 대표만 볼 수 있다.")
+      description =
+          "status를 생략하면 승인된 구성원만 준다. 승인 대기와 접근정지 목록은 대표만 볼 수 있다. q(선택)는 목록에 보이는 이름(탈퇴한 구성원은"
+              + " 표시되는 번호 이름)에 부분 일치하며 대소문자를 가리지 않는다. 앞뒤 공백만 있는 q는 무시하고 100자를 넘으면 400이다.")
   @GetMapping("/offices/current/memberships")
   @RequiresAccess(AccessPermission.STAFF)
   public PageResponse<OfficeMembershipListItemResponse> memberships(
       @RequestParam(required = false) String status,
+      @RequestParam(required = false) String q,
       @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return listService.list(principal, status, PageQuery.of(page, size));
+    return listService.list(principal, status, q, PageQuery.of(page, size));
   }
 
   @Operation(summary = "고용명부 등록", description = "중개보조원 행은 한도를 넘어도 막지 않고 목록의 quota.exceeded로 알린다.")

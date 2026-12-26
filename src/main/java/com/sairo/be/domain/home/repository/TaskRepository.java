@@ -62,7 +62,29 @@ public class TaskRepository {
       Long assistantMembershipId,
       Set<String> sourceTypes,
       Long relatedCustomerId,
-      Long relatedPropertyId) {
+      Long relatedPropertyId,
+      String keyword) {
+
+    public ListFilter(
+        Long officeId,
+        Long assigneeMembershipId,
+        Set<String> statuses,
+        boolean excludeContract,
+        Long assistantMembershipId,
+        Set<String> sourceTypes,
+        Long relatedCustomerId,
+        Long relatedPropertyId) {
+      this(
+          officeId,
+          assigneeMembershipId,
+          statuses,
+          excludeContract,
+          assistantMembershipId,
+          sourceTypes,
+          relatedCustomerId,
+          relatedPropertyId,
+          null);
+    }
 
     public ListFilter(
         Long officeId,
@@ -76,6 +98,7 @@ public class TaskRepository {
           statuses,
           excludeContract,
           assistantMembershipId,
+          null,
           null,
           null,
           null);
@@ -295,6 +318,11 @@ public class TaskRepository {
     if (filter.relatedPropertyId() != null) {
       where.append(" AND t.related_property_id = :relatedProperty");
     }
+    if (filter.keyword() != null) {
+      where.append(
+          " AND (lower(t.title) LIKE :keyword ESCAPE '\\' OR lower(coalesce(t.memo, '')) LIKE"
+              + " :keyword ESCAPE '\\')");
+    }
     return where.toString();
   }
 
@@ -315,6 +343,18 @@ public class TaskRepository {
     }
     if (filter.relatedPropertyId() != null) {
       params.put("relatedProperty", filter.relatedPropertyId());
+    }
+    if (filter.keyword() != null) {
+      params.put(
+          "keyword",
+          "%"
+              + filter
+                  .keyword()
+                  .toLowerCase()
+                  .replace("\\", "\\\\")
+                  .replace("%", "\\%")
+                  .replace("_", "\\_")
+              + "%");
     }
     return params;
   }

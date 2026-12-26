@@ -203,4 +203,124 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
     assertThat(batchStatus(batchId)).isEqualTo("MAPPING");
     assertThat(count("customer")).isZero();
   }
+
+  @Test
+  void 목록은_page와_size가_없으면_기존_응답과_같고_쪽_필드가_없다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    useUpMonthlyQuota(owner, 27);
+    JsonNode body =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/import-batches", cookieOf(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(27))
+                .andExpect(jsonPath("$.page").doesNotExist())
+                .andExpect(jsonPath("$.size").doesNotExist())
+                .andExpect(jsonPath("$.totalElements").doesNotExist())
+                .andExpect(jsonPath("$.hasNext").doesNotExist())
+                .andReturn());
+    assertThat(body.propertyNames()).containsExactlyInAnyOrder("items", "remainingThisMonth");
+  }
+
+  @Test
+  void 목록은_page와_size를_보내면_최신순으로_쪽을_나누고_기존_필드를_유지한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    useUpMonthlyQuota(owner, 27);
+    Cookie cookie = cookieOf(owner);
+    JsonNode legacy =
+        AuthFlowSupport.json(mockMvc.perform(authedGet("/api/import-batches", cookie)).andReturn());
+    JsonNode first =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/import-batches", cookie).param("page", "0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(25))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(25))
+                .andExpect(jsonPath("$.totalElements").value(27))
+                .andExpect(jsonPath("$.hasNext").value(true))
+                .andExpect(
+                    jsonPath("$.remainingThisMonth")
+                        .value(legacy.get("remainingThisMonth").asInt()))
+                .andExpect(jsonPath("$.items[0].eligibleForSupport").exists())
+                .andReturn());
+    JsonNode second =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    authedGet("/api/import-batches", cookie).param("page", "1").param("size", "25"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.page").value(1))
+                .andExpect(jsonPath("$.totalElements").value(27))
+                .andExpect(jsonPath("$.hasNext").value(false))
+                .andReturn());
+    java.util.List<Long> paged = new java.util.ArrayList<>();
+    first.get("items").forEach(item -> paged.add(item.get("batchId").longValue()));
+    second.get("items").forEach(item -> paged.add(item.get("batchId").longValue()));
+    java.util.List<Long> unpaged = new java.util.ArrayList<>();
+    legacy.get("items").forEach(item -> unpaged.add(item.get("batchId").longValue()));
+    assertThat(paged).containsExactlyElementsOf(unpaged);
+    assertThat(first.get("items").get(0).get("batchId").longValue())
+        .isGreaterThan(second.get("items").get(0).get("batchId").longValue());
+    mockMvc
+        .perform(authedGet("/api/import-batches", cookie).param("size", "100"))
+        .andExpect(jsonPath("$.items.length()").value(27))
+        .andExpect(jsonPath("$.size").value(100))
+        .andExpect(jsonPath("$.hasNext").value(false));
+    mockMvc
+        .perform(authedGet("/api/import-batches", cookie).param("page", "2"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(0))
+        .andExpect(jsonPath("$.totalElements").value(27))
+        .andExpect(jsonPath("$.hasNext").value(false));
+  }
+
+  @Test
+  void 쪽_목록은_다른_사무소_이력을_세지_않고_잘못된_값과_권한을_거절한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    useUpMonthlyQuota(owner, 3);
+    useUpMonthlyQuota(other, 5);
+    mockMvc
+        .perform(authedGet("/api/import-batches", cookieOf(owner)).param("page", "0"))
+        .andExpect(jsonPath("$.totalElements").value(3))
+        .andExpect(jsonPath("$.items.length()").value(3));
+    mockMvc
+        .perform(authedGet("/api/import-batches", cookieOf(other)).param("size", "50"))
+        .andExpect(jsonPath("$.totalElements").value(5));
+    assertError(
+        mockMvc.perform(authedGet("/api/import-batches", cookieOf(owner)).param("page", "-1")),
+        ErrorCode.INVALID_REQUEST);
+    assertError(
+        mockMvc.perform(authedGet("/api/import-batches", cookieOf(owner)).param("size", "10")),
+        ErrorCode.INVALID_REQUEST);
+    assertError(
+        mockMvc.perform(authedGet("/api/import-batches", cookieOf(agent)).param("page", "0")),
+        ErrorCode.FORBIDDEN);
+    assertError(
+        mockMvc.perform(authedGet("/api/import-batches", null).param("page", "0")),
+        ErrorCode.UNAUTHENTICATED);
+  }
+
+  @Test
+  void 정수_상한을_넘는_오프셋의_쪽은_500이_아니라_빈_쪽과_전체_건수를_준다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    useUpMonthlyQuota(owner, 3);
+    Cookie cookie = cookieOf(owner);
+    for (String[] pair :
+        new String[][] {{"21474837", "100"}, {"2147483647", "100"}, {"21474836", "100"}}) {
+      mockMvc
+          .perform(
+              authedGet("/api/import-batches", cookie)
+                  .param("page", pair[0])
+                  .param("size", pair[1]))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.items.length()").value(0))
+          .andExpect(jsonPath("$.totalElements").value(3))
+          .andExpect(jsonPath("$.hasNext").value(false))
+          .andExpect(jsonPath("$.page").value(Integer.parseInt(pair[0])));
+    }
+  }
 }
