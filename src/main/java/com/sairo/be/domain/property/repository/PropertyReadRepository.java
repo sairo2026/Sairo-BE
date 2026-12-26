@@ -18,7 +18,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -42,7 +41,6 @@ public class PropertyReadRepository {
           + " LEFT JOIN office_membership m ON m.id = p.managing_membership_id"
           + " LEFT JOIN app_user u ON u.id = m.user_id";
 
-  private static final Pattern UNIT_TERM = Pattern.compile("\\d+\\s*(동|호|층)");
   private static final int UNIT_KEY_MIN_LENGTH = 3;
   private static final String ADDRESS_DETAIL_KEY =
       "lower(regexp_replace(coalesce(p.address_detail, ''), '\\s+', '', 'g'))";
@@ -663,11 +661,42 @@ public class PropertyReadRepository {
   }
 
   static String unitKey(String keyword) {
-    if (keyword == null || !UNIT_TERM.matcher(keyword).find()) {
+    if (keyword == null || !hasUnitTerm(keyword)) {
       return null;
     }
-    String key = keyword.replaceAll("\\s+", "").toLowerCase();
+    String key = withoutWhitespace(keyword).toLowerCase();
     return key.codePointCount(0, key.length()) < UNIT_KEY_MIN_LENGTH ? null : key;
+  }
+
+  private static boolean hasUnitTerm(String keyword) {
+    boolean afterDigit = false;
+    for (int i = 0; i < keyword.length(); i++) {
+      char c = keyword.charAt(i);
+      if (c >= '0' && c <= '9') {
+        afterDigit = true;
+      } else if (!isAsciiWhitespace(c)) {
+        if (afterDigit && (c == '동' || c == '호' || c == '층')) {
+          return true;
+        }
+        afterDigit = false;
+      }
+    }
+    return false;
+  }
+
+  private static String withoutWhitespace(String keyword) {
+    StringBuilder builder = new StringBuilder(keyword.length());
+    for (int i = 0; i < keyword.length(); i++) {
+      char c = keyword.charAt(i);
+      if (!isAsciiWhitespace(c)) {
+        builder.append(c);
+      }
+    }
+    return builder.toString();
+  }
+
+  private static boolean isAsciiWhitespace(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
   }
 
   private static String unitKeyword(String unitKey) {

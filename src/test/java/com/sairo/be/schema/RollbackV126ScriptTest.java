@@ -23,6 +23,21 @@ class RollbackV126ScriptTest {
         .contains("'sairo-split-grants-through=125'")
         .contains("IS DISTINCT FROM 126");
     assertThat(body.indexOf("DELETE FROM public.flyway_schema_history"))
-        .isLessThan(body.indexOf("'sairo-split-grants-through=125'"));
+        .isLessThan(
+            body.indexOf(
+                "COMMENT ON TABLE public.flyway_schema_history IS 'sairo-split-grants-through=125'"));
+  }
+
+  @Test
+  void 롤백은_권한_표지가_125나_126이_아니면_아무것도_바꾸기_전에_멈춘다() throws IOException {
+    String sql = Files.readString(Path.of("deploy/db-runtime/rollback-v126.sql"));
+    int guard = sql.indexOf("'sairo-split-grants-through=126', 'sairo-split-grants-through=125'");
+    assertThat(guard).isGreaterThanOrEqualTo(0);
+    assertThat(guard).isLessThan(sql.indexOf("DROP INDEX"));
+    assertThat(sql)
+        .contains("NOT IN (")
+        .contains("pending-split-schema")
+        .contains("minimum-runtime-schema")
+        .contains("split-apply.sh apply");
   }
 }

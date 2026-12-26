@@ -1,7 +1,10 @@
 package com.sairo.be.domain.property.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 
+import java.time.Duration;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 class PropertyUnitKeywordTest {
@@ -46,5 +49,50 @@ class PropertyUnitKeywordTest {
             "(lower(p.name) LIKE :keyword ESCAPE '\\' OR lower(coalesce(p.address, '')) LIKE"
                 + " :keyword ESCAPE '\\' OR lower(regexp_replace(coalesce(p.address_detail, ''),"
                 + " '\\s+', '', 'g')) LIKE :unitKeyword ESCAPE '\\')");
+  }
+
+  @Test
+  void 조각_판정은_기존_정규식_판정과_같다() {
+    Pattern legacy = Pattern.compile("\\d+\\s*(동|호|층)");
+    String[] samples = {
+      "101동",
+      "101 동",
+      "101\t\n호",
+      "동101",
+      "1 2 3층",
+      "a1b동",
+      "1a동",
+      "１２동",
+      "12\u00a0동",
+      "12\u000b층",
+      "12\f호",
+      "12\r호",
+      "동 호 층",
+      "1",
+      "층1",
+      "12 가 호",
+      "  7  호  ",
+      "7호동",
+      ""
+    };
+    for (String sample : samples) {
+      String key = PropertyReadRepository.unitKey(sample + "xx");
+      assertThat(key != null)
+          .as("sample=%s", sample)
+          .isEqualTo(legacy.matcher(sample + "xx").find());
+    }
+  }
+
+  @Test
+  void 길이가_긴_숫자와_공백_반복에도_선형_시간으로_끝난다() {
+    String hostile = "1 ".repeat(50) + "x" + "9".repeat(50) + " ".repeat(50) + "x";
+    assertTimeout(
+        Duration.ofSeconds(3),
+        () -> {
+          for (int i = 0; i < 2000; i++) {
+            PropertyReadRepository.unitKey(hostile);
+          }
+        });
+    assertThat(PropertyReadRepository.unitKey(hostile)).isNull();
   }
 }
