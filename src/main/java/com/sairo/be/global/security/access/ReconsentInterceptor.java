@@ -29,6 +29,8 @@ public class ReconsentInterceptor implements HandlerInterceptor {
           exempt(HttpMethod.POST, "/api/me/terms-agreements"),
           exempt(HttpMethod.GET, "/api/me/terms-agreements"),
           exempt(HttpMethod.POST, "/api/auth/logout"),
+          exempt(HttpMethod.DELETE, "/api/devices/{deviceId}"),
+          exempt(HttpMethod.POST, "/api/devices/unregister"),
           exempt(HttpMethod.GET, "/api/me/withdrawal-preview"),
           exempt(HttpMethod.DELETE, "/api/me"),
           exempt(HttpMethod.POST, "/api/privacy-requests"),

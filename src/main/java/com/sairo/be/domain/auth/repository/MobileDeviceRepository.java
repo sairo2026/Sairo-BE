@@ -1,0 +1,131 @@
+package com.sairo.be.domain.auth.repository;
+
+import com.sairo.be.global.port.MemberDevicePurge;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Profile("!migrate")
+@Repository
+public class MobileDeviceRepository implements MemberDevicePurge {
+
+  public record DeviceRow(
+      Long id,
+      String platform,
+      int appBuild,
+      String appVersion,
+      String deviceLabel,
+      Instant createdAt,
+      Instant lastRegisteredAt,
+      boolean inserted) {}
+
+  private static final String COLUMNS =
+      "id, platform, app_build, app_version, device_label, created_at, last_registered_at";
+
+  private final JdbcClient jdbcClient;
+
+  public MobileDeviceRepository(JdbcClient jdbcClient) {
+    this.jdbcClient = jdbcClient;
+  }
+
+  public long countOthers(Long userId, String tokenHash) {
+    return jdbcClient
+        .sql("SELECT count(*) FROM mobile_device WHERE user_id = :user AND token_hash <> :hash")
+        .param("user", userId)
+        .param("hash", tokenHash)
+        .query(Long.class)
+        .single();
+  }
+
+  public DeviceRow upsert(
+      Long userId,
+      Long officeId,
+      String platform,
+      String tokenHash,
+      String tokenCipher,
+      int appBuild,
+      String appVersion,
+      String deviceLabel,
+      Instant now) {
+    return jdbcClient
+        .sql(
+            "INSERT INTO mobile_device (user_id, office_id, platform, token_hash, token_cipher,"
+                + " app_build, app_version, device_label, created_at, last_registered_at) VALUES"
+                + " (:user, :office, :platform, :hash, :cipher, :build, :version, :label, :now,"
+                + " :now) ON CONFLICT (token_hash) DO UPDATE SET user_id = EXCLUDED.user_id,"
+                + " office_id = EXCLUDED.office_id, platform = EXCLUDED.platform, token_cipher ="
+                + " EXCLUDED.token_cipher, app_build = EXCLUDED.app_build, app_version ="
+                + " EXCLUDED.app_version, device_label = EXCLUDED.device_label,"
+                + " last_registered_at = EXCLUDED.last_registered_at RETURNING "
+                + COLUMNS
+                + ", (xmax = 0) AS inserted")
+        .param("user", userId)
+        .param("office", officeId)
+        .param("platform", platform)
+        .param("hash", tokenHash)
+        .param("cipher", tokenCipher)
+        .param("build", appBuild)
+        .param("version", appVersion)
+        .param("label", deviceLabel)
+        .param("now", Timestamp.from(now))
+        .query(
+            (rs, i) ->
+                new DeviceRow(
+                    rs.getLong("id"),
+                    rs.getString("platform"),
+                    rs.getInt("app_build"),
+                    rs.getString("app_version"),
+                    rs.getString("device_label"),
+                    rs.getTimestamp("created_at").toInstant(),
+                    rs.getTimestamp("last_registered_at").toInstant(),
+                    rs.getBoolean("inserted")))
+        .single();
+  }
+
+  public List<DeviceRow> listOf(Long userId) {
+    return jdbcClient
+        .sql("SELECT " + COLUMNS + " FROM mobile_device WHERE user_id = :user ORDER BY id")
+        .param("user", userId)
+        .query(
+            (rs, i) ->
+                new DeviceRow(
+                    rs.getLong("id"),
+                    rs.getString("platform"),
+                    rs.getInt("app_build"),
+                    rs.getString("app_version"),
+                    rs.getString("device_label"),
+                    rs.getTimestamp("created_at").toInstant(),
+                    rs.getTimestamp("last_registered_at").toInstant(),
+                    false))
+        .list();
+  }
+
+  public boolean deleteOwned(Long deviceId, Long userId) {
+    return jdbcClient
+            .sql("DELETE FROM mobile_device WHERE id = :id AND user_id = :user")
+            .param("id", deviceId)
+            .param("user", userId)
+            .update()
+        > 0;
+  }
+
+  public boolean deleteOwnedByHash(String tokenHash, Long userId) {
+    return jdbcClient
+            .sql("DELETE FROM mobile_device WHERE token_hash = :hash AND user_id = :user")
+            .param("hash", tokenHash)
+            .param("user", userId)
+            .update()
+        > 0;
+  }
+
+  @Override
+  public int purgeAll(Long userId) {
+    return jdbcClient
+        .sql("DELETE FROM mobile_device WHERE user_id = :user")
+        .param("user", userId)
+        .update();
+  }
+}
