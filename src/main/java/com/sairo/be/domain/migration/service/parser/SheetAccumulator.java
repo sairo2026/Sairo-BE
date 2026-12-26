@@ -10,6 +10,10 @@ import java.util.Set;
 final class SheetAccumulator {
 
   private static final int HEADER_MAX_LENGTH = 200;
+  private static final int EXPORT_HELPER_COLUMNS = 3;
+  private static final String EXPORT_FIRST_HEADER = "원본 행 번호";
+  private static final String EXPORT_REASON_HEADER = "실패 원인";
+  private static final String EXPORT_FIX_HEADER = "고치는 방법";
 
   private final String name;
   private final boolean keepRows;
@@ -17,6 +21,7 @@ final class SheetAccumulator {
   private List<String> headerCells;
   private int dataRowCount;
   private int columnCount;
+  private int columnLimit = SpreadsheetParser.MAX_COLUMNS;
   private long retainedCharacters;
 
   SheetAccumulator(String name, boolean keepRows) {
@@ -40,7 +45,10 @@ final class SheetAccumulator {
     if (lastIndex < 0) {
       return;
     }
-    if (lastIndex >= SpreadsheetParser.MAX_COLUMNS) {
+    if (headerCells == null && isExportedFailureHeader(cells, lastIndex + 1)) {
+      columnLimit = SpreadsheetParser.MAX_COLUMNS + EXPORT_HELPER_COLUMNS;
+    }
+    if (lastIndex >= columnLimit) {
       throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
     }
     columnCount = Math.max(columnCount, lastIndex + 1);
@@ -99,6 +107,19 @@ final class SheetAccumulator {
       headers.add(candidate);
     }
     return headers;
+  }
+
+  private static boolean isExportedFailureHeader(List<String> cells, int size) {
+    if (size < EXPORT_HELPER_COLUMNS) {
+      return false;
+    }
+    return EXPORT_FIRST_HEADER.equals(cells.get(0))
+        && EXPORT_REASON_HEADER.equals(withoutDuplicateSuffix(cells.get(size - 2)))
+        && EXPORT_FIX_HEADER.equals(withoutDuplicateSuffix(cells.get(size - 1)));
+  }
+
+  private static String withoutDuplicateSuffix(String header) {
+    return header == null ? "" : header.replaceFirst("\\s*\\(\\d+\\)$", "");
   }
 
   private static String clean(String value) {

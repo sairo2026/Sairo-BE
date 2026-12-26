@@ -84,7 +84,7 @@ public class ImportBatchController {
   @Operation(
       summary = "이전 파일 업로드",
       description =
-          "XLS·XLSX·CSV, 최대 20MB, 시트 50개, 시트당 1만 행·100열, 셀당 32,767자. 수식·매크로·외부 링크는 실행하지 않고 저장된 값만 읽는다. "
+          "XLS·XLSX·CSV, 최대 20MB, 시트 50개, 시트당 1만 행·100열(내려받은 실패 CSV를 고쳐 다시 올릴 때는 보조 열 3개를 더 받는다), 셀당 32,767자. 수식·매크로·외부 링크는 실행하지 않고 저장된 값만 읽는다. "
               + "선택 Idempotency-Key(UUID v4)로 24시간 동안 동일 접수의 현재 상태를 확인할 수 있다.")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
