@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -20,15 +21,19 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 class CountJobStoreFailureTest {
@@ -54,9 +59,13 @@ class CountJobStoreFailureTest {
   }
 
   private CountJobService service(int concurrency, long intervalSeconds) {
+    return service(concurrency, intervalSeconds, mock(JdbcClient.class));
+  }
+
+  private CountJobService service(int concurrency, long intervalSeconds, JdbcClient jdbcClient) {
     return new CountJobService(
         store,
-        mock(JdbcClient.class),
+        jdbcClient,
         Clock.systemUTC(),
         new SimpleMeterRegistry(),
         concurrency,
@@ -65,6 +74,44 @@ class CountJobStoreFailureTest {
         30,
         intervalSeconds,
         30);
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void cancellationRetriesWhenTheSameMarkerTemporarilyDisappears() throws Exception {
+    String jobId = "629b8f81-c073-4135-8c89-6a1099bb1bf0";
+    when(store.load(jobId))
+        .thenReturn(
+            Map.of(
+                CountJobStore.OFFICE,
+                Long.toString(principal.officeId()),
+                CountJobStore.KIND,
+                CountJobKind.CUSTOMER.key()));
+    var jdbcClient = mock(JdbcClient.class);
+    var statement = mock(JdbcClient.StatementSpec.class);
+    JdbcClient.MappedQuerySpec<Boolean> query = mock(JdbcClient.MappedQuerySpec.class);
+    when(jdbcClient.sql(anyString())).thenReturn(statement);
+    when(statement.param("marker", "count-job:" + jobId)).thenReturn(statement);
+    when(statement.query(ArgumentMatchers.<RowMapper<Boolean>>any())).thenReturn(query);
+    AtomicInteger observations = new AtomicInteger();
+    CountDownLatch markerReturned = new CountDownLatch(1);
+    when(query.list())
+        .thenAnswer(
+            invocation -> {
+              int observation = observations.getAndIncrement();
+              if (observation == 2) {
+                markerReturned.countDown();
+              }
+              return observation == 0 || observation == 2 ? List.of(true) : List.of();
+            });
+    var jobs = service(1, 0, jdbcClient);
+    try {
+      jobs.cancel(principal, CountJobKind.CUSTOMER, jobId);
+      assertThat(markerReturned.await(10, TimeUnit.SECONDS)).isTrue();
+      verify(statement, atLeast(3)).param("marker", "count-job:" + jobId);
+    } finally {
+      jobs.shutdown();
+    }
   }
 
   private static void awaitTrue(java.util.function.BooleanSupplier condition) throws Exception {
