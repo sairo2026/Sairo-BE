@@ -46,7 +46,7 @@ class WithdrawalLockOrderTest {
     InOrder order = inOrder(advisoryLock, offices, users);
     order.verify(advisoryLock).lockForTransaction("password-reset:" + USER);
     order.verify(offices).lockMembershipOffices(USER);
-    order.verify(users).findById(USER);
+    order.verify(users).findForUpdate(USER);
     verify(offices, never())
         .releaseForWithdrawal(
             org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any());
