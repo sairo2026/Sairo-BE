@@ -1,0 +1,54 @@
+-- Read-only checks for the optional list indexes on the V128 schema.
+-- psql -X -v expected_db=... -f deploy/scripts/preflight-v128-list-indexes.sql
+\set ON_ERROR_STOP on
+BEGIN READ ONLY;
+SET LOCAL search_path = pg_catalog;
+SET LOCAL statement_timeout = '5s';
+
+WITH migration_state AS (
+  SELECT
+    COALESCE(max(CASE WHEN version ~ '^[0-9]+$' AND success THEN version::numeric END), 0) AS version,
+    count(*) FILTER (WHERE NOT success) AS failed,
+    count(*) FILTER (WHERE version IS NOT NULL AND version !~ '^[0-9]+$') AS unexpected,
+    count(*) FILTER (WHERE CASE WHEN version ~ '^[0-9]+$' THEN version::numeric > 128 ELSE false END)
+      AS later_versions
+  FROM public.flyway_schema_history
+), operations AS (
+  SELECT
+    (SELECT count(*) FROM public.import_batch WHERE status = 'EXECUTING') AS running_imports,
+    (SELECT count(*) FROM pg_stat_progress_create_index WHERE datname = current_database()) AS index_builds,
+    (SELECT count(*) FROM pg_stat_activity
+     WHERE datname = current_database() AND pid <> pg_backend_pid()
+       AND xact_start < clock_timestamp() - interval '30 seconds') AS long_transactions
+)
+SELECT
+  current_database() = :'expected_db' AS matching_database,
+  NOT pg_is_in_recovery() AS primary,
+  current_setting('server_version_num')::int / 10000 = 17 AS postgres_17,
+  migration_state.*,
+  operations.*,
+  current_database() = :'expected_db' AND NOT pg_is_in_recovery()
+    AND current_setting('server_version_num')::int / 10000 = 17
+    AND version = 128 AND failed = 0 AND unexpected = 0 AND later_versions = 0
+    AND running_imports = 0 AND index_builds = 0 AND long_transactions = 0 AS ready
+FROM migration_state CROSS JOIN operations
+\gset preflight_
+
+\echo matching_database=:preflight_matching_database primary=:preflight_primary postgres_17=:preflight_postgres_17
+\echo flyway=:preflight_version failed=:preflight_failed unexpected=:preflight_unexpected later=:preflight_later_versions
+\echo running_imports=:preflight_running_imports index_builds=:preflight_index_builds long_transactions=:preflight_long_transactions
+
+SELECT c.relname AS name, i.indisvalid, i.indisready, pg_relation_size(c.oid) AS bytes,
+       pg_get_indexdef(i.indexrelid) AS definition
+FROM pg_class c
+JOIN pg_index i ON i.indexrelid = c.oid
+WHERE c.relnamespace = 'public'::regnamespace
+  AND c.relname IN ('ix_property_office_name_active', 'ix_property_office_name_archived',
+                    'ix_contract_active_office_count')
+ORDER BY name;
+
+\if :preflight_ready
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'V128 list index preflight failed'; END $$;
+\endif
+COMMIT;
