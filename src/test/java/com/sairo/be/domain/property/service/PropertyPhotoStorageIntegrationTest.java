@@ -9,7 +9,9 @@ import com.sairo.be.domain.property.repository.PropertyPhotoRepository;
 import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import java.time.Clock;
@@ -37,6 +39,8 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
   @Autowired Clock clock;
   @Autowired PlatformTransactionManager transactions;
   @Autowired PropertyPhotoService service;
+  @Autowired OfficeMembershipLock officeLock;
+  @Autowired OfficeWriteRestriction writeRestriction;
 
   // 실제 저장 후 응답 직전의 실패나 경합만 주입한다. 조회·URL 발급은 기존 저장소를 사용한다.
   private PropertyPhotoService whenStored(Consumer<String> afterPut) {
@@ -54,7 +58,15 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
           }
         };
     return new PropertyPhotoService(
-        properties, photos, guard, assembler, storage, clock, transactions);
+        properties,
+        photos,
+        guard,
+        assembler,
+        storage,
+        clock,
+        transactions,
+        officeLock,
+        writeRestriction);
   }
 
   private static MockMultipartFile png() {
@@ -125,6 +137,62 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
             ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.PROPERTY_ARCHIVED));
     assertThat(objectStorage.find(key.get())).isEmpty();
     assertThat(photos.countByPropertyId(id)).isZero();
+  }
+
+  @Test
+  void 전송_중_소속이_해제되거나_역할이_바뀌거나_탈퇴하면_새_객체만_회수한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long id = createProperty(cookieOf(owner), "자격 변경", categoryIdOf("OFFICETEL"));
+    var author = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var kept = service.upload(author.principal(), id, png(), null, null);
+    for (String change :
+        java.util.List.of(
+            "UPDATE office_membership SET status = 'REVOKED', revoked_at = now(), revoked_by_type ="
+                + " 'SELF' WHERE user_id = ?",
+            "UPDATE office_membership SET role = 'DEPUTY' WHERE user_id = ?",
+            "UPDATE app_user SET account_status = 'WITHDRAWN', withdrawn_at = now() WHERE id ="
+                + " ?")) {
+      var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+      var principal = agent.principal();
+      var key = new AtomicReference<String>();
+      var racing =
+          whenStored(
+              stored -> {
+                key.set(stored);
+                assertThat(jdbcTemplate.update(change, principal.userId())).isOne();
+              });
+      assertThatThrownBy(() -> racing.upload(principal, id, png(), null, null))
+          .isInstanceOfSatisfying(
+              BusinessException.class,
+              ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+      assertThat(objectStorage.find(key.get())).isEmpty();
+      assertThat(objectStorage.find(kept.objectKey())).isPresent();
+      assertThat(photos.countByPropertyId(id)).isOne();
+      assertThat(propertyVersion(id)).isEqualTo(2);
+    }
+  }
+
+  @Test
+  void 전송_중_사무소_구독이_종료되면_쓰기를_거부하고_새_객체를_회수한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long id = createProperty(cookieOf(owner), "쓰기 제한", categoryIdOf("OFFICETEL"));
+    var key = new AtomicReference<String>();
+    var racing =
+        whenStored(
+            stored -> {
+              key.set(stored);
+              jdbcTemplate.update(
+                  "INSERT INTO subscription (office_id, plan, status, ended_at) VALUES (?, 'SOLO',"
+                      + " 'ENDED', now())",
+                  owner.office().getId());
+            });
+    assertThatThrownBy(() -> racing.upload(owner.principal(), id, png(), null, null))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.OFFICE_WRITE_RESTRICTED));
+    assertThat(objectStorage.find(key.get())).isEmpty();
+    assertThat(photos.countByPropertyId(id)).isZero();
+    assertThat(propertyVersion(id)).isEqualTo(1);
   }
 
   @Test

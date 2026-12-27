@@ -11,8 +11,10 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.InputRules;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
@@ -45,6 +47,8 @@ public class PropertyPhotoService {
   private final ObjectStorage objectStorage;
   private final Clock clock;
   private final TransactionTemplate writes;
+  private final OfficeMembershipLock officeLock;
+  private final OfficeWriteRestriction writeRestriction;
 
   public PropertyPhotoService(
       PropertyRepository propertyRepository,
@@ -53,7 +57,9 @@ public class PropertyPhotoService {
       PropertyViewAssembler assembler,
       ObjectStorage objectStorage,
       Clock clock,
-      PlatformTransactionManager transactions) {
+      PlatformTransactionManager transactions,
+      OfficeMembershipLock officeLock,
+      OfficeWriteRestriction writeRestriction) {
     this.propertyRepository = propertyRepository;
     this.photoRepository = photoRepository;
     this.guard = guard;
@@ -61,6 +67,8 @@ public class PropertyPhotoService {
     this.objectStorage = objectStorage;
     this.clock = clock;
     this.writes = new TransactionTemplate(transactions);
+    this.officeLock = officeLock;
+    this.writeRestriction = writeRestriction;
   }
 
   public PropertyPhotoResponse upload(
@@ -84,8 +92,12 @@ public class PropertyPhotoService {
       return writes.execute(
           status -> {
             pending.trackCompletion();
+            lockUploader(principal);
             Property property = guard.lockProperty(principal.officeId(), propertyId);
             requireCapacity(property);
+            if (writeRestriction.businessDataWriteBlocked(principal.officeId())) {
+              throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
+            }
             int sortOrder =
                 sortOrderInput != null
                     ? sortOrderInput
@@ -102,6 +114,22 @@ public class PropertyPhotoService {
         pending.discard();
       }
       throw failure;
+    }
+  }
+
+  private void lockUploader(StaffPrincipal principal) {
+    // 소속 변경·탈퇴의 사무소 배타 잠금과 직렬화한다. 매물 잠금보다 먼저 획득한다.
+    officeLock.lockShared(principal.officeId());
+    if (principal.role() == null
+        || !principal.role().isAgentOrOwner()
+        || photoRepository
+            .lockApprovedUploader(
+                principal.membershipId(),
+                principal.userId(),
+                principal.officeId(),
+                principal.role().name())
+            .isEmpty()) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
     }
   }
 
