@@ -279,6 +279,8 @@ final class BuildingAreaRules {
     List<AreaRow> details = new ArrayList<>();
     BigDecimal exclusive = BigDecimal.ZERO;
     boolean hasMainExclusive = false;
+    String ledger = null;
+    boolean ambiguousLedger = false;
     boolean hasUnclassifiedExclusive = false;
     for (var row : rows) {
       String kind = exposPubuse(row.exposPubuseCode(), row.exposPubuseName());
@@ -295,6 +297,10 @@ final class BuildingAreaRules {
               area == null ? null : AreaValue.of(area).pyeong()));
       if (EXCLUSIVE.equals(kind) && area != null) {
         if (MAIN.equals(attach)) {
+          if (hasMainExclusive && (ledger == null || !ledger.equals(row.ledgerKey()))) {
+            ambiguousLedger = true;
+          }
+          ledger = row.ledgerKey();
           exclusive = exclusive.add(area);
           hasMainExclusive = true;
         } else if (UNKNOWN.equals(attach)) {
@@ -303,7 +309,10 @@ final class BuildingAreaRules {
       }
     }
     AreaValue exclusiveArea;
-    if (hasMainExclusive && !hasUnclassifiedExclusive) {
+    if (ambiguousLedger) {
+      exclusiveArea =
+          AreaValue.missing(AreaReason.AMBIGUOUS, "한 호의 전유면적인지 확인할 수 없어 합산하지 않았습니다.");
+    } else if (hasMainExclusive && !hasUnclassifiedExclusive) {
       exclusiveArea = AreaValue.of(normalize(exclusive));
     } else if (hasUnclassifiedExclusive) {
       exclusiveArea =

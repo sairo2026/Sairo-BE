@@ -46,6 +46,7 @@ public class BuildingRegisterClient {
       BigDecimal grossFloorArea) {}
 
   public record AreaRow(
+      String ledgerKey,
       String buildingName,
       String dongName,
       String unitName,
@@ -345,6 +346,7 @@ public class BuildingRegisterClient {
     "totArea"
   };
   private static final String[] AREA_FIELDS = {
+    "mgmBldrgstPk",
     "bldNm",
     "dongNm",
     "hoNm",
@@ -408,6 +410,7 @@ public class BuildingRegisterClient {
       return null;
     }
     return new AreaRow(
+        BuildingUpstreamHttp.text(node, "mgmBldrgstPk"),
         BuildingUpstreamHttp.text(node, "bldNm"),
         BuildingUpstreamHttp.text(node, "dongNm"),
         BuildingUpstreamHttp.text(node, "hoNm"),

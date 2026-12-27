@@ -293,6 +293,7 @@ class PropertyBuildingLookupServiceTest {
     var rows =
         List.of(
             new AreaRow(
+                "ledger-1",
                 "가상아파트",
                 "101동",
                 "1001호",
@@ -326,6 +327,7 @@ class PropertyBuildingLookupServiceTest {
     var rows =
         List.of(
             new AreaRow(
+                "ledger-1",
                 "가상건물",
                 null,
                 null,
@@ -479,6 +481,7 @@ class PropertyBuildingLookupServiceTest {
     var rows =
         List.of(
             new AreaRow(
+                "ledger-1",
                 "가상아파트",
                 "101동",
                 "1001호",
@@ -516,6 +519,7 @@ class PropertyBuildingLookupServiceTest {
 
   private static AreaRow unitRow(String dong, String unit, String area) {
     return new AreaRow(
+        "ledger-1",
         "가상아파트",
         dong,
         unit,
