@@ -84,7 +84,7 @@ public class WithdrawalService {
   public void withdraw(Long userId, HttpSession session) {
     stepUpState.require(session);
     advisoryLock.lockForTransaction("password-reset:" + userId);
-    AppUser user = activeUser(userId);
+    AppUser user = lockedActiveUser(userId);
     if (officeWithdrawalService.isOwner(userId)) {
       throw new BusinessException(ErrorCode.LAST_OWNER);
     }
@@ -101,6 +101,13 @@ public class WithdrawalService {
   private AppUser activeUser(Long userId) {
     return appUserRepository
         .findById(userId)
+        .filter(AppUser::isActive)
+        .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHENTICATED));
+  }
+
+  private AppUser lockedActiveUser(Long userId) {
+    return appUserRepository
+        .findForUpdate(userId)
         .filter(AppUser::isActive)
         .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHENTICATED));
   }

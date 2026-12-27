@@ -15,17 +15,25 @@ public class SessionTerminator {
   private final FindByIndexNameSessionRepository<?> sessionRepository;
   private final MemberDevicePurge devicePurge;
   private final AppLoginCodePurge appLoginCodePurge;
+  private final SessionEpoch sessionEpoch;
 
   public SessionTerminator(
       FindByIndexNameSessionRepository<?> sessionRepository,
       MemberDevicePurge devicePurge,
-      AppLoginCodePurge appLoginCodePurge) {
+      AppLoginCodePurge appLoginCodePurge,
+      SessionEpoch sessionEpoch) {
     this.sessionRepository = sessionRepository;
     this.devicePurge = devicePurge;
     this.appLoginCodePurge = appLoginCodePurge;
+    this.sessionEpoch = sessionEpoch;
   }
 
   public int terminateAll(Long userId) {
+    try {
+      sessionEpoch.advance(userId);
+    } catch (RuntimeException e) {
+      log.error("세션 세대 갱신에 실패했습니다. userId={}", userId, e);
+    }
     var sessions = sessionRepository.findByPrincipalName(String.valueOf(userId));
     sessions.keySet().forEach(sessionRepository::deleteById);
     try {

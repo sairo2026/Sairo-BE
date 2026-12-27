@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.SessionEpoch;
 import com.sairo.be.global.security.SessionTerminator;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
@@ -38,6 +39,7 @@ class KakaoAppLoginIntegrationTest extends PropertyIntegrationTestBase {
   private static final String APP_URI = "sairo-test://auth/kakao";
 
   @Autowired private SessionTerminator sessionTerminator;
+  @Autowired private SessionEpoch sessionEpoch;
   private static final String FRONT = "http://localhost:3000";
   private static final String VERIFIER = "test-verifier-".repeat(4);
   private static final String CODE_KEY_PATTERN = "sairo:app-login-code:*";
@@ -628,6 +630,41 @@ class KakaoAppLoginIntegrationTest extends PropertyIntegrationTestBase {
     MvcResult result = exchange(code, VERIFIER);
     assertThat(result.getResponse().getStatus()).isEqualTo(401);
     assertThat(AuthFlowSupport.sessionCookie(result)).isNull();
+  }
+
+  @Test
+  void 코드를_받은_뒤_세션_세대가_바뀌면_본문이_남아_있어도_교환되지_않는다() throws Exception {
+    TestData.Staff staff = kakaoStaff();
+    String code = issuedCode(callback(startApp(), staff.user().getKakaoProviderKey()));
+
+    sessionEpoch.advance(staff.user().getId());
+    MvcResult result = exchange(code, VERIFIER);
+
+    assertThat(result.getResponse().getStatus()).isEqualTo(401);
+    assertThat(AuthFlowSupport.sessionCookie(result)).isNull();
+  }
+
+  @Test
+  void 세션_세대가_그대로면_교환되고_이후_전체_종료는_그_세션을_끝낸다() throws Exception {
+    TestData.Staff staff = kakaoStaff();
+    String code = issuedCode(callback(startApp(), staff.user().getKakaoProviderKey()));
+
+    MvcResult result = exchange(code, VERIFIER);
+    assertThat(result.getResponse().getStatus()).isEqualTo(200);
+    Cookie issued = AuthFlowSupport.sessionCookie(result);
+    assertThat(issued).isNotNull();
+
+    long before = sessionEpoch.current(staff.user().getId());
+    sessionTerminator.terminateAll(staff.user().getId());
+
+    assertThat(sessionEpoch.current(staff.user().getId())).isEqualTo(before + 1);
+    assertThat(
+            mockMvc
+                .perform(get("/api/devices").cookie(issued))
+                .andReturn()
+                .getResponse()
+                .getStatus())
+        .isEqualTo(401);
   }
 
   @Test

@@ -2,6 +2,7 @@ package com.sairo.be.global.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -10,6 +11,7 @@ import com.sairo.be.global.port.AppLoginCodePurge;
 import com.sairo.be.global.port.MemberDevicePurge;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.springframework.session.FindByIndexNameSessionRepository;
 import org.springframework.session.Session;
 
@@ -20,8 +22,35 @@ class SessionTerminatorTest {
       mock(FindByIndexNameSessionRepository.class);
   private final MemberDevicePurge devicePurge = mock(MemberDevicePurge.class);
   private final AppLoginCodePurge codePurge = mock(AppLoginCodePurge.class);
+  private final SessionEpoch epoch = mock(SessionEpoch.class);
   private final SessionTerminator terminator =
-      new SessionTerminator(sessions, devicePurge, codePurge);
+      new SessionTerminator(sessions, devicePurge, codePurge, epoch);
+
+  @Test
+  void 세션_세대를_먼저_올린_뒤_세션과_기기와_코드를_지운다() {
+    Session session = mock(Session.class);
+    when(sessions.findByPrincipalName("7")).thenReturn(Map.of("a", session));
+
+    terminator.terminateAll(7L);
+
+    InOrder order = inOrder(epoch, sessions, devicePurge, codePurge);
+    order.verify(epoch).advance(7L);
+    order.verify(sessions).deleteById("a");
+    order.verify(devicePurge).purgeAll(7L);
+    order.verify(codePurge).purgeAll(7L);
+  }
+
+  @Test
+  void 세션_세대_갱신이_실패해도_세션과_기기와_코드는_지운다() {
+    when(sessions.findByPrincipalName("7")).thenReturn(Map.of("a", mock(Session.class)));
+    doThrow(new IllegalStateException("저장소 장애")).when(epoch).advance(7L);
+
+    assertThat(terminator.terminateAll(7L)).isEqualTo(1);
+
+    verify(sessions).deleteById("a");
+    verify(devicePurge).purgeAll(7L);
+    verify(codePurge).purgeAll(7L);
+  }
 
   @Test
   void 세션을_모두_지우고_기기_등록도_지운다() {
