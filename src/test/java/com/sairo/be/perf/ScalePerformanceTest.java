@@ -68,6 +68,8 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 @SuppressWarnings({"rawtypes", "unchecked"})
 class ScalePerformanceTest {
 
+  private static final boolean OFFICE_MIX_26 =
+      Boolean.parseBoolean(env("PERF_26_OFFICES", "false"));
   private static final int ITERATIONS = intEnv("PERF_ITERATIONS", 30);
   private static final int BUDGET_SECONDS = intEnv("PERF_BUDGET_SECONDS", 45);
   private static final int IMPORT_ROWS = intEnv("PERF_IMPORT_ROWS", 10_000);
@@ -202,6 +204,7 @@ class ScalePerformanceTest {
                     .replace("@@LARGE_PROPERTIES@@", env("PERF_LARGE_PROPERTIES", "100000"))
                     .replace("@@LARGE_CUSTOMERS@@", env("PERF_LARGE_CUSTOMERS", "100000"))
                     .replace("@@MID_OFFICES@@", env("PERF_MID_OFFICES", "10"))
+                    .replace("@@GENERAL_OFFICES@@", OFFICE_MIX_26 ? "1" : "0")
                     .replace("@@MID_PROPERTIES@@", env("PERF_MID_PROPERTIES", "10000"))
                     .replace("@@MID_CUSTOMERS@@", env("PERF_MID_CUSTOMERS", "10000"))
                     .replace("@@APPROVER_LINKS@@", env("PERF_APPROVER_LINKS", "60"))
@@ -1064,14 +1067,24 @@ class ScalePerformanceTest {
               businessMix
                   ? jdbc.queryForList(
                       """
-                      SELECT s.kind, m.office_id, m.id, m.user_id, m.role
-                      FROM perf_seed_office s JOIN office_membership m ON m.office_id=s.office_id
-                      WHERE m.status='APPROVED' AND m.role IN ('OWNER','AGENT')
-                      ORDER BY m.id
-                      LIMIT ?
+                      SELECT * FROM (
+                        SELECT s.kind, m.office_id, m.id, m.user_id, m.role
+                        FROM perf_seed_office s JOIN office_membership m ON m.office_id=s.office_id
+                        WHERE m.status='APPROVED' AND m.role IN ('OWNER','AGENT')
+                        ORDER BY CASE WHEN ? THEN row_number() OVER (PARTITION BY m.office_id ORDER BY m.id)
+                                      ELSE 0 END, m.id
+                        LIMIT ?
+                      ) selected ORDER BY id
                       """,
+                      OFFICE_MIX_26,
                       users)
                   : List.<Map<String, Object>>of();
+          if (OFFICE_MIX_26
+              && (users != 100
+                  || businessMembers.stream().map(row -> row.get("office_id")).distinct().count()
+                      != 26)) {
+            throw new IllegalArgumentException("26개 사무소의 서로 다른 업무 계정 100개가 필요합니다.");
+          }
           if (businessMix
               && (businessMembers.stream().map(row -> row.get("user_id")).distinct().count()
                       != users
@@ -1236,7 +1249,7 @@ class ScalePerformanceTest {
               List<Integer> sweepOrder = new ArrayList<>();
               var sweepRoutes = new java.util.HashSet<String>();
               for (int n = 0; n < 5_000; n++) {
-                var plan = mixedPlan(sweeper, n, true, sweepBusiness);
+                var plan = mixedPlan(sweeper, n, "LARGE", sweepBusiness);
                 if (!plan.kind().equals("등록")
                     && !plan.kind().equals("수정")
                     && sweepRoutes.add(plan.kind() + " " + plan.route())) {
@@ -1266,7 +1279,7 @@ class ScalePerformanceTest {
                                     sweepMember,
                                     sweeper,
                                     n,
-                                    true,
+                                    "LARGE",
                                     realHttp,
                                     failures,
                                     updateCustomers[sweeper],
@@ -1299,7 +1312,7 @@ class ScalePerformanceTest {
                                   memberId,
                                   user,
                                   n,
-                                  "LARGE".equals(office.get("kind")),
+                                  office.get("kind").toString(),
                                   realHttp,
                                   failures,
                                   updateCustomers[user],
@@ -2021,7 +2034,7 @@ class ScalePerformanceTest {
       String kind,
       String route) {}
 
-  private static MixedPlan mixedPlan(int user, int n, boolean large, boolean businessMix) {
+  private static MixedPlan mixedPlan(int user, int n, String officeKind, boolean businessMix) {
     String customerList =
         Boolean.parseBoolean(env("PERF_CUSTOMER_SLICE", "false"))
             ? "/api/customers/slice"
@@ -2043,7 +2056,12 @@ class ScalePerformanceTest {
               case 11 -> "방문";
               default -> "매물";
             }
-            + (large ? " 대형" : " 중형");
+            + switch (officeKind) {
+              case "LARGE" -> " 대형";
+              case "MID" -> " 중형";
+              case "GENERAL" -> " 소형";
+              default -> throw new IllegalArgumentException("Unknown office size " + officeKind);
+            };
     String kind =
         switch (action) {
           case 0 -> businessMix ? "계약" : "목록";
@@ -2097,7 +2115,7 @@ class ScalePerformanceTest {
       long memberId,
       int user,
       int n,
-      boolean large,
+      String officeKind,
       boolean realHttp,
       MixedFailureRecorder failures,
       long updateCustomer,
@@ -2110,7 +2128,7 @@ class ScalePerformanceTest {
     boolean customerBody = Boolean.parseBoolean(env("PERF_CUSTOMER_POST_READ", "false"));
     boolean propertyFePaths = Boolean.parseBoolean(env("PERF_PROPERTY_FE_PATHS", "false"));
     int countLimit = intEnv("PERF_COUNT_LIMIT", 0);
-    MixedPlan plan = mixedPlan(user, n, large, businessMix);
+    MixedPlan plan = mixedPlan(user, n, officeKind, businessMix);
     int action = plan.action();
     boolean propertyCount = plan.propertyCount();
     boolean exactCount = plan.exactCount();

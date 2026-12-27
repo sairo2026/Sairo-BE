@@ -56,6 +56,14 @@ export PERF_MID_CUSTOMERS="${PERF_MID_CUSTOMERS:-10000}"
 for scale in "$PERF_LARGE_PROPERTIES" "$PERF_LARGE_CUSTOMERS" "$PERF_MID_OFFICES" "$PERF_MID_PROPERTIES" "$PERF_MID_CUSTOMERS"; do
   [[ "$scale" =~ ^(0|[1-9][0-9]*)$ ]] || exit 1
 done
+expected_general=0
+if [[ "${PERF_26_OFFICES:-false}" == true ]]; then
+  expected_general=1
+  if [[ "$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS,$PERF_MID_OFFICES,$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS,$USERS" != "1000000,1000000,24,10000,10000,100" ]]; then
+    echo 'distinct-same-read-26 requires large properties/customers 1000000, mid offices 24, mid properties/customers 10000, overlap users 100.' >&2
+    exit 1
+  fi
+fi
 export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
 export PERF_ENFORCE="${ENFORCE_OVERLAP_SLO:-false}" PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
 export PERF_OVERLAP_ENFORCE="$PERF_ENFORCE"
@@ -87,19 +95,43 @@ FROM perf_seed_office s ORDER BY kind, office_id;
 SQL
 large=0
 mid=0
+general=0
 while IFS=, read -r kind office declared_props declared_cust actual_props actual_cust; do
   if [[ "$kind" == LARGE && "$declared_props,$declared_cust,$actual_props,$actual_cust" == "$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS,$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS" ]]; then
     large=$((large + 1))
   elif [[ "$kind" == MID && "$declared_props,$declared_cust,$actual_props,$actual_cust" == "$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS,$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS" ]]; then
     mid=$((mid + 1))
+  elif [[ "$kind" == GENERAL && "$declared_props,$declared_cust,$actual_props,$actual_cust" == "1000,1000,1000,1000" ]]; then
+    general=$((general + 1))
   else
     echo "Seed scale mismatch for synthetic office $office" >&2
     exit 1
   fi
 done < "$PUBLISH/seed-counts.csv"
-if [[ "$large" != 1 || "$mid" != "$PERF_MID_OFFICES" ]]; then
+if [[ "$large" != 1 || "$mid" != "$PERF_MID_OFFICES" || "$general" != "$expected_general" ]]; then
   echo "Seed office count differs from requested scale" >&2
   exit 1
+fi
+if (( expected_general )); then
+  psql -X -v ON_ERROR_STOP=1 -d sairo --csv > "$PUBLISH/seed-totals.csv" <<'SQL' || exit 1
+WITH members AS (
+  SELECT s.office_id, count(m.id) AS memberships, count(DISTINCT m.user_id) AS accounts,
+         count(*) FILTER (WHERE m.status='APPROVED') AS approved
+  FROM perf_seed_office s LEFT JOIN office_membership m ON m.office_id = s.office_id
+  GROUP BY s.office_id
+)
+SELECT (SELECT count(*) FROM office) AS offices,
+       (SELECT count(*) FROM app_user) AS accounts,
+       (SELECT count(*) FROM office_membership) AS memberships,
+       (SELECT count(DISTINCT user_id) FROM office_membership) AS distinct_members,
+       (SELECT count(*) FROM members WHERE memberships=6 AND accounts=6 AND approved=6) AS full_offices,
+       (SELECT count(*) FROM customer) AS customers,
+       (SELECT count(*) FROM property) AS properties;
+SQL
+  if [[ "$(tail -n 1 "$PUBLISH/seed-totals.csv")" != '26,156,156,156,26,1241000,1241000' ]]; then
+    echo 'Actual seed totals differ from the 26-office profile' >&2
+    exit 1
+  fi
 fi
 customer_layout() {
   psql -X -d sairo <<'SQL' || true
