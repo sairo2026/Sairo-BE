@@ -100,7 +100,7 @@ class AppVersionPolicyServiceTest {
   @Test
   void 플랫폼마다_따로_정책을_적용한다() {
     MobileProperties properties =
-        new MobileProperties(POLICY, new PlatformPolicy(0, 0, null, null), 10);
+        new MobileProperties(POLICY, new PlatformPolicy(0, 0, null, null), 10, false);
     AppVersionPolicyService service =
         new AppVersionPolicyService(properties, mock(RequestRateLimiter.class));
 

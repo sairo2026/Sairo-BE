@@ -48,7 +48,8 @@ class MobileDeviceServiceTest {
           advisoryLock,
           mock(RequestRateLimiter.class),
           principalSessions,
-          MobileProperties.defaults(),
+          new MobileProperties(
+              MobileProperties.defaults().ios(), MobileProperties.defaults().android(), 10, true),
           Clock.fixed(Instant.parse("2026-12-27T00:00:00Z"), ZoneOffset.UTC));
   private final StaffPrincipal principal = new StaffPrincipal(1L, 10L, 20L, "직원", StaffRole.AGENT);
 

@@ -22,6 +22,7 @@ class MobilePropertiesTest {
     MobileProperties properties = bind(Map.of());
 
     assertThat(properties.maxDevicesPerUser()).isEqualTo(10);
+    assertThat(properties.deviceRegistrationEnabled()).isFalse();
     assertThat(properties.policyOf(MobilePlatform.IOS).minSupportedBuild()).isZero();
     assertThat(properties.policyOf(MobilePlatform.ANDROID).recommendedBuild()).isZero();
     assertThat(properties.policyOf(MobilePlatform.IOS).storeUrl()).isNull();
@@ -37,7 +38,8 @@ class MobilePropertiesTest {
                 "sairo.mobile.ios.message", "업데이트해 주세요",
                 "sairo.mobile.ios.store-url", "https://store.example.com/app",
                 "sairo.mobile.android.min-supported-build", "5",
-                "sairo.mobile.max-devices-per-user", "3"));
+                "sairo.mobile.max-devices-per-user", "3",
+                "sairo.mobile.device-registration-enabled", "true"));
 
     PlatformPolicy ios = properties.policyOf(MobilePlatform.IOS);
     assertThat(ios.minSupportedBuild()).isEqualTo(20);
@@ -46,6 +48,7 @@ class MobilePropertiesTest {
     assertThat(ios.storeUrl()).isEqualTo("https://store.example.com/app");
     assertThat(properties.policyOf(MobilePlatform.ANDROID).minSupportedBuild()).isEqualTo(5);
     assertThat(properties.maxDevicesPerUser()).isEqualTo(3);
+    assertThat(properties.deviceRegistrationEnabled()).isTrue();
   }
 
   @Test
@@ -78,9 +81,9 @@ class MobilePropertiesTest {
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> new PlatformPolicy(0, 0, "줄\n바꿈", null))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new MobileProperties(null, null, 0))
+    assertThatThrownBy(() -> new MobileProperties(null, null, 0, false))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new MobileProperties(null, null, 51))
+    assertThatThrownBy(() -> new MobileProperties(null, null, 51, false))
         .isInstanceOf(IllegalArgumentException.class);
   }
 

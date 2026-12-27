@@ -47,6 +47,8 @@ kakao:
   operator-invitation-redirect-uri: ${KAKAO_OPERATOR_INVITATION_REDIRECT_URI:}
 
 sairo:
+  mobile:
+    device-registration-enabled: ${SAIRO_MOBILE_DEVICE_REGISTRATION_ENABLED:false}
   session:
     approver-cookie-name: APPROVER_SESSION
   visit:

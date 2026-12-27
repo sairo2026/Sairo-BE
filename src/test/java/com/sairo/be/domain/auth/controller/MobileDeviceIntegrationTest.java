@@ -22,10 +22,12 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.mobile.device-registration-enabled=true")
 class MobileDeviceIntegrationTest extends PropertyIntegrationTestBase {
 
   @Autowired private SessionTerminator sessionTerminator;
