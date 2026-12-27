@@ -589,6 +589,14 @@ class ScalePerformanceTest {
       for (int offset : List.of(0, 1, 6)) {
         var window = SettlementPeriods.window(office, currentMonth.minusMonths(offset), now);
         settlementMetrics
+            .aggregateLifecycle(window)
+            .forEach(
+                (metric, total) ->
+                    org.junit.jupiter.api.Assertions.assertEquals(
+                        settlementMetrics.aggregate(metric, window),
+                        total.longValue(),
+                        metric.name()));
+        settlementMetrics
             .aggregateContracts(window)
             .forEach(
                 (metric, total) ->

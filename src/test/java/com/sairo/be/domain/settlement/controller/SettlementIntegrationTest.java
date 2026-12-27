@@ -8,6 +8,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.settlement.entity.SettlementMetric;
+import com.sairo.be.domain.settlement.repository.SettlementMetricRepository;
+import com.sairo.be.domain.settlement.service.SettlementPeriods;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
@@ -25,11 +28,14 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class SettlementIntegrationTest extends VisitOutcomeTestBase {
+
+  @Autowired SettlementMetricRepository metrics;
 
   private static YearMonth thisMonth() {
     return YearMonth.now(KST);
@@ -248,6 +254,71 @@ class SettlementIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(jsonPath("$.items").isEmpty());
   }
 
+  private Map<SettlementMetric, Long> checkLifecycle(long officeId, YearMonth month) {
+    var window = SettlementPeriods.window(officeId, month, Instant.now());
+    Map<SettlementMetric, Long> totals = metrics.aggregateLifecycle(window);
+    assertThat(totals).hasSize(6);
+    totals.forEach(
+        (metric, value) ->
+            assertThat(value).as(metric.name()).isEqualTo(metrics.aggregate(metric, window)));
+    return totals;
+  }
+
+  @Test
+  void 보유와_신규_일괄_집계는_정정과_동시각_복원과_월_경계에서도_상세와_같다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long property = createProperty(cookie, "이전 매물", categoryIdOf("APARTMENT"));
+    long customer = createCustomer(cookie, "이전 고객", "010-3030-5050", owner.membership().getId());
+    YearMonth previous = thisMonth().minusMonths(1);
+    var window = SettlementPeriods.window(office, previous, Instant.now());
+    jdbcTemplate.update(
+        """
+        INSERT INTO entity_lifecycle_event
+          (office_id, entity_type, property_id, customer_id, event_type, creation_source,
+           effective_at, supersedes_event_id, correction_reason)
+        SELECT office_id, entity_type, property_id, customer_id, 'CREATED', 'IMPORT', ?, id, '등록일 정정'
+        FROM entity_lifecycle_event WHERE id IN (?, ?)
+        """,
+        Timestamp.from(window.from()),
+        lifecycleEvent("property_id", property, "CREATED"),
+        lifecycleEvent("customer_id", customer, "CREATED"));
+    Timestamp sameTime = Timestamp.from(at(previous, 2));
+    jdbcTemplate.update(
+        """
+        INSERT INTO entity_lifecycle_event
+          (office_id, entity_type, property_id, customer_id, event_type, effective_at)
+        VALUES (?, 'PROPERTY', ?, NULL, 'ARCHIVED', ?),
+               (?, 'PROPERTY', ?, NULL, 'RESTORED', ?),
+               (?, 'CUSTOMER', NULL, ?, 'ARCHIVED', ?),
+               (?, 'PROPERTY', ?, NULL, 'ARCHIVED', ?)
+        """,
+        office,
+        property,
+        sameTime,
+        office,
+        property,
+        sameTime,
+        office,
+        customer,
+        sameTime,
+        office,
+        property,
+        Timestamp.from(window.to()));
+
+    assertThat(checkLifecycle(office, previous))
+        .containsEntry(SettlementMetric.propertyCountTotal, 1L)
+        .containsEntry(SettlementMetric.customerCountTotal, 0L)
+        .containsEntry(SettlementMetric.propertyCountNew, 1L)
+        .containsEntry(SettlementMetric.customerCountNew, 1L)
+        .containsEntry(SettlementMetric.propertyCountNewMigrated, 1L)
+        .containsEntry(SettlementMetric.customerCountNewMigrated, 1L);
+    assertThat(checkLifecycle(office, thisMonth()).values()).containsOnly(0L);
+    long other = newStaff(OfficeMembershipRole.OWNER).office().getId();
+    assertThat(checkLifecycle(other, previous).values()).containsOnly(0L);
+  }
+
   @Test
   void 현재_달_결산은_사건으로_계산하고_상세와_내보내기가_같은_조건이며_다른_사무소는_보이지_않는다() throws Exception {
     TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
@@ -260,6 +331,7 @@ class SettlementIntegrationTest extends VisitOutcomeTestBase {
     long c1 = createCustomer(cookie, "결산 고객", "010-2020-3030", member);
     long c2 = createCustomer(cookie, "병합 고객", "010-2020-4040", member);
     mergeRow(c1, c2, member);
+    checkLifecycle(officeId, thisMonth());
     createConsultationRow(c1, member, "FIRST_INQUIRY");
 
     LocalDate lastDay = thisMonth().atEndOfMonth();

@@ -16,8 +16,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
 /**
- * 월말결산 지표를 원본 사건 표에서 직접 계산한다. 지표마다 상세 내역 행을 만드는 질의 하나를 두고 집계 값은 그 행을 세거나 더해 얻는다. 그래서 집계와 상세 내역은 항상
- * 같은 조건이다. 대체된 사건(다른 행의 supersedes 대상)은 모두 뺀다.
+ * 월말결산 지표를 원본 사건 표에서 직접 계산한다. 상세 행 단위 집계는 일괄 집계의 동등성 검증에도 사용한다. 대체된 사건(다른 행의 supersedes 대상)은 모두 뺀다.
  */
 @Profile("!migrate")
 @Repository
@@ -80,6 +79,41 @@ public class SettlementMetricRepository {
           + " e.effective_at < :to"
           + VALID_LIFECYCLE
           + NOT_MERGED;
+
+  // V12의 복합 외래 키가 같은 사무소의 매물·고객 존재를 보장한다. 합계에는 상세용 원본 조인과 최초 생성 시각이 필요 없다.
+  // 대상 ID까지 내림차순으로 읽으면 기존 (대상 ID, effective_at, id) 부분 색인의 역순과 일치한다.
+  private static final String LIFECYCLE_TOTALS =
+      """
+      WITH replaced AS NOT MATERIALIZED (
+        SELECT supersedes_event_id FROM entity_lifecycle_event WHERE supersedes_event_id IS NOT NULL
+      ), last_property AS (
+        SELECT DISTINCT ON (e.property_id) e.property_id, e.event_type
+          FROM entity_lifecycle_event e
+         WHERE e.office_id = :office AND e.entity_type = 'PROPERTY' AND e.property_id IS NOT NULL
+           AND e.event_type IN ('CREATED','ARCHIVED','RESTORED') AND e.effective_at < :to
+           AND NOT EXISTS (SELECT 1 FROM replaced r WHERE r.supersedes_event_id = e.id)
+         ORDER BY e.property_id DESC, e.effective_at DESC, e.id DESC
+      ), last_customer AS (
+        SELECT DISTINCT ON (e.customer_id) e.customer_id, e.event_type
+          FROM entity_lifecycle_event e
+         WHERE e.office_id = :office AND e.entity_type = 'CUSTOMER' AND e.customer_id IS NOT NULL
+           AND e.event_type IN ('CREATED','ARCHIVED','RESTORED') AND e.effective_at < :to
+           AND NOT EXISTS (SELECT 1 FROM replaced r WHERE r.supersedes_event_id = e.id)
+         ORDER BY e.customer_id DESC, e.effective_at DESC, e.id DESC
+      )
+      SELECT (SELECT count(*) FROM last_property WHERE event_type <> 'ARCHIVED'),
+             (SELECT count(*) FROM last_customer c WHERE c.event_type <> 'ARCHIVED'
+                 AND NOT EXISTS (SELECT 1 FROM customer_merge_log m
+                     WHERE m.merged_customer_id = c.customer_id AND m.executed_at < :to)),
+             count(e.property_id), count(e.property_id) FILTER (WHERE e.creation_source = 'IMPORT'),
+             count(e.customer_id), count(e.customer_id) FILTER (WHERE e.creation_source = 'IMPORT')
+        FROM entity_lifecycle_event e
+       WHERE e.office_id = :office AND e.entity_type IN ('PROPERTY','CUSTOMER')
+         AND e.event_type = 'CREATED' AND e.effective_at >= :from AND e.effective_at < :to
+         AND NOT EXISTS (SELECT 1 FROM replaced r WHERE r.supersedes_event_id = e.id)
+         AND NOT EXISTS (SELECT 1 FROM customer_merge_log m
+             WHERE m.merged_customer_id = e.customer_id AND m.executed_at < :to)
+      """;
 
   private static final String FIRST_INQUIRY =
       "SELECT cc.id AS consultation_id, cu.id AS customer_id, cu.name AS customer_name,"
@@ -372,6 +406,21 @@ public class SettlementMetricRepository {
             "payer_party_id",
             "COALESCE(sum(balance_amount), 0)::bigint"));
     return map;
+  }
+
+  /** 보유 수는 월말 최종 상태로, 신규·이전 유입 수는 그 달의 유효한 생성 사건으로 센다. */
+  public Map<SettlementMetric, Long> aggregateLifecycle(SettlementWindow window) {
+    return bind(jdbcClient.sql(LIFECYCLE_TOTALS), window)
+        .query(
+            (rs, rowNum) ->
+                Map.of(
+                    SettlementMetric.propertyCountTotal, rs.getLong(1),
+                    SettlementMetric.customerCountTotal, rs.getLong(2),
+                    SettlementMetric.propertyCountNew, rs.getLong(3),
+                    SettlementMetric.propertyCountNewMigrated, rs.getLong(4),
+                    SettlementMetric.customerCountNew, rs.getLong(5),
+                    SettlementMetric.customerCountNewMigrated, rs.getLong(6)))
+        .single();
   }
 
   /** 같은 정산 창의 계약 상태 이력에서 계약·만기·약정수수료 지표를 함께 계산한다. */
