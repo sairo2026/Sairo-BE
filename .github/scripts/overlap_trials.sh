@@ -347,13 +347,17 @@ for variant in "${ORDER[@]}"; do
     # Compare both revisions on the same additive indexes and test idempotent re-entry.
     [[ "$PGHOST" == 127.0.0.1 ]] || exit 1
     trial_db="sairo_trial_${index}"
+    # PGHOST is the client endpoint. After Docker port forwarding PostgreSQL
+    # sees the bridge address, which must come from the fixture, not the DB.
+    trial_server_addr="$(docker inspect --type container --format '{{json .NetworkSettings.Networks}}' pgcontainer |
+      python3 "$HEAD_DIR/.github/scripts/trial_server_address.py" "${PG_HOST_NETWORK:-false}")" || exit 1
     psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d "$trial_db" \
       -f "$HEAD_DIR/tools/perf/prepare-v128-list-index-fixture.sql" \
       -f "$HEAD_DIR/deploy/db-runtime/apply-v128.sql" > "$result/index-fixture.txt" || exit 1
     trial_cluster="$(psql -X -At -v ON_ERROR_STOP=1 -d "$trial_db" -c 'SELECT system_identifier FROM pg_control_system()')" || exit 1
     for attempt in 1 2; do
       psql -X -v ON_ERROR_STOP=1 -v expected_db="$trial_db" \
-        -v expected_cluster="$trial_cluster" -v expected_server_addr="$PGHOST" -d "$trial_db" \
+        -v expected_cluster="$trial_cluster" -v expected_server_addr="$trial_server_addr" -d "$trial_db" \
         -f "$HEAD_DIR/deploy/scripts/build-v128-list-indexes.sql" > "$result/index-$attempt.txt" || exit 1
     done
   fi
