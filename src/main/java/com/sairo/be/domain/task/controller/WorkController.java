@@ -55,10 +55,10 @@ public class WorkController {
   @Operation(
       summary = "고객·매물·업무 일괄 재배정",
       description =
-          "items(targetType CUSTOMER·PROPERTY·TASK, targetId, version) 최대 100건을 toMembershipId에게 한 번에 배정한다."
-              + " 한 건이라도 실패하면 아무것도 바뀌지 않는다. version이 다르면 409(VERSION_CONFLICT),"
-              + " 고객·매물은 승인된 대표·중개사에게만 배정할 수 있다. 자동 생성 업무는 403(AUTO_TASK_IMMUTABLE)이다."
-              + " Idempotency-Key를 보내면 같은 키의 재요청은 첫 응답을 돌려준다.")
+          "items(targetType CUSTOMER·PROPERTY·TASK, targetId, version) 최대 100건을 toMembershipId에게 한"
+              + " 번에 배정한다. 한 건이라도 실패하면 아무것도 바뀌지 않는다. version이 다르면 409(VERSION_CONFLICT), 고객·매물은 승인된"
+              + " 대표·중개사에게만 배정할 수 있다. 자동 생성 업무는 403(AUTO_TASK_IMMUTABLE)이다. Idempotency-Key를 보내면 같은"
+              + " 키의 재요청은 첫 응답을 돌려준다.")
   @PostMapping("/work/reassign")
   public ChangeResult reassign(
       @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
@@ -83,8 +83,10 @@ public class WorkController {
   @Operation(
       summary = "공동 담당 대상 설정",
       description =
-          "고객·매물·수동 업무의 공동 담당 대상을 membershipIds로 통째로 바꾼다(빈 배열이면 해제). 승인된 대표·중개사만 지정할 수 있다."
-              + " 공동 담당은 담당자 표시와 목록 구분이며 중개보조원의 접근 범위를 넓히지 않는다.")
+          "고객·매물·수동 업무의 공동 담당 대상을 membershipIds(최대 20명)로 통째로 바꾼다(빈 배열이면 해제). 승인된 대표·중개사만 지정할 수 있다."
+              + " expectedMembershipIds에 GET /api/work/lookup의 해당 항목 sharedMembers[].membershipId를"
+              + " 모두 보낸다(없으면 빈 배열). 두 배열은 필수다. 조회 후 공동 담당자가 바뀌었으면 순서와 무관하게 409(VERSION_CONFLICT)이며"
+              + " 다시 조회하고 변경 사항을 확인한 뒤 저장한다. 공동 담당은 담당자 표시와 목록 구분이며 중개보조원의 접근 범위를 넓히지 않는다.")
   @PutMapping("/work/shares/{targetType}/{targetId}")
   public SharesResult replaceShares(
       @PathVariable String targetType,
@@ -108,8 +110,8 @@ public class WorkController {
   @Operation(
       summary = "담당자별 고객 목록",
       description =
-          "managingMembershipId로 담당자를, sharedWithMembershipId로 공동 담당자를, q로 이름 부분 일치(대소문자 무시, 최대 100자)를 거른다. 병합·보관된 고객은 제외한다."
-              + " 이름 순이며 개인정보는 이름만 돌려준다.")
+          "managingMembershipId로 담당자를, sharedWithMembershipId로 공동 담당자를, q로 이름 부분 일치(대소문자 무시, 최대"
+              + " 100자)를 거른다. 병합·보관된 고객은 제외한다. 이름 순이며 개인정보는 이름만 돌려준다.")
   @GetMapping("/work/customers")
   public PageResponse<CustomerBrief> customers(
       @RequestParam(required = false) Long managingMembershipId,
