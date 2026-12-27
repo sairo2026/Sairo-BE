@@ -267,7 +267,7 @@ has_base=0
 has_head=0
 for variant in "${ORDER[@]}"; do
   case "$variant" in
-    a | c | e | f | g | w) has_base=1 ;;
+    a | c | e | f | g | w | s) has_base=1 ;;
     *) has_head=1 ;;
   esac
 done
@@ -329,7 +329,7 @@ for variant in "${ORDER[@]}"; do
   if [[ "$variant" == "w" || "$variant" == "x" ]]; then
     export PERF_IMPORT_DELAY_MS=30000
   fi
-  if [[ "$variant" == "a" || "$variant" == "c" || "$variant" == "e" || "$variant" == "f" || "$variant" == "g" || "$variant" == "w" ]]; then
+  if [[ "$variant" == "a" || "$variant" == "c" || "$variant" == "e" || "$variant" == "f" || "$variant" == "g" || "$variant" == "w" || "$variant" == "s" ]]; then
     dir="$BASE_DIR"
     sha="$BASE_SHA"
   else
@@ -343,6 +343,15 @@ for variant in "${ORDER[@]}"; do
   result="$PUBLISH/${index}-${variant}"
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
+  if [[ "$variant" == "s" || "$variant" == "t" ]]; then
+    # Compare both revisions on the same additive indexes and test idempotent re-entry.
+    [[ "$PGHOST" == 127.0.0.1 ]] || exit 1
+    for attempt in 1 2; do
+      psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -v expected_db="sairo_trial_${index}" \
+        -d "sairo_trial_${index}" -f "$HEAD_DIR/tools/perf/require-property-fixture.sql" \
+        -f "$HEAD_DIR/deploy/scripts/build-v128-list-indexes.sql" > "$result/index-$attempt.txt" || exit 1
+    done
+  fi
   if [[ "$variant" == "p" ]]; then
     # Only this disposable clone gets the candidate property name indexes.
     [[ "$dir" == "$HEAD_DIR" && "$PGHOST" == 127.0.0.1 ]] || exit 1

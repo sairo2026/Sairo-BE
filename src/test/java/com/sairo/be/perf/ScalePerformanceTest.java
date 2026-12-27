@@ -1299,7 +1299,10 @@ class ScalePerformanceTest {
                   workers.submit(
                       () -> {
                         List<MixedSample> own = new ArrayList<>();
-                        Thread.sleep(user * 30L);
+                        // Keep all 100 start slots, spreading the three small-office users across
+                        // the ramp so they can contribute samples before the import starts.
+                        int slot = OFFICE_MIX_26 && users == 100 ? (user * 37) % users : user;
+                        Thread.sleep(slot * 30L);
                         for (int n = 0; n < totalActions; n++) {
                           if (n == actions && importResult != null) {
                             int batches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
