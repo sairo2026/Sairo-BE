@@ -272,7 +272,7 @@ public class PropertyReadRepository {
           .rows();
     }
     Map<String, Object> params = new HashMap<>();
-    String where = whereClause(officeId, filter, params) + seek.predicate("p.id");
+    String where = whereClause(officeId, filter, params) + seekPredicate(seek);
     seek.bind(params);
     params.put("limit", limit);
     String order = seek.orderBy("p.id");
@@ -287,6 +287,23 @@ public class PropertyReadRepository {
             + " JOIN page ON page.id = p.id WHERE p.office_id = :officeId ORDER BY "
             + order;
     return jdbcClient.sql(sql).params(params).query(this::mapListRow).list();
+  }
+
+  private static String seekPredicate(Seek seek) {
+    if (seek.position() == null || !"p.name".equals(seek.sort().column())) {
+      return seek.predicate("p.id");
+    }
+    // 이름을 한 번 비교하고 같은 이름에서만 id를 비교한다. 이름 오름차순도 id는 내림차순이므로
+    // 그때만 id 피연산자의 위치를 바꾼다. ORDER BY와 같은 원본 이름과 DB 정렬 규칙을 쓴다.
+    boolean before = seek.position().before();
+    if (seek.sort().descending()) {
+      return before
+          ? " AND (p.name, p.id) > (:seekValue, :seekId)"
+          : " AND (p.name, p.id) < (:seekValue, :seekId)";
+    }
+    return before
+        ? " AND (p.name, :seekId) < (:seekValue, p.id)"
+        : " AND (p.name, :seekId) > (:seekValue, p.id)";
   }
 
   public List<ListRow> findKeywordSlice(long officeId, ListFilter filter, int limit, long offset) {
@@ -407,7 +424,7 @@ public class PropertyReadRepository {
     params.put("offset", offset);
     params.put("probe", materializedLimit + 1);
     String order = seek == null ? orderBy(filter) : seek.orderBy("p.id");
-    String seekAnd = seek == null ? "" : seek.predicate("p.id");
+    String seekAnd = seek == null ? "" : seekPredicate(seek);
     if (seek != null) {
       seek.bind(params);
     }

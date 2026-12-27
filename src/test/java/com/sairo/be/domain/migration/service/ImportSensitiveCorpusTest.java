@@ -344,4 +344,51 @@ class ImportSensitiveCorpusTest {
                 "사업자등록번호: 123-45-67890\n계좌 110-123-456789"))
         .isTrue();
   }
+
+  @Test
+  void 한_줄_검사를_합쳐도_표지와_열별_예외를_포함한_기존_두_검사의_합과_같다() {
+    var samples = new ArrayList<>(CASES);
+    samples.addAll(
+        List.of(
+            new Case("고객명", "가상고객 1572", false),
+            new Case("연락처", "000-5000-0123", false),
+            new Case("금액", "1000000000", false),
+            new Case("사업자 번호", "123-45-67890", false),
+            new Case("메모", "비고: 첫 줄\n  출입 비번 4567", true),
+            new Case("메모", "첫 줄\r\n비고: 비밀번호 1234", true),
+            new Case("메모", "010.1234.5678", false),
+            new Case("거래처 ID", " 12345678901 ", false)));
+    for (Case sample : samples) {
+      String grouped = ImportSensitiveColumns.groupAmount(sample.header(), sample.value());
+      boolean expected =
+          ImportSensitiveColumns.looksSensitiveText(sample.header(), grouped)
+              || ImportSensitiveColumns.mergedTextHoldsSecret(sample.value());
+      assertThat(ImportSensitiveColumns.cellHoldsSecret(sample.header(), grouped, sample.value()))
+          .as("열 %s", sample.header())
+          .isEqualTo(expected);
+    }
+  }
+
+  @Test
+  void 같은_제목의_다른_셀은_민감정보와_금액을_각각_다시_판정한다() {
+    var headers = new ImportSensitiveColumns.PreviewHeaders();
+    var samples = new ArrayList<>(CASES);
+    samples.addAll(
+        List.of(
+            new Case("연락처", "000-5000-0123", false),
+            new Case("고객번호", "BURST-1-32", false),
+            new Case("금액", "1000000000 (원)", false),
+            new Case("금액", "1000000000 ~ 2000000000", false)));
+    for (Case sample : samples) {
+      String column = sample.header();
+      for (String value : List.of("없음", sample.value(), "출입 비번 4567", "")) {
+        assertThat(ImportSensitiveColumns.headerHoldsCode(column, value, headers))
+            .as("열 %s", column)
+            .isEqualTo(ImportSensitiveColumns.headerHoldsCode(column, value));
+        assertThat(ImportSensitiveColumns.groupAmount(column, value, headers))
+            .as("열 %s", column)
+            .isEqualTo(ImportSensitiveColumns.groupAmount(column, value));
+      }
+    }
+  }
 }

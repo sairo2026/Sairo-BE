@@ -125,6 +125,18 @@ class PropertyPhotoIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 정확히_10MiB인_파일은_허용하고_종료_청크_이후는_저장하지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = createProperty(cookie, "파일 크기", categoryIdOf("OFFICETEL"));
+    byte[] png = PhotoSanitizerTest.minimalPng();
+    long photo = upload(cookie, id, java.util.Arrays.copyOf(png, 10 * 1024 * 1024), "image/png");
+    String key =
+        jdbcTemplate.queryForObject(
+            "SELECT object_key FROM property_photo WHERE id = ?", String.class, photo);
+    assertThat(objectStorage.find(key).orElseThrow()).isEqualTo(png);
+  }
+
+  @Test
   void 스물한_번째_사진은_400이다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long id = createProperty(cookie, "스무장", categoryIdOf("OFFICETEL"));

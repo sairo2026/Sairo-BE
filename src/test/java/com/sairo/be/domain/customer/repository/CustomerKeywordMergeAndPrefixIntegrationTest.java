@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.support.ListSort;
+import com.sairo.be.global.support.Seek;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import java.time.LocalDate;
@@ -24,6 +25,78 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
       List.of("대상", "병합", "아래", "거꾸로", "순환", "보관", "깊은", "0001", "없는검색어");
 
   @Autowired private JdbcClient jdbcClient;
+
+  @Test
+  void 대형_사무소의_희소_검색은_삭제된_병합_멤버를_포함하고_대표를_한번만_센다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    String keyword = "희소고객 735091";
+    long root = insertCustomer(office, manager, "대표");
+    long middle = insertCustomer(office, manager, "중간");
+    long leaf = insertCustomer(office, manager, "병합된 보조 번호");
+    long both = insertCustomer(office, manager, keyword);
+    long child = insertCustomer(office, manager, keyword);
+    long direct = insertCustomer(office, manager, "기본 번호");
+    long archived = insertCustomer(office, manager, keyword);
+    insertCustomer(other.office().getId(), other.membership().getId(), keyword);
+    mergeRow(middle, leaf, manager);
+    mergeRow(root, middle, manager);
+    mergeRow(both, child, manager);
+    jdbcTemplate.update("UPDATE customer SET secondary_phone = '73-50 91' WHERE id = ?", leaf);
+    jdbcTemplate.update("UPDATE customer SET phone = '735-091' WHERE id = ?", direct);
+    jdbcTemplate.update(
+        "UPDATE customer SET deleted_at = now() WHERE id IN (?, ?)", leaf, archived);
+
+    var filter = new CustomerReadRepository.ListFilter(keyword, null, false, null);
+    var large = new CustomerReadRepository(jdbcClient, 100, 20_000, -1, 0);
+    List<Long> expected = oracle(office, keyword, false, true);
+    assertThat(expected).containsExactlyInAnyOrder(root, both, direct);
+    assertThat(ids(large.findKeywordSlice(office, filter, 10, 0))).isEqualTo(expected);
+    var page = large.findKeywordPageBounded(office, filter, 1, 1);
+    assertThat(ids(page.rows())).isEqualTo(window(expected, 1, 1));
+    assertThat(page.total()).isEqualTo(expected.size());
+    assertThat(large.countList(office, filter)).isEqualTo(expected.size());
+
+    // 직접 일치만으로 상한을 넘겨도 정렬 후속 조회에서 병합 대표가 빠지지 않는다.
+    var capped = new CustomerReadRepository(jdbcClient, 1, 20_000, -1, 0);
+    assertThat(ids(capped.findKeywordSlice(office, filter, 10, 0))).isEqualTo(expected);
+    assertThat(capped.findKeywordPageBounded(office, filter, 1, 0).total()).isEqualTo(2);
+  }
+
+  @Test
+  void 중형_사무소의_병합_검색은_여러_단계의_하위_번호와_이름을_대표로_한번만_반환한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long root = insertCustomer(office, manager, "대표");
+    long middle = insertCustomer(office, manager, "중간");
+    long leaf = insertCustomer(office, manager, "연결목록");
+    long direct = insertCustomer(office, manager, "연결목록 19999");
+    mergeRow(middle, leaf, manager);
+    mergeRow(root, middle, manager);
+    jdbcTemplate.update("UPDATE customer SET secondary_phone = '01-999 9' WHERE id = ?", leaf);
+    insertCustomer(other.office().getId(), other.membership().getId(), "연결목록 19999");
+
+    var scoped = new CustomerReadRepository(jdbcClient, 100, 20_000, 20_000, 0);
+    var indexed = new CustomerReadRepository(jdbcClient, 100, 20_000, -1, 0);
+    for (String keyword : List.of("연결목록", "연결목록 19999", "없는이름 19999")) {
+      var filter = new CustomerReadRepository.ListFilter(keyword, null, false, null);
+      List<Long> expected = oracle(office, keyword, false, true);
+      assertThat(expected).contains(root).doesNotContain(middle, leaf).doesNotHaveDuplicates();
+      if (keyword.startsWith("연결목록")) {
+        assertThat(expected).contains(direct);
+      }
+      assertThat(ids(scoped.findKeywordSlice(office, filter, 10, 0))).isEqualTo(expected);
+      assertThat(ids(indexed.findKeywordSlice(office, filter, 10, 0))).isEqualTo(expected);
+      assertThat(scoped.countList(office, filter)).isEqualTo(expected.size());
+      var page = scoped.findKeywordPageBounded(office, filter, 1, 1);
+      assertThat(ids(page.rows())).isEqualTo(window(expected, 1, 1));
+      assertThat(page.total()).isEqualTo(expected.size());
+    }
+  }
 
   @Test
   void 전화번호_검색은_구분자가_있는_보조_번호와_병합_고객에도_같은_결과를_낸다() throws Exception {
@@ -583,6 +656,69 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
       assertThat(full.prefixSlice(office, filter, 26, 0)).as(filter.toString()).isNull();
     }
     assertThat(full.prefixSlice(office, none, 26, 1_975)).isNull();
+  }
+
+  @Test
+  void 기타_두_자리_검색은_역할과_병합을_거른_후_동일한_정렬과_커서를_적용한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long direct = insertCustomer(office, manager, "가상고객 12");
+    long primary = insertCustomer(office, manager, "가상고객");
+    long secondary = insertCustomer(office, manager, "가상고객");
+    long root = insertCustomer(office, manager, "대표");
+    long merged = insertCustomer(office, manager, "병합 원본");
+    long withRole = insertCustomer(office, manager, "가상고객 12");
+    long related = insertCustomer(office, manager, "수요 원본");
+    long archived = insertCustomer(office, manager, "가상고객 12");
+    long separate = insertCustomer(office, manager, "각각 한 자리");
+    long foreign = insertCustomer(other.office().getId(), other.membership().getId(), "가상고객 12");
+    mergeRow(root, merged, manager);
+    mergeRow(withRole, related, manager);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition(customer_id, deal_type) VALUES (?, 'SALE')",
+        related);
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = NULL, secondary_phone = NULL, updated_at = now()"
+            + " WHERE office_id = ?",
+        office);
+    jdbcTemplate.update("UPDATE customer SET phone = '1-2' WHERE id IN (?, ?)", primary, direct);
+    jdbcTemplate.update(
+        "UPDATE customer SET secondary_phone = '(1) 2' WHERE id IN (?, ?, ?)",
+        merged,
+        secondary,
+        direct);
+    jdbcTemplate.update(
+        "UPDATE customer SET deleted_at = now() WHERE id IN (?, ?)", merged, archived);
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = '1', secondary_phone = '2' WHERE id = ?", separate);
+
+    for (var sort : Arrays.asList(null, new ListSort("c.name", false))) {
+      var filter = new CustomerReadRepository.ListFilter("가상고객 12", "OTHER", false, sort);
+      String order = sort == null ? "c.updated_at DESC, c.id DESC" : sort.orderBy("c.id");
+      var expected = oracle(office, filter.keyword(), "OTHER", false, true, order);
+      assertThat(expected).containsExactlyInAnyOrder(direct, primary, secondary, root);
+      for (long threshold : List.of(20_000L, 0L)) {
+        var repo = new CustomerReadRepository(jdbcClient, 50_000, threshold);
+        var first = repo.findKeywordPageBounded(office, filter, 2, 0);
+        assertThat(first.total()).isEqualTo(4);
+        assertThat(ids(first.rows())).isEqualTo(window(expected, 0, 2));
+        assertThat(ids(repo.findKeywordPageBounded(office, filter, 2, 2).rows()))
+            .isEqualTo(window(expected, 2, 2));
+        assertThat(repo.findKeywordPageBounded(office, filter, 2, 9).rows()).isEmpty();
+        assertThat(repo.countListBounded(office, filter, 2)).isEqualTo(3);
+        assertThat(ids(repo.findKeywordPageBounded(other.office().getId(), filter, 2, 0).rows()))
+            .containsExactly(foreign);
+        var anchor = first.rows().get(1);
+        Object key = sort == null ? anchor.updatedAt() : anchor.name();
+        var seek =
+            Seek.of(
+                sort, "c.updated_at", false, new Seek.Position(false, key, anchor.customerId()));
+        assertThat(ids(repo.findSeekRows(office, filter, LocalDate.of(2026, 12, 27), 2, seek)))
+            .isEqualTo(window(expected, 2, 2));
+      }
+    }
   }
 
   @Test

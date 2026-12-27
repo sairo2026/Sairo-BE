@@ -78,6 +78,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
 
   static final List<Call> CALLS =
       List.of(
+          // 웹의 첫 화면은 오늘 방문 목록과 전체 건수를 분리해서 조회한다.
+          new Call("GET", "/api/home?todayVisitLimit=20", null),
           new Call("GET", "/api/home", null),
           new Call("GET", "/api/contracts", null),
           new Call("GET", "/api/properties", null),

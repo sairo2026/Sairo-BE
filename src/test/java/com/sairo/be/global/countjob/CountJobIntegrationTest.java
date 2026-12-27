@@ -485,6 +485,7 @@ class CountJobIntegrationTest extends CustomerIntegrationTestBase {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long office = owner.office().getId();
+    CountDownLatch longQueryCanceled = new CountDownLatch(1);
     CountJobView view =
         jobs.start(
             principalOf(office),
@@ -503,8 +504,15 @@ class CountJobIntegrationTest extends CustomerIntegrationTestBase {
                           statement.execute("SET LOCAL application_name = '" + marker + "'");
                         }
                         Thread.sleep(3_000);
-                        statement.execute("SELECT pg_sleep(40)");
-                        return 1L;
+                        try {
+                          statement.execute("SELECT pg_sleep(40)");
+                          return 1L;
+                        } catch (java.sql.SQLException failure) {
+                          if ("57014".equals(failure.getSQLState())) {
+                            longQueryCanceled.countDown();
+                          }
+                          throw failure;
+                        }
                       } catch (InterruptedException interrupted) {
                         Thread.currentThread().interrupt();
                         return 0L;
@@ -525,6 +533,9 @@ class CountJobIntegrationTest extends CustomerIntegrationTestBase {
             AuthFlowSupport.withCsrf(
                 delete("/api/customers/count-jobs/" + view.jobId()).cookie(cookie)))
         .andExpect(status().isNoContent());
+    // 첫 문장의 롤백과 SET LOCAL 사이에는 표지가 잠시 사라진다. 긴 문장의 취소부터 확인한다.
+    long remaining = canceledAt + 20_000 - System.currentTimeMillis();
+    assertThat(longQueryCanceled.await(remaining, TimeUnit.MILLISECONDS)).isTrue();
     while (visibleMarkers(marker) > 0 && System.currentTimeMillis() < canceledAt + 20_000) {
       Thread.sleep(100);
     }

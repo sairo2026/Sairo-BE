@@ -114,6 +114,16 @@ public class ImportRowNormalizer {
       Map<String, String> columnByField,
       String autoSourceId,
       List<ImportExtraValue> extras) {
+    return normalize(type, rawByField, columnByField, autoSourceId, extras, null);
+  }
+
+  NormalizedRow normalize(
+      ImportTargetType type,
+      Map<String, String> rawByField,
+      Map<String, String> columnByField,
+      String autoSourceId,
+      List<ImportExtraValue> extras,
+      ImportSensitiveColumns.PreviewHeaders headers) {
     Map<String, Object> values = new LinkedHashMap<>();
     List<UnitConversion> conversions = new ArrayList<>();
     List<RowWarning> warnings = new ArrayList<>();
@@ -134,7 +144,8 @@ public class ImportRowNormalizer {
         continue;
       }
       if (ImportTargetFields.isIdentityChecked(field)
-          && ImportSensitiveColumns.looksLikeSecretFor(field, columnByField.get(field), raw)) {
+          && ImportSensitiveColumns.looksLikeSecretFor(
+              field, columnByField.get(field), raw, headers)) {
         warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
         values.put(field, null);
         continue;
@@ -145,7 +156,7 @@ public class ImportRowNormalizer {
                 number(field, raw, columnByField.get(field), conversions, warnings, dropped);
             case "date" -> date(field, raw, warnings, dropped, columnByField.get(field));
             case "boolean" -> bool(field, raw, warnings, dropped, columnByField.get(field));
-            default -> text(field, raw, warnings, dropped, columnByField.get(field));
+            default -> text(field, raw, warnings, dropped, columnByField.get(field), headers);
           };
       values.put(field, value);
     }
@@ -285,7 +296,8 @@ public class ImportRowNormalizer {
       String raw,
       List<RowWarning> warnings,
       List<ImportExtraValue> dropped,
-      String column) {
+      String column,
+      ImportSensitiveColumns.PreviewHeaders headers) {
     if (ImportTargetFields.OCCUPANCY_STATUS.equals(field)) {
       return occupancy(raw, warnings, dropped, column);
     }
@@ -312,13 +324,14 @@ public class ImportRowNormalizer {
       }
     }
     String ownColumn = ImportSensitiveColumns.isMergedColumn(column) ? null : column;
-    String grouped = ownColumn == null ? raw : ImportSensitiveColumns.groupAmount(ownColumn, raw);
+    String grouped =
+        ownColumn == null || !SENSITIVE_CHECKED.contains(field)
+            ? raw
+            : ImportSensitiveColumns.groupAmount(ownColumn, raw, headers);
     if (SENSITIVE_CHECKED.contains(field)
-        && (ImportSensitiveColumns.looksSensitiveText(
-                ownColumn != null ? ownColumn : field, grouped)
-            || ImportSensitiveColumns.mergedTextHoldsSecret(raw)
-            || ImportSensitiveColumns.accountColumnHoldsNumber(ownColumn, raw)
-            || ImportSensitiveColumns.headerHoldsCode(ownColumn, raw)
+        && (ImportSensitiveColumns.cellHoldsSecret(
+                ownColumn != null ? ownColumn : field, grouped, raw)
+            || ImportSensitiveColumns.headerHoldsCode(ownColumn, raw, headers)
             || ImportSensitiveColumns.statusHoldsValue(ownColumn, raw))) {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
       return raw;

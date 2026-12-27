@@ -1,12 +1,21 @@
 package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.customer.service.SensitiveDataDetector;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class ImportSensitiveColumns {
+
+  private static final Pattern HEADER_SUFFIX = Pattern.compile("\\s*\\(\\d+\\)\\s*$");
+  private static final Pattern OPTIONAL_SUFFIX =
+      Pattern.compile("\\s*[(（](?:필수|선택|옵션|optional|required)[)）]\\s*$");
+  private static final Pattern DIGIT_COMMA = Pattern.compile("(?<=\\d),(?=\\d{3})");
+  private static final Pattern LINE_BREAK = Pattern.compile("\\R");
+  private static final Pattern NUMBER_PUNCTUATION = Pattern.compile("[0-9+() ./-]+");
 
   private static final Pattern SENSITIVE_HEADER =
       Pattern.compile(
@@ -158,7 +167,11 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean holdsCardNumber(String text) {
-    Matcher matcher = CARD_RUN.matcher(text.replaceAll("(?<=\\d),(?=\\d{3})", ""));
+    if (text.length() < 13) {
+      return false;
+    }
+    String cleaned = text.indexOf(',') < 0 ? text : DIGIT_COMMA.matcher(text).replaceAll("");
+    Matcher matcher = CARD_RUN.matcher(cleaned);
     while (matcher.find()) {
       String digits = matcher.group().replaceAll("[\\s-]", "");
       if (digits.length() >= 13 && passesLuhn(digits)) {
@@ -188,7 +201,9 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean holdsLabeledSecret(String text) {
+    // 이 분기는 모두 문자로 된 표지가 필요하다. 카드·계좌·주민번호 자체 검사는 별도다.
     return text != null
+        && !NUMBER_PUNCTUATION.matcher(text).matches()
         && (SECRET_WORD.matcher(text).find()
             || DOOR_CODE.matcher(text).find()
             || LABELED_SECRET.matcher(text).find()
@@ -199,20 +214,11 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean looksSensitiveText(String field, String text) {
-    if (holdsCardNumber(text)) {
-      return true;
-    }
-    if (SECRET_WORD.matcher(text).find()
-        || DOOR_CODE.matcher(text).find()
-        || LABELED_SECRET.matcher(text).find()
-        || holdsBankAccount(text)
-        || DOOR_SENTENCE.matcher(text).find()
-        || DOOR_LABELED.matcher(text).find()
-        || PASSPORT_LABELED.matcher(text).find()) {
+    if (holdsCardNumber(text) || holdsLabeledSecret(text)) {
       return true;
     }
     String cleaned = SensitiveDataDetector.withoutLabeledBusinessNumbers(text);
-    for (String line : cleaned.split("\\R")) {
+    for (String line : LINE_BREAK.split(cleaned)) {
       int cut = line.indexOf(": ");
       boolean sensitive =
           cut > 0
@@ -256,10 +262,31 @@ public final class ImportSensitiveColumns {
     return text;
   }
 
+  // 미리보기 한 번의 매핑 열에만 사용한다. 셀 값이나 값에 따라 달라지는 판정은 저장하지 않는다.
+  static final class PreviewHeaders {
+    private final Map<String, Boolean> sensitive = new HashMap<>();
+    private final Map<String, Boolean> amount = new HashMap<>();
+
+    private boolean sensitive(String column) {
+      return sensitive.computeIfAbsent(column, ImportSensitiveColumns::isSensitiveHeader);
+    }
+
+    private boolean amount(String column) {
+      return amount.computeIfAbsent(column, ImportSensitiveColumns::isAmountLike);
+    }
+  }
+
   public static boolean headerHoldsCode(String column, String value) {
+    return headerHoldsCode(column, value, null);
+  }
+
+  static boolean headerHoldsCode(String column, String value, PreviewHeaders headers) {
     return secretContextHoldsCode(column, value)
         || accountColumnHoldsNumber(column, value)
-        || (column != null && value != null && isSensitiveHeader(column) && !value.isBlank());
+        || (column != null
+            && value != null
+            && (headers == null ? isSensitiveHeader(column) : headers.sensitive(column))
+            && !value.isBlank());
   }
 
   private static boolean secretContextHoldsCode(String column, String value) {
@@ -310,6 +337,18 @@ public final class ImportSensitiveColumns {
     return MERGED_COLUMNS.equals(column);
   }
 
+  static boolean cellHoldsSecret(String field, String grouped, String raw) {
+    // 표지 없는 한 줄은 mergedTextHoldsSecret에서도 열 이름 없이 같은 값을 검사한다.
+    // 열 이름은 looksSensitive에서 예외만 추가하므로 두 검사 중 더 엄격한 결과를 한 번 구한다.
+    if (raw.equals(grouped)
+        && raw.equals(raw.strip())
+        && raw.indexOf('\n') < 0
+        && !raw.contains(": ")) {
+      return looksSensitiveText(null, raw);
+    }
+    return looksSensitiveText(field, grouped) || mergedTextHoldsSecret(raw);
+  }
+
   public static boolean mergedTextHoldsSecret(String text) {
     if (text == null || text.isBlank()) {
       return false;
@@ -358,14 +397,20 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean looksLikeSecretFor(String field, String header, String value) {
-    return looksLikeSecretFor(field, value) || headerHoldsCode(header, value);
+    return looksLikeSecretFor(field, header, value, null);
+  }
+
+  static boolean looksLikeSecretFor(
+      String field, String header, String value, PreviewHeaders headers) {
+    return looksLikeSecretFor(field, value) || headerHoldsCode(header, value, headers);
   }
 
   public static boolean looksLikeSecretFor(String field, String value) {
     if (value != null && prefixedBusinessId(value.strip())) {
       return false;
     }
-    if (looksLikeSecret(value)
+    // holdsLabeledSecret은 looksLikeSecret의 표지 패턴도 모두 검사한다.
+    if (looksLikeIdentityNumber(value)
         || (value != null && holdsCardNumber(value))
         || holdsLabeledSecret(value)) {
       return true;
@@ -450,12 +495,16 @@ public final class ImportSensitiveColumns {
   }
 
   public static String groupAmount(String column, String value) {
-    if (value == null || !isAmountLike(column)) {
+    return groupAmount(column, value, null);
+  }
+
+  static String groupAmount(String column, String value, PreviewHeaders headers) {
+    if (value == null || !(headers == null ? isAmountLike(column) : headers.amount(column))) {
       return value;
     }
     Matcher noted = TRAILING_PAREN.matcher(value);
     if (noted.matches() && !noted.group(1).isBlank()) {
-      String head = groupAmount(column, noted.group(1));
+      String head = groupAmount(column, noted.group(1), headers);
       return head.equals(noted.group(1)) ? value : head + noted.group(2);
     }
     if (!WHOLE_NUMBER_VALUE.matcher(value.strip()).matches()) {
@@ -483,15 +532,15 @@ public final class ImportSensitiveColumns {
   public static boolean looksLikeIdentityNumber(String value) {
     return value != null
         && (SensitiveDataDetector.detectIdentityNumber(value)
-            || SensitiveDataDetector.detectIdentityNumber(value.replace('.', '-')));
+            || (value.indexOf('.') >= 0
+                && SensitiveDataDetector.detectIdentityNumber(value.replace('.', '-'))));
   }
 
   public static boolean looksSensitive(String column, String value) {
     if (value == null || value.isEmpty()) {
       return false;
     }
-    if (SensitiveDataDetector.detectIdentityNumber(value)
-        || SensitiveDataDetector.detectIdentityNumber(value.replace('.', '-'))) {
+    if (looksLikeIdentityNumber(value)) {
       return true;
     }
     if (isAmountLike(column) && isPlainAmount(value)) {
@@ -553,9 +602,7 @@ public final class ImportSensitiveColumns {
       return false;
     }
     String name =
-        column
-            .replaceFirst("\\s*\\(\\d+\\)\\s*$", "")
-            .replaceFirst("\\s*[(（](?:필수|선택|옵션|optional|required)[)）]\\s*$", "");
+        OPTIONAL_SUFFIX.matcher(HEADER_SUFFIX.matcher(column).replaceFirst("")).replaceFirst("");
     if (STATUS_HEADER.matcher(core(name)).find() || GUIDE_HEADER.matcher(core(name)).find()) {
       return false;
     }

@@ -68,6 +68,8 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 @SuppressWarnings({"rawtypes", "unchecked"})
 class ScalePerformanceTest {
 
+  private static final boolean OFFICE_MIX_26 =
+      Boolean.parseBoolean(env("PERF_26_OFFICES", "false"));
   private static final int ITERATIONS = intEnv("PERF_ITERATIONS", 30);
   private static final int BUDGET_SECONDS = intEnv("PERF_BUDGET_SECONDS", 45);
   private static final int IMPORT_ROWS = intEnv("PERF_IMPORT_ROWS", 10_000);
@@ -168,11 +170,11 @@ class ScalePerformanceTest {
         "seed",
         () -> {
           PerfReport.section("시험 환경");
-          PerfReport.line(
-              "- 적용된 마이그레이션 최대 버전: "
-                  + jdbc.queryForObject(
-                      "SELECT max(version::int) FROM flyway_schema_history WHERE success",
-                      String.class));
+          int schemaVersion =
+              jdbc.queryForObject(
+                  "SELECT max(version::int) FROM flyway_schema_history WHERE success",
+                  Integer.class);
+          PerfReport.line("- 적용된 마이그레이션 최대 버전: " + schemaVersion);
           PerfReport.line("- JVM 힙 한도: " + Runtime.getRuntime().maxMemory() / (1024 * 1024) + "MB");
           PerfReport.line("- 반복 횟수 상한 " + ITERATIONS + "회, 시나리오당 시간 상한 " + BUDGET_SECONDS + "초");
           boolean seeded =
@@ -181,15 +183,28 @@ class ScalePerformanceTest {
                       "SELECT to_regclass('public.perf_seed_office') IS NOT NULL", Boolean.class));
           long start = System.nanoTime();
           if (!seeded) {
+            // The overlap script seeds on its baseline schema, which may predate the projections.
+            boolean bulk =
+                schemaVersion >= 118
+                    && intEnv("PERF_MIXED_USERS", 0) > 0
+                    && Boolean.parseBoolean(env("PERF_BULK_SEED", "true"));
+            PerfReport.line("- 합성 데이터 생성 방식: " + (bulk ? "일괄" : "기본"));
+            String template =
+                new org.springframework.core.io.ClassPathResource("perf/seed.sql")
+                    .getContentAsString(StandardCharsets.UTF_8);
+            if (bulk) {
+              template =
+                  template
+                      .replaceAll("(?ms)^-- ROW SEED\\R.*?^-- END ROW\\R", "")
+                      .replace("/* BULK SEED", "")
+                      .replace("END BULK */", "");
+            }
             String sql =
-                new String(
-                        new org.springframework.core.io.ClassPathResource("perf/seed.sql")
-                            .getInputStream()
-                            .readAllBytes(),
-                        StandardCharsets.UTF_8)
+                template
                     .replace("@@LARGE_PROPERTIES@@", env("PERF_LARGE_PROPERTIES", "100000"))
                     .replace("@@LARGE_CUSTOMERS@@", env("PERF_LARGE_CUSTOMERS", "100000"))
                     .replace("@@MID_OFFICES@@", env("PERF_MID_OFFICES", "10"))
+                    .replace("@@GENERAL_OFFICES@@", OFFICE_MIX_26 ? "1" : "0")
                     .replace("@@MID_PROPERTIES@@", env("PERF_MID_PROPERTIES", "10000"))
                     .replace("@@MID_CUSTOMERS@@", env("PERF_MID_CUSTOMERS", "10000"))
                     .replace("@@APPROVER_LINKS@@", env("PERF_APPROVER_LINKS", "60"))
@@ -1052,14 +1067,24 @@ class ScalePerformanceTest {
               businessMix
                   ? jdbc.queryForList(
                       """
-                      SELECT s.kind, m.office_id, m.id, m.user_id, m.role
-                      FROM perf_seed_office s JOIN office_membership m ON m.office_id=s.office_id
-                      WHERE m.status='APPROVED' AND m.role IN ('OWNER','AGENT')
-                      ORDER BY m.id
-                      LIMIT ?
+                      SELECT * FROM (
+                        SELECT s.kind, m.office_id, m.id, m.user_id, m.role
+                        FROM perf_seed_office s JOIN office_membership m ON m.office_id=s.office_id
+                        WHERE m.status='APPROVED' AND m.role IN ('OWNER','AGENT')
+                        ORDER BY CASE WHEN ? THEN row_number() OVER (PARTITION BY m.office_id ORDER BY m.id)
+                                      ELSE 0 END, m.id
+                        LIMIT ?
+                      ) selected ORDER BY id
                       """,
+                      OFFICE_MIX_26,
                       users)
                   : List.<Map<String, Object>>of();
+          if (OFFICE_MIX_26
+              && (users != 100
+                  || businessMembers.stream().map(row -> row.get("office_id")).distinct().count()
+                      != 26)) {
+            throw new IllegalArgumentException("26개 사무소의 서로 다른 업무 계정 100개가 필요합니다.");
+          }
           if (businessMix
               && (businessMembers.stream().map(row -> row.get("user_id")).distinct().count()
                       != users
@@ -1224,7 +1249,7 @@ class ScalePerformanceTest {
               List<Integer> sweepOrder = new ArrayList<>();
               var sweepRoutes = new java.util.HashSet<String>();
               for (int n = 0; n < 5_000; n++) {
-                var plan = mixedPlan(sweeper, n, true, sweepBusiness);
+                var plan = mixedPlan(sweeper, n, "LARGE", sweepBusiness);
                 if (!plan.kind().equals("등록")
                     && !plan.kind().equals("수정")
                     && sweepRoutes.add(plan.kind() + " " + plan.route())) {
@@ -1254,7 +1279,7 @@ class ScalePerformanceTest {
                                     sweepMember,
                                     sweeper,
                                     n,
-                                    true,
+                                    "LARGE",
                                     realHttp,
                                     failures,
                                     updateCustomers[sweeper],
@@ -1274,7 +1299,10 @@ class ScalePerformanceTest {
                   workers.submit(
                       () -> {
                         List<MixedSample> own = new ArrayList<>();
-                        Thread.sleep(user * 30L);
+                        // Keep all 100 start slots, spreading the three small-office users across
+                        // the ramp so they can contribute samples before the import starts.
+                        int slot = OFFICE_MIX_26 && users == 100 ? (user * 37) % users : user;
+                        Thread.sleep(slot * 30L);
                         for (int n = 0; n < totalActions; n++) {
                           if (n == actions && importResult != null) {
                             int batches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
@@ -1287,7 +1315,7 @@ class ScalePerformanceTest {
                                   memberId,
                                   user,
                                   n,
-                                  "LARGE".equals(office.get("kind")),
+                                  office.get("kind").toString(),
                                   realHttp,
                                   failures,
                                   updateCustomers[user],
@@ -1915,9 +1943,23 @@ class ScalePerformanceTest {
     boolean passed = true;
     var json = new StringBuilder("[\n");
     boolean first = true;
+    List<String> requiredScopes =
+        OFFICE_MIX_26 ? List.of("대형", "중형", "소형", "전체") : List.of("대형", "전체");
     for (String phase : List.of("before", "overlap", "after")) {
+      var phaseSamples =
+          samples.stream()
+              .filter(
+                  s ->
+                      switch (phase) {
+                        case "before" -> s.startedNanos() < timing.startedNanos();
+                        case "overlap" ->
+                            s.startedNanos() >= timing.startedNanos()
+                                && s.startedNanos() <= timing.finishedNanos();
+                        default -> s.startedNanos() > timing.finishedNanos();
+                      })
+              .toList();
       for (String kind : MIXED_KINDS) {
-        List<String> scopes = new ArrayList<>(List.of("대형", "전체"));
+        List<String> scopes = new ArrayList<>(requiredScopes);
         samples.stream()
             .filter(s -> s.kind().equals(kind))
             .map(MixedSample::segment)
@@ -1932,28 +1974,25 @@ class ScalePerformanceTest {
             .forEach(scopes::add);
         for (String scope : scopes) {
           var group =
-              samples.stream()
+              phaseSamples.stream()
                   .filter(s -> s.kind().equals(kind))
                   .filter(
                       s ->
                           scope.equals("전체")
-                              || scope.equals("대형") && s.segment().endsWith("대형")
+                              || requiredScopes.contains(scope) && s.segment().endsWith(" " + scope)
                               || s.segment().equals(scope)
                               || (s.segment() + " " + s.route()).equals(scope))
-                  .filter(
-                      s -> {
-                        long at = s.startedNanos();
-                        String p =
-                            at < timing.startedNanos()
-                                ? "before"
-                                : at <= timing.finishedNanos() ? "overlap" : "after";
-                        return p.equals(phase);
-                      })
                   .toList();
           if (group.isEmpty()) {
-            if (!phase.equals("before")
+            // With a three-second lead-in not every action can start before import.
+            // Every office size must still have users in that phase.
+            if (requiredScopes.contains(scope)
                 && mixedKindExpected(kind)
-                && (scope.equals("대형") || scope.equals("전체"))) {
+                && (!phase.equals("before")
+                    || OFFICE_MIX_26
+                        && !scope.equals("전체")
+                        && phaseSamples.stream()
+                            .noneMatch(s -> s.segment().endsWith(" " + scope)))) {
               passed = false;
               PerfReport.line(
                   String.format(
@@ -2009,7 +2048,7 @@ class ScalePerformanceTest {
       String kind,
       String route) {}
 
-  private static MixedPlan mixedPlan(int user, int n, boolean large, boolean businessMix) {
+  private static MixedPlan mixedPlan(int user, int n, String officeKind, boolean businessMix) {
     String customerList =
         Boolean.parseBoolean(env("PERF_CUSTOMER_SLICE", "false"))
             ? "/api/customers/slice"
@@ -2031,7 +2070,12 @@ class ScalePerformanceTest {
               case 11 -> "방문";
               default -> "매물";
             }
-            + (large ? " 대형" : " 중형");
+            + switch (officeKind) {
+              case "LARGE" -> " 대형";
+              case "MID" -> " 중형";
+              case "GENERAL" -> " 소형";
+              default -> throw new IllegalArgumentException("Unknown office size " + officeKind);
+            };
     String kind =
         switch (action) {
           case 0 -> businessMix ? "계약" : "목록";
@@ -2085,7 +2129,7 @@ class ScalePerformanceTest {
       long memberId,
       int user,
       int n,
-      boolean large,
+      String officeKind,
       boolean realHttp,
       MixedFailureRecorder failures,
       long updateCustomer,
@@ -2098,7 +2142,7 @@ class ScalePerformanceTest {
     boolean customerBody = Boolean.parseBoolean(env("PERF_CUSTOMER_POST_READ", "false"));
     boolean propertyFePaths = Boolean.parseBoolean(env("PERF_PROPERTY_FE_PATHS", "false"));
     int countLimit = intEnv("PERF_COUNT_LIMIT", 0);
-    MixedPlan plan = mixedPlan(user, n, large, businessMix);
+    MixedPlan plan = mixedPlan(user, n, officeKind, businessMix);
     int action = plan.action();
     boolean propertyCount = plan.propertyCount();
     boolean exactCount = plan.exactCount();
@@ -2470,7 +2514,7 @@ class ScalePerformanceTest {
           PREVIEW_ATTEMPTS.clear();
           PerfReport.section("데이터 이전");
           PerfReport.line(
-              "한 시트의 행 수 상한은 10,000행이고 월 실행 한도는 5회이므로 한 번의 이전은 최대 10,000행이다."
+              "한 시트의 행 수 상한은 10,000행이다. 월 실행 한도는 각 시험 대상의 정책을 따른다."
                   + " 아래 시험 행 수는 "
                   + IMPORT_ROWS
                   + "행이다. 실행은 요청 스레드에서 동기로 처리한다.\n");

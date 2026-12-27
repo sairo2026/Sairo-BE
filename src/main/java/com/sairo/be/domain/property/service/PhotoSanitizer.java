@@ -5,6 +5,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import java.io.ByteArrayOutputStream;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 
@@ -22,7 +23,16 @@ public final class PhotoSanitizer {
 
   private PhotoSanitizer() {}
 
+  static void requireSize(long bytes) {
+    if (bytes > MAX_BYTES) {
+      throw BusinessException.withFieldErrors(
+          ErrorCode.INVALID_REQUEST,
+          List.of(new FieldErrorItem("file", FieldErrorCode.TOO_LONG, "파일은 10MB 이하여야 합니다.")));
+    }
+  }
+
   public static Sanitized sanitize(byte[] data) {
+    requireSize(data.length);
     if (data.length >= 3
         && (data[0] & 0xFF) == 0xFF
         && (data[1] & 0xFF) == 0xD8
@@ -42,6 +52,7 @@ public final class PhotoSanitizer {
     ByteArrayOutputStream out = new ByteArrayOutputStream(data.length);
     out.write(data, 0, 2);
     int pos = 2;
+    boolean scanned = false;
     while (pos < data.length) {
       if ((data[pos] & 0xFF) != 0xFF) {
         throw invalid("손상된 이미지입니다.");
@@ -56,7 +67,10 @@ public final class PhotoSanitizer {
       int markerStart = pos - 1;
       pos++;
       if (marker == 0xD9) {
-        out.write(data, markerStart, data.length - markerStart);
+        if (!scanned) {
+          throw invalid("손상된 이미지입니다.");
+        }
+        out.write(data, markerStart, pos - markerStart);
         return out.toByteArray();
       }
       if (marker == 0x01 || marker == 0x00 || (marker >= 0xD0 && marker <= 0xD7)) {
@@ -72,14 +86,41 @@ public final class PhotoSanitizer {
         throw invalid("손상된 이미지입니다.");
       }
       if (marker == 0xDA) {
-        out.write(data, markerStart, data.length - markerStart);
-        return out.toByteArray();
+        int scanEnd = jpegScanEnd(data, segmentEnd);
+        if (scanEnd == segmentEnd) {
+          throw invalid("손상된 이미지입니다.");
+        }
+        out.write(data, markerStart, scanEnd - markerStart);
+        pos = scanEnd;
+        scanned = true;
+        continue;
       }
       boolean dropped = marker == JPEG_APP1 || marker == JPEG_APP13 || marker == JPEG_COMMENT;
       if (!dropped) {
         out.write(data, markerStart, segmentEnd - markerStart);
       }
       pos = segmentEnd;
+    }
+    throw invalid("손상된 이미지입니다.");
+  }
+
+  // Progressive JPEG는 스캔 사이에도 메타데이터를 담을 수 있다. FF00과 재시작 마커는 스캔에 남긴다.
+  private static int jpegScanEnd(byte[] data, int pos) {
+    while (pos < data.length) {
+      if ((data[pos++] & 0xFF) != 0xFF) {
+        continue;
+      }
+      int start = pos - 1;
+      while (pos < data.length && (data[pos] & 0xFF) == 0xFF) {
+        pos++;
+      }
+      if (pos == data.length) {
+        break;
+      }
+      int marker = data[pos++] & 0xFF;
+      if (marker != 0 && (marker < 0xD0 || marker > 0xD7)) {
+        return start;
+      }
     }
     throw invalid("손상된 이미지입니다.");
   }
@@ -99,6 +140,7 @@ public final class PhotoSanitizer {
     out.write(data, 0, 8);
     int pos = 8;
     boolean ended = false;
+    boolean hasData = false;
     while (pos < data.length) {
       if (pos + 12 > data.length) {
         throw invalid("손상된 이미지입니다.");
@@ -109,16 +151,22 @@ public final class PhotoSanitizer {
       if (length < 0 || chunkEnd > data.length) {
         throw invalid("손상된 이미지입니다.");
       }
+      if (pos == 8 && (!type.equals("IHDR") || length != 13)) {
+        throw invalid("손상된 이미지입니다.");
+      }
+      if (type.equals("IDAT") && length > 0) {
+        hasData = true;
+      }
       if (!PNG_DROPPED.contains(type)) {
         out.write(data, pos, (int) (chunkEnd - pos));
       }
       pos = (int) chunkEnd;
       if (type.equals("IEND")) {
-        ended = true;
+        ended = length == 0;
         break;
       }
     }
-    if (!ended) {
+    if (!ended || !hasData) {
       throw invalid("손상된 이미지입니다.");
     }
     return out.toByteArray();
@@ -130,7 +178,10 @@ public final class PhotoSanitizer {
       throw invalid("손상된 이미지입니다.");
     }
     int end = (int) (declared + 8);
-    ByteArrayOutputStream chunks = new ByteArrayOutputStream(data.length);
+    byte[] out = new byte[end];
+    System.arraycopy(data, 0, out, 0, 12);
+    int written = 12;
+    boolean hasData = false;
     int pos = 12;
     while (pos < end) {
       if (pos + 8 > end) {
@@ -143,23 +194,29 @@ public final class PhotoSanitizer {
       if (chunkEnd > end) {
         throw invalid("손상된 이미지입니다.");
       }
+      if (type.equals("VP8X") && size != 10) {
+        throw invalid("손상된 이미지입니다.");
+      }
+      if (size > 0 && (type.equals("VP8 ") || type.equals("VP8L") || type.equals("ANMF"))) {
+        hasData = true;
+      }
       if (!WEBP_DROPPED.contains(type)) {
-        byte[] chunk = new byte[(int) (chunkEnd - pos)];
-        System.arraycopy(data, pos, chunk, 0, chunk.length);
-        if (type.equals("VP8X") && size >= 1) {
-          chunk[8] = (byte) (chunk[8] & ~0x0C);
+        int length = (int) chunkEnd - pos;
+        System.arraycopy(data, pos, out, written, length);
+        if (type.equals("VP8X")) {
+          out[written + 8] &= ~0x0C;
         }
-        chunks.write(chunk, 0, chunk.length);
+        written += length;
       }
       pos = (int) chunkEnd;
     }
-    byte[] body = chunks.toByteArray();
-    ByteArrayOutputStream out = new ByteArrayOutputStream(Math.addExact(body.length, 12));
-    out.write(data, 0, 4);
-    writeIntLittleEndian(out, Math.addExact(body.length, 4));
-    out.write(data, 8, 4);
-    out.write(body, 0, body.length);
-    return out.toByteArray();
+    if (!hasData) {
+      throw invalid("손상된 이미지입니다.");
+    }
+    for (int i = 0; i < 4; i++) {
+      out[4 + i] = (byte) ((written - 8) >>> (8 * i));
+    }
+    return written == end ? out : Arrays.copyOf(out, written);
   }
 
   private static long readInt(byte[] data, int offset, boolean littleEndian) {
@@ -169,13 +226,6 @@ public final class PhotoSanitizer {
       value = (value << 8) | b;
     }
     return value;
-  }
-
-  private static void writeIntLittleEndian(ByteArrayOutputStream out, int value) {
-    out.write(value & 0xFF);
-    out.write((value >> 8) & 0xFF);
-    out.write((value >> 16) & 0xFF);
-    out.write((value >> 24) & 0xFF);
   }
 
   private static String ascii(byte[] data, int offset, int length) {

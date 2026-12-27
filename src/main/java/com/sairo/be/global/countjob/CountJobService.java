@@ -51,6 +51,7 @@ public class CountJobService {
   private static final long RETRY_AFTER_SECONDS = 5;
   private static final String MARKER_PREFIX = "count-job:";
   private static final int CANCEL_ATTEMPTS = 12;
+  private static final int CANCEL_ABSENCE_LIMIT = 2;
   private static final long CANCEL_RETRY_MILLIS = 250;
   private static final Duration BUDGET_WINDOW = Duration.ofHours(1);
   private static final int MAX_CAUSE_DEPTH = 32;
@@ -325,20 +326,22 @@ public class CountJobService {
     }
     if (store.finish(jobId, CountJobStatus.CANCELED, clock.millis(), null, null, null, resultTtl)) {
       count(kind, CountJobStatus.CANCELED);
-      cancelAttempt(jobId, 0, false);
+      cancelAttempt(jobId, 0, false, 0);
       releaseLaneQuietly(kind, principal.officeId(), jobId);
     }
   }
 
-  private void cancelAttempt(String jobId, int attempt, boolean seen) {
+  private void cancelAttempt(String jobId, int attempt, boolean seen, int absentObservations) {
     Boolean visible = cancelQuery(jobId);
     boolean nowSeen = seen || Boolean.TRUE.equals(visible);
-    if ((seen && Boolean.FALSE.equals(visible)) || attempt >= CANCEL_ATTEMPTS) {
+    // A rollback can clear SET LOCAL application_name before the same task restores it.
+    int absences = seen && Boolean.FALSE.equals(visible) ? absentObservations + 1 : 0;
+    if (absences >= CANCEL_ABSENCE_LIMIT || attempt >= CANCEL_ATTEMPTS) {
       return;
     }
     try {
       canceller.schedule(
-          () -> cancelAttempt(jobId, attempt + 1, nowSeen),
+          () -> cancelAttempt(jobId, attempt + 1, nowSeen, absences),
           Math.min(CANCEL_RETRY_MILLIS * (attempt + 1), 2_000),
           TimeUnit.MILLISECONDS);
     } catch (RejectedExecutionException shuttingDown) {

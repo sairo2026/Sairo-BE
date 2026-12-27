@@ -695,4 +695,34 @@ class ImportExtraInfoPreservationTest {
     assertThat(ImportSensitiveColumns.isSensitiveHeader("계좌번호")).isTrue();
     assertThat(ImportSensitiveColumns.looksSensitiveText("비고", "비밀번호 변경 필요")).isFalse();
   }
+
+  @Test
+  void 미리보기_열_위치_재사용은_누락과_숨김과_여러_원본_열의_값을_그대로_보존한다() {
+    var headers = List.of("번호", "고객", "메모", "비고", "기타", "제외");
+    var rows =
+        List.of(
+            List.of("A1", "고객 가", "첫 줄\n둘째 줄", "방문", "보완", "숨김"),
+            List.of("A2", "고객 나", " " + ImportLoadedData.HIDDEN_VALUE + " "),
+            List.of("A3"));
+    for (boolean merged : List.of(false, true)) {
+      var items =
+          List.of(
+              new String[] {"번호", ImportTargetFields.CUSTOMER_SOURCE_ID},
+              new String[] {"고객", ImportTargetFields.CUSTOMER_NAME},
+              new String[] {"메모", ImportTargetFields.CUSTOMER_MEMO},
+              new String[] {
+                "비고", merged ? ImportTargetFields.CUSTOMER_MEMO : ImportTargetFields.EXTRA_INFO
+              },
+              new String[] {"기타", ImportTargetFields.EXTRA_INFO},
+              new String[] {"제외", "EXCLUDED:NOT_NEEDED"},
+              new String[] {"없는 열", ImportTargetFields.CUSTOMER_PHONE});
+      var data = loaded(headers, items, rows);
+      var read = data.previewFields();
+      for (ParsedRow row : data.sheet().rows()) {
+        assertThat(read.apply(row)).containsExactlyEntriesOf(data.rawByField(row));
+      }
+      assertThat(read.apply(data.sheet().rows().getFirst())).hasSize(3);
+      assertThat(data.extras(data.sheet().rows().getFirst())).hasSize(merged ? 1 : 2);
+    }
+  }
 }

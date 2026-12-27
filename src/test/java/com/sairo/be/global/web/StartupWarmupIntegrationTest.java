@@ -45,10 +45,10 @@ class StartupWarmupIntegrationTest {
     assertThat(result.rounds()).isEqualTo(2);
     assertThat(result.serverError()).isZero();
     assertThat(result.failed()).isZero();
-    assertThat(result.lastStatuses())
-        .as("경로별 마지막 상태 %s", StartupWarmupRunner.CALLS)
-        .containsExactlyElementsOf(
-            List.of(200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 400, 404));
+    assertThat(StartupWarmupRunner.CALLS)
+        .extracting(StartupWarmupRunner.Call::path)
+        .contains("/api/home?todayVisitLimit=20", "/api/home");
+    assertWarmupStatuses(result);
     assertThat(result.healthWhileWarming()).as("예열 중 집계 health는 준비 전이라 트래픽을 받지 않는다").isEqualTo(503);
     assertThat(result.readinessWhileWarming()).isEqualTo(503);
     assertThat(
@@ -83,8 +83,16 @@ class StartupWarmupIntegrationTest {
     runner.run(new org.springframework.boot.DefaultApplicationArguments());
 
     assertThat(runner.lastResult().serverError()).isZero();
-    assertThat(runner.lastResult().lastStatuses().subList(13, 15)).containsExactly(400, 404);
+    assertWarmupStatuses(runner.lastResult());
     assertThat(tables.stream().map(this::countAll).toList()).isEqualTo(before);
+  }
+
+  private static void assertWarmupStatuses(StartupWarmupRunner.Result result) {
+    assertThat(result.lastStatuses())
+        .as("경로별 마지막 상태 %s", StartupWarmupRunner.CALLS)
+        .containsExactlyElementsOf(
+            List.of(
+                200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 400, 404));
   }
 
   private Long countAll(String table) {
