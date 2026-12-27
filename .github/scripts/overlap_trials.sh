@@ -343,6 +343,30 @@ for variant in "${ORDER[@]}"; do
   result="$PUBLISH/${index}-${variant}"
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
+  if [[ "$variant" == "p" ]]; then
+    # Only this disposable clone gets the candidate property name indexes.
+    [[ "$dir" == "$HEAD_DIR" && "$PGHOST" == 127.0.0.1 ]] || exit 1
+    psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d "sairo_trial_${index}" \
+      -f "$HEAD_DIR/tools/perf/build-property-name.sql" > "$result/property-name-index.txt" || exit 1
+    # The default contract total only needs office_id. Measure a compact
+    # deduplicated partial index on this verified synthetic clone.
+    psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" > "$result/contract-count-index.txt" <<'SQL' || exit 1
+DO $$
+BEGIN
+  IF current_database() !~ '^sairo_trial_[0-9]+$'
+      OR NOT EXISTS (SELECT 1 FROM public.perf_seed_office)
+      OR EXISTS (SELECT 1 FROM public.office o
+                 WHERE o.real_estate_license_number IS NULL OR o.real_estate_license_number NOT LIKE 'PERF-%'
+                    OR NOT EXISTS (SELECT 1 FROM public.perf_seed_office f WHERE f.office_id = o.id)) THEN
+    RAISE EXCEPTION 'Expected a disposable performance trial';
+  END IF;
+END $$;
+CREATE INDEX CONCURRENTLY perf_contract_active_office_count
+  ON public.contract (office_id) WHERE duplicate_excluded_at IS NULL;
+SELECT pg_get_indexdef(indexrelid), indisvalid, indisready, pg_relation_size(indexrelid)
+FROM pg_index WHERE indexrelid = 'public.perf_contract_active_office_count'::regclass;
+SQL
+  fi
   export PERF_RESULT_DIR="$result"
   export PERF_CUSTOMER_SLICE=false
   export PERF_CUSTOMER_POST_READ=false
