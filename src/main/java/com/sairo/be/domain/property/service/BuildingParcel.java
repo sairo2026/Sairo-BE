@@ -1,5 +1,7 @@
 package com.sairo.be.domain.property.service;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -9,16 +11,34 @@ public record BuildingParcel(
 
   private static final Pattern BUILDING_KEY = Pattern.compile("[0-9]{25}");
   private static final String ORDINARY_LOT = "1";
-  private static final Pattern TRAILING_LOT =
-      Pattern.compile("(?:^|\\s)([0-9]{1,4})(?:-([0-9]{1,4}))?(?:\\s*번지)?\\s*$");
+  private static final Pattern LOT = Pattern.compile("([0-9]{1,4})(?:-([0-9]{1,4}))?");
+  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+  private static final String LOT_SUFFIX = "번지";
+  private static final String MOUNTAIN = "산";
 
   public static Optional<int[]> trailingLot(String address) {
     if (address == null) {
       return Optional.empty();
     }
-    Matcher matcher = TRAILING_LOT.matcher(address.strip());
-    if (!matcher.find()) {
+    List<String> tokens = new ArrayList<>(List.of(WHITESPACE.split(address.strip())));
+    if (tokens.size() > 1 && LOT_SUFFIX.equals(tokens.get(tokens.size() - 1))) {
+      tokens.remove(tokens.size() - 1);
+    }
+    String last = tokens.get(tokens.size() - 1);
+    if (last.endsWith(LOT_SUFFIX)) {
+      last = last.substring(0, last.length() - LOT_SUFFIX.length());
+    }
+    Matcher matcher = LOT.matcher(last);
+    if (!matcher.matches()) {
       return Optional.empty();
+    }
+    for (int i = 0; i < tokens.size() - 1; i++) {
+      String token = tokens.get(i);
+      boolean mountain = token.equals(MOUNTAIN) || token.matches(MOUNTAIN + "[0-9].*");
+      boolean previousNumber = i == tokens.size() - 2 && token.matches("[0-9]+(-[0-9]+)?");
+      if (mountain || previousNumber) {
+        return Optional.empty();
+      }
     }
     return Optional.of(
         new int[] {

@@ -288,4 +288,34 @@ class BuildingParcelAndAreaRulesTest {
     assertThat(BuildingAreaRules.hasInconsistentUnitIdentity(partialFloor)).isTrue();
     assertThat(BuildingAreaRules.hasInconsistentUnitIdentity(complete)).isFalse();
   }
+
+  @Test
+  void 지번_끝_번지는_지원하는_표기만_읽고_산_표기나_앞에_숫자_토큰이_더_붙으면_읽지_않는다() {
+    for (String address :
+        List.of(
+            "경기도 가상군 가상면 12",
+            "경기도 가상군 가상면 12번지",
+            "경기도 가상군 가상면 12 번지",
+            "경기도 가상군 가상산동 12-3",
+            "  경기도 가상군 가상면 12-3번지  ",
+            "경기도 가산면 12")) {
+      assertThat(BuildingParcel.trailingLot(address)).as(address).isPresent();
+    }
+    assertThat(BuildingParcel.trailingLot("경기도 가상군 가상면 12-3번지").get()).containsExactly(12, 3);
+    assertThat(BuildingParcel.trailingLot("경기도 가상군 가상면 12").get()).containsExactly(12, 0);
+    for (String address :
+        List.of(
+            "경기도 가상군 가상면 산 12번지",
+            "경기도 가상군 가상면 산12번지",
+            "경기도 가상군 가상면 산12",
+            "경기도 가상군 산 가상면 12",
+            "경기도 가상군 가상면 3 12번지",
+            "경기도 가상군 가상면 3-1 12",
+            "경기도 가상군 가상면 12번지 가상빌딩",
+            "경기도 가상군 가상면 가상리",
+            "")) {
+      assertThat(BuildingParcel.trailingLot(address)).as(address).isEmpty();
+    }
+    assertThat(BuildingParcel.trailingLot(null)).isEmpty();
+  }
 }

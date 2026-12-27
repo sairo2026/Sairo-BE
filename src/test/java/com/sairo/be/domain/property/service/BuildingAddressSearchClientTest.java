@@ -282,4 +282,22 @@ class BuildingAddressSearchClientTest {
           .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
     }
   }
+
+  @Test
+  void 지번_주소에_산_표기가_있으면_일반_필지_식별값과_같은_번지여도_조회불가다() {
+    var client = client();
+    for (String jibun :
+        java.util.List.of("경기도 가상군 가상면 산 71-1", "경기도 가상군 가상면 산71-1", "경기도 가상군 산 가상면 71-1")) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("/addrLinkApi.do")))
+          .andRespond(
+              withSuccess(
+                  response("0", "1", "[" + juso(KEY_B, "4183031021", jibun, "가상빌딩") + "]"),
+                  MediaType.APPLICATION_JSON));
+      assertThat(client.search("가상로", () -> true).outcome())
+          .as(jibun)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
 }
