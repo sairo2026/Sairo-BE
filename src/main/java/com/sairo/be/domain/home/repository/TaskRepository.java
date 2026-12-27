@@ -1,6 +1,7 @@
 package com.sairo.be.domain.home.repository;
 
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
+import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Time;
@@ -8,6 +9,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -54,6 +56,13 @@ public class TaskRepository {
       String status,
       Instant completedAt) {}
 
+  public record TaskAttribution(
+      boolean shared,
+      String action,
+      Long actorMembershipId,
+      Long originMembershipId,
+      Instant createdAt) {}
+
   public record ListFilter(
       Long officeId,
       Long assigneeMembershipId,
@@ -62,7 +71,33 @@ public class TaskRepository {
       Long assistantMembershipId,
       Set<String> sourceTypes,
       Long relatedCustomerId,
-      Long relatedPropertyId) {
+      Long relatedPropertyId,
+      String keyword,
+      String view,
+      Long participantMembershipId) {
+
+    public ListFilter(
+        Long officeId,
+        Long assigneeMembershipId,
+        Set<String> statuses,
+        boolean excludeContract,
+        Long assistantMembershipId,
+        Set<String> sourceTypes,
+        Long relatedCustomerId,
+        Long relatedPropertyId) {
+      this(
+          officeId,
+          assigneeMembershipId,
+          statuses,
+          excludeContract,
+          assistantMembershipId,
+          sourceTypes,
+          relatedCustomerId,
+          relatedPropertyId,
+          null,
+          null,
+          null);
+    }
 
     public ListFilter(
         Long officeId,
@@ -76,6 +111,9 @@ public class TaskRepository {
           statuses,
           excludeContract,
           assistantMembershipId,
+          null,
+          null,
+          null,
           null,
           null,
           null);
@@ -222,6 +260,41 @@ public class TaskRepository {
         .list();
   }
 
+  public Map<Long, TaskAttribution> attributions(Long officeId, Collection<Long> taskIds) {
+    Map<Long, TaskAttribution> found = new HashMap<>();
+    if (taskIds.isEmpty()) {
+      return found;
+    }
+    jdbcClient
+        .sql(
+            "SELECT t.id, EXISTS (SELECT 1 FROM work_share s WHERE s.office_id = t.office_id AND"
+                + " s.target_type = 'TASK' AND s.target_id = t.id) AS shared, e.action,"
+                + " e.actor_membership_id, e.origin_membership_id, e.created_at FROM task t LEFT"
+                + " JOIN LATERAL (SELECT x.action, x.actor_membership_id, x.origin_membership_id,"
+                + " x.created_at, x.to_membership_id FROM work_assignment_event x WHERE x.office_id"
+                + " = t.office_id AND x.target_type = 'TASK' AND x.target_id = t.id AND x.action IN"
+                + " "
+                + WorkAssignmentEvents.ASSIGNMENT_ACTIONS
+                + " ORDER BY x.id DESC LIMIT 1) e ON e.to_membership_id = t.assignee_membership_id"
+                + " WHERE t.office_id = :office AND t.id IN (:ids)")
+        .param("office", officeId)
+        .param("ids", taskIds)
+        .query(
+            (rs, rowNum) -> {
+              found.put(
+                  rs.getLong("id"),
+                  new TaskAttribution(
+                      rs.getBoolean("shared"),
+                      rs.getString("action"),
+                      rs.getObject("actor_membership_id", Long.class),
+                      rs.getObject("origin_membership_id", Long.class),
+                      instant(rs, "created_at")));
+              return null;
+            })
+        .list();
+    return found;
+  }
+
   /** 승인된 소속인지 확인한다. 업무 담당자는 같은 사무소의 승인된 구성원이어야 한다. */
   public boolean isApprovedMember(Long officeId, Long membershipId) {
     return jdbcClient
@@ -230,6 +303,18 @@ public class TaskRepository {
                 + " :office AND status = 'APPROVED')")
         .param("id", membershipId)
         .param("office", officeId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean isApprovedMemberWithRole(Long officeId, Long membershipId, String role) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM office_membership WHERE id = :id AND office_id ="
+                + " :office AND status = 'APPROVED' AND role = :role)")
+        .param("id", membershipId)
+        .param("office", officeId)
+        .param("role", role)
         .query(Boolean.class)
         .single();
   }
@@ -295,7 +380,40 @@ public class TaskRepository {
     if (filter.relatedPropertyId() != null) {
       where.append(" AND t.related_property_id = :relatedProperty");
     }
+    if (filter.keyword() != null) {
+      where.append(
+          " AND (lower(t.title) LIKE :keyword ESCAPE '\\' OR lower(coalesce(t.memo, '')) LIKE"
+              + " :keyword ESCAPE '\\')");
+    }
+    where.append(viewCondition(filter));
     return where.toString();
+  }
+
+  private static final String ANY_SHARE =
+      "EXISTS (SELECT 1 FROM work_share s WHERE s.office_id = t.office_id AND s.target_type ="
+          + " 'TASK' AND s.target_id = t.id)";
+  private static final String ASSIGNED_BY_OTHER =
+      "(SELECT (x.to_membership_id = t.assignee_membership_id AND x.actor_membership_id <>"
+          + " t.assignee_membership_id) FROM work_assignment_event x WHERE x.office_id ="
+          + " t.office_id AND x.target_type = 'TASK' AND x.target_id = t.id AND x.action IN "
+          + WorkAssignmentEvents.ASSIGNMENT_ACTIONS
+          + " ORDER BY x.id DESC LIMIT 1) IS TRUE";
+
+  private static String viewCondition(ListFilter filter) {
+    if (filter.view() == null) {
+      return "";
+    }
+    return switch (filter.view()) {
+      case "SHARED" ->
+          filter.participantMembershipId() == null
+              ? " AND " + ANY_SHARE
+              : " AND EXISTS (SELECT 1 FROM work_share s WHERE s.office_id = t.office_id AND"
+                  + " s.target_type = 'TASK' AND s.target_id = t.id AND s.membership_id ="
+                  + " :participant)";
+      case "ASSIGNED" -> " AND NOT " + ANY_SHARE + " AND " + ASSIGNED_BY_OTHER;
+      case "PERSONAL" -> " AND NOT " + ANY_SHARE + " AND NOT (" + ASSIGNED_BY_OTHER + ")";
+      default -> "";
+    };
   }
 
   private static Map<String, Object> filterParams(ListFilter filter) {
@@ -315,6 +433,21 @@ public class TaskRepository {
     }
     if (filter.relatedPropertyId() != null) {
       params.put("relatedProperty", filter.relatedPropertyId());
+    }
+    if (filter.keyword() != null) {
+      params.put(
+          "keyword",
+          "%"
+              + filter
+                  .keyword()
+                  .toLowerCase()
+                  .replace("\\", "\\\\")
+                  .replace("%", "\\%")
+                  .replace("_", "\\_")
+              + "%");
+    }
+    if ("SHARED".equals(filter.view()) && filter.participantMembershipId() != null) {
+      params.put("participant", filter.participantMembershipId());
     }
     return params;
   }

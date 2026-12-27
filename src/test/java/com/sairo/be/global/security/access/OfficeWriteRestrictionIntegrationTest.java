@@ -38,6 +38,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
   private static final Set<String> EXEMPT_CONTROLLERS =
       Set.of(
           "AccountSettingsController",
+          "AppSessionController",
           "ApplyGrantController",
           "ApproverAccountController",
           "ApproverPortalApprovalController",
@@ -78,6 +79,10 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
 
   private static final Set<String> MEMBERSHIP_QUERY_POSTS =
       Set.of(
+          "POST /api/addresses/buildings/register",
+          "POST /api/addresses/buildings/search",
+          "POST /api/addresses/buildings/unit-area",
+          "POST /api/addresses/buildings/units",
           "POST /api/addresses/search",
           "POST /api/properties/duplicate-check",
           "POST /api/properties/search",
@@ -95,12 +100,15 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
   private static final Set<String> MEMBERSHIP_WRITE_EXEMPTIONS =
       Set.of(
           "DELETE /api/customers/count-jobs/{jobId}",
+          "DELETE /api/devices/{deviceId}",
           "DELETE /api/properties/count-jobs/{jobId}",
           "DELETE /api/memberships/{membershipId}",
           "DELETE /api/subscriptions/billing-key",
           "PATCH /api/memberships/{membershipId}/role",
           "PATCH /api/offices/current",
           "PATCH /api/offices/current/employment-roster/{rosterId}",
+          "POST /api/devices",
+          "POST /api/devices/unregister",
           "POST /api/exports",
           "POST /api/import-support-requests",
           "POST /api/import-support-requests/{requestId}/accept-quote",
@@ -212,6 +220,13 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           ErrorCode.OFFICE_WRITE_RESTRICTED);
       assertError(
           mockMvc.perform(jsonPostAs("/api/customers", "{}", cookie)),
+          ErrorCode.OFFICE_WRITE_RESTRICTED);
+      assertError(
+          mockMvc.perform(jsonPostAs("/api/work/reassign", "{}", cookie)),
+          ErrorCode.OFFICE_WRITE_RESTRICTED);
+      assertError(
+          mockMvc.perform(
+              jsonPostAs("/api/offices/current/memberships/1/work-handover", "{}", cookie)),
           ErrorCode.OFFICE_WRITE_RESTRICTED);
       mockMvc.perform(authedGet("/api/tasks", cookie)).andExpect(status().isOk());
       mockMvc
@@ -382,6 +397,10 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
         .isTrue();
     assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("GET", "/api/tasks")).isFalse();
     assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/addresses/search"))
+        .isFalse();
+    assertThat(
+            OfficeWriteRestrictionInterceptor.isRestrictedPath(
+                "POST", "/api/addresses/buildings/unit-area"))
         .isFalse();
     assertThat(
             OfficeWriteRestrictionInterceptor.isRestrictedPath(

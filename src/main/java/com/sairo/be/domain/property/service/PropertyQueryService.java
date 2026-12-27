@@ -199,9 +199,11 @@ public class PropertyQueryService {
   private static final Map<String, String> SORT_COLUMNS =
       Map.of("updatedAt", "p.updated_at", "name", "p.name", "createdAt", "p.created_at");
 
+  private static final String SEARCH_RULE_VERSION = "detail1";
+
   public static String countJobCondition(PropertyListRequest request) {
     var filter = toFilter(request).withoutSort();
-    return CountJobKeys.part(filter.keyword()) + "#" + filter;
+    return SEARCH_RULE_VERSION + "#" + CountJobKeys.part(filter.keyword()) + "#" + filter;
   }
 
   public static PropertyReadRepository.ListFilter toFilter(PropertyListRequest request) {

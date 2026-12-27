@@ -53,6 +53,41 @@ jobs:
       - name: Run tests and package application
         run: bash deploy/scripts/run-ci-gradle.sh test bootJar --no-daemon -PtestMaxHeapSize=2g
 
+      - name: Pin the reviewed rollback source for split deployment
+        id: rollback
+        run: |
+          set -euo pipefail
+          if [[ -f deploy/db-runtime/staged-rollout ]]; then
+            sha="$(tr -d '[:space:]' < deploy/db-runtime/compat-runtime-sha)"
+            # Review a new pin together with any new runtime baseline before publishing it.
+            [[ "$sha" == "53e18d695d07c3e721554b1d8e7b881578fb2237" ]]
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout reviewed rollback source
+        if: steps.rollback.outputs.sha != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.rollback.outputs.sha }}
+          path: runtime-app
+          persist-credentials: false
+
+      - name: Verify and build rollback image before assuming the deployment role
+        if: steps.rollback.outputs.sha != ''
+        env:
+          ROLLBACK_SHA: ${{ steps.rollback.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(git -C runtime-app rev-parse HEAD)" == "$ROLLBACK_SHA" ]]
+          bash deploy/scripts/verify-runtime-sources.sh
+          cd runtime-app
+          bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
+          mkdir -p build/image-context/app/build/libs
+          cp build/libs/*.jar build/image-context/app/build/libs/
+          docker build --pull --build-context build=./build/image-context \
+            --label "org.opencontainers.image.revision=$ROLLBACK_SHA" \
+            -t "sairo-be:$ROLLBACK_SHA" .
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
         with:
@@ -65,6 +100,33 @@ jobs:
       - name: Login to Amazon ECR
         id: ecr-login
         uses: aws-actions/amazon-ecr-login@d539f0932e70871a027e9d5a9d8fc38589180a64 # v2.1.6
+
+      - name: Publish the pinned rollback image without replacing an existing tag
+        if: steps.rollback.outputs.sha != ''
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          ROLLBACK_SHA: ${{ steps.rollback.outputs.sha }}
+        run: |
+          set -euo pipefail
+          image="$ECR_REGISTRY/$ECR_REPOSITORY:$ROLLBACK_SHA"
+          lookup() {
+            aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" \
+              --image-ids "imageTag=$ROLLBACK_SHA"
+          }
+          result="$(lookup)"
+          if jq -e '.images | length == 0' <<< "$result" >/dev/null; then
+            jq -e '.failures[0].failureCode == "ImageNotFound"' <<< "$result" >/dev/null
+            docker tag "sairo-be:$ROLLBACK_SHA" "$image"
+            docker push "$image"
+            result="$(lookup)"
+          fi
+          digest="$(jq -er '.images[0].imageId.imageDigest' <<< "$result")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          # ECR is immutable. Compare the manifest with the reviewed local build without pulling layers.
+          config="$(jq -er '.images[0].imageManifest | fromjson | .config.digest' <<< "$result")"
+          [[ "$config" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$config" == "$(docker image inspect -f '{{.Id}}' "sairo-be:$ROLLBACK_SHA")" ]]
+          echo "Rollback image $ROLLBACK_SHA digest $digest" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build and push image
         env:

@@ -5,9 +5,12 @@ import com.sairo.be.domain.office.entity.OfficeMembershipStatus;
 import com.sairo.be.domain.office.entity.OfficeRequestSource;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.RoleGroup;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.StatusFilter;
@@ -27,6 +30,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class OfficeMemberListService {
 
+  private static final String DISPLAY_NAME_MATCH =
+      "lower(CASE WHEN u.account_status = 'WITHDRAWN' THEN :withdrawnPrefix ||"
+          + " coalesce(' ' || m.withdrawn_alias_no, '') ELSE u.name END) LIKE :keyword ESCAPE '\\'";
+
   private final JdbcClient jdbcClient;
 
   public OfficeMemberListService(JdbcClient jdbcClient) {
@@ -36,6 +43,12 @@ public class OfficeMemberListService {
   @Transactional(readOnly = true)
   public PageResponse<OfficeMembershipListItemResponse> list(
       StaffPrincipal principal, String statusParam, PageQuery pageQuery) {
+    return list(principal, statusParam, null, pageQuery);
+  }
+
+  @Transactional(readOnly = true)
+  public PageResponse<OfficeMembershipListItemResponse> list(
+      StaffPrincipal principal, String statusParam, String keywordParam, PageQuery pageQuery) {
     boolean owner = principal.role() == StaffRole.OWNER;
     Set<OfficeMembershipStatus> statuses =
         StatusFilter.parse(
@@ -45,29 +58,37 @@ public class OfficeMemberListService {
             || statuses.contains(OfficeMembershipStatus.SUSPENDED))) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
+    String keyword = keyword(keywordParam);
     String inList = String.join(",", statuses.stream().map(s -> "'" + s.name() + "'").toList());
+    String keywordFilter = keyword == null ? "" : " AND " + DISPLAY_NAME_MATCH;
     long total =
-        jdbcClient
-            .sql(
-                "SELECT count(*) FROM office_membership WHERE office_id = :office AND status IN ("
-                    + inList
-                    + ")")
+        bind(
+                jdbcClient.sql(
+                    "SELECT count(*) FROM office_membership m JOIN app_user u ON u.id = m.user_id"
+                        + " WHERE m.office_id = :office AND m.status IN ("
+                        + inList
+                        + ")"
+                        + keywordFilter),
+                keyword)
             .param("office", principal.officeId())
             .query(Long.class)
             .single();
     List<OfficeMembershipListItemResponse> items =
-        jdbcClient
-            .sql(
-                "SELECT m.id, m.user_id, m.role, m.status, m.approved_at, m.request_source,"
-                    + " m.invitation_accepted_at, m.invitation_expires_at, m.created_at,"
-                    + " m.updated_at, m.version, m.qualification_number,"
-                    + " m.employment_report_confirmed, m.training_confirmed,"
-                    + " m.withdrawn_alias_no, m.legal_identity, m.legal_identity_confirmed_at,"
-                    + " u.name, u.account_status FROM office_membership m"
-                    + " JOIN app_user u ON u.id = m.user_id WHERE m.office_id = :office AND"
-                    + " m.status IN ("
-                    + inList
-                    + ") ORDER BY m.id LIMIT :limit OFFSET :offset")
+        bind(
+                jdbcClient.sql(
+                    "SELECT m.id, m.user_id, m.role, m.status, m.approved_at, m.request_source,"
+                        + " m.invitation_accepted_at, m.invitation_expires_at, m.created_at,"
+                        + " m.updated_at, m.version, m.qualification_number,"
+                        + " m.employment_report_confirmed, m.training_confirmed,"
+                        + " m.withdrawn_alias_no, m.legal_identity, m.legal_identity_confirmed_at,"
+                        + " u.name, u.account_status FROM office_membership m"
+                        + " JOIN app_user u ON u.id = m.user_id WHERE m.office_id = :office AND"
+                        + " m.status IN ("
+                        + inList
+                        + ")"
+                        + keywordFilter
+                        + " ORDER BY m.id LIMIT :limit OFFSET :offset"),
+                keyword)
             .param("office", principal.officeId())
             .param("limit", pageQuery.size())
             .param("offset", (long) pageQuery.page() * pageQuery.size())
@@ -145,5 +166,31 @@ public class OfficeMemberListService {
                 })
             .list();
     return PageResponse.of(items, pageQuery.page(), pageQuery.size(), total);
+  }
+
+  private static String keyword(String raw) {
+    if (raw == null) {
+      return null;
+    }
+    String stripped = raw.strip();
+    if (stripped.isEmpty()) {
+      return null;
+    }
+    if (InputRules.length(stripped) > InputRules.NAME_MAX) {
+      throw BusinessException.withFieldErrors(
+          ErrorCode.INVALID_REQUEST,
+          List.of(new FieldErrorItem("q", FieldErrorCode.TOO_LONG, "검색어가 너무 깁니다.")));
+    }
+    return stripped.toLowerCase();
+  }
+
+  private static JdbcClient.StatementSpec bind(JdbcClient.StatementSpec spec, String keyword) {
+    if (keyword == null) {
+      return spec;
+    }
+    return spec.param("withdrawnPrefix", WithdrawnMemberDisplay.PREFIX)
+        .param(
+            "keyword",
+            "%" + keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%");
   }
 }

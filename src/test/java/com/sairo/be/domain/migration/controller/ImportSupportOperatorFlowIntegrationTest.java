@@ -3,6 +3,7 @@ package com.sairo.be.domain.migration.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.sairo.be.domain.migration.service.ImportQuotaService;
 import com.sairo.be.domain.migration.service.ImportSupportOperatorService.Transition;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.BusinessException;
@@ -35,7 +36,7 @@ class ImportSupportOperatorFlowIntegrationTest extends SupportIntegrationTestBas
     long requestId = toReview(cookie, batchId, operator);
 
     approve(cookie, requestId);
-    useUpMonthlyQuota(owner, 5);
+    useUpMonthlyQuota(owner, ImportQuotaService.MONTHLY_LIMIT);
     operatorService.execute(requestId, operator);
 
     assertThat(batchStatus(batchId)).isEqualTo("COMPLETED");
@@ -137,7 +138,8 @@ class ImportSupportOperatorFlowIntegrationTest extends SupportIntegrationTestBas
 
     JsonNode list =
         AuthFlowSupport.json(mockMvc.perform(authedGet("/api/import-batches", cookie)).andReturn());
-    assertThat(list.get("remainingThisMonth").intValue()).isEqualTo(5);
+    assertThat(list.get("remainingThisMonth").intValue())
+        .isEqualTo(ImportQuotaService.MONTHLY_LIMIT);
     assertError(
         mockMvc.perform(jsonPostAs("/api/import-batches/" + batchId + "/execute", "", cookie)),
         ErrorCode.IMPORT_MANAGED_BY_SUPPORT);

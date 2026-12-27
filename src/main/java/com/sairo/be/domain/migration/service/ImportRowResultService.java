@@ -207,7 +207,7 @@ public class ImportRowResultService {
   }
 
   @Transactional(readOnly = true)
-  public byte[] failedRowsCsv(StaffPrincipal principal, Long batchId) {
+  public byte[] failedRowsCsv(StaffPrincipal principal, Long batchId, boolean retry) {
     ImportBatch batch = guard.find(principal.officeId(), batchId);
     requireReadable(batch);
     ImportLoadedData data =
@@ -215,35 +215,23 @@ public class ImportRowResultService {
     Map<Integer, ParsedRow> byNumber = rowsByNumber(data);
     Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batchId);
     StringBuilder out = new StringBuilder(BOM);
-    List<String> header = new ArrayList<>();
-    List<String> sourceHeaders = data.sheet().headers();
-    header.add("원본 행 번호");
-    for (int index = 0; index < sourceHeaders.size(); index++) {
-      if (!ImportTargetFields.isExportOnlyHeader(index, sourceHeaders)) {
-        header.add(sourceHeaders.get(index));
-      }
+    List<String> header = new ArrayList<>(data.sheet().headers());
+    if (!retry) {
+      header.addFirst("원본 행 번호");
+      header.add("실패 원인");
+      header.add("고치는 방법");
     }
-    header.add("실패 원인");
-    header.add("고치는 방법");
     appendLine(out, header);
     for (ImportRowResult result : rowResultRepository.findFailed(batchId)) {
       ParsedRow row = byNumber.get(result.getSourceRowNumber());
-      Row view =
-          toRow(
-              batch,
-              data,
-              result,
-              row,
-              corrections.getOrDefault(result.getSourceRowNumber(), Map.of()));
       List<String> cells = new ArrayList<>();
-      cells.add(String.valueOf(result.getSourceRowNumber()));
+      if (!retry) {
+        cells.add(String.valueOf(result.getSourceRowNumber()));
+      }
       Map<String, String> rowCorrections =
           corrections.getOrDefault(result.getSourceRowNumber(), Map.of());
       ParsedRow effective = row == null ? null : data.corrected(row, rowCorrections);
       for (int index = 0; index < data.sheet().headers().size(); index++) {
-        if (ImportTargetFields.isExportOnlyHeader(index, sourceHeaders)) {
-          continue;
-        }
         String cell = effective == null ? "" : effective.cell(index);
         String target = data.targetOf(data.sheet().headers().get(index));
         if (effective != null
@@ -254,8 +242,11 @@ public class ImportRowResultService {
         }
         cells.add(effective == null ? "" : exportCell(data, index, cell));
       }
-      cells.add(view.issues().stream().map(Issue::message).collect(Collectors.joining(" / ")));
-      cells.add(view.issues().stream().map(Issue::fix).collect(Collectors.joining(" / ")));
+      if (!retry) {
+        Row view = toRow(batch, data, result, row, rowCorrections);
+        cells.add(view.issues().stream().map(Issue::message).collect(Collectors.joining(" / ")));
+        cells.add(view.issues().stream().map(Issue::fix).collect(Collectors.joining(" / ")));
+      }
       appendLine(out, cells);
     }
     return out.toString().getBytes(StandardCharsets.UTF_8);
@@ -444,13 +435,22 @@ public class ImportRowResultService {
 
   static String csvCell(String value) {
     String text = value == null ? "" : value;
-    if (isFormulaLike(text)
+    // CSV 파서는 수식 앞 작은따옴표가 한두 개일 때 하나를 벗긴 뒤 외곽 공백을 정리한다.
+    // 원래 두 개인 값은 선행 공백으로 보호 접두사와 구별한다. 일반 파일의 해석은 바꾸지 않는다.
+    if (text.startsWith("''") && ExportGenerationService.startsLikeFormula(text.substring(2))) {
+      text = " " + text;
+    } else if (isFormulaLike(text)
         || (text.length() > 1
             && text.charAt(0) == '\''
             && ExportGenerationService.startsLikeFormula(text.substring(1)))) {
       text = "'" + text;
     }
-    if (text.contains(",") || text.contains("\"") || text.contains("\n") || text.contains("\r")) {
+    if (text.contains(",")
+        || text.contains("\"")
+        || text.contains("\n")
+        || text.contains("\r")
+        || text.contains("\t")
+        || text.contains(";")) {
       return "\"" + text.replace("\"", "\"\"") + "\"";
     }
     return text;

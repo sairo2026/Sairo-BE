@@ -40,24 +40,6 @@ public final class ImportTargetFields {
   public static final String EXCLUDE_EMPTY = "EMPTY";
   public static final String EXCLUDE_DUPLICATE = "DUPLICATE";
 
-  public static boolean isExportOnlyHeader(int index, java.util.List<String> sheetHeaders) {
-    if (sheetHeaders == null
-        || sheetHeaders.size() < 3
-        || index < 0
-        || index >= sheetHeaders.size()) {
-      return false;
-    }
-    int size = sheetHeaders.size();
-    return "원본 행 번호".equals(sheetHeaders.get(0).strip())
-        && baseName(sheetHeaders.get(size - 2)).equals("실패 원인")
-        && baseName(sheetHeaders.get(size - 1)).equals("고치는 방법")
-        && (index == 0 || index >= size - 2);
-  }
-
-  private static String baseName(String header) {
-    return header.strip().replaceFirst("\\s*\\(\\d+\\)$", "");
-  }
-
   public static final String EXCLUDE_NOT_NEEDED = "NOT_NEEDED";
   public static final String EXCLUDE_SENSITIVE = "SENSITIVE";
 

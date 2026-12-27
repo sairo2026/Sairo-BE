@@ -312,6 +312,50 @@ class DatabaseRuntimePolicyTest {
                         + "'public.billing_live_office_opening_event', 'id'), 'USAGE')"))
             .isEqualTo("f");
 
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v127.sql")));
+        for (Connection runtime : new Connection[] {member, operator}) {
+          execute(runtime, "SELECT * FROM public.work_assignment_event");
+          execute(runtime, "SELECT * FROM public.work_share");
+          execute(runtime, "DELETE FROM public.work_assignment_event WHERE false");
+          execute(runtime, "DELETE FROM public.work_share WHERE false");
+          denied(runtime, "UPDATE public.work_assignment_event SET action = 'RECALL' WHERE false");
+          denied(runtime, "UPDATE public.work_share SET created_at = now() WHERE false");
+          denied(runtime, "TRUNCATE TABLE public.work_assignment_event");
+          denied(runtime, "TRUNCATE TABLE public.work_share");
+          assertThat(
+                  read(
+                      runtime,
+                      "SELECT has_sequence_privilege(pg_get_serial_sequence("
+                          + "'public.work_assignment_event', 'id'), 'USAGE')"))
+              .isEqualTo("t");
+        }
+
+        execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v128.sql")));
+        execute(member, "SELECT id, user_id, token_hash, token_cipher FROM public.mobile_device");
+        execute(member, "UPDATE public.mobile_device SET app_build = 1 WHERE false");
+        execute(member, "DELETE FROM public.mobile_device WHERE false");
+        denied(member, "TRUNCATE TABLE public.mobile_device");
+        execute(operator, "DELETE FROM public.mobile_device WHERE user_id = -1");
+        denied(operator, "SELECT token_cipher FROM public.mobile_device");
+        denied(operator, "SELECT * FROM public.mobile_device");
+        denied(operator, "UPDATE public.mobile_device SET app_build = 1 WHERE false");
+        denied(
+            operator,
+            "INSERT INTO public.mobile_device (user_id, platform, token_hash, token_cipher,"
+                + " app_build) VALUES (1, 'IOS', repeat('a', 64), 'x', 1)");
+        assertThat(
+                read(
+                    member,
+                    "SELECT has_sequence_privilege(pg_get_serial_sequence("
+                        + "'public.mobile_device', 'id'), 'USAGE')"))
+            .isEqualTo("t");
+        assertThat(
+                read(
+                    operator,
+                    "SELECT has_sequence_privilege(pg_get_serial_sequence("
+                        + "'public.mobile_device', 'id'), 'USAGE')"))
+            .isEqualTo("f");
+
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/rollback-v52.sql")));
         denied(member, "SELECT * FROM public.billing_flat_rate_contract");
         denied(

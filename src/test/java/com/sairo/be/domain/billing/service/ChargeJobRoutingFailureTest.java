@@ -127,7 +127,7 @@ class ChargeJobRoutingFailureTest {
 
   @Test
   void 결제_시스템_설정_문제로_청구하지_못한_갱신은_작업_실패로_남기고_구독을_미납으로_넘기지_않는다() {
-    when(chargeService.charge(100L))
+    when(chargeService.chargeScheduledRenewal(100L))
         .thenThrow(new BusinessException(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE));
 
     BillingJobService.ChargeRunSummary summary = jobService().runRenewals(NOW);
@@ -143,8 +143,24 @@ class ChargeJobRoutingFailureTest {
   }
 
   @Test
+  void 청구_직전에_개방이_닫혀_갱신이_막히면_성공으로_남기지_않고_작업_실패로_남긴다() {
+    when(chargeService.chargeScheduledRenewal(100L))
+        .thenThrow(new BusinessException(ErrorCode.FEATURE_NOT_OPEN));
+
+    BillingJobService.ChargeRunSummary summary = jobService().runRenewals(NOW);
+
+    assertThat(summary).isEqualTo(new BillingJobService.ChargeRunSummary(0, 0, 0, 1));
+    assertThat(jobFailures)
+        .singleElement()
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.FEATURE_NOT_OPEN));
+    verify(subscription, never()).startPastDue(any());
+  }
+
+  @Test
   void 청구_직전에_카드_재등록이_필요해지면_발행한_청구서로_미납_유예와_재등록_안내를_남긴다() {
-    when(chargeService.charge(100L))
+    when(chargeService.chargeScheduledRenewal(100L))
         .thenThrow(new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED));
     when(chargeService.requiresNewPaymentMethod(10L)).thenReturn(false, true);
     BillingInvoice issued = mock(BillingInvoice.class);

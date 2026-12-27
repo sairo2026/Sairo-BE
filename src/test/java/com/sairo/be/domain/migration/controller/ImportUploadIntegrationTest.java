@@ -13,6 +13,7 @@ import static org.hamcrest.Matchers.matchesPattern;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.service.ImportQuotaService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
@@ -107,7 +108,7 @@ class ImportUploadIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.items.length()").value(1))
         .andExpect(jsonPath("$.items[0].batchId").value(batchId))
-        .andExpect(jsonPath("$.remainingThisMonth").value(4));
+        .andExpect(jsonPath("$.remainingThisMonth").value(ImportQuotaService.MONTHLY_LIMIT - 1));
     assertError(
         mockMvc.perform(authedGet("/api/import-batches/" + batchId, cookieOf(another))),
         ErrorCode.RESOURCE_NOT_FOUND);
@@ -178,7 +179,7 @@ class ImportUploadIntegrationTest extends ImportIntegrationTestBase {
   @Test
   void 월_한도를_다_쓴_대표도_파일은_올릴_수_있다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
-    useUpMonthlyQuota(owner, 5);
+    useUpMonthlyQuota(owner, ImportQuotaService.MONTHLY_LIMIT);
 
     mockMvc
         .perform(uploadRequest(cookieOf(owner), "고객.csv", customerCsv("1,홍길동,,,"), "CUSTOMER"))

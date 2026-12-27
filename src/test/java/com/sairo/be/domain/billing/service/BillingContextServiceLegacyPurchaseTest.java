@@ -91,6 +91,36 @@ class BillingContextServiceLegacyPurchaseTest {
   }
 
   @Test
+  void 출시_계약_환불_종료는_구매_경로_설정과_무관하게_구요금으로_돌아가지_않는다() {
+    when(subscription.getCurrentPeriodStart()).thenReturn(clock.instant().minusSeconds(600));
+    when(subscription.getStatus()).thenReturn(SubscriptionStatus.ENDED);
+    when(subscription.getEndedAt()).thenReturn(clock.instant().minusSeconds(120));
+    when(queries.hasLaunchRefundClosure(20L, 10L)).thenReturn(true);
+    when(subscriptions.findByOfficeId(20L)).thenReturn(Optional.of(subscription));
+    for (boolean enabled : List.of(false, true)) {
+      BillingContextService context = service(enabled);
+      assertThat(context.legacyPurchaseAvailable(20L)).isFalse();
+      assertThatThrownBy(() -> context.requirePaidRouteAvailable(subscription))
+          .isInstanceOf(BusinessException.class)
+          .extracting("errorCode")
+          .isEqualTo(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
+  @Test
+  void 이전_환불_기록이_새_정액_계약의_유효한_구매_동의를_막지_않는다() {
+    BillingContextService context = service(false);
+    when(queries.hasLaunchRefundClosure(20L, 10L)).thenReturn(true);
+    when(queries.hasFlatRateContract(20L)).thenReturn(true);
+    when(queries.hasFlatRatePaidConsent(20L)).thenReturn(true);
+    when(queries.flatRateChargeOpen(20L)).thenReturn(true);
+    when(subscription.getStatus()).thenReturn(SubscriptionStatus.ACTIVE);
+    assertThat(context.legacyPurchaseAvailable(subscription)).isFalse();
+    assertThatCode(() -> context.requirePaidRouteAvailable(subscription))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
   void 종료된_기존_구독은_반환_기간이_지나면_구형_구매_조건을_다시_사용할_수_없다() {
     BillingContextService closed = service(false);
     when(subscription.getCurrentPeriodStart()).thenReturn(clock.instant().minusSeconds(600));

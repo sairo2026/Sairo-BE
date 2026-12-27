@@ -25,6 +25,7 @@ import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.IfMatchVersion;
+import com.sairo.be.global.support.PageQuery;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.nio.charset.StandardCharsets;
@@ -97,11 +98,20 @@ public class ImportBatchController {
     return uploadService.upload(principal, file, targetType, idempotencyKey);
   }
 
-  @Operation(summary = "이전 실행 이력과 이번 달 잔여 횟수", description = "최근 100건을 최신순으로 돌려준다.")
+  @Operation(
+      summary = "이전 실행 이력과 이번 달 잔여 횟수",
+      description =
+          "page와 size를 모두 생략하면 최근 100건을 최신순으로 돌려준다. page 또는 size(25, 50, 100)를 보내면 최신순으로 쪽을 나눠 돌려주고"
+              + " page, size, totalElements, hasNext 필드가 더해진다. 하나만 보내면 나머지는 page 0, size 25다.")
   @GetMapping
   @RequiresAccess(AccessPermission.OWNER)
-  public ImportBatchListResponse list(@AuthenticationPrincipal StaffPrincipal principal) {
-    return queryService.list(principal);
+  public ImportBatchListResponse list(
+      @RequestParam(required = false) Integer page,
+      @RequestParam(required = false) Integer size,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return page == null && size == null
+        ? queryService.list(principal)
+        : queryService.list(principal, PageQuery.of(page, size));
   }
 
   @Operation(summary = "이전 실행 단위 상세", description = "진행 상태, 건수, 실패 사유, 취소 결과, 시트 목록을 돌려준다.")
@@ -238,21 +248,25 @@ public class ImportBatchController {
 
   @Operation(
       summary = "실패한 줄 내려받기",
-      description = "원본 열에 실패 원인과 고치는 방법을 붙인 CSV. 고쳐서 새 파일로 올릴 때 쓴다.")
+      description =
+          "기본은 행 번호·실패 원인·고치는 방법이 있는 확인용 CSV."
+              + " retry=true는 보조 열 없이 원본 열만 담은 재업로드용 CSV다. 민감 정보는 동일하게 가린다.")
   @GetMapping("/{batchId}/failed-rows.csv")
   @RequiresAccess(AccessPermission.OWNER)
   public ResponseEntity<byte[]> failedRowsCsv(
-      @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
+      @PathVariable Long batchId,
+      @RequestParam(defaultValue = "false") boolean retry,
+      @AuthenticationPrincipal StaffPrincipal principal) {
     return ResponseEntity.ok()
         .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
         .header(
             HttpHeaders.CONTENT_DISPOSITION,
             ContentDisposition.attachment()
-                .filename("이전_실패한_줄.csv", StandardCharsets.UTF_8)
+                .filename(retry ? "이전_재업로드.csv" : "이전_실패한_줄.csv", StandardCharsets.UTF_8)
                 .build()
                 .toString())
         .header(HttpHeaders.CACHE_CONTROL, "no-store")
-        .body(rowResultService.failedRowsCsv(principal, batchId));
+        .body(rowResultService.failedRowsCsv(principal, batchId, retry));
   }
 
   private static Long optionalVersion(String ifMatch) {

@@ -80,7 +80,7 @@ class ImportFailureDescriberTest {
     assertThat(ImportRowResultService.csvCell("+")).isEqualTo("'+");
     assertThat(ImportRowResultService.csvCell("-١٢٣")).isEqualTo("'-١٢٣");
     assertThat(ImportRowResultService.csvCell("@SUM(A1)")).isEqualTo("'@SUM(A1)");
-    assertThat(ImportRowResultService.csvCell("\t=1")).isEqualTo("'\t=1");
+    assertThat(ImportRowResultService.csvCell("\t=1")).isEqualTo("\"'\t=1\"");
     assertThat(ImportRowResultService.csvCell("\r=1")).isEqualTo("\"'\r=1\"");
   }
 

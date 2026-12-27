@@ -29,6 +29,7 @@ import com.sairo.be.global.security.RoleGroup;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.AfterCommit;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.time.Clock;
@@ -50,6 +51,7 @@ public class MembershipDecisionService {
   private final MemberSessionRefreshService sessionRefreshService;
   private final JdbcClient jdbcClient;
   private final AdvisoryLock advisoryLock;
+  private final OfficeMembershipLock officeLock;
   private final LegalNoticeService legalNoticeService;
   private final MailSender mailSender;
   private final NotificationPublisher notificationPublisher;
@@ -66,6 +68,7 @@ public class MembershipDecisionService {
       MemberSessionRefreshService sessionRefreshService,
       JdbcClient jdbcClient,
       AdvisoryLock advisoryLock,
+      OfficeMembershipLock officeLock,
       LegalNoticeService legalNoticeService,
       MailSender mailSender,
       NotificationPublisher notificationPublisher,
@@ -80,6 +83,7 @@ public class MembershipDecisionService {
     this.sessionRefreshService = sessionRefreshService;
     this.jdbcClient = jdbcClient;
     this.advisoryLock = advisoryLock;
+    this.officeLock = officeLock;
     this.legalNoticeService = legalNoticeService;
     this.mailSender = mailSender;
     this.notificationPublisher = notificationPublisher;
@@ -109,6 +113,7 @@ public class MembershipDecisionService {
       LegalNoticeConfirmationInput legalNoticeConfirmation) {
     MemberLegalIdentity legalIdentity = LegalIdentityRules.parseApprovalStatus(legalStatus);
     boolean declaredAssistant = legalIdentity == MemberLegalIdentity.ASSISTANT;
+    officeLock.lockExclusive(owner.officeId());
     advisoryLock.lockForTransaction("membership-quota:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
@@ -183,6 +188,8 @@ public class MembershipDecisionService {
   @Transactional
   public MembershipInvitationResponse invite(
       StaffPrincipal owner, MembershipInviteRequest request) {
+    officeLock.lockExclusive(owner.officeId());
+    requireApprovedOwner(owner);
     requireWritable(owner);
     OfficeMembershipRole role = MembershipRules.invitedRole(request.role());
     Long targetUserId =
@@ -231,6 +238,16 @@ public class MembershipDecisionService {
     sendInvitationMail(request.email().strip(), owner.officeId());
     publishInvitation(id, owner.officeId(), targetUserId, role);
     return MembershipMapper.toInvitation(repository.find(id).orElseThrow());
+  }
+
+  private void requireApprovedOwner(StaffPrincipal owner) {
+    Row caller = repository.find(owner.membershipId()).orElse(null);
+    if (caller == null
+        || caller.officeId() != owner.officeId()
+        || caller.status() != OfficeMembershipStatus.APPROVED
+        || caller.role() != OfficeMembershipRole.OWNER) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
   }
 
   private void requireWritable(StaffPrincipal owner) {
@@ -299,8 +316,9 @@ public class MembershipDecisionService {
             .query(Integer.class)
             .single();
     Integer alias = aliasNumber == 0 ? null : aliasNumber;
-    long customers = count("customer", membershipId);
-    long properties = count("property", membershipId);
+    long customers = workHandoverService.countOpen(WorkKind.CUSTOMER, row.officeId(), membershipId);
+    long properties =
+        workHandoverService.countOpen(WorkKind.PROPERTY, row.officeId(), membershipId);
     long contracts = contractAssignments.countOpen(row.officeId(), membershipId);
     long tasks = workHandoverService.countOpen(WorkKind.TASK, row.officeId(), membershipId);
     long visits = workHandoverService.countOpen(WorkKind.VISIT, row.officeId(), membershipId);
@@ -327,17 +345,6 @@ public class MembershipDecisionService {
         TimeRules.toDisplayOffset(row.legalIdentityConfirmedAt()),
         LegalIdentityRules.needsConfirmation(
             row.status().name(), row.role().name(), row.legalIdentity()));
-  }
-
-  private long count(String table, long membershipId) {
-    return jdbcClient
-        .sql(
-            "SELECT count(*) FROM "
-                + table
-                + " WHERE managing_membership_id = :id AND deleted_at IS NULL")
-        .param("id", membershipId)
-        .query(Long.class)
-        .single();
   }
 
   private void publishInvitation(

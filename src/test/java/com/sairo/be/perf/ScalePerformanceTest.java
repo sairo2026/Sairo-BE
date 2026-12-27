@@ -7,7 +7,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
+import com.sairo.be.domain.settlement.entity.SettlementMetric;
 import com.sairo.be.domain.settlement.repository.SettlementMetricRepository;
+import com.sairo.be.domain.settlement.service.SettlementCalculator;
 import com.sairo.be.domain.settlement.service.SettlementPeriods;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -105,6 +107,7 @@ class ScalePerformanceTest {
   @Autowired MockMvc mockMvc;
   @Autowired JdbcTemplate jdbc;
   @Autowired SettlementMetricRepository settlementMetrics;
+  @Autowired SettlementCalculator settlementCalculator;
   @Autowired DataSource dataSource;
   @Autowired SessionRepository sessionRepository;
   @Autowired PublicLinkTokenGenerator tokenGenerator;
@@ -588,6 +591,20 @@ class ScalePerformanceTest {
     for (long office : List.of(fixture.largeOffice(), fixture.midOffice())) {
       for (int offset : List.of(0, 1, 6)) {
         var window = SettlementPeriods.window(office, currentMonth.minusMonths(offset), now);
+        var computed = settlementCalculator.compute(window);
+        for (SettlementMetric metric :
+            List.of(
+                SettlementMetric.propertyCountTotal,
+                SettlementMetric.customerCountTotal,
+                SettlementMetric.propertyCountNew,
+                SettlementMetric.customerCountNew,
+                SettlementMetric.propertyCountNewMigrated,
+                SettlementMetric.customerCountNewMigrated)) {
+          org.junit.jupiter.api.Assertions.assertEquals(
+              settlementMetrics.aggregate(metric, window),
+              computed.get(metric).longValue(),
+              metric.name());
+        }
         settlementMetrics
             .aggregateContracts(window)
             .forEach(

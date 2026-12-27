@@ -70,6 +70,7 @@ public class ImportExecutionService {
     guard.requireFileAvailable(batch);
     guard.requireVersionIfPresent(batch, expectedVersion);
     quotaService.requireAvailable(principal.officeId());
+    quotaService.requireExecutionSlot(principal.officeId());
     fileReader.requireNoSensitiveMapping(fileReader.latestMapping(batch));
     batch.startExecution();
     ImportBatch saved = batchRepository.saveAndFlush(batch);
@@ -84,6 +85,7 @@ public class ImportExecutionService {
   public ImportExecuteResponse retryFailed(
       StaffPrincipal principal, Long batchId, Long expectedVersion) {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
+    advisoryLock.lockForTransaction("import-quota:" + principal.officeId());
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
     guard.requireNotManagedBySupport(batchId);
     if (batch.getStatus() != ImportBatchStatus.COMPLETED
@@ -99,6 +101,7 @@ public class ImportExecutionService {
     if (total - finished <= 0) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    quotaService.requireExecutionSlot(principal.officeId());
     batch.startExecution();
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     Instant generation = batchRepository.findUpdatedAtById(batchId);

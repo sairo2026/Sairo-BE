@@ -218,19 +218,34 @@ public class CustomerQueryService {
 
   public DuplicateCustomerCheckResponse duplicateCandidates(
       StaffPrincipal principal, String name, String phone, Long excludeCustomerId) {
+    return duplicateCandidates(principal, name, phone, excludeCustomerId, null);
+  }
+
+  public DuplicateCustomerCheckResponse duplicateCandidates(
+      StaffPrincipal principal,
+      String name,
+      String phone,
+      Long excludeCustomerId,
+      PageQuery pageQuery) {
     String normalizedName = InputRules.requireText("name", name, 1, InputRules.NAME_MAX);
     String normalizedPhone = InputRules.requireText("phone", phone, 1, 30);
-    List<CustomerReadRepository.DuplicateRow> rows =
+    List<CustomerReadRepository.DuplicateRow> matched =
         readRepository
             .findDuplicates(principal.officeId(), normalizedName, normalizedPhone)
             .stream()
             .filter(row -> excludeCustomerId == null || row.customerId() != excludeCustomerId)
             .toList();
+    List<CustomerReadRepository.DuplicateRow> rows = matched;
+    if (pageQuery != null) {
+      long from = Math.min((long) pageQuery.page() * pageQuery.size(), matched.size());
+      long to = Math.min(from + pageQuery.size(), matched.size());
+      rows = matched.subList((int) from, (int) to);
+    }
     Map<Long, CustomerReadRepository.RoleFlags> roles =
         readRepository.findRoles(
             principal.officeId(),
             rows.stream().map(CustomerReadRepository.DuplicateRow::customerId).toList());
-    return new DuplicateCustomerCheckResponse(
+    List<DuplicateCustomerCheckResponse.Item> items =
         rows.stream()
             .map(
                 row ->
@@ -242,7 +257,17 @@ public class CustomerQueryService {
                         CustomerDetailAssembler.rolesOf(roles.get(row.customerId())),
                         TimeRules.toDisplayOffset(row.deletedAt()),
                         row.managingMembershipId()))
-            .toList());
+            .toList();
+    if (pageQuery == null) {
+      return new DuplicateCustomerCheckResponse(items);
+    }
+    long offset = (long) pageQuery.page() * pageQuery.size();
+    return new DuplicateCustomerCheckResponse(
+        items,
+        pageQuery.page(),
+        pageQuery.size(),
+        (long) matched.size(),
+        offset + items.size() < matched.size());
   }
 
   public CustomerAssistantViewResponse assistantView(StaffPrincipal principal, Long customerId) {

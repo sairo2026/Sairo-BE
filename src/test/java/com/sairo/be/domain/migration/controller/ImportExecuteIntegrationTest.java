@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.service.ImportQuotaService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
@@ -303,11 +304,11 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 월_5회를_다_쓰면_429_IMPORT_QUOTA_EXCEEDED이고_반영된_묶음만_센다() throws Exception {
+  void 월_한도를_다_쓰면_429_IMPORT_QUOTA_EXCEEDED이고_반영된_묶음만_센다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
-    useUpMonthlyQuota(owner, 4);
+    useUpMonthlyQuota(owner, 19);
 
     executeBatch(cookie, batchId);
     long another = readyCustomerBatch(cookie, "C-9,김철수,,,");
@@ -320,10 +321,118 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 월_한도는_20회로_고정되어_있다() {
+    assertThat(ImportQuotaService.MONTHLY_LIMIT).isEqualTo(20);
+    assertThat(ImportQuotaService.MAX_EXECUTING_PER_OFFICE).isEqualTo(2);
+  }
+
+  @Test
+  void 한_사무소에서_진행_중인_실행이_2개이면_세_번째_실행은_429_RATE_LIMITED이다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    forceStatus(insertExecutedBatch(owner, "busy-1"), "EXECUTING");
+    forceStatus(insertExecutedBatch(owner, "busy-2"), "EXECUTING");
+    long waiting = readyCustomerBatch(cookie, "C-1,홍길동,,,");
+
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/import-batches/" + waiting + "/execute", "", cookie)),
+        ErrorCode.RATE_LIMITED);
+    assertThat(batchStatus(waiting)).isEqualTo("MAPPING");
+    assertThat(count("customer")).isEqualTo(0);
+  }
+
+  @Test
+  void 진행_중인_실행이_1개이면_두_번째_실행은_허용된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    forceStatus(insertExecutedBatch(owner, "busy-1"), "EXECUTING");
+    long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
+
+    executeBatch(cookie, batchId);
+
+    assertThat(count("customer")).isEqualTo(1);
+  }
+
+  @Test
+  void 진행_중인_실행이_2개이면_실패분_재처리도_429_RATE_LIMITED이다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    forceStatus(insertExecutedBatch(owner, "busy-1"), "EXECUTING");
+    forceStatus(insertExecutedBatch(owner, "busy-2"), "EXECUTING");
+    long finished = insertExecutedBatch(owner, "done-1");
+
+    assertError(
+        mockMvc.perform(
+            jsonPostAs("/api/import-batches/" + finished + "/retry-failed", "", cookie)),
+        ErrorCode.RATE_LIMITED);
+    assertThat(batchStatus(finished)).isEqualTo("COMPLETED");
+  }
+
+  @Test
+  void 취소되거나_거절된_지원_요청의_묶음은_사무소_진행_중_실행_수에_세어진다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long cancelled = insertExecutedBatch(owner, "support-cancelled");
+    long rejected = insertExecutedBatch(owner, "support-rejected");
+    forceStatus(cancelled, "EXECUTING");
+    forceStatus(rejected, "EXECUTING");
+    long cancelledRequest = insertSupportRequest(owner.office().getId(), cancelled, "REQUESTED");
+    long rejectedRequest = insertSupportRequest(owner.office().getId(), rejected, "REQUESTED");
+    jdbcTemplate.update(
+        "UPDATE import_support_request SET status = 'CANCELLED', cancelled_at = now(),"
+            + " cancelled_by_membership_id = ? WHERE id = ?",
+        owner.membership().getId(),
+        cancelledRequest);
+    jdbcTemplate.update(
+        "UPDATE import_support_request SET status = 'REJECTED', rejected_at = now(),"
+            + " reject_reason = '범위 초과', rejected_by_operator_id = ? WHERE id = ?",
+        insertOperator(),
+        rejectedRequest);
+    long waiting = readyCustomerBatch(cookie, "C-1,홍길동,,,");
+
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/import-batches/" + waiting + "/execute", "", cookie)),
+        ErrorCode.RATE_LIMITED);
+    assertThat(batchStatus(waiting)).isEqualTo("MAPPING");
+  }
+
+  @Test
+  void 다른_사무소의_진행_중_실행은_이_사무소의_슬롯을_차지하지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    forceStatus(insertExecutedBatch(other, "other-busy-1"), "EXECUTING");
+    forceStatus(insertExecutedBatch(other, "other-busy-2"), "EXECUTING");
+    forceStatus(insertExecutedBatch(other, "other-busy-3"), "EXECUTING");
+    long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
+
+    executeBatch(cookie, batchId);
+
+    assertThat(count("customer")).isEqualTo(1);
+  }
+
+  @Test
+  void 유료_지원_묶음의_실행은_사무소_진행_중_실행_수에_세지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long supportOne = insertExecutedBatch(owner, "support-1");
+    long supportTwo = insertExecutedBatch(owner, "support-2");
+    forceStatus(supportOne, "EXECUTING");
+    forceStatus(supportTwo, "EXECUTING");
+    insertSupportRequest(owner.office().getId(), supportOne, "REQUESTED");
+    insertSupportRequest(owner.office().getId(), supportTwo, "REQUESTED");
+    long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
+
+    executeBatch(cookie, batchId);
+
+    assertThat(count("customer")).isEqualTo(1);
+  }
+
+  @Test
   void 실제로_반영되지_않은_묶음과_유료_지원_묶음은_한도에_세지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < ImportQuotaService.MONTHLY_LIMIT - 1; i++) {
       long id = insertExecutedBatch(owner, "q" + i);
       jdbcTemplate.update("DELETE FROM import_record_link WHERE batch_id = ?", id);
     }
@@ -340,7 +449,7 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   void 다른_사무소의_실행_횟수는_세지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
-    useUpMonthlyQuota(other, 5);
+    useUpMonthlyQuota(other, ImportQuotaService.MONTHLY_LIMIT);
     Cookie cookie = cookieOf(owner);
     long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
 
@@ -513,5 +622,15 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
             .andExpect(status().isOk())
             .andReturn();
     return AuthFlowSupport.json(result).get("remainingThisMonth").longValue();
+  }
+
+  private long insertOperator() {
+    Long id =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO operator_account (kakao_provider_key, name, status,"
+                + " totp_secret_encrypted) VALUES ('op-key', '운영자', 'ACTIVE', 'dummy')"
+                + " RETURNING id",
+            Long.class);
+    return id == null ? -1 : id;
   }
 }

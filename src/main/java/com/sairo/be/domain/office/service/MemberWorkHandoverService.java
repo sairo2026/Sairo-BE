@@ -4,8 +4,11 @@ import com.sairo.be.global.port.ContractAssignments;
 import com.sairo.be.global.port.MemberWorkHandover;
 import com.sairo.be.global.port.MemberWorkHandover.WorkKind;
 import java.time.Instant;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -44,6 +47,31 @@ public class MemberWorkHandoverService {
       changed += handover.handOver(officeId, fromMembershipId, owner.get(), now);
     }
     return changed;
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public Map<WorkKind, Integer> handOverDesignated(
+      Long officeId,
+      Long fromMembershipId,
+      Long toMembershipId,
+      Long actorMembershipId,
+      Set<WorkKind> kinds,
+      Instant now) {
+    Map<WorkKind, Integer> changed = new EnumMap<>(WorkKind.class);
+    for (MemberWorkHandover handover : handovers) {
+      if (kinds.contains(handover.kind())) {
+        changed.merge(
+            handover.kind(),
+            handover.handOverDesignated(
+                officeId, fromMembershipId, toMembershipId, actorMembershipId, now),
+            Integer::sum);
+      }
+    }
+    return changed;
+  }
+
+  public long countOpenContracts(Long officeId, Long membershipId) {
+    return contractAssignments.countOpen(officeId, membershipId);
   }
 
   public long countOpen(WorkKind kind, Long officeId, Long membershipId) {

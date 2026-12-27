@@ -62,4 +62,12 @@ class CountJobConditionKeyTest {
     assertThat(text).isNotEqualTo(other);
     assertThat(PropertyQueryService.countJobCondition(property("null", 1L))).isEqualTo(text);
   }
+
+  @Test
+  void 매물_조건_키는_검색_규칙_버전을_앞에_붙여_구_규칙_결과를_재사용하지_않는다() {
+    String key = PropertyQueryService.countJobCondition(property("101동 1203호", null));
+    assertThat(key).startsWith("detail1#");
+    assertThat(PropertyQueryService.countJobCondition(property(null, null)))
+        .startsWith("detail1#~#");
+  }
 }

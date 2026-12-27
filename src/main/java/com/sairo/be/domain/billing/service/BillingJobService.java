@@ -234,7 +234,8 @@ public class BillingJobService {
       boolean launchTrial = promotions.preventsAutomaticCharge(subscription.getId());
       if (!launchTrial
           && !(liveChargingGuard.canRunScheduledCharges()
-              && liveChargingGuard.officeAllowedForScheduledRun(subscription.getOfficeId()))) {
+              && liveChargingGuard.officeAllowedForScheduledFirstCharge(
+                  subscription.getOfficeId()))) {
         continue;
       }
       Instant endsAt = subscription.getTrialEndsAt();
@@ -350,7 +351,7 @@ public class BillingJobService {
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndFirstBillingScheduledAtLessThanEqual(
             SubscriptionStatus.TRIAL, now)) {
-      if (!liveChargingGuard.officeAllowedForScheduledRun(subscription.getOfficeId())
+      if (!liveChargingGuard.officeAllowedForScheduledFirstCharge(subscription.getOfficeId())
           || testOffices.contains(subscription.getOfficeId())) {
         continue;
       }
@@ -458,8 +459,8 @@ public class BillingJobService {
             () ->
                 endUnpaid(
                     subscription.getId(),
-                    SubscriptionStatus.PAST_DUE_GRACE,
-                    SubscriptionStatus.PAST_DUE_RESTRICTED,
+                    since,
+                    false,
                     since.plus(BillingPeriods.PAST_DUE_TERMINATE_AFTER)));
       } else if (subscription.getStatus() == SubscriptionStatus.PAST_DUE_GRACE
           && !now.isBefore(since.plus(BillingPeriods.PAST_DUE_RESTRICT_AFTER))) {
@@ -468,7 +469,7 @@ public class BillingJobService {
             subscription.getOfficeId(),
             "delinquency-restrict:" + subscription.getId() + ":" + since.getEpochSecond(),
             since,
-            () -> restrict(subscription.getId()));
+            () -> restrict(subscription.getId(), since));
       }
     }
   }
@@ -481,7 +482,7 @@ public class BillingJobService {
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndPrePaymentSinceLessThanEqual(
             SubscriptionStatus.PRE_PAYMENT, now.minus(BillingPeriods.PRE_PAYMENT_LIMIT))) {
-      if (!liveChargingGuard.officeAllowedForScheduledRun(subscription.getOfficeId())
+      if (!liveChargingGuard.officeAllowedForScheduledFirstCharge(subscription.getOfficeId())
           || testOffices.contains(subscription.getOfficeId())
           || invoiceIssuer.awaitsLaunchPaidPromotionFirstPayment(subscription.getOfficeId())
           || invoiceIssuer.launchPaidPromotionApplicable(subscription.getOfficeId(), now)) {
@@ -499,12 +500,7 @@ public class BillingJobService {
           subscription.getOfficeId(),
           "pre-payment-end:" + subscription.getId() + ":" + since.getEpochSecond(),
           since,
-          () ->
-              endUnpaid(
-                  subscription.getId(),
-                  SubscriptionStatus.PRE_PAYMENT,
-                  SubscriptionStatus.PRE_PAYMENT,
-                  endedAt));
+          () -> endUnpaid(subscription.getId(), since, true, endedAt));
     }
   }
 
@@ -532,11 +528,11 @@ public class BillingJobService {
     }
     return switch (jobName) {
       case "billing-first-charge" ->
-          parts[0].equals("first-charge") && rerunOfficeAllowed(targetId)
+          parts[0].equals("first-charge") && rerunOfficeAllowed(targetId, true)
               ? Optional.of(() -> firstCharge(targetId, now))
               : Optional.empty();
       case "billing-renewal" ->
-          parts[0].equals("renewal") && rerunOfficeAllowed(targetId)
+          parts[0].equals("renewal") && rerunOfficeAllowed(targetId, false)
               ? Optional.of(() -> renew(targetId, now))
               : Optional.empty();
       case "billing-retry" ->
@@ -553,11 +549,15 @@ public class BillingJobService {
     };
   }
 
-  private boolean rerunOfficeAllowed(long subscriptionId) {
+  private boolean rerunOfficeAllowed(long subscriptionId, boolean firstCharge) {
     return subscriptionRepository
         .findById(subscriptionId)
         .map(Subscription::getOfficeId)
-        .filter(liveChargingGuard::officeAllowedForScheduledRun)
+        .filter(
+            officeId ->
+                firstCharge
+                    ? liveChargingGuard.officeAllowedForScheduledFirstCharge(officeId)
+                    : liveChargingGuard.officeAllowedForScheduledRun(officeId))
         .filter(officeId -> !internalTestOffices.isInternalTest(officeId))
         .isPresent();
   }
@@ -606,7 +606,8 @@ public class BillingJobService {
         transactionTemplate.execute(
             status -> {
               Subscription subscription = lockedSubscription(subscriptionId);
-              liveChargingGuard.requireScheduledOfficeAllowed(subscription.getOfficeId());
+              liveChargingGuard.requireScheduledFirstChargeOfficeAllowed(
+                  subscription.getOfficeId());
               if (promotions.preventsAutomaticCharge(subscriptionId)) {
                 return ChargeStart.NOT_CHARGED;
               }
@@ -653,7 +654,7 @@ public class BillingJobService {
       return start.outcome();
     }
     try {
-      var outcome = chargeService.charge(start.invoiceId());
+      var outcome = chargeService.chargeScheduledFirst(start.invoiceId());
       if (outcome.isVerifying()) {
         transactionTemplate.executeWithoutResult(
             status -> {
@@ -703,7 +704,8 @@ public class BillingJobService {
    */
   private static boolean stopsChargeJob(BusinessException e) {
     return e.getErrorCode() == ErrorCode.BILLING_AMOUNT_UNSUPPORTED
-        || e.getErrorCode() == ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE;
+        || e.getErrorCode() == ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE
+        || e.getErrorCode() == ErrorCode.FEATURE_NOT_OPEN;
   }
 
   /**
@@ -788,7 +790,7 @@ public class BillingJobService {
       return start.outcome();
     }
     try {
-      chargeService.charge(start.invoiceId());
+      chargeService.chargeScheduledRenewal(start.invoiceId());
       return ChargeRun.CHARGE_SENT;
     } catch (BusinessException e) {
       if (stopsChargeJob(e)) {
@@ -865,7 +867,7 @@ public class BillingJobService {
                 }));
     if (eligible) {
       try {
-        chargeService.charge(invoiceId);
+        chargeService.chargeScheduledRenewal(invoiceId);
       } catch (BusinessException e) {
         if (stopsChargeJob(e)) {
           throw e;
@@ -875,14 +877,22 @@ public class BillingJobService {
     }
   }
 
-  private void restrict(Long subscriptionId) {
+  private void requireDelinquencyOffice(Subscription subscription) {
+    // 청구 준비와 같은 순서로 구독 잠금 뒤 개방 이력을 잠근다. 닫혔다면 실패로 남겨 재개방 후 같은 키로 재시도한다.
+    Long officeId = subscription.getOfficeId();
+    advisoryLock.lockSharedForTransaction(LiveBillingOpenings.LOCK_PREFIX + officeId);
+    liveChargingGuard.requireScheduledOfficeAllowed(officeId);
+  }
+
+  private void restrict(Long subscriptionId, Instant since) {
     transactionTemplate.executeWithoutResult(
         status -> {
           Subscription subscription = lockedSubscription(subscriptionId);
-          if (subscription.getStatus() == SubscriptionStatus.PAST_DUE_GRACE) {
+          if (subscription.getStatus() == SubscriptionStatus.PAST_DUE_GRACE
+              && since.equals(subscription.getPastDueSince())) {
+            requireDelinquencyOffice(subscription);
             subscription.restrictPastDue();
             subscriptionRepository.save(subscription);
-            Instant since = subscription.getPastDueSince();
             noticeDispatcher.suspensionStarted(
                 subscription.getOfficeId(),
                 since.plus(BillingPeriods.PAST_DUE_RESTRICT_AFTER),
@@ -891,16 +901,23 @@ public class BillingJobService {
         });
   }
 
-  private void endUnpaid(
-      Long subscriptionId,
-      SubscriptionStatus firstStatus,
-      SubscriptionStatus secondStatus,
-      Instant endedAt) {
+  private void endUnpaid(Long subscriptionId, Instant since, boolean prePayment, Instant endedAt) {
     transactionTemplate.executeWithoutResult(
         status -> {
           Subscription subscription = lockedSubscription(subscriptionId);
-          if (subscription.getStatus() != firstStatus && subscription.getStatus() != secondStatus) {
-            return;
+          if (prePayment) {
+            if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT
+                || !since.equals(subscription.getPrePaymentSince())) {
+              return;
+            }
+            liveChargingGuard.requireScheduledFirstChargeOfficeAllowed(subscription.getOfficeId());
+          } else {
+            if ((subscription.getStatus() != SubscriptionStatus.PAST_DUE_GRACE
+                    && subscription.getStatus() != SubscriptionStatus.PAST_DUE_RESTRICTED)
+                || !since.equals(subscription.getPastDueSince())) {
+              return;
+            }
+            requireDelinquencyOffice(subscription);
           }
           List<BillingInvoice> open =
               invoiceRepository.findBySubscriptionIdAndStatusIn(subscriptionId, UNPAID);

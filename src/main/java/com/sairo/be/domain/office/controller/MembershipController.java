@@ -14,15 +14,18 @@ import com.sairo.be.domain.office.dto.response.MembershipResultResponse;
 import com.sairo.be.domain.office.dto.response.MembershipRoleUpdateResponse;
 import com.sairo.be.domain.office.dto.response.MembershipStatusResponse;
 import com.sairo.be.domain.office.dto.response.OfficeSearchItemResponse;
+import com.sairo.be.domain.office.service.MemberWorkStatusService;
 import com.sairo.be.domain.office.service.MembershipAdminService;
 import com.sairo.be.domain.office.service.MembershipApplicationService;
 import com.sairo.be.domain.office.service.MembershipDecisionService;
 import com.sairo.be.domain.office.service.OfficeSearchService;
+import com.sairo.be.domain.office.service.WorkHandoverCommandService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -45,6 +48,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
 
 @Profile("!migrate")
 @RestController
@@ -56,16 +60,22 @@ public class MembershipController {
   private final MembershipApplicationService applicationService;
   private final MembershipDecisionService decisionService;
   private final MembershipAdminService adminService;
+  private final WorkHandoverCommandService workHandoverService;
+  private final MemberWorkStatusService workStatusService;
 
   public MembershipController(
       OfficeSearchService searchService,
       MembershipApplicationService applicationService,
       MembershipDecisionService decisionService,
-      MembershipAdminService adminService) {
+      MembershipAdminService adminService,
+      WorkHandoverCommandService workHandoverService,
+      MemberWorkStatusService workStatusService) {
     this.searchService = searchService;
     this.applicationService = applicationService;
     this.decisionService = decisionService;
     this.adminService = adminService;
+    this.workHandoverService = workHandoverService;
+    this.workStatusService = workStatusService;
   }
 
   @Operation(
@@ -174,6 +184,35 @@ public class MembershipController {
         membershipId,
         request == null ? null : request.legalStatus(),
         request == null ? null : request.legalNoticeConfirmation());
+  }
+
+  @Operation(
+      summary = "구성원의 진행 중 고객·매물·수동 업무를 지정한 구성원에게 일괄 인계",
+      description =
+          "대표만 호출한다. 받는 구성원은 같은 사무소의 승인된 대표 또는 중개사여야 한다(중개보조원 불가). kinds(CUSTOMER, PROPERTY, TASK)를 생략하면"
+              + " 모두 넘긴다. TASK는 사람이 만든 진행 중 업무만 넘기고 방문·계약에서 파생된 자동 업무와 진행 중 방문 조율·계약은 원래 담당자에게 남는다."
+              + " 남은 계약·방문 건수는 contractsNotHandedOver, visitsNotHandedOver로 알린다. 완료·취소·과거 기록은 바꾸지 않는다."
+              + " Idempotency-Key 헤더를 보내면 같은 키의 재요청은 다시 넘기지 않고 첫 응답을 돌려준다.")
+  @PostMapping("/offices/current/memberships/{membershipId}/work-handover")
+  @RequiresAccess(AccessPermission.OWNER)
+  public WorkHandoverCommandService.WorkHandoverResult handOverWork(
+      @PathVariable Long membershipId,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
+      @RequestBody JsonNode body,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return workHandoverService.handOver(principal, membershipId, body, idempotencyKey);
+  }
+
+  @Operation(
+      summary = "구성원별 업무 현황",
+      description =
+          "대표 전용이다. 승인된 구성원마다 담당 고객·매물 수, 진행 중 업무 수, 기한이 지난 진행 중 업무 수, 공동 담당으로 지정된 진행 중 업무 수,"
+              + " 진행 중 계약 수, 방문 조율 수를 돌려준다.")
+  @GetMapping("/offices/current/work-status")
+  @RequiresAccess(AccessPermission.OWNER)
+  public MemberWorkStatusService.WorkStatusResponse workStatus(
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return workStatusService.status(principal);
   }
 
   @Operation(summary = "참여 요청 거절")

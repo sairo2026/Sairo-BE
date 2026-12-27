@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.service.ImportQuotaService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
@@ -360,7 +361,7 @@ class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
 
     mockMvc
         .perform(authedGet("/api/import-batches", cookie))
-        .andExpect(jsonPath("$.remainingThisMonth").value(4))
+        .andExpect(jsonPath("$.remainingThisMonth").value(ImportQuotaService.MONTHLY_LIMIT - 1))
         .andExpect(jsonPath("$.items[0].status").value("CANCELLED"));
   }
 

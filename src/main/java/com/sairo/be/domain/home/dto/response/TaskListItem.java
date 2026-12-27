@@ -25,4 +25,16 @@ public record TaskListItem(
     Long officeId,
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
-    long version) {}
+    long version,
+    @Schema(
+            allowableValues = {"PERSONAL", "ASSIGNED", "SHARED"},
+            description = "공유 업무이면 SHARED, 다른 사람이 배정했으면 ASSIGNED, 그 밖에는 PERSONAL")
+        String scope,
+    boolean shared,
+    @Schema(description = "공유 업무를 누군가 맡았는지. 공유 업무가 아니면 false") boolean claimed,
+    @Schema(nullable = true, description = "현재 담당자를 정한 배정자") Long assignedByMembershipId,
+    @Schema(nullable = true) String assignedByName,
+    @Schema(nullable = true) OffsetDateTime assignedAt,
+    @Schema(nullable = true, description = "일괄 인계 전 원래 소유자. 현재 담당자와 같으면 null")
+        Long originMembershipId,
+    @Schema(nullable = true) String originName) {}

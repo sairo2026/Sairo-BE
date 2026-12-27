@@ -15,6 +15,14 @@ public interface AppUserRepository extends JpaRepository<AppUser, Long> {
   @Query("select u from AppUser u where u.id = :id")
   Optional<AppUser> findForUpdate(@Param("id") Long id);
 
+  @Lock(LockModeType.PESSIMISTIC_READ)
+  @Query("select u from AppUser u where u.id = :id")
+  Optional<AppUser> findForShare(@Param("id") Long id);
+
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("select u from AppUser u where u.kakaoProviderKey = :key")
+  Optional<AppUser> findByKakaoProviderKeyForUpdate(@Param("key") String key);
+
   Optional<AppUser> findByKakaoProviderKeyAndAccountStatus(
       String kakaoProviderKey, AccountStatus accountStatus);
 

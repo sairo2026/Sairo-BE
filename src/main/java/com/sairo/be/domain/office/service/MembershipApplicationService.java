@@ -21,6 +21,7 @@ import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.RoleGroup;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
@@ -40,6 +41,7 @@ public class MembershipApplicationService {
   private final OfficeMembershipHistoryRepository historyRepository;
   private final JdbcClient jdbcClient;
   private final AdvisoryLock advisoryLock;
+  private final OfficeMembershipLock officeLock;
   private final LegalNoticeService legalNoticeService;
   private final NotificationPublisher notificationPublisher;
   private final RequestRateLimiter rateLimiter;
@@ -50,6 +52,7 @@ public class MembershipApplicationService {
       OfficeMembershipHistoryRepository historyRepository,
       JdbcClient jdbcClient,
       AdvisoryLock advisoryLock,
+      OfficeMembershipLock officeLock,
       LegalNoticeService legalNoticeService,
       NotificationPublisher notificationPublisher,
       RequestRateLimiter rateLimiter,
@@ -58,6 +61,7 @@ public class MembershipApplicationService {
     this.historyRepository = historyRepository;
     this.jdbcClient = jdbcClient;
     this.advisoryLock = advisoryLock;
+    this.officeLock = officeLock;
     this.legalNoticeService = legalNoticeService;
     this.notificationPublisher = notificationPublisher;
     this.rateLimiter = rateLimiter;
@@ -136,6 +140,12 @@ public class MembershipApplicationService {
   @Transactional
   public MembershipResultResponse startReapplication(
       Long userId, Long membershipId, MembershipCreateRequest request) {
+    Row peek =
+        repository
+            .find(membershipId)
+            .filter(found -> found.userId() == userId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    officeLock.lockExclusive(peek.officeId());
     Row row = lockOwned(userId, membershipId);
     if (row.status() != OfficeMembershipStatus.REJECTED || row.resolvedAt() != null) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -206,6 +216,7 @@ public class MembershipApplicationService {
     LegalNotice legalNotice =
         legalNoticeService.requireMatch(
             LegalNoticeRoute.STAFF_REQUEST, request.legalNoticeConfirmation());
+    officeLock.lockExclusive(officeId);
     advisoryLock.lockForTransaction("membership:user:" + userId);
     List<String> open =
         jdbcClient

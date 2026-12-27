@@ -1,6 +1,7 @@
 package com.sairo.be.domain.office.service;
 
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -23,20 +24,24 @@ public class OfficeClosureMembershipService {
 
   private final JdbcClient jdbcClient;
   private final AdvisoryLock advisoryLock;
+  private final OfficeMembershipLock officeLock;
   private final MemberSessionRefreshService sessionRefreshService;
 
   public OfficeClosureMembershipService(
       JdbcClient jdbcClient,
       AdvisoryLock advisoryLock,
+      OfficeMembershipLock officeLock,
       MemberSessionRefreshService sessionRefreshService) {
     this.jdbcClient = jdbcClient;
     this.advisoryLock = advisoryLock;
+    this.officeLock = officeLock;
     this.sessionRefreshService = sessionRefreshService;
   }
 
   /** 대표 이전·나가기·참여 승인과 같은 키를 잡은 뒤 요청자가 지금도 승인된 대표인지 DB에서 다시 확인한다. */
   @Transactional(propagation = Propagation.MANDATORY)
   public boolean lockAndCheckOwner(Long officeId, Long membershipId) {
+    officeLock.lockExclusive(officeId);
     advisoryLock.lockAllForTransaction(
         List.of(
             "office-owner:" + officeId,

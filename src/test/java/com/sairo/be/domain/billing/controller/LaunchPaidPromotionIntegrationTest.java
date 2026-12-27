@@ -15,8 +15,10 @@ import com.sairo.be.domain.billing.dto.WithdrawalOriginals.RetentionClass;
 import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Source;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.request.RefundRequestCreateRequest;
+import com.sairo.be.domain.billing.dto.request.SubscriptionPurchaseConsentRequest;
 import com.sairo.be.domain.billing.entity.RefundReasonCode;
 import com.sairo.be.domain.billing.entity.Subscription;
+import com.sairo.be.domain.billing.entity.SubscriptionPlan;
 import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository;
@@ -29,6 +31,7 @@ import com.sairo.be.domain.billing.service.AmountBreakdown;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingContextService;
 import com.sairo.be.domain.billing.service.BillingJobService;
+import com.sairo.be.domain.billing.service.BillingPlanService;
 import com.sairo.be.domain.billing.service.CancellationService;
 import com.sairo.be.domain.billing.service.ConsentChecker;
 import com.sairo.be.domain.billing.service.ConsentWithdrawals;
@@ -46,6 +49,7 @@ import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.State;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.WithdrawRequest;
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicyService;
+import com.sairo.be.domain.billing.service.PurchaseConsentService;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import com.sairo.be.domain.billing.service.RefundProcessingService;
 import com.sairo.be.domain.billing.service.RefundProcessingService.ReviewCommand;
@@ -183,6 +187,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private LaunchPromotionPolicyService generalPolicies;
   @Autowired private DirectPaymentService directPayment;
   @Autowired private SubscriptionCurrentService subscriptionCurrent;
+  @Autowired private BillingPlanService billingPlans;
+  @Autowired private PurchaseConsentService legacyConsent;
   @Autowired private BillingJobService billingJob;
   @Autowired private BillingChargeService chargeService;
   @Autowired private StubPaymentGateway paymentGateway;
@@ -2661,6 +2667,42 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(billingQueries.findFlatRateTerms(office.officeId())).isEmpty();
     assertThat(billingQueries.hasFlatRatePaidConsent(office.officeId())).isFalse();
     assertThat(billingQueries.flatRateChargeOpen(office.officeId())).isFalse();
+
+    var principal = office.principal();
+    var current = subscriptionCurrent.current(principal);
+    assertThat(current.isInReturnPeriod()).isTrue();
+    assertThat(current.returnPeriodEndsAt()).isNotNull();
+    assertThat(current.canRetryPayment()).isFalse();
+    assertThat(current.readiness().legacyPurchaseConsentAvailable()).isFalse();
+    assertThat(current.readiness().hasValidConsent()).isFalse();
+    assertThat(current.priceVersion()).isNull();
+    assertThat(current.nextChargeAmount()).isNull();
+    long consents = count("SELECT count(*) FROM subscription_purchase_consent");
+    int charges = paymentGateway.charges().size();
+    assertBusiness(() -> billingPlans.plans(principal), ErrorCode.FEATURE_NOT_OPEN);
+    assertBusiness(() -> legacyConsent.preview(principal, null, null), ErrorCode.FEATURE_NOT_OPEN);
+    OffsetDateTime start = offsetClock.instant().atOffset(ZoneOffset.UTC);
+    var request =
+        new SubscriptionPurchaseConsentRequest(
+            "1.1",
+            SubscriptionPlan.SOLO,
+            1,
+            "STANDARD",
+            null,
+            39900L,
+            39900L,
+            start,
+            start.plusMonths(1),
+            start,
+            true);
+    assertBusiness(
+        () -> legacyConsent.record(principal, request, "refund-closed-legacy"),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(count("SELECT count(*) FROM subscription_purchase_consent")).isEqualTo(consents);
+    assertThat(billingQueries.countInvoices(office.subscriptionId())).isEqualTo(1);
+    assertThat(paymentGateway.charges()).hasSize(charges);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
   }
 
   @ParameterizedTest

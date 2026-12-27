@@ -15,6 +15,7 @@ import com.sairo.be.global.port.OwnerTransferHooks;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import jakarta.servlet.http.HttpSession;
@@ -36,6 +37,7 @@ public class OwnerTransferService {
   private final MemberSessionRefreshService sessionRefreshService;
   private final StepUpState stepUpState;
   private final AdvisoryLock advisoryLock;
+  private final OfficeMembershipLock officeLock;
   private final JdbcClient jdbcClient;
   private final NotificationPublisher notificationPublisher;
   private final OwnerTransferHooks transferHooks;
@@ -47,6 +49,7 @@ public class OwnerTransferService {
       MemberSessionRefreshService sessionRefreshService,
       StepUpState stepUpState,
       AdvisoryLock advisoryLock,
+      OfficeMembershipLock officeLock,
       JdbcClient jdbcClient,
       NotificationPublisher notificationPublisher,
       OwnerTransferHooks transferHooks,
@@ -56,6 +59,7 @@ public class OwnerTransferService {
     this.sessionRefreshService = sessionRefreshService;
     this.stepUpState = stepUpState;
     this.advisoryLock = advisoryLock;
+    this.officeLock = officeLock;
     this.jdbcClient = jdbcClient;
     this.notificationPublisher = notificationPublisher;
     this.transferHooks = transferHooks;
@@ -66,6 +70,7 @@ public class OwnerTransferService {
   public OwnerTransferResponse create(
       StaffPrincipal owner, HttpSession session, OwnerTransferCreateRequest request) {
     stepUpState.require(session);
+    officeLock.lockExclusive(owner.officeId());
     advisoryLock.lockForTransaction("owner-transfer:" + owner.officeId());
     Row target =
         jdbcClient
@@ -171,11 +176,17 @@ public class OwnerTransferService {
 
   @Transactional
   public OwnerTransferResponse complete(Long transferId) {
+    long officeId =
+        transferRepository
+            .find(transferId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND))
+            .officeId();
+    officeLock.lockExclusive(officeId);
+    advisoryLock.lockForTransaction("owner-transfer:" + officeId);
     var row =
         transferRepository
             .lock(transferId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    advisoryLock.lockForTransaction("owner-transfer:" + row.officeId());
     if (!row.status().equals("UNDER_REVIEW")) {
       throw new BusinessException(ErrorCode.TRANSFER_PRECONDITION_FAILED);
     }

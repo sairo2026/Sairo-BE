@@ -29,9 +29,9 @@ class ErrorCodeTest {
 
   @Test
   void 문서가_정한_오류_코드를_모두_정의한다() {
-    assertThat(ErrorCode.values()).hasSize(169);
+    assertThat(ErrorCode.values()).hasSize(171);
     assertThat(Arrays.stream(ErrorCode.values()).filter(c -> c != ErrorCode.INTERNAL_ERROR))
-        .hasSize(168);
+        .hasSize(170);
   }
 
   @Test
@@ -80,7 +80,7 @@ class ErrorCodeTest {
   @Test
   void 상태별_오류_코드_개수가_문서_표와_같다() {
     assertThat(countOf(HttpStatus.BAD_REQUEST)).isEqualTo(10);
-    assertThat(countOf(HttpStatus.UNAUTHORIZED)).isEqualTo(5);
+    assertThat(countOf(HttpStatus.UNAUTHORIZED)).isEqualTo(6);
     assertThat(countOf(HttpStatus.PAYMENT_REQUIRED)).isEqualTo(3);
     assertThat(countOf(HttpStatus.TOO_MANY_REQUESTS)).isEqualTo(5);
     assertThat(countOf(HttpStatus.CONTENT_TOO_LARGE)).isEqualTo(1);
