@@ -1,6 +1,7 @@
 package com.sairo.be.domain.property.service;
 
 import com.sairo.be.domain.property.dto.response.BuildingLookup.Candidate;
+import com.sairo.be.domain.property.dto.response.BuildingLookup.Candidates;
 import com.sairo.be.domain.property.service.BuildingUpstreamHttp.Raw;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -39,12 +40,16 @@ public class BuildingAddressSearchClient {
   }
 
   public BuildingUpstream<List<Candidate>> search(String keyword, BooleanSupplier permit) {
+    return search(keyword, 0, permit).flatMap(result -> BuildingUpstream.ok(result.items()));
+  }
+
+  public BuildingUpstream<Candidates> search(String keyword, int page, BooleanSupplier permit) {
     if (!permit.getAsBoolean()) {
       return BuildingUpstream.limited();
     }
     Map<String, String> params = BuildingUpstreamHttp.params();
     params.put("confmKey", settings.jusoSearchKey());
-    params.put("currentPage", "1");
+    params.put("currentPage", Integer.toString(page + 1));
     params.put("countPerPage", Integer.toString(RESULT_LIMIT));
     params.put("keyword", keyword);
     params.put("resultType", "json");
@@ -79,11 +84,16 @@ public class BuildingAddressSearchClient {
       log.warn("도로명주소 검색 응답에 결과 배열이 없음");
       return BuildingUpstream.unavailable();
     }
-    String totalText = BuildingUpstreamHttp.text(results.path("common"), "totalCount");
+    JsonNode common = results.path("common");
+    String totalText = BuildingUpstreamHttp.text(common, "totalCount");
     long total =
         totalText != null && totalText.matches("[0-9]{1,9}") ? Long.parseLong(totalText) : -1;
-    if (total < 0 || (juso.isEmpty() != (total == 0)) || total < juso.size()) {
-      log.warn("도로명주소 검색 응답의 총건수와 결과가 맞지 않음");
+    long offset = (long) page * RESULT_LIMIT;
+    if (total < 0
+        || !Integer.toString(page + 1).equals(BuildingUpstreamHttp.text(common, "currentPage"))
+        || !Integer.toString(RESULT_LIMIT).equals(BuildingUpstreamHttp.text(common, "countPerPage"))
+        || juso.size() != Math.min(RESULT_LIMIT, Math.max(0, total - offset))) {
+      log.warn("도로명주소 검색 응답의 페이지와 총건수 또는 결과가 맞지 않음");
       return BuildingUpstream.unavailable();
     }
     if (juso.isEmpty()) {
@@ -105,7 +115,8 @@ public class BuildingAddressSearchClient {
       log.warn("도로명주소 검색 응답의 항목이 모두 사용할 수 없는 형식");
       return BuildingUpstream.unavailable();
     }
-    return BuildingUpstream.ok(new ArrayList<>(candidates.values()));
+    return BuildingUpstream.ok(
+        Candidates.ok(new ArrayList<>(candidates.values()), page, offset + juso.size() < total));
   }
 
   private static boolean lotConflicts(Candidate candidate) {

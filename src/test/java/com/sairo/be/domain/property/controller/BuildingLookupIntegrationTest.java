@@ -14,6 +14,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.property.dto.response.BuildingLookup.Candidate;
+import com.sairo.be.domain.property.dto.response.BuildingLookup.Candidates;
 import com.sairo.be.domain.property.service.BuildingAddressSearchClient;
 import com.sairo.be.domain.property.service.BuildingRegisterClient;
 import com.sairo.be.domain.property.service.BuildingRegisterClient.AreaRow;
@@ -51,10 +52,13 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
 
   @BeforeEach
   void stubOfficialData() {
-    when(searchClient.search(any(), any()))
+    when(searchClient.search(any(), eq(0), any()))
         .thenReturn(
             BuildingUpstream.ok(
-                List.of(new Candidate(KEY, "경기도 가상군 가상로 912", "경기도 가상군 가상면 66", "가상빌딩"))));
+                Candidates.ok(
+                    List.of(new Candidate(KEY, "경기도 가상군 가상로 912", "경기도 가상군 가상면 66", "가상빌딩")),
+                    0,
+                    false)));
     when(registerClient.titles(any(), any()))
         .thenReturn(
             BuildingUpstream.ok(
@@ -200,7 +204,7 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("OK"));
 
-    verify(searchClient, times(1)).search(eq("가상로 913"), any());
+    verify(searchClient, times(1)).search(eq("가상로 913"), eq(0), any());
     verify(registerClient, times(1)).titles(any(), any());
     assertThat(redisTemplate.keys("sairo:building-lookup:*")).isNotEmpty();
     for (String key : redisTemplate.keys("sairo:building-lookup:*")) {
@@ -211,7 +215,7 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
   @Test
   void 외부_조회가_안_되면_200_조회불가이고_없음은_200_없음이며_5xx로_새지_않는다() throws Exception {
     Cookie owner = cookieOf(newStaff(OfficeMembershipRole.OWNER));
-    when(searchClient.search(any(), any()))
+    when(searchClient.search(any(), eq(0), any()))
         .thenReturn(BuildingUpstream.unavailable())
         .thenReturn(BuildingUpstream.limited())
         .thenReturn(BuildingUpstream.empty());
@@ -232,13 +236,39 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
         .andExpect(jsonPath("$.available").value(true))
         .andExpect(jsonPath("$.status").value("NOT_FOUND"))
         .andExpect(jsonPath("$.items").isEmpty());
-    verify(searchClient, times(3)).search(any(), any());
+    verify(searchClient, times(3)).search(any(), eq(0), any());
+  }
+
+  @Test
+  void 페이지_생략은_첫_페이지이고_후속_요청은_해당_페이지를_조회한다() throws Exception {
+    Cookie owner = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    when(searchClient.search(any(), eq(1), any()))
+        .thenReturn(
+            BuildingUpstream.ok(
+                Candidates.ok(List.of(new Candidate(KEY, "가상면 66", "가상면 66", "가상빌딩")), 1, true)));
+    mockMvc
+        .perform(jsonPostAs(SEARCH, "{\"query\":\"가상로 915\"}", owner))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.page").value(0))
+        .andExpect(jsonPath("$.hasNext").value(false));
+    mockMvc
+        .perform(jsonPostAs(SEARCH, "{\"query\":\"가상로 915\",\"page\":1}", owner))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.page").value(1))
+        .andExpect(jsonPath("$.hasNext").value(true));
+    verify(searchClient).search(eq("가상로 915"), eq(1), any());
   }
 
   @Test
   void 형식이_틀린_검색어와_건물_식별값은_외부를_부르지_않고_400이다() throws Exception {
     Cookie owner = cookieOf(newStaff(OfficeMembershipRole.OWNER));
 
+    for (int page : List.of(-1, 100_000_000)) {
+      assertError(
+          mockMvc.perform(
+              jsonPostAs(SEARCH, "{\"query\":\"가상로 912\",\"page\":" + page + "}", owner)),
+          ErrorCode.INVALID_REQUEST);
+    }
     assertError(
         mockMvc.perform(jsonPostAs(SEARCH, "{\"query\":\"1234\"}", owner)),
         ErrorCode.INVALID_REQUEST);
@@ -258,7 +288,7 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
     assertError(
         mockMvc.perform(jsonPostAs(UNIT_AREA, "{\"buildingKey\":\"" + KEY + "\"}", owner)),
         ErrorCode.INVALID_REQUEST);
-    verify(searchClient, times(0)).search(any(), any());
+    verify(searchClient, times(0)).search(any(), org.mockito.ArgumentMatchers.anyInt(), any());
     verify(registerClient, times(0)).titles(any(), any());
   }
 

@@ -56,20 +56,24 @@ public final class BuildingLookup {
       String reason,
       String source,
       Long retryAfterSeconds,
-      List<Candidate> items) {
+      List<Candidate> items,
+      int page,
+      boolean hasNext) {
 
-    public static Candidates ok(List<Candidate> items) {
-      return new Candidates(true, Status.OK, null, SOURCE_OFFICIAL, null, items);
+    public static Candidates ok(List<Candidate> items, int page, boolean hasNext) {
+      return new Candidates(true, Status.OK, null, SOURCE_OFFICIAL, null, items, page, hasNext);
     }
 
-    public static Candidates empty(Status status, String reason, Long retryAfterSeconds) {
+    public static Candidates empty(Status status, String reason, Long retryAfterSeconds, int page) {
       return new Candidates(
           status == Status.NOT_FOUND,
           status,
           reason,
           SOURCE_OFFICIAL,
           retryAfterSeconds,
-          List.of());
+          List.of(),
+          page,
+          false);
     }
   }
 

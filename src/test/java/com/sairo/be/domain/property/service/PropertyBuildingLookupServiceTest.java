@@ -100,8 +100,9 @@ class PropertyBuildingLookupServiceTest {
         settings, searchClient, registerClient, redis, rateLimiter, clock, cache);
   }
 
-  private static List<Candidate> candidates() {
-    return List.of(new Candidate(KEY, "경기도 가상군 가상로 912", "경기도 가상군 가상면 66", "가상빌딩"));
+  private static Candidates candidates() {
+    return Candidates.ok(
+        List.of(new Candidate(KEY, "경기도 가상군 가상로 912", "경기도 가상군 가상면 66", "가상빌딩")), 0, false);
   }
 
   @Test
@@ -145,7 +146,7 @@ class PropertyBuildingLookupServiceTest {
   @Test
   void 성공_결과는_캐시에_쓰고_같은_검색은_캐시에서_답하며_캐시_키에_검색어가_없다() {
     var service = service(true);
-    when(searchClient.search(any(), any())).thenReturn(BuildingUpstream.ok(candidates()));
+    when(searchClient.search(any(), eq(0), any())).thenReturn(BuildingUpstream.ok(candidates()));
 
     var first = service.search(PRINCIPAL, "  서울  가상로 912 ");
 
@@ -161,13 +162,35 @@ class PropertyBuildingLookupServiceTest {
     var second = service.search(PRINCIPAL, "서울 가상로 912");
 
     assertThat(second).isEqualTo(first);
-    verify(searchClient, times(1)).search(eq("서울 가상로 912"), any());
+    verify(searchClient, times(1)).search(eq("서울 가상로 912"), eq(0), any());
+  }
+
+  @Test
+  void 검색_페이지별로_성공과_빈_결과를_따로_캐시한다() {
+    var service = service(true);
+    var first = Candidates.ok(candidates().items(), 0, true);
+    var last = Candidates.ok(candidates().items(), 1, false);
+    when(searchClient.search(any(), eq(0), any())).thenReturn(BuildingUpstream.ok(first));
+    when(searchClient.search(any(), eq(1), any())).thenReturn(BuildingUpstream.ok(last));
+    when(searchClient.search(any(), eq(2), any())).thenReturn(BuildingUpstream.empty());
+    for (int i = 0; i < 2; i++) {
+      assertThat(service.search(PRINCIPAL, "가상로 912")).isEqualTo(first);
+      assertThat(service.search(PRINCIPAL, "가상로 912", 1)).isEqualTo(last);
+      var empty = service.search(PRINCIPAL, "가상로 912", 2);
+      assertThat(empty.status()).isEqualTo(Status.NOT_FOUND);
+      assertThat(empty.page()).isEqualTo(2);
+      assertThat(empty.hasNext()).isFalse();
+    }
+    assertThat(cache.keys()).hasSize(3);
+    for (int page = 0; page < 3; page++) {
+      verify(searchClient, times(1)).search(eq("가상로 912"), eq(page), any());
+    }
   }
 
   @Test
   void 정상_응답의_0건만_없음으로_30분_캐시하고_캐시된_없음은_외부를_다시_부르지_않는다() {
     var service = service(true);
-    when(searchClient.search(any(), any())).thenReturn(BuildingUpstream.empty());
+    when(searchClient.search(any(), eq(0), any())).thenReturn(BuildingUpstream.empty());
 
     var result = service.search(PRINCIPAL, "가상로 912");
 
@@ -177,13 +200,13 @@ class PropertyBuildingLookupServiceTest {
     assertThat(cache.get(key)).isEqualTo("ABSENT");
     assertThat(cache.ttlOf(key)).isEqualTo(Duration.ofMinutes(30));
     assertThat(service.search(PRINCIPAL, "가상로 912").status()).isEqualTo(Status.NOT_FOUND);
-    verify(searchClient, times(1)).search(any(), any());
+    verify(searchClient, times(1)).search(any(), eq(0), any());
   }
 
   @Test
   void 외부_오류와_한도는_캐시하지_않고_없음으로_바꾸지도_않는다() {
     var service = service(true);
-    when(searchClient.search(any(), any()))
+    when(searchClient.search(any(), eq(0), any()))
         .thenReturn(BuildingUpstream.unavailable())
         .thenReturn(BuildingUpstream.limited());
 
@@ -232,7 +255,7 @@ class PropertyBuildingLookupServiceTest {
   @Test
   void 캐시는_공용_Redis에_쓰지_않고_프로세스_안에만_둔다() {
     var service = service(true);
-    when(searchClient.search(any(), any())).thenReturn(BuildingUpstream.ok(candidates()));
+    when(searchClient.search(any(), eq(0), any())).thenReturn(BuildingUpstream.ok(candidates()));
 
     assertThat(service.search(PRINCIPAL, "가상로 912").status()).isEqualTo(Status.OK);
     assertThat(cache.size()).isEqualTo(1);
@@ -243,7 +266,7 @@ class PropertyBuildingLookupServiceTest {
   void 결과가_항목당_상한을_넘으면_캐시를_건너뛰고_응답은_정상이다() {
     cache = new BuildingLookupCache(clock, 10, 20, 1000);
     var service = service(true);
-    when(searchClient.search(any(), any())).thenReturn(BuildingUpstream.ok(candidates()));
+    when(searchClient.search(any(), eq(0), any())).thenReturn(BuildingUpstream.ok(candidates()));
 
     var result = service.search(PRINCIPAL, "가상로 912");
 
@@ -251,14 +274,14 @@ class PropertyBuildingLookupServiceTest {
     assertThat(result.items()).hasSize(1);
     assertThat(cache.size()).isZero();
     service.search(PRINCIPAL, "가상로 912");
-    verify(searchClient, times(2)).search(any(), any());
+    verify(searchClient, times(2)).search(any(), eq(0), any());
   }
 
   @Test
   void 캐시_항목_수_상한을_넘으면_가장_오래_쓰지_않은_항목부터_버리고_응답은_모두_정상이다() {
     cache = new BuildingLookupCache(clock, 2, 100_000, 1_000_000);
     var service = service(true);
-    when(searchClient.search(any(), any())).thenReturn(BuildingUpstream.ok(candidates()));
+    when(searchClient.search(any(), eq(0), any())).thenReturn(BuildingUpstream.ok(candidates()));
 
     for (String query : List.of("가상로 1", "가상로 2", "가상로 3", "가상로 4")) {
       assertThat(service.search(PRINCIPAL, query).status()).isEqualTo(Status.OK);
@@ -270,13 +293,13 @@ class PropertyBuildingLookupServiceTest {
   @Test
   void 일일_외부_호출_한도를_넘으면_호출_허가가_거절되어_한도로_답한다() {
     var service = service(true);
-    when(searchClient.search(any(), any()))
+    when(searchClient.search(any(), eq(0), any()))
         .thenAnswer(
             call -> {
-              BooleanSupplier permit = call.getArgument(1);
+              BooleanSupplier permit = call.getArgument(2);
               return permit.getAsBoolean()
                   ? BuildingUpstream.ok(candidates())
-                  : BuildingUpstream.<List<Candidate>>limited();
+                  : BuildingUpstream.<Candidates>limited();
             });
     dailyCount.set(8001);
 
@@ -371,7 +394,7 @@ class PropertyBuildingLookupServiceTest {
     var service = service(true);
     var entered = new CountDownLatch(6);
     var release = new CountDownLatch(1);
-    when(searchClient.search(any(), any()))
+    when(searchClient.search(any(), eq(0), any()))
         .thenAnswer(
             call -> {
               entered.countDown();
@@ -421,7 +444,7 @@ class PropertyBuildingLookupServiceTest {
     var mapper = BuildingUpstreamHttp.MAPPER;
     var area = BuildingLookup.AreaValue.of(new BigDecimal("84.97"));
     var missing = BuildingLookup.AreaValue.missing(AreaReason.NOT_RECORDED, "없음");
-    var candidates = Candidates.ok(candidates());
+    var candidates = candidates();
     var register =
         Register.ok(
             List.of(

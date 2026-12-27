@@ -126,21 +126,22 @@ public class PropertyBuildingLookupService {
   }
 
   public Candidates search(StaffPrincipal principal, String query) {
+    return search(principal, query, 0);
+  }
+
+  public Candidates search(StaffPrincipal principal, String query, int page) {
     if (!settings.searchConfigured()) {
-      return Candidates.empty(Status.LOOKUP_UNAVAILABLE, DISABLED_REASON, null);
+      return Candidates.empty(Status.LOOKUP_UNAVAILABLE, DISABLED_REASON, null, page);
     }
     String normalized = normalizeQuery(query);
     return execute(
         principal,
         Provider.SEARCH,
-        KEY_PREFIX + "search:" + HmacSupport.sha256Hex(normalized),
+        KEY_PREFIX + "search:" + page + ":" + HmacSupport.sha256Hex(normalized),
         SEARCH_TTL,
         Candidates.class,
-        permit ->
-            searchClient
-                .search(normalized, permit)
-                .flatMap(c -> BuildingUpstream.ok(Candidates.ok(c))),
-        Candidates::empty);
+        permit -> searchClient.search(normalized, page, permit),
+        (status, reason, retry) -> Candidates.empty(status, reason, retry, page));
   }
 
   public Register register(StaffPrincipal principal, String buildingKey) {
