@@ -38,6 +38,12 @@ class FakeRds:
             raise RuntimeError("denied")
         return {"TagList": [{"Key": k, "Value": v} for k, v in self.tags.get(name, {}).items()]}
 
+    def describe_db_snapshots(self, DBSnapshotIdentifier, SnapshotType):
+        assert SnapshotType == "manual"
+        return {"DBSnapshots": [
+            item for item in self.snapshots if item["DBSnapshotIdentifier"] == DBSnapshotIdentifier
+        ]}
+
     def delete_db_snapshot(self, DBSnapshotIdentifier):
         self.deleted.append(DBSnapshotIdentifier)
 
@@ -85,9 +91,15 @@ class ClassifyTests(unittest.TestCase):
     def test_foreign_prefix_is_skipped(self):
         self.assertEqual(self.kind(snap("other-a", 90), SAIRO), "SKIP_PREFIX")
 
-    def test_untagged_own_snapshot_follows_default_retention(self):
-        self.assertEqual(self.kind(snap("sairo-a", 90), {}), "EXPIRED")
-        self.assertEqual(self.kind(snap("sairo-a", 10), {}), "OK")
+    def test_project_tag_is_required(self):
+        for tags in ({}, {"Project": "other"}, {"project": "sairo"}):
+            self.assertEqual(self.kind(snap("sairo-a", 90), tags), "PROTECT_PROJECT")
+
+    def test_elapsed_date_cannot_shorten_retention(self):
+        tags = {**SAIRO, "retention-until": "2026-12-22"}
+        self.assertEqual(self.kind(snap("sairo-a", 5), tags), "OK")
+        self.assertEqual(self.kind(snap("sairo-a", 29), tags), "EXPIRING_SOON")
+        self.assertEqual(self.kind(snap("sairo-a", 30), tags), "EXPIRED")
 
     def test_not_available_is_skipped(self):
         self.assertEqual(self.kind(snap("sairo-a", 90, "creating"), SAIRO), "SKIP_STATUS")
@@ -126,6 +138,50 @@ class RunTests(unittest.TestCase):
         self.assertEqual(rds.deleted, ["sairo-old1", "sairo-old2"])
         self.assertNotIn("sairo-keep", rds.deleted)
         self.assertNotIn("sairo-broken", rds.deleted)
+
+    def test_notification_precedes_recheck_and_result(self):
+        rds, sns = self.build(), FakeSns()
+        handler.run(rds, sns, "t", NOW, True, 1)
+        self.assertEqual(len(sns.messages), 2)
+        self.assertIn("삭제 전 재검증", sns.messages[0])
+        self.assertIn("삭제 요청 접수", sns.messages[1])
+
+    def test_no_delete_when_pre_notification_fails(self):
+        rds, sns = self.build(), FakeSns()
+        def fail(**kwargs):
+            raise RuntimeError("unavailable")
+        sns.publish = fail
+        with self.assertRaises(RuntimeError):
+            handler.run(rds, sns, "t", NOW, True, 1)
+        self.assertEqual(rds.deleted, [])
+
+    def test_changed_snapshot_or_hold_protects_after_notification(self):
+        for change in ("hold", "permission", "identifier_reuse", "project", "status"):
+            with self.subTest(change=change):
+                rds, sns = self.build(), FakeSns()
+                def notify(**kwargs):
+                    name = "sairo-old1"
+                    if change == "hold":
+                        rds.tags[name] = {**SAIRO, "keep-reason": "hold"}
+                    elif change == "permission":
+                        rds.fail_tags.add(name)
+                    elif change == "identifier_reuse":
+                        rds.snapshots[0] = snap(name, 31)
+                    elif change == "project":
+                        rds.tags[name] = {}
+                    else:
+                        rds.snapshots[0] = snap(name, 40, "copying")
+                sns.publish = notify
+                result = handler.run(rds, sns, "t", NOW, True, 1)
+                self.assertEqual(result["failed"], 1)
+                self.assertEqual(rds.deleted, [])
+
+    def test_non_positive_limit_never_deletes(self):
+        rds, sns = self.build(), FakeSns()
+        for limit in (0, -1, True):
+            with self.assertRaises(ValueError):
+                handler.run(rds, sns, "t", NOW, True, limit)
+        self.assertEqual(rds.deleted, [])
 
     def test_no_message_when_nothing_to_report(self):
         rds = FakeRds([snap("sairo-young", 3)], {"sairo-young": SAIRO})
