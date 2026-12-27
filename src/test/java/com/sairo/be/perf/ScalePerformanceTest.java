@@ -1940,9 +1940,23 @@ class ScalePerformanceTest {
     boolean passed = true;
     var json = new StringBuilder("[\n");
     boolean first = true;
+    List<String> requiredScopes =
+        OFFICE_MIX_26 ? List.of("대형", "중형", "소형", "전체") : List.of("대형", "전체");
     for (String phase : List.of("before", "overlap", "after")) {
+      var phaseSamples =
+          samples.stream()
+              .filter(
+                  s ->
+                      switch (phase) {
+                        case "before" -> s.startedNanos() < timing.startedNanos();
+                        case "overlap" ->
+                            s.startedNanos() >= timing.startedNanos()
+                                && s.startedNanos() <= timing.finishedNanos();
+                        default -> s.startedNanos() > timing.finishedNanos();
+                      })
+              .toList();
       for (String kind : MIXED_KINDS) {
-        List<String> scopes = new ArrayList<>(List.of("대형", "전체"));
+        List<String> scopes = new ArrayList<>(requiredScopes);
         samples.stream()
             .filter(s -> s.kind().equals(kind))
             .map(MixedSample::segment)
@@ -1957,28 +1971,25 @@ class ScalePerformanceTest {
             .forEach(scopes::add);
         for (String scope : scopes) {
           var group =
-              samples.stream()
+              phaseSamples.stream()
                   .filter(s -> s.kind().equals(kind))
                   .filter(
                       s ->
                           scope.equals("전체")
-                              || scope.equals("대형") && s.segment().endsWith("대형")
+                              || requiredScopes.contains(scope) && s.segment().endsWith(" " + scope)
                               || s.segment().equals(scope)
                               || (s.segment() + " " + s.route()).equals(scope))
-                  .filter(
-                      s -> {
-                        long at = s.startedNanos();
-                        String p =
-                            at < timing.startedNanos()
-                                ? "before"
-                                : at <= timing.finishedNanos() ? "overlap" : "after";
-                        return p.equals(phase);
-                      })
                   .toList();
           if (group.isEmpty()) {
-            if (!phase.equals("before")
+            // With a three-second lead-in not every action can start before import.
+            // Every office size must still have users in that phase.
+            if (requiredScopes.contains(scope)
                 && mixedKindExpected(kind)
-                && (scope.equals("대형") || scope.equals("전체"))) {
+                && (!phase.equals("before")
+                    || OFFICE_MIX_26
+                        && !scope.equals("전체")
+                        && phaseSamples.stream()
+                            .noneMatch(s -> s.segment().endsWith(" " + scope)))) {
               passed = false;
               PerfReport.line(
                   String.format(

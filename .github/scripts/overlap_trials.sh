@@ -413,7 +413,7 @@ SQL
   awk -F'|' '$2 ~ /^ (before|overlap|after) $/ && (NF == 11 || NF == 13) {
     seen[$2]++
     kind = $3; gsub(/ /, "", kind)
-    limit = (kind == "목록" || kind == "홈" || kind == "홈달력" || kind == "알림건수") ? 300 : 500
+    limit = (kind == "목록" || kind == "홈" || kind == "홈달력" || kind == "알림건수" || kind == "계약" || kind == "방문") ? 300 : 500
     p95 = $(NF - 3); p99 = $(NF - 2); verdict = $(NF - 1)
     if (p95 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
         p99 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
@@ -506,6 +506,6 @@ if (( fingerprint_status )); then
   status=1
 fi
 
-python3 "$HEAD_DIR/.github/scripts/overlap_compare.py" "$PUBLISH" > "$PUBLISH/compare.md" || true
+python3 "$HEAD_DIR/.github/scripts/overlap_compare.py" "$PUBLISH" > "$PUBLISH/compare.md" || status=1
 cat "$PUBLISH/compare.md" >> "$GITHUB_STEP_SUMMARY" || true
 exit "$status"
