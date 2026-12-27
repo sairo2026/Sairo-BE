@@ -76,6 +76,17 @@ export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo?options=-c%
 export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
 
 git fetch --no-tags --depth=1 origin "$BASE_SHA"
+if [[ ",$TRIAL_ORDER," == *,s,* ]]; then
+  if [[ "${PERF_26_OFFICES:-false}" != "true" || "${PERF_MIXED_PREVIEW_OFFICES:-0}" != "4" ]]; then
+    echo 'The preview slot experiment requires the 26-office profile and four concurrent mid-office previews.' >&2
+    exit 1
+  fi
+  if ! git diff --quiet "$BASE_SHA" HEAD -- src/main deploy Dockerfile .dockerignore \
+    build.gradle settings.gradle gradle.properties gradle gradlew gradlew.bat; then
+    echo 'The preview slot experiment requires identical application and deployment sources.' >&2
+    exit 1
+  fi
+fi
 git worktree add --detach "$BASE_DIR" HEAD
 HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)"
 (cd "$BASE_DIR" && git rm -rq src/main src/test && git checkout "$BASE_SHA" -- src/main src/test \
@@ -367,7 +378,15 @@ SQL
   if [[ "$variant" == "n" ]]; then
     prefix_budget=',"customer":{"keyword-prefix-budget":0}'
   fi
-  printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}%s},"spring":{"data":{"redis":{"database":%d}}}}' "$prefix_budget" "$index"
+  preview_settings=""
+  if [[ "$variant" == "s" ]]; then
+    preview_settings=',"migration":{"preview-slots":4,"preview-snapshots":4}'
+    printf 'preview-slots=4\n' > "$result/preview-settings.txt"
+  elif [[ ",$TRIAL_ORDER," == *,s,* ]]; then
+    preview_settings=',"migration":{"preview-slots":2,"preview-snapshots":4}'
+    printf 'preview-slots=2\n' > "$result/preview-settings.txt"
+  fi
+  printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}%s%s},"spring":{"data":{"redis":{"database":%d}}}}' "$prefix_budget" "$preview_settings" "$index"
   export PERF_PGSS=false
   unset PERF_JVM_ARGS
   if [[ "$DIAGNOSTICS" == "true" ]]; then
