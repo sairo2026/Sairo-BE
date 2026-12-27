@@ -136,6 +136,45 @@ public class PhotoSanitizerTest {
   }
 
   @Test
+  void JPEG_스캔_사이와_끝의_메타데이터를_제거하고_이스케이프와_재시작_마커를_보존한다() {
+    byte[] original = jpegWithExif();
+    ByteArrayOutputStream stream = new ByteArrayOutputStream();
+    stream.write(original, 0, original.length - 2);
+    byte[] encoded = {1, (byte) 0xFF, 0, 2, (byte) 0xFF, (byte) 0xD0, 3};
+    stream.writeBytes(encoded);
+    stream.writeBytes(jpegSegment(0xE1, EXIF_MARK));
+    stream.writeBytes(jpegSegment(0xED, EXIF_MARK));
+    stream.writeBytes(jpegSegment(0xFE, EXIF_MARK));
+    stream.writeBytes(jpegSegment(0xDA, new byte[] {1, 1, 0, 1, 63, 0}));
+    stream.writeBytes(new byte[] {7, (byte) 0xFF, (byte) 0xD9});
+    stream.writeBytes(EXIF_MARK);
+    byte[] clean = PhotoSanitizer.sanitize(stream.toByteArray()).content();
+    assertThat(contains(clean, EXIF_MARK)).isFalse();
+    assertThat(contains(clean, encoded)).isTrue();
+    assertThat(clean).endsWith(new byte[] {7, (byte) 0xFF, (byte) 0xD9});
+    assertThat(PhotoSanitizer.sanitize(clean).content()).isEqualTo(clean);
+  }
+
+  @Test
+  void 이미지_데이터가_없거나_JPEG_스캔이_끝나지_않으면_거부한다() {
+    byte[] jpeg = jpegWithExif();
+    byte[] png = minimalPng();
+    ByteArrayOutputStream noData = new ByteArrayOutputStream();
+    noData.write(png, 0, 8 + 12 + 13);
+    noData.writeBytes(pngChunk("IEND", new byte[0]));
+    for (byte[] broken :
+        new byte[][] {
+          java.util.Arrays.copyOf(jpeg, jpeg.length - 1),
+          {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xD9},
+          noData.toByteArray(),
+          {'R', 'I', 'F', 'F', 4, 0, 0, 0, 'W', 'E', 'B', 'P'}
+        }) {
+      assertThatThrownBy(() -> PhotoSanitizer.sanitize(broken))
+          .isInstanceOf(BusinessException.class);
+    }
+  }
+
+  @Test
   void PNG의_메타데이터_청크를_제거하고_IEND로_끝난다() {
     PhotoSanitizer.Sanitized result = PhotoSanitizer.sanitize(pngWithMetadata());
     assertThat(result.extension()).isEqualTo("png");
@@ -159,6 +198,8 @@ public class PhotoSanitizerTest {
             | ((content[7] & 0xFFL) << 24);
     assertThat(declared).isEqualTo(content.length - 8);
     assertThat(content[20] & 0x0C).isZero();
+    assertThat(original[20] & 0x0C).isEqualTo(0x0C);
+    assertThat(PhotoSanitizer.sanitize(content).content()).isEqualTo(content);
   }
 
   @Test

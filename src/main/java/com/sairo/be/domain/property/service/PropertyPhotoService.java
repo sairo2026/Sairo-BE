@@ -18,11 +18,15 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.JsonNode;
 
@@ -30,6 +34,7 @@ import tools.jackson.databind.JsonNode;
 @Service
 public class PropertyPhotoService {
 
+  private static final Logger log = LoggerFactory.getLogger(PropertyPhotoService.class);
   public static final int MAX_PHOTOS = 20;
   private static final int DESCRIPTION_MAX = 500;
 
@@ -39,6 +44,7 @@ public class PropertyPhotoService {
   private final PropertyViewAssembler assembler;
   private final ObjectStorage objectStorage;
   private final Clock clock;
+  private final TransactionTemplate writes;
 
   public PropertyPhotoService(
       PropertyRepository propertyRepository,
@@ -46,16 +52,17 @@ public class PropertyPhotoService {
       PropertyGuard guard,
       PropertyViewAssembler assembler,
       ObjectStorage objectStorage,
-      Clock clock) {
+      Clock clock,
+      PlatformTransactionManager transactions) {
     this.propertyRepository = propertyRepository;
     this.photoRepository = photoRepository;
     this.guard = guard;
     this.assembler = assembler;
     this.objectStorage = objectStorage;
     this.clock = clock;
+    this.writes = new TransactionTemplate(transactions);
   }
 
-  @Transactional
   public PropertyPhotoResponse upload(
       StaffPrincipal principal,
       Long propertyId,
@@ -64,24 +71,76 @@ public class PropertyPhotoService {
       Integer sortOrderInput) {
     PhotoSanitizer.Sanitized sanitized = sanitize(file);
     String description = description(descriptionInput);
-    Property property = guard.lockProperty(principal.officeId(), propertyId);
+    // 저장소 전송 중에는 매물 행을 잠그지 않는다. 등록 직전에 잠금을 잡고 상태와 개수를 다시 검사한다.
+    Property target =
+        propertyRepository
+            .findByIdAndOfficeId(propertyId, principal.officeId())
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    requireCapacity(target);
+    String key = "properties/" + propertyId + "/" + UUID.randomUUID() + "." + sanitized.extension();
+    PendingUpload pending = new PendingUpload(key);
+    try {
+      objectStorage.put(key, sanitized.content(), sanitized.contentType());
+      return writes.execute(
+          status -> {
+            pending.trackCompletion();
+            Property property = guard.lockProperty(principal.officeId(), propertyId);
+            requireCapacity(property);
+            int sortOrder =
+                sortOrderInput != null
+                    ? sortOrderInput
+                    : photoRepository.findMaxSortOrder(propertyId) + 1;
+            PropertyPhoto photo =
+                photoRepository.saveAndFlush(
+                    PropertyPhoto.of(propertyId, key, description, sortOrder));
+            property.touch();
+            return toResponse(photo, propertyRepository.saveAndFlush(property));
+          });
+    } catch (RuntimeException | Error failure) {
+      // PUT 응답 유실과 트랜잭션 시작 실패에도 같은 키를 정리한다.
+      if (!pending.tracked) {
+        pending.discard();
+      }
+      throw failure;
+    }
+  }
+
+  private void requireCapacity(Property property) {
     guard.requireNotArchived(property);
-    if (photoRepository.countByPropertyId(propertyId) >= MAX_PHOTOS) {
+    if (photoRepository.countByPropertyId(property.getId()) >= MAX_PHOTOS) {
       throw invalid("file", FieldErrorCode.OUT_OF_RANGE, "사진은 매물당 20장까지 올릴 수 있습니다.");
     }
-    int sortOrder =
-        sortOrderInput != null ? sortOrderInput : photoRepository.findMaxSortOrder(propertyId) + 1;
-    String key = "properties/" + propertyId + "/" + UUID.randomUUID() + "." + sanitized.extension();
-    objectStorage.put(key, sanitized.content(), sanitized.contentType());
-    try {
-      PropertyPhoto photo =
-          photoRepository.saveAndFlush(PropertyPhoto.of(propertyId, key, description, sortOrder));
-      property.touch();
-      Property saved = propertyRepository.saveAndFlush(property);
-      return toResponse(photo, saved);
-    } catch (RuntimeException e) {
-      objectStorage.delete(key);
-      throw e;
+  }
+
+  // 외부 트랜잭션이 있으면 최종 커밋까지 키만 보관한다. 응답 생성이나 전송 실패가 곧 롤백은 아니다.
+  private final class PendingUpload implements TransactionSynchronization {
+    private final String key;
+    private boolean tracked;
+
+    private PendingUpload(String key) {
+      this.key = key;
+    }
+
+    private void trackCompletion() {
+      TransactionSynchronizationManager.registerSynchronization(this);
+      tracked = true;
+    }
+
+    @Override
+    public void afterCompletion(int status) {
+      if (status == STATUS_ROLLED_BACK) {
+        discard();
+      } else if (status == STATUS_UNKNOWN) {
+        log.warn("매물 사진 등록 커밋 여부를 확인할 수 없어 저장소 객체를 유지합니다.");
+      }
+    }
+
+    private void discard() {
+      try {
+        objectStorage.delete(key);
+      } catch (RuntimeException cleanupFailure) {
+        log.warn("등록하지 못한 매물 사진 정리 실패 reason={}", cleanupFailure.getClass().getSimpleName());
+      }
     }
   }
 
@@ -168,9 +227,7 @@ public class PropertyPhotoService {
     if (file == null || file.isEmpty()) {
       throw invalid("file", FieldErrorCode.REQUIRED, "파일이 필요합니다.");
     }
-    if (file.getSize() > PhotoSanitizer.MAX_BYTES) {
-      throw invalid("file", FieldErrorCode.TOO_LONG, "파일은 10MB 이하여야 합니다.");
-    }
+    PhotoSanitizer.requireSize(file.getSize());
     try {
       return PhotoSanitizer.sanitize(file.getBytes());
     } catch (IOException e) {
