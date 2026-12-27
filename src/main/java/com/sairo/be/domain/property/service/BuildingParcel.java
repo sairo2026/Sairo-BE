@@ -21,11 +21,12 @@ public record BuildingParcel(
       return Optional.empty();
     }
     List<String> tokens = new ArrayList<>(List.of(WHITESPACE.split(address.strip())));
-    if (tokens.size() > 1 && LOT_SUFFIX.equals(tokens.get(tokens.size() - 1))) {
+    boolean separateSuffix = tokens.size() > 1 && LOT_SUFFIX.equals(tokens.get(tokens.size() - 1));
+    if (separateSuffix) {
       tokens.remove(tokens.size() - 1);
     }
     String last = tokens.get(tokens.size() - 1);
-    if (last.endsWith(LOT_SUFFIX)) {
+    if (!separateSuffix && last.endsWith(LOT_SUFFIX)) {
       last = last.substring(0, last.length() - LOT_SUFFIX.length());
     }
     Matcher matcher = LOT.matcher(last);
@@ -35,8 +36,7 @@ public record BuildingParcel(
     for (int i = 0; i < tokens.size() - 1; i++) {
       String token = tokens.get(i);
       boolean mountain = token.equals(MOUNTAIN) || token.matches(MOUNTAIN + "[0-9].*");
-      boolean previousNumber = i == tokens.size() - 2 && token.matches("[0-9]+(-[0-9]+)?");
-      if (mountain || previousNumber) {
+      if (mountain || (i == tokens.size() - 2 && blocksLot(token))) {
         return Optional.empty();
       }
     }
@@ -45,6 +45,17 @@ public record BuildingParcel(
           Integer.parseInt(matcher.group(1)),
           matcher.group(2) == null ? 0 : Integer.parseInt(matcher.group(2))
         });
+  }
+
+  private static boolean blocksLot(String previous) {
+    char first = previous.charAt(0);
+    char end = previous.charAt(previous.length() - 1);
+    return first == '-'
+        || end == '-'
+        || Character.isDigit(first)
+        || Character.isDigit(end)
+        || previous.startsWith(MOUNTAIN)
+        || previous.endsWith(MOUNTAIN);
   }
 
   public static Optional<BuildingParcel> fromBuildingKey(String buildingKey) {

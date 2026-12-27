@@ -177,26 +177,31 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
   @Test
   void 같은_조회는_공용_캐시에서_답해_외부를_다시_부르지_않는다() throws Exception {
     Cookie owner = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String cacheKey = "4183031021" + "1" + "0067" + "0000" + "007780";
     Cookie other = cookieOf(newStaff(OfficeMembershipRole.OWNER));
 
     mockMvc
-        .perform(jsonPostAs(SEARCH, "{\"query\":\"가상로 912\"}", owner))
-        .andExpect(status().isOk());
+        .perform(jsonPostAs(SEARCH, "{\"query\":\"가상로 913\"}", owner))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("OK"));
     mockMvc
-        .perform(jsonPostAs(SEARCH, "{\"query\":\"  가상로   912 \"}", other))
-        .andExpect(status().isOk());
+        .perform(jsonPostAs(SEARCH, "{\"query\":\"  가상로   913 \"}", other))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("OK"));
     mockMvc
-        .perform(jsonPostAs(REGISTER, "{\"buildingKey\":\"" + KEY + "\"}", owner))
-        .andExpect(status().isOk());
+        .perform(jsonPostAs(REGISTER, "{\"buildingKey\":\"" + cacheKey + "\"}", owner))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("OK"));
     mockMvc
-        .perform(jsonPostAs(REGISTER, "{\"buildingKey\":\"" + KEY + "\"}", other))
-        .andExpect(status().isOk());
+        .perform(jsonPostAs(REGISTER, "{\"buildingKey\":\"" + cacheKey + "\"}", other))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("OK"));
 
-    verify(searchClient, times(1)).search(eq("가상로 912"), any());
+    verify(searchClient, times(1)).search(eq("가상로 913"), any());
     verify(registerClient, times(1)).titles(any(), any());
     assertThat(redisTemplate.keys("sairo:building-lookup:*")).isNotEmpty();
     for (String key : redisTemplate.keys("sairo:building-lookup:*")) {
-      assertThat(key).contains(":daily:").doesNotContain("가상").doesNotContain("912");
+      assertThat(key).contains(":daily:").doesNotContain("가상").doesNotContain("913");
     }
   }
 
