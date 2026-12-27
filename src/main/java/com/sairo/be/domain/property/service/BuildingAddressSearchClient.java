@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -92,8 +93,13 @@ public class BuildingAddressSearchClient {
     Map<String, Candidate> candidates = new LinkedHashMap<>();
     for (JsonNode item : juso) {
       Candidate candidate = candidate(item);
-      if (candidate != null) {
-        candidates.putIfAbsent(candidate.buildingKey(), candidate);
+      if (candidate == null) {
+        continue;
+      }
+      Candidate existing = candidates.putIfAbsent(candidate.buildingKey(), candidate);
+      if ((existing != null && !existing.equals(candidate)) || lotConflicts(candidate)) {
+        log.warn("도로명주소 검색 응답의 건물 식별값과 지번 주소가 서로 맞지 않음");
+        return BuildingUpstream.unavailable();
       }
     }
     if (candidates.isEmpty()) {
@@ -101,6 +107,25 @@ public class BuildingAddressSearchClient {
       return BuildingUpstream.unavailable();
     }
     return BuildingUpstream.ok(new ArrayList<>(candidates.values()));
+  }
+
+  private static final Pattern TRAILING_LOT =
+      Pattern.compile("(?:^|\\s)([0-9]{1,4})(?:-([0-9]{1,4}))?\\s*$");
+
+  private static boolean lotConflicts(Candidate candidate) {
+    if (candidate.jibunAddress() == null) {
+      return false;
+    }
+    Matcher matcher = TRAILING_LOT.matcher(candidate.jibunAddress());
+    if (!matcher.find()) {
+      return false;
+    }
+    String key = candidate.buildingKey();
+    int bun = Integer.parseInt(key.substring(11, 15));
+    int ji = Integer.parseInt(key.substring(15, 19));
+    int shownBun = Integer.parseInt(matcher.group(1));
+    int shownJi = matcher.group(2) == null ? 0 : Integer.parseInt(matcher.group(2));
+    return bun != shownBun || ji != shownJi;
   }
 
   private static Candidate candidate(JsonNode item) {

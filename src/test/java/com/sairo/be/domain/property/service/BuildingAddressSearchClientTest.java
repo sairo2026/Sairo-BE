@@ -66,7 +66,7 @@ class BuildingAddressSearchClientTest {
             "["
                 + juso(KEY_A, "4183031021", "경기도 가상군 가상면 66", "가상빌딩")
                 + ","
-                + juso(KEY_A, "4183031021", "경기도 가상군 가상면 66-1", "가상빌딩")
+                + juso(KEY_A, "4183031021", "경기도 가상군 가상면 66", "가상빌딩")
                 + ","
                 + juso(KEY_B, "4183031021", "경기도 가상군 가상면 71-1", "")
                 + ","
@@ -208,5 +208,59 @@ class BuildingAddressSearchClientTest {
           .as(body)
           .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
     }
+  }
+
+  @Test
+  void 같은_건물관리번호에_지번_주소나_이름이_다른_행이_오면_행_순서와_무관하게_조회불가다() {
+    var client = client();
+    String lot66 = juso(KEY_A, "4183031021", "경기도 가상군 가상면 66", "가상빌딩");
+    String lot661 = juso(KEY_A, "4183031021", "경기도 가상군 가상면 66-1", "가상빌딩");
+    String otherName = juso(KEY_A, "4183031021", "경기도 가상군 가상면 66", "다른빌딩");
+    java.util.List<String> bodies =
+        java.util.List.of(
+            response("0", "2", "[" + lot66 + "," + lot661 + "]"),
+            response("0", "2", "[" + lot661 + "," + lot66 + "]"),
+            response("0", "2", "[" + lot66 + "," + otherName + "]"),
+            response("0", "2", "[" + otherName + "," + lot66 + "]"));
+    for (String body : bodies) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("/addrLinkApi.do")))
+          .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+      assertThat(client.search("가상로", () -> true).outcome())
+          .as(body)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
+
+  @Test
+  void 지번_주소의_끝_번지가_건물관리번호의_필지와_다르면_조회불가이고_읽을_수_없는_표기는_검사하지_않는다() {
+    var client = client();
+    server
+        .expect(requestTo(containsString("/addrLinkApi.do")))
+        .andRespond(
+            withSuccess(
+                response("0", "1", "[" + juso(KEY_B, "4183031021", "경기도 가상군 가상면 71", "가상빌딩") + "]"),
+                MediaType.APPLICATION_JSON));
+    assertThat(client.search("가상로", () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+
+    server.reset();
+    server
+        .expect(requestTo(containsString("/addrLinkApi.do")))
+        .andRespond(
+            withSuccess(
+                response(
+                    "0",
+                    "2",
+                    "["
+                        + juso(KEY_B, "4183031021", "경기도 가상군 가상면 71-1번지", "가상빌딩")
+                        + ","
+                        + juso(KEY_A, "4183031021", "경기도 가상군 가상면 66", "")
+                        + "]"),
+                MediaType.APPLICATION_JSON));
+    var result = client.search("가상로", () -> true);
+    assertThat(result.outcome()).isEqualTo(BuildingUpstream.Outcome.OK);
+    assertThat(result.value()).hasSize(2);
   }
 }
