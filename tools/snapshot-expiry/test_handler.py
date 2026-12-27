@@ -105,6 +105,11 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(self.kind(snap("sairo-a", 90, "creating"), SAIRO), "SKIP_STATUS")
 
 
+def guarded_run(rds, sns, limit, daily=2, reserve=lambda now: True, clock=lambda: NOW):
+    return handler.run(rds, sns, "t", NOW, True, limit,
+                       daily_limit=daily, reserve=reserve, clock=clock)
+
+
 class RunTests(unittest.TestCase):
     def build(self):
         snapshots = [
@@ -134,14 +139,14 @@ class RunTests(unittest.TestCase):
 
     def test_delete_mode_limits_count_and_spares_protected(self):
         rds, sns = self.build(), FakeSns()
-        handler.run(rds, sns, "t", NOW, True, 2)
+        guarded_run(rds, sns, 2)
         self.assertEqual(rds.deleted, ["sairo-old1", "sairo-old2"])
         self.assertNotIn("sairo-keep", rds.deleted)
         self.assertNotIn("sairo-broken", rds.deleted)
 
     def test_notification_precedes_recheck_and_result(self):
         rds, sns = self.build(), FakeSns()
-        handler.run(rds, sns, "t", NOW, True, 1)
+        guarded_run(rds, sns, 1)
         self.assertEqual(len(sns.messages), 2)
         self.assertIn("삭제 전 재검증", sns.messages[0])
         self.assertIn("삭제 요청 접수", sns.messages[1])
@@ -152,7 +157,7 @@ class RunTests(unittest.TestCase):
             raise RuntimeError("unavailable")
         sns.publish = fail
         with self.assertRaises(RuntimeError):
-            handler.run(rds, sns, "t", NOW, True, 1)
+            guarded_run(rds, sns, 1)
         self.assertEqual(rds.deleted, [])
 
     def test_changed_snapshot_or_hold_protects_after_notification(self):
@@ -172,7 +177,7 @@ class RunTests(unittest.TestCase):
                     else:
                         rds.snapshots[0] = snap(name, 40, "copying")
                 sns.publish = notify
-                result = handler.run(rds, sns, "t", NOW, True, 1)
+                result = guarded_run(rds, sns, 1)
                 self.assertEqual(result["failed"], 1)
                 self.assertEqual(rds.deleted, [])
 
@@ -182,6 +187,65 @@ class RunTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 handler.run(rds, sns, "t", NOW, True, limit)
         self.assertEqual(rds.deleted, [])
+
+    def test_missing_daily_guard_prohibits_deletion(self):
+        rds, sns = self.build(), FakeSns()
+        with self.assertRaises(ValueError):
+            handler.run(rds, sns, "t", NOW, True, 2)
+        with self.assertRaises(ValueError):
+            guarded_run(rds, sns, 2, daily=0)
+        self.assertEqual(rds.deleted, [])
+
+    def test_reservation_failure_is_not_a_grant(self):
+        rds, sns = self.build(), FakeSns()
+
+        def unavailable(now):
+            raise RuntimeError("offline")
+
+        with self.assertRaises(RuntimeError):
+            guarded_run(rds, sns, 2, reserve=unavailable)
+        self.assertEqual(rds.deleted, [])
+
+    def test_day_boundary_blocks_old_batch(self):
+        rds, sns = self.build(), FakeSns()
+        guarded_run(rds, sns, 2, clock=lambda: NOW.replace(hour=15))
+        self.assertEqual(rds.deleted, [])
+
+    def test_daily_cap_and_no_second_batch_after_result_notification_failure(self):
+        rds, sns = self.build(), FakeSns()
+
+        class Store:
+            class exceptions:
+                class ConditionalCheckFailedException(Exception):
+                    pass
+
+            def __init__(self):
+                self.keys = set()
+
+            def put_item(self, TableName, Item, ConditionExpression):
+                assert TableName == "synthetic"
+                assert ConditionExpression == "attribute_not_exists(batch_id)"
+                key = Item["batch_id"]["S"]
+                if key in self.keys:
+                    raise self.exceptions.ConditionalCheckFailedException()
+                self.keys.add(key)
+
+        store = Store()
+
+        def reserve(now):
+            return handler.reserve_daily_batch(store, "synthetic", now)
+
+        def notify(**kwargs):
+            if "삭제 요청 접수" in kwargs["Message"]:
+                raise RuntimeError("result unavailable")
+
+        sns.publish = notify
+        with self.assertRaises(RuntimeError):
+            guarded_run(rds, sns, 3, daily=1, reserve=reserve)
+        guarded_run(rds, sns, 3, daily=1, reserve=reserve)
+        self.assertEqual(rds.deleted, ["sairo-old1"])
+        self.assertFalse(reserve(NOW.replace(hour=14, minute=59)))
+        self.assertTrue(reserve(NOW.replace(hour=15)))
 
     def test_no_message_when_nothing_to_report(self):
         rds = FakeRds([snap("sairo-young", 3)], {"sairo-young": SAIRO})

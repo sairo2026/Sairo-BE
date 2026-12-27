@@ -63,9 +63,33 @@ def still_expired(rds, original, now):
     )
 
 
-def run(rds, sns, topic_arn, now, delete_enabled, max_delete):
+KST = datetime.timezone(datetime.timedelta(hours=9))
+
+
+def reserve_daily_batch(store, table, now):
+    # Only one attempt per Korean calendar day, even if the final notification
+    # or a delete request times out. Never release a reservation on failure.
+    key = "snapshot-expiry#" + now.astimezone(KST).date().isoformat()
+    try:
+        store.put_item(
+            TableName=table,
+            Item={"batch_id": {"S": key}},
+            ConditionExpression="attribute_not_exists(batch_id)",
+        )
+    except store.exceptions.ConditionalCheckFailedException:
+        return False
+    return True
+
+
+def run(rds, sns, topic_arn, now, delete_enabled, max_delete, *,
+        daily_limit=None, reserve=None, clock=None):
     if delete_enabled and (type(max_delete) is not int or max_delete <= 0):
         raise ValueError("A positive per-run deletion limit is required")
+    if delete_enabled and (
+        type(daily_limit) is not int or daily_limit <= 0 or not callable(reserve)
+        or not callable(clock) or now.tzinfo is None
+    ):
+        raise ValueError("Deletion requires a daily limit, reservation and clock")
     buckets = {}
     paginator = rds.get_paginator("describe_db_snapshots")
     for page in paginator.paginate(SnapshotType="manual"):
@@ -77,8 +101,11 @@ def run(rds, sns, topic_arn, now, delete_enabled, max_delete):
         buckets.get("EXPIRED", []), key=lambda item: item[0]["SnapshotCreateTime"]
     )
     deleted, failed = [], []
+    reserved = False
     if delete_enabled and expired:
-        candidates = expired[:max_delete]
+        reserved = reserve(now) is True
+    if reserved:
+        candidates = expired[:min(max_delete, daily_limit)]
         # Do not issue a deletion request if the pre-notification fails.
         sns.publish(
             TopicArn=topic_arn,
@@ -92,11 +119,17 @@ def run(rds, sns, topic_arn, now, delete_enabled, max_delete):
                 if not still_expired(rds, snapshot, now):
                     failed.append(snapshot)
                     continue
+                # A batch that straddles midnight cannot use tomorrow's allowance.
+                if clock().astimezone(KST).date() != now.astimezone(KST).date():
+                    failed.append(snapshot)
+                    continue
                 rds.delete_db_snapshot(DBSnapshotIdentifier=snapshot["DBSnapshotIdentifier"])
                 deleted.append(snapshot)
             except Exception:
                 failed.append(snapshot)
     lines = []
+    if delete_enabled and expired and not reserved:
+        lines.append("- 오늘의 삭제 점검이 이미 예약되어 추가 삭제 요청을 보내지 않음")
     mode = "삭제 모드" if delete_enabled else "알림만(삭제 안 함)"
     for title, key in (
         ("만료되어 삭제 대상", "EXPIRED"),
@@ -152,11 +185,24 @@ def handler(event, context):
 
     rds = boto3.client("rds")
     sns = boto3.client("sns")
+    delete_enabled = os.environ.get("DELETE_ENABLED", "false") == "true"
+    options = {}
+    if delete_enabled:
+        # An explicitly provisioned table with string partition key batch_id
+        # must be shared by every invocation. Notification-only needs no table.
+        table = os.environ["DELETE_BATCH_TABLE"]
+        store = boto3.client("dynamodb")
+        options = dict(
+            daily_limit=int(os.environ["MAX_DELETE_PER_DAY"]),
+            reserve=lambda now: reserve_daily_batch(store, table, now),
+            clock=lambda: datetime.datetime.now(datetime.timezone.utc),
+        )
     return run(
         rds,
         sns,
         os.environ["TOPIC_ARN"],
         datetime.datetime.now(datetime.timezone.utc),
-        os.environ.get("DELETE_ENABLED", "false") == "true",
+        delete_enabled,
         int(os.environ.get("MAX_DELETE_PER_RUN", "2")),
+        **options,
     )
