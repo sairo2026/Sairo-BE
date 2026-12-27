@@ -1,0 +1,57 @@
+name: Verify V128 Docker bridge identity
+
+on:
+  push:
+    branches: [verify/v128-docker-bridge-20261228]
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-bridge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compare the fixture network to the PostgreSQL listener
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=$(awk -F"'" '/^image=/{print $2}' deploy/scripts/tests/test_v128_list_index_recovery.sh)
+          [[ "$image" =~ ^postgres:17[.]10@sha256:[0-9a-f]{64}$ ]]
+          fixture=$(docker run -d --rm --network bridge -p 127.0.0.1::5432 \
+            -e POSTGRES_HOST_AUTH_METHOD=trust "$image")
+          trap 'docker stop "$fixture" >/dev/null 2>&1 || true' EXIT
+          ready=false
+          for _ in {1..30}; do
+            if docker exec "$fixture" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          [[ "$ready" == true ]]
+
+          binding=$(docker port "$fixture" 5432/tcp)
+          [[ "$binding" =~ ^127[.]0[.]0[.]1:[0-9]+$ ]]
+          port=${binding##*:}
+          expected=$(docker inspect --type container --format '{{json .NetworkSettings.Networks}}' "$fixture" |
+            python3 .github/scripts/trial_server_address.py false)
+          cluster=$(docker exec "$fixture" psql -XqAt -U postgres -c 'SELECT system_identifier FROM pg_control_system()')
+
+          client() {
+            docker run --rm --network host -e PGCONNECT_TIMEOUT=5 \
+              -v "$PWD/deploy/scripts:/fixture:ro" "$image" \
+              psql -XqAt -h 127.0.0.1 -p "$port" -U postgres -v ON_ERROR_STOP=1 "$@"
+          }
+          actual=$(client -c 'SELECT host(inet_server_addr())')
+          [[ "$actual" == "$expected" && "$actual" != 127.0.0.1 ]]
+          if rejected=$(client -v expected_db=postgres -v "expected_cluster=$cluster" \
+              -v expected_server_addr=127.0.0.1 -f /fixture/preflight-v128-list-indexes.sql 2>&1); then
+            echo 'The preflight accepted the incorrect client-side address' >&2
+            exit 1
+          fi
+          grep -Fq 'V128 list index approved database identity check failed' <<<"$rejected"
+          echo 'V128_DOCKER_BRIDGE_PASS PostgreSQL matches the fixture metadata and rejects the client address'
