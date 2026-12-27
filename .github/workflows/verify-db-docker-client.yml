@@ -1,0 +1,80 @@
+name: Verify existing split runtime Docker client
+
+on:
+  push:
+    branches: [verify/db-docker-client-20261228]
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-docker-client:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Verify the production-pinned psql against synthetic split grants
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_dir=deploy/db-runtime
+          server_script="$source_dir/split-apply.sh"
+          pin() { sed -n 's/^DB_CHECK_IMAGE="\([^"]*\)"$/\1/p' "$1"; }
+          client_image=$(pin "$server_script")
+          [[ -n "$client_image" && "$client_image" == "$(pin deploy/deploy.sh)" ]]
+          docker pull "$client_image"
+          docker run --rm --network none "$client_image" psql --version | grep -F '17.10'
+
+          fixture=$(docker run -d --rm --network none -e POSTGRES_HOST_AUTH_METHOD=trust "$client_image")
+          trap 'command docker stop "$fixture" >/dev/null 2>&1 || true' EXIT
+          fixture_ready=false
+          for _ in {1..30}; do
+            if docker exec "$fixture" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then
+              fixture_ready=true
+              break
+            fi
+            sleep 1
+          done
+          [[ "$fixture_ready" == true ]]
+
+          fixture_psql() { command docker exec -i "$fixture" psql -XqAt -v ON_ERROR_STOP=1 -U postgres "$@"; }
+          fixture_psql <<'SQL'
+          CREATE ROLE sairo_member_runtime LOGIN NOINHERIT;
+          CREATE ROLE sairo_operator_runtime LOGIN NOINHERIT;
+          CREATE TABLE public.office (id bigint PRIMARY KEY);
+          CREATE TABLE public.app_user (id bigint PRIMARY KEY);
+          CREATE TABLE public.operator_invitation (id bigint PRIMARY KEY);
+          CREATE TABLE public.password_reset_token (id bigint PRIMARY KEY);
+          CREATE TABLE public.flyway_schema_history (version text, success boolean);
+          INSERT INTO public.flyway_schema_history VALUES ('128', true);
+          COMMENT ON TABLE public.flyway_schema_history IS 'sairo-split-grants-through=128';
+          GRANT SELECT ON public.office TO sairo_member_runtime, sairo_operator_runtime;
+          GRANT SELECT ON public.operator_invitation TO sairo_operator_runtime;
+          GRANT SELECT ON public.password_reset_token TO sairo_member_runtime;
+          SQL
+          fixture_psql < "$source_dir/revoke-public.sql"
+          fixture_psql -1 < src/main/resources/db/migration/V128__create_mobile_device.sql
+
+          export SAIRO_SYNTHETIC_CLIENT_NETWORK="container:$fixture"
+          docker() {
+            [[ "$1" == run ]]
+            shift
+            command docker run --network "$SAIRO_SYNTHETIC_CLIENT_NETWORK" "$@"
+          }
+          export -f docker
+          export PGHOST=127.0.0.1 PGDATABASE=postgres PGSSLMODE=disable
+          export SAIRO_DB_MIGRATOR_USER=postgres SAIRO_DB_MIGRATOR_PASSWORD=isolated-fixture
+          unset SAIRO_PSQL
+          bash "$server_script" verify
+          bash "$server_script" check | grep -Fx 'grants_marker=sairo-split-grants-through=128'
+          pinned_sql() {
+            docker run --rm -i -e PGHOST -e PGDATABASE -e PGSSLMODE "$client_image" \
+              psql -XqAt -v ON_ERROR_STOP=1 -U postgres
+          }
+          pinned_sql < "$source_dir/apply-v128.sql"
+          [[ "$(pinned_sql < "$source_dir/verify-v128.sql")" == t ]]
+          echo 'RUNTIME_DOCKER_CLIENT_PASS exact packaged helper and physical V128 grants'
