@@ -162,6 +162,10 @@ public class CustomerReadRepository {
 
   // 키워드 조회는 사무소 전체 병합 묶음을 펼치지 않고, 키워드에 맞는 병합된 고객에서 위로 올라가 대표 고객을 찾는다.
   private String closureWith(ListFilter filter, Map<String, Object> params) {
+    return closureWith(filter, params, false);
+  }
+
+  private String closureWith(ListFilter filter, Map<String, Object> params, boolean reuseMembers) {
     String closure = otherRole(filter) ? OTHER_ROLE_CLOSURE : MERGE_CLOSURE;
     if (filter.keyword() == null) {
       return closure;
@@ -187,8 +191,9 @@ public class CustomerReadRepository {
     }
     // 병합 멤버를 하나씩 고객 기본키로 읽지 않고 키워드 일치 고객을 색인으로 한 번만 모은 뒤 병합 로그와 맞춘다.
     return closure
-        + ", keyword_members AS MATERIALIZED (SELECT m.id FROM customer m WHERE m.office_id ="
-        + " :officeId AND ("
+        + ", keyword_members AS MATERIALIZED (SELECT m.id"
+        + (reuseMembers ? ", m.office_id, m.deleted_at, m.updated_at" : "")
+        + " FROM customer m WHERE m.office_id = :officeId AND ("
         + directKeyword(filter, params, "m", indexPhoneSearch)
         + ")), member_up(node) AS (SELECT l.primary_customer_id FROM keyword_members k JOIN"
         + " customer_merge_log l ON l.merged_customer_id = k.id WHERE l.office_id = :officeId"
@@ -644,10 +649,20 @@ public class CustomerReadRepository {
       prefixTried = prefixFirstEligible(filter, limit, offset);
     }
     String columns = KeywordPageProbe.sortColumns("c", filter.sort());
+    // 대형 사무소에서 숫자 세 자리 검색은 조각 상한을 넘기기 쉽다. 네 자리 이상인 기본
+    // 조회에서만 병합 후보를 직접 일치에도 재사용한다. 삭제 여부는 대표를 고를 때만 거른다.
+    boolean reuseMembers =
+        !exactTotal
+            && seek == null
+            && filter.role() == null
+            && filter.sort() == null
+            && !filter.archived()
+            && filter.keyword().replaceAll("\\D", "").length() >= 4
+            && !smallOffice(params);
     String branches =
         exactTotal
             ? keywordBranches(filter, params, columns)
-            : probeBranches(filter, params, columns, "probe");
+            : probeBranches(filter, params, columns, "probe", reuseMembers);
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
     // 정확한 총건수가 필요하면 일치 행을 한 번만 모아 세고, 상한을 넘을 때의 정렬 색인 조회도 같은 문장에서 한다.
     boolean indexedOrder = filter.sort() == null || !filter.sort().column().equals("c.created_at");
@@ -662,7 +677,7 @@ public class CustomerReadRepository {
             : "ARRAY(SELECT id FROM page)";
     params.put("materialized", materializedLimit);
     String probeSql =
-        closureWith(filter, params)
+        closureWith(filter, params, reuseMembers)
             + ", hits AS MATERIALIZED ("
             + branches
             + (exactTotal ? "" : " LIMIT :probe")
@@ -977,7 +992,7 @@ public class CustomerReadRepository {
     String hits =
         filter.keyword() == null
             ? "SELECT c.id FROM customer c" + listWhere(officeId, filter, params)
-            : probeBranches(filter, params, "c.id", "countProbe");
+            : probeBranches(filter, params, "c.id", "countProbe", false);
     java.util.function.Supplier<Long> readCount =
         () ->
             jdbcClient
@@ -1288,9 +1303,17 @@ public class CustomerReadRepository {
   }
 
   private String probeBranches(
-      ListFilter filter, Map<String, Object> params, String columns, String limitParam) {
+      ListFilter filter,
+      Map<String, Object> params,
+      String columns,
+      String limitParam,
+      boolean reuseMembers) {
+    String direct =
+        reuseMembers
+            ? "SELECT " + columns + " FROM keyword_members c" + baseWhere(filter)
+            : directBranch(filter, params, columns);
     return "("
-        + directBranch(filter, params, columns)
+        + direct
         + " LIMIT :"
         + limitParam
         + ") UNION ALL ("
