@@ -248,21 +248,25 @@ public class ImportBatchController {
 
   @Operation(
       summary = "실패한 줄 내려받기",
-      description = "원본 열에 실패 원인과 고치는 방법을 붙인 CSV. 고쳐서 새 파일로 올릴 때 쓴다.")
+      description =
+          "기본은 행 번호·실패 원인·고치는 방법이 있는 확인용 CSV."
+              + " retry=true는 보조 열 없이 원본 열만 담은 재업로드용 CSV다. 민감 정보는 동일하게 가린다.")
   @GetMapping("/{batchId}/failed-rows.csv")
   @RequiresAccess(AccessPermission.OWNER)
   public ResponseEntity<byte[]> failedRowsCsv(
-      @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
+      @PathVariable Long batchId,
+      @RequestParam(defaultValue = "false") boolean retry,
+      @AuthenticationPrincipal StaffPrincipal principal) {
     return ResponseEntity.ok()
         .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
         .header(
             HttpHeaders.CONTENT_DISPOSITION,
             ContentDisposition.attachment()
-                .filename("이전_실패한_줄.csv", StandardCharsets.UTF_8)
+                .filename(retry ? "이전_재업로드.csv" : "이전_실패한_줄.csv", StandardCharsets.UTF_8)
                 .build()
                 .toString())
         .header(HttpHeaders.CACHE_CONTROL, "no-store")
-        .body(rowResultService.failedRowsCsv(principal, batchId));
+        .body(rowResultService.failedRowsCsv(principal, batchId, retry));
   }
 
   private static Long optionalVersion(String ifMatch) {

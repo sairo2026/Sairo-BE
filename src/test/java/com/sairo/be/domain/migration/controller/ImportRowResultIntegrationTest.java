@@ -13,6 +13,8 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
 
@@ -223,6 +225,45 @@ class ImportRowResultIntegrationTest extends ImportIntegrationTestBase {
     assertThat(body).doesNotContain("홍길동");
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {98, 100})
+  void 재업로드용_CSV는_보조_열과_같은_업무_열까지_보존하고_바로_고쳐_올릴_수_있다(int width) throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    StringBuilder names = new StringBuilder("원본 행 번호," + CUSTOMER_HEADER + ",");
+    for (int index = 0; index < width - 8; index++) {
+      names.append("기타").append(index).append(',');
+    }
+    String columns = names + "실패 원인,고치는 방법";
+    String failed = "A-2,C-2,실패고객,,이메일아님,메모," + ",".repeat(width - 8) + "급매,재확인";
+    long batchId =
+        uploadBatch(cookie, "처음.csv", csvWith(columns, "A-1,C-1,성공고객,,,", failed), "CUSTOMER");
+    confirmMapping(cookie, batchId, CUSTOMER_MAPPING);
+    executeBatch(cookie, batchId);
+
+    String url = "/api/import-batches/" + batchId + "/failed-rows.csv?retry=true";
+    String retry =
+        mockMvc
+            .perform(authedGet(url, cookie))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    assertThat(retry).isEqualTo("\uFEFF" + columns + "\r\n" + failed + "\r\n");
+    byte[] fixed = retry.replace("이메일아님", "fixed@example.com").getBytes(StandardCharsets.UTF_8);
+    long second = uploadBatch(cookie, "재업로드.csv", fixed, "CUSTOMER");
+    confirmMapping(cookie, second, CUSTOMER_MAPPING);
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + second + "/preview", cookie))
+        .andExpect(status().isOk());
+    executeBatch(cookie, second);
+    assertThat(rows(cookie, second, "").get("summary").get("succeeded").asInt()).isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT memo FROM customer WHERE email = 'fixed@example.com'", String.class))
+        .contains("A-2", "급매", "재확인");
+  }
+
   @Test
   void 권한과_다른_사무소_경계를_지킨다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
@@ -259,8 +300,9 @@ class ImportRowResultIntegrationTest extends ImportIntegrationTestBase {
     assertThat(jdbcTemplate.queryForObject(snapshot, String.class, batchId)).isEqualTo(before);
   }
 
-  @Test
-  void 실패_원본_CSV는_세_사무소와_역할을_구분하고_캐시를_막는다() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"", "?retry=true"})
+  void 실패_원본_CSV는_세_사무소와_역할을_구분하고_캐시를_막는다(String query) throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var ownerB = newStaff(OfficeMembershipRole.OWNER);
     var ownerC = newStaff(OfficeMembershipRole.OWNER);
@@ -268,7 +310,7 @@ class ImportRowResultIntegrationTest extends ImportIntegrationTestBase {
     var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
     Cookie cookie = cookieOf(owner);
     long batchId = executedWithFailure(cookie);
-    String url = "/api/import-batches/" + batchId + "/failed-rows.csv";
+    String url = "/api/import-batches/" + batchId + "/failed-rows.csv" + query;
 
     var ownResponse =
         mockMvc
