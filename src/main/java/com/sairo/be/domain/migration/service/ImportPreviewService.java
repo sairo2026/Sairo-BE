@@ -294,6 +294,7 @@ public class ImportPreviewService {
     String sourceSystem = data.mapping().getSourceSystem();
     Map<String, String> columnByField = data.columnByFieldMarked();
     var fields = data.previewFields();
+    var headers = new ImportSensitiveColumns.PreviewHeaders();
     boolean hasExtras = !data.extraColumns().isEmpty();
     List<NormalizedRow> normalizedRows = new ArrayList<>(data.sheet().rows().size());
     for (ParsedRow row : data.sheet().rows()) {
@@ -303,7 +304,8 @@ public class ImportPreviewService {
               fields.apply(row),
               columnByField,
               ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber()),
-              hasExtras ? data.extras(row) : List.of()));
+              hasExtras ? data.extras(row) : List.of(),
+              headers));
     }
     boolean scanOffice =
         type == ImportTargetType.CUSTOMER
@@ -320,9 +322,10 @@ public class ImportPreviewService {
     List<ParsedRow> rows = data.sheet().rows();
     for (int index = 0; index < rows.size(); index++) {
       NormalizedRow normalized = normalizedRows.get(index);
-      List<RowWarning> warnings = new ArrayList<>(normalized.warnings());
+      List<RowWarning> warnings = normalized.warnings();
       String id = normalized.sourceId();
       if (id != null && !seenIds.add(id)) {
+        warnings = new ArrayList<>(warnings);
         warnings.add(
             new RowWarning(
                 "DUPLICATE_SOURCE_ID_IN_FILE",
@@ -350,11 +353,16 @@ public class ImportPreviewService {
     int existing = 0;
     int relationRows = 0;
     for (Computed item : resolved) {
-      boolean error = item.warnings().stream().anyMatch(w -> w.severity() == Severity.ERROR);
+      boolean error = false;
+      boolean warning = false;
+      for (RowWarning issue : item.warnings()) {
+        error |= issue.severity() == Severity.ERROR;
+        warning |= issue.severity() == Severity.WARNING;
+      }
       if (error) {
         errorRows++;
       }
-      if (item.warnings().stream().anyMatch(w -> w.severity() == Severity.WARNING)) {
+      if (warning) {
         warningRows++;
       }
       if (item.judgement().skipped()) {
@@ -448,8 +456,11 @@ public class ImportPreviewService {
       List<Computed> computed,
       boolean scanOffice) {
     Set<String> names = new LinkedHashSet<>();
-    for (Computed item : computed) {
+    String[] keys = new String[computed.size()];
+    for (int i = 0; i < computed.size(); i++) {
+      Computed item = computed.get(i);
       String name = compact(item.normalized().values().get(ImportTargetFields.CUSTOMER_NAME));
+      keys[i] = name;
       if (!name.isEmpty()) {
         names.add(name);
       }
@@ -469,10 +480,14 @@ public class ImportPreviewService {
       }
     }
     String column = columnByField.get(ImportTargetFields.CUSTOMER_NAME);
-    for (Computed item : computed) {
-      String name = compact(item.normalized().values().get(ImportTargetFields.CUSTOMER_NAME));
+    for (int i = 0; i < computed.size(); i++) {
+      var candidates = byName.get(keys[i]);
+      if (candidates == null) {
+        continue;
+      }
+      Computed item = computed.get(i);
       String phone = digits(item.normalized().values().get(ImportTargetFields.CUSTOMER_PHONE));
-      for (CustomerImportService.MatchCandidate candidate : byName.getOrDefault(name, List.of())) {
+      for (CustomerImportService.MatchCandidate candidate : candidates) {
         if (item.matches().size() >= MAX_MATCHES_PER_ROW
             || (item.existingTargetId() != null
                 && item.existingTargetId() == candidate.customerId())) {
@@ -499,8 +514,11 @@ public class ImportPreviewService {
   private void attachPropertyRelations(
       Long officeId, Map<String, String> columnByField, List<Computed> computed) {
     Set<String> addresses = new LinkedHashSet<>();
-    for (Computed item : computed) {
+    String[] keys = new String[computed.size()];
+    for (int i = 0; i < computed.size(); i++) {
+      Computed item = computed.get(i);
       String address = compact(item.normalized().values().get(ImportTargetFields.PROPERTY_ADDRESS));
+      keys[i] = address;
       if (!address.isEmpty()) {
         addresses.add(address);
       }
@@ -519,12 +537,15 @@ public class ImportPreviewService {
       }
     }
     String column = columnByField.get(ImportTargetFields.PROPERTY_ADDRESS);
-    for (Computed item : computed) {
-      String address = compact(item.normalized().values().get(ImportTargetFields.PROPERTY_ADDRESS));
+    for (int i = 0; i < computed.size(); i++) {
+      var candidates = byAddress.get(keys[i]);
+      if (candidates == null) {
+        continue;
+      }
+      Computed item = computed.get(i);
       String detail =
           compact(item.normalized().values().get(ImportTargetFields.PROPERTY_ADDRESS_DETAIL));
-      for (PropertyImportService.MatchCandidate candidate :
-          byAddress.getOrDefault(address, List.of())) {
+      for (PropertyImportService.MatchCandidate candidate : candidates) {
         if (item.matches().size() >= MAX_MATCHES_PER_ROW
             || (item.existingTargetId() != null
                 && item.existingTargetId() == candidate.propertyId())) {

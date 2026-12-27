@@ -1,8 +1,10 @@
 package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.customer.service.SensitiveDataDetector;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -260,10 +262,31 @@ public final class ImportSensitiveColumns {
     return text;
   }
 
+  // 미리보기 한 번의 매핑 열에만 사용한다. 셀 값이나 값에 따라 달라지는 판정은 저장하지 않는다.
+  static final class PreviewHeaders {
+    private final Map<String, Boolean> sensitive = new HashMap<>();
+    private final Map<String, Boolean> amount = new HashMap<>();
+
+    private boolean sensitive(String column) {
+      return sensitive.computeIfAbsent(column, ImportSensitiveColumns::isSensitiveHeader);
+    }
+
+    private boolean amount(String column) {
+      return amount.computeIfAbsent(column, ImportSensitiveColumns::isAmountLike);
+    }
+  }
+
   public static boolean headerHoldsCode(String column, String value) {
+    return headerHoldsCode(column, value, null);
+  }
+
+  static boolean headerHoldsCode(String column, String value, PreviewHeaders headers) {
     return secretContextHoldsCode(column, value)
         || accountColumnHoldsNumber(column, value)
-        || (column != null && value != null && isSensitiveHeader(column) && !value.isBlank());
+        || (column != null
+            && value != null
+            && (headers == null ? isSensitiveHeader(column) : headers.sensitive(column))
+            && !value.isBlank());
   }
 
   private static boolean secretContextHoldsCode(String column, String value) {
@@ -374,7 +397,12 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean looksLikeSecretFor(String field, String header, String value) {
-    return looksLikeSecretFor(field, value) || headerHoldsCode(header, value);
+    return looksLikeSecretFor(field, header, value, null);
+  }
+
+  static boolean looksLikeSecretFor(
+      String field, String header, String value, PreviewHeaders headers) {
+    return looksLikeSecretFor(field, value) || headerHoldsCode(header, value, headers);
   }
 
   public static boolean looksLikeSecretFor(String field, String value) {
@@ -467,12 +495,16 @@ public final class ImportSensitiveColumns {
   }
 
   public static String groupAmount(String column, String value) {
-    if (value == null || !isAmountLike(column)) {
+    return groupAmount(column, value, null);
+  }
+
+  static String groupAmount(String column, String value, PreviewHeaders headers) {
+    if (value == null || !(headers == null ? isAmountLike(column) : headers.amount(column))) {
       return value;
     }
     Matcher noted = TRAILING_PAREN.matcher(value);
     if (noted.matches() && !noted.group(1).isBlank()) {
-      String head = groupAmount(column, noted.group(1));
+      String head = groupAmount(column, noted.group(1), headers);
       return head.equals(noted.group(1)) ? value : head + noted.group(2);
     }
     if (!WHOLE_NUMBER_VALUE.matcher(value.strip()).matches()) {
