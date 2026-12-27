@@ -2,6 +2,7 @@ package com.sairo.be.global.security.access;
 
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
@@ -21,11 +22,20 @@ public class LaunchAccess implements HandlerInterceptor {
     CUSTOMER_EMAIL_VERIFICATION
   }
 
+  @FunctionalInterface
+  public interface BuildingLookupAvailability {
+    boolean buildingLookupAvailable();
+  }
+
   public record Availability(
       boolean memberSignup,
       boolean officeAdmission,
       boolean customerIntake,
-      boolean customerEmailVerification) {}
+      boolean customerEmailVerification,
+      @Schema(
+              accessMode = Schema.AccessMode.READ_ONLY,
+              description = "건물 검색과 건축물대장 조회가 모두 설정되어 있는지 표시한다. 외부 서비스의 실시간 상태는 별도다.")
+          boolean buildingLookupAvailable) {}
 
   private final Availability availability;
 
@@ -33,10 +43,15 @@ public class LaunchAccess implements HandlerInterceptor {
       @Value("${sairo.launch.member-signup:false}") boolean memberSignup,
       @Value("${sairo.launch.office-admission:false}") boolean officeAdmission,
       @Value("${sairo.launch.customer-intake:false}") boolean customerIntake,
-      @Value("${sairo.launch.customer-email-verification:false}")
-          boolean customerEmailVerification) {
+      @Value("${sairo.launch.customer-email-verification:false}") boolean customerEmailVerification,
+      BuildingLookupAvailability buildingLookup) {
     availability =
-        new Availability(memberSignup, officeAdmission, customerIntake, customerEmailVerification);
+        new Availability(
+            memberSignup,
+            officeAdmission,
+            customerIntake,
+            customerEmailVerification,
+            buildingLookup.buildingLookupAvailable());
   }
 
   public Availability availability() {

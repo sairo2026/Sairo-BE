@@ -3,11 +3,13 @@ package com.sairo.be.domain.property.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasSize;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -301,6 +303,21 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
         ErrorCode.INVALID_REQUEST);
     verify(searchClient, times(0)).search(any(), org.mockito.ArgumentMatchers.anyInt(), any());
     verify(registerClient, times(0)).titles(any(), any());
+  }
+
+  @Test
+  void 공개_출시_상태는_건물_조회_준비_여부만_추가한다() throws Exception {
+    mockMvc
+        .perform(get("/api/public/launch-availability"))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(header().string("Cross-Origin-Resource-Policy", "same-site"))
+        .andExpect(jsonPath("$.memberSignup").isBoolean())
+        .andExpect(jsonPath("$.officeAdmission").isBoolean())
+        .andExpect(jsonPath("$.customerIntake").isBoolean())
+        .andExpect(jsonPath("$.customerEmailVerification").isBoolean())
+        .andExpect(jsonPath("$.buildingLookupAvailable").value(true))
+        .andExpect(jsonPath("$.*", hasSize(5)));
   }
 
   @Test

@@ -4,6 +4,7 @@ import static com.sairo.be.support.AuthFlowSupport.json;
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -53,7 +54,9 @@ class LaunchAccessIntegrationTest extends VisitIntegrationTestBase {
         .andExpect(jsonPath("$.memberSignup").value(false))
         .andExpect(jsonPath("$.officeAdmission").value(false))
         .andExpect(jsonPath("$.customerIntake").value(false))
-        .andExpect(jsonPath("$.customerEmailVerification").value(false));
+        .andExpect(jsonPath("$.customerEmailVerification").value(false))
+        .andExpect(jsonPath("$.buildingLookupAvailable").value(false))
+        .andExpect(jsonPath("$.*", hasSize(5)));
     mockMvc
         .perform(
             jsonPost(
