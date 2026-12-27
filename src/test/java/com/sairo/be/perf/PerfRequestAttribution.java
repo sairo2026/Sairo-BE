@@ -27,6 +27,7 @@ final class PerfRequestAttribution {
 
   private static final boolean ENABLED = "true".equals(System.getenv("PERF_REQUEST_ATTRIBUTION"));
   private static final long JDBC_CALLER_MIN_NANOS = 100_000_000;
+  private static final long HOME_SWEEP_JDBC_CALLER_MIN_NANOS = 25_000_000;
   private static final ThreadMXBean THREADS = ManagementFactory.getThreadMXBean();
   private static final StackWalker CALL_STACK = StackWalker.getInstance();
   private static final Path CPU_STAT = ENABLED ? cpuStatPath() : null;
@@ -119,7 +120,11 @@ final class PerfRequestAttribution {
       if (nanos > probe.maxStatementNanos) {
         probe.maxStatementNanos = nanos;
         probe.maxStatementOrdinal = probe.statementCalls;
-        if (nanos >= JDBC_CALLER_MIN_NANOS && !probe.source.equals(PREVIEW)) {
+        long callerMinNanos =
+            LARGE_HOME.equals(probe.route) && SWEEP.equals(probe.source)
+                ? HOME_SWEEP_JDBC_CALLER_MIN_NANOS
+                : JDBC_CALLER_MIN_NANOS;
+        if (nanos >= callerMinNanos && !probe.source.equals(PREVIEW)) {
           probe.maxStatementCaller =
               CALL_STACK.walk(
                   frames ->
