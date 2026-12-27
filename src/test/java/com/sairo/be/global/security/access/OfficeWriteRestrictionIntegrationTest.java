@@ -153,6 +153,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/subscriptions/price-change-notices/{noticeId}/decline",
           "POST /api/subscriptions/purchase-consent",
           "POST /api/subscriptions/retry-payment",
+          "POST /api/subscriptions/retry-payment/confirmed",
           "POST /api/subscriptions/start-customer-agreement/acknowledge",
           "POST /api/visit-assistant-notices/{noticeId}/confirm",
           "POST /api/visit-request-notices/read-all",

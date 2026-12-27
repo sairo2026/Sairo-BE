@@ -1,6 +1,7 @@
 package com.sairo.be.domain.billing.controller;
 
 import com.sairo.be.domain.billing.dto.request.BillingKeyRegisterRequest;
+import com.sairo.be.domain.billing.dto.request.ConfirmedRetryRequest;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.request.RefundRequestCreateRequest;
 import com.sairo.be.domain.billing.dto.request.SubscriptionPurchaseConsentRequest;
@@ -311,6 +312,18 @@ public class BillingController {
   @RequiresAccess(AccessPermission.OWNER)
   public SubscriptionStateResponse retryPayment(@AuthenticationPrincipal StaffPrincipal principal) {
     return directPaymentService.retryPayment(principal);
+  }
+
+  @Operation(
+      summary = "확인한 미납 청구서 재결제",
+      description =
+          "대표가 확인한 미납 청구서 한 건과 부가세 포함 금액(원)이 일치할 때만 결제한다. 대상이 달라지면 409를 반환하고 새 청구서를 만들지 않는다.")
+  @PostMapping("/subscriptions/retry-payment/confirmed")
+  @RequiresAccess(AccessPermission.OWNER)
+  public SubscriptionStateResponse confirmedRetry(
+      @AuthenticationPrincipal StaffPrincipal principal,
+      @Valid @RequestBody ConfirmedRetryRequest request) {
+    return directPaymentService.confirmedRetry(principal, request);
   }
 
   @Operation(summary = "해지 예약", description = "현재 유료기간 종료 시각에 해지가 적용된다. 재인증이 필요하다.")

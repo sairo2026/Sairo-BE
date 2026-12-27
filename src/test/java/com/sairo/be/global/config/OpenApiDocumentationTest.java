@@ -448,6 +448,7 @@ class OpenApiDocumentationTest {
           Map.entry("PUT /api/billing/tax-recipient", Set.of("200")),
           Map.entry("POST /api/subscriptions/first-payment", Set.of("200")),
           Map.entry("POST /api/subscriptions/retry-payment", Set.of("200")),
+          Map.entry("POST /api/subscriptions/retry-payment/confirmed", Set.of("200")),
           Map.entry("POST /api/subscriptions/cancel", Set.of("200")),
           Map.entry("POST /api/subscriptions/cancel/withdraw", Set.of("200")),
           Map.entry("GET /api/properties/{propertyId}/offers", Set.of("200")),

@@ -281,6 +281,143 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
   }
 
   @Test
+  void 미납_청구서_확인_숫자를_반올림하거나_잘라서_승인하지_않는다() throws Exception {
+    Ready ready = ready(seed -> seed.status("ENDED").endedAt(daysFromNow(-3)), true, true);
+    long id = retryInvoice(ready, -1);
+    for (String json :
+        List.of(
+            "{\"invoiceId\":" + id + ".9,\"amount\":39900}",
+            "{\"invoiceId\":" + id + ",\"amount\":39900.5}")) {
+      mockMvc
+          .perform(postRequest(RETRY + "/confirmed", json).apply(cookieOf(ready.owner())))
+          .andExpect(status().isBadRequest());
+    }
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  private long retryInvoice(Ready ready, int start) {
+    return fixtures
+        .invoice(ready.owner().office().getId(), ready.subscriptionId(), ready.consentId())
+        .status("FAILED")
+        .period(daysFromNow(start), daysFromNow(start + 30))
+        .insert();
+  }
+
+  @Test
+  void 다른_사무소의_청구서나_여러_미납_중_하나를_임의로_승인하지_않는다() throws Exception {
+    Ready ready = ready(seed -> seed.status("ENDED").endedAt(daysFromNow(-3)), true, true);
+    Ready other = ready(seed -> seed.status("ENDED").endedAt(daysFromNow(-3)), true, true);
+    long id = retryInvoice(ready, -1);
+    long foreign = retryInvoice(other, -1);
+    String body = "{\"invoiceId\":%d,\"amount\":39900}";
+    assertError(
+        mockMvc.perform(
+            postRequest(RETRY + "/confirmed", body.formatted(foreign))
+                .apply(cookieOf(ready.owner()))),
+        ErrorCode.INVALID_TRANSITION);
+    retryInvoice(ready, -32);
+    assertError(
+        mockMvc.perform(
+            postRequest(RETRY + "/confirmed", body.formatted(id)).apply(cookieOf(ready.owner()))),
+        ErrorCode.INVALID_TRANSITION);
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  @Test
+  void 같은_미납을_동시_재전송해도_승인_요청은_하나이고_확인중에는_재시도하지_않는다() throws Exception {
+    Ready ready =
+        ready(
+            seed ->
+                seed.status("PAST_DUE_GRACE")
+                    .period(daysFromNow(-31), daysFromNow(-1))
+                    .pastDueSince(daysFromNow(-1)),
+            true,
+            true);
+    long id = retryInvoice(ready, -1);
+    String body = "{\"invoiceId\":" + id + ",\"amount\":39900}";
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    paymentGateway.delayCharges(250);
+    var start = new java.util.concurrent.CyclicBarrier(2);
+    var cookie = cookieOf(ready.owner());
+    try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+      java.util.concurrent.Callable<Integer> action =
+          () -> {
+            start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            return mockMvc
+                .perform(postRequest(RETRY + "/confirmed", body).apply(cookie))
+                .andReturn()
+                .getResponse()
+                .getStatus();
+          };
+      var first = pool.submit(action);
+      var second = pool.submit(action);
+      assertThat(
+              List.of(
+                  first.get(30, java.util.concurrent.TimeUnit.SECONDS),
+                  second.get(30, java.util.concurrent.TimeUnit.SECONDS)))
+          .containsExactlyInAnyOrder(200, 409);
+    } finally {
+      paymentGateway.delayCharges(0);
+    }
+    assertError(
+        mockMvc.perform(postRequest(RETRY + "/confirmed", body).apply(cookie)),
+        ErrorCode.PAYMENT_VERIFYING);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void 확인한_청구서가_없어지면_반환기간에도_새로_발행하지_않는다() throws Exception {
+    Ready ready = ready(seed -> seed.status("ENDED").endedAt(daysFromNow(-3)), true, true);
+    long before = count("billing_invoice");
+    assertError(
+        mockMvc.perform(
+            postRequest(RETRY + "/confirmed", "{\"invoiceId\":123,\"amount\":39900}")
+                .apply(cookieOf(ready.owner()))),
+        ErrorCode.INVALID_TRANSITION);
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(count("billing_invoice")).isEqualTo(before);
+  }
+
+  @Test
+  void 확인한_청구서와_금액이_일치할_때만_한번_재결제한다() throws Exception {
+    Ready ready =
+        ready(
+            seed ->
+                seed.status("PAST_DUE_GRACE")
+                    .period(daysFromNow(-31), daysFromNow(-1))
+                    .pastDueSince(daysFromNow(-1)),
+            true,
+            true);
+    long id =
+        fixtures
+            .invoice(ready.owner().office().getId(), ready.subscriptionId(), ready.consentId())
+            .status("FAILED")
+            .period(daysFromNow(-1), daysFromNow(29))
+            .insert();
+    String path = RETRY + "/confirmed";
+    String body = "{\"invoiceId\":%d,\"amount\":%d}";
+    assertError(
+        mockMvc.perform(
+            postRequest(path, body.formatted(id + 1, 39900)).apply(cookieOf(ready.owner()))),
+        ErrorCode.INVALID_TRANSITION);
+    assertError(
+        mockMvc.perform(
+            postRequest(path, body.formatted(id, 39000)).apply(cookieOf(ready.owner()))),
+        ErrorCode.INVALID_TRANSITION);
+    assertThat(paymentGateway.charges()).isEmpty();
+    mockMvc
+        .perform(postRequest(path, body.formatted(id, 39900)).apply(cookieOf(ready.owner())))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.invoiceId").value(id));
+    assertError(
+        mockMvc.perform(
+            postRequest(path, body.formatted(id, 39900)).apply(cookieOf(ready.owner()))),
+        ErrorCode.INVALID_TRANSITION);
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(paymentGateway.charges().get(0).amount()).isEqualTo(39_900L);
+  }
+
+  @Test
   void 미납_유예_상태의_재결제는_원청구_기간을_유지하고_구독중으로_돌린다() throws Exception {
     Ready ready =
         ready(
@@ -396,5 +533,6 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
   void 결제_요청은_대표만_할_수_있다() throws Exception {
     assertOwnerOnly(postRequest(FIRST, ""));
     assertOwnerOnly(postRequest(RETRY, ""));
+    assertOwnerOnly(postRequest(RETRY + "/confirmed", "{\"invoiceId\":1,\"amount\":39900}"));
   }
 }

@@ -139,6 +139,23 @@ public class BillingChargeService {
     liveChargingGuard.requireChargeAllowed();
     Prepared prepared =
         transactionTemplate.execute(status -> prepare(invoiceId, firstPayment, request, mode));
+    return sendAndApply(invoiceId, prepared);
+  }
+
+  ChargeOutcome chargeConfirmedRetry(Long invoiceId, Runnable validateLockedSubscription) {
+    liveChargingGuard.requireChargeAllowed();
+    Prepared prepared =
+        transactionTemplate.execute(
+            status -> {
+              // The office-scoped subscription lock must cover both confirmation and attempt
+              // creation.
+              validateLockedSubscription.run();
+              return prepare(invoiceId, false, null, ScheduledMode.NONE);
+            });
+    return sendAndApply(invoiceId, prepared);
+  }
+
+  private ChargeOutcome sendAndApply(Long invoiceId, Prepared prepared) {
     PaymentResult result;
     try {
       result = prepared.route().gateway().charge(prepared.command());

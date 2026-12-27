@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.service;
 
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
+import com.sairo.be.domain.billing.dto.request.ConfirmedRetryRequest;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.response.SubscriptionStateResponse;
 import com.sairo.be.domain.billing.entity.BillingCustomer;
@@ -96,21 +97,61 @@ public class DirectPaymentService {
     Long invoiceId =
         transactionTemplate.execute(
             status -> {
-              Subscription subscription = lockedSubscription(principal.officeId());
-              Instant now = clock.instant();
-              SubscriptionStatus current = subscription.getStatus();
-              boolean pastDue =
-                  current == SubscriptionStatus.PAST_DUE_GRACE
-                      || current == SubscriptionStatus.PAST_DUE_RESTRICTED;
-              boolean returnPeriod =
-                  current == SubscriptionStatus.ENDED
-                      && BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now);
-              if (!pastDue && !returnPeriod) {
-                throw new BusinessException(ErrorCode.INVALID_TRANSITION);
-              }
+              Subscription subscription = retryableSubscription(principal.officeId());
               return prepareInvoice(subscription, false, null).getId();
             });
     return respond(principal.officeId(), chargeService.charge(invoiceId));
+  }
+
+  public SubscriptionStateResponse confirmedRetry(
+      StaffPrincipal principal, ConfirmedRetryRequest request) {
+    Long officeId = principal.officeId();
+    liveChargingGuard.requireChargeAllowed(officeId);
+    return respond(
+        officeId,
+        chargeService.chargeConfirmedRetry(
+            request.invoiceId(), () -> verifyConfirmedRetry(officeId, request)));
+  }
+
+  private void verifyConfirmedRetry(Long officeId, ConfirmedRetryRequest request) {
+    Subscription subscription = retryableSubscription(officeId);
+    context.requirePaidRouteAvailable(subscription);
+    if (!invoiceRepository
+        .findBySubscriptionIdAndStatusIn(subscription.getId(), IN_PROGRESS)
+        .isEmpty()) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
+    List<BillingInvoice> unpaid =
+        invoiceRepository.findBySubscriptionIdAndStatusIn(subscription.getId(), UNPAID);
+    if (unpaid.size() != 1) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    BillingInvoice invoice = unpaid.get(0);
+    if (!officeId.equals(invoice.getOfficeId())
+        || !"SUBSCRIPTION".equals(invoice.getInvoiceKind())
+        || invoice.getId() != request.invoiceId()
+        || invoice.getAmount() != request.amount()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (consentChecker.findValid(subscription.getId(), invoice.getAmount()).isEmpty()) {
+      throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
+    }
+  }
+
+  private Subscription retryableSubscription(Long officeId) {
+    Subscription subscription = lockedSubscription(officeId);
+    Instant now = clock.instant();
+    SubscriptionStatus current = subscription.getStatus();
+    boolean pastDue =
+        current == SubscriptionStatus.PAST_DUE_GRACE
+            || current == SubscriptionStatus.PAST_DUE_RESTRICTED;
+    boolean returnPeriod =
+        current == SubscriptionStatus.ENDED
+            && BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now);
+    if (!pastDue && !returnPeriod) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    return subscription;
   }
 
   private Subscription lockedSubscription(Long officeId) {
