@@ -176,8 +176,10 @@ public class WorkAssignmentService {
           destination,
           principal.membershipId(),
           now);
-      released.add(target.assignee());
-      returned.add(destination);
+      if (!destination.equals(target.assignee())) {
+        released.add(target.assignee());
+        returned.add(destination);
+      }
       result.add(item(ref, target.assignee(), destination, target.version() + 1, true));
     }
     released.forEach(member -> notify(principal, member, RECALLED_FROM_MESSAGE));
@@ -189,7 +191,7 @@ public class WorkAssignmentService {
       StaffPrincipal principal, Ref ref, Attribution attribution, Target target) {
     Long previous = attribution.fromMembershipId();
     if (previous != null
-        && !previous.equals(target.assignee())
+        && ("CLAIM".equals(attribution.action()) || !previous.equals(target.assignee()))
         && eligible(principal.officeId(), previous, ref.type())) {
       return previous;
     }

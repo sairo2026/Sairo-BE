@@ -42,6 +42,15 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
         "SELECT " + column + " FROM " + table + " WHERE id = ?", Long.class, id);
   }
 
+  private void recordCustomerMerge(long primary, long merged, long membershipId) {
+    jdbcTemplate.update(
+        "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
+            + " executed_by_membership_id) VALUES (?, ?, ?)",
+        primary,
+        merged,
+        membershipId);
+  }
+
   private long version(String table, long id) {
     return jdbcTemplate.queryForObject(
         "SELECT version FROM " + table + " WHERE id = ?", Long.class, id);
@@ -86,6 +95,9 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
     TestData.Staff to = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     long officeId = owner.office().getId();
     long customer = insertCustomer(officeId, from.membership().getId(), "김고객");
+    long merged = insertCustomer(officeId, from.membership().getId(), "병합된 고객");
+    recordCustomerMerge(customer, merged, owner.membership().getId());
+    long mergedVersion = version("customer", merged);
     long property = createProperty(cookieOf(from), "역삼동 매물", categoryIdOf("APARTMENT"));
     jdbcTemplate.update(
         "UPDATE property SET managing_membership_id = ? WHERE id = ?",
@@ -111,6 +123,17 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
         .isEqualTo(to.membership().getId());
     assertThat(managerOf("property", "managing_membership_id", property))
         .isEqualTo(to.membership().getId());
+    assertThat(managerOf("customer", "managing_membership_id", merged))
+        .isEqualTo(from.membership().getId());
+    assertThat(version("customer", merged)).isEqualTo(mergedVersion);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM work_assignment_event WHERE office_id = ?"
+                    + " AND target_type = 'CUSTOMER' AND target_id = ?",
+                Long.class,
+                officeId,
+                merged))
+        .isZero();
     assertThat(managerOf("task", "assignee_membership_id", task))
         .isEqualTo(to.membership().getId());
     assertThat(managerOf("task", "assignee_membership_id", doneTask))
@@ -211,8 +234,10 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
     TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     long officeId = owner.office().getId();
     long agentId = agent.membership().getId();
-    insertCustomer(officeId, agentId, "고객1");
+    long primary = insertCustomer(officeId, agentId, "고객1");
     insertCustomer(officeId, agentId, "고객2");
+    long merged = insertCustomer(officeId, agentId, "병합된 고객");
+    recordCustomerMerge(primary, merged, owner.membership().getId());
     long archived = insertCustomer(officeId, agentId, "보관고객");
     jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archived);
     insertTask(officeId, agentId, "TODO", "MANUAL");
@@ -412,6 +437,25 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
     assertThat(list.get("items")).hasSize(1);
     assertThat(list.get("items").get(0).get("scope").asString()).isEqualTo("SHARED");
     assertThat(list.get("items").get(0).get("claimed").booleanValue()).isTrue();
+
+    String recall = "{\"items\":[{\"targetType\":\"TASK\",\"targetId\":%d,\"version\":%d}]}";
+    post("/api/work/recall", recall.formatted(taskId, version + 1), cookieOf(a), "release-a")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].assigneeMembershipId").value(owner.membership().getId()));
+    mockMvc
+        .perform(claim(taskId, version + 2, cookieOf(owner), "claim-creator"))
+        .andExpect(status().isOk());
+    post(
+            "/api/work/recall",
+            recall.formatted(taskId, version + 3),
+            cookieOf(owner),
+            "release-creator")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].assigneeMembershipId").value(owner.membership().getId()));
+    mockMvc
+        .perform(claim(taskId, version + 4, cookieOf(a), "reclaim-a"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].assigneeMembershipId").value(a.membership().getId()));
   }
 
   private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder claim(

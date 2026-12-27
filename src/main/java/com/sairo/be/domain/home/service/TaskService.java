@@ -209,10 +209,10 @@ public class TaskService {
     Long customer = CustomerInput.optionalLong(body, "relatedCustomerId");
     Long property = CustomerInput.optionalLong(body, "relatedPropertyId");
     String memo = memo(body);
+    lockAuthorizedMembership(principal);
     if (principal.role() == StaffRole.DEPUTY && !assignee.equals(principal.membershipId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
-    officeLock.lockShared(principal.officeId());
     validateReferences(principal, assignee, customer, property);
     Instant now = clock.instant();
     Long id =
@@ -250,9 +250,7 @@ public class TaskService {
   public TaskResponse update(
       StaffPrincipal principal, Long taskId, long expectedVersion, JsonNode body) {
     CustomerInput.requireObject(body, UPDATE_KEYS);
-    if (body.has("assigneeMembershipId")) {
-      officeLock.lockShared(principal.officeId());
-    }
+    lockAuthorizedMembership(principal);
     TaskRow task =
         repository
             .lock(principal.officeId(), taskId)
@@ -325,6 +323,7 @@ public class TaskService {
 
   @Transactional
   public void delete(StaffPrincipal principal, Long taskId) {
+    lockAuthorizedMembership(principal);
     TaskRow task =
         repository
             .lock(principal.officeId(), taskId)
@@ -334,6 +333,14 @@ public class TaskService {
       throw new BusinessException(ErrorCode.AUTO_TASK_IMMUTABLE);
     }
     repository.delete(task.id());
+  }
+
+  private void lockAuthorizedMembership(StaffPrincipal principal) {
+    officeLock.lockShared(principal.officeId());
+    if (!repository.isApprovedMemberWithRole(
+        principal.officeId(), principal.membershipId(), principal.role().name())) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
   }
 
   private void notifyAssignee(StaffPrincipal principal, Long assignee, String message) {

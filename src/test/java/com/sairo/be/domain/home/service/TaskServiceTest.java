@@ -72,6 +72,7 @@ class TaskServiceTest {
   @BeforeEach
   void setUp() {
     when(repository.isApprovedMember(eq(OFFICE), anyLong())).thenReturn(true);
+    when(repository.isApprovedMemberWithRole(eq(OFFICE), anyLong(), anyString())).thenReturn(true);
     when(repository.isActiveCustomer(OFFICE, CUSTOMER)).thenReturn(true);
     when(repository.isActiveProperty(OFFICE, PROPERTY)).thenReturn(true);
     when(repository.insert(eq(OFFICE), any(), anyString(), isNull(), any())).thenReturn(TASK);
@@ -267,6 +268,26 @@ class TaskServiceTest {
     service.create(agent, body(AGENT_MEMBER, ""));
 
     verifyNoInteractions(publisher);
+  }
+
+  @Test
+  void 업무_생성은_사무소_잠금_뒤에_현재_역할이_달라진_호출자를_거부한다() {
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              when(repository.isApprovedMemberWithRole(
+                      OFFICE, AGENT_MEMBER, StaffRole.AGENT.name()))
+                  .thenReturn(false);
+              return null;
+            })
+        .when(officeLock)
+        .lockShared(OFFICE);
+
+    BusinessException error =
+        catchThrowableOfType(
+            BusinessException.class, () -> service.create(agent, body(DEPUTY_MEMBER, "")));
+    assertThat(error).isNotNull();
+    assertThat(error.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN);
+    verify(repository, never()).insert(anyLong(), any(), anyString(), any(), any());
   }
 
   @Test

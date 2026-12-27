@@ -267,12 +267,13 @@ public class TaskRepository {
     }
     jdbcClient
         .sql(
-            "SELECT t.id, EXISTS (SELECT 1 FROM work_share s WHERE s.office_id = t.office_id"
-                + " AND s.target_type = 'TASK' AND s.target_id = t.id) AS shared, e.action, e.actor_membership_id,"
-                + " e.origin_membership_id, e.created_at FROM task t LEFT JOIN LATERAL (SELECT"
-                + " x.action, x.actor_membership_id, x.origin_membership_id, x.created_at,"
-                + " x.to_membership_id FROM work_assignment_event x WHERE x.office_id = t.office_id"
-                + " AND x.target_type = 'TASK' AND x.target_id = t.id AND x.action IN "
+            "SELECT t.id, EXISTS (SELECT 1 FROM work_share s WHERE s.office_id = t.office_id AND"
+                + " s.target_type = 'TASK' AND s.target_id = t.id) AS shared, e.action,"
+                + " e.actor_membership_id, e.origin_membership_id, e.created_at FROM task t LEFT"
+                + " JOIN LATERAL (SELECT x.action, x.actor_membership_id, x.origin_membership_id,"
+                + " x.created_at, x.to_membership_id FROM work_assignment_event x WHERE x.office_id"
+                + " = t.office_id AND x.target_type = 'TASK' AND x.target_id = t.id AND x.action IN"
+                + " "
                 + WorkAssignmentEvents.ASSIGNMENT_ACTIONS
                 + " ORDER BY x.id DESC LIMIT 1) e ON e.to_membership_id = t.assignee_membership_id"
                 + " WHERE t.office_id = :office AND t.id IN (:ids)")
@@ -302,6 +303,18 @@ public class TaskRepository {
                 + " :office AND status = 'APPROVED')")
         .param("id", membershipId)
         .param("office", officeId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean isApprovedMemberWithRole(Long officeId, Long membershipId, String role) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM office_membership WHERE id = :id AND office_id ="
+                + " :office AND status = 'APPROVED' AND role = :role)")
+        .param("id", membershipId)
+        .param("office", officeId)
+        .param("role", role)
         .query(Boolean.class)
         .single();
   }
@@ -381,8 +394,8 @@ public class TaskRepository {
           + " 'TASK' AND s.target_id = t.id)";
   private static final String ASSIGNED_BY_OTHER =
       "(SELECT (x.to_membership_id = t.assignee_membership_id AND x.actor_membership_id <>"
-          + " t.assignee_membership_id) FROM work_assignment_event x WHERE x.office_id = t.office_id"
-          + " AND x.target_type = 'TASK' AND x.target_id = t.id AND x.action IN "
+          + " t.assignee_membership_id) FROM work_assignment_event x WHERE x.office_id ="
+          + " t.office_id AND x.target_type = 'TASK' AND x.target_id = t.id AND x.action IN "
           + WorkAssignmentEvents.ASSIGNMENT_ACTIONS
           + " ORDER BY x.id DESC LIMIT 1) IS TRUE";
 

@@ -28,8 +28,8 @@ public class JdbcCustomerWorkHandover implements MemberWorkHandover {
   public long countOpen(Long officeId, Long membershipId) {
     return jdbcClient
         .sql(
-            "SELECT count(*) FROM customer WHERE office_id = :office AND managing_membership_id = :member"
-                + " AND deleted_at IS NULL")
+            "SELECT count(*) FROM customer WHERE office_id = :office AND managing_membership_id ="
+                + " :member AND deleted_at IS NULL")
         .param("office", officeId)
         .param("member", membershipId)
         .query(Long.class)
@@ -40,9 +40,9 @@ public class JdbcCustomerWorkHandover implements MemberWorkHandover {
   public int handOver(Long officeId, Long fromMembershipId, Long toMembershipId, Instant now) {
     return jdbcClient
         .sql(
-            "UPDATE customer SET managing_membership_id = :to, updated_at = :now, version = version + 1"
-                + " WHERE office_id = :office AND managing_membership_id = :from"
-                + " AND deleted_at IS NULL")
+            "UPDATE customer SET managing_membership_id = :to, updated_at = :now, version = version"
+                + " + 1 WHERE office_id = :office AND managing_membership_id = :from AND deleted_at"
+                + " IS NULL")
         .param("to", toMembershipId)
         .param("now", Timestamp.from(now))
         .param("office", officeId)
@@ -59,14 +59,17 @@ public class JdbcCustomerWorkHandover implements MemberWorkHandover {
       Instant now) {
     return jdbcClient
         .sql(
-            "WITH moved AS (UPDATE customer SET managing_membership_id = :to, updated_at = :now, version = version + 1"
-                + " WHERE office_id = :office AND managing_membership_id = :from AND deleted_at IS NULL"
-                + " RETURNING id) INSERT INTO work_assignment_event (office_id, target_type,"
-                + " target_id, action, from_membership_id, to_membership_id, origin_membership_id,"
-                + " actor_membership_id, created_at) SELECT :office, 'CUSTOMER', moved.id, 'HANDOVER',"
-                + " :from, :to, COALESCE((SELECT prev.origin_membership_id FROM (SELECT"
+            "WITH moved AS (UPDATE customer SET managing_membership_id = :to, updated_at = :now,"
+                + " version = version + 1 WHERE office_id = :office AND managing_membership_id ="
+                + " :from AND deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM customer_merge_log l"
+                + " WHERE l.merged_customer_id = customer.id) RETURNING id) INSERT INTO"
+                + " work_assignment_event (office_id, target_type, target_id, action,"
+                + " from_membership_id, to_membership_id, origin_membership_id,"
+                + " actor_membership_id, created_at) SELECT :office, 'CUSTOMER', moved.id,"
+                + " 'HANDOVER', :from, :to, COALESCE((SELECT prev.origin_membership_id FROM (SELECT"
                 + " e.origin_membership_id, e.to_membership_id FROM work_assignment_event e WHERE"
-                + " e.office_id = :office AND e.target_type = 'CUSTOMER' AND e.target_id = moved.id AND e.action IN "
+                + " e.office_id = :office AND e.target_type = 'CUSTOMER' AND e.target_id = moved.id"
+                + " AND e.action IN "
                 + WorkAssignmentEvents.ASSIGNMENT_ACTIONS
                 + " ORDER BY e.id DESC LIMIT 1) prev WHERE prev.to_membership_id = :from), :from),"
                 + " :actor, :now FROM moved")
