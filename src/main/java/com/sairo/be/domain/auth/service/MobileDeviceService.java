@@ -55,6 +55,9 @@ public class MobileDeviceService {
   @Transactional
   public Registration register(
       StaffPrincipal principal, String sessionId, DeviceRegisterRequest request) {
+    if (!properties.deviceRegistrationEnabled()) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
     rateLimiter.hit(MobileRateLimits.DEVICE_WRITE_USER, "user:" + principal.userId());
     String appVersion =
         blankToNull(InputRules.optionalText("appVersion", request.appVersion(), 30));

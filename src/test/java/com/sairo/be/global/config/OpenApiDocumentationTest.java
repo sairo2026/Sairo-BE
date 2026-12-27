@@ -42,7 +42,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/terms", Set.of("200")),
           Map.entry("GET /api/public/app-version-policy", Set.of("200")),
           Map.entry("POST /api/auth/app-session", Set.of("200")),
-          Map.entry("POST /api/devices", Set.of("200", "201")),
+          Map.entry("POST /api/devices", Set.of("200", "201", "403")),
           Map.entry("GET /api/devices", Set.of("200")),
           Map.entry("DELETE /api/devices/{deviceId}", Set.of("204")),
           Map.entry("POST /api/devices/unregister", Set.of("204")),

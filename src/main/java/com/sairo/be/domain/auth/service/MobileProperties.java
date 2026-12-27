@@ -10,7 +10,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 public record MobileProperties(
     @DefaultValue PlatformPolicy ios,
     @DefaultValue PlatformPolicy android,
-    @DefaultValue("10") int maxDevicesPerUser) {
+    @DefaultValue("10") int maxDevicesPerUser,
+    @DefaultValue("false") boolean deviceRegistrationEnabled) {
 
   static final int MAX_DEVICES_CEILING = 50;
 
@@ -23,7 +24,7 @@ public record MobileProperties(
 
   public static MobileProperties defaults() {
     return new MobileProperties(
-        new PlatformPolicy(0, 0, null, null), new PlatformPolicy(0, 0, null, null), 10);
+        new PlatformPolicy(0, 0, null, null), new PlatformPolicy(0, 0, null, null), 10, false);
   }
 
   public PlatformPolicy policyOf(MobilePlatform platform) {
