@@ -27,6 +27,39 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   @Autowired private JdbcClient jdbcClient;
 
   @Test
+  void 중형_사무소의_병합_검색은_여러_단계의_하위_번호와_이름을_대표로_한번만_반환한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long root = insertCustomer(office, manager, "대표");
+    long middle = insertCustomer(office, manager, "중간");
+    long leaf = insertCustomer(office, manager, "연결목록");
+    long direct = insertCustomer(office, manager, "연결목록 19999");
+    mergeRow(middle, leaf, manager);
+    mergeRow(root, middle, manager);
+    jdbcTemplate.update("UPDATE customer SET secondary_phone = '01-999 9' WHERE id = ?", leaf);
+    insertCustomer(other.office().getId(), other.membership().getId(), "연결목록 19999");
+
+    var scoped = new CustomerReadRepository(jdbcClient, 100, 20_000, 20_000, 0);
+    var indexed = new CustomerReadRepository(jdbcClient, 100, 20_000, -1, 0);
+    for (String keyword : List.of("연결목록", "연결목록 19999", "없는이름 19999")) {
+      var filter = new CustomerReadRepository.ListFilter(keyword, null, false, null);
+      List<Long> expected = oracle(office, keyword, false, true);
+      assertThat(expected).contains(root).doesNotContain(middle, leaf).doesNotHaveDuplicates();
+      if (keyword.startsWith("연결목록")) {
+        assertThat(expected).contains(direct);
+      }
+      assertThat(ids(scoped.findKeywordSlice(office, filter, 10, 0))).isEqualTo(expected);
+      assertThat(ids(indexed.findKeywordSlice(office, filter, 10, 0))).isEqualTo(expected);
+      assertThat(scoped.countList(office, filter)).isEqualTo(expected.size());
+      var page = scoped.findKeywordPageBounded(office, filter, 1, 1);
+      assertThat(ids(page.rows())).isEqualTo(window(expected, 1, 1));
+      assertThat(page.total()).isEqualTo(expected.size());
+    }
+  }
+
+  @Test
   void 전화번호_검색은_구분자가_있는_보조_번호와_병합_고객에도_같은_결과를_낸다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);

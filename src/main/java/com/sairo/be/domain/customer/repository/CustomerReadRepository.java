@@ -174,6 +174,17 @@ public class CustomerReadRepository {
       return digitPairClosure(filter, params, closure + ", ");
     }
     boolean indexPhoneSearch = digits.length() >= 3;
+    // 작은 사무소에서는 병합된 고객의 전화·이름만 기본키로 확인한다. 전체 사무소의
+    // 공통 키워드 색인을 읽은 뒤 병합 여부를 거르는 비용을 피한다.
+    if (filter.role() == null && Boolean.TRUE.equals(params.get(SMALL_OFFICE))) {
+      return closure
+          + ", member_up(node) AS (SELECT l.primary_customer_id FROM customer_merge_log l"
+          + " WHERE l.office_id = :officeId AND l.merged_office_id = :officeId AND (SELECT ("
+          + directKeyword(filter, params, "m", indexPhoneSearch)
+          + ") FROM customer m WHERE m.id = l.merged_customer_id AND m.office_id = :officeId)"
+          + " UNION SELECT l.primary_customer_id FROM member_up u JOIN"
+          + " customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId) ";
+    }
     // 병합 멤버를 하나씩 고객 기본키로 읽지 않고 키워드 일치 고객을 색인으로 한 번만 모은 뒤 병합 로그와 맞춘다.
     return closure
         + ", keyword_members AS MATERIALIZED (SELECT m.id FROM customer m WHERE m.office_id ="
@@ -986,9 +997,10 @@ public class CustomerReadRepository {
   }
 
   private long countKeywordRows(ListFilter filter, Map<String, Object> params) {
+    String countSql = keywordCountSql(filter, params);
     Long count =
         jdbcClient
-            .sql(closureWith(filter, params) + "SELECT " + keywordCountSql(filter, params))
+            .sql(closureWith(filter, params) + "SELECT " + countSql)
             .params(params)
             .query(Long.class)
             .single();
