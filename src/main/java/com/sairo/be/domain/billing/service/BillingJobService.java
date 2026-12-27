@@ -459,8 +459,8 @@ public class BillingJobService {
             () ->
                 endUnpaid(
                     subscription.getId(),
-                    SubscriptionStatus.PAST_DUE_GRACE,
-                    SubscriptionStatus.PAST_DUE_RESTRICTED,
+                    since,
+                    false,
                     since.plus(BillingPeriods.PAST_DUE_TERMINATE_AFTER)));
       } else if (subscription.getStatus() == SubscriptionStatus.PAST_DUE_GRACE
           && !now.isBefore(since.plus(BillingPeriods.PAST_DUE_RESTRICT_AFTER))) {
@@ -469,7 +469,7 @@ public class BillingJobService {
             subscription.getOfficeId(),
             "delinquency-restrict:" + subscription.getId() + ":" + since.getEpochSecond(),
             since,
-            () -> restrict(subscription.getId()));
+            () -> restrict(subscription.getId(), since));
       }
     }
   }
@@ -500,12 +500,7 @@ public class BillingJobService {
           subscription.getOfficeId(),
           "pre-payment-end:" + subscription.getId() + ":" + since.getEpochSecond(),
           since,
-          () ->
-              endUnpaid(
-                  subscription.getId(),
-                  SubscriptionStatus.PRE_PAYMENT,
-                  SubscriptionStatus.PRE_PAYMENT,
-                  endedAt));
+          () -> endUnpaid(subscription.getId(), since, true, endedAt));
     }
   }
 
@@ -882,14 +877,22 @@ public class BillingJobService {
     }
   }
 
-  private void restrict(Long subscriptionId) {
+  private void requireDelinquencyOffice(Subscription subscription) {
+    // 청구 준비와 같은 순서로 구독 잠금 뒤 개방 이력을 잠근다. 닫혔다면 실패로 남겨 재개방 후 같은 키로 재시도한다.
+    Long officeId = subscription.getOfficeId();
+    advisoryLock.lockSharedForTransaction(LiveBillingOpenings.LOCK_PREFIX + officeId);
+    liveChargingGuard.requireScheduledOfficeAllowed(officeId);
+  }
+
+  private void restrict(Long subscriptionId, Instant since) {
     transactionTemplate.executeWithoutResult(
         status -> {
           Subscription subscription = lockedSubscription(subscriptionId);
-          if (subscription.getStatus() == SubscriptionStatus.PAST_DUE_GRACE) {
+          if (subscription.getStatus() == SubscriptionStatus.PAST_DUE_GRACE
+              && since.equals(subscription.getPastDueSince())) {
+            requireDelinquencyOffice(subscription);
             subscription.restrictPastDue();
             subscriptionRepository.save(subscription);
-            Instant since = subscription.getPastDueSince();
             noticeDispatcher.suspensionStarted(
                 subscription.getOfficeId(),
                 since.plus(BillingPeriods.PAST_DUE_RESTRICT_AFTER),
@@ -898,16 +901,23 @@ public class BillingJobService {
         });
   }
 
-  private void endUnpaid(
-      Long subscriptionId,
-      SubscriptionStatus firstStatus,
-      SubscriptionStatus secondStatus,
-      Instant endedAt) {
+  private void endUnpaid(Long subscriptionId, Instant since, boolean prePayment, Instant endedAt) {
     transactionTemplate.executeWithoutResult(
         status -> {
           Subscription subscription = lockedSubscription(subscriptionId);
-          if (subscription.getStatus() != firstStatus && subscription.getStatus() != secondStatus) {
-            return;
+          if (prePayment) {
+            if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT
+                || !since.equals(subscription.getPrePaymentSince())) {
+              return;
+            }
+            liveChargingGuard.requireScheduledFirstChargeOfficeAllowed(subscription.getOfficeId());
+          } else {
+            if ((subscription.getStatus() != SubscriptionStatus.PAST_DUE_GRACE
+                    && subscription.getStatus() != SubscriptionStatus.PAST_DUE_RESTRICTED)
+                || !since.equals(subscription.getPastDueSince())) {
+              return;
+            }
+            requireDelinquencyOffice(subscription);
           }
           List<BillingInvoice> open =
               invoiceRepository.findBySubscriptionIdAndStatusIn(subscriptionId, UNPAID);

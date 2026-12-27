@@ -5,7 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -37,9 +40,12 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 class BlockedChargingTest {
@@ -66,6 +72,7 @@ class BlockedChargingTest {
   private final BillingChargeService chargeService = mock(BillingChargeService.class);
   private final InvoiceIssuer invoiceIssuer = mock(InvoiceIssuer.class);
   private final ConsentChecker consentChecker = mock(ConsentChecker.class);
+  private final BillingNoticeDispatcher notices = mock(BillingNoticeDispatcher.class);
 
   private static BillingProperties properties(boolean started) {
     return new BillingProperties(
@@ -92,7 +99,7 @@ class BlockedChargingTest {
         advisoryLock,
         transactionTemplate,
         mock(AuthSuspensionService.class),
-        mock(BillingNoticeDispatcher.class),
+        notices,
         mock(BillingReconciliationService.class),
         guard,
         mock(LateApprovalRefunds.class),
@@ -164,6 +171,67 @@ class BlockedChargingTest {
     assertThat(service.rerunWork("billing-renewal", "renewal:4:100", NOW)).isEmpty();
     assertThat(service.rerunWork("billing-retry", "retry:4:100", NOW)).isEmpty();
     assertNoRepositoryOrGatewayUse();
+  }
+
+  private Runnable selectDelinquencyJob(int days, LiveBillingOpenings openings, Instant current) {
+    Instant since = NOW.minus(Duration.ofDays(days));
+    Subscription candidate = mock(Subscription.class);
+    when(candidate.getId()).thenReturn(7L);
+    when(candidate.getOfficeId()).thenReturn(4L);
+    when(candidate.getPastDueSince()).thenReturn(since);
+    when(candidate.getStatus()).thenReturn(SubscriptionStatus.PAST_DUE_GRACE);
+    when(subscriptionRepository.findByStatusIn(any())).thenReturn(List.of(candidate));
+    when(openings.anyOpen()).thenReturn(true);
+    when(openings.isOpen(4L)).thenReturn(true);
+    LiveChargingGuard guard =
+        new LiveChargingGuard(
+            properties(true), "", "live_sk_example", CLOCK, false, List.of(), openings);
+    jobService(guard).runDelinquency(NOW);
+    ArgumentCaptor<Runnable> work = ArgumentCaptor.forClass(Runnable.class);
+    verify(jobRunService).runOnce(anyString(), eq(4L), anyString(), eq(since), work.capture());
+
+    Subscription locked = Subscription.startPrePayment(4L, null, since);
+    locked.startPastDue(current);
+    when(subscriptionRepository.findById(7L)).thenReturn(Optional.of(locked));
+    doAnswer(
+            invocation -> {
+              Consumer<TransactionStatus> action = invocation.getArgument(0);
+              action.accept(null);
+              return null;
+            })
+        .when(transactionTemplate)
+        .executeWithoutResult(any());
+    return work.getValue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {8, 30})
+  void 연체_후보_선별_뒤_개방이_닫히면_재실행할_수_있게_실패하고_청구서와_구독을_보존한다(int days) {
+    LiveBillingOpenings openings = mock(LiveBillingOpenings.class);
+    Runnable work = selectDelinquencyJob(days, openings, NOW.minus(Duration.ofDays(days)));
+    when(openings.isOpen(4L)).thenReturn(false);
+
+    assertThatThrownBy(work::run)
+        .isInstanceOf(BusinessException.class)
+        .extracting("errorCode")
+        .isEqualTo(ErrorCode.FEATURE_NOT_OPEN);
+    var order = inOrder(advisoryLock, openings);
+    order.verify(advisoryLock).lockForTransaction("billing:subscription:7");
+    order.verify(advisoryLock).lockSharedForTransaction(LiveBillingOpenings.LOCK_PREFIX + 4L);
+    order.verify(openings).isOpen(4L);
+    verify(subscriptionRepository, never()).save(any());
+    verifyNoInteractions(invoiceRepository, notices, chargeService, gateway);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {8, 30})
+  void 연체_후보_선별_뒤_새_연체가_시작되면_이전_작업이_제한하거나_종료하지_않는다(int days) {
+    Runnable work = selectDelinquencyJob(days, mock(LiveBillingOpenings.class), NOW);
+
+    work.run();
+
+    verify(subscriptionRepository, never()).save(any());
+    verifyNoInteractions(invoiceRepository, notices, chargeService, gateway);
   }
 
   @Test
