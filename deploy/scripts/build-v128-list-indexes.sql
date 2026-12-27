@@ -36,23 +36,28 @@ FROM pg_database WHERE datname = current_database()
 -- Build under run-specific names so a competing name can never be tagged as our build.
 CREATE TEMP TABLE staged_list_indexes AS
 SELECT name, definition, 'sairo_lix_' || replace(:'list_index_run', '-', '')
-       || '_' || row_number() OVER (ORDER BY name)::text AS staged_name
+       || '_' || row_number() OVER (ORDER BY name)::text AS staged_name, NULL::oid AS staged_oid
 FROM pg_temp.list_index_status WHERE oid IS NULL;
-\echo list_index_run=:list_index_run
 SELECT format('CREATE INDEX CONCURRENTLY %I %s', staged_name, definition)
 FROM pg_temp.staged_list_indexes ORDER BY name
 \gexec
 
 -- Publish the checked objects and mark ownership in the same short transaction.
 -- An interrupted build can leave an unmarked run-specific object for inspection.
-BEGIN;
+SET transaction_timeout = '8s';
+SET idle_in_transaction_session_timeout = '5s';
+BEGIN ISOLATION LEVEL READ COMMITTED;
+SET LOCAL statement_timeout = '5s';
+SET LOCAL lock_timeout = '1s';
 LOCK TABLE public.property, public.contract IN SHARE UPDATE EXCLUSIVE MODE NOWAIT;
+UPDATE pg_temp.staged_list_indexes s SET staged_oid = c.oid
+FROM pg_class c
+WHERE c.relnamespace = 'public'::regnamespace AND c.relname = s.staged_name;
 DO $$
 BEGIN
   IF EXISTS (
     SELECT FROM pg_temp.staged_list_indexes s
-    LEFT JOIN pg_class c ON c.relnamespace = 'public'::regnamespace AND c.relname = s.staged_name
-    LEFT JOIN pg_index i ON i.indexrelid = c.oid
+    LEFT JOIN pg_index i ON i.indexrelid = s.staged_oid
     WHERE i.indisvalid IS NOT TRUE OR i.indisready IS NOT TRUE OR i.indislive IS NOT TRUE
        OR pg_get_indexdef(i.indexrelid) IS DISTINCT FROM format('CREATE INDEX %I %s', s.staged_name, s.definition)
   ) THEN
@@ -65,7 +70,12 @@ FROM pg_temp.staged_list_indexes ORDER BY name
 
 DO $$
 BEGIN
-  IF (SELECT count(*) FROM pg_temp.list_index_status WHERE ok) <> 3 THEN
+  IF (SELECT count(*) FROM pg_temp.list_index_status WHERE ok) <> 3
+     OR EXISTS (
+       SELECT FROM pg_temp.staged_list_indexes s
+       LEFT JOIN pg_temp.list_index_status i USING (name)
+       WHERE i.oid IS DISTINCT FROM s.staged_oid
+     ) THEN
     RAISE EXCEPTION 'List index verification failed';
   END IF;
 END $$;
@@ -79,6 +89,7 @@ JOIN pg_temp.staged_list_indexes staged USING (name)
 ORDER BY index_state.name
 \gexec
 COMMIT;
+\echo list_index_run=:list_index_run
 SELECT name, oid AS index_oid, pg_relation_size(oid) AS bytes, pg_get_indexdef(oid)
 FROM pg_temp.list_index_status ORDER BY name;
 SELECT pg_advisory_unlock(hashtextextended('sairo.office_list_indexes', 0));

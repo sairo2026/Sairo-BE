@@ -16,11 +16,14 @@ SELECT :'expected_run' ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' AS valid_
 \ir lock-v128-list-indexes.sql
 \ir preflight-v128-list-indexes.sql
 
--- Bind the OID check and name-based DROP in one short transaction. Fail without
--- waiting if the approved maintenance interval has not freed either table.
-BEGIN;
-LOCK TABLE public.property, public.contract IN ACCESS EXCLUSIVE MODE NOWAIT;
+-- Limit the entire lock interval, including pauses between psql commands.
+-- Fail without waiting if the maintenance interval has not freed either table.
+SET transaction_timeout = '8s';
+SET idle_in_transaction_session_timeout = '5s';
+BEGIN ISOLATION LEVEL READ COMMITTED;
 SET LOCAL statement_timeout = '5s';
+SET LOCAL lock_timeout = '1s';
+LOCK TABLE public.property, public.contract IN ACCESS EXCLUSIVE MODE NOWAIT;
 
 CREATE TEMP TABLE expected_list_indexes (name text PRIMARY KEY, definition text NOT NULL);
 INSERT INTO pg_temp.expected_list_indexes VALUES
@@ -28,12 +31,13 @@ INSERT INTO pg_temp.expected_list_indexes VALUES
   ('ix_property_office_name_archived', 'ON public.property USING btree (office_id, name, id DESC) WHERE (deleted_at IS NOT NULL)'),
   ('ix_contract_active_office_count', 'ON public.contract USING btree (office_id) WHERE (duplicate_excluded_at IS NULL)');
 
--- A builder marker must identify this run, this database object and this exact index object.
-CREATE TEMP VIEW owned_list_indexes AS
-SELECT e.name, e.definition, c.oid, i.indexrelid
+-- Snapshot only objects marked by the named builder run, on this database.
+SELECT replace(gen_random_uuid()::text, '-', '') AS rollback_suffix \gset
+CREATE TEMP TABLE owned_list_indexes ON COMMIT DROP AS
+SELECT e.name, e.definition, c.oid, obj_description(c.oid, 'pg_class') AS marker,
+       'sairo_lir_' || :'rollback_suffix' || '_' || row_number() OVER (ORDER BY e.name)::text AS held_name
 FROM pg_temp.expected_list_indexes e
 JOIN pg_class c ON c.relnamespace = 'public'::regnamespace AND c.relname = e.name
-LEFT JOIN pg_index i ON i.indexrelid = c.oid
 JOIN pg_database d ON d.datname = current_database()
 WHERE obj_description(c.oid, 'pg_class')
   = format('sairo.v128_list_index_build=%s,%s,%s', :'expected_run', d.oid, c.oid);
@@ -42,21 +46,42 @@ DO $$
 BEGIN
   IF EXISTS (
     SELECT FROM pg_temp.owned_list_indexes
-    WHERE pg_get_indexdef(indexrelid) IS DISTINCT FROM format('CREATE INDEX %I %s', name, definition)
+    WHERE pg_get_indexdef(oid) IS DISTINCT FROM format('CREATE INDEX %I %s', name, definition)
   ) THEN
     RAISE EXCEPTION 'A builder-owned object has an unexpected list index definition';
   END IF;
 END $$;
 
+-- Pin each candidate index before checking the name-to-OID mapping again.
+-- PostgreSQL holds the renamed index lock until the transaction ends.
+SELECT format('ALTER INDEX public.%I RENAME TO %I', name, held_name)
+FROM pg_temp.owned_list_indexes ORDER BY name
+\gexec
+
+-- Verify the locked objects before dropping any staged name.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT
+    FROM pg_temp.owned_list_indexes o
+    LEFT JOIN pg_class c ON c.relnamespace = 'public'::regnamespace AND c.relname = o.held_name
+    WHERE c.oid IS DISTINCT FROM o.oid
+       OR obj_description(c.oid, 'pg_class') IS DISTINCT FROM o.marker
+       OR pg_get_indexdef(c.oid) IS DISTINCT FROM format('CREATE INDEX %I %s', o.held_name, o.definition)
+  ) THEN
+    RAISE EXCEPTION 'List index identity changed before the rollback lock was acquired';
+  END IF;
+END $$;
+
 SELECT count(*) AS verified_targets FROM pg_temp.owned_list_indexes;
-SELECT format('DROP INDEX public.%I', name)
+SELECT format('DROP INDEX public.%I', held_name)
 FROM pg_temp.owned_list_indexes
 ORDER BY name
 \gexec
 
 DO $$
 BEGIN
-  IF EXISTS (SELECT FROM pg_temp.owned_list_indexes) THEN
+  IF EXISTS (SELECT FROM pg_temp.owned_list_indexes o JOIN pg_class c ON c.oid = o.oid) THEN
     RAISE EXCEPTION 'V128 list index rollback is incomplete';
   END IF;
 END $$;

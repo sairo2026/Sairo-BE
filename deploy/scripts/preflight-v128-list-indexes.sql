@@ -47,19 +47,22 @@ WITH migration_state AS (
     (SELECT count(*) FROM pg_stat_progress_create_index WHERE datname = current_database()) AS index_builds,
     (SELECT count(*) FROM pg_stat_activity
      WHERE datname = current_database() AND pid <> pg_backend_pid()
+       AND backend_type = 'client backend' AND (state = 'disabled' OR state IS NULL)) AS hidden_sessions,
+    (SELECT count(*) FROM pg_stat_activity
+     WHERE datname = current_database() AND pid <> pg_backend_pid()
        AND xact_start < clock_timestamp() - interval '30 seconds') AS long_transactions
 )
 SELECT
   migration_state.*,
   operations.*,
   version = 128 AND failed = 0 AND unexpected = 0 AND later_versions = 0
-    AND running_imports = 0 AND index_builds = 0 AND long_transactions = 0 AS ready
+    AND running_imports = 0 AND index_builds = 0 AND hidden_sessions = 0 AND long_transactions = 0 AS ready
 FROM migration_state CROSS JOIN operations
 \gset preflight_
 
 \echo approved_server=:approved_server activity_visible=:activity_visible v128_schema=:v128_list_schema
 \echo flyway=:preflight_version failed=:preflight_failed unexpected=:preflight_unexpected later=:preflight_later_versions
-\echo running_imports=:preflight_running_imports index_builds=:preflight_index_builds long_transactions=:preflight_long_transactions
+\echo running_imports=:preflight_running_imports index_builds=:preflight_index_builds hidden_sessions=:preflight_hidden_sessions long_transactions=:preflight_long_transactions
 
 SELECT c.relname AS name, i.indisvalid, i.indisready, pg_relation_size(c.oid) AS bytes,
        pg_get_indexdef(i.indexrelid) AS definition

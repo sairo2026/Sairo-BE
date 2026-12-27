@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
-image='postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17431e191f3b72252193'
+image='postgres:17.10@sha256:7958605b474b3d264a969cb3a123d6aa00ad1e1fe9da8a69984dabb704d93317'
 container=$(docker run -d --rm --network none -e POSTGRES_HOST_AUTH_METHOD=trust "$image")
 trap 'docker stop "$container" >/dev/null 2>&1 || true' EXIT
 
@@ -115,6 +115,55 @@ expect_rejected "V128 list index preflight failed" rollback -v "expected_run=$ru
 [[ "$(index_count)" == 3 ]]
 query -c "DELETE FROM flyway_schema_history WHERE version = '129'"
 
+# A second session can rename indexes while the owning table is locked. A
+# snapshot alone must never let the replacement become a committed target.
+query -c 'CREATE INDEX fixture_spare_active ON property (office_id, name, id DESC) WHERE deleted_at IS NULL'
+owned_oid="$(query -c "SELECT 'public.ix_property_office_name_active'::regclass::oid")"
+spare_oid="$(query -c "SELECT 'public.fixture_spare_active'::regclass::oid")"
+rollback_source="$root/deploy/scripts/rollback-v128-list-indexes.sql"
+sed -e "1i SET application_name = 'fixture_swap_target';" \
+    -e '/^-- Pin each candidate index/i SELECT pg_sleep(4);' "$rollback_source" |
+  docker exec -i "$container" sh -c 'cat > /tmp/rollback-fixture-swap-v128-list-indexes.sql'
+swap_output=$(mktemp)
+script rollback-fixture-swap -v "expected_run=$run" >"$swap_output" 2>&1 &
+swap_target=$!
+swap_ready=false
+for _ in {1..25}; do
+  if [[ "$(query -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'fixture_swap_target' AND wait_event = 'PgSleep'")" == 1 ]]; then
+    swap_ready=true
+    break
+  fi
+  sleep 0.1
+done
+[[ "$swap_ready" == true ]]
+query -1 <<'SQL'
+SET LOCAL statement_timeout = '1500ms';
+ALTER INDEX ix_property_office_name_active RENAME TO fixture_displaced_active;
+ALTER INDEX fixture_spare_active RENAME TO ix_property_office_name_active;
+SQL
+if wait "$swap_target"; then
+  echo 'Rollback unexpectedly accepted a changed index identity' >&2
+  exit 1
+fi
+grep -F 'List index identity changed before the rollback lock was acquired' "$swap_output"
+rm -f "$swap_output"
+[[ "$(query -c "SELECT 'public.ix_property_office_name_active'::regclass::oid")" == "$spare_oid" ]]
+[[ "$(query -c "SELECT 'public.fixture_displaced_active'::regclass::oid")" == "$owned_oid" ]]
+[[ "$(index_count)" == 3 ]]
+query -1 <<'SQL'
+ALTER INDEX ix_property_office_name_active RENAME TO fixture_spare_active;
+ALTER INDEX fixture_displaced_active RENAME TO ix_property_office_name_active;
+DROP INDEX fixture_spare_active;
+SQL
+
+# Exceed the transaction limit without exceeding any one statement limit.
+sed '/^-- Verify the locked objects/i SELECT pg_sleep(3);\nSELECT pg_sleep(3);\nSELECT pg_sleep(3);' \
+  "$rollback_source" |
+  docker exec -i "$container" sh -c 'cat > /tmp/rollback-fixture-timeout-v128-list-indexes.sql'
+expect_rejected "transaction timeout" rollback-fixture-timeout -v "expected_run=$run"
+[[ "$(query -c "SELECT 'public.ix_property_office_name_active'::regclass::oid")" == "$owned_oid" ]]
+[[ "$(index_count)" == 3 ]]
+
 # Recreating an identical definition and copying the old comment does not recover
 # that object's old identity or make it a rollback target.
 prior_marker="$(query -c "SELECT obj_description('public.ix_property_office_name_active'::regclass, 'pg_class')")"
@@ -155,6 +204,21 @@ holder=$!
 wait_for_activity fixture_table_lock
 expect_rejected "could not obtain lock" rollback -v "expected_run=$run"
 stop_activity fixture_table_lock "$holder"
+
+query -c "SET application_name = 'fixture_hidden'; SET track_activities = off; SELECT pg_sleep(120)" >/dev/null 2>&1 &
+holder=$!
+hidden_ready=false
+for _ in {1..25}; do
+  if [[ "$(query -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'fixture_hidden' AND state = 'disabled'")" == 1 ]]; then
+    hidden_ready=true
+    break
+  fi
+  sleep 1
+done
+[[ "$hidden_ready" == true ]]
+expect_rejected "hidden_sessions=1" build
+expect_rejected "hidden_sessions=1" rollback -v "expected_run=$run"
+stop_activity fixture_hidden "$holder"
 
 query -U fixture_observer -c "SET application_name = 'fixture_cross_user'; BEGIN; SELECT pg_sleep(120)" >/dev/null 2>&1 &
 holder=$!
