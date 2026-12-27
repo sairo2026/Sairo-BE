@@ -5,6 +5,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
+import com.sairo.be.global.security.SessionEpoch;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TokenGenerator;
 import jakarta.servlet.http.HttpSession;
@@ -25,23 +26,28 @@ public class KakaoAppLoginService {
 
   public record AppLoginContext(String redirectUri, String codeChallenge) {}
 
+  public record LoginSnapshot(Long userId, long epoch) {}
+
   private final KakaoAppLoginProperties properties;
   private final AppLoginCodeRepository codeRepository;
   private final TokenGenerator tokenGenerator;
   private final OAuthStateService stateService;
   private final RequestRateLimiter rateLimiter;
+  private final SessionEpoch sessionEpoch;
 
   public KakaoAppLoginService(
       KakaoAppLoginProperties properties,
       AppLoginCodeRepository codeRepository,
       TokenGenerator tokenGenerator,
       OAuthStateService stateService,
-      RequestRateLimiter rateLimiter) {
+      RequestRateLimiter rateLimiter,
+      SessionEpoch sessionEpoch) {
     this.properties = properties;
     this.codeRepository = codeRepository;
     this.tokenGenerator = tokenGenerator;
     this.stateService = stateService;
     this.rateLimiter = rateLimiter;
+    this.sessionEpoch = sessionEpoch;
   }
 
   public Optional<AppLoginContext> parseStart(
@@ -98,9 +104,16 @@ public class KakaoAppLoginService {
         .map(binding -> new AppLoginContext(binding.redirectUri(), binding.codeChallenge()));
   }
 
-  public String issueCode(Long userId, AppLoginContext context) {
+  public LoginSnapshot snapshotBeforeLogin(Optional<Long> knownUserId) {
+    return knownUserId
+        .map(userId -> new LoginSnapshot(userId, sessionEpoch.current(userId)))
+        .orElseGet(() -> new LoginSnapshot(null, 0L));
+  }
+
+  public String issueCode(Long userId, LoginSnapshot snapshot, AppLoginContext context) {
+    long epoch = userId.equals(snapshot.userId()) ? snapshot.epoch() : 0L;
     String code = tokenGenerator.randomToken();
-    codeRepository.save(code, userId, context.codeChallenge(), CODE_TIME_TO_LIVE);
+    codeRepository.save(code, userId, epoch, context.codeChallenge(), CODE_TIME_TO_LIVE);
     return code;
   }
 

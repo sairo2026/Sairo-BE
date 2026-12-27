@@ -4,6 +4,7 @@ import com.sairo.be.domain.auth.dto.response.AccessConditionResponse;
 import com.sairo.be.domain.auth.service.AccessContextService;
 import com.sairo.be.domain.auth.service.KakaoAppLoginService;
 import com.sairo.be.domain.auth.service.KakaoAppLoginService.AppLoginContext;
+import com.sairo.be.domain.auth.service.KakaoAppLoginService.LoginSnapshot;
 import com.sairo.be.domain.auth.service.KakaoAuthFlow;
 import com.sairo.be.domain.auth.service.KakaoAuthorizationService;
 import com.sairo.be.domain.auth.service.KakaoLoginService;
@@ -172,12 +173,15 @@ public class AuthController {
     Optional<String> providerKey = authorizationService.resolveAppProviderKey(code, error);
     if (providerKey.isPresent()) {
       try {
+        LoginSnapshot snapshot =
+            appLoginService.snapshotBeforeLogin(kakaoLoginService.findUserId(providerKey.get()));
         Optional<KakaoLoginOutcome> outcome =
             kakaoLoginService.loginOrRegister(providerKey.get(), ClientRequestInfo.from(request));
         if (outcome.isPresent()) {
           location =
               appLoginService.successLocation(
-                  context, appLoginService.issueCode(outcome.get().principal().userId(), context));
+                  context,
+                  appLoginService.issueCode(outcome.get().principal().userId(), snapshot, context));
         }
       } catch (BusinessException e) {
         if (e.getErrorCode() == ErrorCode.FEATURE_NOT_OPEN) {

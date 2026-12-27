@@ -6,7 +6,6 @@ import com.sairo.be.domain.auth.mapper.AuthMapper;
 import com.sairo.be.domain.auth.service.AccessContextService;
 import com.sairo.be.domain.auth.service.AppSessionService;
 import com.sairo.be.domain.auth.service.AppSessionService.Exchange;
-import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.security.MemberSessionManager;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
@@ -61,8 +60,8 @@ public class AppSessionController {
             ClientRequestInfo.from(httpRequest).ipAddress());
     sessionManager.begin(httpRequest, httpResponse, exchange.principal());
     try {
-      appSessionService.confirmStillLinked(exchange.principal().userId());
-    } catch (BusinessException e) {
+      appSessionService.confirmUnchanged(exchange);
+    } catch (RuntimeException e) {
       sessionManager.end(httpRequest);
       throw e;
     }

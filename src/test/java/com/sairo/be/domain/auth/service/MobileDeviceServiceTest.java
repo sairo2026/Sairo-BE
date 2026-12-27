@@ -59,6 +59,7 @@ class MobileDeviceServiceTest {
   @BeforeEach
   void sessionIsActive() {
     when(principalSessions.isActive(SESSION)).thenReturn(true);
+    when(repository.lockApprovedMembership(10L, 1L, 20L)).thenReturn(true);
   }
 
   @Test
@@ -72,9 +73,19 @@ class MobileDeviceServiceTest {
     assertThatThrownBy(() -> service.register(principal, null, request()))
         .isInstanceOf(BusinessException.class);
 
-    verify(repository, never()).lockApprovedMembership(any(), any(), any());
+    verify(repository, never()).countOthers(anyLong(), anyString());
     verify(repository, never())
         .upsert(any(), any(), anyString(), anyString(), anyString(), anyInt(), any(), any(), any());
+  }
+
+  @Test
+  void 현재_소속이_승인_상태가_아니면_계정_잠금을_잡지_않는다() {
+    when(repository.lockApprovedMembership(10L, 1L, 20L)).thenReturn(false);
+
+    assertThatThrownBy(() -> service.register(principal, SESSION, request()))
+        .isInstanceOf(BusinessException.class);
+
+    verify(advisoryLock, never()).lockForTransaction(anyString());
   }
 
   @Test
@@ -116,9 +127,10 @@ class MobileDeviceServiceTest {
     MobileDeviceService.Registration result = service.register(principal, SESSION, request());
 
     assertThat(result.created()).isTrue();
-    InOrder order = inOrder(advisoryLock, repository);
-    order.verify(advisoryLock).lockForTransaction("mobile-device:1");
+    InOrder order = inOrder(advisoryLock, repository, principalSessions);
     order.verify(repository).lockApprovedMembership(10L, 1L, 20L);
+    order.verify(advisoryLock).lockForTransaction("mobile-device:1");
+    order.verify(principalSessions).isActive(SESSION);
     order
         .verify(repository)
         .upsert(

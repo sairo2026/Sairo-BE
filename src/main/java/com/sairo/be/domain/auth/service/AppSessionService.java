@@ -6,6 +6,7 @@ import com.sairo.be.domain.auth.repository.AppLoginCodeRepository.Grant;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.SessionEpoch;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.RequestRateLimiter;
@@ -27,25 +28,28 @@ public class AppSessionService {
   private static final Pattern CODE = Pattern.compile("^[A-Za-z0-9_-]{43}$");
   private static final Pattern VERIFIER = Pattern.compile("^[A-Za-z0-9._~-]{43,128}$");
 
-  public record Exchange(StaffPrincipal principal, boolean signupCompleted) {}
+  public record Exchange(StaffPrincipal principal, boolean signupCompleted, long epoch) {}
 
   private final AppLoginCodeRepository codeRepository;
   private final AppUserRepository appUserRepository;
   private final MemberPrincipalFactory principalFactory;
   private final RequestRateLimiter rateLimiter;
   private final KakaoAppLoginProperties properties;
+  private final SessionEpoch sessionEpoch;
 
   public AppSessionService(
       AppLoginCodeRepository codeRepository,
       AppUserRepository appUserRepository,
       MemberPrincipalFactory principalFactory,
       RequestRateLimiter rateLimiter,
-      KakaoAppLoginProperties properties) {
+      KakaoAppLoginProperties properties,
+      SessionEpoch sessionEpoch) {
     this.codeRepository = codeRepository;
     this.appUserRepository = appUserRepository;
     this.principalFactory = principalFactory;
     this.rateLimiter = rateLimiter;
     this.properties = properties;
+    this.sessionEpoch = sessionEpoch;
   }
 
   @Transactional
@@ -63,13 +67,25 @@ public class AppSessionService {
         || !HmacSupport.constantTimeEquals(challengeOf(codeVerifier), grant.challenge())) {
       throw fail("PKCE_MISMATCH");
     }
+    requireSameEpoch(grant.userId(), grant.epoch());
     AppUser user = lockedLinkedUser(grant.userId());
-    return new Exchange(principalFactory.create(user), user.isSignupCompleted());
+    return new Exchange(principalFactory.create(user), user.isSignupCompleted(), grant.epoch());
   }
 
   @Transactional
-  public void confirmStillLinked(Long userId) {
-    lockedLinkedUser(userId);
+  public void confirmUnchanged(Exchange exchange) {
+    Long userId = exchange.principal().userId();
+    requireSameEpoch(userId, exchange.epoch());
+    AppUser user = lockedLinkedUser(userId);
+    if (!exchange.principal().equals(principalFactory.create(user))) {
+      throw fail("PRINCIPAL_CHANGED");
+    }
+  }
+
+  private void requireSameEpoch(Long userId, long epoch) {
+    if (sessionEpoch.current(userId) != epoch) {
+      throw fail("SESSION_EPOCH_CHANGED");
+    }
   }
 
   private AppUser lockedLinkedUser(Long userId) {

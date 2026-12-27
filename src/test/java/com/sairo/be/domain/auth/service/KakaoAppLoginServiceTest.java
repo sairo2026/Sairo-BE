@@ -13,6 +13,7 @@ import com.sairo.be.domain.auth.service.KakaoAppLoginService.AppLoginContext;
 import com.sairo.be.domain.auth.service.OAuthStateService.AppBinding;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.SessionEpoch;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TokenGenerator;
 import java.util.List;
@@ -28,15 +29,39 @@ class KakaoAppLoginServiceTest {
 
   private final OAuthStateService states = mock(OAuthStateService.class);
   private final RequestRateLimiter limiter = mock(RequestRateLimiter.class);
+  private final SessionEpoch epoch = mock(SessionEpoch.class);
+  private final AppLoginCodeRepository codes = mock(AppLoginCodeRepository.class);
+  private final TokenGenerator tokens = mock(TokenGenerator.class);
   private final KakaoAppLoginService service = serviceWith(List.of(APP_URI));
 
   private KakaoAppLoginService serviceWith(List<String> allowed) {
     return new KakaoAppLoginService(
-        new KakaoAppLoginProperties(allowed),
-        mock(AppLoginCodeRepository.class),
-        mock(TokenGenerator.class),
-        states,
-        limiter);
+        new KakaoAppLoginProperties(allowed), codes, tokens, states, limiter, epoch);
+  }
+
+  @Test
+  void 로그인_전_세대는_이미_아는_사용자의_현재_세대이고_모르면_0이다() {
+    when(epoch.current(5L)).thenReturn(4L);
+
+    assertThat(service.snapshotBeforeLogin(Optional.of(5L)))
+        .isEqualTo(new KakaoAppLoginService.LoginSnapshot(5L, 4L));
+    assertThat(service.snapshotBeforeLogin(Optional.empty()))
+        .isEqualTo(new KakaoAppLoginService.LoginSnapshot(null, 0L));
+  }
+
+  @Test
+  void 코드는_로그인_전에_읽은_세대로_발급하고_사용자가_다르면_0으로_발급한다() {
+    when(tokens.randomToken()).thenReturn("tok");
+    AppLoginContext context = new AppLoginContext(APP_URI, CHALLENGE);
+
+    service.issueCode(5L, new KakaoAppLoginService.LoginSnapshot(5L, 4L), context);
+    service.issueCode(6L, new KakaoAppLoginService.LoginSnapshot(5L, 4L), context);
+    service.issueCode(7L, new KakaoAppLoginService.LoginSnapshot(null, 0L), context);
+
+    verify(codes).save("tok", 5L, 4L, CHALLENGE, KakaoAppLoginService.CODE_TIME_TO_LIVE);
+    verify(codes).save("tok", 6L, 0L, CHALLENGE, KakaoAppLoginService.CODE_TIME_TO_LIVE);
+    verify(codes).save("tok", 7L, 0L, CHALLENGE, KakaoAppLoginService.CODE_TIME_TO_LIVE);
+    verify(epoch, never()).current(7L);
   }
 
   @Test
