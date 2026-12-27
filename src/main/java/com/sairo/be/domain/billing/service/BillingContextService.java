@@ -124,17 +124,38 @@ public class BillingContextService {
   }
 
   public boolean legacyPurchaseAvailable(Subscription subscription) {
+    return legacyAccess(subscription) == LegacyAccess.AVAILABLE;
+  }
+
+  enum LegacyAccess {
+    AVAILABLE,
+    UNAVAILABLE,
+    REFUND_CLOSED
+  }
+
+  LegacyAccess legacyAccess(Subscription subscription) {
     if (!legacyPurchaseEnabled
         && subscription.getStatus() == SubscriptionStatus.ENDED
         && !BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now())) {
-      return false;
+      return LegacyAccess.UNAVAILABLE;
     }
-    return (legacyPurchaseEnabled
+    boolean eligible =
+        legacyPurchaseEnabled
             || subscription.getCurrentPeriodStart() != null
             || (subscription.getTrialStartedAt() != null
-                && queryRepository.hasSignedLegacyTrialPurchase(subscription.getId())))
-        && !queryRepository.hasLaunchTrialEntitlement(subscription.getId())
-        && !queryRepository.hasFlatRateContract(subscription.getOfficeId());
+                && queryRepository.hasSignedLegacyTrialPurchase(subscription.getId()));
+    if (!eligible && subscription.getStatus() != SubscriptionStatus.ENDED) {
+      return LegacyAccess.UNAVAILABLE;
+    }
+    // 전액 환불로 닫힌 출시 계약의 유료 기간은 옛 좌석 요금의 구매 이력이 아니다.
+    if (queryRepository.hasLaunchRefundClosure(subscription.getOfficeId(), subscription.getId())) {
+      return LegacyAccess.REFUND_CLOSED;
+    }
+    return eligible
+            && !queryRepository.hasLaunchTrialEntitlement(subscription.getId())
+            && !queryRepository.hasFlatRateContract(subscription.getOfficeId())
+        ? LegacyAccess.AVAILABLE
+        : LegacyAccess.UNAVAILABLE;
   }
 
   public boolean legacyPurchaseAvailable(Long officeId) {

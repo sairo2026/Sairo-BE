@@ -78,12 +78,16 @@ public class SubscriptionCurrentService {
     Optional<Instant> cancellation =
         queryRepository.findActiveCancellationEffectiveAt(subscription.getId());
 
-    boolean legacyPurchaseAvailable = context.legacyPurchaseAvailable(subscription);
+    var legacyAccess = context.legacyAccess(subscription);
+    boolean legacyPurchaseAvailable = legacyAccess == BillingContextService.LegacyAccess.AVAILABLE;
     boolean promotionActive = promotionRepository.activeGrantForOffice(officeId).isPresent();
     boolean promotionConversionPending =
         promotionRepository.conversionBoundary(subscription.getId()).isPresent();
     Optional<FlatRateTerms> contract = queryRepository.findFlatRateTerms(officeId);
-    boolean legacyPriceAvailable = legacyPurchaseAvailable || context.allowsNewLegacyPurchase();
+    boolean refundClosed =
+        contract.isEmpty() && legacyAccess == BillingContextService.LegacyAccess.REFUND_CLOSED;
+    boolean legacyPriceAvailable =
+        legacyPurchaseAvailable || (!refundClosed && context.allowsNewLegacyPurchase());
     boolean hasPrice = contract.isPresent() || legacyPriceAvailable;
     Instant scheduledChargeAt =
         promotionActive || !hasPrice ? null : nextChargeAt(subscription, cancellation.isPresent());
@@ -211,7 +215,7 @@ public class SubscriptionCurrentService {
             : null,
         toDisplayOffset(cancellation.orElse(null)),
         queryRepository.outstandingAmount(officeId),
-        retryTarget && !queryRepository.hasInProgressPayment(officeId),
+        retryTarget && !refundClosed && !queryRepository.hasInProgressPayment(officeId),
         latest
             .map(
                 row ->

@@ -329,6 +329,20 @@ public class BillingQueryRepository {
         .single();
   }
 
+  public boolean hasLaunchRefundClosure(long officeId, long subscriptionId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM billing_launch_paid_promotion_refund_closure
+                WHERE office_id = :office AND subscription_id = :subscription)
+            """)
+        .param("office", officeId)
+        .param("subscription", subscriptionId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean hasFlatRateContract(long officeId) {
     return jdbcClient
         .sql(
