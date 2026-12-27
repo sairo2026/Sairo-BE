@@ -26,6 +26,7 @@ import java.util.function.Function;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -86,8 +87,10 @@ public class PropertyBuildingLookupService {
   private final StringRedisTemplate redis;
   private final RequestRateLimiter rateLimiter;
   private final Clock clock;
+  private final BuildingLookupCache cache;
   private final Semaphore slots = new Semaphore(MAX_CONCURRENT_CALLS);
 
+  @Autowired
   public PropertyBuildingLookupService(
       BuildingLookupSettings settings,
       BuildingAddressSearchClient searchClient,
@@ -95,6 +98,25 @@ public class PropertyBuildingLookupService {
       StringRedisTemplate redis,
       RequestRateLimiter rateLimiter,
       Clock clock) {
+    this(
+        settings,
+        searchClient,
+        registerClient,
+        redis,
+        rateLimiter,
+        clock,
+        new BuildingLookupCache(clock));
+  }
+
+  PropertyBuildingLookupService(
+      BuildingLookupSettings settings,
+      BuildingAddressSearchClient searchClient,
+      BuildingRegisterClient registerClient,
+      StringRedisTemplate redis,
+      RequestRateLimiter rateLimiter,
+      Clock clock,
+      BuildingLookupCache cache) {
+    this.cache = cache;
     this.settings = settings;
     this.searchClient = searchClient;
     this.registerClient = registerClient;
@@ -328,12 +350,7 @@ public class PropertyBuildingLookupService {
   }
 
   private String readCache(String key) {
-    try {
-      return redis.opsForValue().get(key);
-    } catch (DataAccessException ex) {
-      log.warn("건물 조회 캐시 읽기 실패 ({})", ex.getClass().getSimpleName());
-      return null;
-    }
+    return cache.get(key);
   }
 
   private void writeCache(String key, Object value, Duration ttl) {
@@ -342,7 +359,9 @@ public class PropertyBuildingLookupService {
           value instanceof String text
               ? text
               : BuildingUpstreamHttp.MAPPER.writeValueAsString(value);
-      redis.opsForValue().set(key, json, ttl);
+      if (!cache.put(key, json, ttl)) {
+        log.debug("건물 조회 결과가 캐시 상한을 넘어 캐시하지 않음");
+      }
     } catch (RuntimeException ex) {
       log.warn("건물 조회 캐시 쓰기 실패 ({})", ex.getClass().getSimpleName());
     }

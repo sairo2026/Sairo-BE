@@ -196,7 +196,7 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
     verify(registerClient, times(1)).titles(any(), any());
     assertThat(redisTemplate.keys("sairo:building-lookup:*")).isNotEmpty();
     for (String key : redisTemplate.keys("sairo:building-lookup:*")) {
-      assertThat(key).doesNotContain("가상").doesNotContain("912");
+      assertThat(key).contains(":daily:").doesNotContain("가상").doesNotContain("912");
     }
   }
 

@@ -45,10 +45,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
 
 class PropertyBuildingLookupServiceTest {
@@ -61,11 +59,9 @@ class PropertyBuildingLookupServiceTest {
   private final BuildingRegisterClient registerClient = mock(BuildingRegisterClient.class);
   private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
 
-  @SuppressWarnings("unchecked")
-  private final ValueOperations<String, String> values = mock(ValueOperations.class);
-
   private final RequestRateLimiter rateLimiter = mock(RequestRateLimiter.class);
   private final Clock clock = Clock.fixed(Instant.parse("2026-12-27T00:00:00Z"), ZoneOffset.UTC);
+  private BuildingLookupCache cache = new BuildingLookupCache(clock);
   private final AtomicLong memberCount = new AtomicLong(1);
   private final AtomicLong officeCount = new AtomicLong(1);
   private final AtomicLong dailyCount = new AtomicLong(1);
@@ -73,7 +69,6 @@ class PropertyBuildingLookupServiceTest {
   @BeforeEach
   @SuppressWarnings("unchecked")
   void wire() {
-    when(redis.opsForValue()).thenReturn(values);
     when(rateLimiter.bucketKey(any(), anyString()))
         .thenAnswer(
             call ->
@@ -102,7 +97,7 @@ class PropertyBuildingLookupServiceTest {
             8000,
             8000);
     return new PropertyBuildingLookupService(
-        settings, searchClient, registerClient, redis, rateLimiter, clock);
+        settings, searchClient, registerClient, redis, rateLimiter, clock, cache);
   }
 
   private static List<Candidate> candidates() {
@@ -156,15 +151,13 @@ class PropertyBuildingLookupServiceTest {
 
     assertThat(first.status()).isEqualTo(Status.OK);
     assertThat(first.items()).hasSize(1);
-    var keys = ArgumentCaptor.forClass(String.class);
-    var json = ArgumentCaptor.forClass(String.class);
-    verify(values).set(keys.capture(), json.capture(), eq(Duration.ofHours(6)));
-    assertThat(keys.getValue())
+    assertThat(cache.keys()).hasSize(1);
+    String key = cache.keys().iterator().next();
+    assertThat(key)
         .startsWith("sairo:building-lookup:search:")
         .doesNotContain("서울")
         .doesNotContain("가상");
-
-    when(values.get(keys.getValue())).thenReturn(json.getValue());
+    assertThat(cache.ttlOf(key)).isEqualTo(Duration.ofHours(6));
     var second = service.search(PRINCIPAL, "서울 가상로 912");
 
     assertThat(second).isEqualTo(first);
@@ -180,9 +173,9 @@ class PropertyBuildingLookupServiceTest {
 
     assertThat(result.status()).isEqualTo(Status.NOT_FOUND);
     assertThat(result.available()).isTrue();
-    verify(values).set(anyString(), eq("ABSENT"), eq(Duration.ofMinutes(30)));
-
-    when(values.get(anyString())).thenReturn("ABSENT");
+    String key = cache.keys().iterator().next();
+    assertThat(cache.get(key)).isEqualTo("ABSENT");
+    assertThat(cache.ttlOf(key)).isEqualTo(Duration.ofMinutes(30));
     assertThat(service.search(PRINCIPAL, "가상로 912").status()).isEqualTo(Status.NOT_FOUND);
     verify(searchClient, times(1)).search(any(), any());
   }
@@ -201,7 +194,7 @@ class PropertyBuildingLookupServiceTest {
     assertThat(unavailable.available()).isFalse();
     assertThat(limited.status()).isEqualTo(Status.RATE_LIMITED);
     assertThat(limited.available()).isFalse();
-    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+    assertThat(cache.size()).isZero();
   }
 
   @Test
@@ -221,7 +214,7 @@ class PropertyBuildingLookupServiceTest {
             BusinessException.class,
             ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.RATE_LIMITED));
     verifyNoInteractions(searchClient, registerClient);
-    verify(values, never()).get(anyString());
+    assertThat(cache.size()).isZero();
   }
 
   @Test
@@ -237,12 +230,41 @@ class PropertyBuildingLookupServiceTest {
   }
 
   @Test
-  void 캐시_읽기가_실패해도_외부에서_조회해_답한다() {
+  void 캐시는_공용_Redis에_쓰지_않고_프로세스_안에만_둔다() {
     var service = service(true);
-    when(values.get(anyString())).thenThrow(new QueryTimeoutException("redis down"));
     when(searchClient.search(any(), any())).thenReturn(BuildingUpstream.ok(candidates()));
 
     assertThat(service.search(PRINCIPAL, "가상로 912").status()).isEqualTo(Status.OK);
+    assertThat(cache.size()).isEqualTo(1);
+    verify(redis, never()).opsForValue();
+  }
+
+  @Test
+  void 결과가_항목당_상한을_넘으면_캐시를_건너뛰고_응답은_정상이다() {
+    cache = new BuildingLookupCache(clock, 10, 20, 1000);
+    var service = service(true);
+    when(searchClient.search(any(), any())).thenReturn(BuildingUpstream.ok(candidates()));
+
+    var result = service.search(PRINCIPAL, "가상로 912");
+
+    assertThat(result.status()).isEqualTo(Status.OK);
+    assertThat(result.items()).hasSize(1);
+    assertThat(cache.size()).isZero();
+    service.search(PRINCIPAL, "가상로 912");
+    verify(searchClient, times(2)).search(any(), any());
+  }
+
+  @Test
+  void 캐시_항목_수_상한을_넘으면_가장_오래_쓰지_않은_항목부터_버리고_응답은_모두_정상이다() {
+    cache = new BuildingLookupCache(clock, 2, 100_000, 1_000_000);
+    var service = service(true);
+    when(searchClient.search(any(), any())).thenReturn(BuildingUpstream.ok(candidates()));
+
+    for (String query : List.of("가상로 1", "가상로 2", "가상로 3", "가상로 4")) {
+      assertThat(service.search(PRINCIPAL, query).status()).isEqualTo(Status.OK);
+    }
+
+    assertThat(cache.size()).isEqualTo(2);
   }
 
   @Test
@@ -293,9 +315,9 @@ class PropertyBuildingLookupServiceTest {
     assertThat(unit.exclusiveArea().sqm()).isEqualByComparingTo("84.97");
     assertThat(unit.exclusiveArea().pyeong()).isEqualByComparingTo("25.70");
     assertThat(unit.supplyArea().sqm()).isNull();
-    var json = ArgumentCaptor.forClass(String.class);
-    verify(values).set(anyString(), json.capture(), eq(Duration.ofHours(12)));
-    assertThat(json.getValue()).contains("OFFICIAL").doesNotContain("소유");
+    String key = cache.keys().iterator().next();
+    assertThat(cache.ttlOf(key)).isEqualTo(Duration.ofHours(12));
+    assertThat(cache.get(key)).contains("OFFICIAL").doesNotContain("소유");
   }
 
   @Test
@@ -324,7 +346,7 @@ class PropertyBuildingLookupServiceTest {
     assertThat(result.complete()).isTrue();
     assertThat(result.items()).isEmpty();
     assertThat(result.reason()).isEqualTo(PropertyBuildingLookupService.NO_MATCH_REASON);
-    verify(values).set(anyString(), anyString(), eq(Duration.ofMinutes(5)));
+    assertThat(cache.ttlOf(cache.keys().iterator().next())).isEqualTo(Duration.ofMinutes(5));
   }
 
   @Test
@@ -339,7 +361,7 @@ class PropertyBuildingLookupServiceTest {
     assertThat(result.complete()).isTrue();
     assertThat(result.items()).isEmpty();
     assertThat(result.reason()).isEqualTo(PropertyBuildingLookupService.NO_MATCH_REASON);
-    verify(values).set(anyString(), anyString(), eq(Duration.ofMinutes(5)));
+    assertThat(cache.ttlOf(cache.keys().iterator().next())).isEqualTo(Duration.ofMinutes(5));
   }
 
   @Test
@@ -389,7 +411,7 @@ class PropertyBuildingLookupServiceTest {
     assertThat(service.register(PRINCIPAL, KEY).status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
     assertThat(service.units(PRINCIPAL, KEY, null).status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
     assertThat(service.unitArea(PRINCIPAL, KEY, null, "1001호", null).available()).isFalse();
-    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+    assertThat(cache.size()).isZero();
   }
 
   @Test
@@ -475,7 +497,7 @@ class PropertyBuildingLookupServiceTest {
 
     assertThat(result.status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
     assertThat(result.items()).isEmpty();
-    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+    assertThat(cache.size()).isZero();
   }
 
   @Test
@@ -517,7 +539,7 @@ class PropertyBuildingLookupServiceTest {
     var result = service.units(PRINCIPAL, KEY, "101동");
 
     assertThat(result.status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
-    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+    assertThat(cache.size()).isZero();
   }
 
   @Test
@@ -532,7 +554,7 @@ class PropertyBuildingLookupServiceTest {
     assertThat(result.status()).isEqualTo(Status.OK);
     assertThat(result.complete()).isFalse();
     assertThat(result.items()).hasSize(1);
-    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+    assertThat(cache.size()).isZero();
   }
 
   @Test
@@ -546,7 +568,7 @@ class PropertyBuildingLookupServiceTest {
 
     assertThat(result.status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
     assertThat(result.items()).isEmpty();
-    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+    assertThat(cache.size()).isZero();
   }
 
   @Test
@@ -560,7 +582,7 @@ class PropertyBuildingLookupServiceTest {
 
     assertThat(result.status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
     assertThat(result.items()).isEmpty();
-    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+    assertThat(cache.size()).isZero();
   }
 
   @Test
@@ -574,7 +596,7 @@ class PropertyBuildingLookupServiceTest {
 
     assertThat(result.status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
     assertThat(result.items()).isEmpty();
-    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+    assertThat(cache.size()).isZero();
   }
 
   @Test
@@ -587,7 +609,7 @@ class PropertyBuildingLookupServiceTest {
     var result = service.units(PRINCIPAL, KEY, "101동");
 
     assertThat(result.status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
-    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+    assertThat(cache.size()).isZero();
   }
 
   @Test
@@ -601,6 +623,6 @@ class PropertyBuildingLookupServiceTest {
 
     assertThat(result.status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
     assertThat(result.items()).isEmpty();
-    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+    assertThat(cache.size()).isZero();
   }
 }
