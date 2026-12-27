@@ -35,7 +35,11 @@ public class LaunchAccess implements HandlerInterceptor {
       @Schema(
               accessMode = Schema.AccessMode.READ_ONLY,
               description = "건물 검색과 건축물대장 조회가 모두 설정되어 있는지 표시한다. 외부 서비스의 실시간 상태는 별도다.")
-          boolean buildingLookupAvailable) {}
+          boolean buildingLookupAvailable,
+      @Schema(
+              accessMode = Schema.AccessMode.READ_ONLY,
+              description = "공유 업무와 공동 담당 API를 제공한다. 실제 권한은 사무소와 요청자별로 검사한다.")
+          boolean workSharingAvailable) {}
 
   private final Availability availability;
 
@@ -51,7 +55,8 @@ public class LaunchAccess implements HandlerInterceptor {
             officeAdmission,
             customerIntake,
             customerEmailVerification,
-            buildingLookup.buildingLookupAvailable());
+            buildingLookup.buildingLookupAvailable(),
+            true);
   }
 
   public Availability availability() {

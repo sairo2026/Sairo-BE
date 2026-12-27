@@ -317,7 +317,8 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
         .andExpect(jsonPath("$.customerIntake").isBoolean())
         .andExpect(jsonPath("$.customerEmailVerification").isBoolean())
         .andExpect(jsonPath("$.buildingLookupAvailable").value(true))
-        .andExpect(jsonPath("$.*", hasSize(5)));
+        .andExpect(jsonPath("$.workSharingAvailable").value(true))
+        .andExpect(jsonPath("$.*", hasSize(6)));
   }
 
   @Test

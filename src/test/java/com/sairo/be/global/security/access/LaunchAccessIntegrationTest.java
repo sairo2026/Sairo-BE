@@ -56,7 +56,8 @@ class LaunchAccessIntegrationTest extends VisitIntegrationTestBase {
         .andExpect(jsonPath("$.customerIntake").value(false))
         .andExpect(jsonPath("$.customerEmailVerification").value(false))
         .andExpect(jsonPath("$.buildingLookupAvailable").value(false))
-        .andExpect(jsonPath("$.*", hasSize(5)));
+        .andExpect(jsonPath("$.workSharingAvailable").value(true))
+        .andExpect(jsonPath("$.*", hasSize(6)));
     mockMvc
         .perform(
             jsonPost(

@@ -37,6 +37,6 @@ class BuildingLookupAvailabilityTest {
     var response = new LaunchAvailabilityController(access).availability();
 
     assertThat(response.getBody())
-        .isEqualTo(new LaunchAccess.Availability(true, false, true, false, expected));
+        .isEqualTo(new LaunchAccess.Availability(true, false, true, false, expected, true));
   }
 }
