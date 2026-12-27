@@ -376,8 +376,18 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
     long rejected = insertExecutedBatch(owner, "support-rejected");
     forceStatus(cancelled, "EXECUTING");
     forceStatus(rejected, "EXECUTING");
-    insertSupportRequest(owner.office().getId(), cancelled, "CANCELLED");
-    insertSupportRequest(owner.office().getId(), rejected, "REJECTED");
+    long cancelledRequest = insertSupportRequest(owner.office().getId(), cancelled, "REQUESTED");
+    long rejectedRequest = insertSupportRequest(owner.office().getId(), rejected, "REQUESTED");
+    jdbcTemplate.update(
+        "UPDATE import_support_request SET status = 'CANCELLED', cancelled_at = now(),"
+            + " cancelled_by_membership_id = ? WHERE id = ?",
+        owner.membership().getId(),
+        cancelledRequest);
+    jdbcTemplate.update(
+        "UPDATE import_support_request SET status = 'REJECTED', rejected_at = now(),"
+            + " reject_reason = '범위 초과', rejected_by_operator_id = ? WHERE id = ?",
+        insertOperator(),
+        rejectedRequest);
     long waiting = readyCustomerBatch(cookie, "C-1,홍길동,,,");
 
     assertError(
@@ -612,5 +622,15 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
             .andExpect(status().isOk())
             .andReturn();
     return AuthFlowSupport.json(result).get("remainingThisMonth").longValue();
+  }
+
+  private long insertOperator() {
+    Long id =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO operator_account (kakao_provider_key, name, status,"
+                + " totp_secret_encrypted) VALUES ('op-key', '운영자', 'ACTIVE', 'dummy')"
+                + " RETURNING id",
+            Long.class);
+    return id == null ? -1 : id;
   }
 }
