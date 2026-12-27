@@ -316,8 +316,9 @@ public class MembershipDecisionService {
             .query(Integer.class)
             .single();
     Integer alias = aliasNumber == 0 ? null : aliasNumber;
-    long customers = count("customer", membershipId);
-    long properties = count("property", membershipId);
+    long customers = workHandoverService.countOpen(WorkKind.CUSTOMER, row.officeId(), membershipId);
+    long properties =
+        workHandoverService.countOpen(WorkKind.PROPERTY, row.officeId(), membershipId);
     long contracts = contractAssignments.countOpen(row.officeId(), membershipId);
     long tasks = workHandoverService.countOpen(WorkKind.TASK, row.officeId(), membershipId);
     long visits = workHandoverService.countOpen(WorkKind.VISIT, row.officeId(), membershipId);
@@ -344,17 +345,6 @@ public class MembershipDecisionService {
         TimeRules.toDisplayOffset(row.legalIdentityConfirmedAt()),
         LegalIdentityRules.needsConfirmation(
             row.status().name(), row.role().name(), row.legalIdentity()));
-  }
-
-  private long count(String table, long membershipId) {
-    return jdbcClient
-        .sql(
-            "SELECT count(*) FROM "
-                + table
-                + " WHERE managing_membership_id = :id AND deleted_at IS NULL")
-        .param("id", membershipId)
-        .query(Long.class)
-        .single();
   }
 
   private void publishInvitation(

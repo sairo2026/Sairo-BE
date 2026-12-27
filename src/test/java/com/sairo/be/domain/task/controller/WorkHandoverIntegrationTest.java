@@ -89,6 +89,29 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 구성원_상세와_나가기_자동_인계는_병합된_고객을_제외한다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff from = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long officeId = owner.office().getId();
+    long fromId = from.membership().getId();
+    long primary = insertCustomer(officeId, fromId, "대표 고객");
+    long merged = insertCustomer(officeId, fromId, "병합된 고객");
+    recordCustomerMerge(primary, merged, owner.membership().getId());
+    long mergedVersion = version("customer", merged);
+
+    mockMvc
+        .perform(authedGet("/api/memberships/" + fromId, cookieOf(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.assignedCounts.customers").value(1));
+    post("/api/memberships/me/leave", "", cookieOf(from), null).andExpect(status().isNoContent());
+
+    assertThat(managerOf("customer", "managing_membership_id", primary))
+        .isEqualTo(owner.membership().getId());
+    assertThat(managerOf("customer", "managing_membership_id", merged)).isEqualTo(fromId);
+    assertThat(version("customer", merged)).isEqualTo(mergedVersion);
+  }
+
+  @Test
   void 대표가_지정한_구성원에게_진행중_고객_매물_업무를_넘기고_원래_소유자가_보인다() throws Exception {
     TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
     TestData.Staff from = staffIn(owner.office(), OfficeMembershipRole.AGENT);
