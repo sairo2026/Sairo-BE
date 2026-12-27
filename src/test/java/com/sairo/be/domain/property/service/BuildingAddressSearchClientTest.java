@@ -62,7 +62,7 @@ class BuildingAddressSearchClientTest {
     String body =
         response(
             "0",
-            "4",
+            "5",
             "["
                 + juso(KEY_A, "4183031021", "경기도 가상군 가상면 66", "가상빌딩")
                 + ","
@@ -182,5 +182,31 @@ class BuildingAddressSearchClientTest {
         .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
     assertThat(client.search("가상로", () -> true).outcome())
         .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+  }
+
+  @Test
+  void 총건수와_결과가_모순이거나_응답에_같은_키가_두_번_있으면_조회불가다() {
+    var client = client();
+    String one = juso(KEY_A, "4183031021", "경기도 가상군 가상면 66", "가상빌딩");
+    String two = juso(KEY_B, "4183031021", "경기도 가상군 가상면 71-1", "");
+    java.util.List<String> bodies =
+        java.util.List.of(
+            response("0", "0", "[" + one + "]"),
+            response("0", "1", "[" + one + "," + two + "]"),
+            response("0", "abc", "[" + one + "]"),
+            "{\"results\":{\"common\":{\"errorCode\":\"0\"},\"juso\":[" + one + "]}}",
+            "{\"results\":{\"common\":{\"totalCount\":\"1\",\"errorCode\":\"0\"},"
+                + "\"juso\":["
+                + one
+                + "],\"juso\":[]}}");
+    for (String body : bodies) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("/addrLinkApi.do")))
+          .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+      assertThat(client.search("가상로", () -> true).outcome())
+          .as(body)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
   }
 }

@@ -206,6 +206,23 @@ final class BuildingAreaRules {
     return false;
   }
 
+  static boolean hasInconsistentUnitIdentity(List<BuildingRegisterClient.AreaRow> rows) {
+    Map<String, boolean[]> seen = new LinkedHashMap<>();
+    for (var row : rows) {
+      if (row.unitName() == null
+          || !EXCLUSIVE.equals(exposPubuse(row.exposPubuseCode(), row.exposPubuseName()))) {
+        continue;
+      }
+      boolean[] flags = seen.computeIfAbsent(row.unitName(), key -> new boolean[6]);
+      flags[row.buildingName() == null ? 0 : 1] = true;
+      flags[row.dongName() == null ? 2 : 3] = true;
+      flags[row.floorName() == null ? 4 : 5] = true;
+    }
+    return seen.values().stream()
+        .anyMatch(
+            flags -> (flags[0] && flags[1]) || (flags[2] && flags[3]) || (flags[4] && flags[5]));
+  }
+
   static boolean hasUncomparableDongRow(
       List<BuildingRegisterClient.AreaRow> rows, String dongName) {
     if (dongName == null || dongName.isBlank()) {

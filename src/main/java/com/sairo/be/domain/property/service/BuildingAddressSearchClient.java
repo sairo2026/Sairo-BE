@@ -79,10 +79,15 @@ public class BuildingAddressSearchClient {
       log.warn("도로명주소 검색 응답에 결과 배열이 없음");
       return BuildingUpstream.unavailable();
     }
+    String totalText = BuildingUpstreamHttp.text(results.path("common"), "totalCount");
+    long total =
+        totalText != null && totalText.matches("[0-9]{1,9}") ? Long.parseLong(totalText) : -1;
+    if (total < 0 || (juso.isEmpty() != (total == 0)) || total < juso.size()) {
+      log.warn("도로명주소 검색 응답의 총건수와 결과가 맞지 않음");
+      return BuildingUpstream.unavailable();
+    }
     if (juso.isEmpty()) {
-      return "0".equals(BuildingUpstreamHttp.text(results.path("common"), "totalCount"))
-          ? BuildingUpstream.empty()
-          : BuildingUpstream.unavailable();
+      return BuildingUpstream.empty();
     }
     Map<String, Candidate> candidates = new LinkedHashMap<>();
     for (JsonNode item : juso) {

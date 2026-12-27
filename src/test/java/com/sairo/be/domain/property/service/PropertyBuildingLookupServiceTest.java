@@ -589,4 +589,18 @@ class PropertyBuildingLookupServiceTest {
     assertThat(result.status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
     verify(values, never()).set(anyString(), anyString(), any(Duration.class));
   }
+
+  @Test
+  void 호_면적은_동_조건이_없어도_같은_호의_동_이름이_일부만_빠지면_조회불가이고_캐시하지_않는다() {
+    var service = service(true);
+    var rows = List.of(unitRow("101동", "1001호", "40"), unitRow(null, "1001호", "30"));
+    when(registerClient.areas(any(), any(), any(), any()))
+        .thenReturn(BuildingUpstream.ok(new Page<>(rows, true)));
+
+    var result = service.unitArea(PRINCIPAL, KEY, null, "1001호", null);
+
+    assertThat(result.status()).isEqualTo(Status.LOOKUP_UNAVAILABLE);
+    assertThat(result.items()).isEmpty();
+    verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+  }
 }

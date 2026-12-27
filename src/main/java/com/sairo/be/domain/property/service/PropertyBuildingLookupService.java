@@ -159,7 +159,8 @@ public class PropertyBuildingLookupService {
                 .areas(parcel, dong, null, permit)
                 .flatMap(
                     page -> {
-                      if (BuildingAreaRules.hasUncomparableDongRow(page.rows(), dong)) {
+                      if (BuildingAreaRules.hasInconsistentUnitIdentity(page.rows())
+                          || BuildingAreaRules.hasUncomparableDongRow(page.rows(), dong)) {
                         return BuildingUpstream.<Units>unavailable();
                       }
                       Units units = BuildingAreaRules.units(page.rows(), dong, page.complete());
@@ -198,6 +199,7 @@ public class PropertyBuildingLookupService {
                 .flatMap(
                     page -> {
                       if (!page.complete()
+                          || BuildingAreaRules.hasInconsistentUnitIdentity(page.rows())
                           || BuildingAreaRules.hasUncomparableUnitRow(
                               page.rows(), dong, unit, building)
                           || BuildingAreaRules.hasUnreadableExclusiveArea(

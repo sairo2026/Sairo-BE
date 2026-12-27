@@ -320,7 +320,10 @@ class BuildingRegisterClientTest {
     assertThat(BuildingRegisterClient.decimal("-1")).isNull();
     assertThat(BuildingRegisterClient.decimal(null)).isNull();
     assertThat(BuildingRegisterClient.decimal("84.9700").toPlainString()).isEqualTo("84.97");
-    assertThat(BuildingRegisterClient.decimal("1.0E3").toPlainString()).isEqualTo("1000");
+    assertThat(BuildingRegisterClient.decimal("1.0E3")).isNull();
+    assertThat(BuildingRegisterClient.decimal("1e999999999")).isNull();
+    assertThat(BuildingRegisterClient.decimal("1".repeat(33))).isNull();
+    assertThat(BuildingRegisterClient.decimal("1000").toPlainString()).isEqualTo("1000");
     assertThat(BuildingRegisterClient.decimal("0.00").toPlainString()).isEqualTo("0");
   }
 
@@ -663,5 +666,113 @@ class BuildingRegisterClientTest {
           .as(body)
           .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
     }
+  }
+
+  private void expectBody(String body) {
+    server.reset();
+    server
+        .expect(requestTo(containsString("pageNo=1")))
+        .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+  }
+
+  @Test
+  void 총건수가_0인데_빈_행_객체가_오거나_응답에_같은_키가_두_번_있으면_조회불가다() {
+    var client = client(HUB_KEY);
+    for (String body :
+        java.util.List.of(
+            page(0, 1, "{\"item\":{}}"),
+            page(0, 1, "{\"item\":[{}]}"),
+            "{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"items\":"
+                + items(1, 1)
+                + ",\"items\":\"\",\"pageNo\":1,\"totalCount\":1}}}",
+            "{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"items\":\"\","
+                + "\"pageNo\":1,\"totalCount\":0,\"totalCount\":1}}}")) {
+      expectBody(body);
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(body)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
+
+  @Test
+  void 쪽별_항목_수가_요청한_크기와_모순이면_누적_건수가_맞아도_조회불가다() {
+    var client = client(HUB_KEY);
+    server
+        .expect(requestTo(containsString("pageNo=1")))
+        .andRespond(withSuccess(page(150, 1, items(0, 50)), MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("pageNo=2")))
+        .andRespond(withSuccess(page(150, 2, items(50, 100)), MediaType.APPLICATION_JSON));
+    assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+  }
+
+  @Test
+  void 응답_행의_필지_코드가_요청과_다르면_조회불가이고_숫자_표기_차이는_같은_값으로_본다() {
+    var client = client(HUB_KEY);
+    for (String field :
+        java.util.List.of(
+            "\"sigunguCd\":\"99999\"",
+            "\"bun\":\"0013\"",
+            "\"ji\":1",
+            "\"platGbCd\":\"1\"",
+            "\"bjdongCd\":true")) {
+      expectBody(
+          page(
+              1,
+              1,
+              "{\"item\":" + item(1).replace("{\"rnum\":1,", "{\"rnum\":1," + field + ",") + "}"));
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(field)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+    expectBody(
+        page(
+            1,
+            1,
+            "{\"item\":"
+                + item(1)
+                    .replace(
+                        "{\"rnum\":1,",
+                        "{\"rnum\":1,\"sigunguCd\":11680,\"bjdongCd\":\"10300\",\"bun\":12,\"ji\":0,\"platGbCd\":0,")
+                + "}"));
+    assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.OK);
+  }
+
+  @Test
+  void 호를_식별하는_이름이나_층이_문자열도_숫자도_아니면_응답_전체가_조회불가다() {
+    var client = client(HUB_KEY);
+    for (String bad :
+        java.util.List.of(
+            item(1).replace("\"dongNm\":\"101동\"", "\"dongNm\":true"),
+            item(1).replace("\"hoNm\":\"1001호\"", "\"hoNm\":{\"a\":1}"),
+            item(1).replace("\"flrNoNm\":\"1층\"", "\"flrNoNm\":[1]"),
+            item(1).replace("\"bldNm\":\"가상아파트\"", "\"bldNm\":false"))) {
+      expectBody(page(1, 1, "{\"item\":" + bad + "}"));
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(bad)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
+
+  @Test
+  void 면적_값이_지수_표기이거나_자릿수가_너무_길면_할당_없이_조회불가다() {
+    var client = client(HUB_KEY);
+    for (String area :
+        java.util.List.of(
+            "\"1e999999999\"",
+            "1e999999999",
+            "\"1E+9\"",
+            "\"123456789012345678901234567890123\"",
+            "0.00000000000000000000000000000000000001")) {
+      expectBody(page(1, 1, "{\"item\":" + item(1).replace("84.97", area) + "}"));
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(area)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+    expectBody(page(1, 1, "{\"item\":" + item(1) + "}"));
+    assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.OK);
   }
 }

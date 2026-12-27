@@ -263,4 +263,29 @@ class BuildingParcelAndAreaRulesTest {
     assertThat(BuildingAreaRules.hasUncomparableDongRow(noDong, "101동")).isTrue();
     assertThat(BuildingAreaRules.hasUncomparableDongRow(noDong, null)).isFalse();
   }
+
+  @Test
+  void 같은_호의_전유_행에서_동_건물명_층이_일부만_빠지면_식별이_불완전하다고_알린다() {
+    var partialDong =
+        List.of(
+            row("가상아파트", "101동", "1001호", "10층", "1", "0", "40", null),
+            row("가상아파트", null, "1001호", "11층", "1", "0", "30", null));
+    var partialBuilding =
+        List.of(
+            row("가상아파트", "101동", "1001호", "10층", "1", "0", "40", null),
+            row(null, "101동", "1001호", "11층", "1", "0", "30", null));
+    var partialFloor =
+        List.of(
+            row("가상아파트", "101동", "1001호", "10층", "1", "0", "40", null),
+            row("가상아파트", "101동", "1001호", null, "1", "0", "40", null));
+    var complete =
+        List.of(
+            row("가상아파트", "101동", "1001호", "10층", "1", "0", "40", null),
+            row("가상아파트", "102동", "1001호", "10층", "1", "0", "30", null),
+            row("가상아파트", null, "공용복도", "10층", "2", "0", "30", null));
+    assertThat(BuildingAreaRules.hasInconsistentUnitIdentity(partialDong)).isTrue();
+    assertThat(BuildingAreaRules.hasInconsistentUnitIdentity(partialBuilding)).isTrue();
+    assertThat(BuildingAreaRules.hasInconsistentUnitIdentity(partialFloor)).isTrue();
+    assertThat(BuildingAreaRules.hasInconsistentUnitIdentity(complete)).isFalse();
+  }
 }

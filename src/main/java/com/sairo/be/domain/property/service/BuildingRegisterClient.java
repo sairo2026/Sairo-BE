@@ -184,8 +184,13 @@ public class BuildingRegisterClient {
       } else {
         nodes.add(item);
       }
+      int expected = (int) Math.min(PAGE_SIZE, total - rows.size());
+      if (nodes.size() != expected) {
+        log.warn("건축물대장 응답의 쪽별 항목 수가 요청한 크기와 맞지 않음");
+        return BuildingUpstream.unavailable();
+      }
       for (JsonNode node : nodes) {
-        R row = node.isObject() ? mapper.apply(node) : null;
+        R row = node.isObject() && sameParcel(node, filters) ? mapper.apply(node) : null;
         if (row == null) {
           log.warn("건축물대장 응답에 유효하지 않은 항목이 있음");
           return BuildingUpstream.unavailable();
@@ -207,6 +212,34 @@ public class BuildingRegisterClient {
     return BuildingUpstream.ok(new Page<>(List.copyOf(rows), false));
   }
 
+  private static final List<String> PARCEL_FIELDS =
+      List.of("sigunguCd", "bjdongCd", "platGbCd", "bun", "ji");
+  private static final Pattern DIGITS = Pattern.compile("[0-9]+");
+
+  private static boolean sameParcel(JsonNode node, Map<String, String> filters) {
+    if (BuildingUpstreamHttp.wrongType(node, PARCEL_FIELDS.toArray(String[]::new))) {
+      return false;
+    }
+    for (String field : PARCEL_FIELDS) {
+      String actual = BuildingUpstreamHttp.text(node, field);
+      String requested = filters.get(field);
+      if (actual == null || requested == null || actual.equals(requested)) {
+        continue;
+      }
+      if (!DIGITS.matcher(actual).matches()
+          || !DIGITS.matcher(requested).matches()
+          || !stripZeros(actual).equals(stripZeros(requested))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static String stripZeros(String digits) {
+    String stripped = digits.replaceFirst("^0+", "");
+    return stripped.isEmpty() ? "0" : stripped;
+  }
+
   private static boolean noItems(JsonNode items) {
     if (items == null || items.isMissingNode() || items.isNull()) {
       return false;
@@ -224,7 +257,9 @@ public class BuildingRegisterClient {
       return true;
     }
     JsonNode item = items.get("item");
-    return items.size() == 1 && item != null && noItems(item);
+    return items.size() == 1
+        && item != null
+        && ((item.isString() && item.asString().isBlank()) || (item.isArray() && item.isEmpty()));
   }
 
   private static <R> BuildingUpstream<Page<R>> failure(int status, JsonNode root) {
@@ -273,8 +308,6 @@ public class BuildingRegisterClient {
       String floorName,
       String kind,
       String attach,
-      String mainPurpose,
-      String otherPurpose,
       BigDecimal area) {}
 
   private static Object areaIdentity(AreaRow row) {
@@ -285,8 +318,6 @@ public class BuildingRegisterClient {
         row.floorName(),
         BuildingAreaRules.exposPubuse(row.exposPubuseCode(), row.exposPubuseName()),
         BuildingAreaRules.mainAttach(row.mainAttachCode(), row.mainAttachName()),
-        row.mainPurpose(),
-        row.otherPurpose(),
         row.area());
   }
 
@@ -295,8 +326,38 @@ public class BuildingRegisterClient {
     return text != null && decimal(text) == null;
   }
 
+  private static final String[] TITLE_FIELDS = {
+    "mgmBldrgstPk",
+    "bldNm",
+    "dongNm",
+    "regstrKindCdNm",
+    "mainAtchGbCd",
+    "mainAtchGbCdNm",
+    "mainPurpsCdNm",
+    "etcPurps",
+    "useAprDay",
+    "newPlatPlc",
+    "platPlc",
+    "platArea",
+    "totArea"
+  };
+  private static final String[] AREA_FIELDS = {
+    "bldNm",
+    "dongNm",
+    "hoNm",
+    "flrNoNm",
+    "exposPubuseGbCd",
+    "exposPubuseGbCdNm",
+    "mainAtchGbCd",
+    "mainAtchGbCdNm",
+    "mainPurpsCdNm",
+    "etcPurps",
+    "area"
+  };
+
   private static TitleRow titleRow(JsonNode node) {
-    if (BuildingUpstreamHttp.text(node, "mgmBldrgstPk") == null
+    if (BuildingUpstreamHttp.wrongType(node, TITLE_FIELDS)
+        || BuildingUpstreamHttp.text(node, "mgmBldrgstPk") == null
         || (BuildingUpstreamHttp.text(node, "newPlatPlc") == null
             && BuildingUpstreamHttp.text(node, "platPlc") == null)
         || unreadableNumber(node, "platArea")
@@ -323,6 +384,9 @@ public class BuildingRegisterClient {
   }
 
   private static AreaRow areaRow(JsonNode node) {
+    if (BuildingUpstreamHttp.wrongType(node, AREA_FIELDS)) {
+      return null;
+    }
     String kind =
         BuildingAreaRules.exposPubuse(
             BuildingUpstreamHttp.text(node, "exposPubuseGbCd"),
@@ -354,8 +418,10 @@ public class BuildingRegisterClient {
         area);
   }
 
+  private static final Pattern PLAIN_NUMBER = Pattern.compile("[0-9]+(\\.[0-9]+)?");
+
   static BigDecimal decimal(String text) {
-    if (text == null) {
+    if (text == null || text.length() > 32 || !PLAIN_NUMBER.matcher(text).matches()) {
       return null;
     }
     try {
