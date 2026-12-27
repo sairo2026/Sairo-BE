@@ -124,6 +124,7 @@ public class BuildingAddressSearchClient {
     String admCd = BuildingUpstreamHttp.text(item, "admCd");
     if (buildingKey == null
         || admCd == null
+        || admCd.length() != 10
         || !buildingKey.startsWith(admCd)
         || BuildingParcel.fromBuildingKey(buildingKey).isEmpty()) {
       return null;

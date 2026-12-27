@@ -300,4 +300,19 @@ class BuildingAddressSearchClientTest {
           .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
     }
   }
+  @Test
+  void 관할코드는_건물관리번호의_앞_열_자리와_정확히_일치해야_한다() {
+    var client = client();
+    for (String adm : java.util.List.of("4", KEY_B.substring(0, 9), KEY_B.substring(0, 11))) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("/addrLinkApi.do")))
+          .andRespond(
+              withSuccess(
+                  response("0", "1", "[" + juso(KEY_B, adm, "가상면 71-1", "가상빌딩") + "]"),
+                  MediaType.APPLICATION_JSON));
+      assertThat(client.search("가상로", () -> true).outcome())
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
 }

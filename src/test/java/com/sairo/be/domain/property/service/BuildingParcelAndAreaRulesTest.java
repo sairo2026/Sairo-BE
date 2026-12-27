@@ -24,6 +24,7 @@ class BuildingParcelAndAreaRulesTest {
       String area,
       String otherPurpose) {
     return new AreaRow(
+        "ledger-1",
         building,
         dong,
         unit,
@@ -333,5 +334,21 @@ class BuildingParcelAndAreaRulesTest {
       assertThat(BuildingParcel.trailingLot(address)).as(address).isEmpty();
     }
     assertThat(BuildingParcel.trailingLot(null)).isEmpty();
+  }
+  @Test
+  void 대장이_다르거나_식별할_수_없는_같은_호수는_합산하지_않는다() {
+    for (String second : new String[] {null, "ledger-2"}) {
+      var rows =
+          List.of(
+              new AreaRow(
+                  "ledger-1", null, null, "101호", "1층", "1", "전유", "0", null, null, null,
+                  new BigDecimal("30")),
+              new AreaRow(
+                  second, null, null, "101호", "2층", "1", "전유", "0", null, null, null,
+                  new BigDecimal("40")));
+      var area = BuildingAreaRules.unitAreas(rows, null, "101호", null).getFirst();
+      assertThat(area.exclusiveArea().sqm()).isNull();
+      assertThat(area.exclusiveArea().reasonCode()).isEqualTo(AreaReason.AMBIGUOUS);
+    }
   }
 }

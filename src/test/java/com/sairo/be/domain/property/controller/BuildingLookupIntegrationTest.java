@@ -78,6 +78,7 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
     var rows =
         List.of(
             new AreaRow(
+                "ledger-1",
                 "가상아파트",
                 "101동",
                 "1001호",
@@ -90,6 +91,7 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
                 null,
                 new BigDecimal("84.97")),
             new AreaRow(
+                "ledger-1",
                 "가상아파트",
                 "101동",
                 "1002호",
@@ -102,6 +104,7 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
                 null,
                 new BigDecimal("59.99")),
             new AreaRow(
+                "ledger-1",
                 "가상아파트",
                 "101동",
                 "1001호",
