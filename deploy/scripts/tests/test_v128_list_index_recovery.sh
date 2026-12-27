@@ -16,17 +16,27 @@ done
 [[ "$ready" == true ]]
 
 db=v128_list_indexes_fixture
+canonical="$root/deploy/db-runtime/verify-v128.sql"
+captured="$root/deploy/scripts/verify-v128-list-index-schema.sql"
+diff -u <(sed '1,2d' "$canonical") <(sed '1,2d; /^\\gset$/d; s/ AS v128_list_schema$/;/' "$captured")
 docker exec "$container" createdb -U postgres "$db"
-for script in build preflight rollback; do
-  docker cp "$root/deploy/scripts/$script-v128-list-indexes.sql" "$container:/tmp/"
+for source in "$root"/deploy/scripts/*v128*sql "$canonical" \
+             "$root/deploy/db-runtime/apply-v128.sql" \
+             "$root/src/main/resources/db/migration/V128__create_mobile_device.sql"; do
+  docker cp "$source" "$container:/tmp/"
 done
 
 query() {
-  docker exec -i "$container" psql -X -qAt -U postgres -d "$db" -v ON_ERROR_STOP=1 "$@"
+  docker exec -i "$container" psql -X -qAt -h 127.0.0.1 -U postgres -d "$db" -v ON_ERROR_STOP=1 "$@"
 }
 
+cluster="$(query -c 'SELECT system_identifier FROM pg_control_system()')"
+
 script() {
-  query -v "expected_db=$2" -f "/tmp/$1-v128-list-indexes.sql" >/dev/null
+  local mode=$1
+  shift
+  query -v "expected_db=$db" -v "expected_cluster=$cluster" -v expected_server_addr=127.0.0.1 \
+    "$@" -f "/tmp/$mode-v128-list-indexes.sql"
 }
 
 expect_rejected() {
@@ -52,41 +62,120 @@ query <<'SQL'
 CREATE TABLE property (id bigint PRIMARY KEY, office_id bigint, name text, deleted_at timestamptz);
 CREATE TABLE contract (id bigint PRIMARY KEY, office_id bigint, duplicate_excluded_at timestamptz);
 CREATE TABLE import_batch (status text);
+CREATE TABLE app_user (id bigint PRIMARY KEY);
+CREATE TABLE office (id bigint PRIMARY KEY);
 CREATE TABLE flyway_schema_history (version text, success boolean);
+CREATE ROLE sairo_member_runtime NOLOGIN;
+CREATE ROLE sairo_operator_runtime NOLOGIN;
+CREATE ROLE fixture_observer LOGIN;
+GRANT EXECUTE ON FUNCTION pg_control_system() TO fixture_observer;
 INSERT INTO flyway_schema_history VALUES ('128', true);
 INSERT INTO property VALUES (1, 1, 'fixture', null);
 INSERT INTO contract VALUES (1, 1, null);
 SQL
+query -1 -f /tmp/V128__create_mobile_device.sql
+query -f /tmp/apply-v128.sql
+[[ "$(query -f /tmp/verify-v128.sql)" == t ]]
 
-expect_rejected "V128 list index preflight failed" preflight wrong_database
-script preflight "$db"
-script build "$db"
-script build "$db"
+expect_rejected "approved database identity check failed" preflight -v expected_db=wrong_database
+expect_rejected "approved database identity check failed" build -v expected_cluster=1
+expect_rejected "approved database identity check failed" build -v expected_server_addr=127.0.0.2
+expect_rejected "requires full transaction visibility" preflight -U fixture_observer
+script preflight >/dev/null
+query -c 'DROP INDEX ix_mobile_device_user'
+expect_rejected "physical schema verification failed" build
+query -c 'CREATE INDEX ix_mobile_device_user ON mobile_device (user_id)'
+
+# An exact index present before this run retains its identity and description.
+query <<'SQL'
+CREATE INDEX ix_property_office_name_archived
+  ON property (office_id, name, id DESC) WHERE deleted_at IS NOT NULL;
+COMMENT ON INDEX ix_property_office_name_archived IS 'fixture prior index';
+SQL
+prior_oid="$(query -c "SELECT 'public.ix_property_office_name_archived'::regclass::oid")"
+build_output="$(script build)"
+run="$(sed -n 's/^list_index_run=//p' <<<"$build_output")"
+second_output="$(script build)"
+second_run="$(sed -n 's/^list_index_run=//p' <<<"$second_output")"
+[[ -n "$run" && -n "$second_run" && "$run" != "$second_run" ]]
 [[ "$(index_count)" == 3 ]]
-expect_rejected "Check database, PostgreSQL version and list index lock" rollback wrong_database
+expect_rejected "approved database identity check failed" rollback -v "expected_run=$run" -v expected_cluster=1
+expect_rejected "Expected a builder run UUID" rollback -v expected_run=invalid
+script rollback -v "expected_run=$second_run" >/dev/null
 [[ "$(index_count)" == 3 ]]
 
 query -c "INSERT INTO import_batch VALUES ('EXECUTING')"
-expect_rejected "V128 list index preflight failed" rollback "$db"
+expect_rejected "V128 list index preflight failed" build
+expect_rejected "V128 list index preflight failed" rollback -v "expected_run=$run"
 [[ "$(index_count)" == 3 ]]
 query -c "DELETE FROM import_batch WHERE status = 'EXECUTING'"
 
 query -c "INSERT INTO flyway_schema_history VALUES ('129', true)"
-expect_rejected "V128 list index preflight failed" rollback "$db"
+expect_rejected "V128 list index preflight failed" rollback -v "expected_run=$run"
 [[ "$(index_count)" == 3 ]]
 query -c "DELETE FROM flyway_schema_history WHERE version = '129'"
 
-query -c 'DROP INDEX ix_property_office_name_active'
-query -c 'CREATE INDEX ix_property_office_name_active ON property (name)'
-expect_rejected "An existing object has an unexpected list index definition" rollback "$db"
-[[ "$(index_count)" == 3 ]]
-query -c 'DROP INDEX ix_property_office_name_active'
-script build "$db"
+# Recreating an identical definition and copying the old comment does not recover
+# that object's old identity or make it a rollback target.
+prior_marker="$(query -c "SELECT obj_description('public.ix_property_office_name_active'::regclass, 'pg_class')")"
+[[ "$prior_marker" == sairo.v128_list_index_build="$run",* ]]
+query -v "old_marker=$prior_marker" <<'SQL'
+DROP INDEX ix_property_office_name_active;
+CREATE INDEX ix_property_office_name_active
+  ON property (office_id, name, id DESC) WHERE deleted_at IS NULL;
+COMMENT ON INDEX ix_property_office_name_active IS :'old_marker';
+SQL
 
-# A stopped rollback may already have removed one index.
-query -c 'DROP INDEX ix_property_office_name_archived'
-script rollback "$db"
-script rollback "$db"
+wait_for_activity() {
+  local marker=$1
+  for _ in {1..25}; do
+    if [[ "$(query -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$marker' AND xact_start IS NOT NULL")" == 1 ]]; then
+      return
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+stop_activity() {
+  local marker=$1 pid=$2
+  query -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = '$marker'" >/dev/null
+  wait "$pid" || true
+}
+
+query -c "SET application_name = 'fixture_runtime_lock'; SELECT pg_advisory_lock(hashtextextended('sairo.property_address_detail_search.v126', 0)); SELECT pg_sleep(120)" >/dev/null 2>&1 &
+holder=$!
+wait_for_activity fixture_runtime_lock
+expect_rejected "Database runtime migration lock is held" build
+expect_rejected "Database runtime migration lock is held" rollback -v "expected_run=$run"
+stop_activity fixture_runtime_lock "$holder"
+
+query -c "SET application_name = 'fixture_table_lock'; BEGIN; LOCK TABLE property IN ACCESS SHARE MODE; SELECT pg_sleep(120)" >/dev/null 2>&1 &
+holder=$!
+wait_for_activity fixture_table_lock
+expect_rejected "could not obtain lock" rollback -v "expected_run=$run"
+stop_activity fixture_table_lock "$holder"
+
+query -U fixture_observer -c "SET application_name = 'fixture_cross_user'; BEGIN; SELECT pg_sleep(120)" >/dev/null 2>&1 &
+holder=$!
+wait_for_activity fixture_cross_user
+sleep 31
+expect_rejected "long_transactions=1" build
+expect_rejected "long_transactions=1" rollback -v "expected_run=$run"
+stop_activity fixture_cross_user "$holder"
+
+script rollback -v "expected_run=$run" >/dev/null
+script rollback -v "expected_run=$run" >/dev/null
+[[ "$(index_count)" == 2 ]]
+[[ "$(query -c "SELECT 'public.ix_property_office_name_archived'::regclass::oid")" == "$prior_oid" ]]
+[[ "$(query -c "SELECT obj_description('public.ix_property_office_name_archived'::regclass, 'pg_class')")" == 'fixture prior index' ]]
+[[ "$(query -c "SELECT obj_description('public.ix_property_office_name_active'::regclass, 'pg_class')")" == "$prior_marker" ]]
+
+query -c 'DROP INDEX ix_property_office_name_active, ix_property_office_name_archived'
+fresh_output="$(script build)"
+fresh_run="$(sed -n 's/^list_index_run=//p' <<<"$fresh_output")"
+[[ "$(index_count)" == 3 ]]
+script rollback -v "expected_run=$fresh_run" >/dev/null
 [[ "$(index_count)" == 0 ]]
 [[ "$(query -c 'SELECT (SELECT count(*) FROM property) + (SELECT count(*) FROM contract)')" == 2 ]]
 echo 'V128 list index recovery verified on synthetic PostgreSQL'
