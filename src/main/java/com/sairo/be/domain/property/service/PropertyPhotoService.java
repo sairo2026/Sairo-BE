@@ -149,9 +149,7 @@ public class PropertyPhotoService {
                     () -> {
                       requireCapacity(property);
                       int sortOrder =
-                          sortOrderInput != null
-                              ? sortOrderInput
-                              : photoRepository.findMaxSortOrder(propertyId) + 1;
+                          sortOrderInput != null ? sortOrderInput : nextSortOrder(propertyId);
                       pending.photo =
                           photoRepository.saveAndFlush(
                               PropertyPhoto.of(propertyId, key, description, sortOrder));
@@ -170,6 +168,12 @@ public class PropertyPhotoService {
       }
       throw failure;
     }
+  }
+
+  private int nextSortOrder(Long propertyId) {
+    int max = photoRepository.findMaxSortOrder(propertyId);
+    // 동일 순번은 사진 ID 오름차순이므로 최댓값에서도 새 사진이 마지막에 놓인다.
+    return max == Integer.MAX_VALUE ? max : max + 1;
   }
 
   private Property lockTarget(StaffPrincipal principal, Long propertyId) {

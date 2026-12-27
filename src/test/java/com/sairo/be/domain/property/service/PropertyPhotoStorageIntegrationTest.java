@@ -240,4 +240,18 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
     }
     assertThat(propertyVersion(id)).isEqualTo(2);
   }
+
+  @Test
+  void 정렬_순번이_정수_최댓값이면_자동_순번도_최댓값으로_유지하고_새_사진을_끝에_놓는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long id = createProperty(cookieOf(owner), "최대 순번", categoryIdOf("OFFICETEL"));
+    var first = service.upload(owner.principal(), id, png(), null, Integer.MAX_VALUE - 1);
+    var second = service.upload(owner.principal(), id, png(), null, null);
+    var third = service.upload(owner.principal(), id, png(), null, null);
+    assertThat(second.sortOrder()).isEqualTo(Integer.MAX_VALUE);
+    assertThat(third.sortOrder()).isEqualTo(Integer.MAX_VALUE);
+    assertThat(photos.findByPropertyIdOrderBySortOrderAscIdAsc(id))
+        .extracting(PropertyPhoto::getId)
+        .containsExactly(first.photoId(), second.photoId(), third.photoId());
+  }
 }
