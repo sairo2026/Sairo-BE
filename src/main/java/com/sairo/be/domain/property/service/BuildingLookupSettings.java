@@ -1,5 +1,6 @@
 package com.sairo.be.domain.property.service;
 
+import com.sairo.be.global.security.access.LaunchAccess.BuildingLookupAvailability;
 import java.net.URLDecoder;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -13,7 +14,7 @@ import org.springframework.web.client.RestClient;
 
 @Profile("!migrate")
 @Component
-public class BuildingLookupSettings {
+public class BuildingLookupSettings implements BuildingLookupAvailability {
 
   private static final Pattern PERCENT_ENCODED = Pattern.compile("%[0-9A-Fa-f]{2}");
 
@@ -55,6 +56,11 @@ public class BuildingLookupSettings {
 
   public boolean enabled() {
     return enabled;
+  }
+
+  @Override
+  public boolean buildingLookupAvailable() {
+    return searchConfigured() && registerConfigured();
   }
 
   public boolean searchConfigured() {
