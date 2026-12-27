@@ -168,11 +168,11 @@ class ScalePerformanceTest {
         "seed",
         () -> {
           PerfReport.section("시험 환경");
-          PerfReport.line(
-              "- 적용된 마이그레이션 최대 버전: "
-                  + jdbc.queryForObject(
-                      "SELECT max(version::int) FROM flyway_schema_history WHERE success",
-                      String.class));
+          int schemaVersion =
+              jdbc.queryForObject(
+                  "SELECT max(version::int) FROM flyway_schema_history WHERE success",
+                  Integer.class);
+          PerfReport.line("- 적용된 마이그레이션 최대 버전: " + schemaVersion);
           PerfReport.line("- JVM 힙 한도: " + Runtime.getRuntime().maxMemory() / (1024 * 1024) + "MB");
           PerfReport.line("- 반복 횟수 상한 " + ITERATIONS + "회, 시나리오당 시간 상한 " + BUDGET_SECONDS + "초");
           boolean seeded =
@@ -181,12 +181,24 @@ class ScalePerformanceTest {
                       "SELECT to_regclass('public.perf_seed_office') IS NOT NULL", Boolean.class));
           long start = System.nanoTime();
           if (!seeded) {
+            // The overlap script seeds on its baseline schema, which may predate the projections.
+            boolean bulk =
+                schemaVersion >= 118
+                    && intEnv("PERF_MIXED_USERS", 0) > 0
+                    && Boolean.parseBoolean(env("PERF_BULK_SEED", "true"));
+            PerfReport.line("- 합성 데이터 생성 방식: " + (bulk ? "일괄" : "기본"));
+            String template =
+                new org.springframework.core.io.ClassPathResource("perf/seed.sql")
+                    .getContentAsString(StandardCharsets.UTF_8);
+            if (bulk) {
+              template =
+                  template
+                      .replaceAll("(?ms)^-- ROW SEED\\R.*?^-- END ROW\\R", "")
+                      .replace("/* BULK SEED", "")
+                      .replace("END BULK */", "");
+            }
             String sql =
-                new String(
-                        new org.springframework.core.io.ClassPathResource("perf/seed.sql")
-                            .getInputStream()
-                            .readAllBytes(),
-                        StandardCharsets.UTF_8)
+                template
                     .replace("@@LARGE_PROPERTIES@@", env("PERF_LARGE_PROPERTIES", "100000"))
                     .replace("@@LARGE_CUSTOMERS@@", env("PERF_LARGE_CUSTOMERS", "100000"))
                     .replace("@@MID_OFFICES@@", env("PERF_MID_OFFICES", "10"))
