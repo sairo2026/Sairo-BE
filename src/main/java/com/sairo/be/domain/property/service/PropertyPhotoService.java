@@ -20,6 +20,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
@@ -79,12 +81,61 @@ public class PropertyPhotoService {
       Integer sortOrderInput) {
     PhotoSanitizer.Sanitized sanitized = sanitize(file);
     String description = description(descriptionInput);
-    // 저장소 전송 중에는 매물 행을 잠그지 않는다. 등록 직전에 잠금을 잡고 상태와 개수를 다시 검사한다.
+    requireTarget(principal, propertyId);
+    return store(principal, propertyId, sanitized, description, sortOrderInput, Supplier::get);
+  }
+
+  void checkPartAccess(StaffPrincipal principal, Long propertyId) {
+    writes.executeWithoutResult(
+        status -> {
+          lockUploader(principal);
+          requireTarget(principal, propertyId);
+        });
+  }
+
+  private void requireTarget(StaffPrincipal principal, Long propertyId) {
     Property target =
         propertyRepository
             .findByIdAndOfficeId(propertyId, principal.officeId())
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     requireCapacity(target);
+  }
+
+  PropertyPhotoResponse finishUpload(
+      StaffPrincipal principal,
+      Long propertyId,
+      byte[] original,
+      String descriptionInput,
+      Integer sortOrder,
+      Function<Supplier<Long>, Long> once) {
+    String description = description(descriptionInput);
+    if (original == null) {
+      // 완료 응답을 잃어버린 경우 사진 수가 이미 20장이어도 기존 행은 찾을 수 있어야 한다.
+      return writes.execute(
+          status -> {
+            Property property = lockTarget(principal, propertyId);
+            Long id =
+                once.apply(
+                    () -> {
+                      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+                    });
+            return currentPhoto(property, id);
+          });
+    }
+    checkPartAccess(principal, propertyId);
+    PhotoSanitizer.Sanitized sanitized = PhotoSanitizer.sanitize(original);
+    java.util.Arrays.fill(original, (byte) 0);
+    return store(principal, propertyId, sanitized, description, sortOrder, once);
+  }
+
+  private PropertyPhotoResponse store(
+      StaffPrincipal principal,
+      Long propertyId,
+      PhotoSanitizer.Sanitized sanitized,
+      String description,
+      Integer sortOrderInput,
+      Function<Supplier<Long>, Long> once) {
+    // 저장소 전송 중에는 매물 행을 잠그지 않는다. 등록 직전에 잠금을 잡고 상태와 개수를 다시 검사한다.
     String key = "properties/" + propertyId + "/" + UUID.randomUUID() + "." + sanitized.extension();
     PendingUpload pending = new PendingUpload(key);
     try {
@@ -92,21 +143,25 @@ public class PropertyPhotoService {
       return writes.execute(
           status -> {
             pending.trackCompletion();
-            lockUploader(principal);
-            Property property = guard.lockProperty(principal.officeId(), propertyId);
-            requireCapacity(property);
-            if (writeRestriction.businessDataWriteBlocked(principal.officeId())) {
-              throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
-            }
-            int sortOrder =
-                sortOrderInput != null
-                    ? sortOrderInput
-                    : photoRepository.findMaxSortOrder(propertyId) + 1;
-            PropertyPhoto photo =
-                photoRepository.saveAndFlush(
-                    PropertyPhoto.of(propertyId, key, description, sortOrder));
-            property.touch();
-            return toResponse(photo, propertyRepository.saveAndFlush(property));
+            Property property = lockTarget(principal, propertyId);
+            Long id =
+                once.apply(
+                    () -> {
+                      requireCapacity(property);
+                      int sortOrder =
+                          sortOrderInput != null
+                              ? sortOrderInput
+                              : photoRepository.findMaxSortOrder(propertyId) + 1;
+                      pending.photo =
+                          photoRepository.saveAndFlush(
+                              PropertyPhoto.of(propertyId, key, description, sortOrder));
+                      property.touch();
+                      propertyRepository.saveAndFlush(property);
+                      return pending.photo.getId();
+                    });
+            return pending.photo == null
+                ? currentPhoto(property, id)
+                : toResponse(pending.photo, property);
           });
     } catch (RuntimeException | Error failure) {
       // PUT 응답 유실과 트랜잭션 시작 실패에도 같은 키를 정리한다.
@@ -115,6 +170,24 @@ public class PropertyPhotoService {
       }
       throw failure;
     }
+  }
+
+  private Property lockTarget(StaffPrincipal principal, Long propertyId) {
+    lockUploader(principal);
+    Property property = guard.lockProperty(principal.officeId(), propertyId);
+    guard.requireNotArchived(property);
+    if (writeRestriction.businessDataWriteBlocked(principal.officeId())) {
+      throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
+    }
+    return property;
+  }
+
+  private PropertyPhotoResponse currentPhoto(Property property, Long id) {
+    PropertyPhoto photo =
+        photoRepository
+            .findByIdAndPropertyId(id, property.getId())
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    return toResponse(photo, property);
   }
 
   private void lockUploader(StaffPrincipal principal) {
@@ -140,10 +213,11 @@ public class PropertyPhotoService {
     }
   }
 
-  // 외부 트랜잭션이 있으면 최종 커밋까지 키만 보관한다. 응답 생성이나 전송 실패가 곧 롤백은 아니다.
+  // 같은 요청을 두 서버가 처리해도 사진 행을 등록한 서버의 객체만 남긴다.
   private final class PendingUpload implements TransactionSynchronization {
     private final String key;
     private boolean tracked;
+    private PropertyPhoto photo;
 
     private PendingUpload(String key) {
       this.key = key;
@@ -156,7 +230,7 @@ public class PropertyPhotoService {
 
     @Override
     public void afterCompletion(int status) {
-      if (status == STATUS_ROLLED_BACK) {
+      if (status == STATUS_ROLLED_BACK || (status == STATUS_COMMITTED && photo == null)) {
         discard();
       } else if (status == STATUS_UNKNOWN) {
         log.warn("매물 사진 등록 커밋 여부를 확인할 수 없어 저장소 객체를 유지합니다.");
