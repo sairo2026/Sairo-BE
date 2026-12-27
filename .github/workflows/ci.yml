@@ -1,7 +1,11 @@
 name: Office data purge diagnostic
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - diagnostics/office-purge-830-e1fe9ac0
+    paths:
+      - .github/workflows/ci.yml
 
 permissions:
   contents: read
