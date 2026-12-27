@@ -114,6 +114,7 @@ public final class SqlRecorder {
   }
 
   static void record(String sql, List<ParamCall> params, long nanos) {
+    PerfRequestAttribution.statement(nanos);
     MixedTiming timing = mixedTiming;
     if (timing != null) {
       timing.statementExecute.record(nanos);

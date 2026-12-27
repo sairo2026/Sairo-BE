@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "baseline-and-current, current-only, baseline-only, assisted-import, distinct-business, distinct-same-read, distinct-same-read-26 (1000000 large, 24 mid, 100 users)"
+        description: "baseline-and-current, current-only, baseline-only, assisted-import, distinct-business, distinct-same-read, distinct-same-read-26, distinct-same-read-26-request-attribution"
         required: false
         default: "baseline-and-current"
       baseline_flyway_target:
@@ -110,7 +110,7 @@ permissions:
 
 jobs:
   measure:
-    if: ${{ !inputs.overlap_compare && inputs.mode != 'distinct-same-read-26' }}
+    if: ${{ !inputs.overlap_compare && inputs.mode != 'distinct-same-read-26' && inputs.mode != 'distinct-same-read-26-request-attribution' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
 
@@ -239,7 +239,7 @@ jobs:
           if-no-files-found: warn
 
   overlap:
-    if: ${{ inputs.overlap_compare || inputs.mode == 'distinct-same-read-26' }}
+    if: ${{ inputs.overlap_compare || inputs.mode == 'distinct-same-read-26' || inputs.mode == 'distinct-same-read-26-request-attribution' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
 
@@ -263,10 +263,11 @@ jobs:
       PG_HOST_NETWORK: ${{ inputs.pg_host_network }}
       ITERATIONS: ${{ inputs.overlap_iterations }}
       USERS: ${{ inputs.overlap_users }}
-      PERF_26_OFFICES: ${{ inputs.mode == 'distinct-same-read-26' }}
-      PERF_BUSINESS_MIX: ${{ inputs.mode == 'distinct-business' || inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' || inputs.mode == 'distinct-same-read-26' }}
-      PERF_MIXED_POST_IMPORT_ACTIONS: ${{ (inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' || inputs.mode == 'distinct-same-read-26') && '13' || '0' }}
-      PERF_IDENTICAL_CUSTOMER_READ: ${{ inputs.mode == 'distinct-same-read' || inputs.mode == 'distinct-same-read-26' }}
+      PERF_26_OFFICES: ${{ inputs.mode == 'distinct-same-read-26' || inputs.mode == 'distinct-same-read-26-request-attribution' }}
+      PERF_REQUEST_ATTRIBUTION: ${{ inputs.mode == 'distinct-same-read-26-request-attribution' }}
+      PERF_BUSINESS_MIX: ${{ inputs.mode == 'distinct-business' || inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' || inputs.mode == 'distinct-same-read-26' || inputs.mode == 'distinct-same-read-26-request-attribution' }}
+      PERF_MIXED_POST_IMPORT_ACTIONS: ${{ (inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' || inputs.mode == 'distinct-same-read-26' || inputs.mode == 'distinct-same-read-26-request-attribution') && '13' || '0' }}
+      PERF_IDENTICAL_CUSTOMER_READ: ${{ inputs.mode == 'distinct-same-read' || inputs.mode == 'distinct-same-read-26' || inputs.mode == 'distinct-same-read-26-request-attribution' }}
       PERF_CUSTOMER_SLICE: ${{ inputs.fe_paths }}
       PERF_CUSTOMER_POST_READ: ${{ inputs.fe_paths }}
       PERF_PROPERTY_FE_PATHS: ${{ inputs.fe_paths }}

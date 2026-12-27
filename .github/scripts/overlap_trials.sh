@@ -67,6 +67,13 @@ fi
 export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
 export PERF_ENFORCE="${ENFORCE_OVERLAP_SLO:-false}" PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
 export PERF_OVERLAP_ENFORCE="$PERF_ENFORCE"
+if [[ "${PERF_REQUEST_ATTRIBUTION:-false}" == true ]]; then
+  if [[ "$TRIAL_ORDER,${CPU_CAP_PERCENT:-0},${PERF_MIXED_PREVIEW_OFFICES:-0},$PERF_ENFORCE,$DIAGNOSTICS" != "t,200,4,true,false" ]]; then
+    echo 'Request attribution requires trial t, two CPU cores, four preview offices, existing gates, and no global profiling.' >&2
+    exit 1
+  fi
+  printf 'Purpose: single instrumented request diagnosis. This run does not replace release comparison.\n' >> "$GITHUB_STEP_SUMMARY"
+fi
 if [[ "$PERF_ENFORCE" == "true" ]]; then
   printf 'Mode: release SLO verification. A failed control or endpoint target fails the run.\n' >> "$GITHUB_STEP_SUMMARY"
 else
@@ -271,7 +278,7 @@ for variant in "${ORDER[@]}"; do
     *) has_head=1 ;;
   esac
 done
-if (( ! has_base || ! has_head )); then
+if (( ! has_base || ! has_head )) && [[ "${PERF_REQUEST_ATTRIBUTION:-false}" != true ]]; then
   printf '시도 순서에 기준 제품과 후보 제품이 모두 있어야 한다: %s\n' "$TRIAL_ORDER" >&2
   exit 1
 fi
