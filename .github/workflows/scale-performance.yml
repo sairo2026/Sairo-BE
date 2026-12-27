@@ -83,6 +83,10 @@ on:
         description: "실제 FE 경로 측정: 고객·매물 /slice, /count(limit 10000)와 별도 정확 건수"
         type: boolean
         default: false
+      cursor_paths:
+        description: "cursor 이동·edge=LAST·이름순 목록 시나리오 측정(단일 작업 measure에도 적용)"
+        type: boolean
+        default: false
       preview_offices:
         description: "반입과 같은 시각에 1만 행 CSV를 올려 미리보기만 요청하는 중형 사무소 수"
         required: false
@@ -150,6 +154,7 @@ jobs:
       PERF_MIXED_USERS: ${{ inputs.mixed_users || '0' }}
       PERF_MIXED_HTTP: ${{ inputs.mixed_http || 'false' }}
       PERF_IMPORT_ROWS: ${{ inputs.import_rows || '10000' }}
+      PERF_CURSOR_PATHS: ${{ inputs.cursor_paths }}
 
     steps:
       - name: Checkout
@@ -264,7 +269,7 @@ jobs:
       PERF_CUSTOMER_SLICE: ${{ inputs.fe_paths }}
       PERF_CUSTOMER_POST_READ: ${{ inputs.fe_paths }}
       PERF_PROPERTY_FE_PATHS: ${{ inputs.fe_paths }}
-      PERF_CURSOR_PATHS: ${{ inputs.fe_paths }}
+      PERF_CURSOR_PATHS: ${{ inputs.fe_paths || inputs.cursor_paths }}
       PERF_COUNT_LIMIT: ${{ inputs.fe_paths && '10000' || '0' }}
       PERF_MIXED_PREVIEW_OFFICES: ${{ inputs.preview_offices || '0' }}
       CPU_CAP_PERCENT: ${{ inputs.cpu_cap_percent || '0' }}
