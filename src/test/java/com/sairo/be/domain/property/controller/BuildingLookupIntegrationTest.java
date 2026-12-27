@@ -27,6 +27,7 @@ import com.sairo.be.support.PropertyIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.TestPropertySource;
@@ -186,6 +187,16 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
     Cookie owner = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     String cacheKey = "4183031021" + "1" + "0067" + "0000" + "007780";
     Cookie other = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+
+    when(searchClient.search(eq("가상로 913"), eq(0), any()))
+        .thenAnswer(
+            invocation -> {
+              BooleanSupplier permit = invocation.getArgument(2);
+              assertThat(permit.getAsBoolean()).isTrue();
+              return BuildingUpstream.ok(
+                  Candidates.ok(
+                      List.of(new Candidate(cacheKey, "가상로 913", "가상면 67", "가상빌딩")), 0, false));
+            });
 
     mockMvc
         .perform(jsonPostAs(SEARCH, "{\"query\":\"가상로 913\"}", owner))
