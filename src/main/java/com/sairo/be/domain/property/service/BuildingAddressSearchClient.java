@@ -111,7 +111,7 @@ public class BuildingAddressSearchClient {
         return BuildingUpstream.unavailable();
       }
     }
-    if (candidates.isEmpty()) {
+    if (candidates.isEmpty() && offset + juso.size() >= total) {
       log.warn("도로명주소 검색 응답의 항목이 모두 사용할 수 없는 형식");
       return BuildingUpstream.unavailable();
     }

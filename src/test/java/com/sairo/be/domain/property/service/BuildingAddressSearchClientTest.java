@@ -83,6 +83,32 @@ class BuildingAddressSearchClientTest {
   }
 
   @Test
+  void 첫_페이지가_모두_지원하지_않는_필지여도_다음_페이지를_조회할_수_있다() {
+    var client = client();
+    String one = juso(KEY_MOUNTAIN, "4183031021", "가상면 산71-1", "산건물");
+    String two = juso(KEY_B, "4183031021", "경기도 가상군 가상면 71-1", "가상빌딩");
+    String first = response("0", "11", "[" + (one + ",").repeat(9) + one + "]");
+    String last =
+        response("0", "11", "[" + two + "]")
+            .replace("\"currentPage\":\"1\"", "\"currentPage\":\"2\"");
+    server
+        .expect(requestTo(containsString("currentPage=1&")))
+        .andRespond(withSuccess(first, MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("currentPage=2&")))
+        .andRespond(withSuccess(last, MediaType.APPLICATION_JSON));
+    var start = client.search("가상로", 0, () -> true).value();
+    assertThat(start.items()).isEmpty();
+    assertThat(start.hasNext()).isTrue();
+    assertThat(start.page()).isZero();
+    var end = client.search("가상로", 1, () -> true).value();
+    assertThat(end.items().getFirst().buildingKey()).isEqualTo(KEY_B);
+    assertThat(end.hasNext()).isFalse();
+    assertThat(end.page()).isEqualTo(1);
+    server.verify();
+  }
+
+  @Test
   void 페이지_불일치와_누락은_조회불가이고_범위_밖은_빈_결과다() {
     var client = client();
     String one = juso(KEY_A, "4183031021", "경기도 가상군 가상면 66", "가상빌딩");
@@ -352,6 +378,7 @@ class BuildingAddressSearchClientTest {
           .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
     }
   }
+
   @Test
   void 관할코드는_건물관리번호의_앞_열_자리와_정확히_일치해야_한다() {
     var client = client();

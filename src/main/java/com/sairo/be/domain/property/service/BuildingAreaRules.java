@@ -310,8 +310,7 @@ final class BuildingAreaRules {
     }
     AreaValue exclusiveArea;
     if (ambiguousLedger) {
-      exclusiveArea =
-          AreaValue.missing(AreaReason.AMBIGUOUS, "한 호의 전유면적인지 확인할 수 없어 합산하지 않았습니다.");
+      exclusiveArea = AreaValue.missing(AreaReason.AMBIGUOUS, "한 호의 전유면적인지 확인할 수 없어 합산하지 않았습니다.");
     } else if (hasMainExclusive && !hasUnclassifiedExclusive) {
       exclusiveArea = AreaValue.of(normalize(exclusive));
     } else if (hasUnclassifiedExclusive) {
