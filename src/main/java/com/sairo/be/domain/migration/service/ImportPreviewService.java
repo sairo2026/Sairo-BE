@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -43,6 +44,8 @@ import org.springframework.stereotype.Service;
 @Service
 public class ImportPreviewService {
 
+  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+  private static final Pattern NON_DIGIT = Pattern.compile("\\D");
   private static final int LOOKUP_CHUNK = 500;
   private static final int MAX_OFFICE_PREVIEW_ROWS = 10_000;
   private static final int CUSTOMER_RELATION_LOOKUP_CHUNK = 2_000;
@@ -290,15 +293,17 @@ public class ImportPreviewService {
     ImportTargetType type = batch.getTargetType();
     String sourceSystem = data.mapping().getSourceSystem();
     Map<String, String> columnByField = data.columnByFieldMarked();
-    List<NormalizedRow> normalizedRows = new ArrayList<>();
+    var fields = data.previewFields();
+    boolean hasExtras = !data.extraColumns().isEmpty();
+    List<NormalizedRow> normalizedRows = new ArrayList<>(data.sheet().rows().size());
     for (ParsedRow row : data.sheet().rows()) {
       normalizedRows.add(
           normalizer.normalize(
               type,
-              data.rawByField(row),
+              fields.apply(row),
               columnByField,
               ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber()),
-              data.extras(row)));
+              hasExtras ? data.extras(row) : List.of()));
     }
     boolean scanOffice =
         type == ImportTargetType.CUSTOMER
@@ -540,10 +545,10 @@ public class ImportPreviewService {
   }
 
   private static String compact(Object value) {
-    return value == null ? "" : value.toString().replaceAll("\\s+", "").toLowerCase();
+    return value == null ? "" : WHITESPACE.matcher(value.toString()).replaceAll("").toLowerCase();
   }
 
   private static String digits(Object value) {
-    return value == null ? "" : value.toString().replaceAll("\\D", "");
+    return value == null ? "" : NON_DIGIT.matcher(value.toString()).replaceAll("");
   }
 }

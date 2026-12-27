@@ -344,4 +344,28 @@ class ImportSensitiveCorpusTest {
                 "사업자등록번호: 123-45-67890\n계좌 110-123-456789"))
         .isTrue();
   }
+
+  @Test
+  void 한_줄_검사를_합쳐도_표지와_열별_예외를_포함한_기존_두_검사의_합과_같다() {
+    var samples = new ArrayList<>(CASES);
+    samples.addAll(
+        List.of(
+            new Case("고객명", "가상고객 1572", false),
+            new Case("연락처", "000-5000-0123", false),
+            new Case("금액", "1000000000", false),
+            new Case("사업자 번호", "123-45-67890", false),
+            new Case("메모", "비고: 첫 줄\n  출입 비번 4567", true),
+            new Case("메모", "첫 줄\r\n비고: 비밀번호 1234", true),
+            new Case("메모", "010.1234.5678", false),
+            new Case("거래처 ID", " 12345678901 ", false)));
+    for (Case sample : samples) {
+      String grouped = ImportSensitiveColumns.groupAmount(sample.header(), sample.value());
+      boolean expected =
+          ImportSensitiveColumns.looksSensitiveText(sample.header(), grouped)
+              || ImportSensitiveColumns.mergedTextHoldsSecret(sample.value());
+      assertThat(ImportSensitiveColumns.cellHoldsSecret(sample.header(), grouped, sample.value()))
+          .as("열 %s", sample.header())
+          .isEqualTo(expected);
+    }
+  }
 }

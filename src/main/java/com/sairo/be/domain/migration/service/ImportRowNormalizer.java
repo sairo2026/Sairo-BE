@@ -312,12 +312,13 @@ public class ImportRowNormalizer {
       }
     }
     String ownColumn = ImportSensitiveColumns.isMergedColumn(column) ? null : column;
-    String grouped = ownColumn == null ? raw : ImportSensitiveColumns.groupAmount(ownColumn, raw);
+    String grouped =
+        ownColumn == null || !SENSITIVE_CHECKED.contains(field)
+            ? raw
+            : ImportSensitiveColumns.groupAmount(ownColumn, raw);
     if (SENSITIVE_CHECKED.contains(field)
-        && (ImportSensitiveColumns.looksSensitiveText(
-                ownColumn != null ? ownColumn : field, grouped)
-            || ImportSensitiveColumns.mergedTextHoldsSecret(raw)
-            || ImportSensitiveColumns.accountColumnHoldsNumber(ownColumn, raw)
+        && (ImportSensitiveColumns.cellHoldsSecret(
+                ownColumn != null ? ownColumn : field, grouped, raw)
             || ImportSensitiveColumns.headerHoldsCode(ownColumn, raw)
             || ImportSensitiveColumns.statusHoldsValue(ownColumn, raw))) {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
