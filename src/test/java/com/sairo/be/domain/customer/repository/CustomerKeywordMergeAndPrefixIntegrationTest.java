@@ -27,6 +27,45 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   @Autowired private JdbcClient jdbcClient;
 
   @Test
+  void 대형_사무소의_희소_검색은_삭제된_병합_멤버를_포함하고_대표를_한번만_센다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    String keyword = "희소고객 735091";
+    long root = insertCustomer(office, manager, "대표");
+    long middle = insertCustomer(office, manager, "중간");
+    long leaf = insertCustomer(office, manager, "병합된 보조 번호");
+    long both = insertCustomer(office, manager, keyword);
+    long child = insertCustomer(office, manager, keyword);
+    long direct = insertCustomer(office, manager, "기본 번호");
+    long archived = insertCustomer(office, manager, keyword);
+    insertCustomer(other.office().getId(), other.membership().getId(), keyword);
+    mergeRow(middle, leaf, manager);
+    mergeRow(root, middle, manager);
+    mergeRow(both, child, manager);
+    jdbcTemplate.update("UPDATE customer SET secondary_phone = '73-50 91' WHERE id = ?", leaf);
+    jdbcTemplate.update("UPDATE customer SET phone = '735-091' WHERE id = ?", direct);
+    jdbcTemplate.update(
+        "UPDATE customer SET deleted_at = now() WHERE id IN (?, ?)", leaf, archived);
+
+    var filter = new CustomerReadRepository.ListFilter(keyword, null, false, null);
+    var large = new CustomerReadRepository(jdbcClient, 100, 20_000, -1, 0);
+    List<Long> expected = oracle(office, keyword, false, true);
+    assertThat(expected).containsExactlyInAnyOrder(root, both, direct);
+    assertThat(ids(large.findKeywordSlice(office, filter, 10, 0))).isEqualTo(expected);
+    var page = large.findKeywordPageBounded(office, filter, 1, 1);
+    assertThat(ids(page.rows())).isEqualTo(window(expected, 1, 1));
+    assertThat(page.total()).isEqualTo(expected.size());
+    assertThat(large.countList(office, filter)).isEqualTo(expected.size());
+
+    // 직접 일치만으로 상한을 넘겨도 정렬 후속 조회에서 병합 대표가 빠지지 않는다.
+    var capped = new CustomerReadRepository(jdbcClient, 1, 20_000, -1, 0);
+    assertThat(ids(capped.findKeywordSlice(office, filter, 10, 0))).isEqualTo(expected);
+    assertThat(capped.findKeywordPageBounded(office, filter, 1, 0).total()).isEqualTo(2);
+  }
+
+  @Test
   void 중형_사무소의_병합_검색은_여러_단계의_하위_번호와_이름을_대표로_한번만_반환한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
