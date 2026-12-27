@@ -2511,7 +2511,7 @@ class ScalePerformanceTest {
           PREVIEW_ATTEMPTS.clear();
           PerfReport.section("데이터 이전");
           PerfReport.line(
-              "한 시트의 행 수 상한은 10,000행이고 월 실행 한도는 5회이므로 한 번의 이전은 최대 10,000행이다."
+              "한 시트의 행 수 상한은 10,000행이다. 월 실행 한도는 각 시험 대상의 정책을 따른다."
                   + " 아래 시험 행 수는 "
                   + IMPORT_ROWS
                   + "행이다. 실행은 요청 스레드에서 동기로 처리한다.\n");
