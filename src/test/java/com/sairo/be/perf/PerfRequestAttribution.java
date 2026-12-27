@@ -17,12 +17,18 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 /** Synthetic request timings only. Never records SQL, bind parameters or request fields. */
 final class PerfRequestAttribution {
   static final String HEADER = "X-Sairo-Perf-Attribution";
-  static final String CUSTOMER = "medium-customer-keyword-few";
+  static final String LARGE_CUSTOMER = "large-customer-keyword-few";
+  static final String LARGE_HOME = "large-home";
   static final String MAIN_PREVIEW = "main-preview-page-zero";
   static final String OFFICE_PREVIEW = "office-preview-page-zero";
+  static final String SWEEP = "sweep";
+  static final String WORKER = "worker";
+  static final String PREVIEW = "preview-driver";
 
   private static final boolean ENABLED = "true".equals(System.getenv("PERF_REQUEST_ATTRIBUTION"));
+  private static final long JDBC_CALLER_MIN_NANOS = 100_000_000;
   private static final ThreadMXBean THREADS = ManagementFactory.getThreadMXBean();
+  private static final StackWalker CALL_STACK = StackWalker.getInstance();
   private static final Path CPU_STAT = ENABLED ? cpuStatPath() : null;
   private static final Queue<String> ROWS = new ConcurrentLinkedQueue<>();
   private static final ThreadLocal<Probe> ACTIVE = new ThreadLocal<>();
@@ -40,9 +46,11 @@ final class PerfRequestAttribution {
     return ENABLED;
   }
 
-  static void mark(MockHttpServletRequestBuilder request, String route) {
+  static void mark(MockHttpServletRequestBuilder request, String route, String source) {
     if (ENABLED) {
-      request.header(HEADER, route + ":" + IDs.incrementAndGet() + ":" + System.currentTimeMillis());
+      request.header(
+          HEADER,
+          route + ":" + source + ":" + IDs.incrementAndGet() + ":" + System.currentTimeMillis());
     }
   }
 
@@ -58,10 +66,11 @@ final class PerfRequestAttribution {
         return;
       }
       String[] parts = marker.split(":", -1);
-      if (parts.length != 3 || !matches(parts[0], httpRequest)) {
+      if (parts.length != 4 || !matches(parts[0], parts[1], httpRequest)) {
         throw new IllegalArgumentException("Invalid synthetic request attribution");
       }
-      Probe probe = new Probe(parts[0], Long.parseLong(parts[1]), Long.parseLong(parts[2]));
+      Probe probe =
+          new Probe(parts[0], parts[1], Long.parseLong(parts[2]), Long.parseLong(parts[3]));
       ACTIVE.set(probe);
       boolean completed = false;
       try {
@@ -74,11 +83,15 @@ final class PerfRequestAttribution {
     };
   }
 
-  private static boolean matches(String route, HttpServletRequest request) {
+  private static boolean matches(String route, String source, HttpServletRequest request) {
+    boolean mixed = source.equals(SWEEP) || source.equals(WORKER);
     return switch (route) {
-      case CUSTOMER -> "POST".equals(request.getMethod())
+      case LARGE_CUSTOMER -> mixed && "POST".equals(request.getMethod())
           && "/api/customers/slice".equals(request.getRequestURI());
-      case MAIN_PREVIEW, OFFICE_PREVIEW -> "GET".equals(request.getMethod())
+      case LARGE_HOME -> mixed && "GET".equals(request.getMethod())
+          && "/api/home".equals(request.getRequestURI())
+          && request.getParameter("todayVisitLimit") != null;
+      case MAIN_PREVIEW, OFFICE_PREVIEW -> source.equals(PREVIEW) && "GET".equals(request.getMethod())
           && request.getRequestURI().startsWith("/api/import-batches/")
           && request.getRequestURI().endsWith("/preview")
           && "0".equals(request.getParameter("page"));
@@ -103,7 +116,22 @@ final class PerfRequestAttribution {
     if (probe != null) {
       probe.statementCalls++;
       probe.statementNanos += nanos;
-      probe.maxStatementNanos = Math.max(probe.maxStatementNanos, nanos);
+      if (nanos > probe.maxStatementNanos) {
+        probe.maxStatementNanos = nanos;
+        probe.maxStatementOrdinal = probe.statementCalls;
+        if (nanos >= JDBC_CALLER_MIN_NANOS && !probe.source.equals(PREVIEW)) {
+          probe.maxStatementCaller =
+              CALL_STACK.walk(
+                  frames ->
+                      frames.filter(
+                              frame ->
+                                  frame.getClassName().startsWith("com.sairo.be.")
+                                      && !frame.getClassName().startsWith("com.sairo.be.perf."))
+                          .findFirst()
+                          .map(frame -> frame.getClassName() + "." + frame.getMethodName())
+                          .orElse(""));
+        }
+      }
     }
   }
 
@@ -113,13 +141,14 @@ final class PerfRequestAttribution {
     }
     PerfReport.write(
         "request-attribution.csv",
-        "route,id,client_epoch_ms,entry_epoch_ms,status,completed,wall_ms,thread_cpu_ms,"
+        "route,source,id,client_epoch_ms,entry_epoch_ms,status,completed,wall_ms,thread_cpu_ms,"
             + "thread_non_cpu_ms,monitor_blocked_ms,jvm_waited_ms,jdbc_calls,jdbc_total_ms,"
             + "jdbc_max_ms,connection_calls,connection_total_ms,cgroup_throttled_periods,"
-            + "cgroup_throttled_ms\n"
+            + "cgroup_throttled_ms,jdbc_max_ordinal,jdbc_max_caller\n"
             + String.join("\n", ROWS)
             + "\n");
-    if (!ROWS.stream().anyMatch(row -> row.startsWith(CUSTOMER + ","))
+    if (!ROWS.stream().anyMatch(row -> row.startsWith(LARGE_CUSTOMER + "," + SWEEP + ","))
+        || !ROWS.stream().anyMatch(row -> row.startsWith(LARGE_HOME + "," + SWEEP + ","))
         || !ROWS.stream().anyMatch(row -> row.startsWith(MAIN_PREVIEW + ","))
         || !ROWS.stream().anyMatch(row -> row.startsWith(OFFICE_PREVIEW + ","))) {
       throw new IllegalStateException("Synthetic request attribution did not capture all groups");
@@ -178,6 +207,7 @@ final class PerfRequestAttribution {
 
   private static final class Probe {
     private final String route;
+    private final String source;
     private final long id;
     private final long clientEpochMillis;
     private final long entryEpochMillis = System.currentTimeMillis();
@@ -188,11 +218,14 @@ final class PerfRequestAttribution {
     private int statementCalls;
     private long statementNanos;
     private long maxStatementNanos;
+    private int maxStatementOrdinal;
+    private String maxStatementCaller = "";
     private int connectionCalls;
     private long connectionNanos;
 
-    Probe(String route, long id, long clientEpochMillis) {
+    Probe(String route, String source, long id, long clientEpochMillis) {
       this.route = route;
+      this.source = source;
       this.id = id;
       this.clientEpochMillis = clientEpochMillis;
     }
@@ -205,8 +238,9 @@ final class PerfRequestAttribution {
       long throttledMicros = delta(quota.micros(), finalQuota.micros());
       return String.format(
           Locale.ROOT,
-          "%s,%d,%d,%d,%d,%b,%.3f,%.3f,%.3f,%d,%d,%d,%.3f,%.3f,%d,%.3f,%d,%.3f",
+          "%s,%s,%d,%d,%d,%d,%b,%.3f,%.3f,%.3f,%d,%d,%d,%.3f,%.3f,%d,%.3f,%d,%.3f,%d,%s",
           route,
+          source,
           id,
           clientEpochMillis,
           entryEpochMillis,
@@ -223,7 +257,9 @@ final class PerfRequestAttribution {
           connectionCalls,
           milliseconds(connectionNanos),
           delta(quota.periods(), finalQuota.periods()),
-          throttledMicros < 0 ? -1 : throttledMicros / 1000.0);
+          throttledMicros < 0 ? -1 : throttledMicros / 1000.0,
+          maxStatementOrdinal,
+          maxStatementCaller);
     }
   }
 }

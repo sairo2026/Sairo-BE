@@ -1158,7 +1158,7 @@ class ScalePerformanceTest {
               throw new IllegalStateException(
                   "Request attribution requires four preview offices, two slots and real customer HTTP");
             }
-            PerfReport.line("- 경로 진단: 중형 고객 희소 키워드 조회와 첫 미리보기 요청만 JVM·JDBC·CPU 할당량 계측.");
+            PerfReport.line("- 대형 고객 희소 키워드 조회, 대형 홈, 첫 미리보기의 JVM·JDBC·공유 CPU 제한을 계측.");
           }
           if (previewOffices > other.size()) {
             throw new IllegalArgumentException("동시 미리보기 사무소 수가 중형 사무소 수보다 많습니다.");
@@ -1294,7 +1294,8 @@ class ScalePerformanceTest {
                                     realHttp,
                                     failures,
                                     updateCustomers[sweeper],
-                                    updateVersions[sweeper]));
+                                    updateVersions[sweeper],
+                                    true));
                             Thread.sleep(100L);
                           }
                         }
@@ -1330,7 +1331,8 @@ class ScalePerformanceTest {
                                   realHttp,
                                   failures,
                                   updateCustomers[user],
-                                  updateVersions[user]);
+                                  updateVersions[user],
+                                  false);
                           own.add(sample);
                           if (sample.kind().equals("수정") && mixedSucceeded(sample)) {
                             updateVersions[user]++;
@@ -2145,7 +2147,8 @@ class ScalePerformanceTest {
       boolean realHttp,
       MixedFailureRecorder failures,
       long updateCustomer,
-      long updateVersion) {
+      long updateVersion,
+      boolean sweep) {
     String customerList =
         Boolean.parseBoolean(env("PERF_CUSTOMER_SLICE", "false"))
             ? "/api/customers/slice"
@@ -2210,9 +2213,13 @@ class ScalePerformanceTest {
                           .formatted(user, n, memberId, java.time.LocalDate.now().plusYears(2)));
         };
     String route = plan.route();
-    if ("MID".equals(officeKind)
-        && "POST /api/customers/slice keyword-only match-few".equals(route)) {
-      PerfRequestAttribution.mark(request, PerfRequestAttribution.CUSTOMER);
+    if (PerfRequestAttribution.enabled() && "LARGE".equals(officeKind)) {
+      String source = sweep ? PerfRequestAttribution.SWEEP : PerfRequestAttribution.WORKER;
+      if ("POST /api/customers/slice keyword-only match-few".equals(route)) {
+        PerfRequestAttribution.mark(request, PerfRequestAttribution.LARGE_CUSTOMER, source);
+      } else if ("GET /api/home?todayVisitLimit".equals(route)) {
+        PerfRequestAttribution.mark(request, PerfRequestAttribution.LARGE_HOME, source);
+      }
     }
     long started = System.nanoTime();
     try {
@@ -3034,7 +3041,8 @@ class ScalePerformanceTest {
             request,
             who.startsWith("mid-")
                 ? PerfRequestAttribution.OFFICE_PREVIEW
-                : PerfRequestAttribution.MAIN_PREVIEW);
+                : PerfRequestAttribution.MAIN_PREVIEW,
+            PerfRequestAttribution.PREVIEW);
       }
       MvcResult result = mockMvc.perform(request).andReturn();
       int status = result.getResponse().getStatus();
