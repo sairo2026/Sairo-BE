@@ -491,6 +491,51 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
         cookie);
   }
 
+  private ResultActions putShares(
+      String url, Cookie cookie, List<Long> expected, List<Long> desired) throws Exception {
+    String body = "{\"expectedMembershipIds\":" + expected + ",\"membershipIds\":" + desired + "}";
+    return mockMvc.perform(jsonPutAs(url, body, cookie, null));
+  }
+
+  @Test
+  void 공동_담당_교체는_조회한_목록이_바뀌면_다른_화면의_변경을_보존한다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long a = owner.membership().getId();
+    long b = agent.membership().getId();
+    long c = staffIn(owner.office(), OfficeMembershipRole.AGENT).membership().getId();
+    long customer = insertCustomer(owner.office().getId(), a, "공동고객");
+    String url = "/api/work/shares/CUSTOMER/" + customer;
+    Cookie first = cookieOf(owner);
+    Cookie second = cookieOf(agent);
+    ErrorResponseAssertions.assertFieldError(
+        mockMvc.perform(jsonPutAs(url, "{\"membershipIds\":[]}", first, null)),
+        "expectedMembershipIds",
+        "REQUIRED");
+    putShares(url, first, List.of(), List.of(a)).andExpect(status().isOk());
+    for (Cookie reader : List.of(first, second)) {
+      JsonNode snapshot =
+          lookup(reader, "CUSTOMER", customer).get("items").get(0).get("sharedMembers");
+      assertThat(snapshot).hasSize(1);
+      assertThat(snapshot.get(0).get("membershipId").longValue()).isEqualTo(a);
+    }
+
+    putShares(url, first, List.of(a), List.of(a, b)).andExpect(status().isOk());
+    ErrorResponseAssertions.assertError(
+        putShares(url, second, List.of(a), List.of(a, c)), ErrorCode.VERSION_CONFLICT);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM work_assignment_event WHERE target_type = 'CUSTOMER'"
+                    + " AND target_id = ? AND action IN ('SHARE', 'UNSHARE')",
+                Long.class,
+                customer))
+        .isEqualTo(2L);
+    putShares(url, second, List.of(b, a), List.of(a, b, c))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.addedMembershipIds[0]").value(c))
+        .andExpect(jsonPath("$.removedMembershipIds").isEmpty());
+  }
+
   @Test
   void 공동_담당은_승인된_대표와_중개사만_지정하고_고객_목록을_거른다() throws Exception {
     TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
@@ -502,18 +547,10 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
     String url = "/api/work/shares/CUSTOMER/" + customer;
 
     ErrorResponseAssertions.assertFieldError(
-        mockMvc.perform(
-            jsonPutAs(
-                url,
-                "{\"membershipIds\":[" + deputy.membership().getId() + "]}",
-                cookieOf(owner),
-                null)),
+        putShares(url, cookieOf(owner), List.of(), List.of(deputy.membership().getId())),
         "membershipIds",
         "NOT_ALLOWED");
-    mockMvc
-        .perform(
-            jsonPutAs(
-                url, "{\"membershipIds\":[" + a.membership().getId() + "]}", cookieOf(owner), null))
+    putShares(url, cookieOf(owner), List.of(), List.of(a.membership().getId()))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.addedMembershipIds[0]").value(a.membership().getId()));
 
@@ -545,14 +582,12 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
                 .booleanValue())
         .isTrue();
 
-    mockMvc
-        .perform(jsonPutAs(url, "{\"membershipIds\":[]}", cookieOf(owner), null))
+    putShares(url, cookieOf(owner), List.of(a.membership().getId()), List.of())
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.removedMembershipIds[0]").value(a.membership().getId()));
     TestData.Staff stranger = newStaff(OfficeMembershipRole.OWNER);
     ErrorResponseAssertions.assertError(
-        mockMvc.perform(jsonPutAs(url, "{\"membershipIds\":[]}", cookieOf(stranger), null)),
-        ErrorCode.RESOURCE_NOT_FOUND);
+        putShares(url, cookieOf(stranger), List.of(), List.of()), ErrorCode.RESOURCE_NOT_FOUND);
   }
 
   @Test

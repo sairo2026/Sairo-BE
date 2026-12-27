@@ -63,13 +63,22 @@ final class WorkInput {
   }
 
   static List<Long> longs(JsonNode body, String key, boolean requireNonEmpty) {
+    return longs(body, key, requireNonEmpty, MEMBER_LIMIT);
+  }
+
+  static List<Long> expectedShareMembers(JsonNode body) {
+    // 공유 업무 생성자는 최대 인원의 참여자 목록에 별도로 추가될 수 있다.
+    return longs(body, "expectedMembershipIds", false, MEMBER_LIMIT + 1);
+  }
+
+  private static List<Long> longs(JsonNode body, String key, boolean requireNonEmpty, int limit) {
     if (CustomerInput.isNull(body, key)) {
       throw CustomerInput.invalid(key, FieldErrorCode.REQUIRED, "필수 입력입니다.");
     }
     JsonNode node = body.get(key);
-    if (!node.isArray() || node.size() > MEMBER_LIMIT || (requireNonEmpty && node.size() == 0)) {
+    if (!node.isArray() || node.size() > limit || (requireNonEmpty && node.size() == 0)) {
       throw CustomerInput.invalid(
-          key, FieldErrorCode.OUT_OF_RANGE, "최대 " + MEMBER_LIMIT + "명의 배열이어야 합니다.");
+          key, FieldErrorCode.OUT_OF_RANGE, "최대 " + limit + "명의 배열이어야 합니다.");
     }
     Set<Long> ids = new LinkedHashSet<>();
     for (int i = 0; i < node.size(); i++) {

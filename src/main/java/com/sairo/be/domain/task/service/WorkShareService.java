@@ -37,7 +37,7 @@ import tools.jackson.databind.node.ObjectNode;
 public class WorkShareService {
 
   static final String SHARED_MESSAGE = "공동 담당으로 지정됐습니다.";
-  private static final Set<String> SHARES_KEYS = Set.of("membershipIds");
+  private static final Set<String> SHARES_KEYS = Set.of("membershipIds", "expectedMembershipIds");
   private static final Set<String> SHARED_TASK_KEYS =
       Set.of(
           "title",
@@ -82,6 +82,7 @@ public class WorkShareService {
     String type = WorkInput.type(rawType);
     CustomerInput.requireObject(body, SHARES_KEYS);
     List<Long> desired = WorkInput.longs(body, "membershipIds", false);
+    List<Long> expected = WorkInput.expectedShareMembers(body);
     officeLock.lockShared(principal.officeId());
     requireCaller(principal);
     Target target =
@@ -100,9 +101,12 @@ public class WorkShareService {
             default -> ErrorCode.INVALID_TRANSITION;
           });
     }
+    List<Long> current = repository.shareMembers(principal.officeId(), type, targetId);
+    if (!Set.copyOf(current).equals(Set.copyOf(expected))) {
+      throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+    }
     requireShareable(principal, desired);
     Instant now = clock.instant();
-    List<Long> current = repository.shareMembers(principal.officeId(), type, targetId);
     List<Long> added = new ArrayList<>();
     List<Long> removed = new ArrayList<>();
     for (Long member : desired) {
