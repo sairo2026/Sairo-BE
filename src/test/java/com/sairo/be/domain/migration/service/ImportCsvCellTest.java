@@ -37,8 +37,26 @@ class ImportCsvCellTest {
 
   private static String startsWithQuote(String text) {
     boolean quoted =
-        text.contains(",") || text.contains("\"") || text.contains("\n") || text.contains("\r");
+        text.contains(",")
+            || text.contains("\"")
+            || text.contains("\n")
+            || text.contains("\r")
+            || text.contains("\t")
+            || text.contains(";");
     return quoted ? "\"'" : "'";
+  }
+
+  @Test
+  void 헤더에_다른_구분자가_많아도_재업로드하면_원본_열이_유지된다() {
+    for (String header : new String[] {"코드;부서;등급;설명", "코드\t부서\t등급\t설명"}) {
+      String csv = "성명,이메일," + ImportRowResultService.csvCell(header) + "\r\n가,나,다\r\n";
+      var sheet =
+          SpreadsheetParser.parse(csv.getBytes(StandardCharsets.UTF_8), "retry.csv", "Sheet1")
+              .sheets()
+              .getFirst();
+      assertThat(sheet.headers()).hasSize(3);
+      assertThat(sheet.rows().getFirst().cell(2)).isEqualTo("다");
+    }
   }
 
   @Test

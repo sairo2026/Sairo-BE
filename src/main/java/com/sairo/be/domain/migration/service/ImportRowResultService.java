@@ -445,7 +445,12 @@ public class ImportRowResultService {
             && ExportGenerationService.startsLikeFormula(text.substring(1)))) {
       text = "'" + text;
     }
-    if (text.contains(",") || text.contains("\"") || text.contains("\n") || text.contains("\r")) {
+    if (text.contains(",")
+        || text.contains("\"")
+        || text.contains("\n")
+        || text.contains("\r")
+        || text.contains("\t")
+        || text.contains(";")) {
       return "\"" + text.replace("\"", "\"\"") + "\"";
     }
     return text;
