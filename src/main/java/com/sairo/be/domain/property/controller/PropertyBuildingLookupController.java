@@ -33,13 +33,15 @@ public class PropertyBuildingLookupController {
 
   @Operation(
       summary = "공식 자료로 건물 후보 조회",
-      description = "검색어는 본문으로만 보내며 조회값은 source=OFFICIAL로 표시된다. 저장하지 않는다.")
+      description =
+          "검색어는 본문으로만 보내며 조회값은 source=OFFICIAL로 표시된다. 저장하지 않는다."
+              + " 공식 원본 10건씩 조회한다. 중복 제거 후 10건보다 적어도 hasNext가 참이면 page를 1 늘려 조회한다.")
   @RequiresAccess(AccessPermission.STAFF)
   @PostMapping("/search")
   public ResponseEntity<Candidates> search(
       @Valid @RequestBody BuildingLookupRequests.Search body,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return noStore(service.search(principal, body.query()));
+    return noStore(service.search(principal, body.query(), body.page() == null ? 0 : body.page()));
   }
 
   @Operation(summary = "건축물대장 표제부로 건물(동) 목록과 면적 조회", description = "조회만 하며 저장하지 않는다.")

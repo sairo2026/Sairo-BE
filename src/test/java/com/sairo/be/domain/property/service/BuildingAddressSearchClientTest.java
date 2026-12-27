@@ -57,6 +57,58 @@ class BuildingAddressSearchClientTest {
   }
 
   @Test
+  void 다음_페이지는_중복_제거가_끝난_후보_수가_아니라_원본_행으로_판단한다() {
+    var client = client();
+    String one = juso(KEY_A, "4183031021", "경기도 가상군 가상면 66", "가상빌딩");
+    String two = juso(KEY_B, "4183031021", "경기도 가상군 가상면 71-1", "가상빌딩");
+    String first = response("0", "11", "[" + (one + ",").repeat(9) + one + "]");
+    String last =
+        response("0", "11", "[" + two + "]")
+            .replace("\"currentPage\":\"1\"", "\"currentPage\":\"2\"");
+    server
+        .expect(requestTo(containsString("currentPage=1&")))
+        .andRespond(withSuccess(first, MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(containsString("currentPage=2&")))
+        .andRespond(withSuccess(last, MediaType.APPLICATION_JSON));
+    var start = client.search("가상로", 0, () -> true).value();
+    assertThat(start.items()).hasSize(1);
+    assertThat(start.hasNext()).isTrue();
+    assertThat(start.page()).isZero();
+    var end = client.search("가상로", 1, () -> true).value();
+    assertThat(end.items().getFirst().buildingKey()).isEqualTo(KEY_B);
+    assertThat(end.hasNext()).isFalse();
+    assertThat(end.page()).isEqualTo(1);
+    server.verify();
+  }
+
+  @Test
+  void 페이지_불일치와_누락은_조회불가이고_범위_밖은_빈_결과다() {
+    var client = client();
+    String one = juso(KEY_A, "4183031021", "경기도 가상군 가상면 66", "가상빌딩");
+    String wrong = response("0", "1", "[" + one + "]");
+    String shortPage =
+        response("0", "12", "[" + one + "]")
+            .replace("\"currentPage\":\"1\"", "\"currentPage\":\"2\"");
+    String beyond =
+        response("0", "10", "[]").replace("\"currentPage\":\"1\"", "\"currentPage\":\"2\"");
+    for (String body : java.util.List.of(wrong, shortPage, beyond)) {
+      server
+          .expect(requestTo(containsString("currentPage=2&")))
+          .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+    }
+    assertThat(client.search("가상로", 1, () -> false).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.LIMITED);
+    for (int i = 0; i < 2; i++) {
+      assertThat(client.search("가상로", 1, () -> true).outcome())
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+    assertThat(client.search("가상로", 1, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.EMPTY);
+    server.verify();
+  }
+
+  @Test
   void 후보는_건물관리번호와_주소만_담고_중복과_해석할_수_없는_항목은_버린다() {
     var client = client();
     String body =
