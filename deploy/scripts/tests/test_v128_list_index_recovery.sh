@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "PostgreSQL fixture failed at line $LINENO" >&2' ERR
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 image='postgres:17.10@sha256:7958605b474b3d264a969cb3a123d6aa00ad1e1fe9da8a69984dabb704d93317'
 container=$(docker run -d --rm --network none -e POSTGRES_HOST_AUTH_METHOD=trust "$image")
@@ -163,6 +164,7 @@ sed '/^-- Verify the locked objects/i SELECT pg_sleep(3);\nSELECT pg_sleep(3);\n
 expect_rejected "transaction timeout" rollback-fixture-timeout -v "expected_run=$run"
 [[ "$(query -c "SELECT 'public.ix_property_office_name_active'::regclass::oid")" == "$owned_oid" ]]
 [[ "$(index_count)" == 3 ]]
+echo 'Rollback transaction timeout preserved the original names and OIDs'
 
 # Recreating an identical definition and copying the old comment does not recover
 # that object's old identity or make it a rollback target.
@@ -205,7 +207,8 @@ wait_for_activity fixture_table_lock
 expect_rejected "could not obtain lock" rollback -v "expected_run=$run"
 stop_activity fixture_table_lock "$holder"
 
-query -c "SET application_name = 'fixture_hidden'; SET track_activities = off; SELECT pg_sleep(120)" >/dev/null 2>&1 &
+query -c "SET application_name = 'fixture_hidden'" -c 'SET track_activities = off' \
+  -c 'SELECT pg_sleep(120)' >/dev/null 2>&1 &
 holder=$!
 hidden_ready=false
 for _ in {1..25}; do
@@ -219,6 +222,7 @@ done
 expect_rejected "hidden_sessions=1" build
 expect_rejected "hidden_sessions=1" rollback -v "expected_run=$run"
 stop_activity fixture_hidden "$holder"
+echo 'Both operations stopped when another client disabled activity tracking'
 
 query -U fixture_observer -c "SET application_name = 'fixture_cross_user'; BEGIN; SELECT pg_sleep(120)" >/dev/null 2>&1 &
 holder=$!
