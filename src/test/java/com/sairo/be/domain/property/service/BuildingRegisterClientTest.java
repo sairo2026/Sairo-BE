@@ -73,7 +73,8 @@ class BuildingRegisterClientTest {
 
   private static String item(int index) {
     return """
-        {"rnum":%d,"bldNm":"가상아파트","dongNm":"%d동","hoNm":"%d호","flrNoNm":"1층",\
+        {"rnum":%d,"sigunguCd":"11680","bjdongCd":"10300","platGbCd":"0","bun":"0012","ji":"0000",\
+        "platPlc":"서울특별시 강남구 가상동 12번지","bldNm":"가상아파트","dongNm":"%d동","hoNm":"%d호","flrNoNm":"1층",\
         "exposPubuseGbCd":"1","exposPubuseGbCdNm":"전유","mainAtchGbCd":"0","mainAtchGbCdNm":"주건축물",\
         "mainPurpsCdNm":"공동주택","etcPurps":"아파트","area":84.97}"""
         .formatted(index, 100 + index, 1000 + index);
@@ -712,16 +713,14 @@ class BuildingRegisterClientTest {
     var client = client(HUB_KEY);
     for (String field :
         java.util.List.of(
-            "\"sigunguCd\":\"99999\"",
-            "\"bun\":\"0013\"",
-            "\"ji\":1",
-            "\"platGbCd\":\"1\"",
-            "\"bjdongCd\":true")) {
-      expectBody(
-          page(
-              1,
-              1,
-              "{\"item\":" + item(1).replace("{\"rnum\":1,", "{\"rnum\":1," + field + ",") + "}"));
+            "\"sigunguCd\":\"11680\"|\"sigunguCd\":\"99999\"",
+            "\"bun\":\"0012\"|\"bun\":\"0013\"",
+            "\"ji\":\"0000\"|\"ji\":1",
+            "\"platGbCd\":\"0\"|\"platGbCd\":\"1\"",
+            "\"bjdongCd\":\"10300\"|\"bjdongCd\":true",
+            "12번지|13번지")) {
+      String[] change = field.split("\\|");
+      expectBody(page(1, 1, "{\"item\":" + item(1).replace(change[0], change[1]) + "}"));
       assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
           .as(field)
           .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
@@ -732,9 +731,10 @@ class BuildingRegisterClientTest {
             1,
             "{\"item\":"
                 + item(1)
-                    .replace(
-                        "{\"rnum\":1,",
-                        "{\"rnum\":1,\"sigunguCd\":11680,\"bjdongCd\":\"10300\",\"bun\":12,\"ji\":0,\"platGbCd\":0,")
+                    .replace("\"sigunguCd\":\"11680\"", "\"sigunguCd\":11680")
+                    .replace("\"bun\":\"0012\"", "\"bun\":12")
+                    .replace("\"ji\":\"0000\"", "\"ji\":0")
+                    .replace("\"platGbCd\":\"0\"", "\"platGbCd\":0")
                 + "}"));
     assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
         .isEqualTo(BuildingUpstream.Outcome.OK);
@@ -774,5 +774,55 @@ class BuildingRegisterClientTest {
     expectBody(page(1, 1, "{\"item\":" + item(1) + "}"));
     assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
         .isEqualTo(BuildingUpstream.Outcome.OK);
+  }
+
+  private static String withoutParcelCodes(String row) {
+    return row.replaceAll("\"(sigunguCd|bjdongCd|platGbCd|bun|ji)\":\"[0-9]*\",", "");
+  }
+
+  @Test
+  void 필지_코드가_없는_행은_지번_주소의_끝_번지로_요청_필지와_대조하고_지원하지_않는_표기는_조회불가다() {
+    var client = client(HUB_KEY);
+    String base = withoutParcelCodes(item(1));
+    for (String address : java.util.List.of("12번지", "12", "12 번지", "12-0", "12-0번지", "  12번지  ")) {
+      expectBody(page(1, 1, "{\"item\":" + base.replace("12번지", address) + "}"));
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(address)
+          .isEqualTo(BuildingUpstream.Outcome.OK);
+    }
+    for (String address :
+        java.util.List.of("13번지", "12-3번지", "12-3", "120", "12번지 가상빌딩", "가상동", "산12번지")) {
+      expectBody(page(1, 1, "{\"item\":" + base.replace("12번지", address) + "}"));
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(address)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
+
+  @Test
+  void 필지_코드도_주소도_없거나_본번만_있고_주소가_없는_행은_조회불가다() {
+    var client = client(HUB_KEY);
+    String base = withoutParcelCodes(item(1));
+    String noAddress = base.replace("\"platPlc\":\"서울특별시 강남구 가상동 12번지\",", "");
+    String onlyBun = noAddress.replace("{\"rnum\":1,", "{\"rnum\":1,\"bun\":\"0012\",");
+    for (String row : java.util.List.of(noAddress, onlyBun)) {
+      expectBody(page(1, 1, "{\"item\":" + row + "}"));
+      assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
+          .as(row)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
+  }
+
+  @Test
+  void 표제부도_코드가_없으면_주소의_번지로_대조해_다르면_조회불가다() {
+    var client = client(HUB_KEY);
+    expectBody(TITLE_BODY.replace("가상동 12번지", "가상동 13번지"));
+    assertThat(client.titles(PARCEL, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    expectBody(TITLE_BODY.replace("\"platPlc\":\"서울특별시 강남구 가상동 12번지\",", ""));
+    assertThat(client.titles(PARCEL, () -> true).outcome())
+        .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    expectBody(TITLE_BODY);
+    assertThat(client.titles(PARCEL, () -> true).outcome()).isEqualTo(BuildingUpstream.Outcome.OK);
   }
 }

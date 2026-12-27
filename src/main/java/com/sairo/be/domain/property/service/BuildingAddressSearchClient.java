@@ -7,7 +7,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -109,23 +108,15 @@ public class BuildingAddressSearchClient {
     return BuildingUpstream.ok(new ArrayList<>(candidates.values()));
   }
 
-  private static final Pattern TRAILING_LOT =
-      Pattern.compile("(?:^|\\s)([0-9]{1,4})(?:-([0-9]{1,4}))?\\s*$");
-
   private static boolean lotConflicts(Candidate candidate) {
-    if (candidate.jibunAddress() == null) {
-      return false;
-    }
-    Matcher matcher = TRAILING_LOT.matcher(candidate.jibunAddress());
-    if (!matcher.find()) {
-      return false;
+    var shown = BuildingParcel.trailingLot(candidate.jibunAddress());
+    if (shown.isEmpty()) {
+      return true;
     }
     String key = candidate.buildingKey();
     int bun = Integer.parseInt(key.substring(11, 15));
     int ji = Integer.parseInt(key.substring(15, 19));
-    int shownBun = Integer.parseInt(matcher.group(1));
-    int shownJi = matcher.group(2) == null ? 0 : Integer.parseInt(matcher.group(2));
-    return bun != shownBun || ji != shownJi;
+    return bun != shown.get()[0] || ji != shown.get()[1];
   }
 
   private static Candidate candidate(JsonNode item) {

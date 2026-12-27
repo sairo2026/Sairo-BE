@@ -234,7 +234,7 @@ class BuildingAddressSearchClientTest {
   }
 
   @Test
-  void 지번_주소의_끝_번지가_건물관리번호의_필지와_다르면_조회불가이고_읽을_수_없는_표기는_검사하지_않는다() {
+  void 지번_주소의_끝_번지가_건물관리번호의_필지와_다르거나_번지로_읽을_수_없으면_조회불가다() {
     var client = client();
     server
         .expect(requestTo(containsString("/addrLinkApi.do")))
@@ -256,11 +256,30 @@ class BuildingAddressSearchClientTest {
                     "["
                         + juso(KEY_B, "4183031021", "경기도 가상군 가상면 71-1번지", "가상빌딩")
                         + ","
-                        + juso(KEY_A, "4183031021", "경기도 가상군 가상면 66", "")
+                        + juso(KEY_A, "4183031021", "경기도 가상군 가상면 66 번지", "")
                         + "]"),
                 MediaType.APPLICATION_JSON));
     var result = client.search("가상로", () -> true);
     assertThat(result.outcome()).isEqualTo(BuildingUpstream.Outcome.OK);
     assertThat(result.value()).hasSize(2);
+  }
+
+  @Test
+  void 번지_접미_표기도_대조하고_읽을_수_없는_지번_표기는_통과시키지_않는다() {
+    var client = client();
+    for (String jibun :
+        java.util.List.of(
+            "경기도 가상군 가상면 71번지", "경기도 가상군 가상면 가상리", "경기도 가상군 가상면 71-1 가상빌딩", "경기도 가상군 가상면 71-1호")) {
+      server.reset();
+      server
+          .expect(requestTo(containsString("/addrLinkApi.do")))
+          .andRespond(
+              withSuccess(
+                  response("0", "1", "[" + juso(KEY_B, "4183031021", jibun, "가상빌딩") + "]"),
+                  MediaType.APPLICATION_JSON));
+      assertThat(client.search("가상로", () -> true).outcome())
+          .as(jibun)
+          .isEqualTo(BuildingUpstream.Outcome.UNAVAILABLE);
+    }
   }
 }

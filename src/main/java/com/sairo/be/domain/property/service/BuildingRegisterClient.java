@@ -213,6 +213,8 @@ public class BuildingRegisterClient {
   }
 
   private static final List<String> PARCEL_FIELDS =
+      List.of("sigunguCd", "bjdongCd", "platGbCd", "bun", "ji", "platPlc");
+  private static final List<String> PARCEL_CODE_FIELDS =
       List.of("sigunguCd", "bjdongCd", "platGbCd", "bun", "ji");
   private static final Pattern DIGITS = Pattern.compile("[0-9]+");
 
@@ -220,7 +222,7 @@ public class BuildingRegisterClient {
     if (BuildingUpstreamHttp.wrongType(node, PARCEL_FIELDS.toArray(String[]::new))) {
       return false;
     }
-    for (String field : PARCEL_FIELDS) {
+    for (String field : PARCEL_CODE_FIELDS) {
       String actual = BuildingUpstreamHttp.text(node, field);
       String requested = filters.get(field);
       if (actual == null || requested == null || actual.equals(requested)) {
@@ -232,7 +234,15 @@ public class BuildingRegisterClient {
         return false;
       }
     }
-    return true;
+    boolean lotCodes =
+        BuildingUpstreamHttp.text(node, "bun") != null
+            && BuildingUpstreamHttp.text(node, "ji") != null;
+    var addressLot = BuildingParcel.trailingLot(BuildingUpstreamHttp.text(node, "platPlc"));
+    if (addressLot.isEmpty()) {
+      return lotCodes;
+    }
+    return addressLot.get()[0] == Integer.parseInt(filters.get("bun"))
+        && addressLot.get()[1] == Integer.parseInt(filters.get("ji"));
   }
 
   private static String stripZeros(String digits) {
