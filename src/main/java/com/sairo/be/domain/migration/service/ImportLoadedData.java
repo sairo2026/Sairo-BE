@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 public record ImportLoadedData(
     ImportBatch batch,
@@ -45,6 +46,29 @@ public record ImportLoadedData(
     return result;
   }
 
+  // 열 위치는 한 시트 안에서 고정이다. 여러 원본 열을 모으는 필드는 기존 표지·금액 처리에 맡긴다.
+  Function<ParsedRow, Map<String, String>> previewFields() {
+    Map<String, Integer> positions = new LinkedHashMap<>();
+    for (ImportMappingItem item : items) {
+      if (!isStandard(item)) {
+        continue;
+      }
+      int index = sheet.headers().indexOf(item.getSourceColumn());
+      if (index >= 0 && positions.putIfAbsent(item.getTargetField(), index) != null) {
+        return this::rawByField;
+      }
+    }
+    return row -> {
+      Map<String, String> result = new LinkedHashMap<>();
+      positions.forEach((field, index) -> result.put(field, singleValue(row.cell(index))));
+      return result;
+    };
+  }
+
+  private static String singleValue(String value) {
+    return value != null && HIDDEN_VALUE.equals(value.strip()) ? "" : value;
+  }
+
   public Map<String, String> rawByField(ParsedRow row) {
     Map<String, List<String[]>> columns = new LinkedHashMap<>();
     for (ImportMappingItem item : items) {
@@ -62,9 +86,7 @@ public record ImportLoadedData(
     for (Map.Entry<String, List<String[]>> entry : columns.entrySet()) {
       List<String[]> parts = entry.getValue();
       if (parts.size() == 1) {
-        String single = parts.get(0)[1];
-        result.put(
-            entry.getKey(), single != null && HIDDEN_VALUE.equals(single.strip()) ? "" : single);
+        result.put(entry.getKey(), singleValue(parts.get(0)[1]));
         continue;
       }
       StringBuilder joined = new StringBuilder();
