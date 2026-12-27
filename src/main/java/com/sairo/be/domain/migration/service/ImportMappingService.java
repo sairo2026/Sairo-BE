@@ -155,9 +155,6 @@ public class ImportMappingService {
 
   static String implicitTarget(ParsedSheet sheet, int index) {
     String header = sheet.headers().get(index);
-    if (ImportTargetFields.isExportOnlyHeader(index, sheet.headers())) {
-      return ImportTargetFields.EXCLUDED_PREFIX + ImportTargetFields.EXCLUDE_NOT_NEEDED;
-    }
     if (ImportSensitiveColumns.isSensitiveHeader(header)) {
       return ImportTargetFields.EXCLUDED_PREFIX + ImportTargetFields.EXCLUDE_SENSITIVE;
     }

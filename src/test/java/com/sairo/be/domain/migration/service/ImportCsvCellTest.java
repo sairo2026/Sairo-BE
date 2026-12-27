@@ -2,6 +2,8 @@ package com.sairo.be.domain.migration.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
+import java.nio.charset.StandardCharsets;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -37,6 +39,25 @@ class ImportCsvCellTest {
     boolean quoted =
         text.contains(",") || text.contains("\"") || text.contains("\n") || text.contains("\r");
     return quoted ? "\"'" : "'";
+  }
+
+  @Test
+  void 실패_행_파일_수식_보호와_원본_작은따옴표가_여러_번_왕복해도_보존된다() {
+    for (int quotes = 0; quotes <= 4; quotes++) {
+      String original = "'".repeat(quotes) + "=보류,\"확인\"";
+      String value = original;
+      for (int cycle = 0; cycle < 3; cycle++) {
+        String file = "메모\r\n" + ImportRowResultService.csvCell(value) + "\r\n";
+        value =
+            SpreadsheetParser.parse(file.getBytes(StandardCharsets.UTF_8), "retry.csv", "Sheet1")
+                .sheets()
+                .getFirst()
+                .rows()
+                .getFirst()
+                .cell(0);
+        assertThat(value).isEqualTo(original);
+      }
+    }
   }
 
   @Test

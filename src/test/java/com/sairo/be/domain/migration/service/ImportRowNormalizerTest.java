@@ -5,9 +5,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.service.NormalizedRow.RowWarning;
 import com.sairo.be.domain.migration.service.NormalizedRow.Severity;
+import com.sairo.be.domain.migration.service.parser.ParsedRow;
+import com.sairo.be.domain.migration.service.parser.ParsedSheet;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -54,16 +57,14 @@ class ImportRowNormalizerTest {
   }
 
   @Test
-  void 실패_줄_파일의_보조_열은_이전_대상이_아니고_가림_표시_문구는_저장하지_않는다() {
-    java.util.List<String> exported =
-        java.util.List.of("원본 행 번호", "성명", "고치는 방법", "실패 원인", "고치는 방법 (2)");
-    assertThat(ImportTargetFields.isExportOnlyHeader(0, exported)).isTrue();
-    assertThat(ImportTargetFields.isExportOnlyHeader(3, exported)).isTrue();
-    assertThat(ImportTargetFields.isExportOnlyHeader(4, exported)).isTrue();
-    assertThat(ImportTargetFields.isExportOnlyHeader(1, exported)).isFalse();
-    assertThat(ImportTargetFields.isExportOnlyHeader(2, exported)).isFalse();
-    java.util.List<String> plain = java.util.List.of("매물번호", "실패 원인", "고치는 방법");
-    assertThat(ImportTargetFields.isExportOnlyHeader(2, plain)).isFalse();
+  void 보조_열과_이름이_같은_실제_업무_열을_임의로_버리지_않는다() {
+    List<String> headers = List.of("원본 행 번호", "성명", "고치는 방법", "실패 원인", "고치는 방법 (2)");
+    ParsedRow row = new ParsedRow(2, List.of("A-1", "이름", "문의", "금액", "협의"));
+    ParsedSheet sheet = new ParsedSheet("Sheet1", 1, headers.size(), headers, List.of(row));
+    for (int index = 0; index < headers.size(); index++) {
+      assertThat(ImportMappingService.implicitTarget(sheet, index))
+          .isEqualTo(ImportTargetFields.EXTRA_INFO);
+    }
   }
 
   @Test
