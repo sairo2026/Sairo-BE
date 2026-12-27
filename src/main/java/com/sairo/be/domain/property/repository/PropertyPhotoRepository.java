@@ -16,6 +16,22 @@ public interface PropertyPhotoRepository extends JpaRepository<PropertyPhoto, Lo
   long countByPropertyId(Long propertyId);
 
   @Query(
+      value =
+          """
+          SELECT m.id
+          FROM office_membership m JOIN app_user u ON u.id = m.user_id
+          WHERE m.id = :membershipId AND m.user_id = :userId AND m.office_id = :officeId
+            AND m.status = 'APPROVED' AND m.role = :staffRole AND u.account_status = 'ACTIVE'
+          FOR SHARE
+          """,
+      nativeQuery = true)
+  Optional<Long> lockApprovedUploader(
+      @Param("membershipId") Long membershipId,
+      @Param("userId") Long userId,
+      @Param("officeId") Long officeId,
+      @Param("staffRole") String staffRole);
+
+  @Query(
       "select coalesce(max(p.sortOrder), 0) from PropertyPhoto p where p.propertyId = :propertyId")
   int findMaxSortOrder(@Param("propertyId") Long propertyId);
 }
