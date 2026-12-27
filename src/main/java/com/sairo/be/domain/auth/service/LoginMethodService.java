@@ -10,6 +10,7 @@ import com.sairo.be.domain.auth.repository.PasswordResetTokenRepository;
 import com.sairo.be.domain.legal.service.KakaoUnlinkEventService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.SessionEpoch;
 import com.sairo.be.global.security.SignedTicketService;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.security.TicketType;
@@ -35,6 +36,7 @@ public class LoginMethodService {
   private final StepUpState stepUpState;
   private final KakaoUnlinkEventService kakaoUnlinkEventService;
   private final AppLoginCodeRepository appLoginCodeRepository;
+  private final SessionEpoch sessionEpoch;
   private final Clock clock;
 
   public LoginMethodService(
@@ -47,6 +49,7 @@ public class LoginMethodService {
       StepUpState stepUpState,
       KakaoUnlinkEventService kakaoUnlinkEventService,
       AppLoginCodeRepository appLoginCodeRepository,
+      SessionEpoch sessionEpoch,
       Clock clock) {
     this.appUserRepository = appUserRepository;
     this.passwordResetTokens = passwordResetTokens;
@@ -57,6 +60,7 @@ public class LoginMethodService {
     this.stepUpState = stepUpState;
     this.kakaoUnlinkEventService = kakaoUnlinkEventService;
     this.appLoginCodeRepository = appLoginCodeRepository;
+    this.sessionEpoch = sessionEpoch;
     this.clock = clock;
   }
 
@@ -154,6 +158,7 @@ public class LoginMethodService {
         }
         kakaoUnlinkEventService.enqueueOutbound(userId, user.getKakaoProviderKey());
         user.unlinkKakao();
+        sessionEpoch.advance(userId);
         appLoginCodeRepository.purgeAll(userId);
       }
       default -> throw new BusinessException(ErrorCode.INVALID_REQUEST);

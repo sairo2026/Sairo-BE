@@ -29,11 +29,7 @@ public class SessionTerminator {
   }
 
   public int terminateAll(Long userId) {
-    try {
-      sessionEpoch.advance(userId);
-    } catch (RuntimeException e) {
-      log.error("세션 세대 갱신에 실패했습니다. userId={}", userId, e);
-    }
+    boolean advanced = tryAdvance(userId);
     var sessions = sessionRepository.findByPrincipalName(String.valueOf(userId));
     sessions.keySet().forEach(sessionRepository::deleteById);
     try {
@@ -46,6 +42,19 @@ public class SessionTerminator {
     } catch (RuntimeException e) {
       log.error("앱 로그인 코드 삭제에 실패했습니다. userId={}", userId, e);
     }
+    if (!advanced && !tryAdvance(userId)) {
+      throw new IllegalStateException("세션 세대를 올리지 못해 전체 종료를 끝내지 못했습니다.");
+    }
     return sessions.size();
+  }
+
+  private boolean tryAdvance(Long userId) {
+    try {
+      sessionEpoch.advance(userId);
+      return true;
+    } catch (RuntimeException e) {
+      log.error("세션 세대 갱신에 실패했습니다. userId={}", userId, e);
+      return false;
+    }
   }
 }

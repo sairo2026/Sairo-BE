@@ -668,6 +668,25 @@ class KakaoAppLoginIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 연결_해제_뒤_같은_카카오로_다시_연결해도_해제_전_코드는_교환되지_않는다() throws Exception {
+    TestData.Staff staff = kakaoStaff();
+    String code = issuedCode(callback(startApp(), staff.user().getKakaoProviderKey()));
+    long before = sessionEpoch.current(staff.user().getId());
+
+    sessionEpoch.advance(staff.user().getId());
+    jdbcTemplate.update(
+        "UPDATE app_user SET kakao_unlinked_at = now() WHERE id = ?", staff.user().getId());
+    jdbcTemplate.update(
+        "UPDATE app_user SET kakao_unlinked_at = NULL WHERE id = ?", staff.user().getId());
+
+    MvcResult result = exchange(code, VERIFIER);
+
+    assertThat(sessionEpoch.current(staff.user().getId())).isEqualTo(before + 1);
+    assertThat(result.getResponse().getStatus()).isEqualTo(401);
+    assertThat(AuthFlowSupport.sessionCookie(result)).isNull();
+  }
+
+  @Test
   void 웹_카카오_로그인은_이전과_같이_세션_쿠키를_주고_웹_주소로_이동한다() throws Exception {
     TestData.Staff staff = kakaoStaff();
     Started webStart = start(get("/api/auth/kakao/start"));

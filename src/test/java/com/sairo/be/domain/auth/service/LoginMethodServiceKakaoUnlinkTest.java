@@ -15,6 +15,7 @@ import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.domain.auth.repository.PasswordResetTokenRepository;
 import com.sairo.be.domain.legal.service.KakaoUnlinkEventService;
 import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.security.SessionEpoch;
 import com.sairo.be.global.security.SignedTicketService;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -32,6 +33,7 @@ class LoginMethodServiceKakaoUnlinkTest {
   private final AppUserRepository users = mock(AppUserRepository.class);
   private final AppLoginCodeRepository codes = mock(AppLoginCodeRepository.class);
   private final KakaoUnlinkEventService events = mock(KakaoUnlinkEventService.class);
+  private final SessionEpoch epoch = mock(SessionEpoch.class);
   private final LoginMethodService service =
       new LoginMethodService(
           users,
@@ -43,6 +45,7 @@ class LoginMethodServiceKakaoUnlinkTest {
           mock(StepUpState.class),
           events,
           codes,
+          epoch,
           Clock.fixed(Instant.parse("2026-12-27T00:00:00Z"), ZoneOffset.UTC));
 
   private AppUser userWithBothLogins() {
@@ -61,9 +64,10 @@ class LoginMethodServiceKakaoUnlinkTest {
 
     service.unlink(5L, "kakao", new MockHttpSession());
 
-    InOrder order = inOrder(users, events, codes);
+    InOrder order = inOrder(users, events, epoch, codes);
     order.verify(users).findForUpdate(5L);
     order.verify(events).enqueueOutbound(5L, "6001001");
+    order.verify(epoch).advance(5L);
     order.verify(codes).purgeAll(5L);
     assertThat(user.hasKakaoLogin()).isFalse();
   }
@@ -76,6 +80,7 @@ class LoginMethodServiceKakaoUnlinkTest {
     service.unlink(5L, "email", new MockHttpSession());
 
     verify(codes, never()).purgeAll(any());
+    verify(epoch, never()).advance(any());
   }
 
   @Test

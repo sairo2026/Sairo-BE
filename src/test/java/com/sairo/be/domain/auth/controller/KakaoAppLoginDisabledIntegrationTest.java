@@ -32,7 +32,7 @@ class KakaoAppLoginDisabledIntegrationTest extends AuthIntegrationTestBase {
                 MessageDigest.getInstance("SHA-256")
                     .digest(verifier.getBytes(StandardCharsets.US_ASCII)));
     String code = "k".repeat(43);
-    codeRepository.save(code, 1L, challenge, Duration.ofSeconds(60));
+    codeRepository.save(code, 1L, 0L, challenge, Duration.ofSeconds(60));
 
     MvcResult result =
         assertError(

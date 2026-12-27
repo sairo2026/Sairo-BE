@@ -24,8 +24,7 @@ public class AppLoginCodeRepository implements AppLoginCodePurge {
   private final StringRedisTemplate redisTemplate;
   private final SessionEpoch sessionEpoch;
 
-  public void save(String code, Long userId, String challenge, Duration timeToLive) {
-    long epoch = sessionEpoch.current(userId);
+  public void save(String code, Long userId, long epoch, String challenge, Duration timeToLive) {
     String codeKey = key(code);
     String userKey = USER_KEY_PREFIX + userId;
     redisTemplate.opsForSet().add(userKey, codeKey);

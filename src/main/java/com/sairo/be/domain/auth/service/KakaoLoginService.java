@@ -50,6 +50,11 @@ public class KakaoLoginService {
     this.launchAccess = launchAccess;
   }
 
+  @Transactional(readOnly = true)
+  public Optional<Long> findUserId(String providerKey) {
+    return appUserRepository.findByKakaoProviderKey(providerKey).map(AppUser::getId);
+  }
+
   @Transactional
   public Optional<KakaoLoginOutcome> loginOrRegister(String providerKey, ClientRequestInfo client) {
     Optional<AppUser> existing = appUserRepository.findByKakaoProviderKey(providerKey);

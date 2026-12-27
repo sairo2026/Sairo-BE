@@ -1,6 +1,7 @@
 package com.sairo.be.domain.auth.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -10,12 +11,14 @@ import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.auth.repository.AppLoginCodeRepository;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.domain.legal.service.KakaoUnlinkEventService;
+import com.sairo.be.global.security.SessionEpoch;
 import com.sairo.be.global.security.SessionTerminator;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class KakaoUnlinkApplierAppCodeTest {
@@ -24,6 +27,7 @@ class KakaoUnlinkApplierAppCodeTest {
   private final KakaoUnlinkEventService events = mock(KakaoUnlinkEventService.class);
   private final SessionTerminator terminator = mock(SessionTerminator.class);
   private final AppLoginCodeRepository codes = mock(AppLoginCodeRepository.class);
+  private final SessionEpoch epoch = mock(SessionEpoch.class);
   private final KakaoProperties properties = mock(KakaoProperties.class);
   private final KakaoUnlinkApplier applier =
       new KakaoUnlinkApplier(
@@ -31,6 +35,7 @@ class KakaoUnlinkApplierAppCodeTest {
           events,
           terminator,
           codes,
+          epoch,
           properties,
           Clock.fixed(Instant.parse("2026-12-27T00:00:00Z"), ZoneOffset.UTC));
 
@@ -43,7 +48,9 @@ class KakaoUnlinkApplierAppCodeTest {
 
     applier.apply("app-1", "6001001", "UNLINK_FROM_KAKAO_ACCOUNT");
 
-    verify(codes).purgeAll(5L);
+    InOrder order = inOrder(epoch, codes);
+    order.verify(epoch).advance(5L);
+    order.verify(codes).purgeAll(5L);
     verify(terminator).terminateAll(5L);
     assertThat(user.hasKakaoLogin()).isFalse();
   }
@@ -54,6 +61,6 @@ class KakaoUnlinkApplierAppCodeTest {
 
     applier.apply("other-app", "6001001", "UNLINK_FROM_KAKAO_ACCOUNT");
 
-    verifyNoInteractions(codes);
+    verifyNoInteractions(codes, epoch);
   }
 }

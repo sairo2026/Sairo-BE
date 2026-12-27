@@ -32,7 +32,10 @@ public class SessionEpoch {
 
   public void advance(Long userId) {
     String key = KEY_PREFIX + userId;
-    redisTemplate.opsForValue().increment(key);
+    Long advanced = redisTemplate.opsForValue().increment(key);
+    if (advanced == null) {
+      throw new IllegalStateException("세션 세대를 올리지 못했습니다.");
+    }
     redisTemplate.expire(key, TIME_TO_LIVE);
   }
 }

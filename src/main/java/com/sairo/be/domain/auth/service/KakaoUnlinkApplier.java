@@ -5,6 +5,7 @@ import com.sairo.be.domain.auth.repository.AppLoginCodeRepository;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.domain.legal.entity.KakaoUnlinkStatus;
 import com.sairo.be.domain.legal.service.KakaoUnlinkEventService;
+import com.sairo.be.global.security.SessionEpoch;
 import com.sairo.be.global.security.SessionTerminator;
 import java.time.Clock;
 import java.util.Optional;
@@ -20,6 +21,7 @@ public class KakaoUnlinkApplier {
   private final KakaoUnlinkEventService eventService;
   private final SessionTerminator sessionTerminator;
   private final AppLoginCodeRepository appLoginCodeRepository;
+  private final SessionEpoch sessionEpoch;
   private final KakaoProperties kakaoProperties;
   private final Clock clock;
 
@@ -28,12 +30,14 @@ public class KakaoUnlinkApplier {
       KakaoUnlinkEventService eventService,
       SessionTerminator sessionTerminator,
       AppLoginCodeRepository appLoginCodeRepository,
+      SessionEpoch sessionEpoch,
       KakaoProperties kakaoProperties,
       Clock clock) {
     this.appUserRepository = appUserRepository;
     this.eventService = eventService;
     this.sessionTerminator = sessionTerminator;
     this.appLoginCodeRepository = appLoginCodeRepository;
+    this.sessionEpoch = sessionEpoch;
     this.kakaoProperties = kakaoProperties;
     this.clock = clock;
   }
@@ -59,6 +63,7 @@ public class KakaoUnlinkApplier {
     AppUser user = found.get();
     boolean hasEmailLogin = user.hasEmailLogin();
     user.applyKakaoUnlinkedByProvider(clock.instant());
+    sessionEpoch.advance(user.getId());
     appLoginCodeRepository.purgeAll(user.getId());
     if (!hasEmailLogin) {
       sessionTerminator.terminateAll(user.getId());

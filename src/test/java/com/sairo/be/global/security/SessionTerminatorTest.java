@@ -1,9 +1,11 @@
 package com.sairo.be.global.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -41,15 +43,29 @@ class SessionTerminatorTest {
   }
 
   @Test
-  void 세션_세대_갱신이_실패해도_세션과_기기와_코드는_지운다() {
+  void 세션_세대_갱신이_끝내_실패하면_세션과_기기와_코드는_지우되_오류로_알린다() {
     when(sessions.findByPrincipalName("7")).thenReturn(Map.of("a", mock(Session.class)));
     doThrow(new IllegalStateException("저장소 장애")).when(epoch).advance(7L);
 
-    assertThat(terminator.terminateAll(7L)).isEqualTo(1);
+    assertThatThrownBy(() -> terminator.terminateAll(7L)).isInstanceOf(IllegalStateException.class);
 
     verify(sessions).deleteById("a");
     verify(devicePurge).purgeAll(7L);
     verify(codePurge).purgeAll(7L);
+    verify(epoch, times(2)).advance(7L);
+  }
+
+  @Test
+  void 세션_세대_갱신이_처음만_실패하면_삭제_뒤_다시_올리고_정상으로_끝낸다() {
+    when(sessions.findByPrincipalName("7")).thenReturn(Map.of("a", mock(Session.class)));
+    doThrow(new IllegalStateException("일시 장애")).doNothing().when(epoch).advance(7L);
+
+    assertThat(terminator.terminateAll(7L)).isEqualTo(1);
+
+    InOrder order = inOrder(epoch, sessions);
+    order.verify(epoch).advance(7L);
+    order.verify(sessions).deleteById("a");
+    order.verify(epoch).advance(7L);
   }
 
   @Test

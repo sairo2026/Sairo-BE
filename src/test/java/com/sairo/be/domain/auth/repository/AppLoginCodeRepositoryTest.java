@@ -42,7 +42,7 @@ class AppLoginCodeRepositoryTest {
   void 코드를_저장하면_색인을_먼저_넣고_본문에_세션_세대를_함께_남긴다() {
     when(epoch.current(5L)).thenReturn(7L);
 
-    repository.save("code-1", 5L, "challenge", Duration.ofSeconds(60));
+    repository.save("code-1", 5L, 7L, "challenge", Duration.ofSeconds(60));
 
     InOrder order = inOrder(sets, values);
     order.verify(sets).add(AppLoginCodeRepository.USER_KEY_PREFIX + "5", codeKey("code-1"));
@@ -53,9 +53,9 @@ class AppLoginCodeRepositoryTest {
 
   @Test
   void 저장하는_사이_세션_세대가_바뀌면_방금_쓴_본문과_색인을_지운다() {
-    when(epoch.current(5L)).thenReturn(7L, 8L);
+    when(epoch.current(5L)).thenReturn(8L);
 
-    repository.save("code-1", 5L, "challenge", Duration.ofSeconds(60));
+    repository.save("code-1", 5L, 7L, "challenge", Duration.ofSeconds(60));
 
     verify(redis).delete(codeKey("code-1"));
     verify(sets).remove(AppLoginCodeRepository.USER_KEY_PREFIX + "5", codeKey("code-1"));
