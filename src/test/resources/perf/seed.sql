@@ -1,3 +1,14 @@
+/* BULK SEED
+-- Require one transaction and an empty fixture database before touching triggers.
+CREATE TEMP TABLE perf_seed_check (
+    invariant text NOT NULL,
+    passed boolean NOT NULL CHECK (passed)
+) ON COMMIT DROP;
+
+INSERT INTO perf_seed_check
+SELECT 'empty offices', NOT EXISTS (SELECT FROM office);
+
+END BULK */
 CREATE TABLE perf_seed_office (
     office_id BIGINT PRIMARY KEY,
     kind VARCHAR(10) NOT NULL,
@@ -12,13 +23,14 @@ INSERT INTO office (name, entity_type, registration_authority, real_estate_licen
     business_registration_number, representative_name, representative_phone, address)
 SELECT '성능시험 사무소 ' || g, 'INDIVIDUAL', '가상구청', 'PERF-' || lpad(g::text, 6, '0'),
     lpad((9000000000 + g)::text, 10, '0'), '가상대표', '000-0000-0000', '가상시 가상구 가상로 ' || g
-FROM generate_series(1, 1 + @@MID_OFFICES@@) g
+FROM generate_series(1, 1 + @@MID_OFFICES@@ + @@GENERAL_OFFICES@@) g
 ORDER BY g;
 
 INSERT INTO perf_seed_office (office_id, kind, n_props, n_cust)
-SELECT o.id, CASE WHEN o.rn = 1 THEN 'LARGE' ELSE 'MID' END,
-    CASE WHEN o.rn = 1 THEN @@LARGE_PROPERTIES@@ ELSE @@MID_PROPERTIES@@ END,
-    CASE WHEN o.rn = 1 THEN @@LARGE_CUSTOMERS@@ ELSE @@MID_CUSTOMERS@@ END
+SELECT o.id,
+    CASE WHEN o.rn = 1 THEN 'LARGE' WHEN o.rn > 1 + @@MID_OFFICES@@ THEN 'GENERAL' ELSE 'MID' END,
+    CASE WHEN o.rn = 1 THEN @@LARGE_PROPERTIES@@ WHEN o.rn > 1 + @@MID_OFFICES@@ THEN 1000 ELSE @@MID_PROPERTIES@@ END,
+    CASE WHEN o.rn = 1 THEN @@LARGE_CUSTOMERS@@ WHEN o.rn > 1 + @@MID_OFFICES@@ THEN 1000 ELSE @@MID_CUSTOMERS@@ END
 FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM office
       WHERE real_estate_license_number LIKE 'PERF-%') o;
 
@@ -40,9 +52,46 @@ ORDER BY s.office_id, m;
 UPDATE perf_seed_office s SET first_member_id =
     (SELECT min(m.id) FROM office_membership m WHERE m.office_id = s.office_id);
 
+-- ROW SEED
 INSERT INTO customer (office_id, is_corporation, name, managing_membership_id, phone,
+-- END ROW
+/* BULK SEED
+-- Only the synthetic fixture is loaded in bulk. The harness runs this script in one
+-- transaction so the named triggers are restored before commit or on rollback.
+-- Materialize the same relation offsets for both the customer flags and the child rows.
+CREATE TEMP TABLE perf_owner ON COMMIT DROP AS
+SELECT s.office_id, g, (g * 13) % s.n_cust AS customer_offset, 'OWNER' AS role,
+    current_date - 365 - (g % 365) AS start_date, CASE WHEN g % 3 = 0 THEN now() END AS confirmed_at
+FROM perf_seed_office s CROSS JOIN LATERAL generate_series(1, s.n_props) g
+UNION ALL
+SELECT s.office_id, g, (g * 17 + 1) % s.n_cust, 'OCCUPANT', current_date - 100, NULL
+FROM perf_seed_office s CROSS JOIN LATERAL generate_series(1, s.n_props) g
+WHERE g % 5 < 2;
+
+CREATE TEMP TABLE perf_demand ON COMMIT DROP AS
+SELECT s.office_id, g
+FROM perf_seed_office s CROSS JOIN LATERAL generate_series(1, s.n_cust) g
+WHERE g % 3 = 0;
+
+ANALYZE perf_owner;
+ANALYZE perf_demand;
+
+ALTER TABLE customer DISABLE TRIGGER customer_exact_search_sync;
+
+WITH related AS (
+    SELECT office_id, customer_offset + 1 AS g FROM perf_owner
+    UNION
+    SELECT office_id, g FROM perf_demand
+)
+INSERT INTO customer (office_id, has_role_relation, is_corporation, name, managing_membership_id, phone,
+END BULK */
     data_source, data_purpose, retention_until, deleted_at, created_at, updated_at)
+-- ROW SEED
 SELECT s.office_id, x.g % 25 = 0, '가상고객 ' || (x.base % 20000), s.first_member_id + (x.g % 4),
+-- END ROW
+/* BULK SEED
+SELECT s.office_id, r.g IS NOT NULL, x.g % 25 = 0, '가상고객 ' || (x.base % 20000), s.first_member_id + (x.g % 4),
+END BULK */
     '000-' || lpad((x.base / 10000)::text, 4, '0') || '-' || lpad((x.base % 10000)::text, 4, '0'),
     'PERF', 'PERF', current_date + 1825,
     CASE WHEN x.g % 50 = 7 THEN now() - interval '5 days' END,
@@ -52,7 +101,38 @@ SELECT s.office_id, x.g % 25 = 0, '가상고객 ' || (x.base % 20000), s.first_m
 FROM perf_seed_office s
 CROSS JOIN LATERAL (SELECT g, CASE WHEN g % 200 = 0 THEN g - 1 ELSE g END AS base
                     FROM generate_series(1, s.n_cust) g) x
+/* BULK SEED
+LEFT JOIN related r ON r.office_id = s.office_id AND r.g = x.g
+END BULK */
 ORDER BY s.office_id, x.g;
+/* BULK SEED
+
+ALTER TABLE customer ENABLE TRIGGER customer_exact_search_sync;
+ANALYZE customer;
+
+-- V110/V115 projections use the production normalization functions. Keep all FK
+-- checks, draining deferred events before restoring the projection trigger.
+ALTER TABLE customer_exact_search_row DISABLE TRIGGER customer_exact_phone_pair_sync;
+
+INSERT INTO customer_exact_search_row (id, office_id, archived, name_folded, phone_digit_bits, phone_pair_keys)
+SELECT c.id, c.office_id, c.deleted_at IS NOT NULL, lower(c.name),
+    sairo_exact_customer_phone_bits(coalesce(c.phone, '') || coalesce(c.secondary_phone, '')),
+    sairo_customer_exact_phone_pairs(c.phone, c.secondary_phone)
+FROM customer c JOIN perf_seed_office s ON s.office_id = c.office_id
+ORDER BY c.id;
+
+SET CONSTRAINTS fk_customer_exact_search_source IMMEDIATE;
+ALTER TABLE customer_exact_search_row ENABLE TRIGGER customer_exact_phone_pair_sync;
+ANALYZE customer_exact_search_row;
+
+INSERT INTO customer_exact_phone_pair (customer_id, office_id, pair, archived, merged_member)
+SELECT r.id, r.office_id, p.pair, r.archived, r.merged_member
+FROM customer_exact_search_row r JOIN perf_seed_office s ON s.office_id = r.office_id
+CROSS JOIN LATERAL unnest(r.phone_pair_keys) p(pair);
+
+SET CONSTRAINTS fk_customer_exact_phone_pair_source IMMEDIATE;
+ANALYZE customer_exact_phone_pair;
+END BULK */
 
 UPDATE perf_seed_office s SET first_customer_id =
     (SELECT min(c.id) FROM customer c WHERE c.office_id = s.office_id);
@@ -66,6 +146,10 @@ INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id, execute
 SELECT s.first_customer_id + g - 3, s.first_customer_id + g - 2, s.first_member_id
 FROM perf_seed_office s CROSS JOIN LATERAL generate_series(1, s.n_cust) g
 WHERE g % 2000 = 1000;
+/* BULK SEED
+
+ALTER TABLE property DISABLE TRIGGER property_exact_search_sync;
+END BULK */
 
 INSERT INTO property (office_id, category_id, name, address, address_detail, exclusive_area_sqm,
     supply_area_sqm, occupancy_status, managing_membership_id, registration_stage,
@@ -88,21 +172,60 @@ SELECT s.office_id,
 FROM perf_seed_office s CROSS JOIN LATERAL generate_series(1, s.n_props) AS x(g)
 ORDER BY s.office_id, x.g;
 
+/* BULK SEED
+ALTER TABLE property ENABLE TRIGGER property_exact_search_sync;
+ANALYZE property;
+
+-- V109/V113 active property projections and counts.
+ALTER TABLE property_exact_search_row DISABLE TRIGGER property_active_count_sync;
+
+INSERT INTO property_exact_search_row (id, office_id, name_folded, address_folded)
+SELECT p.id, p.office_id, lower(p.name), lower(coalesce(p.address, ''))
+FROM property p JOIN perf_seed_office s ON s.office_id = p.office_id
+WHERE p.deleted_at IS NULL
+ORDER BY p.id;
+
+SET CONSTRAINTS fk_property_exact_search_source IMMEDIATE;
+ALTER TABLE property_exact_search_row ENABLE TRIGGER property_active_count_sync;
+
+INSERT INTO property_active_count (office_id, active_count)
+SELECT p.office_id, count(*)
+FROM property_exact_search_row p JOIN perf_seed_office s ON s.office_id = p.office_id
+GROUP BY p.office_id;
+
+END BULK */
 UPDATE perf_seed_office s SET first_property_id =
     (SELECT min(p.id) FROM property p WHERE p.office_id = s.office_id);
 
+/* BULK SEED
+ALTER TABLE property_owner_occupant DISABLE TRIGGER property_owner_occupant_role_relation;
+
+END BULK */
 INSERT INTO property_owner_occupant (office_id, property_id, customer_id, role, start_date,
     confirmed_at)
+-- ROW SEED
 SELECT s.office_id, s.first_property_id + g - 1,
     s.first_customer_id + ((g * 13) % s.n_cust), 'OWNER', current_date - 365 - (g % 365),
     CASE WHEN g % 3 = 0 THEN now() END
 FROM perf_seed_office s CROSS JOIN LATERAL generate_series(1, s.n_props) g;
+-- END ROW
+/* BULK SEED
+SELECT s.office_id, s.first_property_id + o.g - 1, s.first_customer_id + o.customer_offset,
+    o.role, o.start_date, o.confirmed_at
+FROM perf_owner o JOIN perf_seed_office s USING (office_id)
+ORDER BY o.role DESC, o.office_id, o.g;
+END BULK */
 
+-- ROW SEED
 INSERT INTO property_owner_occupant (office_id, property_id, customer_id, role, start_date)
 SELECT s.office_id, s.first_property_id + g - 1,
     s.first_customer_id + ((g * 17 + 1) % s.n_cust), 'OCCUPANT', current_date - 100
 FROM perf_seed_office s CROSS JOIN LATERAL generate_series(1, s.n_props) g
 WHERE g % 5 < 2;
+-- END ROW
+/* BULK SEED
+ALTER TABLE property_owner_occupant ENABLE TRIGGER property_owner_occupant_role_relation;
+END BULK */
 
 INSERT INTO property_offer (property_id, deal_type, status, sale_price, deposit_amount,
     monthly_rent_amount)
@@ -148,13 +271,39 @@ SELECT c.office_id, 'CUSTOMER', c.id, 'ARCHIVED', c.deleted_at, c.deleted_at
 FROM customer c JOIN perf_seed_office s ON s.office_id = c.office_id
 WHERE c.deleted_at IS NOT NULL;
 
+/* BULK SEED
+ALTER TABLE customer_demand_condition DISABLE TRIGGER customer_demand_condition_role_relation;
+
+END BULK */
 INSERT INTO customer_demand_condition (customer_id, deal_type, price_min, price_max, deposit_min,
     deposit_max, rent_min, rent_max)
 SELECT s.first_customer_id + g - 1,
     CASE (g / 3) % 3 WHEN 0 THEN 'SALE' WHEN 1 THEN 'JEONSE' ELSE 'MONTHLY' END,
     100000000, 900000000, 10000000, 300000000, 300000, 900000
+-- ROW SEED
 FROM perf_seed_office s CROSS JOIN LATERAL generate_series(1, s.n_cust) g
 WHERE g % 3 = 0;
+-- END ROW
+/* BULK SEED
+FROM perf_demand d JOIN perf_seed_office s USING (office_id)
+ORDER BY d.office_id, g;
+
+ALTER TABLE customer_demand_condition ENABLE TRIGGER customer_demand_condition_role_relation;
+
+SET CONSTRAINTS fk_customer_exact_search_source, fk_customer_exact_phone_pair_source,
+    fk_property_exact_search_source DEFERRED;
+
+INSERT INTO perf_seed_check VALUES
+    ('all public triggers enabled', NOT EXISTS (
+        SELECT FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+        WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal AND t.tgenabled <> 'O')),
+    ('customer projections', (SELECT count(*) FROM customer_exact_search_row) =
+        (SELECT sum(n_cust) FROM perf_seed_office)),
+    ('phone pair postings', (SELECT count(*) FROM customer_exact_phone_pair) =
+        (SELECT sum(cardinality(phone_pair_keys)) FROM customer_exact_search_row)),
+    ('active property projections', (SELECT count(*) FROM property_exact_search_row) =
+        (SELECT count(*) FROM property WHERE deleted_at IS NULL));
+END BULK */
 
 INSERT INTO customer_consultation (customer_id, occurred_at, author_membership_id, content,
     consultation_type)

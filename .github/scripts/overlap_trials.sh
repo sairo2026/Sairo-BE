@@ -56,6 +56,14 @@ export PERF_MID_CUSTOMERS="${PERF_MID_CUSTOMERS:-10000}"
 for scale in "$PERF_LARGE_PROPERTIES" "$PERF_LARGE_CUSTOMERS" "$PERF_MID_OFFICES" "$PERF_MID_PROPERTIES" "$PERF_MID_CUSTOMERS"; do
   [[ "$scale" =~ ^(0|[1-9][0-9]*)$ ]] || exit 1
 done
+expected_general=0
+if [[ "${PERF_26_OFFICES:-false}" == true ]]; then
+  expected_general=1
+  if [[ "$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS,$PERF_MID_OFFICES,$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS,$USERS" != "1000000,1000000,24,10000,10000,100" ]]; then
+    echo 'distinct-same-read-26 requires large properties/customers 1000000, mid offices 24, mid properties/customers 10000, overlap users 100.' >&2
+    exit 1
+  fi
+fi
 export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
 export PERF_ENFORCE="${ENFORCE_OVERLAP_SLO:-false}" PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
 export PERF_OVERLAP_ENFORCE="$PERF_ENFORCE"
@@ -87,19 +95,43 @@ FROM perf_seed_office s ORDER BY kind, office_id;
 SQL
 large=0
 mid=0
+general=0
 while IFS=, read -r kind office declared_props declared_cust actual_props actual_cust; do
   if [[ "$kind" == LARGE && "$declared_props,$declared_cust,$actual_props,$actual_cust" == "$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS,$PERF_LARGE_PROPERTIES,$PERF_LARGE_CUSTOMERS" ]]; then
     large=$((large + 1))
   elif [[ "$kind" == MID && "$declared_props,$declared_cust,$actual_props,$actual_cust" == "$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS,$PERF_MID_PROPERTIES,$PERF_MID_CUSTOMERS" ]]; then
     mid=$((mid + 1))
+  elif [[ "$kind" == GENERAL && "$declared_props,$declared_cust,$actual_props,$actual_cust" == "1000,1000,1000,1000" ]]; then
+    general=$((general + 1))
   else
     echo "Seed scale mismatch for synthetic office $office" >&2
     exit 1
   fi
 done < "$PUBLISH/seed-counts.csv"
-if [[ "$large" != 1 || "$mid" != "$PERF_MID_OFFICES" ]]; then
+if [[ "$large" != 1 || "$mid" != "$PERF_MID_OFFICES" || "$general" != "$expected_general" ]]; then
   echo "Seed office count differs from requested scale" >&2
   exit 1
+fi
+if (( expected_general )); then
+  psql -X -v ON_ERROR_STOP=1 -d sairo --csv > "$PUBLISH/seed-totals.csv" <<'SQL' || exit 1
+WITH members AS (
+  SELECT s.office_id, count(m.id) AS memberships, count(DISTINCT m.user_id) AS accounts,
+         count(*) FILTER (WHERE m.status='APPROVED') AS approved
+  FROM perf_seed_office s LEFT JOIN office_membership m ON m.office_id = s.office_id
+  GROUP BY s.office_id
+)
+SELECT (SELECT count(*) FROM office) AS offices,
+       (SELECT count(*) FROM app_user) AS accounts,
+       (SELECT count(*) FROM office_membership) AS memberships,
+       (SELECT count(DISTINCT user_id) FROM office_membership) AS distinct_members,
+       (SELECT count(*) FROM members WHERE memberships=6 AND accounts=6 AND approved=6) AS full_offices,
+       (SELECT count(*) FROM customer) AS customers,
+       (SELECT count(*) FROM property) AS properties;
+SQL
+  if [[ "$(tail -n 1 "$PUBLISH/seed-totals.csv")" != '26,156,156,156,26,1241000,1241000' ]]; then
+    echo 'Actual seed totals differ from the 26-office profile' >&2
+    exit 1
+  fi
 fi
 customer_layout() {
   psql -X -d sairo <<'SQL' || true
@@ -311,6 +343,30 @@ for variant in "${ORDER[@]}"; do
   result="$PUBLISH/${index}-${variant}"
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
+  if [[ "$variant" == "p" ]]; then
+    # Only this disposable clone gets the candidate property name indexes.
+    [[ "$dir" == "$HEAD_DIR" && "$PGHOST" == 127.0.0.1 ]] || exit 1
+    psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d "sairo_trial_${index}" \
+      -f "$HEAD_DIR/tools/perf/build-property-name.sql" > "$result/property-name-index.txt" || exit 1
+    # The default contract total only needs office_id. Measure a compact
+    # deduplicated partial index on this verified synthetic clone.
+    psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" > "$result/contract-count-index.txt" <<'SQL' || exit 1
+DO $$
+BEGIN
+  IF current_database() !~ '^sairo_trial_[0-9]+$'
+      OR NOT EXISTS (SELECT 1 FROM public.perf_seed_office)
+      OR EXISTS (SELECT 1 FROM public.office o
+                 WHERE o.real_estate_license_number IS NULL OR o.real_estate_license_number NOT LIKE 'PERF-%'
+                    OR NOT EXISTS (SELECT 1 FROM public.perf_seed_office f WHERE f.office_id = o.id)) THEN
+    RAISE EXCEPTION 'Expected a disposable performance trial';
+  END IF;
+END $$;
+CREATE INDEX CONCURRENTLY perf_contract_active_office_count
+  ON public.contract (office_id) WHERE duplicate_excluded_at IS NULL;
+SELECT pg_get_indexdef(indexrelid), indisvalid, indisready, pg_relation_size(indexrelid)
+FROM pg_index WHERE indexrelid = 'public.perf_contract_active_office_count'::regclass;
+SQL
+  fi
   export PERF_RESULT_DIR="$result"
   export PERF_CUSTOMER_SLICE=false
   export PERF_CUSTOMER_POST_READ=false
@@ -381,7 +437,7 @@ SQL
   awk -F'|' '$2 ~ /^ (before|overlap|after) $/ && (NF == 11 || NF == 13) {
     seen[$2]++
     kind = $3; gsub(/ /, "", kind)
-    limit = (kind == "목록" || kind == "홈" || kind == "홈달력" || kind == "알림건수") ? 300 : 500
+    limit = (kind == "목록" || kind == "홈" || kind == "홈달력" || kind == "알림건수" || kind == "계약" || kind == "방문") ? 300 : 500
     p95 = $(NF - 3); p99 = $(NF - 2); verdict = $(NF - 1)
     if (p95 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
         p99 !~ /^[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*$/ ||
@@ -474,6 +530,6 @@ if (( fingerprint_status )); then
   status=1
 fi
 
-python3 "$HEAD_DIR/.github/scripts/overlap_compare.py" "$PUBLISH" > "$PUBLISH/compare.md" || true
+python3 "$HEAD_DIR/.github/scripts/overlap_compare.py" "$PUBLISH" > "$PUBLISH/compare.md" || status=1
 cat "$PUBLISH/compare.md" >> "$GITHUB_STEP_SUMMARY" || true
 exit "$status"

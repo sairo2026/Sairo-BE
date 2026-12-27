@@ -76,7 +76,12 @@ class CustomerDigitPairOverCapIntegrationTest extends CustomerIntegrationTestBas
                   + " ARRAY[12::smallint]) ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
               Long.class, office, window[0], window[1]);
       assertThat(ids(bounded.rows())).as("offset=%d", window[1]).isEqualTo(expected);
+      // 이 표본에는 직접 역할이나 병합 관계가 없어 OTHER도 동일한 결과여야 한다.
+      var other = new CustomerReadRepository.ListFilter(KEYWORD, "OTHER", false, null);
+      var otherPage = repository.findKeywordPageBounded(office, other, window[0], window[1]);
+      assertThat(ids(otherPage.rows())).as("OTHER offset=%d", window[1]).isEqualTo(expected);
       if (window[1] + window[0] <= 2_000) {
+        assertThat(otherPage.total()).isEqualTo(BoundedCount.MAX_LIMIT + 1);
         assertThat(bounded.total())
             .as("offset=%d 앞부분 쪽의 총건수는 상한 다음 값", window[1])
             .isEqualTo(BoundedCount.MAX_LIMIT + 1);
