@@ -1517,6 +1517,86 @@ class DeployScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("requires a verified local catalog", result.stderr)
 
+    def test_building_lookup_defaults_off_and_never_delivers_keys_while_off(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "buildingHubApiKey": "fakeHubKey0123456789abcd",
+             "jusoSearchApiKey": "fakeJusoKey0123456789abc"},
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_PROPERTY_BUILDING_LOOKUP_ENABLED=false", lines)
+        self.assertIn("SAIRO_PROPERTY_BUILDING_LOOKUP_BUILDING_HUB_API_KEY=", lines)
+        self.assertIn("SAIRO_PROPERTY_BUILDING_LOOKUP_JUSO_SEARCH_API_KEY=", lines)
+        self.assertNotIn("fakeHubKey", "\n".join(lines))
+        self.assertNotIn("fakeJusoKey", "\n".join(lines))
+
+    def test_building_lookup_delivers_both_keys_only_when_enabled_and_hides_them_from_logs(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {**APP_SECRETS, "buildingLookupEnabled": True,
+             "buildingHubApiKey": "fakeHubKey0123456789abcd",
+             "jusoSearchApiKey": "fakeJusoKey0123456789abc"},
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_PROPERTY_BUILDING_LOOKUP_ENABLED=true", lines)
+        self.assertIn(
+            "SAIRO_PROPERTY_BUILDING_LOOKUP_BUILDING_HUB_API_KEY=fakeHubKey0123456789abcd", lines
+        )
+        self.assertIn(
+            "SAIRO_PROPERTY_BUILDING_LOOKUP_JUSO_SEARCH_API_KEY=fakeJusoKey0123456789abc", lines
+        )
+        self.assertNotIn("fakeHubKey", result.stdout + result.stderr)
+        self.assertNotIn("fakeJusoKey", result.stdout + result.stderr)
+
+    def test_building_lookup_switch_must_be_a_boolean(self):
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "buildingLookupEnabled": "true"}
+        )
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("buildingLookupEnabled must be a boolean", result.stderr)
+        self.assertNotIn("up -d api", self.docker_log())
+
+    def test_building_lookup_requires_both_keys_and_a_plain_key_format(self):
+        cases = (
+            ({"buildingHubApiKey": "fakeHubKey0123456789abcd"}, "requires both approved API keys"),
+            ({"jusoSearchApiKey": "fakeJusoKey0123456789abc"}, "requires both approved API keys"),
+            (
+                {"buildingHubApiKey": "fakeHub Key 0123456789", "jusoSearchApiKey": "fakeJusoKey0123456789abc"},
+                "buildingHubApiKey has an unsupported format",
+            ),
+            (
+                {"buildingHubApiKey": "fakeHubKey0123456789abcd", "jusoSearchApiKey": "short"},
+                "jusoSearchApiKey has an unsupported format",
+            ),
+        )
+        for keys, message in cases:
+            with self.subTest(message=message, keys=sorted(keys)):
+                self.write_secret(
+                    "sairo_be_app-secrets",
+                    {**APP_SECRETS, "buildingLookupEnabled": True, **keys},
+                )
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("fakeHub", result.stdout + result.stderr)
+                self.assertNotIn("fakeJuso", result.stdout + result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
+
     def test_mail_provider_resend_is_kept_when_the_secret_says_so(self):
         self.set_healthy(NEW_TAG)
         self.write_secret(

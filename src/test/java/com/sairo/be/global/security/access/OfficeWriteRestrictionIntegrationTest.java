@@ -79,6 +79,10 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
 
   private static final Set<String> MEMBERSHIP_QUERY_POSTS =
       Set.of(
+          "POST /api/addresses/buildings/register",
+          "POST /api/addresses/buildings/search",
+          "POST /api/addresses/buildings/unit-area",
+          "POST /api/addresses/buildings/units",
           "POST /api/addresses/search",
           "POST /api/properties/duplicate-check",
           "POST /api/properties/search",
@@ -393,6 +397,10 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
         .isTrue();
     assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("GET", "/api/tasks")).isFalse();
     assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/addresses/search"))
+        .isFalse();
+    assertThat(
+            OfficeWriteRestrictionInterceptor.isRestrictedPath(
+                "POST", "/api/addresses/buildings/unit-area"))
         .isFalse();
     assertThat(
             OfficeWriteRestrictionInterceptor.isRestrictedPath(

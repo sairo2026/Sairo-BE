@@ -352,6 +352,27 @@ if [[ "${PUBLIC_ADDRESS_ENABLED}" == "true" ]]; then
   fi
   SAIRO_PROPERTY_ADDRESS_CATALOG_PATH="/var/sairo/public-address/catalog.sqlite"
 fi
+SAIRO_PROPERTY_BUILDING_LOOKUP_ENABLED=$(jq -er 'if has("buildingLookupEnabled") then
+  (.buildingLookupEnabled | if type == "boolean" then tostring else error("buildingLookupEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_PROPERTY_BUILDING_LOOKUP_BUILDING_HUB_API_KEY=""
+SAIRO_PROPERTY_BUILDING_LOOKUP_JUSO_SEARCH_API_KEY=""
+if [[ "${SAIRO_PROPERTY_BUILDING_LOOKUP_ENABLED}" == "true" ]]; then
+  SAIRO_PROPERTY_BUILDING_LOOKUP_BUILDING_HUB_API_KEY=$(jq -r '.buildingHubApiKey // "" | tostring' <<<"${APP_SECRETS_JSON}")
+  SAIRO_PROPERTY_BUILDING_LOOKUP_JUSO_SEARCH_API_KEY=$(jq -r '.jusoSearchApiKey // "" | tostring' <<<"${APP_SECRETS_JSON}")
+  if [[ -z "${SAIRO_PROPERTY_BUILDING_LOOKUP_BUILDING_HUB_API_KEY}" || -z "${SAIRO_PROPERTY_BUILDING_LOOKUP_JUSO_SEARCH_API_KEY}" ]]; then
+    echo "[deploy] building lookup requires both approved API keys" >&2
+    exit 1
+  fi
+  if [[ ! "${SAIRO_PROPERTY_BUILDING_LOOKUP_BUILDING_HUB_API_KEY}" =~ ^[A-Za-z0-9%+/=_.~-]{16,255}$ ]]; then
+    echo "[deploy] buildingHubApiKey has an unsupported format" >&2
+    exit 1
+  fi
+  if [[ ! "${SAIRO_PROPERTY_BUILDING_LOOKUP_JUSO_SEARCH_API_KEY}" =~ ^[A-Za-z0-9%+/=_.~-]{16,255}$ ]]; then
+    echo "[deploy] jusoSearchApiKey has an unsupported format" >&2
+    exit 1
+  fi
+fi
 SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=$(jq -er 'if has("enterpriseQuoteAcceptanceEnabled") then
   (.enterpriseQuoteAcceptanceEnabled | if type == "boolean" then tostring else error("enterpriseQuoteAcceptanceEnabled must be a boolean") end)
   else "false" end' <<<"${APP_SECRETS_JSON}")
@@ -722,6 +743,9 @@ umask 077
   echo "SAIRO_LEGAL_TOS_12_NOTICE_ENABLED=${SAIRO_LEGAL_TOS_12_NOTICE_ENABLED}"
   echo "SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED=${SAIRO_LEGAL_TOS_12_PUBLICATION_ENABLED}"
   echo "SAIRO_PROPERTY_ADDRESS_CATALOG_PATH=${SAIRO_PROPERTY_ADDRESS_CATALOG_PATH}"
+  echo "SAIRO_PROPERTY_BUILDING_LOOKUP_ENABLED=${SAIRO_PROPERTY_BUILDING_LOOKUP_ENABLED}"
+  echo "SAIRO_PROPERTY_BUILDING_LOOKUP_BUILDING_HUB_API_KEY=${SAIRO_PROPERTY_BUILDING_LOOKUP_BUILDING_HUB_API_KEY}"
+  echo "SAIRO_PROPERTY_BUILDING_LOOKUP_JUSO_SEARCH_API_KEY=${SAIRO_PROPERTY_BUILDING_LOOKUP_JUSO_SEARCH_API_KEY}"
   echo "SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED}"
   echo "SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED=${SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED}"
   echo "SAIRO_WARMUP_ENABLED=${SAIRO_WARMUP_ENABLED}"
