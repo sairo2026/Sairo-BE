@@ -38,6 +38,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
   private static final Set<String> EXEMPT_CONTROLLERS =
       Set.of(
           "AccountSettingsController",
+          "AppSessionController",
           "ApplyGrantController",
           "ApproverAccountController",
           "ApproverPortalApprovalController",
@@ -95,12 +96,15 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
   private static final Set<String> MEMBERSHIP_WRITE_EXEMPTIONS =
       Set.of(
           "DELETE /api/customers/count-jobs/{jobId}",
+          "DELETE /api/devices/{deviceId}",
           "DELETE /api/properties/count-jobs/{jobId}",
           "DELETE /api/memberships/{membershipId}",
           "DELETE /api/subscriptions/billing-key",
           "PATCH /api/memberships/{membershipId}/role",
           "PATCH /api/offices/current",
           "PATCH /api/offices/current/employment-roster/{rosterId}",
+          "POST /api/devices",
+          "POST /api/devices/unregister",
           "POST /api/exports",
           "POST /api/import-support-requests",
           "POST /api/import-support-requests/{requestId}/accept-quote",

@@ -544,10 +544,10 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
     Cookie cookie = cookieOf(owner);
 
     assertThat(customerNames("q=kIM", cookie)).containsExactly("Kim Minsu");
-    assertThat(customerNames("q=%25", cookie)).containsExactly("100%할인");
+    assertThat(customerNames("q=%", cookie)).containsExactly("100%할인");
     assertThat(customerNames("q=a_b", cookie)).containsExactly("a_b");
     assertThat(customerNames("q=9999", cookie)).isEmpty();
-    assertThat(customerNames("q=%20%20", cookie)).hasSize(5);
+    assertThat(customerNames("q=  ", cookie)).hasSize(5);
     assertThat(customerNames("q=kim&managingMembershipId=" + ownerId, cookie))
         .containsExactly("Kim Minsu");
     assertThat(customerNames("q=kim&managingMembershipId=999999999", cookie)).isEmpty();
