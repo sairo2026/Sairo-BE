@@ -1067,12 +1067,16 @@ class ScalePerformanceTest {
               businessMix
                   ? jdbc.queryForList(
                       """
-                      SELECT * FROM (
-                        SELECT s.kind, m.office_id, m.id, m.user_id, m.role
+                      SELECT selected.*,
+                             row_number() OVER (ORDER BY office_start_rank, id) - 1 AS start_slot
+                      FROM (
+                        SELECT s.kind, m.office_id, m.id, m.user_id, m.role,
+                               CASE WHEN ? THEN row_number() OVER (
+                                 PARTITION BY m.office_id ORDER BY m.id)
+                               ELSE 0 END AS office_start_rank
                         FROM perf_seed_office s JOIN office_membership m ON m.office_id=s.office_id
                         WHERE m.status='APPROVED' AND m.role IN ('OWNER','AGENT')
-                        ORDER BY CASE WHEN ? THEN row_number() OVER (PARTITION BY m.office_id ORDER BY m.id)
-                                      ELSE 0 END, m.id
+                        ORDER BY office_start_rank, m.id
                         LIMIT ?
                       ) selected ORDER BY id
                       """,
@@ -1295,11 +1299,14 @@ class ScalePerformanceTest {
               int user = i;
               var office = actors.get(i);
               long memberId = ((Number) office.get("id")).longValue();
+              // Give each office an early start without changing its sessions' request sequences.
+              long startSlot =
+                  OFFICE_MIX_26 ? ((Number) office.get("start_slot")).longValue() : user;
               futures.add(
                   workers.submit(
                       () -> {
                         List<MixedSample> own = new ArrayList<>();
-                        Thread.sleep(user * 30L);
+                        Thread.sleep(startSlot * 30L);
                         for (int n = 0; n < totalActions; n++) {
                           if (n == actions && importResult != null) {
                             int batches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
