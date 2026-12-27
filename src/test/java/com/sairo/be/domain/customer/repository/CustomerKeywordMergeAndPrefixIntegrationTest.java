@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.support.ListSort;
+import com.sairo.be.global.support.Seek;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import java.time.LocalDate;
@@ -583,6 +584,69 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
       assertThat(full.prefixSlice(office, filter, 26, 0)).as(filter.toString()).isNull();
     }
     assertThat(full.prefixSlice(office, none, 26, 1_975)).isNull();
+  }
+
+  @Test
+  void 기타_두_자리_검색은_역할과_병합을_거른_후_동일한_정렬과_커서를_적용한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long direct = insertCustomer(office, manager, "가상고객 12");
+    long primary = insertCustomer(office, manager, "가상고객");
+    long secondary = insertCustomer(office, manager, "가상고객");
+    long root = insertCustomer(office, manager, "대표");
+    long merged = insertCustomer(office, manager, "병합 원본");
+    long withRole = insertCustomer(office, manager, "가상고객 12");
+    long related = insertCustomer(office, manager, "수요 원본");
+    long archived = insertCustomer(office, manager, "가상고객 12");
+    long separate = insertCustomer(office, manager, "각각 한 자리");
+    long foreign = insertCustomer(other.office().getId(), other.membership().getId(), "가상고객 12");
+    mergeRow(root, merged, manager);
+    mergeRow(withRole, related, manager);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition(customer_id, deal_type) VALUES (?, 'SALE')",
+        related);
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = NULL, secondary_phone = NULL, updated_at = now()"
+            + " WHERE office_id = ?",
+        office);
+    jdbcTemplate.update("UPDATE customer SET phone = '1-2' WHERE id IN (?, ?)", primary, direct);
+    jdbcTemplate.update(
+        "UPDATE customer SET secondary_phone = '(1) 2' WHERE id IN (?, ?, ?)",
+        merged,
+        secondary,
+        direct);
+    jdbcTemplate.update(
+        "UPDATE customer SET deleted_at = now() WHERE id IN (?, ?)", merged, archived);
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = '1', secondary_phone = '2' WHERE id = ?", separate);
+
+    for (var sort : Arrays.asList(null, new ListSort("c.name", false))) {
+      var filter = new CustomerReadRepository.ListFilter("가상고객 12", "OTHER", false, sort);
+      String order = sort == null ? "c.updated_at DESC, c.id DESC" : sort.orderBy("c.id");
+      var expected = oracle(office, filter.keyword(), "OTHER", false, true, order);
+      assertThat(expected).containsExactlyInAnyOrder(direct, primary, secondary, root);
+      for (long threshold : List.of(20_000L, 0L)) {
+        var repo = new CustomerReadRepository(jdbcClient, 50_000, threshold);
+        var first = repo.findKeywordPageBounded(office, filter, 2, 0);
+        assertThat(first.total()).isEqualTo(4);
+        assertThat(ids(first.rows())).isEqualTo(window(expected, 0, 2));
+        assertThat(ids(repo.findKeywordPageBounded(office, filter, 2, 2).rows()))
+            .isEqualTo(window(expected, 2, 2));
+        assertThat(repo.findKeywordPageBounded(office, filter, 2, 9).rows()).isEmpty();
+        assertThat(repo.countListBounded(office, filter, 2)).isEqualTo(3);
+        assertThat(ids(repo.findKeywordPageBounded(other.office().getId(), filter, 2, 0).rows()))
+            .containsExactly(foreign);
+        var anchor = first.rows().get(1);
+        Object key = sort == null ? anchor.updatedAt() : anchor.name();
+        var seek =
+            Seek.of(
+                sort, "c.updated_at", false, new Seek.Position(false, key, anchor.customerId()));
+        assertThat(ids(repo.findSeekRows(office, filter, LocalDate.of(2026, 12, 27), 2, seek)))
+            .isEqualTo(window(expected, 2, 2));
+      }
+    }
   }
 
   @Test

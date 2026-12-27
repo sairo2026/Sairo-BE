@@ -423,7 +423,29 @@ public class CustomerReadRepository {
 
   public CustomerPage findKeywordPageBounded(
       long officeId, ListFilter filter, int limit, long offset, long probeLimit) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("officeId", officeId);
     boolean prefixFirstEligible = prefixFirstEligible(filter, limit, offset);
+    // 역할 없는 후보가 적으면 전화 조각을 먼저 세고 같은 검색을 다시 할 필요가 없다.
+    // 기존 hits에서 건수와 페이지를 함께 읽고, 10,001건부터는 정렬된 전체 후보에서 쪽을 찾는다.
+    if (prefixFirstEligible
+        && probeLimit >= BoundedCount.MAX_LIMIT
+        && otherRole(filter)
+        && supportsExactDigitPair(filter)
+        && digitPairIsAdjacent(filter)
+        && narrowOther(filter, params)) {
+      return keywordPage(
+          officeId,
+          filter,
+          limit,
+          offset,
+          BoundedCount.MAX_LIMIT,
+          false,
+          false,
+          null,
+          false,
+          params);
+    }
     if (prefixFirstEligible) {
       long total = keywordTotalBounded(officeId, filter);
       if (total > prefixBudget) {
@@ -434,7 +456,16 @@ public class CustomerReadRepository {
       }
     }
     return keywordPage(
-        officeId, filter, limit, offset, probeLimit, false, false, null, prefixFirstEligible);
+        officeId,
+        filter,
+        limit,
+        offset,
+        probeLimit,
+        false,
+        false,
+        null,
+        prefixFirstEligible,
+        params);
   }
 
   // 일치가 많은 키워드는 정렬 앞부분 예산 걷기로 쪽을 채우고, 총건수는 상한까지만 센다.
@@ -529,7 +560,16 @@ public class CustomerReadRepository {
       boolean usePrefix,
       Seek seek) {
     return keywordPage(
-        officeId, filter, limit, offset, materializedLimit, exactTotal, usePrefix, seek, false);
+        officeId,
+        filter,
+        limit,
+        offset,
+        materializedLimit,
+        exactTotal,
+        usePrefix,
+        seek,
+        false,
+        new HashMap<>());
   }
 
   private CustomerPage keywordPage(
@@ -541,8 +581,8 @@ public class CustomerReadRepository {
       boolean exactTotal,
       boolean usePrefix,
       Seek seek,
-      boolean prefixTried) {
-    Map<String, Object> params = new HashMap<>();
+      boolean prefixTried,
+      Map<String, Object> params) {
     params.put("officeId", officeId);
     params.put("limit", limit);
     params.put("offset", offset);
@@ -1247,13 +1287,18 @@ public class CustomerReadRepository {
   }
 
   private String directBranch(ListFilter filter, Map<String, Object> params, String columns) {
-    if (otherRole(filter) && supportsExactDigitPair(filter) && digitPairIsAdjacent(filter)) {
+    // 소수의 OTHER 후보를 부분 색인으로 읽을 때 행마다 모든 전화 조각을 생성하지 않는다.
+    // 넓은 범위는 기존 GIN 검색을 유지한다.
+    boolean narrow = narrowOther(filter, params);
+    if (!narrow
+        && otherRole(filter)
+        && supportsExactDigitPair(filter)
+        && digitPairIsAdjacent(filter)) {
       return "SELECT "
           + columns
           + " FROM customer c"
           + indexedOtherDigitPairWhere(filter, roleOf(filter));
     }
-    boolean narrow = narrowOther(filter, params);
     // 활성 OTHER 후보가 사무소 기준을 넘으면 활성 고객 전체도 그 기준을 넘는다.
     boolean provenLarge =
         narrowOtherLimit >= smallOfficeLimit && Boolean.FALSE.equals(params.get(NARROW_OTHER));
