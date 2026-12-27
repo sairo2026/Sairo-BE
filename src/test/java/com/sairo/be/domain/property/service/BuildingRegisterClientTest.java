@@ -764,8 +764,8 @@ class BuildingRegisterClientTest {
             "\"1e999999999\"",
             "1e999999999",
             "\"1E+9\"",
-            "\"123456789012345678901234567890123\"",
-            "0.00000000000000000000000000000000000001")) {
+            "\"" + "7".repeat(33) + "\"",
+            "0." + "0".repeat(40) + "1")) {
       expectBody(page(1, 1, "{\"item\":" + item(1).replace("84.97", area) + "}"));
       assertThat(client.areas(PARCEL, null, null, () -> true).outcome())
           .as(area)
