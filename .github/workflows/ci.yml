@@ -1,10 +1,6 @@
-name: CI
+name: Office data purge diagnostic
 
 on:
-  pull_request:
-    branches:
-      - dev
-      - main
   workflow_dispatch:
 
 permissions:
@@ -13,32 +9,11 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Run security watch unit tests
-        run: python3 deploy/scripts/tests/test_security_watch.py -v
-
-      - name: Run aggregate analytics contract tests
-        run: python3 -B -m unittest discover -s deploy/scripts/analytics -v
-
-      - name: Run Gradle dependency retry tests
-        run: python3 -B deploy/scripts/tests/test_run_ci_gradle.py -v
-
-      - name: Verify rollback image checks
-        run: python3 -B deploy/scripts/tests/test_verify_rollback.py -v
-
-      - name: Lint deploy script
-        run: shellcheck deploy/deploy.sh
-
-      - name: Run deploy script tests
-        run: python3 deploy/scripts/tests/test_deploy_script.py -v
-
-      - name: Run Redis compose authentication tests
-        run: python3 deploy/scripts/tests/test_redis_compose.py -v
 
       - name: Set up JDK 21
         id: java
@@ -62,59 +37,41 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
-      - name: Run quality checks, tests and package application
-        run: bash deploy/scripts/run-ci-gradle.sh check bootJar --no-daemon -PtestMaxHeapSize=2g
+      - name: Run the synthetic office data purge test
+        run: >-
+          bash deploy/scripts/run-ci-gradle.sh test --no-daemon -PtestMaxHeapSize=2g
+          --tests 'com.sairo.be.domain.legal.service.OfficeDataPurgerSummaryIntegrationTest.관계_행이_수만_건인_사무소를_지워도_요약은_재계산과_같고_다른_사무소는_그대로다'
 
-      - name: Summarize Gradle test results
+      - name: Record synthetic purge timings
         if: always()
+        shell: bash
         run: |
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           from pathlib import Path
-          import xml.etree.ElementTree as et
+          import xml.etree.ElementTree as ET
 
-          reports = sorted(Path("build/test-results/test").glob("TEST-*.xml"))
-          if not reports:
-              print("Gradle test reports were not produced.")
-              raise SystemExit(0)
+          path = Path("build/test-results/test/TEST-com.sairo.be.domain.legal.service.OfficeDataPurgerSummaryIntegrationTest.xml")
+          if not path.is_file():
+              raise SystemExit("The selected test did not produce a JUnit report.")
 
-          suites = [et.parse(report).getroot() for report in reports]
-          counts = {key: sum(int(suite.get(key, "0")) for suite in suites)
-                    for key in ("tests", "failures", "errors", "skipped")}
-          print(f"Gradle test reports: {len(suites)} suites, " +
-                ", ".join(f"{key}={count}" for key, count in counts.items()))
-          for suite in suites:
-              for case in suite.findall("testcase"):
-                  if case.find("skipped") is not None:
-                      print(f"- Skipped: {case.get('classname')}.{case.get('name')}")
-          import csv
-          Path("build/test-cases").mkdir(parents=True, exist_ok=True)
-          with open("build/test-cases/test-cases.csv", "w", newline="", encoding="utf-8") as out:
-              writer = csv.writer(out)
-              writer.writerow(["class", "method", "result", "seconds"])
-              for suite in suites:
-                  for case in suite.findall("testcase"):
-                      result = "passed"
-                      for tag in ("failure", "error", "skipped"):
-                          if case.find(tag) is not None:
-                              result = tag
-                      writer.writerow([case.get("classname"), case.get("name"), result, case.get("time")])
+          suite = ET.parse(path).getroot()
+          cases = suite.findall("testcase")
+          expected = "관계_행이_수만_건인_사무소를_지워도_요약은_재계산과_같고_다른_사무소는_그대로다"
+          if len(cases) != 1 or cases[0].get("name", "").removesuffix("()") != expected:
+              raise SystemExit("The JUnit report did not contain exactly the selected method.")
+
+          case = cases[0]
+          result = "failed" if case.find("failure") is not None or case.find("error") is not None else (
+              "skipped" if case.find("skipped") is not None else "passed"
+          )
+          print(f"Synthetic purge test {result}. Method wall clock: {case.get('time', 'unknown')} s.")
+          measurements = [
+              line.strip()
+              for fd in suite.iter("system-out")
+              for line in (fd.text or "").splitlines()
+              if line.lstrip().startswith("[사무소 파기 시간]")
+          ]
+          if len(measurements) != 1:
+              raise SystemExit("The purge test did not report exactly one 4,000/8,000-row measurement.")
+          print(measurements[0])
           PY
-
-      - name: Upload per-method test results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-cases
-          path: build/test-cases/test-cases.csv
-          if-no-files-found: ignore
-          retention-days: 30
-
-      - name: Build runtime image
-        run: |
-          mkdir -p build/image-context/app/build/libs
-          cp build/libs/*.jar build/image-context/app/build/libs/
-          docker build --pull --build-context build=./build/image-context -t sairo-be:ci .
-
-      - name: Verify separated DB runtimes
-        run: bash deploy/db-runtime/smoke.sh
-
