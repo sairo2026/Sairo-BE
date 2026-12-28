@@ -8,6 +8,7 @@ on:
     paths:
       - "src/main/resources/db/migration/**"
       - "deploy/db-runtime/**"
+      - ".github/compat-runtime-candidate-sha"
       - "deploy/scripts/run-ci-gradle.sh"
       - ".github/workflows/runtime-compat.yml"
       - "deploy/scripts/verify-runtime-sources.sh"
@@ -28,10 +29,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Read reviewed runtime commit
+      - name: Select compatibility test source without changing the release pin
         id: runtime
         run: |
-          sha="$(tr -d '[:space:]' < deploy/db-runtime/compat-runtime-sha)"
+          set -euo pipefail
+          source_file=deploy/db-runtime/compat-runtime-sha
+          [[ ! -L .github/compat-runtime-candidate-sha ]]
+          if [[ -e .github/compat-runtime-candidate-sha ]]; then
+            source_file=.github/compat-runtime-candidate-sha
+            echo "CI-only runtime candidate. Deployment remains blocked." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          [[ -f "$source_file" && ! -L "$source_file" ]]
+          sha="$(cat "$source_file")"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
@@ -44,6 +53,8 @@ jobs:
 
       - name: Verify deployed runtime sources and candidate DB package
         run: |
+          set -euo pipefail
+          [[ "$(git -C runtime-app rev-parse HEAD)" == "${{ steps.runtime.outputs.sha }}" ]]
           bash deploy/scripts/verify-runtime-sources.sh
 
       - name: Set up JDK 21

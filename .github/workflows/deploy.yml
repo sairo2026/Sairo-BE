@@ -28,6 +28,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Require reviewed rollback image before deployment
+        run: |
+          if [[ -e .github/compat-runtime-candidate-sha || -L .github/compat-runtime-candidate-sha ]]; then
+            echo "::error::CI-only compatibility source is pending rollback image review. Deployment is blocked."
+            exit 1
+          fi
+
       - name: Set up JDK 21
         id: java
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
