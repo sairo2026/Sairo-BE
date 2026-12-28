@@ -748,6 +748,33 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
   }
 
   @Test
+  void 인증을_회수한_사무소는_재인증한_결제담당자도_개방하지_못한다() throws Exception {
+    long id = submittedRegistration(applicant().getId(), "PENDING_REVIEW");
+    checkAll(id);
+    post("/api/ops/office-registrations/" + id + "/approve", "", reviewSession)
+        .andExpect(status().isOk());
+    long officeId =
+        jdbcTemplate.queryForObject(
+            "SELECT resulting_office_id FROM office_registration WHERE id = ?", Long.class, id);
+    Cookie billing = operatorSession(createOperator("8001003", "결제", OperatorRole.BILLING));
+    stepUp(billing);
+    post("/api/ops/offices/" + officeId + "/revoke", "{\"reason\":\"인증 회수\"}", reviewSession)
+        .andExpect(status().isOk());
+    assertError(
+        post(
+            "/api/ops/billing/live-billing-offices/" + officeId + "/open",
+            "{\"reason\":\"회수 후 개방 차단 확인\"}",
+            billing),
+        ErrorCode.INVALID_TRANSITION);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM billing_live_office_opening_event WHERE office_id = ?",
+                Long.class,
+                officeId))
+        .isZero();
+  }
+
+  @Test
   void 회수는_신청을_회수_상태로_바꾸고_구성원_세션을_모두_종료한다() throws Exception {
     AppUser owner = applicant();
     long id = submittedRegistration(owner.getId(), "PENDING_REVIEW");

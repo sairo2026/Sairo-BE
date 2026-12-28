@@ -6,7 +6,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.sairo.be.global.config.BillingProperties;
@@ -206,7 +206,8 @@ class LiveChargingGuardOpeningTest {
 
     assertThat(test.canRunScheduledCharges()).isTrue();
     assertThat(test.officeAllowedForScheduledRun(3L)).isTrue();
-    verifyNoInteractions(openings);
+    verify(openings).isNewInternalTestOffice(3L);
+    verifyNoMoreInteractions(openings);
   }
 
   @Test
@@ -256,6 +257,8 @@ class LiveChargingGuardOpeningTest {
 
     assertThat(guard.allowedByEnvironment(4L)).isTrue();
     assertThat(guard.allowedByEnvironment(7L)).isFalse();
-    verifyNoInteractions(openings);
+    verify(openings).isNewInternalTestOffice(4L);
+    verify(openings).isNewInternalTestOffice(7L);
+    verifyNoMoreInteractions(openings);
   }
 }
