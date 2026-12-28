@@ -1,10 +1,14 @@
 package com.sairo.be.domain.migration.service;
 
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.Map;
 import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -20,6 +24,33 @@ public class ImportRecordBodyBuilder {
 
   private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
+  private final JdbcClient jdbc;
+
+  public ImportRecordBodyBuilder(JdbcClient jdbc) {
+    this.jdbc = jdbc;
+  }
+
+  private Long customerManager(StaffPrincipal principal) {
+    if (principal.role() != StaffRole.DEPUTY) {
+      return principal.membershipId();
+    }
+    var owners =
+        jdbc.sql(
+                """
+                SELECT m.id FROM office_membership m JOIN app_user u ON u.id = m.user_id
+                WHERE m.office_id = :office AND m.status = 'APPROVED' AND m.role = 'OWNER'
+                  AND u.account_status = 'ACTIVE'
+                ORDER BY m.id LIMIT 2
+                """)
+            .param("office", principal.officeId())
+            .query(Long.class)
+            .list();
+    if (owners.size() != 1) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    return owners.get(0);
+  }
+
   public ObjectNode customer(
       StaffPrincipal principal, Map<String, Object> values, LocalDate retentionUntil) {
     ObjectNode body = MAPPER.createObjectNode();
@@ -27,7 +58,7 @@ public class ImportRecordBodyBuilder {
         "isCorporation",
         Boolean.TRUE.equals(values.get(ImportTargetFields.CUSTOMER_IS_CORPORATION)));
     body.put("name", (String) values.get(ImportTargetFields.CUSTOMER_NAME));
-    body.put("managingMembershipId", principal.membershipId());
+    body.put("managingMembershipId", customerManager(principal));
     body.put("dataSource", DATA_SOURCE);
     body.put("processingBasis", PROCESSING_BASIS);
     body.put("dataPurpose", DATA_PURPOSE);
