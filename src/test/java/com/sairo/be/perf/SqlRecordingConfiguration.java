@@ -1,5 +1,6 @@
 package com.sairo.be.perf;
 
+import jakarta.servlet.Filter;
 import java.io.Closeable;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -16,6 +17,11 @@ import org.springframework.context.annotation.Bean;
 
 @TestConfiguration(proxyBeanMethods = false)
 public class SqlRecordingConfiguration {
+
+  @Bean
+  Filter perfRequestAttributionFilter() {
+    return PerfRequestAttribution.filter();
+  }
 
   @Bean
   static BeanPostProcessor sqlRecordingPostProcessor() {
@@ -54,12 +60,19 @@ public class SqlRecordingConfiguration {
                 return invoke(target, method, args);
               }
               var timing = SqlRecorder.mixedTiming();
-              long started = timing == null ? 0 : System.nanoTime();
+              boolean attributed = PerfRequestAttribution.active();
+              long started = timing == null && !attributed ? 0 : System.nanoTime();
               try {
                 return wrapConnection((Connection) invoke(target, method, args));
               } finally {
-                if (timing != null) {
-                  timing.connectionAcquire.record(System.nanoTime() - started);
+                if (started != 0) {
+                  long elapsed = System.nanoTime() - started;
+                  if (timing != null) {
+                    timing.connectionAcquire.record(elapsed);
+                  }
+                  if (attributed) {
+                    PerfRequestAttribution.connection(elapsed);
+                  }
                 }
               }
             });

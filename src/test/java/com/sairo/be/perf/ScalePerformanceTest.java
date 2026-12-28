@@ -50,6 +50,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.support.EncodedResource;
@@ -67,6 +68,9 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 @SuppressWarnings({"rawtypes", "unchecked"})
 class ScalePerformanceTest {
+
+  @Value("${sairo.migration.preview-slots:2}")
+  private int previewSlots;
 
   private static final boolean OFFICE_MIX_26 =
       Boolean.parseBoolean(env("PERF_26_OFFICES", "false"));
@@ -1149,6 +1153,13 @@ class ScalePerformanceTest {
                   : "- Spring MockMvc·격리 PostgreSQL·Redis 측정. 브라우저와 실제 네트워크 지연은 별도.");
           boolean withImport = Boolean.parseBoolean(env("PERF_MIXED_IMPORT", "false"));
           int previewOffices = withImport ? intEnv("PERF_MIXED_PREVIEW_OFFICES", 0) : 0;
+          if (PerfRequestAttribution.enabled()) {
+            if (previewOffices != 4 || previewSlots != 2 || !realHttp) {
+              throw new IllegalStateException(
+                  "Request attribution requires four preview offices, two slots and real customer HTTP");
+            }
+            PerfReport.line("- 초기 혼합 업무와 첫 미리보기의 JVM·JDBC·공유 CPU 제한을 계측.");
+          }
           if (previewOffices > other.size()) {
             throw new IllegalArgumentException("동시 미리보기 사무소 수가 중형 사무소 수보다 많습니다.");
           }
@@ -1283,7 +1294,8 @@ class ScalePerformanceTest {
                                     realHttp,
                                     failures,
                                     updateCustomers[sweeper],
-                                    updateVersions[sweeper]));
+                                    updateVersions[sweeper],
+                                    true));
                             Thread.sleep(100L);
                           }
                         }
@@ -1319,7 +1331,8 @@ class ScalePerformanceTest {
                                   realHttp,
                                   failures,
                                   updateCustomers[user],
-                                  updateVersions[user]);
+                                  updateVersions[user],
+                                  false);
                           own.add(sample);
                           if (sample.kind().equals("수정") && mixedSucceeded(sample)) {
                             updateVersions[user]++;
@@ -1361,6 +1374,7 @@ class ScalePerformanceTest {
           }
 
           writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
+          PerfRequestAttribution.write();
           if (!judgeSweep(sweepSamples, began, importTiming)) {
             failures++;
           }
@@ -2133,7 +2147,8 @@ class ScalePerformanceTest {
       boolean realHttp,
       MixedFailureRecorder failures,
       long updateCustomer,
-      long updateVersion) {
+      long updateVersion,
+      boolean sweep) {
     String customerList =
         Boolean.parseBoolean(env("PERF_CUSTOMER_SLICE", "false"))
             ? "/api/customers/slice"
@@ -2198,6 +2213,25 @@ class ScalePerformanceTest {
                           .formatted(user, n, memberId, java.time.LocalDate.now().plusYears(2)));
         };
     String route = plan.route();
+    if (PerfRequestAttribution.enabled() && n < 13) {
+      String source = sweep ? PerfRequestAttribution.SWEEP : PerfRequestAttribution.WORKER;
+      String name = switch (route) {
+        case "GET /api/contracts" -> "contracts";
+        case "GET /api/properties" -> "properties";
+        case "GET /api/home?todayVisitLimit" -> "home";
+        case "GET /api/home/calendar?visitLimit" -> "calendar";
+        case "GET /api/visit-coordinations" -> "visits";
+        case "POST /api/customers" -> "create";
+        case "PATCH /api/customers/{customerId}" -> "edit";
+        case "POST /api/customers/slice keyword-only match-few" -> "rare";
+        case "POST /api/customers/slice keyword-only match-many" -> "common";
+        case "POST /api/customers/count keyword-with-OTHER limit match-few" -> "other-count";
+        default -> null;
+      };
+      if (name != null) {
+        PerfRequestAttribution.mark(request, name, source);
+      }
+    }
     long started = System.nanoTime();
     try {
       MixedResult result;
@@ -2408,6 +2442,10 @@ class ScalePerformanceTest {
         HttpRequest.newBuilder(URI.create(uri.toString()))
             .timeout(Duration.ofSeconds(25))
             .header("Cookie", cookieHeader.toString());
+    String attribution = source.getHeader(PerfRequestAttribution.HEADER);
+    if (attribution != null) {
+      request.header(PerfRequestAttribution.HEADER, attribution);
+    }
     if ("POST".equals(source.getMethod()) || "PATCH".equals(source.getMethod())) {
       request
           .header("Content-Type", source.getContentType())
@@ -3008,7 +3046,16 @@ class ScalePerformanceTest {
     long firstStart = System.nanoTime();
     for (int attempt = 1; attempt <= 6; attempt++) {
       long start = System.nanoTime();
-      MvcResult result = mockMvc.perform(as(url, cookie)).andReturn();
+      var request = as(url, cookie);
+      if (expected.page() == 0) {
+        PerfRequestAttribution.mark(
+            request,
+            who.startsWith("mid-")
+                ? PerfRequestAttribution.OFFICE_PREVIEW
+                : PerfRequestAttribution.MAIN_PREVIEW,
+            PerfRequestAttribution.PREVIEW);
+      }
+      MvcResult result = mockMvc.perform(request).andReturn();
       int status = result.getResponse().getStatus();
       String retryAfter = result.getResponse().getHeader("Retry-After");
       PREVIEW_ATTEMPTS.add(

@@ -434,6 +434,8 @@ SQL
     ) &
     pending_sampler=$!
   fi
+  export PERF_REQUEST_ATTRIBUTION=true
+  export PERF_JVM_ARGS="-Xlog:gc,safepoint:file=$result/gc.log:time,uptime"
   python3 "$HEAD_DIR/.github/scripts/cpu_sampler.py" "$result/cpu.csv" &
   sampler=$!
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -441,6 +443,7 @@ SQL
   (cd "$dir" && ./gradlew perfTest --no-daemon \
     --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.mixedActiveUsers' \
     --tests '*ScalePerformanceTest.finish') || code=$?
+  unset PERF_REQUEST_ATTRIBUTION
   kill "$sampler" 2>/dev/null || true
   wait "$sampler" 2>/dev/null || true
   if [[ -n "${pending_sampler:-}" ]]; then
