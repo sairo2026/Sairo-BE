@@ -275,6 +275,13 @@ class DeferredVisitCustomerIntegrationTest extends ApproverIntegrationTestBase {
         .hasMessageContaining("visit customer is required");
     long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "연결검증");
     attach(cookie, id, customer, coordinationVersion(id)).andExpect(status().isOk());
+    long other = insertCustomer(owner.office().getId(), owner.membership().getId(), "교체검증");
+    assertThatThrownBy(
+            () ->
+                jdbcTemplate.update(
+                    "UPDATE visit_coordination SET customer_id = ? WHERE id = ?", other, id))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("visit customer cannot be replaced");
     assertThatThrownBy(
             () ->
                 jdbcTemplate.update(
