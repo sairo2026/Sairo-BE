@@ -1,0 +1,39 @@
+name: Team lab package
+on:
+  push:
+    branches: [test/team-build-1228]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 6952962763c7b341a3c5fadba3064d63c3e1b5f7
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
+        with:
+          distribution: temurin
+          java-version: "21.0.13.1+2"
+      - name: Build unmodified product and separate synthetic inbox adapter
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 6952962763c7b341a3c5fadba3064d63c3e1b5f7
+          bash deploy/scripts/run-ci-gradle.sh --no-daemon testClasses bootJar
+          mkdir -p team/fixtures/com/sairo/be/e2e
+          cp build/libs/*.jar team/app.jar
+          cp build/classes/java/test/com/sairo/be/e2e/{E2EIntegrationIsolation,E2EMessagesController}.class team/fixtures/com/sairo/be/e2e/
+          cp build/resources/test/application-local-e2e.properties team/fixtures/
+          cp -a deploy/db-runtime team/
+          git rev-parse HEAD >team/sha.txt
+          sha256sum team/app.jar
+          tar -czf team.tar.gz team
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: team-lab-product
+          path: team.tar.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
