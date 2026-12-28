@@ -663,13 +663,6 @@ public class CustomerReadRepository {
         && supportsExactDigitPair(filter)) {
       return exactDigitPairPage(officeId, filter, params, order, materializedLimit);
     }
-    if (usePrefix) {
-      List<ListRow> prefix = prefixPage(filter, params, limit, offset);
-      if (prefix != null) {
-        return new CustomerPage(prefix, prefix.size());
-      }
-      prefixTried = prefixFirstEligible(filter, limit, offset);
-    }
     String columns = KeywordPageProbe.sortColumns("c", filter.sort());
     // 대형 사무소에서 숫자 세 자리 검색은 조각 상한을 넘기기 쉽다. 네 자리 이상인 기본
     // 조회에서만 병합 후보를 직접 일치에도 재사용한다. 삭제 여부는 대표를 고를 때만 거른다.
@@ -681,6 +674,16 @@ public class CustomerReadRepository {
             && !filter.archived();
     String probeDigits = defaultProbe ? filter.keyword().replaceAll("\\D", "") : "";
     boolean reuseMembers = probeDigits.length() >= 4 && !smallOffice(params);
+    // 중소 사무소의 연속 숫자 검색은 좁은 투영에서 바로 후보를 찾는다.
+    // 두 차례의 선행 조회에서 병합·전화 정규화를 거듭하지 않는다.
+    boolean projected = !reuseMembers && contiguousDigits(filter, probeDigits);
+    if (usePrefix && !projected) {
+      List<ListRow> prefix = prefixPage(filter, params, limit, offset);
+      if (prefix != null) {
+        return new CustomerPage(prefix, prefix.size());
+      }
+      prefixTried = prefixFirstEligible(filter, limit, offset);
+    }
     String branches =
         exactTotal
             ? keywordBranches(filter, params, columns)
@@ -791,9 +794,9 @@ public class CustomerReadRepository {
         digitPairIsAdjacent(filter)
             ? VISIBLE_NAME_HITS
             : """
-              SELECT c.id FROM customer c
-              WHERE c.office_id = :officeId AND c.deleted_at IS NULL AND (%s)
-              """
+            SELECT c.id FROM customer c
+            WHERE c.office_id = :officeId AND c.deleted_at IS NULL AND (%s)
+            """
                 .formatted(textKeyword("c"));
     String matches =
         """
@@ -1028,7 +1031,10 @@ public class CustomerReadRepository {
               + mergedBranch(filter, params, "c.id")
               + ")";
     } else {
-      hits = probeBranches(filter, params, "c.id", "countProbe", false, "");
+      String digits =
+          filter.role() == null && !filter.archived() ? filter.keyword().replaceAll("\\D", "") : "";
+      boolean projected = contiguousDigits(filter, digits) && smallOffice(params);
+      hits = probeBranches(filter, params, "c.id", "countProbe", false, projected ? digits : "");
     }
     java.util.function.Supplier<Long> readCount =
         () ->
@@ -1084,36 +1090,36 @@ public class CustomerReadRepository {
         digitPairIsAdjacent(filter)
             ? ""
             : """
-              UNION
-              SELECT m.id
-              FROM customer_merge_log l
-              JOIN customer m ON m.id = l.merged_customer_id AND m.office_id = :officeId
-              WHERE l.office_id = :officeId AND l.merged_office_id = :officeId
-                AND lower(coalesce(m.phone, '')) LIKE :kw ESCAPE '\\'
-              """;
+            UNION
+            SELECT m.id
+            FROM customer_merge_log l
+            JOIN customer m ON m.id = l.merged_customer_id AND m.office_id = :officeId
+            WHERE l.office_id = :officeId AND l.merged_office_id = :officeId
+              AND lower(coalesce(m.phone, '')) LIKE :kw ESCAPE '\\'
+            """;
     return prefix
         + """
-            matching_members(id) AS (
-                SELECT p.customer_id
-                FROM customer_exact_phone_pair p
-                WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
-                  AND p.merged_member
-                UNION
-                SELECT r.id
-                FROM customer_exact_search_row r
-                WHERE r.office_id = :officeId AND r.merged_member AND r.name_folded LIKE :kw ESCAPE '\\'
-                %s
-            ), member_up(node) AS (
-                SELECT l.primary_customer_id
-                FROM matching_members m
-                JOIN customer_merge_log l ON l.merged_customer_id = m.id
-                WHERE l.office_id = :officeId AND l.merged_office_id = :officeId %s
-                UNION
-                SELECT l.primary_customer_id
-                FROM member_up u
-                JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId
-            )
-            """
+        matching_members(id) AS (
+            SELECT p.customer_id
+            FROM customer_exact_phone_pair p
+            WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
+              AND p.merged_member
+            UNION
+            SELECT r.id
+            FROM customer_exact_search_row r
+            WHERE r.office_id = :officeId AND r.merged_member AND r.name_folded LIKE :kw ESCAPE '\\'
+            %s
+        ), member_up(node) AS (
+            SELECT l.primary_customer_id
+            FROM matching_members m
+            JOIN customer_merge_log l ON l.merged_customer_id = m.id
+            WHERE l.office_id = :officeId AND l.merged_office_id = :officeId %s
+            UNION
+            SELECT l.primary_customer_id
+            FROM member_up u
+            JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId
+        )
+        """
             .formatted(rawPhoneMatches, otherRole(filter) ? "AND NOT l.merged_role_relation" : "");
   }
 
@@ -1183,29 +1189,29 @@ public class CustomerReadRepository {
                 + ") hits"
             : (cap == null
                     ? """
-                  SELECT count(*) FROM customer c%s%s AND (%s)
-                    AND NOT (coalesce(c.phone, '') ~ :digitPattern
-                             OR coalesce(c.secondary_phone, '') ~ :digitPattern)
-                  """
+                    SELECT count(*) FROM customer c%s%s AND (%s)
+                      AND NOT (coalesce(c.phone, '') ~ :digitPattern
+                               OR coalesce(c.secondary_phone, '') ~ :digitPattern)
+                    """
                     : """
-                  SELECT count(*) FROM (SELECT 1 FROM customer c%s%s AND (%s)
-                    AND NOT (coalesce(c.phone, '') ~ :digitPattern
-                             OR coalesce(c.secondary_phone, '') ~ :digitPattern)%s) capped_text
-                  """)
+                    SELECT count(*) FROM (SELECT 1 FROM customer c%s%s AND (%s)
+                      AND NOT (coalesce(c.phone, '') ~ :digitPattern
+                               OR coalesce(c.secondary_phone, '') ~ :digitPattern)%s) capped_text
+                    """)
                 .formatted(baseWhere(filter), role, digitPairText(filter, "c"), capLimit);
     String pairs =
         cap == null
             ? """
-              SELECT count(*) FROM customer_exact_phone_pair p%s
-               WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
-                 AND NOT p.archived AND NOT p.merged_member%s
-              """
+            SELECT count(*) FROM customer_exact_phone_pair p%s
+             WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
+               AND NOT p.archived AND NOT p.merged_member%s
+            """
                 .formatted(phoneScope, role)
             : """
-              SELECT count(*) FROM (SELECT 1 FROM customer_exact_phone_pair p%s
-               WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
-                 AND NOT p.archived AND NOT p.merged_member%s%s) capped_pairs
-              """
+            SELECT count(*) FROM (SELECT 1 FROM customer_exact_phone_pair p%s
+             WHERE p.office_id = :officeId AND p.pair = CAST(:digitPair AS smallint)
+               AND NOT p.archived AND NOT p.merged_member%s%s) capped_pairs
+            """
                 .formatted(phoneScope, role, capLimit);
     // 전화 조각으로 이미 센 고객을 원문 일치에서 뺀다.
     return List.of("(" + pairs + ")", "(" + countText + ")");
@@ -1214,10 +1220,10 @@ public class CustomerReadRepository {
   private String indexedOtherDigitPairWhere(ListFilter filter, String role) {
     // 원문에서 붙은 두 숫자도 전화 조각에 포함된다. 기존 부분 색인으로 일치 후보를 찾는다.
     return """
-        %s%s
-        AND (%s OR customer_phone_digit_pairs(c.phone) @> ARRAY[CAST(:digitPair AS smallint)]
-                OR customer_phone_digit_pairs(c.secondary_phone) @> ARRAY[CAST(:digitPair AS smallint)])
-        """
+    %s%s
+    AND (%s OR customer_phone_digit_pairs(c.phone) @> ARRAY[CAST(:digitPair AS smallint)]
+            OR customer_phone_digit_pairs(c.secondary_phone) @> ARRAY[CAST(:digitPair AS smallint)])
+    """
         .formatted(baseWhere(filter), role, digitPairText(filter, "c"));
   }
 
@@ -1256,36 +1262,36 @@ public class CustomerReadRepository {
     // 원본의 전화번호 두 개는 숫자별 포함 여부로 대조해도 기존 조건과 일치한다.
     return prefix
         + """
-            member_up(node) AS (
-                SELECT l.primary_customer_id
-                FROM customer_exact_search_row c
-                JOIN customer_merge_log l
-                  ON l.merged_customer_id = c.id AND l.merged_office_id = c.office_id
-                 AND l.office_id = :officeId
-                WHERE c.office_id = :officeId AND c.merged_member AND %s %s
-                UNION
-                SELECT l.primary_customer_id
-                FROM member_up u
-                JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId
-            )
-            """
+        member_up(node) AS (
+            SELECT l.primary_customer_id
+            FROM customer_exact_search_row c
+            JOIN customer_merge_log l
+              ON l.merged_customer_id = c.id AND l.merged_office_id = c.office_id
+             AND l.office_id = :officeId
+            WHERE c.office_id = :officeId AND c.merged_member AND %s %s
+            UNION
+            SELECT l.primary_customer_id
+            FROM member_up u
+            JOIN customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId
+        )
+        """
             .formatted(
                 oneDigitMatch("c"), otherRole(filter) ? "AND NOT l.merged_role_relation" : "");
   }
 
   private String oneDigitCountSql(ListFilter filter, Map<String, Object> params) {
     return """
-            (SELECT count(*) FROM customer_exact_search_row c
-                    WHERE c.office_id = :officeId AND c.archived = :archived
-                      AND NOT c.merged_member AND %s)
-                 + (SELECT count(*) FROM (%s) roots
-                    CROSS JOIN LATERAL (
-                        SELECT 1 FROM customer_exact_search_row c
-                        WHERE c.id = roots.node AND c.office_id = :officeId
-                          AND c.archived = :archived AND NOT %s
-                        OFFSET 0
-                    ) matching_root)
-            """
+    (SELECT count(*) FROM customer_exact_search_row c
+            WHERE c.office_id = :officeId AND c.archived = :archived
+              AND NOT c.merged_member AND %s)
+         + (SELECT count(*) FROM (%s) roots
+            CROSS JOIN LATERAL (
+                SELECT 1 FROM customer_exact_search_row c
+                WHERE c.id = roots.node AND c.office_id = :officeId
+                  AND c.archived = :archived AND NOT %s
+                OFFSET 0
+            ) matching_root)
+    """
         .formatted(oneDigitMatch("c"), mergedMemberRoots(filter, params), oneDigitMatch("c"));
   }
 
@@ -1349,7 +1355,7 @@ public class CustomerReadRepository {
     String direct;
     if (reuseMembers) {
       direct = "SELECT " + columns + " FROM keyword_members c" + baseWhere(filter);
-    } else if (probeDigits.length() >= 4 && filter.keyword().contains(probeDigits)) {
+    } else if (contiguousDigits(filter, probeDigits)) {
       direct = smallOfficeDigitProbe(filter, params, columns, probeDigits);
     } else {
       direct = directBranch(filter, params, columns);
@@ -1363,25 +1369,36 @@ public class CustomerReadRepository {
         + ")";
   }
 
+  private static boolean contiguousDigits(ListFilter filter, String digits) {
+    return digits.length() >= 4 && filter.keyword().contains(digits);
+  }
+
   // 숫자가 붙어 있으면 전화 원문 일치도 첫·끝 두 자리 조각을 모두 포함한다.
   // 조각은 서로 다른 번호에 있을 수도 있어, 후보만 좁히고 원본에서 다시 판정한다.
   private String smallOfficeDigitProbe(
       ListFilter filter, Map<String, Object> params, String columns, String digits) {
+    int bits = 0;
+    for (int i = 0; i < digits.length(); i++) {
+      bits |= 1 << (digits.charAt(i) - '0');
+    }
+    params.put("requiredBits", bits);
+    params.put("probeDigits", digits);
     params.put("firstPair", Integer.parseInt(digits.substring(0, 2)));
     params.put("lastPair", Integer.parseInt(digits.substring(digits.length() - 2)));
     return """
-        SELECT %s FROM (
-          SELECT r.id FROM customer_exact_search_row r
-          WHERE r.office_id = :officeId AND NOT r.archived
-            AND (r.name_folded LIKE :kw ESCAPE '\\' OR r.phone_pair_keys IS NULL
-                 OR (CAST(:firstPair AS smallint) = ANY(r.phone_pair_keys)
-                     AND CAST(:lastPair AS smallint) = ANY(r.phone_pair_keys)))
-          OFFSET 0
-        ) candidates CROSS JOIN LATERAL (
-          SELECT m.* FROM customer m WHERE m.id = candidates.id AND m.office_id = :officeId OFFSET 0
-        ) c
-        %s AND (%s)
-        """
+    SELECT %s FROM (
+      SELECT r.id FROM customer_exact_search_row r
+      WHERE r.office_id = :officeId AND NOT r.archived
+        AND (strpos(r.name_folded, :probeDigits) > 0 OR r.phone_pair_keys IS NULL
+             OR ((r.phone_digit_bits & :requiredBits) = :requiredBits
+                 AND CAST(:firstPair AS smallint) = ANY(r.phone_pair_keys)
+                 AND CAST(:lastPair AS smallint) = ANY(r.phone_pair_keys)))
+      OFFSET 0
+    ) candidates CROSS JOIN LATERAL (
+      SELECT m.* FROM customer m WHERE m.id = candidates.id AND m.office_id = :officeId OFFSET 0
+    ) c
+    %s AND (%s)
+    """
         .formatted(columns, baseWhere(filter), directKeyword(filter, params, "c", false));
   }
 
@@ -1429,8 +1446,8 @@ public class CustomerReadRepository {
                 summaryOrProbe(
                     "active_count",
                     "active_delta",
-                    "SELECT count(*) FROM (SELECT 1 FROM customer c WHERE c.office_id = :officeId AND"
-                        + " c.deleted_at IS NULL LIMIT :probe) office_rows"))
+                    "SELECT count(*) FROM (SELECT 1 FROM customer c WHERE c.office_id = :officeId"
+                        + " AND c.deleted_at IS NULL LIMIT :probe) office_rows"))
             .param("officeId", params.get("officeId"))
             .param("probe", smallOfficeLimit + 1)
             .query(Long.class)
@@ -1467,8 +1484,8 @@ public class CustomerReadRepository {
                 summaryOrProbe(
                     "no_relation_count",
                     "no_relation_delta",
-                    "SELECT count(*) FROM (SELECT 1 FROM customer c WHERE c.office_id = :officeId AND"
-                        + " NOT c.has_role_relation AND c.deleted_at IS NULL LIMIT :probe)"
+                    "SELECT count(*) FROM (SELECT 1 FROM customer c WHERE c.office_id = :officeId"
+                        + " AND NOT c.has_role_relation AND c.deleted_at IS NULL LIMIT :probe)"
                         + " without_relation"))
             .param("officeId", params.get("officeId"))
             .param("probe", narrowOtherLimit + 1)

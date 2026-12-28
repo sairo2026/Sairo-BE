@@ -174,6 +174,11 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     var filter = new CustomerReadRepository.ListFilter("case 00981", null, false, null);
     List<Long> expected = oracle(office, filter.keyword(), false, true);
     assertThat(expected).containsExactlyInAnyOrder(byName, primary, secondary);
+    var defaultProbe = new CustomerReadRepository(jdbcClient);
+    assertThat(ids(defaultProbe.findKeywordSlice(office, filter, 2, 1)))
+        .isEqualTo(window(expected, 1, 2));
+    assertThat(defaultProbe.countListBounded(office, filter, 1)).isEqualTo(2);
+    assertThat(defaultProbe.countListBounded(office, filter, 10)).isEqualTo(expected.size());
     assertThat(ids(scoped.findKeywordSlice(office, filter, 10, 0))).isEqualTo(expected);
     var page = scoped.findKeywordPageBounded(office, filter, 1, 1);
     assertThat(ids(page.rows())).isEqualTo(window(expected, 1, 1));
@@ -181,6 +186,7 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", primary);
     jdbcTemplate.update("UPDATE customer SET secondary_phone = NULL WHERE id = ?", secondary);
     assertThat(ids(scoped.findKeywordSlice(office, filter, 10, 0))).containsExactly(byName);
+    assertThat(defaultProbe.countListBounded(office, filter, 10)).isEqualTo(1);
   }
 
   @Test
@@ -860,7 +866,8 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     long foreign =
         insertCustomer(other.office().getId(), other.membership().getId(), "가상고객 12 타 사무소");
     jdbcTemplate.update(
-        "UPDATE customer SET phone = NULL, secondary_phone = NULL WHERE id IN (?, ?, ?, ?, ?, ?, ?)",
+        "UPDATE customer SET phone = NULL, secondary_phone = NULL WHERE id IN (?, ?, ?, ?, ?, ?,"
+            + " ?)",
         root,
         member,
         both,
