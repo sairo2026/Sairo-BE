@@ -1,0 +1,31 @@
+name: Synthetic monthly boundary audit
+on:
+  push:
+    branches: [test/quota-observe-1228]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
+        with:
+          distribution: temurin
+          java-version: "21.0.13.1+2"
+      - name: Verify isolated retry and monthly accounting
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 71dfd92a6e5b350c90fb1878bc151b38fcbc8b58
+          bash deploy/scripts/run-ci-gradle.sh test --tests '*ImportExecuteIntegrationTest' --no-daemon -PtestMaxHeapSize=2g
+          python3 - <<'PY'
+          import xml.etree.ElementTree as et
+          import pathlib
+          s=et.parse(next(pathlib.Path('build/test-results/test').glob('TEST-*ImportExecuteIntegrationTest.xml'))).getroot()
+          assert int(s.get('tests'))>=2 and not any(int(s.get(k)) for k in ('skipped','errors','failures'))
+          print('Verified import execution cases',s.get('tests'))
+          PY
