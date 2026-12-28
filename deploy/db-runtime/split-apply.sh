@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=128
+COVERED_THROUGH=130
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -46,6 +46,12 @@ verify() {
   if [ "$(migrator < "${workdir}/verify-split.sql")" != "t" ]; then
     echo "[split] runtime roles, PUBLIC privileges or grants are not as required" >&2
     exit 1
+  fi
+  if [ "$(migrator -c "SELECT EXISTS (SELECT FROM public.flyway_schema_history WHERE success AND version = '130')")" = "t" ]; then
+    if [ "$(migrator < "${workdir}/verify-v130.sql")" != "t" ]; then
+      echo "[split] V130 internal office admission or runtime grants differ" >&2
+      exit 1
+    fi
   fi
   echo "[split] runtime roles and grants verified"
 }
@@ -91,6 +97,10 @@ SQL
     IFS='|' read -r max_version commerce paid trusted promotion representative contact_record lead_notification refund_closure consent_event guest_consent_event <<<"${info}"
     if [ "${max_version}" -lt 52 ]; then
       echo "[split] V52 must be installed before the split grants" >&2
+      exit 1
+    fi
+    if [ "$(migrator -c "SELECT EXISTS (SELECT FROM public.flyway_schema_history WHERE success AND version = '129')")" = "t" ]; then
+      echo "[split] V129 is not part of this reviewed package" >&2
       exit 1
     fi
     if [ "${max_version}" -gt "${COVERED_THROUGH}" ]; then
@@ -408,6 +418,9 @@ SQL
         echo "[split] V128 모바일 기기 표 또는 권한이 원본과 다릅니다" >&2
         exit 1
       fi
+    fi
+    if [ "${max_version}" -eq 130 ]; then
+      migrator < "${workdir}/apply-v130.sql"
     fi
     verify
     migrator -v covered="${max_version}" < "${workdir}/mark-split.sql"

@@ -571,6 +571,21 @@ if [[ "$v127_installed" == 1 ]]; then
         SELECT count(*) = 1 FROM row") == t ]]
     echo "SQL_PASS V127 work assignment event and share tables and runtime grants"
 fi
+v130_installed=$(migrator -c "
+    SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '130'")
+if [[ "$v130_installed" == 1 ]]; then
+    [[ $(migrator < "$workdir/verify-v130.sql") == t ]]
+    migrator -c "GRANT UPDATE (decision) ON public.internal_test_office_application TO sairo_member_runtime"
+    [[ $(migrator < "$workdir/verify-v130.sql") == f ]]
+    migrator < "$workdir/apply-v130.sql"
+    [[ $(migrator < "$workdir/verify-v130.sql") == t ]]
+    migrator -c "REVOKE UPDATE (reviewed_at) ON public.internal_test_office_application FROM sairo_operator_runtime"
+    [[ $(migrator < "$workdir/verify-v130.sql") == f ]]
+    migrator < "$workdir/apply-v130.sql"
+    [[ $(migrator < "$workdir/verify-v130.sql") == t ]]
+    echo "SQL_PASS V130 internal office admission grants"
+fi
+
 v128_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '128'")
 if [[ "$v128_installed" == 1 ]]; then
