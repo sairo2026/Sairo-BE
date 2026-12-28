@@ -37,6 +37,9 @@ jobs:
       - name: Run deploy script tests
         run: python3 deploy/scripts/tests/test_deploy_script.py -v
 
+      - name: Test performance CPU sampler
+        run: python3 -B .github/scripts/tests/test_cpu_sampler.py -v
+
       - name: Test V128 list index recovery on synthetic PostgreSQL
         run: |
           python3 -B .github/scripts/tests/test_trial_server_address.py
