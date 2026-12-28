@@ -67,7 +67,7 @@ jobs:
           if [[ -f deploy/db-runtime/staged-rollout ]]; then
             sha="$(tr -d '[:space:]' < deploy/db-runtime/compat-runtime-sha)"
             # Review a new pin together with any new runtime baseline before publishing it.
-            [[ "$sha" == "7d751c389759e33f46bb82c09ba7fd3723ca7129" ]]
+            [[ "$sha" == "1cc9d84b7e9dc00dce8a62f0d7dda4c7cf656528" ]]
             echo "sha=$sha" >> "$GITHUB_OUTPUT"
           fi
 
@@ -126,13 +126,11 @@ jobs:
             docker tag "sairo-be:$ROLLBACK_SHA" "$image"
             docker push "$image"
             result="$(lookup)"
+            config="$(docker image inspect -f '{{.Id}}' "sairo-be:$ROLLBACK_SHA")"
+            python3 deploy/scripts/verify_rollback.py "$ROLLBACK_SHA" "$config" <<< "$result" >> "$GITHUB_STEP_SUMMARY"
           else
-            docker pull "$image"
-            [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$ROLLBACK_SHA" ]]
-            [[ "$(docker image inspect -f '{{index .Config.Labels "agency.sairo.runtime-schema-through"}}' "$image")" == "132" ]]
+            python3 deploy/scripts/verify_rollback.py "$ROLLBACK_SHA" <<< "$result" >> "$GITHUB_STEP_SUMMARY"
           fi
-          config="$(docker image inspect -f '{{.Id}}' "$image")"
-          python3 deploy/scripts/verify_rollback.py "$ROLLBACK_SHA" "$config" <<< "$result" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build and push image
         env:

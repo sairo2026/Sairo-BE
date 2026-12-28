@@ -118,9 +118,10 @@ public class MembershipDecisionService {
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
     requireDecidable(row, now);
-    if (legalIdentity != null
-        && legalIdentity != MemberLegalIdentity.UNCONFIRMED
-        && internalTestOffice(owner.officeId())) {
+    if (internalTestOffice(owner.officeId())
+        && (row.requestSource() != OfficeRequestSource.INVITE
+            || !designatedInternalTestStaff(owner.officeId(), row.userId())
+            || (legalIdentity != null && legalIdentity != MemberLegalIdentity.UNCONFIRMED))) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     LegalIdentityRules.requireApprovalRoleMatch(legalIdentity, row.role());

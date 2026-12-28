@@ -12,6 +12,7 @@ import com.sairo.be.domain.property.service.PropertyGuard;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
+import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PageQuery;
@@ -51,6 +52,7 @@ public class ImportPropertyActivationService {
   private final ImportPropertyActivationRepository repository;
   private final OfficeMembershipLock officeLock;
   private final OfficeConsentRestriction consent;
+  private final OfficeWriteRestriction writeRestriction;
   private final TransactionTemplate transactions;
 
   public ImportPropertyActivationService(
@@ -60,6 +62,7 @@ public class ImportPropertyActivationService {
       ImportPropertyActivationRepository repository,
       OfficeMembershipLock officeLock,
       OfficeConsentRestriction consent,
+      OfficeWriteRestriction writeRestriction,
       PlatformTransactionManager manager) {
     this.guard = guard;
     this.properties = properties;
@@ -67,6 +70,7 @@ public class ImportPropertyActivationService {
     this.repository = repository;
     this.officeLock = officeLock;
     this.consent = consent;
+    this.writeRestriction = writeRestriction;
     this.transactions = new TransactionTemplate(manager);
     this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
@@ -109,6 +113,9 @@ public class ImportPropertyActivationService {
                   officeLock.lockShared(office);
                   if (!principal.membershipId().equals(properties.approvedOwner(office))) {
                     throw new BusinessException(ErrorCode.FORBIDDEN);
+                  }
+                  if (writeRestriction.businessDataWriteBlocked(office)) {
+                    throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
                   }
                   consent.requireWriteAllowed(office, CUSTOMER_DATA_SAVE);
                   if (!repository.contains(office, batchId, id)) {

@@ -37,6 +37,18 @@ class ProdBatchPropertyTest {
   }
 
   @Test
+  void 고객_미지정_방문_조율은_기본으로_끄고_환경변수로_켠다() throws IOException {
+    String property = "sairo.visit.deferred-customer-enabled";
+    assertThat(prodEnvironment(Map.of()).getProperty(property)).isEqualTo("false");
+    assertThat(
+            prodEnvironment(Map.of("SAIRO_VISIT_DEFERRED_CUSTOMER_ENABLED", "true"))
+                .getProperty(property))
+        .isEqualTo("true");
+    assertThat(prodEnvironment(Map.of()).getProperty("sairo.visit.review.enabled"))
+        .isEqualTo("false");
+  }
+
+  @Test
   void 환경변수로_예약_배치를_끌_수_있다() throws IOException {
     assertThat(prodEnvironment(Map.of("SAIRO_BATCH_ENABLED", "false")).getProperty(PROPERTY))
         .isEqualTo("false");

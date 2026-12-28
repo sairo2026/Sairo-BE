@@ -2,21 +2,78 @@ package com.sairo.be.domain.migration.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.service.ImportPropertyActivationService;
+import com.sairo.be.domain.migration.service.ImportRunService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 @IntegrationTest
 class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase {
+  @Autowired private ImportPropertyActivationService activation;
+  @Autowired private ImportRunService runs;
+
+  @Test
+  void 실행_중에_사무소_쓰기가_제한되면_저장과_일괄_활성화를_멈춘다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long finished = readyPropertyBatch(cookie, "P-1,주소없음,,,,,,");
+    executeBatch(cookie, finished);
+    long property =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM property WHERE office_id = ?", Long.class, office);
+    long version =
+        jdbcTemplate.queryForObject(
+            "SELECT version FROM property WHERE id = ?", Long.class, property);
+    long waiting = readyCustomerBatch(cookie, "C-1,합성고객,01011112222,,");
+    forceStatus(waiting, "EXECUTING");
+    jdbcTemplate.update("DELETE FROM subscription WHERE office_id = ?", office);
+    jdbcTemplate.update(
+        "INSERT INTO subscription (office_id, plan, status, pre_payment_since) VALUES (?, 'SOLO',"
+            + " 'PRE_PAYMENT', now())",
+        office);
+    var principal =
+        new StaffPrincipal(
+            owner.user().getId(), owner.membership().getId(), office, "대표", StaffRole.OWNER);
+
+    runs.run(waiting, principal, false, null, null);
+    assertThat(batchStatus(waiting)).isEqualTo("FAILED");
+    assertThat(count("customer")).isZero();
+
+    JsonNode body =
+        new ObjectMapper()
+            .readTree(
+                "{\"confirm\":true,\"items\":[{\"propertyId\":"
+                    + property
+                    + ",\"version\":"
+                    + version
+                    + ",\"address\":\"시험로 1\"}]}");
+    assertThatThrownBy(() -> activation.activate(principal, finished, body))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.OFFICE_WRITE_RESTRICTED));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT registration_stage FROM property WHERE id = ?", String.class, property))
+        .isEqualTo("DRAFT");
+  }
+
   @Test
   void 실행_전_대표_기본값만_조회하고_활성화는_거절한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);

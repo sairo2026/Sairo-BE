@@ -16,6 +16,7 @@ import com.sairo.be.domain.property.service.PropertyImportService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
+import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
@@ -46,6 +47,7 @@ public class ImportRunTransactions {
   private final ImportRecordBodyBuilder bodyBuilder;
   private final Clock clock;
   private final OfficeConsentRestriction consentRestriction;
+  private final OfficeWriteRestriction writeRestriction;
 
   public ImportRunTransactions(
       ImportPermissions permissions,
@@ -56,7 +58,8 @@ public class ImportRunTransactions {
       PropertyImportService propertyImportService,
       ImportRecordBodyBuilder bodyBuilder,
       Clock clock,
-      OfficeConsentRestriction consentRestriction) {
+      OfficeConsentRestriction consentRestriction,
+      OfficeWriteRestriction writeRestriction) {
     this.permissions = permissions;
     this.batchRepository = batchRepository;
     this.linkRepository = linkRepository;
@@ -66,6 +69,7 @@ public class ImportRunTransactions {
     this.bodyBuilder = bodyBuilder;
     this.clock = clock;
     this.consentRestriction = consentRestriction;
+    this.writeRestriction = writeRestriction;
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -80,6 +84,9 @@ public class ImportRunTransactions {
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
     permissions.require(principal, batch.getId());
+    if (writeRestriction.businessDataWriteBlocked(batch.getOfficeId())) {
+      throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
+    }
     consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
     ImportTargetType type = batch.getTargetType();
     String sourceId = normalized.sourceId();

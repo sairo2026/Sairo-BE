@@ -82,6 +82,8 @@ class DatabaseRuntimePolicyTest {
           var operator = connect(postgres, OPERATOR, password)) {
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v52.sql")));
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-trusted-devices.sql")));
+        execute(member, "SELECT public.billing_internal_test_office(-1)");
+        denied(member, "SELECT * FROM public.billing_internal_test_office_event");
         denied(member, "SELECT * FROM public.billing_flat_rate_contract");
         denied(operator, "SELECT * FROM public.billing_launch_promotion_policy_revision");
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/apply-v54-v56.sql")));

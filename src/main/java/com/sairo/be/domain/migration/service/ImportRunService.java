@@ -201,7 +201,8 @@ public class ImportRunService {
       throw e;
     } catch (BusinessException e) {
       if (e.getErrorCode() == ErrorCode.SUBPROCESSING_CONSENT_REQUIRED
-          || e.getErrorCode() == ErrorCode.FORBIDDEN) {
+          || e.getErrorCode() == ErrorCode.FORBIDDEN
+          || e.getErrorCode() == ErrorCode.OFFICE_WRITE_RESTRICTED) {
         throw e;
       }
       transactions.recordFailure(

@@ -21,6 +21,7 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.AppUserBuilder;
+import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
@@ -381,6 +382,24 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
                 Long.class,
                 owner.membership().getId()))
         .isEqualTo(1L);
+  }
+
+  @Test
+  void 참여_신청_뒤_내부_시험으로_분류된_사무소의_일반_신청은_승인할_수_없다() throws Exception {
+    long id = pendingRequest(plainUser(), "AGENT");
+    jdbcTemplate.update(
+        "INSERT INTO billing_internal_test_office_event (office_id, action, operator_id, reason)"
+            + " VALUES (?, 'CLASSIFY', ?, '시험')",
+        office.getId(),
+        new BillingFixtures(jdbcTemplate).creatorOperator());
+    for (String body : new String[] {"", "{\"legalStatus\":\"UNCONFIRMED\"}"}) {
+      assertError(
+          post("/api/memberships/" + id + "/approve", body, ownerCookie), ErrorCode.FORBIDDEN);
+    }
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_membership WHERE id = ?", String.class, id))
+        .isEqualTo("PENDING");
   }
 
   @Test

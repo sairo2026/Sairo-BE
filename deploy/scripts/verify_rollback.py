@@ -4,7 +4,7 @@ import json
 import sys
 
 # 새 복귀 기준은 main 배포가 처음 게시한다. 게시 뒤 MANIFEST와 CONFIG를 함께 고정한다.
-REVISION = "7d751c389759e33f46bb82c09ba7fd3723ca7129"
+REVISION = "1cc9d84b7e9dc00dce8a62f0d7dda4c7cf656528"
 MANIFEST = ""
 CONFIG = ""
 

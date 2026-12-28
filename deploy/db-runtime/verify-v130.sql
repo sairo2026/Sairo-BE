@@ -23,6 +23,13 @@ SELECT coalesce(
                 AND t.tgname = expected.guard AND t.tgenabled IN ('O', 'A')
         )
     )
+    AND EXISTS (
+        SELECT FROM pg_proc p
+        WHERE p.oid = to_regprocedure('public.billing_internal_test_office(bigint)')
+            AND p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog, public, pg_temp']
+            AND has_table_privilege(p.proowner, 'public.billing_internal_test_office_event', 'SELECT')
+            AND (SELECT bool_and(has_function_privilege(r.oid, p.oid, 'EXECUTE')) FROM roles r)
+    )
     AND NOT has_any_column_privilege('public', tab, 'SELECT,INSERT,UPDATE,REFERENCES')
     AND NOT has_table_privilege('public', tab, 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
     AND NOT has_sequence_privilege('public', seq, 'USAGE,SELECT,UPDATE')
