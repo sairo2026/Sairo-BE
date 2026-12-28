@@ -173,7 +173,7 @@ public class HomeSummaryRepository {
         manager == null
             ? ""
             : " JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id ="
-                  + " si.office_id";
+                + " si.office_id";
     Long count =
         jdbcClient
             .sql(
@@ -290,7 +290,7 @@ public class HomeSummaryRepository {
         member == null
             ? ""
             : " JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id ="
-                  + " si.office_id";
+                + " si.office_id";
     return jdbcClient
         .sql(
             "SELECT (si.scheduled_start_at AT TIME ZONE 'Asia/Seoul')::date AS day, count(*) AS"
