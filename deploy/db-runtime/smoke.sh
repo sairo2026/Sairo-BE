@@ -1233,6 +1233,21 @@ if [[ "$v122_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v122.sql") == t ]]
     echo "ROLLBACK_PASS V122 되돌리기 SQL이 확인 기록 표를 지운 뒤 다시 적용됩니다"
 fi
+# Undo the dependent V130 objects before exercising older schema rollbacks.
+if [[ "$v130_installed" == 1 ]]; then
+    v130_sql="$workdir/../../src/main/resources/db/migration/V130__add_internal_test_office_admission.sql"
+    migrator < "$workdir/rollback-v130.sql"
+    [[ $(migrator < "$workdir/verify-v130.sql") == f ]]
+    v130_absent="SELECT to_regclass('public.internal_test_office_application') IS NULL
+        AND to_regprocedure('public.sairo_guard_internal_test_office_membership()') IS NULL
+        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'public.office'::regclass
+            AND attname = 'internal_test_id' AND NOT attisdropped)
+        AND (SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.office'::regclass
+            AND attnotnull AND NOT attisdropped AND attname IN ('registration_authority',
+                'real_estate_license_number','business_registration_number',
+                'representative_name','representative_phone','address')) = 6"
+    [[ $(migrator -c "$v130_absent") == t ]]
+fi
 if [[ "$v123_installed" == 1 ]]; then
     v123_sql="$workdir/../../src/main/resources/db/migration/V123__record_member_legal_identity.sql"
     migrator < "$workdir/rollback-v123.sql"
@@ -1322,6 +1337,18 @@ if [[ "$v128_installed" == 1 ]]; then
     echo "ROLLBACK_PASS V128 되돌리기 SQL이 기기 표를 지운 뒤 다시 적용됩니다"
 fi
 
+if [[ "$v130_installed" == 1 ]]; then
+    if { echo 'BEGIN;'; cat "$v130_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V130 unexpected success with injected migration error" >&2
+        exit 1
+    fi
+    [[ $(migrator -c "$v130_absent") == t ]]
+    { echo 'BEGIN;'; cat "$v130_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v130.sql"
+    [[ $(migrator < "$workdir/verify-v130.sql") == t ]]
+    echo "ROLLBACK_PASS V130 isolated empty schema reversal and reapplication"
+fi
+
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
         -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_restore -U boundary_admin "$@"
@@ -1397,5 +1424,8 @@ if [[ "$v127_installed" == 1 ]]; then
 fi
 if [[ "$v128_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v128.sql") == t ]]
+fi
+if [[ "$v130_installed" == 1 ]]; then
+    [[ $(restore_sql < "$workdir/verify-v130.sql") == t ]]
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"
