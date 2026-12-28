@@ -440,12 +440,19 @@ SQL
   export PERF_JVM_ARGS="-Xlog:gc,safepoint:file=$result/gc.log:time,uptime"
   python3 "$HEAD_DIR/.github/scripts/cpu_sampler.py" "$result/cpu.csv" &
   sampler=$!
+  python3 "$HEAD_DIR/.github/scripts/ramp_pressure.py" "$cap_root" "$result/pressure.csv" &
+  pressure=$!
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   code=0
   (cd "$dir" && ./gradlew perfTest --no-daemon \
     --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.coldRampOnly' \
     --tests '*ScalePerformanceTest.finish') || code=$?
   unset PERF_REQUEST_ATTRIBUTION
+  kill "$pressure" 2>/dev/null || true
+  wait "$pressure" 2>/dev/null || true
+  if [[ ! -s "$result/pressure.csv" ]] || [[ "$(wc -l < "$result/pressure.csv")" -lt 100 ]]; then
+    status=1
+  fi
   kill "$sampler" 2>/dev/null || true
   wait "$sampler" 2>/dev/null || true
   if [[ -n "${pending_sampler:-}" ]]; then

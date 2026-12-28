@@ -2,6 +2,7 @@ import os
 import re
 import sys
 import time
+from decimal import Decimal
 
 DIGITS = re.compile(r"[0-9]+")
 
@@ -19,7 +20,8 @@ def stat_ticks(path):
     end = raw.rfind(")")
     comm = raw[raw.find("(") + 1 : end]
     rest = raw[end + 2 :].split()
-    return comm, int(rest[11]) + int(rest[12])
+    # /proc/[pid]/stat fields 14, 15 and 22. rest starts at field 3.
+    return comm, int(rest[11]) + int(rest[12]), int(rest[19])
 
 
 def postgres_group(pid):
@@ -44,7 +46,7 @@ def snapshot():
         if not entry.isdigit():
             continue
         try:
-            comm, ticks = stat_ticks(f"/proc/{entry}/stat")
+            comm, ticks, started = stat_ticks(f"/proc/{entry}/stat")
         except (OSError, ValueError, IndexError):
             continue
         if comm == "java":
@@ -54,16 +56,36 @@ def snapshot():
                 continue
             for task in tasks:
                 try:
-                    name, task_ticks = stat_ticks(f"/proc/{entry}/task/{task}/stat")
+                    name, task_ticks, task_started = stat_ticks(f"/proc/{entry}/task/{task}/stat")
                 except (OSError, ValueError, IndexError):
                     continue
                 key = "java:" + DIGITS.sub("N", name)
-                groups[(key, entry + "/" + task)] = task_ticks
+                groups[(entry + "/" + task, task_started)] = (key, task_ticks)
         elif comm.startswith("postgres") or comm == "postmaster":
-            groups[(postgres_group(entry), entry)] = ticks
+            groups[(entry, started)] = (postgres_group(entry), ticks)
         else:
-            groups[("other:" + DIGITS.sub("N", comm), entry)] = ticks
+            groups[(entry, started)] = ("other:" + DIGITS.sub("N", comm), ticks)
     return groups
+
+
+def uptime_ticks():
+    with open("/proc/uptime") as handle:
+        return int(Decimal(handle.read().split()[0]) * os.sysconf("SC_CLK_TCK"))
+
+
+def interval_ticks(previous, current, previous_uptime):
+    totals = {}
+    for identity, (group, ticks) in current.items():
+        # Labels can change between samples, notably for kworkers and JVM threads.
+        # Assign only the interval delta to the label observed at the end.
+        prior = previous.get(identity)
+        if prior is None and identity[1] <= previous_uptime:
+            # A missed read is not a new task. Its lifetime ticks are not a delta.
+            continue
+        delta = ticks - (prior[1] if prior is not None else 0)
+        if delta > 0:
+            totals[group] = totals.get(group, 0) + delta
+    return totals
 
 
 def main():
@@ -72,20 +94,18 @@ def main():
     with open(target, "w") as out:
         out.write("epoch_ms,group,core_pct\n")
         previous_total, previous_idle = read_total()
+        previous_uptime = uptime_ticks()
         previous = snapshot()
         while True:
             time.sleep(1.0)
             total, idle = read_total()
+            uptime = uptime_ticks()
             current = snapshot()
             span = total - previous_total
             if span <= 0:
                 continue
             scale = 100.0 * cpus / span
-            totals = {}
-            for key, ticks in current.items():
-                delta = ticks - previous.get(key, 0)
-                if delta > 0:
-                    totals[key[0]] = totals.get(key[0], 0) + delta
+            totals = interval_ticks(previous, current, previous_uptime)
             now = int(time.time() * 1000)
             busy = 100.0 * (1 - (idle - previous_idle) / span)
             out.write("%d,total-busy-pct-of-all-cpus,%.1f\n" % (now, busy))
@@ -95,6 +115,7 @@ def main():
                     out.write("%d,%s,%.1f\n" % (now, group, value))
             out.flush()
             previous_total, previous_idle, previous = total, idle, current
+            previous_uptime = uptime
 
 
 if __name__ == "__main__":
