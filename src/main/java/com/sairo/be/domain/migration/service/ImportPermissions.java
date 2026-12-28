@@ -112,10 +112,11 @@ public class ImportPermissions {
   private Member member(long officeId, long id, boolean update, ErrorCode missing) {
     String sql =
         """
-        SELECT id, user_id, version, role FROM office_membership
-         WHERE id = :id AND office_id = :office AND status = 'APPROVED'
+        SELECT m.id, m.user_id, m.version, m.role FROM office_membership m
+          JOIN app_user u ON u.id = m.user_id AND u.account_status = 'ACTIVE'
+         WHERE m.id = :id AND m.office_id = :office AND m.status = 'APPROVED'
         """;
-    return jdbc.sql(sql + (update ? " FOR UPDATE" : " FOR SHARE"))
+    return jdbc.sql(sql + (update ? " FOR UPDATE OF m FOR SHARE OF u" : " FOR SHARE OF m, u"))
         .param("id", id)
         .param("office", officeId)
         .query((rs, n) -> new Member(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getString(4)))

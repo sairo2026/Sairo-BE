@@ -107,6 +107,7 @@ public class ImportRunTransactions {
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void recordSkipped(
+      StaffPrincipal principal,
       ImportBatch batch,
       int rowNumber,
       ImportSkipReason reason,
@@ -114,14 +115,21 @@ public class ImportRunTransactions {
       boolean resultRecorded,
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
+    permissions.require(principal, batch.getId());
     saveResult(
         batch, rowNumber, ImportRowOutcome.SKIPPED, null, reason, matchedEntityId, resultRecorded);
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void recordFailure(
-      ImportBatch batch, int rowNumber, String reason, boolean resultRecorded, Instant generation) {
+      StaffPrincipal principal,
+      ImportBatch batch,
+      int rowNumber,
+      String reason,
+      boolean resultRecorded,
+      Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
+    permissions.require(principal, batch.getId());
     saveResult(batch, rowNumber, ImportRowOutcome.FAILED, reason, null, null, resultRecorded);
   }
 

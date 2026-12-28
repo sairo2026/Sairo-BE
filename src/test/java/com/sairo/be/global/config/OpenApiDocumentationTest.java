@@ -491,6 +491,7 @@ class OpenApiDocumentationTest {
           Map.entry(
               "DELETE /api/visit-coordinations/{coordinationId}/candidate-properties/{candidateId}",
               Set.of("204")),
+          Map.entry("POST /api/visit-coordinations/{coordinationId}/customer", Set.of("200")),
           Map.entry("POST /api/visit-coordinations/{coordinationId}/customer-link", Set.of("201")),
           Map.entry(
               "POST /api/visit-coordinations/{coordinationId}/customer-link/reissue",

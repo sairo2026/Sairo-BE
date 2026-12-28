@@ -163,12 +163,18 @@ public class ImportRunService {
       Instant generation) {
     if (normalized.hasError()) {
       transactions.recordFailure(
-          batch, row.rowNumber(), truncate(normalized.errorSummary()), resultRecorded, generation);
+          principal,
+          batch,
+          row.rowNumber(),
+          truncate(normalized.errorSummary()),
+          resultRecorded,
+          generation);
       return;
     }
     ImportDuplicateClassifier.Judgement judgement = session.judge(normalized);
     if (judgement.skipped()) {
       transactions.recordSkipped(
+          principal,
           batch,
           row.rowNumber(),
           judgement.reason(),
@@ -199,7 +205,7 @@ public class ImportRunService {
         throw e;
       }
       transactions.recordFailure(
-          batch, row.rowNumber(), truncate(describe(e)), resultRecorded, generation);
+          principal, batch, row.rowNumber(), truncate(describe(e)), resultRecorded, generation);
     } catch (RuntimeException e) {
       log.warn(
           "데이터 이전 줄 처리에 실패했습니다. batchId={} row={} failureType={} sqlState={}",
@@ -208,7 +214,12 @@ public class ImportRunService {
           e.getClass().getSimpleName(),
           LogMasking.sqlState(e));
       transactions.recordFailure(
-          batch, row.rowNumber(), "SAVE_ERROR: 저장 중 오류가 발생했습니다.", resultRecorded, generation);
+          principal,
+          batch,
+          row.rowNumber(),
+          "SAVE_ERROR: 저장 중 오류가 발생했습니다.",
+          resultRecorded,
+          generation);
     }
   }
 

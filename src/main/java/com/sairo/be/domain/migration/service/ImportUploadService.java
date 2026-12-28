@@ -72,6 +72,7 @@ public class ImportUploadService {
   @Transactional
   public ImportBatchStatusResponse upload(
       StaffPrincipal principal, MultipartFile file, String targetTypeInput, String idempotencyKey) {
+    guard.requirePermission(principal, null);
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     ImportTargetType targetType = parseTargetType(targetTypeInput);
     if (idempotencyKey != null && !RECEIPT_KEY.matcher(idempotencyKey).matches()) {
@@ -148,6 +149,7 @@ public class ImportUploadService {
       StaffPrincipal principal, Long batchId, long expectedVersion, JsonNode body) {
     ImportSheetSelectRequest request = ImportRequestParser.sheetSelect(body);
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
+    guard.requirePermission(principal, batchId);
     guard.requireNotManagedBySupport(batchId);
     guard.requireEditable(batch);
     guard.requireVersion(batch, expectedVersion);

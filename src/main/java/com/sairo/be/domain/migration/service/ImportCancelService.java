@@ -57,6 +57,7 @@ public class ImportCancelService {
   @Transactional
   public ImportCancelResponse cancel(StaffPrincipal principal, Long batchId, Long expectedVersion) {
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
+    guard.requirePermission(principal, batchId);
     guard.requireVersionIfPresent(batch, expectedVersion);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     boolean finished =

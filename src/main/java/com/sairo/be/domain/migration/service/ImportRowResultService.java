@@ -120,6 +120,7 @@ public class ImportRowResultService {
   public Row correct(StaffPrincipal principal, Long batchId, int rowNumber, JsonNode body) {
     Map<String, String> input = parseCorrection(body);
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
+    guard.requirePermission(principal, batchId);
     guard.requireNotManagedBySupport(batchId);
     if (batch.getStatus() != ImportBatchStatus.COMPLETED
         && batch.getStatus() != ImportBatchStatus.FAILED) {
@@ -206,8 +207,9 @@ public class ImportRowResultService {
     return toRow(batch, data, result, rowsByNumber(data).get(rowNumber), merged);
   }
 
-  @Transactional(readOnly = true)
+  @Transactional
   public byte[] failedRowsCsv(StaffPrincipal principal, Long batchId, boolean retry) {
+    guard.requirePermission(principal, batchId);
     ImportBatch batch = guard.find(principal.officeId(), batchId);
     requireReadable(batch);
     ImportLoadedData data =
