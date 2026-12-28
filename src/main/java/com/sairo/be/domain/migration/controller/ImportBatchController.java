@@ -188,9 +188,11 @@ public class ImportBatchController {
   @RequiresAccess(AccessPermission.OWNER)
   public ImportExecuteResponse execute(
       @PathVariable Long batchId,
+      @RequestParam(required = false) Long managingMembershipId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return executionService.execute(principal, batchId, optionalVersion(ifMatch));
+    return executionService.execute(
+        principal, batchId, optionalVersion(ifMatch), managingMembershipId);
   }
 
   @Operation(
@@ -211,9 +213,11 @@ public class ImportBatchController {
   @RequiresAccess(AccessPermission.OWNER)
   public ImportExecuteResponse retryFailed(
       @PathVariable Long batchId,
+      @RequestParam(required = false) Long managingMembershipId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return executionService.retryFailed(principal, batchId, optionalVersion(ifMatch));
+    return executionService.retryFailed(
+        principal, batchId, optionalVersion(ifMatch), managingMembershipId);
   }
 
   @Operation(

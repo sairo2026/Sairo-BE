@@ -1,0 +1,178 @@
+package com.sairo.be.domain.migration.controller;
+
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.ImportIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import jakarta.servlet.http.Cookie;
+import java.util.stream.IntStream;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+
+@IntegrationTest
+class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase {
+  @Test
+  void 대표를_담당자로_주소가_있는_30건을_자동_활성화하고_가격과_면적이_없어도_후보로_조회한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    String[] rows =
+        IntStream.rangeClosed(1, 30)
+            .mapToObj(i -> "P-" + i + ",합성시험매물" + i + ",시험로 " + i + ",,,,,")
+            .toArray(String[]::new);
+    long batch = readyPropertyBatch(cookie, rows);
+    executeBatch(cookie, batch);
+    String url = activationUrl(batch);
+    mockMvc
+        .perform(authedGet(url, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.activeCount").value(30))
+        .andExpect(jsonPath("$.draftCount").value(0))
+        .andExpect(jsonPath("$.hasNext").value(true))
+        .andExpect(jsonPath("$.items.length()").value(25))
+        .andExpect(jsonPath("$.defaultManagingMembershipId").value(owner.membership().getId()));
+    mockMvc
+        .perform(authedGet(url + "?page=1", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(5))
+        .andExpect(jsonPath("$.hasNext").value(false));
+    assertThat(
+            jdbcTemplate.queryForList(
+                """
+        SELECT name FROM property WHERE office_id = ? AND managing_membership_id = ?
+          AND registration_stage = 'ACTIVE' AND exclusive_area_sqm IS NULL AND common_area_sqm IS NULL
+          AND supply_area_sqm IS NULL AND land_area_sqm IS NULL AND gross_floor_area_sqm IS NULL
+          AND NOT EXISTS (SELECT 1 FROM property_offer o WHERE o.property_id = property.id)
+        """,
+                String.class,
+                owner.office().getId(),
+                owner.membership().getId()))
+        .containsExactlyInAnyOrderElementsOf(
+            IntStream.rangeClosed(1, 30).mapToObj(i -> "합성시험매물" + i).toList());
+    mockMvc
+        .perform(
+            authedGet(
+                "/api/properties?searchScope=VISIT&registrationStage=ACTIVE&keyword=합성시험매물&page=1",
+                cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(30));
+    long repeated = readyPropertyBatch(cookie, rows);
+    executeBatch(cookie, repeated);
+    assertThat(count("property")).isEqualTo(30);
+    mockMvc
+        .perform(authedGet(activationUrl(repeated), cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(0));
+  }
+
+  @Test
+  void 목록은_같은_사무소와_배치만_보이고_미리보기와_부분_처리와_재시도를_구분한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long batch = readyPropertyBatch(cookie, "P-1,첫초안,,,,,,", "P-2,둘째초안,,,,,,");
+    executeBatch(cookie, batch);
+    String url = activationUrl(batch);
+    assertError(mockMvc.perform(authedGet(url, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
+    JsonNode page =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet(url, cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.draftCount").value(2))
+                .andExpect(jsonPath("$.items[0].reason").value("ADDRESS_REQUIRED"))
+                .andReturn());
+    var first = page.get("items").get(0);
+    var second = page.get("items").get(1);
+    long id = first.get("propertyId").longValue();
+    long external = createProperty(cookie, "다른경로", categoryIdOf("APARTMENT"));
+    String items =
+        """
+        [{"propertyId":%d,"version":%d,"address":"시험로 10"},
+         {"propertyId":%d,"version":%d},
+         {"propertyId":%d,"version":1}]
+        """
+            .formatted(
+                id,
+                first.get("version").longValue(),
+                second.get("propertyId").longValue(),
+                second.get("version").longValue(),
+                external);
+    String preview = "{\"confirm\":false,\"items\":" + items + "}";
+    String apply = preview.replace("false", "true");
+    mockMvc
+        .perform(jsonPostAs(url, preview, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].status").value("READY"))
+        .andExpect(jsonPath("$.items[1].status").value("ADDRESS_REQUIRED"))
+        .andExpect(jsonPath("$.items[2].status").value("RESOURCE_NOT_FOUND"));
+    assertThat(propertyVersion(id)).isEqualTo(first.get("version").longValue());
+    mockMvc
+        .perform(jsonPostAs(url, apply, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].status").value("ACTIVATED"))
+        .andExpect(jsonPath("$.items[1].status").value("ADDRESS_REQUIRED"))
+        .andExpect(jsonPath("$.items[2].status").value("RESOURCE_NOT_FOUND"));
+    mockMvc
+        .perform(jsonPostAs(url, apply, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].status").value("ALREADY_ACTIVE"));
+    assertThat(propertyVersion(id)).isEqualTo(first.get("version").longValue() + 1);
+    assertError(
+        mockMvc.perform(jsonPostAs(url, preview.replace("false", "\"true\""), cookie)),
+        ErrorCode.INVALID_REQUEST);
+  }
+
+  @Test
+  void 다른_사무소의_담당자는_저장하지_않고_기본값으로_덮어쓰지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var foreign = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batch = readyPropertyBatch(cookie, "P-3,선택확인,시험로 12,,,,,");
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/import-batches/"
+                    + batch
+                    + "/execute?managingMembershipId="
+                    + foreign.membership().getId(),
+                "",
+                cookie))
+        .andExpect(status().isOk());
+    String url = activationUrl(batch);
+    JsonNode row =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(authedGet(url, cookie))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items[0].reason").value("MANAGER_UNAVAILABLE"))
+                    .andExpect(jsonPath("$.items[0].managingMembershipId").doesNotExist())
+                    .andReturn())
+            .get("items")
+            .get(0);
+    long id = row.get("propertyId").longValue();
+    String apply =
+        """
+        {"confirm":true,"items":[{"propertyId":%d,"version":%d}]}
+        """
+            .formatted(id, row.get("version").longValue());
+    jdbcTemplate.update("UPDATE property SET version = version + 1 WHERE id = ?", id);
+    mockMvc
+        .perform(jsonPostAs(url, apply, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].status").value("VERSION_CONFLICT"));
+    mockMvc
+        .perform(authedGet(url, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.draftCount").value(1));
+  }
+
+  private String activationUrl(long batch) {
+    return "/api/import-batches/" + batch + "/property-activation";
+  }
+}

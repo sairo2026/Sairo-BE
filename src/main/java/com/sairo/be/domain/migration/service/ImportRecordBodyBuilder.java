@@ -39,10 +39,12 @@ public class ImportRecordBodyBuilder {
     return body;
   }
 
-  public ObjectNode property(StaffPrincipal principal, Map<String, Object> values) {
+  public ObjectNode property(Map<String, Object> values, Long managingMembershipId) {
     ObjectNode body = MAPPER.createObjectNode();
     body.put("name", (String) values.get(ImportTargetFields.PROPERTY_NAME));
-    body.put("managingMembershipId", principal.membershipId());
+    if (managingMembershipId != null) {
+      body.put("managingMembershipId", managingMembershipId);
+    }
     putText(body, "address", values.get(ImportTargetFields.PROPERTY_ADDRESS));
     putText(body, "addressDetail", values.get(ImportTargetFields.PROPERTY_ADDRESS_DETAIL));
     putArea(body, "exclusiveAreaSqm", values.get(ImportTargetFields.EXCLUSIVE_AREA));

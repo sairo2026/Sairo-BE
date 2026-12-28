@@ -18,6 +18,21 @@ public class JdbcManagingMemberDirectory implements ManagingMemberDirectory {
   }
 
   @Override
+  public Optional<Long> approvedOwner(Long officeId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT m.id FROM office_membership m JOIN app_user u ON u.id = m.user_id
+            WHERE m.office_id = :office AND m.status = 'APPROVED' AND m.role = 'OWNER'
+              AND u.account_status = 'ACTIVE'
+            ORDER BY m.id LIMIT 1
+            """)
+        .param("office", officeId)
+        .query(Long.class)
+        .optional();
+  }
+
+  @Override
   public Optional<ManagingMember> find(Long membershipId) {
     return jdbcClient
         .sql(
@@ -26,7 +41,8 @@ public class JdbcManagingMemberDirectory implements ManagingMemberDirectory {
                 + " AND r.legal_qualification = 'AGENT' AND r.employment_start_date <="
                 + " CURRENT_DATE AND (r.employment_end_date IS NULL"
                 + " OR r.employment_end_date >= CURRENT_DATE)) AS roster_qualified,"
-                + " (u.account_status = 'WITHDRAWN') AS withdrawn, m.withdrawn_alias_no"
+                + " (u.account_status = 'WITHDRAWN') AS withdrawn, m.withdrawn_alias_no,"
+                + " (u.account_status = 'ACTIVE') AS account_active"
                 + " FROM office_membership m JOIN app_user u ON u.id = m.user_id"
                 + " WHERE m.id = :id")
         .param("id", membershipId)
@@ -42,7 +58,8 @@ public class JdbcManagingMemberDirectory implements ManagingMemberDirectory {
                         rs.getString("name"),
                         (Integer) rs.getObject("withdrawn_alias_no")),
                     rs.getBoolean("roster_qualified"),
-                    rs.getString("legal_identity")))
+                    rs.getString("legal_identity"),
+                    rs.getBoolean("account_active")))
         .optional();
   }
 }

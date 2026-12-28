@@ -62,6 +62,19 @@ class CandidatePropertyIntegrationTest extends VisitIntegrationTestBase {
   }
 
   @Test
+  void 후보_조회와_추가는_비활성_초안을_제외한다() throws Exception {
+    Fixture f = fixture(1);
+    long draft = createProperty(f.cookie(), "미완성초안", categoryIdOf("APARTMENT"));
+    mockMvc
+        .perform(authedGet("/api/properties?searchScope=VISIT&keyword=미완성초안", f.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(0));
+    assertError(
+        mockMvc.perform(jsonPostAs(url(f), "{\"propertyId\":" + draft + "}", f.cookie())),
+        ErrorCode.CANDIDATE_NOT_ALLOWED);
+  }
+
+  @Test
   void 후보를_추가하면_마지막_순서로_붙고_부모_버전이_오른다() throws Exception {
     Fixture f = fixture(1);
     long added = newProperty(f.cookie());

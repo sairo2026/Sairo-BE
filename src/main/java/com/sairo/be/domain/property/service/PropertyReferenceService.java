@@ -56,6 +56,15 @@ public class PropertyReferenceService {
     this.offerRepository = offerRepository;
   }
 
+  public Optional<PropertySummary> findVisitCandidate(Long propertyId) {
+    return propertyRepository
+        .findById(propertyId)
+        .filter(Property::isActive)
+        .filter(property -> !property.isArchived())
+        .map(property -> summary(property, closedListings(List.of(propertyId))))
+        .filter(summary -> !summary.listingClosed());
+  }
+
   public Optional<PropertySummary> find(Long propertyId) {
     return propertyRepository
         .findById(propertyId)

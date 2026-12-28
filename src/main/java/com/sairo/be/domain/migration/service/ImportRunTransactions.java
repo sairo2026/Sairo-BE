@@ -73,6 +73,7 @@ public class ImportRunTransactions {
       NormalizedRow normalized,
       int rowNumber,
       boolean resultRecorded,
+      Long managingMembershipId,
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
     consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
@@ -92,7 +93,7 @@ public class ImportRunTransactions {
           resultRecorded);
       return RowDisposition.LINKED;
     }
-    long targetId = create(principal, type, normalized);
+    long targetId = create(principal, type, normalized, managingMembershipId);
     linkRepository.save(
         ImportRecordLink.of(
             batch.getId(), batch.getOfficeId(), sourceSystem, type, sourceId, targetId));
@@ -196,7 +197,11 @@ public class ImportRunTransactions {
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
-  private long create(StaffPrincipal principal, ImportTargetType type, NormalizedRow normalized) {
+  private long create(
+      StaffPrincipal principal,
+      ImportTargetType type,
+      NormalizedRow normalized,
+      Long managingMembershipId) {
     return switch (type) {
       case CUSTOMER -> {
         LocalDate retention =
@@ -207,7 +212,7 @@ public class ImportRunTransactions {
       }
       case PROPERTY ->
           propertyImportService.create(
-              principal, bodyBuilder.property(principal, normalized.values()));
+              principal, bodyBuilder.property(normalized.values(), managingMembershipId));
       case CONTRACT -> throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     };
   }

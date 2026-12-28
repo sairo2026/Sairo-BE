@@ -79,6 +79,16 @@ public class ImportRunService {
       boolean retryOnly,
       Long mappingVersionId,
       Instant queuedGeneration) {
+    run(batchId, principal, retryOnly, mappingVersionId, queuedGeneration, null);
+  }
+
+  public void run(
+      long batchId,
+      StaffPrincipal principal,
+      boolean retryOnly,
+      Long mappingVersionId,
+      Instant queuedGeneration,
+      Long managingMembershipId) {
     Instant generation = queuedGeneration;
     try {
       ImportBatch batch = batchRepository.findById(batchId).orElseThrow();
@@ -125,6 +135,7 @@ public class ImportRunService {
             normalizedRows.get(index),
             session,
             recorded.contains(row.rowNumber()),
+            managingMembershipId,
             generation);
       }
       transactions.finish(batchId, generation);
@@ -148,6 +159,7 @@ public class ImportRunService {
       NormalizedRow normalized,
       ImportDuplicateClassifier.Session session,
       boolean resultRecorded,
+      Long managingMembershipId,
       Instant generation) {
     if (normalized.hasError()) {
       transactions.recordFailure(
@@ -174,6 +186,7 @@ public class ImportRunService {
               normalized,
               row.rowNumber(),
               resultRecorded,
+              managingMembershipId,
               generation);
       if (disposition == ImportRunTransactions.RowDisposition.CREATED) {
         session.markCreated(normalized);

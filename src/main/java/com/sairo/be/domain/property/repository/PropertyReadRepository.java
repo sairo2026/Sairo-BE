@@ -119,7 +119,7 @@ public class PropertyReadRepository {
   }
 
   public record ManualSearch(
-      List<String> regionPatterns, MoveInType moveInType, LocalDate moveInBy) {}
+      List<String> regionPatterns, MoveInType moveInType, LocalDate moveInBy, boolean visit) {}
 
   public record ListRow(
       long propertyId,
@@ -650,7 +650,13 @@ public class PropertyReadRepository {
     if (filter.manualSearch() != null) {
       appendManualSearch(where, filter.manualSearch(), params);
     }
-    if (filter.manualSearch() != null || filter.dealType() != null) {
+    if (filter.manualSearch() != null && filter.manualSearch().visit()) {
+      where
+          .append(" AND p.registration_stage = 'ACTIVE' AND NOT ")
+          .append(PropertyOfferRepository.CLOSED_LISTING);
+    }
+    if ((filter.manualSearch() != null && !filter.manualSearch().visit())
+        || filter.dealType() != null) {
       where
           .append(" AND EXISTS (SELECT 1 FROM property_offer o WHERE o.property_id = p.id")
           .append(offerConditions(filter, params))

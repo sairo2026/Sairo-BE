@@ -11,12 +11,17 @@ public interface ManagingMemberDirectory {
       String status,
       String displayName,
       boolean rosterQualified,
-      String legalIdentity) {
+      String legalIdentity,
+      boolean accountActive) {
 
     public boolean canManageProperty() {
-      return "APPROVED".equals(status) && ("OWNER".equals(role) || "AGENT".equals(role));
+      return accountActive
+          && "APPROVED".equals(status)
+          && ("OWNER".equals(role) || "AGENT".equals(role));
     }
   }
 
   Optional<ManagingMember> find(Long membershipId);
+
+  Optional<Long> approvedOwner(Long officeId);
 }
