@@ -16,4 +16,5 @@ public record OfficeDetailResponse(
     String address,
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
-    Long version) {}
+    Long version,
+    boolean internalTest) {}

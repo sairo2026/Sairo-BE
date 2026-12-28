@@ -32,8 +32,9 @@ public class OfficeSearchService {
       "SELECT o.id, o.name, o.entity_type, o.registration_authority,"
           + " o.real_estate_license_number, o.address";
   private static final String VERIFIED =
-      " FROM office o WHERE EXISTS (SELECT 1 FROM office_registration r WHERE"
-          + " r.resulting_office_id = o.id AND r.status = 'APPROVED') AND o.closed_at IS NULL";
+      " FROM office o WHERE EXISTS (SELECT 1 FROM office_registration r WHERE r.resulting_office_id"
+          + " = o.id AND r.status = 'APPROVED') AND o.closed_at IS NULL AND o.internal_test_id IS"
+          + " NULL";
   private static final String NAME_MATCH = " AND lower(o.name) LIKE lower(?) ESCAPE '\\'";
   private static final String ADDRESS_FOLDED = "regexp_replace(btrim(o.address), '\\s+', ' ', 'g')";
   private static final String REGION_MATCH =

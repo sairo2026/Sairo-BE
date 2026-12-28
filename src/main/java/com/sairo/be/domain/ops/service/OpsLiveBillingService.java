@@ -115,6 +115,7 @@ public class OpsLiveBillingService {
     requireBilling(operatorId);
     stepUp.require(session);
     requireOpenableOffice(officeId);
+    guard.requireEligibleInternalTestOpening(officeId);
     advisoryLock.lockForTransaction(LOCK_PREFIX + officeId);
     if (read(officeId).open()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);

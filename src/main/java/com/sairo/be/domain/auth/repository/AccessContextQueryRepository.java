@@ -3,6 +3,7 @@ package com.sairo.be.domain.auth.repository;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Optional;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -12,6 +13,9 @@ import org.springframework.stereotype.Repository;
 public class AccessContextQueryRepository {
 
   private final JdbcClient jdbcClient;
+
+  @Value("${sairo.internal-test-office.enabled:false}")
+  private boolean internalTestOfficeEnabled;
 
   public AccessContextQueryRepository(JdbcClient jdbcClient) {
     this.jdbcClient = jdbcClient;
@@ -91,8 +95,18 @@ public class AccessContextQueryRepository {
   public Optional<SubscriptionRow> findSubscription(Long officeId) {
     return jdbcClient
         .sql(
-            "SELECT status, past_due_since, ended_at FROM subscription WHERE office_id = :officeId")
+            """
+            SELECT CASE WHEN o.internal_test_id IS NOT NULL THEN
+                        CASE WHEN NOT :internalEnabled OR o.closed_at IS NOT NULL THEN 'SUSPENDED'
+                             WHEN s.status IS NULL OR s.status = 'PRE_PAYMENT' THEN 'TRIAL'
+                             ELSE s.status END
+                        ELSE s.status END AS status,
+                   s.past_due_since, s.ended_at
+              FROM office o LEFT JOIN subscription s ON s.office_id = o.id
+             WHERE o.id = :officeId AND (s.id IS NOT NULL OR o.internal_test_id IS NOT NULL)
+            """)
         .param("officeId", officeId)
+        .param("internalEnabled", internalTestOfficeEnabled)
         .query(
             (rs, i) ->
                 new SubscriptionRow(

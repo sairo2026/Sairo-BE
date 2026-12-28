@@ -179,6 +179,13 @@ public class MembershipApplicationService {
     if (!MembershipRules.isGenericStaff(request.role())) {
       MembershipRules.requestedRole(request.role(), request.qualificationNumber());
     }
+    if (internalTestOffice(row.officeId())
+        && (!MembershipRules.isGenericStaff(request.role())
+            || MembershipRules.hasQualificationNumber(request.qualificationNumber())
+            || request.employmentReportConfirmed() != null
+            || request.trainingConfirmed() != null)) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
     MembershipRules.requireQualification(
         request.role(),
         acceptedRole,
@@ -278,13 +285,22 @@ public class MembershipApplicationService {
             .sql(
                 "SELECT count(*) FROM office_registration r JOIN office o ON o.id ="
                     + " r.resulting_office_id WHERE r.resulting_office_id = :id AND r.status ="
-                    + " 'APPROVED' AND o.closed_at IS NULL")
+                    + " 'APPROVED' AND o.closed_at IS NULL AND o.internal_test_id IS NULL")
             .param("id", officeId)
             .query(Long.class)
             .single();
     if (found == 0) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
+  }
+
+  private boolean internalTestOffice(long officeId) {
+    return jdbcClient
+        .sql("SELECT internal_test_id IS NOT NULL FROM office WHERE id = :office")
+        .param("office", officeId)
+        .query(Boolean.class)
+        .optional()
+        .orElse(false);
   }
 
   private Row lockOwned(Long userId, Long membershipId) {

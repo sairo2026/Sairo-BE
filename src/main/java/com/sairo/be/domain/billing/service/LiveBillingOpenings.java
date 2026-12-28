@@ -1,5 +1,8 @@
 package com.sairo.be.domain.billing.service;
 
+import java.util.List;
+import java.util.Set;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -12,9 +15,33 @@ public class LiveBillingOpenings {
   public static final String LOCK_PREFIX = "billing:live-office-opening:";
 
   private final JdbcClient jdbcClient;
+  private final Set<Long> internalTestPaymentOfficeIds;
 
-  public LiveBillingOpenings(JdbcClient jdbcClient) {
+  public LiveBillingOpenings(
+      JdbcClient jdbcClient,
+      @Value("${sairo.billing.internal-test-payment-office-ids:}")
+          List<Long> internalTestPaymentOfficeIds) {
     this.jdbcClient = jdbcClient;
+    this.internalTestPaymentOfficeIds =
+        internalTestPaymentOfficeIds == null ? Set.of() : Set.copyOf(internalTestPaymentOfficeIds);
+  }
+
+  public boolean isNewInternalTestOffice(Long officeId) {
+    return officeId != null
+        && jdbcClient
+            .sql("SELECT internal_test_id IS NOT NULL FROM office WHERE id = :office")
+            .param("office", officeId)
+            .query(Boolean.class)
+            .optional()
+            .orElse(false);
+  }
+
+  public boolean internalTestPaymentApproved(Long officeId) {
+    return officeId != null && internalTestPaymentOfficeIds.contains(officeId);
+  }
+
+  public boolean internalTestManualPaymentOpen(Long officeId) {
+    return internalTestPaymentApproved(officeId) && isOpen(officeId);
   }
 
   public boolean isOpen(Long officeId) {

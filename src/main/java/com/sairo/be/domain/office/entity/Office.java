@@ -12,6 +12,7 @@ import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.time.Instant;
+import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -33,22 +34,25 @@ public class Office {
   @Column(name = "entity_type", nullable = false, length = 12)
   private OfficeEntityType entityType;
 
-  @Column(name = "registration_authority", nullable = false, length = 100)
+  @Column(name = "internal_test_id", updatable = false)
+  private UUID internalTestId;
+
+  @Column(name = "registration_authority", length = 100)
   private String registrationAuthority;
 
-  @Column(name = "real_estate_license_number", nullable = false, length = 30)
+  @Column(name = "real_estate_license_number", length = 30)
   private String realEstateLicenseNumber;
 
-  @Column(name = "business_registration_number", nullable = false, length = 10)
+  @Column(name = "business_registration_number", length = 10)
   private String businessRegistrationNumber;
 
-  @Column(name = "representative_name", nullable = false, length = 50)
+  @Column(name = "representative_name", length = 50)
   private String representativeName;
 
-  @Column(name = "representative_phone", nullable = false, length = 30)
+  @Column(name = "representative_phone", length = 30)
   private String representativePhone;
 
-  @Column(nullable = false, length = 300)
+  @Column(length = 300)
   private String address;
 
   @Column(name = "created_at", nullable = false, updatable = false)
@@ -79,6 +83,14 @@ public class Office {
     office.representativeName = representativeName;
     office.representativePhone = representativePhone;
     office.address = address;
+    return office;
+  }
+
+  public static Office registerInternalTest(String name) {
+    Office office = new Office();
+    office.name = name;
+    office.entityType = OfficeEntityType.INDIVIDUAL;
+    office.internalTestId = UUID.randomUUID();
     return office;
   }
 

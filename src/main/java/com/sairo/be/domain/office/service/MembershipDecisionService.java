@@ -118,6 +118,11 @@ public class MembershipDecisionService {
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
     requireDecidable(row, now);
+    if (legalIdentity != null
+        && legalIdentity != MemberLegalIdentity.UNCONFIRMED
+        && internalTestOffice(owner.officeId())) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
     LegalIdentityRules.requireApprovalRoleMatch(legalIdentity, row.role());
     LegalNotice legalNotice =
         legalNoticeService.requireFirstApprovalMatch(
@@ -201,6 +206,11 @@ public class MembershipDecisionService {
             .query(Long.class)
             .optional()
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (internalTestOffice(owner.officeId())
+        && (!MembershipRules.isGenericStaff(request.role())
+            || !designatedInternalTestStaff(owner.officeId(), targetUserId))) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
     advisoryLock.lockForTransaction("membership:user:" + targetUserId);
     Long open =
         jdbcClient
@@ -238,6 +248,28 @@ public class MembershipDecisionService {
     sendInvitationMail(request.email().strip(), owner.officeId());
     publishInvitation(id, owner.officeId(), targetUserId, role);
     return MembershipMapper.toInvitation(repository.find(id).orElseThrow());
+  }
+
+  private boolean internalTestOffice(long officeId) {
+    return jdbcClient
+        .sql("SELECT internal_test_id IS NOT NULL FROM office WHERE id = :office")
+        .param("office", officeId)
+        .query(Boolean.class)
+        .optional()
+        .orElse(false);
+  }
+
+  private boolean designatedInternalTestStaff(long officeId, long userId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (SELECT 1 FROM internal_test_office_application
+              WHERE office_id = :office AND staff_user_id = :user AND decision = 'APPROVED')
+            """)
+        .param("office", officeId)
+        .param("user", userId)
+        .query(Boolean.class)
+        .single();
   }
 
   private void requireApprovedOwner(StaffPrincipal owner) {

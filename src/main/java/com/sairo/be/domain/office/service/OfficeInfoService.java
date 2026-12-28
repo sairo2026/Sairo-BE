@@ -73,7 +73,7 @@ public class OfficeInfoService {
           "representativePhone", FieldErrorCode.NOT_ALLOWED, "representativePhone만 보낼 수 있습니다.");
     }
     String phone = OfficeInputRules.phone("representativePhone", rawPhone);
-    Office office = requireOffice(principal.officeId());
+    Office office = requireCustomerOffice(principal.officeId());
     if (office.getVersion() != expectedVersion) {
       throw BusinessException.versionConflict(office.getVersion());
     }
@@ -96,7 +96,7 @@ public class OfficeInfoService {
         principal.officeId(), ChangeRequestStatus.PENDING_REVIEW)) {
       throw new BusinessException(ErrorCode.PENDING_REGISTRATION_EXISTS);
     }
-    Office office = requireOffice(principal.officeId());
+    Office office = requireCustomerOffice(principal.officeId());
     OfficeChangeRequest saved =
         changeRequestRepository.saveAndFlush(
             OfficeChangeRequest.submit(
@@ -126,6 +126,14 @@ public class OfficeInfoService {
     return officeRepository
         .findById(officeId)
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  private Office requireCustomerOffice(Long officeId) {
+    Office office = requireOffice(officeId);
+    if (office.getInternalTestId() != null) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+    return office;
   }
 
   private Map<String, String> validateValues(OfficeChangeType type, Map<String, String> raw) {
