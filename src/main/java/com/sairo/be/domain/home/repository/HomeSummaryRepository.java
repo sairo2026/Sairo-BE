@@ -39,7 +39,7 @@ public class HomeSummaryRepository {
       String sourceType,
       Long sourceId) {}
 
-  public record DayCount(LocalDate date, long count) {}
+  public record DayCount(LocalDate date, long visitCount, long taskCount) {}
 
   public record CalendarVisitRow(
       Long itemId,
@@ -290,43 +290,45 @@ public class HomeSummaryRepository {
         .single();
   }
 
-  /** 기간 안 확정 방문(취소 제외)을 Asia/Seoul 날짜별로 센다. */
-  public List<DayCount> visitDays(Long officeId, Long manager, Instant from, Instant to) {
+  /** 취소되지 않은 방문과 미완료 업무를 각각 날짜별로 집계해 한 번에 읽는다. */
+  public List<DayCount> calendarDays(
+      Long officeId,
+      Long member,
+      Instant visitsFrom,
+      Instant visitsTo,
+      LocalDate tasksFrom,
+      LocalDate tasksTo,
+      boolean excludeContract) {
     String managerJoin =
-        manager == null
+        member == null
             ? ""
             : " JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id = si.office_id";
     return jdbcClient
         .sql(
             "SELECT (si.scheduled_start_at AT TIME ZONE 'Asia/Seoul')::date AS day, count(*) AS"
-                + " cnt FROM visit_schedule_item si"
+                + " visit_count, 0::bigint AS task_count FROM visit_schedule_item si"
                 + managerJoin
                 + " WHERE si.office_id = :office AND si.result <> 'CANCELLED'"
-                + " AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
-                + managerClause(manager)
-                + " GROUP BY day")
-        .params(scope(officeId, manager))
-        .param("from", Timestamp.from(from))
-        .param("to", Timestamp.from(to))
-        .query(
-            (rs, rowNum) -> new DayCount(rs.getObject("day", LocalDate.class), rs.getLong("cnt")))
-        .list();
-  }
-
-  /** 기간 안 미완료 업무를 예정일별로 센다. */
-  public List<DayCount> taskDays(
-      Long officeId, Long assignee, LocalDate from, LocalDate to, boolean excludeContract) {
-    return jdbcClient
-        .sql(
-            "SELECT t.due_date AS day, count(*) AS cnt FROM task t WHERE t.office_id = :office"
-                + " AND t.status = 'TODO' AND t.due_date BETWEEN :from AND :to"
-                + taskScope(assignee, excludeContract)
+                + " AND si.scheduled_start_at >= :visitsFrom AND si.scheduled_start_at < :visitsTo"
+                + managerClause(member)
+                + " GROUP BY day UNION ALL"
+                + " SELECT t.due_date AS day, 0::bigint AS visit_count, count(*) AS task_count"
+                + " FROM task t WHERE t.office_id = :office AND t.status = 'TODO'"
+                + " AND t.due_date BETWEEN :tasksFrom AND :tasksTo"
+                + taskScope(member, excludeContract)
                 + " GROUP BY t.due_date")
-        .params(taskParams(officeId, assignee))
-        .param("from", from)
-        .param("to", to)
+        .params(scope(officeId, member))
+        .params(taskParams(officeId, member))
+        .param("visitsFrom", Timestamp.from(visitsFrom))
+        .param("visitsTo", Timestamp.from(visitsTo))
+        .param("tasksFrom", tasksFrom)
+        .param("tasksTo", tasksTo)
         .query(
-            (rs, rowNum) -> new DayCount(rs.getObject("day", LocalDate.class), rs.getLong("cnt")))
+            (rs, rowNum) ->
+                new DayCount(
+                    rs.getObject("day", LocalDate.class),
+                    rs.getLong("visit_count"),
+                    rs.getLong("task_count")))
         .list();
   }
 
