@@ -115,6 +115,7 @@ public class MembershipDecisionService {
     boolean declaredAssistant = legalIdentity == MemberLegalIdentity.ASSISTANT;
     officeLock.lockExclusive(owner.officeId());
     advisoryLock.lockForTransaction("membership-quota:" + owner.officeId());
+    advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
     requireDecidable(row, now);
