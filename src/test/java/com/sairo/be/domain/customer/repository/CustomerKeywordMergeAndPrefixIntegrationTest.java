@@ -27,6 +27,32 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   @Autowired private JdbcClient jdbcClient;
 
   @Test
+  void 대형_숫자_후보에서_이름의_특수문자와_대소문자를_검사하고_두_전화번호를_검색한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long exact = insertCustomer(office, manager, "고객 A%_\\ 00981 이름");
+    long primary = insertCustomer(office, manager, "기본 번호");
+    long secondary = insertCustomer(office, manager, "보조 번호");
+    long root = insertCustomer(office, manager, "병합 대표");
+    long leaf = insertCustomer(office, manager, "a%_\\ 00981");
+    mergeRow(root, leaf, manager);
+    insertCustomer(office, manager, "고객 Axx\\ 00981 이름");
+    insertCustomer(office, manager, "고객 A%_ 00981 이름");
+    jdbcTemplate.update("UPDATE customer SET phone = '00981' WHERE id = ?", primary);
+    jdbcTemplate.update("UPDATE customer SET secondary_phone = '00-98 1' WHERE id = ?", secondary);
+
+    var large = new CustomerReadRepository(jdbcClient, 100, 20_000, -1, 0);
+    var filter = new CustomerReadRepository.ListFilter("a%_\\ 00981", null, false, null);
+    var expected = large.findKeywordPage(office, filter, 10, 0);
+    assertThat(ids(expected.rows())).containsExactlyInAnyOrder(exact, primary, secondary, root);
+    assertThat(ids(large.findKeywordSlice(office, filter, 10, 0))).isEqualTo(ids(expected.rows()));
+    var page = large.findKeywordPageBounded(office, filter, 2, 1);
+    assertThat(ids(page.rows())).isEqualTo(window(ids(expected.rows()), 1, 2));
+    assertThat(page.total()).isEqualTo(expected.total());
+  }
+
+  @Test
   void 대형_사무소의_희소_검색은_삭제된_병합_멤버를_포함하고_대표를_한번만_센다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);

@@ -82,6 +82,9 @@ public class CustomerReadRepository {
   private static final String SMALL_OFFICE = "smallOffice";
   private static final long SORT_FALLBACK_LIMIT = 100_000;
   private static final int MAX_PHONE_DIGITS = 30;
+  private static final String NORMALIZED_PHONE_CLAUSE =
+      " OR regexp_replace(coalesce(%s.phone, ''), '\\D', '', 'g') LIKE :kwDigits"
+          + " OR regexp_replace(coalesce(%s.secondary_phone, ''), '\\D', '', 'g') LIKE :kwDigits";
 
   private static final long PREFIX_BUDGET = 2_000;
   private static final long PREFIX_FIRST_STAGE = 500;
@@ -189,12 +192,24 @@ public class CustomerReadRepository {
           + " UNION SELECT l.primary_customer_id FROM member_up u JOIN"
           + " customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId) ";
     }
+    String memberKeyword;
+    if (reuseMembers && digits.length() >= 4 && filter.keyword().contains(digits)) {
+      // 연속 숫자로 이름 색인의 후보를 좁히고, LIKE 이스케이프 전의 원문 전체를 확인한다.
+      // 원문 전화가 일치하면 정규화한 전화에도 같은 연속 숫자가 반드시 남는다.
+      params.put("kwDigits", "%" + digits + "%");
+      params.put("memberLiteral", filter.keyword().toLowerCase());
+      memberKeyword =
+          "(lower(m.name) LIKE :kwDigits AND strpos(lower(m.name), :memberLiteral) > 0)"
+              + NORMALIZED_PHONE_CLAUSE.replace("%s", "m");
+    } else {
+      memberKeyword = directKeyword(filter, params, "m", indexPhoneSearch);
+    }
     // 병합 멤버를 하나씩 고객 기본키로 읽지 않고 키워드 일치 고객을 색인으로 한 번만 모은 뒤 병합 로그와 맞춘다.
     return closure
         + ", keyword_members AS MATERIALIZED (SELECT m.id"
         + (reuseMembers ? ", m.office_id, m.deleted_at, m.updated_at" : "")
         + " FROM customer m WHERE m.office_id = :officeId AND ("
-        + directKeyword(filter, params, "m", indexPhoneSearch)
+        + memberKeyword
         + ")), member_up(node) AS (SELECT l.primary_customer_id FROM keyword_members k JOIN"
         + " customer_merge_log l ON l.merged_customer_id = k.id WHERE l.office_id = :officeId"
         + " AND l.merged_office_id = :officeId"
@@ -1502,10 +1517,7 @@ public class CustomerReadRepository {
               + " OR coalesce(%s.secondary_phone, '') ~ :digitPattern";
     } else if (!digits.isEmpty()) {
       params.put("kwDigits", "%" + digits + "%");
-      phoneClause =
-          " OR regexp_replace(coalesce(%s.phone, ''), '\\D', '', 'g') LIKE :kwDigits"
-              + " OR regexp_replace(coalesce(%s.secondary_phone, ''), '\\D', '', 'g') LIKE"
-              + " :kwDigits";
+      phoneClause = NORMALIZED_PHONE_CLAUSE;
     }
     String text = textKeyword(alias);
     return digits.length() == 1
