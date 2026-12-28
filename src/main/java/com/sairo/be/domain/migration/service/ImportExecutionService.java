@@ -69,6 +69,7 @@ public class ImportExecutionService {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     advisoryLock.lockForTransaction("import-quota:" + principal.officeId());
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
+    guard.requirePermission(principal, batchId);
     guard.requireNotManagedBySupport(batchId);
     if (batch.getStatus() != ImportBatchStatus.MAPPING
         && batch.getStatus() != ImportBatchStatus.PREVIEW) {
@@ -107,6 +108,7 @@ public class ImportExecutionService {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     advisoryLock.lockForTransaction("import-quota:" + principal.officeId());
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
+    guard.requirePermission(principal, batchId);
     guard.requireNotManagedBySupport(batchId);
     if (batch.getStatus() != ImportBatchStatus.COMPLETED
         && batch.getStatus() != ImportBatchStatus.FAILED) {

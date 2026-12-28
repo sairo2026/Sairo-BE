@@ -13,6 +13,7 @@ import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse;
 import com.sairo.be.domain.migration.service.ImportCancelService;
 import com.sairo.be.domain.migration.service.ImportExecutionService;
 import com.sairo.be.domain.migration.service.ImportMappingService;
+import com.sairo.be.domain.migration.service.ImportPermissions;
 import com.sairo.be.domain.migration.service.ImportPreservationService;
 import com.sairo.be.domain.migration.service.ImportPreviewService;
 import com.sairo.be.domain.migration.service.ImportQueryService;
@@ -54,6 +55,7 @@ import tools.jackson.databind.JsonNode;
 @Tag(name = "IMPORT", description = "데이터 이전 업로드·매핑·미리보기·실행·취소")
 public class ImportBatchController {
 
+  private final ImportPermissions permissions;
   private final ImportUploadService uploadService;
   private final ImportMappingService mappingService;
   private final ImportPreservationService preservationService;
@@ -64,6 +66,7 @@ public class ImportBatchController {
   private final ImportRowResultService rowResultService;
 
   public ImportBatchController(
+      ImportPermissions permissions,
       ImportUploadService uploadService,
       ImportMappingService mappingService,
       ImportPreservationService preservationService,
@@ -72,6 +75,7 @@ public class ImportBatchController {
       ImportCancelService cancelService,
       ImportQueryService queryService,
       ImportRowResultService rowResultService) {
+    this.permissions = permissions;
     this.uploadService = uploadService;
     this.mappingService = mappingService;
     this.preservationService = preservationService;
@@ -85,16 +89,17 @@ public class ImportBatchController {
   @Operation(
       summary = "이전 파일 업로드",
       description =
-          "XLS·XLSX·CSV, 최대 20MB, 시트 50개, 시트당 1만 행·100열, 셀당 32,767자. 수식·매크로·외부 링크는 실행하지 않고 저장된 값만 읽는다. "
-              + "선택 Idempotency-Key(UUID v4)로 24시간 동안 동일 접수의 현재 상태를 확인할 수 있다.")
+          "XLS·XLSX·CSV, 최대 20MB, 시트 50개, 시트당 1만 행·100열, 셀당 32,767자. 수식·매크로·외부 링크는 실행하지 않고 저장된 값만"
+              + " 읽는다. 선택 Idempotency-Key(UUID v4)로 24시간 동안 동일 접수의 현재 상태를 확인할 수 있다.")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-  @RequiresAccess(AccessPermission.OWNER)
+  @RequiresAccess(AccessPermission.STAFF)
   public ImportBatchStatusResponse upload(
       @RequestPart(value = "file", required = false) MultipartFile file,
       @RequestParam(required = false) String targetType,
       @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, null);
     return uploadService.upload(principal, file, targetType, idempotencyKey);
   }
 
@@ -104,11 +109,12 @@ public class ImportBatchController {
           "page와 size를 모두 생략하면 최근 100건을 최신순으로 돌려준다. page 또는 size(25, 50, 100)를 보내면 최신순으로 쪽을 나눠 돌려주고"
               + " page, size, totalElements, hasNext 필드가 더해진다. 하나만 보내면 나머지는 page 0, size 25다.")
   @GetMapping
-  @RequiresAccess(AccessPermission.OWNER)
+  @RequiresAccess(AccessPermission.STAFF)
   public ImportBatchListResponse list(
       @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size,
       @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, null);
     return page == null && size == null
         ? queryService.list(principal)
         : queryService.list(principal, PageQuery.of(page, size));
@@ -116,9 +122,10 @@ public class ImportBatchController {
 
   @Operation(summary = "이전 실행 단위 상세", description = "진행 상태, 건수, 실패 사유, 취소 결과, 시트 목록을 돌려준다.")
   @GetMapping("/{batchId}")
-  @RequiresAccess(AccessPermission.OWNER)
+  @RequiresAccess(AccessPermission.STAFF)
   public ImportBatchDetailResponse detail(
       @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
     return queryService.detail(principal, batchId);
   }
 
@@ -127,20 +134,22 @@ public class ImportBatchController {
       description = "UPLOADED·MAPPING·PREVIEW에서만 가능하다. If-Match에 현재 version을 보낸다.")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PutMapping("/{batchId}/sheet")
-  @RequiresAccess(AccessPermission.OWNER)
+  @RequiresAccess(AccessPermission.STAFF)
   public ImportBatchStatusResponse selectSheet(
       @PathVariable Long batchId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @RequestBody JsonNode body,
       @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
     return uploadService.selectSheet(principal, batchId, IfMatchVersion.parse(ifMatch), body);
   }
 
   @Operation(summary = "AI 헤더 매핑 제안 조회", description = "규칙 기반 제안이며 참고용이다.")
   @GetMapping("/{batchId}/mapping-suggestion")
-  @RequiresAccess(AccessPermission.OWNER)
+  @RequiresAccess(AccessPermission.STAFF)
   public ImportMappingSuggestionResponse mappingSuggestion(
       @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
     return mappingService.suggestion(principal, batchId);
   }
 
@@ -148,21 +157,23 @@ public class ImportBatchController {
       summary = "원본 열별 처리 결과 대사",
       description = "열마다 표준 항목·추가 정보 보존·제외 중 어디로 갔는지와 값이 있는 줄 수·보존된 줄 수를 돌려준다.")
   @GetMapping("/{batchId}/preservation")
-  @RequiresAccess(AccessPermission.OWNER)
+  @RequiresAccess(AccessPermission.STAFF)
   public ImportPreservationResponse preservation(
       @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
     return preservationService.report(principal, batchId);
   }
 
   @Operation(summary = "매핑 확정", description = "확정할 때마다 새 매핑 버전이 쌓인다. If-Match에 현재 version을 보낸다.")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PutMapping("/{batchId}/mapping")
-  @RequiresAccess(AccessPermission.OWNER)
+  @RequiresAccess(AccessPermission.STAFF)
   public ImportMappingConfirmResponse confirmMapping(
       @PathVariable Long batchId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @RequestBody JsonNode body,
       @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
     return mappingService.confirm(principal, batchId, IfMatchVersion.parse(ifMatch), body);
   }
 
@@ -173,24 +184,26 @@ public class ImportBatchController {
               + " 60초 동안 다시 쓰며, 서버가 다른 미리보기를 계산하느라 차례가 오지 않으면"
               + " Retry-After와 함께 429를 준다.")
   @GetMapping("/{batchId}/preview")
-  @RequiresAccess(AccessPermission.OWNER)
+  @RequiresAccess(AccessPermission.STAFF)
   public ImportPreviewResponse preview(
       @PathVariable Long batchId,
       @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size,
       @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
     return previewService.preview(principal, batchId, page, size);
   }
 
   @Operation(summary = "이전 실행", description = "신규 생성과 기존 연결만 지원한다. 비동기로 처리되며 If-Match는 보내면 검사한다.")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/{batchId}/execute")
-  @RequiresAccess(AccessPermission.OWNER)
+  @RequiresAccess(AccessPermission.STAFF)
   public ImportExecuteResponse execute(
       @PathVariable Long batchId,
       @RequestParam(required = false) Long managingMembershipId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
     return executionService.execute(
         principal, batchId, optionalVersion(ifMatch), managingMembershipId);
   }
@@ -199,23 +212,25 @@ public class ImportBatchController {
       summary = "이전 취소",
       description = "완료 후 24시간 이내에만 가능하다. 외부연결·후속수정·법정보존 서류가 생긴 항목은 제외한다.")
   @PostMapping("/{batchId}/cancel")
-  @RequiresAccess(AccessPermission.OWNER)
+  @RequiresAccess(AccessPermission.STAFF)
   public ImportCancelResponse cancel(
       @PathVariable Long batchId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
     return cancelService.cancel(principal, batchId, optionalVersion(ifMatch));
   }
 
   @Operation(summary = "실패한 줄만 다시 처리", description = "같은 실행 묶음 안에서 처리하며 월 실행 횟수를 쓰지 않는다.")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping("/{batchId}/retry-failed")
-  @RequiresAccess(AccessPermission.OWNER)
+  @RequiresAccess(AccessPermission.STAFF)
   public ImportExecuteResponse retryFailed(
       @PathVariable Long batchId,
       @RequestParam(required = false) Long managingMembershipId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
     return executionService.retryFailed(
         principal, batchId, optionalVersion(ifMatch), managingMembershipId);
   }
@@ -226,13 +241,14 @@ public class ImportBatchController {
           "성공, 실패, 제외한 줄을 줄 번호 순으로 돌려준다. outcome으로 SUCCEEDED, FAILED, SKIPPED를 고른다."
               + " 실패한 줄에는 원인과 고치는 방법, 앱에서 고칠 수 있는 항목이 들어 있다.")
   @GetMapping("/{batchId}/rows")
-  @RequiresAccess(AccessPermission.OWNER)
+  @RequiresAccess(AccessPermission.STAFF)
   public ImportRowResultsResponse rows(
       @PathVariable Long batchId,
       @RequestParam(required = false) String outcome,
       @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size,
       @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
     return rowResultService.list(principal, batchId, outcome, page, size);
   }
 
@@ -241,12 +257,13 @@ public class ImportBatchController {
       description = "완료되거나 실패로 끝난 묶음의 실패한 줄에 고친 값을 저장한다. 저장만 하며 이어서 실패한 줄만 다시 처리를 호출해야 반영된다.")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PutMapping("/{batchId}/rows/{rowNumber}/correction")
-  @RequiresAccess(AccessPermission.OWNER)
+  @RequiresAccess(AccessPermission.STAFF)
   public ImportRowResultsResponse.Row correctRow(
       @PathVariable Long batchId,
       @PathVariable int rowNumber,
       @RequestBody JsonNode body,
       @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
     return rowResultService.correct(principal, batchId, rowNumber, body);
   }
 
@@ -256,11 +273,12 @@ public class ImportBatchController {
           "기본은 행 번호·실패 원인·고치는 방법이 있는 확인용 CSV."
               + " retry=true는 보조 열 없이 원본 열만 담은 재업로드용 CSV다. 민감 정보는 동일하게 가린다.")
   @GetMapping("/{batchId}/failed-rows.csv")
-  @RequiresAccess(AccessPermission.OWNER)
+  @RequiresAccess(AccessPermission.STAFF)
   public ResponseEntity<byte[]> failedRowsCsv(
       @PathVariable Long batchId,
       @RequestParam(defaultValue = "false") boolean retry,
       @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
     return ResponseEntity.ok()
         .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
         .header(

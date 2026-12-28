@@ -194,7 +194,8 @@ public class ImportRunService {
     } catch (ImportRunTransactions.StaleExecutionException e) {
       throw e;
     } catch (BusinessException e) {
-      if (e.getErrorCode() == ErrorCode.SUBPROCESSING_CONSENT_REQUIRED) {
+      if (e.getErrorCode() == ErrorCode.SUBPROCESSING_CONSENT_REQUIRED
+          || e.getErrorCode() == ErrorCode.FORBIDDEN) {
         throw e;
       }
       transactions.recordFailure(

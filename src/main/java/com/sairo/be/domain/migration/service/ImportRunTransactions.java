@@ -37,6 +37,7 @@ public class ImportRunTransactions {
     LINKED
   }
 
+  private final ImportPermissions permissions;
   private final ImportBatchRepository batchRepository;
   private final ImportRecordLinkRepository linkRepository;
   private final ImportRowResultRepository rowResultRepository;
@@ -47,6 +48,7 @@ public class ImportRunTransactions {
   private final OfficeConsentRestriction consentRestriction;
 
   public ImportRunTransactions(
+      ImportPermissions permissions,
       ImportBatchRepository batchRepository,
       ImportRecordLinkRepository linkRepository,
       ImportRowResultRepository rowResultRepository,
@@ -55,6 +57,7 @@ public class ImportRunTransactions {
       ImportRecordBodyBuilder bodyBuilder,
       Clock clock,
       OfficeConsentRestriction consentRestriction) {
+    this.permissions = permissions;
     this.batchRepository = batchRepository;
     this.linkRepository = linkRepository;
     this.rowResultRepository = rowResultRepository;
@@ -76,6 +79,7 @@ public class ImportRunTransactions {
       Long managingMembershipId,
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
+    permissions.require(principal, batch.getId());
     consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
     ImportTargetType type = batch.getTargetType();
     String sourceId = normalized.sourceId();

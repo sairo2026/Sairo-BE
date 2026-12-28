@@ -5,6 +5,7 @@ import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.StaffPrincipal;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -12,13 +13,21 @@ import org.springframework.stereotype.Component;
 @Component
 public class ImportGuard {
 
+  private final ImportPermissions permissions;
   private final ImportBatchRepository batchRepository;
   private final ImportSupportLinkRepository supportLinkRepository;
 
   public ImportGuard(
-      ImportBatchRepository batchRepository, ImportSupportLinkRepository supportLinkRepository) {
+      ImportPermissions permissions,
+      ImportBatchRepository batchRepository,
+      ImportSupportLinkRepository supportLinkRepository) {
+    this.permissions = permissions;
     this.batchRepository = batchRepository;
     this.supportLinkRepository = supportLinkRepository;
+  }
+
+  public void requirePermission(StaffPrincipal principal, Long batchId) {
+    permissions.require(principal, batchId);
   }
 
   public ImportBatch find(Long officeId, Long batchId) {

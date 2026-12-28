@@ -13,6 +13,7 @@ import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository.ActiveRequest;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.PageQuery;
 import java.util.EnumMap;
 import java.util.List;
@@ -60,7 +61,11 @@ public class ImportQueryService {
     if (pageQuery == null) {
       return recent(principal, PageRequest.of(0, LIST_LIMIT), null, 0);
     }
-    long total = batchRepository.countByOfficeId(principal.officeId());
+    long total =
+        principal.role() == StaffRole.OWNER
+            ? batchRepository.countByOfficeId(principal.officeId())
+            : batchRepository.countByOfficeIdAndUploadedByMembershipId(
+                principal.officeId(), principal.membershipId());
     long offset = (long) pageQuery.page() * pageQuery.size();
     if (offset >= total) {
       return new ImportBatchListResponse(
@@ -76,7 +81,11 @@ public class ImportQueryService {
 
   private ImportBatchListResponse recent(
       StaffPrincipal principal, PageRequest request, PageQuery pageQuery, long total) {
-    List<ImportBatch> batches = batchRepository.findRecent(principal.officeId(), request);
+    List<ImportBatch> batches =
+        principal.role() == StaffRole.OWNER
+            ? batchRepository.findRecent(principal.officeId(), request)
+            : batchRepository.findByOfficeIdAndUploadedByMembershipIdOrderByIdDesc(
+                principal.officeId(), principal.membershipId(), request);
     Map<Long, ActiveRequest> support =
         supportLinkRepository.findActiveByBatchIds(
             batches.stream().map(ImportBatch::getId).toList());

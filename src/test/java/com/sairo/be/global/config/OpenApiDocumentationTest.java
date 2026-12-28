@@ -761,6 +761,9 @@ class OpenApiDocumentationTest {
           Map.entry(
               "GET /api/archive-grants/{grantId}/documents/exports/{exportId}", Set.of("200")),
           Map.entry("POST /api/import-batches", Set.of("200")),
+          Map.entry("GET /api/import-permissions/me", Set.of("200")),
+          Map.entry("GET /api/import-permissions/{membershipId}", Set.of("200")),
+          Map.entry("PUT /api/import-permissions/{membershipId}", Set.of("200")),
           Map.entry("GET /api/import-batches", Set.of("200")),
           Map.entry("GET /api/import-batches/{batchId}", Set.of("200")),
           Map.entry("PUT /api/import-batches/{batchId}/sheet", Set.of("200")),
