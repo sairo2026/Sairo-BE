@@ -1285,8 +1285,15 @@ expect_tail_refusal() {
         echo "V$version reversal unexpectedly accepted protected data" >&2
         exit 1
     fi
-    [[ "$result" == *"$expected"* ]]
+    if [[ "$result" != *"$expected"* ]]; then
+        echo "V$version reversal failed before the protected data guard" >&2
+        if [[ "$result" =~ (constraint|relation|column)[[:space:]]+\"([a-z_0-9]+)\" ]]; then
+            echo "V$version fixture object: ${BASH_REMATCH[2]}" >&2
+        fi
+        exit 1
+    fi
     expect_sql t migrator < "$workdir/verify-v$version.sql"
+    echo "ROLLBACK_GUARD_PASS V$version protected data preserved"
 }
 if [[ "$v132_installed" == 1 ]]; then
     v132_sql="$workdir/../../src/main/resources/db/migration/V132__staff_import_permissions.sql"
@@ -1298,8 +1305,8 @@ WITH synthetic_user AS (
     SELECT id, office_id FROM public.office_membership
     WHERE role = 'OWNER' AND status = 'APPROVED' ORDER BY id LIMIT 1
 ), staff AS (
-    INSERT INTO public.office_membership (user_id, office_id, role, status, approved_at)
-    SELECT synthetic_user.id, actor.office_id, 'AGENT', 'APPROVED', now()
+    INSERT INTO public.office_membership (user_id, office_id, role, status)
+    SELECT synthetic_user.id, actor.office_id, 'AGENT', 'PENDING'
     FROM synthetic_user CROSS JOIN actor RETURNING id, office_id, version
 )
 INSERT INTO public.import_permission_event
