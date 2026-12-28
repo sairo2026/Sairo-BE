@@ -74,7 +74,12 @@ public class ImportPropertyActivationService {
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public Page list(StaffPrincipal principal, long batchId, PageQuery page) {
     long office = principal.officeId();
-    requireFinished(guard.find(office, batchId));
+    ImportBatch batch = guard.find(office, batchId);
+    if (batch.getTargetType() == ImportTargetType.PROPERTY && batch.getStatus().isEditable()) {
+      return new Page(
+          properties.approvedOwner(office), 0, 0, page.page(), page.size(), 0, false, List.of());
+    }
+    requireFinished(batch);
     var counts = repository.counts(office, batchId);
     long total = counts.active() + counts.drafts();
     return new Page(

@@ -18,6 +18,29 @@ import tools.jackson.databind.JsonNode;
 @IntegrationTest
 class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase {
   @Test
+  void 실행_전_대표_기본값만_조회하고_활성화는_거절한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batch = uploadProperties(cookie, "P-1,미실행,시험로 1,,,,,");
+    String url = activationUrl(batch);
+    for (String stage : new String[] {"UPLOADED", "MAPPING", "PREVIEW"}) {
+      forceStatus(batch, stage);
+      mockMvc
+          .perform(authedGet(url, cookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.defaultManagingMembershipId").value(owner.membership().getId()))
+          .andExpect(jsonPath("$.activeCount").value(0))
+          .andExpect(jsonPath("$.draftCount").value(0))
+          .andExpect(jsonPath("$.totalElements").value(0))
+          .andExpect(jsonPath("$.hasNext").value(false))
+          .andExpect(jsonPath("$.items.length()").value(0));
+      String body = "{\"confirm\":true,\"items\":[{\"propertyId\":1,\"version\":1}]}";
+      assertError(mockMvc.perform(jsonPostAs(url, body, cookie)), ErrorCode.INVALID_TRANSITION);
+    }
+    assertThat(count("property")).isZero();
+  }
+
+  @Test
   void 대표를_담당자로_주소가_있는_30건을_자동_활성화하고_가격과_면적이_없어도_후보로_조회한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
@@ -44,11 +67,11 @@ class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase 
     assertThat(
             jdbcTemplate.queryForList(
                 """
-        SELECT name FROM property WHERE office_id = ? AND managing_membership_id = ?
-          AND registration_stage = 'ACTIVE' AND exclusive_area_sqm IS NULL AND common_area_sqm IS NULL
-          AND supply_area_sqm IS NULL AND land_area_sqm IS NULL AND gross_floor_area_sqm IS NULL
-          AND NOT EXISTS (SELECT 1 FROM property_offer o WHERE o.property_id = property.id)
-        """,
+                SELECT name FROM property WHERE office_id = ? AND managing_membership_id = ?
+                  AND registration_stage = 'ACTIVE' AND exclusive_area_sqm IS NULL AND common_area_sqm IS NULL
+                  AND supply_area_sqm IS NULL AND land_area_sqm IS NULL AND gross_floor_area_sqm IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM property_offer o WHERE o.property_id = property.id)
+                """,
                 String.class,
                 owner.office().getId(),
                 owner.membership().getId()))
