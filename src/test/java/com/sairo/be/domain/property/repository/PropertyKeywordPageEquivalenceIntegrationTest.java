@@ -103,6 +103,10 @@ class PropertyKeywordPageEquivalenceIntegrationTest extends PropertyIntegrationT
         new PropertyReadRepository.ListFilter(
             "대상로", null, null, null, null, null, null, null, null, null, false, null, null);
     assertThat(repository.countList(office, byAddress)).isEqualTo(1);
+    for (var filter : List.of(noMatch, linkedOnly, byAddress)) {
+      assertThat(repository.findKeywordSlice(office, filter, 26, 0))
+          .isEqualTo(repository.findKeywordPage(office, filter, 26, 0).rows());
+    }
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM property_exact_search_row WHERE id IN (?, ?)",
