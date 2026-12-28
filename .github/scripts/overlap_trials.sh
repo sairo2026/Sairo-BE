@@ -417,6 +417,14 @@ SQL
     export PERF_JVM_ARGS="-XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true -Xlog:gc:file=$result/gc.log:time,uptime"
     psql -X -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements' > /dev/null
   fi
+  # Disposable diagnostics only. Refuse comparisons between different application sources.
+  git -C "$HEAD_DIR" diff --quiet "$BASE_SHA" "$HEAD_SHA" -- src build.gradle || exit 1
+  [[ "$DIAGNOSTICS" != "true" && "$cpu_cap" == "200" && "$TRIAL_ORDER" == "t,s,s,t" ]] || exit 1
+  export PERF_JVM_ARGS="-Xlog:gc:file=$result/gc.log:time,uptime"
+  if [[ "$variant" == "t" ]]; then
+    export PERF_JVM_ARGS="$PERF_JVM_ARGS -XX:TieredStopAtLevel=1"
+  fi
+  printf '%s\n' "$PERF_JVM_ARGS" > "$result/compiler-options.txt"
   if [[ -n "$tweak" ]]; then
     for index_name in ix_customer_name_trgm ix_customer_phone_trgm ix_customer_phone_digits_trgm \
       ix_customer_secondary_phone_digits_trgm ix_customer_phone_digit_pairs \
