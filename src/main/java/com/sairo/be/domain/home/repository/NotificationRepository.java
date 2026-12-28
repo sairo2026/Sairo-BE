@@ -55,9 +55,13 @@ public class NotificationRepository {
         .single();
   }
 
+  static String countSql(boolean unreadOnly) {
+    return "SELECT count(*) FROM notification n" + SCOPE + unread(unreadOnly);
+  }
+
   public long count(Long userId, Long officeId, boolean unreadOnly) {
     return jdbcClient
-        .sql("SELECT count(*) FROM notification n" + SCOPE + unread(unreadOnly))
+        .sql(countSql(unreadOnly))
         .param("user", userId)
         .param("office", officeId)
         .query(Long.class)

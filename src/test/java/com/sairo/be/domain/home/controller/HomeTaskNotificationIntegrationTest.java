@@ -782,9 +782,16 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(jsonPath("$.calendarDays[?(@.date == '" + today() + "')].visitCount").value(1))
         .andExpect(jsonPath("$.calendarDays[?(@.date == '" + today() + "')].taskCount").value(1));
 
-    Cookie deputy = cookieOf(staffIn(s.base().owner().office(), OfficeMembershipRole.DEPUTY));
+    var deputyStaff = staffIn(s.base().owner().office(), OfficeMembershipRole.DEPUTY);
+    Cookie deputy = cookieOf(deputyStaff);
+    long deputyId = deputyStaff.user().getId();
+    insertNotification(s.base().owner().office().getId(), deputyId, "NOTICE", "NONE", null);
+    insertNotification(null, deputyId, "SECURITY_ALERT", "NONE", null);
+    insertNotification(
+        newStaff(OfficeMembershipRole.OWNER).office().getId(), deputyId, "NOTICE", "NONE", null);
     mockMvc
         .perform(authedGet("/api/home", deputy))
+        .andExpect(jsonPath("$.unreadNotificationCount").value(2))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.todayScheduledVisits.length()").value(0))
         .andExpect(jsonPath("$.activeCoordinationCount").value(0))

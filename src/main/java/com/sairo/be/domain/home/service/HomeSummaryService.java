@@ -10,7 +10,6 @@ import com.sairo.be.domain.home.dto.response.HomeSummaryResponse.TodayVisit;
 import com.sairo.be.domain.home.dto.response.HomeSummaryResponse.VisitRequestSummary;
 import com.sairo.be.domain.home.repository.HomeSummaryRepository;
 import com.sairo.be.domain.home.repository.HomeSummaryRepository.DayCount;
-import com.sairo.be.domain.home.repository.NotificationRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -55,15 +54,10 @@ public class HomeSummaryService {
   static final int LEASE_WINDOW_DAYS = 90;
 
   private final HomeSummaryRepository repository;
-  private final NotificationRepository notificationRepository;
   private final Clock clock;
 
-  public HomeSummaryService(
-      HomeSummaryRepository repository,
-      NotificationRepository notificationRepository,
-      Clock clock) {
+  public HomeSummaryService(HomeSummaryRepository repository, Clock clock) {
     this.repository = repository;
-    this.notificationRepository = notificationRepository;
     this.clock = clock;
   }
 
@@ -138,12 +132,14 @@ public class HomeSummaryService {
             .map(status -> new StatusCount(status, counts.getOrDefault(status, 0L)))
             .toList();
 
-    long leaseExpiring =
-        deputy
-            ? 0
-            : repository.leaseExpiringWithin(officeId, today, today.plusDays(LEASE_WINDOW_DAYS));
-
-    HomeSummaryRepository.RequestCounts requests = repository.requestCounts(officeId, scope);
+    HomeSummaryRepository.SummaryCounts requests =
+        repository.summaryCounts(
+            officeId,
+            scope,
+            principal.userId(),
+            principal.membershipId(),
+            today,
+            today.plusDays(LEASE_WINDOW_DAYS));
 
     long visitCount =
         todayVisitLimit == null || visits.size() < todayVisitLimit
@@ -160,12 +156,12 @@ public class HomeSummaryService {
         followups,
         activeCoordinationCount,
         openTasks,
-        notificationRepository.count(principal.userId(), officeId, true),
-        repository.unreadVisitRequestNotices(principal.membershipId()),
+        requests.unreadNotifications(),
+        requests.unreadVisitNotices(),
         new VisitRequestSummary(
             requests.pending(), requests.revalidationFailed(), requests.timeClosed()),
         statusCounts,
-        leaseExpiring,
+        requests.leaseExpiring(),
         calendar(officeId, scope, deputy, YearMonth.from(today)));
   }
 

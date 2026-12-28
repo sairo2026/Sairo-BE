@@ -8,7 +8,6 @@ import static org.mockito.Mockito.when;
 
 import com.sairo.be.domain.home.repository.HomeSummaryRepository;
 import com.sairo.be.domain.home.repository.HomeSummaryRepository.CalendarVisitRow;
-import com.sairo.be.domain.home.repository.NotificationRepository;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.TimeRules;
@@ -22,8 +21,7 @@ class HomeSummaryServiceTest {
   @Test
   void partialCalendarPagePreservesExactTotalBeyondIntegerRange() {
     var repository = mock(HomeSummaryRepository.class);
-    var service =
-        new HomeSummaryService(repository, mock(NotificationRepository.class), Clock.systemUTC());
+    var service = new HomeSummaryService(repository, Clock.systemUTC());
     var principal = new StaffPrincipal(1L, 2L, 3L, "대표", StaffRole.OWNER);
     var date = LocalDate.of(2026, 12, 18);
     var from = TimeRules.startOfDisplayDay(date);

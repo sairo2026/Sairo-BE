@@ -172,7 +172,8 @@ public class HomeSummaryRepository {
     String managerJoin =
         manager == null
             ? ""
-            : " JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id = si.office_id";
+            : " JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id ="
+                  + " si.office_id";
     Long count =
         jdbcClient
             .sql(
@@ -276,20 +277,6 @@ public class HomeSummaryRepository {
         .list();
   }
 
-  public long leaseExpiringWithin(Long officeId, LocalDate from, LocalDate until) {
-    return jdbcClient
-        .sql(
-            "SELECT count(*) FROM contract c WHERE c.office_id = :office AND c.contract_status"
-                + " = 'SIGNED' AND c.deal_type IN ('JEONSE','MONTHLY') AND"
-                + " c.duplicate_excluded_at IS NULL AND c.lease_end_date BETWEEN :from AND"
-                + " :until")
-        .param("office", officeId)
-        .param("from", from)
-        .param("until", until)
-        .query(Long.class)
-        .single();
-  }
-
   /** 취소되지 않은 방문과 미완료 업무를 각각 날짜별로 집계해 한 번에 읽는다. */
   public List<DayCount> calendarDays(
       Long officeId,
@@ -302,7 +289,8 @@ public class HomeSummaryRepository {
     String managerJoin =
         member == null
             ? ""
-            : " JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id = si.office_id";
+            : " JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id ="
+                  + " si.office_id";
     return jdbcClient
         .sql(
             "SELECT (si.scheduled_start_at AT TIME ZONE 'Asia/Seoul')::date AS day, count(*) AS"
@@ -332,35 +320,65 @@ public class HomeSummaryRepository {
         .list();
   }
 
-  public record RequestCounts(long pending, long revalidationFailed, long timeClosed) {}
+  public record SummaryCounts(
+      long pending,
+      long revalidationFailed,
+      long timeClosed,
+      long unreadNotifications,
+      long unreadVisitNotices,
+      long leaseExpiring) {}
 
-  public RequestCounts requestCounts(Long officeId, Long manager) {
+  /** 한 번의 조회에서 같은 시점의 수치를 읽는다. 담당자 범위에서는 계약 표를 읽지 않는다. */
+  public SummaryCounts summaryCounts(
+      Long officeId,
+      Long manager,
+      Long userId,
+      Long membershipId,
+      LocalDate from,
+      LocalDate until) {
+    Map<String, Object> params = scope(officeId, manager);
+    params.put("user", userId);
+    params.put("member", membershipId);
+    String leases = "0::bigint";
+    if (manager == null) {
+      leases =
+          "(SELECT count(*) FROM contract c WHERE c.office_id = :office AND c.contract_status"
+              + " = 'SIGNED' AND c.deal_type IN ('JEONSE','MONTHLY') AND"
+              + " c.duplicate_excluded_at IS NULL AND c.lease_end_date BETWEEN :from AND :until)";
+      params.put("from", from);
+      params.put("until", until);
+    }
     return jdbcClient
         .sql(
-            "SELECT count(*) FILTER (WHERE r.status = 'PENDING') AS pending, count(*) FILTER"
-                + " (WHERE r.status = 'REVALIDATION_FAILED') AS failed, count(*) FILTER (WHERE"
-                + " r.status = 'TIME_CLOSED') AS closed FROM visit_request r CROSS JOIN LATERAL"
-                + " (SELECT 1 FROM visit_coordination vc WHERE vc.id = r.coordination_id AND"
-                + " vc.office_id = r.applicant_office_id AND vc.status NOT IN"
-                + " ('VISIT_COMPLETED','VISIT_INCOMPLETE','CANCELLED')"
-                + managerClause(manager)
-                + " LIMIT 1) open_coordination WHERE r.applicant_office_id = :office"
-                + " AND r.status IN ('PENDING','REVALIDATION_FAILED','TIME_CLOSED')")
-        .params(scope(officeId, manager))
+            """
+            SELECT count(*) FILTER (WHERE r.status = 'PENDING') AS pending,
+                   count(*) FILTER (WHERE r.status = 'REVALIDATION_FAILED') AS failed,
+                   count(*) FILTER (WHERE r.status = 'TIME_CLOSED') AS closed,
+                   (%s) AS unread_notifications,
+                   (SELECT count(*) FROM visit_request_notice
+                    WHERE recipient_membership_id = :member AND read_at IS NULL) AS unread_notices,
+                   %s AS lease_expiring
+            FROM visit_request r CROSS JOIN LATERAL (
+                SELECT 1 FROM visit_coordination vc
+                WHERE vc.id = r.coordination_id AND vc.office_id = r.applicant_office_id
+                  AND vc.status NOT IN ('VISIT_COMPLETED','VISIT_INCOMPLETE','CANCELLED')
+                  %s
+                LIMIT 1
+            ) open_coordination
+            WHERE r.applicant_office_id = :office
+              AND r.status IN ('PENDING','REVALIDATION_FAILED','TIME_CLOSED')
+            """
+                .formatted(NotificationRepository.countSql(true), leases, managerClause(manager)))
+        .params(params)
         .query(
             (rs, rowNum) ->
-                new RequestCounts(
-                    rs.getLong("pending"), rs.getLong("failed"), rs.getLong("closed")))
-        .single();
-  }
-
-  public long unreadVisitRequestNotices(Long membershipId) {
-    return jdbcClient
-        .sql(
-            "SELECT count(*) FROM visit_request_notice WHERE recipient_membership_id ="
-                + " :member AND read_at IS NULL")
-        .param("member", membershipId)
-        .query(Long.class)
+                new SummaryCounts(
+                    rs.getLong("pending"),
+                    rs.getLong("failed"),
+                    rs.getLong("closed"),
+                    rs.getLong("unread_notifications"),
+                    rs.getLong("unread_notices"),
+                    rs.getLong("lease_expiring")))
         .single();
   }
 
