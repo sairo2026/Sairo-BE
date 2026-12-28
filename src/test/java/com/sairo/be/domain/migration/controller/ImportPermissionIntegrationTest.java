@@ -62,7 +62,7 @@ class ImportPermissionIntegrationTest extends ImportIntegrationTestBase {
                 String.class,
                 owner.office().getId()))
         .containsExactlyInAnyOrderElementsOf(
-            IntStream.rangeClosed(1, 30).mapToObj(i -> "0104444" + (1000 + i)).toList());
+            IntStream.rangeClosed(1, 30).mapToObj(i -> "010-4444-" + (1000 + i)).toList());
     change(boss, id, false);
     assertThat(
             jdbcTemplate.queryForObject(

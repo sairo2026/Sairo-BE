@@ -170,7 +170,8 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "/api/customer-consultations/1", "{}");
 
   @Autowired
-  @Qualifier("requestMappingHandlerMapping") private RequestMappingHandlerMapping handlerMapping;
+  @Qualifier("requestMappingHandlerMapping")
+  private RequestMappingHandlerMapping handlerMapping;
 
   private static String taskBody(long assignee) {
     return "{\"title\":\"제한 시험\",\"assigneeMembershipId\":"
@@ -393,6 +394,9 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
 
   @Test
   void 제한된_경로만_검사한다() {
+    assertThat(
+            OfficeWriteRestrictionInterceptor.isRestrictedPath("PUT", "/api/import-permissions/3"))
+        .isTrue();
     assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("POST", "/api/tasks")).isTrue();
     assertThat(OfficeWriteRestrictionInterceptor.isRestrictedPath("PATCH", "/api/properties/3"))
         .isTrue();
