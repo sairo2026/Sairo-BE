@@ -235,6 +235,20 @@ class ImportPreviewIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 중복_번호_경고와_입력_오류가_한_행에_있어도_별도로_집계한다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = readyCustomerBatch(cookie, "C-1,홍길동,,,", "C-1,김철수,02-12,이메일아님,");
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batch + "/preview", cookie))
+        .andExpect(jsonPath("$.rows[0].warnings.length()").value(0))
+        .andExpect(jsonPath("$.rows[1].warnings.length()").value(3))
+        .andExpect(jsonPath("$.rows[1].warnings[2].code").value("DUPLICATE_SOURCE_ID_IN_FILE"))
+        .andExpect(jsonPath("$.summary.errorRowCount").value(1))
+        .andExpect(jsonPath("$.summary.warningCount").value(1))
+        .andExpect(jsonPath("$.summary.newCount").value(1));
+  }
+
+  @Test
   void 같은_이름의_기존_고객과_같은_주소의_기존_매물을_관계_후보로_보여준다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

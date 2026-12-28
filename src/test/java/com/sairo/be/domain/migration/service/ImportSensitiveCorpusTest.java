@@ -368,4 +368,27 @@ class ImportSensitiveCorpusTest {
           .isEqualTo(expected);
     }
   }
+
+  @Test
+  void 같은_제목의_다른_셀은_민감정보와_금액을_각각_다시_판정한다() {
+    var headers = new ImportSensitiveColumns.PreviewHeaders();
+    var samples = new ArrayList<>(CASES);
+    samples.addAll(
+        List.of(
+            new Case("연락처", "000-5000-0123", false),
+            new Case("고객번호", "BURST-1-32", false),
+            new Case("금액", "1000000000 (원)", false),
+            new Case("금액", "1000000000 ~ 2000000000", false)));
+    for (Case sample : samples) {
+      String column = sample.header();
+      for (String value : List.of("없음", sample.value(), "출입 비번 4567", "")) {
+        assertThat(ImportSensitiveColumns.headerHoldsCode(column, value, headers))
+            .as("열 %s", column)
+            .isEqualTo(ImportSensitiveColumns.headerHoldsCode(column, value));
+        assertThat(ImportSensitiveColumns.groupAmount(column, value, headers))
+            .as("열 %s", column)
+            .isEqualTo(ImportSensitiveColumns.groupAmount(column, value));
+      }
+    }
+  }
 }
