@@ -99,6 +99,35 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   }
 
   @Test
+  void 중형_검색의_전화_조각은_기본과_보조_번호를_이어붙이거나_순서를_바꾸지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long byName = insertCustomer(office, manager, "Case 00981");
+    long primary = insertCustomer(office, manager, "연락처");
+    long secondary = insertCustomer(office, manager, "보조 연락처");
+    long split = insertCustomer(office, manager, "나뉜 조각");
+    long reversed = insertCustomer(office, manager, "순서 변경");
+    jdbcTemplate.update("UPDATE customer SET phone = '00-98 1' WHERE id = ?", primary);
+    jdbcTemplate.update("UPDATE customer SET secondary_phone = '00-981' WHERE id = ?", secondary);
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = '009', secondary_phone = '81' WHERE id = ?", split);
+    jdbcTemplate.update("UPDATE customer SET phone = '81-900' WHERE id = ?", reversed);
+
+    var scoped = new CustomerReadRepository(jdbcClient, 100, 20_000, 20_000, 0);
+    var filter = new CustomerReadRepository.ListFilter("case 00981", null, false, null);
+    List<Long> expected = oracle(office, filter.keyword(), false, true);
+    assertThat(expected).containsExactlyInAnyOrder(byName, primary, secondary);
+    assertThat(ids(scoped.findKeywordSlice(office, filter, 10, 0))).isEqualTo(expected);
+    var page = scoped.findKeywordPageBounded(office, filter, 1, 1);
+    assertThat(ids(page.rows())).isEqualTo(window(expected, 1, 1));
+    assertThat(page.total()).isEqualTo(expected.size());
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", primary);
+    jdbcTemplate.update("UPDATE customer SET secondary_phone = NULL WHERE id = ?", secondary);
+    assertThat(ids(scoped.findKeywordSlice(office, filter, 10, 0))).containsExactly(byName);
+  }
+
+  @Test
   void 전화번호_검색은_구분자가_있는_보조_번호와_병합_고객에도_같은_결과를_낸다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);

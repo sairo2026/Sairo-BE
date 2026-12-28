@@ -651,18 +651,18 @@ public class CustomerReadRepository {
     String columns = KeywordPageProbe.sortColumns("c", filter.sort());
     // 대형 사무소에서 숫자 세 자리 검색은 조각 상한을 넘기기 쉽다. 네 자리 이상인 기본
     // 조회에서만 병합 후보를 직접 일치에도 재사용한다. 삭제 여부는 대표를 고를 때만 거른다.
-    boolean reuseMembers =
+    boolean defaultProbe =
         !exactTotal
             && seek == null
             && filter.role() == null
             && filter.sort() == null
-            && !filter.archived()
-            && filter.keyword().replaceAll("\\D", "").length() >= 4
-            && !smallOffice(params);
+            && !filter.archived();
+    String probeDigits = defaultProbe ? filter.keyword().replaceAll("\\D", "") : "";
+    boolean reuseMembers = probeDigits.length() >= 4 && !smallOffice(params);
     String branches =
         exactTotal
             ? keywordBranches(filter, params, columns)
-            : probeBranches(filter, params, columns, "probe", reuseMembers);
+            : probeBranches(filter, params, columns, "probe", reuseMembers, probeDigits);
     // 일치 행이 상한 이하면 한 번의 조회로 총건수와 쪽을 얻고, 넘으면 총건수와 정렬 색인 조회로 나눈다.
     // 정확한 총건수가 필요하면 일치 행을 한 번만 모아 세고, 상한을 넘을 때의 정렬 색인 조회도 같은 문장에서 한다.
     boolean indexedOrder = filter.sort() == null || !filter.sort().column().equals("c.created_at");
@@ -992,7 +992,7 @@ public class CustomerReadRepository {
     String hits =
         filter.keyword() == null
             ? "SELECT c.id FROM customer c" + listWhere(officeId, filter, params)
-            : probeBranches(filter, params, "c.id", "countProbe", false);
+            : probeBranches(filter, params, "c.id", "countProbe", false, "");
     java.util.function.Supplier<Long> readCount =
         () ->
             jdbcClient
@@ -1307,11 +1307,16 @@ public class CustomerReadRepository {
       Map<String, Object> params,
       String columns,
       String limitParam,
-      boolean reuseMembers) {
-    String direct =
-        reuseMembers
-            ? "SELECT " + columns + " FROM keyword_members c" + baseWhere(filter)
-            : directBranch(filter, params, columns);
+      boolean reuseMembers,
+      String probeDigits) {
+    String direct;
+    if (reuseMembers) {
+      direct = "SELECT " + columns + " FROM keyword_members c" + baseWhere(filter);
+    } else if (probeDigits.length() >= 4 && filter.keyword().contains(probeDigits)) {
+      direct = smallOfficeDigitProbe(filter, params, columns, probeDigits);
+    } else {
+      direct = directBranch(filter, params, columns);
+    }
     return "("
         + direct
         + " LIMIT :"
@@ -1319,6 +1324,28 @@ public class CustomerReadRepository {
         + ") UNION ALL ("
         + mergedBranch(filter, params, columns)
         + ")";
+  }
+
+  // 숫자가 붙어 있으면 전화 원문 일치도 첫·끝 두 자리 조각을 모두 포함한다.
+  // 조각은 서로 다른 번호에 있을 수도 있어, 후보만 좁히고 원본에서 다시 판정한다.
+  private String smallOfficeDigitProbe(
+      ListFilter filter, Map<String, Object> params, String columns, String digits) {
+    params.put("firstPair", Integer.parseInt(digits.substring(0, 2)));
+    params.put("lastPair", Integer.parseInt(digits.substring(digits.length() - 2)));
+    return """
+        SELECT %s FROM (
+          SELECT r.id FROM customer_exact_search_row r
+          WHERE r.office_id = :officeId AND NOT r.archived
+            AND (r.name_folded LIKE :kw ESCAPE '\\' OR r.phone_pair_keys IS NULL
+                 OR (CAST(:firstPair AS smallint) = ANY(r.phone_pair_keys)
+                     AND CAST(:lastPair AS smallint) = ANY(r.phone_pair_keys)))
+          OFFSET 0
+        ) candidates CROSS JOIN LATERAL (
+          SELECT m.* FROM customer m WHERE m.id = candidates.id AND m.office_id = :officeId OFFSET 0
+        ) c
+        %s AND (%s)
+        """
+        .formatted(columns, baseWhere(filter), directKeyword(filter, params, "c", false));
   }
 
   private String directBranch(ListFilter filter, Map<String, Object> params, String columns) {
