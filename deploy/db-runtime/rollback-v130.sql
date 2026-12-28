@@ -18,6 +18,7 @@ BEGIN
     END IF;
 END $$;
 
+ALTER FUNCTION public.billing_internal_test_office(bigint) SECURITY INVOKER RESET search_path;
 DROP TRIGGER sairo_guard_isolated_test_office_classification ON public.billing_internal_test_office_event;
 DROP FUNCTION public.sairo_guard_isolated_test_billing_event();
 DROP TRIGGER sairo_guard_internal_test_office_membership ON public.office_membership;

@@ -602,6 +602,17 @@ if [[ "$v130_installed" == 1 ]]; then
     expect_sql f migrator < "$workdir/verify-v130.sql"
     migrator < "$workdir/apply-v130.sql"
     expect_sql t migrator < "$workdir/verify-v130.sql"
+    expect_sql f sql sairo_member_runtime isolated-member -c "SELECT public.billing_internal_test_office(-1)"
+    expect_sql f sql sairo_operator_runtime isolated-operator -c "SELECT public.billing_internal_test_office(-1)"
+    if sql sairo_member_runtime isolated-member -c \
+        "SELECT 1 FROM public.billing_internal_test_office_event LIMIT 0" >/dev/null 2>&1; then
+        echo "V130 exposed the internal test history to the member runtime" >&2
+        exit 1
+    fi
+    migrator < "$workdir/apply-v89.sql"
+    expect_sql f migrator -c "SELECT bool_or(has_table_privilege('sairo_member_runtime', t, 'DELETE'))
+        FROM unnest(ARRAY['public.application_mail_feedback',
+                          'public.application_mail_suppression']) t"
     echo "SQL_PASS V130 internal office admission grants"
 fi
 

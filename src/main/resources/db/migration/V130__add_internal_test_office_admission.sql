@@ -95,6 +95,9 @@ COMMENT ON COLUMN public.office.internal_test_id IS
 COMMENT ON TABLE public.internal_test_office_application IS
     'One-use, account-bound internal test admission and separately reviewed result. No customer identity or evidence.';
 
+ALTER FUNCTION public.billing_internal_test_office(bigint)
+    SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp;
+
 CREATE FUNCTION public.sairo_guard_isolated_test_billing_event() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
 BEGIN
