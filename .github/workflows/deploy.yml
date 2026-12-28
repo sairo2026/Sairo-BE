@@ -67,7 +67,7 @@ jobs:
           if [[ -f deploy/db-runtime/staged-rollout ]]; then
             sha="$(tr -d '[:space:]' < deploy/db-runtime/compat-runtime-sha)"
             # Review a new pin together with any new runtime baseline before publishing it.
-            [[ "$sha" == "53e18d695d07c3e721554b1d8e7b881578fb2237" ]]
+            [[ "$sha" == "7d751c389759e33f46bb82c09ba7fd3723ca7129" ]]
             echo "sha=$sha" >> "$GITHUB_OUTPUT"
           fi
 
@@ -79,7 +79,7 @@ jobs:
           path: runtime-app
           persist-credentials: false
 
-      - name: Verify rollback sources before assuming the deployment role
+      - name: Verify and build the rollback image before assuming the deployment role
         if: steps.rollback.outputs.sha != ''
         env:
           ROLLBACK_SHA: ${{ steps.rollback.outputs.sha }}
@@ -87,6 +87,13 @@ jobs:
           set -euo pipefail
           [[ "$(git -C runtime-app rev-parse HEAD)" == "$ROLLBACK_SHA" ]]
           bash deploy/scripts/verify-runtime-sources.sh
+          cd runtime-app
+          bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
+          mkdir -p build/image-context/app/build/libs
+          cp build/libs/*.jar build/image-context/app/build/libs/
+          docker build --pull --build-context build=./build/image-context \
+            --label "org.opencontainers.image.revision=$ROLLBACK_SHA" \
+            -t "sairo-be:$ROLLBACK_SHA" .
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
@@ -101,15 +108,31 @@ jobs:
         id: ecr-login
         uses: aws-actions/amazon-ecr-login@d539f0932e70871a027e9d5a9d8fc38589180a64 # v2.1.6
 
-      - name: Verify the immutable rollback image before publishing the candidate
+      - name: Publish and verify the immutable rollback image before the candidate
         if: steps.rollback.outputs.sha != ''
         env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
           ROLLBACK_SHA: ${{ steps.rollback.outputs.sha }}
         run: |
           set -euo pipefail
-          aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" --output json \
-            --image-ids "imageTag=$ROLLBACK_SHA" |
-            python3 deploy/scripts/verify_rollback.py "$ROLLBACK_SHA" >> "$GITHUB_STEP_SUMMARY"
+          image="$ECR_REGISTRY/$ECR_REPOSITORY:$ROLLBACK_SHA"
+          lookup() {
+            aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" --output json \
+              --image-ids "imageTag=$ROLLBACK_SHA"
+          }
+          result="$(lookup)"
+          if jq -e '.images | length == 0' <<< "$result" >/dev/null; then
+            jq -e '.failures[0].failureCode == "ImageNotFound"' <<< "$result" >/dev/null
+            docker tag "sairo-be:$ROLLBACK_SHA" "$image"
+            docker push "$image"
+            result="$(lookup)"
+          else
+            docker pull "$image"
+            [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$ROLLBACK_SHA" ]]
+            [[ "$(docker image inspect -f '{{index .Config.Labels "agency.sairo.runtime-schema-through"}}' "$image")" == "132" ]]
+          fi
+          config="$(docker image inspect -f '{{.Id}}' "$image")"
+          python3 deploy/scripts/verify_rollback.py "$ROLLBACK_SHA" "$config" <<< "$result" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build and push image
         env:

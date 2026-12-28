@@ -436,6 +436,11 @@ SQL
   fi
   python3 "$HEAD_DIR/.github/scripts/cpu_sampler.py" "$result/cpu.csv" &
   sampler=$!
+  pressure=""
+  if [[ -n "$cap_root" ]]; then
+    python3 "$HEAD_DIR/.github/scripts/pressure_sampler.py" "$cap_root" "$result/pressure.csv" 2> "$result/pressure-error.txt" &
+    pressure=$!
+  fi
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   code=0
   (cd "$dir" && ./gradlew perfTest --no-daemon \
@@ -443,6 +448,10 @@ SQL
     --tests '*ScalePerformanceTest.finish') || code=$?
   kill "$sampler" 2>/dev/null || true
   wait "$sampler" 2>/dev/null || true
+  if [[ -n "$pressure" ]]; then
+    kill "$pressure" 2>/dev/null || true
+    wait "$pressure" 2>/dev/null || true
+  fi
   if [[ -n "${pending_sampler:-}" ]]; then
     kill "$pending_sampler" 2>/dev/null || true
     wait "$pending_sampler" 2>/dev/null || true

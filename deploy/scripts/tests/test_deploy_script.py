@@ -653,6 +653,36 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("startupWarmupEnabled must be a boolean", result.stderr)
         self.assertNotIn("up -d api", self.docker_log())
 
+    def test_deferred_visit_customer_defaults_to_off(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_VISIT_DEFERRED_CUSTOMER_ENABLED=false", self.read_env_lines())
+
+    def test_deferred_visit_customer_can_be_switched_on_from_the_secret(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "visitDeferredCustomerEnabled": True}
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SAIRO_VISIT_DEFERRED_CUSTOMER_ENABLED=true", self.read_env_lines())
+
+    def test_deferred_visit_customer_switch_must_be_a_boolean(self):
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "visitDeferredCustomerEnabled": "true"}
+        )
+
+        result = self.run_deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("visitDeferredCustomerEnabled must be a boolean", result.stderr)
+        self.assertNotIn("up -d api", self.docker_log())
+
     def test_toss_fields_are_delivered_to_app_env(self):
         self.set_healthy(NEW_TAG)
         self.write_secret(
@@ -2788,6 +2818,15 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_v128_split_migration_resumes_v115_backfill_after_floor_is_written(self):
         self.assert_v115_resume_before_slot_changes("128", "128")
+
+    def test_v130_split_migration_resumes_v115_backfill_after_floor_is_written(self):
+        self.assert_v115_resume_before_slot_changes("130", "130")
+
+    def test_v131_split_migration_resumes_v115_backfill_after_floor_is_written(self):
+        self.assert_v115_resume_before_slot_changes("131", "131")
+
+    def test_v132_split_migration_resumes_v115_backfill_after_floor_is_written(self):
+        self.assert_v115_resume_before_slot_changes("132", "132")
 
     def test_v129_target_is_not_resumable_until_the_resume_range_is_reviewed(self):
         self.prepare_split_nginx(port="8080")

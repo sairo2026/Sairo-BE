@@ -47,7 +47,10 @@ class StartupWarmupIntegrationTest {
     assertThat(result.failed()).isZero();
     assertThat(StartupWarmupRunner.CALLS)
         .extracting(StartupWarmupRunner.Call::path)
-        .contains("/api/home?todayVisitLimit=20", "/api/home");
+        .contains(
+            "/api/home?todayVisitLimit=20",
+            "/api/home",
+            "/api/notifications?unreadOnly=true&page=0&size=25");
     assertWarmupStatuses(result);
     assertThat(result.healthWhileWarming()).as("예열 중 집계 health는 준비 전이라 트래픽을 받지 않는다").isEqualTo(503);
     assertThat(result.readinessWhileWarming()).isEqualTo(503);
@@ -92,7 +95,8 @@ class StartupWarmupIntegrationTest {
         .as("경로별 마지막 상태 %s", StartupWarmupRunner.CALLS)
         .containsExactlyElementsOf(
             List.of(
-                200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 400, 404));
+                200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200,
+                400, 404));
   }
 
   private Long countAll(String table) {

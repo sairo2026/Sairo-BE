@@ -36,6 +36,8 @@ sairo:
     runtime-mode: ${SAIRO_DB_RUNTIME_MODE:LEGACY}
   warmup:
     enabled: ${SAIRO_WARMUP_ENABLED:true}
+  visit:
+    deferred-customer-enabled: ${SAIRO_VISIT_DEFERRED_CUSTOMER_ENABLED:false}
   launch:
     member-signup: ${SAIRO_LAUNCH_MEMBER_SIGNUP:false}
     office-admission: ${SAIRO_LAUNCH_OFFICE_ADMISSION:false}
