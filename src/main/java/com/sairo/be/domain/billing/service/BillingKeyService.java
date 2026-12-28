@@ -134,6 +134,14 @@ public class BillingKeyService {
         });
   }
 
+  /** 세션 발급이나 결제사 호출 없이 현재 사무소와 카드 등록창의 설정만 확인한다. */
+  ErrorCode registrationBlockedReason(Long officeId) {
+    if (!liveChargingGuard.officeAllowed(officeId)) {
+      return ErrorCode.FEATURE_NOT_OPEN;
+    }
+    return currentClientKey() == null ? ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE : null;
+  }
+
   /** 신규 결제가 실제로 갈 환경의 공개 키. 라우팅이 막혀 있거나 키가 없으면 null이다. */
   private String currentClientKey() {
     PgRoute route = paymentGatewayRouter.forNewPayment();
