@@ -332,9 +332,11 @@ public class CoordinationDisruptionService {
   }
 
   private String customerName(VisitCoordination coordination) {
-    return customerReferences
-        .names(List.of(coordination.getCustomerId()))
-        .getOrDefault(coordination.getCustomerId(), "");
+    return coordination.getCustomerId() == null
+        ? ""
+        : customerReferences
+            .names(List.of(coordination.getCustomerId()))
+            .getOrDefault(coordination.getCustomerId(), "");
   }
 
   private List<CandidateRef> candidates(Long coordinationId) {

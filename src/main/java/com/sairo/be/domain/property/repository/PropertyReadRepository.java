@@ -1001,9 +1001,9 @@ public class PropertyReadRepository {
   public List<CoordinationRow> findActiveCoordinations(long officeId, long propertyId) {
     return jdbcClient
         .sql(
-            "SELECT vc.id, vc.status, cu.name FROM visit_candidate_property cp"
+            "SELECT vc.id, vc.status, coalesce(cu.name, '') FROM visit_candidate_property cp"
                 + " JOIN visit_coordination vc ON vc.id = cp.coordination_id"
-                + " JOIN customer cu ON cu.id = vc.customer_id"
+                + " LEFT JOIN customer cu ON cu.id = vc.customer_id AND cu.office_id = vc.office_id"
                 + " WHERE cp.property_id = :propertyId AND vc.office_id = :officeId"
                 + " AND vc.status NOT IN ('VISIT_COMPLETED','VISIT_INCOMPLETE','CANCELLED')"
                 + " ORDER BY vc.id")

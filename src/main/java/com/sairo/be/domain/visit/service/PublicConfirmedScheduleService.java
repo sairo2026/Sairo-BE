@@ -103,6 +103,7 @@ public class PublicConfirmedScheduleService {
     VisitCoordination coordination =
         coordinationRepository
             .findById(head.getCoordinationId())
+            .filter(found -> found.getCustomerId() != null)
             .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
     return customerSchedule(coordination, head.getRevokedAt() != null);
   }

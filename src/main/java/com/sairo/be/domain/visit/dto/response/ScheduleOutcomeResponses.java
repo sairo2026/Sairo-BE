@@ -58,7 +58,7 @@ public final class ScheduleOutcomeResponses {
   public record VisitCoordinationRescheduleResponse(
       Long coordinationId,
       String status,
-      Long customerId,
+      @Schema(nullable = true) Long customerId,
       String customerName,
       Long managerMembershipId,
       LocalDate periodStartDate,
@@ -77,7 +77,7 @@ public final class ScheduleOutcomeResponses {
   public record VisitCoordinationCancelResponse(
       Long coordinationId,
       String status,
-      Long customerId,
+      @Schema(nullable = true) Long customerId,
       String customerName,
       Long managerMembershipId,
       LocalDate periodStartDate,

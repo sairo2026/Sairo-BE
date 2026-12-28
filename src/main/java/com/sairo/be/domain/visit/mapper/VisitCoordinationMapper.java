@@ -57,7 +57,8 @@ public final class VisitCoordinationMapper {
       long officeId,
       PageQuery pageQuery,
       long total,
-      Long filteredCustomerId) {
+      Long filteredCustomerId,
+      boolean deferredCustomerEnabled) {
     Map<String, Long> statusCounts = new LinkedHashMap<>();
     for (CoordinationStatus status : CoordinationStatus.values()) {
       statusCounts.put(status.name(), counts.getOrDefault(status, 0L));
@@ -86,7 +87,13 @@ public final class VisitCoordinationMapper {
                 })
             .toList();
     return new VisitCoordinationListResponse(
-        statusCounts, items, pageQuery.page(), pageQuery.size(), total, filteredCustomerId);
+        statusCounts,
+        items,
+        pageQuery.page(),
+        pageQuery.size(),
+        total,
+        filteredCustomerId,
+        deferredCustomerEnabled);
   }
 
   public static VisitCoordinationDetailResponse toDetail(

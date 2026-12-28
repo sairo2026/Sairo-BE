@@ -92,10 +92,12 @@ public class ManagerChangeService {
       throw CustomerInput.invalid(
           "managerMembershipId", FieldErrorCode.INVALID_VALUE, "승인된 대표 또는 직원만 담당자가 될 수 있습니다.");
     }
-    Long finalCustomer = busyRepository.rootCustomer(preview.getCustomerId());
     List<String> keys = new ArrayList<>();
     keys.add(ScheduleLockKeys.manager(principal.officeId(), newManagerId));
-    keys.add(ScheduleLockKeys.customer(principal.officeId(), finalCustomer));
+    if (preview.getCustomerId() != null) {
+      Long finalCustomer = busyRepository.rootCustomer(preview.getCustomerId());
+      keys.add(ScheduleLockKeys.customer(principal.officeId(), finalCustomer));
+    }
     advisoryLock.lockAllForTransaction(keys);
     VisitCoordination coordination = access.lock(principal, coordinationId);
     if (coordination.getVersion() != expectedVersion) {

@@ -55,7 +55,9 @@ public class GuestConsentRepository {
 
   public Optional<CoordinationOwner> coordinationOwner(Long coordinationId) {
     return jdbcClient
-        .sql("SELECT office_id, customer_id FROM visit_coordination WHERE id = :id")
+        .sql(
+            "SELECT office_id, customer_id FROM visit_coordination WHERE id = :id AND customer_id"
+                + " IS NOT NULL")
         .param("id", coordinationId)
         .query((rs, i) -> new CoordinationOwner(rs.getLong("office_id"), rs.getLong("customer_id")))
         .optional();

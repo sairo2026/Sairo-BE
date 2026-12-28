@@ -6,6 +6,7 @@ import com.sairo.be.domain.visit.dto.response.CustomerLinkReissueResponse;
 import com.sairo.be.domain.visit.dto.response.VisitCoordinationCreateResponse;
 import com.sairo.be.domain.visit.dto.response.VisitCoordinationDetailResponse;
 import com.sairo.be.domain.visit.dto.response.VisitCoordinationListResponse;
+import com.sairo.be.domain.visit.dto.response.VisitCustomerAttachResponse;
 import com.sairo.be.domain.visit.service.CandidatePropertyService;
 import com.sairo.be.domain.visit.service.VisitCoordinationCommandService;
 import com.sairo.be.domain.visit.service.VisitCoordinationQueryService;
@@ -55,7 +56,9 @@ public class VisitCoordinationController {
     this.linkService = linkService;
   }
 
-  @Operation(summary = "조율 건 생성", description = "고객 1명과 후보 매물 1~20개로 조율 건을 만든다. 출입승인 없이도 만들 수 있다.")
+  @Operation(
+      summary = "조율 건 생성",
+      description = "후보 매물 1~20개와 기간을 지정한다. 목록의 deferredCustomerEnabled가 true이면 고객은 나중에 연결할 수 있다.")
   @PostMapping
   @RequiresAccess(AccessPermission.STAFF)
   @ResponseStatus(HttpStatus.CREATED)
@@ -114,6 +117,20 @@ public class VisitCoordinationController {
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @AuthenticationPrincipal StaffPrincipal principal) {
     candidateService.remove(principal, coordinationId, candidateId, expectedVersion(ifMatch));
+  }
+
+  @Operation(
+      summary = "시간 수집 중인 조율에 고객 연결",
+      description = "미연결 상태에서 한 번만 가능하다. 현재 version을 If-Match로 보낸다.")
+  @PostMapping("/{coordinationId}/customer")
+  @RequiresAccess(AccessPermission.STAFF)
+  public VisitCustomerAttachResponse attachCustomer(
+      @PathVariable Long coordinationId,
+      @RequestHeader(value = "If-Match", required = false) String ifMatch,
+      @RequestBody JsonNode body,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return commandService.attachCustomer(
+        principal, coordinationId, IfMatchVersion.parse(ifMatch), body);
   }
 
   @Operation(summary = "고객 시간 수집 링크 발급", description = "토큰 원문은 이 응답에서만 돌려주고 응답기한은 서버가 정한다.")

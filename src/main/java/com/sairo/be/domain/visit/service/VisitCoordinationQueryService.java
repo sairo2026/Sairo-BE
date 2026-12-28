@@ -69,6 +69,7 @@ public class VisitCoordinationQueryService {
   private final ScheduleStateService stateService;
   private final ApplyGrantRepository grantRepository;
   private final Clock clock;
+  private final DeferredCustomerPolicy deferredCustomer;
 
   public VisitCoordinationQueryService(
       CoordinationAccess access,
@@ -87,7 +88,9 @@ public class VisitCoordinationQueryService {
       ScheduleSlotCalculator slotCalculator,
       ScheduleStateService stateService,
       ApplyGrantRepository grantRepository,
-      Clock clock) {
+      Clock clock,
+      DeferredCustomerPolicy deferredCustomer) {
+    this.deferredCustomer = deferredCustomer;
     this.access = access;
     this.readRepository = readRepository;
     this.candidateRepository = candidateRepository;
@@ -149,7 +152,8 @@ public class VisitCoordinationQueryService {
         officeId,
         pageQuery,
         total,
-        customerId);
+        customerId,
+        deferredCustomer.enabled());
   }
 
   public VisitCoordinationDetailResponse detail(
@@ -220,9 +224,11 @@ public class VisitCoordinationQueryService {
             ? stateService.plan(coordination, items, states).alternatives()
             : List.of();
     String customerName =
-        customerReferences
-            .names(List.of(coordination.getCustomerId()))
-            .getOrDefault(coordination.getCustomerId(), "");
+        coordination.getCustomerId() == null
+            ? ""
+            : customerReferences
+                .names(List.of(coordination.getCustomerId()))
+                .getOrDefault(coordination.getCustomerId(), "");
     String managerName =
         memberDirectory
             .find(coordination.getManagerMembershipId())

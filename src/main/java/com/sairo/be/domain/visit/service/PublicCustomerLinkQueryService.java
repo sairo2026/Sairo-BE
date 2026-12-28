@@ -79,6 +79,7 @@ public class PublicCustomerLinkQueryService {
     VisitCoordination coordination =
         coordinationRepository
             .findById(link.getCoordinationId())
+            .filter(found -> found.getCustomerId() != null)
             .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
     if (coordination.getStatus().acceptsCustomerResponse() && link.isExpiredAt(clock.instant())) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_EXPIRED);

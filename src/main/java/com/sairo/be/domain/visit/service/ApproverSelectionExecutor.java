@@ -198,6 +198,9 @@ public class ApproverSelectionExecutor {
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     Long officeId = previewCoordination.getOfficeId();
     Long managerId = previewCoordination.getManagerMembershipId();
+    if (previewCoordination.getCustomerId() == null) {
+      throw new BusinessException(ErrorCode.VISIT_REQUEST_INVALID_STATE);
+    }
     Long finalCustomer = busyRepository.rootCustomer(previewCoordination.getCustomerId());
     advisoryLock.lockAllForTransaction(
         List.of(
