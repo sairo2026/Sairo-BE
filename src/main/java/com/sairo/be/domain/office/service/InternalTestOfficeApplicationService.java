@@ -1,10 +1,5 @@
 package com.sairo.be.domain.office.service;
 
-import com.sairo.be.domain.auth.entity.AccountStatus;
-import com.sairo.be.domain.auth.repository.AppUserRepository;
-import com.sairo.be.domain.billing.entity.Subscription;
-import com.sairo.be.domain.billing.entity.SubscriptionPlan;
-import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.legal.dto.request.LegalNoticeConfirmationInput;
 import com.sairo.be.domain.legal.entity.LegalNoticeRoute;
 import com.sairo.be.domain.legal.service.LegalNoticeService;
@@ -21,7 +16,6 @@ import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository.A
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRegistrationRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
-import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -60,31 +54,31 @@ public class InternalTestOfficeApplicationService {
   public record ReviewItem(Status application, long applicantUserId, Long staffUserId) {}
 
   private final InternalTestOfficeApplicationRepository applications;
-  private final AppUserRepository users;
+  private final InternalTestAccountLookup users;
   private final OfficeRepository offices;
   private final OfficeRegistrationRepository registrations;
-  private final SubscriptionRepository subscriptions;
+  private final InternalTestSubscriptionStart subscriptions;
   private final OfficeMembershipRepository memberships;
   private final OfficeMembershipHistoryRepository history;
   private final MemberSessionRefreshService sessions;
   private final LegalNoticeService notices;
-  private final OpsAuditLogRepository audit;
+  private final InternalTestOfficeAudit audit;
   private final AdvisoryLock lock;
   private final Clock clock;
 
   public InternalTestOfficeApplicationService(
       InternalTestOfficeApplicationRepository applications,
-      AppUserRepository users,
+      InternalTestAccountLookup users,
       OfficeRepository offices,
       OfficeRegistrationRepository registrations,
       OfficeMembershipRepository memberships,
       OfficeMembershipHistoryRepository history,
       MemberSessionRefreshService sessions,
       LegalNoticeService notices,
-      OpsAuditLogRepository audit,
+      InternalTestOfficeAudit audit,
       AdvisoryLock lock,
       Clock clock,
-      SubscriptionRepository subscriptions) {
+      InternalTestSubscriptionStart subscriptions) {
     this.applications = applications;
     this.users = users;
     this.offices = offices;
@@ -211,7 +205,7 @@ public class InternalTestOfficeApplicationService {
             .getId();
     history.insert(
         membershipId, null, OfficeMembershipStatus.APPROVED, Actor.SYSTEM, null, null, now);
-    subscriptions.saveAndFlush(Subscription.startPrePayment(officeId, SubscriptionPlan.TEAM, now));
+    subscriptions.startPrePayment(officeId, now);
     applications.classify(officeId, operatorId);
     sessions.refreshAfterCommit(userId);
   }
@@ -222,10 +216,7 @@ public class InternalTestOfficeApplicationService {
   }
 
   private void requireAvailableAccount(long userId) {
-    if (users
-        .findById(userId)
-        .filter(user -> user.getAccountStatus() == AccountStatus.ACTIVE)
-        .isEmpty()) {
+    if (!users.isActive(userId)) {
       throw notFound();
     }
     if (memberships.existsByUserIdAndStatusIn(userId, OPEN_MEMBERSHIPS)
