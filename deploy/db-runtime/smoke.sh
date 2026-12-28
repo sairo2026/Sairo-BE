@@ -207,6 +207,7 @@ role_check=$(sed -n "/^DB_SPLIT_ROLE_CHECK_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$wo
 coverage_check=$(sed -n "/^DB_SPLIT_COVERAGE_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
 [[ -n $role_check && -n $coverage_check ]]
 [[ $(migrator <<<"$coverage_check") == f ]]
+bash "$workdir/test-split-status.sh"
 apply_split_grants
 if [[ $(migrator -c "SELECT to_regclass('public.billing_general_flat_rate_evidence') IS NOT NULL") == t ]]; then
     [[ $(migrator -c "SELECT has_table_privilege('sairo_member_runtime','public.billing_general_flat_rate_evidence','INSERT')
@@ -1236,6 +1237,27 @@ fi
 # Undo the dependent V130 objects before exercising older schema rollbacks.
 if [[ "$v130_installed" == 1 ]]; then
     v130_sql="$workdir/../../src/main/resources/db/migration/V130__add_internal_test_office_admission.sql"
+    # Exercise each refusal independently. Never commit the synthetic row,
+    # even if the guard accidentally allows the rollback to continue.
+    expect_v130_refusal() {
+        local result
+        if result=$({
+            echo 'BEGIN;'
+            echo "$1"
+            sed -e '/^BEGIN;$/d' -e 's/^COMMIT;$/ROLLBACK;/' "$workdir/rollback-v130.sql"
+        } | migrator 2>&1); then
+            echo "V130 reversal unexpectedly accepted admission data" >&2
+            exit 1
+        fi
+        [[ "$result" == *"V130 admission data exists"* ]]
+        [[ $(migrator < "$workdir/verify-v130.sql") == t ]]
+    }
+    expect_v130_refusal "INSERT INTO public.office (name, entity_type, internal_test_id)
+        VALUES ('synthetic reversal probe', 'INDIVIDUAL', gen_random_uuid());"
+    expect_v130_refusal "INSERT INTO public.internal_test_office_application
+        (applicant_user_id, office_name, invited_by_operator_id, invited_at, expires_at)
+        SELECT min(id), 'synthetic reversal probe', (SELECT min(id) FROM public.operator_account),
+               now(), now() + interval '1 hour' FROM public.app_user;"
     migrator < "$workdir/rollback-v130.sql"
     [[ $(migrator < "$workdir/verify-v130.sql") == f ]]
     v130_absent="SELECT to_regclass('public.internal_test_office_application') IS NULL

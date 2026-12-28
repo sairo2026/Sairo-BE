@@ -42,13 +42,31 @@ migrator() {
     "${SAIRO_DB_MIGRATOR_PASSWORD:?SAIRO_DB_MIGRATOR_PASSWORD is required}" "$@"
 }
 
+reviewed_v130_status() {
+  local counts
+  counts=$(migrator <<'SQL'
+SELECT count(*) FILTER (WHERE version = '129'), count(*) FILTER (WHERE version = '130')
+FROM public.flyway_schema_history WHERE success;
+SQL
+  ) || return 1
+  case "$counts" in
+    '0|0') echo absent ;;
+    '0|1') echo installed ;;
+    *) echo "[split] invalid Flyway result or unreviewed V129 migration" >&2; return 1 ;;
+  esac
+}
+
 verify() {
-  if [ "$(migrator < "${workdir}/verify-split.sql")" != "t" ]; then
+  local v130_status result
+  v130_status=$(reviewed_v130_status)
+  result=$(migrator < "$workdir/verify-split.sql")
+  if [[ "$result" != t ]]; then
     echo "[split] runtime roles, PUBLIC privileges or grants are not as required" >&2
     exit 1
   fi
-  if [ "$(migrator -c "SELECT EXISTS (SELECT FROM public.flyway_schema_history WHERE success AND version = '130')")" = "t" ]; then
-    if [ "$(migrator < "${workdir}/verify-v130.sql")" != "t" ]; then
+  if [[ "$v130_status" == installed ]]; then
+    result=$(migrator < "$workdir/verify-v130.sql")
+    if [[ "$result" != t ]]; then
       echo "[split] V130 internal office admission or runtime grants differ" >&2
       exit 1
     fi
@@ -99,8 +117,11 @@ SQL
       echo "[split] V52 must be installed before the split grants" >&2
       exit 1
     fi
-    if [ "$(migrator -c "SELECT EXISTS (SELECT FROM public.flyway_schema_history WHERE success AND version = '129')")" = "t" ]; then
-      echo "[split] V129 is not part of this reviewed package" >&2
+    v130_status=$(reviewed_v130_status)
+    if [[ ! "$max_version" =~ ^[0-9]+$ ]] ||
+       [[ "$max_version" == 130 && "$v130_status" != installed ]] ||
+       [[ "$max_version" != 130 && "$v130_status" != absent ]]; then
+      echo "[split] inconsistent Flyway version, verify the migration history" >&2
       exit 1
     fi
     if [ "${max_version}" -gt "${COVERED_THROUGH}" ]; then
