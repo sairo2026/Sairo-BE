@@ -252,7 +252,9 @@ public class MembershipDecisionService {
 
   private boolean internalTestOffice(long officeId) {
     return jdbcClient
-        .sql("SELECT internal_test_id IS NOT NULL FROM office WHERE id = :office")
+        .sql(
+            "SELECT internal_test_id IS NOT NULL OR billing_internal_test_office(id) FROM office"
+                + " WHERE id = :office")
         .param("office", officeId)
         .query(Boolean.class)
         .optional()

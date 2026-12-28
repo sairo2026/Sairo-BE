@@ -285,7 +285,8 @@ public class MembershipApplicationService {
             .sql(
                 "SELECT count(*) FROM office_registration r JOIN office o ON o.id ="
                     + " r.resulting_office_id WHERE r.resulting_office_id = :id AND r.status ="
-                    + " 'APPROVED' AND o.closed_at IS NULL AND o.internal_test_id IS NULL")
+                    + " 'APPROVED' AND o.closed_at IS NULL AND o.internal_test_id IS NULL AND NOT"
+                    + " billing_internal_test_office(o.id)")
             .param("id", officeId)
             .query(Long.class)
             .single();
@@ -296,7 +297,9 @@ public class MembershipApplicationService {
 
   private boolean internalTestOffice(long officeId) {
     return jdbcClient
-        .sql("SELECT internal_test_id IS NOT NULL FROM office WHERE id = :office")
+        .sql(
+            "SELECT internal_test_id IS NOT NULL OR billing_internal_test_office(id) FROM office"
+                + " WHERE id = :office")
         .param("office", officeId)
         .query(Boolean.class)
         .optional()
