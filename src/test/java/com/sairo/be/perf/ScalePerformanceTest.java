@@ -2213,17 +2213,17 @@ class ScalePerformanceTest {
                           .formatted(user, n, memberId, java.time.LocalDate.now().plusYears(2)));
         };
     String route = plan.route();
-    if (PerfRequestAttribution.enabled() && n < 13) {
+    if (PerfRequestAttribution.enabled() && (sweep || n < 13)) {
       String source = sweep ? PerfRequestAttribution.SWEEP : PerfRequestAttribution.WORKER;
       String name = switch (route) {
         case "GET /api/contracts" -> "contracts";
         case "GET /api/properties" -> "properties";
-        case "GET /api/home?todayVisitLimit" -> "home";
+        case "GET /api/home?todayVisitLimit" -> sweep ? PerfRequestAttribution.LARGE_HOME : "home";
         case "GET /api/home/calendar?visitLimit" -> "calendar";
         case "GET /api/visit-coordinations" -> "visits";
         case "POST /api/customers" -> "create";
         case "PATCH /api/customers/{customerId}" -> "edit";
-        case "POST /api/customers/slice keyword-only match-few" -> "rare";
+        case "POST /api/customers/slice keyword-only match-few" -> sweep ? PerfRequestAttribution.LARGE_CUSTOMER : "rare";
         case "POST /api/customers/slice keyword-only match-many" -> "common";
         case "POST /api/customers/count keyword-with-OTHER limit match-few" -> "other-count";
         default -> null;
