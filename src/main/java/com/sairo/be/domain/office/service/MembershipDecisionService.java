@@ -199,6 +199,7 @@ public class MembershipDecisionService {
     requireApprovedOwner(owner);
     requireWritable(owner);
     OfficeMembershipRole role = MembershipRules.invitedRole(request.role());
+    advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
     Long targetUserId =
         jdbcClient
             .sql(

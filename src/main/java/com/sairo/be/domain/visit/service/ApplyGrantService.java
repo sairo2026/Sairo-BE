@@ -27,6 +27,7 @@ import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.OfficeDirectory;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.RateLimitRule;
@@ -79,6 +80,7 @@ public class ApplyGrantService {
   private final VisitRequestStatusService requestStatus;
   private final VisitRequestNoticeRepository noticeRepository;
   private final RequestRateLimiter rateLimiter;
+  private final AdvisoryLock advisoryLock;
   private final Clock clock;
 
   public ApplyGrantService(
@@ -92,6 +94,7 @@ public class ApplyGrantService {
       VisitRequestStatusService requestStatus,
       VisitRequestNoticeRepository noticeRepository,
       RequestRateLimiter rateLimiter,
+      AdvisoryLock advisoryLock,
       Clock clock) {
     this.access = access;
     this.grantRepository = grantRepository;
@@ -103,6 +106,7 @@ public class ApplyGrantService {
     this.requestStatus = requestStatus;
     this.noticeRepository = noticeRepository;
     this.rateLimiter = rateLimiter;
+    this.advisoryLock = advisoryLock;
     this.clock = clock;
   }
 
@@ -131,6 +135,7 @@ public class ApplyGrantService {
       throw CustomerInput.invalid(
           "expiresAt", FieldErrorCode.OUT_OF_RANGE, "현재 이후이고 출입승인 유효 종료 이하여야 합니다.");
     }
+    advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + granteeOfficeId);
     if (granteeOfficeId.equals(principal.officeId())
         || !grantRepository.isVerifiedOffice(granteeOfficeId)
         || (granteeMembershipId != null

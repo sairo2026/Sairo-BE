@@ -166,6 +166,12 @@ public class MembershipApplicationService {
   @Transactional
   public MembershipInvitationAcceptResponse acceptInvitation(
       Long userId, Long membershipId, MembershipCreateRequest request) {
+    Row peek =
+        repository
+            .find(membershipId)
+            .filter(found -> found.userId() == userId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + peek.officeId());
     Row row = lockOwned(userId, membershipId);
     Instant now = clock.instant();
     if (row.requestSource() != OfficeRequestSource.INVITE || row.invitationAcceptedAt() != null) {
@@ -224,6 +230,8 @@ public class MembershipApplicationService {
         legalNoticeService.requireMatch(
             LegalNoticeRoute.STAFF_REQUEST, request.legalNoticeConfirmation());
     officeLock.lockExclusive(officeId);
+    advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + officeId);
+    requireVerifiedOffice(officeId);
     advisoryLock.lockForTransaction("membership:user:" + userId);
     List<String> open =
         jdbcClient

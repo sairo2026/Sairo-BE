@@ -12,16 +12,24 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitOutcomeTestBase;
+import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class ApplyGrantIntegrationTest extends VisitOutcomeTestBase {
+
+  @Autowired private PlatformTransactionManager transactionManager;
 
   @BeforeEach
   void resetRateLimits() {
@@ -304,6 +312,56 @@ class ApplyGrantIntegrationTest extends VisitOutcomeTestBase {
                 "{\"granteeOfficeId\":" + grantee.officeId() + "}",
                 another.cookie()))
         .andExpect(status().isCreated());
+  }
+
+  @Test
+  void 시험_분류가_커밋되는_동안_들어온_허용_부여는_기다린_뒤_거절한다() throws Exception {
+    RequestFixture owner = requestFixture();
+    Grantee grantee = grantee();
+    long operator = new BillingFixtures(jdbcTemplate).creatorOperator();
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      var creation =
+          new TransactionTemplate(transactionManager)
+              .execute(
+                  tx -> {
+                    jdbcTemplate.update(
+                        "INSERT INTO billing_internal_test_office_event (office_id, action,"
+                            + " operator_id, reason) VALUES (?, 'CLASSIFY', ?, '시험')",
+                        grantee.officeId(),
+                        operator);
+                    var submitted =
+                        pool.submit(
+                            () ->
+                                mockMvc.perform(
+                                    jsonPostAs(
+                                        grantsUrl(owner),
+                                        "{\"granteeOfficeId\":" + grantee.officeId() + "}",
+                                        owner.cookie())));
+                    boolean waiting = false;
+                    for (int i = 0; i < 100 && !waiting && !submitted.isDone(); i++) {
+                      jdbcTemplate.queryForList("SELECT pg_sleep(0.1)::text", String.class);
+                      waiting =
+                          Boolean.TRUE.equals(
+                              jdbcTemplate.queryForObject(
+                                  "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory'"
+                                      + " AND NOT granted AND pg_backend_pid() = ANY"
+                                      + " (pg_blocking_pids(pid)))",
+                                  Boolean.class));
+                    }
+                    assertThat(waiting).isTrue();
+                    return submitted;
+                  });
+      assertError(creation.get(60, TimeUnit.SECONDS), ErrorCode.APPLY_GRANT_TARGET_INVALID);
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM visit_property_apply_grant WHERE grantee_office_id = ?",
+                Long.class,
+                grantee.officeId()))
+        .isZero();
   }
 
   @Test

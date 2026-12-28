@@ -27,6 +27,7 @@ import jakarta.servlet.http.Cookie;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -442,7 +443,7 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
                     assertThat(submitted.isDone()).isFalse();
                     return submitted;
                   });
-      assertThat(approval.get()).isEqualTo(403);
+      assertThat(approval.get(60, TimeUnit.SECONDS)).isEqualTo(403);
     } finally {
       pool.shutdownNow();
     }

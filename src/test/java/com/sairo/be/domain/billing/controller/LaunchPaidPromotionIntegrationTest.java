@@ -1005,6 +1005,61 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void anUnapprovedSpecialTargetPaysTheDiscountedFirstMonthOnceTheExclusionIsLifted()
+      throws Exception {
+    long policy =
+        seedPolicy(
+            databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    insertTarget(
+        office.owner(),
+        operator("Target proposer", OperatorRole.OPS).id(),
+        office.owner().office().getRealEstateLicenseNumber());
+    assertThat(promotions.status(principal, PlanCode.PRO).unavailableReason())
+        .isEqualTo("SPECIAL_TARGET");
+
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_launch_paid_promotion_policy_revision"
+            + " DISABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
+    try {
+      jdbcTemplate.update(
+          """
+          INSERT INTO billing_launch_paid_promotion_policy_revision
+              (program_code, action, effective_at, application_starts_at, application_ends_at,
+               first_payment_discount_percent, free_months_after_first_payment,
+               eligible_plan_codes, capacity, first_payment_deadline_at, exclude_special_targets,
+               public_visible, public_title, public_description, evidence_reference, proposed_at,
+               approved_at)
+          SELECT program_code, 'REVISE', now(), application_starts_at, application_ends_at,
+                 first_payment_discount_percent, free_months_after_first_payment,
+                 eligible_plan_codes, capacity, first_payment_deadline_at, false, public_visible,
+                 public_title, public_description, evidence_reference, now(), now()
+            FROM billing_launch_paid_promotion_policy_revision
+           WHERE id = ?
+          """,
+          policy);
+    } finally {
+      jdbcTemplate.execute(
+          "ALTER TABLE billing_launch_paid_promotion_policy_revision"
+              + " ENABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
+    }
+
+    assertThat(promotions.status(principal, PlanCode.PRO).state()).isEqualTo(State.ELIGIBLE);
+    contractAndConsent(office, PlanCode.PRO);
+    firstPayment(principal);
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(paymentGateway.charges().getFirst().amount()).isEqualTo(29500L);
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM subscription WHERE id = ? AND status = 'ACTIVE'",
+                office.subscriptionId()))
+        .isEqualTo(1);
+  }
+
+  @Test
   void failedAndUnconfirmedFirstPaymentsRecordTheBenefitOnlyWithTheApproval() throws Exception {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
