@@ -88,6 +88,10 @@ final class PerfRequestAttribution {
     boolean mixed = source.equals(SWEEP) || source.equals(WORKER);
     String path = request.getRequestURI();
     return switch (route) {
+      case "customer-list" -> mixed && path.equals("/api/customers/slice");
+      case "customer-count" -> mixed && path.equals("/api/customers/count");
+      case "property-search" -> mixed && path.equals("/api/properties/slice");
+      case "property-count" -> mixed && path.equals("/api/properties/count");
       case "contracts" -> mixed && path.equals("/api/contracts");
       case "properties" -> mixed && path.equals("/api/properties");
       case "home" -> mixed && path.equals("/api/home");
@@ -150,7 +154,14 @@ final class PerfRequestAttribution {
     }
   }
 
-  static void write() {
+  static void writeRamp() {
+    if (!ENABLED || ROWS.isEmpty()) {
+      throw new IllegalStateException("Missing start measurements");
+    }
+    writeMeasurements();
+  }
+
+  private static void writeMeasurements() {
     if (!ENABLED) {
       return;
     }
@@ -162,6 +173,11 @@ final class PerfRequestAttribution {
             + "cgroup_throttled_ms,jdbc_max_ordinal,jdbc_max_caller\n"
             + String.join("\n", ROWS)
             + "\n");
+  }
+
+  static void write() {
+    if (!ENABLED) return;
+    writeMeasurements();
     if (!ROWS.stream().anyMatch(row -> row.startsWith(LARGE_CUSTOMER + "," + SWEEP + ","))
         || !ROWS.stream().anyMatch(row -> row.startsWith(LARGE_HOME + "," + SWEEP + ","))
         || !ROWS.stream().anyMatch(row -> row.startsWith(MAIN_PREVIEW + ","))

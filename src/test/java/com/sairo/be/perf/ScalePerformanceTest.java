@@ -1048,6 +1048,229 @@ class ScalePerformanceTest {
   private record MixedImportTiming(
       long startedNanos, long finishedNanos, Map<String, long[]> stages) {}
 
+  @Autowired org.springframework.beans.factory.ObjectProvider<com.sairo.be.global.web.StartupWarmupRunner> warmup;
+
+  // Standalone diagnostic only. The full overlap test and its assertions are separate.
+  @Test
+  @Order(3)
+  void coldRampOnly() {
+    int users = intEnv("PERF_MIXED_USERS", 0);
+    if (users == 0) {
+      return;
+    }
+    guard(
+        "coldRampOnly",
+        () -> {
+          int actions = 1;
+          boolean businessMix = Boolean.parseBoolean(env("PERF_BUSINESS_MIX", "false"));
+          var offices =
+              jdbc.queryForList(
+                  "SELECT s.kind, m.office_id, m.id, m.user_id, m.role FROM perf_seed_office s JOIN"
+                      + " office_membership m ON m.id = s.first_member_id ORDER BY s.office_id");
+          var large =
+              offices.stream().filter(m -> "LARGE".equals(m.get("kind"))).findFirst().orElseThrow();
+          var other = offices.stream().filter(m -> "MID".equals(m.get("kind"))).toList();
+          var businessMembers =
+              businessMix
+                  ? jdbc.queryForList(
+                      """
+                      SELECT * FROM (
+                        SELECT s.kind, m.office_id, m.id, m.user_id, m.role
+                        FROM perf_seed_office s JOIN office_membership m ON m.office_id=s.office_id
+                        WHERE m.status='APPROVED' AND m.role IN ('OWNER','AGENT')
+                        ORDER BY CASE WHEN ? THEN row_number() OVER (PARTITION BY m.office_id ORDER BY m.id)
+                                      ELSE 0 END, m.id
+                        LIMIT ?
+                      ) selected ORDER BY id
+                      """,
+                      OFFICE_MIX_26,
+                      users)
+                  : List.<Map<String, Object>>of();
+          if (OFFICE_MIX_26
+              && (users != 100
+                  || businessMembers.stream().map(row -> row.get("office_id")).distinct().count()
+                      != 26)) {
+            throw new IllegalArgumentException("26개 사무소의 서로 다른 업무 계정 100개가 필요합니다.");
+          }
+          if (businessMix
+              && (businessMembers.stream().map(row -> row.get("user_id")).distinct().count()
+                      != users
+                  || businessMembers.stream().map(row -> row.get("office_id")).distinct().count()
+                      < 3)) {
+            throw new IllegalArgumentException("서로 다른 회원과 최소 세 사무소의 성능 시험 데이터가 필요합니다.");
+          }
+          SessionTestSupport sessions = new SessionTestSupport(sessionRepository);
+          List<Cookie> cookies = new ArrayList<>();
+          List<Map<String, Object>> actors = new ArrayList<>();
+          long[] updateCustomers = new long[users];
+          long[] updateVersions = new long[users];
+          for (int i = 0; i < users; i++) {
+            var office =
+                businessMix
+                    ? businessMembers.get(i)
+                    : i % 5 == 0 ? large : other.get(i % other.size());
+            long memberId = ((Number) office.get("id")).longValue();
+            long officeId = ((Number) office.get("office_id")).longValue();
+            actors.add(office);
+            cookies.add(
+                cookie(
+                    sessions,
+                    ((Number) office.get("user_id")).longValue(),
+                    memberId,
+                    officeId,
+                    StaffRole.valueOf(office.get("role").toString())));
+            if (businessMix) {
+              updateCustomers[i] =
+                  jdbc.queryForObject(
+                      """
+                      INSERT INTO customer (office_id, name, managing_membership_id, data_source,
+                          data_purpose, processing_basis, retention_until)
+                      VALUES (?, '수정 시험 고객', ?, '합성 계측', '성능 시험', 'CONSENT', current_date + 365)
+                      RETURNING id
+                      """,
+                      Long.class,
+                      officeId,
+                      memberId);
+              updateVersions[i] = 1;
+            }
+          }
+
+          PerfReport.section("활성 사용자 혼합 부하");
+          PerfReport.line(
+              "- 독립 세션 "
+                  + users
+                  + "개, 고유 계정 "
+                  + actors.stream().map(row -> row.get("user_id")).distinct().count()
+                  + "개, 사무소 "
+                  + actors.stream().map(row -> row.get("office_id")).distinct().count()
+                  + "곳, 세션당 "
+                  + actions
+                  + "회, 동작 후 대기 2.2~3.8초. "
+                  + (businessMix
+                      ? "목록·검색·홈·계약·방문 조회·고객 등록 및 수정."
+                      : "목록 50%, 검색 30%, 홈 10%, 고객 등록 10%."));
+          boolean realHttp = Boolean.parseBoolean(env("PERF_MIXED_HTTP", "false"));
+          PerfReport.line(
+              realHttp
+                  ? "- 로컬 HTTP 소켓·서블릿 컨테이너·격리 PostgreSQL·Redis 측정. 브라우저와 외부 네트워크 지연은 별도."
+                  : "- Spring MockMvc·격리 PostgreSQL·Redis 측정. 브라우저와 실제 네트워크 지연은 별도.");
+          boolean withImport = Boolean.parseBoolean(env("PERF_MIXED_IMPORT", "false"));
+          int previewOffices = withImport ? intEnv("PERF_MIXED_PREVIEW_OFFICES", 0) : 0;
+          if (PerfRequestAttribution.enabled()) {
+            if (previewOffices != 4 || previewSlots != 2 || !realHttp) {
+              throw new IllegalStateException(
+                  "Request attribution requires four preview offices, two slots and real customer HTTP");
+            }
+            PerfReport.line("- 초기 혼합 업무와 첫 미리보기의 JVM·JDBC·공유 CPU 제한을 계측.");
+          }
+          if (previewOffices > other.size()) {
+            throw new IllegalArgumentException("동시 미리보기 사무소 수가 중형 사무소 수보다 많습니다.");
+          }
+          for (int k = 0; k < previewOffices; k++) {
+            verifyPreviewFixture(((Number) other.get(k).get("office_id")).longValue());
+          }
+          var dbBefore = databaseLoad();
+          var os =
+              ManagementFactory.getPlatformMXBean(com.sun.management.OperatingSystemMXBean.class);
+          long cpuBefore = os.getProcessCpuTime();
+          var pool = dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean();
+          var pendingPeak = new AtomicInteger();
+          var activePeak = new AtomicInteger();
+          var sampler = Executors.newSingleThreadScheduledExecutor();
+          sampler.scheduleAtFixedRate(
+              () -> {
+                pendingPeak.accumulateAndGet(pool.getThreadsAwaitingConnection(), Math::max);
+                activePeak.accumulateAndGet(pool.getActiveConnections(), Math::max);
+              },
+              0,
+              250,
+              TimeUnit.MILLISECONDS);
+          int postImportActions = 0;
+          int totalActions = actions + postImportActions;
+          if (postImportActions > 0 && !withImport) {
+            throw new IllegalArgumentException(
+                "Trailing mixed requests require the CSV import trial.");
+          }
+          if (postImportActions > 0) {
+            PerfReport.line("- 반입 완료 뒤 같은 세션당 혼합 요청 " + postImportActions + "회 추가.");
+          }
+          long beganEpochMillis = System.currentTimeMillis();
+          long began = System.nanoTime();
+          mixedBegan = began;
+          long requestNanos;
+          List<MixedSample> samples = new ArrayList<>();
+          List<MixedSample> sweepSamples = Collections.synchronizedList(new ArrayList<>());
+          MixedImportTiming importTiming = null;
+          PREVIEW_ATTEMPTS.clear();
+          IMPORT_STEPS.clear();
+          ExecutorService workers =
+              Executors.newFixedThreadPool(users + (withImport ? 2 : 0) + previewOffices);
+          var dbTiming = SqlRecorder.beginMixedTiming();
+          try (dbTiming;
+              var failures = new MixedFailureRecorder()) {
+            Future<MixedImportTiming> importResult = null;
+            List<Future<List<MixedSample>>> futures = new ArrayList<>();
+            for (int i = 0; i < users; i++) {
+              int user = i;
+              var office = actors.get(i);
+              long memberId = ((Number) office.get("id")).longValue();
+              futures.add(
+                  workers.submit(
+                      () -> {
+                        List<MixedSample> own = new ArrayList<>();
+                        // Keep all 100 start slots, spreading the three small-office users across
+                        // the ramp so they can contribute samples before the import starts.
+                        int slot = OFFICE_MIX_26 && users == 100 ? (user * 37) % users : user;
+                        Thread.sleep(slot * 30L);
+                        for (int n = 0; n < totalActions; n++) {
+                          if (n == actions && importResult != null) {
+                            int batches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
+                            importResult.get(3L * batches, TimeUnit.MINUTES);
+                            Thread.sleep(user * 30L);
+                          }
+                          MixedSample sample =
+                              mixedRequest(
+                                  cookies.get(user),
+                                  memberId,
+                                  user,
+                                  n,
+                                  office.get("kind").toString(),
+                                  realHttp,
+                                  failures,
+                                  updateCustomers[user],
+                                  updateVersions[user],
+                                  false);
+                          own.add(sample);
+                          if (sample.kind().equals("수정") && mixedSucceeded(sample)) {
+                            updateVersions[user]++;
+                          }
+                          if (n + 1 < totalActions) {
+                            Thread.sleep(2200L + (user * 97L + n * 193L) % 1600L);
+                          }
+                        }
+                        return own;
+                      }));
+            }
+            for (var future : futures) {
+              samples.addAll(future.get(postImportActions == 0 ? 6 : 12, TimeUnit.MINUTES));
+            }
+          } finally {
+            workers.shutdownNow();
+            sampler.shutdownNow();
+          }
+          writeMixedTimeline(samples, began, beganEpochMillis, null);
+          PerfRequestAttribution.writeRamp();
+          Object runner = warmup.getIfAvailable();
+          Object result = runner == null ? null :
+              org.springframework.test.util.ReflectionTestUtils.getField(runner, "lastResult");
+          PerfReport.write("warmup.txt", "diagnostic only, no CSV. started " + beganEpochMillis +
+              " warmup=" + result + "\n");
+          if (users != 100 || samples.size() != users || samples.stream().anyMatch(x -> !mixedSucceeded(x))) {
+            throw new IllegalStateException("Did not capture exactly 100 successful initial responses");
+          }
+        });
+  }
+
   @Test
   @Order(3)
   void mixedActiveUsers() {
@@ -2216,6 +2439,10 @@ class ScalePerformanceTest {
     if (PerfRequestAttribution.enabled() && (sweep || n < 13)) {
       String source = sweep ? PerfRequestAttribution.SWEEP : PerfRequestAttribution.WORKER;
       String name = switch (route) {
+        case "POST /api/customers/slice" -> "customer-list";
+        case "POST /api/customers/count keyword-only limit match-many" -> "customer-count";
+        case "POST /api/properties/slice match-many" -> "property-search";
+        case "POST /api/properties/count limit match-many" -> "property-count";
         case "GET /api/contracts" -> "contracts";
         case "GET /api/properties" -> "properties";
         case "GET /api/home?todayVisitLimit" -> sweep ? PerfRequestAttribution.LARGE_HOME : "home";

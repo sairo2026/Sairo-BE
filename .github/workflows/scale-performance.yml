@@ -1,4 +1,4 @@
-name: Scale Performance
+name: Startup diagnostic only
 
 on:
   workflow_dispatch:
@@ -328,13 +328,13 @@ jobs:
           done
           exit 1
 
-      - name: Measure trials
-        run: bash .github/scripts/overlap_trials.sh
+      - name: Measure first 100 requests only
+        run: bash .github/scripts/ramp_probe.sh
 
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: csv-overlap-results
+          name: startup-ramp-diagnostic
           path: publish
           if-no-files-found: warn
