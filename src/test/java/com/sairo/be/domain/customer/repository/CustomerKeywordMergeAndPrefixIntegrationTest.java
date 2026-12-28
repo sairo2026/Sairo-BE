@@ -212,6 +212,45 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   }
 
   @Test
+  void 중형_한_자리_상한_건수는_원본과_병합_대표를_한_번씩만_센다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long byName = insertCustomer(office, manager, "Case 0");
+    long byPhone = insertCustomer(office, manager, "기본");
+    long bySecondary = insertCustomer(office, manager, "보조");
+    long root = insertCustomer(office, manager, "대표");
+    long member = insertCustomer(office, manager, "병합 원본");
+    long archived = insertCustomer(office, manager, "Case 0");
+    insertCustomer(other.office().getId(), other.membership().getId(), "Case 0");
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = NULL, secondary_phone = NULL WHERE office_id = ?", office);
+    jdbcTemplate.update("UPDATE customer SET phone = '12-03' WHERE id = ?", byPhone);
+    jdbcTemplate.update(
+        "UPDATE customer SET secondary_phone = '34 05' WHERE id IN (?, ?)", bySecondary, member);
+    jdbcTemplate.update(
+        "UPDATE customer SET deleted_at = now() WHERE id IN (?, ?)", archived, member);
+    mergeRow(root, member, manager);
+
+    var filter = new CustomerReadRepository.ListFilter("case 0", null, false, null);
+    var small = new CustomerReadRepository(jdbcClient, 100, 20_000, 20_000, 0);
+    var large = new CustomerReadRepository(jdbcClient, 100, 20_000, -1, 0);
+    var expected = oracle(office, filter.keyword(), false, true);
+    assertThat(expected).containsExactlyInAnyOrder(byName, byPhone, bySecondary, root);
+    for (int limit : List.of(0, 1, 2, 3, 4, 10_000)) {
+      long probe = Math.min(limit + 1, expected.size());
+      assertThat(small.countListBounded(office, filter, limit)).isEqualTo(probe);
+      assertThat(large.countListBounded(office, filter, limit)).isEqualTo(probe);
+    }
+    jdbcTemplate.update("UPDATE customer SET name = 'Case 0' WHERE id = ?", root);
+    assertThat(small.countListBounded(office, filter, 10)).isEqualTo(4);
+    jdbcTemplate.update("UPDATE customer SET secondary_phone = NULL WHERE id = ?", bySecondary);
+    assertThat(small.countListBounded(office, filter, 10)).isEqualTo(3);
+    assertThat(small.countListBounded(other.office().getId(), filter, 10)).isEqualTo(1);
+  }
+
+  @Test
   void 한_자리_정확_건수는_원본_전화와_이름_병합_파기_사무소_변경을_반영한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);

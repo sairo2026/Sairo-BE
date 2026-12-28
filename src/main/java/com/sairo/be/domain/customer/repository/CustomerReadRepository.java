@@ -1011,10 +1011,25 @@ public class CustomerReadRepository {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("countProbe", limit + 1);
-    String hits =
-        filter.keyword() == null
-            ? "SELECT c.id FROM customer c" + listWhere(officeId, filter, params)
-            : probeBranches(filter, params, "c.id", "countProbe", false, "");
+    String hits;
+    if (filter.keyword() == null) {
+      hits = "SELECT c.id FROM customer c" + listWhere(officeId, filter, params);
+    } else if (filter.role() == null
+        && !filter.archived()
+        && singleKeywordDigit(filter.keyword()) >= 0
+        && smallOffice(params)) {
+      // 작은 사무소에서 한 자리 검색의 직접 일치는 정확 건수와 같은 투영으로 센다.
+      // 원본 고객을 모두 읽고 행마다 병합 여부를 조회하지 않는다. 병합 대표와 상한은 그대로다.
+      hits =
+          "(SELECT c.id FROM customer_exact_search_row c WHERE c.office_id = :officeId"
+              + " AND NOT c.archived AND NOT c.merged_member AND "
+              + oneDigitMatch("c")
+              + " LIMIT :countProbe) UNION ALL ("
+              + mergedBranch(filter, params, "c.id")
+              + ")";
+    } else {
+      hits = probeBranches(filter, params, "c.id", "countProbe", false, "");
+    }
     java.util.function.Supplier<Long> readCount =
         () ->
             jdbcClient
