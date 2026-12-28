@@ -136,6 +136,8 @@ public final class ImportSensitiveColumns {
   private static final Pattern PREFIXED_ID =
       Pattern.compile("^[A-Za-z]{2,10}[-_](\\d{8,16})(?:[-_]\\d{1,6})?$");
   private static final Pattern SEPARATED_DIGITS = Pattern.compile("^\\d[\\d\\s-]*\\d$");
+  private static final Pattern DIGIT_SEPARATOR = Pattern.compile("[\\s-]");
+  private static final Pattern CONTAINS_WHITESPACE = Pattern.compile(".*\\s.*");
   private static final Pattern CARD_DIGITS = Pattern.compile("^\\d{13,19}$");
   private static final Pattern LONG_DIGIT_RUN = Pattern.compile("\\d{10,}");
   private static final Pattern PURE_GROUPS = Pattern.compile("^\\d[\\d.\\s-]*\\d$");
@@ -173,7 +175,7 @@ public final class ImportSensitiveColumns {
     String cleaned = text.indexOf(',') < 0 ? text : DIGIT_COMMA.matcher(text).replaceAll("");
     Matcher matcher = CARD_RUN.matcher(cleaned);
     while (matcher.find()) {
-      String digits = matcher.group().replaceAll("[\\s-]", "");
+      String digits = DIGIT_SEPARATOR.matcher(matcher.group()).replaceAll("");
       if (digits.length() >= 13 && passesLuhn(digits)) {
         return true;
       }
@@ -424,12 +426,13 @@ public final class ImportSensitiveColumns {
       return true;
     }
     if (value != null && SEPARATED_DIGITS.matcher(value.strip()).matches()) {
-      String digits = value.replaceAll("[\\s-]", "");
+      String digits = DIGIT_SEPARATOR.matcher(value).replaceAll("");
       if (CARD_DIGITS.matcher(digits).matches() && passesLuhn(digits)) {
         return true;
       }
     }
-    boolean separated = value != null && (value.indexOf('-') >= 0 || value.matches(".*\\s.*"));
+    boolean separated =
+        value != null && (value.indexOf('-') >= 0 || CONTAINS_WHITESPACE.matcher(value).matches());
     return separated
         && (!ImportTargetFields.MAINTENANCE_FEE_AMOUNT.equals(field)
             || (holdsStrayNumber(value) && !THOUSANDS_GROUPED.matcher(value.strip()).matches()))
@@ -531,13 +534,27 @@ public final class ImportSensitiveColumns {
 
   public static boolean looksLikeIdentityNumber(String value) {
     return value != null
+        && value.length() >= 13
         && (SensitiveDataDetector.detectIdentityNumber(value)
             || (value.indexOf('.') >= 0
                 && SensitiveDataDetector.detectIdentityNumber(value.replace('.', '-'))));
   }
 
+  // SensitiveDataDetector의 숫자 판정은 계좌 10자리, 주민번호 13자리부터다.
+  // 아래 치환은 숫자를 늘리지 않는다. 짧은 비밀 값과 표지 검사는 이 조건을 적용하지 않는다.
+  private static boolean hasTenDigits(String value) {
+    int digits = 0;
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      if (c >= '0' && c <= '9' && ++digits == 10) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public static boolean looksSensitive(String column, String value) {
-    if (value == null || value.isEmpty()) {
+    if (value == null || value.length() < 10 || !hasTenDigits(value)) {
       return false;
     }
     if (looksLikeIdentityNumber(value)) {
@@ -570,6 +587,10 @@ public final class ImportSensitiveColumns {
       return true;
     }
     String stripped = value.strip();
+    // 점·공백이 없으면 숫자 묶음도 없고, 숫자와 하이픈만 있는 값은 이미 그대로 검사했다.
+    if (stripped.equals(value) && !SEPARATOR.matcher(value).find()) {
+      return false;
+    }
     if (PURE_GROUPS.matcher(stripped).matches()
         && SensitiveDataDetector.detect(SEPARATOR.matcher(stripped).replaceAll("-"))) {
       return true;
