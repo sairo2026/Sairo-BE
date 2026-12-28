@@ -92,6 +92,36 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   }
 
   @Test
+  void 기타_역할_상한_건수는_병합된_고객의_이름_원문과_보조_전화_및_역할을_확인한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long byName = insertCustomer(office, manager, "이름 대표");
+    long leaf = insertCustomer(office, manager, "A%_\\ 00981");
+    long byPhone = insertCustomer(office, manager, "전화 대표");
+    long phone = insertCustomer(office, manager, "이전 고객");
+    long near = insertCustomer(office, manager, "다른 대표");
+    long wildcard = insertCustomer(office, manager, "Axx\\ 00981");
+    mergeRow(byName, leaf, manager);
+    mergeRow(byPhone, phone, manager);
+    mergeRow(near, wildcard, manager);
+    jdbcTemplate.update(
+        "UPDATE customer SET secondary_phone = '00-98 1', deleted_at = now() WHERE id = ?", phone);
+    insertCustomer(other.office().getId(), other.membership().getId(), "A%_\\ 00981");
+
+    var repository = new CustomerReadRepository(jdbcClient);
+    var filter = new CustomerReadRepository.ListFilter("a%_\\ 00981", "OTHER", false, null);
+    assertThat(repository.countListBounded(office, filter, 10)).isEqualTo(2);
+    assertThat(repository.countListBounded(office, filter, 0)).isEqualTo(1);
+    assertThat(repository.countListBounded(other.office().getId(), filter, 10)).isEqualTo(1);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')", leaf);
+    assertThat(repository.countListBounded(office, filter, 10)).isEqualTo(1);
+    assertThat(repository.countList(office, filter)).isEqualTo(1);
+  }
+
+  @Test
   void 중형_사무소의_병합_검색은_여러_단계의_하위_번호와_이름을_대표로_한번만_반환한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);

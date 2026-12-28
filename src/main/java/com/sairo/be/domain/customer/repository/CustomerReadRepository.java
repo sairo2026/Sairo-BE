@@ -193,7 +193,14 @@ public class CustomerReadRepository {
           + " customer_merge_log l ON l.merged_customer_id = u.node AND l.office_id = :officeId) ";
     }
     String memberKeyword;
-    if (reuseMembers && digits.length() >= 4 && filter.keyword().contains(digits)) {
+    // OTHER 상한 건수에서 직접 일치는 역할 부분 색인으로 찾지만 병합 후보는 전체 이름 색인을 읽는다.
+    boolean narrowOtherCount =
+        otherRole(filter)
+            && params.containsKey("countProbe")
+            && Boolean.TRUE.equals(params.get(NARROW_OTHER));
+    if ((reuseMembers || narrowOtherCount)
+        && digits.length() >= 4
+        && filter.keyword().contains(digits)) {
       // 연속 숫자로 이름 색인의 후보를 좁히고, LIKE 이스케이프 전의 원문 전체를 확인한다.
       // 원문 전화가 일치하면 정규화한 전화에도 같은 연속 숫자가 반드시 남는다.
       params.put("kwDigits", "%" + digits + "%");
