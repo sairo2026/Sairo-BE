@@ -173,16 +173,18 @@ public class HomeSummaryService {
     LocalDate first = month.atDay(1);
     LocalDate last = month.atEndOfMonth();
     TreeMap<LocalDate, long[]> days = new TreeMap<>();
-    for (DayCount visit :
-        repository.visitDays(
+    for (DayCount day :
+        repository.calendarDays(
             officeId,
             scope,
             TimeRules.startOfDisplayDay(first),
-            TimeRules.endOfDisplayDayExclusive(last))) {
-      days.computeIfAbsent(visit.date(), key -> new long[2])[0] = visit.count();
-    }
-    for (DayCount task : repository.taskDays(officeId, scope, first, last, deputy)) {
-      days.computeIfAbsent(task.date(), key -> new long[2])[1] = task.count();
+            TimeRules.endOfDisplayDayExclusive(last),
+            first,
+            last,
+            deputy)) {
+      long[] counts = days.computeIfAbsent(day.date(), key -> new long[2]);
+      counts[0] += day.visitCount();
+      counts[1] += day.taskCount();
     }
     List<CalendarDay> result = new ArrayList<>();
     days.forEach((date, values) -> result.add(new CalendarDay(date, values[0], values[1])));
