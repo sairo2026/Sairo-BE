@@ -5,14 +5,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
 import com.sairo.be.domain.migration.service.ImportQuotaService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +28,8 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
 
   @org.springframework.beans.factory.annotation.Autowired
   private com.sairo.be.domain.migration.service.ImportRunTransactions importRunTransactions;
+
+  @org.springframework.beans.factory.annotation.Autowired private ImportBatchJdbcRepository batches;
 
   @Test
   void 실행하면_EXECUTING으로_응답하고_끝난_뒤_COMPLETED가_된다() throws Exception {
@@ -523,6 +528,71 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
         mockMvc.perform(jsonPostAs("/api/import-batches/99999/execute", "", cookieOf(owner))),
         ErrorCode.RESOURCE_NOT_FOUND);
     assertThat(count("customer")).isZero();
+  }
+
+  @Test
+  void 전부_실패한_묶음도_잔여_횟수_없이_고쳐서_재처리하면_집계에_남는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batchId = readyCustomerBatch(cookie, "C-1,김철수,,이메일아님,");
+    String base = "/api/import-batches/" + batchId;
+    executeBatch(cookie, batchId);
+    assertThat(batchStatus(batchId)).isEqualTo("FAILED");
+    assertThat(remaining(cookie)).isEqualTo(20);
+    useUpMonthlyQuota(owner, 20);
+    assertThat(remaining(cookie)).isZero();
+
+    mockMvc
+        .perform(
+            jsonPutAs(
+                base + "/rows/2/correction",
+                "{\"values\":{\"customerEmail\":\"fixed@example.com\"}}",
+                cookie,
+                null))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.readyToRetry").value(true));
+    mockMvc.perform(jsonPostAs(base + "/retry-failed", "", cookie)).andExpect(status().isOk());
+    assertThat(batchStatus(batchId)).isEqualTo("COMPLETED");
+    assertThat(count("customer")).isEqualTo(1);
+    // 새 실행 한도와 같은 묶음의 재처리는 별개다. 화면의 잔여 횟수는 음수가 되지 않는다.
+    LocalDate first = TimeRules.displayDate(Instant.now()).withDayOfMonth(1);
+    assertThat(
+            batches.countQuotaUsed(
+                owner.office().getId(),
+                TimeRules.startOfDisplayDay(first),
+                TimeRules.startOfDisplayDay(first.plusMonths(1))))
+        .isEqualTo(21);
+    assertThat(remaining(cookie)).isZero();
+    long next = readyCustomerBatch(cookie, "C-2,김영희,,,");
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/import-batches/" + next + "/execute", "", cookie)),
+        ErrorCode.IMPORT_QUOTA_EXCEEDED);
+  }
+
+  @Test
+  void 이전_달_부분_성공_묶음은_재처리가_끝나면_마지막_실행_월에_한_번_집계된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,", "C-2,,,,");
+    executeBatch(cookie, batchId);
+    jdbcTemplate.update(
+        "UPDATE import_batch SET executed_at = TIMESTAMPTZ '2025-02-01 00:00:00+09',"
+            + " cancellable_until = TIMESTAMPTZ '2025-02-02 00:00:00+09' WHERE id = ?",
+        batchId);
+    long officeId = owner.office().getId();
+    Instant january = Instant.parse("2024-12-31T15:00:00Z");
+    Instant february = Instant.parse("2025-01-31T15:00:00Z");
+    Instant march = Instant.parse("2025-02-28T15:00:00Z");
+    assertThat(batches.countQuotaUsed(officeId, january, february)).isZero();
+    assertThat(batches.countQuotaUsed(officeId, february, march)).isOne();
+    assertThat(remaining(cookie)).isEqualTo(20);
+
+    mockMvc
+        .perform(jsonPostAs("/api/import-batches/" + batchId + "/retry-failed", "", cookie))
+        .andExpect(status().isOk());
+    assertThat(count("customer")).isEqualTo(1);
+    assertThat(batches.countQuotaUsed(officeId, february, march)).isZero();
+    assertThat(remaining(cookie)).isEqualTo(19);
   }
 
   @Test
