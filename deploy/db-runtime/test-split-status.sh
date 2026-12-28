@@ -6,11 +6,13 @@ export PGHOST=invalid.invalid PGDATABASE=boundary_test SAIRO_PSQL=local
 export SAIRO_DB_MIGRATOR_USER=isolated SAIRO_DB_MIGRATOR_PASSWORD=isolated
 psql() {
     local statement
-    statement=$(cat)
+    IFS= read -r -d '' statement || :
     case "$statement" in
-        *'max(version::int)'*) echo '130|3|1|1|1|1|1|1|1|1|1' ;;
+        *'max(version::int)'*) echo "$mock_info"; return "$mock_info_rc" ;;
         *"version = '129'"*) echo "$mock_history"; return "$mock_history_rc" ;;
         *'internal_test_office_application'*) echo "$mock_acl"; return "$mock_acl_rc" ;;
+        *'sairo_guard_visit_customer_attachment'*) echo "$mock_visit"; return "$mock_visit_rc" ;;
+        *'import_permission_event'*) echo "$mock_permission"; return "$mock_permission_rc" ;;
         *'runtime'*|*'role'*)
             if [[ "$mock_mode" == apply ]]; then echo UNEXPECTED_SQL >&2; return 9; fi
             echo t ;;
@@ -19,9 +21,19 @@ psql() {
 }
 export -f psql
 export mock_mode mock_history mock_history_rc mock_acl mock_acl_rc
+export mock_info='130|3|1|1|1|1|1|1|1|1|1' mock_info_rc=0
+export mock_visit=t mock_visit_rc=0 mock_permission=t mock_permission_rc=0
+trials=0
 trial() {
     local expected=$2 output actual
     mock_mode=$1 mock_history=$3 mock_history_rc=$4 mock_acl=$5 mock_acl_rc=$6
+    # Preserve the original V129/V130 boundary cases, filling in later versions
+    # as absent and including the maximum successful schema in the same row.
+    case "$mock_history" in
+        '0|0') mock_history='0|0|0|0|0|128' ;;
+        '0|1'|'0|2'|'1|0'|'1|1') mock_history="$mock_history|0|0|0|130" ;;
+    esac
+    trials=$((trials + 1))
     if output=$(bash "$workdir/split-apply.sh" "$mock_mode" 2>&1); then
         actual=ok
     else
@@ -52,4 +64,34 @@ trial verify failed '0|1' 0 f 0
 trial verify failed '0|1' 0 '' 0
 trial verify failed '0|1' 0 'unexpected' 0
 trial verify failed '0|1' 0 $'t\nf' 0
-echo 'SPLIT_PASS migration history and grant verification fail closed'
+[[ $trials == 27 ]]
+for mode in apply verify rollback; do
+    for invalid in '0|1|0|1|0|132' '0|0|1|1|0|132' '1|1|1|1|0|132' \
+        '0|1|1|2|0|132' '0|1|2|0|0|131' '0|1|1|1|1|132' '0|1|1|1|0|133' \
+        '0|1|1|0|0|132' '0|1|1|1|0|131' '0|0|0|0|0|129' $'0|1|1|1|0|132\nextra' \
+        $'0|0|0|0|0|128\n0|0|0|0|0|128'; do
+        trial "$mode" failed "$invalid" 0 t 0
+    done
+    trial "$mode" failed '0|1|1|1|0|132' 3 t 0
+    trial "$mode" failed '0|1|1|0|0|131' 3 t 0
+done
+trial apply failed '0|1|1|1|0|132' 0 t 0
+mock_info_rc=3 trial apply failed '0|1' 0 t 0
+mock_info=$'130|3|1|1|1|1|1|1|1|1|1\nextra' trial apply failed '0|1' 0 t 0
+trial rollback failed '0|1' 0 t 0
+trial rollback failed '0|1|1|0|0|131' 0 t 0
+trial rollback failed '0|1|1|1|0|132' 0 t 0
+for history in '0|1|1|0|0|131' '0|1|1|1|0|132'; do
+    trial verify ok "$history" 0 t 0
+    trial verify failed "$history" 0 t 3
+    trial verify failed "$history" 0 f 0
+    mock_visit_rc=3 trial verify failed "$history" 0 t 0
+    for bad in f '' 'unexpected' $'t\nf'; do
+        mock_visit="$bad" trial verify failed "$history" 0 t 0
+    done
+done
+mock_permission_rc=3 trial verify failed '0|1|1|1|0|132' 0 t 0
+for bad in f '' 'unexpected' $'t\nf'; do
+    mock_permission="$bad" trial verify failed '0|1|1|1|0|132' 0 t 0
+done
+echo "SPLIT_PASS migration history and grant verification fail closed ($trials checks)"
