@@ -11,11 +11,18 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAccumulator;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
 public final class SqlRecorder {
 
   public record ParamCall(Method method, Object[] args) {}
+
+  record ExplainSummary(boolean measured, double planningMillis, double executionMillis, String nodes) {}
+
+  private static final Pattern PLAN_NODE =
+      Pattern.compile(
+          "^\\s*(?:->\\s*)?(?:Parallel )?(Append|Bitmap Heap Scan|Bitmap Index Scan|BitmapOr|BitmapAnd|CTE Scan|Gather Merge|Gather|GroupAggregate|HashAggregate|Hash Join|Index Only Scan|Index Scan|Limit|Memoize|Merge Join|Nested Loop|Result|Seq Scan|Sort|Unique)\\b");
 
   public static final class Stat {
     public final String sql;
@@ -114,7 +121,7 @@ public final class SqlRecorder {
   }
 
   static void record(String sql, List<ParamCall> params, long nanos) {
-    PerfRequestAttribution.statement(nanos);
+    PerfRequestAttribution.statement(sql, params, nanos);
     MixedTiming timing = mixedTiming;
     if (timing != null) {
       timing.statementExecute.record(nanos);
@@ -149,21 +156,58 @@ public final class SqlRecorder {
 
   public static List<String> explain(DataSource dataSource, Stat stat) {
     List<String> lines = new ArrayList<>();
-    if (runExplain(dataSource, stat, "EXPLAIN (ANALYZE, BUFFERS) ", lines)) {
+    if (runExplain(dataSource, stat, "EXPLAIN (ANALYZE, BUFFERS) ", lines, false)) {
       return lines;
     }
     lines.add("-- 실측 없이 계획만 남긴다");
-    runExplain(dataSource, stat, "EXPLAIN ", lines);
+    runExplain(dataSource, stat, "EXPLAIN ", lines, false);
     return lines;
   }
 
+  /** Replay the measured synthetic statement with its original binds; export only known facts. */
+  static ExplainSummary explainSummary(DataSource dataSource, Stat stat) {
+    List<String> lines = new ArrayList<>();
+    if (!runExplain(dataSource, stat, "EXPLAIN (ANALYZE, BUFFERS) ", lines, true)) {
+      return new ExplainSummary(false, -1, -1, "");
+    }
+    List<String> nodes = new ArrayList<>();
+    double planning = -1;
+    double execution = -1;
+    for (String line : lines) {
+      var node = PLAN_NODE.matcher(line);
+      if (node.find()) {
+        nodes.add(node.group(1));
+      }
+      if (line.startsWith("Planning Time: ")) {
+        planning = planMillis(line);
+      } else if (line.startsWith("Execution Time: ")) {
+        execution = planMillis(line);
+      }
+    }
+    return new ExplainSummary(execution >= 0, planning, execution, String.join("|", nodes));
+  }
+
+  private static double planMillis(String line) {
+    String value = line.substring(line.indexOf(':') + 1).strip();
+    return value.matches("[0-9]+(?:\\.[0-9]+)? ms")
+        ? Double.parseDouble(value.substring(0, value.length() - 3))
+        : -1;
+  }
+
   private static boolean runExplain(
-      DataSource dataSource, Stat stat, String prefix, List<String> lines) {
+      DataSource dataSource, Stat stat, String prefix, List<String> lines, boolean readOnlyReplay) {
     try (Connection connection = dataSource.getConnection()) {
       boolean autoCommit = connection.getAutoCommit();
+      boolean readOnly = connection.isReadOnly();
+      if (readOnlyReplay && !readOnly) {
+        connection.setReadOnly(true);
+      }
       connection.setAutoCommit(false);
       try (PreparedStatement timeout =
-              connection.prepareStatement("SET LOCAL statement_timeout = '120s'");
+              connection.prepareStatement(
+                  readOnlyReplay
+                      ? "SET LOCAL statement_timeout = '20s'"
+                      : "SET LOCAL statement_timeout = '120s'");
           PreparedStatement ps = connection.prepareStatement(prefix + stat.sql)) {
         timeout.execute();
         for (ParamCall call : stat.slowestParams) {
@@ -178,6 +222,9 @@ public final class SqlRecorder {
       } finally {
         connection.rollback();
         connection.setAutoCommit(autoCommit);
+        if (readOnlyReplay && !readOnly) {
+          connection.setReadOnly(false);
+        }
       }
     } catch (Exception e) {
       lines.add("EXPLAIN 실패: " + e.getClass().getSimpleName() + " " + e.getMessage());

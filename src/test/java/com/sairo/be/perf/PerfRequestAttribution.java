@@ -4,21 +4,24 @@ import jakarta.servlet.Filter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
+import javax.sql.DataSource;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
-/** Synthetic request timings only. Never records SQL, bind parameters or request fields. */
+/** Synthetic request timings and sanitized plans. SQL and parameters stay in memory. */
 final class PerfRequestAttribution {
   static final String HEADER = "X-Sairo-Perf-Attribution";
-  static final String LARGE_CUSTOMER = "large-customer-keyword-few";
-  static final String LARGE_HOME = "large-home";
+  static final String MEDIUM_CUSTOMER = "medium-customer-keyword-few";
   static final String MAIN_PREVIEW = "main-preview-page-zero";
   static final String OFFICE_PREVIEW = "office-preview-page-zero";
   static final String SWEEP = "sweep";
@@ -26,12 +29,18 @@ final class PerfRequestAttribution {
   static final String PREVIEW = "preview-driver";
 
   private static final boolean ENABLED = "true".equals(System.getenv("PERF_REQUEST_ATTRIBUTION"));
-  private static final long JDBC_CALLER_MIN_NANOS = 100_000_000;
-  private static final long HOME_SWEEP_JDBC_CALLER_MIN_NANOS = 25_000_000;
+  private static final long JDBC_CALLER_MIN_NANOS = 25_000_000;
+  private static final String CUSTOMER_READ_PREFIX =
+      "com.sairo.be.domain.customer.repository.CustomerReadRepository.";
   private static final ThreadMXBean THREADS = ManagementFactory.getThreadMXBean();
+  private static final List<GarbageCollectorMXBean> COLLECTORS =
+      ENABLED ? ManagementFactory.getGarbageCollectorMXBeans() : List.of();
   private static final StackWalker CALL_STACK = StackWalker.getInstance();
   private static final Path CPU_STAT = ENABLED ? cpuStatPath() : null;
   private static final Queue<String> ROWS = new ConcurrentLinkedQueue<>();
+  private static final Queue<ReplaySample> REPLAYS = new ConcurrentLinkedQueue<>();
+  private static final AtomicLong MAIN_PREVIEW_START = new AtomicLong(Long.MAX_VALUE);
+  private static final AtomicLong MAIN_PREVIEW_END = new AtomicLong(Long.MIN_VALUE);
   private static final ThreadLocal<Probe> ACTIVE = new ThreadLocal<>();
   private static final AtomicLong IDs = new AtomicLong();
 
@@ -79,7 +88,11 @@ final class PerfRequestAttribution {
         completed = true;
       } finally {
         ACTIVE.remove();
-        ROWS.add(probe.row(((HttpServletResponse) response).getStatus(), completed));
+        int status = ((HttpServletResponse) response).getStatus();
+        ROWS.add(probe.row(status, completed));
+        if (completed && status == 200) {
+          probe.keepReplay();
+        }
       }
     };
   }
@@ -87,11 +100,8 @@ final class PerfRequestAttribution {
   private static boolean matches(String route, String source, HttpServletRequest request) {
     boolean mixed = source.equals(SWEEP) || source.equals(WORKER);
     return switch (route) {
-      case LARGE_CUSTOMER -> mixed && "POST".equals(request.getMethod())
+      case MEDIUM_CUSTOMER -> mixed && "POST".equals(request.getMethod())
           && "/api/customers/slice".equals(request.getRequestURI());
-      case LARGE_HOME -> mixed && "GET".equals(request.getMethod())
-          && "/api/home".equals(request.getRequestURI())
-          && request.getParameter("todayVisitLimit") != null;
       case MAIN_PREVIEW, OFFICE_PREVIEW -> source.equals(PREVIEW) && "GET".equals(request.getMethod())
           && request.getRequestURI().startsWith("/api/import-batches/")
           && request.getRequestURI().endsWith("/preview")
@@ -112,7 +122,7 @@ final class PerfRequestAttribution {
     return ENABLED && ACTIVE.get() != null;
   }
 
-  static void statement(long nanos) {
+  static void statement(String sql, List<SqlRecorder.ParamCall> params, long nanos) {
     Probe probe = ENABLED ? ACTIVE.get() : null;
     if (probe != null) {
       probe.statementCalls++;
@@ -120,11 +130,7 @@ final class PerfRequestAttribution {
       if (nanos > probe.maxStatementNanos) {
         probe.maxStatementNanos = nanos;
         probe.maxStatementOrdinal = probe.statementCalls;
-        long callerMinNanos =
-            LARGE_HOME.equals(probe.route) && SWEEP.equals(probe.source)
-                ? HOME_SWEEP_JDBC_CALLER_MIN_NANOS
-                : JDBC_CALLER_MIN_NANOS;
-        if (nanos >= callerMinNanos && !probe.source.equals(PREVIEW)) {
+        if (nanos >= JDBC_CALLER_MIN_NANOS && MEDIUM_CUSTOMER.equals(probe.route)) {
           probe.maxStatementCaller =
               CALL_STACK.walk(
                   frames ->
@@ -135,6 +141,14 @@ final class PerfRequestAttribution {
                           .findFirst()
                           .map(frame -> frame.getClassName() + "." + frame.getMethodName())
                           .orElse(""));
+          if (probe.maxStatementCaller.startsWith(CUSTOMER_READ_PREFIX)
+              && sql != null
+              && SqlRecorder.explainable(sql)) {
+            probe.replay = new SqlRecorder.Stat(sql);
+            probe.replay.maxNanos = nanos;
+            probe.replay.slowestParams = List.copyOf(params);
+            probe.replayOrdinal = probe.statementCalls;
+          }
         }
       }
     }
@@ -149,14 +163,66 @@ final class PerfRequestAttribution {
         "route,source,id,client_epoch_ms,entry_epoch_ms,status,completed,wall_ms,thread_cpu_ms,"
             + "thread_non_cpu_ms,monitor_blocked_ms,jvm_waited_ms,jdbc_calls,jdbc_total_ms,"
             + "jdbc_max_ms,connection_calls,connection_total_ms,cgroup_throttled_periods,"
-            + "cgroup_throttled_ms,jdbc_max_ordinal,jdbc_max_caller\n"
+            + "cgroup_throttled_ms,jdbc_max_ordinal,jdbc_max_caller,jvm_gc_count,jvm_gc_ms\n"
             + String.join("\n", ROWS)
             + "\n");
-    if (!ROWS.stream().anyMatch(row -> row.startsWith(LARGE_CUSTOMER + "," + SWEEP + ","))
-        || !ROWS.stream().anyMatch(row -> row.startsWith(LARGE_HOME + "," + SWEEP + ","))
+    if (!ROWS.stream().anyMatch(row -> row.startsWith(MEDIUM_CUSTOMER + ","))
         || !ROWS.stream().anyMatch(row -> row.startsWith(MAIN_PREVIEW + ","))
         || !ROWS.stream().anyMatch(row -> row.startsWith(OFFICE_PREVIEW + ","))) {
       throw new IllegalStateException("Synthetic request attribution did not capture all groups");
+    }
+  }
+
+  static void writePlans(DataSource dataSource) {
+    if (!ENABLED) {
+      return;
+    }
+    StringBuilder summary =
+        new StringBuilder(
+            "id,replay_ordinal,observed_jdbc_ms,replay_measured,planning_ms,execution_ms,plan_nodes\n");
+    long previewStart = MAIN_PREVIEW_START.get();
+    long previewEnd = MAIN_PREVIEW_END.get();
+    for (ReplaySample sample :
+        REPLAYS.stream()
+            .filter(row -> row.epochMillis() >= previewStart && row.epochMillis() < previewEnd)
+            .sorted(Comparator.comparingLong(ReplaySample::wallNanos).reversed())
+            .limit(2)
+            .toList()) {
+      SqlRecorder.ExplainSummary plan = SqlRecorder.explainSummary(dataSource, sample.statement());
+      summary.append(
+          String.format(
+              Locale.ROOT,
+              "%d,%d,%.3f,%b,%.3f,%.3f,%s\n",
+              sample.id(),
+              sample.ordinal(),
+              sample.statement().maxMillis(),
+              plan.measured(),
+              plan.planningMillis(),
+              plan.executionMillis(),
+              plan.nodes()));
+    }
+    REPLAYS.clear();
+    PerfReport.write("request-plan-summary.csv", summary.toString());
+  }
+
+  private record ReplaySample(
+      long id, long epochMillis, long wallNanos, int ordinal, SqlRecorder.Stat statement) {}
+
+  private record Gc(long count, long millis) {
+    static Gc read() {
+      long count = 0;
+      long millis = 0;
+      boolean available = false;
+      for (GarbageCollectorMXBean collector : COLLECTORS) {
+        long currentCount = collector.getCollectionCount();
+        long currentMillis = collector.getCollectionTime();
+        if (currentCount >= 0 && currentMillis >= 0) {
+          count += currentCount;
+          millis += currentMillis;
+          available = true;
+        }
+      }
+      return available ? new Gc(count, millis) : new Gc(-1, -1);
     }
   }
 
@@ -218,6 +284,7 @@ final class PerfRequestAttribution {
     private final long entryEpochMillis = System.currentTimeMillis();
     private final Quota quota = Quota.read();
     private final ThreadWait wait = ThreadWait.read();
+    private final Gc gc = Gc.read();
     private final long started = System.nanoTime();
     private final long cpu = THREADS.getCurrentThreadCpuTime();
     private int statementCalls;
@@ -227,6 +294,8 @@ final class PerfRequestAttribution {
     private String maxStatementCaller = "";
     private int connectionCalls;
     private long connectionNanos;
+    private SqlRecorder.Stat replay;
+    private int replayOrdinal;
 
     Probe(String route, String source, long id, long clientEpochMillis) {
       this.route = route;
@@ -235,15 +304,26 @@ final class PerfRequestAttribution {
       this.clientEpochMillis = clientEpochMillis;
     }
 
+    void keepReplay() {
+      if (MAIN_PREVIEW.equals(route)) {
+        MAIN_PREVIEW_START.accumulateAndGet(entryEpochMillis, Math::min);
+        MAIN_PREVIEW_END.accumulateAndGet(System.currentTimeMillis(), Math::max);
+      } else if (replay != null) {
+        REPLAYS.add(
+            new ReplaySample(id, entryEpochMillis, System.nanoTime() - started, replayOrdinal, replay));
+      }
+    }
+
     String row(int status, boolean completed) {
       long wall = System.nanoTime() - started;
       long used = delta(cpu, THREADS.getCurrentThreadCpuTime());
       ThreadWait finalWait = ThreadWait.read();
       Quota finalQuota = Quota.read();
+      Gc finalGc = Gc.read();
       long throttledMicros = delta(quota.micros(), finalQuota.micros());
       return String.format(
           Locale.ROOT,
-          "%s,%s,%d,%d,%d,%d,%b,%.3f,%.3f,%.3f,%d,%d,%d,%.3f,%.3f,%d,%.3f,%d,%.3f,%d,%s",
+          "%s,%s,%d,%d,%d,%d,%b,%.3f,%.3f,%.3f,%d,%d,%d,%.3f,%.3f,%d,%.3f,%d,%.3f,%d,%s,%d,%d",
           route,
           source,
           id,
@@ -264,7 +344,9 @@ final class PerfRequestAttribution {
           delta(quota.periods(), finalQuota.periods()),
           throttledMicros < 0 ? -1 : throttledMicros / 1000.0,
           maxStatementOrdinal,
-          maxStatementCaller);
+          maxStatementCaller,
+          delta(gc.count(), finalGc.count()),
+          delta(gc.millis(), finalGc.millis()));
     }
   }
 }

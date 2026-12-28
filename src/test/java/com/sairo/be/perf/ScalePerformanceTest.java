@@ -880,6 +880,9 @@ class ScalePerformanceTest {
   }
 
   private void explainTop(SqlRecorder.Scenario scenario, int requests) {
+    if (PerfRequestAttribution.enabled()) {
+      return;
+    }
     int rank = 0;
     boolean probe = scenario.name.startsWith("mixed.large.");
     for (SqlRecorder.Stat stat : scenario.byTotalTime()) {
@@ -1703,6 +1706,7 @@ class ScalePerformanceTest {
                   "LIST",
                   200,
                   i -> as("/api/properties", ownerLarge)));
+          PerfRequestAttribution.writePlans(dataSource);
           if (!passed) {
             throw new AssertionError("혼합 부하 SLO 미충족");
           }
@@ -2213,13 +2217,11 @@ class ScalePerformanceTest {
                           .formatted(user, n, memberId, java.time.LocalDate.now().plusYears(2)));
         };
     String route = plan.route();
-    if (PerfRequestAttribution.enabled() && "LARGE".equals(officeKind)) {
+    if (PerfRequestAttribution.enabled()
+        && "MID".equals(officeKind)
+        && "POST /api/customers/slice keyword-only match-few".equals(route)) {
       String source = sweep ? PerfRequestAttribution.SWEEP : PerfRequestAttribution.WORKER;
-      if ("POST /api/customers/slice keyword-only match-few".equals(route)) {
-        PerfRequestAttribution.mark(request, PerfRequestAttribution.LARGE_CUSTOMER, source);
-      } else if ("GET /api/home?todayVisitLimit".equals(route)) {
-        PerfRequestAttribution.mark(request, PerfRequestAttribution.LARGE_HOME, source);
-      }
+      PerfRequestAttribution.mark(request, PerfRequestAttribution.MEDIUM_CUSTOMER, source);
     }
     long started = System.nanoTime();
     try {
@@ -3156,7 +3158,7 @@ class ScalePerformanceTest {
   }
 
   private void pgStatStatementsDump(String label) {
-    if (!Boolean.parseBoolean(env("PERF_PGSS", "false"))) {
+    if (PerfRequestAttribution.enabled() || !Boolean.parseBoolean(env("PERF_PGSS", "false"))) {
       return;
     }
     try {
@@ -3216,6 +3218,9 @@ class ScalePerformanceTest {
     if (millis > IMPORT_EXPORT_LIMIT_SECONDS * 1000 || peak.sampledUsedBytes() > HEAP_LIMIT_BYTES) {
       failures++;
       PerfReport.line("> `" + name + "` 기준 초과");
+    }
+    if (PerfRequestAttribution.enabled()) {
+      return;
     }
     List<SqlRecorder.Stat> stats = scenario.byTotalTime();
     int rank = 0;
