@@ -2,11 +2,13 @@ package com.sairo.be.domain.migration.repository;
 
 import com.sairo.be.domain.migration.entity.ImportNotCancelledItem;
 import com.sairo.be.domain.migration.entity.ImportSheetInfo;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -31,6 +33,24 @@ public class ImportBatchJdbcRepository {
 
   public ImportBatchJdbcRepository(JdbcClient jdbcClient) {
     this.jdbcClient = jdbcClient;
+  }
+
+  public Set<Long> lockCancellationTargets(long officeId, ImportTargetType type, List<Long> ids) {
+    if (ids.isEmpty()) {
+      return Set.of();
+    }
+    String sql =
+        switch (type) {
+          case CUSTOMER ->
+              "SELECT id FROM customer WHERE office_id = :officeId AND id IN (:ids)"
+                  + " ORDER BY id FOR UPDATE";
+          case PROPERTY ->
+              "SELECT id FROM property WHERE office_id = :officeId AND id IN (:ids)"
+                  + " ORDER BY id FOR UPDATE";
+          default -> throw new IllegalArgumentException("Unsupported import target");
+        };
+    return Set.copyOf(
+        jdbcClient.sql(sql).param("officeId", officeId).param("ids", ids).query(Long.class).list());
   }
 
   public void saveSheets(long batchId, List<ImportSheetInfo> sheets) {
@@ -77,8 +97,8 @@ public class ImportBatchJdbcRepository {
     if (markMapping
         && jdbcClient
                 .sql(
-                    "UPDATE import_batch b SET status = 'PREVIEW', updated_at = now() WHERE b.status ="
-                        + " 'MAPPING' AND "
+                    "UPDATE import_batch b SET status = 'PREVIEW', updated_at = now() WHERE"
+                        + " b.status = 'MAPPING' AND "
                         + CURRENT_MAPPING)
                 .params(params)
                 .update()
@@ -142,9 +162,9 @@ public class ImportBatchJdbcRepository {
     Integer running =
         jdbcClient
             .sql(
-                "SELECT count(*) FROM import_batch b WHERE b.office_id = :officeId"
-                    + " AND b.status = 'EXECUTING' AND NOT EXISTS (SELECT 1 FROM import_support_request r"
-                    + " WHERE r.import_batch_id = b.id AND r.status NOT IN ('CANCELLED','REJECTED'))")
+                "SELECT count(*) FROM import_batch b WHERE b.office_id = :officeId AND b.status ="
+                    + " 'EXECUTING' AND NOT EXISTS (SELECT 1 FROM import_support_request r WHERE"
+                    + " r.import_batch_id = b.id AND r.status NOT IN ('CANCELLED','REJECTED'))")
             .param("officeId", officeId)
             .query(Integer.class)
             .single();

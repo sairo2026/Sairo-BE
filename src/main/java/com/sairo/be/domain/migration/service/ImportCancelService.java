@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -69,8 +70,25 @@ public class ImportCancelService {
     List<ImportRecordLink> removable = new ArrayList<>();
     List<ImportRecordLink> orphaned = new ArrayList<>();
     List<ImportNotCancelledItem> notCancelled = new ArrayList<>();
-    for (ImportRecordLink link : linkRepository.findByBatchIdOrderByIdDesc(batchId)) {
+    List<ImportRecordLink> links = linkRepository.findByBatchIdOrderByIdDesc(batchId);
+    for (ImportRecordLink link : links) {
+      if (!batch.getOfficeId().equals(link.getOfficeId())
+          || batch.getTargetType() != link.getTargetEntityType()
+          || (link.getTargetEntityType() != ImportTargetType.CUSTOMER
+              && link.getTargetEntityType() != ImportTargetType.PROPERTY)) {
+        throw new BusinessException(ErrorCode.IMPORT_NOT_CANCELLABLE);
+      }
+    }
+    // 잠금을 기다리는 동안 커밋된 사진 등은 같은 SQL의 EXISTS에서 보이지 않는다.
+    // 먼저 부모 행을 일정한 순서로 잠근 뒤 별도 SQL로 최신 버전과 연결을 확인한다.
+    List<Long> ids = links.stream().map(ImportRecordLink::getTargetEntityId).toList();
+    Set<Long> locked =
+        jdbcRepository.lockCancellationTargets(principal.officeId(), batch.getTargetType(), ids);
+    for (ImportRecordLink link : links) {
       ImportedRecordState state = inspect(principal.officeId(), link);
+      if (state.exists() != locked.contains(link.getTargetEntityId())) {
+        throw new BusinessException(ErrorCode.IMPORT_NOT_CANCELLABLE);
+      }
       if (!state.exists()) {
         orphaned.add(link);
       } else if (state.isRemovable()) {

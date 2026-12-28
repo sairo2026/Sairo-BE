@@ -42,6 +42,77 @@ class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
     return AuthFlowSupport.json(result);
   }
 
+  private void cancelDuringWrite(Cookie cookie, long batchId, String sql, long id)
+      throws Exception {
+    try (var worker = Executors.newSingleThreadExecutor();
+        var writer =
+            java.util.Objects.requireNonNull(jdbcTemplate.getDataSource()).getConnection()) {
+      writer.setAutoCommit(false);
+      try (var change = writer.prepareStatement(sql)) {
+        change.setLong(1, id);
+        assertThat(change.executeUpdate()).isEqualTo(1);
+      }
+      var cancellation = worker.submit(() -> cancel(cookie, batchId));
+      boolean blocked = false;
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+      try (var probe = writer.createStatement()) {
+        while (!cancellation.isDone() && System.nanoTime() < deadline) {
+          try (var rs =
+              probe.executeQuery(
+                  "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted"
+                      + " AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))")) {
+            if (rs.next() && rs.getBoolean(1)) {
+              blocked = true;
+              break;
+            }
+          }
+          Thread.sleep(25);
+        }
+      }
+      writer.commit();
+      JsonNode body = cancellation.get(30, TimeUnit.SECONDS);
+      assertThat(blocked).as("취소 요청이 변경 트랜잭션의 잠금을 기다려야 한다").isTrue();
+      assertThat(body.get("cancelledCount").asInt()).isEqualTo(1);
+      assertThat(body.get("notCancelled")).hasSize(1);
+      assertThat(body.get("notCancelled").get(0).get("entityId").longValue()).isEqualTo(id);
+      assertThat(body.get("notCancelled").get(0).get("reason").asString())
+          .isEqualTo("FOLLOW_UP_EDIT");
+      assertThat(count("import_record_link")).isEqualTo(1);
+    }
+  }
+
+  @Test
+  void 취소가_기다리는_사이_커밋한_고객_수정은_보존한다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batchId = readyCustomerBatch(cookie, "C-1,수정대상,,,", "C-2,취소대상,,,");
+    executeBatch(cookie, batchId);
+    long edited = customerBySource("C-1");
+    cancelDuringWrite(
+        cookie,
+        batchId,
+        "UPDATE customer SET memo = '변경', version = version + 1 WHERE id = ?",
+        edited);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT memo FROM customer WHERE id = ?", String.class, edited))
+        .isEqualTo("변경");
+  }
+
+  @Test
+  void 매물_버전_변경_없이_잠금_대기_중_커밋한_사진도_보존한다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batchId = readyPropertyBatch(cookie, "P1,사진,서울 1,,,,,", "P2,취소,서울 2,,,,,");
+    executeBatch(cookie, batchId);
+    long edited = customerBySource("P1");
+    cancelDuringWrite(
+        cookie,
+        batchId,
+        "INSERT INTO property_photo (property_id, object_key) VALUES (?, 'synthetic/photo.jpg')",
+        edited);
+    assertThat(jdbcTemplate.queryForObject("SELECT property_id FROM property_photo", Long.class))
+        .isEqualTo(edited);
+  }
+
   private long insertContractWithParty(TestData.Staff owner, Cookie cookie, long customerId)
       throws Exception {
     long property = createProperty(cookie, "계약 매물", categoryIdOf("APARTMENT"));
