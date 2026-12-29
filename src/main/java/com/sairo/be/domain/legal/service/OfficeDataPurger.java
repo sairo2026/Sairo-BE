@@ -114,6 +114,8 @@ public class OfficeDataPurger {
           new Step("visit_candidate_property", "office_id = :o", null),
           new Step("visit_approver_link", "coordination_id IN " + COORD, null),
           new Step("visit_customer_link", "coordination_id IN " + COORD, null),
+          new Step(
+              "visit_cobrokerage_offer", "owner_office_id = :o OR grantee_office_id = :o", null),
           new Step("visit_property_apply_grant", "id IN " + GRANT, null),
           new Step("visit_coordination", "office_id = :o", null),
           new Step("visit_approver_condition", "approval_id IN " + APPR, null),

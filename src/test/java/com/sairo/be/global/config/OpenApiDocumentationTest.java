@@ -482,6 +482,23 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/customers/{customerId}/assistant-view", Set.of("200")),
           Map.entry("POST /api/visit-coordinations", Set.of("201")),
           Map.entry("GET /api/visit-coordinations", Set.of("200")),
+          Map.entry(
+              "POST /api/properties/{propertyId}/access-approvals/{approvalId}/cobrokerage-offers",
+              Set.of("201")),
+          Map.entry(
+              "GET /api/properties/{propertyId}/access-approvals/{approvalId}/cobrokerage-offers",
+              Set.of("200")),
+          Map.entry(
+              "POST /api/properties/{propertyId}/access-approvals/{approvalId}/cobrokerage-offers/{offerId}/cancel",
+              Set.of("200")),
+          Map.entry(
+              "GET /api/properties/{propertyId}/access-approvals/{approvalId}/cobrokerage-offers/{offerId}/events",
+              Set.of("200")),
+          Map.entry("GET /api/cobrokerage-offers/received", Set.of("200")),
+          Map.entry("POST /api/cobrokerage-offers/{offerId}/accept", Set.of("200")),
+          Map.entry("POST /api/cobrokerage-offers/{offerId}/decline", Set.of("200")),
+          Map.entry("POST /api/cobrokerage-offers/{offerId}/withdraw", Set.of("200")),
+          Map.entry("GET /api/cobrokerage-offers/{offerId}/shared-property", Set.of("200")),
           Map.entry("POST /api/visit-coordinations/direct-records", Set.of("201")),
           Map.entry(
               "POST /api/visit-coordinations/{coordinationId}/direct-record/customers",

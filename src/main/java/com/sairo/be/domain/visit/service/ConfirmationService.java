@@ -9,6 +9,7 @@ import com.sairo.be.domain.visit.entity.CoordinationStatus;
 import com.sairo.be.domain.visit.entity.PropertyAccessApproval;
 import com.sairo.be.domain.visit.entity.VisitCandidateProperty;
 import com.sairo.be.domain.visit.entity.VisitCoordination;
+import com.sairo.be.domain.visit.mapper.VisiblePropertyFields;
 import com.sairo.be.domain.visit.repository.ConfirmationDeliveryRepository;
 import com.sairo.be.domain.visit.repository.ConfirmationDeliveryRepository.DeliveryRow;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
@@ -113,9 +114,11 @@ public class ConfirmationService {
     List<ConfirmationResponses.ApproverMessage> approverMessages = new ArrayList<>();
     for (ItemRow item : items) {
       VisitCandidateProperty candidate = candidates.get(item.candidatePropertyId());
-      PropertySummary property = properties.get(candidate.getPropertyId());
-      String name = property == null ? "" : property.name();
-      String address = property == null || property.address() == null ? "" : property.address();
+      VisiblePropertyFields property =
+          VisiblePropertyFields.of(
+              properties.get(candidate.getPropertyId()), candidate.isCrossOffice(), false);
+      String name = property.name();
+      String address = property.address() == null ? "" : property.address();
       customer
           .append('\n')
           .append(order++)

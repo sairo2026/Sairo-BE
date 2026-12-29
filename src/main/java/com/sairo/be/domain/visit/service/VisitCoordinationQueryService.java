@@ -19,6 +19,7 @@ import com.sairo.be.domain.visit.mapper.VisitCoordinationMapper.ApproverAvailabi
 import com.sairo.be.domain.visit.mapper.VisitCoordinationMapper.CandidateGrant;
 import com.sairo.be.domain.visit.repository.ApplyGrantRepository;
 import com.sairo.be.domain.visit.repository.ApproverConditionRowRepository;
+import com.sairo.be.domain.visit.repository.CobrokerageOfferRepository;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository.ItemRow;
@@ -43,6 +44,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
@@ -70,6 +72,8 @@ public class VisitCoordinationQueryService {
   private final ScheduleSlotCalculator slotCalculator;
   private final ScheduleStateService stateService;
   private final ApplyGrantRepository grantRepository;
+  private final CobrokerageOfferRepository offerRepository;
+  private final CobrokeragePolicy cobrokeragePolicy;
   private final Clock clock;
   private final DeferredCustomerPolicy deferredCustomer;
   private final DirectVisitRecordPolicy directRecord;
@@ -93,6 +97,8 @@ public class VisitCoordinationQueryService {
       ScheduleSlotCalculator slotCalculator,
       ScheduleStateService stateService,
       ApplyGrantRepository grantRepository,
+      CobrokerageOfferRepository offerRepository,
+      CobrokeragePolicy cobrokeragePolicy,
       Clock clock,
       DeferredCustomerPolicy deferredCustomer,
       DirectVisitRecordPolicy directRecord,
@@ -118,6 +124,8 @@ public class VisitCoordinationQueryService {
     this.slotCalculator = slotCalculator;
     this.stateService = stateService;
     this.grantRepository = grantRepository;
+    this.offerRepository = offerRepository;
+    this.cobrokeragePolicy = cobrokeragePolicy;
     this.clock = clock;
   }
 
@@ -248,6 +256,17 @@ public class VisitCoordinationQueryService {
         states,
         alternatives,
         grants,
+        candidates.stream().noneMatch(VisitCandidateProperty::isCrossOffice)
+            ? Set.of()
+            : offerRepository.addressDetailSharedRequests(
+                items.stream()
+                    .filter(ItemRow::kept)
+                    .map(ItemRow::confirmedRequestId)
+                    .filter(Objects::nonNull)
+                    .toList(),
+                cobrokeragePolicy.acceptanceRequired(),
+                principal,
+                clock.instant()),
         availabilities,
         directRecordView.of(coordination));
   }
