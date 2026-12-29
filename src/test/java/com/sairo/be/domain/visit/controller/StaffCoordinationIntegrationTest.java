@@ -25,7 +25,11 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
-@TestPropertySource(properties = "sairo.visit.staff-coordination-enabled=true")
+@TestPropertySource(
+    properties = {
+      "sairo.visit.staff-coordination-enabled=true",
+      "sairo.visit.deferred-customer-enabled=true"
+    })
 class StaffCoordinationIntegrationTest extends VisitSelectionTestBase {
 
   private static String base(long coordinationId) {
@@ -532,8 +536,24 @@ class StaffCoordinationIntegrationTest extends VisitSelectionTestBase {
     assertError(confirm(f.coordinationId(), body, deputy), ErrorCode.FORBIDDEN);
     assertError(skip(f.coordinationId(), f.candidateId(), deputy), ErrorCode.FORBIDDEN);
 
-    long unlinked = freshCoordination(f, "김나중");
-    jdbcTemplate.update("UPDATE visit_coordination SET customer_id = NULL WHERE id = ?", unlinked);
+    long unlinked =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            "/api/visit-coordinations",
+                            "{\"candidatePropertyIds\":["
+                                + f.propertyId()
+                                + "],\"periodStartDate\":\""
+                                + today()
+                                + "\",\"periodEndDate\":\""
+                                + today().plusDays(10)
+                                + "\"}",
+                            f.cookie()))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("coordinationId")
+            .longValue();
     assertError(
         confirm(
             unlinked,
