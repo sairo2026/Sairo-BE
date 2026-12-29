@@ -50,14 +50,20 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            com.sairo.be.domain.contract.*
-            com.sairo.be.domain.home.*
+            com.sairo.be.domain.visit.*
             com.sairo.be.domain.settlement.*
+            com.sairo.be.domain.home.*
             com.sairo.be.domain.task.*
             com.sairo.be.domain.legal.*
             com.sairo.be.architecture.*
             com.sairo.be.schema.*
             com.sairo.be.demo.*
+            com.sairo.be.domain.property.controller.PropertyLifecycleIntegrationTest
+            com.sairo.be.domain.property.controller.PropertyQueryIntegrationTest
+            com.sairo.be.domain.property.controller.PropertyAccessMatrixIntegrationTest
+            com.sairo.be.domain.customer.controller.CustomerRelationIntegrationTest
+            com.sairo.be.domain.customer.controller.CustomerMergeIntegrationTest
+            com.sairo.be.domain.customer.controller.CustomerAccessMatrixIntegrationTest
             *OfficeWriteRestrictionIntegrationTest
             *OpenApiDocumentationTest
             *IdempotentRegistrationIntegrationTest
